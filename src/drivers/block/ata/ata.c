@@ -294,13 +294,14 @@ static int ata_service_irq(void) {
     if (g_irq_endpoint < 0) {
         return 0;
     }
-    while (wasmos_ipc_drain(g_irq_endpoint) > 0) {
+    wasmos_ipc_message_t event;
+    while (wasmos_ipc_try_recv_message(g_irq_endpoint, &event) > 0) {
         /* The kernel names the line that fired in request_id (irq_ops_deliver in
-         * arch/x86_64/irq_x86_64.c), and ipc_drain records the message in the
-         * last-received slot. Both channels share this endpoint, so the event has
-         * to be read rather than counted: acking a constant would reopen a line
-         * that never fired and leave the one that did masked -- the disk dead. */
-        int32_t line = wasmos_ipc_last_field(1);
+         * arch/x86_64/irq_x86_64.c). Both channels share this endpoint, so the
+         * event has to be read rather than counted: acking a constant would
+         * reopen a line that never fired and leave the one that did masked --
+         * the disk dead. */
+        int32_t line = event.request_id;
         uint32_t channel = (line == (int32_t)ATA_IRQ_LINE_SECONDARY) ? 1u : 0u;
 
         /* Reading the status register is what de-asserts INTRQ, and it must be
@@ -1439,31 +1440,21 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * IPC loop forever. */
     wasmos_sys_notify_ready(proc_endpoint, g_block_endpoint);
     for (;;) {
-        int32_t recv_rc = wasmos_ipc_select_one(g_block_endpoint);
-        if (recv_rc < 0) {
+        wasmos_ipc_message_t req;
+        if (wasmos_ipc_recv_message(g_block_endpoint, &req) < 0) {
             continue;
         }
-        /* Capture the request BEFORE touching the interrupt endpoint: draining a
-         * message overwrites the shared last-message fields, so servicing the
-         * IRQ first would hand ata_handle_ipc the IRQ event's type and source
-         * instead of the block request's. */
-        int32_t req_type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t req_id = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-        int32_t arg0 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-        int32_t arg1 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        int32_t arg2 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
-        int32_t arg3 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
-        int32_t source = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
 
         /* Settle anything the previous command left behind. A completion that
          * lands just after a transfer returned would otherwise sit unacked, and
          * the line stays masked until someone acks it. */
         (void)ata_service_irq();
 
-        if (ata_bus_master_event(req_type, source, req_id, arg0, arg1)) {
+        if (ata_bus_master_event(req.type, req.source, req.request_id, req.arg0, req.arg1)) {
             continue;
         }
-        ata_handle_ipc(req_type, source, req_id, arg0, arg1, arg2, arg3);
+        ata_handle_ipc(
+            req.type, req.source, req.request_id, req.arg0, req.arg1, req.arg2, req.arg3);
     }
     return 0;
 }

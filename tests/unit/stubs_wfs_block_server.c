@@ -7,6 +7,7 @@
 #include "wasmos_cast.h"
 #include "wasmos_driver_abi.h"
 #include "wfs_ops.h"
+#include "stubs_ipc_message.h"
 
 #define WFS_STUB_BUF_ID 7
 #define WFS_STUB_BLOCK_ENDPOINT 11
@@ -439,6 +440,11 @@ int32_t wasmos_ipc_last_field(int32_t field) {
     default:
         return 0;
     }
+}
+
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 
 /* ---- the clock and the park ---------------------------------------------- */

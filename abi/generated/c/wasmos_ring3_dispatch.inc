@@ -421,6 +421,21 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         return warp_acpi_rsdp_phys((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_PCI_CONFIG_WRITE_WIDTH:
         return warp_pci_config_write_width((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
+    case HC_IPC_RECV_MESSAGES:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        return warp_ipc_recv_messages((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
+    case HC_IPC_TRY_RECV_MESSAGES:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        return warp_ipc_try_recv_messages((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
+    case HC_IPC_LAST_MESSAGE:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(1)), (uint32_t)arg(0), 32u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        return warp_ipc_last_message((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

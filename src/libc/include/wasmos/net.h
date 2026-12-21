@@ -131,14 +131,15 @@ enum {
 #define WASMOS_NET_HS_ERR_ACCEPT (-6)  /* ACCEPT reply was an error */
 #define WASMOS_NET_HS_ERR_CONNECT (-7) /* CONNECT reply was an error */
 
-/* Wait for any single message on `ep`, leaving it as the "last" message.
- * wasmos_ipc_select_one blocks in the kernel until one arrives, so the loop
+/* Wait for any single message on `ep` and receive it into `*out`.
+ * wasmos_ipc_recv_message blocks in the kernel until one arrives, so the loop
  * only re-arms after a receive error: it yields and retries a bounded number of
- * times. Returns 0 on arrival, -1 once the retries are exhausted. */
+ * times. Returns 0 on arrival, -1 once the retries are exhausted.
+ * TODO(#673): the -1 crosses into every caller of the blocking net helpers and
+ * names no cause. */
 static inline int32_t wasmos_net__recv_on(int32_t ep, wasmos_ipc_message_t* out) {
     for (int32_t spin = 0; spin < 300000; ++spin) {
-        if (wasmos_ipc_select_one(ep) == 1) {
-            wasmos_ipc_message_read_last(out);
+        if (wasmos_ipc_recv_message(ep, out) == 1) {
             return 0;
         }
         (void)wasmos_sched_yield();
@@ -710,10 +711,11 @@ static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
     if (s->hs_state == WASMOS_NET_HS_ERROR) {
         return s->hs_err;
     }
-    while (wasmos_ipc_drain(s->reply_ep) > 0) {
-        int32_t type = wasmos_ipc_last_field(0);
-        int32_t rid = wasmos_ipc_last_field(1);
-        int32_t arg0 = wasmos_ipc_last_field(2);
+    wasmos_ipc_message_t m;
+    while (wasmos_ipc_try_recv_message(s->reply_ep, &m) > 0) {
+        int32_t type = m.type;
+        int32_t rid = m.request_id;
+        int32_t arg0 = m.arg0;
         if (rid != s->hs_pending_rid) {
             /* Not this step's reply. During a handshake the only other traffic is
              * a data-arrival doorbell (RX_NOTIFY, request_id 0) that a fast peer

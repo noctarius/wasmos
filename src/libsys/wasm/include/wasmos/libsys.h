@@ -230,20 +230,20 @@ static inline int wasmos_sys_wait_parked(int32_t rc) {
 }
 
 /* Block on `reply_endpoint` until a message carrying `request_id` arrives, copy
- * it to out_reply (optional) and return 0; returns
- * WASMOS_ERR_LIBSYS_RECEIVE_FAILED as soon as the underlying blocking receive
- * fails (ipc_select_one reports no cause). Messages with any other request_id are consumed and
+ * it to out_reply (optional) and return 0; returns the receive's negative code
+ * (abi/hostcalls.yaml ipc_recv_messages) as soon as the blocking receive fails.
+ * Messages with any other request_id are consumed and
  * DISCARDED, so this belongs on a private reply endpoint, never on a live
  * service endpoint where it would silently drop incoming requests. It does not
  * check the sender, so a request_id must be unique per reply endpoint. */
 static inline int32_t wasmos_sys_ipc_recv_matching(int32_t reply_endpoint, int32_t request_id,
                                                    wasmos_ipc_message_t* out_reply) {
     for (;;) {
-        if (wasmos_ipc_select_one(reply_endpoint) < 0) {
-            return WASMOS_ERR_LIBSYS_RECEIVE_FAILED;
-        }
         wasmos_ipc_message_t msg;
-        wasmos_ipc_message_read_last(&msg);
+        int32_t rc = wasmos_ipc_recv_message(reply_endpoint, &msg);
+        if (rc < 0) {
+            return rc;
+        }
         if (msg.request_id != request_id) {
             continue;
         }
@@ -371,10 +371,9 @@ static inline int32_t wasmos_sys_event_loop_take(wasmos_sys_event_loop_t* loop,
         int32_t slot = (loop->take_cursor + k) % count;
         const int32_t endpoint =
             slot == 0 ? loop->receiver_endpoint : loop->extra_endpoints[slot - 1];
-        if (endpoint < 0 || wasmos_ipc_drain(endpoint) <= 0) {
+        if (endpoint < 0 || wasmos_ipc_try_recv_message(endpoint, out) <= 0) {
             continue;
         }
-        wasmos_ipc_message_read_last(out);
         loop->take_cursor = (slot + 1) % count;
         return 1;
     }
@@ -1221,11 +1220,10 @@ typedef int32_t (*wasmos_sys_ipc_other_fn)(const wasmos_ipc_message_t* message, 
  * discard. `who` is the caller's name, printed in the report.
  *
  * Returns 0 with `out` filled; WASMOS_ERR_LIBSYS_BAD_ARGS for a negative
- * endpoint or a NULL `out`, WASMOS_ERR_LIBSYS_RECEIVE_FAILED when the receive
- * fails, or WASMOS_ERR_LIBSYS_NO_REPLY once `retries` other messages pass
- * without the reply (values <= 0 wait forever). It does not
- * validate the reply's type -- callers check that themselves, since the type
- * that is legal varies per request. */
+ * endpoint or a NULL `out`, the receive's negative code when the receive fails
+ * (abi/hostcalls.yaml ipc_recv_messages), or WASMOS_ERR_LIBSYS_NO_REPLY once `retries` other
+ * messages pass without the reply (values <= 0 wait forever). It does not validate the reply's type
+ * -- callers check that themselves, since the type that is legal varies per request. */
 #ifndef WASMOS_IPC_DISCARD_REPORT_MAX
 #define WASMOS_IPC_DISCARD_REPORT_MAX 8
 #endif
@@ -1260,10 +1258,10 @@ static inline int32_t wasmos_sys_ipc_await_reply(int32_t endpoint, int32_t reque
         return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     for (;;) {
-        if (wasmos_ipc_select_one(endpoint) < 0) {
-            return WASMOS_ERR_LIBSYS_RECEIVE_FAILED;
+        int32_t rc = wasmos_ipc_recv_message(endpoint, out);
+        if (rc < 0) {
+            return rc;
         }
-        wasmos_ipc_message_read_last(out);
         if (out->request_id == request_id) {
             return 0;
         }
@@ -1506,7 +1504,7 @@ static inline int32_t wasmos_sys_random_float_async(wasmos_sys_event_loop_t* loo
  * NULL argument, an empty path or out_text_len below 2;
  * WASMOS_ERR_LIBSYS_PATH_TOO_LONG for a path that does not fit the transfer
  * buffer; the host call's code for a refused acquire, write, grant or read; the
- * send's status; WASMOS_ERR_LIBSYS_RECEIVE_FAILED; the filesystem's code from
+ * send's status; the receive's code; the filesystem's code from
  * FS_IPC_ERROR or from a negative FS_IPC_RESP length; or
  * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for any other reply. The transfer buffer
  * is released on every exit path that acquired it. */

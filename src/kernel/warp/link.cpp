@@ -38,6 +38,7 @@ extern "C" {
 #include "block_buffer.h"
 #include "hostcall_value.h"
 #include "hostcall_ipc_info.h"
+#include "ipc_guest_message.h"
 #include "kenv.h"
 #include "kpanic.h"
 #include "hostcall_buffer.h"
@@ -3522,6 +3523,38 @@ static uint32_t warp_physmem_stats(uint32_t out_off, void* ctx_) {
     tmp.free_bytes = pfa_free_bytes();
     __builtin_memcpy(raw, &tmp, sizeof(tmp));
     return 0;
+}
+
+/* hostcalls.yaml `ipc_recv_messages` / `ipc_try_recv_messages`: resolve the guest's
+ * message array of `len` bytes at `out_off`, then receive into it (warp_ipc_recv_into).
+ * A `len` that holds no whole message is refused before guest memory is touched. */
+static uint32_t warp_ipc_recv_messages_common(uint32_t endpoint, uint32_t out_off, uint32_t len,
+                                              void* ctx_, int block) {
+    if (ipc_guest_message_capacity((int32_t)len) == 0u)
+        return (uint32_t)WASMOS_INVAL;
+    uint8_t* out = warp_mem(warp_call_ctx(ctx_), out_off, len);
+    if (!out)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    return warp_ipc_recv_into(endpoint, out, (int32_t)len, block);
+}
+
+static uint32_t warp_ipc_recv_messages(uint32_t endpoint, uint32_t out_off, uint32_t len,
+                                       void* ctx_) {
+    return warp_ipc_recv_messages_common(endpoint, out_off, len, ctx_, 1);
+}
+
+static uint32_t warp_ipc_try_recv_messages(uint32_t endpoint, uint32_t out_off, uint32_t len,
+                                           void* ctx_) {
+    return warp_ipc_recv_messages_common(endpoint, out_off, len, ctx_, 0);
+}
+
+/* hostcalls.yaml `ipc_last_message`: the caller's last-received message at guest
+ * offset `out_off`. */
+static uint32_t warp_ipc_last_message(uint32_t out_off, void* ctx_) {
+    uint8_t* out = warp_mem(warp_call_ctx(ctx_), out_off, IPC_GUEST_MESSAGE_BYTES);
+    if (!out)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    return warp_ipc_last_message_into(out);
 }
 
 /* hostcalls.yaml `ipc_endpoint_next`: the next endpoint after `after` owned by `pid`

@@ -1183,3 +1183,31 @@ export declare function acpi_rsdp_phys(a0: i32): i32;
 // 0xFF or not aligned to `width`.
 @external("wasmos", "pci_config_write_width")
 export declare function pci_config_write_width(a0: i32, a1: i32, a2: i32, a3: i32): i32;
+// Block until a message is queued on `endpoint`, then dequeue up to
+// len / 32 messages into the wasmos_ipc_message_t array at `out` (32 bytes
+// each: type, request_id, arg0, arg1, arg2, arg3, source, destination, as
+// int32) in queue order, without waiting for more than the first. Returns
+// the number of messages written (at least 1). The last message written is
+// also the caller's last-received message, which ipc_last_message and
+// ipc_last_field read. A receive error after the first message ends the
+// batch and the count already written is returned. Returns WASMOS_INVAL
+// when `len` is not a positive multiple of 32, WASMOS_ERR_KERNEL_BAD_POINTER
+// when `out` is not writable linear memory, or the transport's negative code
+// for the endpoint: WASMOS_INVAL for a negative handle, WASMOS_NOENT for an
+// unknown one, WASMOS_DENIED for one the caller does not own, and
+// WASMOS_UNSUPPORTED for a notification endpoint.
+@external("wasmos", "ipc_recv_messages")
+export declare function ipc_recv_messages(a0: i32, a1: i32, a2: i32): i32;
+// Non-blocking ipc_recv_messages: dequeue up to len / 32 messages already
+// queued on `endpoint` into the wasmos_ipc_message_t array at `out`, in
+// queue order. Returns the number written, 0 when the queue was empty, or
+// the codes ipc_recv_messages returns.
+@external("wasmos", "ipc_try_recv_messages")
+export declare function ipc_try_recv_messages(a0: i32, a1: i32, a2: i32): i32;
+// Copy the caller's last-received message -- the last one ipc_select_one,
+// ipc_drain, ipc_recv_messages or ipc_try_recv_messages dequeued -- into the
+// wasmos_ipc_message_t at `out`, in the layout ipc_recv_messages writes.
+// Returns 0, WASMOS_NOENT when the caller has received no message yet, or
+// WASMOS_ERR_KERNEL_BAD_POINTER when `out` is not writable linear memory.
+@external("wasmos", "ipc_last_message")
+export declare function ipc_last_message(a0: i32): i32;

@@ -49,6 +49,9 @@ static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_endpoint_next[] = {{2u, WA
 static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_endpoint_contacts[] = {{2u, 3u, 0u}};
 static const wasmos_w3_out_range_t wasmos_w3_outs_console_ctty_of[] = {{1u, WASMOS_W3_FIXED_LEN, 4u}};
 static const wasmos_w3_out_range_t wasmos_w3_outs_acpi_rsdp_phys[] = {{0u, WASMOS_W3_FIXED_LEN, 8u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_recv_messages[] = {{1u, 2u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_try_recv_messages[] = {{1u, 2u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_last_message[] = {{0u, WASMOS_W3_FIXED_LEN, 32u}};
 #define WASMOS_WASM3_LINKS(X) \
     X("wasmos", "ipc_create_endpoint", "i()", wasmos_ipc_create_endpoint, 0, 0u) \
     X("wasmos", "ipc_endpoint_owner", "i(i)", wasmos_ipc_endpoint_owner, 0, 0u) \
@@ -187,4 +190,7 @@ static const wasmos_w3_out_range_t wasmos_w3_outs_acpi_rsdp_phys[] = {{0u, WASMO
     X("wasmos", "xfer_buffer_map_borrow", "i(ii)", wasmos_xfer_buffer_map_borrow, 0, 0u) \
     X("wasmos", "xfer_buffer_unmap_borrow", "i(i)", wasmos_xfer_buffer_unmap_borrow, 0, 0u) \
     X("wasmos", "acpi_rsdp_phys", "i(*)", wasmos_acpi_rsdp_phys, wasmos_w3_outs_acpi_rsdp_phys, 1u) \
-    X("wasmos", "pci_config_write_width", "i(iiii)", wasmos_pci_config_write_width, 0, 0u)
+    X("wasmos", "pci_config_write_width", "i(iiii)", wasmos_pci_config_write_width, 0, 0u) \
+    X("wasmos", "ipc_recv_messages", "i(i*i)", wasmos_ipc_recv_messages, wasmos_w3_outs_ipc_recv_messages, 1u) \
+    X("wasmos", "ipc_try_recv_messages", "i(i*i)", wasmos_ipc_try_recv_messages, wasmos_w3_outs_ipc_try_recv_messages, 1u) \
+    X("wasmos", "ipc_last_message", "i(*)", wasmos_ipc_last_message, wasmos_w3_outs_ipc_last_message, 1u)

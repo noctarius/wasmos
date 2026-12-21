@@ -1441,18 +1441,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     /* Answer fs-manager's first info pull before signalling ready, so the mount
      * is routable the moment anything is told the driver exists. */
     for (;;) {
-        if (wasmos_ipc_select_one(g_fs_endpoint) < 0) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
             continue;
         }
-        if (wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE) == FSMGR_IPC_BACKEND_INFO_REQ) {
-            /* Read every field into a local before replying: the reply writes
-             * into fs-manager's buffer, and a host call invalidates the
-             * last-message fields. Evaluation order within one argument list is
-             * unspecified, so the two must not be mixed there. */
-            int32_t info_src = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
-            int32_t info_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-            int32_t info_bid = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-            wfs_report_backend_info(info_src, info_req, info_bid);
+        if (m.type == FSMGR_IPC_BACKEND_INFO_REQ) {
+            wfs_report_backend_info(m.source, m.request_id, m.arg0);
             break;
         }
     }
@@ -1480,16 +1474,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     /* Serve. Blocks on the endpoint at idle rather than polling it. */
     for (;;) {
-        if (wasmos_ipc_select_one(g_fs_endpoint) < 0) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
             continue;
         }
-        wfs_dispatch(wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE),
-                     wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE),
-                     wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID),
-                     wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0),
-                     wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1),
-                     wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2),
-                     wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3));
+        wfs_dispatch(m.type, m.source, m.request_id, m.arg0, m.arg1, m.arg2, m.arg3);
         if (g_unmounted) {
             /* The mount this driver served is gone, so the driver is too:
              * returning ends the process, which is what releases its class

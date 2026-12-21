@@ -33,6 +33,7 @@ extern "C" {
 #include "thread.h"
 }
 
+#include "ipc_guest_message.h"
 #include "warp/link_ipc.h"
 #include "wasm3/link_ipc.h"
 
@@ -160,6 +161,14 @@ void serial_write_hex64(uint64_t v) {
 /* wasm3 needs this symbol for m3ApiReturn's success path; its value is never
  * inspected here, only the slot the shim wrote. */
 const char* const m3Err_none = nullptr;
+/* The m3ApiCheckMem path of the ipc_*_messages bodies references these. The scenarios
+ * call the bodies' cores (wasm_ipc_recv_into, wasm_ipc_last_message_into) with a host
+ * buffer, so neither is reached. */
+const char* const m3Err_trapOutOfBoundsMemoryAccess = "[trap] out of bounds memory access";
+uint32_t m3_GetMemorySize(IM3Runtime runtime) {
+    (void)runtime;
+    return 0;
+}
 
 /* The per-pid side tables. In the kernel these live in link.c/link.cpp; a
  * single-process test needs one slot each, and both runtimes get their own so
@@ -309,6 +318,30 @@ static int ksend(uint32_t ep, uint32_t arg0) {
     return ipc_send(ep, &m);
 }
 
+/* Queues a message whose every field differs, so a scenario can tell which field
+ * landed in which guest word: type 0x10+n, request_id 0x20+n, arg0..arg3
+ * 0x30+n..0x60+n, source 0x70+n (a kernel send names any source). The
+ * destination is `ep`, which ipc_send stamps. Returns ipc_send's status. */
+static int ksend_n(uint32_t ep, uint32_t n) {
+    ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = 0x10u + n;
+    m.request_id = 0x20u + n;
+    m.arg0 = 0x30u + n;
+    m.arg1 = 0x40u + n;
+    m.arg2 = 0x50u + n;
+    m.arg3 = 0x60u + n;
+    m.source = 0x70u + n;
+    return ipc_send(ep, &m);
+}
+
+/* Word `w` of message `i` in a guest message array, as the guest reads it. */
+static int32_t guest_word(const uint8_t* out, uint32_t i, uint32_t w) {
+    int32_t v = 0;
+    memcpy(&v, out + i * IPC_GUEST_MESSAGE_BYTES + w * 4u, sizeof(v));
+    return v;
+}
+
 /* ------------------------------------------------- per-runtime adapters */
 
 /* One scenario, run through both runtimes. Each adapter returns whatever the
@@ -323,6 +356,8 @@ struct Shims {
     int32_t (*drain)(int32_t ep);
     int32_t (*notify)(int32_t ep);
     int32_t (*last_field)(int32_t field);
+    int32_t (*recv_into)(int32_t ep, uint8_t* out, int32_t len, int block);
+    int32_t (*last_message_into)(uint8_t* out);
     int32_t (*select_create)(void);
     int32_t (*select_add)(int32_t sel, int32_t ep);
     int32_t (*select_wait_timeout)(int32_t sel, int32_t ms);
@@ -352,6 +387,12 @@ static int32_t w3_notify(int32_t ep) {
 }
 static int32_t w3_last_field(int32_t f) {
     return w3_call(wasmos_ipc_last_field, {f});
+}
+static int32_t w3_recv_into(int32_t ep, uint8_t* out, int32_t len, int block) {
+    return wasm_ipc_recv_into(ep, out, len, block);
+}
+static int32_t w3_last_message_into(uint8_t* out) {
+    return wasm_ipc_last_message_into(out);
 }
 static int32_t w3_select_create(void) {
     return w3_call(wasmos_sys_select_create, {});
@@ -391,6 +432,12 @@ static int32_t wp_notify(int32_t ep) {
 static int32_t wp_last_field(int32_t f) {
     return (int32_t)warp_ipc_last_field((uint32_t)f, nullptr);
 }
+static int32_t wp_recv_into(int32_t ep, uint8_t* out, int32_t len, int block) {
+    return (int32_t)warp_ipc_recv_into((uint32_t)ep, out, len, block);
+}
+static int32_t wp_last_message_into(uint8_t* out) {
+    return (int32_t)warp_ipc_last_message_into(out);
+}
 static int32_t wp_select_create(void) {
     return (int32_t)warp_ipc_select_create(nullptr);
 }
@@ -413,6 +460,8 @@ static const Shims k_wasm3 = {"wasm3",
                               w3_drain,
                               w3_notify,
                               w3_last_field,
+                              w3_recv_into,
+                              w3_last_message_into,
                               w3_select_create,
                               w3_select_add,
                               w3_select_wait_timeout,
@@ -426,6 +475,8 @@ static const Shims k_warp = {"WARP",
                              wp_drain,
                              wp_notify,
                              wp_last_field,
+                             wp_recv_into,
+                             wp_last_message_into,
                              wp_select_create,
                              wp_select_add,
                              wp_select_wait_timeout,
@@ -553,6 +604,151 @@ static int32_t s_last_field_out_of_range(const Shims& s) {
     (void)s.drain((int32_t)g_env.msg_ep);
     return s.last_field(99);
 }
+/* ipc_try_recv_messages / ipc_recv_messages (abi/hostcalls.yaml), on the guest's
+ * array. #671: one host call per batch instead of one per message field. */
+static int32_t s_recv_empty(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    return s.recv_into((int32_t)g_env.msg_ep, out, sizeof(out), 0);
+}
+/* Every word lands where the guest's wasmos_ipc_message_t has it. 1 when all eight
+ * match, else the index of the first wrong word + 100. */
+static int32_t s_recv_layout(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    memset(out, 0xEE, sizeof(out));
+    (void)ksend_n(g_env.msg_ep, 1u);
+    if (s.recv_into((int32_t)g_env.msg_ep, out, sizeof(out), 0) != 1) {
+        return -100;
+    }
+    const int32_t want[8] = {0x11, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, (int32_t)g_env.msg_ep};
+    for (uint32_t w = 0; w < 8u; ++w) {
+        if (guest_word(out, 0, w) != want[w]) {
+            return 100 + (int32_t)w;
+        }
+    }
+    return 1;
+}
+/* A batch takes what is queued, in queue order, up to its capacity, and leaves the
+ * rest queued: three queued, room for two -> 2 written (n=1, n=2), then one more
+ * drain finds n=3. Encoded count*100 + first_arg0_low + second*10, then the
+ * follow-up drain's arg0. */
+static int32_t s_recv_batch_capacity(const Shims& s) {
+    uint8_t out[2 * IPC_GUEST_MESSAGE_BYTES];
+    for (uint32_t n = 1; n <= 3u; ++n) {
+        (void)ksend_n(g_env.msg_ep, n);
+    }
+    int32_t count = s.recv_into((int32_t)g_env.msg_ep, out, sizeof(out), 0);
+    if (count != 2 || guest_word(out, 0, 2) != 0x31 || guest_word(out, 1, 2) != 0x32) {
+        return -1000 - count;
+    }
+    if (s.drain((int32_t)g_env.msg_ep) != 1) {
+        return -2000;
+    }
+    return s.last_field(2); /* WASMOS_IPC_FIELD_ARG0 of the third message */
+}
+/* A batch stops at an empty queue: room for four, two queued -> 2. */
+static int32_t s_recv_batch_short(const Shims& s) {
+    uint8_t out[4 * IPC_GUEST_MESSAGE_BYTES];
+    (void)ksend_n(g_env.msg_ep, 1u);
+    (void)ksend_n(g_env.msg_ep, 2u);
+    return s.recv_into((int32_t)g_env.msg_ep, out, sizeof(out), 0);
+}
+/* The blocking form returns at once when a message is already queued and does not
+ * wait for a second one. */
+static int32_t s_recv_blocking_queued(const Shims& s) {
+    uint8_t out[4 * IPC_GUEST_MESSAGE_BYTES];
+    (void)ksend_n(g_env.msg_ep, 1u);
+    int32_t count = s.recv_into((int32_t)g_env.msg_ep, out, sizeof(out), 1);
+    return count * 1000 + g_yield_calls;
+}
+/* The last message of a batch is the last-received message: ipc_last_field and
+ * ipc_last_message both report it. */
+static int32_t s_recv_sets_last_field(const Shims& s) {
+    uint8_t out[2 * IPC_GUEST_MESSAGE_BYTES];
+    (void)ksend_n(g_env.msg_ep, 1u);
+    (void)ksend_n(g_env.msg_ep, 2u);
+    (void)s.recv_into((int32_t)g_env.msg_ep, out, sizeof(out), 0);
+    return s.last_field(2);
+}
+static int32_t s_recv_len_zero(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    (void)ksend_n(g_env.msg_ep, 1u);
+    return s.recv_into((int32_t)g_env.msg_ep, out, 0, 0);
+}
+/* A partial message is refused, not truncated, and nothing is dequeued: the queued
+ * message is still there for a correct call. Encoded refusal*10 + later count. */
+static int32_t s_recv_len_partial(const Shims& s) {
+    uint8_t out[2 * IPC_GUEST_MESSAGE_BYTES];
+    (void)ksend_n(g_env.msg_ep, 1u);
+    int32_t refused = s.recv_into((int32_t)g_env.msg_ep, out, IPC_GUEST_MESSAGE_BYTES + 4, 0);
+    int32_t later = s.recv_into((int32_t)g_env.msg_ep, out, IPC_GUEST_MESSAGE_BYTES, 0);
+    return refused * 10 + later;
+}
+static int32_t s_recv_len_negative(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    return s.recv_into((int32_t)g_env.msg_ep, out, -(int32_t)IPC_GUEST_MESSAGE_BYTES, 0);
+}
+static int32_t s_recv_null_out(const Shims& s) {
+    (void)ksend_n(g_env.msg_ep, 1u);
+    return s.recv_into((int32_t)g_env.msg_ep, nullptr, IPC_GUEST_MESSAGE_BYTES, 0);
+}
+static int32_t s_recv_negative(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    return s.recv_into(-1, out, sizeof(out), 0);
+}
+static int32_t s_recv_unknown(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    return s.recv_into(0x7FFFFFFF, out, sizeof(out), 0);
+}
+static int32_t s_recv_notification(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    return s.recv_into((int32_t)g_env.note_ep, out, sizeof(out), 0);
+}
+static int32_t s_recv_foreign(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    (void)ksend_n(g_env.foreign_ep, 1u);
+    return s.recv_into((int32_t)g_env.foreign_ep, out, sizeof(out), 0);
+}
+
+/* ipc_last_message (abi/hostcalls.yaml). */
+static int32_t s_last_message_before_receive(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    return s.last_message_into(out);
+}
+/* After a single-message drain -- the select-set path -- the whole message reads
+ * back in the guest layout. 1 when every word matches. */
+static int32_t s_last_message_after_drain(const Shims& s) {
+    uint8_t out[IPC_GUEST_MESSAGE_BYTES];
+    (void)ksend_n(g_env.msg_ep, 4u);
+    (void)s.drain((int32_t)g_env.msg_ep);
+    if (s.last_message_into(out) != 0) {
+        return -100;
+    }
+    const int32_t want[8] = {0x14, 0x24, 0x34, 0x44, 0x54, 0x64, 0x74, (int32_t)g_env.msg_ep};
+    for (uint32_t w = 0; w < 8u; ++w) {
+        if (guest_word(out, 0, w) != want[w]) {
+            return 100 + (int32_t)w;
+        }
+    }
+    return 1;
+}
+static int32_t s_last_message_after_batch(const Shims& s) {
+    uint8_t out[3 * IPC_GUEST_MESSAGE_BYTES];
+    uint8_t last[IPC_GUEST_MESSAGE_BYTES];
+    for (uint32_t n = 1; n <= 3u; ++n) {
+        (void)ksend_n(g_env.msg_ep, n);
+    }
+    (void)s.recv_into((int32_t)g_env.msg_ep, out, sizeof(out), 0);
+    if (s.last_message_into(last) != 0) {
+        return -100;
+    }
+    return memcmp(last, out + 2u * IPC_GUEST_MESSAGE_BYTES, IPC_GUEST_MESSAGE_BYTES) == 0 ? 1 : 0;
+}
+static int32_t s_last_message_null_out(const Shims& s) {
+    (void)ksend_n(g_env.msg_ep, 1u);
+    (void)s.drain((int32_t)g_env.msg_ep);
+    return s.last_message_into(nullptr);
+}
+
 static int32_t s_notify_ok(const Shims& s) {
     return s.notify((int32_t)g_env.note_ep);
 }
@@ -672,6 +868,65 @@ static const Scenario k_scenarios[] = {
     {"last_field before any receive", -4, -4, false, s_last_field_before_receive, nullptr},
     {"last_field(arg0) after receive", 0xAB, 0xAB, false, s_last_field_after_receive, nullptr},
     {"last_field(out of range)", -1, -1, false, s_last_field_out_of_range, nullptr},
+
+    {"try_recv_messages(empty) is 0", 0, 0, false, s_recv_empty, nullptr},
+    {"try_recv_messages writes the guest layout", 1, 1, false, s_recv_layout, nullptr},
+    {"try_recv_messages stops at capacity, leaves the rest",
+     0x33,
+     0x33,
+     false,
+     s_recv_batch_capacity,
+     "the third message is still queued for the next receive"},
+    {"try_recv_messages stops at an empty queue", 2, 2, false, s_recv_batch_short, nullptr},
+    {"recv_messages(queued) returns without waiting",
+     1000,
+     1000,
+     false,
+     s_recv_blocking_queued,
+     "one message, no yield: a batch waits only for its first message"},
+    {"recv batch sets the last-received message",
+     0x32,
+     0x32,
+     false,
+     s_recv_sets_last_field,
+     nullptr},
+    {"recv_messages(len 0)", -1, -1, false, s_recv_len_zero, nullptr},
+    {"recv_messages(len not a multiple of 32) dequeues nothing",
+     -9,
+     -9,
+     false,
+     s_recv_len_partial,
+     "WASMOS_INVAL (-1) * 10 + the 1 message a correct call then receives"},
+    {"recv_messages(negative len)", -1, -1, false, s_recv_len_negative, nullptr},
+    {"recv_messages(NULL out)",
+     WASMOS_ERR_KERNEL_BAD_POINTER,
+     WASMOS_ERR_KERNEL_BAD_POINTER,
+     false,
+     s_recv_null_out,
+     nullptr},
+    {"recv_messages(negative handle)", -1, -1, false, s_recv_negative, nullptr},
+    {"recv_messages(unknown endpoint)", -4, -4, false, s_recv_unknown, nullptr},
+    {"recv_messages(notification endpoint)", -7, -7, false, s_recv_notification, nullptr},
+    {"recv_messages(another context's endpoint)", -2, -2, false, s_recv_foreign, nullptr},
+    {"last_message before any receive", -4, -4, false, s_last_message_before_receive, nullptr},
+    {"last_message after drain is the whole message",
+     1,
+     1,
+     false,
+     s_last_message_after_drain,
+     nullptr},
+    {"last_message after a batch is its last message",
+     1,
+     1,
+     false,
+     s_last_message_after_batch,
+     nullptr},
+    {"last_message(NULL out)",
+     WASMOS_ERR_KERNEL_BAD_POINTER,
+     WASMOS_ERR_KERNEL_BAD_POINTER,
+     false,
+     s_last_message_null_out,
+     nullptr},
 
     {"notify(valid)", 0, 0, false, s_notify_ok, nullptr},
     {"notify(negative handle)",

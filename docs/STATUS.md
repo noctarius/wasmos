@@ -1405,6 +1405,22 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- A guest receives a whole IPC message in one host call (#671):
+  `ipc_recv_messages` / `ipc_try_recv_messages` write up to `len / 32`
+  messages into a `wasmos_ipc_message_t` array, and `ipc_last_message` copies
+  the last-received one (doc 09, "Whole-message receive"). Both runtimes share
+  the writer (`ipc_guest_message.h`); `tests/unit/test_hostcall_ipc.cpp` runs
+  every case through both. The C receive paths use them: libc
+  (`wasmos_ipc_call_retry`, `wasmos_ipc_message_read_last`, the net and proc
+  helpers), libsys (`recv_matching`, `await_reply`, the event loop) and the C
+  services and drivers (cli, fs-manager, fs-fat, fs-wfs, fs-init, ata). The
+  libsys receive helpers pass on the receive's own code;
+  `WASMOS_ERR_LIBSYS_RECEIVE_FAILED` is retired. Measured on one aarch64 WARP
+  boot under TCG: 827k system calls before, 452k after, `ipc_last_field` 380k →
+  2.3k. Polling dominates what is left (`ipc_try_recv_messages` 116k, mostly
+  empty). The Zig, Rust, Go and AssemblyScript libraries still read fields one
+  call at a time; their callers follow in the rest of the #671 stack, and the
+  sync exchanges and bare `-1`s left in the touched files are #673.
 - Guests' libm is openlibm (`libs/openlibm`, v0.8.8 subtree, #538): libc.a
   carries one object per C99 function in both precisions
   (`src/libc/BUILD.py` OPENLIBM, declared exactly in `src/libc/include/math.h`),

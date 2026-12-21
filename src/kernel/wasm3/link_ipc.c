@@ -13,6 +13,7 @@
 #include "process.h"
 #include "thread.h"
 #include "wasmos_driver_abi.h"
+#include "ipc_guest_message.h"
 #include "wasm3/link_ipc.h"
 #include "wasm3/shim.h"
 #include "sched.h"
@@ -119,105 +120,172 @@ m3ApiRawFunction(wasmos_ipc_send) {
     m3ApiReturn(rc);
 }
 
-m3ApiRawFunction(wasmos_ipc_select_one) {
-    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, endpoint) uint32_t context_id = 0;
+/* Record the message just dequeued into `slot`: the slot becomes valid and, for an FS
+ * request type, the sender's context goes into the FS peer slot. */
+static void wasm_ipc_note_received(uint32_t pid, wasm_ipc_last_slot_t* slot) {
+    slot->valid = 1;
+    wasm_fs_peer_slot_t* peer = wasm_fs_peer_slot_for_pid(pid);
+    if (peer && slot->message.type >= FS_IPC_OPEN_REQ &&
+        slot->message.type <= FS_IPC_READ_APP_REQ) {
+        uint32_t owner_context = 0;
+        int owner_rc = ipc_endpoint_owner(slot->message.source, &owner_context);
+        if (owner_rc == IPC_OK && owner_context != 0) {
+            peer->valid = 1;
+            peer->peer_context_id = owner_context;
+        } else {
+            peer->valid = 0;
+            peer->peer_context_id = 0;
+        }
+    }
+}
+
+/* Dequeue one message from `endpoint` into the calling process's last-message slot.
+ * With `block`, sleep in sched_event_wait until one arrives, marking the process ready
+ * on the first wait unless it requires an explicit ready handshake (the sync-spawn
+ * contract for WASM children); a spurious wake honours a pending reschedule and
+ * re-blocks rather than returning. Returns 1 when a message was stored, 0 when `block`
+ * is clear and the queue was empty, IPC_ERR_INVALID for a negative handle,
+ * IPC_ERR_NOENT with no current process or slot, otherwise the transport's code. */
+static int wasm_ipc_receive_one(int32_t endpoint, int block) {
+    uint32_t context_id = 0;
     uint32_t pid = process_current_pid();
     wasm_ipc_last_slot_t* slot;
-    int rc;
     process_t* process;
+    int rc;
 
     if (endpoint < 0) {
-        m3ApiReturn(IPC_ERR_INVALID);
+        return IPC_ERR_INVALID;
     }
     if (current_process_context(&context_id) != 0) {
-        m3ApiReturn(IPC_ERR_NOENT);
+        return IPC_ERR_NOENT;
     }
-
     slot = wasm_ipc_slot_for_pid(pid);
     if (!slot) {
-        m3ApiReturn(IPC_ERR_NOENT);
+        return IPC_ERR_NOENT;
+    }
+    if (!block) {
+        preempt_safepoint();
+        rc = ipc_recv_for(context_id, (uint32_t)endpoint, &slot->message);
+        if (rc == IPC_EMPTY) {
+            return 0;
+        }
+        if (rc != IPC_OK) {
+            return rc;
+        }
+        wasm_ipc_note_received(pid, slot);
+        preempt_safepoint();
+        return 1;
     }
 
     process = process_get(pid);
     if (!process) {
-        m3ApiReturn(IPC_ERR_NOENT);
+        return IPC_ERR_NOENT;
     }
     process->in_hostcall = 1;
-
     preempt_safepoint();
     for (;;) {
         process->block_reason = PROCESS_BLOCK_IPC;
-        /* Preserve the legacy sync-spawn contract for WASM children: the
-         * first blocking IPC wait marks the process ready unless it requires
-         * an explicit PROC_IPC_NOTIFY_READY handshake. */
         if (!process->ready && !process->require_explicit_ready) {
             process_notify_ready(process);
         }
-        /* Use the blocking variant: sleeps in sched_event_wait until a message
-         * arrives, then dequeues and returns IPC_OK.  Returns IPC_EMPTY only
-         * on a spurious wake, which is retried immediately. */
         rc = ipc_recv_blocking_for(context_id, (uint32_t)endpoint, &slot->message);
         if (rc == IPC_EMPTY) {
-            /* Spurious wake — re-block immediately, but honour a pending
-             * reschedule first so the timer tick doesn't go unserviced. */
             preempt_safepoint();
             continue;
         }
-        if (rc != IPC_OK) {
-            process->block_reason = PROCESS_BLOCK_NONE;
-            process->in_hostcall = 0;
-            m3ApiReturn(rc);
-        }
         process->block_reason = PROCESS_BLOCK_NONE;
         process->in_hostcall = 0;
-        slot->valid = 1;
-        wasm_fs_peer_slot_t* peer = wasm_fs_peer_slot_for_pid(pid);
-        if (peer && slot->message.type >= FS_IPC_OPEN_REQ &&
-            slot->message.type <= FS_IPC_READ_APP_REQ) {
-            uint32_t owner_context = 0;
-            int owner_rc = ipc_endpoint_owner(slot->message.source, &owner_context);
-            if (owner_rc == IPC_OK && owner_context != 0) {
-                peer->valid = 1;
-                peer->peer_context_id = owner_context;
-            } else {
-                peer->valid = 0;
-                peer->peer_context_id = 0;
-            }
+        if (rc != IPC_OK) {
+            return rc;
         }
+        wasm_ipc_note_received(pid, slot);
         preempt_safepoint();
-        m3ApiReturn(1);
+        return 1;
     }
 }
 
+m3ApiRawFunction(wasmos_ipc_select_one) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, endpoint)
+        m3ApiReturn(wasm_ipc_receive_one(endpoint, 1));
+}
+
 m3ApiRawFunction(wasmos_ipc_drain) {
-    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, endpoint) uint32_t context_id = 0;
-    uint32_t pid = process_current_pid();
+    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, endpoint)
+        m3ApiReturn(wasm_ipc_receive_one(endpoint, 0));
+}
+
+/* The first message is received with `block`; the rest only while more are already
+ * queued, so a batch never waits for a second message. `out` lies in linear memory,
+ * which never relocates (docs/architecture/31-warp-ring3-implementation.md §15), so
+ * it stays valid while the first receive blocks. */
+int32_t wasm_ipc_recv_into(int32_t endpoint, uint8_t* out, int32_t len, int block) {
+    uint32_t capacity = ipc_guest_message_capacity(len);
     wasm_ipc_last_slot_t* slot;
+    uint32_t count = 0;
     int rc;
 
     if (endpoint < 0) {
-        m3ApiReturn(IPC_ERR_INVALID);
+        return IPC_ERR_INVALID;
     }
-    if (current_process_context(&context_id) != 0) {
-        m3ApiReturn(IPC_ERR_NOENT);
+    if (capacity == 0u) {
+        return WASMOS_INVAL;
     }
+    if (!out) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    rc = wasm_ipc_receive_one(endpoint, block);
+    if (rc <= 0) {
+        return rc;
+    }
+    slot = wasm_ipc_slot_for_pid(process_current_pid());
+    for (;;) {
+        ipc_guest_message_write(out + count * IPC_GUEST_MESSAGE_BYTES, &slot->message);
+        count++;
+        if (count == capacity || wasm_ipc_receive_one(endpoint, 0) <= 0) {
+            return (int32_t)count;
+        }
+    }
+}
 
-    slot = wasm_ipc_slot_for_pid(pid);
-    if (!slot) {
-        m3ApiReturn(IPC_ERR_NOENT);
+int32_t wasm_ipc_last_message_into(uint8_t* out) {
+    wasm_ipc_last_slot_t* slot = wasm_ipc_slot_for_pid(process_current_pid());
+    if (!out) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
     }
+    if (!slot || !slot->valid) {
+        return IPC_ERR_NOENT;
+    }
+    ipc_guest_message_write(out, &slot->message);
+    return 0;
+}
 
-    preempt_safepoint();
-    rc = ipc_recv_for(context_id, (uint32_t)endpoint, &slot->message);
-    if (rc == IPC_EMPTY) {
-        m3ApiReturn(0); /* no message — return without blocking */
+/* hostcalls.yaml `ipc_recv_messages` / `ipc_try_recv_messages`. A `len` that holds no
+ * whole message is refused before the range is checked; an `out` range outside linear
+ * memory traps the module via m3ApiCheckMem. */
+m3ApiRawFunction(wasmos_ipc_recv_messages) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, endpoint) m3ApiGetArgMem(uint8_t*, out)
+        m3ApiGetArg(int32_t, len) if (ipc_guest_message_capacity(len) == 0u) {
+        m3ApiReturn(WASMOS_INVAL);
     }
-    if (rc != IPC_OK) {
-        m3ApiReturn(rc);
+    m3ApiCheckMem(out, (uint32_t)len);
+    m3ApiReturn(wasm_ipc_recv_into(endpoint, out, len, 1));
+}
+
+m3ApiRawFunction(wasmos_ipc_try_recv_messages) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, endpoint) m3ApiGetArgMem(uint8_t*, out)
+        m3ApiGetArg(int32_t, len) if (ipc_guest_message_capacity(len) == 0u) {
+        m3ApiReturn(WASMOS_INVAL);
     }
-    slot->valid = 1;
-    preempt_safepoint();
-    m3ApiReturn(1);
+    m3ApiCheckMem(out, (uint32_t)len);
+    m3ApiReturn(wasm_ipc_recv_into(endpoint, out, len, 0));
+}
+
+/* hostcalls.yaml `ipc_last_message`; an `out` outside linear memory traps the module
+ * via m3ApiCheckMem. */
+m3ApiRawFunction(wasmos_ipc_last_message) {
+    m3ApiReturnType(int32_t) m3ApiGetArgMem(uint8_t*, out)
+        m3ApiCheckMem(out, IPC_GUEST_MESSAGE_BYTES);
+    m3ApiReturn(wasm_ipc_last_message_into(out));
 }
 
 m3ApiRawFunction(wasmos_sys_select_create) {

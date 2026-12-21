@@ -152,6 +152,26 @@ typedef struct {
     uint32_t framebuffer_gop_pixel_format;
 } wasmos_framebuffer_info_t;
 
+/* One IPC message as ipc_recv_messages, ipc_try_recv_messages and
+ * ipc_last_message write it into linear memory: eight int32 words, 32 bytes
+ * (abi/hostcalls.yaml). `source` is the endpoint the sender declared as its
+ * reply address and is what a server answers on; `destination` is the endpoint
+ * the message was delivered to. The four args are opaque payload words whose
+ * meaning belongs to `type`; by convention arg2 carries a transfer-buffer id
+ * when one is involved. The order differs from ipc_last_field's field ids
+ * (0=type, 1=request_id, 2=arg0, 3=arg1, 4=source, 5=destination, 6=arg2,
+ * 7=arg3). */
+typedef struct {
+    int32_t type;
+    int32_t request_id;
+    int32_t arg0;
+    int32_t arg1;
+    int32_t arg2;
+    int32_t arg3;
+    int32_t source;
+    int32_t destination;
+} wasmos_ipc_message_t;
+
 /* GENERATED "wasmos"-module host-call import declarations (source of truth:
  * abi/hostcalls.yaml via scripts/gen_abi_hostcalls.py). Included by relative
  * path so the generated header (which lives outside src/, out of the

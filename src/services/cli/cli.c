@@ -908,7 +908,9 @@ static int cli_switch_tty(int32_t tty, int wait_resp, int32_t* out_error) {
 
 /* Register as the home tty's writer with the vt at g_vt_endpoint. Returns 0,
  * CLI_VT_PEER_GONE when the endpoint is dead (the send fails WASMOS_NOENT, how
- * a stale service binding is learned of), or -1 for any other failure. */
+ * a stale service binding is learned of), or -1 for any other failure.
+ * TODO(#673): a synchronous exchange (send, then poll the reply endpoint) whose
+ * other failures are a bare -1. */
 static int cli_register_vt_writer(void) {
     if (g_vt_endpoint < 0 || g_vt_client_endpoint < 0) {
         return -1;
@@ -931,7 +933,8 @@ static int cli_register_vt_writer(void) {
     }
 
     for (int tries = 0; tries < CLI_VT_RESP_RETRIES; ++tries) {
-        int32_t rc = wasmos_ipc_drain(g_vt_client_endpoint);
+        wasmos_ipc_message_t reply;
+        int32_t rc = wasmos_ipc_try_recv_message(g_vt_client_endpoint, &reply);
         if (rc < 0) {
             return -1;
         }
@@ -945,15 +948,13 @@ static int cli_register_vt_writer(void) {
             }
             continue;
         }
-        int32_t resp_type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t resp_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
+        int32_t resp_type = reply.type;
+        int32_t resp_req = reply.request_id;
         if (resp_req != req_id) {
             /* Consumed, so report it: this is an init-time poll that predates
              * the CLI's pump, and a reply eaten here is a reply its owner waits
              * for forever. */
-            wasmos_ipc_message_t dropped;
-            wasmos_ipc_message_read_last(&dropped);
-            wasmos_sys_ipc_report_discard("cli/vt-init", g_vt_client_endpoint, req_id, &dropped);
+            wasmos_sys_ipc_report_discard("cli/vt-init", g_vt_client_endpoint, req_id, &reply);
             continue;
         }
         if (resp_type != VT_IPC_RESP) {
@@ -964,6 +965,8 @@ static int cli_register_vt_writer(void) {
     return -1;
 }
 
+/* TODO(#673): a synchronous exchange with the vt (send, then poll the reply
+ * endpoint) whose failures are a bare -1. */
 static int cli_set_vt_mode(uint32_t mode) {
     if (g_vt_endpoint < 0 || g_vt_client_endpoint < 0) {
         return -1;
@@ -981,7 +984,8 @@ static int cli_set_vt_mode(uint32_t mode) {
     }
 
     for (int tries = 0; tries < CLI_VT_RESP_RETRIES; ++tries) {
-        int32_t rc = wasmos_ipc_drain(g_vt_client_endpoint);
+        wasmos_ipc_message_t reply;
+        int32_t rc = wasmos_ipc_try_recv_message(g_vt_client_endpoint, &reply);
         if (rc < 0) {
             return -1;
         }
@@ -995,15 +999,13 @@ static int cli_set_vt_mode(uint32_t mode) {
             }
             continue;
         }
-        int32_t resp_type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t resp_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
+        int32_t resp_type = reply.type;
+        int32_t resp_req = reply.request_id;
         if (resp_req != req_id) {
             /* Consumed, so report it: this is an init-time poll that predates
              * the CLI's pump, and a reply eaten here is a reply its owner waits
              * for forever. */
-            wasmos_ipc_message_t dropped;
-            wasmos_ipc_message_read_last(&dropped);
-            wasmos_sys_ipc_report_discard("cli/vt-init", g_vt_client_endpoint, req_id, &dropped);
+            wasmos_sys_ipc_report_discard("cli/vt-init", g_vt_client_endpoint, req_id, &reply);
             continue;
         }
         return (resp_type == VT_IPC_RESP) ? 0 : -1;
@@ -1459,6 +1461,9 @@ static int32_t cli_split_command(const char* line, char* list, uint32_t cap, con
     return 0;
 }
 
+/* TODO(#673): a synchronous exchange with the PM (send, then block on the reply
+ * endpoint) that packs the buffer id and path length into one argument and
+ * fails with a bare -1; the CLI serves nothing else while the PM answers. */
 static int cli_spawn_exec_path(const char* input, int32_t* out_pid) {
     char resolved[96];
     char list[CLI_ARG_LIST_MAX];
@@ -1513,21 +1518,23 @@ static int cli_spawn_exec_path(const char* input, int32_t* out_pid) {
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
     }
-    if (wasmos_ipc_select_one(g_reply_endpoint) < 0) {
+    wasmos_ipc_message_t reply;
+    if (wasmos_ipc_recv_message(g_reply_endpoint, &reply) < 0) {
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
     }
     (void)wasmos_xfer_buffer_release(bid);
-    if (wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID) != g_pending_req) {
+    if (reply.request_id != g_pending_req) {
         return -1;
     }
-    if (wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE) != PROC_IPC_RESP) {
+    if (reply.type != PROC_IPC_RESP) {
         return -1;
     }
-    *out_pid = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
+    *out_pid = reply.arg0;
     return (*out_pid > 0) ? 0 : -1;
 }
 
+/* TODO(#673): a synchronous exchange with the PM that fails with a bare -1. */
 static int cli_wait_for_pid_exit(int32_t pid, int32_t* out_exit_status) {
     if (pid <= 0 || !out_exit_status) {
         return -1;
@@ -1536,19 +1543,20 @@ static int cli_wait_for_pid_exit(int32_t pid, int32_t* out_exit_status) {
     if (cli_send_proc(PROC_IPC_WAIT, (uint32_t)pid, 0, 0, 0) != 0) {
         return -1;
     }
-    if (wasmos_ipc_select_one(g_reply_endpoint) < 0) {
+    wasmos_ipc_message_t reply;
+    if (wasmos_ipc_recv_message(g_reply_endpoint, &reply) < 0) {
         return -1;
     }
-    if (wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID) != g_pending_req) {
+    if (reply.request_id != g_pending_req) {
         return -1;
     }
-    if (wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE) != PROC_IPC_RESP) {
+    if (reply.type != PROC_IPC_RESP) {
         return -1;
     }
-    if (wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0) != pid) {
+    if (reply.arg0 != pid) {
         return -1;
     }
-    *out_exit_status = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
+    *out_exit_status = reply.arg1;
     return 0;
 }
 
@@ -2585,14 +2593,15 @@ static void cli_phase_read_step(void) {
 }
 
 static void cli_phase_wait_ipc_step(void) {
-    int32_t recv_rc = wasmos_ipc_select_one(g_reply_endpoint);
+    wasmos_ipc_message_t reply;
+    int32_t recv_rc = wasmos_ipc_recv_message(g_reply_endpoint, &reply);
     if (recv_rc < 0) {
         cli_release_pending_spawn_bid();
         cli_fail_and_stall("[cli] ipc recv failed\n");
     }
-    int32_t resp_type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-    int32_t resp_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-    int32_t resp_status = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
+    int32_t resp_type = reply.type;
+    int32_t resp_req = reply.request_id;
+    int32_t resp_status = reply.arg0;
     if (resp_req != g_pending_req) {
         cli_release_pending_spawn_bid();
         cli_fail_and_stall("[cli] ipc response mismatch\n");
@@ -2627,8 +2636,8 @@ static void cli_phase_wait_ipc_step(void) {
         /* A chunk of the listing: arg1 bytes in the buffer, and arg3 the
          * cursor of the next chunk, 0 once there is none. Entries are
          * collected and sorted when the listing is complete. */
-        const int32_t bytes = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        const int32_t next = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
+        const int32_t bytes = reply.arg1;
+        const int32_t next = reply.arg3;
         char chunk[64];
         int read_failed = bytes < 0 || bytes > g_ls_cap;
         for (int32_t off = 0; !read_failed && off < bytes;) {
@@ -2665,7 +2674,7 @@ static void cli_phase_wait_ipc_step(void) {
     if (resp_type == PROC_IPC_ERROR) {
         /* PM packs the real failure rc into arg1 — surface it instead of a
          * blanket "exec failed", so a failed spawn reports why. */
-        int32_t spawn_rc = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
+        int32_t spawn_rc = reply.arg1;
         const char* reason = 0;
         switch (spawn_rc) {
         case WASMOS_ERR_PROC_SPAWN_BAD_ENDPOINT:
@@ -2745,7 +2754,7 @@ static void cli_phase_wait_ipc_step(void) {
         cli_fail_and_stall("[cli] ipc response invalid\n");
     } else if (g_pending_kind == PENDING_EXEC && resp_type == PROC_IPC_RESP) {
         int32_t spawned_pid = resp_status;
-        int32_t spawn_flags = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
+        int32_t spawn_flags = reply.arg1;
 #if WASMOS_TRACE
         (void)printf("spawned pid %u\n", (unsigned)spawned_pid);
 #endif
@@ -2763,7 +2772,7 @@ static void cli_phase_wait_ipc_step(void) {
             cli_env_set("?", "-1", 0);
         }
     } else if (g_pending_kind == PENDING_WAIT && resp_type == PROC_IPC_RESP) {
-        int32_t exit_code = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
+        int32_t exit_code = reply.arg1;
         char ec_buf[12];
         snprintf(ec_buf, sizeof(ec_buf), "%d", (int)exit_code);
         cli_env_set("?", ec_buf, 0);
@@ -2778,7 +2787,7 @@ static void cli_phase_wait_ipc_step(void) {
          * physical one. An answer that cannot be read leaves the shell at the
          * root rather than claiming a directory fs-manager does not agree with. */
         static char physical[CLI_PATH_MAX];
-        int32_t cwd_len = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
+        int32_t cwd_len = reply.arg1;
         if (cwd_len > 0 && cwd_len < (int32_t)sizeof(physical) && g_pending_spawn_bid >= 0 &&
             wasmos_xfer_buffer_read(g_pending_spawn_bid, physical, cwd_len, 0) == 0) {
             physical[cwd_len] = '\0';

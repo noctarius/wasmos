@@ -1222,17 +1222,17 @@ static void fsmgr_release_drain(void) {
     if (g_release_endpoint < 0) {
         return;
     }
-    while (wasmos_ipc_drain(g_release_endpoint) > 0) {
-        int32_t type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t status = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
+    wasmos_ipc_message_t m;
+    while (wasmos_ipc_try_recv_message(g_release_endpoint, &m) > 0) {
+        int32_t type = m.type;
+        int32_t status = m.arg0;
         int busy = type == FS_IPC_ERROR && status == WASMOS_ERR_FS_BUSY;
-        if (!fsmgr_client_orphan_closed(
-                &g_clients, wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID), busy)) {
+        if (!fsmgr_client_orphan_closed(&g_clients, m.request_id, busy)) {
             continue;
         }
         if (type != FS_IPC_RESP && !busy) {
             printf("[fs-manager] backend endpoint %d refused an ended client's close: %s\n",
-                   (int)wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE),
+                   (int)m.source,
                    wasmos_strerror((wasmos_error_code_t)status));
         }
     }
@@ -2959,13 +2959,14 @@ static void fsmgr_pending_complete(fsmgr_pending_t* entry, int32_t type, int32_t
  * record claims belongs to a request already failed -- its backend left its
  * class first -- and is reported, never expected. */
 static void fsmgr_reply_drain(void) {
-    while (wasmos_ipc_drain(g_reply_endpoint) > 0) {
-        int32_t type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t id = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-        int32_t a0 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-        int32_t a1 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        int32_t a2 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
-        int32_t a3 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
+    wasmos_ipc_message_t m;
+    while (wasmos_ipc_try_recv_message(g_reply_endpoint, &m) > 0) {
+        int32_t type = m.type;
+        int32_t id = m.request_id;
+        int32_t a0 = m.arg0;
+        int32_t a1 = m.arg1;
+        int32_t a2 = m.arg2;
+        int32_t a3 = m.arg3;
         fsmgr_pending_t* entry;
 
         /* A backend ended. The kernel tells every endpoint it had sent to, and
@@ -3074,7 +3075,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
          * the drains wakes the wait at once. A close still to be resent, and a
          * mount or unmount deadline, bound the wait, since nothing would wake
          * it for either. */
-        if (wasmos_ipc_drain(g_fs_endpoint) <= 0) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_try_recv_message(g_fs_endpoint, &m) <= 0) {
             int32_t wait_ms = fsmgr_next_deadline_ms();
             if (release_retry && (wait_ms < 0 || wait_ms > FSMGR_RELEASE_RETRY_MS)) {
                 wait_ms = FSMGR_RELEASE_RETRY_MS;
@@ -3087,15 +3089,15 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             continue;
         }
 
-        int32_t type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t request_id = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-        int32_t source = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
+        int32_t type = m.type;
+        int32_t request_id = m.request_id;
+        int32_t source = m.source;
         int32_t source_owner = wasmos_ipc_endpoint_owner(source);
         int32_t client_key = source_owner;
-        int32_t arg0 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-        int32_t arg1f = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        int32_t arg2f = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
-        int32_t arg3f = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
+        int32_t arg0 = m.arg0;
+        int32_t arg1f = m.arg1;
+        int32_t arg2f = m.arg2;
+        int32_t arg3f = m.arg3;
 
         /* Answers to what fs-manager asked from this endpoint: the supervisor's
          * lookup, and a unit's SUBMIT or RETRACT. */

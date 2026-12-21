@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "wasmos/libsys.h"
+#include "stubs_ipc_message.h"
 
 static wasmos_ipc_message_t g_sent;
 static wasmos_ipc_message_t g_queued;
@@ -76,6 +77,11 @@ int32_t wasmos_ipc_last_field(int32_t field) {
     default:
         return 0;
     }
+}
+
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 /* The FS request future (ipc_future_wasm.c) yields before re-sending a request
  * fs-manager answered BUSY; nothing here runs concurrently, so it returns. */

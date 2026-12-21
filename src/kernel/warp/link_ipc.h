@@ -108,9 +108,23 @@ uint32_t warp_ipc_select_one(uint32_t endpoint, void* ctx_);
 /* Non-blocking counterpart of warp_ipc_select_one: dequeue at most one message.
  * Returns 1 when one was stored, 0 when the queue was empty, IPC_ERR_INVALID for a
  * negative handle, IPC_ERR_NOENT with no current process or slot, otherwise the
- * transport's code. Like select_one it also records the FS peer context for an FS
- * request type — the wasm3 counterpart does not. */
+ * transport's code. Both record the FS peer context for an FS request type. */
 uint32_t warp_ipc_drain(uint32_t endpoint, void* ctx_);
+/* The body of ipc_recv_messages (`block` set) and ipc_try_recv_messages, on a kernel
+ * pointer to the guest's array: dequeue up to len / IPC_GUEST_MESSAGE_BYTES messages
+ * from `endpoint` into `out` in the guest layout (ipc_guest_message.h), waiting only
+ * for the first and only with `block`. Each message passes through the last-message
+ * slot as warp_ipc_select_one / warp_ipc_drain leave it, so the slot ends holding the
+ * last one written. Returns the count written; 0 when `block` is clear and the queue
+ * was empty; IPC_ERR_INVALID for a negative handle; WASMOS_INVAL when `len` is not a
+ * positive multiple of IPC_GUEST_MESSAGE_BYTES; WASMOS_ERR_KERNEL_BAD_POINTER for a
+ * NULL `out`; otherwise warp_ipc_receive_one's code for the first message. A failure
+ * after the first message ends the batch with the count already written. */
+uint32_t warp_ipc_recv_into(uint32_t endpoint, uint8_t* out, int32_t len, int block);
+/* The body of ipc_last_message: write the last-message slot to `out` in the guest
+ * layout. Returns 0, IPC_ERR_NOENT before the caller's first receive, or
+ * WASMOS_ERR_KERNEL_BAD_POINTER for a NULL `out`. */
+uint32_t warp_ipc_last_message_into(uint8_t* out);
 /* Send a contentless notification to `endpoint`. Returns 0 (IPC_OK) on success,
  * IPC_ERR_INVALID for a negative handle, IPC_ERR_NOENT with no current process. */
 uint32_t warp_ipc_notify(uint32_t endpoint, void* ctx_);

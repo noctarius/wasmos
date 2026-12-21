@@ -523,7 +523,7 @@ const (
 	WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL int32 = -0x002A0002 // every intent slot of the event loop holds a pending request
 	WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID int32 = -0x002A0003 // the caller-chosen request id is already pending on the event loop
 	WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL int32 = -0x002A0004 // every typed-handler slot of the event loop holds another message type
-	WASMOS_ERR_LIBSYS_RECEIVE_FAILED int32 = -0x002A0005 // the blocking receive on the reply endpoint failed: ipc_select_one reports no cause
+	WASMOS_ERR_LIBSYS_RECEIVE_FAILED int32 = -0x002A0005 // deprecated, returned by nothing: the libsys receive helpers pass on the code ipc_recv_messages reports (#671)
 	WASMOS_ERR_LIBSYS_NO_REPLY int32 = -0x002A0006 // the awaited reply did not arrive within the caller's retry budget
 	WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY int32 = -0x002A0007 // the peer answered with a message type the helper does not accept, carrying no error code of its own
 	WASMOS_ERR_LIBSYS_NOT_REGISTERED int32 = -0x002A0008 // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
@@ -1565,7 +1565,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL:
 		return "every typed-handler slot of the event loop holds another message type"
 	case WASMOS_ERR_LIBSYS_RECEIVE_FAILED:
-		return "the blocking receive on the reply endpoint failed: ipc_select_one reports no cause"
+		return "deprecated, returned by nothing: the libsys receive helpers pass on the code ipc_recv_messages reports (#671)"
 	case WASMOS_ERR_LIBSYS_NO_REPLY:
 		return "the awaited reply did not arrive within the caller's retry budget"
 	case WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY:

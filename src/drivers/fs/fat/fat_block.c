@@ -212,16 +212,16 @@ static void fat_block_rebind(fat_block_t* blk, int32_t endpoint) {
     blk->hold_logged = 0u;
 }
 
-/* Act on the follow-endpoint message just received. SVC_IPC_CLASS_EVENT for
+/* Act on `m`, a message received on the follow endpoint. SVC_IPC_CLASS_EVENT for
  * `block`: arg0 the kind, arg1 the instance, arg2 the provider's endpoint. One
  * instance has one live provider, so an ADD naming another endpoint is a new
  * instance of the server, and what the layer holds is resent to it. Returns
  * the op of a transfer that could not be resent, or NULL. */
-static fat_op_ctx_t* fat_block_on_follow(fat_block_t* blk) {
-    int32_t type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-    int32_t kind = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-    uint32_t instance = (uint32_t)wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-    int32_t provider = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
+static fat_op_ctx_t* fat_block_on_follow(fat_block_t* blk, const wasmos_ipc_message_t* m) {
+    int32_t type = m->type;
+    int32_t kind = m->arg0;
+    uint32_t instance = (uint32_t)m->arg1;
+    int32_t provider = m->arg2;
     fat_op_ctx_t* failed = 0;
 
     if (type == SVC_IPC_SUBSCRIBE_CLASS_RESP || type == SVC_IPC_ERROR) {
@@ -269,8 +269,9 @@ static int32_t fat_block_server_ready(fat_block_t* blk) {
         (void)fat_block_server_gone(blk);
     }
     if (blk->block_endpoint < 0 && blk->follow_endpoint >= 0) {
-        while (wasmos_ipc_try_recv(blk->follow_endpoint) > 0) {
-            (void)fat_block_on_follow(blk);
+        wasmos_ipc_message_t m;
+        while (wasmos_ipc_try_recv_message(blk->follow_endpoint, &m) > 0) {
+            (void)fat_block_on_follow(blk, &m);
         }
     }
     if (blk->block_endpoint >= 0) {
@@ -326,10 +327,11 @@ fat_op_ctx_t* fat_block_event(fat_block_t* blk, int* out_ok) {
     if (out_ok) {
         *out_ok = 0;
     }
-    if (blk->follow_endpoint < 0 || wasmos_ipc_try_recv(blk->follow_endpoint) <= 0) {
+    wasmos_ipc_message_t m;
+    if (blk->follow_endpoint < 0 || wasmos_ipc_try_recv_message(blk->follow_endpoint, &m) <= 0) {
         return 0;
     }
-    return fat_block_on_follow(blk);
+    return fat_block_on_follow(blk, &m);
 }
 
 int fat_block_holding(const fat_block_t* blk) {
@@ -559,16 +561,17 @@ void fat_block_release(fat_block_t* blk, fat_op_ctx_t* ctx) {
 fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok) {
     fat_op_ctx_t* owner = blk->owner;
     int32_t rtype, rreq, rstatus;
+    wasmos_ipc_message_t reply;
 
     if (out_ok) {
         *out_ok = 0;
     }
-    if (wasmos_ipc_select_one(blk->reply_endpoint) < 0) {
+    if (wasmos_ipc_recv_message(blk->reply_endpoint, &reply) < 0) {
         return 0; /* spurious wake */
     }
-    rtype = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-    rreq = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-    rstatus = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
+    rtype = reply.type;
+    rreq = reply.request_id;
+    rstatus = reply.arg0;
 
     /* WASMOS_IPC_HANGUP: arg0 names the endpoint whose owner ended. Owed for a
      * server this layer has sent to, and for the one it last awaited. */
@@ -580,10 +583,7 @@ fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok) {
         /* Consumed and dropped.  On this path that is a block reply nobody will
          * ever see again, and the operation waiting for it stalls the whole FS
          * chain behind it -- so it is reported rather than silently returned. */
-        wasmos_ipc_message_t dropped;
-        wasmos_ipc_message_read_last(&dropped);
-        wasmos_sys_ipc_report_discard(
-            "fs-fat/block", blk->reply_endpoint, blk->cur_req_id, &dropped);
+        wasmos_sys_ipc_report_discard("fs-fat/block", blk->reply_endpoint, blk->cur_req_id, &reply);
         return 0; /* stale/unmatched reply */
     }
     blk->cur_req_id = 0;
@@ -591,7 +591,7 @@ fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok) {
     /* A direct read never touched the staged sector, so its outcome says nothing
      * about the cache either way — leave loaded_lba exactly as it was. */
     if (blk->direct_read) {
-        int32_t rsectors = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
+        int32_t rsectors = reply.arg1;
         uint8_t ok = (rtype == blk->wait_resp_type && rstatus == 0 && rsectors > 0) ? 1u : 0u;
         blk->direct_sectors = ok ? (uint32_t)rsectors : 0u;
         blk->direct_read = 0u;

@@ -33,6 +33,7 @@
 #include "stdlib.h"
 #include "string.h"
 #include "wasmos/api.h"
+#include "wasmos/ipc.h"
 #include "wasmos_driver_abi.h"
 
 /* This test's private message types, between two instances of this app. */
@@ -69,10 +70,6 @@ static int all_equal(const uint8_t* p, uint8_t byte, int32_t len) {
 
 static void say(const char* line) {
     putsn(line, (int32_t)strlen(line));
-}
-
-static int32_t field(int32_t f) {
-    return wasmos_ipc_last_field(f);
 }
 
 /* ---------------------------------------------------------------- peer */
@@ -174,19 +171,19 @@ static int run_peer(void) {
     }
     printf("[xfer-borrow] peer ep=%d\n", (int)ep);
     for (;;) {
-        if (wasmos_ipc_recv(ep) != 1) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_recv_message(ep, &m) != 1) {
             say("[xfer-borrow] peer receive failed\n");
             return 1;
         }
-        int32_t type = field(WASMOS_IPC_FIELD_TYPE);
-        int32_t source = field(WASMOS_IPC_FIELD_SOURCE);
-        int32_t scenario = field(WASMOS_IPC_FIELD_ARG0);
+        int32_t type = m.type;
+        int32_t source = m.source;
+        int32_t scenario = m.arg0;
         if (scenario < 1 || scenario > 4) {
             continue;
         }
         if (type == XB_MSG_MAP) {
-            peer_map(
-                ep, source, scenario, field(WASMOS_IPC_FIELD_ARG1), field(WASMOS_IPC_FIELD_ARG2));
+            peer_map(ep, source, scenario, m.arg1, m.arg2);
         } else if (type == XB_MSG_CHECK) {
             peer_check(ep, source, scenario);
         } else if (type == XB_MSG_EXITING) {
@@ -276,12 +273,13 @@ static int run_owner(int32_t peer_ep, int trap) {
         return 1;
     }
     for (;;) {
-        if (wasmos_ipc_recv(ep) != 1) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_recv_message(ep, &m) != 1) {
             say("[xfer-borrow] owner receive failed\n");
             return 1;
         }
-        int32_t type = field(WASMOS_IPC_FIELD_TYPE);
-        int32_t scenario = field(WASMOS_IPC_FIELD_ARG0);
+        int32_t type = m.type;
+        int32_t scenario = m.arg0;
         if (type == XB_MSG_MAPPED) {
             if (owner_on_mapped(ep, peer_ep, scenario)) {
                 return 0;

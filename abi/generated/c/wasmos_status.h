@@ -533,7 +533,7 @@ enum {
     WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 2), /* every intent slot of the event loop holds a pending request */
     WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 3), /* the caller-chosen request id is already pending on the event loop */
     WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 4), /* every typed-handler slot of the event loop holds another message type */
-    WASMOS_ERR_LIBSYS_RECEIVE_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 5), /* the blocking receive on the reply endpoint failed: ipc_select_one reports no cause */
+    WASMOS_ERR_LIBSYS_RECEIVE_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 5), /* deprecated, returned by nothing: the libsys receive helpers pass on the code ipc_recv_messages reports (#671) */
     WASMOS_ERR_LIBSYS_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 6), /* the awaited reply did not arrive within the caller's retry budget */
     WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 7), /* the peer answered with a message type the helper does not accept, carrying no error code of its own */
     WASMOS_ERR_LIBSYS_NOT_REGISTERED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 8), /* a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked */
@@ -1540,7 +1540,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL: return "every intent slot of the event loop holds a pending request";
     case WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID: return "the caller-chosen request id is already pending on the event loop";
     case WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL: return "every typed-handler slot of the event loop holds another message type";
-    case WASMOS_ERR_LIBSYS_RECEIVE_FAILED: return "the blocking receive on the reply endpoint failed: ipc_select_one reports no cause";
+    case WASMOS_ERR_LIBSYS_RECEIVE_FAILED: return "deprecated, returned by nothing: the libsys receive helpers pass on the code ipc_recv_messages reports (#671)";
     case WASMOS_ERR_LIBSYS_NO_REPLY: return "the awaited reply did not arrive within the caller's retry budget";
     case WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: return "the peer answered with a message type the helper does not accept, carrying no error code of its own";
     case WASMOS_ERR_LIBSYS_NOT_REGISTERED: return "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked";

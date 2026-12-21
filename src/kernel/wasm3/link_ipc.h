@@ -63,6 +63,18 @@ m3ApiRawFunction(wasmos_ipc_select_one);
 m3ApiRawFunction(wasmos_ipc_drain);
 m3ApiRawFunction(wasmos_ipc_notify);
 m3ApiRawFunction(wasmos_ipc_last_field);
+m3ApiRawFunction(wasmos_ipc_recv_messages);
+m3ApiRawFunction(wasmos_ipc_try_recv_messages);
+m3ApiRawFunction(wasmos_ipc_last_message);
+
+/* The bodies of ipc_recv_messages / ipc_try_recv_messages and ipc_last_message on a
+ * kernel pointer to the guest's memory, with the contract of WARP's warp_ipc_recv_into
+ * and warp_ipc_last_message_into (warp/link_ipc.h): up to len / IPC_GUEST_MESSAGE_BYTES
+ * messages in the guest layout, waiting only for the first and only with `block`;
+ * the count written, 0 when `block` is clear and the queue was empty, or a negative
+ * code. */
+int32_t wasm_ipc_recv_into(int32_t endpoint, uint8_t* out, int32_t len, int block);
+int32_t wasm_ipc_last_message_into(uint8_t* out);
 m3ApiRawFunction(wasmos_sys_select_create);
 m3ApiRawFunction(wasmos_sys_select_add);
 m3ApiRawFunction(wasmos_sys_select_wait);

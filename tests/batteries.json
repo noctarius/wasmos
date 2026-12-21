@@ -286,6 +286,7 @@
       "files": [
         "test_boot_diagnosis.py",
         "test_cli_echo_match.py",
+        "test_wasm_inspect.py",
         "test_buildgen_component_switch.py",
         "test_sdk_stage_inputs.py",
         "test_configure_cli.py",

@@ -172,6 +172,16 @@ def parse_wasmos_app(data):
     }
 
 
+def skip_limits(data: bytes, off: int) -> int:
+    """Skip a `limits` (core spec 5.3.5): flags, the minimum, and the maximum
+    when flag bit 0 is set. Returns the offset after it."""
+    flags, off = read_varuint32(data, off)
+    _, off = read_varuint32(data, off)
+    if flags & 1:
+        _, off = read_varuint32(data, off)
+    return off
+
+
 def parse_wasm(data):
     if len(data) < 8:
         raise ReadError("file too small for wasm header")
@@ -216,14 +226,13 @@ def parse_wasm(data):
                     kind_name = "func"
                     func_imports.append((mod, name))
                 elif kind == 1:
-                    _, p = read_varuint32(payload, p)
-                    _, p = read_varuint32(payload, p)
+                    # tabletype = reftype limits (core spec 5.3.6).
+                    p += 1
+                    p = skip_limits(payload, p)
                     kind_name = "table"
                 elif kind == 2:
-                    _, p = read_varuint32(payload, p)
-                    limits_flag, p = read_varuint32(payload, p)
-                    if limits_flag & 1:
-                        _, p = read_varuint32(payload, p)
+                    # memtype = limits (core spec 5.3.7).
+                    p = skip_limits(payload, p)
                     kind_name = "memory"
                 elif kind == 3:
                     _, p = read_varuint32(payload, p)

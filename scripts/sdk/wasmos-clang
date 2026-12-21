@@ -321,8 +321,8 @@ fi
 # position-independent libm.a (lib/pic, which also holds the
 # position-independent crt1.o, libtinycbor.a, libnanosvg.a, libtinyvg.a and
 # libmonocypher.a); -l<name> takes a further system library, such as -lui for
-# libui.wlp, or one of those archives. Its default-visibility symbols
-# are exported, so a library calls back into it and it interposes on a
+# libui.wlp, or one of those archives. The module's default-visibility
+# symbols are exported, so a library calls back into it and it interposes on a
 # library's definitions (docs/architecture/41-dynamic-libraries.md, Symbol
 # Resolution). The module keeps its dylink.0 section: only debug information is
 # stripped.

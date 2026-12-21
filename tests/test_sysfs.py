@@ -402,8 +402,24 @@ class SysfsTest(unittest.TestCase):
         self.assertRegex(self._value(f"{proc}/runtime"), rb"^[A-Z0-9]+$")
         self.assertRegex(self._value(f"{proc}/memory"), rb"^[1-9][0-9]*$")
         self.assertIn(fs_ep, self._value(f"{proc}/ipc").split())
+        not_found = r"\[fs-sysfs\] lookup for context \d+ failed: fs\.NOT_FOUND"
+        quiet = self._syslog_count(not_found)
         for bad in ("4294967295", "0" + fs_pid.decode(), "x"):
             self.assertIn(b"failed", self._run(f"cat /sys/proc/{bad}/name"))
+        self.assertIn(b"failed", self._run("cat /sys/services/nosuch/pid"))
+        # A name a listed directory does not hold is an answer, not an owner
+        # failure: the kernel log stays quiet. The probe's NODE_GONE render,
+        # logged after those lookups, shows the log has caught up.
+        gone = self._syslog_count(
+            r"\[fs-sysfs\] render for context \d+ failed: sysfs\.NODE_GONE"
+        )
+        self.assertIn(b"failed", self._run("cat /sys/test/gone"))
+        self._syslog_wait(
+            r"\[fs-sysfs\] render for context \d+ failed: sysfs\.NODE_GONE", gone + 1
+        )
+        self.assertEqual(
+            self._syslog_count(not_found), quiet, "a plain not-found was logged"
+        )
 
         # The probe test_8 started registered sysfs.test. The name table keeps
         # a name after its owner dies; services/ lists only live owners.

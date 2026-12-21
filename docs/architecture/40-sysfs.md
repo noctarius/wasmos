@@ -313,6 +313,10 @@ the listing is complete), and READDIR of
 `proc/` with many processes pages through the owner rather than rendering
 everything at once.
 
+sysfs names each failed render, list or lookup in the kernel log with the
+owner's context, except a lookup the owner answered NOT_FOUND: that is a path
+that does not exist, which a reader meets at every mistyped name.
+
 A render has a deadline of 5 s. An owner that does not answer in time fails the OPEN
 with an owner-timeout code; an owner whose endpoint hangs up fails it at once.
 Neither is retried.

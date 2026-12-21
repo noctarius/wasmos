@@ -363,11 +363,17 @@ fn updatePollTimeout() void {
 /// End job `i` with `code` to its FS requester, releasing everything it held.
 /// The failure is logged with the owner's context: a reader that sees only
 /// "fs failed" learns from the kernel log which owner did not answer and why.
+/// A LOOKUP's NOT_FOUND is the one answer not logged.
 fn failJob(i: usize, code: i32) void {
-    var line = driver.Line{};
-    _ = line.str("[fs-sysfs] ").str(@tagName(g_jobs.items[i].op)).str(" for context ");
-    _ = line.dec(@intCast(g_jobs.items[i].owner_ctx)).str(" failed: ").str(status.errorCodeName(code));
-    line.end();
+    // A LOOKUP answered NOT_FOUND names a path that does not exist, which a
+    // reader browsing a listed directory meets at every typo: an answer, not
+    // an owner failure, so it is not logged.
+    if (g_jobs.items[i].op != .lookup or code != status.WASMOS_ERR_FS_NOT_FOUND) {
+        var line = driver.Line{};
+        _ = line.str("[fs-sysfs] ").str(@tagName(g_jobs.items[i].op)).str(" for context ");
+        _ = line.dec(@intCast(g_jobs.items[i].owner_ctx)).str(" failed: ").str(status.errorCodeName(code));
+        line.end();
+    }
     var job = g_jobs.orderedRemove(i);
     driver.bufferRelease(job.bid);
     failMsg(&job.fs.msg, code);

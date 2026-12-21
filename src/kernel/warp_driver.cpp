@@ -491,7 +491,10 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
          * (process_manager_spawn.c, wasmos_app_call_entry's caller), so a module
          * without its entry export is reported as having trapped. The return is
          * kernel-internal; distinguishing them needs a reason in
-         * wasmos_app_call_entry's result, on both runtimes (wasm_driver.c). */
+         * wasmos_app_call_entry's result, on both runtimes (wasm_driver.c).
+         * The same bare -1 is the failure of wasm_driver_endpoint,
+         * wasm_driver_call_entry, wasm_driver_call and
+         * wasm_driver_call_unlocked in this file. */
         return -1;
     }
 

@@ -149,14 +149,24 @@ class DylinkProbeWarpTest(_DylinkSession):
 )
 class DylinkProbeAotTest(_DylinkSession):
     def test_link_set_members_run_from_their_aot_binaries(self):
-        # A fixed-layout main module and its library, and a position-
-        # independent main module with the C library: every member from its
-        # package's AOT binary, with the link set's values bound at load.
+        # A fixed-layout main module and its library, and position-
+        # independent main modules with the system libraries: every member
+        # from its package's AOT binary, with the link set's values bound at
+        # load.
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE, MEMORY_LINE])
         self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
+        self._cmd_expect("libui_pie", [LIBUI_LINE])
         log = self.session.syslog_tail(1 << 20)
-        for member in ("dylink-probe", "libdlprobe.wlp", "libc-pie", "libc.wlp"):
+        for member in (
+            "dylink-probe",
+            "libdlprobe.wlp",
+            "libc-pie",
+            "libc.wlp",
+            "libsys.wlp",
+            "libui-pie",
+            "libui.wlp",
+        ):
             self.assertIn(
                 AOT_MEMBER.format(member),
                 log,

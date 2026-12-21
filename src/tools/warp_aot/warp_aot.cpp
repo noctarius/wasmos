@@ -277,12 +277,18 @@ int main(int argc, char* argv[]) {
     vb::WasmModule mod(UINT64_MAX, logger, false, nullptr, 10U);
 
     vb::Span<uint8_t const> bc(wasm.data(), wasm.size());
+    /* The kernel's dylink.0 reader decides membership and the import list, as
+     * in wasm_driver_start: a module it does not accept is loaded as a single
+     * module there, so it is an error here only with --link-set-member. */
     dylink_module_t module;
     if (dylink_module_parse(wasm.data(), static_cast<uint32_t>(wasm.size()), &module) != 0) {
-        fprintf(stderr, "warp_aot: %s: malformed module\n", in_path);
-        return 1;
+        if (member) {
+            fprintf(stderr, "warp_aot: %s: malformed link-set member\n", in_path);
+            return 1;
+        }
+    } else {
+        member = member || module.has_dylink;
     }
-    member = member || module.has_dylink;
     std::vector<vb::NativeSymbol> member_syms;
     std::vector<std::string> member_names;
     if (member && !member_symbols(module, member_syms, member_names)) {

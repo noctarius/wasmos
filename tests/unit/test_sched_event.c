@@ -188,14 +188,20 @@ static void reset(void) {
         list_head_init(&g_pool[i].sched_node);
     }
     g_pool_used = 0;
-    g_now = 100;
     g_current_tid = 0;
     g_thread_get_null = 0;
+    g_arm_hook = NULL;
+    /* The kernel's deadline hint (sched_event.c) is file-scope state a case can leave
+     * below every deadline: harmless to the kernel, but V8 counts the scan it costs.
+     * One scan of the zeroed pool, at a clock past any hint, republishes "nothing
+     * armed". */
+    g_now = UINT64_MAX;
+    sched_timeout_check();
+    g_now = 100;
     g_table_at_calls = 0;
     g_wake_calls = 0;
     g_last_woken = NULL;
     g_yield_calls = 0;
-    g_arm_hook = NULL;
     g_arm_at_index = 0;
     g_block_hook = NULL;
     g_yield_advance = 0;
@@ -817,6 +823,23 @@ static void test_sleep_without_a_current_thread_returns(void) {
     CHECK(g_yield_calls == 0 && g_now == 100, "no thread, no park, no wait");
 }
 
+/* Regression: #680 -- the deadline hint is kernel state that outlives a case. A case
+ * that leaves it below its own deadlines (a sleep returns once the clock passes the
+ * deadline, with no scan after it to republish) made V8 scan when it ran next. reset()
+ * clears it, so a case starts from "nothing armed". */
+static void test_reset_leaves_no_hint_behind(void) {
+    reset();
+    sched_event_t ev;
+    sched_event_init(&ev, SCHED_EVENT_TYPE_IPC);
+    thread_t* t = mk();
+    block_on(&ev, t, 10); /* deadline 110: the hint drops to it */
+
+    reset();
+    g_now = 150;
+    sched_timeout_check();
+    CHECK(g_table_at_calls == 0, "after reset nothing is armed, so nothing is scanned");
+}
+
 /* -------------------------------------------------------------------- main */
 
 int main(void) {
@@ -854,6 +877,7 @@ int main(void) {
         {"V22 sleep(0) yields", test_sleep_zero_yields},
         {"V23 a sleep without a current thread returns",
          test_sleep_without_a_current_thread_returns},
+        {"V24 reset leaves no deadline hint behind", test_reset_leaves_no_hint_behind},
     };
 
     /* Randomized order: a case that leaks state must not be able to make its

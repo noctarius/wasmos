@@ -11,6 +11,17 @@ native = false
 stack_pages = 16
 heap_pages = 16
 
+# Link-time memory in bytes (docs/toolchain.md). The unit table is an idtable on
+# the libc heap, which grows linear memory with memory.grow up to max_memory, and
+# each unit is about 1 KiB (sv_unit_t); the table grows in chunks of
+# SV_TABLE_CHUNK units. At the toolchain default of one page, min == max, and the
+# heap left beside the data held about fifty units before a submission was
+# refused WASMOS_ERR_SUPERVISOR_NO_SPACE. Two pages hold the boot set without a
+# grow; the maximum bounds the table at about a thousand units.
+[link]
+initial_memory = 131072
+max_memory = 1048576
+
 # Spawned by kernel init right after the process manager, before anything it
 # could supervise; it reaches the process manager through spawn-info alone.
 [deps]
@@ -26,4 +37,10 @@ flags = 0
 # spawn.grant itself.
 [[capabilities]]
 name = "spawn.grant"
+flags = 0
+
+# sysfs.register: /sys/units is the supervisor's (docs/architecture/40-sysfs.md,
+# "Entitlement"; sysfs's table gives it to the service name "supervisor").
+[[capabilities]]
+name = "sysfs.register"
 flags = 0

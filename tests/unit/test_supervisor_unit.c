@@ -19,7 +19,9 @@
  * stopped ends the system; retraction frees a unit without a failure. An
  * operator stop ends a unit without a restart and without counting it, and
  * degrades its children; a start brings back a stopped or failed unit with a
- * clear intensity window, and its degraded children with it.
+ * clear intensity window, and its degraded children with it. A unit's
+ * directory under /sys/units is its name made one path component, and its
+ * files read its state, policy, instance and last end.
  *
  * supervisor_unit.c is linked with the shared idtable and list (src/shared)
  * over the host heap; time is passed in explicitly.
@@ -1381,6 +1383,71 @@ static void test_stop_and_start_require_svc_control(void) {
           "svc.control stops and starts");
 }
 
+/* A unit name holding a path becomes one path component; '%' is escaped too,
+ * so two distinct names never share a directory. */
+static void test_a_unit_name_becomes_one_path_component(void) {
+    char out[SV_SYSFS_NAME_MAX];
+    CHECK(sv_unit_sysfs_name("fs_sysfs@/sys", out, sizeof(out)) == 15 &&
+              strcmp(out, "fs_sysfs@%2Fsys") == 0,
+          "'/' is written %2F");
+    CHECK(sv_unit_sysfs_name("a@%2Fb", out, sizeof(out)) == 8 && strcmp(out, "a@%252Fb") == 0,
+          "'%' is written %25, so it cannot alias an escaped '/'");
+    CHECK(sv_unit_sysfs_name("device-manager", out, sizeof(out)) == 14 &&
+              strcmp(out, "device-manager") == 0,
+          "a name without '/' or '%' is itself");
+}
+
+/* The longest name of nothing but slashes still fits SV_SYSFS_NAME_MAX; a
+ * buffer one byte short is refused with nothing written. */
+static void test_the_longest_escaped_name_fits(void) {
+    char name[SV_UNIT_NAME_MAX];
+    char out[SV_SYSFS_NAME_MAX];
+    memset(name, '/', sizeof(name) - 1u);
+    name[sizeof(name) - 1u] = '\0';
+    CHECK(sv_unit_sysfs_name(name, out, sizeof(out)) == (int32_t)(SV_SYSFS_NAME_MAX - 1u),
+          "every unit name fits");
+    CHECK(sv_unit_sysfs_name(name, out, sizeof(out) - 1u) == WASMOS_ERR_SYSFS_BAD_REQUEST &&
+              out[0] == '\0',
+          "a short buffer is refused, not filled with a cut name");
+}
+
+/* Each file reads one line of the unit's own fields; exit reads "none" until
+ * an instance has ended, then the reason and status of the last end. */
+static void test_a_unit_renders_its_state_policy_pid_and_exit(void) {
+    char out[64];
+    sv_unit_t u = parse_ok("probe /boot/apps/probe.wap restart=always", 0);
+    CHECK(sv_unit_render(&u, SV_SYSFS_STATE, out, sizeof(out)) == 10 &&
+              strcmp(out, "spawn-due\n") == 0,
+          "state");
+    CHECK(sv_unit_render(&u, SV_SYSFS_RESTART, out, sizeof(out)) == 7 &&
+              strcmp(out, "always\n") == 0,
+          "restart");
+    CHECK(sv_unit_render(&u, SV_SYSFS_PID, out, sizeof(out)) == 2 && strcmp(out, "0\n") == 0,
+          "pid before a spawn");
+    CHECK(sv_unit_render(&u, SV_SYSFS_EXIT, out, sizeof(out)) == 5 && strcmp(out, "none\n") == 0,
+          "exit before an end");
+    start(&u, 7, 0);
+    CHECK(sv_unit_render(&u, SV_SYSFS_PID, out, sizeof(out)) == 2 && strcmp(out, "7\n") == 0,
+          "pid of the running instance");
+    (void)sv_unit_exited(&u, &k_timing, 3, PROC_EXIT_REASON_TRAPPED, 100);
+    CHECK(sv_unit_render(&u, SV_SYSFS_EXIT, out, sizeof(out)) == 10 &&
+              strcmp(out, "trapped 3\n") == 0,
+          "exit of the last end");
+}
+
+static void test_a_unit_value_that_does_not_fit_is_refused(void) {
+    char out[4];
+    sv_unit_t u = parse_ok("probe /boot/apps/probe.wap", 0);
+    CHECK(sv_unit_render(&u, SV_SYSFS_STATE, out, sizeof(out)) == WASMOS_ERR_SYSFS_BAD_REQUEST,
+          "a cut value is refused");
+    CHECK(sv_unit_render(&u, 0u, out, sizeof(out)) == WASMOS_ERR_SYSFS_NODE_GONE &&
+              sv_unit_render(&u, SV_SYSFS_ATTR_COUNT + 1u, out, sizeof(out)) ==
+                  WASMOS_ERR_SYSFS_NODE_GONE,
+          "an unknown attribute is gone");
+    CHECK(strcmp(sv_sysfs_attr_name(SV_SYSFS_EXIT), "exit") == 0 && sv_sysfs_attr_name(0u) == 0,
+          "file names");
+}
+
 int main(void) {
     test_a_spec_parses_into_its_policy();
     test_a_bare_spec_takes_the_defaults();
@@ -1455,6 +1522,10 @@ int main(void) {
     test_a_started_parent_brings_back_its_degraded_children();
     test_a_stopped_unit_can_be_retracted();
     test_stop_and_start_require_svc_control();
+    test_a_unit_name_becomes_one_path_component();
+    test_the_longest_escaped_name_fits();
+    test_a_unit_renders_its_state_policy_pid_and_exit();
+    test_a_unit_value_that_does_not_fit_is_refused();
     if (g_failures != 0) {
         printf("test_supervisor_unit: %d failure(s)\n", g_failures);
         return 1;

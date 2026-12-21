@@ -20,7 +20,11 @@ check from the shell what a reader sees:
   amount of an endless stream); a restarted sysfs serves them again,
 - device-manager registers /sys/devices from its records -- PCI functions,
   ACPI devices, block devices, volumes -- and renders each value from the
-  record; it does so again for the sysfs restarted above.
+  record; it does so again for the sysfs restarted above,
+- fs-manager registers /sys/mounts and the supervisor /sys/units from their
+  tables, again for the restarted sysfs; a mount and its unit appear when
+  mounted and go when unmounted, and a read of /sys/mounts, which fs-manager
+  routes to sysfs, is rendered by fs-manager while it is pending.
 
 One session serves every case, in the order of their names: the later ones
 build on what the earlier ones registered and removed.
@@ -45,6 +49,10 @@ PROMPT = b"wamos> "
 PROBE = "/boot/apps/sysfs_probe.wap"
 UNIT = "sysfs-probe"
 SYSFS_UNIT = "fs_sysfs@/sys"
+# A unit's directory under /sys/units: its name with '/' written %2F.
+SYSFS_UNIT_DIR = "fs_sysfs@%2Fsys"
+MNT = "/sysfsmnt"
+MNT_UNIT_DIR = "fs_tmpfs@%2Fsysfsmnt"
 HELLO = b"hello from sysfs-probe"
 # WASMOS_ERR_FS_READ_ONLY as wasmos_strerror decodes it (abi/errors.yaml).
 READ_ONLY_TEXT = b"the volume is mounted read-only"
@@ -98,6 +106,33 @@ class SysfsTest(unittest.TestCase):
         self._run("cd /")
         return out
 
+    def _names(self, path: str) -> list:
+        """The entries `ls` lists in `path`, without a directory's trailing
+        slash or the kernel log lines that share the console."""
+        return [
+            tok.rstrip(b"/")
+            for ln in self._ls(path).split(b"\n")
+            if not ln.startswith(b"[")
+            for tok in ln.split()
+        ]
+
+    def _mounts(self) -> dict:
+        """/sys/mounts as {path: mount number}."""
+        found = {}
+        for n in self._names("/sys/mounts"):
+            if n.isdigit():
+                found[self._value(f"/sys/mounts/{n.decode()}/path")] = n.decode()
+        return found
+
+    def _until(self, what: str, check, timeout_s: float = 15) -> None:
+        """Re-run `check` until it is true: a registration or an unregister
+        reaches sysfs after the request that caused it has been answered."""
+        deadline = time.time() + timeout_s
+        while not check():
+            if time.time() >= deadline:
+                self.fail(f"never: {what}")
+            time.sleep(0.5)
+
     def _syslog_wait(self, pattern: str, count: int = 1, timeout_s: float = 30) -> str:
         """The kernel log once `pattern` (a regex) matches `count` times."""
         deadline = time.time() + timeout_s
@@ -144,7 +179,6 @@ class SysfsTest(unittest.TestCase):
         listing = self._ls("/sys/test")
         for name in (b"hello", b"renders", b"gone", b"slow", b"drop", b"items"):
             self.assertIn(name, listing, f"ls /sys/test\n{listing!r}")
-        self.assertNotIn(b"units", self._ls("/sys"))
         self.assertIn(HELLO, self._run("cat /sys/test/hello"))
         first = int(self._value("/sys/test/renders"))
         second = int(self._value("/sys/test/renders"))
@@ -242,6 +276,74 @@ class SysfsTest(unittest.TestCase):
         path = f"/sys/devices/block/{blocks[0].decode()}"
         self.assertRegex(self._value(f"{path}/size"), rb"^[1-9][0-9]*$", path)
         self.assertRegex(self._value(f"{path}/block_size"), rb"^[1-9][0-9]*$", path)
+
+    def test_9c_fs_manager_and_the_supervisor_register_their_tables(self):
+        """/sys/mounts and /sys/units, registered again for the sysfs test_8
+        restarted: sysfs's own mount and unit agree on its pid, and the unit
+        reads the kill test_8 ended its first instance with. A mount and its
+        unit appear when mounted and go when unmounted, and a mount made again at
+        the same path gets a new number."""
+        self._until(
+            "mounts and units under /sys",
+            lambda: {b"mounts", b"units"} <= set(self._names("/sys")),
+        )
+
+        mounts = self._mounts()
+        self.assertIn(b"/", mounts, f"mounts {mounts!r}")
+        self.assertIn(b"/sys", mounts, f"mounts {mounts!r}")
+        sys_mount = f"/sys/mounts/{mounts[b'/sys']}"
+        self.assertEqual(self._value(f"{sys_mount}/type"), b"fs-sysfs")
+        self.assertEqual(self._value(f"{sys_mount}/source"), b"")
+        backend_pid = self._value(f"{sys_mount}/backend_pid")
+        self.assertRegex(backend_pid, rb"^[1-9][0-9]*$", sys_mount)
+
+        units = self._names("/sys/units")
+        for name in (b"fs-manager", b"device-manager", SYSFS_UNIT_DIR.encode()):
+            self.assertIn(name, units, f"ls /sys/units\n{units!r}")
+        dm = "/sys/units/device-manager"
+        self.assertIn(self._value(f"{dm}/state"), (b"running", b"stable"))
+        self.assertEqual(self._value(f"{dm}/restart"), b"on-failure")
+        self.assertRegex(self._value(f"{dm}/pid"), rb"^[1-9][0-9]*$", dm)
+        self.assertEqual(self._value(f"{dm}/exit"), b"none")
+        sysfs_unit = f"/sys/units/{SYSFS_UNIT_DIR}"
+        self.assertEqual(self._value(f"{sysfs_unit}/pid"), backend_pid)
+        self.assertRegex(
+            self._value(f"{sysfs_unit}/exit"), rb"^killed -?[0-9]+$", sysfs_unit
+        )
+
+        out = self._run(f"mount -t tmpfs {MNT}", timeout_s=40)
+        self.assertIn(b"mount: mounted", out, out)
+        self._until(f"{MNT} under /sys/mounts", lambda: MNT.encode() in self._mounts())
+        number = self._mounts()[MNT.encode()]
+        self.assertEqual(self._value(f"/sys/mounts/{number}/type"), b"fs-tmpfs")
+        self._until(
+            f"{MNT_UNIT_DIR} under /sys/units",
+            lambda: MNT_UNIT_DIR.encode() in self._names("/sys/units"),
+        )
+        out = self._run(f"umount {MNT}", timeout_s=40)
+        self.assertIn(f"umount: {MNT} unmounted".encode(), out, out)
+        self._until(
+            f"mount {number} gone from /sys/mounts",
+            lambda: number.encode() not in self._names("/sys/mounts"),
+        )
+        self.assertIn(b"failed", self._run(f"cat /sys/mounts/{number}/path"))
+        self._until(
+            f"{MNT_UNIT_DIR} gone from /sys/units",
+            lambda: MNT_UNIT_DIR.encode() not in self._names("/sys/units"),
+        )
+
+        # The same path mounted again is a new mount with a new number: a
+        # number is never given twice, so a token of the old mount names
+        # nothing.
+        out = self._run(f"mount -t tmpfs {MNT}", timeout_s=40)
+        self.assertIn(b"mount: mounted", out, out)
+        self._until(
+            f"{MNT} under /sys/mounts again", lambda: MNT.encode() in self._mounts()
+        )
+        again = self._mounts()[MNT.encode()]
+        self.assertNotEqual(again, number, "a mount number was given twice")
+        out = self._run(f"umount {MNT}", timeout_s=40)
+        self.assertIn(f"umount: {MNT} unmounted".encode(), out, out)
 
 
 if __name__ == "__main__":

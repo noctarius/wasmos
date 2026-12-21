@@ -14,5 +14,6 @@ def build(b):
             b.src("fs_manager_clients.c"),
             b.src("fs_manager_pending.c"),
             b.src("fs_manager_units.c"),
+            b.src("fs_manager_sysfs.c"),
         ],
     )

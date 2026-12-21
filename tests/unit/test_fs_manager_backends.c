@@ -1,6 +1,7 @@
 /* test_fs_manager_backends.c — backend-table decisions for the FS manager
- * (fs_manager_backends.h): what the filesystem serving a mount is called, and
- * which backend serves paths that name no mount.
+ * (fs_manager_backends.h): what the filesystem serving a mount is called,
+ * which backend serves paths that name no mount, and what a mount's files
+ * under /sys/mounts read.
  *
  * src/services/fs_manager/fs_manager_backends.c is the only source linked in:
  * both decisions are pure functions of the registration table, so the table is
@@ -224,6 +225,50 @@ static void test_degenerate_out_capacity_is_refused(void) {
     assert(fsmgr_mount_path_from_reported("/", out, 0) == 0);
 }
 
+/* /sys/mounts/<n>: each attribute is one newline-terminated line rendered from
+ * the backend record (docs/architecture/40-sysfs.md, "Values"). */
+static void test_a_mount_renders_each_attribute_from_its_record(void) {
+    char out[64];
+    fs_backend_t wfs = make_backend(1, FSMGR_BACKEND_BLOCK, FS_TYPE_WFS, "/wfs");
+    snprintf(wfs.source_id, sizeof(wfs.source_id), "%s", "block:vblk0p2");
+    wfs.pid = 42;
+    assert(fsmgr_backend_render(&wfs, FSMGR_SYSFS_PATH, out, sizeof(out)) == 5);
+    assert(strcmp(out, "/wfs\n") == 0);
+    assert(fsmgr_backend_render(&wfs, FSMGR_SYSFS_TYPE, out, sizeof(out)) == 7);
+    assert(strcmp(out, "fs-wfs\n") == 0);
+    assert(fsmgr_backend_render(&wfs, FSMGR_SYSFS_SOURCE, out, sizeof(out)) == 14);
+    assert(strcmp(out, "block:vblk0p2\n") == 0);
+    assert(fsmgr_backend_render(&wfs, FSMGR_SYSFS_BACKEND_PID, out, sizeof(out)) == 3);
+    assert(strcmp(out, "42\n") == 0);
+}
+
+/* A filesystem with no device reads an empty line, not a placeholder. */
+static void test_a_mount_without_a_device_renders_an_empty_source(void) {
+    char out[16];
+    fs_backend_t tmp = make_backend(0, FSMGR_BACKEND_PSEUDO, FS_TYPE_TMPFS, "/tmp");
+    assert(fsmgr_backend_render(&tmp, FSMGR_SYSFS_SOURCE, out, sizeof(out)) == 1);
+    assert(strcmp(out, "\n") == 0);
+}
+
+/* A value that does not fit is refused, never cut; an attribute the table
+ * does not name is a node that is gone. */
+static void test_a_mount_value_that_does_not_fit_is_refused(void) {
+    char out[5];
+    fs_backend_t boot = make_backend(0, FSMGR_BACKEND_BLOCK, FS_TYPE_FAT, "/boot");
+    assert(fsmgr_backend_render(&boot, FSMGR_SYSFS_PATH, out, sizeof(out)) ==
+           WASMOS_ERR_SYSFS_BAD_REQUEST);
+    assert(fsmgr_backend_render(&boot, 0u, out, sizeof(out)) == WASMOS_ERR_SYSFS_NODE_GONE);
+    assert(fsmgr_backend_render(&boot, FSMGR_SYSFS_ATTR_COUNT + 1u, out, sizeof(out)) ==
+           WASMOS_ERR_SYSFS_NODE_GONE);
+}
+
+static void test_each_mount_attribute_has_a_file_name(void) {
+    assert(strcmp(fsmgr_sysfs_attr_name(FSMGR_SYSFS_PATH), "path") == 0);
+    assert(strcmp(fsmgr_sysfs_attr_name(FSMGR_SYSFS_BACKEND_PID), "backend_pid") == 0);
+    assert(fsmgr_sysfs_attr_name(0u) == 0);
+    assert(fsmgr_sysfs_attr_name(FSMGR_SYSFS_ATTR_COUNT + 1u) == 0);
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -247,6 +292,10 @@ int main(void) {
         WASMOS_TEST_CASE(test_interior_slash_runs_are_collapsed),
         WASMOS_TEST_CASE(test_a_refusal_always_leaves_out_empty),
         WASMOS_TEST_CASE(test_degenerate_out_capacity_is_refused),
+        WASMOS_TEST_CASE(test_a_mount_renders_each_attribute_from_its_record),
+        WASMOS_TEST_CASE(test_a_mount_without_a_device_renders_an_empty_source),
+        WASMOS_TEST_CASE(test_a_mount_value_that_does_not_fit_is_refused),
+        WASMOS_TEST_CASE(test_each_mount_attribute_has_a_file_name),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_fs_manager_backends: ok\n");

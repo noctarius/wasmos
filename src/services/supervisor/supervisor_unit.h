@@ -402,5 +402,34 @@ int32_t sv_authorize(uint32_t type, uint32_t sender, uint32_t caps_len);
 
 const char* sv_state_name(sv_state_t state);
 const char* sv_reason_name(uint32_t reason);
+/* A restart policy as a spec spells it: "never", "on-failure", "always". */
+const char* sv_restart_name(sv_restart_t restart);
+
+/* /sys/units (docs/architecture/40-sysfs.md, "Layout"): one directory per held
+ * unit, named by the unit's name, holding one value per attribute. */
+typedef enum {
+    SV_SYSFS_STATE = 1, /* sv_state_name */
+    SV_SYSFS_RESTART,   /* sv_restart_name */
+    SV_SYSFS_PID,       /* the running instance's pid; 0 when none */
+    SV_SYSFS_EXIT,      /* "<reason> <status>" of the last end; "none" before one */
+    SV_SYSFS_ATTR_COUNT = SV_SYSFS_EXIT,
+} sv_sysfs_attr_t;
+
+/* The file name of attribute `attr`, or NULL outside 1..SV_SYSFS_ATTR_COUNT. */
+const char* sv_sysfs_attr_name(uint32_t attr);
+
+/* A unit's directory name: its name with '%' written "%25" and '/' "%2F", so a
+ * name holding a path ("fs_sysfs@/sys") is one path component
+ * ("fs_sysfs@%2Fsys") and distinct names stay distinct. SV_SYSFS_NAME_MAX
+ * holds every unit name. Returns the length, or WASMOS_ERR_SYSFS_BAD_REQUEST
+ * when `cap` is too small, with `out` empty. */
+#define SV_SYSFS_NAME_MAX (3u * (SV_UNIT_NAME_MAX - 1u) + 1u)
+int32_t sv_unit_sysfs_name(const char* name, char* out, uint32_t cap);
+
+/* Writes attribute `attr` of `unit` into `out` (`cap` bytes) as one
+ * newline-terminated line and returns its length. A value that does not fit
+ * is refused with WASMOS_ERR_SYSFS_BAD_REQUEST rather than cut; an unknown
+ * attribute is WASMOS_ERR_SYSFS_NODE_GONE. */
+int32_t sv_unit_render(const sv_unit_t* unit, uint32_t attr, char* out, uint32_t cap);
 
 #endif

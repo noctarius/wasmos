@@ -23,6 +23,7 @@ def build(b):
         [
             b.src("supervisor.c"),
             b.src("supervisor_unit.c"),
+            b.src("supervisor_sysfs.c"),
             *(shared / s for s in SHARED),
         ],
         flags=["-iquote", str(shared), "-iquote", str(b.root / "abi/generated/c")],

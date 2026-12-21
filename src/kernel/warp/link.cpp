@@ -3528,6 +3528,12 @@ static uint32_t warp_physmem_stats(uint32_t out_off, void* ctx_) {
 /* hostcalls.yaml `ipc_recv_messages` / `ipc_try_recv_messages`: resolve the guest's
  * message array of `len` bytes at `out_off`, then receive into it (warp_ipc_recv_into).
  * A `len` that holds no whole message is refused before guest memory is touched. */
+/* The array is resolved before the receive so that a bad range is refused with
+ * nothing dequeued. A blocking receive then checks it again: while the caller waits,
+ * another of its threads may map a read-only window over the range, which the ring-3
+ * dispatch's check before the call cannot see, and the write goes through the kernel
+ * alias, which that window leaves read-only (warp_guest_out_writable). Refused then,
+ * the dequeued message stays the caller's last-received message (ipc_last_message). */
 static uint32_t warp_ipc_recv_messages_common(uint32_t endpoint, uint32_t out_off, uint32_t len,
                                               void* ctx_, int block) {
     if (ipc_guest_message_capacity((int32_t)len) == 0u)
@@ -3535,7 +3541,17 @@ static uint32_t warp_ipc_recv_messages_common(uint32_t endpoint, uint32_t out_of
     uint8_t* out = warp_mem(warp_call_ctx(ctx_), out_off, len);
     if (!out)
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    return warp_ipc_recv_into(endpoint, out, (int32_t)len, block);
+    uint32_t rc = warp_ipc_recv_first(endpoint, (int32_t)len, block);
+    if ((int32_t)rc <= 0)
+        return rc;
+    if (block) {
+        out = warp_guest_out_writable(ctx_, out_off, len)
+                  ? warp_mem(warp_call_ctx(ctx_), out_off, len)
+                  : nullptr;
+        if (!out)
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    return warp_ipc_recv_rest(endpoint, out, (int32_t)len);
 }
 
 static uint32_t warp_ipc_recv_messages(uint32_t endpoint, uint32_t out_off, uint32_t len,

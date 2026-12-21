@@ -1057,7 +1057,11 @@ pub extern "wasmos" fn pci_config_write_width(a0: i32, a1: i32, a2: i32, a3: i32
 /// when `out` is not writable linear memory, or the transport's negative code
 /// for the endpoint: WASMOS_INVAL for a negative handle, WASMOS_NOENT for an
 /// unknown one, WASMOS_DENIED for one the caller does not own, and
-/// WASMOS_UNSUPPORTED for a notification endpoint.
+/// WASMOS_UNSUPPORTED for a notification endpoint. `out` is checked before
+/// the wait, so a bad range dequeues nothing, and again after it: a range
+/// another thread of the caller made read-only during the wait is
+/// WASMOS_ERR_KERNEL_BAD_POINTER with the first message dequeued, left as
+/// the caller's last-received message.
 pub extern "wasmos" fn ipc_recv_messages(a0: i32, a1: i32, a2: i32) callconv(.c) i32;
 /// Non-blocking ipc_recv_messages: dequeue up to len / 32 messages already
 /// queued on `endpoint` into the wasmos_ipc_message_t array at `out`, in

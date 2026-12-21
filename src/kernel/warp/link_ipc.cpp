@@ -170,6 +170,7 @@ static int warp_ipc_receive_one(uint32_t endpoint, int block) {
             return rc;
         }
         warp_ipc_note_received(pid, slot);
+        warp_ipc_trace_received(process_get(pid), pid, endpoint, &slot->message);
         return 1;
     }
 
@@ -214,25 +215,19 @@ uint32_t warp_ipc_drain(uint32_t endpoint, void* ctx_) {
     return (uint32_t)warp_ipc_receive_one(endpoint, 0);
 }
 
-/* The first message is received with `block`; the rest only while more are already
- * queued, so a batch never waits for a second message. `out` lies in linear memory,
- * which never relocates (docs/architecture/31-warp-ring3-implementation.md §15), so
- * it stays valid while the first receive blocks. */
-uint32_t warp_ipc_recv_into(uint32_t endpoint, uint8_t* out, int32_t len, int block) {
-    uint32_t capacity = ipc_guest_message_capacity(len);
+uint32_t warp_ipc_recv_first(uint32_t endpoint, int32_t len, int block) {
     if ((int32_t)endpoint < 0) {
         return (uint32_t)IPC_ERR_INVALID;
     }
-    if (capacity == 0u) {
+    if (ipc_guest_message_capacity(len) == 0u) {
         return (uint32_t)WASMOS_INVAL;
     }
-    if (!out) {
-        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    }
-    int rc = warp_ipc_receive_one(endpoint, block);
-    if (rc <= 0) {
-        return (uint32_t)rc;
-    }
+    return (uint32_t)warp_ipc_receive_one(endpoint, block);
+}
+
+/* Only messages already queued are taken, so the batch never waits after the first. */
+uint32_t warp_ipc_recv_rest(uint32_t endpoint, uint8_t* out, int32_t len) {
+    uint32_t capacity = ipc_guest_message_capacity(len);
     WarpIpcLastSlot* slot = warp_ipc_slot_for_pid(process_current_pid());
     uint32_t count = 0;
     for (;;) {
@@ -242,6 +237,17 @@ uint32_t warp_ipc_recv_into(uint32_t endpoint, uint8_t* out, int32_t len, int bl
             return count;
         }
     }
+}
+
+uint32_t warp_ipc_recv_into(uint32_t endpoint, uint8_t* out, int32_t len, int block) {
+    if (!out && (int32_t)endpoint >= 0 && ipc_guest_message_capacity(len) != 0u) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    uint32_t rc = warp_ipc_recv_first(endpoint, len, block);
+    if ((int32_t)rc <= 0) {
+        return rc;
+    }
+    return warp_ipc_recv_rest(endpoint, out, len);
 }
 
 uint32_t warp_ipc_last_message_into(uint8_t* out) {

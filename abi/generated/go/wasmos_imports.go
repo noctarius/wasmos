@@ -1343,7 +1343,11 @@ func PciConfigWriteWidth(a0 int32, a1 int32, a2 int32, a3 int32) int32
 // when `out` is not writable linear memory, or the transport's negative code
 // for the endpoint: WASMOS_INVAL for a negative handle, WASMOS_NOENT for an
 // unknown one, WASMOS_DENIED for one the caller does not own, and
-// WASMOS_UNSUPPORTED for a notification endpoint.
+// WASMOS_UNSUPPORTED for a notification endpoint. `out` is checked before
+// the wait, so a bad range dequeues nothing, and again after it: a range
+// another thread of the caller made read-only during the wait is
+// WASMOS_ERR_KERNEL_BAD_POINTER with the first message dequeued, left as
+// the caller's last-received message.
 //go:wasmimport wasmos ipc_recv_messages
 func IpcRecvMessages(a0 int32, a1 int32, a2 int32) int32
 

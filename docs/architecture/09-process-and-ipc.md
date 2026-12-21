@@ -496,13 +496,17 @@ extern int32_t wasmos_ipc_last_message(wasmos_ipc_message_t* out)
   does not fit stays queued.
 - The last message written is the context's last-received message, so
   `ipc_last_field` and `ipc_last_message` agree with the array.
-- `ipc_last_message` copies the last-received message after an
-  `ipc_select_one`/`ipc_drain`/select-set receive, one host call where
-  `ipc_last_field` takes eight; `WASMOS_NOENT` before the context's first
-  receive.
-- The destination array is resolved before the receive blocks. Linear memory
-  never relocates in either runtime (doc 31 §15), so the pointer stays valid
-  across the block.
+- `ipc_last_message` copies the message the last `ipc_select_one`,
+  `ipc_drain` or batch receive dequeued, one host call where `ipc_last_field`
+  takes eight; `WASMOS_NOENT` before the context's first receive. A select-set
+  wait dequeues nothing and leaves it unchanged.
+- The destination array is resolved before the receive blocks, so a bad range
+  dequeues nothing. Linear memory never relocates in either runtime (doc 31
+  §15), so the pointer stays valid across the block, but what maps the range can
+  change: another WARP thread of the caller may map a read-only window over it
+  while the caller waits. The WARP body checks the range again after the wait;
+  refused then, the call returns `WASMOS_ERR_KERNEL_BAD_POINTER` with the first
+  message dequeued and left as the last-received message.
 
 The C wrappers (`src/libc/include/wasmos/ipc.h`) are
 `wasmos_ipc_recv_message` / `wasmos_ipc_try_recv_message` for one message and

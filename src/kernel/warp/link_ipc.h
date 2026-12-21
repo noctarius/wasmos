@@ -121,6 +121,16 @@ uint32_t warp_ipc_drain(uint32_t endpoint, void* ctx_);
  * NULL `out`; otherwise warp_ipc_receive_one's code for the first message. A failure
  * after the first message ends the batch with the count already written. */
 uint32_t warp_ipc_recv_into(uint32_t endpoint, uint8_t* out, int32_t len, int block);
+/* warp_ipc_recv_into in two steps, for a caller that must check the guest's array
+ * between the wait and the write. warp_ipc_recv_first dequeues the first message into
+ * the last-message slot, with warp_ipc_recv_into's refusals and codes for everything
+ * but `out`; it touches no guest memory. Returns 1 when a message is in the slot.
+ * warp_ipc_recv_rest then writes that slot to out[0] and takes the messages already
+ * queued behind it up to len / IPC_GUEST_MESSAGE_BYTES; it requires a successful
+ * warp_ipc_recv_first with the same `len` and a non-NULL `out`, and returns the
+ * count written. */
+uint32_t warp_ipc_recv_first(uint32_t endpoint, int32_t len, int block);
+uint32_t warp_ipc_recv_rest(uint32_t endpoint, uint8_t* out, int32_t len);
 /* The body of ipc_last_message: write the last-message slot to `out` in the guest
  * layout. Returns 0, IPC_ERR_NOENT before the caller's first receive, or
  * WASMOS_ERR_KERNEL_BAD_POINTER for a NULL `out`. */

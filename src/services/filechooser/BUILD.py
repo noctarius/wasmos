@@ -8,5 +8,5 @@ CONFIG = "WASMOS_SVC_FILECHOOSER"
 
 
 def build(b):
-    wap = guest(b, "filechooser", [b.src("filechooser.c")])
+    wap = guest(b, "filechooser", [b.src("filechooser.c")], libs=["-lui"])
     install(b, "system/services/filechooser.wap", wap)

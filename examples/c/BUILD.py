@@ -60,6 +60,11 @@ UNSWITCHED = {
     "surface_attach",
 }
 
+# The libraries an example links beyond libc and libsys.
+LIBS = {
+    name: ["-lui"] for name in ("desktop_layer", "gfx_smoke", "window_resize_churn")
+}
+
 # Files an example reads from the boot volume, installed with it.
 DATA = {
     # 6858 bytes, read across several transfer-buffer chunks.
@@ -342,9 +347,13 @@ def build(b):
     with b.component(switch("spaces")) as c:
         # One source, two packages: the space requests and the shell's window
         # flags with and without system.control, which they require.
-        _simple(c, "spaces")
+        _simple(c, "spaces", libs=["-lui"])
         _simple(
-            c, "spaces_unprivileged", "spaces/spaces.c", "spaces/unprivileged.metadata"
+            c,
+            "spaces_unprivileged",
+            "spaces/spaces.c",
+            "spaces/unprivileged.metadata",
+            libs=["-lui"],
         )
     with b.component(switch("trunc_sat")) as c:
         # The saturating conversions, emitted as their own opcodes: the SDK
@@ -358,7 +367,7 @@ def build(b):
             _simple(b, name)
         elif name != "priv_probe":
             with b.component(switch(name)) as c:
-                _simple(c, name)
+                _simple(c, name, libs=LIBS.get(name, ()))
                 for dest, source in DATA.get(name, ()):
                     install(c, dest, c.root / source)
 

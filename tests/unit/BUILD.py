@@ -53,6 +53,27 @@ HOST_WARP_JMP = (
 
 # The TinyVG decoder and encoder (src/shared/tinyvg), and every SVG icon the
 # tree ships, which test_tinyvg converts.
+# libui's sources (src/libui/src), compiled into each libui test.
+LIBUI_SOURCES = [
+    R("tests/unit/libui_host_stubs.c"),
+    R("src/libui/src/libui.c"),
+    R("src/libui/src/libui_breadcrumb.c"),
+    R("src/libui/src/libui_button.c"),
+    R("src/libui/src/libui_canvas.c"),
+    R("src/libui/src/libui_checkbox.c"),
+    R("src/libui/src/libui_dropdown.c"),
+    R("src/libui/src/libui_label.c"),
+    R("src/libui/src/libui_list_view.c"),
+    R("src/libui/src/libui_menu_bar.c"),
+    R("src/libui/src/libui_menu_item.c"),
+    R("src/libui/src/libui_row.c"),
+    R("src/libui/src/libui_rows.c"),
+    R("src/libui/src/libui_scroll_view.c"),
+    R("src/libui/src/libui_slider.c"),
+    R("src/libui/src/libui_text.c"),
+    R("src/libui/src/libui_text_input.c"),
+    R("src/libui/src/libui_tree_view.c"),
+]
 TINYVG_SOURCES = [
     R("src/shared/tinyvg/tinyvg_decode.c"),
     R("src/shared/tinyvg/tinyvg_encode.c"),
@@ -473,7 +494,7 @@ TESTS = [
     # host with openlibm's own flags, plus libc's powf over pow.
     (CC, 'test_libc_math', [*C11, "-I" + R('src/libc/include'), *openlibm_sources.flags(ROOT), R('tests/unit/test_libc_math.c'), R('src/libc/src/powf.c'), *(str(p) for p in openlibm_sources.sources(ROOT, openlibm_sources.ALL))]),
     (RUN, 'test_libc_math', []),
-    (CC, 'test_libui_shim_alloc', [*C11, '-fno-builtin', '-DWASMOS_LIBUI_SHIM_TEST_SEAMS=1', "-I" + R('src/libc/include'), "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_libui_shim_alloc.c'), R('src/libui/zig/libui_shim.c')]),
+    (CC, 'test_libui_shim_alloc', [*C11, '-fno-builtin', '-DWASMOS_LIBUI_SHIM_TEST_SEAMS=1', "-I" + R('src/libc/include'), "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_libui_shim_alloc.c'), R('src/libui/zig/libui_shim.c'), *LIBUI_SOURCES]),
     (RUN, 'test_libui_shim_alloc', []),
     (CC, 'test_libc_ipc_call', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_libc_ipc_call.c')]),
     (RUN, 'test_libc_ipc_call', []),
@@ -503,13 +524,13 @@ TESTS = [
     (RUN, 'test_ringbuf', []),
     (CC, 'test_console_record', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_console_record.c')]),
     (RUN, 'test_console_record', []),
-    (CC, 'test_libui_key_decode', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_key_decode.c')]),
+    (CC, 'test_libui_key_decode', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_key_decode.c'), *LIBUI_SOURCES]),
     (RUN, 'test_libui_key_decode', []),
-    (CC, 'test_libui_text_cache', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_text_cache.c')]),
+    (CC, 'test_libui_text_cache', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_text_cache.c'), *LIBUI_SOURCES]),
     (RUN, 'test_libui_text_cache', []),
     # nanosvg (vendored, unmodified) is compiled on its own, outside -Werror.
     (CC, 'test_libui_svg_nanosvg.o', ['-std=c11', '-w', "-I" + R('libs/nanosvg/src'), '-c', R('src/shared/nanosvg/nanosvg_impl.c')]),
-    (CC, 'test_libui_svg', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_libui_svg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
+    (CC, 'test_libui_svg', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_libui_svg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm', *LIBUI_SOURCES]),
     (RUN, 'test_libui_svg', []),
     # TinyVG against the reference renderer's output and the shipped icons
     # (every SVG icon must convert; tinyvg.h).
@@ -519,13 +540,13 @@ TESTS = [
     # bytes, and the suite feeds it every truncation of a valid document.
     (SAN, 'test_tinyvg_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_tinyvg.c'), *TINYVG_SOURCES, R('src/shared/nanosvg/nanosvg_impl.c'), '-lm']),
     (RUN, 'test_tinyvg_asan', [R('tests/unit/fixtures/tinyvg'), *TINYVG_ICONS]),
-    (CC, 'test_libui_style', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_style.c')]),
+    (CC, 'test_libui_style', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_style.c'), *LIBUI_SOURCES]),
     (RUN, 'test_libui_style', []),
     (CC, 'test_appreg_names', [*C11, "-I" + R('src/services/appreg'), "-I" + R('src/services/workbench'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_appreg_names.c'), R('src/services/appreg/appreg_names.c')]),
     (RUN, 'test_appreg_names', []),
     (CC, 'test_fs_listing', [*C11, "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_listing.c')]),
     (RUN, 'test_fs_listing', []),
-    (CC, 'test_libui_window', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_window.c')]),
+    (CC, 'test_libui_window', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_window.c'), *LIBUI_SOURCES]),
     (RUN, 'test_libui_window', []),
     (CC, 'test_heap_native_alloc.o', ['-std=c11', '-Wno-error=c23-extensions', '-Dmalloc=hn_malloc', '-Dfree=hn_free', '-Dcalloc=hn_calloc', '-Drealloc=hn_realloc', "-I" + R('src/drivers/include'), '-c', R('src/libsys/native/heap_native.c')]),
     (CC, 'test_heap_native', [*C11, "-I" + R('src/drivers/include'), R('tests/unit/test_heap_native.c'), 'test_heap_native_alloc.o']),
@@ -1139,6 +1160,7 @@ def build(b):
                     libsys_wasm / "ipc_future_wasm.c",
                     unit / "stubs_wasm_loop_ipc.c",
                     unit / "stubs_libui_zig.c",
+                    *LIBUI_SOURCES,
                 ],
                 c_flags=[
                     "-fno-builtin",

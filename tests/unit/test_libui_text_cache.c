@@ -7,7 +7,7 @@
  * in flight, what a reply does to the cache, and that the cache stays within
  * its byte budget.
  *
- * libui is header-only and compiled straight into this binary. The font
+ * libui (src/libui/src) is compiled straight into this binary. The font
  * service is faked: every send is recorded instead of delivered, and a case
  * answers by handing a reply to the loop's own dispatch. The scratch transfer
  * buffers are host memory pre-seeded into the context, which ui_font_ensure_buffer

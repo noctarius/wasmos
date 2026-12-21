@@ -157,7 +157,7 @@ def build(b):
 
     b.exports["sdk.libdir"] = "wasmos-sdk/sysroot/lib/wasm32-unknown-wasmos"
     b.exports["sdk.archives"] = []
-    b.subdir("src/libc", "src/libsys", "scripts/sdk", "src/tools/warp_aot")
+    b.subdir("src/libc", "src/libsys", "src/libui", "scripts/sdk", "src/tools/warp_aot")
     b.subdir("src/drivers", "src/services", "src/utils")
     b.subdir(
         "examples/c",

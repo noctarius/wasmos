@@ -1,7 +1,7 @@
 /// libui.zig — Zig-idiomatic wrapper for the WASMOS libui C library.
 ///
-/// The actual libui functions are static-inline C; they are compiled into the
-/// WASM module via libui_shim.c and exposed here as extern C declarations
+/// The libui C sources are compiled into the WASM module with libui_shim.c,
+/// whose wrappers are exposed here as extern C declarations
 /// (no header translation needed).  The Context type owns an opaque pointer to the C
 /// ui_context_t allocated by the shim's arena allocator.
 ///

@@ -268,7 +268,8 @@ fi
 # libsys.wlp, which wasm-ld records in its dylink.0 NEEDED list, instead of
 # linking libc.a and libsys.a. The math functions are linked in from the
 # position-independent libm.a (lib/pic, which also holds the
-# position-independent crt1.o and the SDK archives a -pie module may link). Its default-visibility symbols are exported, so
+# position-independent crt1.o and the SDK archives a -pie module may link);
+# -l<name> takes a further system library, such as -lui for libui.wlp. Its default-visibility symbols are exported, so
 # a library calls back into it and it interposes on a library's definitions
 # (docs/architecture/41-dynamic-libraries.md, Symbol Resolution). The module
 # keeps its dylink.0 section: only debug information is stripped.
@@ -276,6 +277,20 @@ if [ "$pie" = 1 ]; then
     if [ "$entry" = wasmos_main ]; then
         crt=$libdir/pic/crt1.o
     fi
+    # -l<name> names the system library lib<name>.wlp when the sysroot has one
+    # (-lui: libui.wlp), and otherwise the archive in lib/pic.
+    pie_args=
+    for a in $args; do
+        case $a in
+        -l*)
+            if [ -f "$libdir/lib${a#-l}.wlp" ]; then
+                a=$libdir/lib${a#-l}.wlp
+            fi
+            ;;
+        esac
+        pie_args="$pie_args $a"
+    done
+    args=$pie_args
     # shellcheck disable=SC2086
     "$cc" $common \
         -fuse-ld=lld \

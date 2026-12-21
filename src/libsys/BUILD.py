@@ -64,6 +64,7 @@ def build(b):
         libs=[cbor_pic, libc_wlp],
     )
     b.exports["sdk.archives"] += [cbor_pic, libsys_wlp]
+    b.exports["sdk.libsys_wlp"] = libsys_wlp
     b.exports.setdefault("sdk.libraries", []).append(
         ("libsys", libsys_wlp, b.src("lib.metadata"))
     )

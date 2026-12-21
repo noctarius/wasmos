@@ -15,6 +15,7 @@ def build(b):
             b.src("player.zig"),
             b.root / "src/libui/zig/libui.zig",
             b.root / "src/libui/zig/libui_shim.c",
+            *b.exports["libui.sources"],
             b.root / "src/libc/zig/audio.zig",
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/ringbuf.zig",

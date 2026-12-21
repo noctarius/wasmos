@@ -193,18 +193,61 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # so it is exported: wasm-opt treats an element of an unexported table that the
 # module itself never calls indirectly as dead and replaces its body with
 # `unreachable`.
-# TODO: a fixed-layout C main module links libc.a and libsys.a even when its
-# manifest names libc.wlp or libsys.wlp, so it carries its own allocator and
-# does not export __heap_base: the libraries' allocator gets an empty heap
-# at the end of its initial memory, and takes only the pages it grows the
-# memory by, instead of the main module's heap. Linking
-# neither archive when the manifest names its library, and exporting
-# __heap_base, as wasmos-zig and wasmos-rustc do, gives them the heap.
+#
+# An archive whose library the manifest's [libraries] needed list names is not
+# linked: libc.a for libc.wlp, libsys.a for libsys.wlp, and the archive of an
+# -l<name> for lib<name>.wlp. Without libc.a the math functions libc.wlp does
+# not define come from the position-independent libm.a (lib/pic), which links
+# into a module that is not, and the module exports __heap_base: its heap is
+# libc.wlp's allocator's, from __heap_base to the end of its initial memory.
+# A module that links libc.a keeps its own allocator and exports no
+# __heap_base. The module reaches a library's data only through the library's
+# functions: a reference to library data is a link error.
+# TODO(#688): stdin, stdout and stderr are libc data, so a fixed-layout main
+# module that names libc.wlp cannot use them (fprintf(stderr, ...) fails to
+# link).
 region=$(manifest_get link library_region "$manifest")
 fixed_main=
+system_libs="-L$libdir -lc -lsys"
 if [ -n "$region" ] && [ "$region" != 0 ]; then
+    # A position-independent main module has no library region: the loader lays
+    # its libraries out below its maximum memory.
+    if [ "$pie" = 1 ]; then
+        echo "wasmos-clang: -pie: [link] library_region is for a main module linked" \
+             "without -pie" >&2
+        exit 1
+    fi
     fixed_main="-Wl,--global-base=$((1024 + region)) -Wl,--export=__global_base
         -Wl,--unresolved-symbols=import-dynamic -Wl,--export-dynamic -Wl,--export-table"
+    # The manifest's [libraries] needed list (a one-line array, which
+    # wasmos-pack --set-needed requires), one soname per word.
+    needed=$(python3 -c 'import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
+    system_libs="-L$libdir"
+    case " $needed " in
+    *" libc.wlp "*)
+        fixed_main="$fixed_main -Wl,--export=__heap_base"
+        system_libs="$system_libs -L$libdir/pic -lm"
+        ;;
+    *) system_libs="$system_libs -lc" ;;
+    esac
+    case " $needed " in
+    *" libsys.wlp "*) ;;
+    *) system_libs="$system_libs -lsys" ;;
+    esac
+    kept=
+    for a in $args; do
+        case $a in
+        -l*)
+            case " $needed " in
+            *" lib${a#-l}.wlp "*) continue ;;
+            esac
+            ;;
+        esac
+        kept="$kept $a"
+    done
+    args=$kept
 fi
 
 if [ -z "$output" ] || [ "$output" = PENDING ]; then
@@ -354,7 +397,7 @@ else
         $fixed_main \
         $crt \
         $args \
-        -L"$libdir" -lc -lsys \
+        $system_libs \
         -o "$wasm" 2> "$wasm.ld-stderr" || { cat "$wasm.ld-stderr" >&2; rm -f "$wasm.ld-stderr"; exit 1; }
 fi
 # A fixed-layout or position-independent main module's dynamic imports draw

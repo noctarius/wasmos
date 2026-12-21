@@ -27,7 +27,7 @@ static int32_t times_six(void* user, uintptr_t value, uintptr_t* out_value) {
 int main(void) {
     wasmos_wasm_runtime_t runtime;
     wasmos_wasm_coroutine_t task;
-    wasmos_future_continuation_t then;
+    wasmos_future_continuation_t then = {0};
     counter_t counter = {0};
     wasmos_wasm_runtime_init(&runtime);
     task = (wasmos_wasm_coroutine_t){0};

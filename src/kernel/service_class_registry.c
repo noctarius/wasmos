@@ -243,6 +243,85 @@ int service_class_registry_provided_by(const char* class_name, uint32_t pid) {
     return 0;
 }
 
+int service_class_registry_provider_at(const char* class_name, uint32_t index,
+                                       service_class_provider_t* out) {
+    uint32_t last = 0;
+    uint8_t have_last = 0;
+
+    scr_ensure_init();
+    if (class_name == 0 || class_name[0] == '\0' || out == 0) {
+        return -1;
+    }
+    for (uint32_t n = 0;; ++n) {
+        list_iter_t it;
+        provider_t* p;
+        provider_t* best = 0;
+        for (p = (provider_t*)list_first(&g_providers, &it); p; p = (provider_t*)list_next(&it)) {
+            if (!scr_streq(p->class_name, class_name) || (have_last && p->instance <= last)) {
+                continue;
+            }
+            if (!best || p->instance < best->instance) {
+                best = p;
+            }
+        }
+        if (!best) {
+            return -1;
+        }
+        if (n == index) {
+            out->instance = best->instance;
+            out->endpoint = best->endpoint;
+            out->pid = best->pid;
+            return 0;
+        }
+        last = best->instance;
+        have_last = 1;
+    }
+}
+
+/* Byte-order comparison of two NUL-terminated class names: negative, 0 or
+ * positive as strcmp. */
+static int scr_cmp(const char* a, const char* b) {
+    uint32_t i = 0;
+    while (a[i] != '\0' && a[i] == b[i]) {
+        ++i;
+    }
+    return (int)(uint8_t)a[i] - (int)(uint8_t)b[i];
+}
+
+/* Each pass picks the smallest class name strictly greater than the previous
+ * one, so a class with several providers is counted once. */
+int service_class_registry_class_at(uint32_t index, char* out) {
+    char last[SVC_CLASS_NAME_MAX] = {0};
+    uint8_t have_last = 0;
+
+    scr_ensure_init();
+    if (out == 0) {
+        return -1;
+    }
+    for (uint32_t n = 0;; ++n) {
+        list_iter_t it;
+        provider_t* p;
+        provider_t* best = 0;
+        for (p = (provider_t*)list_first(&g_providers, &it); p; p = (provider_t*)list_next(&it)) {
+            if (have_last && scr_cmp(p->class_name, last) <= 0) {
+                continue;
+            }
+            if (!best || scr_cmp(p->class_name, best->class_name) < 0) {
+                best = p;
+            }
+        }
+        if (!best) {
+            return -1;
+        }
+        (void)scr_copy_class(last, best->class_name);
+        have_last = 1;
+        if (n == index) {
+            (void)scr_copy_class(out, last);
+            return 0;
+        }
+    }
+}
+
 /* Registers interest in a class, so future ADD and REMOVE events for it are
  * delivered to notify_endpoint through the event sink.  Subscribing does NOT
  * replay the providers already registered; combine it with

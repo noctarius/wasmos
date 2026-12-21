@@ -1065,10 +1065,8 @@ const Entitle = struct {
         const self: *Entitle = @ptrCast(@alignCast(raw));
         const holder = store.entitledHolder(path) orelse return .refused;
         switch (holder) {
-            // TODO(#639): the process manager runs in the kernel, so its
-            // endpoint's context is 0, which handleRegister refuses before
-            // this check: services/, class/ and proc/ cannot be registered
-            // until step 5 identifies the process manager by its endpoint.
+            // The process manager is a kernel process with a context of its
+            // own, which owns its endpoint; no guest can send as it.
             .process_manager => return if (g_pm_ctx > 0 and self.ctx == g_pm_ctx) .allowed else .refused,
             .service => |name| {
                 const slot = nameSlot(name) orelse return .refused;

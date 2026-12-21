@@ -296,6 +296,10 @@ typedef struct {
     uint32_t endpoint;
     uint32_t owner_context_id;
     uint32_t flags; /* WASMOS_SVC_FLAG_*, masked to WASMOS_SVC_FLAG_MASK */
+    /* Given when the entry takes a name or a new owner claims it, counting
+     * from 1, and never given again: /sys/services names the entry by it
+     * (pm_sysfs_format.h). */
+    uint32_t serial;
     char name[WASMOS_SVC_NAME_MAX];
 } pm_service_entry_t;
 
@@ -355,9 +359,10 @@ typedef struct {
     list_t apps;  /* pm_app_state_t */
     list_t waits; /* pm_wait_state_t */
     pm_spawn_state_t spawn;
-    list_t services;   /* pm_service_entry_t */
-    list_t path_jobs;  /* pm_path_job_t */
-    list_t fs_orphans; /* pm_fs_orphan_t: descriptors still to close */
+    list_t services;              /* pm_service_entry_t */
+    uint32_t next_service_serial; /* pm_service_entry_t::serial of the next name */
+    list_t path_jobs;             /* pm_path_job_t */
+    list_t fs_orphans;            /* pm_fs_orphan_t: descriptors still to close */
     pm_shutdown_state_t shutdown;
 } pm_state_t;
 
@@ -402,6 +407,27 @@ uint32_t pm_alloc_cli_tty(void);
  * only for the request kinds whose contract says the caller supplied the buffer
  * as an output area. */
 const uint8_t* pm_foreign_xfer_ptr(uint32_t buffer_id, uint32_t owner_context, uint32_t* out_size);
+
+/* A region of a transfer buffer a client lent PM, pinned for PM to touch from
+ * the kernel (doc 12, "Buffer ownership"): `ptr` is its kernel VA. */
+typedef struct {
+    uint8_t* ptr;
+    uint64_t phys_base;
+    uint64_t pages;
+} pm_lent_region_t;
+
+/* Pin `size` bytes at `off` of buffer `buffer_id`, which the process of
+ * `client_context` must have lent PM (`pm_context_id`) with at least `flags`
+ * (xfer_buffer_check_lent): a server acting on a buffer a request names may
+ * only use the grant that client made, never one another client made. The
+ * frames are held (xfer_buffer_cpu_pin) until pm_lent_region_unpin, so a
+ * release or the client's end meanwhile cannot hand them to someone else under
+ * PM's copy. WASMOS_ERR_NONE, or WASMOS_ERR_PROC_PM_CALLER_FSBUF for a buffer
+ * not so lent, without the rights, or a range outside it. */
+int pm_lent_region_pin(uint32_t pm_context_id, uint32_t client_context, uint32_t buffer_id,
+                       uint32_t flags, uint32_t off, uint32_t size, pm_lent_region_t* out);
+/* Drop the frame references pm_lent_region_pin took. */
+void pm_lent_region_unpin(pm_lent_region_t* region);
 
 /* Advance the shutdown sequence by one step, from the PM's dispatch loop. A
  * no-op until kernel_system_shutdown_arm has been called; does not return once
@@ -459,6 +485,19 @@ int pm_handle_name_unsubscribe(uint32_t pm_context_id, const ipc_message_t* msg)
  * names those owners held. Called from the PM run loop, so a name or instance is
  * reusable by the next process to serve that role. */
 void pm_services_reap(uint32_t pm_context_id);
+/* Non-zero while the process of `owner_context_id` exists and has not exited:
+ * whether a service entry or class provider still has someone behind it. */
+int pm_service_owner_alive(uint32_t owner_context_id);
+
+/* The process manager as a sysfs owner (process_manager_sysfs.c;
+ * docs/architecture/40-sysfs.md): it registers services/, class/ and proc/ as
+ * LISTED_DIRs with every sysfs that appears and answers their LIST, LOOKUP and
+ * RENDER requests from its own tables on `owner_endpoint`, an endpoint of the
+ * PM's context in the select set its loop parks on. pm_sysfs_init is called
+ * once the PM's endpoints exist; pm_sysfs_poll drains the owner endpoint and
+ * never waits. */
+int pm_sysfs_init(uint32_t pm_context_id, uint32_t owner_endpoint);
+void pm_sysfs_poll(uint32_t pm_context_id);
 /* PROC_IPC_SUBSYSTEM_REGISTER_BROKER / PROC_IPC_EXEC_HANDLER_REGISTER: both
  * require CAP_SUBSYSTEM_REGISTER on the caller and a descriptor in the caller's
  * transfer buffer (arg1 = length, arg2 = buffer_id) whose declared endpoint the

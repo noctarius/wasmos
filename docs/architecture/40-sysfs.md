@@ -3,9 +3,10 @@
 > **Documentation status: Mixed reference and proposal.** The backend, the
 > registration and render protocol, entitlement, sweeping, the built-in
 > `version`, `/dev` and the built-in device nodes `null`, `zero` and `urandom`,
-> the libsys owner helper, device-manager's `devices/`, fs-manager's `mounts/`
-> and the supervisor's `units/` (Implementation Order, steps 1-4) are
-> implemented; steps 5-7 are proposed. The work is tracked by #639.
+> the libsys owner helper, device-manager's `devices/`, fs-manager's `mounts/`,
+> the supervisor's `units/` and the process manager's `services/`, `class/`
+> and `proc/` (Implementation Order, steps 1-5) are implemented; steps 6-7 are
+> proposed. The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
 class discovery), [Capability and Policy](10-capability-and-policy.md),
@@ -65,7 +66,7 @@ owner's own table; asking the owner is the only read that cannot be stale.
 | `devices/char/tty` | vt | its slot table |
 | `units/` | supervisor | its unit table |
 | `mounts/` | fs-manager | its mount table |
-| `services/`, `class/`, `proc/` | process manager | its name and class registries, its process table |
+| `services/`, `class/`, `proc/` | process manager | its name table, its class registry, its process table |
 | `version` | sysfs itself | built in |
 
 An owner implements the sysfs owner protocol (Registration, Rendering) on an
@@ -75,8 +76,10 @@ registration descriptors -- one subtree per request, so a refusal costs only
 that subtree -- sends one request at a time in the order the owner made them,
 registers everything again when a sysfs appears, and answers each
 render by calling the owner's render function with the node's token.
-device-manager, fs-manager and the supervisor use it. The test-only owner,
-`examples/c/sysfs_probe`, speaks the protocol directly.
+device-manager, fs-manager and the supervisor use it. The process manager runs
+in the kernel and lists its subtrees, which the helper does not serve, so it
+speaks the protocol itself (`process_manager_sysfs.c`), as does the test-only
+owner, `examples/c/sysfs_probe`.
 
 ### Layout
 
@@ -93,10 +96,12 @@ device-manager, fs-manager and the supervisor use it. The test-only owner,
       tty                        vt
   units/<unit>/                supervisor: state restart pid exit
   mounts/<n>/                  fs-manager: path type source backend_pid
-  services/<name>/             process manager: pid classes endpoint
-  class/<class>/<instance>     process manager: link to ../../services/<name>
+  services/                    process manager, listed by the owner:
+    <name>/                      pid endpoint classes
+  class/                       process manager, listed by the owner:
+    <class>/<instance>           link to ../../services/<name>
   proc/                        process manager, listed by the owner:
-    <pid>/                       name state runtime ring memory ipc
+    <pid>/                       name state runtime memory ipc
 ```
 
 `/dev` is a symbolic link to `/sys/devices/char`, created in the root tmpfs by
@@ -122,6 +127,8 @@ table position.
   name is one path component, so the directory writes `/` as `%2F` and `%` as
   `%25`: `units/fs_sysfs@%2Fsys`. The escape is reversible, so two units never
   share a directory.
+- **Service names.** A service name may hold a path (`tmpfs/home/user`), so
+  `services/` escapes it as `units/` does: `services/tmpfs%2Fhome%2Fuser`.
 - **Mount numbers.** A mount is named by the number fs-manager gives it when it
   is made, counting from 0, never given again while fs-manager runs. A mount
   path is not a component, and the order mounts are made in varies from boot to
@@ -132,6 +139,28 @@ table position.
 **Values.** One value per file, as text, newline-terminated:
 `cat /sys/devices/pci/0000:00:03.0/vendor` prints `0x1af4`. A value that is a
 list is one item per line.
+
+**The process manager's subtrees.** All three are `LISTED_DIR`s, named from
+the PM's tables when they are read; the PM registers only the three
+directories, with each sysfs that appears.
+
+- `services/` lists the entries of the name table whose owner is alive. The
+  table keeps a name after its owner dies, until another context claims it,
+  so a listing of every entry would show services that no longer answer. A
+  service's `pid` is its owner's, `endpoint` the endpoint it registered, and
+  `classes` the `<class>/<instance>` it provides at that endpoint, one a line.
+- `class/` lists every class with a provider, and `class/<class>/` its
+  instances in ascending order, each a link to the service registered at the
+  provider's endpoint. A provider no live service names is not listed.
+- `proc/` lists every process `ps` shows, zombies included, by pid. A
+  process's `name` is its process name, `state` one of `running`, `ready`,
+  `blocked`, `zombie` or, before it is first set up to run, `starting`,
+  `runtime` its runtime tag as `ps` prints it (`WARP`, `KERNEL`, `NATIVE`,
+  ...), `memory` the bytes `ps` reports as its committed
+  memory, and `ipc` the ids of the endpoints it owns, one a line.
+- TODO(#669): `proc/<pid>/ring` is not served. The kernel keeps no record of
+  the privilege level a process runs at; a thread's saved context shows ring 3
+  only while it is preempted in user mode.
 
 ---
 
@@ -252,9 +281,10 @@ guest can send as, and refuses on it only when the lookup was sent after the
 registration arrived: an older answer may predate the owner's own name
 registration. A lookup unanswered within the owner deadline refuses the
 registrations waiting on it with `WASMOS_TIMEOUT`. The process manager runs in
-the kernel, so its endpoint's context is 0; identifying it for its own
-subtrees by that endpoint is part of step 5. The built-in nodes belong to sysfs, are in place before the first
-registration is accepted, and cannot be claimed.
+the kernel as a process with a context of its own, which owns its endpoints;
+the PM grants that context `sysfs.register` when it starts. The built-in
+nodes belong to sysfs, are in place before the first registration is
+accepted, and cannot be claimed.
 
 ---
 
@@ -309,6 +339,12 @@ registration and carries on. Two loops make any wait a deadlock:
   reply while sysfs waited on one of its renders, neither would move. It does
   neither: the reply is handled in its loop, and the render is answered from an
   endpoint it services during bring-up.
+
+- **The process manager.** Every process sends it requests, and its spawn path
+  reads packages through fs-manager. It answers sysfs's lists, lookups and
+  renders from its own loop -- its owner endpoint is in the select set the
+  loop parks on -- and sends its one registration per sysfs without waiting
+  for the answer.
 
 These are the same terms fs-manager already keeps with its backends
 ([Filesystem Stack](18-filesystem-stack.md), "Deferred Replies"), extended to

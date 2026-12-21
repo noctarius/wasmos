@@ -69,6 +69,20 @@ int service_class_registry_remove(const char* class_name, uint32_t instance, uin
 uint32_t service_class_registry_lookup(const char* class_name, service_class_provider_t* out,
                                        uint32_t max);
 
+/* The provider of class_name at position `index` in ascending instance order,
+ * into *out. Returns 0, or -1 when the class has fewer than index + 1
+ * providers or an argument is NULL or empty. Cost is O(index * providers). */
+int service_class_registry_provider_at(const char* class_name, uint32_t index,
+                                       service_class_provider_t* out);
+
+/* The `index`-th class name with at least one provider, in ascending byte
+ * order, written NUL-terminated into out[SVC_CLASS_NAME_MAX]. Returns 0, or -1
+ * when fewer than index + 1 classes have providers or `out` is NULL. The index
+ * names a position in the current set: a class gaining or losing its last
+ * provider between two calls shifts the ones after it. Cost is O(index *
+ * providers). */
+int service_class_registry_class_at(uint32_t index, char* out);
+
 /* 1 when `pid` holds at least one provider of class_name, 0 otherwise -- a
  * predicate, not a status. Unlike lookup it needs no room for the providers, so
  * a caller asking about a known process misses none of them. */

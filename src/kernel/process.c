@@ -3715,6 +3715,45 @@ static uint64_t process_thread_kstack_total_bytes(const process_t* proc) {
     return total;
 }
 
+/* Slots process_info_at_stats and process_stats_for_pid report: everything
+ * but free slots and the transient in-reap state, so zombies are included and
+ * `ps` shows not-yet-reaped children (state "zmb"), as Linux shows Z/defunct. */
+static int process_stats_reportable(const process_t* proc) {
+    return proc->state != PROCESS_STATE_UNUSED && proc->state != PROCESS_STATE_DEAD &&
+           proc->state != PROCESS_STATE_REAPING;
+}
+
+static void process_fill_stats(process_t* proc, process_stats_t* out_stats) {
+    out_stats->state = process_reported_state(proc, &out_stats->block_reason);
+    for (uint32_t j = 0; j < WASMOS_APP_SUBSYSTEM_TAG_LEN; ++j) {
+        out_stats->runtime_tag[j] = proc->runtime_tag[j];
+    }
+    out_stats->thread_count = __atomic_load_n(&proc->thread_count, __ATOMIC_ACQUIRE);
+    out_stats->live_thread_count = __atomic_load_n(&proc->live_thread_count, __ATOMIC_ACQUIRE);
+    out_stats->current_tid =
+        (cpu_local()->current_process && cpu_local()->current_process->pid == proc->pid &&
+         cpu_local()->current_thread)
+            ? cpu_local()->current_thread->tid
+            : 0;
+    out_stats->context_id = proc->context_id;
+    out_stats->cpu_ticks = process_sum_thread_ticks(proc);
+    uint64_t linmem = 0;
+    uint64_t runtime = 0;
+    wasm_runtime_mem_usage(proc->pid, &linmem, &runtime);
+    out_stats->linmem_bytes = linmem;
+    out_stats->thread_kstack_total_bytes = process_thread_kstack_total_bytes(proc);
+    /* TODO(#511): the page-table frames of the process's address spaces
+     * and WARP's ring-3 entry pages are not counted; nothing tracks them
+     * per process. */
+    out_stats->runtime_bytes =
+        runtime + native_driver_heap_committed_bytes(proc->pid) + pm_app_image_bytes(proc->pid);
+    out_stats->mem_total_bytes =
+        out_stats->linmem_bytes + out_stats->thread_kstack_total_bytes + out_stats->runtime_bytes;
+
+    thread_t* mt = thread_get(proc->main_tid);
+    out_stats->last_cpu = mt ? mt->last_cpu : 0;
+}
+
 /* Full `ps` row for the `index`-th enumerable process: 0 with every out
  * parameter written, -1 past the end or for any NULL out pointer.
  *
@@ -3734,53 +3773,46 @@ int process_info_at_stats(uint32_t index, uint32_t* out_pid, uint32_t* out_paren
     uint32_t current = 0;
     process_t* proc = 0;
     for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
-        /* Include ZOMBIE so `ps` shows not-yet-reaped children (state "zmb"),
-         * like Linux's Z/defunct — makes leaked/unreaped slots visible.  Skip
-         * only truly-free slots and the transient in-reap state. */
-        if (proc->state == PROCESS_STATE_UNUSED || proc->state == PROCESS_STATE_DEAD ||
-            proc->state == PROCESS_STATE_REAPING) {
+        if (!process_stats_reportable(proc)) {
             continue;
         }
         if (current == index) {
             *out_pid = proc->pid;
             *out_parent_pid = proc->parent_pid;
             *out_name = proc->name ? proc->name : "";
-            out_stats->state = process_reported_state(proc, &out_stats->block_reason);
-            for (uint32_t j = 0; j < WASMOS_APP_SUBSYSTEM_TAG_LEN; ++j) {
-                out_stats->runtime_tag[j] = proc->runtime_tag[j];
-            }
-            out_stats->thread_count = __atomic_load_n(&proc->thread_count, __ATOMIC_ACQUIRE);
-            out_stats->live_thread_count =
-                __atomic_load_n(&proc->live_thread_count, __ATOMIC_ACQUIRE);
-            out_stats->current_tid =
-                (cpu_local()->current_process && cpu_local()->current_process->pid == proc->pid &&
-                 cpu_local()->current_thread)
-                    ? cpu_local()->current_thread->tid
-                    : 0;
-            out_stats->context_id = proc->context_id;
-            out_stats->cpu_ticks = process_sum_thread_ticks(proc);
-            uint64_t linmem = 0;
-            uint64_t runtime = 0;
-            wasm_runtime_mem_usage(proc->pid, &linmem, &runtime);
-            out_stats->linmem_bytes = linmem;
-            out_stats->thread_kstack_total_bytes = process_thread_kstack_total_bytes(proc);
-            /* TODO(#511): the page-table frames of the process's address spaces
-             * and WARP's ring-3 entry pages are not counted; nothing tracks them
-             * per process. */
-            out_stats->runtime_bytes = runtime + native_driver_heap_committed_bytes(proc->pid) +
-                                       pm_app_image_bytes(proc->pid);
-            out_stats->mem_total_bytes = out_stats->linmem_bytes +
-                                         out_stats->thread_kstack_total_bytes +
-                                         out_stats->runtime_bytes;
-
-            thread_t* mt = thread_get(proc->main_tid);
-            out_stats->last_cpu = mt ? mt->last_cpu : 0;
-
+            process_fill_stats(proc, out_stats);
             return 0;
         }
         current++;
     }
     return -1;
+}
+
+int process_stats_for_pid(uint32_t pid, const char** out_name, process_stats_t* out_stats) {
+    if (pid == 0 || !out_name || !out_stats) {
+        return -1;
+    }
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
+        if (proc->pid == pid && process_stats_reportable(proc)) {
+            *out_name = proc->name ? proc->name : "";
+            process_fill_stats(proc, out_stats);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+uint32_t process_next_reportable_pid(uint32_t after) {
+    uint32_t best = 0;
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
+        if (proc->pid > after && process_stats_reportable(proc) &&
+            (best == 0 || proc->pid < best)) {
+            best = proc->pid;
+        }
+    }
+    return best;
 }
 
 /* Declares whether this process's entry point must be serialised against its own

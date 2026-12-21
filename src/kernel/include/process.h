@@ -577,6 +577,15 @@ int process_info_at_ex(uint32_t index, uint32_t* out_pid, uint32_t* out_parent_p
                        const char** out_name);
 int process_info_at_stats(uint32_t index, uint32_t* out_pid, uint32_t* out_parent_pid,
                           const char** out_name, process_stats_t* out_stats);
+/* The process_info_at_stats snapshot of process `pid` (a zombie included),
+ * with its name borrowed on the same terms. Returns 0, or -1 for a pid that
+ * names no such process or a NULL out pointer. */
+int process_stats_for_pid(uint32_t pid, const char** out_name, process_stats_t* out_stats);
+/* The smallest pid greater than `after` that process_stats_for_pid reports, or
+ * 0 when there is none. Pids are never reused, so walking with `after` = the
+ * previous answer visits each process that lives through the walk once, in pid
+ * order. One call scans the process table. */
+uint32_t process_next_reportable_pid(uint32_t after);
 /* Require (or stop requiring) the per-process runtime lock around each entry
  * call. Returns 0, or -1 for an unknown pid. Takes effect from the next
  * dispatch; it does not affect a call already in progress. */

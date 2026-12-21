@@ -116,15 +116,15 @@ class DylinkProbeWarpTest(_DylinkSession):
         self._cmd_expect("dylink_alone", [ALONE_LINE])
 
     def test_a_program_takes_the_c_library_from_libc_wlp(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
 
     def test_a_program_takes_the_service_runtime_from_libsys_wlp(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("libsys_pie", [LIBSYS_LINE])
 
     def test_a_program_takes_the_toolkit_from_libui_wlp(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("libui_pie", [LIBUI_LINE])
 
     def test_a_link_set_loads_again_after_its_process_exits(self):

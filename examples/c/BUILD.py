@@ -372,9 +372,11 @@ def build(b):
                     install(c, dest, c.root / source)
 
 
-def _simple(b, name, source=None, manifest=None, flags=(), libs=(), pie=False):
+def _simple(
+    b, name, source=None, manifest=None, flags=(), libs=(), pie=False, folder="apps"
+):
     """Example `name` from <name>/<name>.c and <name>/linker.metadata, staged
-    as apps/<name>.wap; `pie` builds it position-independent (guest())."""
+    as <folder>/<name>.wap; `pie` builds it position-independent (guest())."""
     wap = guest(
         b,
         name,
@@ -384,7 +386,7 @@ def _simple(b, name, source=None, manifest=None, flags=(), libs=(), pie=False):
         libs=list(libs),
         pie=pie,
     )
-    install(b, f"apps/{name}.wap", wap)
+    install(b, f"{folder}/{name}.wap", wap)
 
 
 def _dylink_probe(b):
@@ -405,9 +407,14 @@ def _dylink_probe(b):
     _simple(b, "dylink_alone")
     # Position-independent main modules that take the C library from libc.wlp,
     # the service runtime from libsys.wlp and the toolkit from libui.wlp.
-    _simple(b, "libc_pie", pie=True)
-    _simple(b, "libsys_pie", pie=True)
-    _simple(b, "libui_pie", pie=True, libs=["-lui"])
+    #
+    # TODO(#676): staged in /boot/examples, not /boot/apps: a guest create that
+    # grows a directory on the fat:rw: ESP aborts QEMU's vvfat, and /boot/apps
+    # sits a few entries below its first cluster's edge. They move with the
+    # examples off the ESP to the /examples volume.
+    _simple(b, "libc_pie", pie=True, folder="examples")
+    _simple(b, "libsys_pie", pie=True, folder="examples")
+    _simple(b, "libui_pie", pie=True, libs=["-lui"], folder="examples")
 
 
 def _aot_probe(b):

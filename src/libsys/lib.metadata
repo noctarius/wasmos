@@ -1,0 +1,9 @@
+version = 1
+
+# libsys.wlp, the guest service runtime as a shared library
+# (docs/architecture/41-dynamic-libraries.md): staged in /boot/system/lib,
+# NEEDS libc.wlp.
+[package]
+name = "libsys"
+kind = "library"
+native = false

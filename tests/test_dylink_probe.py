@@ -47,6 +47,9 @@ ALONE_LINE = b"dylink_alone: 7 4 5"
 # its allocator growing the link set's memory (0x5a + 0x5a).
 LIBC_SORT_LINE = b"libc_pie: 1 2 3 4"
 LIBC_GROW_LINE = b"libc_pie: grown 180"
+# examples/c/libsys_pie: libsys.wlp's runtime resumes a task of the main module
+# three times (7) and runs its continuation (x6), settling with status 0.
+LIBSYS_LINE = b"libsys_pie: 3 42 0"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
 UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
@@ -112,6 +115,10 @@ class DylinkProbeWarpTest(_DylinkSession):
     def test_a_program_takes_the_c_library_from_libc_wlp(self):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
+
+    def test_a_program_takes_the_service_runtime_from_libsys_wlp(self):
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("libsys_pie", [LIBSYS_LINE])
 
     def test_a_link_set_loads_again_after_its_process_exits(self):
         # Each run builds the link set's address space (a member window per

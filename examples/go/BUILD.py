@@ -8,3 +8,15 @@ def build(b):
     with b.component("WASMOS_EXAMPLE_HELLO_GO") as c:
         wap = guest(c, "hello_go", [c.src("hello/hello_go.go")], lang="go")
         install(c, "apps/hello_go.wap", wap)
+    with b.component("WASMOS_PROBE_DYLINK_GO") as c:
+        # A fixed-layout main module that takes libsys.wlp and libc.wlp
+        # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+        # Languages").
+        wap = guest(
+            c,
+            "dylink_go",
+            [c.src("dylink_go/dylink_go.go")],
+            manifest=c.src("dylink_go/linker.metadata"),
+            lang="go",
+        )
+        install(c, "examples/dylink_go.wap", wap)

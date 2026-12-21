@@ -59,6 +59,14 @@ LIBUI_LINE = b"libui_pie: 1 0"
 # libc.wlp's allocator lies above their own data, which it leaves intact.
 ZIG_LINE = b"dylink_zig: 3 42 heap ok"
 RUST_LINE = b"dylink_rust: 3 42 heap ok"
+# examples/go/dylink_go: a Go fixed-layout main module whose task libsys.wlp
+# resumes and continues as above, and whose libc.wlp allocates through the Go
+# runtime (strdup's copy lies below a later Go block that grows the memory, and
+# survives it).
+GO_LINE = b"dylink_go: 3 42 heap ok"
+# examples/assemblyscript/dylink_as: the same for an AssemblyScript main
+# module, whose libc.wlp allocates through the AssemblyScript runtime.
+AS_LINE = b"dylink_as: 3 42 heap ok"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
 UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
@@ -209,6 +217,19 @@ class DylinkLanguagesTest(_DylinkSession):
     )
     def test_a_zig_program_takes_libsys_and_libc_from_libraries(self):
         self._runs_with_system_libraries("dylink_zig", ZIG_LINE, "dylink-zig")
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_PROBE_DYLINK_GO"), "the tree does not build Go"
+    )
+    def test_a_go_program_takes_libsys_and_libc_from_libraries(self):
+        self._runs_with_system_libraries("dylink_go", GO_LINE, "dylink-go")
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_PROBE_DYLINK_AS"),
+        "the tree does not build AssemblyScript",
+    )
+    def test_an_assemblyscript_program_takes_libsys_and_libc_from_libraries(self):
+        self._runs_with_system_libraries("dylink_as", AS_LINE, "dylink-as")
 
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_DYLINK_RUST"), "the tree does not build Rust"

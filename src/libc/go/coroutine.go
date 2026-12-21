@@ -117,164 +117,128 @@ var goAsyncAppStart func() *Future
 var goAsyncAppCompletion *Future
 var goAsyncAppStarted bool
 
-// Every bodyless func below needs //go:linkname as well as //go:extern:
-// //go:extern alone binds a VARIABLE of that name, which leaves the call site's
-// symbol undefined at link time.
+// Every bodyless func below is a C function, declared with //export: TinyGo
+// gives such a declaration the C signature and the C symbol name, which binds
+// to the libsys runtime compiled into the module or, for a main module that
+// loads libsys.wlp, to the library's export of that signature
+// (docs/architecture/41-dynamic-libraries.md). A //go:linkname declaration
+// instead carries TinyGo's extra context parameter, which no C definition has.
 
-//go:extern wasmos_wasm_runtime_init
-//go:linkname wasmRuntimeInit wasmos_wasm_runtime_init
+//export wasmos_wasm_runtime_init
 func wasmRuntimeInit(*Runtime)
 
-//go:extern wasmos_async_start
-//go:linkname wasmAsyncStart wasmos_async_start
+//export wasmos_async_start
 func wasmAsyncStart(*Runtime, *Coroutine, Callback, unsafe.Pointer) *Future
 
-//go:extern wasmos_wasm_coroutine_run
-//go:linkname wasmCoroutineRun wasmos_wasm_coroutine_run
+//export wasmos_wasm_coroutine_run
 func wasmCoroutineRun(*Runtime) int32
 
-//go:extern wasmos_wasm_coroutine_run_budget
-//go:linkname wasmCoroutineRunBudget wasmos_wasm_coroutine_run_budget
+//export wasmos_wasm_coroutine_run_budget
 func wasmCoroutineRunBudget(*Runtime, uintptr) int32
 
-//go:extern wasmos_wasm_coroutine_join
-//go:linkname wasmCoroutineJoin wasmos_wasm_coroutine_join
+//export wasmos_wasm_coroutine_join
 func wasmCoroutineJoin(*Coroutine, *int32) int32
 
-//go:extern wasmos_future_init
-//go:linkname wasmFutureInit wasmos_future_init
+//export wasmos_future_init
 func wasmFutureInit(*Future, *Promise)
 
-//go:extern wasmos_future_poll
-//go:linkname wasmFuturePoll wasmos_future_poll
+//export wasmos_future_poll
 func wasmFuturePoll(*Future, *int32, *uintptr) bool
 
-//go:extern wasmos_future_await
-//go:linkname wasmFutureAwait wasmos_future_await
+//export wasmos_future_await
 func wasmFutureAwait(*Future, *uintptr) int32
 
-//go:extern wasmos_promise_resolve
-//go:linkname wasmPromiseResolve wasmos_promise_resolve
+//export wasmos_promise_resolve
 func wasmPromiseResolve(*Promise, uintptr) bool
 
-//go:extern wasmos_promise_reject
-//go:linkname wasmPromiseReject wasmos_promise_reject
+//export wasmos_promise_reject
 func wasmPromiseReject(*Promise, int32) bool
 
-//go:extern wasmos_future_then
-//go:linkname wasmFutureThen wasmos_future_then
+//export wasmos_future_then
 func wasmFutureThen(*Runtime, *Future, *Continuation, Callback, Callback, unsafe.Pointer) *Future
 
-//go:extern wasmos_future_race
-//go:linkname wasmFutureRace wasmos_future_race
+//export wasmos_future_race
 func wasmFutureRace(*Runtime, *FutureGroup, unsafe.Pointer, uintptr, *Continuation) *Future
 
-//go:extern wasmos_future_all
-//go:linkname wasmFutureAll wasmos_future_all
+//export wasmos_future_all
 func wasmFutureAll(*Runtime, *FutureGroup, unsafe.Pointer, uintptr, *uintptr, *Continuation) *Future
 
-//go:extern wasmos_sys_wasm_event_loop_init
-//go:linkname wasmEventLoopInit wasmos_sys_wasm_event_loop_init
+//export wasmos_sys_wasm_event_loop_init
 func wasmEventLoopInit(*EventLoop, int32, int32)
 
-//go:extern wasmos_sys_wasm_event_loop_poll
-//go:linkname wasmEventLoopPoll wasmos_sys_wasm_event_loop_poll
+//export wasmos_sys_wasm_event_loop_poll
 func wasmEventLoopPoll(*EventLoop, int32) int32
 
-//go:extern wasmos_sys_wasm_event_loop_drain
-//go:linkname wasmEventLoopDrain wasmos_sys_wasm_event_loop_drain
+//export wasmos_sys_wasm_event_loop_drain
 func wasmEventLoopDrain(*EventLoop, int32) int32
 
-//go:extern wasmos_sys_wasm_event_loop_add_endpoint
-//go:linkname wasmEventLoopAddEndpoint wasmos_sys_wasm_event_loop_add_endpoint
+//export wasmos_sys_wasm_event_loop_add_endpoint
 func wasmEventLoopAddEndpoint(*EventLoop, int32) int32
 
-//go:extern wasmos_sys_wasm_ipc_future_init
-//go:linkname wasmIPCFutureInit wasmos_sys_wasm_ipc_future_init
+//export wasmos_sys_wasm_ipc_future_init
 func wasmIPCFutureInit(*IPCFuture, IPCReplyStatus, unsafe.Pointer)
 
-//go:extern wasmos_sys_wasm_ipc_future_send
-//go:linkname wasmIPCFutureSend wasmos_sys_wasm_ipc_future_send
+//export wasmos_sys_wasm_ipc_future_send
 func wasmIPCFutureSend(*EventLoop, *IPCFuture, int32, int32, int32, int32, int32, int32, int32, *int32) *Future
 
-//go:extern wasmos_sys_wasm_ipc_future_cancel
-//go:linkname wasmIPCFutureCancel wasmos_sys_wasm_ipc_future_cancel
+//export wasmos_sys_wasm_ipc_future_cancel
 func wasmIPCFutureCancel(*IPCFuture, int32)
 
-//go:extern wasmos_sys_wasm_ipc_future_reply
-//go:linkname wasmIPCFutureReply wasmos_sys_wasm_ipc_future_reply
+//export wasmos_sys_wasm_ipc_future_reply
 func wasmIPCFutureReply(*IPCFuture) *IPCFutureReply
 
-//go:extern wasmos_sys_wasm_fs_request_init
-//go:linkname wasmFSRequestInit wasmos_sys_wasm_fs_request_init
+//export wasmos_sys_wasm_fs_request_init
 func wasmFSRequestInit(*FSRequest)
 
-//go:extern wasmos_sys_wasm_fs_request_send
-//go:linkname wasmFSRequestSend wasmos_sys_wasm_fs_request_send
+//export wasmos_sys_wasm_fs_request_send
 func wasmFSRequestSend(*EventLoop, *FSRequest, int32, int32, int32, int32, int32, int32, int32, *int32) *Future
 
-//go:extern wasmos_sys_wasm_fs_request_reply
-//go:linkname wasmFSRequestReply wasmos_sys_wasm_fs_request_reply
+//export wasmos_sys_wasm_fs_request_reply
 func wasmFSRequestReply(*FSRequest) *IPCFutureReply
 
-//go:extern wasmos_sys_wasm_fs_operation_init
-//go:linkname wasmFSOperationInit wasmos_sys_wasm_fs_operation_init
+//export wasmos_sys_wasm_fs_operation_init
 func wasmFSOperationInit(*FSOperation)
 
-//go:extern wasmos_sys_wasm_fs_open_async
-//go:linkname wasmFSOpenAsync wasmos_sys_wasm_fs_open_async
+//export wasmos_sys_wasm_fs_open_async
 func wasmFSOpenAsync(*EventLoop, *FSOperation, int32, int32, *byte, int32, *int32) *Future
 
-//go:extern wasmos_sys_wasm_fs_read_async
-//go:linkname wasmFSReadAsync wasmos_sys_wasm_fs_read_async
+//export wasmos_sys_wasm_fs_read_async
 func wasmFSReadAsync(*EventLoop, *FSOperation, int32, int32, int32, *byte, int32, *int32) *Future
 
-//go:extern wasmos_sys_wasm_fs_write_async
-//go:linkname wasmFSWriteAsync wasmos_sys_wasm_fs_write_async
+//export wasmos_sys_wasm_fs_write_async
 func wasmFSWriteAsync(*EventLoop, *FSOperation, int32, int32, int32, *byte, int32, *int32) *Future
 
-//go:extern wasmos_sys_wasm_fs_close_async
-//go:linkname wasmFSCloseAsync wasmos_sys_wasm_fs_close_async
+//export wasmos_sys_wasm_fs_close_async
 func wasmFSCloseAsync(*EventLoop, *FSOperation, int32, int32, int32, *int32) *Future
 
-//go:extern wasmos_sys_wasm_fs_unlink_async
-//go:linkname wasmFSUnlinkAsync wasmos_sys_wasm_fs_unlink_async
+//export wasmos_sys_wasm_fs_unlink_async
 func wasmFSUnlinkAsync(*EventLoop, *FSOperation, int32, int32, *byte, *int32) *Future
 
-//go:extern wasmos_sys_wasm_fs_stat_async
-//go:linkname wasmFSStatAsync wasmos_sys_wasm_fs_stat_async
+//export wasmos_sys_wasm_fs_stat_async
 func wasmFSStatAsync(*EventLoop, *FSOperation, int32, int32, *byte, *int32) *Future
 
-//go:extern wasmos_sys_wasm_fs_operation_finish
-//go:linkname wasmFSOperationFinish wasmos_sys_wasm_fs_operation_finish
+//export wasmos_sys_wasm_fs_operation_finish
 func wasmFSOperationFinish(*FSOperation, *byte, int32, *IPCFutureReply) int32
 
-//go:extern wasmos_go_coroutine_start
-//go:linkname wasmGoCoroutineStart wasmos_go_coroutine_start
+//export wasmos_go_coroutine_start
 func wasmGoCoroutineStart(*Runtime, *Coroutine, uint32) *Future
 
-//go:extern wasmos_go_future_then
-//go:linkname wasmGoFutureThen wasmos_go_future_then
+//export wasmos_go_future_then
 func wasmGoFutureThen(*Runtime, *Future, *Continuation, uint32) *Future
 
-//go:extern wasmos_go_future_then_flat
-//go:linkname wasmGoFutureThenFlat wasmos_go_future_then_flat
+//export wasmos_go_future_then_flat
 func wasmGoFutureThenFlat(*Runtime, *Future, *Continuation, *Continuation, uint32) *Future
 
-//go:extern wasmos_go_async_app_run
-//go:linkname wasmGoAsyncAppRun wasmos_go_async_app_run
+//export wasmos_go_async_app_run
 func wasmGoAsyncAppRun() int32
 
-//go:extern wasmos_sys_wasm_async_event_loop
-//go:linkname wasmAsyncAppEventLoop wasmos_sys_wasm_async_event_loop
+//export wasmos_sys_wasm_async_event_loop
 func wasmAsyncAppEventLoop() *EventLoop
 
-//go:extern wasmos_sys_wasm_async_reply_endpoint
-//go:linkname wasmAsyncAppReplyEndpoint wasmos_sys_wasm_async_reply_endpoint
+//export wasmos_sys_wasm_async_reply_endpoint
 func wasmAsyncAppReplyEndpoint() int32
 
-//go:extern wasmos_sys_wasm_async_runtime
-//go:linkname wasmAsyncAppRuntime wasmos_sys_wasm_async_runtime
+//export wasmos_sys_wasm_async_runtime
 func wasmAsyncAppRuntime() *Runtime
 
 // Init zeroes the runtime. Any coroutine still queued on it is forgotten, so
@@ -878,7 +842,7 @@ func (fsAPI) WriteAsync(fd int32, src []byte) *AsyncFSOperation {
 	op := asyncFSOperation()
 	// Stage the payload into the operation's own array storage before crossing
 	// into C.  TinyGo delivers a null pointer for the address of a heap-slice
-	// element (&src[0]) passed through a //go:linkname C function; the address of
+	// element (&src[0]) passed to a C function of the runtime; the address of
 	// an element in a fixed array field marshals correctly, so the caller's bytes
 	// are copied into op.staging first.  A single async write is bounded by one
 	// transfer buffer.

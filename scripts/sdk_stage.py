@@ -168,6 +168,7 @@ def main() -> int:
     for h in libc.glob("zig/compat/*.h"):
         copy(h, share / "zig/compat")
     copy(libc / "assemblyscript/runtime.ts", share / "assemblyscript")
+    copy(libc / "assemblyscript/library/dylink.ts", share / "assemblyscript/library")
     for a in args.as_source:
         copy(a, share / "assemblyscript")
     if (src / "tools/as_coroutine_transform.mjs").exists():
@@ -176,6 +177,9 @@ def main() -> int:
         copy(libc / "rust" / r, share / "rust")
     for g in ("wasmos.go", "coroutine.go"):
         copy(libc / "go" / g, share / "go")
+    # The allocator a Go main module that loads shared libraries exports
+    # (wasmos-tinygo stages it only then).
+    copy(libc / "go/library/app_heap.go", share / "go/library")
     # wasmos.go uses the generated error constants; a Go guest compiles flat.
     copy(src / "abi/generated/go/wasmos_status.go", share / "go")
     for c in (

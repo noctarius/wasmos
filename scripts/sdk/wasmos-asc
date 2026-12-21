@@ -121,6 +121,28 @@ if [ -n "$initmem" ]; then
     initmem_flag="--initialMemory $pages"
 fi
 
+# A main module that loads shared libraries (a fixed-layout main module,
+# docs/architecture/41-dynamic-libraries.md): asc gives an AssemblyScript module
+# no shadow stack, so its library region is [1024, 1024 + library_region) and
+# its data starts where the region ends (--memoryBase). The module exports that
+# address as __global_base, its table, which is the link set's, and the
+# runtime's allocator, which libc.wlp allocates through: the runtime owns the
+# memory above __heap_base. asc's abort is bound to the module's own handler,
+# as libc.wlp's abort would take an env.abort import. Both are in
+# library/dylink.ts. Functions the module declares @external("env", ...) are
+# bound to the libraries when the link set is loaded.
+region=$(manifest_get link library_region "$manifest")
+global_base=
+library_flags=
+if [ -n "$region" ] && [ "$region" != 0 ]; then
+    global_base=$((1024 + region))
+    if [ $((global_base % 16)) -ne 0 ]; then
+        echo "wasmos-asc: [link] library_region = $region is not a multiple of 16" >&2
+        exit 1
+    fi
+    library_flags="--memoryBase $global_base --exportTable --use abort=dylink/wasmosAbort"
+fi
+
 if [ -z "$output" ] || [ "$output" = PENDING ]; then
     output=a.out
 fi
@@ -141,19 +163,27 @@ for f in "$asdir"/*.ts; do
 done
 if [ "$entry" = wasmos_main ]; then
     cp "$source" "$stage/app.ts"
-    asc_entry=$stage/runtime.ts
+    asc_entry=runtime.ts
 else
     cp "$source" "$stage/$(basename "$source")"
-    asc_entry=$stage/$(basename "$source")
+    asc_entry=$(basename "$source")
 fi
 for f in $extra; do
     case $f in
     *.ts) cp "$f" "$stage/" ;;
     esac
 done
+if [ -n "$global_base" ]; then
+    cp "$asdir/library/dylink.ts" "$stage/"
+    printf '\nexport const __global_base: i32 = %s;\nexport * from "./dylink";\n' \
+        "$global_base" >> "$stage/$asc_entry"
+fi
 
+# asc runs in the stage directory, so a module's internal path is its staged
+# file name (runtime, dylink), which --use names.
+wasm_out=$(cd "$(dirname "$wasm")" && pwd)/$(basename "$wasm")
 # shellcheck disable=SC2086
-"$WASMOS_SDK_ASC" \
+(cd "$stage" && "$WASMOS_SDK_ASC" \
     "$asc_entry" \
     --transform "$sdkroot/libexec/wasmos/as_coroutine_transform.mjs" \
     --target release \
@@ -161,7 +191,12 @@ done
     --runtime stub \
     --noAssert \
     $initmem_flag \
-    --outFile "$wasm"
+    $library_flags \
+    --outFile "$wasm_out")
+
+if [ -n "$global_base" ]; then
+    "$bindir/wasmos-pack" --set-needed "$manifest" "$wasm" "$wasm"
+fi
 
 [ "$emit_wasm" = 1 ] && exit 0
 

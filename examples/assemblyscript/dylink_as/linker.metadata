@@ -1,0 +1,25 @@
+version = 1
+
+[package]
+name = "dylink-as"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# From 1024 to this module's data (an AssemblyScript module has no shadow
+# stack): the libraries' data and 64 KiB shadow stacks. The AssemblyScript
+# runtime grows the memory as it allocates.
+library_region = 262144
+
+[libraries]
+needed = ["libsys.wlp", "libc.wlp"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

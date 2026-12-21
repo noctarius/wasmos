@@ -421,22 +421,16 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * FSMGR_IPC_BACKEND_INFO_REQ), so no consumer observes this driver ready
      * before the mount is registered. */
     for (;;) {
-        if (wasmos_ipc_select_one(g_fs_endpoint) < 0) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
             continue;
         }
-        if (wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE) == FSMGR_IPC_BACKEND_INFO_REQ) {
-            /* Read every field into a local before replying: the reply writes
-             * into fs-manager's buffer, and a host call invalidates the
-             * last-message fields. Evaluation order within one argument list is
-             * unspecified, so the two must not be mixed there. */
-            int32_t info_src = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
-            int32_t info_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-            int32_t info_len =
-                initfs_write_mount_name(wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0));
-            (void)wasmos_ipc_send(info_src,
+        if (m.type == FSMGR_IPC_BACKEND_INFO_REQ) {
+            int32_t info_len = initfs_write_mount_name(m.arg0);
+            (void)wasmos_ipc_send(m.source,
                                   g_fs_endpoint,
                                   FSMGR_IPC_BACKEND_INFO_RESP,
-                                  info_req,
+                                  m.request_id,
                                   FSMGR_BACKEND_PSEUDO,
                                   FS_TYPE_INITFS,
                                   info_len,
@@ -447,16 +441,17 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     wasmos_sys_notify_ready(proc_endpoint, g_fs_endpoint);
 
     for (;;) {
-        if (wasmos_ipc_select_one(g_fs_endpoint) < 0) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
             continue;
         }
-        int32_t type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t req_id = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-        int32_t source = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
-        int32_t arg0 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-        int32_t arg1 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        int32_t arg2 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
-        int32_t arg3 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
+        int32_t type = m.type;
+        int32_t req_id = m.request_id;
+        int32_t source = m.source;
+        int32_t arg0 = m.arg0;
+        int32_t arg1 = m.arg1;
+        int32_t arg2 = m.arg2;
+        int32_t arg3 = m.arg3;
         /* fs-manager pull: report kind=PSEUDO, fs_type=INITFS and this driver's
          * mount name. `kind` places this backend outside the block-backed set and
          * `fs_type` names the filesystem, both as values rather than as a case at

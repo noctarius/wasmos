@@ -1885,7 +1885,7 @@ Cross-process promises are not part of the generic runtime. IPC transports seria
 > | `sys_ipc_submit`/`sys_ipc_cancel` | *none* — IPC is synchronous `ipc_send` + `ipc_select_*`; replies correlate by `request_id` | build IPC futures in user space ([§23](#23-ipc-integration)); no submit/completion/cancel syscalls exist |
 > | `sys_wait_events` (unified)       | `ipc_select_wait` / `ipc_select_wait_timeout` (≤ `IPC_SELECT_EPS_MAX = 8` endpoints)       | no single unified event syscall; timers/proc-death/IRQ already arrive as endpoint messages/notifications |
 > | `sys_clock_monotonic`             | `sched_ticks` hostcall → `timer_ticks()`                                                   | coarse (~250 Hz / 4 ms), 32-bit (wraps ~198 days), **no vDSO time page**                                 |
-> | `sys_arm_thread_timer`            | *none* — use `ipc_select_wait_timeout(ms)` or `futex_wait(…, timeout_ms)`                  | ms granularity, tick-quantized                                                                           |
+> | `sys_arm_thread_timer`            | *none* — `sched_sleep_ms(ms)` blocks for a duration; `ipc_select_wait_timeout(ms)` or `futex_wait(…, timeout_ms)` bound a wait | ms granularity, tick-quantized                                                                           |
 >
 > The `futex` gap and the missing native-side wait/wake are the two concrete
 > kernel/libc changes this runtime needs before worker parking ([§14](#14-worker-parking-and-lost-wakeups)) can be implemented as written.

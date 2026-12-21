@@ -17,6 +17,7 @@
 #include <stdio.h>
 
 #include "test_shuffle.h"
+#include "stubs_ipc_message.h"
 
 static int g_failures;
 static int g_checks;
@@ -106,6 +107,11 @@ int32_t wasmos_ipc_last_field(int32_t field) {
     default:
         return g_last.arg3;
     }
+}
+
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 
 int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32_t request_id,

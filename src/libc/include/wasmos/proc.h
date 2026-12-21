@@ -55,7 +55,11 @@ static inline void wasmos_proc_pack_name16(const char* name, int32_t out_args[4]
  * than being skipped and retried, so `reply_endpoint` must be private to the
  * caller. On success returns 0 and writes the module index, flags and capability
  * flags to whichever out pointers are non-NULL; returns -1 on a bad path length,
- * staging failure, send/receive failure, or a non-matching reply. */
+ * staging failure, send/receive failure, or a non-matching reply.
+ * TODO(#673): a synchronous exchange (send, then block on `reply_endpoint`) whose
+ * every failure is a bare -1, with the buffer id and path length packed into
+ * arg1; a peer cannot be served while this blocks, and a caller cannot tell the
+ * failures apart. */
 static inline int32_t wasmos_proc_module_meta_path(int32_t proc_endpoint, int32_t reply_endpoint,
                                                    const char* path, int32_t source_kind,
                                                    int32_t* out_module_index, int32_t* out_flags,
@@ -85,21 +89,21 @@ static inline int32_t wasmos_proc_module_meta_path(int32_t proc_endpoint, int32_
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
     }
-    int32_t sel = wasmos_ipc_select_one(reply_endpoint);
+    wasmos_ipc_message_t reply;
+    int32_t got = wasmos_ipc_recv_message(reply_endpoint, &reply);
     (void)wasmos_xfer_buffer_release(bid);
-    if (sel < 0) {
+    if (got < 0) {
         return -1;
     }
-    if ((uint32_t)wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID) != req ||
-        wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE) != PROC_IPC_RESP) {
+    if ((uint32_t)reply.request_id != req || reply.type != PROC_IPC_RESP) {
         return -1;
     }
     if (out_module_index)
-        *out_module_index = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
+        *out_module_index = reply.arg0;
     if (out_flags)
-        *out_flags = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
+        *out_flags = reply.arg1;
     if (out_cap_flags)
-        *out_cap_flags = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
+        *out_cap_flags = reply.arg2;
     return 0;
 }
 

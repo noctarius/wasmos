@@ -14,6 +14,7 @@
 
 #include "wasmos/ipc.h"
 #include "test_shuffle.h"
+#include "stubs_ipc_message.h"
 
 #define SERVER_EP 40
 #define OTHER_EP 41
@@ -81,6 +82,11 @@ int32_t wasmos_ipc_last_field(int32_t field) {
         return -1;
     }
     return g_last->fields[field];
+}
+
+int32_t wasmos_ipc_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_select_one(endpoint), out);
 }
 
 int32_t wasmos_sched_yield(void) {

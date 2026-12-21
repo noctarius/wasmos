@@ -407,12 +407,16 @@ static void fat_report_backend_info(int32_t dst, int32_t request_id, int32_t buf
  * the server is a transient grantee; release cascade-revokes the grant
  * (docs/architecture/12-dma-transfers.md).
  *
- * Returns 0 on success. */
+ * Returns 0 on success.
+ * TODO(#673): a synchronous exchange (send, then block on the reply endpoint)
+ * whose failures are a bare -1; the driver serves nothing while the block
+ * server answers, and its caller cannot tell the failures apart. */
 static int fat_identify_device(wasmos_block_descriptor_t* out_desc) {
     int32_t reply = g_blk.reply_endpoint;
     int32_t req_id = 41;
     int32_t desc_bid = -1;
     int32_t rc = -1;
+    wasmos_ipc_message_t reply_msg;
     if (!out_desc) {
         return -1;
     }
@@ -434,11 +438,9 @@ static int fat_identify_device(wasmos_block_descriptor_t* out_desc) {
                         desc_bid,
                         0,
                         0) == 0 &&
-        wasmos_ipc_select_one(reply) >= 0 &&
-        wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE) == BLOCK_IPC_IDENTIFY_RESP &&
-        wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID) == req_id &&
-        wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0) == 0 &&
-        wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1) >= (int32_t)sizeof(*out_desc)) {
+        wasmos_ipc_recv_message(reply, &reply_msg) >= 0 &&
+        reply_msg.type == BLOCK_IPC_IDENTIFY_RESP && reply_msg.request_id == req_id &&
+        reply_msg.arg0 == 0 && reply_msg.arg1 >= (int32_t)sizeof(*out_desc)) {
         rc = wasmos_xfer_buffer_read(desc_bid, out_desc, (int32_t)sizeof(*out_desc), 0);
     }
     (void)wasmos_xfer_buffer_release(desc_bid);
@@ -945,18 +947,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     /* Wait for fs-manager's first info pull before signalling ready. */
     for (;;) {
-        if (wasmos_ipc_select_one(g_fs_endpoint) < 0) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
             continue;
         }
-        if (wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE) == FSMGR_IPC_BACKEND_INFO_REQ) {
-            /* Read every field into a local before replying: the reply writes
-             * into fs-manager's buffer, and a host call invalidates the
-             * last-message fields. Evaluation order within one argument list is
-             * unspecified, so the two must not be mixed there. */
-            int32_t info_src = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
-            int32_t info_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-            int32_t info_bid = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-            fat_report_backend_info(info_src, info_req, info_bid);
+        if (m.type == FSMGR_IPC_BACKEND_INFO_REQ) {
+            fat_report_backend_info(m.source, m.request_id, m.arg0);
             break;
         }
     }
@@ -1015,52 +1011,37 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         if (ready == g_fs_endpoint) {
             int32_t type = -1;
             fat_op_ctx_t* op;
-            if (wasmos_ipc_select_one(g_fs_endpoint) < 0) {
+            wasmos_ipc_message_t m;
+            if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
                 continue;
             }
-            type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
+            type = m.type;
             if (type == FSMGR_IPC_BACKEND_INFO_REQ) {
-                int32_t info_src = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
-                int32_t info_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-                int32_t info_bid = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-                fat_report_backend_info(info_src, info_req, info_bid);
+                fat_report_backend_info(m.source, m.request_id, m.arg0);
                 continue;
             }
             if (type == WASMOS_IPC_SHUTDOWN_REQ) {
-                fat_accept_shutdown(wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE),
-                                    wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID),
-                                    wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0));
+                fat_accept_shutdown(m.source, m.request_id, m.arg0);
                 continue;
             }
             if (type == FS_IPC_READY_REQ) {
-                (void)fat_send_reply(wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE),
-                                     FS_IPC_RESP,
-                                     (uint32_t)wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID),
-                                     0,
-                                     0,
-                                     0,
-                                     0);
+                (void)fat_send_reply(m.source, FS_IPC_RESP, (uint32_t)m.request_id, 0, 0, 0, 0);
                 continue;
             }
             op = fat_op_alloc();
             if (!op) {
-                (void)fat_send_reply(wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE),
-                                     FS_IPC_ERROR,
-                                     (uint32_t)wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID),
-                                     WASMOS_ERR_FS_BUSY,
-                                     0,
-                                     0,
-                                     0);
+                (void)fat_send_reply(
+                    m.source, FS_IPC_ERROR, (uint32_t)m.request_id, WASMOS_ERR_FS_BUSY, 0, 0, 0);
                 continue;
             }
             op->type = type;
             op->op = fat_op_for_type(type);
-            op->request_id = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-            op->arg0 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-            op->arg1 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-            op->arg2 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
-            op->arg3 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
-            op->source = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
+            op->request_id = m.request_id;
+            op->arg0 = m.arg0;
+            op->arg1 = m.arg1;
+            op->arg2 = m.arg2;
+            op->arg3 = m.arg3;
+            op->source = m.source;
             op->owner = wasmos_ipc_endpoint_owner(op->source);
             if (op->op == FAT_OP_READDIR) {
                 /* READDIR carries a descriptor and the directory to list in

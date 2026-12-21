@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "wasmos_opcodes.h"
+#include "stubs_ipc_message.h"
 
 /* One file a test serves as fs-manager would, or NULL for none. While it is
  * set, the first FS_IPC_READ_PATH_REQ is answered with as much of it as the
@@ -43,6 +44,21 @@ int32_t wasmos_ipc_last_field(int32_t field) {
     }
 }
 
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
+}
+
+int32_t wasmos_ipc_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_select_one(endpoint), out);
+}
+
+int32_t wasmos_ipc_last_message(wasmos_ipc_message_t* out) {
+    stub_ipc_message_from_last_field(out);
+    return 0;
+}
+
 /* wasmos_ipc_call registers an await on its server before sending; every
  * server here lives, so the await is always taken. */
 int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
@@ -52,7 +68,7 @@ int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
 }
 int32_t wasmos_ipc_select_one(int32_t endpoint) {
     (void)endpoint;
-    return g_fs_reply_len >= 0 ? 0 : -1;
+    return g_fs_reply_len >= 0 ? 1 : -1; /* ipc_select_one: 1 for a received message */
 }
 
 int32_t wasmos_ipc_select_wait(int32_t sel) {

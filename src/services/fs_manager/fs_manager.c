@@ -34,6 +34,13 @@
 /* How long the main loop parks before retrying a close that could not be sent
  * or that a backend refused as busy, when nothing else would wake it. */
 #define FSMGR_RELEASE_RETRY_MS 20
+/* Messages taken per receive host call. A batch that comes back short means the
+ * queue is empty, so a drain ends without a receive that finds nothing. */
+#define FSMGR_RECV_BATCH 8
+/* The main loop's `ready` when the park named no endpoint: take from every one,
+ * or from none. Endpoint ids are non-negative. */
+#define FSMGR_READY_ANY (-1)
+#define FSMGR_READY_NONE (-2)
 
 /* Symbolic links one request may follow before it fails with
  * WASMOS_ERR_FS_SYMLINK_LOOP: Linux's MAXSYMLINKS. A cycle reaches it, and a
@@ -1222,20 +1229,24 @@ static void fsmgr_release_drain(void) {
     if (g_release_endpoint < 0) {
         return;
     }
-    while (wasmos_ipc_drain(g_release_endpoint) > 0) {
-        int32_t type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t status = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-        int busy = type == FS_IPC_ERROR && status == WASMOS_ERR_FS_BUSY;
-        if (!fsmgr_client_orphan_closed(
-                &g_clients, wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID), busy)) {
-            continue;
+    wasmos_ipc_message_t batch[FSMGR_RECV_BATCH];
+    int32_t n;
+    do {
+        n = wasmos_ipc_try_recv_batch(g_release_endpoint, batch, FSMGR_RECV_BATCH);
+        for (int32_t i = 0; i < n; ++i) {
+            const wasmos_ipc_message_t* m = &batch[i];
+            int32_t status = m->arg0;
+            int busy = m->type == FS_IPC_ERROR && status == WASMOS_ERR_FS_BUSY;
+            if (!fsmgr_client_orphan_closed(&g_clients, m->request_id, busy)) {
+                continue;
+            }
+            if (m->type != FS_IPC_RESP && !busy) {
+                printf("[fs-manager] backend endpoint %d refused an ended client's close: %s\n",
+                       (int)m->source,
+                       wasmos_strerror((wasmos_error_code_t)status));
+            }
         }
-        if (type != FS_IPC_RESP && !busy) {
-            printf("[fs-manager] backend endpoint %d refused an ended client's close: %s\n",
-                   (int)wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE),
-                   wasmos_strerror((wasmos_error_code_t)status));
-        }
-    }
+    } while (n == FSMGR_RECV_BATCH);
 }
 
 /* Release the state held for `context_id`, whose process has ended.
@@ -1859,8 +1870,23 @@ static fsmgr_unit_t g_units[FSMGR_UNIT_CAP];
 static int32_t g_supervisor_endpoint = -1;
 static int32_t g_supervisor_lookup_done = 0;
 
+/* The main loop's clock: read once per turn of the loop, at the first use after
+ * fsmgr_clock_turn, and the same for every deadline that turn sets or tests. A
+ * turn begins after the loop's park returns and never blocks, so the reading is at
+ * most one turn's work old; deadlines are hundreds of milliseconds and up. */
+static uint32_t g_turn_now_ms;
+static int g_turn_now_valid;
+
+static void fsmgr_clock_turn(void) {
+    g_turn_now_valid = 0;
+}
+
 static uint32_t fsmgr_now_ms(void) {
-    return (uint32_t)wasmos_sched_ticks() * (1000u / WASMOS_SCHED_TICK_HZ);
+    if (!g_turn_now_valid) {
+        g_turn_now_ms = (uint32_t)wasmos_sched_ticks() * (1000u / WASMOS_SCHED_TICK_HZ);
+        g_turn_now_valid = 1;
+    }
+    return g_turn_now_ms;
 }
 
 /* Look the supervisor up WITHOUT waiting; the answer reaches the main loop
@@ -2959,29 +2985,213 @@ static void fsmgr_pending_complete(fsmgr_pending_t* entry, int32_t type, int32_t
  * record claims belongs to a request already failed -- its backend left its
  * class first -- and is reported, never expected. */
 static void fsmgr_reply_drain(void) {
-    while (wasmos_ipc_drain(g_reply_endpoint) > 0) {
-        int32_t type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t id = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-        int32_t a0 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-        int32_t a1 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        int32_t a2 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
-        int32_t a3 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
-        fsmgr_pending_t* entry;
+    wasmos_ipc_message_t batch[FSMGR_RECV_BATCH];
+    int32_t n;
+    do {
+        n = wasmos_ipc_try_recv_batch(g_reply_endpoint, batch, FSMGR_RECV_BATCH);
+        for (int32_t i = 0; i < n; ++i) {
+            const wasmos_ipc_message_t* m = &batch[i];
+            fsmgr_pending_t* entry;
 
-        /* A backend ended. The kernel tells every endpoint it had sent to, and
-         * it sent its answers here; arg0 is the endpoint that ended. */
-        if (type == WASMOS_IPC_HANGUP) {
-            fsmgr_pending_fail_backend(a0);
-            continue;
+            /* A backend ended. The kernel tells every endpoint it had sent to, and
+             * it sent its answers here; arg0 is the endpoint that ended. */
+            if (m->type == WASMOS_IPC_HANGUP) {
+                fsmgr_pending_fail_backend(m->arg0);
+                continue;
+            }
+            entry = fsmgr_pending_find(&g_pending, m->request_id);
+            if (!entry) {
+                printf("[fs-manager] dropped an answer nothing awaits: type=0x%x id=%d\n",
+                       (unsigned)m->type,
+                       (int)m->request_id);
+                continue;
+            }
+            fsmgr_pending_complete(entry, m->type, m->arg0, m->arg1, m->arg2, m->arg3);
         }
-        entry = fsmgr_pending_find(&g_pending, id);
-        if (!entry) {
-            printf("[fs-manager] dropped an answer nothing awaits: type=0x%x id=%d\n",
-                   (unsigned)type,
-                   (int)id);
-            continue;
+    } while (n == FSMGR_RECV_BATCH);
+}
+
+static void fsmgr_handle_request(const wasmos_ipc_message_t* req);
+
+/* Serve one batch of what is queued on the service endpoint. One batch, not a
+ * drain: what the requests start is answered on the other endpoints, and the
+ * loop's next turn serves those before more requests. */
+static void fsmgr_request_drain(void) {
+    wasmos_ipc_message_t batch[FSMGR_RECV_BATCH];
+    int32_t n = wasmos_ipc_try_recv_batch(g_fs_endpoint, batch, FSMGR_RECV_BATCH);
+    for (int32_t i = 0; i < n; ++i) {
+        fsmgr_handle_request(&batch[i]);
+    }
+}
+
+/* Serve one message taken off the service endpoint: a client request, an answer to
+ * what fs-manager asked from this endpoint (the supervisor's lookup, a unit's SUBMIT
+ * or RETRACT), a client's hangup, or a backend class event. */
+static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
+    int32_t type = req->type;
+    int32_t request_id = req->request_id;
+    int32_t source = req->source;
+    int32_t source_owner = wasmos_ipc_endpoint_owner(source);
+    int32_t client_key = source_owner;
+    int32_t arg0 = req->arg0;
+    int32_t arg1f = req->arg1;
+    int32_t arg2f = req->arg2;
+    int32_t arg3f = req->arg3;
+
+    /* Answers to what fs-manager asked from this endpoint: the supervisor's
+     * lookup, and a unit's SUBMIT or RETRACT. */
+    if (type == SVC_IPC_LOOKUP_RESP && source == g_proc_endpoint &&
+        request_id == FSMGR_SV_LOOKUP_REQUEST_ID) {
+        fsmgr_on_supervisor_lookup(arg0);
+        return;
+    }
+    if ((type == SUPERVISOR_IPC_RESP || type == SUPERVISOR_IPC_ERROR) &&
+        g_supervisor_endpoint >= 0 && source == g_supervisor_endpoint) {
+        fsmgr_on_supervisor_reply(type, request_id, arg0, arg1f);
+        return;
+    }
+
+    /* A client that had sent to this endpoint is gone: release what was
+     * held for it. arg0 is the dead endpoint, arg1 the context that owned it,
+     * and the context is what client state is keyed by.
+     *
+     * No subscription: the kernel delivers this to the endpoints the dead one
+     * had actually sent to, so the client's own requests are what registered
+     * it for notification. */
+    if (type == WASMOS_IPC_HANGUP) {
+        fsmgr_mount_waits_drop(arg0);
+        (void)fsmgr_pending_orphan_client(&g_pending, arg0);
+        fsmgr_release_client(arg1f);
+        return;
+    }
+
+    if (type == SVC_IPC_CLASS_EVENT) {
+        /* Existence event for FSMGR_BACKEND_CLASS: arg0=event, arg1=instance,
+         * arg2=provider endpoint, arg3=pid. */
+        if (arg0 == (int32_t)SVC_CLASS_EVENT_ADD) {
+            fsmgr_pull_backend(arg2f, arg3f);
+        } else if (arg0 == (int32_t)SVC_CLASS_EVENT_REMOVE) {
+            fsmgr_backend_remove(arg2f);
         }
-        fsmgr_pending_complete(entry, type, a0, a1, a2, a3);
+        return;
+    }
+
+    if (type == FSMGR_IPC_CLONE_CWD_REQ) {
+        (void)handle_clone_cwd_req(source, source_owner, request_id, arg0, arg1f);
+        return;
+    }
+    if (type == FSMGR_IPC_MOUNT_WAIT_REQ) {
+        handle_mount_wait_req(source, request_id, arg0, arg1f, arg2f);
+        return;
+    }
+    if (type == FSMGR_IPC_LIST_OPEN_REQ) {
+        handle_list_open_req(source, source_owner, request_id, arg0, arg1f, arg2f);
+        return;
+    }
+    if (type == FSMGR_IPC_QUERY_MOUNTS_REQ) {
+        /* Client owns the listing buffer (arg2) and granted fs-manager W;
+         * fs-manager writes it and replies. fs-manager is the grant's
+         * BORROWER, so it does not unborrow — the client releases (cascade). */
+        wasmos_error_code_t mounts_err = fsmgr_emit_mounts(source, request_id, arg2f);
+        if (mounts_err != WASMOS_ERR_NONE) {
+            send_fs_error(source, request_id, mounts_err);
+        }
+        return;
+    }
+
+    if (client_key < 0) {
+        client_key = source;
+    }
+
+    fs_client_state_t* state = client_state(client_key);
+    if (!state) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NO_CLIENT_SLOT);
+        return;
+    }
+
+    /* UNMOUNT resolves its path against the client's cwd and refuses on the
+     * client's own position, so it needs client state -- unlike
+     * QUERY_MOUNTS, which reads the table and needs none. */
+    if (type == FSMGR_IPC_UNMOUNT_REQ) {
+        handle_unmount_req(state, source, request_id, arg0, arg2f);
+        return;
+    }
+    if (type == FSMGR_IPC_MOUNT_REQ) {
+        handle_mount_req(state, source, request_id, arg0, arg2f);
+        return;
+    }
+
+    if (type == FS_IPC_READ_PATH_REQ) {
+        (void)handle_read_path_req(state, source, request_id, arg0, arg1f, arg2f, arg3f);
+        return;
+    }
+
+    if (type == FS_IPC_READDIR_REQ) {
+        handle_readdir_req(state, source, request_id, arg0, arg1f, arg2f, arg3f);
+        return;
+    }
+
+    /* CHDIR is resolved entirely here: fs-manager owns the working
+     * directory, so nothing about it is decided from a backend's reply. */
+    if (type == FS_IPC_CHDIR_REQ) {
+        (void)handle_chdir_mount(state, source, request_id, arg0, arg2f);
+        return;
+    }
+
+    if (type == FS_IPC_READLINK_REQ) {
+        handle_readlink_req(state, source, request_id, arg0, arg1f, arg2f, arg3f);
+        return;
+    }
+
+    if (is_path_op_type(type)) {
+        handle_path_req(state, source, request_id, type, arg0, arg1f, arg2f);
+        return;
+    }
+
+    int32_t req_arg0 = arg0;
+    int32_t backend = resolve_backend_for_state(state);
+    int32_t client_fd = -1;
+    /* What remains are the fd ops. READ and WRITE arrive as arg2 = client
+     * buffer_id, arg3 = the client's grant to fs-manager (client_borrow;
+     * fs-manager is its BORROWER, so it never unborrows it -- the client
+     * tears it down on release). fs-manager reborrows that grant to the
+     * backend, forwards the reborrow handle in arg3, and -- being the
+     * reborrow's lender -- unborrows that reborrow once the backend replies.
+     * CLOSE and SEEK carry no buffer and take none. */
+    int32_t uses_buf = type_uses_client_buffer(type);
+    int32_t client_borrow = uses_buf ? arg3f : 0;
+    int32_t fwd_arg3 = arg3f;
+    fsmgr_pending_t* entry;
+    if (fsmgr_is_fd_op_type(type)) {
+        fsmgr_client_fd_t* fd_entry = fsmgr_client_fd(state, arg0);
+        if (!fd_entry) {
+            send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_FD);
+            return;
+        }
+        client_fd = arg0;
+        req_arg0 = fd_entry->backend_fd;
+        backend = fd_entry->backend_endpoint;
+    }
+    /* Relayed, not waited for: the answer completes the record
+     * (fsmgr_relay_done), and this loop goes on serving meanwhile. */
+    entry = pending_for_client(FSMGR_STEP_FORWARD, backend, source, request_id, state->context_id);
+    if (!entry) {
+        return;
+    }
+    entry->type = type;
+    entry->client_fd = client_fd;
+    if (uses_buf) {
+        entry->borrow = wasmos_xfer_buffer_reborrow(
+            backend, client_borrow, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+        if (entry->borrow < 0) {
+            entry->borrow = -1;
+            pending_abort(entry, WASMOS_ERR_FS_REBORROW);
+            return;
+        }
+        fwd_arg3 = entry->borrow;
+    }
+    if (pending_send(entry, type, req_arg0, arg1f, arg2f, fwd_arg3) != 0) {
+        pending_abort(entry, WASMOS_ERR_FS_BACKEND_IPC);
     }
 }
 
@@ -3055,203 +3265,54 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     fsmgr_discover_backends();
     fsmgr_lookup_supervisor();
 
+    /* What the last park reported. g_main_select is level-triggered
+     * (docs/architecture/09-process-and-ipc.md, "Select-Set API"): the wait
+     * returns an endpoint only with a message queued on it, and returns at once
+     * while any member has one. So a turn takes from the endpoint the park named
+     * and from no other, and what it leaves queued anywhere wakes the next park.
+     * FSMGR_READY_ANY takes from every endpoint: before the first park, and after
+     * a park that failed. FSMGR_READY_NONE takes from none: after a timeout. */
+    int32_t ready = FSMGR_READY_ANY;
     for (;;) {
+        fsmgr_clock_turn();
         /* Renders for /sys/mounts, served from this loop whatever it is
          * waiting on: a read of /sys/mounts is itself a request fs-manager
          * routed to sysfs, pending until this answers. */
-        fsmgr_sysfs_poll();
-        /* Answers first: draining them is what completes the records in flight
-         * and lets the pump send the next closes, and each drain reads into the
-         * same last-message slot the request below is read from. */
-        fsmgr_release_drain();
-        fsmgr_reply_drain();
+        if (ready == FSMGR_READY_ANY || ready == fsmgr_sysfs_endpoint()) {
+            fsmgr_sysfs_poll();
+        }
+        /* Answers before requests: they complete the records in flight and let
+         * the pump send the next closes. */
+        if (ready == FSMGR_READY_ANY || ready == g_release_endpoint) {
+            fsmgr_release_drain();
+        }
+        if (ready == FSMGR_READY_ANY || ready == g_reply_endpoint) {
+            fsmgr_reply_drain();
+        }
         int release_retry = fsmgr_release_pump();
         /* Every turn, because what they wait for -- a backend's end, a deadline
          * -- is observed rather than announced to them. */
         fsmgr_units_retire();
         fsmgr_mount_pending_expire();
-        /* Park until any endpoint has something; a message that arrived since
-         * the drains wakes the wait at once. A close still to be resent, and a
-         * mount or unmount deadline, bound the wait, since nothing would wake
+        if (ready == FSMGR_READY_ANY || ready == g_fs_endpoint) {
+            fsmgr_request_drain();
+        }
+        /* Park until any endpoint has something. A close still to be resent, and
+         * a mount or unmount deadline, bound the wait, since nothing would wake
          * it for either. */
-        if (wasmos_ipc_drain(g_fs_endpoint) <= 0) {
-            int32_t wait_ms = fsmgr_next_deadline_ms();
-            if (release_retry && (wait_ms < 0 || wait_ms > FSMGR_RELEASE_RETRY_MS)) {
-                wait_ms = FSMGR_RELEASE_RETRY_MS;
-            }
-            if (wait_ms >= 0) {
-                (void)wasmos_ipc_select_wait_timeout(g_main_select, wait_ms > 0 ? wait_ms : 1);
-            } else {
-                (void)wasmos_ipc_select_wait(g_main_select);
-            }
-            continue;
+        int32_t wait_ms = fsmgr_next_deadline_ms();
+        if (release_retry && (wait_ms < 0 || wait_ms > FSMGR_RELEASE_RETRY_MS)) {
+            wait_ms = FSMGR_RELEASE_RETRY_MS;
         }
-
-        int32_t type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        int32_t request_id = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-        int32_t source = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
-        int32_t source_owner = wasmos_ipc_endpoint_owner(source);
-        int32_t client_key = source_owner;
-        int32_t arg0 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-        int32_t arg1f = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        int32_t arg2f = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
-        int32_t arg3f = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
-
-        /* Answers to what fs-manager asked from this endpoint: the supervisor's
-         * lookup, and a unit's SUBMIT or RETRACT. */
-        if (type == SVC_IPC_LOOKUP_RESP && source == g_proc_endpoint &&
-            request_id == FSMGR_SV_LOOKUP_REQUEST_ID) {
-            fsmgr_on_supervisor_lookup(arg0);
-            continue;
-        }
-        if ((type == SUPERVISOR_IPC_RESP || type == SUPERVISOR_IPC_ERROR) &&
-            g_supervisor_endpoint >= 0 && source == g_supervisor_endpoint) {
-            fsmgr_on_supervisor_reply(type, request_id, arg0, arg1f);
-            continue;
-        }
-
-        /* A client that had sent to this endpoint is gone: release what was
-         * held for it. arg0 is the dead endpoint, arg1 the context that owned it,
-         * and the context is what client state is keyed by.
-         *
-         * No subscription: the kernel delivers this to the endpoints the dead one
-         * had actually sent to, so the client's own requests are what registered
-         * it for notification. */
-        if (type == WASMOS_IPC_HANGUP) {
-            fsmgr_mount_waits_drop(arg0);
-            (void)fsmgr_pending_orphan_client(&g_pending, arg0);
-            fsmgr_release_client(arg1f);
-            continue;
-        }
-
-        if (type == SVC_IPC_CLASS_EVENT) {
-            /* Existence event for FSMGR_BACKEND_CLASS: arg0=event, arg1=instance,
-             * arg2=provider endpoint, arg3=pid. */
-            if (arg0 == (int32_t)SVC_CLASS_EVENT_ADD) {
-                fsmgr_pull_backend(arg2f, arg3f);
-            } else if (arg0 == (int32_t)SVC_CLASS_EVENT_REMOVE) {
-                fsmgr_backend_remove(arg2f);
-            }
-            continue;
-        }
-
-        if (type == FSMGR_IPC_CLONE_CWD_REQ) {
-            (void)handle_clone_cwd_req(source, source_owner, request_id, arg0, arg1f);
-            continue;
-        }
-        if (type == FSMGR_IPC_MOUNT_WAIT_REQ) {
-            handle_mount_wait_req(source, request_id, arg0, arg1f, arg2f);
-            continue;
-        }
-        if (type == FSMGR_IPC_LIST_OPEN_REQ) {
-            handle_list_open_req(source, source_owner, request_id, arg0, arg1f, arg2f);
-            continue;
-        }
-        if (type == FSMGR_IPC_QUERY_MOUNTS_REQ) {
-            /* Client owns the listing buffer (arg2) and granted fs-manager W;
-             * fs-manager writes it and replies. fs-manager is the grant's
-             * BORROWER, so it does not unborrow — the client releases (cascade). */
-            wasmos_error_code_t mounts_err = fsmgr_emit_mounts(source, request_id, arg2f);
-            if (mounts_err != WASMOS_ERR_NONE) {
-                send_fs_error(source, request_id, mounts_err);
-            }
-            continue;
-        }
-
-        if (client_key < 0) {
-            client_key = source;
-        }
-
-        fs_client_state_t* state = client_state(client_key);
-        if (!state) {
-            send_fs_error(source, request_id, WASMOS_ERR_FS_NO_CLIENT_SLOT);
-            continue;
-        }
-
-        /* UNMOUNT resolves its path against the client's cwd and refuses on the
-         * client's own position, so it needs client state -- unlike
-         * QUERY_MOUNTS, which reads the table and needs none. */
-        if (type == FSMGR_IPC_UNMOUNT_REQ) {
-            handle_unmount_req(state, source, request_id, arg0, arg2f);
-            continue;
-        }
-        if (type == FSMGR_IPC_MOUNT_REQ) {
-            handle_mount_req(state, source, request_id, arg0, arg2f);
-            continue;
-        }
-
-        if (type == FS_IPC_READ_PATH_REQ) {
-            (void)handle_read_path_req(state, source, request_id, arg0, arg1f, arg2f, arg3f);
-            continue;
-        }
-
-        if (type == FS_IPC_READDIR_REQ) {
-            handle_readdir_req(state, source, request_id, arg0, arg1f, arg2f, arg3f);
-            continue;
-        }
-
-        /* CHDIR is resolved entirely here: fs-manager owns the working
-         * directory, so nothing about it is decided from a backend's reply. */
-        if (type == FS_IPC_CHDIR_REQ) {
-            (void)handle_chdir_mount(state, source, request_id, arg0, arg2f);
-            continue;
-        }
-
-        if (type == FS_IPC_READLINK_REQ) {
-            handle_readlink_req(state, source, request_id, arg0, arg1f, arg2f, arg3f);
-            continue;
-        }
-
-        if (is_path_op_type(type)) {
-            handle_path_req(state, source, request_id, type, arg0, arg1f, arg2f);
-            continue;
-        }
-
-        int32_t req_arg0 = arg0;
-        int32_t backend = resolve_backend_for_state(state);
-        int32_t client_fd = -1;
-        /* What remains are the fd ops. READ and WRITE arrive as arg2 = client
-         * buffer_id, arg3 = the client's grant to fs-manager (client_borrow;
-         * fs-manager is its BORROWER, so it never unborrows it -- the client
-         * tears it down on release). fs-manager reborrows that grant to the
-         * backend, forwards the reborrow handle in arg3, and -- being the
-         * reborrow's lender -- unborrows that reborrow once the backend replies.
-         * CLOSE and SEEK carry no buffer and take none. */
-        int32_t uses_buf = type_uses_client_buffer(type);
-        int32_t client_borrow = uses_buf ? arg3f : 0;
-        int32_t fwd_arg3 = arg3f;
-        fsmgr_pending_t* entry;
-        if (fsmgr_is_fd_op_type(type)) {
-            fsmgr_client_fd_t* fd_entry = fsmgr_client_fd(state, arg0);
-            if (!fd_entry) {
-                send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_FD);
-                continue;
-            }
-            client_fd = arg0;
-            req_arg0 = fd_entry->backend_fd;
-            backend = fd_entry->backend_endpoint;
-        }
-        /* Relayed, not waited for: the answer completes the record
-         * (fsmgr_relay_done), and this loop goes on serving meanwhile. */
-        entry =
-            pending_for_client(FSMGR_STEP_FORWARD, backend, source, request_id, state->context_id);
-        if (!entry) {
-            continue;
-        }
-        entry->type = type;
-        entry->client_fd = client_fd;
-        if (uses_buf) {
-            entry->borrow = wasmos_xfer_buffer_reborrow(
-                backend, client_borrow, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-            if (entry->borrow < 0) {
-                entry->borrow = -1;
-                pending_abort(entry, WASMOS_ERR_FS_REBORROW);
-                continue;
-            }
-            fwd_arg3 = entry->borrow;
-        }
-        if (pending_send(entry, type, req_arg0, arg1f, arg2f, fwd_arg3) != 0) {
-            pending_abort(entry, WASMOS_ERR_FS_BACKEND_IPC);
+        int32_t rc = wait_ms >= 0
+                         ? wasmos_ipc_select_wait_timeout(g_main_select, wait_ms > 0 ? wait_ms : 1)
+                         : wasmos_ipc_select_wait(g_main_select);
+        if (rc >= 0) {
+            ready = rc;
+        } else if (rc == WASMOS_TIMEOUT) {
+            ready = FSMGR_READY_NONE;
+        } else {
+            ready = FSMGR_READY_ANY;
         }
     }
 }

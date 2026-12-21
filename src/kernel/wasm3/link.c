@@ -18,6 +18,7 @@
 #include "phys_map.h"
 #include "serial.h"
 #include "timer.h"
+#include "sched_event.h"
 #include "link.h"
 #include "wasmos_app.h"
 #include "wasmos_driver_abi.h"
@@ -3997,6 +3998,18 @@ m3ApiRawFunction(wasmos_sched_current_pid) {
 /* Yield the CPU, leaving the caller runnable.  Returns 0 once it is scheduled again. */
 m3ApiRawFunction(wasmos_sched_yield) {
     m3ApiReturnType(int32_t) process_yield(PROCESS_RUN_YIELDED);
+    m3ApiReturn(0);
+}
+
+/* hostcalls.yaml `sched_sleep_ms`: block for at least `ms` milliseconds
+ * (sched_sleep_ms in sched_event.h). */
+m3ApiRawFunction(wasmos_sched_sleep_ms) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(int32_t, ms);
+    if (ms < 0) {
+        m3ApiReturn(WASMOS_INVAL);
+    }
+    sched_sleep_ms((uint32_t)ms);
     m3ApiReturn(0);
 }
 

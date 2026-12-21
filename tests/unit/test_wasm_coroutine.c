@@ -21,6 +21,7 @@
 #include "test_shuffle.h"
 
 #include "wasmos/libsys.h"
+#include "stubs_ipc_message.h"
 
 /* The scripted transport. sent_message keeps only the LAST message handed to
  * wasmos_ipc_send; queued_message plus queued_reply are one pending reply that
@@ -138,6 +139,11 @@ int32_t wasmos_ipc_last_field(int32_t field) {
     default:
         return 0;
     }
+}
+
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 
 /* Select-set creation always fails, so an event loop built on these stubs keeps

@@ -27,24 +27,6 @@ extern "C" {
 #ifndef WASMOS_IPC_SEND_RETRY_LIMIT
 #define WASMOS_IPC_SEND_RETRY_LIMIT 4096
 #endif
-/* Decoded IPC message.  The kernel's IPC_FIELD ordering is:
- * field 0=type, 1=request_id, 2=arg0, 3=arg1, 4=source, 5=destination,
- * 6=arg2, 7=arg3 — arg2/arg3 are NOT fields 4/5.
- * `source` is the endpoint the sender declared as its reply address and is what
- * a server answers on; `destination` is the endpoint the message was delivered
- * to. The four args are opaque payload words whose meaning belongs to `type`;
- * by convention arg2 carries a transfer-buffer id when one is involved. */
-typedef struct {
-    int32_t type;
-    int32_t request_id;
-    int32_t arg0;
-    int32_t arg1;
-    int32_t arg2;
-    int32_t arg3;
-    int32_t source;
-    int32_t destination;
-} wasmos_ipc_message_t;
-
 /* Forward declarations; contracts are on the definitions below. */
 static inline int32_t wasmos_ipc_call_retry(int32_t destination_endpoint, int32_t source_endpoint,
                                             int32_t type, int32_t request_id, int32_t arg0,
@@ -56,23 +38,57 @@ static inline int32_t wasmos_ipc_call_managed(int32_t server, int32_t type, int3
                                               int32_t arg1, int32_t arg2, int32_t arg3,
                                               wasmos_ipc_message_t* out_reply);
 
-/* Populate message from the last received IPC fields.
- * Must be called immediately after wasmos_ipc_recv/try_recv returns > 0.
- * The last-message slot is per context and is overwritten by the next receive
- * on ANY endpoint, so copy it out before receiving again. A NULL `message` is a
- * no-op. */
-static inline void wasmos_ipc_message_read_last(wasmos_ipc_message_t* message) {
+/* Copy the last received message into `message` with one ipc_last_message host
+ * call. The last-message slot is per context and is overwritten by the next
+ * receive on ANY endpoint, so call this before receiving again; a message
+ * received with wasmos_ipc_recv_message / wasmos_ipc_try_recv_message needs no
+ * copy. Returns 0, or WASMOS_NOENT before the context's first receive, with
+ * `message` zeroed. A NULL `message` is WASMOS_INVAL. */
+static inline int32_t wasmos_ipc_message_read_last(wasmos_ipc_message_t* message) {
     if (!message) {
-        return;
+        return WASMOS_INVAL;
     }
-    message->type = wasmos_ipc_last_field(0);
-    message->request_id = wasmos_ipc_last_field(1);
-    message->arg0 = wasmos_ipc_last_field(2);
-    message->arg1 = wasmos_ipc_last_field(3);
-    message->source = wasmos_ipc_last_field(4);
-    message->destination = wasmos_ipc_last_field(5);
-    message->arg2 = wasmos_ipc_last_field(6);
-    message->arg3 = wasmos_ipc_last_field(7);
+    int32_t rc = wasmos_ipc_last_message(message);
+    if (rc != 0) {
+        memset(message, 0, sizeof(*message));
+    }
+    return rc;
+}
+
+/* Receive the next message on `endpoint` into `*out`, blocking until one is
+ * queued: one ipc_recv_messages host call. Returns 1, or the negative code
+ * ipc_recv_messages returns (abi/hostcalls.yaml). The message is also the
+ * context's last-received message. */
+static inline int32_t wasmos_ipc_recv_message(int32_t endpoint, wasmos_ipc_message_t* out) {
+    return wasmos_ipc_recv_messages(endpoint, out, (int32_t)sizeof(*out));
+}
+
+/* Non-blocking wasmos_ipc_recv_message: returns 1 when a message was received
+ * into `*out`, 0 when none was queued, or a negative code. */
+static inline int32_t wasmos_ipc_try_recv_message(int32_t endpoint, wasmos_ipc_message_t* out) {
+    return wasmos_ipc_try_recv_messages(endpoint, out, (int32_t)sizeof(*out));
+}
+
+/* Receive up to `count` messages on `endpoint` into `out[0..count)` in queue
+ * order, blocking only until the first is queued. Returns how many were written
+ * (at least 1), WASMOS_INVAL for a `count` below 1 or one whose byte size does not
+ * fit an int32, or the negative code ipc_recv_messages returns. */
+static inline int32_t wasmos_ipc_recv_batch(int32_t endpoint, wasmos_ipc_message_t* out,
+                                            int32_t count) {
+    if (count <= 0 || count > INT32_MAX / (int32_t)sizeof(*out)) {
+        return WASMOS_INVAL;
+    }
+    return wasmos_ipc_recv_messages(endpoint, out, count * (int32_t)sizeof(*out));
+}
+
+/* Non-blocking wasmos_ipc_recv_batch: returns the count written, 0 when none was
+ * queued, or a negative code. */
+static inline int32_t wasmos_ipc_try_recv_batch(int32_t endpoint, wasmos_ipc_message_t* out,
+                                                int32_t count) {
+    if (count <= 0 || count > INT32_MAX / (int32_t)sizeof(*out)) {
+        return WASMOS_INVAL;
+    }
+    return wasmos_ipc_try_recv_messages(endpoint, out, count * (int32_t)sizeof(*out));
 }
 
 /* Send a two-argument reply to `reply_endpoint` (the requester's source
@@ -172,35 +188,26 @@ static inline int32_t wasmos_ipc_call_retry(int32_t destination_endpoint, int32_
         return rc;
     }
     for (;;) {
-        int32_t response_request_id;
-        int32_t response_source;
-        rc = wasmos_ipc_select_one(source_endpoint);
+        wasmos_ipc_message_t reply;
+        rc = wasmos_ipc_recv_message(source_endpoint, &reply);
         if (rc < 0) {
             return rc;
         }
-        /* Match on the last-field hostcalls before building a message struct:
-         * only a reply carrying this request_id AND coming from the endpoint
-         * the request went to is accepted; anything else that lands on the
-         * reply endpoint is consumed and discarded, so this call belongs on a
-         * private reply endpoint and never on a live service endpoint. */
-        if (wasmos_ipc_last_field(0) == WASMOS_IPC_HANGUP &&
-            wasmos_ipc_last_field(2) == destination_endpoint) {
+        /* Only a reply carrying this request_id AND coming from the endpoint the
+         * request went to is accepted; anything else that lands on the reply
+         * endpoint is consumed and discarded, so this call belongs on a private
+         * reply endpoint and never on a live service endpoint. */
+        if (reply.type == WASMOS_IPC_HANGUP && reply.arg0 == destination_endpoint) {
             return WASMOS_PEER_GONE;
         }
-        response_request_id = wasmos_ipc_last_field(1);
-        if (response_request_id != request_id) {
+        if (reply.request_id != request_id || reply.source != destination_endpoint) {
             continue;
         }
-        response_source = wasmos_ipc_last_field(4);
-        if (response_source != destination_endpoint) {
-            continue;
+        if (out_reply) {
+            *out_reply = reply;
         }
-        break;
+        return 0;
     }
-    if (out_reply) {
-        wasmos_ipc_message_read_last(out_reply);
-    }
-    return 0;
 }
 
 /* Pack up to 16 chars of a service name into four int32 IPC args (4 bytes each,

@@ -34,6 +34,7 @@
 #include <stdio.h>
 
 #include "test_shuffle.h"
+#include "stubs_ipc_message.h"
 
 static int g_failures;
 static int g_checks;
@@ -168,6 +169,16 @@ int32_t wasmos_ipc_last_field(int32_t field) {
     }
 }
 
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
+}
+
+int32_t wasmos_ipc_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_select_one(endpoint), out);
+}
+
 /* Records the whole outgoing message in g_sent and reports success (0), or
  * reports g_send_result and records NOTHING when a failure is forced. Sends
  * past SENT_MAX are not stored but still counted, so g_sent_count is the number
@@ -257,7 +268,7 @@ int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
     return 0;
 }
 /* The blocking receive of the request helpers. A forced g_select_one_result is
- * returned as is (the real host call reports a failure as -1); otherwise it
+ * returned as is (a failing receive reports a negative code); otherwise it
  * takes the next scripted message for `endpoint` and reports 1. An empty inbox
  * also reports -1: a real receive would block forever, and a case that reaches
  * it has scripted too few replies. */
@@ -756,13 +767,14 @@ static void test_a_null_loop_poll_is_safe(void) {
 #define FS_EP 21
 #define REPLY_EP 5
 
-/* Regression: #658. A failed receive is named, not a bare -1. */
+/* Regression: #658. A failed receive is named, not a bare -1: the code
+ * ipc_recv_messages reports is passed on (#671). */
 static void test_recv_matching_names_a_failed_receive(void) {
     reset();
     wasmos_ipc_message_t reply;
-    g_select_one_result = -1; /* what the host call reports */
-    CHECK(wasmos_sys_ipc_recv_matching(REPLY_EP, 40, &reply) == WASMOS_ERR_LIBSYS_RECEIVE_FAILED,
-          "a receive that fails is RECEIVE_FAILED");
+    g_select_one_result = WASMOS_NOENT; /* the receive's code for an unknown endpoint */
+    CHECK(wasmos_sys_ipc_recv_matching(REPLY_EP, 40, &reply) == WASMOS_NOENT,
+          "a receive that fails passes on the receive's code");
     g_select_one_result = 0;
     inbox_push(0x99, 39, 0);
     inbox_push(0x99, 40, 0x1234);
@@ -779,10 +791,9 @@ static void test_await_reply_names_each_failure(void) {
           "a negative endpoint is BAD_ARGS");
     CHECK(wasmos_sys_ipc_await_reply(REPLY_EP, 40, 0, 0, 0, "t", 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
           "a NULL reply record is BAD_ARGS");
-    g_select_one_result = -1;
-    CHECK(wasmos_sys_ipc_await_reply(REPLY_EP, 40, &reply, 0, 0, "t", 0) ==
-              WASMOS_ERR_LIBSYS_RECEIVE_FAILED,
-          "a receive that fails is RECEIVE_FAILED");
+    g_select_one_result = WASMOS_NOENT;
+    CHECK(wasmos_sys_ipc_await_reply(REPLY_EP, 40, &reply, 0, 0, "t", 0) == WASMOS_NOENT,
+          "a receive that fails passes on the receive's code");
     g_select_one_result = 0;
     inbox_push(0x99, 41, 0);
     inbox_push(0x99, 42, 0);
@@ -875,10 +886,9 @@ static void test_fs_read_path_reports_the_fs_code(void) {
           "a reply of another type is UNEXPECTED_REPLY");
 
     reset();
-    g_select_one_result = -1;
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 84, "/a", out, sizeof(out)) ==
-              WASMOS_ERR_LIBSYS_RECEIVE_FAILED,
-          "a failed receive is RECEIVE_FAILED");
+    g_select_one_result = WASMOS_NOENT;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 84, "/a", out, sizeof(out)) == WASMOS_NOENT,
+          "a failed receive passes on the receive's code");
     CHECK(g_xfer_releases == 1, "and the buffer is released");
 
     reset();

@@ -17,6 +17,7 @@ extern "C" {
 #include "wasmos_driver_abi.h"
 }
 
+#include "ipc_guest_message.h"
 #include "warp/link_ipc.h"
 
 uint32_t warp_ipc_create_endpoint(void* ctx_) {
@@ -92,28 +93,92 @@ uint32_t warp_ipc_send(uint32_t dest, uint32_t src, uint32_t type, uint32_t req_
     return (uint32_t)ipc_send_from(context_id, dest, &msg);
 }
 
-uint32_t warp_ipc_select_one(uint32_t endpoint, void* ctx_) {
-    (void)ctx_;
+/* Record the message just dequeued into `slot`: the slot becomes valid and, for an FS
+ * request type, the sender's context goes into the FS peer slot. */
+static void warp_ipc_note_received(uint32_t pid, WarpIpcLastSlot* slot) {
+    slot->valid = 1;
+    WarpFsPeerSlot* peer = warp_fs_peer_slot_for_pid(pid);
+    if (peer && slot->message.type >= FS_IPC_OPEN_REQ &&
+        slot->message.type <= FS_IPC_READ_APP_REQ) {
+        uint32_t owner_context = 0;
+        if (ipc_endpoint_owner(slot->message.source, &owner_context) == IPC_OK &&
+            owner_context != 0) {
+            peer->valid = 1;
+            peer->peer_context_id = owner_context;
+        } else {
+            peer->valid = 0;
+            peer->peer_context_id = 0;
+        }
+    }
+}
+
+static void warp_ipc_trace_received(process_t* process, uint32_t pid, uint32_t endpoint,
+                                    const ipc_message_t* m) {
+    if (!warp_dbg_ipc_trace_process(process)) {
+        return;
+    }
+    klog_write("[dbg-r3-ipc] recv pid=");
+    serial_write_hex64(pid);
+    klog_write(" ep=");
+    serial_write_hex64(endpoint);
+    klog_write(" type=");
+    serial_write_hex64(m->type);
+    klog_write(" req=");
+    serial_write_hex64(m->request_id);
+    klog_write(" src=");
+    serial_write_hex64(m->source);
+    klog_write(" dst=");
+    serial_write_hex64(m->destination);
+    klog_write(" a0=");
+    serial_write_hex64(m->arg0);
+    klog_write(" a1=");
+    serial_write_hex64(m->arg1);
+    klog_write(" a2=");
+    serial_write_hex64(m->arg2);
+    klog_write(" a3=");
+    serial_write_hex64(m->arg3);
+    klog_write("\n");
+}
+
+/* Dequeue one message from `endpoint` into the calling process's last-message slot.
+ * With `block`, park the caller in the scheduler (PROCESS_BLOCK_IPC) until one
+ * arrives, marking it ready on the first wait unless it requires an explicit ready
+ * handshake; a spurious wake yields and re-blocks rather than returning. Returns 1
+ * when a message was stored, 0 when `block` is clear and the queue was empty,
+ * IPC_ERR_INVALID for a negative handle, IPC_ERR_NOENT with no current process or
+ * slot, otherwise the transport's code. */
+static int warp_ipc_receive_one(uint32_t endpoint, int block) {
     uint32_t context_id = 0;
     uint32_t pid = process_current_pid();
-    process_t* process = nullptr;
 
     if ((int32_t)endpoint < 0) {
-        return (uint32_t)IPC_ERR_INVALID;
+        return IPC_ERR_INVALID;
     }
     if (warp_current_context_id(&context_id) != 0) {
-        return (uint32_t)IPC_ERR_NOENT;
+        return IPC_ERR_NOENT;
     }
     WarpIpcLastSlot* slot = warp_ipc_slot_for_pid(pid);
     if (!slot) {
-        return (uint32_t)IPC_ERR_NOENT;
+        return IPC_ERR_NOENT;
     }
-    process = process_get(pid);
+    if (!block) {
+        int rc = ipc_recv_for(context_id, endpoint, &slot->message);
+        if (rc == IPC_EMPTY) {
+            return 0;
+        }
+        if (rc != IPC_OK) {
+            return rc;
+        }
+        warp_ipc_note_received(pid, slot);
+        warp_ipc_trace_received(process_get(pid), pid, endpoint, &slot->message);
+        return 1;
+    }
+
+    process_t* process = process_get(pid);
     if (!process) {
-        return (uint32_t)IPC_ERR_NOENT;
+        return IPC_ERR_NOENT;
     }
     process->in_hostcall = 1;
-
     for (;;) {
         process->block_reason = PROCESS_BLOCK_IPC;
         if (!process->ready && !process->require_explicit_ready) {
@@ -129,88 +194,72 @@ uint32_t warp_ipc_select_one(uint32_t endpoint, void* ctx_) {
             process_yield(PROCESS_RUN_YIELDED);
             continue;
         }
-        if (rc != IPC_OK) {
-            process->block_reason = PROCESS_BLOCK_NONE;
-            process->in_hostcall = 0;
-            return (uint32_t)rc;
-        }
-
         process->block_reason = PROCESS_BLOCK_NONE;
         process->in_hostcall = 0;
-        slot->valid = 1;
-        WarpFsPeerSlot* peer = warp_fs_peer_slot_for_pid(pid);
-        if (peer && slot->message.type >= FS_IPC_OPEN_REQ &&
-            slot->message.type <= FS_IPC_READ_APP_REQ) {
-            uint32_t owner_context = 0;
-            if (ipc_endpoint_owner(slot->message.source, &owner_context) == IPC_OK &&
-                owner_context != 0) {
-                peer->valid = 1;
-                peer->peer_context_id = owner_context;
-            } else {
-                peer->valid = 0;
-                peer->peer_context_id = 0;
-            }
+        if (rc != IPC_OK) {
+            return rc;
         }
-        if (warp_dbg_ipc_trace_process(process)) {
-            klog_write("[dbg-r3-ipc] recv pid=");
-            serial_write_hex64(pid);
-            klog_write(" ep=");
-            serial_write_hex64(endpoint);
-            klog_write(" type=");
-            serial_write_hex64(slot->message.type);
-            klog_write(" req=");
-            serial_write_hex64(slot->message.request_id);
-            klog_write(" src=");
-            serial_write_hex64(slot->message.source);
-            klog_write(" dst=");
-            serial_write_hex64(slot->message.destination);
-            klog_write(" a0=");
-            serial_write_hex64(slot->message.arg0);
-            klog_write(" a1=");
-            serial_write_hex64(slot->message.arg1);
-            klog_write(" a2=");
-            serial_write_hex64(slot->message.arg2);
-            klog_write(" a3=");
-            serial_write_hex64(slot->message.arg3);
-            klog_write("\n");
-        }
+        warp_ipc_note_received(pid, slot);
+        warp_ipc_trace_received(process, pid, endpoint, &slot->message);
         return 1;
     }
 }
 
+uint32_t warp_ipc_select_one(uint32_t endpoint, void* ctx_) {
+    (void)ctx_;
+    return (uint32_t)warp_ipc_receive_one(endpoint, 1);
+}
+
 uint32_t warp_ipc_drain(uint32_t endpoint, void* ctx_) {
     (void)ctx_;
-    uint32_t context_id = 0;
-    uint32_t pid = process_current_pid();
+    return (uint32_t)warp_ipc_receive_one(endpoint, 0);
+}
+
+uint32_t warp_ipc_recv_first(uint32_t endpoint, int32_t len, int block) {
     if ((int32_t)endpoint < 0) {
         return (uint32_t)IPC_ERR_INVALID;
     }
-    if (warp_current_context_id(&context_id) != 0) {
-        return (uint32_t)IPC_ERR_NOENT;
+    if (ipc_guest_message_capacity(len) == 0u) {
+        return (uint32_t)WASMOS_INVAL;
     }
-    WarpIpcLastSlot* slot = warp_ipc_slot_for_pid(pid);
-    if (!slot)
-        return (uint32_t)IPC_ERR_NOENT;
-    int rc = ipc_recv_for(context_id, endpoint, &slot->message);
-    if (rc == IPC_EMPTY)
-        return 0;
-    if (rc != IPC_OK)
-        return (uint32_t)rc;
-    slot->valid = 1;
-    WarpFsPeerSlot* peer = warp_fs_peer_slot_for_pid(pid);
-    if (peer && slot->message.type >= FS_IPC_OPEN_REQ &&
-        slot->message.type <= FS_IPC_READ_APP_REQ) {
-        uint32_t owner_context = 0;
-        if (ipc_endpoint_owner(slot->message.source, &owner_context) == IPC_OK &&
-            owner_context != 0) {
-            peer->valid = 1;
-            peer->peer_context_id = owner_context;
-        } else {
-            peer->valid = 0;
-            peer->peer_context_id = 0;
+    return (uint32_t)warp_ipc_receive_one(endpoint, block);
+}
+
+/* Only messages already queued are taken, so the batch never waits after the first. */
+uint32_t warp_ipc_recv_rest(uint32_t endpoint, uint8_t* out, int32_t len) {
+    uint32_t capacity = ipc_guest_message_capacity(len);
+    WarpIpcLastSlot* slot = warp_ipc_slot_for_pid(process_current_pid());
+    uint32_t count = 0;
+    for (;;) {
+        ipc_guest_message_write(out + count * IPC_GUEST_MESSAGE_BYTES, &slot->message);
+        count++;
+        if (count == capacity || warp_ipc_receive_one(endpoint, 0) <= 0) {
+            return count;
         }
     }
-    return 1;
+}
+
+uint32_t warp_ipc_recv_into(uint32_t endpoint, uint8_t* out, int32_t len, int block) {
+    if (!out && (int32_t)endpoint >= 0 && ipc_guest_message_capacity(len) != 0u) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    uint32_t rc = warp_ipc_recv_first(endpoint, len, block);
+    if ((int32_t)rc <= 0) {
+        return rc;
+    }
+    return warp_ipc_recv_rest(endpoint, out, len);
+}
+
+uint32_t warp_ipc_last_message_into(uint8_t* out) {
+    WarpIpcLastSlot* slot = warp_ipc_slot_for_pid(process_current_pid());
+    if (!out) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    if (!slot || !slot->valid) {
+        return (uint32_t)IPC_ERR_NOENT;
+    }
+    ipc_guest_message_write(out, &slot->message);
+    return 0;
 }
 
 uint32_t warp_ipc_notify(uint32_t endpoint, void* ctx_) {

@@ -383,9 +383,10 @@ static void doom_drain(void) {
     }
 }
 
-/* Park until a message arrives or `ms` elapse, then drain. A failed wait is
- * reported once and then degrades to a drain: the caller's own clock still
- * bounds the loop, and Doom only sleeps while it waits for time to pass. */
+/* Park until a message arrives or `ms` elapse, then drain: how bring-up and
+ * shutdown wait for the compositor's replies. A failed wait is reported once
+ * and then degrades to a drain, since the caller's own deadline still bounds
+ * the loop. */
 static void doom_park(uint32_t ms) {
     static int wait_failure_reported;
     if (ms > 0 && g_app.select_id > 0) {
@@ -1227,8 +1228,12 @@ void DG_DrawFrame(void) {
     }
 }
 
+/* Doom sleeps only while it waits for the next tic, so the sleep is a plain
+ * one: a message that arrives meanwhile stays queued until the drain after it,
+ * which is soon enough for input Doom reads once per tic anyway. */
 void DG_SleepMs(uint32_t ms) {
-    doom_park(ms);
+    (void)wasmos_sched_sleep_ms((int32_t)(ms > (uint32_t)INT32_MAX ? INT32_MAX : ms));
+    doom_drain();
 }
 
 uint32_t DG_GetTicksMs(void) {

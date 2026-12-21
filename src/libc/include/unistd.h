@@ -111,6 +111,15 @@ int rmdir(const char* path);
  * length, not as an error. Blocks until the listing is complete. */
 ssize_t listdir(char* buf, size_t count);
 
+/* Block the calling thread for at least `seconds` seconds (the sched_sleep_ms
+ * host call). Returns 0: no signal can end a sleep early, so no time is left
+ * unslept. sleep(0) yields the CPU. */
+unsigned int sleep(unsigned int seconds);
+/* Block the calling thread for at least `usec` microseconds, rounded up to whole
+ * milliseconds and then to scheduler ticks (WASMOS_SCHED_TICK_HZ), so even a
+ * short sleep lasts at least one tick. Returns 0. usleep(0) yields the CPU. */
+int usleep(useconds_t usec);
+
 #ifdef __cplusplus
 }
 #endif

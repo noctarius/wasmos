@@ -1069,6 +1069,7 @@ void sched_thread_init(thread_t* t, sched_prio_t prio) {
     list_head_init(&t->sched_node);
     list_head_init(&t->event_node);
     sched_event_init(&t->join_event, SCHED_EVENT_TYPE_JOIN);
+    sched_event_init(&t->sleep_event, SCHED_EVENT_TYPE_TIMER);
     t->wait_event = 0;
     t->pend_state = SCHED_PEND_NONE;
     t->pend_data = 0;

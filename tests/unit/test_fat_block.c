@@ -15,6 +15,7 @@
 #include "wasmos/libsys.h"
 #include "wasmos_driver_abi.h"
 #include "wasmos_status.h"
+#include "stubs_ipc_message.h"
 
 static int g_failures;
 static int g_checks;
@@ -113,6 +114,16 @@ int32_t wasmos_ipc_last_field(int32_t field) {
     default:
         return 0;
     }
+}
+
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_try_recv(endpoint), out);
+}
+
+int32_t wasmos_ipc_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_select_one(endpoint), out);
 }
 
 int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32_t request_id,

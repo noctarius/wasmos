@@ -188,6 +188,8 @@ void sched_timeout_check(void) {
     }
 }
 
+static void sched_event_block(sched_event_t* ev, thread_t* t, uint64_t deadline);
+
 /* Parks the calling thread on `ev`.  The caller MUST hold ev->lock; this
  * function releases it, and it is that hand-off — decide-to-block and join the
  * wait list under one lock — that closes the lost-wakeup window against a waker
@@ -207,9 +209,15 @@ void sched_event_wait(sched_event_t* ev, uint32_t timeout_ms) {
         ksync_spinlock_unlock(&ev->lock);
         return;
     }
+    sched_event_block(ev, t, timeout_ms > 0 ? timer_ticks() + timer_ms_to_ticks(timeout_ms) : 0u);
+}
 
-    if (timeout_ms > 0) {
-        sched_timeout_arm(t, timer_ticks() + timer_ms_to_ticks(timeout_ms));
+/* The body of sched_event_wait for the current thread `t`, with the timeout given
+ * as an absolute tick: `deadline` 0 means none. Same locking contract: entered
+ * with ev->lock held, returns with it released. */
+static void sched_event_block(sched_event_t* ev, thread_t* t, uint64_t deadline) {
+    if (deadline > 0) {
+        sched_timeout_arm(t, deadline);
     }
 
     /* Ensure the thread's event_node is only in ONE wait_list at a time.
@@ -260,6 +268,25 @@ void sched_event_wait(sched_event_t* ev, uint32_t timeout_ms) {
      * plain stores were a data race even though every one of them writes 0.
      * Found by the TSan arm of tests/unit/test_ipc_concurrency.c. */
     __atomic_store_n(&t->sched_timeout_tick, 0u, __ATOMIC_RELEASE);
+}
+
+/* Contract in sched_event.h. One absolute deadline is taken up front and every
+ * re-park waits for that same tick, so a resume before it does not stretch the
+ * sleep. */
+void sched_sleep_ms(uint32_t ms) {
+    thread_t* t = thread_get(thread_current_tid());
+    if (!t) {
+        return;
+    }
+    if (ms == 0u) {
+        process_yield(PROCESS_RUN_YIELDED);
+        return;
+    }
+    const uint64_t deadline = timer_ticks() + timer_ms_to_ticks(ms) + 1u;
+    while (timer_ticks() < deadline) {
+        ksync_spinlock_lock(&t->sleep_event.lock);
+        sched_event_block(&t->sleep_event, t, deadline);
+    }
 }
 
 /* Detach one waiter from its event and make it runnable.  Caller holds

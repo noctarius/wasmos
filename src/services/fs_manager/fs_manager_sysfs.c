@@ -119,6 +119,10 @@ void fsmgr_sysfs_poll(void) {
     }
 }
 
+int32_t fsmgr_sysfs_endpoint(void) {
+    return g_endpoint;
+}
+
 void fsmgr_sysfs_publish(const fs_backend_t* backend) {
     if (g_endpoint >= 0 && backend && backend->in_use) {
         add_mount(backend);

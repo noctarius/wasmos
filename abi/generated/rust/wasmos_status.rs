@@ -512,7 +512,7 @@ pub const WASMOS_ERR_LIBSYS_BAD_ARGS: i32 = -0x002A0001; // a NULL record, loop 
 pub const WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL: i32 = -0x002A0002; // every intent slot of the event loop holds a pending request
 pub const WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID: i32 = -0x002A0003; // the caller-chosen request id is already pending on the event loop
 pub const WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL: i32 = -0x002A0004; // every typed-handler slot of the event loop holds another message type
-pub const WASMOS_ERR_LIBSYS_RECEIVE_FAILED: i32 = -0x002A0005; // the blocking receive on the reply endpoint failed: ipc_select_one reports no cause
+pub const WASMOS_ERR_LIBSYS_RECEIVE_FAILED: i32 = -0x002A0005; // deprecated, returned by nothing: the libsys receive helpers pass on the code ipc_recv_messages reports (#671)
 pub const WASMOS_ERR_LIBSYS_NO_REPLY: i32 = -0x002A0006; // the awaited reply did not arrive within the caller's retry budget
 pub const WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: i32 = -0x002A0007; // the peer answered with a message type the helper does not accept, carrying no error code of its own
 pub const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x002A0008; // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
@@ -1048,7 +1048,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL => "every intent slot of the event loop holds a pending request",
         WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID => "the caller-chosen request id is already pending on the event loop",
         WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL => "every typed-handler slot of the event loop holds another message type",
-        WASMOS_ERR_LIBSYS_RECEIVE_FAILED => "the blocking receive on the reply endpoint failed: ipc_select_one reports no cause",
+        WASMOS_ERR_LIBSYS_RECEIVE_FAILED => "deprecated, returned by nothing: the libsys receive helpers pass on the code ipc_recv_messages reports (#671)",
         WASMOS_ERR_LIBSYS_NO_REPLY => "the awaited reply did not arrive within the caller's retry budget",
         WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY => "the peer answered with a message type the helper does not accept, carrying no error code of its own",
         WASMOS_ERR_LIBSYS_NOT_REGISTERED => "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked",

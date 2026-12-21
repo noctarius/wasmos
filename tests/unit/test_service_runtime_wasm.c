@@ -10,6 +10,7 @@
 #include "test_shuffle.h"
 
 #include "wasmos/service_runtime_wasm.h"
+#include "stubs_ipc_message.h"
 
 /* ---- the IPC the runtime touches -------------------------------------------- */
 
@@ -36,6 +37,11 @@ int32_t wasmos_ipc_drain(int32_t endpoint) {
 int32_t wasmos_ipc_last_field(int32_t field) {
     (void)field;
     return 0;
+}
+
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 int32_t wasmos_ipc_select_wait(int32_t s) {
     (void)s;

@@ -5,12 +5,9 @@
  * Sending to one's own endpoint is what makes this a self-contained test: no
  * service and no peer process are needed.
  *
- * It also demonstrates the raw receive path. wasmos_ipc_select_one blocks until
- * a message is queued, after which the fields of that message are read one at a
- * time with wasmos_ipc_last_field(WASMOS_IPC_FIELD_*) — the "last message" is
- * per-process state, so nothing may intervene between the select and the reads.
- * (wasmos_ipc_message_read_last() does the same in one call; this app spells it
- * out.)
+ * It also demonstrates the receive path: wasmos_ipc_recv_message blocks until a
+ * message is queued and copies the whole message into the guest's struct with
+ * one ipc_recv_messages host call.
  *
  * Returns -1 on a mismatch, otherwise the accumulated `sink` value, which is
  * non-zero by construction — this app's exit status is not a pass/fail flag,
@@ -38,23 +35,13 @@ int main(int argc, char** argv) {
 
     const int32_t endpoint = wasmos_ipc_create_endpoint();
     const int32_t request_id = 0x1234;
-    wasmos_ipc_message_t reply;
+    wasmos_ipc_message_t reply = {0};
     int32_t call_rc = -1;
     if (endpoint >= 0) {
         call_rc = wasmos_ipc_send(endpoint, endpoint, 0x4242, request_id, 0xDEAD, 0xBEEF, 0, 0);
     }
     if (call_rc == 0) {
-        call_rc = wasmos_ipc_select_one(endpoint);
-    }
-    if (call_rc >= 0) {
-        reply.type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
-        reply.request_id = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-        reply.arg0 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-        reply.arg1 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        reply.source = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
-        reply.destination = wasmos_ipc_last_field(WASMOS_IPC_FIELD_DESTINATION);
-        reply.arg2 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2);
-        reply.arg3 = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
+        call_rc = wasmos_ipc_recv_message(endpoint, &reply);
     }
     if (endpoint < 0 || call_rc < 0 || reply.type != 0x4242 || reply.request_id != request_id ||
         reply.arg0 != 0xDEAD || reply.arg1 != 0xBEEF) {

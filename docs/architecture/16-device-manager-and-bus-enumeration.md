@@ -298,7 +298,7 @@ never waits on another process.
 | `map` / `unmap` of firmware memory | `phys_map`; mappings last for the life of the service and `unmap` is empty |
 | port I/O (`io_map`, `io_read*`, `io_write*`) | `io_in*` / `io_out*`, under `acpi.opregion` |
 | PCI configuration (`pci_device_open`, `pci_read*`, `pci_write*`) | `pci_config_read` / `pci_config_write_width`, under `pci.config` |
-| time (`get_nanoseconds_since_boot`, `stall`, `sleep`) | the scheduler tick (`sched_ticks`, 4 ms resolution); `io_wait` per microsecond, or a sleep where there is no port 0x80 (aarch64); a timed wait on a select set watching an endpoint nothing sends to, its deadline one tick longer than asked so the delay is never short |
+| time (`get_nanoseconds_since_boot`, `stall`, `sleep`) | the scheduler tick (`sched_ticks`, 4 ms resolution); `io_wait` per microsecond, or a sleep where there is no port 0x80 (aarch64); `sched_sleep_ms`, which is never short of the time asked |
 | allocation, logging | the service heap, `printf` |
 | locks, semaphores, thread id, interrupt masking | trivial implementations: uACPI runs on acpi-bus's one thread; a semaphore wait that finds no unit fails rather than blocks, since nothing else could signal it |
 | work items (Notify dispatch) | queued, and run after namespace initialisation and after the walk, never inside the AML that scheduled them |

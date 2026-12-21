@@ -26,6 +26,7 @@
 
 #include "test_shuffle.h"
 #include "wasmos/libsys.h"
+#include "stubs_ipc_message.h"
 
 void* malloc(size_t size);
 void free(void* ptr);
@@ -44,6 +45,11 @@ int32_t wasmos_ipc_create_endpoint(void) {
 int32_t wasmos_ipc_last_field(int32_t field) {
     (void)field;
     return -1;
+}
+
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 /* wasmos_ipc_call registers an await on its server before sending; every
  * server here lives, so the await is always taken. */

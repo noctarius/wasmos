@@ -145,4 +145,8 @@
     LINK("wasmos", "xfer_buffer_map_borrow", warp_xfer_buffer_map_borrow) , \
     LINK("wasmos", "xfer_buffer_unmap_borrow", warp_xfer_buffer_unmap_borrow) , \
     LINK("wasmos", "acpi_rsdp_phys", warp_acpi_rsdp_phys) , \
-    LINK("wasmos", "pci_config_write_width", warp_pci_config_write_width)
+    LINK("wasmos", "pci_config_write_width", warp_pci_config_write_width) , \
+    LINK("wasmos", "ipc_recv_messages", warp_ipc_recv_messages) , \
+    LINK("wasmos", "ipc_try_recv_messages", warp_ipc_try_recv_messages) , \
+    LINK("wasmos", "ipc_last_message", warp_ipc_last_message) , \
+    LINK("wasmos", "sched_sleep_ms", warp_sched_sleep_ms)

@@ -738,7 +738,7 @@ domains:
       - { name: INTENT_TABLE_FULL,    description: "every intent slot of the event loop holds a pending request" }
       - { name: DUPLICATE_REQUEST_ID, description: "the caller-chosen request id is already pending on the event loop" }
       - { name: HANDLER_TABLE_FULL,   description: "every typed-handler slot of the event loop holds another message type" }
-      - { name: RECEIVE_FAILED,       description: "the blocking receive on the reply endpoint failed: ipc_select_one reports no cause" }
+      - { name: RECEIVE_FAILED,       description: "deprecated, returned by nothing: the libsys receive helpers pass on the code ipc_recv_messages reports (#671)" }
       - { name: NO_REPLY,             description: "the awaited reply did not arrive within the caller's retry budget" }
       - { name: UNEXPECTED_REPLY,     description: "the peer answered with a message type the helper does not accept, carrying no error code of its own" }
       - { name: NOT_REGISTERED,       description: "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked" }

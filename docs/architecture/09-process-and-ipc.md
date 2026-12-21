@@ -462,6 +462,59 @@ extern int32_t wasmos_ipc_drain(int32_t endpoint)
 `ipc_recv_blocking_for`.  `wasmos_ipc_drain` calls `ipc_recv_for` and returns
 0 on `IPC_EMPTY` — never blocking.
 
+Both record the message as the context's last-received message and return only
+a status; its fields are read afterwards, one `ipc_last_field` host call each.
+They serve a receive that discards what it takes (a parked loop, a doorbell
+endpoint). A receive that reads the message takes it whole:
+
+**Whole-message receive (#671):**
+
+```c
+extern int32_t wasmos_ipc_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out,
+                                        int32_t len)
+    WASMOS_WASM_IMPORT("wasmos", "ipc_recv_messages");
+extern int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out,
+                                            int32_t len)
+    WASMOS_WASM_IMPORT("wasmos", "ipc_try_recv_messages");
+extern int32_t wasmos_ipc_last_message(wasmos_ipc_message_t* out)
+    WASMOS_WASM_IMPORT("wasmos", "ipc_last_message");
+```
+
+- The guest layout is `wasmos_ipc_message_t` (`src/libc/include/wasmos/api.h`):
+  eight `int32` words, 32 bytes — `type`, `request_id`, `arg0`..`arg3`,
+  `source`, `destination`. The kernel writes it from `ipc_message_t` through
+  `ipc_guest_message_write` (`src/kernel/include/ipc_guest_message.h`), shared
+  by both runtimes.
+- `len` is the array's size in bytes and must be a positive multiple of 32;
+  anything else is `WASMOS_INVAL` with nothing dequeued, never a truncated
+  message. The extent is the IDL's declared `out` window, so the generated
+  dispatch refuses one overlapping a read-only borrow window before the body runs.
+- `ipc_recv_messages` blocks until the first message is queued, exactly as
+  `ipc_select_one` does, then takes whatever else is already queued without
+  blocking, up to capacity, in queue order. `ipc_try_recv_messages` never
+  blocks and returns 0 on an empty queue. Both return the count written; what
+  does not fit stays queued.
+- The last message written is the context's last-received message, so
+  `ipc_last_field` and `ipc_last_message` agree with the array.
+- `ipc_last_message` copies the message the last `ipc_select_one`,
+  `ipc_drain` or batch receive dequeued, one host call where `ipc_last_field`
+  takes eight; `WASMOS_NOENT` before the context's first receive. A select-set
+  wait dequeues nothing and leaves it unchanged.
+- The destination array is resolved before the receive blocks, so a bad range
+  dequeues nothing. Linear memory never relocates in either runtime (doc 31
+  §15), so the pointer stays valid across the block, but what maps the range can
+  change: another WARP thread of the caller may map a read-only window over it
+  while the caller waits. The WARP body checks the range again after the wait;
+  refused then, the call returns `WASMOS_ERR_KERNEL_BAD_POINTER` with the first
+  message dequeued and left as the last-received message.
+
+The C wrappers (`src/libc/include/wasmos/ipc.h`) are
+`wasmos_ipc_recv_message` / `wasmos_ipc_try_recv_message` for one message and
+`wasmos_ipc_recv_batch` / `wasmos_ipc_try_recv_batch` for an array counted in
+messages; `wasmos_ipc_message_read_last` is `ipc_last_message`. A receive costs
+one host call however many fields its reader uses, and under WARP ring 3 every
+host call is a system call.
+
 ---
 
 ### Futex Primitive

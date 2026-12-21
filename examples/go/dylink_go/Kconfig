@@ -1,0 +1,4 @@
+config WASMOS_PROBE_DYLINK_GO
+    bool "dylink_go (a Go main module that loads libsys.wlp and libc.wlp)"
+    default y
+    depends on GO_ENABLE

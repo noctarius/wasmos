@@ -1,0 +1,4 @@
+config WASMOS_PROBE_DYLINK_AS
+    bool "dylink_as (an AssemblyScript main module that loads libsys.wlp and libc.wlp)"
+    default y
+    depends on AS_ENABLE

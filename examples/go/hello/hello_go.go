@@ -26,6 +26,8 @@
 // listing is larger than one READDIR chunk, so it is read in several requests.
 package main
 
+import "unsafe"
+
 const helloPath = "go-long-file-check.txt"
 
 var helloData struct {
@@ -212,6 +214,14 @@ func fileUnlinked(unlink *AsyncFSOperation) *Future {
 	})
 }
 
+// The linker's end of this module's data: where the Go runtime's heap starts.
+//
+//go:extern __heap_base
+var heapBase [0]byte
+
+// Package-level, so the allocation lives on the Go heap.
+var heapProbe []byte
+
 // Main is the app entry point the Go runtime shim calls; args carries the
 // spawn arguments and is unused here. It prints the banner and returns
 // RunAsyncApp's status, which is 0 for a chain that ran to completion — the
@@ -234,6 +244,14 @@ func Main(args []string) int32 {
 		pm = "true"
 	}
 	_ = std.Puts("startup: pm=" + pm + " argc=" + digit(len(args)) + "\n")
+	// The TinyGo runtime is initialised before Main: its heap starts at
+	// __heap_base, above the module's data and its shadow stack.
+	heapProbe = make([]byte, 16)
+	heap := "false"
+	if uintptr(unsafe.Pointer(&heapProbe[0])) >= uintptr(unsafe.Pointer(&heapBase)) {
+		heap = "true"
+	}
+	_ = std.Puts("runtime: heap=" + heap + "\n")
 	for _, arg := range args {
 		_ = std.Puts("arg: " + arg + "\n")
 	}

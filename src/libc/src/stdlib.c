@@ -15,6 +15,36 @@ typedef struct heap_block {
     struct heap_block* next;
 } heap_block_t;
 
+#if defined(__wasm__) && defined(__PIC__)
+/* libc.wlp only (docs/architecture/41-dynamic-libraries.md, "Consumers in
+ * Other Languages"): a main module whose language runtime owns the memory
+ * above its __heap_base (TinyGo, AssemblyScript) exports that runtime's
+ * allocator under these names, and every allocation in the link set is then
+ * the runtime's, this library's own included, so two allocators never grow the
+ * same memory. A link set whose main module exports none binds them to 0
+ * (weak), and libc's own heap serves. They are only ever called through their
+ * addresses (GOT.func entries): a direct call would make each a weak function
+ * import, which leaves the library's AOT binary unusable in every link set
+ * without them. */
+extern void* __wasmos_app_malloc(size_t size) __attribute__((weak));
+extern void __wasmos_app_free(void* ptr) __attribute__((weak));
+extern void* __wasmos_app_realloc(void* ptr, size_t size) __attribute__((weak));
+
+static void* (*volatile const g_app_malloc)(size_t) = __wasmos_app_malloc;
+static void (*volatile const g_app_free)(void*) = __wasmos_app_free;
+static void* (*volatile const g_app_realloc)(void*, size_t) = __wasmos_app_realloc;
+#else
+/* libc.a, and the host build of the unit tests: the program's allocator is
+ * this one. */
+static void* (*const g_app_malloc)(size_t) = NULL;
+static void (*const g_app_free)(void*) = NULL;
+static void* (*const g_app_realloc)(void*, size_t) = NULL;
+#endif
+
+static int app_heap(void) {
+    return g_app_malloc != NULL && g_app_free != NULL && g_app_realloc != NULL;
+}
+
 static heap_block_t* g_heap_head = NULL;
 static uint32_t g_heap_cursor = 0;
 static uint32_t g_heap_limit = 0;
@@ -133,6 +163,8 @@ static void heap_coalesce(void) {
 void* malloc(size_t size) {
     if (size == 0)
         size = 1;
+    if (app_heap())
+        return g_app_malloc(size);
     heap_init();
     size = heap_align(size);
 
@@ -162,6 +194,10 @@ void* malloc(size_t size) {
 void free(void* ptr) {
     if (!ptr)
         return;
+    if (app_heap()) {
+        g_app_free(ptr);
+        return;
+    }
     uint8_t* p = (uint8_t*)ptr;
     heap_block_t* blk = (heap_block_t*)(void*)(p - sizeof(heap_block_t));
     blk->free = 1;
@@ -188,6 +224,8 @@ void* realloc(void* ptr, size_t size) {
         free(ptr);
         return NULL;
     }
+    if (app_heap())
+        return g_app_realloc(ptr, size);
     heap_block_t* blk = (heap_block_t*)(void*)((uint8_t*)ptr - sizeof(heap_block_t));
     size = heap_align(size);
     if (blk->size >= size) {

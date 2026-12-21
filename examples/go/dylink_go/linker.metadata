@@ -1,0 +1,25 @@
+version = 1
+
+[package]
+name = "dylink-go"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# Above this module's shadow stack and below its data: the libraries' data and
+# 64 KiB shadow stacks. The Go runtime grows the memory past what wasm-ld
+# sizes it to.
+library_region = 262144
+
+[libraries]
+needed = ["libsys.wlp", "libc.wlp"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

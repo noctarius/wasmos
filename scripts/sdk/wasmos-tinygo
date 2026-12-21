@@ -9,8 +9,10 @@
 #
 #   - Its `extra-files` (the C shims a Go guest links: the coroutine runtime, the
 #     IPC-future bridge, the Go coroutine trampoline, the service runtime and the
-#     async app entry) are resolved RELATIVE TO TINYGOROOT, which is wherever
-#     TinyGo happens to be installed on this machine. So the target file is
+#     async app entry; a main module that loads libsys.wlp takes the coroutine
+#     runtime, the IPC-future bridge and the service runtime from the library)
+#     are resolved RELATIVE TO TINYGOROOT, which is wherever TinyGo happens to be
+#     installed on this machine. So the target file is
 #     generated per invocation, after asking `tinygo env TINYGOROOT`, with those
 #     paths computed relative to it.
 #   - Its `cflags` carry the include paths those C files need, which are the
@@ -115,24 +117,24 @@ write_target_json() {
         echo "wasmos-tinygo: tinygo did not report TINYGOROOT" >&2
         exit 1
     fi
-    python3 - "$tinygoroot" "$godir/c" "$sdkroot/sysroot/include" "$_tj_out" <<'PY'
+    python3 - "$tinygoroot" "$godir/c" "$sdkroot/sysroot/include" "$_tj_out" \
+        "$library_ldflags" "$library_sys" <<'PY'
 import json, os, sys
 
-tinygoroot, cdir, include, out = sys.argv[1:5]
-shims = [
-    "coroutine_wasm.c",
-    "ipc_future_wasm.c",
-    "go_coroutine_trampoline.c",
-    "service_runtime_wasm.c",
-    "go_async_app_wasm.c",
-]
+tinygoroot, cdir, include, out, library_ldflags, library_sys = sys.argv[1:7]
+# The Go glue, and the libsys runtime a main module that loads libsys.wlp takes
+# from the library instead.
+shims = ["go_coroutine_trampoline.c", "go_async_app_wasm.c"]
+if not library_sys:
+    shims += ["coroutine_wasm.c", "ipc_future_wasm.c", "service_runtime_wasm.c"]
 extra = ["src/runtime/asm_tinygowasm.S"]
 extra += [os.path.relpath(os.path.join(cdir, s), tinygoroot) for s in shims]
 
 target = {
     "llvm-target": "wasm32-unknown-unknown",
     "cpu": "mvp",
-    "features": "+nontrapping-fptoint,+sign-ext,-multivalue,-reference-types",
+    "features": "+nontrapping-fptoint,+sign-ext,-multivalue,-reference-types"
+    + (",+mutable-globals" if library_ldflags else ""),
     "build-tags": ["tinygo.wasm", "wasm_unknown"],
     "buildmode": "c-shared",
     "goos": "linux",
@@ -150,7 +152,7 @@ target = {
         "-msign-ext",
         "-I" + include,
     ],
-    "ldflags": ["--stack-first", "--no-demangle", "--no-entry"],
+    "ldflags": ["--stack-first", "--no-demangle", "--no-entry", *library_ldflags.split()],
     "extra-files": extra,
 }
 with open(out, "w", encoding="utf-8") as handle:
@@ -185,6 +187,32 @@ fi
 
 entry=$(manifest_get package entry "$manifest")
 [ -n "$entry" ] || entry=wasmos_main
+# A main module that loads shared libraries (a fixed-layout main module,
+# docs/architecture/41-dynamic-libraries.md), laid out as wasmos-zig lays one
+# out: linked stack-first with a 64 KiB shadow stack (wasm-ld's default, which
+# every other Go module has, and which all Go code runs on: the scheduler is
+# none), the library region follows it, and the data starts `library_region` bytes above the stack. It
+# exports __stack_pointer (where the region starts) and __global_base (where it
+# ends), its table, which is the link set's, and the Go runtime's allocator
+# (library/app_heap.go), which libc.wlp allocates through: the runtime owns the
+# memory above __heap_base, so the module exports no __heap_base. Functions it
+# does not define are left as env imports, bound to the libraries when the link
+# set is loaded; the libsys runtime comes from libsys.wlp when the manifest
+# names it.
+region=$(manifest_get link library_region "$manifest")
+needed=$(python3 -c 'import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
+library_ldflags=
+library_sys=
+if [ -n "$region" ] && [ "$region" != 0 ]; then
+    library_ldflags="-zstack-size=65536
+        --global-base=$((65536 + region)) --export=__stack_pointer
+        --export=__global_base --export-table --unresolved-symbols=import-dynamic"
+    case " $needed " in
+    *" libsys.wlp "*) library_sys=1 ;;
+    esac
+fi
 
 if [ -z "$output" ] || [ "$output" = PENDING ]; then
     output=a.out
@@ -206,6 +234,9 @@ rm -rf "$stage"
 mkdir -p "$stage"
 cp "$source" "$stage/$(basename "$source")"
 cp "$godir"/*.go "$stage/"
+if [ -n "$library_ldflags" ]; then
+    cp "$godir/library/app_heap.go" "$stage/"
+fi
 for f in $extra; do
     case $f in
     *.go) cp "$f" "$stage/" ;;
@@ -240,6 +271,12 @@ stage_name=$(basename "$stage")
         -o "$wasm_abs" \
         "./$stage_name"
 )
+
+# A fixed-layout main module names its libraries in the manifest; they go into
+# its dylink.0 NEEDED list (make_wasmos_app_needed.h).
+if [ -n "$library_ldflags" ]; then
+    "$bindir/wasmos-pack" --set-needed "$manifest" "$wasm" "$wasm"
+fi
 
 [ "$emit_wasm" = 1 ] && exit 0
 

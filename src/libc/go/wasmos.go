@@ -605,16 +605,27 @@ func (startupAPI) Available() bool {
 // through the wasmos_main export below, never through this function.
 func main() {}
 
+// runtimeInitialize is the TinyGo runtime's reactor initialisation, its
+// _initialize export (runtime.wasmEntryReactor): it starts the heap at
+// __heap_base and runs the package initialisers that TinyGo could not evaluate
+// at build time. The process manager enters the module at wasmos_main and
+// never calls _initialize, so wasmos_main runs it once, before any Go
+// allocation.
+//
+//export _initialize
+func runtimeInitialize()
+
 // wasmos_main is the entry point the process manager calls instead of _start.
 //
-// It loads the spawn-info header and argv blob, calls the application's Main
-// with the parsed arguments, and reports Main's return value to the process
-// manager. Takes no arguments: every startup value comes from spawn-info.
+// It initialises the Go runtime, loads the spawn-info header and argv blob,
+// calls the application's Main with the parsed arguments, and reports Main's
+// return value to the process manager. Takes no arguments: every startup value comes from spawn-info.
 // proc_exit does not return, so the trailing return is unreachable in a live
 // process.
 //
 //export wasmos_main
 func wasmos_main() int32 {
+	runtimeInitialize()
 	loadSpawnInfo()
 	parseCLIArgs()
 	rc := Main(gCLIArgs[:gCLIArgc])

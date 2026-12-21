@@ -796,7 +796,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     int32_t devmgr_endpoint =
         wasmos_sys_svc_lookup_retry(proc_endpoint, source_endpoint, "devmgr.inv", 1, 1024);
-    if (devmgr_endpoint == -1) {
+    if (devmgr_endpoint < 0) {
         return WASMOS_ERR_DRIVER_DEPENDENCY_MISSING;
     }
     /* Register before scanning: publishing devices is what makes device-manager

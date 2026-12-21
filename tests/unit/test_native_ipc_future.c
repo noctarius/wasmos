@@ -43,9 +43,7 @@ static uint32_t service_yields;
 /* Records the outgoing message and reports send_status. The context id and
  * endpoint are ignored, so no ownership or delivery rule is modelled and
  * nothing is queued for anyone. The real nd_ipc_send returns 0 or a negative
- * IPC code; send_status is returned verbatim and the failure case uses +1,
- * which the real transport never produces but which still takes the failure
- * path because the intent layer only tests for non-zero. */
+ * IPC code, and send_status is returned verbatim. */
 static int fake_ipc_send(uint32_t sender_context_id, uint32_t endpoint,
                          const nd_ipc_message_t* message) {
     (void)sender_context_id;
@@ -101,8 +99,8 @@ static int32_t service_main(wasmos_driver_api_t* api, wasmos_native_coroutine_ru
 }
 
 /* A reply classifier: the adapter resolves the future when this returns 0 and
- * rejects it otherwise, carrying a negative status through unchanged and
- * normalising any other non-zero one to -1. Reading the status straight out of
+ * rejects it otherwise, carrying a negative status through unchanged and any
+ * positive one as WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. Reading the status straight out of
  * arg0 lets a case script either outcome from the reply it queues. */
 static int32_t reject_from_arg0(void* user, const nd_ipc_message_t* reply) {
     (void)user;
@@ -180,12 +178,13 @@ static int test_reject_send_failure_and_cancel(void) {
         return __LINE__;
     }
 
-    send_status = 1;
+    /* Regression: #658: a refused send rejects with the send's own status. */
+    send_status = WASMOS_FULL;
     wasmos_sys_native_ipc_future_init(&failed_send, NULL, NULL);
     future =
         wasmos_sys_native_ipc_future_send(&loop, &failed_send, 44u, 55u, 1u, 0u, 0u, 0u, 0u, NULL);
     if (future != &failed_send.future || failed_send.active ||
-        !wasmos_future_poll(future, &status, &value) || status != -1 || value != 0u) {
+        !wasmos_future_poll(future, &status, &value) || status != WASMOS_FULL || value != 0u) {
         return __LINE__;
     }
 
@@ -206,6 +205,173 @@ static int test_reject_send_failure_and_cancel(void) {
     if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 ||
         !wasmos_future_poll(future, &status, &value) || status != -61 || value != 0u) {
         return __LINE__;
+    }
+    return 0;
+}
+
+/* Regression: #658. A non-negative status names no failure, so a reply-status
+ * callback returning one, or a cancel given one, rejects the future with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS rather than a bare -1. */
+static int test_a_non_negative_rejection_is_named(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_ipc_future_t positive;
+    wasmos_sys_native_ipc_future_t cancelled;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 1u;
+
+    reset_transport();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 850u);
+    wasmos_sys_native_ipc_future_init(&positive, reject_from_arg0, NULL);
+    future =
+        wasmos_sys_native_ipc_future_send(&loop, &positive, 44u, 55u, 1u, 0u, 0u, 0u, 0u, NULL);
+    queued_reply = (nd_ipc_message_t){.request_id = sent_message.request_id, .arg0 = 5u};
+    reply_queued = 1u;
+    if (!future || wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 ||
+        !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) {
+        return __LINE__;
+    }
+    wasmos_sys_native_ipc_future_init(&cancelled, NULL, NULL);
+    future =
+        wasmos_sys_native_ipc_future_send(&loop, &cancelled, 44u, 55u, 1u, 0u, 0u, 0u, 0u, NULL);
+    wasmos_sys_native_ipc_future_cancel(&cancelled, 0);
+    if (!future || !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+static void on_any(void* user, const nd_ipc_message_t* msg) {
+    (void)user;
+    (void)msg;
+}
+
+/* Regression: #658. The native event loop names each of its refusals and
+ * passes a transport status on, as the WASM loop does. */
+static int test_native_loop_refusals_are_named(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    uint32_t rid = 0u;
+
+    reset_transport();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    if (wasmos_sys_native_intent_send(NULL, 44u, 55u, 1u, 0u, 0u, 0u, 0u, on_any, NULL, &rid) !=
+            WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        wasmos_sys_native_intent_send(&loop, 44u, 55u, 1u, 0u, 0u, 0u, 0u, NULL, NULL, &rid) !=
+            WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        wasmos_sys_native_intent_send_with_request_id(
+            &loop, 44u, 55u, 0u, 1u, 0u, 0u, 0u, 0u, on_any, NULL) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        wasmos_sys_native_event_register(&loop, 1u, NULL, NULL) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        wasmos_sys_native_event_set_default(&loop, NULL, NULL) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        wasmos_sys_native_event_loop_poll(NULL, 1u) != WASMOS_ERR_LIBSYS_BAD_ARGS) {
+        return __LINE__;
+    }
+    send_status = WASMOS_FULL;
+    if (wasmos_sys_native_intent_send(&loop, 44u, 55u, 1u, 0u, 0u, 0u, 0u, on_any, NULL, &rid) !=
+        WASMOS_FULL) {
+        return __LINE__;
+    }
+    send_status = 0;
+    if (wasmos_sys_native_intent_send_with_request_id(
+            &loop, 44u, 55u, 500u, 1u, 0u, 0u, 0u, 0u, on_any, NULL) != 0 ||
+        wasmos_sys_native_intent_send_with_request_id(
+            &loop, 44u, 55u, 500u, 1u, 0u, 0u, 0u, 0u, on_any, NULL) !=
+            WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID) {
+        return __LINE__;
+    }
+    for (uint32_t i = 1u; i < WASMOS_SYS_NATIVE_INTENT_MAX; ++i) {
+        if (wasmos_sys_native_intent_send(
+                &loop, 44u, 55u, 1u, 0u, 0u, 0u, 0u, on_any, NULL, &rid) != 0) {
+            return __LINE__;
+        }
+    }
+    if (wasmos_sys_native_intent_send(&loop, 44u, 55u, 1u, 0u, 0u, 0u, 0u, on_any, NULL, &rid) !=
+            WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL ||
+        wasmos_sys_native_intent_send_with_request_id(
+            &loop, 44u, 55u, 501u, 1u, 0u, 0u, 0u, 0u, on_any, NULL) !=
+            WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL) {
+        return __LINE__;
+    }
+    for (uint32_t t = 0u; t < WASMOS_SYS_NATIVE_HANDLER_MAX; ++t) {
+        if (wasmos_sys_native_event_register(&loop, 0x600u + t, on_any, NULL) != 0) {
+            return __LINE__;
+        }
+    }
+    if (wasmos_sys_native_event_register(&loop, 0x700u, on_any, NULL) !=
+        WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL) {
+        return __LINE__;
+    }
+    empty_is_error = 1u;
+    int32_t rc = wasmos_sys_native_event_loop_poll(&loop, 1u);
+    empty_is_error = 0u;
+    return rc == -5 ? 0 : __LINE__; /* the receive's own status */
+}
+
+/* Regression: #658. The native blocking helpers name their own refusals and
+ * pass the transport's status on. */
+static int test_native_blocking_helpers_name_their_failure(void) {
+    wasmos_driver_api_t api = {0};
+    nd_ipc_message_t reply;
+    int32_t rc;
+
+    reset_transport();
+    if (wasmos_sys_ipc_recv_matching_native(NULL, 50u, 7u, &reply) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        wasmos_sys_ipc_send_retry_native(NULL, 40u, 50u, 1u, 7u, 0u, 0u, 0u, 0u, 1u) !=
+            WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        wasmos_sys_ipc_call_native(NULL, 50u, 40u, 7u, 1u, 0u, 0u, 0u, 0u, &reply) !=
+            WASMOS_ERR_LIBSYS_BAD_ARGS) {
+        return __LINE__;
+    }
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    api.sched_yield = fake_sched_yield;
+    empty_is_error = 1u;
+    rc = wasmos_sys_ipc_recv_matching_native(&api, 50u, 7u, &reply);
+    if (rc != -5) {
+        return __LINE__; /* the receive's own status */
+    }
+    rc = wasmos_sys_ipc_call_native(&api, 50u, 40u, 7u, 1u, 0u, 0u, 0u, 0u, &reply);
+    if (rc != -5) {
+        return __LINE__;
+    }
+    send_status = WASMOS_DENIED;
+    rc = wasmos_sys_ipc_call_native(&api, 50u, 40u, 7u, 1u, 0u, 0u, 0u, 0u, &reply);
+    if (rc != WASMOS_DENIED) {
+        return __LINE__; /* the send's own status */
+    }
+    send_status = WASMOS_FULL;
+    if (wasmos_sys_ipc_send_retry_native(&api, 40u, 50u, 1u, 7u, 0u, 0u, 0u, 0u, 3u) !=
+        WASMOS_FULL) {
+        return __LINE__;
+    }
+    send_status = 0;
+    rc = wasmos_sys_svc_lookup_retry_native(&api, 20u, 50u, (const uint8_t*)"absent", 6u, 60u, 2u);
+    empty_is_error = 0u;
+    if (rc != WASMOS_ERR_LIBSYS_NOT_REGISTERED) {
+        return __LINE__;
+    }
+    queued_reply =
+        (nd_ipc_message_t){.type = SVC_IPC_LOOKUP_RESP, .request_id = 70u, .arg0 = 0xFFFFFFFFu};
+    reply_queued = 1u;
+    if (wasmos_sys_svc_lookup_native(&api, 20u, 50u, (const uint8_t*)"absent", 6u, 70u) !=
+        WASMOS_ERR_LIBSYS_NOT_REGISTERED) {
+        return __LINE__; /* the PM's unknown-name answer */
+    }
+    queued_reply = (nd_ipc_message_t){.type = 0x777u, .request_id = 71u};
+    reply_queued = 1u;
+    if (wasmos_sys_svc_lookup_native(&api, 20u, 50u, (const uint8_t*)"other", 5u, 71u) !=
+        WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY) {
+        return __LINE__; /* a reply of another type */
     }
     return 0;
 }
@@ -426,6 +592,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_resolve_and_copy_reply),
         WASMOS_TEST_CASE(test_reject_send_failure_and_cancel),
         WASMOS_TEST_CASE(test_service_root_runtime),
+        WASMOS_TEST_CASE(test_a_non_negative_rejection_is_named),
+        WASMOS_TEST_CASE(test_native_loop_refusals_are_named),
+        WASMOS_TEST_CASE(test_native_blocking_helpers_name_their_failure),
         WASMOS_TEST_CASE(test_a_health_probe_is_answered_by_the_loop),
         WASMOS_TEST_CASE(test_a_call_whose_server_hangs_up_ends),
         WASMOS_TEST_CASE(test_another_peers_id_is_not_the_reply),

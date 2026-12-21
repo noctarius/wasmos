@@ -234,8 +234,8 @@ static inline void wasmos_audio__on_space(void* user, const wasmos_ipc_message_t
     }
 }
 
-/* Take over the loop's AUDIO_IPC_SPACE handler. 0, or -1 when the loop's
- * handler table is full. */
+/* Take over the loop's AUDIO_IPC_SPACE handler. 0, or
+ * WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL when the loop's handler table is full. */
 static inline int32_t wasmos_audio_renderer_register(wasmos_audio_renderer_t* r,
                                                      wasmos_sys_event_loop_t* loop) {
     return wasmos_sys_event_register(loop, AUDIO_IPC_SPACE, wasmos_audio__on_space, r);

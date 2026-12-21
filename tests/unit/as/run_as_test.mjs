@@ -128,7 +128,8 @@ function plant(endpoint, type, requestId, source, arg0, arg1, arg2, arg3) {
 const wasmos = {
   ipc_send: (dest, src, type, reqId, a0, a1, a2, a3) => {
     sendCount++;
-    if (dest === sendFailFrom || dest < 0) return -1;
+    if (dest === sendFailFrom) return -3; /* WASMOS_FULL: the destination queue is full */
+    if (dest < 0) return -1;
     if (dest === FS_ENDPOINT) {
       fsAnswer(src, reqId);
       return 0;

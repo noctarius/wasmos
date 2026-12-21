@@ -31,7 +31,8 @@
  *   plantOnWait       arm ONE delivery, performed the next time the guest
  *                     blocks (either wait variant); a second call replaces an
  *                     armed delivery that has not fired.
- *   failSendsTo       make ipc_send to that endpoint return -1; -1 disables.
+ *   failSendsTo       make ipc_send to that endpoint return WASMOS_FULL (-3);
+ *                     -1 disables.
  *                     Sends to any negative destination fail regardless, since
  *                     an endpoint handle is never negative.
  *   pending           queue depth of an endpoint. A guest cannot ask the kernel
@@ -67,6 +68,14 @@ import {
     ReplyStatus,
 } from "./eventloop";
 import {Box, Coroutine, FutureState, Runtime, Task, TASK_COMPLETE, TASK_YIELDED} from "./coroutine";
+import {
+    WASMOS_ERR_LIBSYS_BAD_ARGS,
+    WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS,
+    WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
+    WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL,
+    WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
+    WASMOS_FULL,
+} from "./wasmos_status";
 import {runShuffled, TestCase} from "./shuffle";
 
 
@@ -275,7 +284,13 @@ function testIntentTable(): i32 {
         if (loop.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, sink) < 0) return 302;
     }
     const sends = sendCount();
-    if (loop.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, sink) >= 0) return 303;
+    /* Regression: #658: the refusal names the full table. */
+    if (
+        loop.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, sink) !=
+        WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL
+    ) {
+        return 303;
+    }
     /* Refused before sending: an intent with nowhere to record its reply must
      * not put a request on the wire. */
     if (sendCount() != sends) return 304;
@@ -289,7 +304,13 @@ function testIntentTable(): i32 {
     const drained = freshLoop();
     failSendsTo(PEER);
     for (let i = 0; i < 20; ++i) {
-        if (drained.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, sink) >= 0) return 306;
+        /* Regression: #658: the send's own status is what the caller gets. */
+        if (drained.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, sink) != WASMOS_FULL) return 306;
+    }
+    if (
+        drained.intentSendWithRequestId(PEER, SELF, 950, TYPE_REQ, 0, 0, 0, 0, sink) != WASMOS_FULL
+    ) {
+        return 308;
     }
     failSendsTo(-1);
     if (drained.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, sink) < 0) return 307;
@@ -321,8 +342,19 @@ function testCancelAndExplicitRequestIds(): i32 {
     /* Protocol-dictated request ids: a live id is refused rather than shadowed,
      * because two intents on one id makes the reply route ambiguous. */
     if (loop.intentSendWithRequestId(PEER, SELF, 900, TYPE_REQ, 0, 0, 0, 0, reply) != 0) return 404;
-    if (loop.intentSendWithRequestId(PEER, SELF, 900, TYPE_REQ, 0, 0, 0, 0, reply) == 0) return 405;
-    if (loop.intentSendWithRequestId(PEER, SELF, 0, TYPE_REQ, 0, 0, 0, 0, reply) == 0) return 406;
+    /* Regression: #658: each refusal is named. */
+    if (
+        loop.intentSendWithRequestId(PEER, SELF, 900, TYPE_REQ, 0, 0, 0, 0, reply) !=
+        WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID
+    ) {
+        return 405;
+    }
+    if (
+        loop.intentSendWithRequestId(PEER, SELF, 0, TYPE_REQ, 0, 0, 0, 0, reply) !=
+        WASMOS_ERR_LIBSYS_BAD_ARGS
+    ) {
+        return 406;
+    }
     plant(SELF, TYPE_RESP, 900, PEER, 6, 0, 0, 0);
     if (loop.poll(2) != 1) return 407;
     if (reply.calls != 1 || reply.lastArg0 != 6) return 408;
@@ -442,7 +474,8 @@ function testIpcFutureFailureAndCancel(): i32 {
     const operation = new IpcFuture(null);
     const future = operation.send(loop, PEER, SELF, TYPE_REQ, 0, 0, 0, 0);
     if (future === null) return 701;
-    if (future.state != FutureState.Failed) return 702;
+    /* Regression: #658: a refused send rejects with the send's own status. */
+    if (future.state != FutureState.Failed || future.status != WASMOS_FULL) return 702;
     if (operation.active) return 703;
     failSendsTo(-1);
 
@@ -467,6 +500,26 @@ function testIpcFutureFailureAndCancel(): i32 {
     /* Cancelling an idle record is a no-op. */
     cancelled.cancel(-1);
     if (pendingFuture.status != -55) return 710;
+
+    /* Regression: #658: a cancel given a non-negative status names that. */
+    const zero = new IpcFuture(null);
+    const zeroFuture = zero.send(loop, PEER, SELF, TYPE_REQ, 0, 0, 0, 0);
+    if (zeroFuture === null) return 711;
+    zero.cancel(0);
+    if (
+        zeroFuture.state != FutureState.Failed ||
+        zeroFuture.status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS
+    ) {
+        return 712;
+    }
+
+    /* Regression: #658: a full handler table is named. */
+    const handlers = freshLoop();
+    const sink = new Recorder();
+    for (let i = 0; i < 16; ++i) {
+        if (handlers.register(0x600 + i, sink) != 0) return 713;
+    }
+    if (handlers.register(0x700, sink) != WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL) return 714;
     return 0;
 }
 

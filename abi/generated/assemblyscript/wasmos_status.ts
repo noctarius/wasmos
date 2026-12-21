@@ -60,6 +60,7 @@ export const WASMOS_ERR_DOMAIN_PROCESS: u16 = 38;
 export const WASMOS_ERR_DOMAIN_SYSFS: u16 = 39;
 export const WASMOS_ERR_DOMAIN_DL: u16 = 40;
 export const WASMOS_ERR_DOMAIN_APP_START: u16 = 41;
+export const WASMOS_ERR_DOMAIN_LIBSYS: u16 = 42;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -507,6 +508,16 @@ export const WASMOS_ERR_APP_START_NO_SUBSYSTEM: i32 = -0x00290003; // no subsyst
 export const WASMOS_ERR_APP_START_COMPILE: i32 = -0x00290004; // the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module
 export const WASMOS_ERR_APP_START_ADDRESS_SPACE: i32 = -0x00290005; // the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it
 export const WASMOS_ERR_APP_START_NATIVE_LOAD: i32 = -0x00290006; // the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed
+export const WASMOS_ERR_LIBSYS_BAD_ARGS: i32 = -0x002A0001; // a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path
+export const WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL: i32 = -0x002A0002; // every intent slot of the event loop holds a pending request
+export const WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID: i32 = -0x002A0003; // the caller-chosen request id is already pending on the event loop
+export const WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL: i32 = -0x002A0004; // every typed-handler slot of the event loop holds another message type
+export const WASMOS_ERR_LIBSYS_RECEIVE_FAILED: i32 = -0x002A0005; // the blocking receive on the reply endpoint failed: ipc_select_one reports no cause
+export const WASMOS_ERR_LIBSYS_NO_REPLY: i32 = -0x002A0006; // the awaited reply did not arrive within the caller's retry budget
+export const WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: i32 = -0x002A0007; // the peer answered with a message type the helper does not accept, carrying no error code of its own
+export const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x002A0008; // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
+export const WASMOS_ERR_LIBSYS_PATH_TOO_LONG: i32 = -0x002A0009; // the path does not fit the transfer buffer
+export const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -574,6 +585,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_SYSFS: return "sysfs";
     case WASMOS_ERR_DOMAIN_DL: return "dl";
     case WASMOS_ERR_DOMAIN_APP_START: return "app_start";
+    case WASMOS_ERR_DOMAIN_LIBSYS: return "libsys";
     default: return "unknown";
   }
 }
@@ -1025,6 +1037,16 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_APP_START_COMPILE: return "the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module";
     case WASMOS_ERR_APP_START_ADDRESS_SPACE: return "the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it";
     case WASMOS_ERR_APP_START_NATIVE_LOAD: return "the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed";
+    case WASMOS_ERR_LIBSYS_BAD_ARGS: return "a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path";
+    case WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL: return "every intent slot of the event loop holds a pending request";
+    case WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID: return "the caller-chosen request id is already pending on the event loop";
+    case WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL: return "every typed-handler slot of the event loop holds another message type";
+    case WASMOS_ERR_LIBSYS_RECEIVE_FAILED: return "the blocking receive on the reply endpoint failed: ipc_select_one reports no cause";
+    case WASMOS_ERR_LIBSYS_NO_REPLY: return "the awaited reply did not arrive within the caller's retry budget";
+    case WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: return "the peer answered with a message type the helper does not accept, carrying no error code of its own";
+    case WASMOS_ERR_LIBSYS_NOT_REGISTERED: return "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked";
+    case WASMOS_ERR_LIBSYS_PATH_TOO_LONG: return "the path does not fit the transfer buffer";
+    case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: return "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure";
     default: return "unknown error";
   }
 }

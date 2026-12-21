@@ -855,6 +855,7 @@ def build(b):
                 as_lib / "coroutine.ts",
                 as_lib / "eventloop.ts",
                 ROOT / "abi/generated/assemblyscript/wasmos_imports.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
                 shuffle,
                 unit / "test_as_eventloop.ts",
             ],

@@ -225,8 +225,8 @@ pub const FillFn = *const fn (user: ?*anyopaque, stream: *Stream, frames: u32) c
 pub const Renderer = struct {
     head: ?*Stream = null,
 
-    /// Take over the loop's AUDIO_IPC_SPACE handler. 0, or -1 when the loop's
-    /// handler table is full.
+    /// Take over the loop's AUDIO_IPC_SPACE handler. 0, or
+    /// WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL when the loop's handler table is full.
     pub fn register(self: *Renderer, loop: *co.EventLoop) i32 {
         return loop.register(op.AUDIO_IPC_SPACE, onSpaceMessage, self);
     }

@@ -1922,8 +1922,23 @@ linked feature documents for rationale and rollout plans.
   answers `WASMOS_SYS_IPC_FUTURE_RESENT`), and `fs_operation_finish` reports a
   rejected request's code instead of its zeroed reply, which read as success
   after a failed send (`tests/unit/test_wasm_coroutine.c`). The Go blobs grew to
-  `FSRequest [28]uint32` / `FSOperation [32]uint32`. libsys's generic event-loop
-  and intent refusals are still a bare -1 (#658).
+  `FSRequest [28]uint32` / `FSOperation [32]uint32`.
+- libsys names its own refusals with the `libsys` error domain (id 42) instead
+  of a bare -1 (#658), in the WASM and native event loops, the AssemblyScript
+  loop, the IPC futures and the blocking helpers:
+  - `BAD_ARGS`, `INTENT_TABLE_FULL`, `DUPLICATE_REQUEST_ID` and
+    `HANDLER_TABLE_FULL` from the event loop and intents;
+  - `RECEIVE_FAILED`, `NO_REPLY`, `UNEXPECTED_REPLY`, `NOT_REGISTERED` and
+    `PATH_TOO_LONG` from the request helpers;
+  - `BAD_FUTURE_STATUS` for a future rejected with a non-negative status.
+
+  A host call's code (a send, a transfer-buffer call, a native receive) and a
+  peer's code (the PM's PROC_IPC_ERROR arg1, the filesystem's FS_IPC_ERROR) are
+  passed on unchanged, so a failed intent send rejects its future with the
+  send's status (`tests/unit/test_libsys_event_loop.c`,
+  `test_native_ipc_future.c`, `test_wasm_coroutine.c`, `test_as_eventloop.ts`).
+  The sysfs owner, the coroutine runtimes, the native service-registry helpers
+  and libc's `ipc.h` still return -1 (#664).
 - A directory listing is written into a buffer the client owns and lends
   fs-manager WRITE, one reply per chunk with the cursor of the next
   (`FS_IPC_READDIR_REQ`; backends via `wasmos/fs_listing.h` and Zig

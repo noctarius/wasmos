@@ -172,7 +172,7 @@ static void svc_watch_on_event(void* user, const wasmos_ipc_message_t* msg) {
 int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
                                       wasmos_sys_event_loop_t* loop, int32_t proc_endpoint) {
     if (!set || !loop) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     set->loop = loop;
     set->proc_endpoint = proc_endpoint;
@@ -191,11 +191,11 @@ int32_t wasmos_sys_svc_watch_start(wasmos_sys_svc_watch_set_t* set, wasmos_sys_s
     uint32_t len;
 
     if (!set || !set->loop || !watch || watch->active || !name || timeout_ms < 0) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     len = (uint32_t)strlen(name);
     if (len == 0 || len > SVC_WATCH_LOOKUP_NAME_MAX) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     loop = set->loop;
     memset(watch, 0, sizeof(*watch));
@@ -290,7 +290,7 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
     wasmos_future_init(&await->future, &await->promise);
     rc = wasmos_sys_svc_watch_start(
         set, &await->watch, name, timeout_ms, svc_await_on_bind, svc_await_on_fail, await);
-    if (rc == -1) {
+    if (rc == WASMOS_ERR_LIBSYS_BAD_ARGS) {
         return 0;
     }
     if (rc != 0) {

@@ -96,6 +96,14 @@ static void inbox_push_from(int32_t source, int32_t type, int32_t request_id, in
     g_inbox_count++;
 }
 
+/* Queues a PROC_IPC_ERROR from `source` as the PM sends one: arg0 names the
+ * request it answers and arg1 carries the code. */
+static void inbox_push_error(int32_t source, int32_t request_id, int32_t request_type,
+                             int32_t code) {
+    inbox_push_from(source, PROC_IPC_ERROR, request_id, request_type);
+    g_inbox[(g_inbox_head + g_inbox_count - 1) % INBOX_MAX].arg1 = (uint32_t)code;
+}
+
 /* Queues a message from PEER_EP, the endpoint the cases' requests go to. */
 static void inbox_push(int32_t type, int32_t request_id, int32_t arg0) {
     inbox_push_from(PEER_EP, type, request_id, arg0);
@@ -248,8 +256,70 @@ int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
     (void)awaited;
     return 0;
 }
+/* The blocking receive of the request helpers. A forced g_select_one_result is
+ * returned as is (the real host call reports a failure as -1); otherwise it
+ * takes the next scripted message for `endpoint` and reports 1. An empty inbox
+ * also reports -1: a real receive would block forever, and a case that reaches
+ * it has scripted too few replies. */
+static int32_t g_select_one_result;
 int32_t wasmos_ipc_select_one(int32_t endpoint) {
-    (void)endpoint;
+    if (g_select_one_result != 0) {
+        return g_select_one_result;
+    }
+    return wasmos_ipc_drain(endpoint) == 1 ? 1 : -1;
+}
+
+/* The yields between retries only count: nothing else runs on the host. */
+static int g_yields;
+int32_t wasmos_sched_yield(void) {
+    g_yields++;
+    return 0;
+}
+
+/* One scripted transfer buffer. Each g_xfer_*_result is what its host call
+ * reports; read copies g_xfer_contents out when it succeeds, and release counts
+ * so a case can pin that every exit path gives the buffer back. */
+#define XFER_BUFFER_ID 3
+static int32_t g_xfer_size;
+static int32_t g_xfer_acquire_result;
+static int32_t g_xfer_write_result;
+static int32_t g_xfer_borrow_result;
+static int32_t g_xfer_read_result;
+static int g_xfer_releases;
+static const char* g_xfer_contents;
+int32_t wasmos_xfer_buffer_size(void) {
+    return g_xfer_size;
+}
+int32_t wasmos_xfer_buffer_acquire(int32_t minimum_size) {
+    (void)minimum_size;
+    return g_xfer_acquire_result;
+}
+int32_t wasmos_xfer_buffer_write(int32_t buffer_id, const void* src, int32_t len, int32_t offset) {
+    (void)buffer_id;
+    (void)src;
+    (void)len;
+    (void)offset;
+    return g_xfer_write_result;
+}
+int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t flags) {
+    (void)grantee;
+    (void)buffer_id;
+    (void)flags;
+    return g_xfer_borrow_result;
+}
+int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) {
+    (void)buffer_id;
+    if (g_xfer_read_result != 0) {
+        return g_xfer_read_result;
+    }
+    if (g_xfer_contents) {
+        memcpy(dst, g_xfer_contents + offset, (size_t)len);
+    }
+    return 0;
+}
+int32_t wasmos_xfer_buffer_release(int32_t buffer_id) {
+    (void)buffer_id;
+    g_xfer_releases++;
     return 0;
 }
 int32_t wasmos_ipc_yield(void) {
@@ -329,6 +399,15 @@ static void reset(void) {
     g_deliver_on_wait = 0;
     g_trace_count = 0;
     memset(g_trace, 0, sizeof(g_trace));
+    g_select_one_result = 0;
+    g_yields = 0;
+    g_xfer_size = 4096;
+    g_xfer_acquire_result = XFER_BUFFER_ID;
+    g_xfer_write_result = 0;
+    g_xfer_borrow_result = 7;
+    g_xfer_read_result = 0;
+    g_xfer_releases = 0;
+    g_xfer_contents = 0;
 }
 
 /* How many dispatches went to `who`, compared by string value. Only the first
@@ -518,8 +597,14 @@ static void test_intent_capacity_and_release(void) {
     CHECK(filled == WASMOS_SYS_INTENT_MAX, "the table holds exactly WASMOS_SYS_INTENT_MAX intents");
 
     int32_t overflow = 0;
-    CHECK(wasmos_sys_intent_send(&loop, 9, 1, 0x30, 0, 0, 0, 0, on_intent, 0, &overflow) == -1,
-          "the next intent is refused rather than overwriting one");
+    /* Regression: #658. The refusal names the full table. */
+    CHECK(wasmos_sys_intent_send(&loop, 9, 1, 0x30, 0, 0, 0, 0, on_intent, 0, &overflow) ==
+              WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
+          "the next intent is refused as a full table rather than overwriting one");
+    CHECK(
+        wasmos_sys_intent_send_with_request_id(&loop, 9, 1, 4000, 0x30, 0, 0, 0, 0, on_intent, 0) ==
+            WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
+        "and so is one with a caller-chosen id");
     CHECK(g_sent_count == WASMOS_SYS_INTENT_MAX, "and nothing extra went on the wire");
 
     /* Every id is distinct — a duplicate would cross-wire two replies. */
@@ -556,10 +641,14 @@ static void test_a_failed_send_does_not_strand_an_intent_slot(void) {
     wasmos_sys_event_loop_t loop;
     wasmos_sys_event_loop_init(&loop, 1, 1);
 
-    g_send_result = -3; /* WASMOS_FULL: the destination queue is full */
+    /* Regression: #658. The send's own status is what the caller gets. */
+    g_send_result = WASMOS_FULL; /* the destination queue is full */
     int32_t rid = 0;
-    CHECK(wasmos_sys_intent_send(&loop, 9, 1, 0x40, 0, 0, 0, 0, on_intent, 0, &rid) == -1,
-          "a send failure is reported");
+    CHECK(wasmos_sys_intent_send(&loop, 9, 1, 0x40, 0, 0, 0, 0, on_intent, 0, &rid) == WASMOS_FULL,
+          "a send failure is reported with the send's status");
+    CHECK(wasmos_sys_intent_send_with_request_id(
+              &loop, 9, 1, 4100, 0x40, 0, 0, 0, 0, on_intent, 0) == WASMOS_FULL,
+          "by both forms");
     g_send_result = 0;
 
     /* A leaked slot would leave room for one fewer than WASMOS_SYS_INTENT_MAX. */
@@ -578,10 +667,15 @@ static void test_intent_send_validates_its_arguments(void) {
     wasmos_sys_event_loop_t loop;
     wasmos_sys_event_loop_init(&loop, 1, 1);
     int32_t rid = 0;
-    CHECK(wasmos_sys_intent_send(0, 9, 1, 1, 0, 0, 0, 0, on_intent, 0, &rid) == -1,
+    /* Regression: #658: each refusal is WASMOS_ERR_LIBSYS_BAD_ARGS. */
+    CHECK(wasmos_sys_intent_send(0, 9, 1, 1, 0, 0, 0, 0, on_intent, 0, &rid) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
           "a NULL loop is refused");
-    CHECK(wasmos_sys_intent_send(&loop, 9, 1, 1, 0, 0, 0, 0, 0, 0, &rid) == -1,
+    CHECK(wasmos_sys_intent_send(&loop, 9, 1, 1, 0, 0, 0, 0, 0, 0, &rid) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
           "an intent with no resolve callback is refused — it could never be delivered");
+    CHECK(wasmos_sys_event_set_default(&loop, 0, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a default handler with no callback is refused");
     CHECK(g_sent_count == 0, "and neither reaches the wire");
 
     /* out_request_id is optional. */
@@ -601,15 +695,16 @@ static void test_a_caller_supplied_request_id_must_be_unique(void) {
               &loop, 9, 1, 77, 0x50, 0, 0, 0, 0, on_intent, (void*)"first") == 0,
           "a caller-supplied id is accepted");
     CHECK(wasmos_sys_intent_send_with_request_id(
-              &loop, 9, 1, 77, 0x50, 0, 0, 0, 0, on_intent, (void*)"second") == -1,
-          "a second intent on the same id is refused");
+              &loop, 9, 1, 77, 0x50, 0, 0, 0, 0, on_intent, (void*)"second") ==
+              WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
+          "a second intent on the same id is refused as a duplicate (Regression: #658)");
     CHECK(g_sent_count == 1, "and the duplicate never reaches the wire");
 
     CHECK(wasmos_sys_intent_send_with_request_id(&loop, 9, 1, 0, 0x50, 0, 0, 0, 0, on_intent, 0) ==
-              -1,
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
           "a zero request id is refused — zero is the unset marker");
     CHECK(wasmos_sys_intent_send_with_request_id(&loop, 9, 1, -5, 0x50, 0, 0, 0, 0, on_intent, 0) ==
-              -1,
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
           "so is a negative one");
 
     inbox_push(0x50, 77, 0xC1);
@@ -638,11 +733,13 @@ static void test_handler_registration_replaces_and_bounds(void) {
         }
     }
     CHECK(filled == WASMOS_SYS_HANDLER_MAX, "the table holds exactly WASMOS_SYS_HANDLER_MAX types");
-    CHECK(wasmos_sys_event_register(&loop, 0x1000, on_handler, 0) == -1,
-          "one more distinct type is refused");
+    CHECK(wasmos_sys_event_register(&loop, 0x1000, on_handler, 0) ==
+              WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL,
+          "one more distinct type is refused as a full table (Regression: #658)");
     CHECK(wasmos_sys_event_register(&loop, 0x60, on_handler, (void*)"third") == 0,
           "but replacing an already-registered type still works when full");
-    CHECK(wasmos_sys_event_register(0, 1, on_handler, 0) == -1, "a NULL loop is refused");
+    CHECK(wasmos_sys_event_register(0, 1, on_handler, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a NULL loop is refused");
 }
 
 static void test_a_null_loop_poll_is_safe(void) {
@@ -651,6 +748,190 @@ static void test_a_null_loop_poll_is_safe(void) {
     wasmos_sys_intent_cancel(0, 1);
     wasmos_sys_event_set_default(0, on_default, 0);
     CHECK(g_trace_count == 0, "and none of the NULL-tolerant calls dispatch anything");
+}
+
+/* ------------------------------------------------ the blocking helpers */
+
+#define PROC_EP 20
+#define FS_EP 21
+#define REPLY_EP 5
+
+/* Regression: #658. A failed receive is named, not a bare -1. */
+static void test_recv_matching_names_a_failed_receive(void) {
+    reset();
+    wasmos_ipc_message_t reply;
+    g_select_one_result = -1; /* what the host call reports */
+    CHECK(wasmos_sys_ipc_recv_matching(REPLY_EP, 40, &reply) == WASMOS_ERR_LIBSYS_RECEIVE_FAILED,
+          "a receive that fails is RECEIVE_FAILED");
+    g_select_one_result = 0;
+    inbox_push(0x99, 39, 0);
+    inbox_push(0x99, 40, 0x1234);
+    CHECK(wasmos_sys_ipc_recv_matching(REPLY_EP, 40, &reply) == 0 && reply.arg0 == 0x1234,
+          "the matching reply is still delivered past another id");
+}
+
+/* Regression: #658. await_reply tells a bad argument, a failed receive and an
+ * exhausted retry budget apart. */
+static void test_await_reply_names_each_failure(void) {
+    reset();
+    wasmos_ipc_message_t reply;
+    CHECK(wasmos_sys_ipc_await_reply(-1, 40, &reply, 0, 0, "t", 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a negative endpoint is BAD_ARGS");
+    CHECK(wasmos_sys_ipc_await_reply(REPLY_EP, 40, 0, 0, 0, "t", 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a NULL reply record is BAD_ARGS");
+    g_select_one_result = -1;
+    CHECK(wasmos_sys_ipc_await_reply(REPLY_EP, 40, &reply, 0, 0, "t", 0) ==
+              WASMOS_ERR_LIBSYS_RECEIVE_FAILED,
+          "a receive that fails is RECEIVE_FAILED");
+    g_select_one_result = 0;
+    inbox_push(0x99, 41, 0);
+    inbox_push(0x99, 42, 0);
+    CHECK(wasmos_sys_ipc_await_reply(REPLY_EP, 40, &reply, 0, 0, "t", 2) ==
+              WASMOS_ERR_LIBSYS_NO_REPLY,
+          "two other messages exhaust a budget of two as NO_REPLY");
+}
+
+/* Regression: #658. A sync spawn reports the PM's own code, a reply it cannot
+ * read as UNEXPECTED_REPLY, and a send failure as the send's status. */
+static void test_spawn_sync_reports_the_pm_code(void) {
+    reset();
+    inbox_push_from(PROC_EP, PROC_IPC_RESP, 50, 42);
+    CHECK(wasmos_sys_spawn_sync(PROC_EP, REPLY_EP, 1, 0, 50) == 42, "a spawned child's pid");
+    inbox_push_error(PROC_EP, 51, PROC_IPC_SPAWN_SYNC, WASMOS_ERR_PROC_SPAWN_FS_READ);
+    CHECK(wasmos_sys_spawn_sync(PROC_EP, REPLY_EP, 1, 0, 51) == WASMOS_ERR_PROC_SPAWN_FS_READ,
+          "PROC_IPC_ERROR's code is passed on");
+    inbox_push_error(PROC_EP, 52, PROC_IPC_SPAWN_PATH_SYNC, 0);
+    CHECK(wasmos_sys_spawn_path_sync(PROC_EP, REPLY_EP, 4, 0, 52) ==
+              WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
+          "an error that carries no code is UNEXPECTED_REPLY");
+    inbox_push_from(PROC_EP, 0x77, 53, 9);
+    CHECK(wasmos_sys_spawn_path_sync(PROC_EP, REPLY_EP, 4, 0, 53) ==
+              WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
+          "a reply of another type is UNEXPECTED_REPLY");
+    g_send_result = WASMOS_DENIED;
+    CHECK(wasmos_sys_spawn_sync(PROC_EP, REPLY_EP, 1, 0, 54) == WASMOS_DENIED,
+          "a refused send is the send's status");
+}
+
+/* Regression: #658. A lookup that never resolves names that, after yielding
+ * between its attempts. */
+static void test_svc_lookup_retry_names_an_unresolved_name(void) {
+    reset();
+    inbox_push_from(PROC_EP, SVC_IPC_LOOKUP_RESP, 60, -1);
+    inbox_push_from(PROC_EP, SVC_IPC_LOOKUP_RESP, 61, -1);
+    CHECK(wasmos_sys_svc_lookup_retry(PROC_EP, REPLY_EP, "absent", 60, 2) ==
+              WASMOS_ERR_LIBSYS_NOT_REGISTERED,
+          "two unknown-name answers are NOT_REGISTERED");
+    CHECK(g_yields == 2, "with a yield after each attempt");
+    inbox_push_from(PROC_EP, SVC_IPC_LOOKUP_RESP, 70, 33);
+    CHECK(wasmos_sys_svc_lookup_retry(PROC_EP, REPLY_EP, "present", 70, 2) == 33,
+          "a registered name resolves to its endpoint");
+}
+
+/* Regression: #658. The grantee-side buffer helpers name a bad argument and
+ * pass the host call's refusal on. */
+static void test_buffer_helpers_pass_the_refusal_on(void) {
+    reset();
+    char buf[8];
+    CHECK(wasmos_sys_buffer_read(0, buf, 4, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS, "buffer id 0");
+    CHECK(wasmos_sys_buffer_write(3, 0, 4, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS, "a NULL source");
+    CHECK(wasmos_sys_buffer_read(3, buf, -1, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS, "a negative length");
+    g_xfer_read_result = WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    CHECK(wasmos_sys_buffer_read(3, buf, 4, 0) == WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
+          "a refused read is the host call's code");
+    g_xfer_write_result = WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    CHECK(wasmos_sys_buffer_write(3, buf, 4, 0) == WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
+          "a refused write is the host call's code");
+}
+
+/* Regression: #658. fs_read_path reports the filesystem's code and each of its
+ * own refusals, and gives the buffer back on every path that acquired it. */
+static void test_fs_read_path_reports_the_fs_code(void) {
+    char out[16];
+    reset();
+    g_xfer_contents = "hello";
+    inbox_push_from(FS_EP, FS_IPC_RESP, 80, 5);
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 80, "/a", out, sizeof(out)) == 5 &&
+              strcmp(out, "hello") == 0,
+          "a read returns its length and text");
+
+    reset();
+    inbox_push_from(FS_EP, FS_IPC_ERROR, 81, WASMOS_ERR_FS_NOT_FOUND);
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 81, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_FS_NOT_FOUND,
+          "FS_IPC_ERROR's code is passed on");
+    CHECK(g_xfer_releases == 1, "and the buffer is released");
+
+    reset();
+    inbox_push_from(FS_EP, FS_IPC_RESP, 82, WASMOS_ERR_FS_NOT_FOUND);
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 82, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_FS_NOT_FOUND,
+          "a negative read length is passed on as the code it is");
+
+    reset();
+    inbox_push_from(FS_EP, 0x77, 83, 0);
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 83, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
+          "a reply of another type is UNEXPECTED_REPLY");
+
+    reset();
+    g_select_one_result = -1;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 84, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_LIBSYS_RECEIVE_FAILED,
+          "a failed receive is RECEIVE_FAILED");
+    CHECK(g_xfer_releases == 1, "and the buffer is released");
+
+    reset();
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 85, 0, out, sizeof(out)) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a NULL path is BAD_ARGS");
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 85, "", out, sizeof(out)) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "an empty path is BAD_ARGS");
+    g_xfer_size = 2;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 85, "/abc", out, sizeof(out)) ==
+              WASMOS_ERR_LIBSYS_PATH_TOO_LONG,
+          "a path past the transfer buffer is PATH_TOO_LONG");
+
+    reset();
+    g_xfer_acquire_result = WASMOS_ERR_XFER_BUFFER_INVALID_SIZE;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 86, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_XFER_BUFFER_INVALID_SIZE,
+          "a refused acquire is the host call's code");
+    reset();
+    g_xfer_borrow_result = WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 87, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
+          "a refused grant is the host call's code");
+    CHECK(g_xfer_releases == 1, "and the buffer is released");
+    reset();
+    g_send_result = WASMOS_DENIED;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 88, "/a", out, sizeof(out)) == WASMOS_DENIED,
+          "a refused send is the send's status");
+    CHECK(g_xfer_releases == 1, "and the buffer is released");
+
+    reset();
+    g_xfer_write_result = WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 89, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
+          "a refused path write is the host call's code");
+    CHECK(g_xfer_releases == 1, "and the buffer is released");
+
+    reset();
+    inbox_push_from(FS_EP, FS_IPC_RESP, 90, 3);
+    g_xfer_read_result = WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 90, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
+          "a refused read of the blob is the host call's code");
+    CHECK(g_xfer_releases == 1, "and the buffer is released");
+
+    reset();
+    char small[4];
+    g_xfer_contents = "abcdefgh";
+    inbox_push_from(FS_EP, FS_IPC_RESP, 91, 8);
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 91, "/a", small, sizeof(small)) == 3 &&
+              strcmp(small, "abc") == 0,
+          "a blob past out_text is truncated to its room and terminated");
 }
 
 /* -------------------------------------------------------------------- main */
@@ -924,6 +1205,13 @@ int main(void) {
         {"L25 a probe on an added endpoint is answered from it",
          test_a_probe_on_an_added_endpoint_is_answered_from_it},
         {"L26 add_endpoint refusals", test_add_endpoint_refusals},
+        {"L27 recv_matching names a failed receive", test_recv_matching_names_a_failed_receive},
+        {"L28 await_reply names each failure", test_await_reply_names_each_failure},
+        {"L29 spawn_sync reports the PM code", test_spawn_sync_reports_the_pm_code},
+        {"L30 svc_lookup_retry names an unresolved name",
+         test_svc_lookup_retry_names_an_unresolved_name},
+        {"L31 buffer helpers pass the refusal on", test_buffer_helpers_pass_the_refusal_on},
+        {"L32 fs_read_path reports the FS code", test_fs_read_path_reports_the_fs_code},
     };
 
     /* Randomized order: a case that leaks state must not be able to make its

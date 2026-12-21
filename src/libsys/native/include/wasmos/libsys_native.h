@@ -112,8 +112,9 @@ typedef void (*wasmos_sys_native_random_complete_fn)(void* user, int32_t status)
 /* Caller-owned bridge between one non-blocking IPC request and a local future.
  * reply is copied before the future resolves, so its address remains valid for
  * the caller's operation lifetime. A reply_status callback returns zero to
- * resolve; any other value rejects, and a non-negative one is normalised to -1
- * because a future rejects only with a negative status. */
+ * resolve; any other value rejects, and a non-negative one becomes
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS because a future rejects only with a
+ * negative status. */
 typedef int32_t (*wasmos_sys_native_ipc_future_reply_status_fn)(void* user,
                                                                 const nd_ipc_message_t* reply);
 
@@ -210,8 +211,9 @@ typedef struct {
 #define WASMOS_SYS_MUTEX_INITIALIZER {0u, 0u}
 
 /* Receive on `receiver_endpoint` until a message carrying `request_id` arrives,
- * write it to out_message and return 0; returns -1 on a receive error or a
- * missing api entry. Messages with any other request_id are consumed and
+ * write it to out_message and return 0; returns the receive's own status when
+ * it fails, or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL out_message or a missing
+ * api entry. Messages with any other request_id are consumed and
  * DISCARDED, so this belongs on a private reply endpoint, never on a live
  * service endpoint. Blocks by yield-spinning: an empty queue yields and retries
  * forever, so a reply that never comes hangs the caller. */
@@ -220,16 +222,17 @@ int32_t wasmos_sys_ipc_recv_matching_native(wasmos_driver_api_t* api, uint32_t r
 /* svc_lookup_native() retried up to `attempts` times (0 means one attempt),
  * yielding between tries so a service that has not registered yet gets a chance
  * to run. Each attempt consumes one request id from request_id_base upwards.
- * Returns the endpoint id (>= 0) or -1 once the attempts are exhausted. */
+ * Returns the endpoint id (>= 0), or WASMOS_ERR_LIBSYS_NOT_REGISTERED once the
+ * attempts are exhausted. */
 int32_t wasmos_sys_svc_lookup_retry_native(wasmos_driver_api_t* api, uint32_t proc_endpoint,
                                            uint32_t source_endpoint, const uint8_t* name,
                                            uint32_t name_len, uint32_t request_id_base,
                                            uint32_t attempts);
 /* Send, retrying up to `retries` times (0 means one attempt) with a yield
  * between tries. Returns 0 on success, the send status unchanged for any
- * failure other than a full destination queue, -3 (IPC_ERR_FULL) once the
- * retries are used up, and -1 when the api table lacks ipc_send or
- * sched_current_pid. Does not wait for a reply. */
+ * failure other than a full destination queue, WASMOS_FULL once the retries
+ * are used up, and WASMOS_ERR_LIBSYS_BAD_ARGS when the api table lacks ipc_send
+ * or sched_current_pid. Does not wait for a reply. */
 int32_t wasmos_sys_ipc_send_retry_native(wasmos_driver_api_t* api, uint32_t destination_endpoint,
                                          uint32_t source_endpoint, uint32_t msg_type,
                                          uint32_t request_id, uint32_t arg0, uint32_t arg1,
@@ -263,10 +266,11 @@ int32_t wasmos_sys_svc_register_native(wasmos_driver_api_t* api, uint32_t proc_e
                                        uint32_t source_endpoint, const uint8_t* name,
                                        uint32_t name_len, uint32_t request_id);
 /* Resolve `name` (same 16-byte packing) to a service endpoint, blocking on
- * `source_endpoint` for the reply. Returns the endpoint id (>= 0), or -1 when
- * the api table is unusable, the send fails, the reply is not a lookup
- * response, or the name is unknown (which the process manager reports as
- * 0xFFFFFFFF). */
+ * `source_endpoint` for the reply. Returns the endpoint id (>= 0);
+ * WASMOS_ERR_LIBSYS_BAD_ARGS when the api table is unusable, the status of a
+ * send or receive that failed, WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY when the reply
+ * is not a lookup response, or WASMOS_ERR_LIBSYS_NOT_REGISTERED for an unknown
+ * name (which the process manager reports as 0xFFFFFFFF). */
 int32_t wasmos_sys_svc_lookup_native(wasmos_driver_api_t* api, uint32_t proc_endpoint,
                                      uint32_t source_endpoint, const uint8_t* name,
                                      uint32_t name_len, uint32_t request_id);
@@ -332,17 +336,18 @@ uint32_t wasmos_sys_hex_u32_native(uint32_t value, uint8_t* out, uint32_t out_le
 void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,
                                        wasmos_driver_api_t* api, uint32_t receiver_endpoint,
                                        uint32_t request_id_base);
-/* Register (or replace) the handler for `msg_type`. Returns 0 on success, -1
- * for a NULL loop or callback, or when all WASMOS_SYS_NATIVE_HANDLER_MAX slots
- * are taken by other types. Registering the same type again rewrites its
+/* Register (or replace) the handler for `msg_type`. Returns 0 on success,
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback, or
+ * WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL when all WASMOS_SYS_NATIVE_HANDLER_MAX
+ * slots are taken by other types. Registering the same type again rewrites its
  * callback and user pointer rather than consuming a second slot. */
 int32_t wasmos_sys_native_event_register(wasmos_sys_native_event_loop_t* loop, uint32_t msg_type,
                                          void (*on_message)(void* user,
                                                             const nd_ipc_message_t* msg),
                                          void* user);
 /* Install the fallback handler for messages that match no intent and no typed
- * handler. Returns 0 on success, -1 for a NULL loop or callback. Replaces any
- * previous default. */
+ * handler. Returns 0 on success, WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or
+ * callback. Replaces any previous default. */
 int32_t wasmos_sys_native_event_set_default(wasmos_sys_native_event_loop_t* loop,
                                             void (*on_message)(void* user,
                                                                const nd_ipc_message_t* msg),
@@ -350,10 +355,10 @@ int32_t wasmos_sys_native_event_set_default(wasmos_sys_native_event_loop_t* loop
 /* Send a request and register `on_resolve` for the reply that carries the
  * allocated request_id, reported through out_request_id (optional).
  * Non-blocking: the reply is delivered from event_loop_poll(). Returns 0 on
- * success, -1 for a NULL loop/callback, an unusable api table, or an exhausted
- * intent table, and the transport's own status when the send itself fails - so
- * unlike the WASM variant a failure is not always -1. The request_id counter
- * advances even on a failed send, and no intent slot is consumed. */
+ * success; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback or an
+ * unusable api table, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL, or the transport's
+ * own status when the send itself fails. The request_id counter advances even
+ * on a failed send, and no intent slot is consumed. */
 int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
                                       uint32_t destination_endpoint, uint32_t source_endpoint,
                                       uint32_t msg_type, uint32_t arg0, uint32_t arg1,
@@ -364,8 +369,9 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
  * is derived rather than allocated. It must be non-zero and must not already be
  * pending on this loop; the loop's own counter is left untouched, so a caller
  * mixing both forms is responsible for keeping the ranges disjoint. Returns 0
- * on success, -1 on a NULL loop/callback, an unusable api table, a zero or
- * duplicate id, or a full intent table, and the transport status when the send
+ * on success; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback, an
+ * unusable api table or a zero id, WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
+ * WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL, or the transport status when the send
  * fails. */
 int32_t wasmos_sys_native_intent_send_with_request_id(
     wasmos_sys_native_event_loop_t* loop, uint32_t destination_endpoint, uint32_t source_endpoint,
@@ -377,16 +383,18 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
  * Silently does nothing for a NULL loop or an id that is not pending. */
 void wasmos_sys_native_intent_cancel(wasmos_sys_native_event_loop_t* loop, uint32_t request_id);
 /* Dispatch at most `budget` queued messages (0 is treated as 1) and return how
- * many ran, or -1 when the loop has no usable driver_api. Never blocks: unlike
+ * many ran, or WASMOS_ERR_LIBSYS_BAD_ARGS when the loop has no usable
+ * driver_api. Never blocks: unlike
  * the WASM variant it owns no select-set, so a service that must sleep at idle
  * does so in its idle hook.
  * A WASMOS_IPC_HEALTH_REQ liveness probe is answered here with
  * WASMOS_IPC_HEALTH_RESP and reaches no intent or handler. Every other message
  * goes to the matching intent, else the handler for its type, else the default
  * handler; a message matching none of those is still counted as handled and
- * dropped. An empty queue ends the drain early. A receive error
- * mid-drain also returns -1, discarding the count of what was already
- * dispatched, so the return is a progress hint and not an exact tally. */
+ * dropped. An empty queue ends the drain early. A receive error on the
+ * receiver endpoint mid-drain returns that receive's status, discarding the
+ * count of what was already dispatched, so the return is a progress hint and
+ * not an exact tally. */
 int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, uint32_t budget);
 /* Take messages from `endpoint` as well as from the receiver endpoint: poll()
  * receives from each in turn, and a handler tells them apart by
@@ -542,7 +550,9 @@ static inline void wasmos_sys_mutex_init(wasmos_sys_mutex_t* mutex) {
 
 /* Acquire without waiting: returns 0 when the lock is held by this thread
  * (including a recursive re-entry), 1 when another thread holds it, and -1 for
- * a NULL argument, an api table without mutex_try_lock, or a rejected call. */
+ * a NULL argument, an api table without mutex_try_lock, or a rejected call.
+ * TODO(#664): this and the two wasmos_sys_mutex_* calls below return a bare -1
+ * that names none of those refusals. */
 static inline int32_t wasmos_sys_mutex_try_lock(wasmos_driver_api_t* api,
                                                 wasmos_sys_mutex_t* mutex) {
     if (!api || !mutex || !api->mutex_try_lock) {

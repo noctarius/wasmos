@@ -182,7 +182,7 @@ int32_t wasmos_sys_native_svc_watch_set_init(wasmos_sys_native_svc_watch_set_t* 
                                              wasmos_sys_native_event_loop_t* loop,
                                              uint32_t proc_endpoint) {
     if (!set || !loop) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     set->loop = loop;
     set->proc_endpoint = proc_endpoint;
@@ -204,11 +204,11 @@ int32_t wasmos_sys_native_svc_watch_start(wasmos_sys_native_svc_watch_set_t* set
     if (!set || !set->loop || !set->loop->api || !set->loop->api->xfer_buffer_acquire ||
         !set->loop->api->xfer_buffer_release || !watch || watch->active || !name ||
         timeout_ms < 0) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     len = native_svc_watch_strlen(name);
     if (len == 0u || len > SVC_WATCH_LOOKUP_NAME_MAX) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     loop = set->loop;
     native_svc_watch_zero(watch, (uint32_t)sizeof(*watch));
@@ -310,7 +310,7 @@ wasmos_future_t* wasmos_sys_native_svc_await_start(wasmos_sys_native_svc_watch_s
                                            native_svc_await_on_bind,
                                            native_svc_await_on_fail,
                                            await);
-    if (rc == -1) {
+    if (rc == WASMOS_ERR_LIBSYS_BAD_ARGS) {
         return 0;
     }
     if (rc != 0) {

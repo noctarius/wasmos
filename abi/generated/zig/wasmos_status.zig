@@ -60,6 +60,7 @@ pub const WASMOS_ERR_DOMAIN_PROCESS: u16 = 38;
 pub const WASMOS_ERR_DOMAIN_SYSFS: u16 = 39;
 pub const WASMOS_ERR_DOMAIN_DL: u16 = 40;
 pub const WASMOS_ERR_DOMAIN_APP_START: u16 = 41;
+pub const WASMOS_ERR_DOMAIN_LIBSYS: u16 = 42;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -507,6 +508,16 @@ pub const WASMOS_ERR_APP_START_NO_SUBSYSTEM: i32 = -0x00290003; // no subsystem 
 pub const WASMOS_ERR_APP_START_COMPILE: i32 = -0x00290004; // the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module
 pub const WASMOS_ERR_APP_START_ADDRESS_SPACE: i32 = -0x00290005; // the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it
 pub const WASMOS_ERR_APP_START_NATIVE_LOAD: i32 = -0x00290006; // the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed
+pub const WASMOS_ERR_LIBSYS_BAD_ARGS: i32 = -0x002A0001; // a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path
+pub const WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL: i32 = -0x002A0002; // every intent slot of the event loop holds a pending request
+pub const WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID: i32 = -0x002A0003; // the caller-chosen request id is already pending on the event loop
+pub const WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL: i32 = -0x002A0004; // every typed-handler slot of the event loop holds another message type
+pub const WASMOS_ERR_LIBSYS_RECEIVE_FAILED: i32 = -0x002A0005; // the blocking receive on the reply endpoint failed: ipc_select_one reports no cause
+pub const WASMOS_ERR_LIBSYS_NO_REPLY: i32 = -0x002A0006; // the awaited reply did not arrive within the caller's retry budget
+pub const WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: i32 = -0x002A0007; // the peer answered with a message type the helper does not accept, carrying no error code of its own
+pub const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x002A0008; // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
+pub const WASMOS_ERR_LIBSYS_PATH_TOO_LONG: i32 = -0x002A0009; // the path does not fit the transfer buffer
+pub const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -578,6 +589,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_SYSFS => "sysfs",
         WASMOS_ERR_DOMAIN_DL => "dl",
         WASMOS_ERR_DOMAIN_APP_START => "app_start",
+        WASMOS_ERR_DOMAIN_LIBSYS => "libsys",
         else => "unknown",
     };
 }
@@ -1030,6 +1042,16 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_APP_START_COMPILE => "app_start.COMPILE",
         WASMOS_ERR_APP_START_ADDRESS_SPACE => "app_start.ADDRESS_SPACE",
         WASMOS_ERR_APP_START_NATIVE_LOAD => "app_start.NATIVE_LOAD",
+        WASMOS_ERR_LIBSYS_BAD_ARGS => "libsys.BAD_ARGS",
+        WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL => "libsys.INTENT_TABLE_FULL",
+        WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID => "libsys.DUPLICATE_REQUEST_ID",
+        WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL => "libsys.HANDLER_TABLE_FULL",
+        WASMOS_ERR_LIBSYS_RECEIVE_FAILED => "libsys.RECEIVE_FAILED",
+        WASMOS_ERR_LIBSYS_NO_REPLY => "libsys.NO_REPLY",
+        WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY => "libsys.UNEXPECTED_REPLY",
+        WASMOS_ERR_LIBSYS_NOT_REGISTERED => "libsys.NOT_REGISTERED",
+        WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "libsys.PATH_TOO_LONG",
+        WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "libsys.BAD_FUTURE_STATUS",
         else => "unknown",
     };
 }
@@ -1481,6 +1503,16 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_APP_START_COMPILE => "the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module",
         WASMOS_ERR_APP_START_ADDRESS_SPACE => "the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it",
         WASMOS_ERR_APP_START_NATIVE_LOAD => "the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed",
+        WASMOS_ERR_LIBSYS_BAD_ARGS => "a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path",
+        WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL => "every intent slot of the event loop holds a pending request",
+        WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID => "the caller-chosen request id is already pending on the event loop",
+        WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL => "every typed-handler slot of the event loop holds another message type",
+        WASMOS_ERR_LIBSYS_RECEIVE_FAILED => "the blocking receive on the reply endpoint failed: ipc_select_one reports no cause",
+        WASMOS_ERR_LIBSYS_NO_REPLY => "the awaited reply did not arrive within the caller's retry budget",
+        WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY => "the peer answered with a message type the helper does not accept, carrying no error code of its own",
+        WASMOS_ERR_LIBSYS_NOT_REGISTERED => "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked",
+        WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "the path does not fit the transfer buffer",
+        WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure",
         else => "unknown error",
     };
 }
@@ -3473,8 +3505,54 @@ pub fn appStartErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `libsys` domain's codes as Zig errors, `Libsys<Code>`.
+pub const LibsysError = error{
+    LibsysBadArgs,
+    LibsysIntentTableFull,
+    LibsysDuplicateRequestId,
+    LibsysHandlerTableFull,
+    LibsysReceiveFailed,
+    LibsysNoReply,
+    LibsysUnexpectedReply,
+    LibsysNotRegistered,
+    LibsysPathTooLong,
+    LibsysBadFutureStatus,
+};
+/// The `LibsysError` a packed `libsys` code names, or null for any other code.
+pub fn libsysErrorFromCode(c: i32) ?LibsysError {
+    return switch (c) {
+        WASMOS_ERR_LIBSYS_BAD_ARGS => error.LibsysBadArgs,
+        WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL => error.LibsysIntentTableFull,
+        WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID => error.LibsysDuplicateRequestId,
+        WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL => error.LibsysHandlerTableFull,
+        WASMOS_ERR_LIBSYS_RECEIVE_FAILED => error.LibsysReceiveFailed,
+        WASMOS_ERR_LIBSYS_NO_REPLY => error.LibsysNoReply,
+        WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY => error.LibsysUnexpectedReply,
+        WASMOS_ERR_LIBSYS_NOT_REGISTERED => error.LibsysNotRegistered,
+        WASMOS_ERR_LIBSYS_PATH_TOO_LONG => error.LibsysPathTooLong,
+        WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => error.LibsysBadFutureStatus,
+        else => null,
+    };
+}
+/// The packed code a `LibsysError` stands for, or null for any other error.
+pub fn libsysErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.LibsysBadArgs => WASMOS_ERR_LIBSYS_BAD_ARGS,
+        error.LibsysIntentTableFull => WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
+        error.LibsysDuplicateRequestId => WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
+        error.LibsysHandlerTableFull => WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL,
+        error.LibsysReceiveFailed => WASMOS_ERR_LIBSYS_RECEIVE_FAILED,
+        error.LibsysNoReply => WASMOS_ERR_LIBSYS_NO_REPLY,
+        error.LibsysUnexpectedReply => WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
+        error.LibsysNotRegistered => WASMOS_ERR_LIBSYS_NOT_REGISTERED,
+        error.LibsysPathTooLong => WASMOS_ERR_LIBSYS_PATH_TOO_LONG,
+        error.LibsysBadFutureStatus => WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -3519,6 +3597,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (sysfsErrorFromCode(c)) |e| return e;
     if (dlErrorFromCode(c)) |e| return e;
     if (appStartErrorFromCode(c)) |e| return e;
+    if (libsysErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -3564,6 +3643,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (sysfsErrorCode(e)) |c| return c;
     if (dlErrorCode(e)) |c| return c;
     if (appStartErrorCode(e)) |c| return c;
+    if (libsysErrorCode(e)) |c| return c;
     return null;
 }
 

@@ -1,8 +1,11 @@
 /* ipc_future_native.c - native non-blocking IPC request to local future bridge. */
 #include "wasmos/libsys_native.h"
 
+/* The status a future rejects with: a negative status is a code and passes
+ * through; a non-negative one names no failure and becomes
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. */
 static int32_t native_ipc_future_status(int32_t status) {
-    return status < 0 ? status : -1;
+    return status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS;
 }
 
 static void native_ipc_future_reply(void* user, const nd_ipc_message_t* reply) {

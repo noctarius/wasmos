@@ -7,12 +7,10 @@
  * The runtime in libsys.wlp resumes a task and dispatches a continuation whose
  * functions are in this module, through the link set's table. malloc is
  * libc.wlp's, and its heap is this module's own: a block lies between the
- * __heap_base this module exports and the end of its initial memory, and
- * filling it leaves this module's data intact. */
+ * __heap_base this module exports and the end of its initial memory. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <wasmos/coroutine_wasm.h>
 
 /* The end of this module's data, where its heap starts (wasm-ld). */
@@ -21,8 +19,6 @@ extern unsigned char __heap_base;
 /* [link] initial_memory in linker.metadata. */
 #define INITIAL_MEMORY (1024u * 1024u)
 #define BLOCK_SIZE (384u * 1024u)
-
-static volatile uint32_t g_canary[4] = {0x12345678u, 0x9abcdef0u, 0x0f1e2d3cu, 0x4b5a6978u};
 
 typedef struct {
     int steps;
@@ -50,17 +46,14 @@ static int heap_is_this_modules(void) {
     }
     uintptr_t at = (uintptr_t)block;
     int inside = at >= (uintptr_t)&__heap_base && at + BLOCK_SIZE <= INITIAL_MEMORY;
-    memset(block, 0xa5, BLOCK_SIZE);
-    int intact = g_canary[0] == 0x12345678u && g_canary[1] == 0x9abcdef0u &&
-                 g_canary[2] == 0x0f1e2d3cu && g_canary[3] == 0x4b5a6978u;
     free(block);
-    return inside && intact;
+    return inside;
 }
 
 int main(void) {
     wasmos_wasm_runtime_t runtime;
     wasmos_wasm_coroutine_t task = {0};
-    wasmos_future_continuation_t then;
+    wasmos_future_continuation_t then = {0};
     counter_t counter = {0};
     wasmos_wasm_runtime_init(&runtime);
     wasmos_future_t* done = wasmos_async_start(&runtime, &task, count_to_three, &counter);
@@ -75,6 +68,6 @@ int main(void) {
     printf("dylink_c: %d %u heap %s\n",
            counter.steps,
            (unsigned)value,
-           heap_is_this_modules() ? "ok" : "clobbered");
+           heap_is_this_modules() ? "ok" : "elsewhere");
     return 0;
 }

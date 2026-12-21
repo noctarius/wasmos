@@ -202,16 +202,25 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # libc.wlp's allocator's, from __heap_base to the end of its initial memory.
 # A module that links libc.a keeps its own allocator and exports no
 # __heap_base. The module reaches a library's data only through the library's
-# functions (stdout, stderr and stdin included): a reference to library data
-# is a link error.
+# functions: a reference to library data is a link error.
+# TODO(#688): stdin, stdout and stderr are libc data, so a fixed-layout main
+# module that names libc.wlp cannot use them (fprintf(stderr, ...) fails to
+# link).
 region=$(manifest_get link library_region "$manifest")
 fixed_main=
 system_libs="-L$libdir -lc -lsys"
 if [ -n "$region" ] && [ "$region" != 0 ]; then
+    # A position-independent main module has no library region: the loader lays
+    # its libraries out below its maximum memory.
+    if [ "$pie" = 1 ]; then
+        echo "wasmos-clang: -pie: [link] library_region is for a main module linked" \
+             "without -pie" >&2
+        exit 1
+    fi
     fixed_main="-Wl,--global-base=$((1024 + region)) -Wl,--export=__global_base
         -Wl,--unresolved-symbols=import-dynamic -Wl,--export-dynamic -Wl,--export-table"
-    # The manifest's [libraries] needed list, one soname per word, read with a
-    # TOML parser: the list may span lines.
+    # The manifest's [libraries] needed list (a one-line array, which
+    # wasmos-pack --set-needed requires), one soname per word.
     needed=$(python3 -c 'import sys, tomllib
 with open(sys.argv[1], "rb") as f:
     print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")

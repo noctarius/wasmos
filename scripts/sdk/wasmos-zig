@@ -129,8 +129,8 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # refuses undefined data, which a fixed-layout module cannot address); an -l<name> archive whose lib<name>.wlp the
 # manifest names is not linked, as the library provides it.
 region=$(manifest_get link library_region "$manifest")
-# The manifest's [libraries] needed list, one soname per word, read with a TOML
-# parser: the list may span lines.
+# The manifest's [libraries] needed list (a one-line array, which
+# wasmos-pack --set-needed requires), one soname per word.
 needed=$(python3 -c 'import sys, tomllib
 with open(sys.argv[1], "rb") as f:
     print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")

@@ -51,9 +51,8 @@ HOST_WARP_JMP = (
     else []
 )
 
-# The TinyVG decoder and encoder (src/shared/tinyvg), and every SVG icon the
-# tree ships, which test_tinyvg converts.
-# libui's sources (src/libui/src), compiled into each libui test.
+# libui's sources (src/libui/src), compiled into each libui test; the list
+# matches the glob in src/libui/BUILD.py.
 LIBUI_SOURCES = [
     R("tests/unit/libui_host_stubs.c"),
     R("src/libui/src/libui.c"),
@@ -74,6 +73,9 @@ LIBUI_SOURCES = [
     R("src/libui/src/libui_text_input.c"),
     R("src/libui/src/libui_tree_view.c"),
 ]
+
+# The TinyVG decoder and encoder (src/shared/tinyvg), and every SVG icon the
+# tree ships, which test_tinyvg converts.
 TINYVG_SOURCES = [
     R("src/shared/tinyvg/tinyvg_decode.c"),
     R("src/shared/tinyvg/tinyvg_encode.c"),

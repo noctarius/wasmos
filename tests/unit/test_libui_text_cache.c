@@ -264,6 +264,26 @@ static void test_ready_runs_stay_within_the_byte_budget(void) {
     teardown();
 }
 
+static void test_a_set_budget_bounds_the_cache_instead_of_the_default(void) {
+    setup();
+    /* Room for four 4 KiB masks; the default budget would keep all twelve. */
+    ui_set_text_cache_budget(&g_ctx, 4 * 4096);
+    char name[16];
+    for (int i = 0; i < 12; ++i) {
+        snprintf(name, sizeof(name), "small%d", i);
+        (void)ui_measure_text_width(&g_ctx, name);
+        complete_fetch(64, 64, 10, (uint8_t)i);
+    }
+    expect(g_ctx.text.bytes <= 4 * 4096, "masks stay within the set budget");
+    const int sent = g_sent_count;
+    g_ctx.text_misses = 0;
+    (void)ui_measure_text_width(&g_ctx, "small11");
+    expect(g_ctx.text_misses == 0 && g_sent_count == sent, "the most recent run is kept");
+    (void)ui_measure_text_width(&g_ctx, "small0");
+    expect(g_ctx.text_misses == 1, "an early run, within the default budget, was evicted");
+    teardown();
+}
+
 static void test_clearing_with_a_fetch_in_flight_drops_its_answer(void) {
     setup();
     (void)ui_measure_text_width(&g_ctx, "late");
@@ -605,6 +625,8 @@ int main(void) {
         {"a run without ink needs no raster", test_a_run_without_ink_needs_no_raster},
         {"a refused run is not retried", test_a_refused_run_is_not_retried},
         {"ready runs stay within the byte budget", test_ready_runs_stay_within_the_byte_budget},
+        {"a set budget bounds the cache instead of the default",
+         test_a_set_budget_bounds_the_cache_instead_of_the_default},
         {"clearing with a fetch in flight drops its answer",
          test_clearing_with_a_fetch_in_flight_drops_its_answer},
         {"a run requested after a clear waits for the abandoned answer",

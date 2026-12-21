@@ -39,6 +39,7 @@ sdkroot=$(cd "$bindir/.." && pwd)
 sysroot=$sdkroot/sysroot
 libdir=$sysroot/lib/$WASMOS_SDK_TARGET
 manifest=$sdkroot/share/wasmos/default-manifest.toml
+default_manifest=$manifest
 
 # --- manifest reader -------------------------------------------------------
 # Reads one key from one section of the TOML-ish manifest grammar that
@@ -268,12 +269,41 @@ fi
 # libsys.wlp, which wasm-ld records in its dylink.0 NEEDED list, instead of
 # linking libc.a and libsys.a. The math functions are linked in from the
 # position-independent libm.a (lib/pic, which also holds the
-# position-independent crt1.o and the SDK archives a -pie module may link);
-# -l<name> takes a further system library, such as -lui for libui.wlp. Its default-visibility symbols are exported, so
-# a library calls back into it and it interposes on a library's definitions
-# (docs/architecture/41-dynamic-libraries.md, Symbol Resolution). The module
-# keeps its dylink.0 section: only debug information is stripped.
+# position-independent crt1.o and libtinycbor.a); -l<name> takes a further
+# system library, such as -lui for libui.wlp. Its default-visibility symbols
+# are exported, so a library calls back into it and it interposes on a
+# library's definitions (docs/architecture/41-dynamic-libraries.md, Symbol
+# Resolution). The module keeps its dylink.0 section: only debug information is
+# stripped.
+#
+# The link set lives in the main module's memory, bounded by its max_memory:
+# the main module's shadow stack ([resources] stack_pages; [link] stack_size
+# sizes only a fixed-layout module's own stack), a 64 KiB shadow stack per
+# library and every module's data. A max_memory below the stacks and the
+# initial memory is refused here instead of at spawn; without a manifest of its
+# own a -pie module may grow to 16 MiB.
+#
+# TODO: lib/pic holds no position-independent nanosvg, TinyVG or Monocypher, so
+# a module linking those (workbench, explorer) cannot be built -pie.
 if [ "$pie" = 1 ]; then
+    if [ "$manifest" = "$default_manifest" ]; then
+        maxmem=16777216
+    fi
+    stack_pages=$(manifest_get resources stack_pages "$manifest")
+    [ -n "$stack_pages" ] || stack_pages=16
+    libraries=2
+    for a in $args; do
+        case $a in
+        -l*) [ -f "$libdir/lib${a#-l}.wlp" ] && libraries=$((libraries + 1)) ;;
+        esac
+    done
+    floor=$(((stack_pages + libraries) * 65536 + initmem))
+    if [ "$maxmem" -lt "$floor" ]; then
+        echo "wasmos-clang: -pie: [link] max_memory = $maxmem cannot hold the link set:" >&2
+        echo "  its $libraries libraries' and the main module's shadow stacks and the" >&2
+        echo "  initial memory need $floor bytes before any library's data." >&2
+        exit 1
+    fi
     if [ "$entry" = wasmos_main ]; then
         crt=$libdir/pic/crt1.o
     fi

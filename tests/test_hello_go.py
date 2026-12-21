@@ -53,6 +53,12 @@ class HelloGoTest(unittest.TestCase):
             ],
         )
 
+    def test_the_go_runtime_is_initialised_before_main(self):
+        """Regression: #684. The TinyGo runtime was never initialised: its heap
+        started at address 0, inside the module's shadow stack."""
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("hello_go", [b"runtime: heap=true"])
+
     def test_startup_contract_reaches_the_guest(self):
         """The Go port reads its startup values from the spawn-info buffer.
 

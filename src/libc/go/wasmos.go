@@ -617,9 +617,9 @@ func runtimeInitialize()
 
 // wasmos_main is the entry point the process manager calls instead of _start.
 //
-// It initialises the Go runtime, loads the spawn-info header and argv blob, calls the application's Main
-// with the parsed arguments, and reports Main's return value to the process
-// manager. Takes no arguments: every startup value comes from spawn-info.
+// It initialises the Go runtime, loads the spawn-info header and argv blob,
+// calls the application's Main with the parsed arguments, and reports Main's
+// return value to the process manager. Takes no arguments: every startup value comes from spawn-info.
 // proc_exit does not return, so the trailing return is unreachable in a live
 // process.
 //

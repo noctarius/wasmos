@@ -214,11 +214,6 @@ func fileUnlinked(unlink *AsyncFSOperation) *Future {
 	})
 }
 
-// Main is the app entry point the Go runtime shim calls; args carries the
-// spawn arguments and is unused here. It prints the banner and returns
-// RunAsyncApp's status, which is 0 for a chain that ran to completion — the
-// per-step outcomes are reported through the printed lines the boot test
-// matches on, not through this value.
 // The linker's end of this module's data: where the Go runtime's heap starts.
 //
 //go:extern __heap_base
@@ -227,6 +222,11 @@ var heapBase [0]byte
 // Package-level, so the allocation lives on the Go heap.
 var heapProbe []byte
 
+// Main is the app entry point the Go runtime shim calls; args carries the
+// spawn arguments and is unused here. It prints the banner and returns
+// RunAsyncApp's status, which is 0 for a chain that ran to completion — the
+// per-step outcomes are reported through the printed lines the boot test
+// matches on, not through this value.
 func Main(args []string) int32 {
 	if len(args) == 1 && args[0] == "listdir" {
 		return listDir()

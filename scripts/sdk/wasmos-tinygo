@@ -9,8 +9,10 @@
 #
 #   - Its `extra-files` (the C shims a Go guest links: the coroutine runtime, the
 #     IPC-future bridge, the Go coroutine trampoline, the service runtime and the
-#     async app entry) are resolved RELATIVE TO TINYGOROOT, which is wherever
-#     TinyGo happens to be installed on this machine. So the target file is
+#     async app entry; a main module that loads libsys.wlp takes the coroutine
+#     runtime, the IPC-future bridge and the service runtime from the library)
+#     are resolved RELATIVE TO TINYGOROOT, which is wherever TinyGo happens to be
+#     installed on this machine. So the target file is
 #     generated per invocation, after asking `tinygo env TINYGOROOT`, with those
 #     paths computed relative to it.
 #   - Its `cflags` carry the include paths those C files need, which are the
@@ -187,8 +189,9 @@ entry=$(manifest_get package entry "$manifest")
 [ -n "$entry" ] || entry=wasmos_main
 # A main module that loads shared libraries (a fixed-layout main module,
 # docs/architecture/41-dynamic-libraries.md), laid out as wasmos-zig lays one
-# out: linked stack-first with an 8 KiB shadow stack, the library region
-# follows it, and the data starts `library_region` bytes above the stack. It
+# out: linked stack-first with a 64 KiB shadow stack (wasm-ld's default, which
+# every other Go module has, and which all Go code runs on: the scheduler is
+# none), the library region follows it, and the data starts `library_region` bytes above the stack. It
 # exports __stack_pointer (where the region starts) and __global_base (where it
 # ends), its table, which is the link set's, and the Go runtime's allocator
 # (library/app_heap.go), which libc.wlp allocates through: the runtime owns the
@@ -203,8 +206,8 @@ with open(sys.argv[1], "rb") as f:
 library_ldflags=
 library_sys=
 if [ -n "$region" ] && [ "$region" != 0 ]; then
-    library_ldflags="-zstack-size=$WASMOS_SDK_ZIG_STACK_SIZE
-        --global-base=$((WASMOS_SDK_ZIG_STACK_SIZE + region)) --export=__stack_pointer
+    library_ldflags="-zstack-size=65536
+        --global-base=$((65536 + region)) --export=__stack_pointer
         --export=__global_base --export-table --unresolved-symbols=import-dynamic"
     case " $needed " in
     *" libsys.wlp "*) library_sys=1 ;;

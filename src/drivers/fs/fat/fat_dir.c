@@ -663,18 +663,23 @@ fat_r_t fat_find_free_dir_slots(fat_findslots_ctx_t* f, fat_block_t* blk, const 
     f->fatent.write_value = f->grow_cluster;
     FAT_CO_AWAIT(f, fat_fatent_write(&f->fatent, blk, mnt));
 
-    /* The whole new cluster is free, so the run the caller needs starts at its
-     * first entry.  A `needed` larger than one cluster is refused rather than
-     * chained across two fresh clusters: no name in this driver needs it
-     * (FAT_LFN_MAX yields at most 21 entries). */
+    /* The whole new cluster is free.  A free run still in progress ended at the
+     * old last slot, so it continues into the new cluster and the entry starts
+     * at run_start: that run holds the old cluster's trailing 0x00
+     * end-of-directory slots, and an entry placed after them would be invisible
+     * to every scan (FAT spec: 0x00 = no entries follow).  With no run in
+     * progress the entry starts at the new cluster's first slot.  A remainder
+     * larger than one cluster is refused rather than chained across two fresh
+     * clusters: no name in this driver needs it (FAT_LFN_MAX yields at most 21
+     * entries). */
     f->base += f->entry_limit;
-    if (f->needed > f->entry_limit) {
+    if (f->needed - f->run > f->entry_limit) {
         FAT_CO_FAIL(f, blk, WASMOS_ERR_FS_NO_SPACE);
     }
     f->cur_cluster = f->grow_cluster;
     f->dir_sectors = mnt->sectors_per_cluster;
     f->grew = 1;
-    f->out_entry = f->base;
+    f->out_entry = f->run > 0 ? f->run_start : f->base;
     f->result = 0;
     FAT_CO_DONE(f);
 
@@ -709,7 +714,6 @@ fat_r_t fat_dir_entry_locate(fat_dirloc_ctx_t* l, fat_block_t* blk, const fat_mo
     }
     entries_per_cluster = mnt->sectors_per_cluster * entries_per_sector;
     l->cluster_skip = l->entry_index / entries_per_cluster;
-    within = l->entry_index % entries_per_cluster;
     l->cur_cluster = l->first_cluster;
 
     while (l->cluster_skip > 0) {
@@ -724,6 +728,11 @@ fat_r_t fat_dir_entry_locate(fat_dirloc_ctx_t* l, fat_block_t* blk, const fat_mo
         l->cluster_skip--;
     }
 
+    /* Derived again from ctx and mount: a chain hop above yields, and the
+     * resume switch jumps past every C local's assignment. */
+    entries_per_sector = mnt->bytes_per_sector / 32u;
+    entries_per_cluster = mnt->sectors_per_cluster * entries_per_sector;
+    within = l->entry_index % entries_per_cluster;
     l->out_lba = fat_lba_for_cluster(mnt, l->cur_cluster) + (within / entries_per_sector);
     l->out_index = within % entries_per_sector;
     if (l->out_lba == 0) {

@@ -755,6 +755,56 @@ int main(int argc, char** argv) {
     CHECK(resolve_ok(&blk, &mnt, "/MADEDIR/INNER.TXT", &info), "the nested file resolves back");
     CHECK(info.size == (uint32_t)strlen(INNER_TEXT), "the nested file has its content size");
 
+    /* (e4) A long name that GROWS a directory. The driver lays EDGEDIR/ out
+     *      itself, so the edge is exact: in a one-sector cluster (16 entries),
+     *      ".", ".." and twelve short names leave two free slots, and a name
+     *      needing three entries starts in them and grows the directory into a
+     *      new cluster. Each file gets content, so the external check sees the
+     *      grown directory, the data chains and every name it holds.
+     *      Regression: #676 */
+    if (mnt.sectors_per_cluster == 1u && mnt.bytes_per_sector == 512u) {
+        static char edge_path[32];
+        static char edge_text[16];
+
+        memset(&mkdir_ctx, 0, sizeof(mkdir_ctx));
+        mkdir_ctx.path = "/EDGEDIR";
+        mkdir_ctx.source = -1;
+        CHECK(fat_create_directory(&mkdir_ctx, &blk, &mnt) == FAT_R_DONE, "EDGEDIR is created");
+        for (i = 1; i <= 12u; ++i) {
+            snprintf(edge_path, sizeof(edge_path), "/EDGEDIR/E%02u.TXT", (unsigned)i);
+            snprintf(edge_text, sizeof(edge_text), "edge %02u\n", (unsigned)i);
+            memset(&create, 0, sizeof(create));
+            create.path = edge_path;
+            create.source = -1;
+            CHECK(fat_create_empty_file(&create, &blk, &mnt) == FAT_R_DONE,
+                  "a short name fills EDGEDIR's first cluster");
+            CHECK(write_file_content(&blk,
+                                     &mnt,
+                                     &pool,
+                                     edge_path,
+                                     (const uint8_t*)edge_text,
+                                     (uint32_t)strlen(edge_text)) == 0,
+                  "and gets its content");
+        }
+        memset(&create, 0, sizeof(create));
+        create.path = "/EDGEDIR/edge-long-name.txt";
+        create.source = -1;
+        rc = fat_create_empty_file(&create, &blk, &mnt);
+        CHECK(rc == FAT_R_DONE, "creating a long name that grows the directory succeeds");
+        CHECK(write_file_content(&blk,
+                                 &mnt,
+                                 &pool,
+                                 "/EDGEDIR/edge-long-name.txt",
+                                 (const uint8_t*)INNER_TEXT,
+                                 (uint32_t)strlen(INNER_TEXT)) == 0,
+              "writing into the file in the grown directory succeeds");
+        CHECK(resolve_ok(&blk, &mnt, "/EDGEDIR/edge-long-name.txt", &info),
+              "the long name resolves in the grown directory");
+        CHECK(info.size == (uint32_t)strlen(INNER_TEXT), "it has its content size");
+        CHECK(resolve_ok(&blk, &mnt, "/EDGEDIR/E12.TXT", &info),
+              "the directory's last short name still resolves");
+    }
+
     /* (e2) RENAME a file the formatter wrote, and MOVE another into a
      *      directory. The chain is never copied, so the host must see the same
      *      bytes under the new name -- that is the whole contract. */

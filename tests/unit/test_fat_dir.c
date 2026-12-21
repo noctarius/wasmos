@@ -80,11 +80,30 @@ uint8_t* fat_block_sector(fat_block_t* blk) {
     return blk->sector;
 }
 
-/* Synchronous by construction: the sector is already in memory, so this never
- * reports FAT_R_WAIT and no caller here ever has to be resumed. */
+/* Nonzero: every transfer the sector cache cannot answer yields once
+ * (FAT_R_WAIT) and completes when the step is re-entered, as fat_block.c's
+ * transfers do. A step's C locals do not survive that yield -- the resume switch
+ * jumps past their initialisers -- so only this mode exercises the resume path.
+ * Zero: transfers complete in the call and no step is ever resumed. */
+static int g_yield_io;
+/* The transfer that yielded and completes on the next entry; one at a time. */
+static int g_io_pending;
+
+/* Synchronous unless g_yield_io is set; see there. A yielding read answers a
+ * repeat of the cached sector at once, as the real sector cache does. */
 fat_r_t fat_need_sector(fat_block_t* blk, uint32_t lba) {
     if (lba >= g_image_sectors) {
         return FAT_R_ERR;
+    }
+    if (g_yield_io) {
+        if (!g_io_pending && blk->loaded_lba == lba) {
+            return FAT_R_DONE;
+        }
+        if (!g_io_pending) {
+            g_io_pending = 1;
+            return FAT_R_WAIT;
+        }
+        g_io_pending = 0;
     }
     memcpy(blk->sector, image_sector(lba), T_SECTOR);
     blk->loaded_lba = lba;
@@ -97,11 +116,18 @@ void fat_block_set_err(fat_block_t* blk, int32_t err) {
 }
 
 /* Writes land in the image, so a mutation case can read back what the driver
- * actually stored rather than trusting its return code.  Synchronous for the
- * same reason fat_need_sector is: the coroutine completes in one call. */
+ * actually stored rather than trusting its return code.  Yields once under
+ * g_yield_io, as fat_need_sector does; otherwise completes in the call. */
 fat_r_t fat_block_write(fat_block_t* blk, uint32_t lba) {
     if (lba >= g_image_sectors) {
         return FAT_R_ERR;
+    }
+    if (g_yield_io) {
+        if (!g_io_pending) {
+            g_io_pending = 1;
+            return FAT_R_WAIT;
+        }
+        g_io_pending = 0;
     }
     memcpy(image_sector(lba), blk->sector, T_SECTOR);
     blk->loaded_lba = lba;
@@ -298,6 +324,8 @@ static void build_volume(int filler_deleted) {
     g_image = calloc(T_TOTAL_SECTORS, T_SECTOR);
     assert(g_image != NULL);
     g_image_sectors = T_TOTAL_SECTORS;
+    g_yield_io = 0;
+    g_io_pending = 0;
 
     boot = image_sector(0);
     boot[0] = 0xEB; /* jump */
@@ -1568,6 +1596,139 @@ static void test_directory_grows_when_every_cluster_is_full(void) {
     free_volume();
 }
 
+/* Regression: #676 -- a directory whose last cluster ends in a free run SHORTER
+ * than a new entry needs (here 2 zeroed slots for a 3-slot long name) grew a
+ * cluster and placed the whole entry at the new cluster's first slot, leaving
+ * the zeroed end-of-directory slots in front of it. Every reader stops at that
+ * 0x00 marker, so the entry the create reported was unreachable: a lookup
+ * missed it and a second create made a duplicate. On the ESP this is /boot/apps
+ * at 254 of 256 slots. */
+static void test_growth_continues_a_trailing_free_run(void) {
+    fat_mount_t mnt;
+    fat_block_t blk;
+    fat_create_ctx_t c;
+    fat_resolve_ctx_t res;
+    fat_r_t rc;
+    uint8_t* deep;
+    uint32_t i;
+    char filler[12];
+
+    build_volume(0);
+    /* /SUB/DEEP holds ".", "..", INDEEP.TXT; fill all but its last two slots. */
+    deep = image_sector(T_FIRST_DATA_LBA + (T_DEEP_CLUSTER - 2u));
+    for (i = 3; i < T_ENTRIES_PER_CLUSTER - 2u; ++i) {
+        memcpy(filler, "DEEPFL00   ", 12);
+        filler[6] = (char)('0' + (char)(i / 10u));
+        filler[7] = (char)('0' + (char)(i % 10u));
+        put_dirent(deep, i, filler, 0x20, (uint16_t)(0x300u + i), 16u);
+    }
+    mount_volume(&mnt, &blk);
+
+    memset(&c, 0, sizeof(c));
+    c.path = "/SUB/DEEP/long-file-check.txt"; /* 19 units: 2 LFN entries + 8.3 */
+    c.source = -1;
+    rc = fat_create_empty_file(&c, &blk, &mnt);
+    CHECK(rc == FAT_R_DONE, "the create that grows the directory succeeds");
+    CHECK(chain_length(&blk, &mnt, T_DEEP_CLUSTER) == 2u, "the directory grew by one cluster");
+
+    memset(&res, 0, sizeof(res));
+    res.path = "/SUB/DEEP/long-file-check.txt";
+    res.source = -1;
+    rc = fat_resolve_path(&res, &blk, &mnt);
+    CHECK(rc == FAT_R_DONE && res.found.valid,
+          "the created entry resolves: no end-of-directory marker precedes it");
+    CHECK(res.found.dir_lba + res.found.dir_sector == c.found.dir_lba + c.found.dir_sector &&
+              res.found.dir_index == c.found.dir_index,
+          "the lookup finds the same slot the create reported");
+
+    memset(&res, 0, sizeof(res));
+    res.path = "/SUB/DEEP/INDEEP.TXT";
+    res.source = -1;
+    (void)fat_resolve_path(&res, &blk, &mnt);
+    CHECK(res.found.valid == 1, "the directory's existing entries survive");
+
+    free_volume();
+}
+
+/* Run a create to completion the way the reactor does: re-enter the step after
+ * every yield until it finishes or fails. *out_yields counts the re-entries. */
+static fat_r_t create_until_settled(fat_create_ctx_t* c, fat_block_t* blk, const fat_mount_t* mnt,
+                                    uint32_t* out_yields) {
+    fat_r_t rc;
+    uint32_t yields = 0;
+
+    for (;;) {
+        rc = fat_create_empty_file(c, blk, mnt);
+        if (rc != FAT_R_WAIT || yields >= 100000u) {
+            break;
+        }
+        ++yields;
+    }
+    *out_yields = yields;
+    return rc;
+}
+
+/* Regression: #676 -- fat_dir_entry_locate kept the entry's offset within its
+ * cluster, and the entries per sector, in C locals across the chain hop's
+ * FAT_CO_AWAIT. On the real block layer the hop reads a FAT sector and yields,
+ * and the resume switch skips those initialisers: in the wasm build the locals
+ * read 0, `within / entries_per_sector` trapped with an integer divide by zero,
+ * and fs-fat died mid-create, so every client of /boot got
+ * WASMOS_ERR_FS_BACKEND_IPC. Any slot past a directory's first cluster takes the
+ * hop, which a create first needs when the directory grows (on the ESP,
+ * /boot/apps at 254 of 256 slots). Run with a yielding block layer, so the step
+ * is resumed after every transfer as fs-fat resumes it. */
+static void test_create_resumed_across_a_chain_hop(void) {
+    fat_mount_t mnt;
+    fat_block_t blk;
+    fat_create_ctx_t c;
+    fat_resolve_ctx_t res;
+    fat_r_t rc;
+    uint8_t* deep;
+    uint32_t i;
+    char filler[12];
+    uint32_t yields;
+
+    build_volume(0);
+    deep = image_sector(T_FIRST_DATA_LBA + (T_DEEP_CLUSTER - 2u));
+    /* One free trailing slot: the 3-slot name puts two entries past the hop, so
+     * the second one's offset within the new cluster is not 0. */
+    for (i = 3; i < T_ENTRIES_PER_CLUSTER - 1u; ++i) {
+        memcpy(filler, "DEEPFL00   ", 12);
+        filler[6] = (char)('0' + (char)(i / 10u));
+        filler[7] = (char)('0' + (char)(i % 10u));
+        put_dirent(deep, i, filler, 0x20, (uint16_t)(0x300u + i), 16u);
+    }
+    mount_volume(&mnt, &blk);
+    g_yield_io = 1;
+
+    memset(&c, 0, sizeof(c));
+    c.path = "/SUB/DEEP/long-file-check.txt";
+    c.source = -1;
+    rc = create_until_settled(&c, &blk, &mnt, &yields);
+    CHECK(rc == FAT_R_DONE, "the resumed create that grows the directory succeeds");
+    CHECK(yields > 0, "the create was resumed after its transfers");
+
+    g_yield_io = 0;
+    memset(&res, 0, sizeof(res));
+    res.path = "/SUB/DEEP/long-file-check.txt";
+    res.source = -1;
+    rc = fat_resolve_path(&res, &blk, &mnt);
+    CHECK(rc == FAT_R_DONE && res.found.valid,
+          "the long name resolves: its entries landed in the slots the search chose");
+    CHECK(res.found.dir_lba + res.found.dir_sector == c.found.dir_lba + c.found.dir_sector &&
+              res.found.dir_index == c.found.dir_index,
+          "the create reports the slot its short entry occupies");
+
+    memset(&res, 0, sizeof(res));
+    res.path = "/SUB/DEEP/INDEEP.TXT";
+    res.source = -1;
+    (void)fat_resolve_path(&res, &blk, &mnt);
+    CHECK(res.found.valid == 1, "the directory's existing entries survive");
+
+    free_volume();
+}
+
 /* An entry written into a later cluster must be deletable, which exercises the
  * other half of the addressing: the LFN back-walk resolving across clusters. */
 static void test_unlink_an_entry_in_a_later_cluster(void) {
@@ -2157,6 +2318,8 @@ static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_create_uses_a_free_slot_in_a_later_cluster),
     WASMOS_TEST_CASE(test_rename_into_a_directory_past_its_first_cluster),
     WASMOS_TEST_CASE(test_directory_grows_when_every_cluster_is_full),
+    WASMOS_TEST_CASE(test_growth_continues_a_trailing_free_run),
+    WASMOS_TEST_CASE(test_create_resumed_across_a_chain_hop),
     WASMOS_TEST_CASE(test_unlink_an_entry_in_a_later_cluster),
     WASMOS_TEST_CASE(test_resolve_a_directory_listed_in_a_later_cluster),
     WASMOS_TEST_CASE(test_resolve_dir_ordinary_cases_still_hold),

@@ -1294,8 +1294,9 @@ plus an owned copy of the coverage mask. A missing run is queued and drawn as
 nothing (width 0) that frame. The queue is fetched one run at a time —
 `MEASURE_GLYPH`, then `RASTER_GLYPH_INTO` for a run with ink — through the
 window's two lent scratch buffers; a finished run marks the window dirty.
-Ready runs are evicted least-recently-drawn first beyond
-`UI_TEXT_CACHE_BYTES` (256 KiB); a refused run is kept as failed and not
+Ready runs are evicted least-recently-drawn first beyond the window's
+budget, `UI_TEXT_CACHE_BYTES` (256 KiB) unless the app sets a smaller one with
+`ui_set_text_cache_budget` (an app whose heap is small); a refused run is kept as failed and not
 retried. A frame that drew missing text is held back for up to
 `UI_TEXT_HOLD_TICKS` (100 ms) so labels do not flash in, then presented with
 what it has. Text is placed on a baseline: `ui_draw_text_in(face, x, y)` takes

@@ -123,7 +123,9 @@ out/<dir>/wasmos-sdk/
 │   ├── include/    libc headers, sys/, and wasmos/ (libc + libsys + libui),
 │   │               with the generated ABI headers under wasmos/abi/, and
 │   │               monocypher.h + monocypher-ed25519.h
-│   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libsys.a, libmonocypher.a
+│   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libsys.a, libui.a,
+│                   libmonocypher.a; libc.wlp, libsys.wlp, libui.wlp; and pic/
+│                   (position-independent crt1.o, libm.a, libtinycbor.a)
 ├── share/
 │   ├── cmake/WASMOS/  WASMOSToolchain.cmake, Platform/WASMOS.cmake
 │   └── wasmos/        default-manifest.toml, zig/*.zig, assemblyscript/*.ts,
@@ -409,7 +411,38 @@ lives in one place, `scripts/sdk/wasmos-clang`.
 | `crt1.o` | the `wasmos_main` export and the bridge to `main()` |
 | `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math`, `unistd`, `spawn_info`, `ipc_managed`, `script` |
 | `libsys.a` | coroutines, IPC futures, the service runtime |
+| `libui.a` | the widget toolkit (`wasmos/libui.h`); not linked by default, an app that includes `libui.h` adds `-lui` |
 | `libmonocypher.a` | [Monocypher](../libs/monocypher) 4.0.3: Ed25519, X25519, BLAKE2b, ChaCha20-Poly1305, Argon2, SHA-512; not linked by default, an app adds `-lmonocypher` (`examples/c/crypto_smoke`). C and C++ only: the Rust, Zig and TinyGo drivers do not pass library arguments to the link, and AssemblyScript has no link step |
+
+### Shared system libraries (`-pie`)
+
+`libc.wlp`, `libsys.wlp` and `libui.wlp` are the same libraries built as
+`dylink.0` library packages ([Dynamic Libraries](architecture/41-dynamic-libraries.md));
+they are staged on the ESP under `system/lib`. Linking statically stays the
+default. A C or C++ program opts into the shared libraries by compiling with
+`-fPIC` and linking with `-pie`:
+
+```bash
+wasmos-clang -fPIC -c app.c
+wasmos-clang -pie app.o -lui -o app        # -> app.wap, NEEDED libui.wlp,
+                                           #    libsys.wlp, libc.wlp
+```
+
+A `-pie` module imports the link set's memory and table and records
+`libsys.wlp` and `libc.wlp` in its NEEDED list in place of `libc.a` and
+`libsys.a`; `-l<name>` names `lib<name>.wlp` when the sysroot has one (`-lui`)
+and otherwise an archive in `lib/pic`. The math functions come from `pic/libm.a`.
+The whole link set lives in the main module's memory, bounded by its
+`[link] max_memory`: the driver refuses a `max_memory` smaller than the main
+module's shadow stack (`[resources] stack_pages`), a 64 KiB shadow stack per
+library and the initial memory, and a `-pie` module without a manifest of its
+own may grow to 16 MiB. `wasmos-clang -fPIC -shared` builds a library package
+(`.wlp`) of one's own. A link set runs on WARP only (JIT; link-set AOT is not
+built yet), and the Zig, Rust, TinyGo and AssemblyScript drivers do not use the
+shared libraries yet. nanosvg, TinyVG and Monocypher have no position-independent
+build, so a program linking them is linked statically.
+
+### Headers and compiler-rt
 
 `stdint.h`, `stddef.h`, `stdbool.h` and `stdarg.h` come from clang's freestanding
 resource headers and are not shipped in the sysroot.

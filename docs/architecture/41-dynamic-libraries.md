@@ -1,9 +1,15 @@
 ## Dynamic Libraries: Loadable `dylink.0` Modules
 
-> **Documentation status: Proposal.** Nothing here is implemented. The design
-> direction and the decisions below are settled (2026-12-20); the open
-> questions are listed under Open Questions and are settled by the first
-> implementation steps.
+> **Documentation status: Partially implemented.** Implementation Order
+> steps 2 to 6 are in place for WARP JIT on x86_64 and aarch64: the loader
+> core, the library package kind, the process manager's NEEDED search, and
+> link sets with a shared table and cross-instance calls. Step 7 has
+> `libc.wlp`, `libsys.wlp` and `libui.wlp` and `wasmos-clang -pie` for C and
+> C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
+> unless they opt in, and the other languages' SDK drivers do not use the
+> libraries yet. Not implemented: AOT of a link set (a dynamically linked
+> package runs JIT), `pkg install` of a library into `/user/lib`, and
+> `dlopen` (step 8) and later steps.
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
 container, the runtimes, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
@@ -110,8 +116,9 @@ The loader searches, in order:
 3. the directory of the package that requested the library (for the main
    module, the directory it was spawned from).
 
-There is no search-path environment variable. A NEEDED name containing `/` is
-refused. The system directory comes first, so an installed library cannot
+There is no search-path environment variable; [System Volumes and Search
+Paths](42-system-volumes-and-search-paths.md) proposes `LIB_PATH`. A NEEDED
+name containing `/` is refused. The system directory comes first, so an installed library cannot
 replace a system library of the same soname. Only a library's absence from a
 directory moves the search on; an entry that is there but cannot be read as a
 package fails the spawn. A boot module loads no library: its NEEDED names are

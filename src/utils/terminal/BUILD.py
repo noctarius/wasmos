@@ -20,6 +20,7 @@ def build(b):
             b.root / "src/libsys/wasm/svc_watch_wasm.c",
             b.root / "src/libui/zig/libui.zig",
             b.root / "src/libui/zig/libui_shim.c",
+            *b.exports["libui.sources"],
             b.root / "abi/generated/zig/wasmos_imports.zig",
             b.root / "abi/generated/zig/wasmos_opcodes.zig",
             b.root / "abi/generated/zig/wasmos_constants.zig",

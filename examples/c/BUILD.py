@@ -60,6 +60,11 @@ UNSWITCHED = {
     "surface_attach",
 }
 
+# The libraries an example links beyond libc and libsys.
+LIBS = {
+    name: ["-lui"] for name in ("desktop_layer", "gfx_smoke", "window_resize_churn")
+}
+
 # Files an example reads from the boot volume, installed with it.
 DATA = {
     # 6858 bytes, read across several transfer-buffer chunks.
@@ -342,9 +347,13 @@ def build(b):
     with b.component(switch("spaces")) as c:
         # One source, two packages: the space requests and the shell's window
         # flags with and without system.control, which they require.
-        _simple(c, "spaces")
+        _simple(c, "spaces", libs=["-lui"])
         _simple(
-            c, "spaces_unprivileged", "spaces/spaces.c", "spaces/unprivileged.metadata"
+            c,
+            "spaces_unprivileged",
+            "spaces/spaces.c",
+            "spaces/unprivileged.metadata",
+            libs=["-lui"],
         )
     with b.component(switch("trunc_sat")) as c:
         # The saturating conversions, emitted as their own opcodes: the SDK
@@ -358,14 +367,16 @@ def build(b):
             _simple(b, name)
         elif name != "priv_probe":
             with b.component(switch(name)) as c:
-                _simple(c, name)
+                _simple(c, name, libs=LIBS.get(name, ()))
                 for dest, source in DATA.get(name, ()):
                     install(c, dest, c.root / source)
 
 
-def _simple(b, name, source=None, manifest=None, flags=(), libs=()):
+def _simple(
+    b, name, source=None, manifest=None, flags=(), libs=(), pie=False, folder="apps"
+):
     """Example `name` from <name>/<name>.c and <name>/linker.metadata, staged
-    as apps/<name>.wap."""
+    as <folder>/<name>.wap; `pie` builds it position-independent (guest())."""
     wap = guest(
         b,
         name,
@@ -373,8 +384,9 @@ def _simple(b, name, source=None, manifest=None, flags=(), libs=()):
         manifest=b.src(manifest or f"{name}/linker.metadata"),
         flags=list(flags),
         libs=list(libs),
+        pie=pie,
     )
-    install(b, f"apps/{name}.wap", wap)
+    install(b, f"{folder}/{name}.wap", wap)
 
 
 def _dylink_probe(b):
@@ -393,6 +405,16 @@ def _dylink_probe(b):
     # A fixed-layout main module whose manifest names no library: a link set
     # of one module.
     _simple(b, "dylink_alone")
+    # Position-independent main modules that take the C library from libc.wlp,
+    # the service runtime from libsys.wlp and the toolkit from libui.wlp.
+    #
+    # TODO(#676): staged in /boot/examples, not /boot/apps: a guest create that
+    # grows a directory on the fat:rw: ESP aborts QEMU's vvfat, and /boot/apps
+    # sits a few entries below its first cluster's edge. They move with the
+    # examples off the ESP to the /examples volume.
+    _simple(b, "libc_pie", pie=True, folder="examples")
+    _simple(b, "libsys_pie", pie=True, folder="examples")
+    _simple(b, "libui_pie", pie=True, libs=["-lui"], folder="examples")
 
 
 def _aot_probe(b):

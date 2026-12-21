@@ -18,7 +18,7 @@
  * takes keys clears focus, or gives it to the window's default focus when one
  * is named.
  *
- * libui is header-only and compiled straight into this binary. The transport
+ * libui (src/libui/src) is compiled straight into this binary. The transport
  * is faked: every send is recorded and none is answered, so the window never
  * advances on its own and a case drives the step it checks. */
 #include <stdio.h>

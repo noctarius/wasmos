@@ -6,7 +6,7 @@
  * leaves: its own colors or the caller's (UI_SVG_TINT), fitted to the size
  * asked for, clipped, and cached per size.
  *
- * libui is header-only and compiled into this binary together with nanosvg
+ * libui (src/libui/src) is compiled into this binary together with nanosvg
  * (src/shared/nanosvg/nanosvg_impl.c) and the TinyVG decoder
  * (src/shared/tinyvg; its own conformance suite is test_tinyvg). Nothing here talks to a service:
  * the window is a zeroed context with a host framebuffer. */

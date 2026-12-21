@@ -16,6 +16,23 @@ SUBSYSTEM_TAG_LEN = 8
 REGION_RECORD_LEN = 6
 # Asset formats (WASMOS_APP_ASSET_FORMAT_*).
 ASSET_FORMATS = {1: "cbor", 2: "svg", 3: "tvg"}
+# Package flags (WASMOS_APP_FLAG_* in wasmos_wap_format.h), in bit order.
+APP_FLAGS = [
+    (1 << 0, "driver"),
+    (1 << 1, "service"),
+    (1 << 2, "app"),
+    (1 << 3, "needs-priv"),
+    (1 << 4, "native"),
+    (1 << 5, "storage-bootstrap"),
+    (1 << 6, "wants-tty"),
+    (1 << 7, "wants-gui"),
+    (1 << 8, "library"),
+]
+APP_FLAG_NATIVE = 1 << 4
+APP_FLAG_LIBRARY = 1 << 8
+# dylink.0 subsections (tool-conventions DynamicLinking.md).
+DYLINK_MEM_INFO = 1
+DYLINK_NEEDED = 2
 
 
 class ReadError(Exception):
@@ -62,6 +79,60 @@ def read_name(data, off):
         return raw.decode("utf-8"), off
     except UnicodeDecodeError:
         return raw.decode("latin1", errors="replace"), off
+
+
+def package_kind(flags):
+    """The package's kind, as its flags make it: library, driver, service or
+    app (the kernel's precedence when more than one role bit is set), prefixed
+    "native " for a native image, or "unknown" with no role bit."""
+    if flags & APP_FLAG_LIBRARY:
+        kind = "library"
+    elif flags & (1 << 0):
+        kind = "driver"
+    elif flags & (1 << 1):
+        kind = "service"
+    elif flags & (1 << 2):
+        kind = "app"
+    else:
+        kind = "unknown"
+    return ("native " + kind) if flags & APP_FLAG_NATIVE else kind
+
+
+def flag_names(flags):
+    """The names of the set flags, in bit order; an unknown bit as its hex value."""
+    names = [name for bit, name in APP_FLAGS if flags & bit]
+    known = 0
+    for bit, _ in APP_FLAGS:
+        known |= bit
+    rest = flags & ~known
+    for i in range(32):
+        if rest & (1 << i):
+            names.append(f"0x{1 << i:X}")
+    return names
+
+
+def parse_dylink(payload, p):
+    """Read a dylink.0 custom section's subsections from `p` on: the memory and
+    table sizes (MEM_INFO) and the libraries the module needs (NEEDED)."""
+    info = {"mem_info": None, "needed": []}
+    while p < len(payload):
+        kind = payload[p]
+        p += 1
+        size, p = read_varuint32(payload, p)
+        body, p = read_bytes(payload, p, size)
+        q = 0
+        if kind == DYLINK_MEM_INFO:
+            values = []
+            for _ in range(4):
+                v, q = read_varuint32(body, q)
+                values.append(v)
+            info["mem_info"] = tuple(values)
+        elif kind == DYLINK_NEEDED:
+            count, q = read_varuint32(body, q)
+            for _ in range(count):
+                name, q = read_name(body, q)
+                info["needed"].append(name)
+    return info
 
 
 def parse_wasmos_app(data):
@@ -172,6 +243,16 @@ def parse_wasmos_app(data):
     }
 
 
+def skip_limits(data: bytes, off: int) -> int:
+    """Skip a `limits` (core spec 5.3.5): flags, the minimum, and the maximum
+    when flag bit 0 is set. Returns the offset after it."""
+    flags, off = read_varuint32(data, off)
+    _, off = read_varuint32(data, off)
+    if flags & 1:
+        _, off = read_varuint32(data, off)
+    return off
+
+
 def parse_wasm(data):
     if len(data) < 8:
         raise ReadError("file too small for wasm header")
@@ -194,6 +275,7 @@ def parse_wasm(data):
     table_count = None
     elem_count = None
     elem_segments = []
+    dylink = None
 
     while off < len(data):
         section_id = data[off]
@@ -201,7 +283,11 @@ def parse_wasm(data):
         size, off = read_varuint32(data, off)
         payload, off = read_bytes(data, off, size)
         p = 0
-        if section_id == 1:
+        if section_id == 0:
+            name, p = read_name(payload, p)
+            if name == "dylink.0":
+                dylink = parse_dylink(payload, p)
+        elif section_id == 1:
             count, p = read_varuint32(payload, p)
             type_count = count
         elif section_id == 2:
@@ -216,14 +302,13 @@ def parse_wasm(data):
                     kind_name = "func"
                     func_imports.append((mod, name))
                 elif kind == 1:
-                    _, p = read_varuint32(payload, p)
-                    _, p = read_varuint32(payload, p)
+                    # tabletype = reftype limits (core spec 5.3.6).
+                    p += 1
+                    p = skip_limits(payload, p)
                     kind_name = "table"
                 elif kind == 2:
-                    _, p = read_varuint32(payload, p)
-                    limits_flag, p = read_varuint32(payload, p)
-                    if limits_flag & 1:
-                        _, p = read_varuint32(payload, p)
+                    # memtype = limits (core spec 5.3.7).
+                    p = skip_limits(payload, p)
                     kind_name = "memory"
                 elif kind == 3:
                     _, p = read_varuint32(payload, p)
@@ -331,6 +416,7 @@ def parse_wasm(data):
         "table_count": table_count,
         "elem_count": elem_count,
         "elem_segments": elem_segments,
+        "dylink": dylink,
     }
 
 
@@ -455,15 +541,20 @@ def main():
     else:
         wasm_data = data
 
-    info = parse_wasm(wasm_data)
+    # A native package carries an ELF image where a wasm module would be.
+    native = bool(app_info and app_info["flags"] & APP_FLAG_NATIVE)
+    info = None if native else parse_wasm(wasm_data)
 
     if not args.raw:
         if app_info:
-            print("WASMOS-APP")
+            flags = app_info["flags"]
+            print("WASMOS-LIB" if flags & APP_FLAG_LIBRARY else "WASMOS-APP")
             print(f"name: {app_info['name']}")
-            print(f"entry: {app_info['entry']}")
-            print(f"flags: 0x{app_info['flags']:08X}")
-            print(f"wasm_size: {app_info['wasm_size']}")
+            print(f"kind: {package_kind(flags)}")
+            print(f"entry: {app_info['entry'] or '(none)'}")
+            print(f"flags: 0x{flags:08X} ({', '.join(flag_names(flags)) or 'none'})")
+            image = "native_size" if native else "wasm_size"
+            print(f"{image}: {app_info['wasm_size']}")
             if app_info["signature"]:
                 alg, key_id = app_info["signature"]
                 print(f"signed: {alg}, key {key_id}")
@@ -477,7 +568,22 @@ def main():
             )
             print(f"assets: {assets or 'none'}")
             print("")
+        if native:
+            print("native image: not a wasm module, nothing further to inspect")
+            return 0
         print("WASM")
+        dylink = info["dylink"]
+        if dylink is None:
+            print("linking: static")
+        else:
+            print("linking: dynamic (dylink.0)")
+            print(f"needed: {', '.join(dylink['needed']) or 'none'}")
+            if dylink["mem_info"]:
+                mem, mem_align, table, table_align = dylink["mem_info"]
+                print(
+                    f"mem_info: memory {mem} bytes (align 2^{mem_align}), "
+                    f"table {table} (align 2^{table_align})"
+                )
         if info["type_count"] is not None:
             print(f"types: {info['type_count']}")
         if info["func_count"] is not None:
@@ -498,6 +604,8 @@ def main():
                 print(f"elem[{i}] indices: {preview}")
         print("")
         print("imports:")
+    if info is None:
+        return 0
     for mod, name, kind in info["imports"]:
         print(f"{mod}.{name} ({kind})")
     if not args.raw:

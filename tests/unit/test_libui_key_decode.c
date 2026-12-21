@@ -11,8 +11,9 @@
  * (0x0E08) and Enter (0x1C0A) would stop matching their control codes.  These
  * tests pin the decode contract at the two handlers that consume characters.
  *
- * libui is header-only, so the widgets under test are compiled straight into
- * this binary and nothing is stubbed. Their text buffer comes from the host
+ * libui (src/libui/src) is compiled straight into this binary, and the host
+ * calls the widgets under test never reach are weak aborting stubs
+ * (libui_host_stubs.c). Their text buffer comes from the host
  * malloc/free rather than the guest allocator, which is why each case frees
  * td.text itself. Rendering, the compositor and the font service are absent: a
  * case can see what a keystroke put in the buffer, never what it looks like. */

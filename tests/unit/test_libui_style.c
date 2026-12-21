@@ -4,7 +4,7 @@
  * components, icon buttons with a hover fill, and the trust badges drawn over
  * icons and beside menu rows (libui_text.h, "Badges").
  *
- * libui is header-only and compiled straight into this binary; components are
+ * libui (src/libui/src) is compiled straight into this binary; components are
  * created in a context that was never opened, so no message is exchanged
  * except the font requests text drawing queues, which the faked transport
  * records and never answers (cells draw as missing text). Rendering goes into a

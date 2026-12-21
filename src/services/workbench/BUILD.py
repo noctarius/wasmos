@@ -33,7 +33,7 @@ def build(b):
         flags=[f"--embed-dir={b.out / 'workbench'}"],
         # Package manifests are CBOR (libsys wap_meta over TinyCBOR); app icons
         # are TinyVG or SVG, drawn through wasmos/libui_svg.h.
-        libs=["-ltinycbor", "-ltinyvg", "-lnanosvg"],
+        libs=["-lui", "-ltinycbor", "-ltinyvg", "-lnanosvg"],
         embeds=icons,
     )
     install(b, "system/services/workbench.wap", wap)

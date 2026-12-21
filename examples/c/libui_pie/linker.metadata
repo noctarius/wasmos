@@ -1,0 +1,19 @@
+version = 1
+
+[package]
+name = "libui-pie"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+initial_memory = 262144
+max_memory = 2097152
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

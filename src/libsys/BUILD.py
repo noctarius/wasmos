@@ -1,5 +1,6 @@
 """wasm32 libsys: the guest service runtime (coroutines, IPC futures, async
-entries) as libsys.a in the staged sysroot."""
+entries) as libsys.a in the staged sysroot, and as the shared library
+libsys.wlp."""
 
 SOURCES = [
     "coroutine_wasm.c",
@@ -23,6 +24,49 @@ def build(b):
     )
     b.exports["sdk.archives"].append(
         wasm32.archive(f"{b.exports['sdk.libdir']}/libsys.a", objs)
+    )
+    # libsys.wlp, the service runtime as a shared library (docs/architecture/
+    # 41-dynamic-libraries.md), for a -pie main module: position-independent
+    # objects with default visibility, NEEDING libc.wlp (its link stub is a
+    # link input, so wasm-ld records the soname). The app-manifest reader's
+    # TinyCBOR comes from the position-independent libtinycbor.a, staged for
+    # a -pie main module that decodes CBOR itself. scripts/sdk/BUILD.py packs
+    # it (sdk.libraries).
+    libdir = b.exports["sdk.libdir"]
+    cbor = b.exports["tinycbor"]
+    pic = ["-fPIC", "-fvisibility=default"]
+    pic_objs = wasm32.compile(
+        [b.src("wasm/" + s) for s in SOURCES],
+        flags=[*cbor["include"], *pic],
+        subdir="obj/wasm32-pic/libsys",
+    )
+    cbor_pic = wasm32.archive(
+        f"{libdir}/pic/libtinycbor.a",
+        wasm32.compile(
+            cbor["sources"],
+            flags=[*cbor["include"], *pic],
+            subdir="obj/wasm32-pic/tinycbor",
+        ),
+    )
+    libc_wlp = b.exports["sdk.libc_wlp"]
+    libsys_wlp = wasm32.link(
+        f"{libdir}/libsys.wlp",
+        pic_objs,
+        flags=[
+            "-shared",
+            "--experimental-pic",
+            "--no-entry",
+            "--export-if-defined=__wasm_call_ctors",
+            "--unresolved-symbols=import-dynamic",
+            "--strip-debug",
+        ],
+        implicit=[cbor_pic, libc_wlp],
+        libs=[cbor_pic, libc_wlp],
+    )
+    b.exports["sdk.archives"] += [cbor_pic, libsys_wlp]
+    b.exports["sdk.libsys_wlp"] = libsys_wlp
+    b.exports.setdefault("sdk.libraries", []).append(
+        ("libsys", libsys_wlp, b.src("lib.metadata"))
     )
 
     # TinyCBOR (libs/tinycbor) for guests, as libtinycbor.a: the app-manifest

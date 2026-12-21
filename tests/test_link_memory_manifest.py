@@ -45,8 +45,24 @@ def read_leb128(data: bytes, pos: int) -> tuple[int, int]:
             return result, pos
 
 
+def read_limits(data: bytes, pos: int) -> tuple[int, int | None, int]:
+    """(initial_bytes, max_bytes or None, next position) of a memory's limits."""
+    flags, pos = read_leb128(data, pos)
+    initial, pos = read_leb128(data, pos)
+    maximum = None
+    if flags & 1:
+        maximum, pos = read_leb128(data, pos)
+    return (
+        initial * WASM_PAGE,
+        maximum * WASM_PAGE if maximum is not None else None,
+        pos,
+    )
+
+
 def module_memory_limits(data: bytes) -> tuple[int, int | None]:
-    """(initial_bytes, max_bytes or None) from a module's memory section."""
+    """(initial_bytes, max_bytes or None) of a module's memory: its memory
+    section, or the memory it imports (a -pie main module imports its link
+    set's memory, docs/architecture/41-dynamic-libraries.md)."""
     if data[:4] != b"\0asm":
         raise ValueError("not a wasm module")
     pos = 8
@@ -54,18 +70,29 @@ def module_memory_limits(data: bytes) -> tuple[int, int | None]:
         section_id, pos = read_leb128(data, pos)
         size, pos = read_leb128(data, pos)
         end = pos + size
-        if section_id == 5:  # memory
+        if section_id == 2:  # import
+            count, cur = read_leb128(data, pos)
+            for _ in range(count):
+                for _name in range(2):  # module, field
+                    length, cur = read_leb128(data, cur)
+                    cur += length
+                kind = data[cur]
+                cur += 1
+                if kind == 0:  # function: type index
+                    _index, cur = read_leb128(data, cur)
+                elif kind == 1:  # table: reftype, limits
+                    _i, _m, cur = read_limits(data, cur + 1)
+                elif kind == 2:  # memory
+                    initial, maximum, cur = read_limits(data, cur)
+                    return initial, maximum
+                else:  # global: valtype, mutability
+                    cur += 2
+        elif section_id == 5:  # memory
             _count, cur = read_leb128(data, pos)
-            flags, cur = read_leb128(data, cur)
-            initial, cur = read_leb128(data, cur)
-            maximum = None
-            if flags & 1:
-                maximum, cur = read_leb128(data, cur)
-            return initial * WASM_PAGE, (
-                maximum * WASM_PAGE if maximum is not None else None
-            )
+            initial, maximum, cur = read_limits(data, cur)
+            return initial, maximum
         pos = end
-    raise ValueError("no memory section")
+    raise ValueError("no memory section or memory import")
 
 
 def manifest_link_values(path: str) -> dict[str, int]:

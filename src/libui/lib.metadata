@@ -1,0 +1,9 @@
+version = 1
+
+# libui.wlp, the widget toolkit as a shared library
+# (docs/architecture/41-dynamic-libraries.md): staged in /boot/system/lib,
+# NEEDS libsys.wlp and libc.wlp.
+[package]
+name = "libui"
+kind = "library"
+native = false

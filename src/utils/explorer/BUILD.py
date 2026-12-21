@@ -14,6 +14,6 @@ def build(b):
         b,
         "explorer",
         [b.src("explorer.c")],
-        libs=["-ltinycbor", "-ltinyvg", "-lnanosvg"],
+        libs=["-lui", "-ltinycbor", "-ltinyvg", "-lnanosvg"],
     )
     install(b, "system/utils/explorer.wap", wap)

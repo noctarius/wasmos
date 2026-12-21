@@ -5,8 +5,8 @@
  * root source.  Provides:
  *   1. malloc/free/realloc/calloc: a first-fit free list over one static
  *      arena (ARENA_SIZE), the app's whole heap.
- *   2. The freestanding string/memory primitives libui's static-inline code
- *      and its headers reference (mem*, str*, strtol).
+ *   2. The freestanding string/memory primitives libui (src/libui/src, compiled
+ *      alongside this shim) and its headers reference (mem*, str*, strtol).
  *   3. libui_zig_* wrappers that expose libui as plain C functions with
  *      opaque context pointers so libui.zig needs no translated header.
  *
@@ -36,8 +36,7 @@
 
 /* Total bytes available to the app through malloc, headers included. Sized for
  * one libui context, its component pool and its text run cache (the shim caps
- * that cache below the arena with UI_TEXT_CACHE_BYTES, see the top of the
- * libui section). */
+ * that cache below the arena, LIBUI_SHIM_TEXT_CACHE_BYTES). */
 #define ARENA_SIZE (192u * 1024u)
 
 /* Per-block header: payload size, then a non-zero word while the block is in
@@ -434,14 +433,14 @@ char* strstr(const char* haystack, const char* needle) {
 #endif /* __wasm__ */
 
 /* -------------------------------------------------------------------------
- * Include libui (all static-inline functions are compiled into this TU).
- * wasmos/api.h hostcall declarations use __attribute__((import_module,...))
- * which Clang for __wasm__ resolves to the correct WASM import namespace.
+ * libui's declarations. wasmos/api.h hostcall declarations use
+ * __attribute__((import_module,...)) which Clang for __wasm__ resolves to the
+ * correct WASM import namespace.
  * ------------------------------------------------------------------------- */
 
 /* The text run cache keeps its masks on this shim's heap; a quarter of the
  * arena leaves the rest to the context, its components and their strings. */
-#define UI_TEXT_CACHE_BYTES ((int32_t)(ARENA_SIZE / 4u))
+#define LIBUI_SHIM_TEXT_CACHE_BYTES ((int32_t)(ARENA_SIZE / 4u))
 
 #include "wasmos/libui.h"
 
@@ -626,10 +625,14 @@ void libui_zig_set_clickable(void* ctx, int32_t id, int32_t val) {
 
 /* ui_open: start opening a `w` x `h` window and return at once. `on_ready`
  * (may be NULL) runs from the loop once with the open's status. Returns 0, or
- * -1 when the context could not be set up (on_ready then never runs). */
+ * -1 when the context could not be set up (on_ready then never runs). The
+ * context's text run cache is capped at LIBUI_SHIM_TEXT_CACHE_BYTES. */
 int32_t libui_zig_open(void* ctx, int32_t proc_ep, int32_t w, int32_t h, ui_ready_cb_t on_ready,
                        void* user) {
-    return ui_open((ui_context_t*)ctx, proc_ep, w, h, on_ready, user);
+    int32_t rc = ui_open((ui_context_t*)ctx, proc_ep, w, h, on_ready, user);
+    if (rc == 0)
+        ui_set_text_cache_budget((ui_context_t*)ctx, LIBUI_SHIM_TEXT_CACHE_BYTES);
+    return rc;
 }
 
 /* ui_run: run the window until it closes. 0 after a close, WASMOS_PEER_GONE

@@ -867,7 +867,7 @@ void warp_link_log(const wasm_driver_manifest_t* manifest, uint32_t member, cons
  * unresolved weak function is left unlinked, so calling it traps. Returns 0 or
  * a WASMOS_ERR_DL_* code. */
 int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, const dylink_layout_out_t& layout,
-                       uint32_t memory_pages, uint32_t heap_base) {
+                       uint32_t memory_pages, uint32_t heap_base, uint32_t heap_end) {
     WarpLinkMember& m = ls->members[index];
     vb::Span<vb::NativeSymbol const> host = warp_wasmos_symbols_ring3();
     dylink_iter_t it;
@@ -896,14 +896,8 @@ int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, const dylink_layout_out_
     __builtin_memset(&it, 0, sizeof(it));
     while (dylink_import_next(&m.module, &it, &imp)) {
         dylink_binding_t b;
-        int32_t rc = dylink_resolve(ls->plan,
-                                    ls->count,
-                                    index,
-                                    &imp,
-                                    heap_base,
-                                    memory_pages * 65536u,
-                                    wasm_driver_import_known,
-                                    &b);
+        int32_t rc = dylink_resolve(
+            ls->plan, ls->count, index, &imp, heap_base, heap_end, wasm_driver_import_known, &b);
         if (rc != 0) {
             return rc;
         }
@@ -1127,11 +1121,23 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
     }
 
     /* The layout: a fixed-layout main module keeps its own and takes the
-     * libraries inside its library region [1024, __global_base); a
-     * position-independent one is laid out with them below the main module's
+     * libraries inside its library region, which ends at __global_base and
+     * starts at 1024, or above the shadow stack of a main module linked
+     * stack-first; a position-independent one is laid out with them below the main module's
      * maximum memory, and the link set starts with at least the pages the
-     * layout covers. */
+     * layout covers.
+     *
+     * The heap the libraries' GOT.mem.__heap_base and __heap_end name (libc's
+     * allocator, doc 41 "Memory Layout"): after the last module of a
+     * position-independent link set, and for a fixed-layout main module its
+     * own, from the __heap_base it exports to the end of its initial memory.
+     * A fixed-layout main module that exports no __heap_base gives the
+     * libraries an empty heap at the end of its initial memory: their
+     * allocator takes only pages it grows the memory by, never the main
+     * module's data, and fails when the memory cannot grow. */
     uint32_t memory_pages = 0;
+    uint32_t heap_base = 0;
+    bool fixed_heap = false;
     dylink_layout_in_t in = {1024u, 0u, 1u, dylink_count_got_func(ls->plan, count)};
     dylink_layout_out_t layout;
     __builtin_memset(&layout, 0, sizeof(layout));
@@ -1154,6 +1160,30 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
             memory_pages = main.memory_min_pages;
             in.memory_limit = static_cast<uint32_t>(global_base);
             in.table_start = main.table_min;
+            /* A main module linked stack-first (the Zig and Rust drivers)
+             * keeps its shadow stack in [0, __stack_pointer) and exports the
+             * stack pointer: its library region starts above the stack. */
+            static const char k_stack_pointer[] = "__stack_pointer";
+            dylink_str_t sp = {reinterpret_cast<const uint8_t*>(k_stack_pointer),
+                               static_cast<uint32_t>(sizeof(k_stack_pointer) - 1u)};
+            int32_t stack_high = 0;
+            if (dylink_find_export(&main, sp, DYLINK_KIND_GLOBAL, &exp) &&
+                dylink_global_info(&main, exp.index, &valtype, &has_const, &stack_high) &&
+                has_const && stack_high > 1024 && stack_high <= global_base) {
+                in.memory_start = static_cast<uint32_t>(stack_high);
+            }
+            static const char k_heap_base[] = "__heap_base";
+            dylink_str_t heap = {reinterpret_cast<const uint8_t*>(k_heap_base),
+                                 static_cast<uint32_t>(sizeof(k_heap_base) - 1u)};
+            int32_t main_heap = 0;
+            fixed_heap = true;
+            heap_base = memory_pages * 65536u;
+            if (dylink_find_export(&main, heap, DYLINK_KIND_GLOBAL, &exp) &&
+                dylink_global_info(&main, exp.index, &valtype, &has_const, &main_heap) &&
+                has_const && main_heap >= global_base &&
+                static_cast<uint32_t>(main_heap) <= memory_pages * 65536u) {
+                heap_base = static_cast<uint32_t>(main_heap);
+            }
         } else {
             for (uint32_t i = 0; i < count; ++i) {
                 uint32_t pages = ls->members[i].module.memory_min_pages;
@@ -1179,7 +1209,12 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
     ls->got = new WarpLinkGot[in.got_func_slots + 1u]();
     ls->table_size = layout.table_size;
     for (uint32_t i = 0; i < count && rc == 0; ++i) {
-        rc = warp_link_bind(ls, i, layout, memory_pages, layout.memory_end);
+        rc = warp_link_bind(ls,
+                            i,
+                            layout,
+                            memory_pages,
+                            fixed_heap ? heap_base : layout.memory_end,
+                            memory_pages * 65536u);
         if (rc != 0) {
             warp_link_log(manifest, i, "imports", rc);
         }

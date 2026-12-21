@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """`wasm_inspect.parse_wasm` must walk an import section whose module imports
 its memory and table, as every library and -pie main module does
-(docs/architecture/41-dynamic-libraries.md).
+(docs/architecture/41-dynamic-libraries.md), and report the libraries a module
+needs from its dylink.0 section; a package's flags name its kind.
 
 An import's table type is `reftype limits` and its memory type is `limits`,
 `limits` being `flags min [max if flags & 1]` (WebAssembly core spec 5.3.5-7).
@@ -80,6 +81,46 @@ class ImportSectionTest(unittest.TestCase):
                 ("GOT.mem", "stdout", "global"),
                 ("env", "f", "func"),
             ],
+        )
+
+
+def _dylink(needed: list[str]) -> bytes:
+    mem_info = bytes([32, 4, 2, 0])  # memory 32 (2^4), table 2 (2^0)
+    names = bytes([len(needed)]) + b"".join(_name(n) for n in needed)
+    subsections = bytes([1, len(mem_info)]) + mem_info + bytes([2, len(names)]) + names
+    return _section(0, _name("dylink.0") + subsections)
+
+
+class DylinkTest(unittest.TestCase):
+    def test_the_needed_libraries_are_listed_in_order(self):
+        module = b"\0asm\1\0\0\0" + _dylink(["libsys.wlp", "libc.wlp"])
+        dylink = wasm_inspect.parse_wasm(module)["dylink"]
+        self.assertEqual(dylink["needed"], ["libsys.wlp", "libc.wlp"])
+        self.assertEqual(dylink["mem_info"], (32, 4, 2, 0))
+
+    def test_a_module_without_dylink_is_static(self):
+        self.assertIsNone(wasm_inspect.parse_wasm(_module([]))["dylink"])
+
+
+class PackageKindTest(unittest.TestCase):
+    def test_the_library_flag_makes_a_library(self):
+        self.assertEqual(wasm_inspect.package_kind(1 << 8), "library")
+
+    def test_each_role_names_its_kind(self):
+        self.assertEqual(wasm_inspect.package_kind(1 << 0), "driver")
+        self.assertEqual(wasm_inspect.package_kind(1 << 1), "service")
+        self.assertEqual(wasm_inspect.package_kind(1 << 2), "app")
+        self.assertEqual(wasm_inspect.package_kind(0), "unknown")
+
+    def test_a_native_package_says_so(self):
+        self.assertEqual(
+            wasm_inspect.package_kind((1 << 0) | (1 << 4)), "native driver"
+        )
+
+    def test_flags_are_named_in_bit_order(self):
+        self.assertEqual(
+            wasm_inspect.flag_names((1 << 1) | (1 << 4) | (1 << 7) | (1 << 20)),
+            ["service", "native", "wants-gui", "0x100000"],
         )
 
 

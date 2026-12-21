@@ -28,7 +28,11 @@ check from the shell what a reader sees:
 - the process manager lists /sys/services, /sys/class and /sys/proc from its
   tables, again for the restarted sysfs; a class instance links to the service
   that provides it, a service whose owner has died is not listed although the
-  name table keeps its name, and a process that has gone is not listed.
+  name table keeps its name, and a process that has gone is not listed,
+- an owner's STREAM is served by its owner: the probe's echo is told who
+  opened it, a READ waits until something is written, a CLOSE reaches the
+  owner and drops a READ still waiting -- the reader's unit killed mid-read --
+  and the owner's death fails a waiting READ.
 
 One session serves every case, in the order of their names: the later ones
 build on what the earlier ones registered and removed.
@@ -52,6 +56,9 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 PROMPT = b"wamos> "
 PROBE = "/boot/examples/sysfs_probe.wap"
 UNIT = "sysfs-probe"
+DEV_PROBE = "/boot/examples/dev_probe.wap"
+# The unit dev_probe reads the probe's echo stream as.
+READER = "echo-reader"
 SYSFS_UNIT = "fs_sysfs@/sys"
 # A unit's directory under /sys/units: its name with '/' written %2F.
 SYSFS_UNIT_DIR = "fs_sysfs@%2Fsys"
@@ -156,10 +163,10 @@ class SysfsTest(unittest.TestCase):
     def _submit_probe(self) -> None:
         """Start the probe as a supervised unit that is not restarted, and wait
         until sysfs has accepted its tree."""
-        trees = self._syslog_count(r"\[sysfs-probe\] tree ok 8")
+        trees = self._syslog_count(r"\[sysfs-probe\] tree ok 11")
         out = self._run(f"svc submit {UNIT} {PROBE} restart=never")
         self.assertIn(f"svc: {UNIT} accepted".encode(), out)
-        self._syslog_wait(r"\[sysfs-probe\] tree ok 8", trees + 1)
+        self._syslog_wait(r"\[sysfs-probe\] tree ok 11", trees + 1)
 
     def test_1_mounted_with_its_own_node(self):
         """sysfs is mounted at /sys, named fs-sysfs, and serves version itself."""
@@ -222,10 +229,10 @@ class SysfsTest(unittest.TestCase):
 
     def test_7_an_owners_death_removes_its_nodes(self):
         """Killing the probe sweeps everything it registered."""
-        # Eight registered, hello unregistered: seven go.
-        swept = self._syslog_count(r"\[fs-sysfs\] swept 7 nodes")
+        # Eleven registered, hello unregistered: ten go.
+        swept = self._syslog_count(r"\[fs-sysfs\] swept 10 nodes")
         self._run(f"svc kill {UNIT}")
-        self._syslog_wait(r"\[fs-sysfs\] swept 7 nodes", swept + 1)
+        self._syslog_wait(r"\[fs-sysfs\] swept 10 nodes", swept + 1)
         self.assertNotIn(b"test", self._ls("/sys"))
         self._run(f"svc retract {UNIT}")
 
@@ -235,12 +242,12 @@ class SysfsTest(unittest.TestCase):
         self._submit_probe()
         self.assertIn(HELLO, self._run("cat /sys/test/hello"))
         replays = self._syslog_count(r"\[sysfs-probe\] sysfs added; registering again")
-        trees = self._syslog_count(r"\[sysfs-probe\] tree ok 8")
+        trees = self._syslog_count(r"\[sysfs-probe\] tree ok 11")
         self._run(f"svc kill {SYSFS_UNIT}")
         self._syslog_wait(
             r"\[sysfs-probe\] sysfs added; registering again", replays + 1, 60
         )
-        self._syslog_wait(r"\[sysfs-probe\] tree ok 8", trees + 1)
+        self._syslog_wait(r"\[sysfs-probe\] tree ok 11", trees + 1)
         self.assertIn(HELLO, self._run("cat /sys/test/hello"))
 
     def test_9_dev_links_to_the_built_in_device_nodes(self):
@@ -437,6 +444,81 @@ class SysfsTest(unittest.TestCase):
             lambda: probe_pid not in self._names("/sys/proc")
             or self._value(f"/sys/proc/{probe_pid.decode()}/state") == b"zombie",
         )
+        self._run(f"svc retract {UNIT}")
+
+    def test_9e_an_owners_stream_is_served_by_its_owner(self):
+        """The probe's echo stream (40-sysfs.md, "Owner Streams"): dev_probe
+        reads it as a supervised unit, whose output is kernel log, and writes
+        it from the shell."""
+        self._submit_probe()
+        self.assertEqual(self._value("/sys/test/echo_open"), b"0")
+
+        # A READ with nothing written waits: the reader stays open.
+        got = self._syslog_count(r"dev-probe: echo-read got hello")
+        failed = self._syslog_count(r"dev-probe: echo-read failed")
+        out = self._run(f"svc submit {READER} {DEV_PROBE} restart=never -- echo-read")
+        self.assertIn(f"svc: {READER} accepted".encode(), out)
+        self._until(
+            "the reader's echo open", lambda: self._value("/sys/test/echo_open") == b"1"
+        )
+        # The owner was told who opened it: the reader, by its context, which
+        # is its pid.
+        opener = self._value("/sys/test/echo_opener")
+        self.assertEqual(opener, self._value(f"/sys/units/{READER}/pid"))
+        self.assertEqual(self._value(f"/sys/proc/{opener.decode()}/name"), b"dev-probe")
+        time.sleep(1)
+        self.assertEqual(
+            self._value("/sys/test/echo_open"), b"1", "the READ did not wait"
+        )
+        self.assertEqual(
+            self._syslog_count(r"dev-probe: echo-read failed"),
+            failed,
+            "the READ failed",
+        )
+
+        # A WRITE answers the waiting READ with its bytes.
+        out = self._run("dev_probe echo-write hello")
+        self.assertIn(b"dev-probe: echo-write ok", out, f"echo-write\n{out!r}")
+        self._syslog_wait(r"dev-probe: echo-read got hello", got + 1)
+        self._until("both closed", lambda: self._value("/sys/test/echo_open") == b"0")
+        self._run(f"svc retract {READER}")
+
+        # The reader killed while its READ waits: fs-manager closes what it
+        # left open, sysfs fails the READ and tells the owner, which counts the
+        # close.
+        self._run(f"svc submit {READER} {DEV_PROBE} restart=never -- echo-read")
+        self._until(
+            "the second reader's open",
+            lambda: self._value("/sys/test/echo_open") == b"1",
+        )
+        self._run(f"svc kill {READER}")
+        self._until(
+            "the killed reader's close",
+            lambda: self._value("/sys/test/echo_open") == b"0",
+        )
+        self._run(f"svc retract {READER}")
+        # The owner dropped the READ it held: the next write waits for the next
+        # reader instead of being handed to the dead one.
+        again = self._syslog_count(r"dev-probe: echo-read got again")
+        out = self._run("dev_probe echo-write again")
+        self.assertIn(b"dev-probe: echo-write ok", out, f"echo-write\n{out!r}")
+        self._run(f"svc submit {READER} {DEV_PROBE} restart=never -- echo-read")
+        self._syslog_wait(r"dev-probe: echo-read got again", again + 1)
+        self._until(
+            "the reader closed", lambda: self._value("/sys/test/echo_open") == b"0"
+        )
+        self._run(f"svc retract {READER}")
+
+        # The owner killed while a READ waits: the READ fails.
+        failed = self._syslog_count(r"dev-probe: echo-read failed")
+        self._run(f"svc submit {READER} {DEV_PROBE} restart=never -- echo-read")
+        self._until(
+            "the third reader's open",
+            lambda: self._value("/sys/test/echo_open") == b"1",
+        )
+        self._run(f"svc kill {UNIT}")
+        self._syslog_wait(r"dev-probe: echo-read failed", failed + 1)
+        self._run(f"svc retract {READER}")
         self._run(f"svc retract {UNIT}")
 
 

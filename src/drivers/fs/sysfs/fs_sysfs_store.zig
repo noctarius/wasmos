@@ -78,8 +78,7 @@ pub const Fail = enum {
     parent_unknown,
     not_entitled,
     no_memory,
-    /// A kind the first version does not take from an owner (STREAM), or a
-    /// flag it does not serve (WRITABLE).
+    /// A flag the first version does not serve (WRITABLE).
     unsupported,
 };
 
@@ -113,13 +112,43 @@ pub const Request = extern struct {
     reserved0: u16 = 0,
     reserved1: u32 = 0,
 };
+/// wasmos_sysfs_stream_request_t: the record at the start of a buffer sysfs
+/// lends the owner of a STREAM for SYSFS_STREAM_OPEN_REQ, _READ_REQ, _WRITE_REQ
+/// and _CLOSE_REQ (docs/architecture/40-sysfs.md, "Owner Streams").
+pub const StreamRequest = extern struct {
+    version: u32,
+    stream: u32,
+    token: u64,
+    opener_context: u32 = 0,
+    flags: u32 = 0,
+    data_buffer: i32 = -1,
+    data_borrow: i32 = -1,
+    len: u32 = 0,
+    reserved: u32 = 0,
+};
+/// wasmos_fs_open_desc_t: the record fs-manager puts after the path of an
+/// OPEN it forwards, naming the context the open is for.
+pub const OpenDesc = extern struct {
+    version: u32,
+    opener_context: u32,
+};
 comptime {
     if (@sizeOf(RegisterHeader) != 8) @compileError("RegisterHeader is part of the SYSFS_REGISTER_REQ ABI");
     if (@sizeOf(EntryHeader) != 24) @compileError("EntryHeader is part of the SYSFS_REGISTER_REQ ABI");
     if (@sizeOf(Request) != 32) @compileError("Request is part of the SYSFS_RENDER_REQ ABI");
+    if (@sizeOf(StreamRequest) != 40) @compileError("StreamRequest is part of the SYSFS_STREAM_*_REQ ABI");
+    if (@sizeOf(OpenDesc) != 8) @compileError("OpenDesc is part of the FS_IPC_OPEN_REQ ABI");
 }
 pub const REGISTER_VERSION: u32 = 1;
 pub const REQUEST_VERSION: u32 = 1;
+pub const STREAM_REQUEST_VERSION: u32 = 1;
+pub const OPEN_DESC_VERSION: u32 = 1;
+
+/// Where an OPEN's OpenDesc starts after a `path_len`-byte path: past the
+/// path's NUL, at the next multiple of 4 (FS_OPEN_DESC_OFFSET).
+pub fn openDescOffset(path_len: u32) u32 {
+    return (path_len + 1 + 3) & ~@as(u32, 3);
+}
 
 /// One entry, its strings borrowed from the descriptor bytes.
 pub const Entry = struct {
@@ -271,15 +300,25 @@ fn validName(name: []const u8) bool {
 /// the transfer buffer the render was written into, or a built-in node served
 /// from sysfs's own memory.
 pub const Fd = struct {
-    /// The snapshot's transfer buffer, or -1 for a built-in node.
+    /// The snapshot's transfer buffer, or -1 for a built-in node or a stream.
     buffer: i32,
     len: u32,
     offset: u32,
     builtin: Builtin,
-    /// Opened for writing. Only the built-in `null` admits such an open.
+    /// Opened for writing: the built-in `null`, or an owner's stream.
     writable: bool = false,
     /// Not opened write-only: READ is served.
     readable: bool = true,
+    /// An owner's STREAM: the owner's context and endpoint, which serve every
+    /// READ and WRITE, the node's token, and sysfs's id for this open
+    /// (docs/architecture/40-sysfs.md, "Owner Streams"). owner is -1 otherwise.
+    owner: i32 = -1,
+    endpoint: i32 = -1,
+    token: u64 = 0,
+    stream: u32 = 0,
+    /// The owner has ended: every READ and WRITE fails until the descriptor is
+    /// closed.
+    orphaned: bool = false,
 };
 
 /// The first descriptor number. Above zero so that no descriptor reads as a
@@ -521,12 +560,10 @@ pub const Store = struct {
     const Stop = union(enum) { fail: Fail, unresolved: []const u8 };
 
     fn applyOne(self: *Store, owner: i32, endpoint: i32, e: Entry, checker: Checker, path_buf: *[PATH_MAX]u8, created: *std.ArrayListUnmanaged(*Node)) ?Stop {
-        // TODO(#639): STREAM nodes and the WRITABLE flag are refused until the
-        // write path (architecture/40-sysfs.md, "Writes") is served, so no owner
-        // can offer tty or a writable setting yet.
+        // TODO(#639): the WRITABLE flag is refused until a first setting
+        // needs a writable leaf (architecture/40-sysfs.md, "Writes").
         switch (e.kind) {
-            .dir, .leaf, .link, .listed_dir => {},
-            .stream => return .{ .fail = .unsupported },
+            .dir, .leaf, .link, .listed_dir, .stream => {},
             _ => return .{ .fail = .bad_request },
         }
         if (e.flags != 0) return .{ .fail = .unsupported };
@@ -661,6 +698,20 @@ pub const Store = struct {
         const kv = self.fds.fetchRemove(id) orelse return null;
         if (kv.value.buffer >= 0) self.snapshots -= 1;
         return kv.value;
+    }
+
+    /// Mark every descriptor open on a stream of `owner` orphaned, as its
+    /// owner has ended. Returns how many were.
+    pub fn orphanStreams(self: *Store, owner: i32) usize {
+        var n: usize = 0;
+        var it = self.fds.valueIterator();
+        while (it.next()) |fd| {
+            if (fd.owner == owner and !fd.orphaned) {
+                fd.orphaned = true;
+                n += 1;
+            }
+        }
+        return n;
     }
 
     /// Close every descriptor, handing each snapshot's buffer to `release`.

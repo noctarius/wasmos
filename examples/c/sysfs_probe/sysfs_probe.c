@@ -16,6 +16,13 @@
  *     items/         LISTED_DIR, its children named on demand:
  *       a b c        LEAF  "item <name>"
  *       up           LINK  -> /sys/test/hello
+ *     echo           STREAM served here (40-sysfs.md, "Owner Streams"): a
+ *                          WRITE queues its bytes, a READ takes what is
+ *                          queued and, while nothing is, waits for the next
+ *                          WRITE; a CLOSE drops a READ still waiting
+ *     echo_opener    LEAF  the context that last opened echo, as sysfs named it
+ *     echo_open      LEAF  how many echo descriptors are open: an OPEN counts
+ *                          one, its CLOSE takes it back
  *
  * It also asks for units/sysfs-probe, which the table gives the supervisor,
  * and logs the refusal. It finds sysfs through the "sysfs" class: it
@@ -45,7 +52,12 @@
 #define TOK_VERSION 7ull
 #define TOK_DROP 8ull
 #define TOK_UNITS 9ull
+#define TOK_ECHO 10ull
+#define TOK_ECHO_OPENER 11ull
+#define TOK_ECHO_OPEN 12ull
 #define TOK_ITEM_BASE 0x100ull
+/* Bytes echo holds between a WRITE and the READ that takes them. */
+#define ECHO_CAP 256u
 
 /* Request ids of what this probe sends. */
 #define RID_NAME 1
@@ -84,6 +96,20 @@ static uint8_t g_scratch[1024];
  * again once both answers are in, since each request's buffer stays lent to
  * sysfs until its answer arrives. */
 static int g_register_again;
+
+/* echo: the queued bytes, the opener sysfs last named, the descriptors open,
+ * and the one READ waiting while the queue is empty -- its stream, its
+ * request id and source, and where its bytes go. One waiting READ is enough
+ * for the test; a second is refused. */
+static uint8_t g_echo[ECHO_CAP];
+static uint32_t g_echo_len;
+static uint32_t g_echo_opener;
+static uint32_t g_echo_open;
+static int g_echo_waiting;
+static uint32_t g_echo_wait_stream;
+static wasmos_ipc_message_t g_echo_wait_msg;
+static int32_t g_echo_wait_buffer;
+static uint32_t g_echo_wait_len;
 
 static void probe_log(const char* what) {
     char line[128];
@@ -163,7 +189,11 @@ static void register_tree(void) {
     at = put_entry(
         g_scratch, at, cap, TOK_TEST, TOK_VERSION, SYSFS_NODE_LINK, "version", "/sys/version");
     at = put_entry(g_scratch, at, cap, 0, TOK_ITEMS, SYSFS_NODE_LISTED_DIR, "test/items", 0);
-    send_register(at, 8u, &g_tree_bid, RID_TREE);
+    at = put_entry(g_scratch, at, cap, TOK_TEST, TOK_ECHO, SYSFS_NODE_STREAM, "echo", 0);
+    at =
+        put_entry(g_scratch, at, cap, TOK_TEST, TOK_ECHO_OPENER, SYSFS_NODE_LEAF, "echo_opener", 0);
+    at = put_entry(g_scratch, at, cap, TOK_TEST, TOK_ECHO_OPEN, SYSFS_NODE_LEAF, "echo_open", 0);
+    send_register(at, 11u, &g_tree_bid, RID_TREE);
 
     at = (uint32_t)sizeof(wasmos_sysfs_register_header_t);
     at = put_entry(g_scratch, at, cap, 0, TOK_UNITS, SYSFS_NODE_DIR, "units", 0);
@@ -211,6 +241,10 @@ static void serve(const wasmos_ipc_message_t* msg) {
             (void)snprintf(text, sizeof(text), "hello from sysfs-probe\n");
         } else if (req.token == TOK_RENDERS) {
             (void)snprintf(text, sizeof(text), "%u\n", (unsigned)g_renders);
+        } else if (req.token == TOK_ECHO_OPENER) {
+            (void)snprintf(text, sizeof(text), "%u\n", (unsigned)g_echo_opener);
+        } else if (req.token == TOK_ECHO_OPEN) {
+            (void)snprintf(text, sizeof(text), "%u\n", (unsigned)g_echo_open);
         } else if (req.token == TOK_DROP) {
             (void)snprintf(text, sizeof(text), "dropped hello\n");
             (void)wasmos_ipc_send(g_sysfs_ep,
@@ -292,6 +326,90 @@ static void serve(const wasmos_ipc_message_t* msg) {
         return;
     }
     answer(msg, 0, (int32_t)at, 0, 0);
+}
+
+/* Give the waiting READ (or `msg`'s, when `msg` is not NULL) what echo holds,
+ * up to `len` bytes into `buffer`, and answer it with the count. */
+static void echo_take(const wasmos_ipc_message_t* msg, int32_t buffer, uint32_t len) {
+    uint32_t n = g_echo_len < len ? g_echo_len : len;
+    if (wasmos_xfer_buffer_write(buffer, g_echo, (int32_t)n, 0) != 0) {
+        answer(msg, WASMOS_ERR_FS_BUFFER, 0, 0, 0);
+        return;
+    }
+    memmove(g_echo, g_echo + n, g_echo_len - n);
+    g_echo_len -= n;
+    answer(msg, 0, (int32_t)n, 0, 0);
+}
+
+/* SYSFS_STREAM_*_REQ for echo: the request record at offset 0 of the buffer
+ * sysfs lent (arg0). A READ or WRITE moves its bytes at offset 0 of the
+ * reader's buffer, which sysfs reborrowed to this probe for the request. */
+static void serve_stream(const wasmos_ipc_message_t* msg) {
+    wasmos_sysfs_stream_request_t req;
+    if (wasmos_xfer_buffer_read(msg->arg0, &req, (int32_t)sizeof(req), 0) != 0 ||
+        req.version != WASMOS_SYSFS_STREAM_REQUEST_VERSION) {
+        answer(msg, WASMOS_ERR_SYSFS_BAD_REQUEST, 0, 0, 0);
+        return;
+    }
+    if (req.token != TOK_ECHO) {
+        answer(msg, WASMOS_ERR_SYSFS_NODE_GONE, 0, 0, 0);
+        return;
+    }
+    switch (msg->type) {
+    case SYSFS_STREAM_OPEN_REQ:
+        g_echo_opener = req.opener_context;
+        g_echo_open++;
+        answer(msg, 0, 0, 0, 0);
+        return;
+    case SYSFS_STREAM_CLOSE_REQ:
+        if (g_echo_open > 0) {
+            g_echo_open--;
+        }
+        /* The descriptor is gone, and so is whoever waited on it: its READ is
+         * dropped unanswered. */
+        if (g_echo_waiting && g_echo_wait_stream == req.stream) {
+            g_echo_waiting = 0;
+        }
+        answer(msg, 0, 0, 0, 0);
+        return;
+    case SYSFS_STREAM_WRITE_REQ: {
+        uint32_t n = req.len;
+        if (n > ECHO_CAP - g_echo_len) {
+            n = ECHO_CAP - g_echo_len;
+        }
+        if (wasmos_xfer_buffer_read(req.data_buffer, g_echo + g_echo_len, (int32_t)n, 0) != 0) {
+            answer(msg, WASMOS_ERR_FS_BUFFER, 0, 0, 0);
+            return;
+        }
+        g_echo_len += n;
+        answer(msg, 0, (int32_t)n, 0, 0);
+        if (g_echo_waiting && g_echo_len > 0) {
+            g_echo_waiting = 0;
+            echo_take(&g_echo_wait_msg, g_echo_wait_buffer, g_echo_wait_len);
+        }
+        return;
+    }
+    case SYSFS_STREAM_READ_REQ:
+        if (g_echo_len > 0) {
+            echo_take(msg, req.data_buffer, req.len);
+            return;
+        }
+        if (g_echo_waiting) {
+            answer(msg, WASMOS_ERR_FS_BUSY, 0, 0, 0);
+            return;
+        }
+        /* Nothing queued: the READ waits for the next WRITE, with no
+         * deadline. */
+        g_echo_waiting = 1;
+        g_echo_wait_stream = req.stream;
+        g_echo_wait_msg = *msg;
+        g_echo_wait_buffer = req.data_buffer;
+        g_echo_wait_len = req.len;
+        return;
+    default:
+        answer(msg, WASMOS_ERR_SYSFS_BAD_REQUEST, 0, 0, 0);
+        return;
+    }
 }
 
 /* The class name "sysfs" as the registry reads it: a NUL-padded
@@ -424,6 +542,12 @@ int main(void) {
         case SYSFS_LOOKUP_REQ:
             serve(&msg);
             break;
+        case SYSFS_STREAM_OPEN_REQ:
+        case SYSFS_STREAM_READ_REQ:
+        case SYSFS_STREAM_WRITE_REQ:
+        case SYSFS_STREAM_CLOSE_REQ:
+            serve_stream(&msg);
+            break;
         case SYSFS_IPC_RESP:
         case SYSFS_IPC_ERROR:
             on_sysfs_answer(&msg);
@@ -431,6 +555,10 @@ int main(void) {
         case SVC_IPC_CLASS_EVENT:
             /* A sysfs appeared: it starts empty, so register everything again. */
             if (msg.arg0 == SVC_CLASS_EVENT_ADD) {
+                /* A new sysfs holds no descriptor of echo: none is open and no
+                 * READ waits. */
+                g_echo_open = 0;
+                g_echo_waiting = 0;
                 g_sysfs_ep = msg.arg2;
                 probe_log("sysfs added; registering again");
                 register_tree();

@@ -6,8 +6,9 @@
 > search, and link sets with a shared table and cross-instance calls. Step 7 has
 > `libc.wlp`, `libsys.wlp` and `libui.wlp` and `wasmos-clang -pie` for C and
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
-> unless they opt in, and the other languages' SDK drivers do not use the
-> libraries yet. Not implemented: `pkg install` of a library into
+> unless they opt in. The Zig and Rust drivers build fixed-layout main
+> modules that load them; the TinyGo and AssemblyScript drivers do not use
+> the libraries yet. Not implemented: `pkg install` of a library into
 > `/user/lib`, and `dlopen` (step 8) and later steps.
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
@@ -184,12 +185,21 @@ last load-time library, so libc's allocator never hands out library memory.
 
 **Fixed-layout main module** (every other language, and C or C++ without
 `-pie`, see below): the main module's data, stack and `__heap_base` are fixed
-at link time. The SDK links such a main module with a **library region**: its
-data starts `[link] library_region` bytes (from its manifest) above `wasm-ld`'s
-default global base of 1024, and the module exports `__global_base`. The
-region is the range from 1024 to `__global_base`; no data segment covers it.
-The loader places load-time libraries and their shadow stacks inside that
-region and refuses the link set with a layout error when they do not fit.
+at link time. The SDK links such a main module with a **library region** of
+`[link] library_region` bytes (from its manifest) below its data, and the
+module exports `__global_base`, where its data starts and the region ends. The
+region starts at `wasm-ld`'s default global base of 1024 for a module whose
+shadow stack follows its data (C), and at the top of the shadow stack for a
+module linked stack-first (Zig and Rust, whose stack is `[0, stack size)`),
+which exports `__stack_pointer` to say so. No data segment covers the region.
+The loader places load-time libraries and their shadow stacks inside it and
+refuses the link set with a layout error when they do not fit.
+
+The libraries' `__heap_base` and `__heap_end` (libc's allocator) are the
+fixed-layout main module's own heap: from the `__heap_base` it exports to the
+end of its initial memory. A fixed-layout main module that exports no
+`__heap_base` gives them an empty heap at the end of its initial memory, from
+which the allocator takes only pages it grows the memory by.
 
 **Libraries loaded with `dlopen`** take their data and their shadow stack from
 `calloc`, so the allocator remains the sole owner of the memory above
@@ -235,8 +245,9 @@ A library is a C or C++ module; a program in any supported language may load
 it. A consumer that is not C or C++ has a **fixed-layout main module**:
 
 - it is linked without `-pie`, with the library's functions left as `env`
-  imports (`--unresolved-symbols=import-dynamic`) or declared as imports in the
-  language's own syntax;
+  imports (`--unresolved-symbols=import-dynamic`, or Zig's linker, which
+  imports an undefined function and refuses undefined data) or declared as
+  imports in the language's own syntax;
 - it reaches a library's data only through the library's functions: code that
   is not position-independent addresses data at link-time addresses, which no
   library has;
@@ -244,7 +255,7 @@ it. A consumer that is not C or C++ has a **fixed-layout main module**:
   ["libfoo.wlp"]`, because `wasm-ld` refuses a library as an input to a link
   without `-pie`; the SDK driver writes that list into the module's `dylink.0`
   NEEDED subsection, so the loader reads one NEEDED list for every module;
-- it reserves a library region (Memory Layout);
+- it reserves a library region (Memory Layout) and exports `__heap_base`;
 - it exports its funcref table, which is the link set's: the libraries call
   its elements through it;
 - its allocator: a Zig or Rust main module uses `libc.wlp`'s; for TinyGo and

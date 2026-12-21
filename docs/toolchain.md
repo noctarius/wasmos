@@ -438,8 +438,17 @@ module's shadow stack (`[resources] stack_pages`), a 64 KiB shadow stack per
 library and the initial memory, and a `-pie` module without a manifest of its
 own may grow to 16 MiB. `wasmos-clang -fPIC -shared` builds a library package
 (`.wlp`) of one's own. A link set runs on WARP only, each member from its
-package's AOT binary when the manifest sets `aot = true`, and the Zig, Rust, TinyGo and AssemblyScript drivers do not use the
-shared libraries yet. nanosvg, TinyVG and Monocypher have no position-independent
+package's AOT binary when the manifest sets `aot = true`.
+
+`wasmos-zig` and `wasmos-rustc` build a fixed-layout main module that loads
+the libraries when the manifest sets `[link] library_region` (doc 41,
+"Consumers in Other Languages"): the region follows the module's 8 KiB shadow
+stack, its data starts `library_region` bytes above the stack, functions it
+does not define are imported from the libraries named in `[libraries] needed`,
+and the archive a named library replaces is not linked (`libsys.a`; for Zig,
+an `-l<name>` whose `lib<name>.wlp` is named). Such a module calls a library's
+functions but cannot address a library's data. The TinyGo and AssemblyScript
+drivers do not use the shared libraries yet. nanosvg, TinyVG and Monocypher have no position-independent
 build, so a program linking them is linked statically.
 
 ### Headers and compiler-rt

@@ -368,6 +368,11 @@ def build(b):
         _simple(c, "trunc_sat", flags=["-mnontrapping-fptoint"])
     with b.component(switch("dylink_probe")) as c:
         _dylink_probe(c)
+    with b.component(switch("dylink_c")) as c:
+        # A fixed-layout main module that takes libsys.wlp and libc.wlp in
+        # place of libsys.a and libc.a (docs/architecture/41-dynamic-libraries.md,
+        # "Consumers in Other Languages").
+        _simple(c, "dylink_c")
     for name in SIMPLE:
         if name in UNSWITCHED:
             _simple(b, name)

@@ -27,6 +27,7 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import QemuSession, build_config_enabled, default_config
+from wasm_inspect import parse_wasm, parse_wasmos_app
 
 PROBE_LINE = b"dylink_probe: 82 82"
 # Calls through the link set's shared funcref table: the library into the main
@@ -58,6 +59,10 @@ LIBUI_LINE = b"libui_pie: 1 0"
 # libsys.wlp resumes three times (7) and continues (x6), and whose block from
 # libc.wlp's allocator lies above their own data, which it leaves intact.
 ZIG_LINE = b"dylink_zig: 3 42 heap ok"
+# examples/c/dylink_c: a C fixed-layout main module, linked without libc.a and
+# libsys.a, whose malloc is libc.wlp's over this module's own heap (a block
+# between its __heap_base and the end of its initial memory).
+C_LINE = b"dylink_c: 3 42 heap ok"
 RUST_LINE = b"dylink_rust: 3 42 heap ok"
 # examples/go/dylink_go: a Go fixed-layout main module whose task libsys.wlp
 # resumes and continues as above, and whose libc.wlp allocates through the Go
@@ -211,6 +216,26 @@ class DylinkLanguagesTest(_DylinkSession):
                 before.count(marker),
                 f"{member} not from AOT\n--- kernel log ---\n{log[-4096:]}",
             )
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_PROBE_DYLINK_C"),
+        "the tree does not build dylink_c",
+    )
+    def test_a_c_program_takes_libsys_and_libc_from_libraries(self):
+        # The package defines none of the C library or the service runtime:
+        # malloc and the coroutine runtime are imports the link set binds, and
+        # the module exports the heap libc.wlp's allocator manages.
+        path = os.path.join(default_config().esp_dir, "examples", "dylink_c.wap")
+        with open(path, "rb") as f:
+            data = f.read()
+        app = parse_wasmos_app(data)
+        module = parse_wasm(
+            data[app["wasm_offset"] : app["wasm_offset"] + app["wasm_size"]]
+        )
+        for name in ("malloc", "printf", "wasmos_async_start"):
+            self.assertIn(("env", name), module["func_imports"])
+        self.assertIn("__heap_base", [name for name, _, _ in module["exports"]])
+        self._runs_with_system_libraries("dylink_c", C_LINE, "dylink-c")
 
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_DYLINK_ZIG"), "the tree does not build Zig"

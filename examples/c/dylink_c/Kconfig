@@ -1,0 +1,3 @@
+config WASMOS_PROBE_DYLINK_C
+    bool "dylink_c (a C fixed-layout main module that loads libsys.wlp and libc.wlp)"
+    default y

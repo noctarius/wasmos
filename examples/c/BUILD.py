@@ -429,6 +429,9 @@ def _dylink_probe(b):
     _simple(b, "libc_pie", pie=True)
     _simple(b, "libsys_pie", pie=True)
     _simple(b, "libui_pie", pie=True, libs=["-lui"])
+    # A position-independent main module linking the position-independent
+    # nanosvg, TinyVG and Monocypher archives (lib/pic).
+    _simple(b, "pic_libs_pie", pie=True, libs=["-ltinyvg", "-lnanosvg", "-lmonocypher"])
 
 
 def _aot_probe(b):

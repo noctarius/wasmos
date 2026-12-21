@@ -319,8 +319,9 @@ fi
 # libsys.wlp, which wasm-ld records in its dylink.0 NEEDED list, instead of
 # linking libc.a and libsys.a. The math functions are linked in from the
 # position-independent libm.a (lib/pic, which also holds the
-# position-independent crt1.o and libtinycbor.a); -l<name> takes a further
-# system library, such as -lui for libui.wlp. Its default-visibility symbols
+# position-independent crt1.o, libtinycbor.a, libnanosvg.a, libtinyvg.a and
+# libmonocypher.a); -l<name> takes a further system library, such as -lui for
+# libui.wlp, or one of those archives. Its default-visibility symbols
 # are exported, so a library calls back into it and it interposes on a
 # library's definitions (docs/architecture/41-dynamic-libraries.md, Symbol
 # Resolution). The module keeps its dylink.0 section: only debug information is
@@ -332,9 +333,6 @@ fi
 # library and every module's data. A max_memory below the stacks and the
 # initial memory is refused here instead of at spawn; without a manifest of its
 # own a -pie module may grow to 16 MiB.
-#
-# TODO: lib/pic holds no position-independent nanosvg, TinyVG or Monocypher, so
-# a module linking those (workbench, explorer) cannot be built -pie.
 if [ "$pie" = 1 ]; then
     if [ "$manifest" = "$default_manifest" ]; then
         maxmem=16777216

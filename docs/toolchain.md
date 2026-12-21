@@ -440,10 +440,18 @@ own may grow to 16 MiB. `wasmos-clang -fPIC -shared` builds a library package
 (`.wlp`) of one's own. A link set runs on WARP only, each member from its
 package's AOT binary when the manifest sets `aot = true`.
 
-`wasmos-zig` and `wasmos-rustc` build a fixed-layout main module that loads
+`wasmos-clang` without `-pie` builds a fixed-layout main module that loads
 the libraries when the manifest sets `[link] library_region` (doc 41,
-"Consumers in Other Languages"): the region follows the module's 8 KiB shadow
-stack, its data starts `library_region` bytes above the stack, functions it
+"Consumers in Other Languages"): its data starts `library_region` bytes above
+1024, and it links no archive whose library `[libraries] needed` names
+(`libc.a` for `libc.wlp`, `libsys.a` for `libsys.wlp`, an `-l<name>` for
+`lib<name>.wlp`). Without `libc.a` it links the position-independent `libm.a`
+and exports `__heap_base`, the heap `libc.wlp`'s allocator manages; a
+reference to library data, such as `stderr`, is a link error (#688).
+`-pie` together with `library_region` is refused.
+
+`wasmos-zig` and `wasmos-rustc` build the same kind of module: the region
+follows the module's 8 KiB shadow stack, its data starts `library_region` bytes above the stack, functions it
 does not define are imported from the libraries named in `[libraries] needed`,
 and the archive a named library replaces is not linked (`libsys.a`; for Zig,
 an `-l<name>` whose `lib<name>.wlp` is named). Such a module calls a library's

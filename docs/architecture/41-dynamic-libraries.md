@@ -188,10 +188,10 @@ at link time. The SDK links such a main module with a **library region** of
 `[link] library_region` bytes (from its manifest) below its data, and the
 module exports `__global_base`, where its data starts and the region ends. The
 region starts at 1024 (`wasm-ld`'s default global base) for a module whose
-shadow stack follows its data (C) or that has none (AssemblyScript), and at
-the top of the shadow stack for a module linked stack-first (Zig, Rust and
-TinyGo, whose stack is `[0, stack size)`), which exports `__stack_pointer` to
-say so. No data segment covers the region.
+shadow stack follows its data or that has none (AssemblyScript), and at the
+top of the shadow stack for a module linked stack-first (Zig, Rust and TinyGo,
+and C where its `wasm-ld` places the stack first; the stack is
+`[0, stack size)`), which exports `__stack_pointer` to say so. No data segment covers the region.
 The loader places load-time libraries and their shadow stacks inside it and
 refuses the link set with a layout error when they do not fit.
 
@@ -242,7 +242,8 @@ order. There are no destructors at exit (the SDK builds with
 ### Consumers in Other Languages
 
 A library is a C or C++ module; a program in any supported language may load
-it. A consumer that is not C or C++ has a **fixed-layout main module**:
+it. A consumer that is not C or C++, or a C or C++ program linked without
+`-pie`, has a **fixed-layout main module**:
 
 - it is linked without `-pie`, with the library's functions left as `env`
   imports (`--unresolved-symbols=import-dynamic`, or Zig's linker, which
@@ -259,7 +260,11 @@ it. A consumer that is not C or C++ has a **fixed-layout main module**:
   and `__heap_base` when `libc.wlp`'s allocator manages its heap;
 - it exports its funcref table, which is the link set's: the libraries call
   its elements through it;
-- its allocator: a Zig or Rust main module uses `libc.wlp`'s. TinyGo's and
+- it links no archive whose library it names: a C main module that names
+  `libc.wlp` takes the math functions `libc.wlp` does not define from the
+  position-independent `libm.a`, and reaches no library data, so it uses
+  `stdin`, `stdout` and `stderr` only through `libc.wlp`'s functions (#688);
+- its allocator: a C, Zig or Rust main module uses `libc.wlp`'s. TinyGo's and
   AssemblyScript's runtimes own the memory above `__heap_base` and grow it by
   bumping through every page up to `memory.size`, which would overwrite a
   second allocator's pages; the SDK driver therefore exports the runtime's

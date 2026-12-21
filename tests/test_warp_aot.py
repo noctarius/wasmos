@@ -108,7 +108,7 @@ class WarpAotLoadTest(unittest.TestCase):
         return self.session.syslog_tail(1 << 20)
 
     def test_a_fat_package_runs_from_its_own_architecture(self) -> None:
-        log = self._spawn_probe("/boot/apps/aotfat")
+        log = self._spawn_probe("/boot/examples/aotfat")
         self.assertIn(
             AOT_USED + "aot-fat",
             log,
@@ -118,7 +118,7 @@ class WarpAotLoadTest(unittest.TestCase):
         self.assertNotIn(AOT_FAILED + "aot-fat", log)
 
     def test_a_package_without_this_architecture_runs_from_bytecode(self) -> None:
-        log = self._spawn_probe("/boot/apps/aotforgn")
+        log = self._spawn_probe("/boot/examples/aotforgn")
         self.assertIn(
             NO_AOT_HERE + "aot-foreign",
             log,
@@ -127,7 +127,7 @@ class WarpAotLoadTest(unittest.TestCase):
         self.assertNotIn(AOT_USED + "aot-foreign", log)
 
     def test_an_unsigned_package_runs_from_bytecode(self) -> None:
-        log = self._spawn_probe("/boot/apps/aotunsig")
+        log = self._spawn_probe("/boot/examples/aotunsig")
         self.assertIn(
             UNTRUSTED + "aot-unsigned",
             log,
@@ -142,7 +142,7 @@ class WarpAotLoadTest(unittest.TestCase):
     # as trusted native code. A signed package whose AOT record names another
     # table runs from its bytecode.
     def test_a_binary_for_another_hostcall_table_runs_from_bytecode(self) -> None:
-        log = self._spawn_probe("/boot/apps/aotstale")
+        log = self._spawn_probe("/boot/examples/aotstale")
         self.assertIn(
             STALE_ABI + "aot-stale",
             log,
@@ -155,7 +155,7 @@ class WarpAotLoadTest(unittest.TestCase):
         signature no trusted key verifies (altered, or signed with a key this
         kernel was not given) still started, merely unprivileged. It is now
         refused before the process is created."""
-        start = self.session.send_command("spawn /boot/apps/aotuntru", timeout_s=30)
+        start = self.session.send_command("spawn /boot/examples/aotuntru", timeout_s=30)
         self.assertTrue(
             self.session.expect_from(start, b"wamos> ", timeout_s=30),
             f"no prompt after the refused spawn\n--- tail ---\n{self.session.tail()}",

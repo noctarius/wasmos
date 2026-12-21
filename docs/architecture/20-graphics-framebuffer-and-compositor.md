@@ -691,7 +691,7 @@ policy; the workbench is an app like any other.
   <name>`, `cancelled <name>`. The bar and the question are two windows on one
   endpoint and loop (`ui_app_t`, "Event model").
 - **The search path** is `APP_PATH` from the kenv store (doc 24), exported by
-  `sysinit.rc` as `/boot/apps:/boot/system/utils`; the same is the default
+  `sysinit.rc` as `/boot/apps:/boot/examples:/boot/system/utils`; the same is the default
   when it is unset. Only absolute directories are searched.
 - **The scan** (`app_scan.c`) runs on the window's loop without blocking:
   per directory `CHDIR` and chunked `READDIR`, per `*.wap` `OPEN`, `READ` of

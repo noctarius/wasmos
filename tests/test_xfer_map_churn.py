@@ -55,7 +55,7 @@ class XferMapChurnTest(unittest.TestCase):
     def test_resizing_windows_reuse_linear_memory(self):
         """All rounds map, and the windows stay within a few window sizes."""
         mark = self.session.mark()
-        self.session.send("spawn /boot/apps/xfer_map_churn")
+        self.session.send("spawn /boot/examples/xfer_map_churn")
         self.assertTrue(
             self.session.expect_from(mark, SPAN, timeout_s=90),
             f"the probe never reported\n--- tail ---\n{self.session.tail()}\n",

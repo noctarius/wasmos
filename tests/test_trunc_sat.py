@@ -65,7 +65,7 @@ class TruncSatTest(unittest.TestCase):
         session.start()
         try:
             session.require_prompt()
-            start = session.send_command("spawn /boot/apps/trunc_sat", timeout_s=60)
+            start = session.send_command("spawn /boot/examples/trunc_sat", timeout_s=60)
             self.assertTrue(
                 session.expect_from(start, b"[trunc-sat] done", timeout_s=90),
                 f"trunc_sat never finished (an AOT refusal or a trap)\n--- tail ---\n{session.tail()}",

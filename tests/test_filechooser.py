@@ -3,7 +3,7 @@
 
 filechooser is a supervised libui process whose window stays hidden until an
 app asks (FILECHOOSER_IPC_OPEN_REQ, a request in a buffer the app owns). The
-client here is /boot/apps/filechooser_probe (examples/zig/filechooser_probe);
+client here is /boot/examples/filechooser_probe (examples/zig/filechooser_probe);
 the test answers the dialog by typing into it, after the chooser logs that it
 shows the directory -- an event, never a delay.
 
@@ -34,7 +34,7 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, requires_package
 
-PROBE = "/boot/apps/filechooser_probe.wap"
+PROBE = "/boot/examples/filechooser_probe.wap"
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))

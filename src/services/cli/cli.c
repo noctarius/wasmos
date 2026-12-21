@@ -327,8 +327,10 @@ static int cli_env_set(const char* name, const char* value, int is_export) {
 
 static void cli_env_init_defaults(void) {
     cli_env_clear();
-    (void)cli_env_set(
-        "PATH", "/boot/apps:/boot/system/services:/boot/system/drivers:/boot/system/utils", 1);
+    (void)cli_env_set("PATH",
+                      "/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:"
+                      "/boot/system/utils",
+                      1);
     (void)cli_env_set("?", "0", 0);
 }
 

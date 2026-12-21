@@ -41,7 +41,7 @@ UNAVAILABLE = b"random-probe: unavailable"
 FAILED = b"random-probe: FAILED"
 
 
-@requires_package("apps/random_probe.wap")
+@requires_package("examples/random_probe.wap")
 @unittest.skipUnless(
     build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
     "WASI random_get is linked under WARP only",

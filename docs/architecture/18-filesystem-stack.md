@@ -667,7 +667,7 @@ provided via a known physical address from the bootloader.
   `/system/utils/ip` resolve as a second name for `/boot/system/utils/ip`, and the
   alias appeared in no listing — `ls /` enumerates mounts, `/system` was not among
   them, and `cd /system` succeeded anyway. Nothing in the system emitted such a
-  path: the CLI's `PATH` is `/boot/apps:/boot/system/services:/boot/system/drivers:/boot/system/utils`,
+  path: the CLI's `PATH` is `/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:/boot/system/utils`,
   the device-manager rule roots are `/init/…` and `/boot/…`, and a full boot never
   reached the fallback. Its only population was paths typed by hand.
 

@@ -1,4 +1,5 @@
-"""C example guest modules, each staged on the ESP under apps/."""
+"""C example guest modules. Applications and the hello example are staged on
+the ESP under apps/, test probes and fixtures under examples/."""
 
 from wasmos_rules import doom_default_iwad, guest, install, kernel_blob, pack
 
@@ -66,11 +67,9 @@ LIBS = {
     name: ["-lui"] for name in ("desktop_layer", "gfx_smoke", "window_resize_churn")
 }
 
-# TODO(#676): the probes staged in /boot/examples, not /boot/apps: a guest
-# create that grows a directory on the fat:rw: ESP aborts QEMU's vvfat, and
-# /boot/apps sits a few entries below its first cluster's edge. They move with
-# the examples off the ESP to the /examples volume.
-EXAMPLES_FOLDER = {"sleep_probe"}
+# The examples of SIMPLE staged under apps/ with the applications; every other
+# one is a test probe, staged under examples/.
+APPS = {"gfx_smoke"}
 
 # Files an example reads from the boot volume, installed with it.
 DATA = {
@@ -135,7 +134,7 @@ def _rsa_test_fixtures(b, probe_wasm):
             aot=False,
             sign=b.out / f"signing/{key}.key.pem",
         )
-        install(b, f"apps/{name}.wap", wap)
+        install(b, f"examples/{name}.wap", wap)
     # The untrusted key's public half, for `trust add-key` (tests/test_trust.py).
     # It is installed where packages live, not in the keyring directory.
     b.command(
@@ -150,7 +149,7 @@ def _rsa_test_fixtures(b, probe_wasm):
         implicit=[packer],
         description="KEY signing/rsa-untrusted.pem",
     )
-    install(b, "apps/rsa-untrusted.pem", b.out / "signing/rsa-untrusted.pem")
+    install(b, "examples/rsa-untrusted.pem", b.out / "signing/rsa-untrusted.pem")
 
 
 # doomgeneric's engine, built unmodified from the subtree: its Makefile's
@@ -291,7 +290,7 @@ def _doom(b):
 def build(b):
     with b.component(switch("doom")) as c:
         _doom(c)
-    # chardev_client ships as apps/chardevc.wap and is also embedded in the
+    # chardev_client ships as examples/chardevc.wap and is also embedded in the
     # kernel image as a blob of its bytecode.
     wap = guest(
         b,
@@ -299,7 +298,7 @@ def build(b):
         [b.src("chardev_client/chardev_client.c")],
         manifest=b.src("chardev_client/linker.metadata"),
     )
-    install(b, "apps/chardevc.wap", wap)
+    install(b, "examples/chardevc.wap", wap)
     b.exports.setdefault("kernel.blobs", []).append(
         kernel_blob(b, "chardev_client.wasm")
     )
@@ -312,7 +311,7 @@ def build(b):
     with b.component(switch("big_probe")) as c:
         _big_probe(c)
     with b.component(switch("hello")) as c:
-        _simple(c, "hello_c", "hello/hello_c.c", "hello/linker.metadata")
+        _simple(c, "hello_c", "hello/hello_c.c", "hello/linker.metadata", folder="apps")
     with b.component(switch("launch_probe")) as c:
         # An app with an [app] launcher, listed and started through the
         # workbench's catalog (tests/test_workbench_apps.py).
@@ -333,7 +332,7 @@ def build(b):
             ],
             manifest=c.src("net_tcp_echo/linker.metadata"),
         )
-        install(c, "apps/net_tcp_echo.wap", wap)
+        install(c, "examples/net_tcp_echo.wap", wap)
     with b.component(switch("atomics_smoke")) as c:
         # Built with the WebAssembly atomics feature: the module exists to run
         # the 0xFE atomic loads and stores (8, 16 and 32 bit) on both runtimes.
@@ -374,14 +373,21 @@ def build(b):
             _simple(b, name)
         elif name != "priv_probe":
             with b.component(switch(name)) as c:
-                folder = "examples" if name in EXAMPLES_FOLDER else "apps"
+                folder = "apps" if name in APPS else "examples"
                 _simple(c, name, libs=LIBS.get(name, ()), folder=folder)
                 for dest, source in DATA.get(name, ()):
                     install(c, dest, c.root / source)
 
 
 def _simple(
-    b, name, source=None, manifest=None, flags=(), libs=(), pie=False, folder="apps"
+    b,
+    name,
+    source=None,
+    manifest=None,
+    flags=(),
+    libs=(),
+    pie=False,
+    folder="examples",
 ):
     """Example `name` from <name>/<name>.c and <name>/linker.metadata, staged
     as <folder>/<name>.wap; `pie` builds it position-independent (guest())."""
@@ -415,14 +421,9 @@ def _dylink_probe(b):
     _simple(b, "dylink_alone")
     # Position-independent main modules that take the C library from libc.wlp,
     # the service runtime from libsys.wlp and the toolkit from libui.wlp.
-    #
-    # TODO(#676): staged in /boot/examples, not /boot/apps: a guest create that
-    # grows a directory on the fat:rw: ESP aborts QEMU's vvfat, and /boot/apps
-    # sits a few entries below its first cluster's edge. They move with the
-    # examples off the ESP to the /examples volume.
-    _simple(b, "libc_pie", pie=True, folder="examples")
-    _simple(b, "libsys_pie", pie=True, folder="examples")
-    _simple(b, "libui_pie", pie=True, libs=["-lui"], folder="examples")
+    _simple(b, "libc_pie", pie=True)
+    _simple(b, "libsys_pie", pie=True)
+    _simple(b, "libui_pie", pie=True, libs=["-lui"])
 
 
 def _aot_probe(b):
@@ -436,14 +437,14 @@ def _aot_probe(b):
         [b.src("aot_probe/aot_probe.c")],
         manifest=b.src("aot_probe/linker.metadata"),
     )
-    install(b, "apps/aotfat.wap", wap)
+    install(b, "examples/aotfat.wap", wap)
     if wap is None:
         return
     probe = "aot_fat.wasm"
     wap = pack(
         b, "aot_foreign", probe, b.src("aot_probe/foreign.metadata"), aot="foreign"
     )
-    install(b, "apps/aotforgn.wap", wap)
+    install(b, "examples/aotforgn.wap", wap)
     wap = pack(
         b,
         "aot_unsigned",
@@ -452,7 +453,7 @@ def _aot_probe(b):
         aot=True,
         sign=False,
     )
-    install(b, "apps/aotunsig.wap", wap)
+    install(b, "examples/aotunsig.wap", wap)
     # Signed by the build's key, but its AOT record names a host-call table
     # this kernel does not have: the kernel must run it from the bytecode.
     wap = pack(
@@ -463,7 +464,7 @@ def _aot_probe(b):
         aot=True,
         hostcall_abi=0x0BADAB10,
     )
-    install(b, "apps/aotstale.wap", wap)
+    install(b, "examples/aotstale.wap", wap)
     # Signed, but with a key this kernel does not trust: a fixed test seed,
     # not a secret. The kernel must refuse to start it.
     b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
@@ -475,7 +476,7 @@ def _aot_probe(b):
         aot=True,
         sign=b.out / "signing/untrusted-test-seed.hex",
     )
-    install(b, "apps/aotuntru.wap", wap)
+    install(b, "examples/aotuntru.wap", wap)
 
 
 def _unknown_hostcall(b):
@@ -489,7 +490,7 @@ def _unknown_hostcall(b):
         manifest=b.src("unknown_hostcall/linker.metadata"),
         aot=False,
     )
-    install(b, "apps/badimprt.wap", wap)
+    install(b, "examples/badimprt.wap", wap)
 
 
 def _builtin_probe(b):
@@ -503,7 +504,7 @@ def _builtin_probe(b):
             manifest=b.src(f"builtin_probe/{variant}.metadata"),
             aot=False,
         )
-        install(b, f"apps/{image}.wap", wap)
+        install(b, f"examples/{image}.wap", wap)
 
 
 def _big_probe(b):
@@ -527,7 +528,7 @@ def _big_probe(b):
         description="PAD big_probe.wasm",
     )
     wap = pack(b, "big_probe", "big_probe.wasm", b.src("big_probe/linker.metadata"))
-    install(b, "apps/bigprobe.wap", wap)
+    install(b, "examples/bigprobe.wap", wap)
 
 
 def _priv_fixtures(b):
@@ -544,7 +545,7 @@ def _priv_fixtures(b):
         aot=False,
         sign=False,
     )
-    install(b, "apps/priv_unsigned.wap", unsigned)
+    install(b, "examples/priv_unsigned.wap", unsigned)
     signed = pack(
         b, "priv_resigned", probe_wasm, b.src("priv_probe/linker.metadata"), aot=False
     )
@@ -556,7 +557,7 @@ def _priv_fixtures(b):
         implicit=[tamper],
         description="TAMPER priv_tampered.wap",
     )
-    install(b, "apps/priv_tampered.wap", "priv_tampered.wap")
+    install(b, "examples/priv_tampered.wap", "priv_tampered.wap")
     # Signed with the build's app key: trusted, but a publisher's, so its
     # svc.control is refused while it still starts.
     publisher = pack(
@@ -567,7 +568,7 @@ def _priv_fixtures(b):
         aot=False,
         sign=b.exports["signing.app_seed"],
     )
-    install(b, "apps/priv_publisher.wap", publisher)
+    install(b, "examples/priv_publisher.wap", publisher)
     if b.cfg.get("WASMOS_TEST_SIGNING_KEYS", True):
         _rsa_test_fixtures(b, probe_wasm)
 
@@ -586,7 +587,7 @@ def _registry_fixtures(b):
         aot=False,
         sign=False,
     )
-    install(b, "apps/reg_unsigned.wap", unsigned)
+    install(b, "examples/reg_unsigned.wap", unsigned)
     # Unsigned and declaring svc.control: the workbench asks before starting it
     # for another process, and says it is unverified
     # (tests/test_workbench_launch_confirm.py).
@@ -598,7 +599,7 @@ def _registry_fixtures(b):
         aot=False,
         sign=False,
     )
-    install(b, "apps/reg_privileged.wap", privileged)
+    install(b, "examples/reg_privileged.wap", privileged)
     signed = pack(
         b,
         "reg_signed",
@@ -614,7 +615,7 @@ def _registry_fixtures(b):
         implicit=[tamper],
         description="TAMPER reg_altered.wap",
     )
-    install(b, "apps/reg_altered.wap", "reg_altered.wap")
+    install(b, "examples/reg_altered.wap", "reg_altered.wap")
 
 
 def _trust_fixtures(b):
@@ -632,7 +633,7 @@ def _trust_fixtures(b):
         aot=False,
         sign=b.out / "signing/untrusted-test-seed.hex",
     )
-    install(b, "apps/hello_untrusted.wap", wap)
+    install(b, "examples/hello_untrusted.wap", wap)
     # The trust utility's module under a manifest without the admin
     # capability; it exists only with the utility (src/utils/trust).
     with b.component("WASMOS_UTIL_TRUST") as c:
@@ -643,7 +644,7 @@ def _trust_fixtures(b):
             c.src("trust_fixtures/trust_noadmin.metadata"),
             aot=False,
         )
-        install(c, "apps/trust_noadmin.wap", wap)
+        install(c, "examples/trust_noadmin.wap", wap)
     # The pkg utility's module under a manifest without apps.install, whose
     # INSTALL and REMOVE requests the app registry refuses
     # (tests/test_pkg_install.py); it exists only with the utility (src/utils/pkg).
@@ -655,4 +656,4 @@ def _trust_fixtures(b):
             c.src("pkg_fixtures/pkg_noinstall.metadata"),
             aot=False,
         )
-        install(c, "apps/pkg_noinstall.wap", wap)
+        install(c, "examples/pkg_noinstall.wap", wap)

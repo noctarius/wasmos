@@ -99,7 +99,7 @@ class NativeBorrowRevokeTest(unittest.TestCase):
     def test_a_released_surface_leaves_the_compositor(self):
         """After the release, the compositor composites zeros, not the surface."""
         mark = self.session.mark()
-        self.session.send("spawn /boot/apps/surface_revoke")
+        self.session.send("spawn /boot/examples/surface_revoke")
         self._expect(mark, b"[surface-revoke] shown", "the window never came up")
         time.sleep(1.5)
         shown = self._surface_pixels("shown.ppm")

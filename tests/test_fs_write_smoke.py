@@ -12,7 +12,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 
 
-@requires_package("apps/fs_write_smoke.wap")
+@requires_package("examples/fs_write_smoke.wap")
 class FsWriteSmokeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

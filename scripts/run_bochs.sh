@@ -122,10 +122,10 @@ esac
 #
 # 16 KiB clusters also keep every directory inside a single cluster. fs_fat does
 # not find entries past a subdirectory's first cluster, so small enough clusters
-# make /boot/apps span several and its later entries become unreadable. QEMU's
+# make /boot/examples span several and its later entries become unreadable. QEMU's
 # synthesized FAT hides this by keeping those directories single-cluster.
 #
-# WASMOS_BOCHS_IMG_MB=64 WASMOS_BOCHS_CLUSTER_SECTORS=4 reproduces it: /boot/apps
+# WASMOS_BOCHS_IMG_MB=64 WASMOS_BOCHS_CLUSTER_SECTORS=4 reproduces it: /boot/examples
 # then occupies three clusters and chardevc.wap, which lives in the second, fails
 # to spawn. Both knobs matter — cluster count must stay inside the FAT16 window
 # [4085, 65525), so 2 KiB clusters need the smaller volume.

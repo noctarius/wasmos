@@ -53,7 +53,7 @@ def _window_parent(b):
         manifest=b.src("window_parent/linker.metadata"),
         lang="zig",
     )
-    install(b, "apps/window_parent.wap", wap)
+    install(b, "examples/window_parent.wap", wap)
 
 
 def _system_modal(b):
@@ -80,7 +80,7 @@ def _system_modal(b):
             manifest=b.src(manifest),
             lang="zig",
         )
-        install(b, f"apps/{name}.wap", wap)
+        install(b, f"examples/{name}.wap", wap)
 
 
 def _filechooser_probe(b):
@@ -102,7 +102,7 @@ def _filechooser_probe(b):
         manifest=b.src("filechooser_probe/linker.metadata"),
         lang="zig",
     )
-    install(b, "apps/filechooser_probe.wap", wap)
+    install(b, "examples/filechooser_probe.wap", wap)
 
 
 def _hello(b):

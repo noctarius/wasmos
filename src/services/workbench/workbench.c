@@ -674,7 +674,7 @@ static void refresh_build(void) {
 
 /* The search path when APP_PATH is not set (docs/architecture/24-environment-
  * scopes-and-inheritance.md: sysinit.rc exports it into the kenv store). */
-#define DEFAULT_APP_PATH "/boot/apps:/boot/system/utils"
+#define DEFAULT_APP_PATH "/boot/apps:/boot/examples:/boot/system/utils"
 /* A scan whose request goes unanswered this long (scheduler ticks) is given
  * up: the filesystem stopped answering. A start the process manager has not
  * answered for this long no longer holds a scan back either (scan_may_start):

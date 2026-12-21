@@ -200,7 +200,7 @@ class SymlinkTest(unittest.TestCase):
     def _probe(self, args: str, done: bytes) -> bytes:
         """Spawn open_probe with `args` and return its line starting `done`."""
         start = self.session.send_command(
-            f"spawn /boot/apps/open_probe {args}", timeout_s=30
+            f"spawn /boot/examples/open_probe {args}", timeout_s=30
         )
         if not self.session.expect_from(start, done, timeout_s=30):
             self.fail(
@@ -211,7 +211,7 @@ class SymlinkTest(unittest.TestCase):
         end = out.find(b"\n", at)
         return out[at : end if end >= 0 else len(out)]
 
-    @requires_package("system/utils/mount.wap", "apps/open_probe.wap")
+    @requires_package("system/utils/mount.wap", "examples/open_probe.wap")
     def test_a_rename_through_a_link_onto_one_mount_is_done(self):
         """Regression: #632. Two paths that start on different mounts as
         written but resolve onto one are renamed; two that really span two

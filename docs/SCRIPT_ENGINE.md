@@ -225,7 +225,7 @@ endif
 
 echo "Starting system services..."
 
-spawn /boot/apps/chardevc.wap
+spawn /boot/examples/chardevc.wap
 
 start /boot/system/services/vt.wap
 

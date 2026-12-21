@@ -299,12 +299,12 @@ class CliIntegrationTests(unittest.TestCase):
     @requires_option("WASMOS_BOOT_SELFTESTS")
     def test_path_lookup_for_exec(self):
         self._cmd_expect("cd /", b"/ wamos>")
-        self._cmd_expect("export PATH=/boot/apps", b"wamos> ")
+        self._cmd_expect("export PATH=/boot/examples", b"wamos> ")
         self._cmd_expect("init_smoke", b"init-smoke: init start")
         self._cmd_expect("export PATH=", b"wamos> ")
         self._cmd_expect("init_smoke", b"no such command found: init_smoke")
         self._cmd_expect(
-            "export PATH=/boot/apps:/boot/system/services:/boot/system/drivers:/boot/system/utils",
+            "export PATH=/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:/boot/system/utils",
             b"wamos> ",
         )
 

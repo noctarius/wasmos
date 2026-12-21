@@ -183,6 +183,8 @@ TESTS = [
     (RUN, 'test_wasmos_app_deps', []),
     (CC, 'test_wasmos_app_aot', [R('tests/unit/test_wasmos_app_aot.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_aot', []),
+    (CC, 'test_wasmos_app_start', [R('tests/unit/test_wasmos_app_start.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_wasmos_app_start', []),
     (CC, 'test_wasmos_app_assets', [R('tests/unit/test_wasmos_app_assets.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_assets', []),
     # The libsys package reader on TinyCBOR, built as guests build it

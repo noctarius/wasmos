@@ -497,7 +497,8 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         wasmos_app_desc_t desc;
         if (wasmos_app_parse(state->blob, state->blob_size, &desc) != 0) {
             klog_write("[pm] app parse failed\n");
-            process_set_exit(process, -1, PROC_EXIT_REASON_START_FAILED);
+            process_set_exit(
+                process, WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE, PROC_EXIT_REASON_START_FAILED);
             pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
             preempt_enable();
@@ -520,11 +521,17 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         uint8_t* si_buf = 0;
         wasmos_spawn_info_t* si = 0;
         uint8_t* args_dst = 0;
-        if (xfer_buffer_acquire(BUFFER_KIND_TRANSFER, process->context_id, need, &si_xfer) !=
-                WASMOS_ERR_NONE ||
-            (si_phys = xfer_buffer_object_phys(&si_xfer.buffer)) == 0u) {
+        int32_t si_rc =
+            xfer_buffer_acquire(BUFFER_KIND_TRANSFER, process->context_id, need, &si_xfer);
+        if (si_rc == WASMOS_ERR_NONE) {
+            si_phys = xfer_buffer_object_phys(&si_xfer.buffer);
+            if (si_phys == 0u) {
+                si_rc = WASMOS_NOMEM;
+            }
+        }
+        if (si_rc != WASMOS_ERR_NONE) {
             klog_write("[pm] spawn info alloc failed\n");
-            process_set_exit(process, -1, PROC_EXIT_REASON_START_FAILED);
+            process_set_exit(process, si_rc, PROC_EXIT_REASON_START_FAILED);
             pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
             preempt_enable();
@@ -577,9 +584,6 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         process_clear_resched();
 #endif
 
-        /* TODO: a native module runs its whole entry inside the start hook, so
-         * a native driver that returns a non-zero status after running is
-         * reported as START_FAILED here instead of EXITED with its status. */
         uint32_t lib_count = 0;
         wasmos_app_library_t* libs = pm_link_libs_array(&state->libs, &lib_count);
         int start_rc = (lib_count != 0u && !libs) ? WASMOS_NOMEM
@@ -595,8 +599,8 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         kmem_free(libs);
         if (start_rc != 0) {
             klog_write("[pm] app start failed\n");
-            /* A link set's failure is a packed code (wasmos_app_start), the
-             * exit status its spawner reads; any other is -1. */
+            /* The failure's packed code (wasmos_app_start) is the exit status
+             * its spawner reads. */
             process_set_exit(process, start_rc, PROC_EXIT_REASON_START_FAILED);
             pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
@@ -618,6 +622,11 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         klog_write("[pm] app entry rc=");
         serial_write_hex64((uint64_t)(int64_t)entry_rc);
         klog_write("\n");
+        /* TODO: the status is a bare -1 for a missing entry export, a failed
+         * start function and a guest trap alike (wasm_driver_call_unlocked,
+         * warp_driver_ensure_started, warp_r3_call_export; wasm3's
+         * wasm_driver.c), so a spawner cannot tell which; each needs a packed
+         * code in wasmos_app_call_entry's result. */
         process_set_exit(process, -1, PROC_EXIT_REASON_TRAPPED);
     } else {
         process_set_exit_status(process, entry_status);
@@ -779,9 +788,11 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
 #if WASMOS_WASM_RUNTIME == 1
     /* A boot module's NEEDED libraries are searched for nowhere: a link set is
      * collected only for a spawn read from the filesystem (doc 41, "Loading at
-     * Spawn"). */
+     * Spawn"). One that needs no library is a link set of one module and
+     * starts as any. */
     dylink_module_t payload;
-    if (dylink_module_parse(desc.wasm_bytes, desc.wasm_size, &payload) == 0 && payload.has_dylink) {
+    if (dylink_module_parse(desc.wasm_bytes, desc.wasm_size, &payload) == 0 && payload.has_dylink &&
+        payload.needed_count != 0u) {
         klog_write("[pm] spawn_module: a boot module loads no library\n");
         return WASMOS_ERR_DL_NOT_FOUND;
     }

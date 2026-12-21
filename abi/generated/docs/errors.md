@@ -664,17 +664,28 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DL_RUNTIME` | -0x00280008 | the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table |
 | `WASMOS_ERR_DL_INSTANTIATE` | -0x00280009 | the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module |
 
-### `libsys` (domain 41) — refusals of the libsys helpers themselves: event loops, intents, IPC futures and the blocking request helpers (src/libsys; docs/architecture/32-coroutines-futures-promises.md). A host call's or a peer's own code is passed on unchanged
+### `app_start` (domain 41) — starting an admitted package in its runtime (wasmos_app_start, wasm_driver_start, native_driver_start; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process that ends PROC_EXIT_REASON_START_FAILED
 
 | Code | Value | Description |
 |---|---|---|
-| `WASMOS_ERR_LIBSYS_BAD_ARGS` | -0x00290001 | a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path |
-| `WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL` | -0x00290002 | every intent slot of the event loop holds a pending request |
-| `WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID` | -0x00290003 | the caller-chosen request id is already pending on the event loop |
-| `WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL` | -0x00290004 | every typed-handler slot of the event loop holds another message type |
-| `WASMOS_ERR_LIBSYS_RECEIVE_FAILED` | -0x00290005 | the blocking receive on the reply endpoint failed: ipc_select_one reports no cause |
-| `WASMOS_ERR_LIBSYS_NO_REPLY` | -0x00290006 | the awaited reply did not arrive within the caller's retry budget |
-| `WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY` | -0x00290007 | the peer answered with a message type the helper does not accept, carrying no error code of its own |
-| `WASMOS_ERR_LIBSYS_NOT_REGISTERED` | -0x00290008 | a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked |
-| `WASMOS_ERR_LIBSYS_PATH_TOO_LONG` | -0x00290009 | the path does not fit the transfer buffer |
-| `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` | -0x0029000A | a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure |
+| `WASMOS_ERR_APP_START_BAD_NAME` | -0x00290001 | the package's name or entry export does not fit the kernel's instance record |
+| `WASMOS_ERR_APP_START_CAP_GRANT` | -0x00290002 | a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it |
+| `WASMOS_ERR_APP_START_NO_SUBSYSTEM` | -0x00290003 | no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem |
+| `WASMOS_ERR_APP_START_COMPILE` | -0x00290004 | the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module |
+| `WASMOS_ERR_APP_START_ADDRESS_SPACE` | -0x00290005 | the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it |
+| `WASMOS_ERR_APP_START_NATIVE_LOAD` | -0x00290006 | the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed |
+
+### `libsys` (domain 42) — refusals of the libsys helpers themselves: event loops, intents, IPC futures and the blocking request helpers (src/libsys; docs/architecture/32-coroutines-futures-promises.md). A host call's or a peer's own code is passed on unchanged
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_LIBSYS_BAD_ARGS` | -0x002A0001 | a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path |
+| `WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL` | -0x002A0002 | every intent slot of the event loop holds a pending request |
+| `WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID` | -0x002A0003 | the caller-chosen request id is already pending on the event loop |
+| `WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL` | -0x002A0004 | every typed-handler slot of the event loop holds another message type |
+| `WASMOS_ERR_LIBSYS_RECEIVE_FAILED` | -0x002A0005 | the blocking receive on the reply endpoint failed: ipc_select_one reports no cause |
+| `WASMOS_ERR_LIBSYS_NO_REPLY` | -0x002A0006 | the awaited reply did not arrive within the caller's retry budget |
+| `WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY` | -0x002A0007 | the peer answered with a message type the helper does not accept, carrying no error code of its own |
+| `WASMOS_ERR_LIBSYS_NOT_REGISTERED` | -0x002A0008 | a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked |
+| `WASMOS_ERR_LIBSYS_PATH_TOO_LONG` | -0x002A0009 | the path does not fit the transfer buffer |
+| `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` | -0x002A000A | a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure |

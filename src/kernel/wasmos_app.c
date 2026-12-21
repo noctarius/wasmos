@@ -55,7 +55,7 @@ static int wasmos_wasm_subsystem_start(wasmos_app_runtime_state_t* state,
     wasm_driver_manifest_t manifest;
     (void)flags;
     if (!state || !params) {
-        return -1;
+        return WASMOS_INVAL;
     }
     manifest.name = params->name;
     manifest.module_bytes = params->module_bytes;
@@ -90,27 +90,34 @@ static void wasmos_wasm_subsystem_stop(wasmos_app_runtime_state_t* state) {
     wasm_driver_stop(&state->wasm);
 }
 
+/* A native module runs its whole entry inside the start hook: the start fails
+ * only when the image could not be run (native_driver_start), and the entry's
+ * own status is kept for wasmos_native_subsystem_call_entry. */
 static int wasmos_native_subsystem_start(wasmos_app_runtime_state_t* state,
                                          const wasmos_app_start_params_t* params,
                                          uint32_t owner_context_id, uint32_t flags) {
-    int rc = -1;
+    int32_t entry_status = 0;
     (void)flags;
     if (!state || !params) {
-        return -1;
+        return WASMOS_INVAL;
     }
-    rc = native_driver_start(owner_context_id,
-                             params->module_bytes,
-                             params->module_size,
-                             params->name,
-                             params->entry_argv,
-                             params->entry_argc);
+    int rc = native_driver_start(owner_context_id,
+                                 params->module_bytes,
+                                 params->module_size,
+                                 params->name,
+                                 params->entry_argv,
+                                 params->entry_argc,
+                                 &entry_status);
+    if (rc != 0) {
+        return rc;
+    }
     state->native.started = 1;
-    state->native.entry_rc = rc;
-    return rc == 0 ? 0 : -1;
+    state->native.entry_rc = entry_status;
+    return 0;
 }
 
-/* A native module runs its whole entry inside the start hook; its status is
- * the start's (see the TODO at the process manager's start). */
+/* The status the native entry returned during the start, as the entry's
+ * result: the process manager makes it the exit status. */
 static int wasmos_native_subsystem_call_entry(wasmos_app_runtime_state_t* state,
                                               const char* entry_export, uint32_t entry_argc,
                                               uint32_t* entry_argv, int32_t* out_status) {
@@ -123,7 +130,10 @@ static int wasmos_native_subsystem_call_entry(wasmos_app_runtime_state_t* state,
     if (!state || !state->native.started) {
         return -1;
     }
-    return state->native.entry_rc;
+    if (out_status) {
+        *out_status = state->native.entry_rc;
+    }
+    return 0;
 }
 
 static void wasmos_native_subsystem_stop(wasmos_app_runtime_state_t* state) {
@@ -1218,8 +1228,8 @@ uint32_t wasmos_app_trust(const wasmos_app_desc_t* desc) {
 }
 
 /* The refusal of a package no trusted key verifies, as admission and start both
- * make it: logged with the package's name, which ends the line. 0 for any other
- * trust. */
+ * make it: logged with the package's name, which ends the line, and
+ * WASMOS_ERR_PROC_SPAWN_UNTRUSTED. 0 for any other trust. */
 static int wasmos_app_refuse_untrusted(const wasmos_app_desc_t* desc, uint32_t trust) {
     if (trust != WASMOS_APP_TRUST_INVALID) {
         return 0;
@@ -1230,7 +1240,7 @@ static int wasmos_app_refuse_untrusted(const wasmos_app_desc_t* desc, uint32_t t
         name[1] = '\0';
     }
     klog_printf("[wasmos-app] refused, signed but verified by no trusted key: %s\n", name);
-    return -1;
+    return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
 }
 
 int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust) {
@@ -1274,23 +1284,13 @@ int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc) {
     }
 #else
     /* A link set's main module: its imports are judged over the whole link
-     * set, by wasmos_app_check_link_set once its libraries are read. A
-     * dynamically linked module that needs no library would start as a single
-     * module, which imports no memory or table, and is refused here.
-     * TODO: a link set of the main module alone (position-independent code
-     * with no NEEDED library) is not loaded as a link set. */
+     * set, by wasmos_app_check_link_set once its libraries are read. One whose
+     * NEEDED list is empty is a link set of the main module alone, loaded as
+     * every link set is (wasm_driver_start). */
     dylink_module_t payload;
     if (dylink_module_parse(desc->wasm_bytes, desc->wasm_size, &payload) == 0 &&
         payload.has_dylink) {
-        if (payload.needed_count != 0u) {
-            return 0;
-        }
-        char refused[64];
-        wasmos_app_log_name(refused, sizeof(refused), desc->name, desc->name_len);
-        klog_printf("[wasmos-app] refused, a dynamically linked module that needs no "
-                    "library: %s\n",
-                    refused);
-        return WASMOS_ERR_DL_UNSUPPORTED;
+        return 0;
     }
 #endif
     wasm_import_ref_t unknown;
@@ -1433,13 +1433,15 @@ int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
  * `trust` is wasmos_app_admit's decision for the same bytes; it is not computed
  * again.
  *
- * Returns 0 with the instance marked active, or -1 for a NULL instance or desc,
- * a zero owner context, a name or entry that does not fit, an INVALID trust, a
- * refused capability, an unresolvable subsystem, or a failed start hook.  A
- * link set (lib_count != 0) fails with a negative packed code instead: the
- * start hook's (wasm_driver_start), WASMOS_NOMEM, or WASMOS_ERR_DL_NOT_LIBRARY.
- * TODO: the other failures are a bare -1, which the spawner sees only as
- * PROC_EXIT_REASON_START_FAILED.  On
+ * Returns 0 with the instance marked active, or a negative packed code, which
+ * the process manager makes the exit status of a START_FAILED process:
+ * WASMOS_INVAL for a NULL instance or desc, a zero owner context, or libraries
+ * counted but not given; WASMOS_ERR_APP_START_BAD_NAME for a name or entry that
+ * does not fit; WASMOS_ERR_PROC_SPAWN_UNTRUSTED for an INVALID trust;
+ * WASMOS_ERR_APP_START_CAP_GRANT for a capability not granted;
+ * WASMOS_ERR_APP_START_NO_SUBSYSTEM for a subsystem that does not resolve to an
+ * in-kernel one; for a link set WASMOS_NOMEM or WASMOS_ERR_DL_NOT_LIBRARY; else
+ * the start hook's own code (wasm_driver_start, native_driver_start).  On
  * failure the instance is left inactive, but capabilities already granted to the
  * context are NOT withdrawn. */
 int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* desc,
@@ -1447,19 +1449,20 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
                      const uint32_t* init_argv, uint32_t init_argc,
                      const wasmos_app_library_t* libs, uint32_t lib_count) {
     if (!instance || !desc || owner_context_id == 0 || (lib_count != 0u && !libs)) {
-        return -1;
+        return WASMOS_INVAL;
     }
     if (str_copy_bytes(instance->name, sizeof(instance->name), desc->name, desc->name_len) != 0 ||
         str_copy_bytes(instance->entry, sizeof(instance->entry), desc->entry, desc->entry_len) !=
             0) {
         klog_write("[wasmos-app] invalid name or entry\n");
-        return -1;
+        return WASMOS_ERR_APP_START_BAD_NAME;
     }
 
     /* `trust` is admission's decision for these bytes (wasmos_app_admit); a
      * caller that passes INVALID is refused as admission refuses. */
-    if (wasmos_app_refuse_untrusted(desc, trust) != 0) {
-        return -1;
+    int untrusted = wasmos_app_refuse_untrusted(desc, trust);
+    if (untrusted != 0) {
+        return untrusted;
     }
     if (trust == WASMOS_APP_TRUST_ALLOWED) {
         klog_printf("[wasmos-app] started anyway, verified by no trusted key but allowed: %s\n",
@@ -1475,7 +1478,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     for (uint32_t i = 0; i < desc->cap_count; ++i) {
         if (!g_capability_granter) {
             klog_write("[wasmos-app] capability granter missing\n");
-            return -1;
+            return WASMOS_ERR_APP_START_CAP_GRANT;
         }
         if (g_capability_granter(owner_context_id,
                                  desc->caps[i].name,
@@ -1483,7 +1486,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
                                  desc->caps[i].flags,
                                  &grant_ctx) != 0) {
             klog_write("[wasmos-app] capability grant failed\n");
-            return -1;
+            return WASMOS_ERR_APP_START_CAP_GRANT;
         }
     }
 
@@ -1491,18 +1494,20 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     wasmos_app_start_params_t params;
     if (wasmos_app_resolve_subsystem(desc, &subsystem_info) != 0) {
         klog_write("[wasmos-app] subsystem resolve failed\n");
-        return -1;
+        return WASMOS_ERR_APP_START_NO_SUBSYSTEM;
     }
     instance->ops = subsystem_info.ops;
     if (subsystem_info.kind != WASMOS_SUBSYSTEM_HANDLER_BUILTIN) {
         /* TODO: Route broker-backed subsystems through IPC once the first
          * userland subsystem broker lands. */
         klog_write("[wasmos-app] broker-backed subsystem start not implemented\n");
-        return -1;
+        instance->ops = 0;
+        return WASMOS_ERR_APP_START_NO_SUBSYSTEM;
     }
     if (!instance->ops || !instance->ops->start) {
         klog_write("[wasmos-app] subsystem ops missing\n");
-        return -1;
+        instance->ops = 0;
+        return WASMOS_ERR_APP_START_NO_SUBSYSTEM;
     }
 
     params.name = instance->name;
@@ -1566,7 +1571,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     if (start_rc != 0) {
         klog_write("[wasmos-app] start failed\n");
         instance->ops = 0;
-        return lib_count != 0u ? start_rc : -1;
+        return start_rc;
     }
 
     instance->flags = desc->flags;

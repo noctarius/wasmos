@@ -89,9 +89,14 @@ typedef struct {
      * fs-manager to answer its rules read. */
     char source_id[BLOCK_DESCRIPTOR_ID_MAX];
     char mount_path[FSMGR_MOUNT_PATH_MAX];
-    /* The backend's process, from the class event that announced it; 0 for one
-     * found by the startup lookup. A mount's reply reports it. */
+    /* The backend's process, from the class event or the class lookup that
+     * found it. A mount's reply reports it. */
     int32_t pid;
+    /* The mount's number, its name under /sys/mounts: given when the backend
+     * takes its slot, counting from 0 in the order mounts are made, and never
+     * given again while fs-manager runs, so a token of a mount that is gone
+     * matches no later one (docs/architecture/40-sysfs.md, "Layout"). */
+    uint32_t mount_id;
 } fs_backend_t;
 
 /* Longest VFS path fs-manager holds, NUL included: a client's working

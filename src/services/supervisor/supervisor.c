@@ -53,7 +53,13 @@
  * Everything runs on one event loop on the service endpoint, which is also the
  * spawn's notify endpoint, so the spawn reply precedes every event of the child
  * it names. Nothing here blocks: requests to the process manager are intents
- * answered on the loop, and deadlines are the loop's poll timeout. */
+ * answered on the loop, and deadlines are the loop's poll timeout.
+ *
+ * The unit table is also /sys/units (supervisor_sysfs.h): a unit's directory is
+ * registered when it is admitted and unregistered when it is released. Its
+ * renders arrive on an owner endpoint of their own, which joins the loop's
+ * select set, so the loop's park wakes for them and they are served after
+ * each poll (docs/architecture/40-sysfs.md, "Never Blocking"). */
 #include <stddef.h>
 #include <stdint.h>
 #include "stdio.h"
@@ -63,6 +69,7 @@
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 #include "supervisor_unit.h"
+#include "supervisor_sysfs.h"
 
 #define SV_LOOP_REQ_BASE 0x5100
 #define SV_TIMESCALE_KEY "supervisor.timescale"
@@ -343,6 +350,7 @@ static int sv_act(sv_unit_t* u, sv_verdict_t verdict) {
     case SV_VERDICT_RETRACTED:
         (void)snprintf(line, sizeof(line), "[supervisor] %s retracted\n", u->name);
         sv_log(line);
+        sv_sysfs_retire(u);
         sv_units_release(&g_units, u);
         return 1;
     case SV_VERDICT_RESTART:
@@ -739,6 +747,9 @@ static void sv_on_submit(void* user, const wasmos_ipc_message_t* msg) {
         return;
     }
     rc = sv_units_admit(&g_units, &unit, &held);
+    if (rc == 0) {
+        sv_sysfs_publish(held);
+    }
     if (rc == 0 && held->state == SV_UNIT_DEGRADED) {
         (void)sv_act(held, SV_VERDICT_DEGRADED);
     }
@@ -1118,6 +1129,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     if (sv_register() != 0) {
         sv_fatal("[supervisor] cannot register \"supervisor\"\n");
     }
+    sv_sysfs_init(&g_units, g_proc_ep, g_loop.select_id);
     /* Sent after the registration: the process manager serves one sender in
      * order, so "supervisor" is registered by the time anyone sees it ready. */
     (void)wasmos_sys_intent_send(
@@ -1125,6 +1137,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     for (;;) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 8);
+        sv_sysfs_poll();
         sv_tick();
         sv_boot_report();
     }

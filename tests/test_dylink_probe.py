@@ -38,6 +38,10 @@ POINTERS_LINE = b"dylink_probe: pointers 7 10 52 54"
 # grow is refused past the main module's maximum of 4 pages, and both modules
 # read 4 (doc 41, "WARP: One Instance per Module").
 MEMORY_LINE = b"dylink_probe: memory -1 4 4"
+# examples/c/dylink_alone: a fixed-layout main module whose NEEDED list is
+# empty, a link set of one module. add3(4) through its table, then its memory
+# grown from 4 pages to 5 (doc 41, "Loading at Spawn").
+ALONE_LINE = b"dylink_alone: 7 4 5"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
 UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
@@ -95,6 +99,10 @@ class DylinkProbeWarpTest(_DylinkSession):
     def test_memory_size_is_the_link_sets(self):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("dylink_probe", [MEMORY_LINE])
+
+    def test_a_program_that_needs_no_library_runs_as_a_link_set_of_one(self):
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("dylink_alone", [ALONE_LINE])
 
     def test_a_link_set_loads_again_after_its_process_exits(self):
         # Each run builds the link set's address space (a member window per

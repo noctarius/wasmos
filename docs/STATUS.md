@@ -1923,7 +1923,7 @@ linked feature documents for rationale and rollout plans.
   rejected request's code instead of its zeroed reply, which read as success
   after a failed send (`tests/unit/test_wasm_coroutine.c`). The Go blobs grew to
   `FSRequest [28]uint32` / `FSOperation [32]uint32`.
-- libsys names its own refusals with the `libsys` error domain (id 41) instead
+- libsys names its own refusals with the `libsys` error domain (id 42) instead
   of a bare -1 (#658), in the WASM and native event loops, the AssemblyScript
   loop, the IPC futures and the blocking helpers:
   - `BAD_ARGS`, `INTENT_TABLE_FULL`, `DUPLICATE_REQUEST_ID` and
@@ -2076,7 +2076,7 @@ linked feature documents for rationale and rollout plans.
   (filesystem battery; a WFS link into the `/wfs/nested` tmpfs, unmount, fsck,
   remount), `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store
   cases, `test_wfs_namespace` and `test_wfs_populate` link cases.
-- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-3.
+- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-4.
   `fs-sysfs` (`src/drivers/fs/sysfs/`, Zig, async) is mounted at `/sys` by a
   device-manager rule (`fs_sysfs@/sys`, `FS_TYPE_SYSFS`, `mount` lists it as
   `fs-sysfs`) and serves the names owners register; values are rendered by the
@@ -2108,13 +2108,33 @@ linked feature documents for rationale and rollout plans.
   block_size partition fstype label / size fstype label uuid) -- registers each
   record on publish, unregisters a retired block device or volume (slot
   generation in the token); its owner endpoint is in every select set it
-  parks on, so a render wakes any wait.
+  parks on, so a render wakes any wait. fs-manager (`fs_manager_sysfs.c`,
+  `sysfs.register`) registers `mounts/<n>` (path type source backend_pid) on
+  each backend registration and unregisters it on unmount or the backend's
+  REMOVE; `<n>` is `fs_backend_t.mount_id`, counted from 0 and never reused,
+  which is the token's identity; its owner endpoint joins the main select set
+  and is served at the top of every turn, so the fs-manager -> sysfs ->
+  fs-manager render of a `/sys/mounts` read is answered while the read is
+  pending. The class lookup at start records each backend's pid, so
+  `backend_pid` is right for every mount. The supervisor
+  (`supervisor_sysfs.c`, `sysfs.register`) registers `units/<unit>` (state
+  restart pid exit) on admission and unregisters it on release; the directory
+  is the unit name with `/` as `%2F` and `%` as `%25`
+  (`sv_unit_sysfs_name`), the token carries the never-reused unit id; its
+  owner endpoint is added raw to the event loop's select set and drained after
+  every poll. Renders are `fsmgr_backend_render` and `sv_unit_render`, both
+  host-tested (`test_fs_manager_backends`, `test_supervisor_unit`).
+  fs-manager's four start-up calls to the process manager stay synchronous
+  (TODO(#139) in `initialize`).
   Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
   `examples/c/sysfs_probe` registers `/sys/test`: render per open, links,
   listed directory, NODE_GONE, timeout, unregister, sweep on death, replay
   after a sysfs restart; `examples/c/dev_probe` checks the device nodes through
   `/dev`; device-manager's `devices/` after that restart, a virtio PCI vendor
-  and a block size among its values), `tests/unit/test_fs_sysfs_store.zig`
+  and a block size among its values; `mounts/` and `units/` after that
+  restart, sysfs's own mount and unit agreeing on its pid and the unit reading
+  test_8's kill, and a tmpfs mount and its unit appearing on mount and going on
+  umount), `tests/unit/test_fs_sysfs_store.zig`
   (27 cases).
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such

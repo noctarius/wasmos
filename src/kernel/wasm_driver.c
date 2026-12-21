@@ -109,16 +109,19 @@ static void wasm_driver_leave_runtime(uint32_t previous_pid) {
  * lives in the owner's user-VA window and m3_LoadModule writes through it.  The
  * caller can therefore be on any root.
  *
- * Returns 0 on success and -1 for a NULL driver or manifest, an empty module, a
- * zero owner context, or any allocation, parse, load, link or endpoint failure;
- * every failure path frees what it had already built, so *driver is left
+ * Returns 0 on success or a packed code (wasm_driver.h): WASMOS_INVAL for a
+ * NULL driver or manifest, an empty module or a zero owner context;
+ * WASMOS_NOMEM when the environment or runtime cannot be allocated;
+ * WASMOS_ERR_APP_START_COMPILE for a parse, load or link failure; WASMOS_FULL
+ * when the endpoint cannot be created. Every failure path frees what it had
+ * already built, so *driver is left
  * inactive rather than half-constructed.  Does not take driver->lock: the driver
  * is not yet reachable from any caller. */
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                       uint32_t owner_context_id) {
     if (!driver || !manifest || !manifest->module_bytes || manifest->module_size == 0 ||
         owner_context_id == 0) {
-        return -1;
+        return WASMOS_INVAL;
     }
 
     wasm_driver_reset(driver);
@@ -136,7 +139,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     if (!driver->env) {
         klog_write("[wasm-driver] env alloc failed\n");
         wasm_driver_leave_runtime(previous_pid);
-        return -1;
+        return WASMOS_NOMEM;
     }
 
     uint32_t stack_size = driver->manifest.stack_size ? driver->manifest.stack_size : (64u * 1024u);
@@ -146,7 +149,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         m3_FreeEnvironment(driver->env);
         driver->env = 0;
         wasm_driver_leave_runtime(previous_pid);
-        return -1;
+        return WASMOS_NOMEM;
     }
 
     M3Result res = m3_ParseModule(
@@ -158,7 +161,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         driver->runtime = 0;
         driver->env = 0;
         wasm_driver_leave_runtime(previous_pid);
-        return -1;
+        return WASMOS_ERR_APP_START_COMPILE;
     }
 
     /* Linear memory lives in the owner's user-VA window (PML4[1]):
@@ -188,7 +191,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         driver->env = 0;
         driver->module = 0;
         wasm_driver_leave_runtime(previous_pid);
-        return -1;
+        return WASMOS_ERR_APP_START_COMPILE;
     }
     /* Linear memory is bound to the owner's user-VA window when the block is
      * reserved during m3_LoadModule (wasm3_linmem_reserve) and re-bound per
@@ -204,7 +207,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         driver->env = 0;
         driver->module = 0;
         wasm_driver_leave_runtime(previous_pid);
-        return -1;
+        return WASMOS_ERR_APP_START_COMPILE;
     }
 
     if (ipc_endpoint_create(owner_context_id, &driver->endpoint) != 0) {
@@ -213,7 +216,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         m3_FreeEnvironment(driver->env);
         wasm_driver_reset(driver);
         wasm_driver_leave_runtime(previous_pid);
-        return -1;
+        return WASMOS_FULL;
     }
 
     driver->active = 1;

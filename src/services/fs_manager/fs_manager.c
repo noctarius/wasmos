@@ -19,6 +19,7 @@
 #include "fs_manager_clients.h"
 #include "fs_manager_pending.h"
 #include "fs_manager_units.h"
+#include "fs_manager_sysfs.h"
 
 /* Retries a reply gets before this service gives up on a client whose endpoint
  * stays full. Generous on purpose: the failure it guards against is permanent
@@ -76,6 +77,8 @@ static fsmgr_pending_table_t g_pending;
  * among outstanding closes; a reply is matched to its file by it. */
 static int32_t g_release_request_id = 0;
 static fs_backend_t g_backends[FS_BACKEND_CAP];
+/* The mount_id the next backend to take a slot is given. */
+static uint32_t g_next_mount_id = 0;
 extern uint8_t __heap_base;
 
 static fs_client_table_t g_clients;
@@ -170,6 +173,7 @@ static fs_backend_t* backend_register(uint8_t kind, int32_t endpoint) {
                 slot = &g_backends[i];
                 slot->in_use = 1;
                 slot->slot = kind_slot;
+                slot->mount_id = g_next_mount_id++;
                 break;
             }
         }
@@ -1153,6 +1157,7 @@ static void fsmgr_backend_info_done(fsmgr_pending_t* entry, int32_t type, int32_
     for (uint32_t i = 0; i < FS_BACKEND_CAP; ++i) {
         if (g_backends[i].in_use && g_backends[i].endpoint == backend_endpoint) {
             g_backends[i].pid = pid;
+            fsmgr_sysfs_publish(&g_backends[i]);
         }
     }
     /* The table changed, so the mount points may be incomplete: this backend's
@@ -1351,6 +1356,7 @@ static void fsmgr_pending_fail_backend(int32_t backend);
 static void fsmgr_backend_remove(int32_t backend_endpoint) {
     for (uint32_t i = 0; i < FS_BACKEND_CAP; ++i) {
         if (g_backends[i].in_use && g_backends[i].endpoint == backend_endpoint) {
+            fsmgr_sysfs_retire(&g_backends[i]);
             g_backends[i].in_use = 0;
         }
     }
@@ -1367,9 +1373,9 @@ static void fsmgr_backend_remove(int32_t backend_endpoint) {
  * backend_register keys on the endpoint and updates the entry in place -- so a
  * backend seen both here and by its class event is registered once.
  *
- * TODO: this is a synchronous call to the process manager, which reads modules
- * THROUGH fs-manager; it is safe only because nothing spawns by path before
- * fs-manager has started. It should be the class event's work alone. */
+ * TODO(#139): this is a synchronous call to the process manager, which reads
+ * modules THROUGH fs-manager; it is safe only because nothing spawns by path
+ * before fs-manager has started. It should be the class event's work alone. */
 static void fsmgr_pull_all_backends(void) {
     svc_class_entry_t backends[8];
     int32_t n;
@@ -1381,7 +1387,7 @@ static void fsmgr_pull_all_backends(void) {
                                 (int32_t)(sizeof(backends) / sizeof(backends[0])),
                                 4);
     for (i = 0; i < n && i < (int32_t)(sizeof(backends) / sizeof(backends[0])); ++i) {
-        fsmgr_pull_backend((int32_t)backends[i].endpoint, 0);
+        fsmgr_pull_backend((int32_t)backends[i].endpoint, (int32_t)backends[i].pid);
     }
 }
 
@@ -2581,6 +2587,7 @@ static void fsmgr_unmount_start(int32_t source, int32_t request_id, int32_t cont
         unit->quiesced = 0;
         unit->deadline_ms = fsmgr_now_ms() + FSMGR_RETIRE_TIMEOUT_MS;
     }
+    fsmgr_sysfs_retire(victim);
     victim->in_use = 0;
     fsmgr_forget_backend_in_clients(entry->backend);
     if (pending_send(entry, WASMOS_IPC_SHUTDOWN_REQ, WASMOS_SHUTDOWN_REASON_UNMOUNT, 0, 0, 0) !=
@@ -3032,16 +3039,27 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         log_msg("[fs-manager] select set init failed\n");
         wasmos_sys_ipc_recv_loop();
     }
+    /* TODO(#139): the four start-up exchanges with the process manager --
+     * wasmos_svc_register here, wasmos_sys_notify_ready below, and the class
+     * subscription and lookup in fsmgr_discover_backends -- are synchronous
+     * calls. They are answered because the process manager runs in the kernel
+     * and waits on nothing of fs-manager's, but each parks the main loop, and
+     * the registration and the readiness should be intents answered on it. */
     if (wasmos_svc_register(g_proc_endpoint, g_fs_endpoint, "fs.vfs", 1) != 0) {
         log_msg("[fs-manager] register fs.vfs failed\n");
         wasmos_sys_ipc_recv_loop();
     }
     log_msg("[fs-manager] services registered\n");
+    fsmgr_sysfs_init(g_backends, FS_BACKEND_CAP, g_proc_endpoint, g_main_select);
     wasmos_sys_notify_ready(g_proc_endpoint, g_fs_endpoint);
     fsmgr_discover_backends();
     fsmgr_lookup_supervisor();
 
     for (;;) {
+        /* Renders for /sys/mounts, served from this loop whatever it is
+         * waiting on: a read of /sys/mounts is itself a request fs-manager
+         * routed to sysfs, pending until this answers. */
+        fsmgr_sysfs_poll();
         /* Answers first: draining them is what completes the records in flight
          * and lets the pump send the next closes, and each drain reads into the
          * same last-message slot the request below is read from. */

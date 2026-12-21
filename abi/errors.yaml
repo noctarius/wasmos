@@ -718,8 +718,20 @@ domains:
       - { name: NOT_LIBRARY,   description: "a NEEDED name or a dl_load buffer holds a package that is not a library package" }
       - { name: RUNTIME,       description: "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table" }
       - { name: INSTANTIATE,   description: "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module" }
-  libsys:
+
+  app_start:
     id: 41
+    description: "starting an admitted package in its runtime (wasmos_app_start, wasm_driver_start, native_driver_start; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process that ends PROC_EXIT_REASON_START_FAILED"
+    codes:
+      - { name: BAD_NAME,      description: "the package's name or entry export does not fit the kernel's instance record" }
+      - { name: CAP_GRANT,     description: "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it" }
+      - { name: NO_SUBSYSTEM,  description: "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem" }
+      - { name: COMPILE,       description: "the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module" }
+      - { name: ADDRESS_SPACE, description: "the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it" }
+      - { name: NATIVE_LOAD,   description: "the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed" }
+
+  libsys:
+    id: 42
     description: "refusals of the libsys helpers themselves: event loops, intents, IPC futures and the blocking request helpers (src/libsys; docs/architecture/32-coroutines-futures-promises.md). A host call's or a peer's own code is passed on unchanged"
     codes:
       - { name: BAD_ARGS,             description: "a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path" }

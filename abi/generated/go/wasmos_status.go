@@ -67,6 +67,7 @@ const (
 	WASMOS_ERR_DOMAIN_PROCESS uint16 = 38
 	WASMOS_ERR_DOMAIN_SYSFS uint16 = 39
 	WASMOS_ERR_DOMAIN_DL uint16 = 40
+	WASMOS_ERR_DOMAIN_APP_START uint16 = 41
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -511,6 +512,12 @@ const (
 	WASMOS_ERR_DL_NOT_LIBRARY int32 = -0x00280007 // a NEEDED name or a dl_load buffer holds a package that is not a library package
 	WASMOS_ERR_DL_RUNTIME int32 = -0x00280008 // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
 	WASMOS_ERR_DL_INSTANTIATE int32 = -0x00280009 // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
+	WASMOS_ERR_APP_START_BAD_NAME int32 = -0x00290001 // the package's name or entry export does not fit the kernel's instance record
+	WASMOS_ERR_APP_START_CAP_GRANT int32 = -0x00290002 // a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it
+	WASMOS_ERR_APP_START_NO_SUBSYSTEM int32 = -0x00290003 // no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem
+	WASMOS_ERR_APP_START_COMPILE int32 = -0x00290004 // the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module
+	WASMOS_ERR_APP_START_ADDRESS_SPACE int32 = -0x00290005 // the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it
+	WASMOS_ERR_APP_START_NATIVE_LOAD int32 = -0x00290006 // the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -637,6 +644,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "sysfs"
 	case WASMOS_ERR_DOMAIN_DL:
 		return "dl"
+	case WASMOS_ERR_DOMAIN_APP_START:
+		return "app_start"
 	default:
 		return "unknown"
 	}
@@ -1522,6 +1531,18 @@ func WasmosStrerror(c int32) string {
 		return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table"
 	case WASMOS_ERR_DL_INSTANTIATE:
 		return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module"
+	case WASMOS_ERR_APP_START_BAD_NAME:
+		return "the package's name or entry export does not fit the kernel's instance record"
+	case WASMOS_ERR_APP_START_CAP_GRANT:
+		return "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it"
+	case WASMOS_ERR_APP_START_NO_SUBSYSTEM:
+		return "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem"
+	case WASMOS_ERR_APP_START_COMPILE:
+		return "the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module"
+	case WASMOS_ERR_APP_START_ADDRESS_SPACE:
+		return "the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it"
+	case WASMOS_ERR_APP_START_NATIVE_LOAD:
+		return "the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed"
 	default:
 		return "unknown error"
 	}

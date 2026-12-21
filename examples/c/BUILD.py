@@ -390,6 +390,9 @@ def _dylink_probe(b):
     )
     install(b, "system/lib/libdlprobe.wlp", wlp)
     _simple(b, "dylink_probe")
+    # A fixed-layout main module whose manifest names no library: a link set
+    # of one module.
+    _simple(b, "dylink_alone")
 
 
 def _aot_probe(b):

@@ -1451,12 +1451,16 @@ static int nd_spawn_info(wasmos_spawn_info_t* out, char* args_buf, uint32_t args
  * reads its startup values through api->spawn_info() instead, and entry receives
  * three zero integers.
  *
- * Returns -1 for a failed ELF validation, a missing memory context, a failed
- * segment load, an entry point outside an executable segment, or a failed CR3
- * switch; otherwise it returns the driver entry's own status, where -2 is the
- * driver reporting an ABI mismatch. */
+ * Returns WASMOS_ERR_APP_START_NATIVE_LOAD for a failed ELF validation, a
+ * missing memory context, a failed segment load, an entry point outside an
+ * executable segment, or a failed CR3 switch, and WASMOS_ERR_DRIVER_ABI_MISMATCH
+ * when the entry returns -2, the native ABI's rejection of the api table's
+ * version (wasmos_native_driver.h). Otherwise the driver ran: 0, with the
+ * entry's own status in *out_entry_status, which the process manager makes the
+ * process's exit status. */
 int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t elf_size,
-                        const char* name, const uint32_t* init_argv, uint32_t init_argc) {
+                        const char* name, const uint32_t* init_argv, uint32_t init_argc,
+                        int32_t* out_entry_status) {
     uint32_t pid = process_current_pid();
     uint64_t loaded_bytes = 0;
     klog_write("[native-driver] loading ");
@@ -1465,25 +1469,25 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
 
     if (elf_validate(elf_data, elf_size) != 0) {
         klog_write("[native-driver] ELF validation failed\n");
-        return -1;
+        return WASMOS_ERR_APP_START_NATIVE_LOAD;
     }
 
     mm_context_t* ctx = mm_context_get(context_id);
     if (!ctx || ctx->root_table == 0) {
         klog_write("[native-driver] no memory context\n");
-        return -1;
+        return WASMOS_ERR_APP_START_NATIVE_LOAD;
     }
 
     if (load_segments(elf_data, elf_size, ctx->root_table, &loaded_bytes) != 0) {
         klog_write("[native-driver] segment load failed\n");
-        return -1;
+        return WASMOS_ERR_APP_START_NATIVE_LOAD;
     }
     nd_heap_set(pid, loaded_bytes);
 
     const elf64_ehdr_t* hdr = (const elf64_ehdr_t*)elf_data;
     if (elf_validate_entry(elf_data, elf_size) != 0) {
         klog_write("[native-driver] ELF entry point outside executable segment\n");
-        return -1;
+        return WASMOS_ERR_APP_START_NATIVE_LOAD;
     }
     native_driver_entry_fn_t entry = fn_cast(native_driver_entry_fn_t, hdr->e_entry);
 
@@ -1547,7 +1551,7 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
     uint64_t kernel_cr3 = paging_get_current_root_table();
     if (paging_switch_root(ctx->root_table) != 0) {
         klog_write("[native-driver] CR3 switch to driver failed\n");
-        return -1;
+        return WASMOS_ERR_APP_START_NATIVE_LOAD;
     }
     /* entry() takes only the api table: a native driver reads its startup
      * values from api->spawn_info(), so init_argv/init_argc have nothing to
@@ -1560,7 +1564,11 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
     (void)paging_switch_root(kernel_cr3);
     if (rc == -2) {
         klog_write("[native-driver] ABI mismatch\n");
+        return WASMOS_ERR_DRIVER_ABI_MISMATCH;
     }
     klog_write("[native-driver] initialize returned\n");
-    return rc;
+    if (out_entry_status) {
+        *out_entry_status = rc;
+    }
+    return 0;
 }

@@ -1,19 +1,32 @@
-/* Runtime start hooks for host tests that link wasmos_app.c only to exercise
- * its parser. The tests never start a package, so every hook reports failure;
- * a test that does reach one sees a failed start rather than a crash. */
+/* Runtime start hooks for host tests that link wasmos_app.c. A test that
+ * starts a package (test_wasmos_app_start) sets what the runtimes' starts
+ * return; each is a failed start, with a packed code, unless a test says
+ * otherwise. */
 
 #include "native_driver.h"
 #include "wasm_driver.h"
+#include "wasmos_status.h"
+
+int stubs_app_wasm_start_rc = WASMOS_ERR_APP_START_COMPILE;
+
+/* The native start: stubs_app_native_start_rc is its result, and when that is
+ * 0 the entry "ran" and returned stubs_app_native_entry_status. */
+int stubs_app_native_start_rc = WASMOS_ERR_APP_START_NATIVE_LOAD;
+int32_t stubs_app_native_entry_status;
 
 int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t elf_size,
-                        const char* name, const uint32_t* init_argv, uint32_t init_argc) {
+                        const char* name, const uint32_t* init_argv, uint32_t init_argc,
+                        int32_t* out_entry_status) {
     (void)context_id;
     (void)elf_data;
     (void)elf_size;
     (void)name;
     (void)init_argv;
     (void)init_argc;
-    return -1;
+    if (stubs_app_native_start_rc == 0 && out_entry_status) {
+        *out_entry_status = stubs_app_native_entry_status;
+    }
+    return stubs_app_native_start_rc;
 }
 
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
@@ -21,7 +34,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     (void)driver;
     (void)manifest;
     (void)owner_context_id;
-    return -1;
+    return stubs_app_wasm_start_rc;
 }
 
 static int stub_name_is(const uint8_t* bytes, uint32_t len, const char* lit) {

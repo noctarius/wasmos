@@ -16,11 +16,14 @@
  * the shared higher-half PML4 entry.
  *
  * init_argv/init_argc are ignored: drivers read their startup values from
- * api->spawn_info(). Returns the value initialize() returned (-2 means the
- * driver rejected the ABI version), or -1 if the ELF could not be validated,
- * loaded, or entered. */
+ * api->spawn_info(). Returns 0 once initialize() has run, with what it returned
+ * in *out_entry_status (NULL discards it); WASMOS_ERR_DRIVER_ABI_MISMATCH when
+ * it returned -2, the driver's rejection of the ABI version; or
+ * WASMOS_ERR_APP_START_NATIVE_LOAD if the ELF could not be validated, loaded,
+ * or entered. */
 int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t elf_size,
-                        const char* name, const uint32_t* init_argv, uint32_t init_argc);
+                        const char* name, const uint32_t* init_argv, uint32_t init_argc,
+                        int32_t* out_entry_status);
 
 /* Return the number of heap bytes committed by the native driver in pid. */
 uint64_t native_driver_heap_committed_bytes(uint32_t pid);

@@ -1,0 +1,21 @@
+version = 1
+
+[package]
+name = "dylink-alone"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# A fixed-layout main module (docs/architecture/41-dynamic-libraries.md) whose
+# link set holds no library: the region below its data stays empty.
+library_region = 65536
+initial_memory = 262144
+max_memory = 327680
+
+[libraries]
+needed = []

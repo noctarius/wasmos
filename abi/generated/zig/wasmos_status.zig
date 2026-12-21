@@ -59,6 +59,7 @@ pub const WASMOS_ERR_DOMAIN_APPREG: u16 = 37;
 pub const WASMOS_ERR_DOMAIN_PROCESS: u16 = 38;
 pub const WASMOS_ERR_DOMAIN_SYSFS: u16 = 39;
 pub const WASMOS_ERR_DOMAIN_DL: u16 = 40;
+pub const WASMOS_ERR_DOMAIN_APP_START: u16 = 41;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -500,6 +501,12 @@ pub const WASMOS_ERR_DL_LAYOUT: i32 = -0x00280006; // the link set's data, shado
 pub const WASMOS_ERR_DL_NOT_LIBRARY: i32 = -0x00280007; // a NEEDED name or a dl_load buffer holds a package that is not a library package
 pub const WASMOS_ERR_DL_RUNTIME: i32 = -0x00280008; // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
 pub const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
+pub const WASMOS_ERR_APP_START_BAD_NAME: i32 = -0x00290001; // the package's name or entry export does not fit the kernel's instance record
+pub const WASMOS_ERR_APP_START_CAP_GRANT: i32 = -0x00290002; // a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it
+pub const WASMOS_ERR_APP_START_NO_SUBSYSTEM: i32 = -0x00290003; // no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem
+pub const WASMOS_ERR_APP_START_COMPILE: i32 = -0x00290004; // the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module
+pub const WASMOS_ERR_APP_START_ADDRESS_SPACE: i32 = -0x00290005; // the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it
+pub const WASMOS_ERR_APP_START_NATIVE_LOAD: i32 = -0x00290006; // the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -570,6 +577,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_PROCESS => "process",
         WASMOS_ERR_DOMAIN_SYSFS => "sysfs",
         WASMOS_ERR_DOMAIN_DL => "dl",
+        WASMOS_ERR_DOMAIN_APP_START => "app_start",
         else => "unknown",
     };
 }
@@ -1016,6 +1024,12 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_DL_NOT_LIBRARY => "dl.NOT_LIBRARY",
         WASMOS_ERR_DL_RUNTIME => "dl.RUNTIME",
         WASMOS_ERR_DL_INSTANTIATE => "dl.INSTANTIATE",
+        WASMOS_ERR_APP_START_BAD_NAME => "app_start.BAD_NAME",
+        WASMOS_ERR_APP_START_CAP_GRANT => "app_start.CAP_GRANT",
+        WASMOS_ERR_APP_START_NO_SUBSYSTEM => "app_start.NO_SUBSYSTEM",
+        WASMOS_ERR_APP_START_COMPILE => "app_start.COMPILE",
+        WASMOS_ERR_APP_START_ADDRESS_SPACE => "app_start.ADDRESS_SPACE",
+        WASMOS_ERR_APP_START_NATIVE_LOAD => "app_start.NATIVE_LOAD",
         else => "unknown",
     };
 }
@@ -1461,6 +1475,12 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_DL_NOT_LIBRARY => "a NEEDED name or a dl_load buffer holds a package that is not a library package",
         WASMOS_ERR_DL_RUNTIME => "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table",
         WASMOS_ERR_DL_INSTANTIATE => "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module",
+        WASMOS_ERR_APP_START_BAD_NAME => "the package's name or entry export does not fit the kernel's instance record",
+        WASMOS_ERR_APP_START_CAP_GRANT => "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it",
+        WASMOS_ERR_APP_START_NO_SUBSYSTEM => "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem",
+        WASMOS_ERR_APP_START_COMPILE => "the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module",
+        WASMOS_ERR_APP_START_ADDRESS_SPACE => "the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it",
+        WASMOS_ERR_APP_START_NATIVE_LOAD => "the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed",
         else => "unknown error",
     };
 }
@@ -3419,8 +3439,42 @@ pub fn dlErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `app_start` domain's codes as Zig errors, `AppStart<Code>`.
+pub const AppStartError = error{
+    AppStartBadName,
+    AppStartCapGrant,
+    AppStartNoSubsystem,
+    AppStartCompile,
+    AppStartAddressSpace,
+    AppStartNativeLoad,
+};
+/// The `AppStartError` a packed `app_start` code names, or null for any other code.
+pub fn appStartErrorFromCode(c: i32) ?AppStartError {
+    return switch (c) {
+        WASMOS_ERR_APP_START_BAD_NAME => error.AppStartBadName,
+        WASMOS_ERR_APP_START_CAP_GRANT => error.AppStartCapGrant,
+        WASMOS_ERR_APP_START_NO_SUBSYSTEM => error.AppStartNoSubsystem,
+        WASMOS_ERR_APP_START_COMPILE => error.AppStartCompile,
+        WASMOS_ERR_APP_START_ADDRESS_SPACE => error.AppStartAddressSpace,
+        WASMOS_ERR_APP_START_NATIVE_LOAD => error.AppStartNativeLoad,
+        else => null,
+    };
+}
+/// The packed code a `AppStartError` stands for, or null for any other error.
+pub fn appStartErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.AppStartBadName => WASMOS_ERR_APP_START_BAD_NAME,
+        error.AppStartCapGrant => WASMOS_ERR_APP_START_CAP_GRANT,
+        error.AppStartNoSubsystem => WASMOS_ERR_APP_START_NO_SUBSYSTEM,
+        error.AppStartCompile => WASMOS_ERR_APP_START_COMPILE,
+        error.AppStartAddressSpace => WASMOS_ERR_APP_START_ADDRESS_SPACE,
+        error.AppStartNativeLoad => WASMOS_ERR_APP_START_NATIVE_LOAD,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -3464,6 +3518,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (processErrorFromCode(c)) |e| return e;
     if (sysfsErrorFromCode(c)) |e| return e;
     if (dlErrorFromCode(c)) |e| return e;
+    if (appStartErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -3508,6 +3563,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (processErrorCode(e)) |c| return c;
     if (sysfsErrorCode(e)) |c| return c;
     if (dlErrorCode(e)) |c| return c;
+    if (appStartErrorCode(e)) |c| return c;
     return null;
 }
 

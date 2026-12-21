@@ -201,6 +201,18 @@ verify_host_readable() {
     [ -f "$dir/MANYFILES/F00.TXT" ] || { fail "$name: MANYFILES/F00.TXT was lost"; ok=0; }
     [ -f "$dir/MANYFILES/F63.TXT" ] || { fail "$name: MANYFILES/F63.TXT was lost"; ok=0; }
 
+    # (e4) the long name that grew EDGEDIR/ past its first cluster is readable
+    #      with its content, and every file already in that directory is still
+    #      there with its own (#676).
+    if [ -d "$dir/EDGEDIR" ]; then
+        expect_content "$dir/EDGEDIR/edge-long-name.txt" "$INNER_TEXT" \
+                       "EDGEDIR/edge-long-name.txt" "$name" || ok=0
+        local e
+        for e in $(seq -w 1 12); do
+            expect_content "$dir/EDGEDIR/E$e.TXT" "edge $e" "EDGEDIR/E$e.TXT" "$name" || ok=0
+        done
+    fi
+
     # (f) the deleted file is gone
     [ ! -e "$dir/SIZED.BIN" ] || { fail "$name: the unlinked SIZED.BIN is still present"; ok=0; }
 

@@ -157,7 +157,9 @@ def build(b):
 
     b.exports["sdk.libdir"] = "wasmos-sdk/sysroot/lib/wasm32-unknown-wasmos"
     b.exports["sdk.archives"] = []
-    b.subdir("src/libc", "src/libsys", "src/libui", "scripts/sdk", "src/tools/warp_aot")
+    # warp_aot before scripts/sdk: the SDK packs the system libraries, with
+    # their AOT binaries (wasmos_rules.pack reads the warp_aot export).
+    b.subdir("src/libc", "src/libsys", "src/libui", "src/tools/warp_aot", "scripts/sdk")
     b.subdir("src/drivers", "src/services", "src/utils")
     b.subdir(
         "examples/c",

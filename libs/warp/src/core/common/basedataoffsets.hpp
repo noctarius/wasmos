@@ -266,4 +266,16 @@ constexpr uint32_t maxPages{8U};  ///< u32 most wasm pages memory.grow reaches
 constexpr uint32_t length{16U};   ///< link-data bytes of the record
 } // namespace LinkSetMemory
 
+///
+/// @brief What an entry of a link-set member's binding section binds at instantiation (WASMOS
+/// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"; Runtime::bindLinkSetValues): the values
+/// a member's code reads from link data instead of having them folded in, so one compiled binary serves every load
+/// address.
+///
+enum class LinkSetBinding : uint8_t {
+  IMPORTED_GLOBAL = 0U, ///< the embedder's GlobalSymbol of the import's names into the global's link-data slot
+  MEMORY_PAGES = 1U,    ///< the embedder's i32 GlobalSymbol named like the memory import: the instance's own initial size
+  COPY = 2U             ///< a module global initialised from a bound import: the import's slot copied into its own
+};
+
 #endif

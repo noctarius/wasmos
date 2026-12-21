@@ -31,6 +31,7 @@
 #include "src/core/common/BinaryModule.hpp"
 #include "src/core/common/ExtendableMemory.hpp"
 #include "src/core/common/FunctionRef.hpp"
+#include "src/core/common/GlobalSymbol.hpp"
 #include "src/core/common/ILogger.hpp"
 #include "src/core/common/NativeSymbol.hpp"
 #include "src/core/common/SanitizeHelper.hpp"
@@ -181,14 +182,16 @@ public:
   /// @param dynamicallyLinkedSymbols List of host functions that should be linked dynamically
   /// @param ctx Custom context
   /// @param defaultDynamicallyLinkedSymbols Default import symbols injected by the runtime
+  /// @param linkSetValues The values a link-set member binds at instantiation (bindLinkSetValues)
   Runtime(Span<uint8_t const> const &module, IMemoryManager &memoryManager, Span<NativeSymbol const> const &dynamicallyLinkedSymbols, void *const ctx,
-          Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols = Span<NativeSymbol const>()) VB_THROW : disabled_(false),
+          Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols = Span<NativeSymbol const>(),
+          Span<GlobalSymbol const> const &linkSetValues = Span<GlobalSymbol const>()) VB_THROW : disabled_(false),
                                                                                                                    queuedStartFncOffset_(0U),
                                                                                                                    memoryManager_(&memoryManager),
                                                                                                                    binaryModule_() {
     binaryModule_.init(module);
     memoryManager.init(getBasedataLength(), getInitialLinMemSizeInPages());
-    init(dynamicallyLinkedSymbols, ctx, defaultDynamicallyLinkedSymbols);
+    init(dynamicallyLinkedSymbols, ctx, defaultDynamicallyLinkedSymbols, linkSetValues);
   }
 
 #else
@@ -237,14 +240,16 @@ public:
   /// @param dynamicallyLinkedSymbols List of host functions that should be linked dynamically
   /// @param ctx Custom context for import functions
   /// @param defaultDynamicallyLinkedSymbols Default import symbols injected by the runtime
+  /// @param linkSetValues The values a link-set member binds at instantiation (bindLinkSetValues)
   Runtime(Span<uint8_t const> const &module, IMemoryManager &memoryManager, Span<NativeSymbol const> const &dynamicallyLinkedSymbols, void *const ctx,
-          Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols = Span<NativeSymbol const>()) VB_THROW : disabled_(false),
+          Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols = Span<NativeSymbol const>(),
+          Span<GlobalSymbol const> const &linkSetValues = Span<GlobalSymbol const>()) VB_THROW : disabled_(false),
                                                                                                                    queuedStartFncOffset_(0U),
                                                                                                                    memoryManager_(&memoryManager),
                                                                                                                    binaryModule_() {
     binaryModule_.init(module);
     memoryManager.init(getBasedataLength(), getInitialLinMemSizeInPages());
-    init(dynamicallyLinkedSymbols, ctx, defaultDynamicallyLinkedSymbols);
+    init(dynamicallyLinkedSymbols, ctx, defaultDynamicallyLinkedSymbols, linkSetValues);
   }
 
 #endif
@@ -511,6 +516,11 @@ public:
   bool getTableElement(uint32_t const index, uint32_t &bodyOffset, uint32_t &sigIndex) const VB_NOEXCEPT;
 
   ///
+  /// @brief The table slot of the module's element 0: the bound value of the global its element segments are relative
+  /// to (BinaryModule::getElementBaseLinkDataOffset), 0 for absolute segments
+  uint32_t getTableElementBase() const VB_NOEXCEPT;
+
+  ///
   /// @brief Offset from the binary start of the body of the exported function `name`, the code a dylink.0 link set's
   /// shared table entry calls (WASMOS docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module")
   ///
@@ -682,8 +692,10 @@ private:
   /// @param dynamicallyLinkedSymbols List of dynamically linked functions
   /// @param ctx Custom context for import functions
   /// @param defaultDynamicallyLinkedSymbols Default import symbols injected by the runtime
+  /// @param linkSetValues The values a link-set member binds at instantiation (bindLinkSetValues)
   void init(Span<NativeSymbol const> const &dynamicallyLinkedSymbols, void *const ctx,
-            Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols = Span<NativeSymbol const>());
+            Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols = Span<NativeSymbol const>(),
+            Span<GlobalSymbol const> const &linkSetValues = Span<GlobalSymbol const>());
 
   ///
   /// @brief This will set up the basedata, allocate memory for the job memory, insert default data into the linear
@@ -695,7 +707,19 @@ private:
   /// @return uint32_t Offset from the end of the binary where the body of the start section function is located
   /// (0xFFFF'FFFF if this WebAssembly module does not have a start section)
   uint32_t initializeModule(Span<NativeSymbol const> const &dynamicallyLinkedSymbols, void *const ctx,
-                            Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols = Span<NativeSymbol const>());
+                            Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols = Span<NativeSymbol const>(),
+                            Span<GlobalSymbol const> const &linkSetValues = Span<GlobalSymbol const>());
+
+  ///
+  /// @brief Bind what a link-set member's binding section names (LinkSetBinding; WASMOS
+  /// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"): each imported global's slot from the
+  /// GlobalSymbol of its module and field name and type, the instance's own memory size from the i32 GlobalSymbol named
+  /// like its memory import (when given; at least the declared minimum, at most the declared maximum), then each module
+  /// global initialised from a bound import from that import's slot. Runs before the data segments are copied.
+  ///
+  /// @throws vb::LinkingException If an imported global has no GlobalSymbol of its names and type
+  /// @throws vb::RuntimeError If the memory size is out of the module's declared limits
+  void bindLinkSetValues(Span<GlobalSymbol const> const &linkSetValues);
 
   /// @brief Link a dynamic import by searching a symbol list and writing the function pointer to link data
   /// @param symbols The symbol list to search

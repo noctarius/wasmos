@@ -409,6 +409,13 @@ public:
     linkSetMember_ = member;
   }
 
+  /// @brief The values a link-set member binds at instantiation (Runtime::bindLinkSetValues): its imported globals and
+  /// its memory size, by the import's names. The span is read by initFromCompiledBinary and need not outlive it.
+  /// Call before initFromCompiledBinary.
+  inline void setLinkSetValues(Span<GlobalSymbol const> const &values) VB_NOEXCEPT {
+    linkSetValues_ = values;
+  }
+
   /// @brief get exported global variable
   /// @param name name of the global variable
   /// @throw vb::RuntimeError If the global variable with the given name does not exist or has a different type
@@ -440,6 +447,15 @@ public:
   }
   inline bool getTableElement(uint32_t const index, uint32_t &bodyOffset, uint32_t &sigIndex) const VB_NOEXCEPT {
     return runtime_.getTableElement(index, bodyOffset, sigIndex);
+  }
+  /// @brief The table slot the module's element 0 is at: the bound value of the global its element segments are
+  /// relative to (__table_base), 0 for absolute segments; slot = base + getTableElement index
+  inline uint32_t getTableElementBase() const VB_NOEXCEPT {
+    return runtime_.getTableElementBase();
+  }
+  /// @brief Whether the instance's binary was compiled as a link-set member (setLinkSetMember)
+  inline bool isLinkSetMemberBinary() const VB_NOEXCEPT {
+    return runtime_.getBinaryModule().isLinkSetMember();
   }
   inline uint32_t findExportedFunctionBodyOffset(char const *const name, size_t const length = SIZE_MAX) const VB_THROW {
     return runtime_.findExportedFunctionBodyOffset(name, length);
@@ -668,6 +684,7 @@ private:
   Span<uint8_t const> rawDebugSymbol_; ///< Raw debug symbol
   uint8_t stackRecordCount_;           ///< Number of Wasm function stack record in backtrace
   bool linkSetMember_;                 ///< Whether the module is compiled as a dylink.0 link-set member
+  Span<GlobalSymbol const> linkSetValues_; ///< The values a link-set member binds at instantiation (setLinkSetValues)
 };
 } // namespace vb
 

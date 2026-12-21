@@ -56,6 +56,10 @@ LIBUI_LINE = b"libui_pie: 1 0"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
 UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
+# Kernel log: a member of a link set instantiated from its package's AOT
+# binary, one build serving whatever load address the link set gives it (doc
+# 41, "WARP: One Instance per Module").
+AOT_MEMBER = "[warp-driver] link set: using AOT binary for {}"
 # Kernel log (session.syslog_tail), not the console.
 WASM3_REFUSAL = "[wasmos-app] refused, a dynamically linked module needs the WARP runtime: dylink-probe"
 
@@ -135,6 +139,29 @@ class DylinkProbeWarpTest(_DylinkSession):
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         for _ in range(30):
             self._cmd_expect("dylink_probe", [PROBE_LINE])
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
+    and build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT")
+    and build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
+    "the tree does not load AOT binaries of link sets or does not build dylink_probe",
+)
+class DylinkProbeAotTest(_DylinkSession):
+    def test_link_set_members_run_from_their_aot_binaries(self):
+        # A fixed-layout main module and its library, and a position-
+        # independent main module with the C library: every member from its
+        # package's AOT binary, with the link set's values bound at load.
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE, MEMORY_LINE])
+        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
+        log = self.session.syslog_tail(1 << 20)
+        for member in ("dylink-probe", "libdlprobe.wlp", "libc-pie", "libc.wlp"):
+            self.assertIn(
+                AOT_MEMBER.format(member),
+                log,
+                f"{member} not from AOT\n--- kernel log ---\n{log[-4096:]}",
+            )
 
 
 def _system_library_unreadable(esp: str) -> None:

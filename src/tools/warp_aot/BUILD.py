@@ -114,7 +114,14 @@ def build(b):
         )
         objs += host.compile(
             [warp / s for s in sorted(HOST_OS_SOURCES)] + b.srcs(*TOOL_SOURCES),
-            cxxflags=flags,
+            cxxflags=flags + ["-iquote", str(b.root / "src/kernel/include")],
+            subdir=f"obj/warp_aot/{name}",
+        )
+        # The dylink.0 parser a link-set member's imports are read with (the
+        # kernel's own, src/kernel/dylink.c).
+        objs += host.compile(
+            [b.root / "src/kernel/dylink.c"],
+            cflags=["-std=c11", "-iquote", str(b.root / "src/kernel/include")],
             subdir=f"obj/warp_aot/{name}",
         )
         tool = f"warp_aot-{name}"

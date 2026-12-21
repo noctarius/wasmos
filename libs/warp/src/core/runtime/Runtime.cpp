@@ -131,13 +131,13 @@ void Runtime::checkIsReady(bool const mustHaveStarted) const {
 }
 
 void Runtime::init(Span<NativeSymbol const> const &dynamicallyLinkedSymbols, void *const ctx,
-                   Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols) {
+                   Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols, Span<GlobalSymbol const> const &linkSetValues) {
   if ((pToNum(getMemoryBase()) % 8U) != 0U) {
     throw RuntimeError(ErrorCode::Base_of_job_memory_not_8_byte_aligned);
   }
 
   updateBinaryModule(binaryModule_);
-  queuedStartFncOffset_ = initializeModule(dynamicallyLinkedSymbols, ctx, defaultDynamicallyLinkedSymbols);
+  queuedStartFncOffset_ = initializeModule(dynamicallyLinkedSymbols, ctx, defaultDynamicallyLinkedSymbols, linkSetValues);
 }
 
 bool Runtime::linkDynamicImportFromSymbolList(Span<NativeSymbol const> const &symbols, char const *const moduleName, uint32_t const moduleNameLength,
@@ -169,6 +169,79 @@ bool Runtime::linkDynamicImportFromSymbolList(Span<NativeSymbol const> const &sy
   return false;
 }
 
+void Runtime::bindLinkSetValues(Span<GlobalSymbol const> const &linkSetValues) {
+  uint8_t const *cursor{binaryModule_.getLinkSetBindingSectionEnd()};
+  uint32_t const numEntries{readNextValue<uint32_t>(&cursor)}; // OPBVLB7
+  uint8_t *const linkData{pAddI(getMemoryBase(), Basedata::FromStart::linkData)};
+  for (uint32_t i{0U}; i < numEntries; i++) {
+    uint32_t const moduleNameLength{readNextValue<uint32_t>(&cursor)}; // OPBVLB6
+    cursor = pSubI(cursor, roundUpToPow2(moduleNameLength, 2U));
+    char const *const moduleName{pCast<char const *>(cursor)};       // OPBVLB5
+    uint32_t const fieldNameLength{readNextValue<uint32_t>(&cursor)}; // OPBVLB4
+    cursor = pSubI(cursor, roundUpToPow2(fieldNameLength, 2U));
+    char const *const fieldName{pCast<char const *>(cursor)};         // OPBVLB3
+    uint32_t const kindAndType{readNextValue<uint32_t>(&cursor)};     // OPBVLB2
+    uint32_t const source{readNextValue<uint32_t>(&cursor)};          // OPBVLB1
+    uint32_t const linkDataOffset{readNextValue<uint32_t>(&cursor)};  // OPBVLB0
+    LinkSetBinding const kind{static_cast<LinkSetBinding>(kindAndType & 0xFFU)};
+    MachineType const type{static_cast<MachineType>((kindAndType >> 8U) & 0xFFU)};
+
+    if (kind == LinkSetBinding::COPY) {
+      static_cast<void>(std::memcpy(pAddI(linkData, linkDataOffset), pAddI(linkData, source), static_cast<size_t>(MachineTypeUtil::getSize(type))));
+      continue;
+    }
+
+    GlobalSymbol const *symbol{nullptr};
+    for (size_t s{0U}; s < linkSetValues.size(); s++) {
+      GlobalSymbol const &candidate{linkSetValues[s]};
+      if ((strlen_s(candidate.getModuleName(), static_cast<size_t>(ImplementationLimits::maxStringLength)) == moduleNameLength) &&
+          (strlen_s(candidate.getFieldName(), static_cast<size_t>(ImplementationLimits::maxStringLength)) == fieldNameLength) &&
+          (std::strncmp(candidate.getModuleName(), moduleName, static_cast<size_t>(moduleNameLength)) == 0) &&
+          (std::strncmp(candidate.getFieldName(), fieldName, static_cast<size_t>(fieldNameLength)) == 0) &&
+          (candidate.getType() == MachineTypeUtil::to(type))) {
+        symbol = &candidate;
+        break;
+      }
+    }
+
+    if (kind == LinkSetBinding::MEMORY_PAGES) {
+      // Without a value the instance keeps its declared minimum
+      if (symbol == nullptr) {
+        continue;
+      }
+      uint32_t const pages{symbol->getUInt32()};
+      if ((pages < binaryModule_.getInitialMemorySize()) || (pages > binaryModule_.getDeclaredMaxMemoryPages()) || (pages > (1_U32 << 16_U32))) {
+        throw RuntimeError(ErrorCode::Memory_size_must_be_at_most_65536_pages__4GiB_);
+      }
+      writeToPtr<uint32_t>(pSubI(getLinearMemoryBase(), Basedata::FromEnd::linMemWasmSize), pages);
+      static_cast<void>(memoryManager_->extend(pages));
+      continue;
+    }
+
+    if (symbol == nullptr) {
+      throw LinkingException(ErrorCode::Imported_symbol_could_not_be_found);
+    }
+    uint8_t *const slot{pAddI(linkData, linkDataOffset)};
+    switch (type) {
+    case MachineType::I32:
+      writeToPtr<uint32_t>(slot, symbol->getUInt32());
+      break;
+    case MachineType::I64:
+      writeToPtr<uint64_t>(slot, symbol->getUInt64());
+      break;
+    case MachineType::F32:
+      writeToPtr<float>(slot, symbol->getFloat32());
+      break;
+    case MachineType::F64:
+      writeToPtr<double>(slot, symbol->getFloat64());
+      break;
+    case MachineType::INVALID:
+    default:
+      throw RuntimeError(ErrorCode::Invalid_global_type);
+    }
+  }
+}
+
 void Runtime::start() {
   if (queuedStartFncOffset_ == 0xFF'FF'FF'FEU) {
     throw RuntimeError(ErrorCode::Start_function_has_already_been_called);
@@ -186,7 +259,7 @@ void Runtime::start() {
 // functions by copying their pointers to the corresponding location within the
 // link data
 uint32_t Runtime::initializeModule(Span<NativeSymbol const> const &dynamicallyLinkedSymbols, void *const ctx,
-                                   Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols) {
+                                   Span<NativeSymbol const> const &defaultDynamicallyLinkedSymbols, Span<GlobalSymbol const> const &linkSetValues) {
   uint32_t const linkDataLength{binaryModule_.getLinkDataLength()};
 
   uint32_t const basedataLength{Basedata::length(linkDataLength, binaryModule_.getStacktraceEntryCount())};
@@ -263,16 +336,27 @@ uint32_t Runtime::initializeModule(Span<NativeSymbol const> const &dynamicallyLi
                                   static_cast<size_t>(variableSize))); // OPBVNG0
   }
 
+  bindLinkSetValues(linkSetValues);
+
   // SECTION: Data
+  // A link-set member's segments are relative to a bound global (__memory_base), 0 for absolute ones
+  uint32_t dataBase{0U};
+  if (binaryModule_.getDataBaseLinkDataOffset() != UINT32_MAX) {
+    dataBase = readFromPtr<uint32_t>(pAddI(getMemoryBase(), Basedata::FromStart::linkData + binaryModule_.getDataBaseLinkDataOffset()));
+  }
   uint32_t const linearMemoryBaseOffset{basedataLength};
   uint8_t const *dataSegmentsCursor{binaryModule_.getDataSegmentsEnd()};
   // coverity[autosar_cpp14_a7_1_1_violation] NOLINTNEXTLINE(misc-const-correctness)
   uint32_t maximumDataOffset{0U};
   for (uint32_t i{0U}; i < binaryModule_.getNumDataSegments(); i++) {
     static_cast<void>(i);
-    uint32_t const dataSegmentStart{readNextValue<uint32_t>(&dataSegmentsCursor)};      // OPBVLM3
+    uint32_t const dataSegmentRelativeStart{readNextValue<uint32_t>(&dataSegmentsCursor)}; // OPBVLM3
     uint32_t const dataSegmentSize{readNextValue<uint32_t>(&dataSegmentsCursor)};       // OPBVLM2
     dataSegmentsCursor = pSubI(dataSegmentsCursor, roundUpToPow2(dataSegmentSize, 2U)); // OPBVLM1
+    if ((dataSegmentRelativeStart > (UINT32_MAX - dataBase)) || ((dataSegmentRelativeStart + dataBase) > (UINT32_MAX - dataSegmentSize))) {
+      throw RuntimeError(ErrorCode::Linear_memory_address_out_of_bounds);
+    }
+    uint32_t const dataSegmentStart{dataSegmentRelativeStart + dataBase};
 
     uint32_t const maximumSegmentOffset{dataSegmentStart + dataSegmentSize};
     // Check if linear memory can accommodate this segment, otherwise request extension
@@ -779,6 +863,14 @@ bool Runtime::getTableElement(uint32_t const index, uint32_t &bodyOffset, uint32
   bodyOffset = readFromPtr<uint32_t>(entry);
   sigIndex = readFromPtr<uint32_t>(pAddI(entry, 4U));
   return (bodyOffset != 0xFF'FF'FF'FFU) && (bodyOffset != 0U);
+}
+
+uint32_t Runtime::getTableElementBase() const VB_NOEXCEPT {
+  uint32_t const offset{binaryModule_.getElementBaseLinkDataOffset()};
+  if (offset == UINT32_MAX) {
+    return 0U;
+  }
+  return readFromPtr<uint32_t>(pAddI(getMemoryBase(), Basedata::FromStart::linkData + offset));
 }
 
 void Runtime::bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const> const &canonicalSigIds) {

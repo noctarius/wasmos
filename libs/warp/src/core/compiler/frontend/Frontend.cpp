@@ -166,7 +166,7 @@ void Frontend::writeDebugMapPreamble() {
   compiler_.debugMap_.write<uint32_t>(moduleInfo_.numNonImportedGlobals); // Write number of non-imported globals
   for (uint32_t i{0U}; i < moduleInfo_.numNonImportedGlobals; i++) {
     ModuleInfo::GlobalDef const &globalDef{moduleInfo_.nonImportGlobals[i]};
-    if (globalDef.isMutable) {
+    if (globalDef.inLinkData()) {
       compiler_.debugMap_.write<uint32_t>(i);                        // Write index of mutable global
       compiler_.debugMap_.write<uint32_t>(globalDef.linkDataOffset); // Write offset in link data of global
       numMutableGlobals++;
@@ -631,8 +631,11 @@ void Frontend::parseImportSection() {
       moduleInfo_.tableIsImported = true;
       readTableType();
       // The import's limits are the module's own minimum; the link set's table is as large as the embedder says, through
-      // an i32 GlobalSymbol named like the table import
-      GlobalSymbol const *const tableSize{findGlobalSymbol(moduleName, moduleNameLength, fieldName, fieldNameLength)};
+      // an i32 GlobalSymbol named like the table import. A link-set member calls through the link set's shared table and
+      // places its elements relative to __table_base, so its own table keeps its declared minimum and the code does not
+      // depend on the link set's size.
+      GlobalSymbol const *const tableSize{moduleInfo_.linkSetMember ? nullptr
+                                                                    : findGlobalSymbol(moduleName, moduleNameLength, fieldName, fieldNameLength)};
       if ((tableSize != nullptr) && (tableSize->getType() == WasmType::I32)) {
         uint32_t const size{tableSize->getUInt32()};
         if ((size < moduleInfo_.tableInitialSize) || (size > ImplementationLimits::numTableEntries) ||
@@ -652,7 +655,15 @@ void Frontend::parseImportSection() {
       moduleInfo_.memoryIsImported = true;
       readMemoryType();
       // The import's limits are the module's own minimum; the link set's memory has as many pages as the embedder says,
-      // through an i32 GlobalSymbol named like the memory import
+      // through an i32 GlobalSymbol named like the memory import: at compile time, or for a link-set member at
+      // instantiation (the binding section, Runtime::bindLinkSetValues), so its code does not depend on the size
+      if (moduleInfo_.linkSetMember) {
+        moduleInfo_.memoryImportModuleName = moduleName;
+        moduleInfo_.memoryImportModuleNameLength = moduleNameLength;
+        moduleInfo_.memoryImportFieldName = fieldName;
+        moduleInfo_.memoryImportFieldNameLength = fieldNameLength;
+        break;
+      }
       GlobalSymbol const *const memoryPages{findGlobalSymbol(moduleName, moduleNameLength, fieldName, fieldNameLength)};
       if ((memoryPages != nullptr) && (memoryPages->getType() == WasmType::I32)) {
         uint32_t const pages{memoryPages->getUInt32()};
@@ -684,6 +695,30 @@ void Frontend::parseImportSection() {
         }
       }
 
+      if (moduleInfo_.linkSetMember) {
+        // A link-set member's imported globals are bound at instantiation (WASMOS docs/architecture/41-dynamic-libraries.md,
+        // "WARP: One Instance per Module"): each one, mutable or not, is an 8-byte aligned link-data slot the runtime
+        // writes from the embedder's GlobalSymbol of the same name (the binding section, Runtime::bindLinkSetValues), so
+        // one compiled binary serves every load address
+        ModuleInfo::GlobalDef &globalDef{moduleInfo_.importGlobals[moduleInfo_.numImportedGlobals]};
+        moduleInfo_.numImportedGlobals++;
+        globalDef.isMutable = isMutable;
+        globalDef.isBound = true;
+        globalDef.boundSourceIndex = UINT32_MAX;
+        globalDef.initialValue.u64 = 0U;
+        globalDef.type = MachineTypeUtil::from(globalType);
+        globalDef.isImported = true;
+        globalDef.reg = TReg::NONE;
+        globalDef.importModuleName = moduleName;
+        globalDef.importModuleNameLength = moduleNameLength;
+        globalDef.importFieldName = fieldName;
+        globalDef.importFieldNameLength = fieldNameLength;
+        moduleInfo_.linkDataLength = roundUpToPow2(moduleInfo_.linkDataLength, 3U);
+        globalDef.linkDataOffset = moduleInfo_.linkDataLength;
+        moduleInfo_.linkDataLength += 8U;
+        break;
+      }
+
       bool foundImport{false};
       // Iterate through the provided list of importable globals by the embedder
       for (uint32_t symbolIndex{0U}; symbolIndex < globalSymbols_.size(); symbolIndex++) {
@@ -704,6 +739,12 @@ void Frontend::parseImportSection() {
             ModuleInfo::GlobalDef &globalDef{moduleInfo_.importGlobals[moduleInfo_.numImportedGlobals]};
             moduleInfo_.numImportedGlobals++;
             globalDef.isMutable = isMutable;
+            globalDef.isBound = false;
+            globalDef.boundSourceIndex = UINT32_MAX;
+            globalDef.importModuleName = nullptr;
+            globalDef.importModuleNameLength = 0U;
+            globalDef.importFieldName = nullptr;
+            globalDef.importFieldNameLength = 0U;
             globalDef.type = MachineTypeUtil::from(globalType);
             globalDef.isImported = true;
             globalDef.linkDataOffset = 0U;
@@ -789,10 +830,11 @@ void Frontend::parseFunctionSection() {
 
 static OPCode parseOpCode(BytecodeReader &br);
 
-uint32_t Frontend::readImportedConstOffset() {
+uint32_t Frontend::readImportedConstOffset(uint32_t &baseGlobalIndex) {
   // A segment of a dylink.0 module is placed at `global.get __memory_base` or `__table_base`: an immutable imported
   // i32 global whose value the embedder supplies (WASMOS docs/architecture/41-dynamic-libraries.md)
   uint32_t const globalIndex{br_.readLEB128<uint32_t>()};
+  baseGlobalIndex = UINT32_MAX;
   if (globalIndex >= moduleInfo_.numImportedGlobals) {
     throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
   }
@@ -803,6 +845,10 @@ uint32_t Frontend::readImportedConstOffset() {
   OPCode const instruction{parseOpCode(br_)};
   if (instruction != OPCode::END) {
     throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
+  }
+  if (globalDef.isBound) {
+    baseGlobalIndex = globalIndex;
+    return 0U;
   }
   return globalDef.initialValue.u32;
 }
@@ -971,6 +1017,12 @@ void Frontend::parseGlobalSection() {
     // case this is not relevant anyway
     ModuleInfo::GlobalDef &globalDef{moduleInfo_.nonImportGlobals[i]};
     globalDef.isImported = false;
+    globalDef.isBound = false;
+    globalDef.boundSourceIndex = UINT32_MAX;
+    globalDef.importModuleName = nullptr;
+    globalDef.importModuleNameLength = 0U;
+    globalDef.importFieldName = nullptr;
+    globalDef.importFieldNameLength = 0U;
     globalDef.linkDataOffset = moduleInfo_.linkDataLength;
     WasmType const wasmType{br_.readByte<WasmType>()};
     if (!WasmTypeUtil::validateWasmType(wasmType)) {
@@ -1031,6 +1083,11 @@ void Frontend::parseGlobalSection() {
       }
 
       globalDef.initialValue = sourceGlobal.initialValue;
+      if (sourceGlobal.isBound) {
+        // Its value is the bound import's, copied at instantiation (Runtime::bindLinkSetValues)
+        globalDef.isBound = true;
+        globalDef.boundSourceIndex = sourceGlobalIndex;
+      }
       instruction = parseOpCode(br_);
       if (instruction != OPCode::END) {
         throw ValidationException(ErrorCode::Malformed_global_initialization_expression);
@@ -1045,9 +1102,9 @@ void Frontend::parseGlobalSection() {
     // 8 byte of size, depending on the architecture. Then allocate only 8-byte
     // sized globals in second round
     uint32_t const size{MachineTypeUtil::getSize(globalDef.type)};
-    // If mutable, there is actually some variable so we need to increment the
+    // If mutable (or bound at instantiation), there is actually some variable so we need to increment the
     // linkDataLength
-    if ((isMutable != 0U) && (size == 4U)) {
+    if (globalDef.inLinkData() && (size == 4U)) {
       moduleInfo_.linkDataLength += 4U;
     }
     // Write global definition to pre-reserved memory
@@ -1060,7 +1117,7 @@ void Frontend::parseGlobalSection() {
   for (uint32_t i{0U}; i < moduleInfo_.numNonImportedGlobals; i++) {
     ModuleInfo::GlobalDef &globalDef{moduleInfo_.nonImportGlobals[i]};
     uint32_t const size{MachineTypeUtil::getSize(globalDef.type)};
-    if (globalDef.isMutable && (size == 8U)) {
+    if (globalDef.inLinkData() && (size == 8U)) {
       globalDef.linkDataOffset = moduleInfo_.linkDataLength;
       moduleInfo_.linkDataLength += 8U;
     }
@@ -1204,10 +1261,25 @@ void Frontend::parseElementSection() {
       if (instruction != OPCode::END) {
         throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
       }
+      moduleInfo_.hasAbsoluteElementSegment = true;
     } else if (instruction == OPCode::GLOBAL_GET) {
-      offset = readImportedConstOffset();
+      uint32_t baseGlobalIndex;
+      offset = readImportedConstOffset(baseGlobalIndex);
+      if (baseGlobalIndex != UINT32_MAX) {
+        // Relative to one bound global (WasmModule::getTableElementBase); the embedder adds its value
+        if ((moduleInfo_.elementBaseGlobalIndex != UINT32_MAX) && (moduleInfo_.elementBaseGlobalIndex != baseGlobalIndex)) {
+          throw FeatureNotSupportedException(ErrorCode::Malformed_constant_expression_offset);
+        }
+        moduleInfo_.elementBaseGlobalIndex = baseGlobalIndex;
+      } else {
+        moduleInfo_.hasAbsoluteElementSegment = true;
+      }
     } else {
       throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
+    }
+    // A link-set member's elements are all relative to one bound global, or all absolute
+    if (moduleInfo_.hasAbsoluteElementSegment && (moduleInfo_.elementBaseGlobalIndex != UINT32_MAX)) {
+      throw FeatureNotSupportedException(ErrorCode::Malformed_constant_expression_offset);
     }
 
     // Number of actual table elements (function pointers/references) within the
@@ -2167,8 +2239,8 @@ void Frontend::parseCodeSection() {
           break;
         }
 
-        if (globalDef.isMutable) {
-          // Record the (mutable) global variable (by reference) on the stack
+        if (globalDef.inLinkData()) {
+          // Record the (mutable or bound) global variable (by reference) on the stack
           common_.pushAndUpdateReference(StackElement::global(globalIdx));
         } else {
           // Do not push constant globals als global Variable to the stack
@@ -2818,17 +2890,33 @@ void Frontend::parseDataSection() {
         throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
       }
     } else if (instruction == OPCode::GLOBAL_GET) {
-      offset = readImportedConstOffset();
+      uint32_t baseGlobalIndex;
+      offset = readImportedConstOffset(baseGlobalIndex);
+      if (baseGlobalIndex != UINT32_MAX) {
+        // Relative to one bound global; the runtime adds its value when it copies the segment (Runtime::initializeModule)
+        if ((moduleInfo_.dataBaseGlobalIndex != UINT32_MAX) && (moduleInfo_.dataBaseGlobalIndex != baseGlobalIndex)) {
+          throw FeatureNotSupportedException(ErrorCode::Malformed_constant_expression_offset);
+        }
+        moduleInfo_.dataBaseGlobalIndex = baseGlobalIndex;
+      }
     } else {
       throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
+    }
+    if ((instruction != OPCode::GLOBAL_GET) || (moduleInfo_.dataBaseGlobalIndex == UINT32_MAX)) {
+      moduleInfo_.hasAbsoluteDataSegment = true;
+    }
+    // A link-set member's data segments are all relative to one bound global, or all absolute
+    if (moduleInfo_.hasAbsoluteDataSegment && (moduleInfo_.dataBaseGlobalIndex != UINT32_MAX)) {
+      throw FeatureNotSupportedException(ErrorCode::Malformed_constant_expression_offset);
     }
 
     uint32_t const segmentSize{br_.readLEB128<uint32_t>()};
 
-    // 65536 bytes is the Wasm page size
+    // 65536 bytes is the Wasm page size. A segment relative to a bound global is bounded at instantiation, against the
+    // link set's memory (Runtime::initializeModule probes it).
     uint64_t const endOffset{static_cast<uint64_t>(offset) + segmentSize};
     uint64_t const initialMemSizeBytes{static_cast<uint64_t>(moduleInfo_.memoryInitialSize) * 65536U};
-    if ((endOffset > initialMemSizeBytes) || (offset > (UINT32_MAX - segmentSize))) {
+    if (((moduleInfo_.dataBaseGlobalIndex == UINT32_MAX) && (endOffset > initialMemSizeBytes)) || (offset > (UINT32_MAX - segmentSize))) {
       throw ValidationException(ErrorCode::Data_segment_out_of_initial_bounds);
     }
     uint8_t const *const data{br_.getPtr()};
@@ -2892,8 +2980,8 @@ void Frontend::serializeWasmGlobalsBinarySection() {
   for (uint32_t i{0U}; i < numGlobals; i++) {
     ModuleInfo::GlobalDef const &globalDef{(i < moduleInfo_.numImportedGlobals) ? moduleInfo_.importGlobals[i]
                                                                                  : moduleInfo_.nonImportGlobals[i - moduleInfo_.numImportedGlobals]};
-    // Non-mutable globals will be inlined anyway
-    if (!globalDef.isMutable) {
+    // Non-mutable globals will be inlined anyway; bound ones are written by the binding section
+    if ((!globalDef.isMutable) || globalDef.isBound) {
       continue;
     }
 
@@ -2977,6 +3065,56 @@ void Frontend::serializeDynamicFunctionImportBinarySection() {
   compiler_.output_.write<uint32_t>(sectionSize);                          // OPBVIF11
 }
 
+// Serialize the binding section of a link-set member (WASMOS docs/architecture/41-dynamic-libraries.md, "WARP: One
+// Instance per Module"): what the runtime binds at instantiation (Runtime::bindLinkSetValues). Imported globals first,
+// in import order, then the memory import, then the module's own globals initialised from a bound import, so every
+// copy finds its source already written. Empty for any other module.
+void Frontend::serializeLinkSetBindingSection() {
+  uint32_t const sectionStartSize{compiler_.output_.size()};
+  uint32_t numEntries{0U};
+  // coverity[autosar_cpp14_a5_1_4_violation]
+  auto const writeName = [this](char const *const name, uint32_t const length) {
+    uint32_t const stepWidth{roundUpToPow2(length, 2U)};
+    compiler_.output_.step(stepWidth); // Padding
+    if (length > 0U) {
+      static_cast<void>(std::memcpy(pSubI(compiler_.output_.ptr(), stepWidth), name, static_cast<size_t>(length)));
+    }
+    compiler_.output_.write<uint32_t>(length);
+  };
+  // coverity[autosar_cpp14_a5_1_4_violation]
+  auto const writeEntry = [this, &writeName, &numEntries](LinkSetBinding const kind, MachineType const type, uint32_t const linkDataOffset,
+                                                          uint32_t const source, char const *const moduleName, uint32_t const moduleNameLength,
+                                                          char const *const fieldName, uint32_t const fieldNameLength) {
+    compiler_.output_.write<uint32_t>(linkDataOffset);                                                         // OPBVLB0
+    compiler_.output_.write<uint32_t>(source);                                                                 // OPBVLB1
+    compiler_.output_.write<uint32_t>(static_cast<uint32_t>(kind) | (static_cast<uint32_t>(type) << 8U));      // OPBVLB2
+    writeName(fieldName, fieldNameLength);                                                                     // OPBVLB3, OPBVLB4
+    writeName(moduleName, moduleNameLength);                                                                   // OPBVLB5, OPBVLB6
+    numEntries++;
+  };
+  for (uint32_t i{0U}; i < moduleInfo_.numImportedGlobals; i++) {
+    ModuleInfo::GlobalDef const &globalDef{moduleInfo_.importGlobals[i]};
+    if (globalDef.isBound) {
+      writeEntry(LinkSetBinding::IMPORTED_GLOBAL, globalDef.type, globalDef.linkDataOffset, UINT32_MAX, globalDef.importModuleName,
+                 globalDef.importModuleNameLength, globalDef.importFieldName, globalDef.importFieldNameLength);
+    }
+  }
+  if (moduleInfo_.memoryImportModuleName != nullptr) {
+    writeEntry(LinkSetBinding::MEMORY_PAGES, MachineType::I32, UINT32_MAX, UINT32_MAX, moduleInfo_.memoryImportModuleName,
+               moduleInfo_.memoryImportModuleNameLength, moduleInfo_.memoryImportFieldName, moduleInfo_.memoryImportFieldNameLength);
+  }
+  for (uint32_t i{0U}; i < moduleInfo_.numNonImportedGlobals; i++) {
+    ModuleInfo::GlobalDef const &globalDef{moduleInfo_.nonImportGlobals[i]};
+    if (globalDef.isBound) {
+      ModuleInfo::GlobalDef const &source{moduleInfo_.getGlobalDef(globalDef.boundSourceIndex)};
+      writeEntry(LinkSetBinding::COPY, globalDef.type, globalDef.linkDataOffset, source.linkDataOffset, nullptr, 0U, nullptr, 0U);
+    }
+  }
+  compiler_.output_.write<uint32_t>(numEntries);                           // OPBVLB7
+  uint32_t const sectionSize{compiler_.output_.size() - sectionStartSize}; //
+  compiler_.output_.write<uint32_t>(sectionSize);                          // OPBVLB8
+}
+
 // Serialize memory binary section indicating whether the module has a memory
 // and what it's initial size is. Max size will be handled inside of the
 // module.
@@ -3009,7 +3147,7 @@ void Frontend::serializeExportedGlobalsBinarySection() {
     }
 
     ModuleInfo::GlobalDef const &globalDef{moduleInfo_.getGlobalDef(index)};
-    if (globalDef.isMutable) {
+    if (globalDef.inLinkData()) {
       compiler_.output_.write<uint32_t>(globalDef.linkDataOffset); // OPBVMEM0A
     } else {
       // OPBVMEM0B
@@ -3035,7 +3173,7 @@ void Frontend::serializeExportedGlobalsBinarySection() {
         // GCOVR_EXCL_STOP
       }
     }
-    compiler_.output_.write<uint8_t>(static_cast<uint8_t>(globalDef.isMutable));                                // OPBVEG0
+    compiler_.output_.write<uint8_t>(static_cast<uint8_t>(globalDef.inLinkData()));                             // OPBVEG0
     compiler_.output_.write<SignatureType>(WasmTypeUtil::toSignatureType(MachineTypeUtil::to(globalDef.type))); // OPBVEG1
     compiler_.output_.step(2U);                                                                                 // OPBVEG2 (Padding)
 
@@ -3202,6 +3340,18 @@ void Frontend::serializeTableEntryFunctionWrapperSection() {
 // produced with and the module binary length in bytes (excluding the size
 // value)
 void Frontend::serializeModuleMetadataBinarySection() {
+  // A link-set member's flag and the link-data slots of the bound globals its data and element segments are relative to
+  // (UINT32_MAX for absolute segments): the runtime adds the data base when it copies the segments, the embedder the
+  // element base when it fills the link set's table (OPBVMET8-10)
+  uint32_t const dataBaseOffset{(moduleInfo_.dataBaseGlobalIndex != UINT32_MAX)
+                                    ? moduleInfo_.getGlobalDef(moduleInfo_.dataBaseGlobalIndex).linkDataOffset
+                                    : UINT32_MAX};
+  uint32_t const elementBaseOffset{(moduleInfo_.elementBaseGlobalIndex != UINT32_MAX)
+                                       ? moduleInfo_.getGlobalDef(moduleInfo_.elementBaseGlobalIndex).linkDataOffset
+                                       : UINT32_MAX};
+  compiler_.output_.write<uint32_t>(moduleInfo_.linkSetMember ? 1_U32 : 0_U32); // OPBVMET10
+  compiler_.output_.write<uint32_t>(elementBaseOffset);                         // OPBVMET9
+  compiler_.output_.write<uint32_t>(dataBaseOffset);                            // OPBVMET8
   // The most pages memory.grow reaches unless the embedder binds the link set's (OPBVMET7)
   compiler_.output_.write<uint32_t>(moduleInfo_.memoryHasSizeLimit ? moduleInfo_.memoryMaximumSize : (1_U32 << 16_U32)); // OPBVMET7
   compiler_.output_.write<uint32_t>(moduleInfo_.memCellLinkDataOffset);                                                    // OPBVMET6
@@ -3513,6 +3663,7 @@ void Frontend::startCompilation(bool const forceHighRegisterPressureForTesting) 
 
   serializeStartFunctionSection();
   serializeWasmGlobalsBinarySection();
+  serializeLinkSetBindingSection();
   serializeDynamicFunctionImportBinarySection();
   serializeMemoryBinarySection();
   serializeExportedGlobalsBinarySection();

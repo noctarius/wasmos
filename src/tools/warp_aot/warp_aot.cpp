@@ -7,10 +7,19 @@
  * then load this blob via initFromCompiledBinary() instead of JIT-compiling
  * at boot time.
  *
- * Usage: warp_aot <input.wasm> <output.warpbin>
+ * Usage: warp_aot [--link-set-member] <input.wasm> <output.warpbin>
  * It also writes <output.warpbin>.abi, the host-call table tag the binary was
  * compiled against (WASMOS_HOSTCALL_ABI_TAG), which make_wasmos_app copies
  * into the package's AOT record.
+ *
+ * A module with a dylink.0 section, or any module given --link-set-member (a
+ * fixed-layout main module, whose NEEDED list the packer adds afterwards), is
+ * compiled as a member of a link set (docs/architecture/41-dynamic-libraries.md,
+ * "WARP: One Instance per Module"): its imported globals, its memory size and
+ * its segment bases are bound at instantiation, and every function import the
+ * host-call table does not name is a DYNAMIC V2 import bound by name at load,
+ * to another module's export through a call stub. The binary holds no load
+ * address, so one build serves every link set.
  *
  * The symbol table uses DYNAMIC_LINK stubs whose function-pointer types match
  * the exact signatures in src/kernel/warp/link.cpp.  WARP records the type
@@ -21,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -29,6 +39,10 @@
 #include "src/core/common/Span.hpp"
 #include "src/core/common/function_traits.hpp"
 #include "src/core/common/ILogger.hpp"
+
+extern "C" {
+#include "dylink.h"
+}
 
 /* -----------------------------------------------------------------------
  * Stub functions — one per distinct (return-type, arg-count) combination.
@@ -84,6 +98,104 @@ static vb::Span<vb::NativeSymbol const> aot_symbols() {
     return vb::Span<vb::NativeSymbol const>(syms, sizeof(syms) / sizeof(syms[0]));
 }
 
+/* The placeholder every late-bound function import of a link-set member is
+ * compiled against: DYNAMIC, so the binary records the import by its names and
+ * signature and the kernel binds it at load. Never called. */
+static void late_bound_placeholder(uint8_t const*, uint8_t*, void*) {}
+
+/* WARP's signature string ("(ii)i", vb::SignatureType) for the function type
+ * encoding `type` (dylink_type_signature), as the kernel's link-set loader
+ * spells it (warp_link_signature); empty for a value type WARP has no letter
+ * for. */
+static std::string warp_signature(dylink_str_t type) {
+    std::string out = "(";
+    uint32_t i = 0;
+    for (int vec = 0; vec < 2; ++vec) {
+        if (i >= type.len || type.bytes[i] >= 0x80u || type.bytes[i] + i + 1u > type.len) {
+            return std::string();
+        }
+        uint32_t count = type.bytes[i++];
+        for (uint32_t k = 0; k < count; ++k) {
+            switch (type.bytes[i++]) {
+            case 0x7F:
+                out += 'i';
+                break;
+            case 0x7E:
+                out += 'I';
+                break;
+            case 0x7D:
+                out += 'f';
+                break;
+            case 0x7C:
+                out += 'F';
+                break;
+            default:
+                return std::string();
+            }
+        }
+        if (vec == 0) {
+            out += ')';
+        }
+    }
+    return out;
+}
+
+/* Whether the host-call table names `module`.`name`: the kernel binds such an
+ * import to the host call unless another module of the link set defines it. */
+static bool host_names(vb::Span<vb::NativeSymbol const> host, dylink_str_t module,
+                       dylink_str_t name) {
+    for (size_t i = 0; i < host.size(); ++i) {
+        if (std::strlen(host[i].moduleName) == module.len &&
+            std::memcmp(host[i].moduleName, module.bytes, module.len) == 0 &&
+            std::strlen(host[i].symbol) == name.len &&
+            std::memcmp(host[i].symbol, name.bytes, name.len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The symbols a link-set member is compiled against: the host-call table, then
+ * a late-bound placeholder for every other function import. `names` keeps the
+ * strings the placeholders point at. Returns false for an unreadable module or
+ * a function type WARP cannot express. */
+static bool member_symbols(const dylink_module_t& module, std::vector<vb::NativeSymbol>& out,
+                           std::vector<std::string>& names) {
+    vb::Span<vb::NativeSymbol const> host = aot_symbols();
+    out.assign(host.data(), host.data() + host.size());
+    dylink_iter_t it;
+    dylink_import_t imp;
+    std::memset(&it, 0, sizeof(it));
+    names.reserve(3u * module.import_count + 1u); /* c_str()s stay valid */
+    while (dylink_import_next(&module, &it, &imp)) {
+        if (imp.kind != DYLINK_KIND_FUNC || host_names(host, imp.module, imp.name)) {
+            continue;
+        }
+        dylink_str_t type;
+        if (!dylink_type_signature(&module, imp.type_index, &type)) {
+            return false;
+        }
+        std::string sig = warp_signature(type);
+        if (sig.empty()) {
+            return false;
+        }
+        names.emplace_back(reinterpret_cast<const char*>(imp.module.bytes), imp.module.len);
+        const char* mod = names.back().c_str();
+        names.emplace_back(reinterpret_cast<const char*>(imp.name.bytes), imp.name.len);
+        const char* sym = names.back().c_str();
+        names.push_back(sig);
+        vb::NativeSymbol s;
+        s.linkage = vb::NativeSymbol::Linkage::DYNAMIC;
+        s.moduleName = mod;
+        s.symbol = sym;
+        s.signature = names.back().c_str();
+        s.ptr = reinterpret_cast<void const*>(&late_bound_placeholder);
+        s.importVersion = vb::NativeSymbol::ImportFnVersion::V2;
+        out.push_back(s);
+    }
+    return true;
+}
+
 /* -----------------------------------------------------------------------
  * Minimal no-op logger
  * ----------------------------------------------------------------------- */
@@ -119,13 +231,19 @@ struct NullLogger final : vb::ILogger {
  * function is deliberately not run.
  * A failed write may leave a partial output file behind. */
 int main(int argc, char* argv[]) {
-    if (argc < 3) {
-        fprintf(stderr, "usage: warp_aot <input.wasm> <output.warpbin>\n");
+    bool member = false;
+    int arg = 1;
+    if (arg < argc && strcmp(argv[arg], "--link-set-member") == 0) {
+        member = true;
+        ++arg;
+    }
+    if (argc - arg < 2) {
+        fprintf(stderr, "usage: warp_aot [--link-set-member] <input.wasm> <output.warpbin>\n");
         return 1;
     }
 
-    const char* in_path = argv[1];
-    const char* out_path = argv[2];
+    const char* in_path = argv[arg];
+    const char* out_path = argv[arg + 1];
 
     /* Read WASM input. */
     FILE* fin = fopen(in_path, "rb");
@@ -159,12 +277,33 @@ int main(int argc, char* argv[]) {
     vb::WasmModule mod(UINT64_MAX, logger, false, nullptr, 10U);
 
     vb::Span<uint8_t const> bc(wasm.data(), wasm.size());
+    dylink_module_t module;
+    if (dylink_module_parse(wasm.data(), static_cast<uint32_t>(wasm.size()), &module) != 0) {
+        fprintf(stderr, "warp_aot: %s: malformed module\n", in_path);
+        return 1;
+    }
+    member = member || module.has_dylink;
+    std::vector<vb::NativeSymbol> member_syms;
+    std::vector<std::string> member_names;
+    if (member && !member_symbols(module, member_syms, member_names)) {
+        fprintf(stderr, "warp_aot: %s: a function import WARP cannot express\n", in_path);
+        return 1;
+    }
+    /* A link-set member is compiled only: it is instantiated with its link
+     * set's values, which exist only at load. */
+    vb::WasmModule::CompileResult member_result;
     try {
-        /* runStart=false: do not execute the WASM start function.
-         * The tool only compiles WASM to native code; it does not run it.
-         * Running would fail whenever the target is not the host's
-         * architecture and is not needed for AOT binary extraction. */
-        mod.initFromBytecode(bc, aot_symbols(), /*runStart=*/false);
+        if (member) {
+            mod.setLinkSetMember(true);
+            member_result = mod.compile(
+                bc, vb::Span<vb::NativeSymbol const>(member_syms.data(), member_syms.size()));
+        } else {
+            /* runStart=false: do not execute the WASM start function.
+             * The tool only compiles WASM to native code; it does not run it.
+             * Running would fail whenever the target is not the host's
+             * architecture and is not needed for AOT binary extraction. */
+            mod.initFromBytecode(bc, aot_symbols(), /*runStart=*/false);
+        }
     } catch (std::exception& e) {
         fprintf(stderr, "warp_aot: WARP compilation failed: %s\n", e.what());
         return 1;
@@ -173,7 +312,8 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    vb::Span<uint8_t const> compiled = mod.getCompiledBinary();
+    vb::Span<uint8_t const> compiled =
+        member ? member_result.getModule().span() : mod.getCompiledBinary();
     if (compiled.size() == 0) {
         fprintf(stderr, "warp_aot: getCompiledBinary() returned empty span\n");
         return 1;

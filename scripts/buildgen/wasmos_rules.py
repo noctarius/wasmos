@@ -77,6 +77,18 @@ def _manifest_aot(manifest: Path):
     )
 
 
+def _manifest_needs_libraries(manifest: Path) -> bool:
+    """Whether the manifest's [libraries] table names libraries the module needs:
+    the packer writes them into the module's dylink.0 section after AOT, so the
+    AOT build of such a module is told it is a link-set member
+    (warp_aot --link-set-member; docs/architecture/41-dynamic-libraries.md)."""
+    try:
+        data = tomllib.loads(Path(manifest).read_text())
+    except OSError:
+        return False
+    return bool(data.get("libraries", {}).get("needed"))
+
+
 def _manifest_icons(manifest: Path) -> list[Path]:
     """The icon files the manifest's [app] table and its launchers name,
     resolved against the manifest's directory: the packer reads each into the
@@ -166,6 +178,7 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="
     warp_aot = b.exports.get("warp_aot")
     if aot and warp_aot:
         tools = warp_aot["tools"]
+        member = _manifest_needs_libraries(manifest)
         if aot == "all":
             arches = sorted(tools)
         elif aot == "foreign":
@@ -176,7 +189,12 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="
             warpbin = f"{name}.{arch}.warpbin"
             b.command(
                 [warpbin, f"{warpbin}.abi"],
-                [_run(tools[arch]), image, warpbin],
+                [
+                    _run(tools[arch]),
+                    *(["--link-set-member"] if member else []),
+                    image,
+                    warpbin,
+                ],
                 inputs=[image],
                 implicit=[tools[arch]],
                 description=f"AOT {warpbin}",

@@ -132,9 +132,11 @@ private:
   ///
   /// @brief Read the rest of a `global.get` segment offset expression whose global is an immutable imported i32
   ///
-  /// @return uint32_t The global's bound value
+  /// @param baseGlobalIndex Set to the global's index when its value is bound at instantiation (a link-set member:
+  /// the segment is relative to it and the returned offset is 0), else to UINT32_MAX
+  /// @return uint32_t The global's value, or 0 for a global bound at instantiation
   /// @throws ValidationException If the global is not an immutable imported i32, or the expression does not end
-  uint32_t readImportedConstOffset();
+  uint32_t readImportedConstOffset(uint32_t &baseGlobalIndex);
 
   ///
   /// @brief Find the embedder's GlobalSymbol of a given module and field name
@@ -207,6 +209,11 @@ private:
   /// @brief Serialize the WebAssembly globals section in the output binary
   ///
   void serializeWasmGlobalsBinarySection();
+
+  ///
+  /// @brief Serialize the binding section of a link-set member (LinkSetBinding entries) in the output binary
+  ///
+  void serializeLinkSetBindingSection();
 
   ///
   /// @brief Serialize the dynamically imported functions section in the output binary

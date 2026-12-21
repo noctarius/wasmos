@@ -53,6 +53,12 @@ and backends that this requires are allowed:
   body, and the positions of the canonical signature map and of the
   memory-size record (the cell's address and the link set's maximum), under
   the binary version's WASMOS revision;
+- for a link-set member, every imported global, the imported memory's page
+  count and each global initialised from them bound at instantiation through
+  a binding section of the compiled binary (`LinkSetBinding`), and its data
+  and element segments recorded relative to one bound base, so one compiled
+  binary (JIT or `warp_aot --link-set-member`) serves every load address;
+  the binary records the member flag and both bases (WASMOS revision 4);
 - the basedata padded to a 4 KiB multiple, so each instance's window onto the
   shared memory starts page-aligned, with the binary-module version carrying
   a WASMOS revision in its high half so binaries of another layout are

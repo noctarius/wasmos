@@ -444,12 +444,16 @@ int table_bind(SharedTable& t, std::vector<Member>& set, uint32_t size) {
             if (!m.wasm->getTableElement(i, body, sig)) {
                 continue;
             }
+            uint32_t slot = m.wasm->getTableElementBase() + i;
             uint64_t taken = 0;
-            std::memcpy(&taken, t.entry(i) + LinkSetTable::code, 8);
-            if (i >= size || taken != 0) {
+            if (slot >= size) {
+                return __LINE__;
+            }
+            std::memcpy(&taken, t.entry(slot) + LinkSetTable::code, 8);
+            if (taken != 0) {
                 return __LINE__; /* two modules claim one slot */
             }
-            table_put(t, i, m, body, ids[k][sig]);
+            table_put(t, slot, m, body, ids[k][sig]);
         }
     }
     for (const GotSlot& g : g_got) {
@@ -533,7 +537,7 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set, SharedTable& t
         vb::WasmModule::CompileResult compiled = m.wasm->compile(
             vb::Span<uint8_t const>(m.bytes.data(), m.bytes.size()),
             vb::Span<vb::NativeSymbol const>(m.functions.data(), m.functions.size()),
-            vb::Span<vb::GlobalSymbol const>(m.globals.data(), m.globals.size()),
+            vb::Span<vb::GlobalSymbol const>(),
             false);
         vb::BinaryModule binary;
         binary.init(compiled.getModule().span());
@@ -546,6 +550,8 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set, SharedTable& t
         }
         g_pending = &g_windows.back();
         m.wasm->setSharedLinearMemory(link_set_pages, nullptr);
+        m.wasm->setLinkSetValues(
+            vb::Span<vb::GlobalSymbol const>(m.globals.data(), m.globals.size()));
         m.wasm->initFromCompiledBinary(
             compiled.getModule().span(),
             vb::Span<vb::NativeSymbol const>(m.functions.data(), m.functions.size()),
@@ -577,12 +583,37 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set, SharedTable& t
 
 /* --- Cases ---------------------------------------------------------------- */
 
-/* libb.wlp on its own: an imported memory, immutable imported globals folded
- * into its data-segment offset, and a mutable GOT.mem import bound by value
- * (doc 41, "The Link-Set Profile"). Its data lands at __memory_base, its
- * constructor runs through __wasm_call_ctors, and b_get reads the data through
- * the GOT entry: 40 (b_value) + 1 (constructor) + 1 (bss) = 42. */
-int test_a_library_runs_at_its_memory_base(void) {
+/* Compiles libb.wlp as a link-set member the way warp_aot does: its own
+ * imports bound by name only, no link-set value given, so the binary holds no
+ * load address (doc 41, "WARP: One Instance per Module"). */
+vb::WasmModule::CompileResult compile_libb_unbound(const std::vector<uint8_t>& bytes) {
+    static const vb::NativeSymbol sink = [] {
+        vb::NativeSymbol sym;
+        sym.linkage = vb::NativeSymbol::Linkage::DYNAMIC;
+        sym.moduleName = "env";
+        sym.symbol = "sink";
+        sym.signature = "(i)";
+        sym.ptr = reinterpret_cast<void const*>(&host_sink);
+        sym.importVersion = vb::NativeSymbol::ImportFnVersion::V2;
+        return sym;
+    }();
+    vb::ILogger logger;
+    vb::WasmModule compiler(logger);
+    compiler.setLinkSetMember(true);
+    return compiler.compile(vb::Span<uint8_t const>(bytes.data(), bytes.size()),
+                            vb::Span<vb::NativeSymbol const>(&sink, 1u),
+                            vb::Span<vb::GlobalSymbol const>(),
+                            false);
+}
+
+/* libb.wlp on its own at `memory_base` (an imported memory, immutable imported
+ * globals for its data-segment offset, and a mutable GOT.mem import bound by
+ * value; doc 41, "The Link-Set Profile"), instantiated from `binary` with its
+ * link-set values bound at instantiation. Its data lands at __memory_base,
+ * its constructor runs through __wasm_call_ctors, and b_get reads the data
+ * through the GOT entry: 40 (b_value) + 1 (constructor) + 1 (bss) = 42.
+ * Returns 0 or __LINE__. */
+int run_libb_at(const vb::WasmModule::CompileResult& binary, uint32_t memory_base) {
     std::vector<Member> set(1);
     Member& m = set[0];
     m.bytes = read_fixture("libb.wlp");
@@ -593,9 +624,9 @@ int test_a_library_runs_at_its_memory_base(void) {
     }
     std::vector<dylink_member_t> members(1);
     members[0].module = &m.module;
-    members[0].memory_base = 1024u;
+    members[0].memory_base = memory_base;
     members[0].table_base = 1u;
-    dylink_layout_out_t layout = {2048u, 2u, 2u}; /* slot 1: b_div */
+    dylink_layout_out_t layout = {memory_base + 1024u, 2u, 2u}; /* slot 1: b_div */
     vb::ILogger logger;
     m.wasm.reset(new vb::WasmModule(logger));
     m.wasm->setLinkSetMember(true);
@@ -608,29 +639,48 @@ int test_a_library_runs_at_its_memory_base(void) {
             b_value_addr = static_cast<int32_t>(g.getUInt32());
         }
     }
-    if (b_value_addr < 1024) {
+    if (b_value_addr < static_cast<int32_t>(memory_base)) {
         return __LINE__;
     }
-    vb::WasmModule::CompileResult compiled =
-        m.wasm->compile(vb::Span<uint8_t const>(m.bytes.data(), m.bytes.size()),
-                        vb::Span<vb::NativeSymbol const>(m.functions.data(), m.functions.size()),
-                        vb::Span<vb::GlobalSymbol const>(m.globals.data(), m.globals.size()),
-                        false);
+    m.wasm->setLinkSetValues(vb::Span<vb::GlobalSymbol const>(m.globals.data(), m.globals.size()));
     m.wasm->initFromCompiledBinary(
-        compiled.getModule().span(),
+        binary.getModule().span(),
         vb::Span<vb::NativeSymbol const>(m.functions.data(), m.functions.size()),
-        compiled.getDebugSymbol().span());
+        binary.getDebugSymbol().span());
     m.wasm->start(stack_fence());
     m.wasm->callExportedFunctionWithName<0>(stack_fence(), "__wasm_call_ctors");
     auto result = m.wasm->callExportedFunctionWithName<1>(stack_fence(), "b_get", 1);
     if (result[0].i32 != 42) {
-        std::fprintf(stderr, "b_get(1) = %d\n", result[0].i32);
+        std::fprintf(stderr, "b_get(1) at %u = %d\n", memory_base, result[0].i32);
         return __LINE__;
     }
     int32_t stored = 0;
     std::memcpy(
         &stored, m.wasm->getLinearMemoryRegion(static_cast<uint32_t>(b_value_addr), 4u), 4u);
-    return stored == 40 ? 0 : __LINE__;
+    if (stored != 40) {
+        return __LINE__;
+    }
+    /* b_div's element is at slot __table_base + 0. */
+    uint32_t body = 0;
+    uint32_t sig = 0;
+    if (m.wasm->getTableElementBase() != 1u || !m.wasm->getTableElement(0u, body, sig)) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+int test_a_library_runs_at_its_memory_base(void) {
+    return run_libb_at(compile_libb_unbound(read_fixture("libb.wlp")), 1024u);
+}
+
+/* One compiled binary of a library serves every load address (doc 41, "WARP:
+ * One Instance per Module"; the AOT build of a library): compiled once without
+ * any link-set value, then instantiated at two memory bases, its data, its
+ * GOT entry and its code follow each base. */
+int test_one_compiled_library_serves_two_load_addresses(void) {
+    vb::WasmModule::CompileResult binary = compile_libb_unbound(read_fixture("libb.wlp"));
+    int rc = run_libb_at(binary, 1024u);
+    return rc != 0 ? rc : run_libb_at(binary, 8192u);
 }
 
 /* Three instances over one memory: liba calls into main (a_call_main:
@@ -847,6 +897,7 @@ int main(int argc, char** argv) {
     g_dir = argv[1];
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_library_runs_at_its_memory_base),
+        WASMOS_TEST_CASE(test_one_compiled_library_serves_two_load_addresses),
         WASMOS_TEST_CASE(test_a_link_set_shares_memory_and_calls_across_modules),
         WASMOS_TEST_CASE(test_memory_grown_by_one_instance_is_seen_by_all),
         WASMOS_TEST_CASE(test_memory_size_is_one_cell_for_the_link_set),

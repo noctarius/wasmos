@@ -403,10 +403,11 @@ def _dylink_probe(b):
     # A fixed-layout main module whose manifest names no library: a link set
     # of one module.
     _simple(b, "dylink_alone")
-    # Position-independent main modules that take the C library from libc.wlp
-    # and the service runtime from libsys.wlp.
+    # Position-independent main modules that take the C library from libc.wlp,
+    # the service runtime from libsys.wlp and the toolkit from libui.wlp.
     _simple(b, "libc_pie", pie=True)
     _simple(b, "libsys_pie", pie=True)
+    _simple(b, "libui_pie", pie=True, libs=["-lui"])
 
 
 def _aot_probe(b):

@@ -1071,7 +1071,9 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
 
     /* The layout: a fixed-layout main module keeps its own and takes the
      * libraries inside its library region [1024, __global_base); a
-     * position-independent one is laid out with them inside its memory. */
+     * position-independent one is laid out with them below the main module's
+     * maximum memory, and the link set starts with at least the pages the
+     * layout covers. */
     uint32_t memory_pages = 0;
     dylink_layout_in_t in = {1024u, 0u, 1u, dylink_count_got_func(ls->plan, count)};
     dylink_layout_out_t layout;
@@ -1101,11 +1103,17 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
                 memory_pages = pages > memory_pages ? pages : memory_pages;
             }
             memory_pages = memory_pages ? memory_pages : 1u;
-            in.memory_limit = memory_pages * 65536u;
+            uint32_t max_pages = main.memory_has_max ? main.memory_max_pages : 65536u;
+            in.memory_limit = max_pages >= 65536u ? 0xFFFFFFFFu : max_pages * 65536u;
         }
     }
     if (rc == 0 && (rc = dylink_plan_layout(ls->plan, count, &in, &layout)) != 0) {
         warp_link_log(manifest, 0, "layout", rc);
+    }
+    if (rc == 0 && !dylink_main_is_fixed(ls->plan)) {
+        uint32_t covered =
+            static_cast<uint32_t>((static_cast<uint64_t>(layout.memory_end) + 65535u) / 65536u);
+        memory_pages = covered > memory_pages ? covered : memory_pages;
     }
     if (rc == 0 && (rc = dylink_plan_init_order(ls->plan, count, ls->order)) != 0) {
         warp_link_log(manifest, 0, "initialisation order", rc);

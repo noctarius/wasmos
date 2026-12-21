@@ -220,7 +220,7 @@ VariableStorage ModuleInfo::getStorage(StackElement const &element) const VB_NOE
       }
     } else if ((element.type == StackType::GLOBAL)) {
       ModuleInfo::GlobalDef const &globalDef{getGlobalDefUnchecked(element.data.variableData.location.globalIdx)};
-      assert(globalDef.isMutable && "Immutable globals are not allowed on the stack as global reference, reduce them to constants");
+      assert(globalDef.inLinkData() && "Immutable globals are not allowed on the stack as global reference, reduce them to constants");
       if (globalDef.reg == TReg::NONE) {
         // A mutable imported global is bound by value into a link-data slot of the module's own
         return VariableStorage::linkData(globalDef.type, globalDef.linkDataOffset);

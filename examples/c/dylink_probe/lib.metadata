@@ -4,3 +4,4 @@ version = 1
 name = "libdlprobe"
 kind = "library"
 native = false
+aot = true

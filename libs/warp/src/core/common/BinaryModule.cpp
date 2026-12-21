@@ -61,6 +61,9 @@ void BinaryModule::init(Span<uint8_t const> const &module) {
   sigMapLinkDataOffset_ = readNextValue<uint32_t>(&stepPtr);   // OPBVMET5
   memCellLinkDataOffset_ = readNextValue<uint32_t>(&stepPtr);  // OPBVMET6
   declaredMaxMemoryPages_ = readNextValue<uint32_t>(&stepPtr); // OPBVMET7
+  dataBaseLinkDataOffset_ = readNextValue<uint32_t>(&stepPtr);    // OPBVMET8
+  elementBaseLinkDataOffset_ = readNextValue<uint32_t>(&stepPtr); // OPBVMET9
+  linkSetMember_ = (readNextValue<uint32_t>(&stepPtr) & 1U) != 0U; // OPBVMET10
   // Table Function Entry for C++ section
   uint32_t const numTableFunctionEntries{readNextValue<uint32_t>(&stepPtr)};                   // OBBTE0
   stepPtr = pSubI(stepPtr, numTableFunctionEntries * static_cast<uint32_t>(sizeof(uint32_t))); // Skip table function entries (OBBTE1)
@@ -106,6 +109,11 @@ void BinaryModule::init(Span<uint8_t const> const &module) {
   uint32_t const dynamicallyImportedFunctionsSectionSize{readNextValue<uint32_t>(&stepPtr)}; // OPBVIF11
   dynamicallyImportedFunctionsSectionEnd_ = stepPtr;
   stepPtr = pSubI(stepPtr, dynamicallyImportedFunctionsSectionSize);
+
+  // SECTION: Link-set bindings (Frontend::serializeLinkSetBindingSection)
+  uint32_t const linkSetBindingSectionSize{readNextValue<uint32_t>(&stepPtr)}; // OPBVLB8
+  linkSetBindingSectionEnd_ = stepPtr;
+  stepPtr = pSubI(stepPtr, linkSetBindingSectionSize);
 
   // SECTION: Mutable Native Wasm Globals
   uint32_t const mutableGlobalsSectionSize{readNextValue<uint32_t>(&stepPtr)}; // OPBVNG5;

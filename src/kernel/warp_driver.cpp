@@ -491,7 +491,10 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
          * (process_manager_spawn.c, wasmos_app_call_entry's caller), so a module
          * without its entry export is reported as having trapped. The return is
          * kernel-internal; distinguishing them needs a reason in
-         * wasmos_app_call_entry's result, on both runtimes (wasm_driver.c). */
+         * wasmos_app_call_entry's result, on both runtimes (wasm_driver.c).
+         * The same bare -1 is the failure of wasm_driver_endpoint,
+         * wasm_driver_call_entry, wasm_driver_call and
+         * wasm_driver_call_unlocked in this file. */
         return -1;
     }
 
@@ -718,6 +721,12 @@ struct WarpLinkMember {
     char* names;
     uint32_t names_used;
     uint32_t names_cap;
+    /* Whether the member's AOT binary cannot serve this link set (warp_aot
+     * compiled every import the host-call table names as that host call, and
+     * every other function import as a late-bound import bound at load): an
+     * import the host-call table names binds to another member, or a weak
+     * function import stays unresolved. */
+    bool aot_unusable;
 };
 
 /* One cross-instance call stub (arch_warp_r3_write_call_stub): the export
@@ -827,18 +836,24 @@ const char* warp_link_signature(WarpLinkMember& m, dylink_str_t type) {
     return warp_link_keep(m, sig, n);
 }
 
-/* Logs a link-set load failure: the member (the main module's package name for
- * member 0, else its soname), what failed, and the packed code. */
-void warp_link_log(const wasm_driver_manifest_t* manifest, uint32_t member, const char* what,
-                   int32_t code) {
-    char who[64];
+/* The member's name for the log, into `who`: the main module's package name
+ * for member 0, else its soname; "?" when it does not fit. */
+void warp_link_member_name(const wasm_driver_manifest_t* manifest, uint32_t member, char* who,
+                           uint32_t who_size) {
     const uint8_t* name = member == 0u ? reinterpret_cast<const uint8_t*>(manifest->name)
                                        : manifest->libraries[member - 1u].soname;
     uint32_t len = member == 0u ? (manifest->name ? __builtin_strlen(manifest->name) : 0u)
                                 : manifest->libraries[member - 1u].soname_len;
-    if (!name || str_copy_bytes(who, sizeof(who), name, len) != 0) {
-        str_copy(who, sizeof(who), "?");
+    if (!name || str_copy_bytes(who, who_size, name, len) != 0) {
+        str_copy(who, who_size, "?");
     }
+}
+
+/* Logs a link-set load failure: the member, what failed, and the packed code. */
+void warp_link_log(const wasm_driver_manifest_t* manifest, uint32_t member, const char* what,
+                   int32_t code) {
+    char who[64];
+    warp_link_member_name(manifest, member, who, sizeof(who));
     klog_printf("[warp-driver] link set %s: %s: %s\n",
                 who,
                 what,
@@ -896,7 +911,13 @@ int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, const dylink_layout_out_
             continue;
         }
         if (b.kind == DYLINK_BIND_VALUE && imp.kind == DYLINK_KIND_FUNC) {
-            continue; /* an unresolved weak function */
+            m.aot_unusable = true; /* an unresolved weak function: unlinked, so calling it traps */
+            continue;
+        }
+        if (b.kind == DYLINK_BIND_FUNC &&
+            wasm_driver_import_known(
+                imp.module.bytes, imp.module.len, imp.name.bytes, imp.name.len)) {
+            m.aot_unusable = true; /* a host-call name another member defines */
         }
         const char* module = warp_link_keep(m, imp.module.bytes, imp.module.len);
         const char* name = warp_link_keep(m, imp.name.bytes, imp.name.len);
@@ -1005,6 +1026,49 @@ void warp_link_set_free(WarpLinkSet* ls) {
     delete ls;
 }
 
+/* Why a package's AOT binary is not handed to the runtime
+ * (wasmos_app_aot_select's WASMOS_APP_AOT_* status), nullptr when it is or
+ * the package carries none. */
+const char* warp_aot_skip_reason(uint32_t status) {
+    switch (status) {
+    case WASMOS_APP_AOT_OTHER_ARCH:
+        return "no AOT binary for this architecture";
+    case WASMOS_APP_AOT_UNTRUSTED:
+        return "AOT binary of a package not signed by a trusted key";
+    case WASMOS_APP_AOT_STALE_ABI:
+        return "AOT binary compiled against another host-call table";
+    default:
+        return nullptr;
+    }
+}
+
+/* The basedata length of member AOT binary `bytes` (package storage, any
+ * alignment; BinaryModule reads it in place only when aligned, so through an
+ * aligned copy), or 0 when the binary cannot serve a link set: another WARP
+ * binary layout (BinaryModule::init refuses it) or a binary not compiled as a
+ * link-set member (warp_aot --link-set-member). Runs with the owner's runtime
+ * entered and no WARP checkpoint armed. */
+uint32_t warp_link_aot_basedata(const uint8_t* bytes, uint32_t size) {
+    auto* raw = new uint8_t[size + 16u];
+    auto* copy =
+        reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(raw) + 15u) & ~uintptr_t{15u});
+    __builtin_memcpy(copy, bytes, size);
+    uint32_t basedata = 0;
+    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
+    ckpt->active = 1;
+    if (warp_setjmp(ckpt->jbuf) == 0) {
+        vb::BinaryModule binary;
+        binary.init(vb::Span<uint8_t const>(copy, size));
+        if (binary.isLinkSetMember()) {
+            basedata =
+                Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
+        }
+    }
+    ckpt->active = 0;
+    delete[] raw;
+    return basedata;
+}
+
 /* Compiles and instantiates every member of a link set in load order, each over
  * a linear-memory window onto the link set's one memory (doc 41, "WARP: One
  * Instance per Module"): the main module's block is the memory
@@ -1043,13 +1107,6 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
         if (i > 0) {
             ls->plan[i].soname.bytes = manifest->libraries[i - 1u].soname;
             ls->plan[i].soname.len = manifest->libraries[i - 1u].soname_len;
-            if (manifest->libraries[i - 1u].compiled_bytes) {
-                /* TODO: a library's AOT entry is compiled against its load
-                 * address; until WARP binds immediate imports and data offsets at
-                 * instantiation (doc 41, "WARP: One Instance per Module"), every
-                 * module of a link set is compiled at load. */
-                klog_printf("[warp-driver] link set: library compiled at load, AOT not used\n");
-            }
         }
         dylink_iter_t it;
         dylink_import_t imp;
@@ -1141,6 +1198,33 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
     warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
     for (uint32_t i = 0; i < count; ++i) {
         WarpLinkMember& m = ls->members[i];
+        /* The member's AOT binary, chosen for its own package's trust and this
+         * kernel's architecture and host-call table (wasmos_app_aot_select),
+         * when it serves this link set; else the member is compiled here. */
+        const uint8_t* aot = nullptr;
+        uint32_t aot_size = 0;
+        if (WASMOS_WARP_RUNTIME_LOAD_AOT) {
+            aot = i == 0 ? manifest->compiled_bytes : manifest->libraries[i - 1u].compiled_bytes;
+            aot_size = i == 0 ? manifest->compiled_size : manifest->libraries[i - 1u].compiled_size;
+        }
+        uint32_t aot_status =
+            i == 0 ? manifest->compiled_status : manifest->libraries[i - 1u].compiled_status;
+        const char* why = WASMOS_WARP_RUNTIME_LOAD_AOT ? warp_aot_skip_reason(aot_status) : nullptr;
+        if (why) {
+            char who[64];
+            warp_link_member_name(manifest, i, who, sizeof(who));
+            klog_printf("[warp-driver] link set: %s, compiling %s at load\n", why, who);
+        }
+        uint32_t aot_basedata = 0;
+        if (aot && aot_size > 0u) {
+            char who[64];
+            warp_link_member_name(manifest, i, who, sizeof(who));
+            aot_basedata = m.aot_unusable ? 0u : warp_link_aot_basedata(aot, aot_size);
+            klog_printf(aot_basedata ? "[warp-driver] link set: using AOT binary for %s\n"
+                                     : "[warp-driver] link set: %s compiled at load, its AOT "
+                                       "binary does not serve this link set\n",
+                        who);
+        }
         ckpt->active = 1;
         if (warp_setjmp(ckpt->jbuf)) {
             ckpt->active = 0;
@@ -1169,23 +1253,31 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
         }
         m.mod = new vb::WasmModule(UINT64_MAX, g_logger, false, warp_ctx, 10U);
         m.mod->setLinkSetMember(true);
-        vb::Span<uint8_t const> bc(m.bytes, m.size);
-        vb::WasmModule::CompileResult res =
-            m.mod->compile(bc,
-                           vb::Span<vb::NativeSymbol const>(m.functions, m.function_count),
-                           vb::Span<vb::GlobalSymbol const>(m.globals, m.global_count),
-                           false);
-        vb::BinaryModule binary;
-        binary.init(res.getModule().span());
-        uint32_t bd_len =
-            Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
+        /* The link-set values (memory size, __memory_base, __table_base,
+         * GOT entries, shadow stack) are bound at instantiation, never compiled
+         * in, so the code is the same whether compiled here or ahead of time. */
+        vb::WasmModule::CompileResult res;
+        vb::Span<uint8_t const> code(aot, aot_size);
+        vb::Span<uint8_t const> debug;
+        uint32_t bd_len = aot_basedata;
+        if (bd_len == 0u) {
+            vb::Span<uint8_t const> bc(m.bytes, m.size);
+            res = m.mod->compile(bc,
+                                 vb::Span<vb::NativeSymbol const>(m.functions, m.function_count),
+                                 vb::Span<vb::GlobalSymbol const>(),
+                                 false);
+            vb::BinaryModule binary;
+            binary.init(res.getModule().span());
+            bd_len = Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
+            code = res.getModule().span();
+            debug = res.getDebugSymbol().span();
+        }
         m.mod->setSharedLinearMemory(warp_link_set_pages, ls);
+        m.mod->setLinkSetValues(vb::Span<vb::GlobalSymbol const>(m.globals, m.global_count));
         warp_linmem_reserve_hint_for(pid, manifest->heap_size);
         warp_linmem_link_set_hint(pid, bd_len, i == 0 ? 0 : 1);
         m.mod->initFromCompiledBinary(
-            res.getModule().span(),
-            vb::Span<vb::NativeSymbol const>(m.functions, m.function_count),
-            res.getDebugSymbol().span());
+            code, vb::Span<vb::NativeSymbol const>(m.functions, m.function_count), debug);
         (void)m.mod->getLinearMemoryRegion(0xFFFFu, 1u);
         ckpt->active = 0;
         ls->ready = i + 1u;
@@ -1268,21 +1360,26 @@ int32_t warp_link_table_build(WarpLinkSet* ls, uint64_t user_root) {
 
     /* A fixed-layout main module's own elements are at the slots it was
      * linked with, below table_start; its call_indirect goes through this
-     * table like every member's (WasmModule::setLinkSetMember). */
+     * table like every member's (WasmModule::setLinkSetMember). Every other
+     * member's elements start at its bound __table_base
+     * (WasmModule::getTableElementBase). */
     for (uint32_t i = 0; i < ls->count && rc == 0; ++i) {
         WarpLinkMember& m = ls->members[i];
-        for (uint32_t slot = 0; slot < m.mod->getTableSize(); ++slot) {
+        uint32_t base = m.mod->getTableElementBase();
+        for (uint32_t element = 0; element < m.mod->getTableSize(); ++element) {
             uint32_t body = 0;
             uint32_t sig = 0;
-            if (!m.mod->getTableElement(slot, body, sig)) {
+            if (!m.mod->getTableElement(element, body, sig)) {
                 continue;
             }
+            uint32_t slot = base + element;
             uint64_t taken = 0;
             if (slot < ls->table_size) {
                 __builtin_memcpy(
                     &taken, entries + static_cast<uint64_t>(slot) * WARP_R3_TABLE_ENTRY_BYTES, 8);
             }
-            if (slot >= ls->table_size || taken != 0u || sig >= m.module.type_count) {
+            if (slot < element || slot >= ls->table_size || taken != 0u ||
+                sig >= m.module.type_count) {
                 rc = WASMOS_ERR_DL_LAYOUT;
                 break;
             }
@@ -1517,10 +1614,6 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
  * 0, or a packed code with nothing of the link set left. */
 static int wasm_driver_start_link_set(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                                       uint32_t owner_context_id, void* warp_ctx, uint32_t prev) {
-    if (WASMOS_WARP_RUNTIME_LOAD_AOT && manifest->compiled_bytes != nullptr) {
-        klog_printf("[warp-driver] link set: %s compiled at load, AOT not used\n",
-                    manifest->name ? manifest->name : "?");
-    }
     int32_t rc = 0;
     WarpLinkSet* ls = warp_link_set_load(manifest, driver->owner_pid, warp_ctx, &rc);
     if (!ls) {
@@ -1645,14 +1738,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
      * load instead (wasmos_app_aot_select). The name ends the line: console
      * output is test input, and a utility's own errors start with "<name>:". */
     if (WASMOS_WARP_RUNTIME_LOAD_AOT) {
-        const char* why = nullptr;
-        if (manifest->compiled_status == WASMOS_APP_AOT_OTHER_ARCH) {
-            why = "no AOT binary for this architecture";
-        } else if (manifest->compiled_status == WASMOS_APP_AOT_UNTRUSTED) {
-            why = "AOT binary of a package not signed by a trusted key";
-        } else if (manifest->compiled_status == WASMOS_APP_AOT_STALE_ABI) {
-            why = "AOT binary compiled against another host-call table";
-        }
+        const char* why = warp_aot_skip_reason(manifest->compiled_status);
         if (why) {
             klog_printf("[warp-driver] %s, compiling %s at load\n",
                         why,

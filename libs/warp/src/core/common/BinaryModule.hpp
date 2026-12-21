@@ -35,8 +35,9 @@ public:
   /// @brief Current version of the binary module: upstream version 3 in the low half; the high half is the WASMOS
   /// revision (1: page-aligned basedata and mutable imported globals in the globals section; 2: the canonical signature
   /// map of an imported table and the body offset of every exported function; 3: the memory-size record of a link-set
-  /// member), so a binary compiled before a revision is refused rather than run with another layout
-  static constexpr uint32_t versionNumber{(3U << 16U) | 3U};
+  /// member; 4: the link-set binding section, the link-set member flag and the segment bases), so a binary compiled
+  /// before a revision is refused rather than run with another layout
+  static constexpr uint32_t versionNumber{(4U << 16U) | 3U};
 
   /// @brief Default constructor
   BinaryModule() VB_NOEXCEPT = default;
@@ -106,6 +107,24 @@ public:
   /// @brief The most wasm pages memory.grow reaches by the module's own declaration (65536 without a maximum)
   inline uint32_t getDeclaredMaxMemoryPages() const VB_NOEXCEPT {
     return declaredMaxMemoryPages_;
+  }
+  /// @brief Link-data offset of the bound global (__memory_base) every data segment is relative to, UINT32_MAX for
+  /// absolute segments
+  inline uint32_t getDataBaseLinkDataOffset() const VB_NOEXCEPT {
+    return dataBaseLinkDataOffset_;
+  }
+  /// @brief Link-data offset of the bound global (__table_base) every element segment is relative to, UINT32_MAX for
+  /// absolute segments
+  inline uint32_t getElementBaseLinkDataOffset() const VB_NOEXCEPT {
+    return elementBaseLinkDataOffset_;
+  }
+  /// @brief Whether the binary was compiled as a member of a dylink.0 link set (Compiler::isLinkSetMember)
+  inline bool isLinkSetMember() const VB_NOEXCEPT {
+    return linkSetMember_;
+  }
+  /// @brief End address of the link-set binding section (OPBVLB8 excluded)
+  inline uint8_t const *getLinkSetBindingSectionEnd() const VB_NOEXCEPT {
+    return linkSetBindingSectionEnd_;
   }
 
   ///@see tableStart_
@@ -217,6 +236,10 @@ private:
   uint32_t sigMapCount_;                                  ///< Entries of the canonical signature map (OPBVMET4)
   uint32_t memCellLinkDataOffset_;                        ///< Link-data offset of the memory-size record (OPBVMET6)
   uint32_t declaredMaxMemoryPages_;                       ///< Declared maximum memory size in wasm pages (OPBVMET7)
+  uint32_t dataBaseLinkDataOffset_;                       ///< Link-data offset of the data segments' base (OPBVMET8)
+  uint32_t elementBaseLinkDataOffset_;                    ///< Link-data offset of the element segments' base (OPBVMET9)
+  bool linkSetMember_;                                    ///< Compiled as a link-set member (OPBVMET10)
+  uint8_t const *linkSetBindingSectionEnd_;               ///< End address of the link-set binding section
   uint8_t const *linkStatusStart_;                        ///< Start address of Link Status of Imported Functions
   uint8_t const *exportedFunctionsEnd_;                   ///< End address of exported functions section exclude the size field
   uint8_t const *exportedGlobalsEnd_;                     ///< End address of exported globals section exclude the size field

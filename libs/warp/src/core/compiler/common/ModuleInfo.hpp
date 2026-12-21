@@ -294,6 +294,18 @@ public:
   uint32_t memCellLinkDataOffset = UINT32_MAX; ///< For a link-set member with a memory: link-data offset of its
                                                ///< LinkSetMemory record; UINT32_MAX otherwise
 
+  /// @brief A link-set member's segments placed at an imported global (`global.get __memory_base` /
+  /// `__table_base`): every data (element) segment of such a module is at an offset relative to that one global,
+  /// whose bound value the runtime (the embedder) adds at instantiation. UINT32_MAX when the segments are absolute.
+  uint32_t dataBaseGlobalIndex = UINT32_MAX;
+  uint32_t elementBaseGlobalIndex = UINT32_MAX; ///< @see dataBaseGlobalIndex
+  bool hasAbsoluteDataSegment = false;          ///< Whether a data segment has an i32.const offset
+  bool hasAbsoluteElementSegment = false;       ///< Whether an element segment has an i32.const offset
+  char const *memoryImportModuleName = nullptr; ///< For a link-set member importing its memory: the import's module name
+  uint32_t memoryImportModuleNameLength = 0U;   ///< Length of memoryImportModuleName
+  char const *memoryImportFieldName = nullptr;  ///< For a link-set member importing its memory: the import's field name
+  uint32_t memoryImportFieldNameLength = 0U;    ///< Length of memoryImportFieldName
+
   /// @brief Whether call_indirect goes through the link set's shared table instead of the module's own table
   inline bool usesLinkSetTable() const VB_NOEXCEPT {
     return hasTable && (tableIsImported || linkSetMember);
@@ -321,7 +333,19 @@ public:
     ConstUnion initialValue = {}; ///< Initial value of this global variable
     bool isMutable = false;       ///< Whether this global variable is mutable or constant
     bool isImported = false;      ///< Whether this global variable is imported
-    MachineType type = {};        ///< Type (I32, I64, F32 or F64) of this global variable
+    bool isBound = false; ///< Whether the embedder binds the value at instantiation (a link-set member's imported global, or
+                          ///< one initialised from it): the global lives in link data even when immutable
+    MachineType type = {}; ///< Type (I32, I64, F32 or F64) of this global variable
+    char const *importModuleName = nullptr; ///< For a bound imported global: its module name (in the bytecode)
+    uint32_t importModuleNameLength = 0U;   ///< Length of importModuleName
+    char const *importFieldName = nullptr;  ///< For a bound imported global: its field name (in the bytecode)
+    uint32_t importFieldNameLength = 0U;    ///< Length of importFieldName
+    uint32_t boundSourceIndex = UINT32_MAX; ///< For a bound defined global: the index of the imported global it copies
+
+    /// @brief Whether the global is stored in link data rather than folded into code as a constant
+    inline bool inLinkData() const VB_NOEXCEPT {
+      return isMutable || isBound;
+    }
   };
   uint32_t numNonImportedGlobals = 0U;       ///< Number of non-imported global variables in this WebAssembly module
   uint32_t numImportedGlobals = 0U;          ///< Number of imported global variables in this WebAssembly module

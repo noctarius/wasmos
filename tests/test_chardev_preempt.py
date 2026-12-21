@@ -41,7 +41,7 @@ class ChardevPreemptTest(unittest.TestCase):
             )
 
     def test_exec_chardev_preempt(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect(
             "chardev_preempt",
             [

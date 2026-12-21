@@ -55,14 +55,14 @@ class XferBorrowTest(unittest.TestCase):
         """Start a peer and an owner for it; return the mark before both."""
         assert self.session is not None
         mark = self.session.mark()
-        self.session.send("spawn /boot/apps/xfer_borrow peer")
+        self.session.send("spawn /boot/examples/xfer_borrow peer")
         if not self.session.expect_from(mark, _PEER_EP, timeout_s=60):
             self.fail(
                 "the peer never printed its endpoint.\n--- tail ---\n"
                 f"{self.session.tail()}\n"
             )
         ep = _PEER_EP.search(self.session.buf[mark:]).group(1).decode()
-        self.session.send(f"spawn /boot/apps/xfer_borrow owner {ep}{owner_args}")
+        self.session.send(f"spawn /boot/examples/xfer_borrow owner {ep}{owner_args}")
         return mark
 
     def _expect(self, mark, needle, why):

@@ -3,7 +3,7 @@
 
 echo "Starting system services..."
 
-spawn /boot/apps/chardevc.wap
+spawn /boot/examples/chardevc.wap
 
 # Long-running services are handed to the supervisor, which spawns them, watches
 # them and restarts them by their policy:
@@ -62,7 +62,7 @@ wait-svc gfx
 # Where the workbench's Applications menu finds installed apps: the packages
 # with launchers in their app manifest, in these directories, in order
 # (docs/architecture/24-environment-scopes-and-inheritance.md).
-export APP_PATH=/boot/apps:/boot/system/utils
+export APP_PATH=/boot/apps:/boot/examples:/boot/system/utils
 
 # appreg, the app registry: the apps of APP_PATH and /user/apps, each with the
 # trust the process manager gives its package. Started after the keyring has

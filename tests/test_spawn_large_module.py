@@ -50,7 +50,7 @@ class SpawnLargeModuleTest(unittest.TestCase):
             cls.session.close()
 
     def test_a_package_larger_than_a_transfer_buffer_runs(self) -> None:
-        start = self.session.send_command("spawn /boot/apps/bigprobe", timeout_s=60)
+        start = self.session.send_command("spawn /boot/examples/bigprobe", timeout_s=60)
         self.assertTrue(
             self.session.expect_from(start, PROBE_OK, timeout_s=60),
             f"the large package did not run\n--- tail ---\n{self.session.tail()}",

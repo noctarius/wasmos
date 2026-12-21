@@ -50,7 +50,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
-PROBE = "/boot/apps/sysfs_probe.wap"
+PROBE = "/boot/examples/sysfs_probe.wap"
 UNIT = "sysfs-probe"
 SYSFS_UNIT = "fs_sysfs@/sys"
 # A unit's directory under /sys/units: its name with '/' written %2F.
@@ -68,7 +68,7 @@ VIRTIO_VENDOR = b"0x1af4"
 
 
 @requires_package(
-    "system/drivers/fs_sysfs.wap", "apps/sysfs_probe.wap", "apps/dev_probe.wap"
+    "system/drivers/fs_sysfs.wap", "examples/sysfs_probe.wap", "examples/dev_probe.wap"
 )
 class SysfsTest(unittest.TestCase):
     @classmethod

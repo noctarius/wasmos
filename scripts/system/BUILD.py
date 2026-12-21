@@ -633,6 +633,7 @@ def esp(b, initfs_img):
         optional.append((ca_dest, system / "net/certificates/ca-certs.pem"))
     dirs = [
         "apps",
+        "examples",
         "system/services",
         "system/drivers",
         "system/devices",

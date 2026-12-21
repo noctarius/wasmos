@@ -88,7 +88,7 @@ class NetStackDriverRestartE2ETest(unittest.TestCase):
         stack_pid = self._pid_of("net-stack")
         self.assertTrue(stack_pid, "ps lists net-stack")
 
-        session.send("spawn /boot/apps/net_tcp_server")
+        session.send("spawn /boot/examples/net_tcp_server")
         self.assertTrue(
             session.expect(b"[net-tcp-srv] listening", timeout_s=60),
             "server did not reach the listening state",

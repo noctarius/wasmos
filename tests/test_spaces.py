@@ -2,7 +2,7 @@
 fullscreen as a space of its own
 (docs/architecture/20-graphics-framebuffer-and-compositor.md, "Spaces").
 
-/boot/apps/spaces (examples/c/spaces) creates a space and opens window B on it
+/boot/examples/spaces (examples/c/spaces) creates a space and opens window B on it
 over window A, which stays on the first. The pointer clicks their common spot
 three times, with Ctrl+Left and Ctrl+Right between: B hears the first and the
 last, A the middle one, so only the active space's windows are hit. With B's
@@ -18,7 +18,7 @@ centred instead of restored). B's maximize button fills the area below the
 strip, not the display (the root cause of #374). Removing B's space moves B to
 the nearest plain space before it.
 
-Without system.control, /boot/apps/spaces_unprivileged has the space requests
+Without system.control, /boot/examples/spaces_unprivileged has the space requests
 and the shell's window flags refused GFX.PERMISSION.
 """
 
@@ -73,8 +73,8 @@ CHROME_H = 24 + 1
 @requires_package("system/drivers/virtio_input.wap", on=("aarch64",))
 @requires_package(
     "system/services/workbench.wap",
-    "apps/spaces.wap",
-    "apps/spaces_unprivileged.wap",
+    "examples/spaces.wap",
+    "examples/spaces_unprivileged.wap",
 )
 class SpacesTest(unittest.TestCase):
     session = None
@@ -159,7 +159,7 @@ class SpacesTest(unittest.TestCase):
 
     def test_a_spaces_and_fullscreen(self):
         width, height = self.display()
-        start = self.session.send_command("spawn /boot/apps/spaces", timeout_s=60)
+        start = self.session.send_command("spawn /boot/examples/spaces", timeout_s=60)
         self.expect(start, INFO, "SPACE_INFO was not answered")
         _, count0 = self.found(start, INFO)
         self.expect(start, b"[test] spaces created", "SPACE_CREATE failed")
@@ -275,7 +275,7 @@ class SpacesTest(unittest.TestCase):
 
     def test_b_shell_requests_need_system_control(self):
         start = self.session.send_command(
-            "spawn /boot/apps/spaces_unprivileged refused", timeout_s=60
+            "spawn /boot/examples/spaces_unprivileged refused", timeout_s=60
         )
         self.expect(
             start,

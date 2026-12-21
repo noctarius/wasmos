@@ -54,7 +54,7 @@ class UnknownHostcallTest(unittest.TestCase):
     # the spawner saw only a process that died with a bare -1.
     def test_a_package_importing_an_unknown_hostcall_is_refused(self) -> None:
         assert self.session is not None
-        start = self.session.send_command("spawn /boot/apps/badimprt", timeout_s=30)
+        start = self.session.send_command("spawn /boot/examples/badimprt", timeout_s=30)
         self.assertTrue(
             self.session.expect_from(start, CLI_REASON, timeout_s=30),
             "the spawner was not told the package imports an unknown host call"
@@ -96,7 +96,9 @@ class UnknownHostcallTest(unittest.TestCase):
     def test_a_builtin_warp_provides_is_admitted_on_warp_only(self) -> None:
         assert self.session is not None
         if build_config_enabled("WASMOS_WASM_RUNTIME_WARP"):
-            start = self.session.send_command("spawn /boot/apps/bltinok", timeout_s=30)
+            start = self.session.send_command(
+                "spawn /boot/examples/bltinok", timeout_s=30
+            )
             self.assertTrue(
                 self.session.expect_from(
                     start, b"[test] builtin-ok linked=", timeout_s=30
@@ -106,13 +108,13 @@ class UnknownHostcallTest(unittest.TestCase):
             )
         else:
             self._assert_refused(
-                "/boot/apps/bltinok", "builtin.isFunctionLinked", "builtin-ok"
+                "/boot/examples/bltinok", "builtin.isFunctionLinked", "builtin-ok"
             )
 
     def test_a_builtin_no_runtime_provides_is_refused(self) -> None:
         assert self.session is not None
         self._assert_refused(
-            "/boot/apps/bltinbad", "builtin.no_such_builtin", "builtin-bad"
+            "/boot/examples/bltinbad", "builtin.no_such_builtin", "builtin-bad"
         )
         self.assertNotIn(b"[test] builtin-bad started", bytes(self.session.buf))
 

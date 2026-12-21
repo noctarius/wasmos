@@ -509,7 +509,7 @@ def switched_off_packages(build_dir: str = "out/default") -> set:
 
 # Where the CLI looks up a bare command name: its default PATH
 # (src/services/cli/cli.c).
-COMMAND_DIRS = ("apps", "system/services", "system/drivers", "system/utils")
+COMMAND_DIRS = ("apps", "examples", "system/services", "system/drivers", "system/utils")
 
 
 def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:

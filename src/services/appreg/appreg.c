@@ -57,7 +57,7 @@
 #include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 
-#define APPREG_DEFAULT_PATH "/boot/apps:/boot/system/utils"
+#define APPREG_DEFAULT_PATH "/boot/apps:/boot/examples:/boot/system/utils"
 #define APPREG_USER_APPS "/user/apps"
 #define APPREG_USER_MOUNT "/user"
 /* How long a parked loop waits while a pass runs, to drive the scan's timers. */

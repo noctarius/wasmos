@@ -21,7 +21,7 @@ from qemu_test_framework import (
     requires_arch,
 )
 
-PROBE = "/boot/apps/sv_probe.wap"
+PROBE = "/boot/examples/sv_probe.wap"
 # The supervised clock driver's unit: device-manager names it after the package
 # and the device's window (the CMOS ports on x86_64, the PL031's MMIO on aarch64).
 RTC_UNIT = {"x86_64": "rtc@acpi:0070", "aarch64": "pl031@acpi:9010000"}

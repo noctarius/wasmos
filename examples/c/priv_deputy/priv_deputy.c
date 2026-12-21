@@ -24,7 +24,7 @@
 
 #define PRIV_DEPUTY_WAIT_POLLS 2000
 
-static const char k_path[] = "/boot/apps/priv_probe.wap";
+static const char k_path[] = "/boot/examples/priv_probe.wap";
 static wasmos_sys_event_loop_t g_loop;
 static volatile int g_answered;
 

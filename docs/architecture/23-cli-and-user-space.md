@@ -124,7 +124,7 @@ update walk the list linearly.
 
 | Name   | Value                                                                      | Exported |
 |--------|----------------------------------------------------------------------------|----------|
-| `PATH` | `/boot/apps:/boot/system/services:/boot/system/drivers:/boot/system/utils` | yes      |
+| `PATH` | `/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:/boot/system/utils` | yes      |
 | `?`    | `0`                                                                        | no       |
 
 #### Variable Commands

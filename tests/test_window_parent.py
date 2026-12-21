@@ -1,6 +1,6 @@
 """GFX_IPC_SET_WINDOW_PARENT: a window transient for another.
 
-/boot/apps/window_parent (examples/zig/window_parent) opens two windows of its
+/boot/examples/window_parent (examples/zig/window_parent) opens two windows of its
 own and makes the second transient for the first, the shape a dialog of one
 process takes over another's window (the file chooser over the app that asked
 for it; docs/architecture/20-graphics-framebuffer-and-compositor.md). Each
@@ -39,7 +39,7 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
-@requires_package("apps/window_parent.wap")
+@requires_package("examples/window_parent.wap")
 class WindowParentTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -60,7 +60,7 @@ class WindowParentTest(unittest.TestCase):
 
     def test_a_transient_window_stays_with_its_parent(self):
         start = self.session.send_command(
-            "spawn /boot/apps/window_parent", timeout_s=60
+            "spawn /boot/examples/window_parent", timeout_s=60
         )
         for needle in (
             b"[test] window parent self refused",

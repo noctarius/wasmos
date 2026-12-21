@@ -1,6 +1,6 @@
 """GFX_WINDOW_FLAG_SYSTEM_MODAL: one window over a frozen, blurred screen.
 
-/boot/apps/system_modal (examples/zig/system_modal, holding system.control)
+/boot/examples/system_modal (examples/zig/system_modal, holding system.control)
 opens window A and focuses it, then window M, and makes M system-modal:
 
   takes focus    M itself gets the focus the moment it becomes modal, though
@@ -20,7 +20,7 @@ While `system_modal pair` keeps a modal window up, the process it starts
 modal window is in charge of every process, not only the one that raised it.
 The holder then ends with its window up, and the modal state is lifted.
 
-/boot/apps/system_modal_unprivileged (the same source, no system.control)
+/boot/examples/system_modal_unprivileged (the same source, no system.control)
 opens a window -- which it can focus, so nothing was left modal -- and asking
 for the flag is refused GFX.PERMISSION: the flag takes every input and blanks
 the screen, which only the system may do (the workbench's launch confirmation,
@@ -47,7 +47,7 @@ from qemu_test_framework import (
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
-@requires_package("apps/system_modal.wap", "apps/system_modal_unprivileged.wap")
+@requires_package("examples/system_modal.wap", "examples/system_modal_unprivileged.wap")
 class SystemModalTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -79,7 +79,9 @@ class SystemModalTest(unittest.TestCase):
                 )
 
     def test_a_modal_window_holds_the_screen_until_it_goes(self):
-        start = self.session.send_command("spawn /boot/apps/system_modal", timeout_s=60)
+        start = self.session.send_command(
+            "spawn /boot/examples/system_modal", timeout_s=60
+        )
         self.expect_all(
             start,
             (
@@ -105,7 +107,7 @@ class SystemModalTest(unittest.TestCase):
         # Another process, while a modal window of someone else's is up: the
         # holder starts it and waits for it, then ends with its window up.
         start = self.session.send_command(
-            "spawn /boot/apps/system_modal pair", timeout_s=60
+            "spawn /boot/examples/system_modal pair", timeout_s=60
         )
         self.expect_all(
             start,
@@ -123,7 +125,7 @@ class SystemModalTest(unittest.TestCase):
             )
 
         start = self.session.send_command(
-            "spawn /boot/apps/system_modal_unprivileged refused", timeout_s=60
+            "spawn /boot/examples/system_modal_unprivileged refused", timeout_s=60
         )
         self.expect_all(
             start,

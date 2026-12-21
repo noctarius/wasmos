@@ -79,7 +79,7 @@ returns the local value first.
 `cli_env_init_defaults()` runs at CLI startup:
 
 ```c
-cli_env_set("PATH", "/boot/apps:/boot/system/services:"
+cli_env_set("PATH", "/boot/apps:/boot/examples:/boot/system/services:"
                     "/boot/system/drivers:/boot/system/utils", 1);
 cli_env_set("?", "0", 0);
 ```
@@ -374,7 +374,7 @@ The live `sysinit.rc`:
 
 echo "Starting system services..."
 
-spawn /boot/apps/chardevc.wap
+spawn /boot/examples/chardevc.wap
 
 start /boot/system/services/vt.wap
 

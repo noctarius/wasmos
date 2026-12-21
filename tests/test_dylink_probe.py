@@ -1,7 +1,7 @@
 """A program that loads a library at spawn (docs/architecture/41-dynamic-libraries.md).
 
 examples/c/dylink_probe is a fixed-layout main module (`dylink_probe.wap`, in
-/boot/apps) whose NEEDED list names `libdlprobe.wlp`, staged in
+/boot/examples) whose NEEDED list names `libdlprobe.wlp`, staged in
 /boot/system/lib. The process manager reads the library before the child
 exists ("Loading at Spawn"); under WARP the two modules run as one instance
 each over one linear memory ("WARP: One Instance per Module"). The library's
@@ -100,19 +100,19 @@ class _DylinkSession(unittest.TestCase):
 )
 class DylinkProbeWarpTest(_DylinkSession):
     def test_a_program_runs_with_the_library_it_needs(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE])
 
     def test_function_pointers_cross_the_instances(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE])
 
     def test_memory_size_is_the_link_sets(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_probe", [MEMORY_LINE])
 
     def test_a_program_that_needs_no_library_runs_as_a_link_set_of_one(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_alone", [ALONE_LINE])
 
     def test_a_program_takes_the_c_library_from_libc_wlp(self):
@@ -132,7 +132,7 @@ class DylinkProbeWarpTest(_DylinkSession):
         # library, the call stubs) and tears it down at exit; a teardown that
         # left a mapping or freed a frame still in use faults a later run.
         # Frames a teardown keeps are not measured here.
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         for _ in range(30):
             self._cmd_expect("dylink_probe", [PROBE_LINE])
 
@@ -142,7 +142,7 @@ def _system_library_unreadable(esp: str) -> None:
     # directory of its name takes its place in system/lib (directory 1): STAT
     # finds an entry there that is no package, which is not an absent library.
     lib = os.path.join(esp, "system", "lib", "libdlprobe.wlp")
-    shutil.move(lib, os.path.join(esp, "apps", "libdlprobe.wlp"))
+    shutil.move(lib, os.path.join(esp, "examples", "libdlprobe.wlp"))
     os.mkdir(lib)
 
 
@@ -158,7 +158,7 @@ class DylinkProbeSearchTest(_DylinkSession):
     esp_prepare = staticmethod(_system_library_unreadable)
 
     def test_an_unreadable_system_library_is_not_replaced_by_a_later_one(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_probe", [])
         self.assertNotIn(PROBE_LINE.decode(), self.session.tail())
         log = self.session.syslog_tail(1 << 20)
@@ -176,7 +176,7 @@ class DylinkProbeSearchTest(_DylinkSession):
 )
 class DylinkProbeWasm3Test(_DylinkSession):
     def test_wasm3_refuses_a_program_that_needs_a_library(self):
-        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_probe", [])
         log = self.session.syslog_tail(1 << 20)
         self.assertIn(

@@ -58,9 +58,9 @@ PKG = "/boot/system/utils/pkg"
     "system/services/appreg.wap",
     "system/utils/pkg.wap",
     "system/utils/player.wap",
-    "apps/launch_probe.wap",
-    "apps/reg_unsigned.wap",
-    "apps/reg_altered.wap",
+    "examples/launch_probe.wap",
+    "examples/reg_unsigned.wap",
+    "examples/reg_altered.wap",
 )
 class AppRegistryTest(unittest.TestCase):
     @classmethod
@@ -132,7 +132,7 @@ class AppRegistryTest(unittest.TestCase):
 
     def test_each_package_is_listed_with_its_trust(self):
         entries = self.listing()
-        probe = entries.get("/boot/apps/launch_probe.wap")
+        probe = entries.get("/boot/examples/launch_probe.wap")
         self.assertEqual(
             probe, [("publisher", "Tests", "Launch Probe", ("icon",))], entries
         )
@@ -149,7 +149,7 @@ class AppRegistryTest(unittest.TestCase):
     def test_an_unverified_package_never_takes_a_verified_app_s_name(self):
         entries = self.listing()
         self.assertEqual(
-            entries.get("/boot/apps/reg_unsigned.wap"),
+            entries.get("/boot/examples/reg_unsigned.wap"),
             [("unsigned", "Tests", "reg_unsigned", ("renamed", "withheld"))],
             "renamed, and without an icon",
         )
@@ -171,7 +171,7 @@ class AppRegistryTest(unittest.TestCase):
                     "viewer",
                     "unsigned",
                     "reg_unsigned",
-                    "/boot/apps/reg_unsigned.wap",
+                    "/boot/examples/reg_unsigned.wap",
                     ("renamed",),
                 ),
             ],
@@ -183,7 +183,7 @@ class AppRegistryTest(unittest.TestCase):
                     "editor",
                     "publisher",
                     "Launch Probe",
-                    "/boot/apps/launch_probe.wap",
+                    "/boot/examples/launch_probe.wap",
                     (),
                 )
             ],
@@ -203,24 +203,24 @@ class AppRegistryTest(unittest.TestCase):
     def test_a_described_package_is_verified_and_named(self):
         # Before test_a_refresh_sees_a_trust_change, which allows reg_altered.
         self.assertEqual(
-            self.describe("/boot/apps/launch_probe.wap"),
+            self.describe("/boot/examples/launch_probe.wap"),
             ("publisher", "Launch Probe", ("icon",)),
         )
         self.assertEqual(
-            self.describe("/boot/apps/reg_unsigned.wap"),
+            self.describe("/boot/examples/reg_unsigned.wap"),
             ("unsigned", "reg_unsigned", ("renamed", "withheld")),
             "the naming rule holds for a described package",
         )
         self.assertEqual(
-            self.describe("/boot/apps/reg_altered.wap"),
+            self.describe("/boot/examples/reg_altered.wap"),
             ("invalid", "Registry Altered", ("withheld",)),
         )
         # Packages without launchers, which the listing does not hold.
         entries = self.listing()
-        for path in ("/boot/apps/hello_c.wap", "/boot/apps/aotunsig.wap"):
+        for path in ("/boot/apps/hello_c.wap", "/boot/examples/aotunsig.wap"):
             self.assertNotIn(path, entries)
         self.assertEqual(self.describe("/boot/apps/hello_c.wap")[0], "publisher")
-        self.assertEqual(self.describe("/boot/apps/aotunsig.wap")[0], "unsigned")
+        self.assertEqual(self.describe("/boot/examples/aotunsig.wap")[0], "unsigned")
 
     def test_a_describe_refuses_what_is_not_a_package(self):
         for path in ("/boot/system/sysinit.rc", "/boot/apps/no_such_package.wap"):
@@ -230,20 +230,20 @@ class AppRegistryTest(unittest.TestCase):
     def test_a_refresh_sees_a_trust_change(self):
         entries = self.listing()
         self.assertEqual(
-            entries.get("/boot/apps/reg_altered.wap"),
+            entries.get("/boot/examples/reg_altered.wap"),
             [("invalid", "Tests", "Registry Altered", ("withheld",))],
             "a verified app's icon, under a name of its own",
         )
         unchanged = self.refresh()
         self.assertEqual(self.refresh(), unchanged, "a pass that changed nothing")
         start = self.session.send_command(
-            "trust allow /boot/apps/reg_altered.wap", timeout_s=30
+            "trust allow /boot/examples/reg_altered.wap", timeout_s=30
         )
         if not self.session.expect_from(start, b"may now start", timeout_s=30):
             self.fail(f"trust allow failed\n--- tail ---\n{self.session.tail()}")
         self.assertEqual(self.refresh(), unchanged + 1, "the change was not seen")
         self.assertEqual(
-            self.listing().get("/boot/apps/reg_altered.wap"),
+            self.listing().get("/boot/examples/reg_altered.wap"),
             [("allowed", "Tests", "Registry Altered", ("withheld",))],
         )
 
@@ -255,7 +255,7 @@ class AppRegistryTest(unittest.TestCase):
         if not self.session.expect_from(start, watching, timeout_s=60):
             self.fail(f"`pkg watch` did not start\n--- tail ---\n{self.session.tail()}")
         before = int(watching.search(bytes(self.session.buf)[start:]).group(1))
-        out = self.run_pkg("install /boot/apps/launch_probe.wap")
+        out = self.run_pkg("install /boot/examples/launch_probe.wap")
         self.assertIn(b"installed /user/apps/launch_probe.wap", out, out)
         if not self.session.expect_from(start, changed, timeout_s=60):
             self.fail(f"the watcher was not told\n--- tail ---\n{self.session.tail()}")

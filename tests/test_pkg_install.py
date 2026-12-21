@@ -48,10 +48,10 @@ REMOVED = re.compile(rb"removed (/\S+) \(generation (\d+)\)")
 @requires_package(
     "system/services/appreg.wap",
     "system/utils/pkg.wap",
-    "apps/pkg_noinstall.wap",
-    "apps/launch_probe.wap",
-    "apps/reg_unsigned.wap",
-    "apps/reg_altered.wap",
+    "examples/pkg_noinstall.wap",
+    "examples/launch_probe.wap",
+    "examples/reg_unsigned.wap",
+    "examples/reg_altered.wap",
 )
 class PkgInstallTest(unittest.TestCase):
     session = None
@@ -118,7 +118,7 @@ class PkgInstallTest(unittest.TestCase):
         return m
 
     def test_1_an_unsigned_package_installs_under_its_file_name(self):
-        m = self.install("/boot/apps/reg_unsigned.wap")
+        m = self.install("/boot/examples/reg_unsigned.wap")
         self.assertEqual(m.group(1), b"/user/apps/reg_unsigned.wap")
         self.assertEqual(m.group(2), b"unsigned")
         entries = self.listing()
@@ -130,7 +130,7 @@ class PkgInstallTest(unittest.TestCase):
         )
 
     def test_2_a_signed_package_keeps_its_trust(self):
-        m = self.install("/boot/apps/launch_probe.wap")
+        m = self.install("/boot/examples/launch_probe.wap")
         self.assertEqual(m.group(2), b"publisher")
         entries = self.listing()
         self.assertEqual(
@@ -140,7 +140,7 @@ class PkgInstallTest(unittest.TestCase):
         )
 
     def test_3_an_altered_package_is_not_installed(self):
-        out = self.command("pkg install /boot/apps/reg_altered.wap")
+        out = self.command("pkg install /boot/examples/reg_altered.wap")
         self.assertIn(b"install failed", out, out)
         self.assertIn(b"ALTERED", out, out)
         self.assertNotIn("/user/apps/reg_altered.wap", self.listing())
@@ -150,7 +150,7 @@ class PkgInstallTest(unittest.TestCase):
         self.assertNotIn(b".part", listed, listed)
 
     def test_4_without_apps_install_nothing_changes(self):
-        out = self.command("pkg_noinstall install /boot/apps/reg_altered.wap")
+        out = self.command("pkg_noinstall install /boot/examples/reg_altered.wap")
         self.assertIn(b"NOT_AUTHORIZED", out, out)
         out = self.command("pkg_noinstall remove launch_probe")
         self.assertIn(b"NOT_AUTHORIZED", out, out)

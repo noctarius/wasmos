@@ -1,8 +1,8 @@
 """The workbench opens a document with the app whose manifest claims its
 extension (#527).
 
-/boot/apps/launch_probe (examples/c/launch_probe) claims `.lpd` as its editor
-document type ([[app.document]]); /boot/apps/open_probe
+/boot/examples/launch_probe (examples/c/launch_probe) claims `.lpd` as its editor
+document type ([[app.document]]); /boot/examples/open_probe
 (examples/c/open_probe) asks the workbench which apps open a path
 (WORKBENCH_IPC_OPENERS_REQ), prints the answer, and starts the first on the
 document (WORKBENCH_IPC_LAUNCH_REQ by path, the document its one argument).
@@ -38,8 +38,8 @@ SCANNED = re.compile(rb"\[workbench\] applications: \d+ \(registry generation \d
     "system/services/workbench.wap",
     "system/services/appreg.wap",
     "system/utils/svc.wap",
-    "apps/open_probe.wap",
-    "apps/launch_probe.wap",
+    "examples/open_probe.wap",
+    "examples/launch_probe.wap",
 )
 class WorkbenchOpenTest(unittest.TestCase):
     @classmethod
@@ -71,11 +71,11 @@ class WorkbenchOpenTest(unittest.TestCase):
 
     def test_a_claimed_document_opens_in_its_app(self):
         start = self.session.send_command(
-            "spawn /boot/apps/open_probe openers /user/notes.lpd"
+            "spawn /boot/examples/open_probe openers /user/notes.lpd"
         )
         self.expect(
             start,
-            b"[test] open_probe opener editor Launch Probe /boot/apps/launch_probe.wap",
+            b"[test] open_probe opener editor Launch Probe /boot/examples/launch_probe.wap",
             "launch_probe is not listed as the document's editor",
         )
         self.expect(start, b"[test] open_probe openers=1", "not exactly one opener")
@@ -88,7 +88,7 @@ class WorkbenchOpenTest(unittest.TestCase):
 
     def test_an_unclaimed_document_has_no_opener(self):
         start = self.session.send_command(
-            "spawn /boot/apps/open_probe openers /user/notes.zqx"
+            "spawn /boot/examples/open_probe openers /user/notes.zqx"
         )
         self.expect(start, b"[test] open_probe openers=0", "a .zqx file has an opener")
         self.expect(start, b"[test] open_probe status=none", "something was started")
@@ -108,7 +108,7 @@ class WorkbenchOpenTest(unittest.TestCase):
         self.expect(start, relisted, "no listing of the restarted registry")
         # A document still opens in its app through the restarted registry.
         start = self.session.send_command(
-            "spawn /boot/apps/open_probe openers /user/notes.lpd"
+            "spawn /boot/examples/open_probe openers /user/notes.lpd"
         )
         self.expect(start, b"[test] open_probe openers=1", "not exactly one opener")
         self.expect(start, b"[test] open_probe pid=", "the opener was not started")

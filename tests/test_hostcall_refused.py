@@ -56,7 +56,7 @@ class HostcallRefusedTest(unittest.TestCase):
     def test_a_bad_pointer_fails_without_a_panic(self):
         """WARP answers BAD_POINTER, wasm3 kills the guest; the kernel lives."""
         mark = self.session.mark()
-        self.session.send("spawn /boot/apps/hostcall_refused")
+        self.session.send("spawn /boot/examples/hostcall_refused")
         warp = build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
         ended = self.session.expect_from(
             mark, DONE if warp else WASM3_TRAP, timeout_s=60

@@ -5,7 +5,7 @@ path spawn reads it, and judge it with wasmos_app_trust, the signature check
 every start of it makes. It answers with the trust level, the package's size
 and the key id its signature names; nothing is started or logged. The app
 registry asks it once per package to show the package as verified,
-unverified or altered. /boot/apps/open_probe (examples/c/open_probe) asks it
+unverified or altered. /boot/examples/open_probe (examples/c/open_probe) asks it
 for a path and prints the answer.
 
 The fixtures are those of the signature policy (tests/test_signed_packages.py,
@@ -44,12 +44,12 @@ NO_KEY = "0" * 32
 
 
 @requires_package(
-    "apps/open_probe.wap",
-    "apps/priv_probe.wap",
-    "apps/priv_unsigned.wap",
-    "apps/priv_tampered.wap",
+    "examples/open_probe.wap",
+    "examples/priv_probe.wap",
+    "examples/priv_unsigned.wap",
+    "examples/priv_tampered.wap",
     "apps/hello_c.wap",
-    "apps/hello_untrusted.wap",
+    "examples/hello_untrusted.wap",
 )
 class AppVerifyTest(unittest.TestCase):
     @classmethod
@@ -84,7 +84,9 @@ class AppVerifyTest(unittest.TestCase):
 
     def verify(self, path):
         """Ask about `path`: (status, trust, size, key id)."""
-        start = self.session.send_command(f"spawn /boot/apps/open_probe verify {path}")
+        start = self.session.send_command(
+            f"spawn /boot/examples/open_probe verify {path}"
+        )
         needle = f"[test] open_probe verify {path} status=".encode()
         if not self.session.expect_from(start, needle, timeout_s=60):
             self.fail(f"no answer about {path}\n--- tail ---\n{self.session.tail()}\n")
@@ -101,12 +103,12 @@ class AppVerifyTest(unittest.TestCase):
         tail = bytes(self.session.buf[start:]).decode(errors="replace")
         self.fail(f"the answer about {path} did not parse:\n{tail}")
 
-    def esp_size(self, name):
-        return os.path.getsize(os.path.join(default_config().esp_dir, "apps", name))
+    def esp_size(self, name, folder="examples"):
+        return os.path.getsize(os.path.join(default_config().esp_dir, folder, name))
 
     def test_a_system_signed_package_is_system(self):
         self.assertIn("system.pem", self.keys, "trust list shows no system key")
-        status, trust, size, key = self.verify("/boot/apps/priv_probe.wap")
+        status, trust, size, key = self.verify("/boot/examples/priv_probe.wap")
         self.assertEqual((status, trust), ("none", "system"))
         self.assertEqual(size, self.esp_size("priv_probe.wap"))
         self.assertEqual(key, self.keys["system.pem"])
@@ -115,23 +117,23 @@ class AppVerifyTest(unittest.TestCase):
         self.assertIn("apps.pem", self.keys, "trust list shows no app key")
         status, trust, size, key = self.verify("/boot/apps/hello_c.wap")
         self.assertEqual((status, trust), ("none", "publisher"))
-        self.assertEqual(size, self.esp_size("hello_c.wap"))
+        self.assertEqual(size, self.esp_size("hello_c.wap", "apps"))
         self.assertEqual(key, self.keys["apps.pem"])
 
     def test_an_unsigned_package_names_no_key(self):
-        status, trust, size, key = self.verify("/boot/apps/priv_unsigned.wap")
+        status, trust, size, key = self.verify("/boot/examples/priv_unsigned.wap")
         self.assertEqual((status, trust, key), ("none", "unsigned", NO_KEY))
         self.assertEqual(size, self.esp_size("priv_unsigned.wap"))
 
     def test_an_altered_package_is_invalid_and_nothing_is_logged(self):
-        status, trust, _size, key = self.verify("/boot/apps/priv_tampered.wap")
+        status, trust, _size, key = self.verify("/boot/examples/priv_tampered.wap")
         # The signature still names the system key; it no longer verifies.
         self.assertEqual((status, trust), ("none", "invalid"))
         self.assertEqual(key, self.keys["system.pem"])
         # Asking is not starting: the refusal a start logs is not made. The
         # kernel log is read once a later answer has arrived, so a refusal
         # logged by the first request would be there by then.
-        self.verify("/boot/apps/priv_unsigned.wap")
+        self.verify("/boot/examples/priv_unsigned.wap")
         self.session._pump(0.5)
         self.assertNotIn(
             "refused, signed but verified by no trusted key: priv-probe",
@@ -139,7 +141,7 @@ class AppVerifyTest(unittest.TestCase):
         )
 
     def test_an_allowed_package_is_allowed(self):
-        path = "/boot/apps/hello_untrusted.wap"
+        path = "/boot/examples/hello_untrusted.wap"
         status, trust, _size, key = self.verify(path)
         self.assertEqual((status, trust), ("none", "invalid"))
         self.assertNotIn(key, (NO_KEY, *self.keys.values()))
@@ -170,7 +172,7 @@ class AppVerifyTest(unittest.TestCase):
         }
         for case, status in cases.items():
             start = self.session.send_command(
-                f"spawn /boot/apps/open_probe badverify {case}"
+                f"spawn /boot/examples/open_probe badverify {case}"
             )
             needle = f"[test] open_probe badverify {case} status={status}".encode()
             if not self.session.expect_from(start, needle, timeout_s=60):

@@ -14,7 +14,7 @@ without it, and the keyring refuses its requests.
 
 hello_untrusted is hello_c signed with a key the kernel does not trust;
 priv_rsa_untrusted is priv_probe signed with an RSA key the keyring does not
-hold, whose public half the build installs as /boot/apps/rsa-untrusted.pem.
+hold, whose public half the build installs as /boot/examples/rsa-untrusted.pem.
 
 `trust list` shows both; `trust remove-key <id>` and `trust disallow <digest>`
 withdraw them again, named by the leading hex digits the listing shows.
@@ -124,18 +124,20 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         log = self._run("hello_untrusted", REFUSED_HELLO)
         self.assertNotIn(HELLO_OK, log)
         self._run(
-            "trust allow /boot/apps/hello_untrusted.wap",
-            b"trust: /boot/apps/hello_untrusted.wap may now start",
+            "trust allow /boot/examples/hello_untrusted.wap",
+            b"trust: /boot/examples/hello_untrusted.wap may now start",
         )
         self._run("hello_untrusted", ALLOWED_HELLO, HELLO_OK)
         # The digest is recorded for the next boot, with the package it names.
-        self._run("cat /boot/system/keys/allow.lst", b" /boot/apps/hello_untrusted.wap")
+        self._run(
+            "cat /boot/system/keys/allow.lst", b" /boot/examples/hello_untrusted.wap"
+        )
 
     def test_a_key_added_at_run_time_makes_its_packages_a_publishers(self):
         self._run("priv_rsa_untrusted", REFUSED_PROBE)
         log = self._run(
-            "trust add-key /boot/apps/rsa-untrusted.pem",
-            b"trust: /boot/apps/rsa-untrusted.pem is trusted: the packages it signs now start",
+            "trust add-key /boot/examples/rsa-untrusted.pem",
+            b"trust: /boot/examples/rsa-untrusted.pem is trusted: the packages it signs now start",
         )
         added = ADDED_KEY.search(log)
         self.assertIsNotNone(
@@ -159,7 +161,7 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         # Another case may have added the key already; adding it again is
         # answered without a log line, so its file is taken from the listing.
         before, _allowed = self._listing()
-        self._run("trust add-key /boot/apps/rsa-untrusted.pem", b"is trusted")
+        self._run("trust add-key /boot/examples/rsa-untrusted.pem", b"is trusted")
         keys, _allowed = self._listing()
         added = [f for f in keys if f not in BUILD_KEY_FILES]
         self.assertEqual(
@@ -176,9 +178,9 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         self.assertNotIn(b"-----BEGIN PUBLIC KEY-----", log)
 
     def test_a_withdrawn_package_is_refused_again(self):
-        self._run("trust allow /boot/apps/hello_untrusted.wap", b"may now start")
+        self._run("trust allow /boot/examples/hello_untrusted.wap", b"may now start")
         _keys, allowed = self._listing()
-        path = "/boot/apps/hello_untrusted.wap"
+        path = "/boot/examples/hello_untrusted.wap"
         self.assertIn(path, allowed)
         self._run(
             f"trust disallow {allowed[path][:8]}", b"is no longer allowed to start"
@@ -251,8 +253,8 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
 
     def test_what_was_allowed_and_trusted_is_in_force_after_a_restart(self):
         self._boot()
-        self._run("trust allow /boot/apps/hello_untrusted.wap", b"may now start")
-        log = self._run("trust add-key /boot/apps/rsa-untrusted.pem", b"is trusted")
+        self._run("trust allow /boot/examples/hello_untrusted.wap", b"may now start")
+        log = self._run("trust add-key /boot/examples/rsa-untrusted.pem", b"is trusted")
         added = ADDED_KEY.search(log)
         self.assertIsNotNone(
             added, f"the keyring did not log the key.\n{log[-2000:]!r}"
@@ -265,7 +267,7 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
             os.path.exists(os.path.join(keys_path, key_file)), os.listdir(keys_path)
         )
         with open(os.path.join(keys_path, "allow.lst"), "rb") as f:
-            self.assertIn(b" /boot/apps/hello_untrusted.wap\n", f.read())
+            self.assertIn(b" /boot/examples/hello_untrusted.wap\n", f.read())
 
         session = self._boot()
         boot = session.buf.decode("utf-8", "replace") + session.syslog_tail(1 << 20)

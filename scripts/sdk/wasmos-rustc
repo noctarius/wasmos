@@ -130,7 +130,11 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # define are left as env imports, bound to the libraries when the link set is
 # loaded; libsys.a is not linked when the manifest names libsys.wlp.
 region=$(manifest_get link library_region "$manifest")
-needed=$(manifest_get libraries needed "$manifest")
+# The manifest's [libraries] needed list, one soname per word, read with a TOML
+# parser: the list may span lines.
+needed=$(python3 -c 'import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
 fixed_main=
 va_limit=$WASMOS_SDK_ZIG_VA_LIMIT
 sys_lib="-C link-arg=-lsys"
@@ -140,8 +144,8 @@ if [ -n "$region" ] && [ "$region" != 0 ]; then
         -C link-arg=--export=__heap_base -C link-arg=--export-table
         -C link-arg=--unresolved-symbols=import-dynamic"
     va_limit=$((WASMOS_SDK_ZIG_VA_LIMIT + region))
-    case $needed in
-    *'"libsys.wlp"'*) sys_lib= ;;
+    case " $needed " in
+    *" libsys.wlp "*) sys_lib= ;;
     esac
 fi
 

@@ -6,8 +6,9 @@
 //!
 //! The runtime in libsys.wlp resumes a task and dispatches a continuation whose
 //! functions are in this module, through the link set's table. libc.wlp's
-//! allocator hands out a block of the heap above this module's data, which the
-//! module fills without touching its own initialised data.
+//! allocator hands out a block of this module's heap, at or above the
+//! __heap_base it was linked with, so above all of its data and bss, and the
+//! module fills it without touching its own initialised data.
 #![no_std]
 #![no_main]
 
@@ -25,6 +26,8 @@ fn panic(_info: &PanicInfo) -> ! {
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut u8;
     fn free(ptr: *mut u8);
+    /// The linker's end of this module's data and bss: where its heap starts.
+    static __heap_base: u8;
 }
 
 /// Initialised data of this module; libc.wlp's heap starts above it.
@@ -55,7 +58,7 @@ fn heap_leaves_data_intact() -> bool {
         return false;
     }
     let canary = core::ptr::addr_of!(CANARY);
-    let above = block as usize > canary as usize;
+    let above = block as usize >= core::ptr::addr_of!(__heap_base) as usize;
     if above {
         unsafe { core::ptr::write_bytes(block, 0xa5, BLOCK_SIZE) };
     }

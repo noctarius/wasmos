@@ -188,15 +188,19 @@ class DylinkLanguagesTest(_DylinkSession):
     def _runs_with_system_libraries(
         self, command: str, line: bytes, package: str
     ) -> None:
+        # The session's kernel log is shared by every test of the class: each
+        # member must log one more AOT line than before this run.
+        before = self.session.syslog_tail(1 << 20)
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect(command, [line])
         if not build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"):
             return
         log = self.session.syslog_tail(1 << 20)
         for member in (package, "libsys.wlp", "libc.wlp"):
-            self.assertIn(
-                AOT_MEMBER.format(member),
-                log,
+            marker = AOT_MEMBER.format(member)
+            self.assertGreater(
+                log.count(marker),
+                before.count(marker),
                 f"{member} not from AOT\n--- kernel log ---\n{log[-4096:]}",
             )
 

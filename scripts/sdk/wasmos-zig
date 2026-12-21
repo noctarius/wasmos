@@ -125,21 +125,26 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # (where the region starts), __global_base (where it ends) and __heap_base (the
 # heap libc.wlp's allocator manages), and its table, which is the link set's.
 # Functions it does not define are left as env imports, bound to the libraries
-# when the link set is loaded; an -l<name> archive whose lib<name>.wlp the
+# when the link set is loaded (Zig's linker imports an undefined function and
+# refuses undefined data, which a fixed-layout module cannot address); an -l<name> archive whose lib<name>.wlp the
 # manifest names is not linked, as the library provides it.
 region=$(manifest_get link library_region "$manifest")
-needed=$(manifest_get libraries needed "$manifest")
+# The manifest's [libraries] needed list, one soname per word, read with a TOML
+# parser: the list may span lines.
+needed=$(python3 -c 'import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
 fixed_main=
 va_limit=$WASMOS_SDK_ZIG_VA_LIMIT
 if [ -n "$region" ] && [ "$region" != 0 ]; then
     fixed_main="--global-base=$((WASMOS_SDK_ZIG_STACK_SIZE + region)) --export=__stack_pointer
-        --export=__global_base --export=__heap_base --import-symbols --export-table"
+        --export=__global_base --export=__heap_base --export-table"
     va_limit=$((WASMOS_SDK_ZIG_VA_LIMIT + region))
     kept=
     for lib in $libs; do
         base=$(basename "$lib" .a)
-        case $needed in
-        *"\"$base.wlp\""*) ;;
+        case " $needed " in
+        *" $base.wlp "*) ;;
         *) kept="$kept $lib" ;;
         esac
     done

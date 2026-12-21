@@ -1132,8 +1132,9 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
      * position-independent link set, and for a fixed-layout main module its
      * own, from the __heap_base it exports to the end of its initial memory.
      * A fixed-layout main module that exports no __heap_base gives the
-     * libraries an empty heap, so their allocator fails instead of handing out
-     * the main module's data. */
+     * libraries an empty heap at the end of its initial memory: their
+     * allocator takes only pages it grows the memory by, never the main
+     * module's data, and fails when the memory cannot grow. */
     uint32_t memory_pages = 0;
     uint32_t heap_base = 0;
     bool fixed_heap = false;

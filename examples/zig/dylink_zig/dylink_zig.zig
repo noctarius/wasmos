@@ -6,13 +6,16 @@
 //!
 //! The runtime in libsys.wlp resumes a task and dispatches a continuation whose
 //! functions are in this module, through the link set's table. libc.wlp's
-//! allocator hands out a block of the heap above this module's data, which the
-//! module fills without touching its own initialised data.
+//! allocator hands out a block of this module's heap, at or above the
+//! __heap_base it was linked with, so above all of its data and bss, and the
+//! module fills it without touching its own initialised data.
 const wasmos = @import("wasmos.zig");
 const coroutine = wasmos.coroutine;
 
 extern fn malloc(size: usize) ?[*]u8;
 extern fn free(ptr: ?[*]u8) void;
+/// The linker's end of this module's data and bss: where its heap starts.
+extern var __heap_base: u8;
 
 /// Initialised data of this module; libc.wlp's heap starts above it.
 var canary = [4]u32{ 0x12345678, 0x9abcdef0, 0x0f1e2d3c, 0x4b5a6978 };
@@ -38,7 +41,7 @@ fn timesSix(user: ?*anyopaque, value: usize, out: *usize) callconv(.c) i32 {
 fn heapLeavesDataIntact() bool {
     const block = malloc(block_size) orelse return false;
     defer free(block);
-    if (@intFromPtr(block) <= @intFromPtr(&canary)) return false;
+    if (@intFromPtr(block) < @intFromPtr(&__heap_base)) return false;
     @memset(block[0..block_size], 0xa5);
     const seen: *volatile [4]u32 = &canary;
     return seen[0] == 0x12345678 and seen[1] == 0x9abcdef0 and

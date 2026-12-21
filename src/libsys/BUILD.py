@@ -24,6 +24,16 @@ def build(b):
     b.exports["sdk.archives"].append(
         wasm32.archive(f"{b.exports['sdk.libdir']}/libsys.a", objs)
     )
+    # Position-independent, for a -pie main module that loads libc.wlp
+    # (docs/architecture/41-dynamic-libraries.md).
+    pic_objs = wasm32.compile(
+        [b.src("wasm/" + s) for s in SOURCES],
+        flags=[*b.exports["tinycbor"]["include"], "-fPIC", "-fvisibility=default"],
+        subdir="obj/wasm32-pic/libsys",
+    )
+    b.exports["sdk.archives"].append(
+        wasm32.archive(f"{b.exports['sdk.libdir']}/pic/libsys.a", pic_objs)
+    )
 
     # TinyCBOR (libs/tinycbor) for guests, as libtinycbor.a: the app-manifest
     # reader in libsys (wasmos/wap_meta.h) is built on it, and an app may use

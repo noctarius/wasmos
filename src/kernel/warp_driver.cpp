@@ -1057,9 +1057,11 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
         while (dylink_import_next(&m.module, &it, &imp)) {
             if (imp.kind == DYLINK_KIND_FUNC) {
                 ++stubs;
-            } else if (i > 0 && imp.kind == DYLINK_KIND_GLOBAL &&
+            } else if (imp.kind == DYLINK_KIND_GLOBAL &&
                        dylink_str_eq(imp.name, "__stack_pointer")) {
-                ls->plan[i].stack_size = kLibraryStackBytes;
+                /* A position-independent main module's shadow stack is its
+                 * package's stack size ([resources] stack_pages, wasm_driver.h). */
+                ls->plan[i].stack_size = i > 0 ? kLibraryStackBytes : manifest->stack_size;
             }
         }
     }

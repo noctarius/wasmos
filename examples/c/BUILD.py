@@ -363,9 +363,9 @@ def build(b):
                     install(c, dest, c.root / source)
 
 
-def _simple(b, name, source=None, manifest=None, flags=(), libs=()):
+def _simple(b, name, source=None, manifest=None, flags=(), libs=(), pie=False):
     """Example `name` from <name>/<name>.c and <name>/linker.metadata, staged
-    as apps/<name>.wap."""
+    as apps/<name>.wap; `pie` builds it position-independent (guest())."""
     wap = guest(
         b,
         name,
@@ -373,6 +373,7 @@ def _simple(b, name, source=None, manifest=None, flags=(), libs=()):
         manifest=b.src(manifest or f"{name}/linker.metadata"),
         flags=list(flags),
         libs=list(libs),
+        pie=pie,
     )
     install(b, f"apps/{name}.wap", wap)
 
@@ -393,6 +394,9 @@ def _dylink_probe(b):
     # A fixed-layout main module whose manifest names no library: a link set
     # of one module.
     _simple(b, "dylink_alone")
+    # A position-independent main module that takes the C library from
+    # libc.wlp.
+    _simple(b, "libc_pie", pie=True)
 
 
 def _aot_probe(b):

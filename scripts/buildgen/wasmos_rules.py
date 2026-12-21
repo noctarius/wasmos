@@ -219,6 +219,7 @@ def guest(
     libs=(),
     embeds=(),
     shared=False,
+    pie=False,
 ):
     """Build a guest module with the staged SDK and pack it into <name>.wap.
 
@@ -241,11 +242,18 @@ def guest(
     dylib/<name>.wlp, the module itself, and packed into <name>.wlp. A module
     linking against a library names the module file among its link inputs
     (`libs`), and wasm-ld records that file's name, <name>.wlp, in its NEEDED
-    list; returns the package path, and `library_stub(name)` the module's."""
+    list; returns the package path, and `library_stub(name)` the module's.
+
+    `pie=True` builds a position-independent main module (C only) that takes
+    the C library from libc.wlp (wasmos-clang -pie)."""
     if not lang_available(b, lang):
         return None
     if shared and lang != "c":
         raise SystemExit(f"guest({name}): shared libraries are built from C only")
+    if pie and lang != "c":
+        raise SystemExit(
+            f"guest({name}): position-independent mains are built from C only"
+        )
     sdk = b.exports["sdk"]
     manifest = Path(manifest) if manifest else b.src("linker.metadata")
     sources = [Path(s) for s in sources]
@@ -259,7 +267,7 @@ def guest(
     if lang == "c":
         b.exports.setdefault("lint.inputs", []).extend(embeds)
         cflags = [f"-DWASMOS_TRACE={b.cfg.flag('WASMOS_TRACE')}", *flags]
-        if shared:
+        if shared or pie:
             cflags.append("-fPIC")
         objs = []
         for src in sources:
@@ -282,6 +290,7 @@ def guest(
             [wasm],
             head
             + (["-shared"] if shared else [])
+            + (["-pie"] if pie else [])
             + [
                 "--emit-wasm",
                 f"--wasmos-manifest={manifest}",

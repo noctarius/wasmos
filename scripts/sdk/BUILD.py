@@ -1,7 +1,7 @@
 """Stage the relocatable WASMOS SDK: sysroot headers, wrappers, libexec, share/
 and wasmos-sdk.conf (see scripts/sdk_stage.py and docs/toolchain.md)."""
 
-from wasmos_rules import install, lang_available
+from wasmos_rules import install, lang_available, pack
 
 SDK_VERSION = "0.1.0-spike"
 # Zig WASM layout, recorded in wasmos-sdk.conf for scripts/sdk/wasmos-zig.
@@ -149,6 +149,12 @@ def build(b):
         "deps": deps,
     }
     b.alias("wasmos-sdk", *deps)
+
+    # The system libraries (sdk.libraries: name, module, manifest), each packed
+    # as <name>.wlp into /boot/system/lib, the first directory the loader
+    # searches (docs/architecture/41-dynamic-libraries.md).
+    for name, module, manifest in b.exports.get("sdk.libraries", []):
+        install(b, f"system/lib/{name}.wlp", pack(b, name, module, manifest, ext="wlp"))
 
     # SDK smoke apps: each wrapper driven end to end from source to .wap with
     # the default manifest, the way an out-of-tree developer uses it.

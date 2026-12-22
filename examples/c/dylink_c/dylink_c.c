@@ -7,7 +7,10 @@
  * The runtime in libsys.wlp resumes a task and dispatches a continuation whose
  * functions are in this module, through the link set's table. malloc is
  * libc.wlp's, and its heap is this module's own: a block lies between the
- * __heap_base this module exports and the end of its initial memory. */
+ * __heap_base this module exports and the end of its initial memory. The
+ * standard streams are libc.wlp's too: the result line goes to stdout through
+ * fprintf and is flushed, which a module that reaches no data of the library
+ * can do because the streams are function values (Regression: #688). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,9 +68,11 @@ int main(void) {
         printf("dylink_c: not settled\n");
         return 1;
     }
-    printf("dylink_c: %d %u heap %s\n",
-           counter.steps,
-           (unsigned)value,
-           heap_is_this_modules() ? "ok" : "elsewhere");
+    fprintf(stdout,
+            "dylink_c: %d %u heap %s\n",
+            counter.steps,
+            (unsigned)value,
+            heap_is_this_modules() ? "ok" : "elsewhere");
+    fflush(stdout);
     return 0;
 }

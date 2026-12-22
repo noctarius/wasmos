@@ -1377,7 +1377,8 @@ linked feature documents for rationale and rollout plans.
   Executable kernel segments are allocated as EfiLoaderCode and the rest as
   EfiLoaderData (`src/boot/efi_elf_load.h`, host-tested in
   `test_efi_elf_load`). Firmware that maps EfiLoaderData execute-never
-  (edk2 2025.02, Debian trixie AAVMF) therefore boots under TCG. Under HVF that
+  (edk2 2025.02, Debian trixie AAVMF) therefore boots under TCG. CI's
+  `aarch64_warp_smp` defconfig job boots that firmware as well. Under HVF that
   firmware hangs inside ExitBootServices: its GIC driver takes the GICv2 path
   with a CPU-interface base of 0 and polls GICC_IAR forever. That is a firmware
   and HVF interaction, outside the loader.

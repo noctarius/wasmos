@@ -628,8 +628,10 @@ PY
     # non-zero when any instance does. Its positional arguments are regexes
     # matched anywhere in a path (foo.c would also select foo.cc), so the file
     # set is passed as the DB itself, cut down to exactly the files above. The
-    # script ships with LLVM beside clang-tidy, and the one from the same
-    # release is preferred.
+    # script ships with LLVM beside clang-tidy. It is looked up beside the real
+    # clang-tidy binary after symlinks are resolved, so a versioned name such as
+    # /usr/bin/clang-tidy-20 finds /usr/lib/llvm-20/bin/run-clang-tidy from the
+    # same release.
     python3 - "$tidy_db/compile_commands.json" "$repo_root" "${tidy[@]}" <<'PY'
 import json, os, sys
 
@@ -642,7 +644,8 @@ PY
     local run_clang_tidy
     run_clang_tidy="$(require_tool RUN_CLANG_TIDY \
         "run-clang-tidy is required. Set RUN_CLANG_TIDY or install LLVM clang-tidy." \
-        "$(dirname "$(command -v "$clang_tidy")")/run-clang-tidy" run-clang-tidy)"
+        "$(dirname "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' \
+            "$(command -v "$clang_tidy")")")/run-clang-tidy" run-clang-tidy)"
 
     "$run_clang_tidy" -clang-tidy-binary "$clang_tidy" "${load_args[@]}" -p "$tidy_db" -quiet \
         -header-filter="$header_filter"

@@ -1904,6 +1904,21 @@ static uint32_t g_join_window_reached; /* the hook ran inside the window */
 /* CPU 1, on its own pthread: held at the start barrier until the joiner is
  * inside its window, then dispatches until the joined thread has retired. CPU 0
  * is never touched -- the joiner is its current thread. */
+/* The CPU whose ready queue holds `t`, when that is not CPU 0 (the joiner's);
+ * otherwise CPU 1, which takes it by work-stealing. Which CPU a new thread is
+ * queued on follows the spawns before it, so the retirer cannot assume one.
+ * Regression: #736 -- a retirer fixed to CPU 1 never dispatched a target queued
+ * elsewhere, and the join parked on a live thread. */
+static uint32_t retirer_cpu_for(const thread_t* t) {
+    const cpu_sched_t* rq = __atomic_load_n(&t->rq, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 1; i < WASMOS_MAX_CPUS; ++i) {
+        if (rq == &g_cpus[i].sched) {
+            return i;
+        }
+    }
+    return 1u;
+}
+
 static void* retirer_cpu(void* arg) {
     uint32_t target_tid = (uint32_t)(uintptr_t)arg;
     be_cpu(1);
@@ -1914,6 +1929,7 @@ static void* retirer_cpu(void* arg) {
         if (!t || t->state == THREAD_STATE_ZOMBIE) {
             break;
         }
+        be_cpu(retirer_cpu_for(t));
         (void)process_schedule_once();
     }
     return NULL;

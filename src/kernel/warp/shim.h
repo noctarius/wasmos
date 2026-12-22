@@ -79,6 +79,19 @@ void warp_linmem_link_set_hint(uint32_t pid, uint32_t basedata_length, int membe
  * contiguous layout, whose growth reallocates and would move every window. */
 uint64_t warp_linmem_reserved_bytes(uint32_t pid);
 
+/* Re-point the member aliases of `pages` pages of a link set's main block, from the
+ * main-slot kernel address `main_va`, at the frames the main slot maps there now:
+ * in every member slot that aliased a page (docs/architecture/41-dynamic-
+ * libraries.md, "WARP: One Instance per Module") and in that member's published
+ * ring-3 window. A page the main slot no longer maps is unmapped from both; a page
+ * is mapped writable only when `writable` is non-zero. A member alias is a copy of
+ * the main slot's mapping, not a frame reference, so every change of a main-slot
+ * frame under a live block calls this before the replaced frame is freed: a member
+ * alias left on it reaches the frame after the allocator hands it out again (#694).
+ * A no-op outside a link set's main block, and for member pages not aliased yet,
+ * which member growth aliases from the main slot's frames of the time. */
+void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

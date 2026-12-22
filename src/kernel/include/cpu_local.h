@@ -96,11 +96,21 @@ typedef struct cpu_local {
      * another CPU's malloc to the wrong heap slot. */
     uint32_t wasm3_heap_bound_pid;
 
+    /* Resolutions in a row of the abort at abort_repeat_elr/abort_repeat_far. */
+    uint32_t abort_repeat_count;
+
     /* Per-CPU idle thread: dispatched only when the ready queue is empty.
      * Set by process_spawn_idle (BSP) and process_spawn_idle_ap (APs).
      * Never placed in the global ready queue; always dispatched via the
      * cpu_sched_pick_next fallback path. */
     thread_t* idle_thread;
+
+    /* The last abort this CPU reported resolved (its ELR and FAR); how many
+     * times in a row it did is abort_repeat_count. An abort resolved again and
+     * again at the same place is a fault loop, which the exception path
+     * reports once (aarch64 handle_abort). */
+    uint64_t abort_repeat_elr;
+    uint64_t abort_repeat_far;
 } cpu_local_t;
 
 /* arch/x86_64/context_switch.S encodes this offset as

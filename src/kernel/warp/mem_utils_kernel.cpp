@@ -663,6 +663,36 @@ extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base) {
     state->pages = 0;
     ksync_spinlock_unlock_noirq(&state->lock);
 }
+
+/* Point page `slot_page` of the dedicated slot at `slot_va_base`, in the ring-3
+ * window that slot is published in, at the frame `phys`, writable when `writable`
+ * is non-zero; unmap it when `phys` is 0 or the mapping fails. A page the
+ * publication does not cover, and a slot published in no root, are left alone:
+ * the next publication maps them from the slot. Called by
+ * warp_linmem_members_follow when a link-set member's alias changes frame, so
+ * the member's window never keeps a frame its slot no longer maps. */
+extern "C" void warp_mem_ring3_slot_page_follow(uint64_t slot_va_base, uint64_t slot_page,
+                                                uint64_t phys, int writable) {
+    Ring3LinmemMapState* state = ring3_slot_map(slot_va_base, false);
+    if (!state) {
+        return;
+    }
+    const uint64_t va = slot_va_base + slot_page * kPageSize;
+    const uint64_t flags =
+        MEM_REGION_FLAG_READ | MEM_REGION_FLAG_USER | (writable ? MEM_REGION_FLAG_WRITE : 0u);
+    ksync_spinlock_lock_noirq(&state->lock);
+    const uint64_t root = __atomic_load_n(&state->user_root, __ATOMIC_RELAXED);
+    if (root != 0 && va >= state->phys_base) {
+        const uint64_t i = (va - state->phys_base) / kPageSize;
+        if (i < state->pages) {
+            const uint64_t user_va = state->user_va_base + i * kPageSize;
+            if (phys == 0 || paging_map_4k_in_root(root, user_va, phys, flags) != 0) {
+                (void)paging_unmap_4k_in_root(root, user_va);
+            }
+        }
+    }
+    ksync_spinlock_unlock_noirq(&state->lock);
+}
 #endif /* WASMOS_WASM_RUNTIME_WARP */
 
 /* Kernel implementation of the vb::MemUtils interface declared by libs/warp; the

@@ -192,6 +192,8 @@ typedef struct {
 #define WASMOS_DL_NEED_LIBRARY 2u
 /* The dl_sym handle of the main module. A library's handle is never 0. */
 #define WASMOS_DL_MAIN 1u
+/* The longest symbol name dl_sym looks up, in bytes. */
+#define WASMOS_DL_SYMBOL_MAX 4096u
 typedef struct {
     uint32_t version;
     uint32_t memory_base;

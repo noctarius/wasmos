@@ -1258,7 +1258,8 @@ extern int32_t wasmos_dl_load(int32_t buffer_id, int32_t size, wasmos_dl_load_t*
  * libraries it needs, and write its value to the uint32_t at `out`: a
  * function's slot in the link set's table (a C function pointer), or a
  * data symbol's address. Returns 0, WASMOS_ERR_DL_BAD_HANDLE,
- * WASMOS_ERR_DL_UNRESOLVED when no module there exports the name,
+ * WASMOS_ERR_DL_BAD_REQUEST for a name longer than WASMOS_DL_SYMBOL_MAX
+ * bytes, WASMOS_ERR_DL_UNRESOLVED when no module there exports the name,
  * WASMOS_ERR_DL_NOT_LINK_SET, or WASMOS_ERR_DL_LAYOUT when the table
  * cannot grow.
  */

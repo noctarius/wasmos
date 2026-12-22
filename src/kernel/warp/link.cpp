@@ -521,10 +521,8 @@ static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off
         }
         if (rc == 0) {
             __builtin_memcpy(phys_to_virt(phys), phys_to_virt(src), size);
+            /* The pages are the driver's from here (hostcall_dl.h). */
             rc = wasm_driver_dl_load(ctx->driver, phys, pages, size, &req);
-            if (rc != 0 || req.status != HOSTCALL_DL_LOADED) {
-                pfa_free_pages(phys, pages);
-            }
         }
     }
     if (rc != 0) {
@@ -544,8 +542,9 @@ static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off
     return 0;
 }
 
-/* hostcalls.yaml `dl_sym`: the name is copied into kernel memory before the
- * lookup, which may grow the table; the value is written only on success. */
+/* hostcalls.yaml `dl_sym`: the name, at most HOSTCALL_DL_SYMBOL_MAX bytes, is
+ * copied into kernel memory before the lookup, which may grow the table; the
+ * value is written only on success. */
 static uint32_t warp_dl_sym(uint32_t handle, uint32_t name_off, uint32_t name_len, uint32_t out_off,
                             void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
@@ -555,7 +554,13 @@ static uint32_t warp_dl_sym(uint32_t handle, uint32_t name_off, uint32_t name_le
     if (!name_g || !warp_mem(ctx, out_off, 4u)) {
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }
+    if (name_len > HOSTCALL_DL_SYMBOL_MAX) {
+        return (uint32_t)WASMOS_ERR_DL_BAD_REQUEST;
+    }
     auto* name = new uint8_t[name_len];
+    if (!name) {
+        return (uint32_t)WASMOS_NOMEM;
+    }
     __builtin_memcpy(name, name_g, name_len);
     uint32_t value = 0;
     int32_t rc = wasm_driver_dl_sym(ctx->driver, handle, name, name_len, &value);

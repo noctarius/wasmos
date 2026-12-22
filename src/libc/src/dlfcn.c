@@ -11,6 +11,7 @@
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -188,9 +189,15 @@ static int32_t dl_load(const char* file, const char* from_dir, size_t from_dir_l
             break;
         }
         if (req.status == WASMOS_DL_NEED_MEMORY) {
-            /* Zeroed, as the library's data and bss start out. */
+            /* Zeroed, as the library's data and bss start out. A size the
+             * address space cannot hold, aligned, is no memory. */
             free(block);
-            block = calloc(1u, (size_t)req.memory_size + req.memory_align);
+            block = NULL;
+            size_t align = req.memory_align;
+            if (align != 0u && (align & (align - 1u)) == 0u &&
+                req.memory_size <= SIZE_MAX - align) {
+                block = calloc(1u, (size_t)req.memory_size + align);
+            }
             if (!block) {
                 rc = WASMOS_NOMEM;
                 dl_fail(rc, soname, soname_len);

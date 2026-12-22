@@ -36,6 +36,8 @@ _Static_assert(sizeof(hostcall_dl_load_t) == 168u, "hostcalls.yaml dl_load.req b
 #define HOSTCALL_DL_NEED_MEMORY 1u
 #define HOSTCALL_DL_NEED_LIBRARY 2u
 #define HOSTCALL_DL_MAIN 1u
+/* WASMOS_DL_SYMBOL_MAX: the longest name dl_sym looks up. */
+#define HOSTCALL_DL_SYMBOL_MAX 4096u
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,9 +55,10 @@ int32_t wasm_driver_dl_lookup(wasm_driver_t* driver, const hostcall_dl_load_t* r
  * at physical `package_phys`, `package_pages` of them) into `driver`'s link
  * set as req->soname, on the thread of the process that owns the driver,
  * which is in a host call: req->status is LOADED with req->handle, relocs and
- * ctors set, and the link set keeps the pages; or NEED_MEMORY or NEED_LIBRARY
- * with the answer's fields set, and the pages stay the caller's. Returns 0, or
- * a packed code with the pages the caller's. */
+ * ctors set; or NEED_MEMORY or NEED_LIBRARY with the answer's fields set.
+ * Returns 0 or a packed code. The pages are the driver's from the call on,
+ * whatever it returns: kept by the link set once the library's instance
+ * exists, freed otherwise. */
 int32_t wasm_driver_dl_load(wasm_driver_t* driver, uint64_t package_phys, uint64_t package_pages,
                             uint32_t size, hostcall_dl_load_t* req);
 

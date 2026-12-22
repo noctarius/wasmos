@@ -1915,8 +1915,11 @@ int32_t warp_link_func_slot(WarpLinkSet* ls, uint32_t member, uint32_t index, co
     ++ls->table_size;
     int32_t rc = warp_link_table_got(ls, g);
     if (rc != 0) {
-        /* The slot stays unused; its entry, never published as filled, is
-         * the null entry. */
+        /* The entry and its slot, never written, are taken back: no later
+         * lookup answers the unfilled slot. */
+        delete[] ls->got[g].owned;
+        --ls->got_count;
+        --ls->table_size;
         return rc;
     }
     warp_link_table_publish(ls);
@@ -1949,6 +1952,34 @@ void warp_link_drop_member(WarpLinkSet* ls, uint32_t k) {
     ls->plan[k] = dylink_member_t();
 }
 
+/* Takes back what a dl_load that failed after member `k`'s instance existed
+ * gave it: table entries [table_from, ...) are cleared to the null entry over
+ * every reserved page and the table shrinks to `table_from`; GOT.func entries
+ * from `got_from` and call stubs from `stub_from` are dropped. Nothing calls
+ * into the instance afterwards -- its elements are gone and its plan entry is
+ * k_no_module -- so a later dl_load reuses the slots, entries and stubs; the
+ * instance and its package pages stay the link set's until teardown. */
+void warp_link_retire_member(WarpLinkSet* ls, uint32_t k, uint32_t table_from, uint32_t got_from,
+                             uint32_t stub_from) {
+    const uint64_t header = WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE;
+    const uint64_t bytes = static_cast<uint64_t>(ls->table_pages.count) * 4096u;
+    for (uint64_t at = header + static_cast<uint64_t>(table_from) * WARP_R3_TABLE_ENTRY_BYTES;
+         at + WARP_R3_TABLE_ENTRY_BYTES <= bytes;
+         at += WARP_R3_TABLE_ENTRY_BYTES) {
+        __builtin_memset(warp_link_pages_at(ls->table_pages, at), 0, WARP_R3_TABLE_ENTRY_BYTES);
+    }
+    for (uint32_t g = got_from; g < ls->got_count; ++g) {
+        delete[] ls->got[g].owned;
+    }
+    ls->got_count = got_from;
+    ls->stub_count = stub_from;
+    ls->table_size = table_from;
+    if (ls->table_pages.count != 0u) {
+        warp_link_table_publish(ls);
+    }
+    ls->plan[k].module = &k_no_module;
+}
+
 /* Whether member `k`'s module imports the shadow-stack pointer. */
 bool warp_link_imports_stack(const dylink_module_t& module) {
     dylink_iter_t it;
@@ -1969,8 +2000,10 @@ bool warp_link_imports_stack(const dylink_module_t& module) {
  * instantiation, the start function, the ring-3 windows, the call stubs, the
  * table. Runs on the process's thread in its dl_load host call, with its
  * runtime entered and its root loaded. */
-int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, const uint8_t* package,
-                          uint32_t size, hostcall_dl_load_t* req) {
+int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t package_phys,
+                          uint64_t package_pages, uint32_t size, hostcall_dl_load_t* req,
+                          bool* out_kept) {
+    const uint8_t* package = static_cast<const uint8_t*>(phys_to_virt(package_phys));
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(package, size, &desc) != 0) {
         return WASMOS_ERR_DL_BAD_FORMAT;
@@ -2057,6 +2090,7 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, const uint8_t*
     uint32_t got_imports = dylink_count_got_func(&plan, 1u);
     const uint32_t stub_from = ls->stub_count;
     const uint32_t got_from = ls->got_count;
+    const uint32_t table_from = ls->table_size;
     warp_link_reserve(ls->stubs, ls->stub_count, ls->stub_cap, ls->stub_count + functions + 1u);
     warp_link_reserve(ls->got, ls->got_count, ls->got_cap, ls->got_count + got_imports + 1u);
     uint32_t next_slot = table_end;
@@ -2089,9 +2123,13 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, const uint8_t*
         return rc;
     }
     ls->ready = k + 1u;
+    /* The instance, the module view and the canonical signatures it adds
+     * point into the package: the pages are the member's from here. */
+    m.package_phys = package_phys;
+    m.package_pages = package_pages;
+    *out_kept = true;
 
-    /* From here a failure leaves the instance to the link set's teardown, its
-     * plan entry empty (k_no_module), its handle unknown. */
+    /* From here a failure retires the member (warp_link_retire_member). */
     const uint64_t user_root = driver->r3_user_root;
     m.at.jit_user_base = WARP_R3_MEMBER_JIT_BASE(k);
     m.at.proxy_user_va =
@@ -2146,7 +2184,7 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, const uint8_t*
         rc = warp_link_own_export_slot(ls, k, "__wasm_call_ctors", user_root, &req->ctors);
     }
     if (rc != 0) {
-        plan.module = &k_no_module;
+        warp_link_retire_member(ls, k, table_from, got_from, stub_from);
         return rc;
     }
     plan.soname.bytes = reinterpret_cast<const uint8_t*>(m.soname);
@@ -2184,12 +2222,16 @@ extern "C" int32_t wasm_driver_dl_load(wasm_driver_t* driver, uint64_t package_p
                                        hostcall_dl_load_t* req) {
     auto* ls = driver ? static_cast<WarpLinkSet*>(driver->link_set) : nullptr;
     if (!ls) {
+        pfa_free_pages(package_phys, package_pages);
         return WASMOS_ERR_DL_NOT_LINK_SET;
     }
+    bool kept = false;
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
-    int32_t rc = warp_link_dl_load(
-        driver, ls, static_cast<const uint8_t*>(phys_to_virt(package_phys)), size, req);
+    int32_t rc = warp_link_dl_load(driver, ls, package_phys, package_pages, size, req, &kept);
     warp_runtime_leave(prev);
+    if (!kept) {
+        pfa_free_pages(package_phys, package_pages);
+    }
     if (rc != 0) {
         /* klog_printf has no precision: the soname is not NUL-terminated. */
         char who[sizeof(req->soname) + 1u];
@@ -2199,11 +2241,6 @@ extern "C" int32_t wasm_driver_dl_load(wasm_driver_t* driver, uint64_t package_p
                     who,
                     wasmos_strerror(static_cast<wasmos_error_code_t>(rc)));
         return rc;
-    }
-    if (req->status == HOSTCALL_DL_LOADED) {
-        WarpLinkMember& m = ls->members[req->handle - 1u];
-        m.package_phys = package_phys;
-        m.package_pages = package_pages;
     }
     return 0;
 }

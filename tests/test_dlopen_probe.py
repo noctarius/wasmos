@@ -32,9 +32,10 @@ LOADED_LINE = b"dlopen_probe: compute 44 apply 42 data two counter 1"
 # finds the main module's; dlclose drops only the handle.
 LOOKUP_LINE = b"dlopen_probe: again 1 needed 10 default 8 close 0"
 # A missing library, a package that is not a library, a library with an
-# unresolved import and a symbol no module has each fail with their code; the
-# library still works after them, and dlerror reports each failure once.
-FAILURES_LINE = b"dlopen_probe: failures 1 1 1 1 after 46 cleared 1"
+# unresolved import, a symbol no module has and a symbol name longer than
+# WASMOS_DL_SYMBOL_MAX each fail with their code; the library still works
+# after them, and dlerror reports each failure once.
+FAILURES_LINE = b"dlopen_probe: failures 1 1 1 1 1 after 46 cleared 1"
 # Kernel log: a library dlopen loads instantiated from its package's AOT
 # binary.
 AOT_MEMBER = "[warp-driver] link set: using AOT binary for {}"

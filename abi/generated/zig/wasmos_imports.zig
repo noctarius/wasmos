@@ -1117,7 +1117,8 @@ pub extern "wasmos" fn dl_load(a0: i32, a1: i32, a2: i32) callconv(.c) i32;
 /// libraries it needs, and write its value to the uint32_t at `out`: a
 /// function's slot in the link set's table (a C function pointer), or a
 /// data symbol's address. Returns 0, WASMOS_ERR_DL_BAD_HANDLE,
-/// WASMOS_ERR_DL_UNRESOLVED when no module there exports the name,
+/// WASMOS_ERR_DL_BAD_REQUEST for a name longer than WASMOS_DL_SYMBOL_MAX
+/// bytes, WASMOS_ERR_DL_UNRESOLVED when no module there exports the name,
 /// WASMOS_ERR_DL_NOT_LINK_SET, or WASMOS_ERR_DL_LAYOUT when the table
 /// cannot grow.
 pub extern "wasmos" fn dl_sym(a0: i32, a1: i32, a2: i32, a3: i32) callconv(.c) i32;

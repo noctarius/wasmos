@@ -5,11 +5,13 @@
  * dlopen finds next to it and loads first. Then it calls into libdla through
  * dlsym's function pointers and reads libdla's data, and checks the failures:
  * a missing library, a package that is not a library, a library with an
- * unresolved import, and a symbol no module has. One line per group of
+ * unresolved import, a symbol no module has, and a symbol name longer than
+ * the kernel looks up. One line per group of
  * checks, each value printed so a wrong one says which. */
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "wasmos/api.h"
 
@@ -17,6 +19,9 @@
 int dlopen_probe_scale(int x) {
     return 2 * x;
 }
+
+/* A symbol name one byte longer than dl_sym looks up. */
+static char g_long_name[WASMOS_DL_SYMBOL_MAX + 1u];
 
 static int add_one(int x) {
     return x + 1;
@@ -70,13 +75,21 @@ int main(void) {
         dlopen("libdlc.wlp", RTLD_NOW) == NULL && failure("unresolved") == WASMOS_ERR_DL_UNRESOLVED;
     int no_symbol =
         dlsym(dla, "dla_nothing") == NULL && failure("no symbol") == WASMOS_ERR_DL_UNRESOLVED;
+    /* The kernel copies a name it looks up: one past the limit is refused
+     * before the copy. */
+    uint32_t value = 0;
+    memset(g_long_name, 'x', sizeof(g_long_name));
+    int long_name =
+        wasmos_dl_sym((int32_t)(uintptr_t)dla, g_long_name, (int32_t)sizeof(g_long_name), &value) ==
+        WASMOS_ERR_DL_BAD_REQUEST;
     /* The library still works after the failures; dlerror reports each
      * failure once. */
-    printf("dlopen_probe: failures %d %d %d %d after %d cleared %d\n",
+    printf("dlopen_probe: failures %d %d %d %d %d after %d cleared %d\n",
            missing,
            not_library,
            unresolved,
            no_symbol,
+           long_name,
            compute(2),
            dlerror() == NULL);
     return 0;

@@ -24,12 +24,25 @@ struct wasmos_cbor_reader {
 
 /* stack[depth] is the array or map items are appended to, stack[0] the top
  * level; `error` is the code that spent the writer, 0 while it is usable. */
+/* What the writer knows of one open level, the top level being stack[0]. */
+typedef struct {
+    uint32_t values; /* whole values written into it; a tagged value is one */
+    uint32_t tags;   /* tags written since its last value, still to be followed */
+    uint32_t cost;   /* levels its container takes: 1 plus the tags before it */
+    int map;         /* its values alternate key, value */
+} writer_level_t;
+
 struct wasmos_cbor_writer {
     uint8_t* buf;
     uint32_t len;
     uint32_t cap;
     CborEncoder stack[WASMOS_CBOR_MAX_DEPTH + 1u];
-    uint32_t depth;
+    writer_level_t level[WASMOS_CBOR_MAX_DEPTH + 1u];
+    uint32_t depth; /* open arrays and maps */
+    /* Open arrays and maps plus the tags around them and the tags pending at
+     * the current level: TinyCBOR's validation takes one level for each
+     * (cbor_value_validate), so this is the nesting the reader sees. */
+    uint32_t nest;
     int32_t error;
 };
 
@@ -422,6 +435,19 @@ static int32_t writer_result(wasmos_cbor_writer_t* w, CborError err) {
     return rc;
 }
 
+/* The writer's code for appending one whole value at the current level: the
+ * tags pending there now have their value. */
+static int32_t writer_value(wasmos_cbor_writer_t* w, CborError err) {
+    int32_t rc = writer_result(w, err);
+    if (rc == WASMOS_ERR_NONE) {
+        writer_level_t* l = &w->level[w->depth];
+        w->nest -= l->tags;
+        l->tags = 0u;
+        l->values++;
+    }
+    return rc;
+}
+
 /* The encoder items are appended through, or NULL with *rc set when the
  * writer is NULL or spent. */
 static CborEncoder* writer_at(wasmos_cbor_writer_t* w, int32_t* rc) {
@@ -439,31 +465,42 @@ static CborEncoder* writer_at(wasmos_cbor_writer_t* w, int32_t* rc) {
 int32_t wasmos_cbor_writer_put_uint(wasmos_cbor_writer_t* writer, uint64_t value) {
     int32_t rc = 0;
     CborEncoder* e = writer_at(writer, &rc);
-    return e ? writer_result(writer, cbor_encode_uint(e, value)) : rc;
+    return e ? writer_value(writer, cbor_encode_uint(e, value)) : rc;
 }
 
 int32_t wasmos_cbor_writer_put_int(wasmos_cbor_writer_t* writer, int64_t value) {
     int32_t rc = 0;
     CborEncoder* e = writer_at(writer, &rc);
-    return e ? writer_result(writer, cbor_encode_int(e, value)) : rc;
+    return e ? writer_value(writer, cbor_encode_int(e, value)) : rc;
 }
 
 int32_t wasmos_cbor_writer_put_bool(wasmos_cbor_writer_t* writer, int32_t value) {
     int32_t rc = 0;
     CborEncoder* e = writer_at(writer, &rc);
-    return e ? writer_result(writer, cbor_encode_boolean(e, value != 0)) : rc;
+    return e ? writer_value(writer, cbor_encode_boolean(e, value != 0)) : rc;
 }
 
 int32_t wasmos_cbor_writer_put_null(wasmos_cbor_writer_t* writer) {
     int32_t rc = 0;
     CborEncoder* e = writer_at(writer, &rc);
-    return e ? writer_result(writer, cbor_encode_null(e)) : rc;
+    return e ? writer_value(writer, cbor_encode_null(e)) : rc;
 }
 
 int32_t wasmos_cbor_writer_put_tag(wasmos_cbor_writer_t* writer, uint64_t tag) {
     int32_t rc = 0;
     CborEncoder* e = writer_at(writer, &rc);
-    return e ? writer_result(writer, cbor_encode_tag(e, tag)) : rc;
+    if (!e) {
+        return rc;
+    }
+    if (writer->nest >= WASMOS_CBOR_MAX_DEPTH) {
+        return WASMOS_ERR_CBOR_TOO_DEEP;
+    }
+    rc = writer_result(writer, cbor_encode_tag(e, tag));
+    if (rc == WASMOS_ERR_NONE) {
+        writer->level[writer->depth].tags++;
+        writer->nest++;
+    }
+    return rc;
 }
 
 int32_t wasmos_cbor_writer_put_text(wasmos_cbor_writer_t* writer, const char* text, uint32_t len) {
@@ -472,7 +509,7 @@ int32_t wasmos_cbor_writer_put_text(wasmos_cbor_writer_t* writer, const char* te
         return WASMOS_INVAL;
     }
     CborEncoder* e = writer_at(writer, &rc);
-    return e ? writer_result(writer, cbor_encode_text_string(e, text ? text : "", len)) : rc;
+    return e ? writer_value(writer, cbor_encode_text_string(e, text ? text : "", len)) : rc;
 }
 
 int32_t wasmos_cbor_writer_put_bytes(wasmos_cbor_writer_t* writer, const uint8_t* bytes,
@@ -483,7 +520,7 @@ int32_t wasmos_cbor_writer_put_bytes(wasmos_cbor_writer_t* writer, const uint8_t
         return WASMOS_INVAL;
     }
     CborEncoder* e = writer_at(writer, &rc);
-    return e ? writer_result(writer, cbor_encode_byte_string(e, bytes ? bytes : k_empty, len)) : rc;
+    return e ? writer_value(writer, cbor_encode_byte_string(e, bytes ? bytes : k_empty, len)) : rc;
 }
 
 /* Begins an array, or a map when `map` is set, of `count` items or pairs. */
@@ -493,17 +530,31 @@ static int32_t writer_begin(wasmos_cbor_writer_t* writer, uint32_t count, int ma
     if (!e) {
         return rc;
     }
-    if (writer->depth >= WASMOS_CBOR_MAX_DEPTH) {
+    /* TinyCBOR counts a definite map's keys and values down in one size_t,
+     * 32 bits on wasm32: 2^31 pairs or more would wrap it. */
+    if (map && count != WASMOS_CBOR_INDEFINITE && count >= 0x80000000u) {
+        return WASMOS_ERR_CBOR_RANGE;
+    }
+    if (writer->nest >= WASMOS_CBOR_MAX_DEPTH) {
         return WASMOS_ERR_CBOR_TOO_DEEP;
     }
     size_t n = count == WASMOS_CBOR_INDEFINITE ? CborIndefiniteLength : (size_t)count;
     CborEncoder* inner = &writer->stack[writer->depth + 1u];
     CborError err =
         map ? cbor_encoder_create_map(e, inner, n) : cbor_encoder_create_array(e, inner, n);
-    if (err == CborNoError) {
+    rc = writer_result(writer, err);
+    if (rc == WASMOS_ERR_NONE) {
+        /* The container is its level's value; the tags before it stay open
+         * with it, and close when it does. */
+        writer_level_t* outer = &writer->level[writer->depth];
+        uint32_t cost = 1u + outer->tags;
+        outer->tags = 0u;
+        outer->values++;
         writer->depth++;
+        writer->nest++;
+        writer->level[writer->depth] = (writer_level_t){0u, 0u, cost, map};
     }
-    return writer_result(writer, err);
+    return rc;
 }
 
 int32_t wasmos_cbor_writer_begin_array(wasmos_cbor_writer_t* writer, uint32_t count) {
@@ -522,8 +573,16 @@ int32_t wasmos_cbor_writer_end(wasmos_cbor_writer_t* writer) {
     if (writer->depth == 0u) {
         return WASMOS_ERR_CBOR_NOT_IN_CONTAINER;
     }
+    const writer_level_t* l = &writer->level[writer->depth];
+    /* A tag without its value, or a map key without its value, would leave
+     * the container malformed; TinyCBOR checks only a definite count. */
+    if (l->tags != 0u || (l->map && (l->values & 1u) != 0u)) {
+        writer->error = WASMOS_ERR_CBOR_COUNT;
+        return WASMOS_ERR_CBOR_COUNT;
+    }
     CborError err = cbor_encoder_close_container(&writer->stack[writer->depth - 1u],
                                                  &writer->stack[writer->depth]);
+    writer->nest -= l->cost;
     writer->depth--;
     return writer_result(writer, err);
 }

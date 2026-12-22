@@ -21,10 +21,11 @@
 
 #include <stdint.h>
 
-/* The deepest arrays and maps nest, the top-level item counting as depth 0:
- * the reader refuses a document deeper than this (WASMOS_ERR_CBOR_TOO_DEEP),
- * the writer a begin past it. It is the app manifest reader's limit as well
- * (wasmos/wap_meta.h), which is built on the same TinyCBOR. */
+/* The deepest arrays, maps and tags nest, the top-level item counting as
+ * depth 0: each array, map or tag puts what it holds one level deeper. The
+ * reader refuses a document deeper than this (WASMOS_ERR_CBOR_TOO_DEEP), the
+ * writer a begin or tag past it. It is the app manifest reader's limit as
+ * well (wasmos/wap_meta.h), which is built on the same TinyCBOR. */
 #define WASMOS_CBOR_MAX_DEPTH 8u
 
 /* An array or map of indefinite length, for wasmos_cbor_writer_begin_*. */
@@ -137,7 +138,9 @@ int32_t wasmos_cbor_writer_data(const wasmos_cbor_writer_t* writer, const uint8_
 
 /* Append one item. A definite-length array or map that receives another
  * number of items than it was begun with is refused when it is ended
- * (wasmos_cbor_writer_end). */
+ * (wasmos_cbor_writer_end). put_tag tags the item appended next, and the two
+ * are one item; WASMOS_ERR_CBOR_TOO_DEEP when the tag would nest past
+ * WASMOS_CBOR_MAX_DEPTH, which does not spend the writer. */
 int32_t wasmos_cbor_writer_put_uint(wasmos_cbor_writer_t* writer, uint64_t value);
 int32_t wasmos_cbor_writer_put_int(wasmos_cbor_writer_t* writer, int64_t value);
 int32_t wasmos_cbor_writer_put_bool(wasmos_cbor_writer_t* writer, int32_t value);
@@ -150,12 +153,14 @@ int32_t wasmos_cbor_writer_put_bytes(wasmos_cbor_writer_t* writer, const uint8_t
 /* Begins an array of `count` items, or a map of `count` key-value pairs;
  * WASMOS_CBOR_INDEFINITE for an indefinite length. Items appended until the
  * matching wasmos_cbor_writer_end go into it. WASMOS_ERR_CBOR_TOO_DEEP past
- * WASMOS_CBOR_MAX_DEPTH. */
+ * WASMOS_CBOR_MAX_DEPTH, WASMOS_ERR_CBOR_RANGE for a definite map of 2^31
+ * pairs or more; neither spends the writer. */
 int32_t wasmos_cbor_writer_begin_array(wasmos_cbor_writer_t* writer, uint32_t count);
 int32_t wasmos_cbor_writer_begin_map(wasmos_cbor_writer_t* writer, uint32_t count);
 
 /* Ends the array or map last begun. WASMOS_ERR_CBOR_COUNT when a definite one
- * holds another number of items than it was begun with (the writer is then
+ * holds another number of items than it was begun with, when a map ends on a
+ * key without its value, or when a tag waits for its item (the writer is then
  * spent: every later call but free and data fails with the same code),
  * WASMOS_ERR_CBOR_NOT_IN_CONTAINER when none is open. */
 int32_t wasmos_cbor_writer_end(wasmos_cbor_writer_t* writer);

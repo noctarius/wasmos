@@ -306,6 +306,76 @@ static void test_nesting_is_bounded_on_both_sides(void) {
     wasmos_cbor_reader_free(r);
 }
 
+static void test_a_map_ends_only_on_whole_pairs(void) {
+    wasmos_cbor_writer_t* w = NULL;
+    wasmos_cbor_writer_new(&w);
+    wasmos_cbor_writer_begin_map(w, WASMOS_CBOR_INDEFINITE);
+    wasmos_cbor_writer_put_text(w, "k", 1u);
+    expect(wasmos_cbor_writer_end(w) == WASMOS_ERR_CBOR_COUNT,
+           "an indefinite map ending on a key without its value");
+    expect(wasmos_cbor_writer_put_null(w) == WASMOS_ERR_CBOR_COUNT, "spends the writer");
+    wasmos_cbor_writer_free(w);
+
+    wasmos_cbor_writer_new(&w);
+    wasmos_cbor_writer_begin_map(w, WASMOS_CBOR_INDEFINITE);
+    wasmos_cbor_writer_put_text(w, "k", 1u);
+    wasmos_cbor_writer_begin_array(w, 0u);
+    wasmos_cbor_writer_end(w);
+    wasmos_cbor_writer_put_text(w, "t", 1u);
+    wasmos_cbor_writer_put_tag(w, 1u);
+    wasmos_cbor_writer_put_uint(w, 5u);
+    expect(wasmos_cbor_writer_end(w) == WASMOS_ERR_NONE,
+           "a container and a tagged item are one value each");
+    encoded_t e;
+    take(w, &e);
+    wasmos_cbor_reader_t* r = NULL;
+    expect(wasmos_cbor_reader_new(e.bytes, e.len, &r) == WASMOS_ERR_NONE, "and read back");
+    wasmos_cbor_reader_free(r);
+}
+
+static void test_a_map_count_past_the_item_counter_is_refused(void) {
+    wasmos_cbor_writer_t* w = NULL;
+    wasmos_cbor_writer_new(&w);
+    /* 2^31 pairs are 2^32 items: past what a 32-bit counter holds. */
+    expect(wasmos_cbor_writer_begin_map(w, 0x80000000u) == WASMOS_ERR_CBOR_RANGE,
+           "a map of 2^31 pairs");
+    expect(wasmos_cbor_writer_end(w) == WASMOS_ERR_CBOR_NOT_IN_CONTAINER, "opens no map");
+    expect(wasmos_cbor_writer_begin_map(w, 1u) == WASMOS_ERR_NONE, "and spends nothing");
+    wasmos_cbor_writer_free(w);
+}
+
+static void test_a_tag_needs_its_item(void) {
+    wasmos_cbor_writer_t* w = NULL;
+    wasmos_cbor_writer_new(&w);
+    wasmos_cbor_writer_begin_array(w, WASMOS_CBOR_INDEFINITE);
+    wasmos_cbor_writer_put_tag(w, 1u);
+    expect(wasmos_cbor_writer_end(w) == WASMOS_ERR_CBOR_COUNT, "an array ending on a bare tag");
+    wasmos_cbor_writer_free(w);
+}
+
+static void test_tags_nest_like_containers(void) {
+    wasmos_cbor_writer_t* w = NULL;
+    wasmos_cbor_writer_new(&w);
+    expect(wasmos_cbor_writer_put_tag(w, 1u) == WASMOS_ERR_NONE, "a tag opens a level");
+    for (uint32_t d = 1; d < WASMOS_CBOR_MAX_DEPTH; ++d) {
+        expect(wasmos_cbor_writer_begin_array(w, 1u) == WASMOS_ERR_NONE, "begin under the tag");
+    }
+    expect(wasmos_cbor_writer_begin_array(w, 1u) == WASMOS_ERR_CBOR_TOO_DEEP,
+           "a tag and 8 arrays are past the bound");
+    expect(wasmos_cbor_writer_put_tag(w, 2u) == WASMOS_ERR_CBOR_TOO_DEEP,
+           "and so are a tag and 7 arrays and a tag");
+    wasmos_cbor_writer_put_uint(w, 0u);
+    for (uint32_t d = 1; d < WASMOS_CBOR_MAX_DEPTH; ++d) {
+        expect(wasmos_cbor_writer_end(w) == WASMOS_ERR_NONE, "end");
+    }
+    encoded_t e;
+    take(w, &e);
+    wasmos_cbor_reader_t* r = NULL;
+    expect(wasmos_cbor_reader_new(e.bytes, e.len, &r) == WASMOS_ERR_NONE,
+           "a reader takes what the writer let through");
+    wasmos_cbor_reader_free(r);
+}
+
 static void test_malformed_input_is_refused_whole(void) {
     static const uint8_t truncated[] = {0x82, 0x01};  /* [1, <missing>] */
     static const uint8_t trailing[] = {0x01, 0x02};   /* 1, then 2 */
@@ -339,6 +409,11 @@ int main(void) {
         {"an indefinite container has no length", test_an_indefinite_container_has_no_length},
         {"nesting is bounded on both sides", test_nesting_is_bounded_on_both_sides},
         {"malformed input is refused whole", test_malformed_input_is_refused_whole},
+        {"a map ends only on whole pairs", test_a_map_ends_only_on_whole_pairs},
+        {"a map count past the item counter is refused",
+         test_a_map_count_past_the_item_counter_is_refused},
+        {"a tag needs its item", test_a_tag_needs_its_item},
+        {"tags nest like containers", test_tags_nest_like_containers},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libcbor: %d checks, %d failures\n", g_checks, g_failures);

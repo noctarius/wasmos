@@ -7,9 +7,8 @@
  * firmware's page tables, which stay installed after ExitBootServices until
  * the kernel replaces them. A firmware that applies a DXE NX memory-protection
  * policy maps EfiLoaderData execute-never in those tables (edk2
- * PcdDxeNxMemoryProtectionPolicy; UEFI 2.10 section 7.2, AllocatePages), so
- * kernel code in EfiLoaderData pages takes an instruction abort at entry. The
- * kernel keeps both loader types reserved for its lifetime (physmem.c).
+ * PcdDxeNxMemoryProtectionPolicy), so kernel code in EfiLoaderData pages takes an instruction abort
+ * at entry. The kernel keeps both loader types reserved for its lifetime (physmem.c).
  *
  * Header-only and reached through EFI_BOOT_SERVICES alone, so a host test can
  * stand in for the firmware (tests/unit/test_efi_elf_load.c). */
@@ -40,7 +39,8 @@ typedef void (*efi_elf_segment_sync_fn)(const void* addr, UINTN len);
  * refused.
  *
  * Returns EFI_SUCCESS, EFI_LOAD_ERROR for a program-header table or segment
- * outside the image or an executable segment in an EfiLoaderData run,
+ * outside the image, a segment with p_filesz > p_memsz (its pages are sized by
+ * p_memsz) or an executable segment in an EfiLoaderData run,
  * EFI_INVALID_PARAMETER for more than EFI_ELF_LOAD_MAX_RUNS runs, or the
  * status of a failed AllocatePages. Runs allocated before a failure stay
  * allocated. */
@@ -61,7 +61,8 @@ static inline EFI_STATUS efi_load_elf_segments(EFI_BOOT_SERVICES* bs, const void
         if (ph->p_type != PT_LOAD) {
             continue;
         }
-        if (ph->p_offset > size || ph->p_filesz > size - ph->p_offset) {
+        if (ph->p_offset > size || ph->p_filesz > size - ph->p_offset ||
+            ph->p_filesz > ph->p_memsz) {
             return EFI_LOAD_ERROR;
         }
         UINTN memory_type = (ph->p_flags & PF_X) ? EFI_LOADER_CODE : EFI_LOADER_DATA;

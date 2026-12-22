@@ -90,10 +90,10 @@ static long type_at(UINT64 addr) {
 }
 
 typedef struct {
-    UINT32 flags;
     UINT64 paddr_offset; /* into the arena */
     UINT64 filesz;
     UINT64 memsz;
+    UINT32 flags;
     UINT8 fill; /* every file byte of the segment */
 } seg_t;
 
@@ -130,13 +130,13 @@ static void build_image(image_t* img, const seg_t* segs, int count, UINT64 entry
 /* The aarch64 kernel's layout: a bootstrap text segment with its init_array
  * in the same page, a bootstrap bss, then text, rodata, data and bss. */
 static const seg_t k_kernel_like[] = {
-    {PF_R | PF_X, 0x0000, 0x2e8, 0x2e8, 0x11},
-    {PF_R | PF_W, 0x02e8, 0x18, 0x18, 0x22},
-    {PF_R | PF_W, 0x1000, 0, 0x3000, 0},
-    {PF_R | PF_X, 0x4000, 0x300, 0x1800, 0x33},
-    {PF_R, 0x6000, 0x100, 0x100, 0x44},
-    {PF_R | PF_W, 0x7000, 0x80, 0x80, 0x55},
-    {PF_R | PF_W, 0x8000, 0, 0x2000, 0},
+    {0x0000, 0x2e8, 0x2e8, PF_R | PF_X, 0x11},
+    {0x02e8, 0x18, 0x18, PF_R | PF_W, 0x22},
+    {0x1000, 0, 0x3000, PF_R | PF_W, 0},
+    {0x4000, 0x300, 0x1800, PF_R | PF_X, 0x33},
+    {0x6000, 0x100, 0x100, PF_R, 0x44},
+    {0x7000, 0x80, 0x80, PF_R | PF_W, 0x55},
+    {0x8000, 0, 0x2000, PF_R | PF_W, 0},
 };
 
 static void test_the_entry_point_is_in_loader_code_pages(void) {
@@ -186,8 +186,8 @@ static void test_file_bytes_are_copied_and_the_rest_zeroed(void) {
 static void test_code_starting_in_a_data_run_is_refused(void) {
     firmware_reset();
     static const seg_t segs[] = {
-        {PF_R | PF_W, 0x0000, 0x100, 0x100, 0x22},
-        {PF_R | PF_X, 0x0100, 0x100, 0x100, 0x11},
+        {0x0000, 0x100, 0x100, PF_R | PF_W, 0x22},
+        {0x0100, 0x100, 0x100, PF_R | PF_X, 0x11},
     };
     image_t img;
     build_image(&img, segs, 2, 0x100);
@@ -196,12 +196,37 @@ static void test_code_starting_in_a_data_run_is_refused(void) {
 
 static void test_a_segment_outside_the_image_is_refused(void) {
     firmware_reset();
-    static const seg_t segs[] = {{PF_R | PF_X, 0x0000, 0x100, 0x100, 0x11}};
+    static const seg_t segs[] = {{0x0000, 0x100, 0x100, PF_R | PF_X, 0x11}};
     image_t img;
     build_image(&img, segs, 1, 0);
     assert(efi_load_elf_segments(&g_bs, img.bytes, img.size - 1, fake_sync) == EFI_LOAD_ERROR);
     assert(efi_load_elf_segments(&g_bs, img.bytes, sizeof(Elf64_Ehdr), fake_sync) ==
            EFI_LOAD_ERROR);
+    assert(g_run_count == 0);
+}
+
+/* p_memsz sizes the allocation, so file bytes past it would be written beyond
+ * the segment's pages. */
+static void test_file_bytes_beyond_memsz_are_refused(void) {
+    firmware_reset();
+    static const seg_t segs[] = {{0x0F00, 0x200, 0x100, PF_R | PF_X, 0x11}};
+    image_t img;
+    build_image(&img, segs, 1, 0x0F00);
+    assert(efi_load_elf_segments(&g_bs, img.bytes, img.size, fake_sync) == EFI_LOAD_ERROR);
+    assert(g_run_count == 0);
+    assert(g_arena[0x1000] == 0xA5);
+}
+
+static void test_more_runs_than_the_limit_are_refused_before_allocating(void) {
+    firmware_reset();
+    seg_t segs[EFI_ELF_LOAD_MAX_RUNS + 1];
+    for (UINT64 i = 0; i < EFI_ELF_LOAD_MAX_RUNS + 1; ++i) {
+        segs[i] = (seg_t){i * PAGE, 0x10, 0x10, PF_R | PF_W, 0x22};
+    }
+    image_t img;
+    build_image(&img, segs, (int)(EFI_ELF_LOAD_MAX_RUNS + 1), 0);
+    assert(efi_load_elf_segments(&g_bs, img.bytes, img.size, fake_sync) == EFI_INVALID_PARAMETER);
+    assert(g_run_count == (int)EFI_ELF_LOAD_MAX_RUNS);
 }
 
 int main(void) {
@@ -211,6 +236,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_file_bytes_are_copied_and_the_rest_zeroed),
         WASMOS_TEST_CASE(test_code_starting_in_a_data_run_is_refused),
         WASMOS_TEST_CASE(test_a_segment_outside_the_image_is_refused),
+        WASMOS_TEST_CASE(test_file_bytes_beyond_memsz_are_refused),
+        WASMOS_TEST_CASE(test_more_runs_than_the_limit_are_refused_before_allocating),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     free(g_arena);

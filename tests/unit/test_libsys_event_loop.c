@@ -169,8 +169,13 @@ int32_t wasmos_ipc_last_field(int32_t field) {
     }
 }
 
+/* Host calls that receive, counted so a case can pin how many a poll costs. */
+static int g_try_recv_calls;
+static int g_wait_recv_calls;
+
 int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
     (void)len;
+    g_try_recv_calls++;
     return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 
@@ -252,6 +257,17 @@ int32_t wasmos_ipc_select_wait_timeout(int32_t sel, int32_t timeout_ms) {
         inbox_push(0x7000, 0, 0xBB);
     }
     return WASMOS_TIMEOUT;
+}
+
+/* One host call: the wait it names (counted with the plain waits, and
+ * delivering on them as they do), then a receive from `endpoint` alone. */
+int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_message_t* out,
+                                    int32_t len, int32_t timeout_ms) {
+    (void)len;
+    g_wait_recv_calls++;
+    const int32_t waited = timeout_ms > 0 ? wasmos_ipc_select_wait_timeout(sel, timeout_ms)
+                                          : wasmos_ipc_select_wait(sel);
+    return stub_ipc_select_wait_take(waited, wasmos_ipc_drain(endpoint), out);
 }
 
 /* Referenced by other inline helpers in libsys.h, never by the dispatch paths
@@ -404,6 +420,8 @@ static void reset(void) {
     g_select_create_result = 1;
     g_select_add_result = 0;
     g_select_wait_calls = 0;
+    g_try_recv_calls = 0;
+    g_wait_recv_calls = 0;
     g_select_destroy_calls = 0;
     g_select_wait_timeout_calls = 0;
     g_last_wait_timeout_ms = -1;
@@ -1125,6 +1143,64 @@ static void test_endpoints_are_taken_from_in_turn(void) {
           "alternating between the receiver and the added endpoint");
 }
 
+/* A poll that parks and the receive that follows are one host call: the wait
+ * hands back the message it woke for, so neither a queued message nor one that
+ * arrives during the park costs an empty receive beside it. */
+static void test_a_parked_poll_is_one_host_call(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1);
+    wasmos_sys_event_set_default(&loop, on_default, (void*)"default");
+
+    inbox_push(0x7000, 0, 0xAA);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "a queued message is handled");
+    CHECK(g_wait_recv_calls == 1 && g_try_recv_calls == 0,
+          "by one wait-and-receive, with no receive beside it");
+
+    reset();
+    g_deliver_on_wait = 1;
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "a message arriving during the park runs");
+    CHECK(g_wait_recv_calls == 1 && g_try_recv_calls == 0, "again by one wait-and-receive alone");
+}
+
+/* An endpoint a caller added to the loop's select set itself (not through
+ * add_endpoint) wakes the park, but its message is the caller's: poll leaves it
+ * queued and reports nothing handled, so the caller can serve it. */
+static void test_a_foreign_endpoint_in_the_set_is_left_queued(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1);
+    wasmos_sys_event_set_default(&loop, on_default, (void*)"default");
+    (void)wasmos_ipc_select_add(loop.select_id, 7);
+    inbox_push_to(7, PEER_EP, 0x7100, 0, 0x77);
+
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0, "the poll handles nothing");
+    CHECK(g_trace_count == 0, "no handler saw the foreign message");
+    CHECK(g_inbox_count == 1, "it is still queued for its owner");
+}
+
+/* Taking in turn holds one message per poll too: the park starts at the
+ * endpoint whose turn it is, so a receiver with a backlog cannot keep an added
+ * endpoint waiting. */
+static void test_single_message_polls_take_in_turn(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 900);
+    (void)wasmos_sys_event_loop_add_endpoint(&loop, 5);
+    wasmos_sys_event_register(&loop, 0x7100, on_handler, (void*)"handler");
+    for (int i = 0; i < 3; ++i) {
+        inbox_push_to(1, PEER_EP, 0x7100, 0, 0x10 + i);
+        inbox_push_to(5, PEER_EP, 0x7100, 0, 0x50 + i);
+    }
+    for (int i = 0; i < 4; ++i) {
+        CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "each poll handles one");
+    }
+    CHECK(g_trace_count == 4 && g_trace[0].destination != g_trace[1].destination &&
+              g_trace[1].destination != g_trace[2].destination &&
+              g_trace[2].destination != g_trace[3].destination,
+          "alternating between the receiver and the added endpoint");
+}
+
 /* A request sent from an added endpoint is answered there, and its reply
  * resolves the intent like any other. */
 static void test_a_reply_on_an_added_endpoint_resolves_its_intent(void) {
@@ -1210,6 +1286,10 @@ int main(void) {
         {"L22 added endpoints join the select set and are drained",
          test_added_endpoints_join_the_select_set_and_are_drained},
         {"L23 endpoints are taken from in turn", test_endpoints_are_taken_from_in_turn},
+        {"L33 a parked poll is one host call", test_a_parked_poll_is_one_host_call},
+        {"L34 a foreign endpoint in the set is left queued",
+         test_a_foreign_endpoint_in_the_set_is_left_queued},
+        {"L35 single-message polls take in turn", test_single_message_polls_take_in_turn},
         {"L24 a reply on an added endpoint resolves its intent",
          test_a_reply_on_an_added_endpoint_resolves_its_intent},
         {"L25 a probe on an added endpoint is answered from it",

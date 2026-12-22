@@ -47,4 +47,32 @@ static inline int32_t stub_ipc_message_take(int32_t rc, wasmos_ipc_message_t* ou
     return 1;
 }
 
+/* ipc_select_wait_recv over a stub's waits and one-message receive: `waited` is
+ * what the stub's wait returned and `rc` its receive from the call's endpoint,
+ * made after the wait. A stub's wait does not block and may report a timeout
+ * for a wake that delivered, so the receive is made whatever the wait said, and
+ * a message it took wins. Otherwise a failed wait's code is returned, else 0:
+ * the wake was for another endpoint of the set.
+ *
+ *     int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t ep,
+ *                                         wasmos_ipc_message_t* out, int32_t len,
+ *                                         int32_t timeout_ms) {
+ *         (void)len;
+ *         const int32_t waited = timeout_ms > 0
+ *                                    ? wasmos_ipc_select_wait_timeout(sel, timeout_ms)
+ *                                    : wasmos_ipc_select_wait(sel);
+ *         return stub_ipc_select_wait_take(waited, wasmos_ipc_drain(ep), out);
+ *     }
+ */
+static inline int32_t stub_ipc_select_wait_take(int32_t waited, int32_t rc,
+                                                wasmos_ipc_message_t* out) {
+    if (rc > 0) {
+        return stub_ipc_message_take(rc, out);
+    }
+    if (rc < 0) {
+        return rc;
+    }
+    return waited < 0 ? waited : 0;
+}
+
 #endif

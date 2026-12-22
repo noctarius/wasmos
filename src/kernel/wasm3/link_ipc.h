@@ -66,6 +66,7 @@ m3ApiRawFunction(wasmos_ipc_last_field);
 m3ApiRawFunction(wasmos_ipc_recv_messages);
 m3ApiRawFunction(wasmos_ipc_try_recv_messages);
 m3ApiRawFunction(wasmos_ipc_last_message);
+m3ApiRawFunction(wasmos_ipc_select_wait_recv);
 
 /* The bodies of ipc_recv_messages / ipc_try_recv_messages and ipc_last_message on a
  * kernel pointer to the guest's memory, with the contract of WARP's warp_ipc_recv_into

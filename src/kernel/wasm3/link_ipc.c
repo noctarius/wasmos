@@ -280,6 +280,43 @@ m3ApiRawFunction(wasmos_ipc_try_recv_messages) {
     m3ApiReturn(wasm_ipc_recv_into(endpoint, out, len, 0));
 }
 
+/* hostcalls.yaml `ipc_select_wait_recv`: the wait of wasmos_sys_select_wait /
+ * wasmos_sys_select_wait_timeout, then a non-blocking receive from `endpoint` alone.
+ * An untimed wait whose wake finds the set empty (another receiver took the message)
+ * waits again; a timed one reports the timeout. `out` lies in linear memory, which
+ * never relocates, so the range checked before the wait is the one written after
+ * it. */
+m3ApiRawFunction(wasmos_ipc_select_wait_recv) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, select_id) m3ApiGetArg(int32_t, endpoint)
+        m3ApiGetArgMem(uint8_t*, out) m3ApiGetArg(int32_t, len) m3ApiGetArg(int32_t, timeout_ms)
+            uint32_t context_id = 0;
+    uint32_t ready_ep = IPC_ENDPOINT_NONE;
+    if (ipc_guest_message_capacity(len) == 0u || timeout_ms < 0) {
+        m3ApiReturn(WASMOS_INVAL);
+    }
+    if (select_id <= 0 || endpoint < 0) {
+        m3ApiReturn(IPC_ERR_INVALID);
+    }
+    m3ApiCheckMem(out, (uint32_t)len);
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(IPC_ERR_NOENT);
+    }
+    for (;;) {
+        int rc = ipc_select_wait((uint32_t)select_id, context_id, &ready_ep, (uint32_t)timeout_ms);
+        if (rc == IPC_OK) {
+            break;
+        }
+        if (rc != IPC_EMPTY) {
+            m3ApiReturn(rc);
+        }
+        if (timeout_ms != 0) {
+            m3ApiReturn(IPC_ERR_TIMEOUT);
+        }
+        preempt_safepoint();
+    }
+    m3ApiReturn(wasm_ipc_recv_into(endpoint, out, len, 0));
+}
+
 /* hostcalls.yaml `ipc_last_message`; an `out` outside linear memory traps the module
  * via m3ApiCheckMem. */
 m3ApiRawFunction(wasmos_ipc_last_message) {

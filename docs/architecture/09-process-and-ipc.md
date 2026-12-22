@@ -442,7 +442,18 @@ extern int32_t wasmos_ipc_select_wait(int32_t select_id)
     WASMOS_WASM_IMPORT("wasmos", "ipc_select_wait");
 extern int32_t wasmos_ipc_select_destroy(int32_t select_id)
     WASMOS_WASM_IMPORT("wasmos", "ipc_select_destroy");
+extern int32_t wasmos_ipc_select_wait_recv(int32_t select_id, int32_t endpoint,
+                                           wasmos_ipc_message_t* out, int32_t len,
+                                           int32_t timeout_ms)
+    WASMOS_WASM_IMPORT("wasmos", "ipc_select_wait_recv");
 ```
+
+`ipc_select_wait_recv` is the wait followed by a non-blocking batch receive
+from `endpoint` alone, in one host call: the wait is the set's (any watched
+endpoint wakes it), the receive is not. It returns the count received, 0 when
+`endpoint` was empty after the wake (another endpoint of the set is ready and
+keeps its messages), or `WASMOS_TIMEOUT` (`abi/hostcalls.yaml`). The libsys
+event loop parks with it.
 
 **Single-endpoint blocking receive:**
 
@@ -1048,9 +1059,16 @@ incoming `msg_type`.
 
 `wasmos_sys_event_loop_poll(loop, budget)` processes up to `budget` messages:
 
-1. `wasmos_ipc_drain(receiver_endpoint)` — non-blocking drain attempt.
-2. If empty and `budget > 0`: `wasmos_ipc_select_wait(select_id)` — blocks
-   until the endpoint has a message (no busy-polling).
+1. The first message comes from `ipc_select_wait_recv(select_id, endpoint, …)`:
+   one host call that parks on the loop's select set (no busy-polling), returns
+   at once when a watched endpoint already has a message, and then receives
+   from `endpoint` alone, the loop endpoint whose turn it is. A wake for another
+   endpoint of the set takes from the loop's endpoints in turn; an endpoint the
+   caller added to the set itself is never received from, so its message stays
+   queued for the caller and the poll returns 0.
+2. The rest of the budget takes only messages already queued
+   (`ipc_try_recv_messages`), from the loop's endpoints in turn. A loop without
+   a select set takes only this path and never parks.
 3. Check intents by `request_id` and source first (reply correlation).
 4. If no intent matches, check handlers by `msg_type`.
 5. If no handler matches, call the default handler.

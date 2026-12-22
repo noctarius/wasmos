@@ -92,8 +92,38 @@ static int out_has(const char* needle) {
 
 static void harness_reset(void) {
     memset(&g_dm, 0, sizeof(g_dm));
+    (void)dm_records_init();
     g_out_len = 0;
     g_out[0] = '\0';
+}
+
+/* The live block or volume record holding `id`, or NULL. */
+static block_device_record_t* find_block_record(const char* id) {
+    dm_record_t* record = dm_record_find(DEVMGR_RECORD_KIND_BLOCK, id);
+    return record ? &record->u.block : 0;
+}
+
+static volume_record_t* find_volume_record(const char* id) {
+    dm_record_t* record = dm_record_find(DEVMGR_RECORD_KIND_VOLUME, id);
+    return record ? &record->u.volume : 0;
+}
+
+/* The publisher context every test publication names. */
+#define TEST_PUBLISHER 7u
+
+/* A PCI or ACPI device record at `identity`, as a publication creates it; the
+ * caller fills in the payload. */
+static pci_device_record_t* add_device_record(uint32_t kind, const char* identity) {
+    int created = 0;
+    int32_t status = 0;
+    dm_record_t* record = dm_record_publish(kind, identity, TEST_PUBLISHER, &created, &status);
+    static pci_device_record_t unrecorded;
+    check(record != 0, "the test device is recorded");
+    if (!record) {
+        return &unrecorded;
+    }
+    memset(&record->u.dev, 0, sizeof(record->u.dev));
+    return &record->u.dev;
 }
 
 /* A rule as the parser would leave it: active, naming one backend and unit. */
@@ -127,7 +157,7 @@ static void publish_block_device(uint8_t backend, uint8_t unit) {
                    "block:%s:%u",
                    backend == (uint8_t)BLOCK_BACKEND_ATA ? "ata" : "virtio-blk",
                    (unsigned)unit);
-    registry_add_block(&desc);
+    registry_add_block(&desc, TEST_PUBLISHER);
 }
 
 /* A partition of `unit`, as the partition manager publishes one: same backend
@@ -161,7 +191,7 @@ static void publish_partition(uint8_t backend, uint8_t unit, uint32_t slot, cons
                    backend == (uint8_t)BLOCK_BACKEND_ATA ? "ata" : "virtio-blk",
                    (unsigned)unit,
                    (unsigned)slot);
-    registry_add_block(&desc);
+    registry_add_block(&desc, TEST_PUBLISHER);
 }
 
 /* A volume on `unit`'s disk, as the volume manager publishes one. The backing
@@ -199,7 +229,7 @@ static void publish_volume(uint8_t backend, uint8_t unit, uint32_t fs_type, cons
         }
     }
     (void)snprintf(desc.canonical_id, sizeof(desc.canonical_id), "volume:%s", backing_id);
-    registry_add_volume(&desc);
+    registry_add_volume(&desc, TEST_PUBLISHER);
 }
 
 /* A volume on a PARTITION of `unit`, at a given place on the whole disk.
@@ -230,7 +260,7 @@ static void publish_volume_on_partition(uint8_t backend, uint8_t unit, uint32_t 
                    backend == (uint8_t)BLOCK_BACKEND_ATA ? "ata" : "virtio-blk",
                    (unsigned)unit,
                    (unsigned)slot);
-    registry_add_block(&part);
+    registry_add_block(&part, TEST_PUBLISHER);
     (void)snprintf(backing_id, sizeof(backing_id), "%s", part.canonical_id);
 
     memset(&desc, 0, sizeof(desc));
@@ -241,7 +271,7 @@ static void publish_volume_on_partition(uint8_t backend, uint8_t unit, uint32_t 
     desc.lba_count = lba_count;
     desc.flags = VOLUME_DESCRIPTOR_FLAG_PRESENT;
     (void)snprintf(desc.canonical_id, sizeof(desc.canonical_id), "volume:%s", backing_id);
-    registry_add_volume(&desc);
+    registry_add_volume(&desc, TEST_PUBLISHER);
 }
 
 /* Load one rule line through the real parser, so these cases exercise the
@@ -472,7 +502,6 @@ static void a_retired_id_can_be_published_again(void) {
     publish_block_device((uint8_t)BLOCK_BACKEND_ATA, 0u);
     rec = find_block_record("block:ata:0");
     check(rec != 0, "the id can be claimed again");
-    check(rec && rec->in_use, "and the record is live");
 }
 
 /* Retiring what is not there is REFUSED, not ignored. A caller that retires
@@ -712,36 +741,41 @@ static void retiring_a_device_leaves_a_volume_armed_rule_alone(void) {
           "a rule armed by the VOLUME is not disarmed by retiring the device");
 }
 
+/* A retired record leaves the table: a disk whose partitions are rewritten
+ * retires and republishes them, and each cycle must not leave a record behind.
+ * Each republication is a new arrival, under a new generation. */
 static void retiring_frees_the_slot_for_reuse(void) {
-    uint32_t after_first;
+    uint32_t last_generation;
     harness_reset();
     publish_block_device((uint8_t)BLOCK_BACKEND_ATA, 0u);
-    after_first = g_dm.block_registry_count;
-    check(after_first == 1u, "one device, one slot");
+    check(dm_record_count(DEVMGR_RECORD_KIND_BLOCK) == 1u, "one device, one record");
+    last_generation = dm_record_generation(dm_record_find(DEVMGR_RECORD_KIND_BLOCK, "block:ata:0"));
 
+    int generations_new = 1;
     for (uint32_t i = 0; i < 8u; ++i) {
         check(registry_remove_block("block:ata:0") == WASMOS_ERR_NONE, "retire");
         publish_block_device((uint8_t)BLOCK_BACKEND_ATA, 0u);
+        uint32_t g = dm_record_generation(dm_record_find(DEVMGR_RECORD_KIND_BLOCK, "block:ata:0"));
+        generations_new = generations_new && g > last_generation;
+        last_generation = g;
     }
-    check(g_dm.block_registry_count == after_first,
-          "eight retire/publish cycles consume no additional slots");
-    check(find_block_record("block:ata:0") != 0, "and the device is still published");
+    check(dm_record_count(DEVMGR_RECORD_KIND_BLOCK) == 1u,
+          "eight retire/publish cycles leave one record");
+    check(generations_new, "and each republication is a new generation");
 }
 
-/* The same for volumes, whose registry is a separate array. */
+/* The same for volumes. */
 static void retiring_a_volume_frees_its_slot(void) {
-    uint32_t after_first;
     harness_reset();
     publish_volume((uint8_t)BLOCK_BACKEND_ATA, 2u, (uint32_t)FS_TYPE_WFS, 0, 0, 0u);
-    after_first = g_dm.volume_registry_count;
-    check(after_first == 1u, "one volume, one slot");
+    check(dm_record_count(DEVMGR_RECORD_KIND_VOLUME) == 1u, "one volume, one record");
 
     for (uint32_t i = 0; i < 8u; ++i) {
         check(registry_remove_volume("volume:block:ata:2") == WASMOS_ERR_NONE, "retire");
         publish_volume((uint8_t)BLOCK_BACKEND_ATA, 2u, (uint32_t)FS_TYPE_WFS, 0, 0, 0u);
     }
-    check(g_dm.volume_registry_count == after_first,
-          "eight retire/publish cycles consume no additional slots");
+    check(dm_record_count(DEVMGR_RECORD_KIND_VOLUME) == 1u,
+          "eight retire/publish cycles leave one record");
 }
 
 static void a_volume_is_matched_by_the_uuid_its_formatter_printed(void) {
@@ -1052,11 +1086,13 @@ static void an_overlong_rule_line_is_refused(void) {
     check(!out_has("rule queued"), "and no partition is spawned on by whatever survived the cut");
 }
 
-/* An ACPI device as the acpi-bus inventory leaves it in the registry: bus 0xFF
- * marks it as not PCI, its I/O window is bars[0], and io_port_base is its base. */
+/* An ACPI device as the acpi-bus inventory leaves it in its record: bus 0xFF
+ * marks it as not PCI, its I/O window is bars[0], and io_port_base is its base.
+ * Its identity is a namespace path made from the port. */
 static void add_acpi_device(uint8_t class_code, uint8_t subclass, uint16_t io, uint32_t irq) {
-    pci_device_record_t* rec = &g_dm.registry[g_dm.registry_count++];
-    memset(rec, 0, sizeof(*rec));
+    char identity[32];
+    (void)snprintf(identity, sizeof(identity), "acpi:\\_SB_.D%04X", (unsigned)io);
+    pci_device_record_t* rec = add_device_record(DEVMGR_RECORD_KIND_ACPI, identity);
     rec->bus = 0xFFu;
     rec->class_code = class_code;
     rec->subclass = subclass;
@@ -1120,11 +1156,26 @@ static void a_driver_that_never_comes_up_does_not_starve_the_queue(void) {
     check(!g_dm.rule_spawn_pending, "and with both settled nothing is re-armed");
 }
 
+/* A device one ACPI rule spawned a driver for gets no second driver from
+ * another rule that also selects it: the firmware's console UART matches both
+ * a rule for its port and a rule for the console. */
+static void an_acpi_device_gets_one_driver_however_many_rules_select_it(void) {
+    harness_reset();
+    add_acpi_device(0x07u, 0x00u, 0x03F8u, 4u);
+    add_acpi_rule(0x07u, 0x00u, "system/drivers/uart16550.wap");
+    add_acpi_rule(0x07u, MATCH_ANY_U8, "system/drivers/console_uart.wap");
+
+    queue_block_fs_rule_spawns();
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_index == 0,
+          "the first rule is armed for the UART");
+    rule_spawn_complete(1);
+    check(!g_dm.rule_spawn_pending, "and the second rule is not armed for the driven UART");
+}
+
 /* A virtio-rng-like PCI device and the rule that names its driver. */
 static void add_pci_device_and_rule(void) {
-    pci_device_record_t* rec = &g_dm.registry[g_dm.registry_count++];
+    pci_device_record_t* rec = add_device_record(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0");
     pci_match_rule_t* rule = &g_dm.pci_match_rules[g_dm.pci_match_rule_count++];
-    memset(rec, 0, sizeof(*rec));
     rec->bus = 0;
     rec->device = 4;
     rec->vendor_id = 0x1AF4u;
@@ -1210,8 +1261,7 @@ static void a_supervised_rule_waits_for_the_supervisor(void) {
     g_dm.sv_endpoint = 5;          /* the name watch is live */
     g_dm.supervisor_endpoint = -1; /* and has not bound yet */
 
-    pci_device_record_t* rec = &g_dm.registry[g_dm.registry_count++];
-    memset(rec, 0, sizeof(*rec));
+    pci_device_record_t* rec = add_device_record(DEVMGR_RECORD_KIND_PCI, "pci:00:01.1");
     rec->class_code = 0x01u;
     rec->subclass = 0x01u;
     rec->device = 1u;
@@ -1252,6 +1302,7 @@ int main(void) {
     a_supervised_rule_waits_for_the_supervisor();
     an_oversized_bootstrap_rule_file_is_reported();
     a_driver_that_never_comes_up_does_not_starve_the_queue();
+    an_acpi_device_gets_one_driver_however_many_rules_select_it();
     publish_after_rules_reports_the_match();
     rescan_after_late_rules_reports_the_match();
     a_rule_matches_only_its_own_backend();

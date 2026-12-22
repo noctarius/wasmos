@@ -69,31 +69,25 @@ void dm_rules_load_always_spawn(device_manager_state_t* state, const char* text)
 void dm_rules_load_block_fs(device_manager_state_t* state, const char* text);
 /* Parse pci_match rules (PCI class/vendor/device driver binding) from text.
  * Accepts SUBSYSTEM=="pci" lines with any of ATTR{bus,slot,function,class,
- * subclass,prog_if,vendor,device}.  Each rule's spawned_device_mask and
- * given_up_device_mask are cleared, so reloading rules lets an already-matched
- * device be spawned again, and a given-up one be tried again. Returns how many
- * valid pci rules did not fit PCI_MATCH_RULE_CAP and were not loaded. */
+ * subclass,prog_if,vendor,device}.  The caller clears the records' PCI rule
+ * bookkeeping (dm_records_clear_rule_state), so a reloaded rule set spawns for
+ * an already-matched device again and tries a given-up one again. Returns how
+ * many valid pci rules did not fit PCI_MATCH_RULE_CAP and were not loaded. */
 uint32_t dm_rules_load_pci_match(device_manager_state_t* state, const char* text);
 /* Parse acpi_match rules (ACPI/ISA class driver binding) from text.  Accepts
  * SUBSYSTEM=="acpi" lines with ATTR{class}, ATTR{subclass}, ATTR{io} (the
  * device's I/O base, hex), ATTR{hid} (its ACPI _HID) and ATTR{console} ("1"
- * for the device the firmware names as console, "0" for any other); like the
- * PCI loader it clears each rule's spawned_device_mask and
- * given_up_device_mask. Returns how many valid acpi rules did not fit
- * ACPI_MATCH_RULE_CAP and were not loaded. */
+ * for the device the firmware names as console, "0" for any other); the
+ * caller clears the records' ACPI rule bookkeeping, as for the PCI loader.
+ * Returns how many valid acpi rules did not fit ACPI_MATCH_RULE_CAP and were
+ * not loaded. */
 uint32_t dm_rules_load_acpi_match(device_manager_state_t* state, const char* text);
 
-/* Whether an acpi_match rule selects registry entry `rec`: an ACPI/ISA device
- * (bus 0xFF) whose class, subclass and -- when the rule names them -- I/O base
- * (io_port_base), _HID and console selection match.  Does not consult the
- * rule's spawned_device_mask. */
+/* Whether an acpi_match rule selects device `rec`: an ACPI/ISA device (bus
+ * 0xFF) whose class, subclass and -- when the rule names them -- I/O base
+ * (io_port_base), _HID and console selection match.  Does not consult which
+ * rules already spawned for the device. */
 int dm_acpi_rule_matches(const acpi_match_rule_t* rule, const pci_device_record_t* rec);
-
-/* Whether any acpi_match rule has already spawned a driver for registry entry
- * `device_index`. A device gets one driver however many rules select it: the
- * firmware's console UART can match both a rule for its port and a rule for
- * the console. */
-int dm_acpi_device_driven(const device_manager_state_t* state, uint32_t device_index);
 
 /* What of a rule file read into `text` can be parsed. The caller gave the read
  * cap + 1 bytes of room, so `read_len` > cap says the file holds more than cap

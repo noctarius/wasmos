@@ -16,6 +16,7 @@
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 #include "device_manager_types.h"
+#include "device_manager_records.h"
 #include "device_manager_rules.h"
 #include "device_manager_sysfs.h"
 #include "device_manager_unit.h"
@@ -63,7 +64,7 @@ static device_manager_state_t g_dm = {
     .spawn_endpoint = -1,
     .active_rule_spawn_kind = 0,
     .active_rule_spawn_index = -1,
-    .active_rule_spawn_device_index = -1,
+    .active_rule_spawn_generation = 0,
     .always_spawn_rules = {0},
     .always_spawn_rule_count = 0,
     .block_fs_rules = {0},
@@ -624,6 +625,7 @@ static void poll_boot_rules_async(void) {
     dm_rules_load_always_spawn(&g_dm, text);
     dm_rules_load_block_fs(&g_dm, text);
     dm_report_dropped_rules("pci", dm_rules_load_pci_match(&g_dm, text));
+    dm_records_clear_rule_state(1, 0);
     /* Loading rules dropped every cached module descriptor. Refetching them
      * takes blocking requests, which must not run here: a rule spawn may be in
      * flight, and draining the reply endpoint under it corrupts
@@ -631,6 +633,7 @@ static void poll_boot_rules_async(void) {
      * initialize() do the work. */
     g_dm.pci_rule_meta_dirty = 1;
     dm_report_dropped_rules("acpi", dm_rules_load_acpi_match(&g_dm, text));
+    dm_records_clear_rule_state(0, 1);
     g_dm.rules_boot_active = count_loaded_active_rules();
     if (g_dm.always_spawn_rule_count > 0) {
         console_write("[device-manager] boot rules loaded always_spawn\n");
@@ -676,6 +679,7 @@ static void load_rules_if_available(void) {
             dm_rules_load_always_spawn(&g_dm, text);
             dm_rules_load_block_fs(&g_dm, text);
             dm_report_dropped_rules("pci", dm_rules_load_pci_match(&g_dm, text));
+            dm_records_clear_rule_state(1, 0);
             /* Loading rules dropped every cached module descriptor. Refetching them
              * takes blocking requests, which must not run here: a rule spawn may be in
              * flight, and draining the reply endpoint under it corrupts
@@ -683,6 +687,7 @@ static void load_rules_if_available(void) {
              * initialize() do the work. */
             g_dm.pci_rule_meta_dirty = 1;
             dm_report_dropped_rules("acpi", dm_rules_load_acpi_match(&g_dm, text));
+            dm_records_clear_rule_state(0, 1);
             if (g_dm.always_spawn_rule_count > 0) {
                 console_write("[device-manager] init rules loaded always_spawn\n");
                 queue_always_spawn_rules();
@@ -1234,16 +1239,55 @@ static int query_module_meta_by_path(const char* path, uint32_t source, int32_t*
     return (*out_index >= 0) ? 0 : -1;
 }
 
-/* Consume a wasmos_pci_device_desc_t published into a borrowed buffer
- * (DEVMGR_PUBLISH_DEVICE_DESC). The record's io_port_base/mmio_hint fields are
- * derived from BAR0 so the arg-packed match and spawn paths keep working
- * alongside the full BAR table. */
-static void registry_add_from_desc(int32_t buffer_id, int32_t offset, int32_t size) {
-    wasmos_pci_device_desc_t desc;
-    pci_device_record_t* rec;
-    if (g_dm.registry_count >= DEVICE_REGISTRY_CAP) {
-        return;
+/* The context that sent `msg`: the owner of its source endpoint, which the
+ * kernel answers and no sender can claim for another. A record's publisher. */
+static uint32_t dm_sender_context(const wasmos_ipc_message_t* msg) {
+    return (uint32_t)wasmos_ipc_endpoint_owner(msg->source);
+}
+
+/* A publication the record table refused: an unusable identity, or a table
+ * that cannot grow. The publication is dropped. */
+static void dm_log_unrecorded(const char* identity, int32_t status) {
+    char line[224];
+    (void)snprintf(line,
+                   sizeof(line),
+                   "[device-manager] %s not recorded: %s\n",
+                   identity && identity[0] ? identity : "(no identity)",
+                   wasmos_error_code_name((wasmos_error_code_t)status));
+    console_write(line);
+}
+
+/* The smallest ordinal no other live ACPI record of `hid` holds: in acpi-bus's
+ * namespace order at boot, the device's position among those of its _HID. */
+static uint32_t dm_acpi_ordinal_for(const char* hid, const dm_record_t* self) {
+    for (uint32_t n = 0;; ++n) {
+        int taken = 0;
+        for (dm_record_t* r = dm_record_next(DEVMGR_RECORD_KIND_ACPI, 0u); r;
+             r = dm_record_next(DEVMGR_RECORD_KIND_ACPI, dm_record_generation(r))) {
+            if (r != self && r->acpi_ordinal == n && strcmp(r->u.dev.hid, hid) == 0) {
+                taken = 1;
+                break;
+            }
+        }
+        if (!taken) {
+            return n;
+        }
     }
+}
+
+/* Consume a wasmos_pci_device_desc_t published into a borrowed buffer
+ * (DEVMGR_PUBLISH_DEVICE_DESC) by context `publisher`. The record's identity is
+ * `pci:BB:DD.F`; republishing a function updates its record in place. The
+ * io_port_base/mmio_hint fields are derived from BAR0 so the arg-packed match
+ * and spawn paths keep working alongside the full BAR table. */
+static void registry_add_from_desc(int32_t buffer_id, int32_t offset, int32_t size,
+                                   uint32_t publisher) {
+    wasmos_pci_device_desc_t desc;
+    char identity[DEVMGR_IDENTITY_MAX];
+    dm_record_t* record;
+    pci_device_record_t* rec;
+    int created = 0;
+    int32_t status = WASMOS_OK;
     if (size < (int32_t)sizeof(desc) ||
         wasmos_xfer_buffer_read(buffer_id, &desc, (int32_t)sizeof(desc), offset) != 0) {
         console_write("[device-manager] device descriptor read failed\n");
@@ -1253,7 +1297,18 @@ static void registry_add_from_desc(int32_t buffer_id, int32_t offset, int32_t si
         console_write("[device-manager] device descriptor version mismatch\n");
         return;
     }
-    rec = &g_dm.registry[g_dm.registry_count++];
+    (void)snprintf(identity,
+                   sizeof(identity),
+                   "pci:%02x:%02x.%u",
+                   (unsigned)desc.bus,
+                   (unsigned)desc.device,
+                   (unsigned)desc.function);
+    record = dm_record_publish(DEVMGR_RECORD_KIND_PCI, identity, publisher, &created, &status);
+    if (!record) {
+        dm_log_unrecorded(identity, status);
+        return;
+    }
+    rec = &record->u.dev;
     memset(rec, 0, sizeof(*rec));
     rec->bus = desc.bus;
     rec->device = desc.device;
@@ -1275,21 +1330,26 @@ static void registry_add_from_desc(int32_t buffer_id, int32_t offset, int32_t si
     } else if (desc.bars[0].kind != WASMOS_PCI_BAR_NONE) {
         rec->mmio_hint = 1u;
     }
-    dm_sysfs_publish_device(g_dm.registry_count - 1u);
+    dm_sysfs_publish(record);
     queue_block_fs_rule_spawns();
 }
 
 /* Add one ACPI device from a wasmos_acpi_device_desc_t that acpi-bus wrote at
- * `offset` in a buffer it owns and lent to this service. The record is marked
- * bus 0xFF (not PCI); its windows become bars[] in the order acpi-bus listed
- * them, and io_port_base is the first I/O window, the base an ATTR{io} rule
- * names. A descriptor of another version is dropped rather than half read. */
-static void registry_add_from_acpi_desc(int32_t buffer_id, int32_t offset, int32_t size) {
+ * `offset` in a buffer it owns and lent to this service. The record's identity
+ * is `acpi:` and the descriptor's namespace path (version 2), which acpi-bus
+ * never leaves empty; a descriptor without one is dropped. The payload is
+ * marked bus 0xFF (not PCI); its windows become bars[] in the order acpi-bus
+ * listed them, and io_port_base is the first I/O window, the base an ATTR{io}
+ * rule names. A descriptor of another version is dropped rather than half
+ * read. */
+static void registry_add_from_acpi_desc(int32_t buffer_id, int32_t offset, int32_t size,
+                                        uint32_t publisher) {
     wasmos_acpi_device_desc_t desc;
+    char identity[DEVMGR_IDENTITY_MAX];
+    dm_record_t* record;
     pci_device_record_t* rec;
-    if (g_dm.registry_count >= DEVICE_REGISTRY_CAP) {
-        return;
-    }
+    int created = 0;
+    int32_t status = WASMOS_OK;
     if (size < (int32_t)sizeof(desc) ||
         wasmos_xfer_buffer_read(buffer_id, &desc, (int32_t)sizeof(desc), offset) != 0) {
         console_write("[device-manager] acpi descriptor read failed\n");
@@ -1299,7 +1359,17 @@ static void registry_add_from_acpi_desc(int32_t buffer_id, int32_t offset, int32
         console_write("[device-manager] acpi descriptor version mismatch\n");
         return;
     }
-    rec = &g_dm.registry[g_dm.registry_count++];
+    if (desc.path[0] == '\0' || desc.path[sizeof(desc.path) - 1u] != '\0') {
+        console_write("[device-manager] acpi descriptor names no namespace path\n");
+        return;
+    }
+    (void)snprintf(identity, sizeof(identity), "acpi:%s", desc.path);
+    record = dm_record_publish(DEVMGR_RECORD_KIND_ACPI, identity, publisher, &created, &status);
+    if (!record) {
+        dm_log_unrecorded(identity, status);
+        return;
+    }
+    rec = &record->u.dev;
     memset(rec, 0, sizeof(*rec));
     rec->bus = 0xFFu;
     rec->class_code = desc.class_code;
@@ -1323,7 +1393,10 @@ static void registry_add_from_acpi_desc(int32_t buffer_id, int32_t offset, int32
             rec->mmio_hint = 1u;
         }
     }
-    dm_sysfs_publish_device(g_dm.registry_count - 1u);
+    if (created) {
+        record->acpi_ordinal = dm_acpi_ordinal_for(rec->hid, record);
+    }
+    dm_sysfs_publish(record);
     queue_block_fs_rule_spawns();
 }
 
@@ -1337,7 +1410,7 @@ static void queue_always_spawn_rules(void) {
     }
 }
 
-/* Walk pci_match_rules against the current registry; for the first unspawned
+/* Walk pci_match_rules against the PCI records, in publication order; for the first unspawned
  * match, populate active_rule_spawn_* and set rule_spawn_pending=1.
  * Only one spawn is queued at a time; caller re-invokes after completion. */
 static void queue_pci_match_rule_spawns(void) {
@@ -1355,10 +1428,11 @@ static void queue_pci_match_rule_spawns(void) {
         if (!rule->active || rule->spawn_path[0] == '\0' || rule->meta_pending) {
             continue;
         }
-        for (uint32_t di = 0; di < g_dm.registry_count; ++di) {
-            const pci_device_record_t* rec = &g_dm.registry[di];
-            if (di >= 64u ||
-                (((rule->spawned_device_mask | rule->given_up_device_mask) >> di) & 1u) != 0u) {
+        const uint32_t bit = 1u << ri;
+        for (dm_record_t* record = dm_record_next(DEVMGR_RECORD_KIND_PCI, 0u); record;
+             record = dm_record_next(DEVMGR_RECORD_KIND_PCI, dm_record_generation(record))) {
+            const pci_device_record_t* rec = &record->u.dev;
+            if (((record->pci_rules_spawned | record->pci_rules_given_up) & bit) != 0u) {
                 continue;
             }
             if (!pci_rule_matches_record(rule, rec)) {
@@ -1392,7 +1466,7 @@ static void queue_pci_match_rule_spawns(void) {
                     console_write("[device-manager] declared regions unresolvable; not spawning ");
                     console_write(rule->spawn_path);
                     console_write("\n");
-                    rule->given_up_device_mask |= (uint64_t)1u << di;
+                    record->pci_rules_given_up |= bit;
                     g_dm.active_rule_spawn_caps = (spawn_caps_t){0};
                     continue;
                 }
@@ -1414,7 +1488,7 @@ static void queue_pci_match_rule_spawns(void) {
             g_dm.rule_spawn_retries = 0;
             g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_PCI_MATCH;
             g_dm.active_rule_spawn_index = (int32_t)ri;
-            g_dm.active_rule_spawn_device_index = (int32_t)di;
+            g_dm.active_rule_spawn_generation = dm_record_generation(record);
             return;
         }
     }
@@ -1431,13 +1505,17 @@ static void queue_acpi_match_rule_spawns(void) {
         if (!rule->active || rule->spawn_path[0] == '\0' || rule->meta_pending) {
             continue;
         }
-        for (uint32_t di = 0; di < g_dm.registry_count; ++di) {
-            const pci_device_record_t* rec = &g_dm.registry[di];
-            if (di >= 64u ||
-                (((rule->spawned_device_mask | rule->given_up_device_mask) >> di) & 1u) != 0u) {
+        const uint32_t bit = 1u << ri;
+        for (dm_record_t* record = dm_record_next(DEVMGR_RECORD_KIND_ACPI, 0u); record;
+             record = dm_record_next(DEVMGR_RECORD_KIND_ACPI, dm_record_generation(record))) {
+            const pci_device_record_t* rec = &record->u.dev;
+            if (((record->acpi_rules_spawned | record->acpi_rules_given_up) & bit) != 0u) {
                 continue;
             }
-            if (!dm_acpi_rule_matches(rule, rec) || dm_acpi_device_driven(&g_dm, di)) {
+            /* One driver per device however many rules select it: the
+             * firmware's console UART can match both a rule for its port and a
+             * rule for the console. */
+            if (!dm_acpi_rule_matches(rule, rec) || record->acpi_rules_spawned != 0u) {
                 continue;
             }
             /* From zero: the previous rule's ranges and PCI function are not
@@ -1450,7 +1528,7 @@ static void queue_acpi_match_rule_spawns(void) {
             g_dm.rule_spawn_retries = 0;
             g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_ACPI_MATCH;
             g_dm.active_rule_spawn_index = (int32_t)ri;
-            g_dm.active_rule_spawn_device_index = (int32_t)di;
+            g_dm.active_rule_spawn_generation = dm_record_generation(record);
             return;
         }
     }
@@ -1606,7 +1684,7 @@ static int block_rule_matches(const block_fs_rule_t* rule, const wasmos_block_de
 static uint32_t queue_block_fs_rules_for_record(const block_device_record_t* rec) {
     uint32_t queued = 0;
     const char* queued_mount = "";
-    if (!rec || !rec->in_use || (rec->desc.flags & BLOCK_DESCRIPTOR_FLAG_PRESENT) == 0u) {
+    if (!rec || (rec->desc.flags & BLOCK_DESCRIPTOR_FLAG_PRESENT) == 0u) {
         return 0;
     }
     for (uint32_t ri = 0; ri < g_dm.block_fs_rule_count; ++ri) {
@@ -1670,11 +1748,9 @@ devmgr_backing_record_for_volume(const wasmos_volume_descriptor_t* desc) {
     if (!desc) {
         return 0;
     }
-    for (uint32_t bi = 0; bi < g_dm.block_registry_count; ++bi) {
-        const block_device_record_t* rec = &g_dm.block_registry[bi];
-        if (!rec->in_use) {
-            continue;
-        }
+    for (dm_record_t* record = dm_record_next(DEVMGR_RECORD_KIND_BLOCK, 0u); record;
+         record = dm_record_next(DEVMGR_RECORD_KIND_BLOCK, dm_record_generation(record))) {
+        const block_device_record_t* rec = &record->u.block;
         if (wasmos_block_fingerprint(rec->desc.canonical_id) == desc->backing_instance) {
             return rec;
         }
@@ -1736,7 +1812,7 @@ static uint32_t queue_block_fs_rules_for_volume(const volume_record_t* rec) {
     uint32_t queued = 0;
     const block_device_record_t* backing = 0;
     char queued_msg[160];
-    if (!rec || !rec->in_use || (rec->desc.flags & VOLUME_DESCRIPTOR_FLAG_PRESENT) == 0u) {
+    if (!rec || (rec->desc.flags & VOLUME_DESCRIPTOR_FLAG_PRESENT) == 0u) {
         return 0;
     }
     backing = devmgr_backing_record_for_volume(&rec->desc);
@@ -1782,13 +1858,15 @@ static uint32_t queue_block_fs_rules_for_volume(const volume_record_t* rec) {
 }
 
 static void queue_block_fs_rules_for_known_devices(void) {
-    for (uint32_t bi = 0; bi < g_dm.block_registry_count; ++bi) {
-        (void)queue_block_fs_rules_for_record(&g_dm.block_registry[bi]);
+    for (dm_record_t* record = dm_record_next(DEVMGR_RECORD_KIND_BLOCK, 0u); record;
+         record = dm_record_next(DEVMGR_RECORD_KIND_BLOCK, dm_record_generation(record))) {
+        (void)queue_block_fs_rules_for_record(&record->u.block);
     }
     /* Volumes after devices, because a volume's rule needs its backing device's
      * record to resolve the id the filesystem driver is given. */
-    for (uint32_t vi = 0; vi < g_dm.volume_registry_count; ++vi) {
-        (void)queue_block_fs_rules_for_volume(&g_dm.volume_registry[vi]);
+    for (dm_record_t* record = dm_record_next(DEVMGR_RECORD_KIND_VOLUME, 0u); record;
+         record = dm_record_next(DEVMGR_RECORD_KIND_VOLUME, dm_record_generation(record))) {
+        (void)queue_block_fs_rules_for_volume(&record->u.volume);
     }
     queue_block_fs_rule_spawns();
 }
@@ -1862,36 +1940,6 @@ static wasmos_error_code_t devmgr_copy_record_id(const char* src, int32_t len, c
     return WASMOS_ERR_NONE;
 }
 
-/* The live block record holding `id`, or NULL.
- *
- * The inventory keys on canonical_id -- see registry_add_block for why a derived
- * key was wrong twice -- so this is the only lookup either direction uses. */
-static block_device_record_t* find_block_record(const char* id) {
-    if (!id || id[0] == '\0') {
-        return 0;
-    }
-    for (uint32_t i = 0; i < g_dm.block_registry_count; ++i) {
-        if (g_dm.block_registry[i].in_use &&
-            wasmos_sys_streq(g_dm.block_registry[i].desc.canonical_id, id)) {
-            return &g_dm.block_registry[i];
-        }
-    }
-    return 0;
-}
-
-static volume_record_t* find_volume_record(const char* id) {
-    if (!id || id[0] == '\0') {
-        return 0;
-    }
-    for (uint32_t i = 0; i < g_dm.volume_registry_count; ++i) {
-        if (g_dm.volume_registry[i].in_use &&
-            wasmos_sys_streq(g_dm.volume_registry[i].desc.canonical_id, id)) {
-            return &g_dm.volume_registry[i];
-        }
-    }
-    return 0;
-}
-
 /* Disarm every rule that this record armed but that has not spawned yet.
  *
  * A queued rule holds the matched device's canonical id and will later spawn a
@@ -1947,18 +1995,15 @@ static void cancel_rules_armed_by(const char* id, uint8_t from_volume) {
  * mounted once unretirable for the rest of the boot. The caller unmounts first,
  * and fs-manager is what refuses a busy unmount.
  *
- * The slot is zeroed rather than merely marked free. That is hygiene, not a
- * requirement: every reader tests in_use first, and the publish path rewrites
- * all four fields when it reuses a slot, so leaving the descriptor behind would
- * behave identically today. It is zeroed so that a future reader who forgets the
- * in_use test finds nothing rather than a device that stopped existing. */
+ * The record is dropped: its generation ends, and a republication of the same
+ * id is a new record with the next one. */
 static wasmos_error_code_t registry_remove_block(const char* id) {
-    block_device_record_t* rec;
+    dm_record_t* record;
     if (!devmgr_id_usable(id, (uint32_t)BLOCK_DESCRIPTOR_ID_MAX)) {
         return WASMOS_ERR_DEVMGR_BAD_RECORD_ID;
     }
-    rec = find_block_record(id);
-    if (!rec) {
+    record = dm_record_find(DEVMGR_RECORD_KIND_BLOCK, id);
+    if (!record) {
         return WASMOS_ERR_DEVMGR_NO_SUCH_RECORD;
     }
     cancel_rules_armed_by(id, 0u);
@@ -1966,8 +2011,8 @@ static wasmos_error_code_t registry_remove_block(const char* id) {
     char msg[160];
     (void)snprintf(msg, sizeof(msg), "[device-manager] block retire id=%s\n", id);
     console_write(msg);
-    dm_sysfs_retire_block((uint32_t)(rec - g_dm.block_registry));
-    memset(rec, 0, sizeof(*rec));
+    dm_sysfs_retire(record);
+    dm_record_drop(record);
     return WASMOS_ERR_NONE;
 }
 
@@ -1975,17 +2020,17 @@ static wasmos_error_code_t registry_remove_block(const char* id) {
  * mounted volume is not refused -- see there for why this service is not the
  * place that knows. */
 static wasmos_error_code_t registry_remove_volume(const char* id) {
-    volume_record_t* rec;
+    dm_record_t* record;
     if (!devmgr_id_usable(id, (uint32_t)VOLUME_DESCRIPTOR_ID_MAX)) {
         return WASMOS_ERR_DEVMGR_BAD_RECORD_ID;
     }
-    rec = find_volume_record(id);
-    if (!rec) {
+    record = dm_record_find(DEVMGR_RECORD_KIND_VOLUME, id);
+    if (!record) {
         return WASMOS_ERR_DEVMGR_NO_SUCH_RECORD;
     }
     /* Rules a volume armed carry the BACKING device's id, so the arming is found
      * through it rather than through the volume's own. */
-    const block_device_record_t* backing = devmgr_backing_record_for_volume(&rec->desc);
+    const block_device_record_t* backing = devmgr_backing_record_for_volume(&record->u.volume.desc);
     if (backing) {
         cancel_rules_armed_by(backing->desc.canonical_id, 1u);
     }
@@ -1993,8 +2038,8 @@ static wasmos_error_code_t registry_remove_volume(const char* id) {
     char msg[160];
     (void)snprintf(msg, sizeof(msg), "[device-manager] volume retire id=%s\n", id);
     console_write(msg);
-    dm_sysfs_retire_volume((uint32_t)(rec - g_dm.volume_registry));
-    memset(rec, 0, sizeof(*rec));
+    dm_sysfs_retire(record);
+    dm_record_drop(record);
     return WASMOS_ERR_NONE;
 }
 
@@ -2008,16 +2053,17 @@ static wasmos_error_code_t registry_remove_volume(const char* id) {
  * IDE controllers would still collide. An id the publisher assigns has neither
  * problem, and this service is not in a position to invent a better one -- it
  * never probed the bus the disk is on. */
-static void registry_add_block(const wasmos_block_descriptor_t* in);
+static void registry_add_block(const wasmos_block_descriptor_t* in, uint32_t publisher);
 
-static void registry_add_block_from_desc(int32_t buffer_id, int32_t offset, int32_t size) {
+static void registry_add_block_from_desc(int32_t buffer_id, int32_t offset, int32_t size,
+                                         uint32_t publisher) {
     wasmos_block_descriptor_t desc;
     if (size < (int32_t)sizeof(desc) ||
         wasmos_xfer_buffer_read(buffer_id, &desc, (int32_t)sizeof(desc), offset) != 0) {
         console_write("[device-manager] block descriptor read failed\n");
         return;
     }
-    registry_add_block(&desc);
+    registry_add_block(&desc, publisher);
 }
 
 /* Upsert one described device and match it against the block rules.
@@ -2028,9 +2074,12 @@ static void registry_add_block_from_desc(int32_t buffer_id, int32_t offset, int3
  *
  * `desc` is taken BY VALUE-ish (const pointer, copied into the record) because
  * it is untrusted input from another process, whatever route it arrived by. */
-static void registry_add_block(const wasmos_block_descriptor_t* in) {
+static void registry_add_block(const wasmos_block_descriptor_t* in, uint32_t publisher) {
     wasmos_block_descriptor_t desc = *in;
     block_device_record_t* rec = 0;
+    dm_record_t* record;
+    int created = 0;
+    int32_t status = WASMOS_OK;
     if (desc.version != BLOCK_DESCRIPTOR_VERSION) {
         console_write("[device-manager] block descriptor version mismatch\n");
         return;
@@ -2043,32 +2092,16 @@ static void registry_add_block(const wasmos_block_descriptor_t* in) {
         return;
     }
     desc.label[sizeof(desc.label) - 1u] = '\0';
-    rec = find_block_record(desc.canonical_id);
-    if (!rec) {
-        /* A slot a retired device left behind, before growing the array: a disk
-         * whose partitions are rewritten retires and republishes them, so an
-         * inventory that only ever grew would exhaust its capacity after a few
-         * table edits. */
-        for (uint32_t i = 0; i < g_dm.block_registry_count; ++i) {
-            if (!g_dm.block_registry[i].in_use) {
-                rec = &g_dm.block_registry[i];
-                break;
-            }
-        }
+    record = dm_record_publish(
+        DEVMGR_RECORD_KIND_BLOCK, desc.canonical_id, publisher, &created, &status);
+    if (!record) {
+        dm_log_unrecorded(desc.canonical_id, status);
+        return;
     }
-    if (!rec) {
-        if (g_dm.block_registry_count >= BLOCK_REGISTRY_CAP) {
-            return;
-        }
-        rec = &g_dm.block_registry[g_dm.block_registry_count++];
-    }
-    if (!rec->in_use) {
-        rec->in_use = 1;
-        rec->active_service = 0;
-    }
+    rec = &record->u.block;
     rec->desc = desc;
     hex16_from_sha256(rec->desc.canonical_id, rec->hash_id);
-    dm_sysfs_publish_block((uint32_t)(rec - g_dm.block_registry));
+    dm_sysfs_publish(record);
 
     char msg[224];
     (void)snprintf(msg,
@@ -2188,9 +2221,10 @@ static void mark_volume_if_booted(volume_record_t* rec) {
         backing->desc.lba_count != g_boot_partition_count) {
         return;
     }
-    for (uint32_t i = 0; i < g_dm.volume_registry_count; ++i) {
-        volume_record_t* other = &g_dm.volume_registry[i];
-        if (other == rec || !other->in_use) {
+    for (dm_record_t* record = dm_record_next(DEVMGR_RECORD_KIND_VOLUME, 0u); record;
+         record = dm_record_next(DEVMGR_RECORD_KIND_VOLUME, dm_record_generation(record))) {
+        const volume_record_t* other = &record->u.volume;
+        if (other == rec) {
             continue;
         }
         if ((other->desc.flags & VOLUME_DESCRIPTOR_FLAG_BOOT) != 0u) {
@@ -2207,9 +2241,12 @@ static void mark_volume_if_booted(volume_record_t* rec) {
     rec->desc.flags |= VOLUME_DESCRIPTOR_FLAG_BOOT;
 }
 
-static void registry_add_volume(const wasmos_volume_descriptor_t* in) {
+static void registry_add_volume(const wasmos_volume_descriptor_t* in, uint32_t publisher) {
     wasmos_volume_descriptor_t desc = *in;
     volume_record_t* rec = 0;
+    dm_record_t* record;
+    int created = 0;
+    int32_t status = WASMOS_OK;
     if (desc.version != VOLUME_DESCRIPTOR_VERSION) {
         console_write("[device-manager] volume descriptor version mismatch\n");
         return;
@@ -2221,29 +2258,16 @@ static void registry_add_volume(const wasmos_volume_descriptor_t* in) {
         return;
     }
     desc.label[sizeof(desc.label) - 1u] = '\0';
-    rec = find_volume_record(desc.canonical_id);
-    if (!rec) {
-        /* A retired volume's slot first, for the reason the block path gives. */
-        for (uint32_t i = 0; i < g_dm.volume_registry_count; ++i) {
-            if (!g_dm.volume_registry[i].in_use) {
-                rec = &g_dm.volume_registry[i];
-                break;
-            }
-        }
+    record = dm_record_publish(
+        DEVMGR_RECORD_KIND_VOLUME, desc.canonical_id, publisher, &created, &status);
+    if (!record) {
+        dm_log_unrecorded(desc.canonical_id, status);
+        return;
     }
-    if (!rec) {
-        if (g_dm.volume_registry_count >= VOLUME_REGISTRY_CAP) {
-            return;
-        }
-        rec = &g_dm.volume_registry[g_dm.volume_registry_count++];
-    }
-    if (!rec->in_use) {
-        rec->in_use = 1;
-        rec->active_service = 0;
-    }
+    rec = &record->u.volume;
     rec->desc = desc;
     mark_volume_if_booted(rec);
-    dm_sysfs_publish_volume((uint32_t)(rec - g_dm.volume_registry));
+    dm_sysfs_publish(record);
 
     char msg[224];
     (void)snprintf(msg,
@@ -2261,14 +2285,15 @@ static void registry_add_volume(const wasmos_volume_descriptor_t* in) {
     }
 }
 
-static void registry_add_volume_from_desc(int32_t buffer_id, int32_t offset, int32_t size) {
+static void registry_add_volume_from_desc(int32_t buffer_id, int32_t offset, int32_t size,
+                                          uint32_t publisher) {
     wasmos_volume_descriptor_t desc;
     if (size < (int32_t)sizeof(desc) ||
         wasmos_xfer_buffer_read(buffer_id, &desc, (int32_t)sizeof(desc), offset) != 0) {
         console_write("[device-manager] volume descriptor read failed\n");
         return;
     }
-    registry_add_volume(&desc);
+    registry_add_volume(&desc, publisher);
 }
 
 static void reset_selected_storage(void) {
@@ -2452,11 +2477,11 @@ static void dm_handle_inventory_message(void* user, const wasmos_ipc_message_t* 
         return;
     }
     if (msg->type == DEVMGR_PUBLISH_BLOCK_DEVICE) {
-        registry_add_block_from_desc(msg->arg0, msg->arg1, msg->arg2);
+        registry_add_block_from_desc(msg->arg0, msg->arg1, msg->arg2, dm_sender_context(msg));
         return;
     }
     if (msg->type == DEVMGR_PUBLISH_VOLUME) {
-        registry_add_volume_from_desc(msg->arg0, msg->arg1, msg->arg2);
+        registry_add_volume_from_desc(msg->arg0, msg->arg1, msg->arg2, dm_sender_context(msg));
         return;
     }
     if (msg->type == DEVMGR_UNPUBLISH_BLOCK_DEVICE) {
@@ -2468,11 +2493,11 @@ static void dm_handle_inventory_message(void* user, const wasmos_ipc_message_t* 
         return;
     }
     if (msg->type == DEVMGR_PUBLISH_DEVICE_DESC) {
-        registry_add_from_desc(msg->arg0, msg->arg1, msg->arg2);
+        registry_add_from_desc(msg->arg0, msg->arg1, msg->arg2, dm_sender_context(msg));
         return;
     }
     if (msg->type == DEVMGR_PUBLISH_ACPI_DEVICE_DESC) {
-        registry_add_from_acpi_desc(msg->arg0, msg->arg1, msg->arg2);
+        registry_add_from_acpi_desc(msg->arg0, msg->arg1, msg->arg2, dm_sender_context(msg));
         return;
     }
     if (msg->type == DEVMGR_PCI_SCAN_DONE) {
@@ -2790,8 +2815,8 @@ static void dm_meta_file_next(void) {
  * driver on a filesystem is described by a deferred PROC_IPC_MODULE_META_FILE
  * instead (dm_meta_file_next), since the PM reads it through fs-manager.
  *
- * The storage controller needs identifying separately because the block registry
- * names its units by the controller's PCI address, and only a rule/device pair
+ * The storage controller needs identifying separately because the block records
+ * name its units by the controller's PCI address, and only a rule/device pair
  * whose module declares storage_bootstrap supplies it. The first such pair wins,
  * so rule order is the tiebreak. Only boot modules take part: the storage
  * driver brings up the filesystem a non-module driver would be read from. */
@@ -2824,8 +2849,9 @@ static void load_pci_rule_metadata(void) {
         if (!storage_bootstrap || g_dm.selected_storage_has_record) {
             continue;
         }
-        for (uint32_t di = 0; di < g_dm.registry_count; ++di) {
-            const pci_device_record_t* rec = &g_dm.registry[di];
+        for (dm_record_t* record = dm_record_next(DEVMGR_RECORD_KIND_PCI, 0u); record;
+             record = dm_record_next(DEVMGR_RECORD_KIND_PCI, dm_record_generation(record))) {
+            const pci_device_record_t* rec = &record->u.dev;
             if (!pci_rule_matches_record(rule, rec)) {
                 continue;
             }
@@ -2849,7 +2875,6 @@ static void consume_pci_inventory(void) {
     if (g_dm.inventory_endpoint < 0) {
         return;
     }
-    g_dm.registry_count = 0;
     g_dm_pci_scan_done = 0;
     console_write("[device-manager] waiting for pci-bus inventory\n");
     while (!g_dm_pci_scan_done) {
@@ -2891,15 +2916,15 @@ static void consume_pci_inventory(void) {
  * reached the drivers or the CLI. The other kinds need no mark: a block rule is
  * unqueued below, and an always-spawn rule was unqueued on its first failure. */
 static void give_up_on_active_spawn(int declined) {
-    int32_t di = g_dm.active_rule_spawn_device_index;
+    dm_record_t* record = dm_record_get(g_dm.active_rule_spawn_generation);
     int32_t ri = g_dm.active_rule_spawn_index;
-    if (di >= 0 && di < 64 && ri >= 0) {
+    if (record && ri >= 0) {
         if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH &&
             ri < (int32_t)g_dm.pci_match_rule_count) {
-            g_dm.pci_match_rules[ri].given_up_device_mask |= (uint64_t)1u << (uint32_t)di;
+            record->pci_rules_given_up |= 1u << (uint32_t)ri;
         } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ACPI_MATCH &&
                    ri < (int32_t)g_dm.acpi_match_rule_count) {
-            g_dm.acpi_match_rules[ri].given_up_device_mask |= (uint64_t)1u << (uint32_t)di;
+            record->acpi_rules_given_up |= 1u << (uint32_t)ri;
         }
     }
     char line[160];
@@ -2926,7 +2951,7 @@ static void rule_spawn_give_up(int declined) {
     }
     g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
     g_dm.active_rule_spawn_index = -1;
-    g_dm.active_rule_spawn_device_index = -1;
+    g_dm.active_rule_spawn_generation = 0;
     g_dm.active_rule_spawn_caps = (spawn_caps_t){0};
     g_dm.active_rule_fstype[0] = '\0';
     queue_block_fs_rule_spawns();
@@ -2956,22 +2981,16 @@ static void rule_spawn_complete(int32_t ok) {
                 }
             }
         } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH) {
-            if (g_dm.active_rule_spawn_index >= 0 &&
+            dm_record_t* record = dm_record_get(g_dm.active_rule_spawn_generation);
+            if (record && g_dm.active_rule_spawn_index >= 0 &&
                 g_dm.active_rule_spawn_index < (int32_t)g_dm.pci_match_rule_count) {
-                if (g_dm.active_rule_spawn_device_index >= 0 &&
-                    g_dm.active_rule_spawn_device_index < 64) {
-                    g_dm.pci_match_rules[g_dm.active_rule_spawn_index].spawned_device_mask |=
-                        (uint64_t)1u << (uint32_t)g_dm.active_rule_spawn_device_index;
-                }
+                record->pci_rules_spawned |= 1u << (uint32_t)g_dm.active_rule_spawn_index;
             }
         } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ACPI_MATCH) {
-            if (g_dm.active_rule_spawn_index >= 0 &&
+            dm_record_t* record = dm_record_get(g_dm.active_rule_spawn_generation);
+            if (record && g_dm.active_rule_spawn_index >= 0 &&
                 g_dm.active_rule_spawn_index < (int32_t)g_dm.acpi_match_rule_count) {
-                if (g_dm.active_rule_spawn_device_index >= 0 &&
-                    g_dm.active_rule_spawn_device_index < 64) {
-                    g_dm.acpi_match_rules[g_dm.active_rule_spawn_index].spawned_device_mask |=
-                        (uint64_t)1u << (uint32_t)g_dm.active_rule_spawn_device_index;
-                }
+                record->acpi_rules_spawned |= 1u << (uint32_t)g_dm.active_rule_spawn_index;
             }
         }
         /* Clear the completed spawn's tracking BEFORE re-driving the
@@ -2992,7 +3011,7 @@ static void rule_spawn_complete(int32_t ok) {
          * forever. */
         g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
         g_dm.active_rule_spawn_index = -1;
-        g_dm.active_rule_spawn_device_index = -1;
+        g_dm.active_rule_spawn_generation = 0;
         g_dm.active_rule_spawn_caps = (spawn_caps_t){0};
         g_dm.active_rule_fstype[0] = '\0';
         queue_block_fs_rule_spawns();
@@ -3119,13 +3138,13 @@ static void dm_on_submit_reply(void* user, const wasmos_ipc_message_t* msg) {
  * ("acpi:<base of its first window>", "pci:<bus>:<device>.<function>"), or NULL when the rule
  * names no policy and the device manager spawns the driver itself. */
 static const char* dm_armed_rule_restart(char* instance, uint32_t cap) {
+    const dm_record_t* record = dm_record_get(g_dm.active_rule_spawn_generation);
     const pci_device_record_t* rec;
     const char* restart = 0;
-    if (g_dm.active_rule_spawn_index < 0 || g_dm.active_rule_spawn_device_index < 0 ||
-        g_dm.active_rule_spawn_device_index >= (int32_t)g_dm.registry_count) {
+    if (g_dm.active_rule_spawn_index < 0 || !record) {
         return 0;
     }
-    rec = &g_dm.registry[g_dm.active_rule_spawn_device_index];
+    rec = &record->u.dev;
     if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ACPI_MATCH &&
         g_dm.active_rule_spawn_index < (int32_t)g_dm.acpi_match_rule_count) {
         restart = g_dm.acpi_match_rules[g_dm.active_rule_spawn_index].restart;
@@ -3419,7 +3438,8 @@ static void dm_spawn_loop_init(void) {
 /* Whether the per-rule descriptors a rules load invalidated are to be refetched
  * on the next pass of the main loop. */
 static int dm_rule_meta_refresh_due(void) {
-    return g_dm.pci_rule_meta_dirty && !g_dm.rule_spawn_pending && g_dm.registry_count > 0u;
+    return g_dm.pci_rule_meta_dirty && !g_dm.rule_spawn_pending &&
+           dm_record_count(DEVMGR_RECORD_KIND_PCI | DEVMGR_RECORD_KIND_ACPI) > 0u;
 }
 
 static hw_spawn_target_t next_spawn_target(void) {
@@ -3667,6 +3687,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         wasmos_sys_ipc_recv_loop();
     }
     wasmos_sys_event_loop_init(&g_dm_ipc_loop, g_dm.reply_endpoint, 0xD000);
+    if (dm_records_init() != WASMOS_OK) {
+        console_write("[device-manager] record table unavailable; no device is recorded\n");
+    }
     /* Before any volume can be registered: a volume that arrived first would
      * miss its BOOT mark, and nothing re-examines a registered one. */
     load_boot_partition();
@@ -3757,7 +3780,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                                    g_dm_inventory_loop.select_id,
                                    g_dm_rules_loop.select_id,
                                    g_dm_mount_loop.select_id};
-    dm_sysfs_init(&g_dm, g_dm.proc_endpoint, sysfs_waits, 5u);
+    dm_sysfs_init(g_dm.proc_endpoint, sysfs_waits, 5u);
     /* READY once every endpoint and handler is set up -- a setup failure above
      * parks before it, so the supervisor's READY deadline still catches it --
      * and before rule loading and enumeration, which take as long as the boot
@@ -3954,20 +3977,13 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                     spawn_path[0] = '\0';
                     str_copy(spawn_path, sizeof(spawn_path), from_initfs ? "/init/" : "/boot/");
                     wasmos_sys_str_append(spawn_path, sizeof(spawn_path), g_dm.rule_spawn_path);
-                    if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH &&
-                        g_dm.active_rule_spawn_device_index >= 0 &&
-                        g_dm.active_rule_spawn_device_index < (int32_t)g_dm.registry_count &&
-                        build_pci_spawn_args(&g_dm.registry[g_dm.active_rule_spawn_device_index],
-                                             spawn_args,
-                                             sizeof(spawn_args)) > 0) {
+                    const dm_record_t* armed = dm_record_get(g_dm.active_rule_spawn_generation);
+                    if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH && armed &&
+                        build_pci_spawn_args(&armed->u.dev, spawn_args, sizeof(spawn_args)) > 0) {
                         args = spawn_args;
-                    } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ACPI_MATCH &&
-                               g_dm.active_rule_spawn_device_index >= 0 &&
-                               g_dm.active_rule_spawn_device_index < (int32_t)g_dm.registry_count &&
-                               dm_acpi_spawn_args(
-                                   &g_dm.registry[g_dm.active_rule_spawn_device_index],
-                                   spawn_args,
-                                   sizeof(spawn_args)) > 0) {
+                    } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ACPI_MATCH && armed &&
+                               dm_acpi_spawn_args(&armed->u.dev, spawn_args, sizeof(spawn_args)) >
+                                   0) {
                         args = spawn_args;
                     } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
                                g_dm.active_rule_spawn_index >= 0 &&

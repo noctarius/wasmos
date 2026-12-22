@@ -4,7 +4,10 @@
 > served by none of the services yet, except the exit reason
 > `PROC_EXIT_REASON_DEVICE_GONE`, which the process manager records and
 > `proc_exit_reason` reports, and the ACPI namespace path in the device
-> descriptor. "What Exists" describes the source. The work is tracked by #250 and the
+> descriptor. device-manager's record table (identity, generation, per-record
+> rule state, generation-bearing sysfs tokens) is in place; removal and the
+> publisher check are not (#717). "What Exists" describes the source. The work
+> is tracked by #250 and the
 > issues named in "Implementation Order".
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (exit status and reason,
@@ -320,10 +323,10 @@ again when the NIC returns. A driver restart keeps today's detach and rebind
 #### sysfs
 
 device-manager's `devices/` directories register when a record is published
-and unregister when it is removed. A record's tokens carry its generation in
-place of today's table slot (`group | generation | attribute`), so a render for
-a removed record answers "node gone" and never shows the record that took its
-place (doc 40, "Lifetimes").
+and unregister when it is removed. A record's tokens carry its generation
+(`group | generation | attribute`), so a render for a removed record answers
+"node gone" and never shows the record that took its place (doc 40,
+"Lifetimes").
 
 ---
 

@@ -228,24 +228,13 @@ int32_t dm_sysfs_endpoint(void) {
     return -1;
 }
 void dm_sysfs_poll(void) {}
-void dm_sysfs_publish_device(uint32_t slot) {
-    (void)slot;
+void dm_sysfs_publish(const void* record) {
+    (void)record;
 }
-void dm_sysfs_publish_block(uint32_t slot) {
-    (void)slot;
+void dm_sysfs_retire(const void* record) {
+    (void)record;
 }
-void dm_sysfs_publish_volume(uint32_t slot) {
-    (void)slot;
-}
-void dm_sysfs_retire_block(uint32_t slot) {
-    (void)slot;
-}
-void dm_sysfs_retire_volume(uint32_t slot) {
-    (void)slot;
-}
-void dm_sysfs_init(const void* dm, int32_t proc_endpoint, const int32_t* select_ids,
-                   uint32_t count) {
-    (void)dm;
+void dm_sysfs_init(int32_t proc_endpoint, const int32_t* select_ids, uint32_t count) {
     (void)proc_endpoint;
     (void)select_ids;
     (void)count;

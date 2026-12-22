@@ -258,17 +258,6 @@ static void test_acpi_rule_console_attr_selects_the_firmware_console(void) {
     assert(!dm_acpi_rule_matches(&state.acpi_match_rules[0], &com1));
 }
 
-/* A device one rule has spawned a driver for is driven; a second rule that
- * also selects it must not spawn another. */
-static void test_a_device_spawned_by_one_acpi_rule_is_driven(void) {
-    device_manager_state_t state;
-    memset(&state, 0, sizeof(state));
-    state.acpi_match_rule_count = 2u;
-    state.acpi_match_rules[0].spawned_device_mask = 1ull << 3;
-    assert(dm_acpi_device_driven(&state, 3u));
-    assert(!dm_acpi_device_driven(&state, 2u));
-}
-
 /* ENV{RESTART} hands the driver to the supervisor under that restart policy;
  * without it the device manager spawns the driver itself. An unknown policy
  * rejects the line rather than spawning the driver unsupervised. */
@@ -429,7 +418,6 @@ int main(void) {
         WASMOS_TEST_CASE(test_acpi_rule_without_io_matches_any_instance),
         WASMOS_TEST_CASE(test_acpi_rule_hid_attr_selects_the_chip),
         WASMOS_TEST_CASE(test_acpi_rule_console_attr_selects_the_firmware_console),
-        WASMOS_TEST_CASE(test_a_device_spawned_by_one_acpi_rule_is_driven),
         WASMOS_TEST_CASE(test_acpi_rule_env_restart_names_a_policy),
         WASMOS_TEST_CASE(test_acpi_rule_env_restart_unextractable_rejects_the_line),
     };

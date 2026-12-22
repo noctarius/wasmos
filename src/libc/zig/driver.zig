@@ -589,8 +589,8 @@ pub fn log(s: []const u8) void {
 
 // --- IPC -------------------------------------------------------------------
 
-/// A decoded IPC message, in the layout the event loop delivers
-/// (`coroutine.IpcMessage`). Declared here so `call` can return one without a
+/// A decoded IPC message, in the layout ipc_recv_messages writes and the event
+/// loop delivers (wasmos_ipc_message_t, `coroutine.IpcMessage`). Declared here so `call` can return one without a
 /// driver having to import the coroutine bindings for a bring-up request.
 pub const Message = extern struct {
     type: i32 = 0,
@@ -603,17 +603,16 @@ pub const Message = extern struct {
     destination: i32 = 0,
 };
 
-fn lastMessage() Message {
-    return .{
-        .type = abi.ipc_last_field(0),
-        .request_id = abi.ipc_last_field(1),
-        .arg0 = abi.ipc_last_field(2),
-        .arg1 = abi.ipc_last_field(3),
-        .arg2 = abi.ipc_last_field(6),
-        .arg3 = abi.ipc_last_field(7),
-        .source = abi.ipc_last_field(4),
-        .destination = abi.ipc_last_field(5),
-    };
+comptime {
+    if (@sizeOf(Message) != 32) @compileError("Message must match wasmos_ipc_message_t");
+}
+
+/// Block until a message is queued on `endpoint` and receive it: one
+/// ipc_recv_messages host call. Returns null on a receive error.
+fn recvMessage(endpoint: i32) ?Message {
+    var message: Message = .{};
+    if (abi.ipc_recv_messages(endpoint, @intCast(@intFromPtr(&message)), @sizeOf(Message)) <= 0) return null;
+    return message;
 }
 
 /// Send one message, yielding and retrying while the destination queue is full.
@@ -659,10 +658,8 @@ pub fn peerAwait(waiter: i32, awaited: i32) i32 {
 pub fn call(dest: i32, reply_ep: i32, msg_type: i32, request_id: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) ?Message {
     if (send(dest, reply_ep, msg_type, request_id, arg0, arg1, arg2, arg3) != 0) return null;
     while (true) {
-        if (abi.ipc_select_one(reply_ep) < 0) return null;
-        if (abi.ipc_last_field(1) != request_id) continue;
-        if (abi.ipc_last_field(4) != dest) continue;
-        return lastMessage();
+        const message = recvMessage(reply_ep) orelse return null;
+        if (message.request_id == request_id and message.source == dest) return message;
     }
 }
 

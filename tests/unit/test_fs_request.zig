@@ -21,38 +21,31 @@ const REPLY_ENDPOINT: i32 = 90;
 const FS_IPC_RESP: i32 = 0x480;
 const FS_IPC_ERROR: i32 = 0x4FF;
 
-/// Field indices of `ipc_last_field` (abi/hostcalls.yaml).
-const F_TYPE = 0;
-const F_REQUEST_ID = 1;
-const F_ARG0 = 2;
-const F_SOURCE = 4;
-
 const Scenario = enum { not_found, busy_twice, stale_first, busy_always, hrng_not_ready };
 
-const Message = [8]i32;
+const Message = wasmos.ipc.Reply;
 
 var queue: [8]Message = undefined;
 var queue_head: usize = 0;
 var queue_tail: usize = 0;
-var last: Message = @splat(0);
 var scenario: Scenario = .not_found;
 var sends: u32 = 0;
 var yields: u32 = 0;
 
 fn push(msg_type: i32, request_id: i32, arg0: i32) void {
-    var m: Message = @splat(0);
-    m[F_TYPE] = msg_type;
-    m[F_REQUEST_ID] = request_id;
-    m[F_SOURCE] = FS_ENDPOINT;
-    m[F_ARG0] = arg0;
-    queue[queue_tail % queue.len] = m;
+    queue[queue_tail % queue.len] = .{
+        .type = msg_type,
+        .request_id = request_id,
+        .source = FS_ENDPOINT,
+        .destination = REPLY_ENDPOINT,
+        .arg0 = arg0,
+    };
     queue_tail += 1;
 }
 
 fn reset(s: Scenario) void {
     queue_head = 0;
     queue_tail = 0;
-    last = @splat(0);
     scenario = s;
     sends = 0;
     yields = 0;
@@ -101,19 +94,16 @@ export fn ipc_send(
     return 0;
 }
 
-/// Pops the next message into the "last received" slot; an empty queue is a
-/// receive error rather than a block, so a request that keeps waiting fails
-/// the case instead of hanging it.
-export fn ipc_select_one(endpoint: i32) callconv(.c) i32 {
+/// Copies the next queued message to `out`, as the kernel's blocking receive
+/// does (abi/hostcalls.yaml); an empty queue is a receive error rather than a
+/// block, so a request that keeps waiting fails the case instead of hanging it.
+export fn ipc_recv_messages(endpoint: i32, out: [*]Message, len: i32) callconv(.c) i32 {
     std.debug.assert(endpoint == REPLY_ENDPOINT);
+    std.debug.assert(len >= @sizeOf(Message));
     if (queue_head == queue_tail) return -1;
-    last = queue[queue_head % queue.len];
+    out[0] = queue[queue_head % queue.len];
     queue_head += 1;
-    return 0;
-}
-
-export fn ipc_last_field(field: i32) callconv(.c) i32 {
-    return last[@intCast(field)];
+    return 1;
 }
 
 fn close() wasmos.Error!void {

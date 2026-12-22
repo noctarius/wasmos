@@ -15,10 +15,12 @@ both architectures share), [05-x86-cpu-architecture.md](05-x86-cpu-architecture.
 
 ### Target
 
-The aarch64 port targets QEMU's `virt` machine with a GICv3
-(`-M virt,gic-version=3`), booted by edk2 (AAVMF). It runs under Hypervisor.framework
-on Apple Silicon (`-accel hvf -cpu host`) and under TCG on CI's aarch64-linux
-runner. Bare-metal hardware is out of scope.
+The aarch64 port targets QEMU's `virt` machine, booted by edk2 (AAVMF), with a
+GICv3 (`-M virt,gic-version=3`, the harness default) or a GICv2
+(`gic-version=2`, the GIC KVM gives a guest on a GICv2 host such as the
+Raspberry Pi 4's GIC-400). One kernel image drives either. It runs under
+Hypervisor.framework on Apple Silicon (`-accel hvf -cpu host`, GICv3 only) and
+under TCG on CI's aarch64-linux runner. Bare-metal hardware is out of scope.
 
 | Aspect | aarch64 | x86_64 for comparison |
 |---|---|---|
@@ -26,7 +28,7 @@ runner. Bare-metal hardware is out of scope.
 | CPUs | single or SMP (PSCI `CPU_ON`) | single or SMP (INIT-SIPI-SIPI) |
 | WASM runtime | wasm3 or WARP (AOT and JIT) | wasm3 or WARP |
 | Loader | `BOOTAA64.EFI` | `BOOTX64.EFI` |
-| Interrupts | GICv3 + ITS (MSI/MSI-X as LPIs) | LAPIC/IOAPIC (or PIC) |
+| Interrupts | GICv3 + ITS (MSI/MSI-X as LPIs), or GICv2 | LAPIC/IOAPIC (or PIC) |
 | Timer | EL1 virtual timer | LAPIC timer (or PIT) |
 | PCI config | ECAM from the ACPI MCFG | port 0xCF8 |
 | Console | PL011 (ACPI `ARMH0011`) | 16550 on COM1 |
@@ -108,16 +110,40 @@ which is dropped on each switch into it (`paging.c`, `context_switch.S`;
 
 ### Interrupts and Timer
 
-The GICv3 distributor and redistributor (`gic_aarch64.c`) deliver device
-interrupts as SPIs and the tick from the EL1 virtual timer (`timer_aarch64.c`).
-The distributor and the ITS come from the ACPI MADT (`acpi_madt_gic`,
-`acpi_tables_aarch64.c`), and each CPU's redistributor is looked up in it --
-in every GICR discovery range, or at the frame the CPU's GICC entry names. The
-GIC is therefore brought up in `irq_late_init`, once the memory manager's direct
+The GIC delivers device interrupts as SPIs and the tick from the EL1 virtual
+timer (`timer_aarch64.c`). One interface (`gic_aarch64.h`) has two backends, a
+GICv3 (`gicv3_aarch64.c`) and a GICv2 (`gicv2_aarch64.c`, which also drives a
+GICv1); the front end (`gic_aarch64.c`) chooses one in `gic_init`, before any
+secondary CPU starts, from the GIC version the MADT's GICD entry declares, or,
+where it declares none, from the distributor's `GICD_PIDR2.ArchRev`
+(`gic_select_version`). Each backend is a table of functions; the
+distributor's common part -- disabling the SPIs, an SPI's priority, group and
+trigger, enable and disable -- is the front end's.
+
+The GIC's addresses come from the ACPI MADT (`acpi_madt_gic`,
+`acpi_tables_aarch64.c`): the distributor, the ITS, the GICv2 CPU interface
+(the GICC entries' Physical Base Address) and, on a GICv3, each CPU's
+redistributor -- in every GICR discovery range, or at the frame the CPU's GICC
+entry names. The GIC is therefore brought up in `irq_late_init`, once the memory manager's direct
 map reaches the tables, rather than in `cpu_init`; `timer_init` runs before it
 and only programs the boot CPU's timer, whose PPI `irq_late_init` enables after
 `gic_init` (interrupts are masked until both have run). A MADT that names no
 GIC leaves QEMU virt's addresses.
+
+| | GICv3 (IHI 0069) | GICv2 (IHI 0048B) |
+|---|---|---|
+| CPU interface | `ICC_*` system registers | memory-mapped `GICC_*` at the MADT's GICC base, banked per CPU |
+| SGI/PPI state | each CPU's redistributor | the banked distributor words (`GICD_*R0`) |
+| SGIs | `ICC_SGI1R_EL1` / `ICC_SGI0R_EL1` | `GICD_SGIR`, to every interface but the sender's |
+| SPI target | `GICD_IROUTER`, the boot CPU's affinity | `GICD_ITARGETSR`, the boot CPU's interface bit |
+| CPUs | no bound | at most eight interfaces (`GICD_TYPER.CPUNumber`); `smp_init` starts no more |
+| MSI | ITS (LPIs) | none |
+
+A GICv2 CPU's interface number need not follow its MPIDR: each CPU reads its
+own bit from the banked, read-only `GICD_ITARGETSR0..7` in `gic_cpu_init`
+(`cpu_local()->arch.gic_cpu_target`). `GICC_EOIR` takes back the whole
+`GICC_IAR` value, an SGI's source CPU included, so the backend keeps it per CPU,
+apart for the IRQ and the FIQ path.
 An `irq_line` in `irq.h` is the GIC INTID on aarch64; routing goes through the
 same arch-neutral sharing layer as on x86_64, with a slot table in
 `irq_aarch64.c`. The PL011 routes its SPI, and a PCI driver on its INTx
@@ -152,19 +178,26 @@ is [28-smp.md](28-smp.md).
   `paging_init`, not the bootstrap tables), its stack and its `cpu_id`. It takes
   the same EL2-to-EL1 path and MAIR/TCR setup as the boot CPU (shared macros),
   turns the MMU on and calls `smp_ap_c_entry`.
-- **Per-CPU interrupt state.** Each CPU finds its own redistributor through the
-  MADT (its GICR ranges, or its GICC entry) by matching MPIDR against
-  `GICR_TYPER` (`gic_cpu_init`), records it in `cpu_local()->arch.gicr_base`,
-  and enables its own virtual-timer PPI, so every CPU runs its own scheduler
+- **Per-CPU interrupt state.** On a GICv3 each CPU finds its own
+  redistributor through the MADT (its GICR ranges, or its GICC entry) by
+  matching MPIDR against `GICR_TYPER` (`gic_cpu_init`) and records it in
+  `cpu_local()->arch.gicr_base`; on a GICv2 it records its CPU-interface bit.
+  Each enables its own virtual-timer PPI, so every CPU runs its own scheduler
   tick. SPIs are routed to the boot CPU and the ITS collection targets its
-  redistributor, as x86_64 keeps device interrupts on the BSP.
-- **Order.** Redistributor, scheduler state (`process_ap_init`), idle thread,
+  redistributor, as x86_64 keeps device interrupts on the BSP. A GICv2 serves
+  at most eight CPUs; `smp_init` reports and never starts a CPU past
+  `gic_max_cpus`.
+- **Order.** GIC CPU interface (and redistributor), scheduler state (`process_ap_init`), idle thread,
   timer, then `started` with release ordering, as on x86_64. The boot CPU starts
   the secondaries one at a time, because they share the boot block, and gives
   each a second before reporting it absent.
 - **Stopping.** `arch_stop_other_cpus` raises SGI 1 on every other CPU, which
-  hands its frame to `kpanic_nmi`. On a GIC with one security state
-  (`GICD_CTLR.DS = 1`, QEMU `virt`) the SGI is Group 0 and arrives as an FIQ.
+  hands its frame to `kpanic_nmi`. Where the kernel owns the interrupt
+  groups the SGI is Group 0 and arrives as an FIQ: on a GICv3 with one security
+  state (`GICD_CTLR.DS = 1`, QEMU `virt`), and on a GICv2 whose
+  `GICD_IGROUPR0` takes the kernel's write -- one without the Security
+  Extensions, as QEMU `virt`'s and KVM's virtual GICv2 are -- with
+  `GICC_CTLR.FIQEn` and `AckCtl`, so `GICC_IAR` acknowledges both groups.
   The kernel masks only `PSTATE.I`, and every exception handler unmasks F on
   entry, so like x86_64's NMI the stop reaches a CPU spinning with interrupts
   off. Its priority (0x40) is above every IRQ's (0x80), so it also reaches a
@@ -172,7 +205,9 @@ is [28-smp.md](28-smp.md).
   that interrupt's priority (`tests/test_kpanic_stop.py`, boot option
   `debug.kpanic_stop_test=1` and `=2`).
   With two security states Group 0 is the secure world's and the stop is an
-  ordinary Group 1 SGI, masked with IRQs.
+  ordinary Group 1 SGI, masked with IRQs; a GICv2 seen from the Non-secure
+  side (`GICD_IGROUPRn` RAZ/WI) gets the same fallback, with the one group it
+  exposes enabled through bit 0 of `GICD_CTLR` and `GICC_CTLR`.
 - **TLB.** Every invalidation is broadcast (`TLBI ...IS`), so
   `paging_invalidate_range_all` needs no shootdown request
   ([28-smp.md](28-smp.md), MM/TLB Safety Contract).
@@ -270,11 +305,14 @@ virtio-blk at pinned slots, and `storage_layout()` names those disks per
 architecture, so the same partition, volume, WFS and driver-restart assertions
 hold over ATA and over virtio-blk.
 
+`WASMOS_QEMU_GIC_VERSION=2` (or `QemuConfig.gic_version = "2"`) boots a harness
+session on a GICv2 instead of the GICv3 the machine entry in `ARCHES` names.
+
 ### Deferred Work
 
-- Stopping a CPU that spins with IRQs masked on a GIC with two security
-  states: there Group 0 is the secure world's, and the stop would need a GICv3
-  pseudo-NMI (priority masking through `ICC_PMR_EL1`).
+- Stopping a CPU that spins with IRQs masked where Group 0 is the secure
+  world's (a GIC with two security states, or a GICv2's Non-secure view): the
+  stop would need a pseudo-NMI (priority masking through the PMR).
 - Containment of an uncorrected SError taken from EL0. The RAS syndrome
   decides whether the system continues (`aarch64_serror_classify`: a corrected
   error resumes, every other SError is fatal),

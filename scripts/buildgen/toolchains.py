@@ -178,7 +178,9 @@ ARCHES = {
         qemu_tool="qemu-aarch64",
         firmware_code_tool="aavmf-code",
         firmware_vars_tool="aavmf-vars",
-        # GICv3 explicitly: QEMU virt defaults to a GICv2.
+        # GICv3 explicitly: QEMU virt defaults to a GICv2. A harness session
+        # replaces the version with QemuConfig.gic_version /
+        # WASMOS_QEMU_GIC_VERSION (scripts/qemu_test_framework.py).
         # `-boot menu=on,splash-time=0` publishes fw_cfg etc/boot-menu-wait = 0,
         # which edk2's ArmVirtQemu takes as its boot-manager timeout; without it
         # the firmware waits 5 s for a key before booting the ESP's loader.

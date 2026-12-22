@@ -11,8 +11,10 @@
 #define MADT_ENTRIES_OFFSET 44u
 #define MADT_TYPE_GICC 0x0Bu
 #define MADT_TYPE_GICD 0x0Cu
+#define MADT_TYPE_GIC_MSI_FRAME 0x0Du
 #define MADT_TYPE_GICR 0x0Eu
 #define MADT_TYPE_ITS 0x0Fu
+#define MADT_GICC_BASE_OFFSET 32u
 #define MADT_GICC_GICR_OFFSET 60u
 #define MADT_GICC_MPIDR_OFFSET 68u
 #define MADT_GICC_MIN_LENGTH 76u
@@ -21,6 +23,18 @@
 #define MADT_MPIDR_AFFINITY 0xFF00FFFFFFULL
 #define MADT_GICD_BASE_OFFSET 8u
 #define MADT_GICD_MIN_LENGTH 16u
+/* The GIC version byte, present from ACPI 5.1 on (a 24-byte entry). */
+#define MADT_GICD_VERSION_OFFSET 20u
+#define MADT_GICD_VERSION_LENGTH 24u
+/* GIC MSI frame (ACPI 6.5, 5.2.12.16): base at 8, flags at 16 (bit 0 selects
+ * the SPI count and base fields over MSI_TYPER), SPI count at 20, SPI base at
+ * 22. */
+#define MADT_MSI_FRAME_BASE_OFFSET 8u
+#define MADT_MSI_FRAME_FLAGS_OFFSET 16u
+#define MADT_MSI_FRAME_SPI_COUNT_OFFSET 20u
+#define MADT_MSI_FRAME_SPI_BASE_OFFSET 22u
+#define MADT_MSI_FRAME_MIN_LENGTH 24u
+#define MADT_MSI_FRAME_SPI_SELECT 1u
 #define MADT_GICR_BASE_OFFSET 4u
 #define MADT_GICR_LENGTH_OFFSET 12u
 #define MADT_GICR_MIN_LENGTH 16u
@@ -35,6 +49,12 @@ static uint64_t read_u64(const uint8_t* p) {
 
 static uint32_t read_u32(const uint8_t* p) {
     uint32_t v;
+    __builtin_memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static uint16_t read_u16(const uint8_t* p) {
+    uint16_t v;
     __builtin_memcpy(&v, p, sizeof(v));
     return v;
 }
@@ -68,13 +88,27 @@ int acpi_parse_madt_gic(const acpi_sdt_header_t* madt, acpi_gic_t* out) {
         uint8_t length = e[1];
         if (type == MADT_TYPE_GICD && length >= MADT_GICD_MIN_LENGTH && gic.gicd == 0) {
             gic.gicd = read_u64(e + MADT_GICD_BASE_OFFSET);
+            if (length >= MADT_GICD_VERSION_LENGTH) {
+                gic.gic_version = e[MADT_GICD_VERSION_OFFSET];
+            }
+        } else if (type == MADT_TYPE_GIC_MSI_FRAME && length >= MADT_MSI_FRAME_MIN_LENGTH &&
+                   gic.msi_frame == 0) {
+            gic.msi_frame = read_u64(e + MADT_MSI_FRAME_BASE_OFFSET);
+            if (read_u32(e + MADT_MSI_FRAME_FLAGS_OFFSET) & MADT_MSI_FRAME_SPI_SELECT) {
+                gic.msi_spi_count = read_u16(e + MADT_MSI_FRAME_SPI_COUNT_OFFSET);
+                gic.msi_spi_base = read_u16(e + MADT_MSI_FRAME_SPI_BASE_OFFSET);
+            }
         } else if (type == MADT_TYPE_GICR && length >= MADT_GICR_MIN_LENGTH) {
             gic.gicr_ranges++;
         } else if (type == MADT_TYPE_ITS && length >= MADT_ITS_MIN_LENGTH && gic.its == 0) {
             gic.its = read_u64(e + MADT_ITS_BASE_OFFSET);
-        } else if (type == MADT_TYPE_GICC && length >= MADT_GICC_MIN_LENGTH &&
-                   read_u64(e + MADT_GICC_GICR_OFFSET) != 0) {
-            gic.gicc_redistributors++;
+        } else if (type == MADT_TYPE_GICC && length >= MADT_GICC_MIN_LENGTH) {
+            if (read_u64(e + MADT_GICC_GICR_OFFSET) != 0) {
+                gic.gicc_redistributors++;
+            }
+            if (gic.gicc == 0) {
+                gic.gicc = read_u64(e + MADT_GICC_BASE_OFFSET);
+            }
         }
     }
     if (gic.gicd == 0) {

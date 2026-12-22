@@ -4,7 +4,7 @@
  * g_cpus[]; the boot CPU keeps slot 0. smp_cpus_up starts each secondary in
  * turn with PSCI CPU_ON at entry.S's _start_secondary and waits for it to
  * publish `started`. A secondary turns its MMU on with the kernel's own tables,
- * brings up its redistributor, scheduler state, idle thread and timer
+ * brings up its GIC CPU interface, scheduler state, idle thread and timer
  * (smp_ap_c_entry), and joins the scheduler loop.
  *
  * As on x86_64, device interrupts and the ITS stay on the boot CPU, and every
@@ -98,10 +98,18 @@ static void clean_to_poc(const void* addr, uint64_t len) {
 
 /* Record every enabled CPU the MADT lists. The boot CPU is matched by its
  * MPIDR and keeps slot 0; the others take slots 1.. in table order, up to
- * WASMOS_MAX_CPUS. Without a MADT the machine stays single-core. */
+ * WASMOS_MAX_CPUS and up to the CPUs the GIC can deliver interrupts to (a
+ * GICv2 has at most eight CPU interfaces, gic_max_cpus); a CPU past either
+ * bound is reported and never started. Without a MADT the machine stays
+ * single-core. Runs after gic_init. */
 void smp_init(void) {
     const acpi_sdt_header_t* madt = acpi_find_table("APIC");
+    uint32_t limit = WASMOS_MAX_CPUS;
+    if (gic_max_cpus() < limit) {
+        limit = gic_max_cpus();
+    }
     uint32_t count = 1;
+    uint32_t skipped = 0;
     if (madt && madt->length > MADT_ENTRIES_OFFSET) {
         const uint8_t* p = (const uint8_t*)madt + MADT_ENTRIES_OFFSET;
         const uint8_t* end = (const uint8_t*)madt + madt->length;
@@ -112,17 +120,26 @@ void smp_init(void) {
                 __builtin_memcpy(&flags, p + MADT_GICC_FLAGS_OFFSET, sizeof(flags));
                 __builtin_memcpy(&mpidr, p + MADT_GICC_MPIDR_OFFSET, sizeof(mpidr));
                 mpidr &= MPIDR_AFFINITY_MASK;
-                if ((flags & MADT_GICC_ENABLED) && mpidr != g_cpus[0].arch.mpidr &&
-                    count < WASMOS_MAX_CPUS) {
-                    g_cpus[count].cpu_id = count;
-                    g_cpus[count].arch.mpidr = mpidr;
-                    count++;
+                if ((flags & MADT_GICC_ENABLED) && mpidr != g_cpus[0].arch.mpidr) {
+                    if (count < limit) {
+                        g_cpus[count].cpu_id = count;
+                        g_cpus[count].arch.mpidr = mpidr;
+                        count++;
+                    } else {
+                        skipped++;
+                    }
                 }
             }
             p += p[1];
         }
     }
     g_cpu_count = count;
+    if (skipped != 0u) {
+        klog_printf("[smp] %u CPUs past the limit of %u (GICv%u) are not started\n",
+                    (unsigned)skipped,
+                    (unsigned)limit,
+                    (unsigned)gic_version());
+    }
     klog_printf("[smp] boot mpidr=%llx cpu_count=%u\n",
                 (unsigned long long)g_cpus[0].arch.mpidr,
                 (unsigned)g_cpu_count);
@@ -131,10 +148,11 @@ void smp_init(void) {
 /* C entry of a secondary, from _secondary_high in entry.S: MMU on with the
  * kernel tables, IRQs masked, on its own boot stack. Never returns.
  *
- * Same order as x86_64's: the redistributor, scheduler state and idle thread
- * exist before the timer can tick, and `started` is published last, with
+ * Same order as x86_64's: the GIC CPU interface (on a GICv3 with its
+ * redistributor), scheduler state and idle thread exist before the timer can
+ * tick, and `started` is published last, with
  * release ordering, because the boot CPU and the scheduler take it to mean
- * "safe to schedule on". A CPU whose redistributor cannot be found never
+ * "safe to schedule on". A CPU whose GICv3 redistributor cannot be found never
  * publishes it and parks. */
 void smp_ap_c_entry(uint32_t cpu_id) {
     cpu_local_t* cpu = &g_cpus[cpu_id];
@@ -212,11 +230,12 @@ void smp_cpus_up(void) {
 }
 
 /* kpanic's stop request: an SGI to every other CPU, taken as an FIQ where the
- * controller has one security state, so a CPU spinning with IRQs masked is
- * stopped as x86_64's NMI stops it.
- * TODO: with two security states Group 0 is the secure world's, and the stop is
- * an ordinary SGI that a CPU with IRQs masked never takes; a GICv3 pseudo-NMI
- * (priority masking through ICC_PMR_EL1 instead of DAIF.I) would reach it. */
+ * kernel owns interrupt groups (a GIC with one security state), so a CPU
+ * spinning with IRQs masked is stopped as x86_64's NMI stops it.
+ * TODO: where Group 0 is the secure world's (two security states, or a GICv2's
+ * Non-secure view), the stop is an ordinary SGI that a CPU with IRQs masked
+ * never takes; a pseudo-NMI (priority masking through the PMR instead of
+ * DAIF.I) would reach it. */
 void arch_stop_other_cpus(void) {
     gic_send_stop_others();
 }

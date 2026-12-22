@@ -67,7 +67,7 @@ void irq_late_init(const boot_info_t* boot_info) {
     acpi_init(boot_info);
     acpi_gic_t gic;
     if (acpi_madt_gic(&gic) == 0) {
-        if (gic_set_platform(gic.gicd, acpi_madt()) != 0) {
+        if (gic_set_platform(&gic, acpi_madt()) != 0) {
             klog_printf("[irq] MADT GIC distributor %016llx outside the direct map\n",
                         (unsigned long long)gic.gicd);
             kpanic("aarch64_gic_unreachable", gic.gicd, 0);
@@ -76,11 +76,15 @@ void irq_late_init(const boot_info_t* boot_info) {
             klog_printf("[irq] MADT ITS %016llx outside the direct map: MSIs unavailable\n",
                         (unsigned long long)gic.its);
         }
-        klog_printf("[irq] MADT gicd=%016llx gicr ranges=%u gicc redistributors=%u its=%016llx\n",
+        klog_printf("[irq] MADT gicd=%016llx version=%u gicc=%016llx gicr ranges=%u"
+                    " gicc redistributors=%u its=%016llx msi frame=%016llx\n",
                     (unsigned long long)gic.gicd,
+                    (unsigned int)gic.gic_version,
+                    (unsigned long long)gic.gicc,
                     (unsigned int)gic.gicr_ranges,
                     (unsigned int)gic.gicc_redistributors,
-                    (unsigned long long)gic.its);
+                    (unsigned long long)gic.its,
+                    (unsigned long long)gic.msi_frame);
     } else {
         klog_write("[irq] no MADT GIC: using QEMU virt's addresses\n");
     }

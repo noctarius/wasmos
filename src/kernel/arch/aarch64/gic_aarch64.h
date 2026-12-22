@@ -1,6 +1,9 @@
-/* gic_aarch64.h - the GICv3 interrupt controller of QEMU virt (arm64 port).
- * Private to arch/aarch64. INTIDs follow the GICv3 architecture: 0-15 SGIs,
- * 16-31 PPIs (per CPU), 32-1019 SPIs, 1020-1023 special. */
+/* gic_aarch64.h - the GIC interrupt controller (arm64 port): one interface over
+ * a GICv3 (ARM IHI 0069, gicv3_aarch64.c) and a GICv2 (ARM IHI 0048B,
+ * gicv2_aarch64.c), the backend chosen at boot from the ACPI MADT's
+ * distributor entry (gic_aarch64.c). Private to arch/aarch64. INTIDs are the
+ * same in both architectures: 0-15 SGIs, 16-31 PPIs (per CPU), 32-1019 SPIs,
+ * 1020-1023 special; only a GICv3 has LPIs (8192 and up). */
 #pragma once
 
 #include <stdint.h>
@@ -11,25 +14,43 @@
 /* INTIDs 1020..1023 are special: no interrupt to handle or end. */
 #define GIC_INTID_SPECIAL_FIRST 1020u
 
-/* Use the distributor at physical `gicd` in place of QEMU virt's, and look each
- * CPU's redistributor up in `madt` (its GICR discovery ranges, or that CPU's
- * GICC entry). Call before gic_init. Returns 0, or -1 when the distributor lies
- * outside the direct map's device GiB, leaving QEMU virt's addresses in place. */
-int gic_set_platform(uint64_t gicd, const acpi_sdt_header_t* madt);
+/* Use the GIC the MADT describes in place of QEMU virt's: its distributor, the
+ * GIC version its GICD entry declares, the GICv2 CPU interface its GICC entries
+ * name, and, on a GICv3, each CPU's redistributor looked up in `madt` (its GICR
+ * discovery ranges, or that CPU's GICC entry). Call before gic_init. Returns 0,
+ * or -1 when the distributor lies outside the direct map's device GiB, leaving
+ * QEMU virt's addresses in place. */
+int gic_set_platform(const acpi_gic_t* gic, const acpi_sdt_header_t* madt);
 
-/* Bring the distributor up with every SPI disabled, then the boot CPU's own
- * part (gic_cpu_init). Call once on the boot CPU, with IRQs masked, before any
- * other gic_* call. */
+/* Choose the backend, bring the distributor up with every SPI disabled, then
+ * the boot CPU's own part (gic_cpu_init). The backend is the GIC version the
+ * MADT declares, or, where it declares none (or there is no MADT), the
+ * distributor's GICD_PIDR2.ArchRev (gic_select_version). Call once on the boot
+ * CPU, with IRQs masked, before any other gic_* call but gic_set_platform. */
 void gic_init(void);
 
-/* Bring up the calling CPU's part of the controller: find its redistributor
- * among the contiguous frames at QEMU virt's GICR base by matching MPIDR_EL1
- * against GICR_TYPER, record it in cpu_local()->arch.gicr_base, wake it with
- * every SGI and PPI disabled and Group 1 (the stop SGI Group 0 where it is an
- * FIQ), enable the system-register CPU interface, and unmask FIQs. Returns 0, or -1 when no
- * redistributor carries this CPU's affinity. Every CPU runs it once, with IRQs masked, before
- * taking an interrupt; cpu_local() must already resolve to the CPU's own slot. */
+/* Bring up the calling CPU's part of the controller with every SGI and PPI
+ * disabled and Group 1 -- the stop SGI Group 0 where it is an FIQ -- enable its
+ * CPU interface, and unmask FIQs where the stop SGI is one. On a GICv3 that
+ * means finding its redistributor among the frames the MADT describes by
+ * matching MPIDR_EL1 against GICR_TYPER, recording it in
+ * cpu_local()->arch.gicr_base and waking it; on a GICv2, reading its CPU
+ * interface number from the banked GICD_ITARGETSR0..7 into
+ * cpu_local()->arch.gic_cpu_target. Returns 0, or -1 when no redistributor
+ * carries this CPU's affinity (GICv3). Every CPU runs it once, with IRQs
+ * masked, before taking an interrupt; cpu_local() must already resolve to the
+ * CPU's own slot. */
 int gic_cpu_init(void);
+
+/* The architecture of the backend gic_init chose: 2 (GICv1 and GICv2) or 3
+ * (GICv3 and GICv4). 3 before gic_init. */
+uint32_t gic_version(void);
+
+/* How many CPUs the controller can deliver interrupts to: a GICv2's CPU
+ * interfaces (GICD_TYPER.CPUNumber + 1, at most 8; IHI 0048B 4.3.2), or
+ * UINT32_MAX on a GICv3, whose affinity routing has no such bound. Valid after
+ * gic_init. */
+uint32_t gic_max_cpus(void);
 
 /* Enable a PPI (16..31) on the calling CPU at the default priority. */
 void gic_enable_ppi(uint32_t intid);
@@ -41,8 +62,10 @@ void gic_enable_ppi(uint32_t intid);
 void gic_send_sgi_others(uint32_t intid);
 
 /* Raise the stop SGI on every CPU but the caller: Group 0, taken as an FIQ even
- * with IRQs masked, on a controller with one security state; Group 1
- * otherwise (gic_aarch64.c). Enabled on each CPU by gic_cpu_init. */
+ * with IRQs masked, where the kernel can assign interrupt groups and Group 0 is
+ * signalled as an FIQ (a GIC with one security state, or the Secure view of
+ * one with two); Group 1 otherwise. Enabled on each CPU by gic_cpu_init; a
+ * no-op before gic_init. */
 void gic_send_stop_others(void);
 
 /* Acknowledge the highest-priority pending Group 0 interrupt (an FIQ) and
@@ -54,10 +77,10 @@ void gic_fiq_eoi(uint32_t intid);
  * (GIC_INTID_SPURIOUS and the other special values when there is none). */
 uint32_t gic_ack(void);
 
-/* Signal the end of an acknowledged interrupt. */
+/* Signal the end of the interrupt gic_ack last returned on this CPU. */
 void gic_eoi(uint32_t intid);
 
-/* SPI range (shared peripheral interrupts, GICv3 2.2.1). */
+/* SPI range (shared peripheral interrupts; IHI 0069 2.2.1, IHI 0048B 2.2.1). */
 #define GIC_SPI_FIRST 32u
 #define GIC_SPI_END 1020u
 
@@ -65,8 +88,9 @@ void gic_eoi(uint32_t intid);
 int gic_spi_valid(uint32_t intid);
 
 /* Make SPI `intid` a Group 1 interrupt routed to the boot CPU (whichever CPU
- * the caller runs on) at the default priority, level-sensitive (`level` non-zero) or
- * edge-triggered, and leave it disabled. */
+ * the caller runs on) at the default priority, level-sensitive (`level`
+ * non-zero) or edge-triggered, and leave it disabled. Callable concurrently:
+ * the read-modify-write of the registers SPIs share is serialised here. */
 void gic_spi_configure(uint32_t intid, int level);
 
 /* Enable / disable delivery of SPI `intid` at the distributor. */
@@ -75,6 +99,25 @@ void gic_spi_disable(uint32_t intid);
 
 /* Whether SPI `intid` is enabled at the distributor. */
 int gic_spi_enabled(uint32_t intid);
+
+/* The GIC architecture a platform's controller implements: the MADT GICD
+ * entry's version (ACPI_GIC_VERSION_*) where it declares one, else the
+ * distributor's GICD_PIDR2.ArchRev (bits 7:4: 1 GICv1, 2 GICv2, 3 GICv3,
+ * 4 GICv4; IHI 0048B 4.3.26, IHI 0069 12.1.13). Returns 2 for a GICv1 or
+ * GICv2, 3 for a GICv3 or GICv4, and 0 when neither names an architecture the
+ * kernel drives. Pure, so the host unit suite runs it. */
+static inline uint32_t gic_select_version(uint8_t madt_version, uint32_t arch_rev) {
+    uint32_t v = madt_version != ACPI_GIC_VERSION_UNKNOWN ? madt_version : arch_rev;
+    if (v == ACPI_GIC_VERSION_V1 || v == ACPI_GIC_VERSION_V2) {
+        return 2u;
+    }
+    if (v == ACPI_GIC_VERSION_V3 || v == ACPI_GIC_VERSION_V4) {
+        return 3u;
+    }
+    return 0u;
+}
+
+/* GICv3 only, for the ITS (its_aarch64.c), which a GICv2 does not have. */
 
 /* First LPI INTID (GICv3: 8192 and up are LPIs). */
 #define GIC_LPI_BASE 8192u

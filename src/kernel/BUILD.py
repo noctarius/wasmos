@@ -57,6 +57,8 @@ ARCH = {
             "arch/aarch64/cpu_aarch64.c",
             "arch/aarch64/paging.c",
             "arch/aarch64/gic_aarch64.c",
+            "arch/aarch64/gicv3_aarch64.c",
+            "arch/aarch64/gicv2_aarch64.c",
             "arch/aarch64/irq_aarch64.c",
             "arch/aarch64/timer_aarch64.c",
             "arch/aarch64/acpi_aarch64.c",

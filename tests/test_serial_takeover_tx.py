@@ -111,6 +111,7 @@ class SerialTakeoverTxTest(unittest.TestCase):
     def test_output_survives_driver_restarts(self) -> None:
         cfg = default_config()
         work_dir = tempfile.mkdtemp(prefix="wasmos-serial-takeover-")
+        self.addCleanup(shutil.rmtree, work_dir, ignore_errors=True)
         esp = _esp_for_takeover(cfg.esp_dir, work_dir)
         session = QemuSession(replace(cfg, esp_dir=esp), timeout_s=300, echo=False)
         try:
@@ -186,7 +187,6 @@ class SerialTakeoverTxTest(unittest.TestCase):
         finally:
             session.force_stop()
             session.close()
-            shutil.rmtree(work_dir, ignore_errors=True)
 
     def _check(
         self, out: bytes, prefix: bytes, payload: bytes, count: int, restarts: int

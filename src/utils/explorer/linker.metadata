@@ -14,14 +14,15 @@ heap_pages = 256
 
 # Link-time memory in bytes (docs/toolchain.md); omitted keys take the defaults.
 # A libui window's component tree and its shared framebuffer window, which
-# xfer_buffer_map places above live data.
+# xfer_buffer_map places above live data. Under WARP the maximum also holds the
+# link set: the libraries' data and a 64 KiB shadow stack each.
 [link]
 # The shadow stack. The toolchain default (4 KiB) is too small for explorer's
 # handler chains, whose frames carry path-sized buffers; overflowing it wraps
 # below linear memory and traps.
 stack_size = 65536
 initial_memory = 4194304
-max_memory = 4194304
+max_memory = 8388608
 
 [[capabilities]]
 name = "ipc.basic"

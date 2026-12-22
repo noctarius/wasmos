@@ -245,6 +245,8 @@ pub const WASMOS_ERR_VT_PTY_NOT_ATTACHED: i32 = -0x00080010; // the pseudo slot 
 pub const WASMOS_ERR_VT_PTY_BAD_INPUT: i32 = -0x00080011; // the input descriptor cannot be read or does not fit the size it was sent with
 pub const WASMOS_ERR_VT_PTY_NOT_CTTY: i32 = -0x00080012; // the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer
 pub const WASMOS_ERR_VT_PTY_NOT_LENT: i32 = -0x00080013; // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
+pub const WASMOS_ERR_VT_TTY_NO_MEMORY: i32 = -0x00080014; // no /dev/tty descriptor could be recorded: the vt's memory is exhausted
+pub const WASMOS_ERR_VT_TTY_HUNG_UP: i32 = -0x00080015; // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
 pub const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 pub const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 pub const WASMOS_ERR_HRNG_INVALID: i32 = -0x000E0001; // invalid request arguments (byte count or buffer)
@@ -785,6 +787,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_VT_PTY_BAD_INPUT => "vt.PTY_BAD_INPUT",
         WASMOS_ERR_VT_PTY_NOT_CTTY => "vt.PTY_NOT_CTTY",
         WASMOS_ERR_VT_PTY_NOT_LENT => "vt.PTY_NOT_LENT",
+        WASMOS_ERR_VT_TTY_NO_MEMORY => "vt.TTY_NO_MEMORY",
+        WASMOS_ERR_VT_TTY_HUNG_UP => "vt.TTY_HUNG_UP",
         WASMOS_ERR_CHARDEV_NO_DATA => "chardev.NO_DATA",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "chardev.UNSUPPORTED_REQUEST",
         WASMOS_ERR_HRNG_INVALID => "hrng.INVALID",
@@ -1251,6 +1255,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VT_PTY_BAD_INPUT => "the input descriptor cannot be read or does not fit the size it was sent with",
         WASMOS_ERR_VT_PTY_NOT_CTTY => "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer",
         WASMOS_ERR_VT_PTY_NOT_LENT => "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs",
+        WASMOS_ERR_VT_TTY_NO_MEMORY => "no /dev/tty descriptor could be recorded: the vt's memory is exhausted",
+        WASMOS_ERR_VT_TTY_HUNG_UP => "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output",
         WASMOS_ERR_CHARDEV_NO_DATA => "no byte is buffered yet (retryable)",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "unknown or unsupported request type",
         WASMOS_ERR_HRNG_INVALID => "invalid request arguments (byte count or buffer)",
@@ -2150,6 +2156,8 @@ pub const VtError = error{
     VtPtyBadInput,
     VtPtyNotCtty,
     VtPtyNotLent,
+    VtTtyNoMemory,
+    VtTtyHungUp,
 };
 /// The `VtError` a packed `vt` code names, or null for any other code.
 pub fn vtErrorFromCode(c: i32) ?VtError {
@@ -2173,6 +2181,8 @@ pub fn vtErrorFromCode(c: i32) ?VtError {
         WASMOS_ERR_VT_PTY_BAD_INPUT => error.VtPtyBadInput,
         WASMOS_ERR_VT_PTY_NOT_CTTY => error.VtPtyNotCtty,
         WASMOS_ERR_VT_PTY_NOT_LENT => error.VtPtyNotLent,
+        WASMOS_ERR_VT_TTY_NO_MEMORY => error.VtTtyNoMemory,
+        WASMOS_ERR_VT_TTY_HUNG_UP => error.VtTtyHungUp,
         else => null,
     };
 }
@@ -2198,6 +2208,8 @@ pub fn vtErrorCode(e: anyerror) ?i32 {
         error.VtPtyBadInput => WASMOS_ERR_VT_PTY_BAD_INPUT,
         error.VtPtyNotCtty => WASMOS_ERR_VT_PTY_NOT_CTTY,
         error.VtPtyNotLent => WASMOS_ERR_VT_PTY_NOT_LENT,
+        error.VtTtyNoMemory => WASMOS_ERR_VT_TTY_NO_MEMORY,
+        error.VtTtyHungUp => WASMOS_ERR_VT_TTY_HUNG_UP,
         else => null,
     };
 }

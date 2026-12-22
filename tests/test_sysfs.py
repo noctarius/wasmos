@@ -32,7 +32,10 @@ check from the shell what a reader sees:
 - an owner's STREAM is served by its owner: the probe's echo is told who
   opened it, a READ waits until something is written, a CLOSE reaches the
   owner and drops a READ still waiting -- the reader's unit killed mid-read --
-  and the owner's death fails a waiting READ.
+  and the owner's death fails a waiting READ,
+- vt serves /dev/tty: a write reaches the writer's own terminal, a process
+  with no controlling terminal is refused, and a line typed on the terminal
+  reaches both a /dev/tty reader and the shell.
 
 One session serves every case, in the order of their names: the later ones
 build on what the earlier ones registered and removed.
@@ -59,6 +62,8 @@ UNIT = "sysfs-probe"
 DEV_PROBE = "/boot/examples/dev_probe.wap"
 # The unit dev_probe reads the probe's echo stream as.
 READER = "echo-reader"
+# The unit dev_probe opens /dev/tty as: a service, with no terminal.
+TTY_READER = "tty-reader"
 SYSFS_UNIT = "fs_sysfs@/sys"
 # A unit's directory under /sys/units: its name with '/' written %2F.
 SYSFS_UNIT_DIR = "fs_sysfs@%2Fsys"
@@ -520,6 +525,53 @@ class SysfsTest(unittest.TestCase):
         self._syslog_wait(r"dev-probe: echo-read failed", failed + 1)
         self._run(f"svc retract {READER}")
         self._run(f"svc retract {UNIT}")
+
+    def test_9f_vt_serves_dev_tty(self):
+        """/dev/tty (40-sysfs.md, "`tty`"): vt's STREAM, bound to the opener's
+        controlling slot. dev_probe runs from the shell, on the serial-bound
+        slot the test types into."""
+        self._until(
+            "vt registered devices/char/tty",
+            lambda: b"tty" in self._names("/sys/devices/char"),
+        )
+
+        # A write goes to the writer's own terminal: the serial console.
+        out = self._run("dev_probe tty-write marker")
+        self.assertIn(b"tty-out:marker", out, f"tty-write\n{out!r}")
+        self.assertIn(b"dev-probe: tty-write ok", out, f"tty-write\n{out!r}")
+
+        # A supervised unit has no controlling slot: its open is refused.
+        refused = self._syslog_count(r"dev-probe: tty-read open FAILED")
+        out = self._run(
+            f"svc submit {TTY_READER} {DEV_PROBE} restart=never -- tty-read"
+        )
+        self.assertIn(f"svc: {TTY_READER} accepted".encode(), out)
+        self._syslog_wait(r"dev-probe: tty-read open FAILED", refused + 1)
+        self._run(f"svc retract {TTY_READER}")
+
+        # A line typed after the open reaches the reader, and the shell's copy
+        # of it runs as a command: "dupok" alone on a line is the shell's echo
+        # output, not the echoed command or the reader's report.
+        start = self.session.send_command("dev_probe tty-read", timeout_s=30)
+        self.assertTrue(
+            self.session.expect_from(
+                start, b"dev-probe: tty-read waiting", timeout_s=30
+            ),
+            f"the reader never opened /dev/tty\n{self.session.tail()}",
+        )
+        typed = len(self.session.buf)
+        self.session.send("echo dupok")
+        self.assertTrue(
+            self.session.expect_from(
+                typed, b"dev-probe: tty-read got echo dupok", timeout_s=30
+            ),
+            f"the reader never got the line\n{self.session.tail()}",
+        )
+        self.assertTrue(
+            self.session.expect_from(typed, re.compile(rb"\ndupok\r?\n"), timeout_s=30),
+            f"the shell never ran its copy\n{self.session.tail()}",
+        )
+        self.assertTrue(self.session.expect_from(typed, PROMPT, timeout_s=30))
 
 
 if __name__ == "__main__":

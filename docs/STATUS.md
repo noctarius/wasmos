@@ -2112,7 +2112,7 @@ linked feature documents for rationale and rollout plans.
   remount), `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store
   cases, `test_wfs_namespace` and `test_wfs_populate` link cases.
 - sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-5,
-  and owner streams from step 6.
+  and step 6's owner streams and `tty`.
   `fs-sysfs` (`src/drivers/fs/sysfs/`, Zig, async) is mounted at `/sys` by a
   device-manager rule (`fs_sysfs@/sys`, `FS_TYPE_SYSFS`, `mount` lists it as
   `fs-sysfs`) and serves the names owners register; values are rendered by the
@@ -2189,7 +2189,11 @@ linked feature documents for rationale and rollout plans.
   service dropping out of `services/` while its name stays in the table; the
   probe's `test/echo` stream told its opener, a READ waiting until a write, a
   killed reader's close reaching the owner, and the owner's death failing a
-  waiting READ), `tests/unit/test_fs_sysfs_store.zig` (29 cases).
+  waiting READ; `/dev/tty` written to the writer's terminal, refused to a
+  supervised unit, which has none, and a typed line reaching both a reader
+  and the shell), `tests/unit/test_fs_sysfs_store.zig` (29 cases),
+  `tests/unit/test_vt_ttydev.c`, `tests/unit/test_vt_ldisc.c` (the
+  `committed` hook).
   Owner streams: an owner registers a `STREAM`, and sysfs forwards OPEN, READ,
   WRITE and CLOSE to it as `SYSFS_STREAM_*_REQ` with a
   `wasmos_sysfs_stream_request_t` in a buffer sysfs lends READ; READ and WRITE
@@ -2197,7 +2201,17 @@ linked feature documents for rationale and rollout plans.
   request, and a READ has no deadline. fs-manager puts a
   `wasmos_fs_open_desc_t` (the client's context) after the path of every OPEN
   it forwards; sysfs believes it only from the `fs.vfs` holder (any sender
-  reaches a backend's FS endpoint: #690). `tty` is not served yet.
+  reaches a backend's FS endpoint: #690).
+  `tty`: vt registers `devices/char/tty` (capability `sysfs.register`) through
+  the libsys owner helper, which serves streams with
+  `wasmos_sys_sysfs_owner_serve_streams` and `wasmos_sys_sysfs_stream_answer`
+  (a request may be answered later). An OPEN binds a descriptor to the
+  opener's controlling slot (`console_ctty_of`), refused for opener 0 or ctty
+  0 (`vt.NO_TTY_FOR_SOURCE`); a WRITE goes to the slot's output; the line
+  discipline's `committed` hook copies every committed byte to each
+  descriptor's own queue (`vt_ttydev.c`), and waiting READs are answered after
+  the message that committed input. A closed pseudo slot reads end of file
+  and refuses writes (`vt.TTY_HUNG_UP`).
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such
   path prefixing it on a whole-segment boundary, so `/` is the owner of last

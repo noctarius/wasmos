@@ -24,7 +24,23 @@
  *                           got <bytes>" or "dev-probe: echo-read failed"
  *   dev_probe echo-write T  stat echo (a character device, writable), open it
  *                           write-only, write T, print "dev-probe: echo-write
- *                           ok" */
+ *                           ok"
+ *
+ * And two drive /dev/tty, which vt serves (40-sysfs.md, "`tty`"): it reaches
+ * the terminal of the process that opens it.
+ *
+ *   dev_probe tty-read      open /dev/tty, print "dev-probe: tty-read
+ *                           waiting", read one line, print "dev-probe:
+ *                           tty-read got <line>" without its newline, or
+ *                           "dev-probe: tty-read failed". A READ returns the
+ *                           bytes typed so far, which on a terminal the shell
+ *                           keeps raw can be part of a line, so it reads until
+ *                           the newline.
+ *   dev_probe tty-write T   open /dev/tty write-only, write "tty-out:T\n",
+ *                           print "dev-probe: tty-write ok"
+ *
+ * echo-read prints its "waiting" line too. An open that fails prints
+ * "dev-probe: <mode> open FAILED". */
 #include "fcntl.h"
 #include "stdio.h"
 #include "string.h"
@@ -68,20 +84,60 @@ static int all_zero(const unsigned char* p, size_t n) {
 
 #define ECHO_PATH "/sys/test/echo"
 
-static int echo_read(void) {
+#define TTY_PATH "/dev/tty"
+
+/* Open `path`, read once -- or, with `line` set, until a newline -- and print
+ * what came, as mode `mode`. */
+static int stream_read(const char* path, const char* mode, int line) {
     static char got[64];
-    int fd = open(ECHO_PATH, O_RDONLY);
+    char check[32];
+    int fd = open(path, O_RDONLY);
     if (fd < 0) {
-        return failed("echo-read open");
+        snprintf(check, sizeof(check), "%s open", mode);
+        return failed(check);
     }
-    ssize_t n = read(fd, got, sizeof(got) - 1u);
+    /* Only input typed after the open reaches a /dev/tty reader. */
+    printf("dev-probe: %s waiting\n", mode);
+    ssize_t n = 0;
+    for (;;) {
+        ssize_t r = read(fd, got + n, sizeof(got) - 1u - (size_t)n);
+        if (r <= 0) {
+            break;
+        }
+        n += r;
+        if (!line || got[n - 1] == '\n' || (size_t)n == sizeof(got) - 1u) {
+            break;
+        }
+    }
     close(fd);
     if (n <= 0) {
-        puts("dev-probe: echo-read failed");
+        printf("dev-probe: %s failed\n", mode);
         return 1;
     }
+    if (got[n - 1] == '\n') {
+        n--;
+    }
     got[n] = '\0';
-    printf("dev-probe: echo-read got %s\n", got);
+    printf("dev-probe: %s got %s\n", mode, got);
+    return 0;
+}
+
+static int tty_write(const char* text) {
+    static char line[96];
+    int len = snprintf(line, sizeof(line), "tty-out:%s\n", text);
+    if (len <= 0 || (size_t)len >= sizeof(line)) {
+        return failed("tty-write text");
+    }
+    int fd = open(TTY_PATH, O_WRONLY);
+    if (fd < 0) {
+        return failed("tty-write open");
+    }
+    ssize_t n = write(fd, line, (size_t)len);
+    close(fd);
+    if (n != (ssize_t)len) {
+        return failed("tty-write write");
+    }
+    passed("tty-write");
     return 0;
 }
 
@@ -112,7 +168,13 @@ int main(int argc, char** argv) {
     int fd;
 
     if (argc >= 2 && strcmp(argv[1], "echo-read") == 0) {
-        return echo_read();
+        return stream_read(ECHO_PATH, "echo-read", 0);
+    }
+    if (argc >= 2 && strcmp(argv[1], "tty-read") == 0) {
+        return stream_read(TTY_PATH, "tty-read", 1);
+    }
+    if (argc >= 3 && strcmp(argv[1], "tty-write") == 0) {
+        return tty_write(argv[2]);
     }
     if (argc >= 3 && strcmp(argv[1], "echo-write") == 0) {
         return echo_write(argv[2]);

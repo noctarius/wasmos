@@ -62,3 +62,9 @@ flags = 0
 [[capabilities]]
 name = "fs.inspect"
 flags = 0
+
+# sysfs.register: /sys/devices/char/tty is the vt's (docs/architecture/40-sysfs.md,
+# "Entitlement" and "`tty`"; sysfs's table gives it to the service name "vt").
+[[capabilities]]
+name = "sysfs.register"
+flags = 0

@@ -274,6 +274,8 @@ TESTS = [
     (RUN, 'test_vt_slots', []),
     (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
     (RUN, 'test_vt_ldisc', []),
+    (CC, 'test_vt_ttydev', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_ttydev.c'), R('src/services/vt/vt_ttydev.c')]),
+    (RUN, 'test_vt_ttydev', []),
     (CC, 'test_logger_stage', [*C11, "-I" + R('src/services/logger'), R('tests/unit/test_logger_stage.c'), R('src/services/logger/logger_stage.c')]),
     (RUN, 'test_logger_stage', []),
     (CC, 'test_supervisor_unit', [*C11, "-I" + R('src/services/supervisor'), '-iquote', R('src/libc/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_supervisor_unit.c'), R('src/services/supervisor/supervisor_unit.c'), R('src/libc/src/args.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c')]),

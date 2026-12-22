@@ -8,7 +8,10 @@
  * more. In raw mode every byte is queued as it comes. Without echo nothing is
  * shown. The reader is woken only when the queue goes from empty to non-empty,
  * and a full queue drops the byte. Leaving canonical mode discards the line
- * being edited.
+ * being edited. Every byte committed for the readers -- a line on Enter, a raw
+ * byte -- is passed to the `committed` hook, also when the slot's own queue is
+ * full, so a /dev/tty reader's copy does not depend on the shell draining its
+ * queue.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -32,6 +35,8 @@ typedef struct {
     uint32_t echoed_len;
     uint32_t wakes;
     uint32_t last_slot;
+    char committed[512];
+    uint32_t committed_len;
 } sink_t;
 
 static void sink_echo(void* user, vt_tty_t* tty, uint8_t ch) {
@@ -49,6 +54,15 @@ static void sink_readable(void* user, vt_tty_t* tty) {
     s->last_slot = tty->slot;
 }
 
+static void sink_committed(void* user, vt_tty_t* tty, uint8_t ch) {
+    sink_t* s = (sink_t*)user;
+    if (s->committed_len + 1u < sizeof(s->committed)) {
+        s->committed[s->committed_len++] = (char)ch;
+        s->committed[s->committed_len] = '\0';
+    }
+    s->last_slot = tty->slot;
+}
+
 static vt_tty_t g_tty;
 static sink_t g_sink;
 static vt_ldisc_t g_ld;
@@ -61,6 +75,7 @@ static void setup(uint8_t mode) {
     vt_ldisc_set_mode(&g_tty, mode);
     g_ld.echo = sink_echo;
     g_ld.readable = sink_readable;
+    g_ld.committed = sink_committed;
     g_ld.user = &g_sink;
 }
 
@@ -188,6 +203,28 @@ static void test_leaving_canonical_mode_discards_the_line(void) {
     CHECK(strcmp(drain(), "") == 0, "and never queued");
 }
 
+static void test_committed_bytes_reach_the_hook_as_they_reach_the_queue(void) {
+    setup(COOKED);
+    type("ab\b");
+    CHECK(g_sink.committed_len == 0u, "an edited line is not committed before Enter");
+    type("c\r");
+    CHECK(strcmp(g_sink.committed, "ac\n") == 0, "Enter commits the edited line");
+    CHECK(strcmp(drain(), "ac\n") == 0, "the same bytes the queue holds");
+    type("x\x03");
+    CHECK(strcmp(g_sink.committed, "ac\n\x03") == 0, "Ctrl+C commits ETX only");
+    setup(VT_INPUT_MODE_RAW);
+    type("q");
+    CHECK(strcmp(g_sink.committed, "q") == 0, "raw mode commits each byte");
+}
+
+static void test_a_full_queue_still_commits_the_byte(void) {
+    setup(VT_INPUT_MODE_RAW);
+    for (int i = 0; i < 300; ++i) {
+        (void)vt_ldisc_push(&g_ld, &g_tty, (uint8_t)'q');
+    }
+    CHECK(g_sink.committed_len == 300u, "every byte reaches the hook");
+}
+
 int main(void) {
     test_a_line_is_echoed_and_queued_on_enter();
     test_the_reader_is_woken_only_on_empty_to_non_empty();
@@ -198,6 +235,8 @@ int main(void) {
     test_raw_mode_queues_every_byte();
     test_a_full_queue_drops_the_byte();
     test_leaving_canonical_mode_discards_the_line();
+    test_committed_bytes_reach_the_hook_as_they_reach_the_queue();
+    test_a_full_queue_still_commits_the_byte();
     if (g_failures != 0) {
         printf("test_vt_ldisc: %d failure(s)\n", g_failures);
         return 1;

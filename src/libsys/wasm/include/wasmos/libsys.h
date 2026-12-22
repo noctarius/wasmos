@@ -672,9 +672,11 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
  * replay restates the tree. When the sysfs goes (SVC_CLASS_EVENT_REMOVE), what
  * was lent to it is released and the queue dropped.
  *
- * The helper serves LEAF renders only. It answers SYSFS_LIST_REQ and
- * SYSFS_LOOKUP_REQ with WASMOS_ERR_SYSFS_BAD_REQUEST, so an owner using it
- * registers no LISTED_DIR. WASM services only: no sysfs owner is native. */
+ * The helper serves LEAF renders and, once wasmos_sys_sysfs_owner_serve_streams
+ * is called, STREAM requests (40-sysfs.md, "Owner Streams"). It answers
+ * SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ with WASMOS_ERR_SYSFS_BAD_REQUEST, so an
+ * owner using it registers no LISTED_DIR. WASM services only: no sysfs owner
+ * is native. */
 
 /* The most bytes one render writes; on_render gets a buffer of at most this
  * many, on the stack of the loop's poll. */
@@ -696,6 +698,33 @@ typedef void (*wasmos_sys_sysfs_replay_fn)(void* user, wasmos_sys_sysfs_owner_t*
  * time -- the queue is dropped and on_replay runs again instead. */
 typedef void (*wasmos_sys_sysfs_refused_fn)(void* user, int32_t status, int32_t index);
 
+/* One stream request (SYSFS_STREAM_{OPEN,READ,WRITE,CLOSE}_REQ) as the owner
+ * is handed it: the message's reply route and the fields of its
+ * wasmos_sysfs_stream_request_t. A plain value: the owner may copy it and
+ * answer later, which a READ with nothing to read does. For a READ the owner
+ * writes at most `len` bytes at offset 0 of `data_buffer`; for a WRITE it
+ * reads `len` bytes from there. Its access to `data_buffer` ends when the
+ * request is answered or the descriptor is closed. */
+typedef struct {
+    int32_t type;            /* the SYSFS_STREAM_*_REQ opcode */
+    int32_t source;          /* the sysfs that sent it, which the answer goes to */
+    int32_t request_id;      /* the request the answer names */
+    uint64_t token;          /* the node's token */
+    uint32_t stream;         /* sysfs's id for the open descriptor */
+    uint32_t opener_context; /* OPEN: the opener's context, 0 when unknown */
+    uint32_t flags;          /* OPEN: the O_* open flags */
+    int32_t data_buffer;     /* READ and WRITE: the reader's buffer */
+    uint32_t len;            /* READ and WRITE: the byte count */
+} wasmos_sys_sysfs_stream_t;
+
+/* A stream request arrived. The owner answers it, now or later, with
+ * wasmos_sys_sysfs_stream_answer. Every request is answered, a CLOSE
+ * included: sysfs has already ended the descriptor but holds the CLOSE to the
+ * owner deadline. A READ waiting on a descriptor that is closed is dropped
+ * unanswered: sysfs has failed it. Called only for requests from the sysfs in
+ * use. */
+typedef void (*wasmos_sys_sysfs_stream_fn)(void* user, const wasmos_sys_sysfs_stream_t* req);
+
 /* Caller-owned state of one owner. Runtime state; set up by
  * wasmos_sys_sysfs_owner_init(), not by hand. */
 struct wasmos_sys_sysfs_owner {
@@ -716,6 +745,8 @@ struct wasmos_sys_sysfs_owner {
     uint32_t queue_head;
     int32_t sent_bid;     /* the REGISTER descriptor in flight, -1 when none */
     int32_t sent_request; /* the intent of the request in flight, 0 when none */
+    /* wasmos_sys_sysfs_owner_serve_streams's callback; NULL until it is set. */
+    wasmos_sys_sysfs_stream_fn on_stream;
 };
 
 /* Bind an owner to `loop`, which must already be initialised and whose
@@ -744,6 +775,24 @@ int32_t wasmos_sys_sysfs_owner_unregister(wasmos_sys_sysfs_owner_t* owner, uint6
 /* Send the next queued request if none is in flight; the rest follow, one
  * per answer, in the order they were made (Batching above). */
 void wasmos_sys_sysfs_owner_flush(wasmos_sys_sysfs_owner_t* owner);
+
+/* Serve the owner's STREAM nodes: install on_stream for the four
+ * SYSFS_STREAM_*_REQ opcodes, called with the owner's `user`. A request whose
+ * descriptor cannot be read is answered WASMOS_ERR_SYSFS_BAD_REQUEST without
+ * calling on_stream. Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL argument
+ * or an owner not initialised, or WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL, in
+ * which case no stream is served. */
+int32_t wasmos_sys_sysfs_owner_serve_streams(wasmos_sys_sysfs_owner_t* owner,
+                                             wasmos_sys_sysfs_stream_fn on_stream);
+
+/* Answer a stream request: `code` 0 accepts it, with `len` the bytes read or
+ * written for a READ or WRITE (0 for a READ is end of file); a negative packed
+ * code refuses it. Returns 0 when the answer was sent, otherwise the send's
+ * status or WASMOS_ERR_LIBSYS_BAD_ARGS. A READ has no deadline at sysfs, so an
+ * owner keeps one whose answer was not sent and answers it again later. */
+int32_t wasmos_sys_sysfs_stream_answer(const wasmos_sys_sysfs_owner_t* owner,
+                                       const wasmos_sys_sysfs_stream_t* req, int32_t code,
+                                       uint32_t len);
 
 /* Callable exports of the event-loop inlines above, for language bindings,
  * which link against symbols (ipc_future_wasm.c). Each forwards to the inline

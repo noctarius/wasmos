@@ -738,8 +738,10 @@ vt-0 receives no text-queue keyboard input; keys route to the compositor.
 Every slot's input -- keyboard, serial, a pseudo slot's `VT_PTY_INPUT` -- goes
 through one line discipline, `vt_ldisc_input` (`src/services/vt/vt_ldisc.c`,
 host-tested in `tests/unit/test_vt_ldisc.c`). It reaches the rest of the vt only
-through two hooks: echo into the slot, and waking the slot's reader when the
-input queue goes from empty to non-empty. When `input_canonical = 1` it
+through three hooks: echo into the slot, waking the slot's reader when the
+input queue goes from empty to non-empty, and `committed`, which receives every
+byte committed for the slot's readers whether or not the slot's queue had room.
+When `input_canonical = 1` it
 processes each byte before it enters the input queue:
 
 | Input           | Action                                               |
@@ -760,6 +762,21 @@ re-stored.
 
 In raw mode (`input_canonical = 0`) bytes pass directly to the input queue
 without buffering or editing. Echo still applies if `input_echo = 1`.
+
+**`/dev/tty` readers.** vt serves the sysfs stream `devices/char/tty`
+([sysfs](40-sysfs.md), "`tty`"; `src/services/vt/vt_ttydev.c`, host-tested in
+`tests/unit/test_vt_ttydev.c`). Each open descriptor is bound to its opener's
+controlling slot and has a queue of its own (256 bytes, dropping when full, as
+the slot's does); the `committed` hook copies every committed byte to each
+descriptor bound to the slot, so the shell and every reader see the same input
+and none takes a byte from another. A descriptor's READ waits while its queue
+is empty and is answered after the message that committed input, with what
+the queue holds up to the READ's length: a line committed at once arrives
+together, and on a slot the shell keeps raw, a READ returns the bytes typed so
+far. When a pseudo slot closes, its descriptors read
+end of file and refuse writes (`vt.TTY_HUNG_UP`). vt serves the stream on an
+endpoint of its own through the libsys sysfs owner helper; that endpoint joins
+the select set of the vt's loop, which drains it after every poll.
 
 ---
 

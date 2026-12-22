@@ -1,6 +1,7 @@
 /* sysfs_owner_wasm.c - the owner side of the sysfs protocol over the libsys
  * event loop. Contract in wasmos/libsys.h ("sysfs owners"); protocol in
- * docs/architecture/40-sysfs.md ("Registration", "Rendering", "Lifetimes"). */
+ * docs/architecture/40-sysfs.md ("Registration", "Rendering", "Lifetimes",
+ * "Owner Streams"). */
 #include "wasmos/libsys.h"
 
 /* A queued request: this header, then `len` payload bytes. REGISTER's payload
@@ -453,6 +454,73 @@ static void sysfs_owner_on_request(void* user, const wasmos_ipc_message_t* msg) 
         return;
     }
     sysfs_owner_answer(owner, msg, 0, len);
+}
+
+/* SYSFS_STREAM_*_REQ: the wasmos_sysfs_stream_request_t at offset 0 of the
+ * buffer sysfs lent READ (arg0), handed to the owner as a
+ * wasmos_sys_sysfs_stream_t (40-sysfs.md, "Owner Streams"). Requests from any
+ * endpoint but the sysfs in use are ignored. */
+static void sysfs_owner_on_stream(void* user, const wasmos_ipc_message_t* msg) {
+    wasmos_sys_sysfs_owner_t* owner = (wasmos_sys_sysfs_owner_t*)user;
+    wasmos_sysfs_stream_request_t req;
+    wasmos_sys_sysfs_stream_t out;
+    if (owner->sysfs_endpoint < 0 || msg->source != owner->sysfs_endpoint) {
+        return;
+    }
+    if (!owner->on_stream ||
+        wasmos_xfer_buffer_read(msg->arg0, &req, (int32_t)sizeof(req), 0) != 0 ||
+        req.version != WASMOS_SYSFS_STREAM_REQUEST_VERSION) {
+        sysfs_owner_answer(owner, msg, WASMOS_ERR_SYSFS_BAD_REQUEST, 0);
+        return;
+    }
+    out.type = msg->type;
+    out.source = msg->source;
+    out.request_id = msg->request_id;
+    out.token = req.token;
+    out.stream = req.stream;
+    out.opener_context = req.opener_context;
+    out.flags = req.flags;
+    out.data_buffer = req.data_buffer;
+    out.len = req.len;
+    owner->on_stream(owner->user, &out);
+}
+
+int32_t wasmos_sys_sysfs_owner_serve_streams(wasmos_sys_sysfs_owner_t* owner,
+                                             wasmos_sys_sysfs_stream_fn on_stream) {
+    static const int32_t ops[] = {SYSFS_STREAM_OPEN_REQ,
+                                  SYSFS_STREAM_READ_REQ,
+                                  SYSFS_STREAM_WRITE_REQ,
+                                  SYSFS_STREAM_CLOSE_REQ};
+    if (!owner || !owner->loop || !on_stream) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    owner->on_stream = on_stream;
+    for (uint32_t i = 0; i < sizeof(ops) / sizeof(ops[0]); ++i) {
+        int32_t rc = wasmos_sys_event_register(owner->loop, ops[i], sysfs_owner_on_stream, owner);
+        if (rc != 0) {
+            /* Handlers already installed find no callback and answer
+             * WASMOS_ERR_SYSFS_BAD_REQUEST. */
+            owner->on_stream = 0;
+            return rc;
+        }
+    }
+    return 0;
+}
+
+int32_t wasmos_sys_sysfs_stream_answer(const wasmos_sys_sysfs_owner_t* owner,
+                                       const wasmos_sys_sysfs_stream_t* req, int32_t code,
+                                       uint32_t len) {
+    if (!owner || !owner->loop || !req) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    return wasmos_ipc_send(req->source,
+                           owner->loop->receiver_endpoint,
+                           code < 0 ? SYSFS_IPC_ERROR : SYSFS_IPC_RESP,
+                           req->request_id,
+                           code,
+                           code < 0 ? 0 : (int32_t)len,
+                           0,
+                           0);
 }
 
 int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_event_loop_t* loop,

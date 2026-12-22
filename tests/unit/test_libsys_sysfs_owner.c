@@ -7,7 +7,9 @@
  * the imports: the process manager and sysfs become a scripted inbox the case
  * fills with the answers, events and render requests it wants delivered, every
  * outgoing send is recorded, and transfer buffers are byte arrays with their
- * READ grants recorded.
+ * READ grants recorded. Stream requests (40-sysfs.md, "Owner Streams") reach
+ * the owner's callback as a value it may answer later, and the answer reports
+ * whether it was sent.
  */
 
 /* The libsys headers first: the in-tree string.h must be parsed before any host
@@ -47,6 +49,8 @@ static wasmos_ipc_message_t g_last;
 #define SENT_MAX 64
 static wasmos_ipc_message_t g_sent[SENT_MAX];
 static int g_sent_count;
+/* What wasmos_ipc_send returns: 0, or a status the case makes it fail with. */
+static int32_t g_send_status;
 
 /* Transfer buffers: id = slot + 10. Each holds up to BUF_BYTES, the size it
  * was acquired with, whether it is held, and the endpoint it was lent to. */
@@ -129,7 +133,7 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
         m->arg3 = arg3;
     }
     g_sent_count++;
-    return 0;
+    return g_send_status;
 }
 
 /* No select set, so poll() never parks: it drains what the case queued. */
@@ -259,6 +263,7 @@ static void fresh(void) {
     memset(g_inbox, 0, sizeof(g_inbox));
     g_inbox_head = g_inbox_count = 0;
     g_sent_count = 0;
+    g_send_status = 0;
     memset(g_buf_live, 0, sizeof(g_buf_live));
     g_xfer_limit = BUF_BYTES;
     g_tree = 3;
@@ -658,6 +663,91 @@ static int test_malformed_adds_are_refused(void) {
     return 0;
 }
 
+static int g_streams;
+static wasmos_sys_sysfs_stream_t g_stream;
+
+static void on_stream(void* user, const wasmos_sys_sysfs_stream_t* req) {
+    (void)user;
+    g_streams++;
+    g_stream = *req;
+}
+
+/* Lend the owner a stream request for `token`, as sysfs does: the record at
+ * offset 0 of a buffer, arg0 = the buffer, arg2 = its size. */
+static void push_stream(int32_t source, int32_t type, int32_t request_id, uint32_t version,
+                        uint64_t token) {
+    wasmos_sysfs_stream_request_t req;
+    int32_t bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(req));
+    memset(&req, 0, sizeof(req));
+    req.version = version;
+    req.stream = 9u;
+    req.token = token;
+    req.opener_context = 33u;
+    req.flags = 2u;
+    req.data_buffer = 70;
+    req.len = 64u;
+    (void)wasmos_xfer_buffer_write(bid, &req, (int32_t)sizeof(req), 0);
+    push(source, type, request_id, bid, 0, (int32_t)sizeof(req), 0);
+}
+
+static int test_a_stream_request_reaches_the_owner_and_is_answered_later(void) {
+    fresh();
+    start(SYSFS_EP);
+    g_streams = 0;
+    CHECK(wasmos_sys_sysfs_owner_serve_streams(&g_owner, on_stream) == 0, "serve streams");
+    push_stream(SYSFS_EP, SYSFS_STREAM_READ_REQ, 77, WASMOS_SYSFS_STREAM_REQUEST_VERSION, 5u);
+    poll_all();
+    CHECK(g_streams == 1, "on_stream is called");
+    CHECK(g_stream.type == SYSFS_STREAM_READ_REQ && g_stream.source == SYSFS_EP &&
+              g_stream.request_id == 77,
+          "with the request's opcode and reply route");
+    CHECK(g_stream.token == 5u && g_stream.stream == 9u && g_stream.opener_context == 33u &&
+              g_stream.flags == 2u && g_stream.data_buffer == 70 && g_stream.len == 64u,
+          "and the record's fields");
+    CHECK(count_of(SYSFS_IPC_RESP) == 0 && count_of(SYSFS_IPC_ERROR) == 0,
+          "nothing is answered for the owner");
+
+    wasmos_sys_sysfs_stream_t held = g_stream;
+    CHECK(wasmos_sys_sysfs_stream_answer(&g_owner, &held, 0, 5u) == 0, "a later answer is sent");
+    int a = sent_of(SYSFS_IPC_RESP, 0);
+    CHECK(a >= 0 && g_sent[a].destination == SYSFS_EP && g_sent[a].source == LOOP_EP &&
+              g_sent[a].request_id == 77 && g_sent[a].arg0 == 0 && g_sent[a].arg1 == 5,
+          "to sysfs, from the owner endpoint, with the count in arg1");
+    CHECK(wasmos_sys_sysfs_stream_answer(&g_owner, &held, WASMOS_ERR_FS_BUSY, 5u) == 0,
+          "a refusal is sent");
+    int e = sent_of(SYSFS_IPC_ERROR, 0);
+    CHECK(e >= 0 && g_sent[e].arg0 == WASMOS_ERR_FS_BUSY && g_sent[e].arg1 == 0,
+          "as SYSFS_IPC_ERROR with the code and no count");
+    g_send_status = WASMOS_FULL;
+    CHECK(wasmos_sys_sysfs_stream_answer(&g_owner, &held, 0, 1u) == WASMOS_FULL,
+          "an answer that could not be sent says so");
+    return 0;
+}
+
+static int test_stream_requests_are_checked_before_the_owner_sees_them(void) {
+    fresh();
+    start(SYSFS_EP);
+    g_streams = 0;
+    CHECK(wasmos_sys_sysfs_owner_serve_streams(&g_owner, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a NULL callback is refused");
+    push_stream(SYSFS_EP, SYSFS_STREAM_OPEN_REQ, 3, WASMOS_SYSFS_STREAM_REQUEST_VERSION, 5u);
+    poll_all();
+    CHECK(g_streams == 0 && count_of(SYSFS_IPC_ERROR) == 0 && count_of(SYSFS_IPC_RESP) == 0,
+          "an owner that serves no streams installs no handler for them");
+
+    CHECK(wasmos_sys_sysfs_owner_serve_streams(&g_owner, on_stream) == 0, "serve streams");
+    push_stream(OTHER_EP, SYSFS_STREAM_OPEN_REQ, 4, WASMOS_SYSFS_STREAM_REQUEST_VERSION, 5u);
+    poll_all();
+    CHECK(g_streams == 0 && count_of(SYSFS_IPC_ERROR) == 0, "one not from sysfs is ignored");
+    push_stream(SYSFS_EP, SYSFS_STREAM_OPEN_REQ, 5, WASMOS_SYSFS_STREAM_REQUEST_VERSION + 1u, 5u);
+    poll_all();
+    int e = sent_of(SYSFS_IPC_ERROR, 0);
+    CHECK(g_streams == 0 && e >= 0 && g_sent[e].request_id == 5 &&
+              g_sent[e].arg0 == WASMOS_ERR_SYSFS_BAD_REQUEST,
+          "a record of another version is refused");
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_found_sysfs_gets_the_whole_tree_as_one_register),
@@ -672,6 +762,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_removed_sysfs_releases_and_adds_are_dropped),
         WASMOS_TEST_CASE(test_no_provider_waits_for_the_add),
         WASMOS_TEST_CASE(test_malformed_adds_are_refused),
+        WASMOS_TEST_CASE(test_a_stream_request_reaches_the_owner_and_is_answered_later),
+        WASMOS_TEST_CASE(test_stream_requests_are_checked_before_the_owner_sees_them),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     (void)wasmos_test_run_all(cases, groups);

@@ -6,8 +6,8 @@
 > the libsys owner helper, device-manager's `devices/`, fs-manager's `mounts/`,
 > the supervisor's `units/` and the process manager's `services/`, `class/`
 > and `proc/` (Implementation Order, steps 1-5) are implemented, as are owner
-> streams and the opener fs-manager names (step 6, first half). `tty`,
-> writable leaves and hotplug (the rest of step 6, and step 7) are proposed.
+> streams, the opener fs-manager names and vt's `tty` (step 6, but for
+> writable leaves). Writable leaves and hotplug (step 7) are proposed.
 > The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
@@ -469,7 +469,16 @@ bound to that slot for its life.
   every byte the slot's line discipline commits goes to the slot's own queue,
   which the shell reads, AND to each open `tty` descriptor bound to that slot,
   each with its own queue. No reader takes a byte from another. A READ waits
-  while its queue is empty.
+  while its queue is empty, and returns what the queue holds, up to its
+  length: where the slot's line discipline is canonical the queue fills a
+  line at a time, where it is raw, as the shell keeps it, a byte at a time, so
+  a READ can return part of a line. An answer vt could not send -- sysfs's
+  queue was full -- leaves its bytes queued and the READ waiting.
+- When the slot closes -- a pseudo slot whose master ended -- a READ reads end
+  of file and a WRITE is refused with `WASMOS_ERR_VT_TTY_HUNG_UP`.
+- vt serves the node through the libsys owner helper
+  (`wasmos_sys_sysfs_owner_serve_streams`) on an endpoint of its own; when a
+  sysfs appears, the descriptors another sysfs opened are forgotten with it.
 
 ---
 

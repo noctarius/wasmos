@@ -28,6 +28,9 @@ int vt_ldisc_push(const vt_ldisc_t* ld, vt_tty_t* tty, uint8_t ch) {
     if (!tty) {
         return -1;
     }
+    if (ld->committed) {
+        ld->committed(ld->user, tty, ch);
+    }
     uint16_t next = vt_ldisc_q_next(tty->input_q_tail);
     if (next == tty->input_q_head) {
         return -1;

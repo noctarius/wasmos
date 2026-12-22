@@ -737,7 +737,7 @@ static void test_pseudo_input_goes_through_the_line_discipline(void) {
     }
     input_sink_t sink;
     memset(&sink, 0, sizeof(sink));
-    vt_ldisc_t ld = {input_echo, input_readable, &sink};
+    vt_ldisc_t ld = {input_echo, input_readable, 0, &sink};
     /* A shell puts its slot in cooked mode with echo (VT_IPC_SET_MODE_REQ). */
     vt_ldisc_set_mode(&slot->tty, VT_INPUT_MODE_CANONICAL | VT_INPUT_MODE_ECHO);
     vt_slot_input(&ld, slot, (const uint8_t*)"pwd", 3u);
@@ -858,7 +858,7 @@ static void test_a_request_whose_read_fails_feeds_nothing(void) {
         vt_slots_destroy(&slots);
         return;
     }
-    vt_ldisc_t ld = {NULL, NULL, NULL};
+    vt_ldisc_t ld = {NULL, NULL, NULL, NULL};
     int32_t size = fake_put_input(1, slot->number, 200u, (uint8_t)'a');
     /* The buffer ends 100 bytes into the 200 the descriptor announces. */
     g_fake[0].size = (uint32_t)sizeof(vt_pty_input_t) + 100u;
@@ -977,7 +977,7 @@ static void test_a_master_cannot_use_another_masters_buffer(void) {
 
     int32_t size = fake_put_input(3, b->number, 4u, (uint8_t)'x');
     g_fake[2].lender = VT_TEST_MASTER;
-    vt_ldisc_t ld = {NULL, NULL, NULL};
+    vt_ldisc_t ld = {NULL, NULL, NULL, NULL};
     uint32_t taken = 99u;
     CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_OTHER, 3, 0, size, &taken) ==
               WASMOS_ERR_VT_PTY_NOT_LENT,

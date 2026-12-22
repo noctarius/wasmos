@@ -64,7 +64,6 @@ unsafe extern "C" {
     fn tnet_close();
 }
 
-// IPC "last message" field indices (see wasmos ipc host ABI).
 /// One received message in the layout `ipc_recv_messages` writes
 /// (`wasmos_ipc_message_t`, abi/hostcalls.yaml).
 #[repr(C)]

@@ -673,7 +673,9 @@ mapper; the linear-memory grow path is not permitted to touch them, and the app
 heap only ever commits from the **bottom** of the window upward. This is what
 makes any persistent shared mapping safe: the overlay never moves and has a
 single PTE owner, so the app and its native peer always reference the same
-physical pages. The one real constraint driving this design is that a WASM app
+physical pages. In a dylink.0 link set the library instances' windows alias the
+main slot's frames; placing or detaching an arena mapping re-points them too
+([Dynamic Libraries → WARP: One Instance per Module](41-dynamic-libraries.md#warp-one-instance-per-module)). The one real constraint driving this design is that a WASM app
 can only dereference addresses inside its own linear memory, so the arena must
 live *within* the 4 GiB offset space (native peers have a normal address space
 and are unconstrained). See

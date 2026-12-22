@@ -366,6 +366,19 @@ module, linear-memory publication on context switch, teardown) covers the
 whole link set. The changes to WARP itself are sanctioned in
 `libs/SANCTIONED_PATCHES.md`.
 
+The main module's linear memory owns the frames, in its linmem slot. A
+library instance has a slot of its own whose linear-memory pages alias the
+main slot's frames (`linmem_slot_alias`), and its ring-3 window is published
+from that slot. Every change of a main-slot frame under a live block (a
+transfer-buffer, block-buffer, DMA or `phys_map` window placed or detached,
+`warp_linmem_place_phys`) re-points the aliases at the main slot's current
+frame, in each member slot and its ring-3 window, before the replaced frame is
+freed (`warp_linmem_members_follow`, serialised with member growth and release
+by `g_member_alias_lock`). An alias left on a frame the main slot gave up
+reaches that frame after the allocator hands it out again (#694). The windows
+are published once, after the start functions, as for a single module; the
+start functions run in ring 0 through the kernel aliases.
+
 ### wasm3
 
 wasm3 does not load link sets. Its loader refuses a main module whose

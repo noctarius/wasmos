@@ -18,6 +18,9 @@ env:
   ZIG_VERSION: "0.17.1"
   # TinyGo >= 0.36 supports Go 1.24 (the runner's preinstalled Go); 0.34 rejected it.
   TINYGO_VERSION: "0.41.1"
+  # apt.llvm.org LLVM for every build and test job; the same major as
+  # quality.yml's LLVM_VERSION and as .clang-format-version.
+  LLVM_VERSION: "22"
 
 jobs:
   # Every host of tests/batteries.json that has a CI runner: the unit tests
@@ -42,13 +45,13 @@ jobs:
             ninja-build python3-pip curl xz-utils
           python3 -m pip install --user kconfiglib
 
-      - name: Install LLVM 20
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
         # configure requires clang 19 or newer (C23 #embed, which the
         # workbench's desktop icons use); Ubuntu's default is 18. The same
         # LLVM as the build jobs below.
         run: |
-          .github/scripts/install-llvm.sh 20
-          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+          .github/scripts/install-llvm.sh "${LLVM_VERSION}"
+          echo "/usr/lib/llvm-${LLVM_VERSION}/bin" >> "$GITHUB_PATH"
 
       - name: Install Zig
         run: |
@@ -148,14 +151,14 @@ jobs:
           path: .cache/ca-certs
           key: ca-certs-${{ hashFiles('scripts/fetch_ca_certs.py') }}
 
-      - name: Install LLVM 20
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
         # Ubuntu's default clang 18 mis-handles the x86_64-unknown-uefi target
         # (bootloader codegen: "backend data layout 'e-m:w-...' does not match
         # expected target description 'e-m:e-...'"). A newer LLVM fixes it.
         run: |
-          .github/scripts/install-llvm.sh 20
-          # /usr/lib/llvm-20/bin has unversioned clang/ld.lld/lld-link/llvm-objcopy.
-          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+          .github/scripts/install-llvm.sh "${LLVM_VERSION}"
+          # /usr/lib/llvm-<ver>/bin has unversioned clang/ld.lld/lld-link/llvm-objcopy.
+          echo "/usr/lib/llvm-${LLVM_VERSION}/bin" >> "$GITHUB_PATH"
 
       - name: Install Zig
         # Zig 0.14.1+ uses the zig-<arch>-<os>-<version> tarball naming.
@@ -410,10 +413,10 @@ jobs:
           path: .cache/ca-certs
           key: ca-certs-${{ hashFiles('scripts/fetch_ca_certs.py') }}
 
-      - name: Install LLVM 20
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
         run: |
-          .github/scripts/install-llvm.sh 20
-          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+          .github/scripts/install-llvm.sh "${LLVM_VERSION}"
+          echo "/usr/lib/llvm-${LLVM_VERSION}/bin" >> "$GITHUB_PATH"
 
       - name: Install Zig
         run: |

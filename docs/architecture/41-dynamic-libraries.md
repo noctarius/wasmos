@@ -426,7 +426,7 @@ not a library package, and unsupported runtime.
 
 ### Toolchain
 
-LLVM 20 (CI) and LLVM 22 emit identical libraries. A `-pie` main module
+CI and local builds use LLVM 22. A `-pie` main module
 imports `GOT.mem.__heap_base` and `GOT.mem.__heap_end`, so the loader supplies
 both. A library with no initialised data has no start function.
 

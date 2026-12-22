@@ -630,7 +630,7 @@ PY
     # set is passed as the DB itself, cut down to exactly the files above. The
     # script ships with LLVM beside clang-tidy. It is looked up beside the real
     # clang-tidy binary after symlinks are resolved, so a versioned name such as
-    # /usr/bin/clang-tidy-20 finds /usr/lib/llvm-20/bin/run-clang-tidy from the
+    # /usr/bin/clang-tidy-22 finds /usr/lib/llvm-22/bin/run-clang-tidy from the
     # same release.
     python3 - "$tidy_db/compile_commands.json" "$repo_root" "${tidy[@]}" <<'PY'
 import json, os, sys
@@ -648,7 +648,7 @@ PY
             "$(command -v "$clang_tidy")")")/run-clang-tidy" run-clang-tidy)"
 
     "$run_clang_tidy" -clang-tidy-binary "$clang_tidy" "${load_args[@]}" -p "$tidy_db" -quiet \
-        -header-filter="$header_filter"
+        -hide-progress -header-filter="$header_filter"
 }
 
 run_go_lint() {

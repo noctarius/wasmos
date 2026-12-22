@@ -2671,6 +2671,7 @@ int main(void) {
     s_a_kill_records_device_gone_and_refuses_other_reasons();
     s_a_self_exit_may_record_exited_or_device_gone_only();
     s_a_child_ending_inside_the_wait_still_wakes_its_parent();
+    s_a_reap_on_a_processs_behalf_is_kernel_work();
     s_a_thread_exiting_inside_the_join_still_wakes_its_joiner();
     s_an_unwatched_process_owes_nothing();
     s_a_failed_spawn_gives_its_slot_back();
@@ -2680,9 +2681,6 @@ int main(void) {
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();
     s_stats_report_what_the_runtime_holds_for_the_process();
-    /* TODO(#729): two more spawns ahead of the join-window case make it fail on
-     * 4 and 8 CPUs, so a case that spawns twice runs after it. */
-    s_a_reap_on_a_processs_behalf_is_kernel_work();
 
     s_healthy_owner_still_runs_and_requeues();
     s_kill_races_the_lifecycle_transitions();

@@ -65,13 +65,31 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page);
 /* Map the committed frames of another slot's pages, starting at src_from_page,
  * into pages [from,to) of the slot at dst_va_base: one linear memory seen
  * through the slots of several WARP instances (a dylink.0 link set,
- * docs/architecture/41-dynamic-libraries.md).  Returns 0, or -1 when a source
+ * docs/architecture/41-dynamic-libraries.md).  Each alias holds a reference of
+ * its own on a frame the allocator handed out (pfa_page_in_use), so the frame
+ * stays allocated while the alias maps it, whatever the source slot does with
+ * it; a firmware frame is aliased without one.  Returns 0, or -1 when a source
  * page is not committed or a destination page holds another frame. */
 int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page,
                       uint64_t src_va_base, uint64_t src_from_page);
 
-/* Unmap pages [from,to) of a slot on every CPU without freeing their frames:
- * how a slot drops the aliases linmem_slot_alias made. */
+/* Re-point alias page `page` of the slot at va_base at frame `phys` (0 unmaps
+ * it), read-only unless `writable`, in the CURRENT root, taking the alias's
+ * reference on the new frame.  The old translation is gone from every CPU when
+ * it returns.  Returns the frame the page held, its reference still held, so a
+ * caller that also maps it elsewhere (a ring-3 window) drops that mapping first
+ * and then the reference with linmem_slot_alias_put; 0 when the page held none
+ * or already held `phys`.  A mapping that fails leaves the page unmapped. */
+uint64_t linmem_slot_alias_set(uint64_t va_base, uint64_t page, uint64_t phys, int writable);
+
+/* Drop the reference linmem_slot_alias_set returned with a frame (nothing for a
+ * frame the allocator does not own, or 0). */
+void linmem_slot_alias_put(uint64_t phys);
+
+/* Unmap pages [from,to) of a slot on every CPU and drop the references their
+ * aliases hold: how a slot drops what linmem_slot_alias and
+ * linmem_slot_alias_set mapped.  Frames the slot holds no reference on are not
+ * freed. */
 void linmem_slot_unmap(uint64_t va_base, uint64_t from_page, uint64_t to_page);
 
 /* Walk-unmap and free `pages` committed pages starting at va_base. */

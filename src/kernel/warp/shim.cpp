@@ -864,10 +864,10 @@ static void* warp_linmem_member_grow(void* ptr, size_t size) {
     return ptr;
 }
 
-/* Release a member slot: its aliases of the link set's frames are unmapped, its
- * own pages freed. Runs before the main block's slot goes (wasm_driver_stop
- * frees the library instances first; warp_linmem_slot_free_pid frees any member
- * left), so no frame is freed while a member still maps it. */
+/* Release a member slot: its aliases of the link set's frames are unmapped and
+ * their references dropped, its own pages freed. A frame the main block gave up
+ * while a member still mapped it is freed here, with the member's reference
+ * (linmem_slot_alias). */
 static void member_release(WarpPidConfig* cfg, WarpMemberSlot* m) {
     ksync_spinlock_lock(&g_member_alias_lock);
 #ifdef WASMOS_WASM_RUNTIME_WARP
@@ -1109,7 +1109,6 @@ void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable) 
     if (hdr->is_pages != 2) {
         return;
     }
-    const uint64_t flags = MEM_REGION_FLAG_READ | (writable ? MEM_REGION_FLAG_WRITE : 0u);
     ksync_spinlock_lock(&g_member_alias_lock);
     WarpPidConfig* cfg = pid_config_get(hdr->owner_pid);
     const uint64_t first = (main_va - base) / kPageSize;
@@ -1122,16 +1121,15 @@ void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable) 
                 if (mp >= m->committed_pages) {
                     continue;
                 }
-                const uint64_t member_va = m->va_base + mp * kPageSize;
-                uint64_t phys = paging_virt_to_phys(main_va + i * kPageSize) & ~(kPageSize - 1ULL);
-                if (phys == 0 || paging_map_4k(member_va, phys, flags) != 0) {
-                    phys = 0;
-                    (void)paging_unmap_range_in_root(
-                        paging_get_current_root_table(), member_va, kPageSize);
-                }
+                const uint64_t phys =
+                    paging_virt_to_phys(main_va + i * kPageSize) & ~(kPageSize - 1ULL);
+                const uint64_t old = linmem_slot_alias_set(m->va_base, mp, phys, writable);
+                const uint64_t now =
+                    paging_virt_to_phys(m->va_base + mp * kPageSize) & ~(kPageSize - 1ULL);
 #ifdef WASMOS_WASM_RUNTIME_WARP
-                warp_mem_ring3_slot_page_follow(m->va_base, mp, phys, writable);
+                warp_mem_ring3_slot_page_follow(m->va_base, mp, now, writable);
 #endif
+                linmem_slot_alias_put(old);
             }
         }
     }

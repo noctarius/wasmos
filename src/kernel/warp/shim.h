@@ -84,10 +84,12 @@ uint64_t warp_linmem_reserved_bytes(uint32_t pid);
  * in every member slot that aliased a page (docs/architecture/41-dynamic-
  * libraries.md, "WARP: One Instance per Module") and in that member's published
  * ring-3 window. A page the main slot no longer maps is unmapped from both; a page
- * is mapped writable only when `writable` is non-zero. A member alias is a copy of
- * the main slot's mapping, not a frame reference, so every change of a main-slot
- * frame under a live block calls this before the replaced frame is freed: a member
- * alias left on it reaches the frame after the allocator hands it out again (#694).
+ * is mapped writable only when `writable` is non-zero. Every change of a main-slot
+ * frame under a live block calls this, so a library sees what the main module
+ * sees. A member alias holds a frame reference of its own (linmem_slot_alias), so
+ * one left behind keeps its old frame allocated rather than reaching it after the
+ * allocator hands it out again (#694); the reference moves to the new frame here,
+ * and the old one is dropped once the member's ring-3 window no longer maps it.
  * A no-op outside a link set's main block, and for member pages not aliased yet,
  * which member growth aliases from the main slot's frames of the time. */
 void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable);

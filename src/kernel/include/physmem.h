@@ -46,6 +46,14 @@ void pfa_free_pages(uint64_t base, uint64_t pages);
  * Frames outside the tracked refcount window are silently skipped. */
 void pfa_pin_pages(uint64_t base, uint64_t pages);
 
+/* 1 when the frame holding `phys` is one the allocator handed out and still
+ * counts references on (tracked, refcount non-zero), else 0: a frame outside the
+ * tracked range, a free frame, and a firmware or device frame the allocator never
+ * owned. A mapping that names a frame it did not allocate takes a reference
+ * (pfa_pin_pages) only when this is 1, and drops one only on a frame it took one
+ * on. */
+int pfa_page_in_use(uint64_t phys);
+
 /* Total usable physical bytes reported by the UEFI memory map at boot. */
 uint64_t pfa_total_bytes(void);
 

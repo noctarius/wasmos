@@ -321,7 +321,30 @@ static void s_only_ranges_inside_firmware_acpi_memory_are_firmware_tables(void) 
     reset();
 }
 
+/* A mapping that names a frame without having allocated it (a library
+ * instance's alias of a link set's linear memory, linmem_slots.c) takes a
+ * reference only on a frame the allocator handed out: a firmware or device
+ * frame has no refcount to hold, pinning a free frame halts, and freeing an
+ * untracked one would put it in the free pool. pfa_page_in_use is that test.
+ * Regression: #694 */
+static void s_a_frame_is_in_use_only_while_allocated(void) {
+    (void)reset();
+    uint64_t frame = pfa_alloc_pages(1);
+    CHECK(frame != 0, "a frame is allocated");
+    CHECK(pfa_page_in_use(frame) == 1, "an allocated frame is in use");
+    CHECK(pfa_page_in_use(frame + 0x123) == 1, "any address inside it answers for the frame");
+    pfa_pin_pages(frame, 1);
+    pfa_free_pages(frame, 1);
+    CHECK(pfa_page_in_use(frame) == 1, "a frame with a reference left is still in use");
+    pfa_free_pages(frame, 1);
+    CHECK(pfa_page_in_use(frame) == 0, "a frame whose last reference is dropped is not");
+    CHECK(pfa_page_in_use(0xFEC00000ull) == 0, "a frame outside the tracked range is not");
+    CHECK(pfa_page_in_use(0) == 0, "frame 0 is not");
+    reset();
+}
+
 static const wasmos_test_void_case_t k_cases[] = {
+    {"a_frame_is_in_use_only_while_allocated", s_a_frame_is_in_use_only_while_allocated},
     {"a_checkerboard_of_frees_is_all_free", s_a_checkerboard_of_frees_is_all_free},
     {"fragmented_memory_freed_is_contiguous_again", s_fragmented_memory_freed_is_contiguous_again},
     {"a_frame_freed_into_a_fragmented_list_can_be_allocated",

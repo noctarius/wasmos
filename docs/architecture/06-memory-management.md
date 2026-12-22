@@ -57,11 +57,13 @@ A byte-per-page refcount array tracks allocation state:
   `max_physical_address / 4096` pages from the just-initialized free list,
   copies the static data, and switches `g_refcount` to the dynamic array.
   Halts on upgrade failure.
-- **Placement:** `pfa_init` runs before `paging_init`, when the higher half
-  aliases only the first 64 MiB (`KERNEL_BOOTSTRAP_WINDOW_BYTES`, built by
-  `entry.S`). The refcount array and the free-extent table are both written
-  through that alias, so both are allocated below it; a window that cannot hold
-  them halts boot rather than faulting.
+- **Placement:** `pfa_init` runs before `paging_init` builds the physmap, when
+  the image window aliases only the first `KERNEL_BOOTSTRAP_WINDOW_BYTES`
+  (64 MiB on x86_64, 4 GiB on aarch64, built by `entry.S`). The refcount array
+  and the free-extent table are both written through that alias, so both are
+  allocated below it; a window that cannot hold them halts boot rather than
+  faulting. The image window stays mapped under every root, so the pointers
+  remain valid after `paging_init`.
 
 Maximum refcount per page: 255. `pfa_pin_pages` halts on overflow.
 
@@ -113,32 +115,57 @@ PML4/CR3/PAT.
 PML4 index  Virtual range                            Use
 ──────────  ───────────────────────────────────────  ───────────────────────────
 1           0x0000008000000000 – 0x000000FFFFFFFFFF  User process regions
-511         0xFFFFFFFF80000000 – 0xFFFFFFFF9FFFFFFF  Kernel higher-half (512 MB)
+256–509     0xFFFF800000000000 – 0xFFFFFEFFFFFFFFFF  WASM linear-memory window
+510         0xFFFFFF0000000000 – 0xFFFFFF7FFFFFFFFF  Physmap (all RAM, 512 GiB)
+511         0xFFFFFFFF80000000 – 0xFFFFFFFF9FFFFFFF  Kernel image window (512 MB)
 ```
 
-`KERNEL_HIGHER_HALF_BASE = 0xFFFFFFFF80000000` is the kernel's self-reference
-base. All kernel virtual addresses are in this range; the first 512 MB of
-physical memory is mapped here.
+The same top-level indices hold the same ranges on aarch64, in the shared
+TTBR1 table; its image window is `0xFFFFFF8000000000` and 4 GiB
+([38-aarch64-platform.md](38-aarch64-platform.md)).
 
-Higher-half mapping uses 2 MB large pages (`PT_FLAG_LARGE_PAGE`):
-- `HIGHER_HALF_PD_COUNT = 1` page directory
-- `HIGHER_HALF_PDE_COUNT = 256` entries → 512 MB window
-- `HIGHER_HALF_PDPT_INDEX = 510` within PML4[511]
+**Physmap.** `KERNEL_PHYSMAP_BASE = 0xFFFFFF0000000000` maps every RAM frame
+the UEFI memory map reports (system-memory types, including ACPI reclaim and
+NVS; `pfa_for_each_physmap_range`) at `KERNEL_PHYSMAP_BASE + phys`, read/write
+and never executable, under every root. `paging_init` builds it: 2 MiB pages
+with 4 KiB edges on x86_64, whose page-directory-pointer table every user root
+copies by value; 4 KiB pages on aarch64, so a stack-guard unmap never splits a
+block. `physmap.h` is the interface: `phys_to_virt`, `virt_to_phys`,
+`virt_is_physmap`, `kernel_virt_to_phys`, and `KERNEL_SHARED_VA_MIN`, the
+lowest address valid under every root from the start (the stack checks use
+it). A frame from the frame allocator is reached through `phys_to_virt`
+whatever its address: no allocation carries a ceiling for kernel reach. The
+remaining ceilings are hardware ones: DMA below 4 GiB, the transfer-buffer
+zone (`WASMOS_BUFFER_PHYS_LIMIT`), `BLOCK_BUFFER_PHYS_LIMIT`, and the
+linear-memory and JIT floors. Device memory is not in the physmap.
+`mm_physmap_set_exec` makes a run of the physmap executable (4 KiB, RWX) and
+back; WARP JIT allocations hold it for their lifetime, because start
+functions and JIT wrappers run in ring 0 through the kernel alias.
+
+**Image window.** `KERNEL_HIGHER_HALF_BASE = 0xFFFFFFFF80000000` is the
+kernel's link base: the kernel image and its statics live here, and the first
+`KERNEL_HIGHER_HALF_WINDOW_BYTES` (512 MB) of physical memory are mapped
+here as 2 MB large pages, every memory type, executable. Kernel code reaches
+allocated frames through the physmap, never through this window; firmware
+memory (ACPI tables, the RSDP) is read through it when it lies inside it
+(`firmware_phys_ptr`), because the firmware may type it as reserved, which
+the physmap does not map.
 
 `USER_PML4_INDEX = 1` is the single user-space PML4 slot. All user virtual
 regions live under this entry.
 
-PML4 entries 256-510 (`WARP_LINMEM_TOP_INDEX`, `WARP_LINMEM_TOP_COUNT`) are the
+PML4 entries 256-509 (`WARP_LINMEM_TOP_INDEX`, `WARP_LINMEM_TOP_COUNT`) are the
 WASM linear-memory window: 2 GiB per process, supervisor-only
 (`linmem_slots.h`). The kernel root owns their page-directory-pointer tables,
 made as slots are first used; a user root copies one when a page-table walk or
 a kernel page fault meets it missing (`paging_sync_linmem_window`). On aarch64
 the same entries of the shared TTBR1 table hold the window.
 
-**`KERNEL_SHARED_HIGHER_HALF_WINDOW_BYTES = 512 MB`** is the single
-authoritative constant governing which physical addresses are reachable in
-the kernel's shared mapping. Stack and page-table allocations must use
-`pfa_alloc_pages_below(n, 512MB)` to remain within this window.
+**Bootstrap.** Before `paging_init`, `entry.S` identity-maps physical
+[0, 4 GiB) (`KERNEL_BOOT_IDENTITY_BYTES`), and the loader places the boot_info
+run below 4 GiB (`EFI_ALLOCATE_MAX_ADDRESS`). Page tables made before the root
+switch, the physmap's own included, come from below the boot mapping; after
+it, from anywhere.
 
 #### Page Table Flags
 
@@ -180,12 +207,13 @@ register windows drivers are granted (doc 10, Register Windows), mapped by
 
 #### Per-Process CR3
 
-`paging_create_address_space(out_root)` allocates a new PML4 page
-(`pfa_alloc_pages_below(1, 512MB)` — must be within the shared window).
+`paging_create_address_space(out_root)` allocates a new PML4 page from any
+frame (`pfa_alloc_pages`) and copies PML4[511] (the image window) and
+PML4[510] (the physmap) from the kernel root, giving every process the same
+kernel mappings.
 
-`paging_clone_low_slot_in_root(root)` copies PML4[511] (the kernel
-higher-half entry) from the current root into the new root, giving every
-process the same kernel mappings. PML4[0] (bootstrap identity map) is also
+`paging_clone_low_slot_in_root(root)` copies the low slot from the current
+root into the new root. PML4[0] (bootstrap identity map) is also
 cloned initially for early kernel-mode processes.
 
 `paging_strip_low_slot_in_root(root)` removes PML4[0] before a process
@@ -199,8 +227,9 @@ there: in the low slot they are the kernel's identity map.
 
 `paging_verify_user_root(root, log)` / `paging_verify_user_root_no_low_slot`
 enforce allowed PML4 slot constraints: only slots 0 (kernel bootstrap,
-pre-strip), 1 (user), 511 (kernel higher-half) and the linear-memory window's
-entries, each absent or identical to the kernel root's, are permitted. Any other
+pre-strip), 1 (user), 510 (physmap, identical to the kernel root's), 511
+(image window) and the linear-memory window's entries, each absent or
+identical to the kernel root's, are permitted. Any other
 populated slot is a verification failure.
 
 #### W^X Enforcement
@@ -208,6 +237,10 @@ populated slot is a verification failure.
 `mm_region_flags_valid` rejects any region with `USER | WRITE | EXEC`
 simultaneously. This is checked at `mm_context_add_region_slot` time, so
 no writable-executable user mapping can be registered.
+
+The physmap is never executable, except the runs `mm_physmap_set_exec` marks
+for WARP JIT allocations, which are RWX for their lifetime. The image window
+is executable over its whole span.
 
 ---
 
@@ -453,7 +486,7 @@ kernel CR3 at all times.
    region and calling `paging_map_4k_in_root` on any unmapped pages. This
    demand-maps the full range before the CR3 switch so the copy never takes
    a page fault mid-transfer.
-3. If current RSP is below `KERNEL_HIGHER_HALF_BASE` (bootstrap path), execute
+3. If current RSP is below `KERNEL_SHARED_VA_MIN` (bootstrap path), execute
    on the dedicated 8 KB `g_mm_copy_stack` to avoid aliasing issues.
 4. Per-chunk loop (256 bytes per iteration):
    - `mm_copy_from_user`: `switch_root(user_root)` → `memcpy(bounce, user_src, n)` → `switch_root(prev_root)` → `memcpy(dst, bounce, n)`
@@ -557,12 +590,10 @@ during process reap; see `docs/STATUS.md`.)
 
 ### Known Constraints
 
-**Stack and page-table allocations compete with device DMA for low physical
-memory.** Both use `pfa_alloc_pages_below(n, 512MB)` because the kernel's
-shared higher-half window only covers the first 512 MB. If a machine has
-256 MB of RAM, high stack-spawn rates can exhaust low physical pages even
-when global memory is not full. The failure appears as a stack allocation
-error, not an out-of-memory error.
+**The aarch64 physmap's tables come from below 4 GiB.** It maps RAM with
+4 KiB pages, about 2 MiB of tables per GiB, all allocated before the TTBR1
+switch from below the boot window; a guest with hundreds of GiB fails
+`paging_init` (#712).
 
 **No intent-based allocation API exists yet.** All callers embed the
 physical-address ceiling directly. Adding or changing the constraint requires
@@ -597,7 +628,7 @@ changed rather than scattered literals.
 Deliverable: no `pfa_alloc_pages_below` call sites with embedded policy
 literals; all policy lives in the intent dispatch table.
 
-#### Phase 2 — Decouple Kernel-Internal Allocations from DMA32
+#### Phase 2 — Decouple Kernel-Internal Allocations from DMA32 (done, #711)
 
 Migrate kernel stacks and page-table page allocations off the
 `below-512MB` constraint. Only paths with a genuine hardware DMA
@@ -606,19 +637,13 @@ addresses. Everything else uses `pfa_alloc_pages` (unconstrained).
 
 Deliverable: high-spawn workloads do not fail due to low-zone exhaustion.
 
-#### Phase 3 — Kernel Virtual Reachability Upgrade
+Kernel stacks, page tables, slab and kmem frames come from `pfa_alloc_pages`.
 
-Either:
-- **Path A (physmap)**: extend the kernel higher-half to a direct map of
-  all RAM. Every physical address has a stable kernel virtual alias.
-  Eliminates the 512 MB window ceiling entirely.
-- **Path B (kmap-on-demand)**: implement a bounded `kmap` cache that maps
-  arbitrary physical pages temporarily into a kernel window, unmapping
-  them after use. Lower memory footprint than physmap but requires callers
-  to hold kmap windows across operations.
+#### Phase 3 — Kernel Virtual Reachability Upgrade (done, #711)
 
-Decision deferred until Phase 2 is complete and actual allocation pressure
-beyond 512 MB is observed.
+Path A, a full physmap of all RAM (Address Space Layout above), was chosen
+over a bounded on-demand `kmap` cache (#180). Every RAM frame has a stable
+kernel alias, and no allocation carries a ceiling for kernel reach.
 
 Deliverable: kernel can operate on arbitrary physical pages without any
 `below-X` ceiling.
@@ -627,8 +652,6 @@ Deliverable: kernel can operate on arbitrary physical pages without any
 
 ### Open Design Decisions
 
-- **physmap vs. kmap-on-demand** as the kernel virtual reachability
-  strategy for Phase 3.
 - **Shared region limit** (`MM_MAX_SHARED`): fixed cap vs. dynamic list with
   no global cap.
 - **Region sizing at context create**: whether WASMOS-APP metadata should

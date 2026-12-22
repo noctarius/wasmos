@@ -212,10 +212,10 @@ genuine hardware constraint should request low physical zones.
 Kernel stacks and page tables must not compete with device DMA for low memory.
 This is the root cause of artificial exhaustion under high-spawn workloads.
 
-**Phase 3 — kernel virtual reachability upgrade.**
-Either a full direct-map (physmap) of RAM into kernel virtual space, or a
-map-on-demand `kmap` layer. Either approach removes the physical-ceiling that
-currently limits the allocator's effective view of available memory.
+**Phase 3 — kernel virtual reachability upgrade (done).**
+A full physmap of RAM into kernel virtual space (#180) removes the physical
+ceiling on what the kernel can reach; a map-on-demand `kmap` layer was
+rejected.
 
 **DMA specifically.**
 The borrow-buffer DMA lifecycle (`dma_map_borrow`/`dma_sync_borrow`/

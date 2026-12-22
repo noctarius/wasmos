@@ -1400,6 +1400,13 @@ linked feature documents for rationale and rollout plans.
   no free and no split is ever dropped; host-tested in `tests/unit/test_physmem.c`.
   A process-manager spawn that cannot get its transfer buffer logs the packed
   `xfer_buffer` reason and the free memory (`[pm] no ... transfer buffer`).
+- Every RAM frame is mapped in the physmap at `0xFFFFFF0000000000 + phys`
+  (top-level index 510, NX, both architectures; `physmap.h`, #711), so kernel
+  stacks, page tables, slab, kmem and runtime allocations take any frame.
+  Guests with more RAM than the image window (512 MiB x86_64, 4 GiB aarch64)
+  boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). WARP JIT
+  allocations keep an executable physmap alias for their lifetime. The
+  aarch64 physmap's 4 KiB tables all come from below 4 GiB (#712).
 - Cross-CPU TLB invalidation: `paging_invalidate_range_all` returns once every
   CPU has dropped the range -- an NMI request/acknowledgement on x86_64
   (`tlb_shootdown.c`, host-tested in `test_tlb_shootdown`), broadcast
@@ -1582,7 +1589,7 @@ linked feature documents for rationale and rollout plans.
   metadata and transfer-buffer queue depth.
 - The general kernel small-object slab (`kalloc_small`) grows on demand as
   well: when a size class's static free list is exhausted it carves a fresh
-  direct-mapped physical frame (allocated below the higher-half window) into
+  physical frame (any address, reached through the physmap) into
   chunks and links them onto the free list, so kernel metadata (IPC select-set
   poll watchers, futexes, container nodes) is bounded by physical memory rather
   than a fixed count. A WASM application that registered a kernel select-set

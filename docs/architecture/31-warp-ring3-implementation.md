@@ -137,9 +137,11 @@ Define constants in `src/kernel/include/warp_ring3.h` (new file):
 ### 3.2  Kernel dual-map
 
 Physical pages for JIT code and linear memory are also accessible via the
-kernel higher-half direct map (`phys | kHalfBase`) for use during compilation
-and from hostcall C functions.  The dual mapping is maintained throughout the
-lifetime of the WasmModule.
+kernel physmap (`phys_to_virt(phys)`) for use during compilation and from
+hostcall C functions.  The dual mapping is maintained throughout the lifetime
+of the WasmModule.  A JIT allocation's physmap alias is executable
+(`mm_physmap_set_exec`): start functions and JIT wrappers run in ring 0
+through it.
 
 ### 3.3  Physical zone allocation
 

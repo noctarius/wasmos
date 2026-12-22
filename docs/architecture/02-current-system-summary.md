@@ -49,14 +49,16 @@ User-pointer copy layer (`mm_copy_from_user`/`mm_copy_to_user`) performs
 user-range permission checks and temporary CR3-switch-around-copy with a kernel
 bounce buffer, so kernel accesses always happen under kernel CR3.
 On aarch64 the same slot geometry sits under TTBR0 (per-process) and TTBR1 (the
-shared kernel half, never switched), with the direct map at
-`0xFFFFFF8000000000` (`src/kernel/arch/aarch64/paging.c`).
+shared kernel half, never switched), with the image window at
+`0xFFFFFF8000000000` (`src/kernel/arch/aarch64/paging.c`). On both
+architectures every RAM frame is mapped in the physmap at
+`0xFFFFFF0000000000 + phys` (`physmap.h`).
 
 **Physical Memory**
-Frame allocator seeded from the UEFI memory map. Several paths still use
-hardcoded physical-ceiling constraints; migration to intent-based allocation
-(zone-aware, with only true DMA paths constrained to low addresses) is in
-progress. Per-context memory regions, MM contexts, and capability state are
+Frame allocator seeded from the UEFI memory map. Only hardware constraints
+(DMA, transfer-buffer and block-buffer zones, linear-memory and JIT floors)
+still bound physical addresses; intent-based allocation (Phase 1 of the doc 06
+Migration Plan) is not built. Per-context memory regions, MM contexts, and capability state are
 list-backed; shared-memory objects and grants retain explicit global caps.
 See `docs/architecture/06-memory-management.md`.
 

@@ -81,9 +81,14 @@ geometry is shared (`src/kernel/include/arch/aarch64/vm_layout.h`):
 - TTBR0 holds a process's address space: slot 0 the low identity slot, slot 1
   the user slot. A user root is a TTBR0 table only.
 - TTBR1 is shared by every address space and holds the kernel: the direct map
-  of physical [0, 4 GiB) at `phys | 0xFFFFFF8000000000`, then the framebuffer
-  alias, driver register windows, the per-bus ECAM window and the per-app
-  linear-memory windows.
+  of physical [0, 4 GiB) at `phys | 0xFFFFFF8000000000` (the image window:
+  kernel image, statics, devices, EFI runtime), then the framebuffer alias,
+  driver register windows, the per-bus ECAM window and the per-app
+  linear-memory windows. L0[510] holds the physmap: every RAM frame at
+  `0xFFFFFF0000000000 + phys`, 4 KiB pages, never executable, through which
+  the kernel reaches allocated frames whatever their address
+  ([06-memory-management.md](06-memory-management.md), Address Space
+  Layout).
 - The direct map starts at physical 0 because QEMU virt's RAM does not:
   devices occupy the first GiB and RAM starts at 0x40000000. That first GiB is
   mapped Device-nGnRE, never executable; the other three are Normal

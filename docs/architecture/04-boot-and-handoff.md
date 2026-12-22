@@ -194,7 +194,9 @@ undone, which is why only this configuration makes it.
 ### Boot Blob Memory Layout
 
 All bootloader-provided data for the kernel lives in a single contiguous
-allocation made with `AllocatePages(EFI_ALLOCATE_ANY_PAGES, ...)`:
+allocation below 4 GiB, made with `AllocatePages(EFI_ALLOCATE_MAX_ADDRESS, ...)`
+(`efi_loader_alloc.h`), so `entry.S`'s identity map of [0, 4 GiB) reaches it
+before `paging_init`:
 
 ```
 Offset 0:                   boot_info_t header           (sizeof(boot_info_t))
@@ -211,8 +213,8 @@ After initfs copy:          boot_module_t table          (module_count × sizeof
 - `boot_info->modules` → start of the boot_module_t table
 
 All pointers are physical addresses valid immediately after `ExitBootServices`.
-The kernel must not use them after establishing virtual memory unless it builds
-higher-half aliases first (see Kernel Bootstrap section below).
+After `paging_init` the kernel reaches them through the physmap
+(`kernel_boot_build_bootinfo_shadow`).
 
 ---
 

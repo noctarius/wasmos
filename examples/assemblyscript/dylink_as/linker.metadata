@@ -15,10 +15,10 @@ heap_pages = 16
 # From 1024 to this module's data (an AssemblyScript module has no shadow
 # stack): the libraries' data and 64 KiB shadow stacks. The AssemblyScript
 # runtime grows the memory as it allocates.
-library_region = 262144
+library_region = 393216
 
 [libraries]
-needed = ["libsys.wlp", "libc.wlp"]
+needed = ["libsys.wlp", "libc.wlp", "libcbor.wlp", "libvg.wlp"]
 
 [[capabilities]]
 name = "ipc.basic"

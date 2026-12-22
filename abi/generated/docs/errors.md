@@ -711,3 +711,27 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_APP_ENTRY_START_FUNCTION` | -0x002B0003 | the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module |
 | `WASMOS_ERR_APP_ENTRY_TRAPPED` | -0x002B0004 | the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap |
 | `WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS` | -0x002B0005 | the call passes more than four arguments; an entry takes at most four i32 arguments |
+
+### `cbor` (domain 44) — the CBOR reader and writer of libcbor (src/libcbor, wasmos/libcbor.h; RFC 8949), shared as libcbor.wlp. A NULL argument is WASMOS_INVAL and an allocation failure WASMOS_NOMEM
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_CBOR_MALFORMED` | -0x002C0001 | the buffer is not well-formed CBOR: an item runs past the buffer, a head is invalid, a container does not close, or bytes follow the last item |
+| `WASMOS_ERR_CBOR_TYPE` | -0x002C0002 | the current item is not of the type the call reads, or not an array or map where one is entered |
+| `WASMOS_ERR_CBOR_END` | -0x002C0003 | no item is left at the reader's position: the end of the array or map it is in, or past the top-level item |
+| `WASMOS_ERR_CBOR_RANGE` | -0x002C0004 | the integer does not fit the type it is read as |
+| `WASMOS_ERR_CBOR_NO_SPACE` | -0x002C0005 | the caller's buffer is shorter than the string it is to receive |
+| `WASMOS_ERR_CBOR_NO_KEY` | -0x002C0006 | the map has no entry under that text key |
+| `WASMOS_ERR_CBOR_NOT_IN_CONTAINER` | -0x002C0007 | a leave or an end with no array or map open |
+| `WASMOS_ERR_CBOR_TOO_DEEP` | -0x002C0008 | arrays and maps nest deeper than the library's limit, WASMOS_CBOR_MAX_DEPTH (8) |
+| `WASMOS_ERR_CBOR_UNSUPPORTED` | -0x002C0009 | a floating-point value: libcbor is built without floating point |
+| `WASMOS_ERR_CBOR_UNKNOWN_LENGTH` | -0x002C000A | the array, map or string has an indefinite length, which the call cannot report |
+| `WASMOS_ERR_CBOR_COUNT` | -0x002C000B | a definite-length array or map was ended with another number of items than it was begun with |
+
+### `vg` (domain 45) — libvg (src/libvg, wasmos/libvg.h): SVG and TinyVG images parsed and rasterized, shared as libvg.wlp. A NULL argument is WASMOS_INVAL and an allocation failure WASMOS_NOMEM
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_VG_SVG_INVALID` | -0x002D0001 | the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size |
+| `WASMOS_ERR_VG_TVG_INVALID` | -0x002D0002 | the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing |
+| `WASMOS_ERR_VG_SIZE` | -0x002D0003 | a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row |

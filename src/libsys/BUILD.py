@@ -27,11 +27,11 @@ def build(b):
     )
     # libsys.wlp, the service runtime as a shared library (docs/architecture/
     # 41-dynamic-libraries.md), for a -pie main module: position-independent
-    # objects with default visibility, NEEDING libc.wlp (its link stub is a
-    # link input, so wasm-ld records the soname). The app-manifest reader's
-    # TinyCBOR comes from the position-independent libtinycbor.a, staged for
-    # a -pie main module that decodes CBOR itself. scripts/sdk/BUILD.py packs
-    # it (sdk.libraries).
+    # objects with default visibility, NEEDING libcbor.wlp, whose TinyCBOR the
+    # app-manifest reader calls, and libc.wlp (their link stubs are link
+    # inputs, so wasm-ld records the sonames). The position-independent
+    # libtinycbor.a stays in lib/pic for a -pie main module that links
+    # -ltinycbor. scripts/sdk/BUILD.py packs it (sdk.libraries).
     libdir = b.exports["sdk.libdir"]
     cbor = b.exports["tinycbor"]
     pic = ["-fPIC", "-fvisibility=default"]
@@ -60,8 +60,8 @@ def build(b):
             "--unresolved-symbols=import-dynamic",
             "--strip-debug",
         ],
-        implicit=[cbor_pic, libc_wlp],
-        libs=[cbor_pic, libc_wlp],
+        implicit=[b.exports["sdk.libcbor_wlp"], libc_wlp],
+        libs=[b.exports["sdk.libcbor_wlp"], libc_wlp],
     )
     b.exports["sdk.archives"] += [cbor_pic, libsys_wlp]
     b.exports["sdk.libsys_wlp"] = libsys_wlp
@@ -71,7 +71,8 @@ def build(b):
 
     # TinyCBOR (libs/tinycbor) for guests, as libtinycbor.a: the app-manifest
     # reader in libsys (wasmos/wap_meta.h) is built on it, and an app may use
-    # cbor.h directly. A module calling wasmos_wap_* / wasmos_cbor_* links
+    # cbor.h directly. A statically linked module calling wasmos_wap_* /
+    # wasmos_cbor_* links -lcbor (libcbor.a, which carries TinyCBOR) or
     # -ltinycbor.
     cbor = b.exports["tinycbor"]
     cbor_objs = wasm32.compile(cbor["sources"], flags=cbor["include"])
@@ -79,19 +80,19 @@ def build(b):
         wasm32.archive(f"{b.exports['sdk.libdir']}/libtinycbor.a", cbor_objs)
     )
 
-    # nanosvg (libs/nanosvg) for guests, as libnanosvg.a: libui's SVG icon
-    # backend (wasmos/libui_svg.h) draws with it. A module that registers SVG
-    # icons links -lnanosvg.
+    # nanosvg (libs/nanosvg) for guests, as libnanosvg.a, for a module that
+    # calls nanosvg itself (-lnanosvg). libui's vector icons
+    # (wasmos/libui_svg.h) draw through libvg (src/libvg), which carries its
+    # own copy.
     svg = b.exports["nanosvg"]
     svg_objs = wasm32.compile(svg["sources"], flags=svg["include"])
     b.exports["sdk.archives"].append(
         wasm32.archive(f"{b.exports['sdk.libdir']}/libnanosvg.a", svg_objs)
     )
 
-    # TinyVG (src/shared/tinyvg) for guests, as libtinyvg.a: libui's TinyVG
-    # icons (ui_icon_register_tvg in wasmos/libui_svg.h) decode with it into
-    # nanosvg images. A module that registers TinyVG icons links -ltinyvg
-    # -lnanosvg.
+    # TinyVG (src/shared/tinyvg) for guests, as libtinyvg.a, for a module that
+    # encodes or decodes TinyVG itself (-ltinyvg -lnanosvg); libvg carries the
+    # decoder for libui's TinyVG icons.
     tvg = b.exports["tinyvg"]
     tvg_objs = wasm32.compile(tvg["sources"], flags=tvg["include"])
     b.exports["sdk.archives"].append(

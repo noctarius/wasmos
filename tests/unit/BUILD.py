@@ -214,6 +214,10 @@ TESTS = [
     # (CBOR_NO_FLOATING_POINT; BUILD.py's tinycbor export).
     (CC, 'test_wap_meta', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_wap_meta.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
     (RUN, 'test_wap_meta', []),
+    # libcbor's reader and writer (wasmos/libcbor.h), on TinyCBOR built as
+    # libcbor.wlp builds it.
+    (CC, 'test_libcbor', [*C11, "-I" + R('src/libcbor/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_libcbor.c'), R('src/libcbor/libcbor.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
+    (RUN, 'test_libcbor', []),
     # The workbench's app catalog over the libsys package reader (TinyCBOR as for
     # test_wap_meta; the test encodes its manifests with TinyCBOR's encoder).
     (CC, 'test_workbench_catalog', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_workbench_catalog.c'), R('src/services/workbench/app_catalog.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
@@ -540,8 +544,12 @@ TESTS = [
     (RUN, 'test_libui_text_cache', []),
     # nanosvg (vendored, unmodified) is compiled on its own, outside -Werror.
     (CC, 'test_libui_svg_nanosvg.o', ['-std=c11', '-w', "-I" + R('libs/nanosvg/src'), '-c', R('src/shared/nanosvg/nanosvg_impl.c')]),
-    (CC, 'test_libui_svg', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_libui_svg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm', *LIBUI_SOURCES]),
+    (CC, 'test_libui_svg', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libvg/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_libui_svg.c'), R('src/libvg/libvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm', *LIBUI_SOURCES]),
     (RUN, 'test_libui_svg', []),
+    # libvg's images (wasmos/libvg.h): nanosvg, the TinyVG decoder, and the
+    # encoder to make a TinyVG document of an SVG.
+    (CC, 'test_libvg', [*C11, "-I" + R('src/libvg/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_libvg.c'), R('src/libvg/libvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
+    (RUN, 'test_libvg', []),
     # TinyVG against the reference renderer's output and the shipped icons
     # (every SVG icon must convert; tinyvg.h).
     (CC, 'test_tinyvg', [*C11, "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_tinyvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
@@ -797,6 +805,8 @@ def build(b):
             implicit=[
                 ROOT / "src/libc/rust/wasmos.rs",
                 ROOT / "src/libc/rust/coroutine.rs",
+                ROOT / "src/libc/rust/libcbor.rs",
+                ROOT / "src/libc/rust/libvg.rs",
             ],
             description=f"RUSTC[unit] {ipc_call_test}",
         )
@@ -817,6 +827,8 @@ def build(b):
             implicit=[
                 ROOT / "src/libc/rust/wasmos.rs",
                 ROOT / "src/libc/rust/coroutine.rs",
+                ROOT / "src/libc/rust/libcbor.rs",
+                ROOT / "src/libc/rust/libvg.rs",
                 ROOT / "abi/generated/rust/wasmos_status.rs",
             ],
             description=f"RUSTC[unit] {fs_request_test}",

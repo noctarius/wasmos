@@ -708,14 +708,15 @@ run_rust_lint() {
     # which is what an out-of-tree app can write, so the module does not resolve
     # where the source sits. wasmos-rustc builds the layout that makes it resolve;
     # this stage reproduces it, so a file is linted in the same shape it is
-    # compiled in. coroutine.rs goes under wasmos/ because wasmos.rs declares it
-    # as a child module (`pub mod coroutine;`).
+    # compiled in. coroutine.rs, libcbor.rs and libvg.rs go under wasmos/
+    # because wasmos.rs declares them as child modules (`pub mod coroutine;`).
     local stage
     stage="$(mktemp -d "${TMPDIR:-/tmp}/wasmos-rust-lint.XXXXXX")"
     trap 'rm -rf "$stage"' RETURN
     cp "$repo_root/src/libc/rust/wasmos.rs" "$stage/"
     mkdir -p "$stage/wasmos"
-    cp "$repo_root/src/libc/rust/coroutine.rs" "$stage/wasmos/"
+    cp "$repo_root/src/libc/rust/coroutine.rs" "$repo_root/src/libc/rust/libcbor.rs" \
+        "$repo_root/src/libc/rust/libvg.rs" "$stage/wasmos/"
 
     local file
     for file in "${rust_lint_files[@]}"; do
@@ -786,6 +787,11 @@ run_assemblyscript_lint() {
             src/libc/assemblyscript/eventloop.ts \
             abi/generated/assemblyscript/wasmos_imports.ts \
             abi/generated/assemblyscript/wasmos_status.ts; do
+            copy_if_needed "$libc_module" "$stage_dir/$(basename "$libc_module")"
+        done
+        # The library-mode modules wasmos-asc stages for a main module that
+        # names shared libraries (the libcbor.wlp and libvg.wlp bindings).
+        for libc_module in src/libc/assemblyscript/library/*.ts; do
             copy_if_needed "$libc_module" "$stage_dir/$(basename "$libc_module")"
         done
 

@@ -1,0 +1,11 @@
+version = 1
+
+# libcbor.wlp, TinyCBOR with the reader and writer of wasmos/libcbor.h as a
+# shared library (docs/architecture/41-dynamic-libraries.md): staged in
+# /boot/system/lib, NEEDS libc.wlp. libsys.wlp NEEDS it for the app-manifest
+# reader.
+[package]
+name = "libcbor"
+kind = "library"
+native = false
+aot = true

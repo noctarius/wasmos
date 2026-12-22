@@ -23,7 +23,7 @@ architectural contract that all other design decisions extend from.
 - IPC endpoint table and message routing.
 - Interrupt and exception dispatch; IRQ routing to registered endpoints.
 - Capability grant table and enforcement at every hostcall/syscall boundary.
-- wasm3 runtime hosting and native ELF loading via the WASMOS-APP hook.
+- WASM runtime hosting (WARP, wasm3) and native ELF loading via the WASMOS-APP hook.
 
 **What the kernel will never own:**
 - Device identification or driver matching policy.
@@ -63,14 +63,34 @@ header with documented argument layouts.
 **Opcode space allocated by range.**
 Current allocation:
 - `0x100–0x1FF` chardev
-- `0x200–0x2FF` proc/spawn
+- `0x200–0x2FF` proc/spawn/service registry; the compositor's `gfx` protocol
 - `0x300–0x3FF` block
-- `0x400–0x4FF` filesystem
+- `0x400–0x4FF` filesystem, fs-manager
+- `0x500–0x5FF` serial
 - `0x600–0x6FF` fbtext
 - `0x700–0x7FF` VT
 - `0x800–0x8FF` input/RTC/virtio-serial
 - `0x900–0x9FF` device-manager
-- `0xA00–0xBFF` networking
+- `0xA00–0xAFF` network driver; the font service's protocol
+- `0xB00–0xBFF` net-stack
+- `0xC00–0xCFF` hrng
+- `0xD00–0xDFF` pci-bus
+- `0xE00–0xEFF` volume
+- `0xF00–0xFFF` partition
+- `0x1000–0x10FF` supervisor
+- `0x1100–0x11FF` display
+- `0x1200–0x12FF` keyring
+- `0x1300–0x13FF` audio
+- `0x1400–0x14FF` pcm
+- `0x1500–0x15FF` midi
+- `0x1600–0x16FF` filechooser
+- `0x1700–0x17FF` workbench
+- `0x1800–0x18FF` app registry
+- `0x1900–0x19FF` sysfs
+- `0xFF00` and up: kernel events
+
+An opcode is interpreted by the endpoint that receives it, so the `gfx` and font
+values may overlap others. The values are defined in `abi/opcodes.yaml`.
 
 New subsystems claim the next free range; they do not scatter opcodes into
 existing ranges.
@@ -90,31 +110,31 @@ wakeup) are future work once the basic model is exercised across more subsystems
 
 ### Privilege and Isolation Model
 
-Ring3 execution is fully implemented and enabled by default. The privilege
-hierarchy is:
+Ring3 execution is fully implemented. On WARP, the default runtime, WASM guest
+code runs in ring 3; wasm3 interprets guests in ring 0. The privilege hierarchy is:
 
 **CPL0 — kernel.** Scheduler, memory manager, interrupt handlers,
 hostcall/syscall dispatch. Kernel code runs with full hardware access.
 
-**CPL0 — native drivers (function-table ABI).** Native ELF drivers run in
-kernel context through an explicit function-table ABI with validated arguments.
+**CPL0 — native drivers and services (function-table ABI).** Native ELF drivers
+and services (gfx-compositor, font-service, net-stack) run in kernel context through an explicit function-table ABI with validated arguments.
 They are trusted-but-structured: same privilege level as the kernel, but invoked
 only through declared entry points. Native is the escape hatch for hardware
 access that WASM cannot express — not a general privileged-execution model.
 
-**CPL3 — WASM services and drivers (wasm3 sandbox + capabilities).** WASM
-processes execute in user space. The wasm3 interpreter enforces WASM memory
-safety; the capability system enforces hardware access. A WASM driver can hold
+**CPL3 — WASM services and drivers (WASM sandbox + capabilities).** Under WARP,
+WASM processes execute in user space. Compiled code runs in ring 3 and WASM
+semantics enforce memory safety; under wasm3 the interpreter alone does. The capability system enforces hardware access. A WASM driver can hold
 `io.port`, `irq.route`, and `dma.buffer` capabilities and perform real hardware
 I/O while still being sandboxed at the language level.
 
 **CPL3 — applications.** No I/O ports, no IRQ routing, no DMA. IPC only. The
-WASMOS-APP `FLAG_APP` kind is the weakest role in the system.
+WASMOS-APP `WASMOS_APP_FLAG_APP` kind is the weakest role in the system.
 
 The direction for privilege evolution:
 - Native drivers remain CPL0 for the foreseeable future.
 - WASM services are the primary long-term execution environment. The security
-  story is wasm3 sandbox + capability enforcement + IPC contract isolation.
+  story is WASM sandbox + ring 3 + capability enforcement + IPC contract isolation.
 - The kernel pager is still kernel-hosted. Moving pager policy toward user-space
   ownership is long-term future work after the basic ring3 model is fully
   exercised.
@@ -127,8 +147,10 @@ The direction for privilege evolution:
 
 Capabilities are the kernel's hardware-access enforcement boundary. The model:
 
-- Five kinds: `io.port`, `irq.route`, `mmio.map`, `dma.buffer`,
-  `system.control`.
+- 20 kinds (`src/kernel/include/capability.h`): hardware access (`io.port`,
+  `irq.route`, `mmio.map`, `dma.buffer`), `system.control`, and the kinds that gate
+  service, inventory, and package-trust requests
+  ([10-capability-and-policy.md](10-capability-and-policy.md)).
 - Grants are per-context, assigned at spawn time by `device-manager`. Nothing is
   ambient or inherited.
 - Enforcement is at every relevant entry point. `policy_authorize(context,
@@ -151,11 +173,12 @@ The direction for capability evolution:
 
 ### Device Discovery and Driver Lifecycle
 
-The current `device-manager` is a bootstrap sequencer that has grown a
-policy-rule engine. The intended direction is a full MINIX-style device manager:
+`device-manager` evaluates policy rules against device records and hands the
+drivers they select to the supervisor. The intended direction is a full
+MINIX-style device manager:
 
 **Bus-agnostic discovery.**
-PCI (done) and ACPI (done) publish normalized `device_record` events to
+PCI (done) and ACPI (done) publish normalized device records to
 `device-manager`. USB and virtual providers follow the same contract. The
 manager does not know about bus topology beyond what records carry; it evaluates
 rules against records.
@@ -164,8 +187,8 @@ rules against records.
 Rules in `/init/devmgr/rules` (bootstrap, from initfs) and
 `/boot/system/devmgr/rules` (runtime override, from FAT) select driver paths and
 capability profiles from device records. No hardcoded spawn order in the manager.
-Bootstrap storage drivers (`ata`, `fs-fat`) are permanently owned by initfs rules
-and cannot be overridden by runtime rules.
+The runtime rules replace the bootstrap tables when they load. The boot disk's
+driver and the `/boot` mount are declared in the initfs rules only.
 
 **Supervised lifecycle, one supervisor.**
 Services and drivers are restartable without a reboot, and one user-space
@@ -191,9 +214,11 @@ CLI and tooling query `fs.vfs` for mount state rather than relying on fixed
 device-manager mount indices.
 
 **Unified block-device identity.**
-All storage transports normalize to `block:<parent-address>:<unit>` canonical
-IDs with a short SHA-256-derived operational ID. Rules and mount policy match
-normalized block records, not transport-specific driver names. Examples:
+Storage drivers publish `block:<driver>:<unit>` canonical IDs (`block:ata:0`,
+`block:virtio-blk:8`), and device-manager derives a short SHA-256-based operational
+ID from each. Rules and mount policy match normalized block, partition, and volume
+records. The direction is an ID built from the parent address,
+`block:<parent-address>:<unit>`. Examples of that form:
 `block:pci:00:01.01:ata0`, `block:pci:00:04.00:nvme-ns1`, `block:usb:1-3.2:lun0`.
 
 ---
@@ -228,8 +253,9 @@ does not need to change when IOMMU is enabled.
 
 ### Runtime and Packaging Direction
 
-**wasm3 is the supported runtime.** The integration model is process-local
-instances with kernel-owned per-process chunked heap allocation. Runtime
+**WARP is the primary runtime; wasm3 is the compatibility tier.** Kconfig selects
+one per build. The integration model is process-local instances whose linear memory
+and runtime state the kernel owns. Runtime
 instances are created and destroyed with processes; there is no shared runtime
 state between processes.
 
@@ -240,8 +266,9 @@ metadata. Changes to the format are acceptable; self-description is the
 invariant.
 
 **Multi-language support is first-class.** The shim pattern (C, Zig, Go, Rust,
-AssemblyScript all exporting `wasmos_main` through a language-native entry) is
-the stable contract. New language support follows the same pattern. The runtime
+AssemblyScript all exporting `wasmos_main` through a language-native entry;
+drivers and services export `initialize` or `async_initialize`) is the stable
+contract. New language support follows the same pattern. The runtime
 ABI is what the kernel sees; the language surface is what the developer sees.
 
 **`make_wasmos_app` is fail-closed.** Unknown capability names, malformed
@@ -255,7 +282,7 @@ at build time, not discovered at runtime.
 The graphics architecture enforces strict layering:
 
 - **Framebuffer driver** owns hardware and mode setting only. It maps pages,
-  drains the console ring, and responds to mode-change IPC. It does not know
+  draws the text cells the vt sends it, and responds to mode-change IPC. It does not know
   about windows or surfaces.
 - **gfx-compositor** owns all display policy: window layout, z-order, surface
   composition, input routing. It accesses hardware only through borrowed
@@ -267,7 +294,8 @@ The graphics architecture enforces strict layering:
   embeds an independent font renderer.
 
 The direction for the application programming model: apps manage content
-surfaces and receive events through `GFX_IPC_POLL_EVENT`. `libui` provides
+surfaces and fetch queued events through `GFX_IPC_FETCH_EVENTS` after a
+`GFX_IPC_EVENTS_PENDING` notification. `libui` provides
 component-tree abstractions over the raw compositor IPC. Custom display paths
 that bypass the compositor are not a supported pattern.
 
@@ -279,16 +307,15 @@ Networking follows the same microkernel split as every other hardware subsystem:
 
 - **`virtio-net` driver** owns transport: PCI probe, virtqueue management,
   RX/TX, IRQ. No protocol logic, no socket semantics.
-- **`net-stack` service** owns protocol state: ARP, IPv4/IPv6, ICMP, UDP, TCP
-  via lwIP. No hardware access; communicates with the driver exclusively through
+- **`net-stack` service** owns protocol state: ARP, IPv4, ICMP, UDP, TCP, DHCP,
+  DNS, and a TLS client via lwIP. IPv6 is planned. No hardware access; communicates with the driver exclusively through
   IPC.
 - **Clients use socket-style IPC** against the `net.stack` endpoint. The kernel
   has no knowledge of sockets.
 
-The rollout is correctness-first: copy path for packet data, no offload,
-static IP for the initial baseline. Optimization (zero-copy RX via borrow-handle
-forwarding, DMA for packet buffers, DHCP, multiple stack instances) comes after
-the baseline end-to-end path is proven. See
+The rollout is correctness-first: copy path for packet data and no offload.
+Optimization (zero-copy RX via borrow-handle forwarding, the DMA fast path) and
+multiple stack instances remain future work. See
 `docs/architecture/22-networking-virtio-net-and-stack.md`.
 
 ---
@@ -301,8 +328,8 @@ The threading model:
 - Each thread has its own kernel stack and scheduler identity.
 - Blocking IPC, join, and sleep block only the calling thread.
 
-SMP is implemented behind `WASMOS_SMP`. CPU hotplug, NUMA-aware placement, and
-cross-CPU TLB shootdown remain outside the current scheduler scope.
+SMP is implemented behind `WASMOS_SMP`, including cross-CPU TLB shootdown. CPU
+hotplug and NUMA-aware placement remain outside the current scheduler scope.
 
 ---
 
@@ -311,7 +338,10 @@ cross-CPU TLB shootdown remain outside the current scheduler scope.
 The runtime direction is to stop treating WebAssembly as architecturally
 special. `NATIVE` is the only execution environment that should remain built
 into the kernel's direct user-space launch path; all other runtimes move toward
-native ring-3 subsystem components.
+native ring-3 subsystem components. Shipped so far are the subsystem and
+executable-format registry in the kernel (`subsystem_registry.c`,
+`wasmos_exec_format.c`) and one broker, `wasmos_script_broker`, for shebang
+scripts; WARP and wasm3 are built into the kernel.
 
 The intended layering is:
 
@@ -340,7 +370,7 @@ freely, but they must preserve these:
 
 1. **The boot chain embeds no driver logic.** The UEFI loader (`BOOTX64.EFI` / `BOOTAA64.EFI`) loads files and
    fills `boot_info_t`. It does not start services or make policy decisions.
-   `sysinit` turns boot config into submissions to the supervisor — it is not
+   `sysinit` turns the `sysinit.rc` script into submissions to the supervisor — it is not
    a second bootstrap coordinator, and it does not supervise.
 
 2. **The kernel does not match drivers to devices.** `device-manager` owns

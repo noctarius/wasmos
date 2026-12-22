@@ -1,19 +1,23 @@
 ## Filesystem Stack
 
-> **Documentation status: Mixed reference and proposal.** VFS routing and the
-> existing initfs/FAT backends are implemented; filesystem expansion is future
-> work.
+> **Documentation status: Implemented reference.** The VFS router, mounting and
+> unmounting, symbolic links, open-file listing, and the initfs, FAT, WFS, tmpfs
+> and sysfs backends are implemented. The one open item described here is the
+> retirement of `FS_IPC_READ_PATH` (Structural Invariants, 4).
 
 This document describes the filesystem stack: the `fs_manager` VFS router,
 the backend registration model, the client state allocator, the FS IPC opcode
-table, the `fs_fat`, `fs_init` and `fs_tmpfs` backends, and the transfer-buffer
-borrow semantics used for data transfers.
+table, the `fs_fat`, `fs_wfs`, `fs_init` and `fs_tmpfs` backends, and the
+transfer-buffer borrow semantics used for data transfers. The `fs_sysfs` backend
+has its own document ([sysfs](40-sysfs.md)).
 
 **Sources**: `src/services/fs_manager/`,
 `src/drivers/fs/fat/`,
 `src/drivers/fs/init/`,
 `src/drivers/fs/tmpfs/`,
-`src/kernel/include/wasmos_ipc.h`
+`src/drivers/fs/wfs/`,
+`src/drivers/include/wasmos_driver_abi.h`,
+`abi/opcodes.yaml` (`fs`, `fs_manager`)
 
 ---
 
@@ -27,10 +31,11 @@ WASM service (client)
        ▼
   fs_manager  ← VFS router; multiplexes by path prefix
        │  FS IPC (forwarded)
-       ├──► fs_fat    ← FAT12/16 (FAT32 detected but read/write unimplemented)
+       ├──► fs_fat    ← FAT12/16/32, read-write
        ├──► fs_wfs    ← WFS, journalled, read-write
        ├──► fs_init   ← read-only in-memory initramfs
-       └──► fs_tmpfs  ← read-write in-memory filesystem
+       ├──► fs_tmpfs  ← read-write in-memory filesystem
+       └──► fs_sysfs  ← system introspection at /sys, rendered by its owners
 ```
 
 All inter-layer communication uses the same FS IPC opcode set. `fs_manager`
@@ -50,10 +55,15 @@ never waits for that reply (see Deferred Replies below).
 #define FS_BACKEND_CAP 16
 
 typedef struct {
-    int32_t  in_use;
-    int32_t  slot;
+    uint8_t  in_use;
+    uint8_t  kind;                                /* FSMGR_BACKEND_BLOCK / _PSEUDO */
     int32_t  endpoint;
-    char     mount_name[16];
+    uint32_t fs_type;                             /* FS_TYPE_* */
+    uint8_t  slot;                                /* per-kind ordinal, diagnostics only */
+    char     source_id[BLOCK_DESCRIPTOR_ID_MAX];  /* 64; empty without a device */
+    char     mount_path[FSMGR_MOUNT_PATH_MAX];    /* 64, NUL included */
+    int32_t  pid;
+    uint32_t mount_id;                            /* the mount's name under /sys/mounts */
 } fs_backend_t;
 ```
 
@@ -73,11 +83,13 @@ filesystem does and its point has to appear once the root arrives.
 
 #### Who Mounts What
 
-`/init` and `/boot` are bootstrap and cannot be unmounted. `/init` is the
-kernel's own boot-module spawn, and `/boot` carries the driver images every other
-filesystem is loaded from, so it must be standing before anything can be asked to
-mount. Both are therefore established by the code that has to run before
-`fs_manager` can act: the kernel, and a device-manager rule with `RUN+=`.
+`/init` and `/boot` are bootstrap and cannot be unmounted. `/init` is a boot
+module the supervisor starts, as is the tmpfs at `/`, and `/boot` carries the
+driver images most other filesystems are loaded from, so it must be standing
+before anything can be asked to mount. These are therefore established by the
+code that has to run before `fs_manager` can act: the supervisor's bootstrap
+units (`fs-manager`, `fs-tmpfs`, `fs-init`, `device-manager`, in that order), and
+a device-manager rule with `RUN+=`.
 
 Every other filesystem is `fs_manager`'s mount. A device-manager rule naming
 `ENV{FSTYPE}` sends `FSMGR_IPC_MOUNT_REQ` rather than spawning a driver, so the
@@ -123,7 +135,7 @@ function 2, derived one instance and the second registration was refused with it
 mount never appearing.
 
 The request the device manager sends is the same one `mount(1)` sends, and it is
-NOT waited on. `fs_manager` spawns the backend through the process manager, which
+NOT waited on. `fs_manager` has the supervisor spawn the backend through the process manager, which
 reads the module back through `fs_manager`; a device manager blocking on that
 reply would hold its own query endpoint shut for the whole bring-up of a driver,
 and everything it answers is upstream of one. The reply is matched later, on a
@@ -137,10 +149,18 @@ for a type that has a device — rather than packed arguments, because what a
 filesystem needs in order to be placed differs per type and the set grows.
 
 `fs_manager` implements no filesystem. It validates the placement and asks the
-process manager to spawn the driver for `type`, which receives `mount=` (and
+supervisor to run the driver for `type`, which receives `mount=` (and
 `id=<source>`) as startup arguments — the same contract a device-manager rule's
 `ENV{MOUNT}` uses, so placement is ONE mechanism whether a mount comes from a
-boot rule or from a request. The type-to-driver table is in `fs_manager.c`.
+boot rule or from a request. The type-to-driver table is `g_fstypes` in
+`fs_manager.c`:
+
+| `type=`  | Driver                               | `source=` |
+|----------|--------------------------------------|-----------|
+| `tmpfs`  | `/init/system/drivers/fs_tmpfs.wap`  | refused   |
+| `fat`    | `/init/system/drivers/fs_fat.wap`    | required  |
+| `wfs`    | `/boot/system/drivers/fs_wfs.wap`    | required  |
+| `sysfs`  | `/boot/system/drivers/fs_sysfs.wap`  | refused   |
 
 `source` is required for a disk-backed type rather than optional. The drivers can
 self-select a volume when given none, but a mount that picks its own device is not
@@ -165,7 +185,10 @@ state: defer, do not block. `fs_manager` is below everything that needs a file.
 
 Refusals: `WASMOS_ERR_FS_MOUNT_EXISTS` (a mount already occupies that path;
 mounts do not stack), `WASMOS_ERR_FS_MOUNT_FSTYPE` (no driver for that type, or a
-type/source mismatch), `WASMOS_ERR_FS_NOT_READY` (the driver did not come up).
+type/source mismatch), `WASMOS_ERR_FS_NOT_READY` (the driver did not come up),
+`WASMOS_ERR_FS_NOT_DIR` (the path names something other than a directory),
+`WASMOS_ERR_FS_PATH_TOO_LONG` (the path or the unit name derived from it does not
+fit), `WASMOS_ERR_FS_BUSY` (above).
 
 #### Removing a Mount
 
@@ -230,8 +253,13 @@ question a backend answers.
 #define FS_CLIENT_CHUNK_CAP 32
 
 typedef struct {
-    /* keyed by context_id */
-    ...
+    uint8_t    in_use;
+    uint8_t    releasing;            /* process ended; held until its files are closed */
+    int32_t    context_id;           /* the key */
+    fs_mount_t mount;                /* FS_MOUNT_ROOT (0) or FS_MOUNT_BACKEND (1) */
+    int32_t    backend_endpoint;     /* -1 only when nothing is mounted at "/" */
+    char       cwd[FSMGR_PATH_MAX];  /* 1024 */
+    fsmgr_client_fd_t fds[FSMGR_CLIENT_FD_CAP];  /* 32 open files */
 } fs_client_state_t;
 ```
 
@@ -371,6 +399,9 @@ by path, so nothing can yet be waiting on `fs_manager`.
 
 All filesystem operations use opcodes in the range `0x400–0x4FF`.
 
+The tables omit the `_REQ` suffix of the request names; `abi/opcodes.yaml`
+documents each request's arguments.
+
 #### Requests (client → fs_manager → backend)
 
 | Opcode             | Value | Operation                                      |
@@ -379,7 +410,7 @@ All filesystem operations use opcodes in the range `0x400–0x4FF`.
 | `FS_IPC_READ`      | 0x401 | Read bytes from an open file                   |
 | `FS_IPC_CLOSE`     | 0x402 | Close an open file handle                      |
 | `FS_IPC_STAT`      | 0x403 | Get file metadata (size, type, timestamps)     |
-| `FS_IPC_READY`     | 0x404 | Backend registration (backend → fs_manager)    |
+| `FS_IPC_READY`     | 0x404 | Liveness question a backend answers            |
 | `FS_IPC_SEEK`      | 0x405 | Set file position                              |
 | `FS_IPC_WRITE`     | 0x406 | Write bytes to an open file                    |
 | `FS_IPC_UNLINK`    | 0x407 | Remove a file                                  |
@@ -389,17 +420,27 @@ All filesystem operations use opcodes in the range `0x400–0x4FF`.
 | `FS_IPC_CHDIR`     | 0x412 | Change working directory                       |
 | `FS_IPC_READ_APP`  | 0x413 | Retired; range sentinel only (see below)       |
 | `FS_IPC_READ_PATH` | 0x414 | Read up to one buffer of a file by path        |
+| `FS_IPC_RENAME`    | 0x415 | Rename within one mount                        |
 | `FS_IPC_SYMLINK`   | 0x416 | Create a symbolic link                         |
 | `FS_IPC_READLINK`  | 0x417 | Read a link's target (client → fs_manager only)|
 
-Mount-table operations are answered by `fs_manager` itself and never reach a
-backend, so they carry their own response opcodes rather than `FS_IPC_RESP`:
+The `fs_manager` operations carry their own response opcodes rather than
+`FS_IPC_RESP`; a refusal is `FS_IPC_ERROR`. All but `BACKEND_INFO`, which
+`fs_manager` sends to a backend, are answered by `fs_manager` itself:
 
-| Opcode                     | Value | Operation                             |
-|----------------------------|-------|---------------------------------------|
-| `FSMGR_IPC_QUERY_MOUNTS`   | 0x422 | Report the mount table into a buffer  |
-| `FSMGR_IPC_UNMOUNT`        | 0x423 | Remove the mount at an absolute path  |
-| `FSMGR_IPC_MOUNT`          | 0x424 | Place a filesystem from a descriptor  |
+| Opcode                     | Request | Response | Operation                                             |
+|----------------------------|---------|----------|-------------------------------------------------------|
+| `FSMGR_IPC_BACKEND_INFO`   | 0x420   | 0x4A0    | Pull a backend's kind, type, mount path and device    |
+| `FSMGR_IPC_CLONE_CWD`      | 0x421   | 0x4A1    | Copy a working directory to a child (process manager) |
+| `FSMGR_IPC_QUERY_MOUNTS`   | 0x422   | 0x4A2    | Report the mount table into a buffer                  |
+| `FSMGR_IPC_UNMOUNT`        | 0x423   | 0x4A3    | Remove the mount at a path                            |
+| `FSMGR_IPC_MOUNT`          | 0x424   | 0x4A4    | Place a filesystem from a descriptor                  |
+| `FSMGR_IPC_MOUNT_WAIT`     | 0x425   | 0x4A5    | Answer once a mount exists at a path                  |
+| `FSMGR_IPC_LIST_OPEN`      | 0x426   | 0x4A6    | List open files                                       |
+
+`FSMGR_IPC_MOUNT_WAIT` is how kernel init waits for `/boot`: the reply is sent
+when a backend registers at that path, or at once if one has, and the caller
+bounds its own wait.
 
 #### Responses (backend → fs_manager → client)
 
@@ -407,7 +448,7 @@ backend, so they carry their own response opcodes rather than `FS_IPC_RESP`:
 |-----------------|-------|---------------------------------------------|
 | `FS_IPC_RESP`   | 0x480 | Success reply (carries result data in args) |
 | `FS_IPC_SYMLINK_REDIRECT` | 0x482 | A walk met a link (backend → fs_manager only) |
-| `FS_IPC_ERROR`  | 0x4FF | Error reply (arg0 = errno-style code)       |
+| `FS_IPC_ERROR`  | 0x4FF | Error reply (arg0 = packed `WASMOS_ERR_*`)  |
 
 0x481 was `FS_IPC_STREAM`, a listing four bytes per message; it is retired
 (see READDIR below).
@@ -494,9 +535,9 @@ with spawn-by-name.)
 
 **Source**: `src/drivers/fs/fat/`
 
-Implements FAT12/16 on a block device. FAT32 is detected at mount but its
-cluster read/write is unimplemented (`fat_fatent_read`/`fat_fatent_write`
-return `FS_ERR_CORRUPT`). Its block server is found through the `block` class,
+Implements FAT12, FAT16 and FAT32 on a block device. On FAT32 the root directory
+is an ordinary cluster chain, and `fat_fatent_write` keeps the FSInfo
+free-cluster count in step with every allocation and free. Its block server is found through the `block` class,
 by the instance the `id=` it was spawned with fingerprints to.
 
 It follows that server across a restart (`fat_block.h`). It subscribes to the
@@ -522,12 +563,11 @@ registers. fs-wfs (`wfs_block.h`) and the partition manager
 stalls nothing else: fs-manager never waits on a backend (Deferred Replies),
 so the restarted driver's own module is read through it meanwhile.
 
-- Supports `OPEN`, `READ`, `SEEK`, `CLOSE`, `STAT`, `READDIR`.
-- Write operations (`WRITE`, `MKDIR`, `UNLINK`, `RMDIR`) are implemented for
-  the writable `/user` mount; the `/boot` mount is treated as read-only by
-  convention.
-- Registers with `fs_manager` by sending `FS_IPC_READY (0x404)` with its
-  mount name once the FAT superblock has been read and validated.
+- Supports `OPEN`, `READ`, `SEEK`, `CLOSE`, `STAT`, `READDIR`, `WRITE`, `MKDIR`,
+  `UNLINK`, `RMDIR` and `RENAME`. Every mount is writable, `/boot` included.
+- Registers an `fs.backend` class instance once the FAT boot sector has been read
+  and validated, answers `fs_manager`'s identity pull, and then signals
+  readiness.
 
 ---
 
@@ -563,8 +603,8 @@ because the mount is per-instance and a system may run several. A chunk is never
 moved and never freed, so a block INDEX is stable for the life of the process;
 chains and the free scan address blocks by index, never by pointer, and each
 chunk carries the chain and allocation metadata for its own blocks so the
-bookkeeping grows with the pool. Measured: 16 KiB of static data, an 8 MiB
-ceiling, and growth verified under both wasm3 and WARP.
+bookkeeping grows with the pool. The ceiling is 8 MiB: 256 chunks of 64 blocks
+of 512 bytes. 32 files can be open at once, across all clients.
 
 The manifest's `max_memory` MUST exceed `initial_memory`. A module declaring
 `min == max` cannot grow at all — `memory.grow` is refused — which is a silent
@@ -585,13 +625,13 @@ different name gets `WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN`
 
 - Implements the whole opcode set except the retired `READ_APP`: `OPEN` (with
   `O_CREAT`/`O_TRUNC`/`O_APPEND`), `READ`, `WRITE`, `SEEK`, `CLOSE`, `STAT`,
-  `READDIR`, `CHDIR`, `MKDIR`, `RMDIR`, `UNLINK`, `RENAME`.
+  `READDIR`, `MKDIR`, `RMDIR`, `UNLINK`, `RENAME`, `SYMLINK`. `CHDIR` and
+  `READLINK` never reach a backend.
 - Names are case-SENSITIVE, as in WFS; FAT is the outlier. `NAME_MAX` is 255,
   matching `WFS_NAME_MAX` and FAT's long-name limit, so a filename valid on
   another mount is creatable here — the name lives in the node record, so the
   parity costs 255 bytes per node (a 50 KiB table) whether names are long or not.
-- A node with a descriptor open on it, or one a connection stands in, is refused
-  rather than freed: a descriptor holds a node index, so removing it underneath
+- Removing or renaming a node with a descriptor open on it is refused: a descriptor holds a node index, so removing it underneath
   one would leave that descriptor addressing a slot the next create reuses.
 - Runs as an async service (`async_initialize`). Every operation completes in
   memory with no downstream call, so the root task parks forever on a future
@@ -618,14 +658,12 @@ need no disk between them:
   `fsmgr_ensure_mount_points`, and it SHADOWS the file the volume already holds
   there (`scripts/wfs/nested/covered.txt`): a path under the point reaches the
   tmpfs, so the covered file is neither listed nor readable while the mount
-  stands. Demonstrated, and verified against a control run with the mount
-  disabled where the file IS listed. Nothing unmounts, so contents REAPPEARING on
-  unmount remains construction rather than a tested property.
+  stands (`tests/test_wfs_symlinks.py`).
 
 **Why the VFS root wants one.** A mount point has to be a directory somewhere,
-and nothing holds one while `/` has no filesystem. The kernel's init sequence
-therefore spawns an instance for `/` between `fs-manager` and `fs-init`, before
-any volume mounts, so every later mount point is a directory in a filesystem.
+and nothing holds one while `/` has no filesystem. The supervisor's bootstrap
+sequence therefore starts an instance for `/` between `fs-manager` and
+`fs-init`, before any volume mounts, so every later mount point is a directory in a filesystem.
 
 An instance mounted at `/` is what `ls /`, `cd /` and every path naming no other
 mount are served by. `tests/test_vfs_root_mount.py` pins that end to end: the
@@ -638,12 +676,13 @@ rather than the root covering it.
 **Source**: `src/drivers/fs/init/`
 
 A read-only in-memory filesystem used for early boot content before the FAT
-volume is available. The initramfs image is embedded in the kernel ELF or
-provided via a known physical address from the bootloader.
+volume is available. The bootloader loads the image (`initfs.img` on the ESP) and
+passes its address and size in `boot_info_t`; the driver reads entries through
+the `initfs_entry_*` host calls.
 
-- Handles `OPEN`, `READ`, `CLOSE`, `READDIR`, `CHDIR`, `READY` only (no `SEEK`,
-  no `STAT`).
-- Unhandled/write opcodes return `FS_IPC_ERROR` (arg0 = -1).
+- Handles `OPEN`, `READ`, `CLOSE`, `STAT`, `READDIR` and `READY` (no `SEEK`).
+- Every other opcode, the writes included, is answered `FS_IPC_ERROR` with
+  `WASMOS_ERR_FS_UNSUPPORTED`.
 - Registers as the `"/init"` mount.
 
 ---
@@ -803,7 +842,7 @@ conflating them mislabels every mount:
 
 - `kind` (`arg0`) is `FSMGR_BACKEND_BLOCK` or `FSMGR_BACKEND_PSEUDO`. It separates a
   backend served from a block device from one served from anything else
-  (initfs, tmpfs, and the proposed sysfs), and carries **no filesystem
+  (initfs, tmpfs, sysfs), and carries **no filesystem
   identity** — every block-backed backend reports the same value whatever it
   mounts.
 - `fs_type` (`arg1`) is the `FS_TYPE_*` the backend serves, and is the only field
@@ -823,8 +862,8 @@ A backend that sits on no block device names itself the same way: initfs reports
 `FS_TYPE_INITFS` and tmpfs reports `FS_TYPE_TMPFS`, so `FS_TYPE_*` is the single
 namespace for "which filesystem"
 rather than a probe-result enum with pseudo-filesystems handled beside it. sysfs
-([sysfs](40-sysfs.md)) is therefore a value in `abi/constants.yaml` plus a lookup
-row, and costs no branch at any call site. There is no devfs: a device is a
+([sysfs](40-sysfs.md)) is likewise `FS_TYPE_SYSFS` in `abi/constants.yaml` plus a
+lookup row, with no branch at any call site. There is no devfs: a device is a
 service endpoint, not a file. Such a value is meaningless in a
 `SUBSYSTEM=="volume"` rule -- a volume is a formatted block device, so a rule
 spelling one could never match, and the rule parser does not accept one.
@@ -865,7 +904,7 @@ backend cannot tell two clients apart and so keeps no directory for either.
    `FS_IPC_READ_PATH` is a single open, read and close: it returns at most one
    transfer buffer (or the client's smaller capacity) and reports a longer file
    as a successful read of its first bytes.
-   TODO: its remaining callers (device-manager, net-stack, vt, font-service and
+   TODO: its remaining callers (device-manager, net-stack, vt and
    `wasmos_sys_fs_read_path`) move to the chunked client protocol and the opcode
    is retired (#152).
 

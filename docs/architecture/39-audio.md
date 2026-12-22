@@ -1,6 +1,6 @@
 ## Audio: PCM Playback Service and Sound Drivers
 
-> **Documentation status: Implemented in part.** The audio service, the
+> **Documentation status: Mixed reference and proposal.** The audio service, the
 > client bindings, `play` and its decoders, the virtio-snd and AC'97 drivers,
 > the midi service and the media player are implemented; the Intel HDA driver
 > (#452) and capture (#454) are proposed. Work is tracked by the issues
@@ -139,7 +139,7 @@ All requests follow the system IPC rules:
 
 | Opcode | Direction | Arguments | Answer |
 |--------|-----------|-----------|--------|
-| `AUDIO_IPC_OPEN_REQ` | app → service | descriptor `audio_stream_open_v1_t` | `RESP`: `arg1` stream id, `arg2` period bytes in the stream's format |
+| `AUDIO_IPC_OPEN_REQ` | app → service | descriptor `wasmos_audio_stream_open_t` | `RESP`: `arg1` stream id, `arg2` period bytes in the stream's format |
 | `AUDIO_IPC_START_REQ` | app → service | `arg0` stream id | `RESP` |
 | `AUDIO_IPC_STOP_REQ` | app → service | `arg0` stream id | `RESP` |
 | `AUDIO_IPC_CLOSE_REQ` | app → service | `arg0` stream id | `RESP` |
@@ -150,16 +150,16 @@ All requests follow the system IPC rules:
 
 ```c
 typedef struct __attribute__((packed)) {
-    uint16_t version;          /* AUDIO_STREAM_OPEN_VERSION (1) */
-    uint16_t bytes;            /* sizeof(audio_stream_open_v1_t) */
-    uint32_t direction;        /* AUDIO_DIR_PLAYBACK */
-    uint32_t sample_format;    /* AUDIO_FMT_U8 | AUDIO_FMT_S16LE */
+    uint16_t version;          /* WASMOS_AUDIO_STREAM_OPEN_VERSION (1) */
+    uint16_t bytes;            /* sizeof(wasmos_audio_stream_open_t) */
+    uint32_t direction;        /* WASMOS_AUDIO_DIR_PLAYBACK (1) */
+    uint32_t sample_format;    /* WASMOS_AUDIO_FMT_U8 (1) | WASMOS_AUDIO_FMT_S16LE (2) */
     uint32_t channels;         /* 1 or 2 */
     uint32_t rate;             /* 8000..48000 Hz */
     uint32_t ring_buffer_id;   /* the app-owned stream ring */
     uint32_t ring_borrow_id;   /* the app's grant of it to the service */
     uint32_t ring_bytes;       /* the ring region, header included */
-} audio_stream_open_v1_t;
+} wasmos_audio_stream_open_t;
 ```
 
 A stream belongs to the endpoint that opened it; any other caller is refused,
@@ -170,7 +170,7 @@ The service closes every stream of an endpoint whose owner ends.
 
 | Opcode | Direction | Arguments | Answer |
 |--------|-----------|-----------|--------|
-| `PCM_IPC_OPEN_REQ` | service → driver | descriptor `pcm_stream_open_v1_t` | `RESP`: `arg1` stream id, `arg2` period bytes the device uses |
+| `PCM_IPC_OPEN_REQ` | service → driver | descriptor `wasmos_pcm_stream_open_t` | `RESP`: `arg1` stream id, `arg2` period bytes the device uses |
 | `PCM_IPC_START_REQ` | service → driver | `arg0` stream id | `RESP` |
 | `PCM_IPC_STOP_REQ` | service → driver | `arg0` stream id | `RESP` |
 | `PCM_IPC_CLOSE_REQ` | service → driver | `arg0` stream id | `RESP` |
@@ -178,17 +178,17 @@ The service closes every stream of an endpoint whose owner ends.
 
 ```c
 typedef struct __attribute__((packed)) {
-    uint16_t version;          /* PCM_STREAM_OPEN_VERSION (1) */
-    uint16_t bytes;            /* sizeof(pcm_stream_open_v1_t) */
+    uint16_t version;          /* WASMOS_PCM_STREAM_OPEN_VERSION (1) */
+    uint16_t bytes;            /* sizeof(wasmos_pcm_stream_open_t) */
     uint32_t rate;             /* 48000: the canonical format is the only one */
     uint32_t channels;         /* 2 */
-    uint32_t sample_format;    /* AUDIO_FMT_S16LE */
+    uint32_t sample_format;    /* WASMOS_AUDIO_FMT_S16LE (2) */
     uint32_t period_bytes;     /* requested; the RESP names the one in force */
     uint32_t periods;          /* periods the driver keeps queued on the device */
     uint32_t ring_buffer_id;   /* the service-owned device ring */
     uint32_t ring_borrow_id;   /* the service's grant of it to the driver */
     uint32_t ring_bytes;       /* the ring region, header included */
-} pcm_stream_open_v1_t;
+} wasmos_pcm_stream_open_t;
 ```
 
 One device stream per card is enough for the service: it mixes before the
@@ -279,12 +279,12 @@ adds them all to one renderer.
   stream on the next `pcm` instance. Clients see a gap (underruns), not an
   error. The old driver's window on the device ring is detached by the kernel
   when its borrow is revoked. (No test covers this yet: #569.)
-
----
 - **Device stream lifecycle.** The service opens the device stream (ring,
   `PCM_IPC_OPEN_REQ`) as soon as it adopts a `pcm` provider, starts it when a
   client starts a stream, and stops it after 16 periods with no started client,
   so an idle system takes no period events.
+
+---
 
 ### Errors
 
@@ -299,7 +299,7 @@ One error domain, `audio`, serves both protocols:
 | `NO_STREAM` | no stream with that id |
 | `NOT_OWNER` | the stream belongs to another endpoint |
 | `BAD_STATE` | the request is not valid in the stream's state |
-| `BUSY` | the device already has an open stream |
+| `BUSY` | the device already has an open stream, or the service has no memory for another client stream |
 | `DEVICE_ERROR` | the card refused or failed the operation |
 | `BAD_VOLUME` | a volume is outside 0..65536 (Q16) |
 
@@ -311,10 +311,10 @@ One error domain, `audio`, serves both protocols:
 | `pcm` | `0x1400`-`0x14FF` | a driver's class endpoint |
 | `midi` | `0x1500`-`0x15FF` | the midi service's class endpoint |
 
-Both follow the `REQ = base`, `RESP = base + 0x80`, `ERROR = base + 0xFF`
+All three follow the `REQ = base`, `RESP = base + 0x80`, `ERROR = base + 0xFF`
 convention, with notifications at `base + 0x40` (`AUDIO_IPC_SPACE`,
-`PCM_IPC_PERIOD`). A `RESP` carries `arg0 = 0`; an `ERROR` carries the packed
-`WASMOS_ERR_AUDIO_*` code in `arg0`. `abi/opcodes.yaml` is the authority on the
+`PCM_IPC_PERIOD`, `MIDI_IPC_END`). A `RESP` carries `arg0 = 0`; an `ERROR` carries the packed
+`WASMOS_ERR_AUDIO_*` code, or `WASMOS_ERR_MIDI_*` for `midi`, in `arg0`. `abi/opcodes.yaml` is the authority on the
 values.
 
 ---
@@ -625,7 +625,8 @@ with its license as `gm.sf2.license`.
 
 Errors are the `midi` domain: `NO_SOUNDFONT`, `BAD_BUFFER`, `BAD_SONG`,
 `NO_SONG`, `NOT_OWNER`, `BAD_STATE` (a lifecycle request while the song's
-stream is opening or starting), `BAD_VOLUME`, `NO_MEMORY`, `NO_AUDIO`.
+stream is opening or starting), `BAD_VOLUME`, `BAD_POSITION`,
+`NO_MEMORY`, `NO_AUDIO`.
 
 Clients: `src/libc/zig/midi.zig` (which also looks up the class as a request on
 the caller's loop) and `wasmos/midi_client.h`. `play file.mid` hands a file

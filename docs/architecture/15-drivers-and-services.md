@@ -1,54 +1,77 @@
 ## Drivers and Services
 
-> **Documentation status: Mixed reference and proposal.** Existing startup,
-> discovery, and driver contracts are reference material; supervision and
-> lifecycle expansion remain future work.
+> **Documentation status: Mixed reference and proposal.** The drivers,
+> services, supervisor, rule system, startup chain, and orderly shutdown describe
+> the source. Device removal and the items marked not built or not yet
+> implemented are future work ([Device Lifecycle](43-device-lifecycle.md)).
 
 This document describes each implemented driver and service: its role, the IPC
 endpoints it exposes, the capabilities it requires, and the component-level
 interactions that make up the boot chain. The authoritative opcode table for
-all IPC message types is in `src/drivers/include/wasmos_driver_abi.h`.
+all IPC message types is `abi/opcodes.yaml`. Each component's `linker.metadata` is
+authoritative for its capabilities and resources.
 
 ---
 
 ### IPC Opcode Allocation
 
-All message types are defined in `wasmos_driver_abi.h`. Ranges are reserved by
-subsystem; opcodes within a range are not scattered into other ranges.
+The table is `abi/opcodes.yaml`; the C enums in `wasmos_driver_abi.h` and the
+constants of the other guest languages are generated from it. Every subsystem
+has a range, and a value has a meaning only on the endpoint it is sent to:
+`gfx` and `proc_manager` both start at `0x200`, and `netdrv` and `font` share
+`0xA00–0xAFF`.
 
 | Range         | Subsystem                                          |
 |---------------|----------------------------------------------------|
 | `0x100–0x1FF` | chardev                                            |
-| `0x200–0x2FF` | process-manager (spawn, wait, kill, registry, DMA) |
+| `0x200–0x2FF` | process-manager (spawn, wait, kill, brokers, registry, DMA) |
+| `0x200–0x2FF` | gfx-compositor                                     |
 | `0x300–0x3FF` | block device                                       |
-| `0x400–0x4FF` | filesystem / fs-manager                            |
+| `0x400–0x4FF` | filesystem; fs-manager from `0x420` and `0x4A0`    |
+| `0x500–0x5FF` | serial                                             |
 | `0x600–0x6FF` | framebuffer text (fbtext)                          |
 | `0x700–0x7FF` | virtual terminal (VT)                              |
 | `0x800–0x8FF` | input (keyboard, mouse, RTC, virtio-serial)        |
 | `0x900–0x9FF` | device-manager                                     |
+| `0xA00–0xAFF` | netdrv (network interface drivers)                 |
+| `0xA00–0xAFF` | font                                               |
+| `0xB00–0xBFF` | net-stack                                          |
 | `0xC00–0xCFF` | hrng (hardware entropy)                            |
+| `0xD00–0xDFF` | pci-bus                                            |
+| `0xE00–0xEFF` | volume                                             |
+| `0xF00–0xFFF` | partition                                          |
+| `0x1000–0x10FF` | supervisor                                       |
+| `0x1100–0x11FF` | display presenter                                |
+| `0x1200–0x12FF` | keyring                                          |
 | `0x1300–0x13FF` | audio service ([Audio](39-audio.md))             |
 | `0x1400–0x14FF` | pcm sound drivers ([Audio](39-audio.md))         |
+| `0x1500–0x15FF` | midi service ([Audio](39-audio.md))              |
+| `0x1600–0x16FF` | filechooser                                      |
+| `0x1700–0x17FF` | workbench                                        |
+| `0x1800–0x18FF` | appreg                                           |
+| `0x1900–0x19FF` | sysfs                                            |
+| `0xFF00–0xFFFF` | system (kernel events, health, shutdown; valid on any endpoint) |
 
 ---
 
 ### Implemented Drivers
 
-#### `ata` — PIO ATA Block Driver
+#### `ata` — ATA Block Driver
 
 - **Kind:** WASM driver; `FLAG_DRIVER|FLAG_STORAGE_BOOTSTRAP`
 - **PCI match:** class `0x01`, subclass `0x01`, any vendor/device
-- **Capabilities:** `io.port` (0x01F0–0x03F7), `irq.route`, `dma.buffer`
-- **Registers:** `block` service endpoint
+- **Capabilities:** `io.port` (0x01F0–0x03F7, 0x0170–0x0376, and BAR 4),
+  `irq.route`, `dma.buffer` (16 pages), `svc.class`, `inventory.storage`
+- **Registers:** service `ata`; class `block`, one instance per drive
 - **Entry bindings:** `proc.endpoint`
 - **Resources:** 16 stack pages, 16 heap pages
 
-Supports ATA IDENTIFY and PIO read. Publishes block-device records to
+Supports ATA IDENTIFY, sector read and write, and cache flush. Publishes block-device records to
 device-manager via `DEVMGR_PUBLISH_BLOCK_DEVICE` once a device is confirmed
 present. The `storage_bootstrap=true` flag pins this driver to the initfs rule
-set; it cannot be overridden by runtime boot-FAT rules.
+set.
 
-**Transfers are PIO but completion is interrupt-driven.** IDENTIFY runs polled
+**PIO completion is interrupt-driven.** IDENTIFY runs polled
 during probe; the driver then routes IRQ 14 (the primary channel's fixed ISA
 line — the PIIX IDE function exposes no PCI interrupt pin, so it is not
 discoverable from the device record) and clears `nIEN` in Device Control
@@ -96,27 +119,33 @@ Block IPC opcodes:
 | `BLOCK_IPC_READ_REQ`      | `0x300` | Read sectors      |
 | `BLOCK_IPC_WRITE_REQ`     | `0x301` | Write sectors     |
 | `BLOCK_IPC_IDENTIFY_REQ`  | `0x302` | Identify device   |
+| `BLOCK_IPC_FLUSH_REQ`     | `0x304` | Flush write cache |
 | `BLOCK_IPC_READ_RESP`     | `0x380` | Read response     |
 | `BLOCK_IPC_WRITE_RESP`    | `0x381` | Write response    |
 | `BLOCK_IPC_IDENTIFY_RESP` | `0x382` | Identify response |
+| `BLOCK_IPC_FLUSH_RESP`    | `0x383` | Flush response    |
 | `BLOCK_IPC_ERROR`         | `0x3FF` | Error response    |
+
+READ and WRITE name a `wasmos_block_request_t` in a buffer the client owns; it
+carries the target device, the sector range, and the data location.
 
 #### `fs-fat` — FAT12/16/32 Filesystem Driver
 
 - **Kind:** WASM driver
-- **Capabilities:** `ipc.basic`
-- **Requires:** `block` service endpoint (looked up via PM registry)
+- **Capabilities:** `ipc.basic`, `svc.class`
+- **Requires:** an instance of the class `block`
 - **Entry bindings:** `proc.endpoint`
 - **Resources:** 16 stack pages, 16 heap pages
 
-Supports FAT12/16/32 on the active ATA block device. Exposes root and
-subdirectory listing, file open/read/stat/seek/close, PM app loading via
-`FS_IPC_READ_APP_REQ`, and the full read-only file API used by libc. Follows
-FAT12/16/32 cluster chains for multi-cluster reads.
+Supports FAT12/16/32, read and write, on any `block` instance: the `id=` startup
+argument names the device and `mount=` the mount point. Serves listing, open,
+read, write, stat, seek, close, unlink, rename, mkdir and rmdir, and follows
+cluster chains across clusters.
 
-`fs-fat` does not directly register a named endpoint. Instead it hands its
-endpoint to `fs-manager`, which registers the unified `fs.vfs` endpoint on its
-behalf.
+`fs-fat` registers one endpoint under a service name derived from its mount and
+as an instance of the class `fs.backend`, with `WASMOS_SVC_FLAG_WANTS_SHUTDOWN`.
+fs-manager finds it through the class and reads its mount, filesystem type, and
+device with `FSMGR_IPC_BACKEND_INFO_REQ`; clients reach it only through `fs.vfs`.
 
 Filesystem IPC opcodes:
 
@@ -134,35 +163,46 @@ Filesystem IPC opcodes:
 | `FS_IPC_RMDIR_REQ`     | `0x409` | Remove directory            |
 | `FS_IPC_READDIR_REQ`   | `0x410` | Read directory entries      |
 | `FS_IPC_CHDIR_REQ`     | `0x412` | Change directory            |
-| `FS_IPC_READ_APP_REQ`  | `0x413` | Read WASMOS-APP blob for PM |
+| `FS_IPC_READ_APP_REQ`  | `0x413` | Declared; not sent or served |
 | `FS_IPC_READ_PATH_REQ` | `0x414` | Read file by path           |
+| `FS_IPC_RENAME_REQ`    | `0x415` | Rename                      |
+| `FS_IPC_SYMLINK_REQ`   | `0x416` | Create symbolic link        |
+| `FS_IPC_READLINK_REQ`  | `0x417` | Read symbolic link target   |
 | `FS_IPC_RESP`          | `0x480` | Success response            |
+| `FS_IPC_SYMLINK_REDIRECT` | `0x482` | Backend to fs-manager: the path met a link |
 | `FS_IPC_ERROR`         | `0x4FF` | Error response              |
 
-#### `fs-init` — Initfs Listing Driver
+fs-manager serves CHDIR and READ_PATH itself and routes the rest. FAT has no
+symbolic links.
+
+#### `fs-init` — Initfs Filesystem Driver
 
 - **Kind:** WASM driver
-- **Registers:** `initfs.rules` service endpoint
+- **Capabilities:** `ipc.basic`, `svc.class`
+- **Registers:** service `initfs.rules`, class `fs.backend`
 - **Entry bindings:** `proc.endpoint`
 
-Exposes the initfs image (loaded into RAM at boot) as a read-only filesystem.
-Used by device-manager to load the bootstrap rule file before the FAT
+Exposes the initfs image (loaded into RAM at boot) as a read-only filesystem
+at `/init`. Used by device-manager to load the bootstrap rule file before the FAT
 partition is online.
 
-#### `chardev` — Console Character Device
+#### `chardev` — Character Device Test Server
 
-- **Kind:** WASM driver
+- **Kind:** WASM driver, package `chardev-server`
+- **Capabilities:** `ipc.basic`
+- **Registers:** `chardev`
 - **Entry bindings:** `proc.endpoint`
 
-IPC-backed character device server providing console read and write. Connects
-to the kernel's `console_ring_t` (4080-byte ring buffer).
+An IPC loopback device used by the `chardevc` example. It holds one byte: a
+write stores it, and a read returns the last byte written or fails with
+`WASMOS_ERR_CHARDEV_NO_DATA`. It has no connection to the console.
 
 Chardev IPC opcodes:
 
 | Opcode                        | Value   | Meaning          |
 |-------------------------------|---------|------------------|
-| `WASM_CHARDEV_IPC_READ_REQ`   | `0x100` | Read characters  |
-| `WASM_CHARDEV_IPC_WRITE_REQ`  | `0x101` | Write characters |
+| `WASM_CHARDEV_IPC_READ_REQ`   | `0x100` | Read the byte    |
+| `WASM_CHARDEV_IPC_WRITE_REQ`  | `0x101` | Write the byte   |
 | `WASM_CHARDEV_IPC_READ_RESP`  | `0x180` | Read response    |
 | `WASM_CHARDEV_IPC_WRITE_RESP` | `0x181` | Write response   |
 | `WASM_CHARDEV_IPC_ERROR_RESP` | `0x1FF` | Error response   |
@@ -170,12 +210,13 @@ Chardev IPC opcodes:
 #### `framebuffer` — EFI/VESA Framebuffer Driver (Native)
 
 - **Kind:** native ELF driver; `FLAG_DRIVER|FLAG_NATIVE`
-- **Capabilities:** `dma.buffer`
+- **Capabilities:** none declared
+- **Registers:** `fb`, as the PCI and ramfb variants do
 
 Probes the EFI framebuffer address provided via `boot_info_t`. Validates
 geometry and maps framebuffer pages into the driver's device virtual region
 through the native-driver API. Serves the fbtext IPC protocol for cell writes,
-cursor, scrolling, clearing, mode queries, and console-ring passthrough.
+whole-grid blits, cursor, scrolling, clearing, and mode queries.
 
 Framebuffer text IPC opcodes:
 
@@ -185,19 +226,24 @@ Framebuffer text IPC opcodes:
 | `FBTEXT_IPC_CURSOR_SET_REQ`     | `0x601` | Set cursor position               |
 | `FBTEXT_IPC_SCROLL_REQ`         | `0x602` | Scroll region                     |
 | `FBTEXT_IPC_CLEAR_REQ`          | `0x603` | Clear screen                      |
-| `FBTEXT_IPC_CONSOLE_MODE_REQ`   | `0x604` | Enable/disable console ring drain |
+| `FBTEXT_IPC_CONSOLE_MODE_REQ`   | `0x604` | Retired; nothing sends it         |
 | `FBTEXT_IPC_GEOMETRY_REQ`       | `0x605` | Query cols/rows                   |
 | `FBTEXT_IPC_GFX_OVERLAY_REQ`    | `0x606` | Lock/unlock for compositor        |
 | `FBTEXT_IPC_QUERY_CAPS_REQ`     | `0x607` | Query capability bitmask          |
 | `FBTEXT_IPC_QUERY_MODES_REQ`    | `0x608` | Query available video modes       |
 | `FBTEXT_IPC_SET_RESOLUTION_REQ` | `0x609` | Request resolution change         |
+| `FBTEXT_IPC_BLIT_ATTACH_REQ`    | `0x60A` | Lend the cell-grid buffer         |
+| `FBTEXT_IPC_BLIT_GRID_REQ`      | `0x60B` | Render the whole grid             |
 | `FBTEXT_IPC_GEOMETRY_CHANGED`   | `0x60C` | Notify: text grid changed (to vt) |
+| `FBTEXT_IPC_PRESENTER_REQ`      | `0x60D` | Display presenter asks for flushes |
 | `FBTEXT_IPC_RESP`               | `0x680` | Success response                  |
 | `FBTEXT_IPC_ERROR`              | `0x6FF` | Error response                    |
 
 Capability flags: `FBTEXT_CAP_SET_RESOLUTION = 1<<0`, `FBTEXT_CAP_QUERY_MODES = 1<<1`.
 
 #### `framebuffer_pci` — PCI VGA Framebuffer Driver (Native)
+
+Package `fbpci`, source `src/drivers/gpu/bochs`.
 
 - **Kind:** native ELF driver; `FLAG_DRIVER|FLAG_NATIVE`
 - **PCI match:** class `0x03`, subclass `0x00`, prog_if `0x00`
@@ -209,6 +255,8 @@ matching PCI graphics device is discovered. Changes the mode through the Bochs
 VBE (DISPI) registers; a refused register write fails the `SET_RESOLUTION`.
 
 #### `framebuffer_ramfb` — QEMU ramfb Framebuffer Driver (Native, aarch64)
+
+Package `fbramfb`, source `src/drivers/gpu/ramfb`.
 
 - **Kind:** native ELF driver; `FLAG_DRIVER|FLAG_NATIVE`
 - **ACPI match:** `_HID` `QEMU0002` (the fw_cfg device; `default.aarch64.rules`)
@@ -250,7 +298,7 @@ Services subscriber registration and delivers key events.
 |----------------------------|---------|----------------------------------------------------|
 | `MOUSE_IPC_SUBSCRIBE_REQ`  | `0x810` | Register for move events                           |
 | `MOUSE_IPC_SUBSCRIBE_RESP` | `0x890` | Subscription confirmed                             |
-| `MOUSE_IPC_MOVE_NOTIFY`    | `0x811` | Move/button event (arg0=dx, arg1=dy, arg2=buttons) |
+| `MOUSE_IPC_MOVE_NOTIFY`    | `0x811` | Move/button event (arg0=dx, arg1=dy, arg2=buttons, arg3=wheel) |
 
 #### `virtio_gpu` — virtio-gpu Display Presenter
 
@@ -289,12 +337,29 @@ of at most 127 per axis. A device with only absolute axes
 rule 7). QEMU's `virtio-tablet-pci` reports a relative wheel as well and is taken
 for a mouse whose absolute motion is ignored (#376, #580). Only the eventq is configured; the statusq (LEDs) is left off.
 
-#### `serial` — UART Serial Driver
+#### `uart16550` and `pl011` — UART Serial Drivers
 
-- **Kind:** WASM driver
-- **ACPI match:** class `0x07`, subclass `0x00` (PNP0501 — 16550A serial)
-- **Capabilities:** `io.port`
-- **Entry bindings:** `proc.endpoint`
+- **Kind:** WASM drivers (AssemblyScript), one per chip over the shared core
+  `src/drivers/tty/serial/serial_core.ts`
+- **`uart16550` (x86_64):** ACPI match class `0x07`, subclass `0x00` (PNP0501);
+  capabilities `io.port`, `irq.route`
+- **`pl011` (aarch64):** ACPI match `ATTR{hid}=="ARMH0011"`; capabilities
+  `mmio.map`, `irq.route`
+- **Registers:** the console instance registers `sin`; any other a name derived
+  from its base (`s2f8`)
+
+One instance serves one UART. Received bytes are drained from the FIFO in the
+interrupt handler and forwarded to the subscribed vt as
+`VT_IPC_SERIAL_INPUT_REQ`.
+
+| Opcode                      | Value   | Meaning                       |
+|-----------------------------|---------|-------------------------------|
+| `SERIAL_DRIVER_WRITE_REQ`   | `0x500` | Write bytes                   |
+| `SERIAL_DRIVER_READ_REQ`    | `0x501` | Read bytes                    |
+| `SERIAL_IPC_SUBSCRIBE_REQ`  | `0x502` | Subscribe to received bytes   |
+| `SERIAL_DRIVER_RESP`        | `0x580` | Success response              |
+| `SERIAL_IPC_SUBSCRIBE_RESP` | `0x582` | Subscription confirmed        |
+| `SERIAL_DRIVER_ERROR`       | `0x5FF` | Error response                |
 
 #### `rtc`, `pl031` and `rtc_efi` — Real-Time Clock Drivers
 
@@ -407,6 +472,19 @@ period clock are described in [Audio](39-audio.md).
 The same `pcm` service as `virtio_snd`; both serve it through
 `src/drivers/sound/pcm_server.zig`.
 
+#### Other Drivers
+
+These have documents of their own.
+
+| Driver | Role | Capabilities | Registers |
+|---|---|---|---|
+| `virtio-blk` (Zig) | virtio block device, PCI `0x1AF4`:`0x1001`/`0x1042`; the same block protocol as `ata` | `mmio.map` (BAR 4), `irq.route`, `dma.buffer` (16 pages), `svc.class`, `inventory.storage` | class `block` |
+| `partition-manager` (Zig) | publishes each partition of a disk as a block device ([Partition Manager](36-partition-manager-and-block-identity.md)) | `ipc.basic`, `svc.class`, `inventory.storage` | `partition`, class `block` |
+| `virtio-net` | virtio network device, PCI class `0x02`/`0x00`, vendor `0x1AF4` ([Networking](22-networking-virtio-net-and-stack.md)) | `mmio.map` (BAR 4), `irq.route`, `dma.buffer` (80 pages), `svc.class` | `virtio.net`, class `net.ifc` |
+| `fs-wfs` | the WFS filesystem ([Filesystem Stack](18-filesystem-stack.md)) | `ipc.basic`, `svc.class` | class `fs.backend` |
+| `fs-tmpfs` (Zig) | in-memory filesystem, one instance per mount ([Filesystem Stack](18-filesystem-stack.md)) | `ipc.basic`, `svc.class` | class `fs.backend` |
+| `fs-sysfs` (Zig) | `/sys` ([sysfs](40-sysfs.md)) | `ipc.basic`, `svc.class` | classes `fs.backend`, `sysfs` |
+
 ---
 
 ### Implemented Services
@@ -426,9 +504,8 @@ Process-manager IPC opcodes (selected):
 | `PROC_IPC_STATUS`               | `0x203` | Query process status                     |
 | `PROC_IPC_SPAWN_NAME`           | `0x204` | Spawn by name                            |
 | `0x205`                         | retired | was SPAWN_CAPS (grant in argument words) |
-| `PROC_IPC_MODULE_META`          | `0x206` | Query module metadata by index           |
 | `PROC_IPC_MODULE_META_PATH`     | `0x207` | Query module metadata by path            |
-| `PROC_IPC_SPAWN_CAPS_V2`        | `0x208` | Spawn with extended caps (DMA windows)   |
+| `PROC_IPC_SPAWN_CAPS_V2`        | `0x208` | Spawn with a capability descriptor       |
 | `PROC_IPC_SPAWN_PATH`           | `0x209` | Spawn from explicit file path            |
 | `0x20A`                         | retired | was SPAWN_PATH_CAPS                      |
 | `PROC_IPC_SPAWN_SYNC`           | `0x20B` | Spawn by index, block until NOTIFY_READY |
@@ -436,10 +513,20 @@ Process-manager IPC opcodes (selected):
 | `0x20D`                         | retired | was SPAWN_CAPS_SYNC                      |
 | `PROC_IPC_SPAWN_PATH_SYNC`      | `0x20E` | Spawn path, block until ready            |
 | `0x20F`                         | retired | was SPAWN_PATH_CAPS_SYNC                 |
+| `PROC_IPC_SUBSYSTEM_REGISTER_BROKER` | `0x210` | Register a subsystem broker         |
+| `PROC_IPC_EXEC_HANDLER_REGISTER` | `0x211` | Register an executable-format handler   |
+| `PROC_IPC_MODULE_META_DESC`     | `0x212` | Query module metadata by descriptor      |
+| `PROC_IPC_SPAWN_WATCHED`        | `0x213` | Spawn; the caller is told of READY and exit |
+| `PROC_IPC_CHILD_READY`          | `0x214` | Notify: a watched child is ready         |
+| `PROC_IPC_CHILD_EXITED`         | `0x215` | Notify: a watched child ended            |
 | `PROC_IPC_RESP`                 | `0x280` | Generic success response                 |
 | `PROC_IPC_ERROR`                | `0x2FF` | Generic error response                   |
 | `SVC_IPC_REGISTER_REQ`          | `0x220` | Register named service endpoint          |
 | `SVC_IPC_LOOKUP_REQ`            | `0x221` | Look up named service endpoint           |
+| `SVC_IPC_REGISTER_DESC_REQ`     | `0x222` | Register a name and class from a descriptor |
+| `SVC_IPC_LOOKUP_CLASS_REQ`      | `0x223` | List the instances of a class            |
+| `SVC_IPC_SUBSCRIBE_CLASS_REQ`   | `0x224` | Watch a class for arrivals and departures |
+| `SVC_IPC_SUBSCRIBE_NAME_REQ`    | `0x226` | Watch a name for its binding             |
 | `SVC_IPC_REGISTER_RESP`         | `0x2A0` | Register response                        |
 | `SVC_IPC_LOOKUP_RESP`           | `0x2A1` | Lookup response                          |
 | `PROC_IPC_DMA_MAP_BORROW_REQ`   | `0x230` | Map DMA borrow buffer                    |
@@ -454,7 +541,7 @@ ready-wait even for service/driver kinds.
 #### `device-manager` — Hardware Discovery and Driver Lifecycle
 
 - **Kind:** WASM service
-- **Capabilities:** `ipc.basic`
+- **Capabilities:** `ipc.basic`, `spawn.grant`, `svc.control`, `sysfs.register`
 - **Requires:** `proc` endpoint
 - **Registers:** `devmgr.inv` (inventory endpoint), `devmgr.query` (query endpoint)
 - **Entry bindings:** `proc.endpoint`, `module.count`
@@ -462,7 +549,7 @@ ready-wait even for service/driver kinds.
 
 Coordinates early hardware startup in user space. A critical unit of the
 supervisor's boot chain, spawned from its boot module after fs-manager,
-fs-tmpfs and fs-init. Manages four event loops:
+fs-tmpfs and fs-init. Its event loops:
 
 | Event loop            | Endpoint variable          | Purpose                 |
 |-----------------------|----------------------------|-------------------------|
@@ -470,6 +557,10 @@ fs-tmpfs and fs-init. Manages four event loops:
 | `g_dm_inventory_loop` | `g_dm.inventory_endpoint`  | PCI/ACPI device records |
 | `g_dm_query_loop`     | `g_dm.query_endpoint`      | Mount and block queries |
 | `g_dm_rules_loop`     | `g_dm.rule_reply_endpoint` | Rule file FS replies    |
+| `g_dm_mount_loop`     | its own endpoint           | Mount requests to fs-manager |
+| `g_dm_sv_loop`        | `g_dm.sv_endpoint`         | Supervisor name watch and submissions |
+| `g_dm_spawn_loop`     | `g_dm.spawn_endpoint`      | Watched driver spawns   |
+| `g_sysfs_loop`        | sysfs owner endpoint       | `/sys` subtrees of the registries |
 
 **Phase state machine:**
 
@@ -480,27 +571,32 @@ HW_PHASE_INIT → HW_PHASE_SPAWN ⇄ HW_PHASE_IDLE → HW_PHASE_FAILED
 In `HW_PHASE_SPAWN`, `next_spawn_target()` returns the next pending target
 from this priority order: `HW_SPAWN_PCI_BUS`, `HW_SPAWN_ACPI_BUS`,
 `HW_SPAWN_RULE_PATH`, `HW_SPAWN_FAT`. When no targets remain, transitions to
-`HW_PHASE_IDLE`. Failures transition to `HW_PHASE_FAILED`.
+`HW_PHASE_IDLE`. `HW_PHASE_FAILED` is entered from `HW_PHASE_INIT` when setup
+fails, and from `HW_PHASE_SPAWN` when pci-bus cannot be spawned; a failed driver
+spawn does not enter it.
 
 **Spawn retry:** rule-path spawns retry up to 8 times; `fs-fat` spawns retry
 up to 8 times; on exhaustion the spawn is abandoned.
 
-**NOTIFY_READY condition:** sent exactly once when `boot_mount_ready == 1` AND
-`rules_boot_loaded == 1`.
+**NOTIFY_READY condition:** sent exactly once, when the endpoints and their
+handlers are set up and before any rule is loaded or any device enumerated.
 
-**In-memory device registries:**
+**In-memory device registries** (`device_manager_types.h`):
 
 ```c
-pci_device_record_t   registry[DEVICE_REGISTRY_CAP=64];
+pci_device_record_t   registry[DEVICE_REGISTRY_CAP=64];      /* PCI and ACPI devices */
 block_device_record_t block_registry[BLOCK_REGISTRY_CAP=16];
+volume_record_t       volume_registry[VOLUME_REGISTRY_CAP=16];
 ```
 
 The `pci_device_record_t` carries: bus/device/function, class/subclass/prog_if,
-vendor_id/device_id, io_port_base, mmio_hint, irq_hint.
+vendor_id/device_id, io_port_base, mmio_hint, irq_pin, irq_hint, the `_HID` and
+flags of an ACPI device, six BARs, and the MSI and MSI-X capability offsets.
 
-The `block_device_record_t` carries: unit (0–255), sector_count, canonical_id
-(`block:<transport>:<addr>:<unit>`, 64 bytes), hash_id (16-char hex prefix of
-SHA-256 of canonical_id).
+The `block_device_record_t` carries the published `wasmos_block_descriptor_t`
+(canonical id, unit, sector count, partition and filesystem identity) and
+hash_id (16-char hex prefix of SHA-256 of the canonical id). The
+`volume_record_t` carries the published volume descriptor.
 
 Device-manager IPC opcodes:
 
@@ -508,15 +604,21 @@ Device-manager IPC opcodes:
 |--------------------------------|---------|-----------------------------------------|
 | `0x900`                        | retired | was DEVMGR_PUBLISH_DEVICE               |
 | `DEVMGR_PCI_SCAN_DONE`         | `0x901` | pci-bus signals scan complete           |
-| `DEVMGR_QUERY_MOUNT_REQ`       | `0x902` | Query mount path for block device       |
-| `DEVMGR_PUBLISH_BLOCK_DEVICE`  | `0x903` | Block device registered by ata driver   |
-| `DEVMGR_QUERY_BLOCK_MOUNT_REQ` | `0x904` | Query block device mount by unit        |
+| `DEVMGR_QUERY_MOUNT_REQ`       | `0x902` | Query one mount record by index         |
+| `DEVMGR_PUBLISH_BLOCK_DEVICE`  | `0x903` | Block device registered by its driver   |
+| `0x904`                        | retired | was DEVMGR_QUERY_BLOCK_MOUNT_REQ        |
 | `DEVMGR_ACPI_SCAN_DONE`        | `0x905` | acpi-bus signals scan complete          |
 | `DEVMGR_PUBLISH_DEVICE_DESC`   | `0x906` | PCI function descriptor from pci-bus    |
+| `DEVMGR_PUBLISH_VOLUME`        | `0x907` | Volume registered by volume-manager     |
+| `DEVMGR_UNPUBLISH_BLOCK_DEVICE` | `0x908` | Block device retired by its publisher  |
+| `DEVMGR_UNPUBLISH_VOLUME`      | `0x909` | Volume retired by its publisher         |
 | `DEVMGR_PUBLISH_ACPI_DEVICE_DESC` | `0x90A` | ACPI device descriptor from acpi-bus |
 | `DEVMGR_MOUNT_INFO`            | `0x980` | Mount info response                     |
-| `DEVMGR_QUERY_DONE`            | `0x981` | Query done response                     |
-| `DEVMGR_BLOCK_MOUNT_INFO`      | `0x982` | Block mount info response               |
+| `DEVMGR_QUERY_DONE`            | `0x981` | No record at the queried index          |
+| `DEVMGR_UNPUBLISH_RESP`        | `0x982` | Retirement answer                       |
+
+The device removal, subscription, and listing opcodes (`0x90B-0x90E`, `0x983`,
+`0x984`, `0x9FF`) are declared for [Device Lifecycle](43-device-lifecycle.md).
 
 Both bus services publish descriptors from transfer buffers they own, one slot
 per device (see [Device Manager and Bus Enumeration](16-device-manager-and-bus-enumeration.md)).
@@ -524,8 +626,9 @@ per device (see [Device Manager and Bus Enumeration](16-device-manager-and-bus-e
 #### `pci-bus` — PCI Config-Space Enumerator
 
 - **Kind:** WASM service
-- **Capabilities:** `pci.config`, `irq.route`, `mmio.map`
-- **Entry bindings:** (receives `proc_endpoint` as first arg)
+- **Capabilities:** `pci.config`, `irq.route`, `mmio.map`, `inventory.device`
+- **Registers:** `pci`
+- **Entry bindings:** `proc.endpoint`
 
 Performs a full PCI configuration space scan through the kernel's
 `pci_config_read` / `pci_config_write` host calls, which hold a lock across the
@@ -533,42 +636,44 @@ mechanism-1 address/data port pair (0x0CF8/0x0CFC) so no access interleaves
 with another, nor with the kernel's quiesce of a dead driver's function.
 
 Scan scope: 256 buses × 32 devices × 8 functions. For each valid device
-(vendor_id ≠ 0xFFFF), reads class/subclass/prog_if, vendor/device ID, BAR0
-(MMIO/I/O hint), and IRQ line. Publishes each function as a
+(vendor_id ≠ 0xFFFF), reads class/subclass/prog_if, vendor/device ID, all
+six BARs with their sizes, the interrupt pin and line, and the MSI and MSI-X
+capability offsets. Publishes each function as a
 `wasmos_pci_device_desc_t` (`DEVMGR_PUBLISH_DEVICE_DESC`) to the `devmgr.inv`
 endpoint.
 
 Sends `DEVMGR_PCI_SCAN_DONE` after the last record, then calls
-`PROC_IPC_NOTIFY_READY`.
+`PROC_IPC_NOTIFY_READY`, and stays resident to serve `pci`: MSI and MSI-X vectors,
+bus mastering, and the INTx fallback for drivers.
 
 #### `acpi-bus` — ACPI Namespace Device Publisher
 
 - **Kind:** WASM service
-- **Capabilities:** `mmio.map`
-- **Entry bindings:** (receives `proc_endpoint` as first arg)
+- **Capabilities:** `mmio.map`, `pci.config`, `acpi.opregion`, `inventory.device`
+- **Entry bindings:** `proc.endpoint`
 
-Walks `RSDP → RSDT/XSDT → FACP → DSDT` (noting the SPCR console), finds the
-`_HID` objects it recognises -- ISA/PNP devices on x86_64, the PL011 UART
-(`ARMH0011`) on aarch64 -- and publishes each with its `_CRS` register windows
-and interrupt as a `wasmos_acpi_device_desc_t`
-(`DEVMGR_PUBLISH_ACPI_DEVICE_DESC`), then `DEVMGR_ACPI_SCAN_DONE`. It stays
-resident afterwards, because it owns the descriptor buffer device-manager
-reads. Details: [Device Manager and Bus Enumeration](16-device-manager-and-bus-enumeration.md).
-
-Physical table pages are mapped through a 16-page (64 KB) aligned WASM memory
-window (`g_map_window`).
+Evaluates the ACPI namespace with uACPI and publishes each device whose `_HID` it
+recognizes -- ISA/PNP devices on x86_64, the PL011 UART (`ARMH0011`) on aarch64
+-- with its `_CRS` register windows and interrupt as a
+`wasmos_acpi_device_desc_t` (`DEVMGR_PUBLISH_ACPI_DEVICE_DESC`), then sends
+`DEVMGR_ACPI_SCAN_DONE`. It signals READY before the scan, so the scan is not on
+the boot path. It stays resident afterwards, because it owns the descriptor
+buffer device-manager reads. Details: [Device Manager and Bus
+Enumeration](16-device-manager-and-bus-enumeration.md).
 
 #### `fs-manager` — Virtual Filesystem Namespace Router
 
 - **Kind:** WASM service
+- **Capabilities:** `system.control`, `svc.control`, `sysfs.register`
 - **Registers:** `fs.vfs` service endpoint
 
-Routes virtual path requests to backend endpoints. Tracks registered backends:
+Routes virtual path requests to backend endpoints. It finds the backends through
+the class `fs.backend` and holds up to 16 (`FS_BACKEND_CAP`), of two kinds:
 
 | Backend kind          | Value | Description                            |
 |-----------------------|-------|----------------------------------------|
 | `FSMGR_BACKEND_BLOCK`  | 1     | Served from a block device (any volume) |
-| `FSMGR_BACKEND_PSEUDO` | 2     | Served from anything else (initfs today) |
+| `FSMGR_BACKEND_PSEUDO` | 2     | Served from anything else (initfs, tmpfs, sysfs) |
 
 A kind says what a backend sits on, not which filesystem it serves and not which
 volume it is: one `BLOCK` backend registers per mounted volume, and the
@@ -578,12 +683,20 @@ Fs-manager IPC opcodes:
 
 | Opcode                            | Value   | Meaning                       |
 |-----------------------------------|---------|-------------------------------|
-| `FSMGR_IPC_REGISTER_BACKEND_REQ`  | `0x420` | Register backend endpoint     |
+| `FSMGR_IPC_BACKEND_INFO_REQ`      | `0x420` | fs-manager asks a backend for its kind, type, mount, and device |
 | `FSMGR_IPC_CLONE_CWD_REQ`         | `0x421` | Clone current-directory state |
 | `FSMGR_IPC_QUERY_MOUNTS_REQ`      | `0x422` | List active mount points      |
-| `FSMGR_IPC_REGISTER_BACKEND_RESP` | `0x4A0` | Registration response         |
+| `FSMGR_IPC_UNMOUNT_REQ`           | `0x423` | Remove a mount by path        |
+| `FSMGR_IPC_MOUNT_REQ`             | `0x424` | Start a filesystem driver and mount it |
+| `FSMGR_IPC_MOUNT_WAIT_REQ`        | `0x425` | Answered once a mount exists at a path |
+| `FSMGR_IPC_LIST_OPEN_REQ`         | `0x426` | List open files               |
+| `FSMGR_IPC_BACKEND_INFO_RESP`     | `0x4A0` | Backend information           |
 | `FSMGR_IPC_CLONE_CWD_RESP`        | `0x4A1` | Clone response                |
 | `FSMGR_IPC_QUERY_MOUNTS_RESP`     | `0x4A2` | Mount list response           |
+| `FSMGR_IPC_UNMOUNT_RESP`          | `0x4A3` | Unmount response              |
+| `FSMGR_IPC_MOUNT_RESP`            | `0x4A4` | Mount response, `arg1` = driver pid |
+| `FSMGR_IPC_MOUNT_WAIT_RESP`       | `0x4A5` | The mount exists              |
+| `FSMGR_IPC_LIST_OPEN_RESP`        | `0x4A6` | Open file records             |
 
 #### `font-service` — TTF Font Renderer (Native Zig)
 
@@ -609,21 +722,34 @@ semantics. Pixel data never flows through IPC messages. See
 - **Kind:** WASM service
 - **Registers:** `vt` service endpoint
 
-Multiplexes keyboard input and text output across up to 4 TTY sessions. Supports
-raw and canonical input modes.
+Multiplexes keyboard input and text output across 4 fixed slots (`VT_FIXED_SLOTS`), slot 0
+being the graphical one, and any number of pseudo slots a terminal program opens.
+Supports raw and canonical input modes.
 
 VT IPC opcodes:
 
 | Opcode                   | Value   | Meaning                             |
 |--------------------------|---------|-------------------------------------|
-| `VT_IPC_WRITE_REQ`       | `0x700` | Write text to active TTY            |
-| `VT_IPC_READ_REQ`        | `0x701` | Read from active TTY                |
+| `VT_IPC_WRITE_REQ`       | `0x700` | Retired; output uses the console ring |
+| `VT_IPC_READ_REQ`        | `0x701` | Read the reader's slot              |
 | `VT_IPC_SET_ATTR_REQ`    | `0x702` | Set text attributes                 |
 | `VT_IPC_SWITCH_TTY`      | `0x703` | Switch active TTY                   |
 | `VT_IPC_GET_ACTIVE_TTY`  | `0x704` | Query active TTY index              |
 | `VT_IPC_REGISTER_WRITER` | `0x705` | Register output writer              |
 | `VT_IPC_SET_MODE_REQ`    | `0x706` | Set input mode (raw/canonical/echo) |
+| `VT_IPC_SERIAL_INPUT_REQ` | `0x707` | Received serial bytes              |
+| `VT_IPC_BIND_SERIAL_REQ` | `0x708` | Bind the serial console to a slot   |
+| `VT_PTY_OPEN_REQ`        | `0x709` | Open a pseudo slot                  |
+| `VT_PTY_ATTACH_REQ`      | `0x70A` | Lend a pseudo slot its grid buffer  |
+| `VT_PTY_FETCH_REQ`       | `0x70B` | Copy a pseudo slot's screen         |
+| `VT_PTY_INPUT_REQ`       | `0x70C` | Feed a pseudo slot input            |
+| `VT_PTY_CLOSE_REQ`       | `0x70D` | Close a pseudo slot                 |
 | `VT_IPC_RESP`            | `0x780` | Response                            |
+| `VT_IPC_INPUT_NOTIFY`    | `0x781` | Notify: input is available          |
+| `VT_IPC_KEY_FORWARD`     | `0x782` | Notify: key event for the compositor |
+| `VT_IPC_VIS_NOTIFY`      | `0x783` | Notify: slot 0 shown or hidden      |
+| `VT_IPC_KLOG_NOTIFY`     | `0x784` | Notify: console records are pending |
+| `VT_PTY_DIRTY`           | `0x785` | Notify: a pseudo slot's grid changed |
 | `VT_IPC_ERROR`           | `0x7FF` | Error                               |
 
 Input mode flags: `VT_INPUT_MODE_RAW=0`, `VT_INPUT_MODE_CANONICAL=1<<0`,
@@ -632,6 +758,7 @@ Input mode flags: `VT_INPUT_MODE_RAW=0`, `VT_INPUT_MODE_CANONICAL=1<<0`,
 #### `supervisor` — Service Supervisor
 
 - **Kind:** WASM service on the libsys event loop (`src/services/supervisor`)
+- **Capabilities:** `system.control`, `spawn.grant`, `sysfs.register`
 - **Registers:** `supervisor`
 - **Spawned by:** kernel init, from its boot module, right after the process manager
 - **Critical:** its own end is a kernel panic (see below)
@@ -815,7 +942,8 @@ them: `svc submit <spec>`, `svc list`, `svc status <unit>`, `svc kill <unit>`,
 `svc retract <unit>`, `svc stop <unit>`, `svc start <unit>`.
 
 **Access.** Submitting, killing, retracting, stopping, starting and declaring
-the boot set require the sender to hold `svc.control` (sysinit, device-manager, fs-manager, `svc`); listing is open.
+the boot set require the sender to hold `svc.control` (sysinit, device-manager,
+fs-manager, vt, cli, workbench, `svc`); listing is open.
 A submission that carries a capability descriptor also requires `spawn.grant`,
 because the grants reach the process manager as the supervisor's own watched
 spawn: the supervisor relays them only from a submitter the process manager
@@ -849,7 +977,8 @@ What each client of a supervised provider does when it restarts:
 | Provider | Client | On the provider's restart |
 |---|---|---|
 | `vt` | `cli@tty1` | exits `WASMOS_PEER_GONE`; restarted (`restart=always`) |
-| `keyboard`, `mouse` | vt, gfxcomp | rebind through name watches on `kbd` / `mouse` |
+| `keyboard` | vt | rebinds through a name watch on `kbd` |
+| `mouse` | gfxcomp | rebinds through a name watch on `mouse` |
 | `fontsvc` | gfxcomp | rebinds through a name watch on `font` |
 | `fontsvc` | libui apps | the next text call fails `WASMOS_PEER_GONE`; the window closes (`ui_context_t.peer_gone`) and the app exits |
 | `gfxcomp` | libui apps | the hangup on the event endpoint closes the window; the app exits `WASMOS_PEER_GONE` |
@@ -878,6 +1007,8 @@ exit with the compositor and are not started again.
 | `SUPERVISOR_IPC_RETRACT_REQ` | `0x1004` | Withdraw a unit and the units bound to it; nothing is restarted |
 | `SUPERVISOR_IPC_STOP_REQ` | `0x1005` | Stop a unit without a restart or a failure; its children are degraded |
 | `SUPERVISOR_IPC_START_REQ` | `0x1006` | Start a stopped, failed or degraded unit and its degraded children |
+| `SUPERVISOR_IPC_RESP` | `0x1080` | Success response |
+| `SUPERVISOR_IPC_ERROR` | `0x10FF` | Refused: `arg0` = packed `WASMOS_ERR_SUPERVISOR_*` code |
 
 Not built: a one-step operator restart (stop, then start); retraction of a submitter's units
 when it dies; liveness for the boot services; a guard against reboot loops under
@@ -899,7 +1030,7 @@ service <unit> <path> [restart=...] [class=...] [tty=<slot>] [-- args]
 finds the supervisor by name watch, and continues once the unit is accepted --
 not once it is up -- so no line waits for a service. `spawn` starts a process
 without supervising it (gfx_smoke, calculator, chardevc), `exec` runs one to its end
-(`mkdir -p /var/log`), and `wait-svc <name>` waits, bounded, for a name to be
+(`mkdir -p /var/log /tmp`), and `wait-svc <name>` waits, bounded, for a name to be
 registered. At the end of the script sysinit sends
 `SUPERVISOR_IPC_BOOT_SUBMITTED_REQ` and stays parked on its event loop.
 
@@ -942,9 +1073,26 @@ Converts and mixes every client stream into one device stream on the first
 - **Kind:** WASM service
 - **Entry bindings:** `proc.endpoint`
 
-Interactive shell over `proc` and `fs.vfs`. Commands: `help`, `ps`, `kmaps`,
-`ls`, `cat`, `cd`, `mount`, `script`, `source`, `spawn`, `export`, `set`,
-`echo`, `tty`, `halt`, `reboot`.
+Interactive shell over `proc` and `fs.vfs`. Built-in commands: `help`,
+`kmaps`, `ls`, `cd`, `pwd`, `script`, `source`, `spawn`, `export`, `set`, `echo`,
+`tty`, `exit`, `halt`, `reboot`. Anything else, `ps`, `cat` and `mount` included,
+is a program found through `PATH`
+([CLI and User Space](23-cli-and-user-space.md)).
+
+#### Other Services
+
+These have documents of their own or are described in their source.
+
+| Service | Role | Capabilities | Registers |
+|---|---|---|---|
+| `volume-manager` (Zig) | publishes every filesystem found on a block device as a volume ([Volume Manager](37-volume-manager.md)) | `ipc.basic`, `svc.class`, `inventory.storage` | `volume`, class `volume` |
+| `net-stack` (native) | lwIP network stack ([Networking](22-networking-virtio-net-and-stack.md)) | `ipc.basic` | `net.stack` |
+| `midi` (Zig) | synthesizes MIDI files into an audio stream ([Audio](39-audio.md)) | `ipc.basic`, `svc.class` | class `midi` |
+| `keyring` | loads the trusted package-signing keys ([Capability and Policy](10-capability-and-policy.md)) | `ipc.basic`, `keyring.register` | `keyring` |
+| `appreg` | registry of installed applications ([CLI and User Space](23-cli-and-user-space.md)) | `ipc.basic`, `svc.class` | `appreg`, class `apps` |
+| `workbench` (kind `app`) | desktop shell ([Graphics](20-graphics-framebuffer-and-compositor.md)) | see its `linker.metadata` | `workbench` |
+| `filechooser` (kind `app`) | system file chooser ([Graphics](20-graphics-framebuffer-and-compositor.md)) | see its `linker.metadata` | `filechooser` |
+| `script-broker` | subsystem broker for `#!` scripts | `subsystem.register` | nothing |
 
 ---
 
@@ -955,22 +1103,22 @@ parser is in `src/services/device_manager/device_manager_rules.c`.
 
 #### Rule File Locations
 
-| Path                                      | When loaded                               | Protected                    |
+| Path                                      | When loaded                               | Effect                       |
 |-------------------------------------------|-------------------------------------------|------------------------------|
-| `/init/devmgr/rules/default.rules`        | Bootstrap; loaded from initfs             | Always; cannot be overridden |
-| `/boot/system/devmgr/rules/default.rules` | After `boot_mount_ready`; loaded from FAT | Runtime override             |
+| `/init/devmgr/rules/default.rules`        | Bootstrap; loaded from initfs             | In force until the next load |
+| `/boot/system/devmgr/rules/default.rules` | After `boot_mount_ready`; loaded from FAT | Replaces every rule table    |
 
 Both files use the filename `DEVMGR_RULE_FILE = "default.rules"`.
-Rule text buffer cap: `DEVMGR_RULE_TEXT_CAP = 4096` bytes per file.
+Rule text buffer cap: `DEVMGR_RULE_TEXT_CAP = 16384` bytes per file.
 
 #### Rule Families and Capacity
 
 | Family                | Constant                    | Capacity | Triggered by         |
 |-----------------------|-----------------------------|----------|----------------------|
 | `boot` / always-spawn | `ALWAYS_SPAWN_RULE_CAP = 8` | 8 rules  | `SUBSYSTEM=="boot"`  |
-| `block`               | `BLOCK_FS_RULE_CAP = 8`     | 8 rules  | `SUBSYSTEM=="block"` |
-| PCI match             | `PCI_MATCH_RULE_CAP = 8`    | 8 rules  | `SUBSYSTEM=="pci"`   |
-| ACPI match            | `ACPI_MATCH_RULE_CAP = 8`   | 8 rules  | `SUBSYSTEM=="acpi"`  |
+| `block`               | `BLOCK_FS_RULE_CAP = 8`     | 8 rules  | `SUBSYSTEM=="block"`, `"partition"`, `"volume"` |
+| PCI match             | `PCI_MATCH_RULE_CAP = 32`   | 32 rules | `SUBSYSTEM=="pci"`   |
+| ACPI match            | `ACPI_MATCH_RULE_CAP = 32`  | 32 rules | `SUBSYSTEM=="acpi"`  |
 
 #### Rule Syntax
 
@@ -986,7 +1134,7 @@ Recognized keys:
 
 | Key              | Applies to | Meaning                                |
 |------------------|------------|----------------------------------------|
-| `SUBSYSTEM`      | All        | `"boot"`, `"pci"`, `"block"`, `"acpi"` |
+| `SUBSYSTEM`      | All        | `"boot"`, `"pci"`, `"acpi"`, `"block"`, `"partition"`, `"volume"` |
 | `ATTR{class}`    | pci, acpi  | Class code (hex)                       |
 | `ATTR{subclass}` | pci, acpi  | Subclass code (hex)                    |
 | `ATTR{prog_if}`  | pci        | Programming interface (hex)            |
@@ -995,52 +1143,76 @@ Recognized keys:
 | `ATTR{bus}`      | pci        | Bus number (hex)                       |
 | `ATTR{slot}`     | pci        | Slot number (hex)                      |
 | `ATTR{function}` | pci        | Function number (hex)                  |
-| `ATTR{unit}`     | block      | Unit number (decimal) or `"any"`       |
-| `ENV{MOUNT}`     | block      | Mount alias for filesystem rule        |
-| `ENV{RESTART}`   | acpi       | `never`, `on-failure` or `always`: hand the driver to the supervisor |
+| `ATTR{hid}`      | acpi       | `_HID` of the device                   |
+| `ATTR{io}`       | acpi       | I/O port base (hex)                    |
+| `ATTR{console}`  | acpi       | `1`: the device the SPCR table names as console |
+| `ATTR{unit}`     | block, partition | Unit number (decimal) or `"any"` |
+| `DRIVER`         | block, partition | Backend: `ata` or `virtio-blk`   |
+| `ATTR{scheme}`   | block, partition | Partition table scheme           |
+| `ATTR{type}`, `ATTR{partuuid}`, `ATTR{partlabel}`, `ATTR{name}` | partition | Partition identity ([Partition Manager](36-partition-manager-and-block-identity.md)) |
+| `ATTR{fstype}`, `ATTR{label}`, `ATTR{uuid}`, `ATTR{boot}` | volume | Volume identity ([Volume Manager](37-volume-manager.md)) |
+| `ENV{MOUNT}`     | boot, block, partition, volume | Mount path; required with `ENV{FSTYPE}` |
+| `ENV{FSTYPE}`    | boot, block, partition, volume | Filesystem to mount through fs-manager, instead of `RUN+=` |
+| `ENV{RESTART}`   | pci, acpi  | `never`, `on-failure` or `always`: hand the driver to the supervisor |
 | `RUN+=`          | All        | Driver/service path to spawn           |
 
 Wildcards: `ATTR{class}` etc. that are absent default to `MATCH_ANY_U8=0xFF`
-or `MATCH_ANY_U16=0xFFFF`. Unknown or malformed lines are skipped silently.
+or `MATCH_ANY_U16=0xFFFF`. Unknown or malformed lines are skipped, as are
+lines that name both `RUN+=` and `ENV{FSTYPE}` or neither.
 
 An ACPI or PCI rule with `ENV{RESTART}` is not spawned by device-manager: it
 is submitted to the supervisor as the unit `<template>@acpi:<io base>`
 (`rtc@acpi:0070`) or `<template>@pci:<bus>:<device>.<function>`
-(`virtio_rng@pci:00:04.0`), with the rule's arguments and the grants a direct
+(`virtio_rng@pci:00:04.0`; a device with a memory window and no I/O port is named
+by that window's base), with the rule's arguments and the grants a direct
 spawn would carry -- for a PCI driver including its function, which the kernel
 quiesces whenever the driver ends -- and the supervisor's reply retires the
 rule. Any other value rejects the line rather than running the driver
-unsupervised. The shipped rules set `on-failure` for rtc, keyboard, mouse and
-virtio-rng, whose clients hold no session a restart loses, and for virtio-blk
-and ata, whose clients follow a restart and hold a transfer across it. While
+unsupervised. The shipped rules set `on-failure` for rtc, keyboard, mouse,
+virtio-input, virtio-rng, virtio-gpu, virtio-snd and ac97, and for virtio-net,
+virtio-blk and ata, whose clients follow a restart. While
 device-manager follows the supervisor, a rule with the key waits for the
 supervisor's name to bind; that matters for the bootstrap rules, which fire
 before it has. A rule without the key spawns directly, as does one whose
 submission cannot be sent, or every such rule when device-manager could not
-start following the supervisor; a PCI driver spawned directly by path is not
-quiesced at its end, because the packed path form cannot name its function.
+start following the supervisor. A direct spawn of a PCI driver is a watched spawn
+whose descriptor names the function too, so it is quiesced at its end.
 
 #### Shipped Rule Files
 
+The x86_64 files are shown, without comments. The sources are
+`scripts/initfs/devmgr/rules/default.<arch>.rules` and
+`scripts/system/devmgr/rules/default.<arch>.rules`.
+
 **`/init/devmgr/rules/default.rules`** (bootstrap rules):
 ```
+SUBSYSTEM=="boot", RUN+="system/services/net_stack.wap"
+SUBSYSTEM=="boot", RUN+="system/drivers/chardev_server.wap"
+SUBSYSTEM=="boot", RUN+="system/drivers/partition_manager.wap"
+SUBSYSTEM=="boot", RUN+="system/services/volume_manager.wap"
 SUBSYSTEM=="pci", ATTR{class}=="0x01", ATTR{subclass}=="0x01", ENV{RESTART}="on-failure", RUN+="system/drivers/ata.wap"
-SUBSYSTEM=="block", ATTR{unit}=="0", ENV{MOUNT}="/boot", RUN+="system/drivers/fs_fat.wap"
+SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", RUN+="system/drivers/fs_fat.wap"
 ```
 
-**`/boot/system/devmgr/rules/default.rules`** (boot-FAT override rules):
+**`/boot/system/devmgr/rules/default.rules`** (boot-volume rules, excerpt):
 ```
-SUBSYSTEM=="block", ATTR{unit}=="1", ENV{MOUNT}="/user", RUN+="system/drivers/fs_fat.wap"
+SUBSYSTEM=="volume", ATTR{uuid}=="49d6938d", ENV{MOUNT}="/user", ENV{FSTYPE}="fat"
 SUBSYSTEM=="pci", ATTR{class}=="0x03", ATTR{subclass}=="0x00", ATTR{prog_if}=="0x00", RUN+="system/drivers/fbpci.wap"
-SUBSYSTEM=="acpi", ATTR{class}=="0x07", ATTR{subclass}=="0x00", RUN+="system/drivers/uart16550.wap"
-SUBSYSTEM=="acpi", ATTR{class}=="0x09", ATTR{subclass}=="0x00", RUN+="system/drivers/keyboard.wap"
-SUBSYSTEM=="acpi", ATTR{class}=="0x09", ATTR{subclass}=="0x02", RUN+="system/drivers/mouse.wap"
-SUBSYSTEM=="acpi", ATTR{class}=="0x08", ATTR{subclass}=="0x03", RUN+="system/drivers/rtc.wap"
+SUBSYSTEM=="acpi", ATTR{class}=="0x07", ATTR{subclass}=="0x00", ATTR{io}=="0x3F8", RUN+="system/drivers/uart16550.wap"
+SUBSYSTEM=="acpi", ATTR{class}=="0x07", ATTR{subclass}=="0x00", ATTR{console}=="1", RUN+="system/drivers/uart16550.wap"
+SUBSYSTEM=="acpi", ATTR{class}=="0x09", ATTR{subclass}=="0x00", ENV{RESTART}="on-failure", RUN+="system/drivers/keyboard.wap"
+SUBSYSTEM=="pci", ATTR{class}=="0x02", ATTR{subclass}=="0x00", ATTR{vendor}=="0x1AF4", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_net.wap"
 SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1003", RUN+="system/drivers/virtio_serial.wap"
-SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1043", RUN+="system/drivers/virtio_serial.wap"
-SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1005", RUN+="system/drivers/virtio_rng.wap"
-SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1044", RUN+="system/drivers/virtio_rng.wap"
+SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1005", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_rng.wap"
+SUBSYSTEM=="boot", ENV{MOUNT}="/home/user", ENV{FSTYPE}="tmpfs"
 ```
+
+The boot-volume file also carries the wfs volumes, `mouse`, `rtc`, `virtio_blk`,
+`virtio_snd`, `ac97`, `virtio_gpu`, and `framebuf`. The build appends the
+configured aarch64 RTC rule and the sysfs mount of `/sys`
+(`scripts/system/BUILD.py`). On aarch64 the bootstrap file starts `virtio_blk`
+instead of `ata`, and the boot-volume file starts `pl011`, `fbramfb`, and
+`virtio_input` instead of the PC devices.
 
 ---
 
@@ -1055,15 +1227,17 @@ kernel init
        ├─ fs-init               critical; the initfs listing
        └─ device-manager        critical
             ├─ pci-bus, acpi-bus     publish device records -> devmgr.inv
-            ├─ initfs rules          ata, fs-fat mount=/boot, net-stack, ...
+            ├─ initfs rules          ata or virtio_blk, partition-manager,
+            │                        volume-manager, fs-fat mount=/boot, net-stack, chardev
             └─ /boot rules           drivers spawned directly, or (ENV{RESTART})
                                      submitted to the supervisor as units
 
 kernel init (once fs-manager answers FSMGR_IPC_MOUNT_WAIT_REQ for /boot)
   └─ sysinit                    from /boot
        └─ /boot/system/sysinit.rc
-            ├─ service vt, logger, fontsvc, gfxcomp, workbench, cli@tty1  -> supervisor
-            ├─ spawn chardevc, gfx_smoke, calculator; exec mkdir -p /var/log
+            ├─ service vt, keyring, logger, audio, midi, fontsvc, gfxcomp, appreg,
+            │          workbench, filechooser, cli@tty1  -> supervisor
+            ├─ spawn chardevc, gfx_smoke, calculator; exec mkdir, ln
             └─ SUPERVISOR_IPC_BOOT_SUBMITTED_REQ  -> "[supervisor] boot complete"
 ```
 
@@ -1090,18 +1264,49 @@ every service's; it is not a milestone anyone waits on.
 
 ### Named Service Endpoint Registry
 
+A provider registers a name, which has one holder, or an instance of a class,
+which may have many.
+
 | Name            | Registered by    | Purpose                                    |
 |-----------------|------------------|--------------------------------------------|
-| `block`         | `ata`            | ATA block device                           |
+| `ata`           | `ata`            | ATA block device                           |
+| `partition`     | `partition-manager` | Partition table service                 |
+| `volume`        | `volume-manager` | Volume service                             |
+| `pci`           | `pci-bus`        | Interrupt vectors and bus mastering        |
 | `devmgr.inv`    | `device-manager` | Device inventory endpoint for bus services |
 | `devmgr.query`  | `device-manager` | Mount/block query endpoint for drivers     |
 | `fs.vfs`        | `fs-manager`     | Unified virtual filesystem namespace       |
-| `initfs.rules`  | `fs-init`        | Initfs listing (pre-FAT)                   |
+| `initfs.rules`  | `fs-init`        | Initfs filesystem                          |
+| `virtio.net`    | `virtio-net`     | Network interface driver                   |
+| `net.stack`     | `net-stack`      | Sockets, interfaces, name resolution       |
 | `virtio-rng`    | `virtio-rng`     | VirtIO hardware entropy provider           |
+| `chardev`       | `chardev-server` | One-byte loopback device                   |
+| `kbd`, `mouse`  | PS/2 or virtio-input driver | Input events                    |
+| `sin`           | `uart16550` or `pl011` | Console serial port                  |
+| `rtc`           | the RTC driver   | Real-time clock                            |
+| `fb`            | the framebuffer driver | Text framebuffer                     |
+| `display`       | `virtio_gpu`     | Display presenter                          |
 | `font`          | `font-service`   | Font rasterization                         |
 | `gfx`           | `gfx-compositor` | Graphics compositor                        |
 | `vt`            | `vt`             | Virtual terminal multiplexer               |
-| `supervisor`    | `supervisor`     | Unit submission, list and kill             |
+| `supervisor`    | `supervisor`     | Unit submission, listing, and control      |
+| `keyring`       | `keyring`        | Trusted package-signing keys               |
+| `appreg`        | `appreg`         | Installed applications                     |
+| `workbench`     | `workbench`      | Application catalog and launch             |
+| `filechooser`   | `filechooser`    | File chooser dialog                        |
+
+| Class        | Providers                                       |
+|--------------|-------------------------------------------------|
+| `block`      | `ata`, `virtio-blk`, `partition-manager`        |
+| `volume`     | `volume-manager`                                |
+| `fs.backend` | `fs-fat`, `fs-wfs`, `fs-init`, `fs-tmpfs`, `fs-sysfs` |
+| `net.ifc`    | `virtio-net`                                    |
+| `hrng`       | `virtio-rng`                                    |
+| `pcm`        | `virtio_snd`, `ac97`                            |
+| `audio`      | `audio`                                         |
+| `midi`       | `midi`                                          |
+| `apps`       | `appreg`                                        |
+| `sysfs`      | `fs-sysfs`                                      |
 
 ---
 
@@ -1118,17 +1323,16 @@ rule-engine and in-memory device registry. The planned direction (from
   driver as a unit (see "Rule Syntax", `ENV{RESTART}`). Clients rebind by name
   on hangup; endpoint identity is not preserved across a restart (see the
   supervisor). A DMA-capable PCI driver is supervised with its function in
-  its grants, which the kernel quiesces at the driver's end; virtio-rng,
-  virtio-blk and ata are. virtio-net stays device-manager-spawned until
-  net-stack keeps its sockets across a restart.
-- **Dynamic mount policy.** Mount assignments as rule outcomes, not
+  its grants, which the kernel quiesces at the driver's end; every shipped
+  PCI driver rule except those of the framebuffer drivers and virtio-serial names
+  a restart policy.
+- **Dynamic mount policy.** Mount assignments are rule outcomes, not
   compile-time constants. `fs-manager` remains the namespace router.
 - **Unified block-device identity.** All transports normalize to
   `block:<parent-address>:<unit>` canonical IDs.
 
-What is **not yet implemented**: supervision of the storage and network DMA
-drivers, liveness probes for drivers, retraction of a unit on device
-removal (hotplug), IRQ bind/unbind delegation to driver endpoints.
+What is **not yet implemented**: liveness probes for drivers, retraction of a unit
+on device removal ([Device Lifecycle](43-device-lifecycle.md)), IRQ bind/unbind delegation to driver endpoints.
 
 DMA-specific design details are tracked in `docs/architecture/12-dma-transfers.md`.
 
@@ -1179,14 +1383,14 @@ membership already excludes the kinds that hold nothing.
 
 Opt-in follows from the ordering. Notifying participants one at a time means each
 costs its deadline, so a participant with nothing to persist would spend one
-saying so. Of the registered services exactly one (`virtio_blk`) runs on the
+saying so. Of the registered services only some run on the
 shared async runner that could answer for free, so notifying all of them would
-add roughly a minute to every halt. A service declares the flag when something it
+cost a deadline for each of the others at every halt. A service declares the flag when something it
 holds must reach a device before power is cut. That is `fs-wfs` and `fs-fat`
 today.
 
 **The sequence is bounded and best-effort.** Each participant has a deadline
-(`WASMOS_PM_SHUTDOWN_DEADLINE_MS`); one that does not answer is passed over and
+(`WASMOS_PM_SHUTDOWN_DEADLINE_MS`, 8 s); one that does not answer is passed over and
 the machine still halts. This is safe because of the flag it exists to set: an
 unflushed WFS volume mounts read-only on the next boot rather than serving
 inconsistent metadata, so a missed shutdown costs writability, never integrity.
@@ -1205,7 +1409,7 @@ console, kernel output reaches the console UART only when the vt drains its cons
 and the sequence's last lines (a participant's result, `[pm] shutdown: complete`)
 are written just before the power-off. After the last participant the PM keeps
 stepping until `console_ring_drained()` reports the ring empty, bounded by
-`WASMOS_PM_SHUTDOWN_DRAIN_MS`, so a vt that has stopped delays the halt but never
+`WASMOS_PM_SHUTDOWN_DRAIN_MS` (1 s), so a vt that has stopped delays the halt but never
 prevents it. The halting process's own fallback power-off does not wait: it runs
 only when the sequence has already stalled.
 

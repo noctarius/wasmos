@@ -1,6 +1,6 @@
 ## Dynamic Libraries: Loadable `dylink.0` Modules
 
-> **Documentation status: Partially implemented.** Implementation Order
+> **Documentation status: Mixed reference and proposal.** Implementation Order
 > steps 2 to 6 are in place for WARP, JIT and AOT, on x86_64 and aarch64:
 > the loader core, the library package kind, the process manager's NEEDED
 > search, and link sets with a shared table and cross-instance calls. Step 7 has
@@ -9,8 +9,9 @@
 > unless they opt in, and Explorer does under WARP. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
 > WARP. Step 9 has `libcbor.wlp` and `libvg.wlp` with bindings in every
-> language. Not implemented: `pkg install` of a library into `/user/lib`, and
-> `libtls.wlp`.
+> language. Proposals: `pkg install` of a library into `/user/lib` and the app
+> registry's `library` kind (Naming and Search), a per-library shadow-stack size
+> and library assets (Library Packages), and `libtls.wlp`.
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
 container, the runtimes, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
@@ -92,13 +93,16 @@ A library package:
 - carries the wasm module, per-architecture AOT entries tagged with the
   host-call ABI, and the package signature, under the same rules as any
   package;
-- may carry assets and resources, which the library reads through the same
-  asset interface an application uses;
 - has no entry point, declares no capabilities and no regions, is not
   `NATIVE`, and sets none of `WANTS_TTY`, `WANTS_GUI` and `STORAGE_BOOTSTRAP` --
   the parser refuses a library package that does;
-- may name a shadow-stack size in its manifest (Memory Layout); the default is
-  64 KiB.
+- gets a 64 KiB shadow stack when it imports `__stack_pointer`
+  (`kLibraryStackBytes`, `src/kernel/warp_driver.cpp`; Memory Layout).
+
+Not implemented: a shadow-stack size named in the library's manifest (the loader
+uses the fixed size), and a library reading its own assets. `PROC_IPC_APP_ASSET`
+names a process and answers from that process's package, so it does not address a
+library's.
 
 The packer refuses an unknown `kind` instead of treating it as an
 application, and `kind = "library"` produces a `.wlp`.
@@ -115,7 +119,7 @@ The loader searches, in order:
 
 1. `/boot/system/lib`, the boot volume's `system/lib` (staged from
    `esp/system/lib`);
-2. `/user/lib`, where `pkg install` puts a library package;
+2. `/user/lib`, the user volume's library directory;
 3. the directory of the package that requested the library (for the main
    module, the directory it was spawned from).
 
@@ -127,11 +131,12 @@ directory moves the search on; an entry that is there but cannot be read as a
 package fails the spawn. A boot module loads no library: its NEEDED names are
 searched for nowhere, and a dynamically linked boot module is refused.
 
-`pkg install` installs a `.wlp` the way it installs an application, with the
-same trust check and the same `apps.install` entitlement, into `/user/lib`
-instead of `/user/apps`; `pkg remove` removes it. The app registry lists an
-installed library with the `library` kind and never offers it as something to
-launch or to open a file with.
+**Proposed, not implemented:** `pkg install` installs a `.wlp` the way it installs
+an application, with the same trust check and the same `apps.install`
+entitlement, into `/user/lib` instead of `/user/apps`; `pkg remove` removes it.
+The app registry lists an installed library with the `library` kind and never
+offers it as something to launch or to open a file with. `pkg` and `appreg` handle
+only `/user/apps`; a library reaches `/user/lib` by being copied there.
 
 ### The Link-Set Profile
 
@@ -328,13 +333,14 @@ empty is a link set of the main module alone.
 `dlopen` does not involve the process manager. The program reads the library
 file itself into a transfer buffer it owns and passes the buffer to the
 `dl_load` host call with a request record (`wasmos_dl_load_t`, 168 bytes:
-version, soname, the offered data block, and the answer). The kernel copies the
+version, soname, the offered data block, and the answer; ten 32-bit words, then
+`soname` and `needed` of `WASMOS_DL_SONAME_MAX`, 64, bytes each). The kernel copies the
 package, validates it, and answers what is still missing, one item per call:
 
 - `WASMOS_DL_NEED_LIBRARY`, naming the first NEEDED soname the link set has not
   loaded. libc's `dlopen` loads that library first, by the same steps, then
   calls again. A NEEDED cycle among libraries being loaded fails with
-  `DL_NEEDED_CYCLE`: a library is linked only once everything it needs is
+  `WASMOS_ERR_DL_NEEDED_CYCLE`: a library is linked only once everything it needs is
   loaded, so a cycle loads at spawn only.
 - `WASMOS_DL_NEED_MEMORY`, with the size and alignment of the library's data
   block (its data and shadow stack). libc takes the block from `calloc`, zeroed,
@@ -418,6 +424,9 @@ layout, when the link set binds a host-call name to another member's
 definition (interposition), or when a weak function import stays
 unresolved; it logs which binary each member runs.
 
+A link set holds at most 32 libraries besides the main module
+(`WARP_R3_MEMBER_MAX`).
+
 The kernel gives a link set one ring-3 address space holding every
 instance's code and linear-memory window; a commit in one window is visible
 in all of them. The per-process bookkeeping of the WARP integration (bound
@@ -440,9 +449,10 @@ start functions run in ring 0 through the kernel aliases.
 
 ### wasm3
 
-wasm3 does not load link sets. Its loader refuses a main module whose
-`dylink.0` section names NEEDED libraries, and any module that imports a memory
-or a table, with the `DL` error for an unsupported runtime. The core
+wasm3 does not load link sets. On a wasm3 kernel `wasmos_app_check_imports`
+refuses any module that carries a `dylink.0` section, whether or not it names
+NEEDED libraries, and any module that imports a memory or a table, with
+`WASMOS_ERR_DL_RUNTIME`. The core
 batteries of the compatibility tier contain no package that uses libraries.
 
 ### Trust and Capabilities
@@ -454,12 +464,24 @@ library's package is trusted.
 
 ### Errors
 
-Failures are packed codes in a `DL` domain of `abi/errors.yaml`: library not
-found, malformed `dylink.0`, profile violation (unsupported feature),
-unresolved symbol, signature mismatch, layout (the libraries do not fit),
-not a library package, and unsupported runtime; for `dlopen`, a caller
-without a link set, an unknown handle, a malformed request, and a NEEDED
-cycle.
+Failures are packed codes in the `dl` domain (id 40) of `abi/errors.yaml`,
+`WASMOS_ERR_DL_<name>` in C:
+
+| Name           | Failure                                                      |
+|----------------|--------------------------------------------------------------|
+| `NOT_FOUND`    | a NEEDED library is in none of the search directories        |
+| `BAD_FORMAT`   | a module or its `dylink.0` section does not parse            |
+| `UNSUPPORTED`  | profile violation: a feature the loader does not implement   |
+| `UNRESOLVED`   | no module defines a non-weak import, or `dl_sym` finds no such export |
+| `SIGNATURE`    | a function import binds to a definition of another signature |
+| `LAYOUT`       | the libraries' data, shadow stacks or table entries do not fit |
+| `NOT_LIBRARY`  | the package is not a library package                         |
+| `RUNTIME`      | the runtime does not load link sets (wasm3)                  |
+| `INSTANTIATE`  | the runtime could not compile or instantiate a member        |
+| `NOT_LINK_SET` | `dl_load` or `dl_sym` from a program that is not a link set  |
+| `BAD_HANDLE`   | `dl_sym` names a handle the link set does not have           |
+| `BAD_REQUEST`  | the `dl_load` request record is malformed                    |
+| `NEEDED_CYCLE` | `dlopen` of a library whose NEEDED list leads back to itself |
 
 ### ABI
 
@@ -495,10 +517,13 @@ both. A library with no initialised data has no start function.
 
 ### Open Questions
 
-- Whether WARP's existing native-callable wrappers can serve as the
-  instance-switching thunk, which decides the size of the backend changes.
-- How the linear-memory slot pool (48 slots of 2 GiB system-wide) serves one
-  window per module of every link set.
+None. The two questions the design started with are settled:
+
+- Instance switching on a direct call goes through a cross-instance call stub the
+  kernel writes per bound import (`arch_warp_r3_write_call_stub`, 128 bytes per
+  stub).
+- Each member of a link set holds a linear-memory slot of its own. The pool has
+  65024 slots of 2 GiB (`src/kernel/include/arch/<arch>/vm_layout.h`).
 
 ### Implementation Order
 

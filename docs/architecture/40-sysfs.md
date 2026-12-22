@@ -7,7 +7,8 @@
 > the supervisor's `units/` and the process manager's `services/`, `class/`
 > and `proc/` (Implementation Order, steps 1-5) are implemented, as are owner
 > streams, the opener fs-manager names and vt's `tty` (step 6, but for
-> writable leaves). Writable leaves and hotplug (step 7) are proposed.
+> writable leaves). Of hotplug (step 7), block devices and volumes follow their
+> records; removal of PCI and ACPI devices and writable leaves are proposed.
 > The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
@@ -168,6 +169,9 @@ directories, with each sysfs that appears.
 
 ### Node Kinds
 
+The values are `SYSFS_NODE_DIR` 1, `SYSFS_NODE_LEAF` 2, `SYSFS_NODE_LINK` 3,
+`SYSFS_NODE_LISTED_DIR` 4 and `SYSFS_NODE_STREAM` 5.
+
 | Kind | Children | Read | Registered with |
 |------|----------|------|-----------------|
 | `DIR` | registered | READDIR from the tree | name |
@@ -193,8 +197,8 @@ directories, with each sysfs that appears.
   which answers a token and a kind for the child; from there on the child is
   read like a registered node.
 - **`STREAM`.** No snapshot and no size: STAT reports size 0 and the
-  character-device type (`S_IFCHR`; mode `0666` for `null`, `0444` for the
-  rest), SEEK succeeds and moves nothing, and each READ or WRITE is served as
+  character-device type (`S_IFCHR`; mode `0666` for `null` and an owner's
+  stream such as `tty`, `0444` for `zero` and `urandom`), SEEK succeeds and moves nothing, and each READ or WRITE is served as
   it arrives. `null`, `zero` and `urandom` are streams sysfs serves itself:
   `null` reads as end of file and accepts and discards every write, `zero`
   fills every read, and `urandom` fills every read from the `hrng` class
@@ -323,7 +327,8 @@ A render has a deadline of 5 s. An owner that does not answer in time fails the 
 with an owner-timeout code; an owner whose endpoint hangs up fails it at once.
 Neither is retried.
 
-Snapshots are bounded in total, renders still in flight counted with them. An
+Snapshots are bounded in total (64, `SNAPSHOT_LIMIT`, each in a 4096-byte
+buffer that also holds the request), renders still in flight counted with them. An
 OPEN that would exceed the bound is refused with `WASMOS_ERR_FS_BUSY`, which is
 retryable, rather than growing sysfs's memory with the number of open
 descriptors. A request waiting on an owner holds its buffer until the answer
@@ -374,8 +379,10 @@ appears on either side.
   idempotent: a name the same owner already holds at the same place is
   accepted, so an ADD that arrives while an owner is mid-update does no harm.
 - **Hotplug.** device-manager registers a device when its record is published
-  and unregisters it when the record is retired or removed; the record's
-  generation in the token turns a render for the old device into "node gone"
+  and unregisters a block device or a volume when its record is retired; the
+  record's generation in the token turns a render for the old device into "node
+  gone". Proposed: the same for PCI and ACPI devices. Their records are never
+  removed (`DEVMGR_UNPUBLISH_DEVICE_DESC` is refused, #717), so their nodes stay
   ([Device Lifecycle](43-device-lifecycle.md), "sysfs").
 
 ---
@@ -509,6 +516,48 @@ dangles until the rule has run.
   descriptor, the request record, the stream request record and fs-manager's
   OPEN opener record are hand-written in `wasmos_driver_abi.h`, as the block descriptors
   are; the node kinds and entry flags are generated constants.
+
+  | Opcode                    | Value  | Direction      |
+  |---------------------------|--------|----------------|
+  | `SYSFS_REGISTER_REQ`      | 0x1900 | owner to sysfs |
+  | `SYSFS_UNREGISTER_REQ`    | 0x1901 | owner to sysfs |
+  | `SYSFS_RENDER_REQ`        | 0x1902 | sysfs to owner |
+  | `SYSFS_LIST_REQ`          | 0x1903 | sysfs to owner |
+  | `SYSFS_LOOKUP_REQ`        | 0x1904 | sysfs to owner |
+  | `SYSFS_WRITE_REQ`         | 0x1905 | reserved       |
+  | `SYSFS_STREAM_OPEN_REQ`   | 0x1906 | sysfs to owner |
+  | `SYSFS_STREAM_READ_REQ`   | 0x1907 | sysfs to owner |
+  | `SYSFS_STREAM_WRITE_REQ`  | 0x1908 | sysfs to owner |
+  | `SYSFS_STREAM_CLOSE_REQ`  | 0x1909 | sysfs to owner |
+  | `SYSFS_IPC_RESP`          | 0x1980 | answer         |
+  | `SYSFS_IPC_ERROR`         | 0x19FF | answer         |
+
+  The two request records, version 1:
+
+  ```c
+  typedef struct {
+      uint32_t version;    /* the record's version                       */
+      uint32_t cursor;     /* LIST: the first child to name              */
+      uint64_t token;
+      uint32_t out_offset; /* where the answer goes in this buffer       */
+      uint32_t out_cap;
+      uint16_t name_len;   /* LOOKUP: bytes of name after the record     */
+      uint16_t reserved0;
+      uint32_t reserved1;
+  } wasmos_sysfs_request_t;         /* 32 bytes */
+
+  typedef struct {
+      uint32_t version;
+      uint32_t stream;         /* sysfs's id for the open descriptor     */
+      uint64_t token;
+      uint32_t opener_context; /* OPEN; 0 when not attested              */
+      uint32_t flags;          /* OPEN: the O_* flags                    */
+      int32_t  data_buffer;    /* READ, WRITE: the reader's buffer       */
+      int32_t  data_borrow;    /* READ, WRITE: sysfs's reborrow          */
+      uint32_t len;
+      uint32_t reserved;
+  } wasmos_sysfs_stream_request_t;  /* 40 bytes */
+  ```
 - Packed codes in the `sysfs` domain of `abi/errors.yaml`: node gone, name
   taken, parent unknown, not entitled, owner timeout, bad request.
 - The `sysfs.register` capability kind (`CAP_SYSFS_REGISTER`,
@@ -527,4 +576,4 @@ dangles until the rule has run.
 5. The process manager registers `services/` and `class/`, and lists `proc/`.
 6. The write path: owner streams with `tty` as the first, and writable
    leaves when a first setting needs one.
-7. Hotplug: registration follows record publication and retirement.
+7. Hotplug: registration follows record publication and retirement (Lifetimes).

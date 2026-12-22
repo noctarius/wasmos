@@ -81,13 +81,14 @@ directory keeps the toolchain it was configured with.
 
 | Tool | Purpose | Override |
 |------|---------|----------|
-| `clang`, `clang++` (LLVM, not AppleClang) | UEFI, kernel, native, wasm32 and host compiles | `--clang=`, `--clangxx=` |
+| `clang`, `clang++` (LLVM 19 or newer, not AppleClang) | UEFI, kernel, native, wasm32 and host compiles | `--clang=`, `--clangxx=` |
 | `ld.lld`, `lld-link` | kernel/native ELF links; UEFI PE/COFF link | `--ld.lld=`, `--lld-link=` |
-| `llvm-objcopy`, `llvm-nm`, `llvm-ar` | blobs, kallsyms, archives | `--llvm-objcopy=` etc. |
+| `llvm-objcopy`, `llvm-nm`, `llvm-ar`; `llvm-ranlib`, `llvm-strip`, `llvm-objdump` | blobs, kallsyms, archives; required by discovery | `--llvm-objcopy=`, `--llvm-nm=`, `--llvm-ar=` |
 | `wasm-ld` | recorded for the SDK's `wasmos-ld` face | `--wasm-ld=` |
 | Python 3 + `kconfiglib`, `fonttools` | the generator, Kconfig, staging scripts, font generation, test runners | run `configure` with that Python |
 | `ninja` 1.10+ | executes the build | on `PATH` |
-| `zig`, `asc`, `rustc`, `tinygo` + `wasm-opt` | optional guest languages | `--zig=`, `--asc=`, `--rustc=`, `--tinygo=`, `--wasm-opt=` |
+| `zig` 0.17.x, `asc` | required: core components are written in Zig and AssemblyScript (`WASMOS_CORE_LANGUAGES`) | `--zig=`, `--asc=` |
+| `rustc`, `tinygo` + `wasm-opt` | optional guest languages | `--rustc=`, `--tinygo=`, `--wasm-opt=` |
 | `qemu-system-x86_64`, OVMF firmware | x86_64 run and test targets | `--qemu=`, `--ovmf-code=`, `--ovmf-vars=` |
 | `qemu-system-aarch64`, edk2 aarch64 firmware | aarch64 run and test targets | `--qemu-aarch64=`, `--aavmf-code=`, `--aavmf-vars=` |
 | a QEMU offering `virtio-gpu-gl-pci` (virgl) | `run-qemu-3d` only | `--qemu-gl=`, `--qemu-gl-aarch64=` |
@@ -130,14 +131,15 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Kernel | `WASMOS_WASM_RUNTIME_WASM3` / `_WARP` | `WARP` | kernel runtime; WARP adds the WARP sources, `warp_aot` and AOT packing. wasm3 is a compatibility tier |
 | Kernel | `WASMOS_WARP_RUNTIME_LOAD_AOT` | `y` | load bundled AOT binaries at runtime |
 | Kernel | `WASMOS_IRQ_PIC` / `_LAPIC` / `_IOAPIC` | `IOAPIC` | `-DWASMOS_IRQ_MODE=0/1/2` |
-| Kernel | `WASMOS_SMP` | `n` (depends on `IOAPIC`) | `-DWASMOS_SMP`; QEMU runs with 4 CPUs |
+| Kernel | `WASMOS_SMP` | `n` (on x86_64 depends on `IOAPIC`) | `-DWASMOS_SMP`; QEMU runs with `WASMOS_QEMU_SMP_CPUS` CPUs |
 | Kernel | `WASMOS_SCHED_CALLER_CPU_BIAS` | `y` | `-DWASMOS_SCHED_CALLER_CPU_BIAS` |
 | Kernel | `WASMOS_PM_LIST_LINKED` / `_ARRAY_CHUNK`, `WASMOS_PM_LIST_ARRAY_CHUNK_CAP` | linked, 16 | PM list backend |
 | Kernel > Boot command line | `WASMOS_CMDLINE_LOG_UART`, `WASMOS_CMDLINE_LINMEM_SLOTS`, `WASMOS_CMDLINE_EXTRA` | off, 0, `""` | generate `\kernel.cmdline`: `log.serial=com2`, `linmem.slots=N`, extra options verbatim (all land in kenv); the harness appends a session's own options |
 | Drivers | `WASMOS_RTC_PL031` / `_EFI` | `PL031` | aarch64 clock driver, the only one of the two built (x86_64 always uses CMOS) |
 | Drivers | `WASMOS_DRV_<NAME>` for every driver, grouped by device class; `WASMOS_REQUIRED_DRIVERS` (no prompt) | `y` | component switches (Section 7). A driver for one architecture's hardware depends on it and is neither shown nor built for the other; the drivers the boot needs (the initfs set and boot disk, console and kernel-log ports, firmware framebuffer, x86_64 clock, WFS) are selected by `WASMOS_REQUIRED_DRIVERS` and show as fixed. The menu is `src/drivers/Kconfig`; each switch is defined beside its driver |
-| System services | `WASMOS_SVC_LOGGER`, `_AUDIO` (needs a sound driver), `_MIDI` (needs `_AUDIO`), `_FONTSVC`, `_WORKBENCH`, `_FILECHOOSER` (both need `_FONTSVC`) | `y` | component switches (Section 7) for the services sysinit starts only when installed; the initfs services and sysinit's `class=required` units have none. The menu is `src/services/Kconfig` |
-| Utilities | `WASMOS_UTIL_<NAME>` for every tool under `src/utils/` but `mkdir` | `y` | component switches (Section 7); the graphical ones depend on `_FONTSVC`, `play` and `player` on `_AUDIO` (`player` also on `_FILECHOOSER`). `play` carries the sample sounds. The menu is `src/utils/Kconfig` |
+| System services | `WASMOS_SVC_LOGGER`, `_AUDIO` (needs a sound driver), `_MIDI` (needs `_AUDIO`), `_FONTSVC`, `_WORKBENCH`, `_FILECHOOSER` (both need `_FONTSVC`), `_APPREG` | `y` | component switches (Section 7) for the services sysinit starts only when installed; the initfs services and sysinit's `class=required` units have none. The menu is `src/services/Kconfig` |
+| Utilities | `WASMOS_UTIL_<NAME>` for every tool under `src/utils/` but `mkdir` | `y` | component switches (Section 7); `explorer` and `terminal` depend on `_FONTSVC`, `play` and `player` on `_AUDIO` (`player` also on `_FILECHOOSER`), `apps` on `_WORKBENCH`, `pkg` on `_APPREG`. `play` carries the sample sounds. The menu is `src/utils/Kconfig` |
+| Audio | `WASMOS_MIDI_SOUNDFONT_GENERALUSER` / `_TIMGM6MB` / `_FLUIDR3` / `_NONE` | GeneralUser (needs `WASMOS_SVC_MIDI`) | the SoundFont downloaded once (`scripts/fetch_soundfont.py`) and installed as `system/sounds/gm.sf2`; `_NONE` keeps the build offline |
 | User interface | `WASMOS_KEYMAP_US` / `_DE_NODEADKEYS` | US | the vt's layout file (`-DVT_KEYMAP_PATH`) |
 | User interface | `WASMOS_DISPLAY_WIDTH`, `WASMOS_DISPLAY_HEIGHT` | 1280, 800 | the boot loader's preferred GOP mode; the interactive targets size a virtio GPU to it |
 | User interface | `WASMOS_FONTS_ALL_WEIGHTS` | `n` (needs `WASMOS_SVC_FONTSVC`) | also install all 50 Roboto files under `/boot/system/fonts/roboto/`; without the font service no font is installed |
@@ -148,13 +150,15 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Applications > Games | `WASMOS_GAMES_IMAGE` (needs `WASMOS_APP_DOOM`), the `WASMOS_GAMES_WAD_*` choice, `WASMOS_GAMES_EXTRA_WAD_DIR`, `WASMOS_DOOM_IWAD` | `y`, Freedoom | `games.img` at `/games`: the downloaded WAD pack, extra WADs, Doom's default IWAD |
 | Networking | `WASMOS_NET_STATIC` / `_DHCP`, `WASMOS_NET_ADDRESS`, `_NETMASK`, `_GATEWAY`, `_DNS` | static 10.0.2.15/24 via 10.0.2.2, DNS 10.0.2.3 | generate `/boot/system/net/interfaces` for net-stack |
 | Networking | `WASMOS_TLS_CA_BUNDLE_FETCH` | `y` | download the pinned CA bundle (`scripts/fetch_ca_certs.py`) and install it as `/boot/system/net/certificates/ca-certs.pem`; off keeps the build offline and leaves net-stack without a trust store unless one is placed in the source tree |
-| Emulation (QEMU) | `WASMOS_QEMU_MEMORY_MB`, `WASMOS_QEMU_SMP_CPUS` | 512, 4 | `-m` and `-smp` for every QEMU target, the harness included (`WASMOS_QEMU_MEMORY`, `WASMOS_QEMU_SMP_COUNT`) |
+| Emulation (QEMU) | `WASMOS_QEMU_MEMORY_MB`, `WASMOS_QEMU_SMP_CPUS` | 512 (1024 with `_FLUIDR3`), 4 | `-m` and `-smp` for every QEMU target, the harness included (`WASMOS_QEMU_MEMORY`, `WASMOS_QEMU_SMP_COUNT`) |
 | Emulation (QEMU) | `WASMOS_QEMU_NET_USER` / `_VMNET_SHARED` / `_VMNET_BRIDGED` / `_BRIDGE` / `_NONE`, `WASMOS_QEMU_NET_IFNAME` | user (none without `WASMOS_DRV_VIRTIO_NET`) | the interactive targets' NIC backend (vmnet on macOS, a bridge on Linux); the tests stay on user-mode NAT |
 | Emulation (QEMU) | `WASMOS_QEMU_SOUND_VIRTIO` / `_AC97` (x86_64) / `_NONE`; `WASMOS_QEMU_AUDIO_COREAUDIO` / `_PA` / `_PIPEWIRE` / `_ALSA` / `_WAV` / `_NONE` | virtio when `WASMOS_DRV_VIRTIO_SND`; Core Audio on macOS, PulseAudio on Linux | the interactive targets' sound card and its host output (`_WAV` records `run/audio.wav` at 48 kHz); appended after the drives so no disk's PCI slot moves |
 | Emulation (QEMU) | `WASMOS_QEMU_RUN_RNG`, `WASMOS_QEMU_RUN_DISKS` | `WASMOS_DRV_VIRTIO_RNG`, `y` | the interactive targets' virtio-rng and extra disks (WFS volumes, games disk). The whole "Devices of the interactive run targets" menu leaves the test targets alone |
 | Emulation (QEMU) | `QEMU_GDB_PORT` | 1234 | `run-qemu-debug` |
 | Emulation (QEMU) | `WASMOS_QEMU_FULL_GRAB` | `y` on a macOS host | `run-qemu-ui` opens `-display cocoa,full-grab=on`, so macOS's own shortcuts reach the guest while the window holds the grab; offered only when `WASMOS_HOST_MACOS` (computed from `uname -s` on every configure) is set |
 | Emulation (QEMU) | `WASMOS_QEMU_ZOOM_TO_FIT`, `WASMOS_QEMU_FULL_SCREEN` | `n` | `run-qemu-ui` and `run-qemu-3d` add `zoom-to-fit=on` (the guest display stretches to the window) and `full-screen=on` to the cocoa `-display`; macOS hosts only, like `WASMOS_QEMU_FULL_GRAB` |
+| Emulation (QEMU) | `WASMOS_QEMU_GL_REPOSITORY`, `_RELEASE`, `_SHA256` | pinned release | the build `fetch-qemu-gl` downloads (Section 3) |
+| Emulation (Bochs) | `WASMOS_BOCHS_REPO`, `WASMOS_BOCHS_COMMIT` | upstream, pinned commit | the Bochs `run-bochs*` builds; x86_64 only |
 | Debugging and testing | `WASMOS_BOOT_SELFTESTS` | `y` | the kernel's boot self-tests and the initfs probes init spawns; the script broker starts either way. Tests that read their lines use `requires_option` |
 | Debugging and testing | `WASMOS_TRACE` | `n` | `-DWASMOS_TRACE` for kernel and guests; gfx-compositor's `gfx_trace` |
 | Debugging and testing | `WASMOS_RING3_SMOKE`, `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE` | `n` | ring-3 probe spawn defaults |
@@ -262,21 +266,22 @@ part only when the other is on.
 `scripts/buildgen/wasmos_rules.py` adds the WASMOS-specific steps:
 
 - `guest(b, name, sources, manifest=None, lang="c", flags=(), wasm=None,
-  cxx=False)` — build a module with the staged SDK driver for its language
+  aot=None, cxx=False, libs=(), embeds=(), shared=False, pie=False)` — build a module with the staged SDK driver for its language
   (`c`, `zig`, `as`, `rust`, `go`) and pack it into `<name>.wap`; `manifest`
   defaults to the directory's `linker.metadata`. C sources compile one object
   each with a depfile and link in the listed order, which is part of the image.
   A language whose Kconfig switch is off or whose tool is missing returns
   `None` and builds nothing.
-- `pack(b, name, image, manifest)` — under WARP, a wasm module whose manifest
+- `pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None,
+  ext="wap")` — pack and sign an image, as `.wap` or `.wlp`; under WARP, a wasm module whose manifest
   says `aot = true` is compiled by `warp_aot` and bundled with its `.warpbin`.
-- `native(b, name, objs, entry, image_base=None, elf=None)` and
-  `zig_object(b, out, root, includes, modules, root_deps=None)` — native ring-3
+- `native(b, name, objs, entry, manifest=None, image_base=None, elf=None)` and
+  `zig_object(b, out, root, includes, modules, implicit=(), root_deps=None)` — native ring-3
   modules: static ELF, packed without AOT. A Zig module's C declarations come
   from `translate_c(b, out, header, includes, target)` (`zig translate-c` on one
   umbrella header, for the module's target); `native_libsys_modules(b, stem,
   target)` returns the `libsys` module with its translated `libsys_c`.
-- `asc_tool(b, name, source, wasm)` — a single-file AssemblyScript tool built
+- `asc_tool(b, name, source, wasm, manifest=None)` — a single-file AssemblyScript tool built
   with `asc` directly (`date`, `sched_info`).
 - `install(b, dest, path)` — stage a file at `dest` on the ESP (`None` stages
   nothing); `kernel_blob(b, payload)` — wrap a build output as an ELF object
@@ -309,7 +314,8 @@ Zig, AssemblyScript, Rust and Go. Rust and TinyGo embed the path their driver
 staged sources at (beside the `-o` output), so those modules are not
 byte-identical between two build directories; every other artifact is.
 
-**Native modules** (`native()`): framebuffer and framebuffer-pci drivers (C),
+**Native modules** (`native()`): framebuffer, framebuffer-pci (`fbpci`) and ramfb
+drivers (C),
 gfx-compositor and font-service (Zig + C), net-stack (C with vendored lwIP and
 mbedTLS).
 
@@ -323,8 +329,8 @@ complete set of its own; payloads are found by name in the build directory),
 the boot rules `scripts/system/devmgr/rules/default.<arch>.rules` installed as
 `system/devmgr/rules/default.rules`, `esp/` (Section 11), `wfs.img` and `wfs_virtio.img`
 (`mkfs_wfs --populate scripts/wfs`), `user.img` (`make_gpt_image.py` over
-`userfs/`), and `run/` copies of the three images that interactive sessions
-boot, so a session never mutates the fixtures the tests expect.
+`userfs/`), `games.img` (a WFS volume, with `WASMOS_GAMES_IMAGE`), and `run/`
+copies of the images that interactive sessions boot, so a session never mutates the fixtures the tests expect.
 
 **Checks**: `deps-check.stamp` runs `make_wasmos_app --check-deps` over every
 `linker.metadata`; a cycle in `[deps]` fails the build.
@@ -338,8 +344,9 @@ Default targets: `kernel`, `bootloader`, `modules` (every packed module),
 
 Every run target passes the tree's own paths to the harness (`WASMOS_ESP`,
 `WASMOS_KERNEL`, `WASMOS_USERFS_IMAGE`, `WASMOS_WFS_IMAGE`,
-`WASMOS_WFS_VIRTIO_IMAGE`, `WASMOS_OVMF_CODE`, `WASMOS_OVMF_VARS`,
-`WASMOS_QEMU_SMP_COUNT`, `WASMOS_ARCH`, `WASMOS_QEMU`), so a suite tests the
+`WASMOS_WFS_VIRTIO_IMAGE`, `WASMOS_GAMES_IMAGE`, `WASMOS_OVMF_CODE`,
+`WASMOS_OVMF_VARS`, `WASMOS_QEMU_SMP_COUNT`, `WASMOS_QEMU_MEMORY`, `WASMOS_ARCH`,
+`WASMOS_QEMU`), so a suite tests the
 tree that launched it, on that tree's QEMU machine. Without
 `WASMOS_QEMU_ACCEL` the harness picks KVM for a host-native guest with
 `/dev/kvm`, HVF for an aarch64 guest on Apple Silicon, and TCG otherwise; the
@@ -349,7 +356,7 @@ targets share the tree's `esp/`; never run two at once.
 
 | Target | What it runs |
 |--------|--------------|
-| `run-qemu` / `run-qemu-ui` | interactive boot, serial / display, on the `run/` image copies; COM2 to `syslog.log` |
+| `run-qemu` / `run-qemu-ui` | interactive boot, serial / display, on the `run/` image copies; the kernel-log port (a virtio console) to `syslog.log` |
 | `run-qemu-3d` | as `run-qemu-ui` on the 3D-capable QEMU (`virtio-gpu-gl-pci`, `-display cocoa,gl=es` on macOS, `gtk,gl=on` on Linux); on macOS the ESP is packed into `run/esp-3d.img` (that build has no vvfat). Without such a QEMU it prints what to install |
 | `fetch-qemu-gl` | download the macOS virgl QEMU `WASMOS_QEMU_GL_RELEASE` pins into `<repo>/.cache/qemu-gl` and re-run configure |
 | `run-qemu-debug` | as `run-qemu`, paused with a gdb stub on `QEMU_GDB_PORT` |
@@ -359,7 +366,7 @@ targets share the tree's `esp/`; never run two at once.
 | `run-qemu-ui-test` | `scripts/qemu_ui_test.py` |
 | `run-qemu-sched-stress-test` | `scripts/qemu_sched_stress_test.py`; needs `WASMOS_SCHED_SMP_STRESS=y` |
 | `run-qemu-ring3-check`, `-ring3-threading-check`, `-ring3-fault-storm-check` | ring-3 marker tests in a tree configured with the probes |
-| `run-qemu-ring3-test`, `-ring3-threading-test`, `-ring3-fault-storm-test` | configure `<dir>/ring3*` (wasm3, `WASMOS_RING3_SMOKE`, `WASMOS_PM_TEST_HOOKS`, the parent's `WASMOS_TRACE`) and run its check |
+| `run-qemu-ring3-test`, `-ring3-threading-test`, `-ring3-fault-storm-test` | configure `<dir>/ring3*` (wasm3, `WASMOS_RING3_SMOKE`, `WASMOS_PM_TEST_HOOKS`, no SoundFont, the parent's architecture, `WASMOS_TRACE` and `WASMOS_TLS_CA_BUNDLE_FETCH`) and run its check |
 | `strict-ring3` | `run-qemu-test` then `run-qemu-ring3-test` |
 | `run-kernel-unit-tests` | every host unit suite (`tests/unit/BUILD.py`), in order, from the build directory |
 | `run-fat-image-tests` | `scripts/run_fat_image_test.sh` against formatter-built FAT images (skips without a formatter) |
@@ -432,11 +439,16 @@ alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
 ├── initfs.img                 # boot-phase drivers and services
 ├── startup.nsh                # UEFI shell startup script
 ├── large_read.txt, write_smoke.txt   # test fixtures
-├── apps/                      # applications and smoke-test apps
+├── apps/                      # applications
+├── examples/                  # test probes and fixtures
 └── system/
     ├── drivers/               # hardware drivers loaded by device-manager
     ├── services/              # system services
-    ├── utils/                 # /system/utils tools
+    ├── utils/                 # command-line and graphical tools
+    ├── lib/                   # .wlp libraries
+    ├── keys/                  # trusted public keys (PEM)
+    ├── sounds/                # SoundFont and sample sounds
+    ├── devices/               # created empty
     ├── devmgr/rules/          # device-manager policy (scripts/system/devmgr/rules)
     ├── keymaps/               # scripts/system/keymaps
     ├── fonts/                 # TTF fonts for the font service

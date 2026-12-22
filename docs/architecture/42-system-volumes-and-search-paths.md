@@ -1,6 +1,7 @@
 ## System Volumes and Search Paths
 
-> **Documentation status: Design proposal.** Nothing here is implemented. The
+> **Documentation status: Design proposal.** Nothing here is implemented;
+> paragraphs that say "today" describe the shipped system. The
 > five decisions under "Decisions" are settled; directory names, mechanisms
 > and the migration order are proposals; Open Questions lists what the code
 > does not settle.
@@ -33,8 +34,8 @@
   apps, 32 MiB of soundfont. `run-qemu-cli-test` copies it per session
   (`WASMOS_QEMU_ISOLATE_ESP=1`, `scripts/system/BUILD.py`).
 - **PATH is a shell variable.** The CLI seeds it from a constant
-  (`cli_env_init_defaults`, `src/services/cli/cli.c:328`) and resolves bare
-  names itself (`cli.c:661`); it is not exported (doc 24, invariant 3), and
+  (`cli_env_init_defaults`, `src/services/cli/cli.c`) and resolves bare
+  names itself (`cli_resolve_exec_path`); it is not exported (doc 24, invariant 3), and
   sysinit, the supervisor and device-manager name programs by `/boot/...` path.
 
 ### Decisions
@@ -94,20 +95,21 @@ today's relative paths (`/boot/system/services/vt.wap` becomes
 ### The Bootstrap Set
 
 What runs before `/wasmos` mounts is already the initfs. Kernel init spawns
-the supervisor, fs-manager, fs-tmpfs, fs-init and device-manager by module
-(doc 15, "Bootstrap Startup Chain"); the initfs rules
+the supervisor, whose boot units (`k_boot_units`,
+`src/services/supervisor/supervisor.c`) are fs-manager, fs-tmpfs, fs-init and
+device-manager (doc 15, "Bootstrap Startup Chain"); the initfs rules
 (`scripts/initfs/devmgr/rules/default.<arch>.rules`) start the partition and
 volume managers, the boot disk's driver (`ata`; `virtio_blk` on aarch64) and
 fs-fat for `/boot`, all initfs payloads (`scripts/initfs.<arch>.toml`). A WFS
 mount needs three more things, all on the ESP today:
 
 - **fs-wfs.** fs-manager's type table names `/boot/system/drivers/fs_wfs.wap`
-  (`g_fstypes`, `src/services/fs_manager/fs_manager.c:1759`). It moves into
+  (`g_fstypes`, `src/services/fs_manager/fs_manager.c`). It moves into
   the initfs (`/init/system/drivers/fs_wfs.wap`, 330 KiB). It cannot live on
   `/wasmos`: a backend is a supervised unit (doc 18, "Who Mounts What"), and
   a restarted `fs_wfs@/wasmos` would read its image from the volume it serves.
 - **The mount rule.** Mount rules live in the ESP's boot rules, loaded once
-  `/boot` is mounted (`DEVMGR_RULES_BOOT_ROOT`, `device_manager_types.h:31`).
+  `/boot` is mounted (`DEVMGR_RULES_BOOT_ROOT`, `device_manager_types.h`).
   The `/wasmos` rule moves into the initfs rules.
 - **On x86_64, `virtio_blk`** (see "Images and Attachment"), which the
   aarch64 initfs already carries.
@@ -126,8 +128,8 @@ SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos
 
 The other device rules are configuration and move to `/wasmos`;
 device-manager loads them once `/wasmos` is mounted and resolves a relative
-`RUN+=` path under `/init/`, then `/wasmos/` (today `/init/`, then `/boot/`,
-`device_manager.c:1162`). The ESP then holds the five files above, and
+`RUN+=` path under `/init/`, then `/wasmos/` (today `/init/`, then `/boot/`, in
+`device_manager.c`). The ESP then holds the five files above, and
 nothing reads it at run time; it stays mounted at `/boot`, read-only.
 
 ### Mounting `/wasmos`, and Failing To
@@ -136,7 +138,7 @@ nothing reads it at run time; it stays mounted at `/boot`, read-only.
 supervises its backend, and like `/init` and `/boot` it is not unmounted while
 the system runs. Kernel init's one wait moves from `/boot` to `/wasmos`, and
 it spawns `/wasmos/system/services/sysinit.wap`
-(`src/kernel/kernel_init_runtime.c:582, 635`).
+(`src/kernel/kernel_init_runtime.c`).
 
 A boot whose `/wasmos` does not mount panics as `init_no_system_mount` after
 the bounded wait that guards `/boot` today (`init_no_boot_mount`, 60 s),
@@ -148,7 +150,7 @@ the initfs a second system (Open Questions).
 ### Images and Attachment
 
 The build stages `wasmos/` and `examples/` beside `esp/` (`install()`,
-`scripts/buildgen/wasmos_rules.py:482`, gains a volume argument) and formats
+`scripts/buildgen/wasmos_rules.py`, gains a volume argument) and formats
 each with `mkfs_wfs --uuid <fixed> --populate <tree> <image> <size>`
 (`src/tools/mkfs_wfs/main.c`), sized from the tree as `games_image` sizes
 `games.img` (`scripts/system/BUILD.py`): `wasmos.img` with `WASMOS_UUID`,
@@ -189,7 +191,7 @@ CLI's own list never leaves the CLI.
   form, the conversion #151 tracks.
 - **Startup.** The process manager copies the list into the child's
   spawn-info buffer, `wasmos_spawn_info_t` version 2, as the `env_off`/
-  `env_len` the header reserves (`src/drivers/include/wasmos_spawn_info.h:47`).
+  `env_len` the header reserves (`src/drivers/include/wasmos_spawn_info.h`).
   Each language's startup reads it as it reads arguments; libc builds
   `environ` before `main`.
 - **Inheritance is the spawner's.** The process manager cannot read a
@@ -241,17 +243,17 @@ sysinit must not block on fs-manager (AGENTS.md, #139).
   (a filesystem error is reported as itself, never as "no such command"),
   else a new packed code `NOT_IN_PATH`; an unset or empty `PATH` is `NO_PATH`
   (`abi/errors.yaml`, domain chosen per `skills/wasmos-add-error`). These are
-  the CLI's semantics today (`cli.c:653-700`), made shared.
+  the CLI's semantics today (`cli_resolve_path_from_pathvar`), made shared.
 - Candidate length is bounded by the VFS path limit, not by a local 96-byte
-  buffer (`cli.c:663`).
+  buffer (`cli_resolve_exec_path`).
 
-The CLI's fallback to the working directory after `PATH` (`cli.c:1357`) goes:
+The CLI's fallback to the working directory after `PATH` (`cli_resolve_exec_path`) goes:
 a program in the working directory runs as `./name`.
 
 ### LIB_PATH and Doc 41
 
 Doc 41's loader searches `/boot/system/lib`, `/user/lib`, then the requester's
-directory (`k_pm_lib_dirs`, `src/kernel/process_manager_spawn.c:3426`), and
+directory (`k_pm_lib_dirs`, `src/kernel/process_manager_spawn.c`), and
 states that no search-path variable exists. With `LIB_PATH`:
 
 1. `/wasmos/system/lib`, always first and not part of `LIB_PATH`, so an
@@ -295,7 +297,7 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
   write `/boot/write_smoke.txt`, and the language hellos create a file in
   their working directory, `/boot/apps`; FAT write coverage moves to `/user`,
   the hellos' files to `/examples` (WFS) or `/tmp`.
-- **Paths in tests.** 70 test files hold 274 `/boot/` occurrences; most become
+- **Paths in tests.** 72 test files hold 335 `/boot/` occurrences; most become
   bare names, the rest `/wasmos/...` or `/examples/...`.
 
 ### Migration Plan
@@ -331,10 +333,10 @@ Each step lands alone and keeps both architectures booting.
    architectures; boot time recorded against the previous step.
 7. **The system runs from `/wasmos`.** Init waits for `/wasmos` and spawns
    sysinit from it; device-manager's second rule stage and relative paths;
-   the `/boot/` constants (38 sites in 22 source files, among them
+   the `/boot/` constants in the sources (among them
    `SYSINIT_SCRIPT_PATH`, `DEVMGR_RULES_BOOT_ROOT`, `KEYRING_DIR`,
    `VT_CLI_PATH`, `NET_STACK_IFCFG_PATH`, the font and soundfont paths); the
-   28 `/boot/` paths of `sysinit.rc`; tests, skills and docs. *Check:* the
+   29 `/boot/` paths of `sysinit.rc`; tests, skills and docs. *Check:* the
    full suite on both architectures, the ESP still populated.
 8. **`/boot` is read-only.** The ESP staging drops everything but the
    bootstrap files; FAT write tests move to `/user`; the harness attaches

@@ -6,7 +6,7 @@
 
 This document covers the WASMOS kernel memory subsystem in full implementation
 detail: the physical frame allocator, the paging layer, memory contexts,
-the user virtual address space layout, shared memory, user-pointer copy,
+the user virtual address space layout, pinned buffer windows, user-pointer copy,
 and the slab allocator. The authoritative sources are `src/kernel/physmem.c`,
 `src/kernel/arch/x86_64/paging.c`, `src/kernel/memory.c`, `src/kernel/slab.c`,
 `src/kernel/kmem.c`, and their headers.
@@ -45,7 +45,8 @@ Usable EFI memory types accepted:
 - `EFI_MEMORY_TYPE_BOOT_SERVICES_DATA (4)`
 
 The kernel image is carved out of the free list via `reserve_range(__kernel_start,
-__kernel_end - __kernel_start)` after the EFI map is scanned.
+__kernel_end - __kernel_start)` after the EFI map is scanned, and so is the AP
+trampoline page at `0x1000`. At most 4096 EFI descriptors are examined.
 
 #### Reference Count Array
 
@@ -79,10 +80,12 @@ upgraded.
 |--------------------------------------|----------------------------------------------------------------------------|
 | `pfa_alloc_pages(n)`                 | First-fit from range list; advances `range->base`                          |
 | `pfa_alloc_pages_below(n, max_addr)` | First-fit below `max_addr` ceiling                                         |
+| `pfa_alloc_pages_above(n, min_addr)` | First-fit at or above `min_addr`                                           |
+| `pfa_alloc_pages_between(n, min, max)` | First-fit within `[min, max)`; may carve from the front, back, or middle of an extent |
 | `pfa_free_pages(base, n)`            | Decrements refcount; pages reaching 0 are re-inserted sorted and coalesced |
-| `pfa_pin_pages(base, n)`             | Increments refcount (used for shared-memory pinning)                       |
+| `pfa_pin_pages(base, n)`             | Increments refcount (transfer-buffer CPU windows, linear-memory aliases, block-buffer windows, the package image) |
 
-Both `pfa_alloc_pages` and `pfa_alloc_pages_below` return 0 on failure.
+Every allocator returns 0 on failure.
 The caller must check before use; no fallback or retry is performed.
 
 #### Frame Poisoning and Violations
@@ -185,9 +188,11 @@ block. `physmap.h` is the interface: `phys_to_virt`, `virt_to_phys`,
 lowest address valid under every root from the start (the stack checks use
 it). A frame from the frame allocator is reached through `phys_to_virt`
 whatever its address: no allocation carries a ceiling for kernel reach. The
-remaining ceilings are hardware ones: DMA below 4 GiB, the transfer-buffer
-zone (`WASMOS_BUFFER_PHYS_LIMIT`), `BLOCK_BUFFER_PHYS_LIMIT`, and the
-linear-memory and JIT floors. Device memory is not in the physmap.
+remaining limits are ceilings for device reach -- driver DMA regions below 2 GiB
+(`dma_region_reserve`), `BLOCK_BUFFER_PHYS_LIMIT` (2 GiB) -- and two floors:
+linear memory from `WASMOS_BUFFER_PHYS_LIMIT` (64 MiB) up, and WARP JIT code from
+`WARP_JIT_PHYS_MIN` (256 MiB) up. Transfer-buffer backing has neither. wasm3
+heaps prefer frames below 4 GiB and fall back to any. Device memory is not in the physmap.
 `mm_physmap_set_exec` makes a run of the physmap executable (4 KiB, RWX) and
 back; WARP JIT allocations hold it for their lifetime, because start
 functions and JIT wrappers run in ring 0 through the kernel alias.
@@ -226,6 +231,7 @@ it, from anywhere.
 | `PT_FLAG_USER`       | 2   | CPL3-accessible             |
 | `PT_FLAG_PWT`        | 3   | Write-through (with PCD: UC)|
 | `PT_FLAG_PCD`        | 4   | Cache-disable               |
+| `PT_FLAG_ACCESSED`   | 5   | Page was accessed           |
 | `PT_FLAG_LARGE_PAGE` | 7   | 2 MB large page (PDE level) |
 | `PT_FLAG_NX`         | 63  | No-execute                  |
 
@@ -258,16 +264,19 @@ register windows drivers are granted (doc 10, Register Windows), mapped by
 #### Per-Process CR3
 
 `paging_create_address_space(out_root)` allocates a new PML4 page from any
-frame (`pfa_alloc_pages`) and copies PML4[511] (the image window) and
-PML4[510] (the physmap) from the kernel root, giving every process the same
-kernel mappings.
+frame (`pfa_alloc_pages`) and copies three kernel ranges by value from the kernel
+root: PML4[511] (the image window), PML4[510] (the physmap), and the
+linear-memory window entries (256–509) the kernel root has so far. Slot 1 (user)
+starts empty, and so does slot 0, since `IDENTITY_PD_COUNT` is 0.
 
-`paging_clone_low_slot_in_root(root)` copies the low slot from the current
-root into the new root. PML4[0] (bootstrap identity map) is also
-cloned initially for early kernel-mode processes.
+`paging_clone_low_slot_in_root(root)` gives the new root a private deep copy of
+the kernel root's PML4[0] (the bootstrap identity map): fresh PDPT, PD, and PT
+frames, with 2 MiB leaf entries copied verbatim. It touches no other slot.
+Process spawn calls it, because an early kernel-mode process runs through that
+map.
 
 `paging_strip_low_slot_in_root(root)` removes PML4[0] before a process
-enters CPL3. This is part of the ring3 hardening path.
+enters CPL3 (`process_set_user_entry`). This is part of the ring3 hardening path.
 
 The low-slot copy is the root's own at every table level, so stripping it, or
 destroying a root that still has it, frees every table frame beneath it as
@@ -285,8 +294,9 @@ populated slot is a verification failure.
 #### W^X Enforcement
 
 `mm_region_flags_valid` rejects any region with `USER | WRITE | EXEC`
-simultaneously. This is checked at `mm_context_add_region_slot` time, so
-no writable-executable user mapping can be registered.
+simultaneously. This is checked at `mm_context_add_region_slot` time and again in
+`mm_context_map_physical`; `paging_map_4k_in_root` refuses the combination too, so
+no writable-executable user mapping can be registered or installed.
 
 The physmap is never executable, except the runs `mm_physmap_set_exec` marks
 for WARP JIT allocations, which are RWX for their lifetime. The image window
@@ -305,7 +315,6 @@ memory contexts.
 typedef struct {
     uint32_t id;              // context identity (== pid at creation)
     uint64_t root_table;      // physical address of PML4
-    uint64_t next_shared_base; // advance pointer for MEM_REGION_SHARED mappings
     uint32_t region_count;
     list_t   regions;         // list of mem_region_t
     ksync_spinlock_t regions_lock; // serialises regions and region_count
@@ -319,8 +328,9 @@ through the mapping, and the rebind and bind paths hold it across their unmap,
 free and update: a fault never maps a page computed from one binding's bounds
 and another's backing, nor a backing a rebind has freed
 (`tests/unit/test_mm_regions.c`). Readers outside `memory.c` take copies
-(`mm_context_region_for_type`, `mm_context_region_at`). It is a leaf lock;
-paging takes its own beneath it.
+(`mm_context_region_for_type`, `mm_context_region_at`). Paging, the slab, and the
+frame allocator take their own locks beneath it
+([LOCK_HIERARCHY.md](../LOCK_HIERARCHY.md)).
 
 The global context list (`g_contexts`) grows in chunks of 16. The root
 context (`g_root_ctx`, id=0) is static and not in the dynamic list.
@@ -338,11 +348,14 @@ three regions:
 | `MEM_REGION_STACK`       | 2     | R+W+User |
 | `MEM_REGION_HEAP`        | 4     | R+W+User |
 
+The root context (id 0) is seeded separately, with supervisor-only regions:
+linear 16 pages, stack 4, heap 8, IPC 2, and device 2.
+
 After region creation, `paging_verify_user_root` is called. Creation fails
 and all resources are released if verification fails.
 
-`mm_context_destroy(id)` releases all region physical pages (unpin shared
-regions; free owned regions), destroys the address space, and removes the
+`mm_context_destroy(id)` frees the backing pages of every region not marked
+`MEM_REGION_FLAG_PHYS_EXTERNAL`, destroys the address space, and removes the
 context from the list.
 
 ---
@@ -358,25 +371,29 @@ The following fixed bases are defined in `memory.c`:
 | `MM_USER_HEAP_BASE`   | `0x0000008200000000` | `MEM_REGION_HEAP`                     |
 | `MM_USER_IPC_BASE`    | `0x0000008300000000` | `MEM_REGION_IPC`                      |
 | `MM_USER_DEVICE_BASE` | `0x0000008400000000` | `MEM_REGION_DEVICE`                   |
-| `MM_USER_SHARED_BASE` | `0x0000008500000000` | `MEM_REGION_SHARED` (advance pointer) |
 
 Each type gets exactly one base address within the canonical user range under
-PML4[1]. `MEM_REGION_SHARED` uses `ctx->next_shared_base` as an advancing
-pointer, allocating each new shared mapping at the next available address
-without reuse.
+PML4[1]. `MEM_REGION_CODE` has no base of its own and cannot be allocated this
+way.
 
 #### `mem_region_t`
 
 ```c
 typedef struct {
-    uint64_t base;       // virtual start address
-    uint64_t phys_base;  // physical backing start (0 if not yet faulted in)
-    uint64_t size;       // bytes
-    uint32_t flags;      // MEM_REGION_FLAG_{READ,WRITE,EXEC,USER}
+    uint64_t base;          // virtual start address
+    uint64_t phys_base;     // physical backing start (0: not demand-mappable)
+    uint64_t size;          // bytes
+    uint64_t backing_pages; // frames the context owns behind phys_base
+    uint32_t flags;         // MEM_REGION_FLAG_*
     mem_region_type_t type;
-    uint32_t shared_id;  // valid only for MEM_REGION_SHARED
 } mem_region_t;
 ```
+
+`mem_region_type_t` is `MEM_REGION_WASM_LINEAR` (0), `MEM_REGION_IPC`,
+`MEM_REGION_DEVICE`, `MEM_REGION_STACK`, `MEM_REGION_HEAP`, `MEM_REGION_CODE`.
+The flags are `MEM_REGION_FLAG_READ` (bit 0), `WRITE` (1), `EXEC` (2), `USER` (3),
+`DEVICE` (4), and `PHYS_EXTERNAL` (31), which marks frames the context must not
+free.
 
 #### Demand Mapping and Page Fault Handling
 
@@ -390,7 +407,8 @@ syndrome, and the memory service's `IPC_MEM_FAULT` carries the mask in `arg2`.
 1. Rejects `MM_FAULT_PRESENT` faults (protection violation, not absence).
 2. Takes the context's `regions_lock`, held through step 5, and finds the
    containing `mem_region_t` for `addr`.
-3. Checks the user/write/exec bits against region flags.
+3. Checks the user/write/exec bits against region flags, and refuses a region
+   whose `phys_base` is 0.
 4. Computes `phys_page = region->phys_base + (page_base − region->base)`.
 5. Calls `paging_map_4k_in_root(ctx->root_table, page_base, phys_page, flags)`.
 
@@ -402,45 +420,13 @@ until a fault fires. The fault handler wires the specific page on demand.
 
 ### Shared Memory
 
-`mm_shared_region_t` in `memory.c` is the kernel-managed shared memory object:
-
-```c
-typedef struct {
-    uint32_t id;
-    uint32_t owner_context_id;
-    uint32_t refcount;
-    uint64_t base;                      // physical base
-    uint64_t pages;
-    uint32_t flags;
-    uint32_t grant_contexts[MM_MAX_SHARED_GRANTS]; // 8 grantees
-    uint8_t  grant_count;
-} mm_shared_region_t;
-```
-
-Global limits: `MM_MAX_SHARED = 16` regions; `MM_MAX_SHARED_GRANTS = 8`
-grantees per region. The shared list is a `list_t` initialized to a starting
-chunk of 16.
-
-#### Lifecycle
-
-| Function                                                  | Effect                                                                              |
-|-----------------------------------------------------------|-------------------------------------------------------------------------------------|
-| `mm_shared_create(owner, pages, flags, out_id, out_base)` | Allocates physical pages with `pfa_alloc_pages`; initial refcount=0                 |
-| `mm_shared_grant(owner, id, target)`                      | Adds `target` to grantee list; owner-restricted                                     |
-| `mm_shared_revoke(owner, id, target)`                     | Removes `target`; owner-restricted                                                  |
-| `mm_shared_map(ctx, id, flags, out_base)`                 | Increments refcount; pins pages; advances `ctx->next_shared_base`; registers region |
-| `mm_shared_unmap(ctx, id)`                                | Removes region from context; releases pin; decrements refcount                      |
-| `mm_shared_retain(owner, id)`                             | Increments refcount (caller must have access)                                       |
-| `mm_shared_release(owner, id)`                            | Decrements refcount; frees physical pages if refcount reaches 0                     |
-| `mm_shared_get_phys(owner, id, out_base, out_pages)`      | Returns physical address of a shared region                                         |
-
-Context 0 (kernel) bypasses the owner/grantee access check and can operate on
-any region. All other callers must be the owner or an explicit grantee.
-
-`mm_shared_map` calls `pfa_pin_pages` to increment the refcount on the
-physical pages, preventing `pfa_free_pages` from returning them to the free
-pool while they remain mapped. `mm_shared_unmap` calls `pfa_free_pages` to
-release the pin before decrementing the shared region's logical refcount.
+`memory.c` has no cross-process sharing. Processes share memory through transfer
+buffers (`src/kernel/xfer_buffer/xfer_buffer.c`): an object owned by one context,
+with borrows that grant other contexts read or write rights. Its frames come from
+`pfa_alloc_pages`, and each CPU window mapped over them pins them
+(`xfer_buffer_cpu_pin`) until it is unmapped or revoked. The object, borrow, and
+window model is in [12-dma-transfers.md](12-dma-transfers.md); where a window lands
+in a WASM process is the next section.
 
 ---
 
@@ -451,7 +437,7 @@ go**: every mapping that must keep a stable virtual address for its lifetime
 lands there. Consumers include all transfer-buffer overlays (compositor framebuffer
 and backbuffer, font-service font data, GFX window surfaces), the per-socket
 network ring buffers
-([Networking → Socket Data Plane](architecture/22-networking-virtio-net-and-stack.md)),
+([Networking → Socket Data Plane](22-networking-virtio-net-and-stack.md)),
 and any future pinned mapping. The common requirement is that **both endpoints
 reference the same physical pages for the whole lifetime of the mapping**: a
 one-shot copy tolerates a mapping that moves between calls; a persistent shared
@@ -479,7 +465,7 @@ mapping does not. This invariant makes that safe:
 > (#418). Both runtimes place this way: `warp_linmem_place_phys`
 > (`src/kernel/warp/link.cpp`) and `wasm_linmem_place_overlay`
 > (`src/kernel/wasm3/link.c`); `tests/test_xfer_map_churn.py` pins it for bare
-maps and `tests/test_window_resize_churn.py` for a resizing libui window.
+> maps and `tests/test_window_resize_churn.py` for a resizing libui window.
 
 Three failure modes this rules out, each a consequence of a mapping that changes
 underneath a holder while the physical pages it referenced stay live elsewhere:
@@ -487,9 +473,9 @@ underneath a holder while the physical pages it referenced stay live elsewhere:
 1. **Relocation.** If the runtime grows linear memory by realloc-and-copy, the
    physical pages behind a given offset change and any holder of the old pages
    is silently stale. Fixed by a **non-relocating, demand-committed** backing
-   (reserve VA up front, commit pages in place). For WARP this is the 4 GiB
-   reserve-and-commit rework
-   ([WARP Ring3 → §15](architecture/31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation));
+   (reserve VA up front, commit pages in place). For WARP this is the
+   reserve-and-commit model over a 2 GiB VA slot (`WARP_LINMEM_VA_STRIDE`)
+   ([WARP Ring3 → §15](31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation));
    wasm3 must satisfy the same invariant through its own linear-region backing.
 2. **Zone overlap.** Two logically distinct regions sharing a physical window
    (the historical overlay-vs-linmem aliasing). Avoided by disjoint VA *and* PA
@@ -533,20 +519,21 @@ kernel CR3 at all times.
 
 1. Validate arguments (non-null, non-zero context, non-zero addresses).
 2. `mm_ensure_user_range_mapped`: walks the range page by page, finding each
-   region and calling `paging_map_4k_in_root` on any unmapped pages. This
+   region and calling `paging_map_4k_in_root` on any unmapped pages; pages
+   already mapped stay as they are. It holds `regions_lock`. This
    demand-maps the full range before the CR3 switch so the copy never takes
    a page fault mid-transfer.
-3. If current RSP is below `KERNEL_SHARED_VA_MIN` (bootstrap path), execute
-   on the dedicated 8 KB `g_mm_copy_stack` to avoid aliasing issues.
+3. `mm_run_on_copy_stack` runs the copy on the CPU's own 8 KiB stack in
+   `g_mm_copy_stacks`, which is mapped under every root.
 4. Per-chunk loop (256 bytes per iteration):
-   - `mm_copy_from_user`: `switch_root(user_root)` → `memcpy(bounce, user_src, n)` → `switch_root(prev_root)` → `memcpy(dst, bounce, n)`
-   - `mm_copy_to_user`: `memcpy(bounce, src, n)` → `switch_root(user_root)` → `memcpy(user_dst, bounce, n)` → `switch_root(prev_root)`
-5. If `switch_root(prev_root)` fails after a user CR3 was loaded, the copy
-   halts (`for(;;){}`) because it cannot safely return with the CPU still
+   - `mm_copy_from_user`: `paging_switch_root(user_root)` → `memcpy(bounce, user_src, n)` → `paging_switch_root(prev_root)` → `memcpy(dst, bounce, n)`
+   - `mm_copy_to_user`: `memcpy(bounce, src, n)` → `paging_switch_root(user_root)` → `memcpy(user_dst, bounce, n)` → `paging_switch_root(prev_root)`
+5. If `paging_switch_root(prev_root)` fails after a user CR3 was loaded, the copy
+   panics (`mm: cannot restore the kernel page table`) because it cannot safely return with the CPU still
    under the user page table.
 
 `mm_user_range_permitted(context_id, addr, size, needed_flags)` is a pure
-permission check (no mapping) used by syscall entry paths that need to
+permission check (no mapping; 0 means permitted) used by syscall entry paths that need to
 validate a user pointer before acting on it.
 
 `mm_context_map_physical(context_id, virt, phys, size, flags)` maps a
@@ -568,7 +555,7 @@ place, allowing the same offset to resolve to different physical pages:
   layout and `m3_ResizeMemory()` growth can leave the two describing different
   physical backings.
 - **WARP (historical).** Growth reallocated and copied the backing (see
-  [WARP Ring3 → §15](architecture/31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation)),
+  [WARP Ring3 → §15](31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation)),
   after which the ring-3 mapper remaps the user window to the new pages.
 
 The wasm3 divergence previously required
@@ -580,13 +567,13 @@ the unified backing model.
 **Implemented model.** Each module has a single **non-relocating** backing that
 every view references:
 
-- Reserve the full WASM32 4 GiB linear-memory VA up front; demand-commit pages
+- Reserve a 2 GiB linear-memory VA slot up front; demand-commit pages
   in place; never relocate (the reserve-and-commit model shared with WARP).
 - The interpreter's block and `MEM_REGION_WASM_LINEAR` describe the **same
   physical pages** for the module's lifetime, so `mm_copy_*_user` is the single
   source of truth.
-- The pinned-VA arena (above) occupies the top of the window; heap and data
-  commit from the bottom.
+- Pinned windows (above) are placed above the formal size, or in a gap an
+  earlier window left there; heap and data commit from the bottom.
 
 With unified ownership, `mm_copy_*_user` is the sole copy path. The redundant
 host-view write and read-side reconciliation are absent from the implementation.
@@ -599,7 +586,7 @@ host-view write and read-side reconciliation are absent from the implementation.
 objects. It is optional infrastructure alongside the main static-table
 allocation patterns.
 
-**Three size classes:**
+**Three size classes, with their static first chunks:**
 
 | Class | Object size | Slots | BSS usage |
 |-------|-------------|-------|-----------|
@@ -611,8 +598,10 @@ Total BSS: ~24 KB.
 
 Each allocation prepends a 4-byte `slab_header_t` (magic `0x51AB` + class
 index). `kalloc_small(size)` selects the smallest class where
-`size + sizeof(slab_header_t) ≤ chunk_size`. Returns null if the class free
-list is empty or if no class fits.
+`size + sizeof(slab_header_t) ≤ chunk_size`. A class whose free list is empty grows
+by one 4 KiB frame (`slab_class_grow`), which is never returned to the frame
+allocator. It returns null if no frame is left or no class fits (`size` above
+124).
 
 `kfree_small(ptr)` validates the magic and class index before pushing the
 chunk back to its free list. Invalid magic or out-of-range class index is
@@ -624,15 +613,20 @@ silently dropped. The slab is guarded by `g_slab_lock`, so `kalloc_small` /
 `src/kernel/kmem.c` is the allocator for generic kernel container metadata —
 the nodes of `hashmap.c` and of the shared `list` and `idtable` containers
 (`src/shared`, through their `container_alloc` hook; e.g. the xfer-buffer
-registry's object and borrow lists). It allocates from the global slab (`kalloc_small` /
-`kfree_small`) with a fixed early-boot arena as a fallback for allocations that
-happen before `slab_init()` or when a class is exhausted.
+registry's object and borrow lists). `kmem_alloc` tries three sources in order:
+
+1. the global slab (`kalloc_small` / `kfree_small`);
+2. whole pages from `pfa_alloc_pages`, headed by a
+   `kmem_page_header_t { uint32_t magic, pages; uint64_t phys, self; }` that
+   `kmem_free` uses to return them;
+3. a fixed 256 KiB arena, only before those two are ready. Arena memory is never
+   reclaimed.
 
 kmem must **not** use the plain libc `malloc`/`free`: on the wasm3 backend the
 kernel `malloc` (`wasm3/shim.c`) is *per-process* (routed by the CPU-local bound
-pid via `g_wasm3_heaps[]`) and is reclaimed when that process is reaped, so
-kernel-global container nodes allocated from it would dangle. The slab and arena
-are process-independent, matching the WARP backend where `malloc` already
+pid via the `g_wasm3_heaps` list) and is reclaimed when that process is reaped, so
+kernel-global container nodes allocated from it would dangle. The slab, page, and arena
+sources are process-independent, matching the WARP backend where `malloc` already
 forwards to `kalloc_small`. (This was the cause of a wasm3 SMP triple fault
 during process reap; see `docs/STATUS.md`.)
 
@@ -653,12 +647,6 @@ finding all call sites.
 that never uses its stack or heap base still consumes physical pages for them
 at context creation time. Region size is not currently configurable from
 WASMOS-APP metadata.
-
-**`MM_MAX_SHARED = 16` limits shared regions globally.** The compositor and
-graphics stack allocate one shared buffer per window. Under high window
-counts this cap may be reached. The list implementation can grow beyond 16
-but the `mm_shared_create` search loop iterates at most `MM_MAX_SHARED`
-times before giving up.
 
 ---
 
@@ -702,14 +690,13 @@ Deliverable: kernel can operate on arbitrary physical pages without any
 
 ### Open Design Decisions
 
-- **Shared region limit** (`MM_MAX_SHARED`): fixed cap vs. dynamic list with
-  no global cap.
 - **Region sizing at context create**: whether WASMOS-APP metadata should
   control initial region pages rather than the fixed defaults (16/2/4).
 - **Resident vs. committed**: `process_stats_t` reports committed memory --
   linear-memory pages each runtime committed (`wasm_runtime_mem_usage`), kernel
-  stacks, and the runtime's per-pid allocations plus the package image -- never
-  reserved VA, so the WARP 4 GiB reserve-and-commit linear memory
-  ([WARP Ring3 → §15.4](architecture/31-warp-ring3-implementation.md#154--accounting-impact-ps))
+  stacks, and the runtime's per-pid allocations plus the package image and a native
+  driver's committed heap -- never reserved VA, so the 2 GiB reserve-and-commit
+  linear-memory slot
+  ([WARP Ring3 → §15.4](31-warp-ring3-implementation.md#154--accounting-impact-ps))
   does not inflate it. Every committed page is backed, so committed equals
   resident until something is paged out. Page-table frames are not counted.

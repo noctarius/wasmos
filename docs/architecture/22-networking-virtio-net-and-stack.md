@@ -1,11 +1,12 @@
 ## Networking via Virtio-Net and User-Space Stack
 
 > **Documentation status: Mixed reference and proposal.** The virtio-net
-> transport baseline, the net-stack protocol service, sockets, UDP, and TCP
-> (client connect/stream/close **and** server listen/accept/echo) are
-> implemented and e2e-validated, as are DNS resolution and a verifying TLS 1.2
-> client. Only IPv6, multi-address interfaces, and multi-stack instances remain
-> future work.
+> driver, the net-stack service, UDP, TCP (client and server), packet sockets,
+> DHCP, DNS resolution, and a verifying TLS 1.2 client are implemented and
+> covered by the `networking` test battery. IPv6, multiple addresses per
+> interface, multiple stack instances, and the DMA fast path are proposals;
+> they are marked as such below and collected under
+> [Deferred / Future Work](#deferred--future-work).
 
 ### Goal
 Introduce a deterministic, minimal networking baseline for WASMOS using:
@@ -20,51 +21,53 @@ startup model.
 ### Scope and Non-Goals
 In scope:
 - explicit QEMU NIC/network configuration for deterministic bring-up
-- `virtio-net` PCI driver baseline (feature negotiation, queue init, RX/TX)
-- network stack service baseline (ARP, IPv4, ICMP echo, UDP, then TCP)
-- IPv6 support as part of the full design (phased delivery after IPv4 baseline)
-- multi-address interface model (multiple IPv4 and IPv6 addresses per NIC)
-- multi-stack instances (independent network stack contexts for isolation)
-- app-facing IPC contract for datagram and stream sockets
+- `virtio-net` PCI driver (feature negotiation, queue init, RX/TX)
+- network stack service (ARP, IPv4, ICMP echo, UDP, TCP, DHCP, DNS)
+- app-facing IPC contract for datagram, stream, and packet sockets
 - boot-time integration through existing `device-manager` policy rules
+- design only, not implemented: IPv6, a multi-address interface model
+  (multiple IPv4 and IPv6 addresses per NIC), and multi-stack instances
+  (independent network stack contexts for isolation)
 
-TLS: the initial stack service was plaintext-only; a user-space TLS client now
-layers on via lwIP `altcp_tls` + mbedTLS 3.6 embedded in `net-stack` (opt-in per
-socket with `NET_SOCKET_OPEN_FLAG_TLS`). Milestone B was a no-verify TLS 1.2
-handshake; milestone C adds full server certificate chain + hostname verification
-against a FS-loaded PEM CA trust store (`/boot/system/net/certificates/ca-certs.pem`,
-`MBEDTLS_SSL_VERIFY_REQUIRED`), with the SNI/verify hostname carried in the socket
-open descriptor and applied via `mbedtls_ssl_set_hostname`. Certificate date checks
-remain off (no RTC wired to mbedTLS). See `docs/STATUS.md` for the current
-implementation snapshot.
+TLS: a user-space TLS 1.2 client layers on via lwIP `altcp_tls` + mbedTLS 3.6
+embedded in `net-stack` (opt-in per socket with `NET_SOCKET_OPEN_FLAG_TLS`). It
+verifies the server certificate chain and hostname against an FS-loaded PEM CA
+trust store (`/boot/system/net/certificates/ca-certs.pem`,
+`MBEDTLS_SSL_VERIFY_REQUIRED`), with the SNI/verify hostname carried in the
+socket open descriptor and applied via `mbedtls_ssl_set_hostname`. A TLS open
+without a hostname is refused, and one made before the entropy pool and the
+trust store are ready answers `WASMOS_ERR_NET_NOT_READY`. Certificate date
+checks are off (no RTC wired to mbedTLS). The entropy pool is 256 bytes from the
+`hrng` service, filled once at startup; after it drains, the entropy source falls
+back to a generator that is not cryptographically strong. Refilling the pool is
+future work.
 
-Out of scope for initial rollout:
+Out of scope:
 - TLS in the kernel
 - high-throughput offload features (TSO/GSO/GRO/LRO)
 - advanced firewall/NAT policy
 
 ### Current Baseline
-- QEMU run/test targets configure a user-mode network backend and a selectable
-  NIC model; `virtio-net-pci` is the default.
-- `virtio-serial` already exists as a PCI-matched WASM service and proves the
-  probe/register-access pattern for early virtio device bring-up. Note it does
-  **not** yet set up virtqueues (no ring allocation or queue-PFN programming),
-  so it is a discovery baseline, not a virtqueue-DMA precedent.
+- QEMU run targets take the network backend from Kconfig; the NIC is
+  `virtio-net-pci`. See the bring-up contract below.
 - The DMA capability and borrow-buffer DMA lifecycle are implemented. The
   driver-owned pinned `region_alloc` primitive supplies virtqueue ring and
-  packet-pool memory; `virtio-net` uses the transport-neutral `vring` core.
+  packet-pool memory; `virtio-net` uses the transport-neutral `vring` core
+  shared by the other virtio drivers.
 - `virtio-net` initializes RX/TX queues, binds MSI-X vectors, performs an ARP
   smoke exchange through QEMU SLIRP, and offers pull plus notification-hinted
   RX delivery.
-- `net-stack` is a native lwIP baseline. It enumerates and subscribes to the
+- `net-stack` is a native lwIP service. It enumerates and subscribes to the
   `net.ifc` class -- its only discovery path, since both carry the provider's
-  class instance -- reads its
-  MAC/link state, and installs `eth0` with static SLIRP addressing
-  `10.0.2.15/24` (gateway `10.0.2.2`). Its linkoutput flattens pbuf chains into
-  a driver-granted transfer buffer; RX polling/notifications feed
-  `ethernet_input`, and its idle loop runs `sys_check_timeouts()`. Socket
-  payload callbacks and TCP handshake delivery are implemented via lwIP
-  `altcp` (`src/services/net_stack/net_stack.c`).
+  class instance -- reads its MAC/link state, and installs the interface
+  (`eth0` for the first one). Addressing comes from
+  `/boot/system/net/interfaces` (`iface eth0 inet dhcp` or `static`), which the
+  build generates from the Kconfig "Networking" menu; the static defaults are
+  the SLIRP values `10.0.2.15/24`, gateway `10.0.2.2`, DNS `10.0.2.3`. Its
+  linkoutput flattens pbuf chains into a driver-granted transfer buffer; RX
+  polling/notifications feed `ethernet_input`, and its main loop runs
+  `sys_check_timeouts()`. Socket payload callbacks and TCP handshake delivery
+  go through lwIP `altcp` (`src/services/net_stack/net_stack.c`).
 - The bootstrap device-manager rule starts `net-stack` at boot. Its service
   registration, `net.ifc` discovery/subscription, and `hrng` lookup are
   asynchronous requests resolved by its control endpoint. The dedicated
@@ -75,32 +78,41 @@ Out of scope for initial rollout:
   state-machine replies remain registered-handler/default-dispatch paths.
   `NET_IPC_IFADDR_*`, `NET_IPC_IF_SET_STATE`, and `NET_IPC_DHCP_SET` select an
   interface by index and maintain address/DHCP lifecycle in that interface's
-  slot. The boot interface-config file still applies to the default interface
-  because its current format has no interface selector.
+  slot. The boot interface-config file applies to the default interface
+  because its format has no interface selector.
   Startup does not perform blocking PM or driver request/reply calls.
-- IPC opcode space 0x000–0x9FF is allocated; networking opcodes begin at 0xA00.
+- Networking opcodes occupy 0xA00–0xBFF: 0xA00–0xAFF for the driver protocol,
+  0xB00–0xBFF for net-stack.
 
 ---
 
 ### QEMU Bring-Up Contract (Normative)
-Default developer/test profile should use explicit user-mode networking and
-virtio NIC:
+The developer and test profile uses explicit user-mode networking and a virtio
+NIC:
 
 ```sh
 -netdev user,id=net0
 -device virtio-net-pci,netdev=net0
 ```
 
+The interactive run targets take the backend from the Kconfig choice "Network
+backend" (user-mode, vmnet shared/bridged, bridge, or none) and always attach
+`virtio-net-pci,netdev=net0`. The test framework
+(`scripts/qemu_test_framework.py`) reads `WASMOS_QEMU_NETDEV` (default
+`user,id=net0`) and `WASMOS_QEMU_NIC_MODEL` (default `virtio-net-pci`; `none`
+omits the NIC).
+
 Policy:
 - Never rely on implicit NIC defaults for validation targets.
 - Keep a compatibility toggle to boot with a legacy model (`e1000`) when
-  bisecting regressions.
+  bisecting regressions. `WASMOS_QEMU_NIC_MODEL` is that toggle; there is no
+  WASMOS driver for `e1000`.
 
 ---
 
 ### Device-Manager Match Rule
 
-Add to `scripts/system/devmgr/rules/default.<arch>.rules`:
+The rule in `scripts/system/devmgr/rules/default.<arch>.rules`:
 ```
 SUBSYSTEM=="pci", ATTR{class}=="0x02", ATTR{subclass}=="0x00", ATTR{vendor}=="0x1AF4", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_net.wap"
 ```
@@ -193,18 +205,20 @@ always 12 bytes (it carries `num_buffers` even without MRG_RXBUF).
 5.  enable queue 0 (RX) and queue 1 (TX)        /* size, ring addresses,
                                                    MSI-X entry, enable */
 6.  set DRIVER_OK
-7.  arm the RX queue and kick it
+7.  post the RX buffers and kick the RX queue
+8.  fill the TX buffer free stack
 ```
 
-If the device does not offer VERSION_1, or refuses the negotiated subset by
-clearing FEATURES_OK, the driver sets FAILED and aborts.
+If the device does not offer VERSION_1, does not offer `VIRTIO_NET_F_MAC`, or
+refuses the negotiated subset by clearing FEATURES_OK, the driver sets FAILED
+and aborts. `VIRTIO_NET_F_STATUS` is optional.
 
 ---
 
 ### Virtqueue Memory Layout
 
-For queue index `q` with chosen size `N` (must be power of 2; read max from
-QUEUE_SIZE, cap at 256 for initial baseline):
+For queue index `q` with chosen size `N` (a power of 2; the device's maximum,
+capped at `VIRTIO_NET_MAX_QUEUE` = 256):
 
 ```
 Offset 0:
@@ -224,22 +238,15 @@ For N = 256:
 - Used ring:        2054 bytes (offset 8192)
 - Total allocation: 10246 bytes → allocate 12288 (3 pages) per queue
 
-Allocate ring memory from a **driver-owned pinned DMA region**, not the borrow
+Ring memory comes from a **driver-owned pinned DMA region**, not the borrow
 path. The borrow path (`wasmos_buffer_borrow` + `dma_map_borrow`) maps a peer's
 transient buffer and refuses the caller's own memory, so it cannot back a
-persistent ring; and there is no `WASMOS_BUFFER_KIND_NET_QUEUE_*` buffer kind
-(only `WASMOS_BUFFER_KIND_XFER` exists today). Use the implemented
-`region_alloc` primitive (see [DMA Transfers → Driver-Owned DMA Regions](12-dma-transfers.md)):
-```c
-/* contiguous, page-aligned, pinned, low-2GB, mapped into linear memory */
-struct dma_region r = region_alloc(VQ_ALLOC_PAGES, CACHE_WB, DMA_CAPABLE);
-uint64_t phys_addr = r.phys_addr;   /* stable for the driver's lifetime */
-```
-The ring areas are then handed to the device through the common configuration
-(`virtio_modern_queue_enable`).
-Per-packet buffers handed off from a client may still use the borrow path.
+persistent ring. The `region_alloc` primitive returns contiguous, page-aligned,
+pinned memory mapped into the driver's linear memory (see
+[DMA Transfers → Driver-Owned DMA Regions](12-dma-transfers.md#driver-owned-dma-regions)),
+and its physical address is stable for the driver's lifetime.
 
-Initialization for queue `q`:
+Initialization for queue `q` (`setup_queue`):
 ```c
 uint16_t qsz = virtio_modern_queue_size(&dev, q);  /* 0 = no such queue */
 if (qsz > 256) qsz = 256;                          /* a smaller size is accepted */
@@ -249,33 +256,29 @@ virtio_modern_queue_enable(&dev, q, &vq, msix_entry, &q_notify);
  * then queue_enable; q_notify is the queue's doorbell offset */
 ```
 
-Descriptor entry structure:
+The ring types live in the shared vring core
+(`src/libsys/wasm/include/wasmos/vring.h`):
+
 ```c
 typedef struct __attribute__((packed)) {
     uint64_t addr;    /* physical buffer address */
     uint32_t len;     /* buffer length in bytes */
-    uint16_t flags;   /* VIRTQ_DESC_F_NEXT=1 | VIRTQ_DESC_F_WRITE=2 */
+    uint16_t flags;   /* VRING_DESC_F_NEXT=1 | _WRITE=2 | _INDIRECT=4 */
     uint16_t next;    /* next descriptor index (valid if NEXT set) */
-} virtq_desc_t;
+} vring_desc_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t id;      /* head descriptor of the completed chain */
+    uint32_t len;     /* bytes the device wrote */
+} vring_used_elem_t;
 ```
 
-Available ring structure (driver → device):
-```c
-typedef struct __attribute__((packed)) {
-    uint16_t flags;       /* VIRTQ_AVAIL_F_NO_INTERRUPT=1 */
-    uint16_t idx;         /* monotonically increasing; device reads ring[idx % N] */
-    uint16_t ring[/* N */];
-} virtq_avail_t;
-```
-
-Used ring structure (device → driver):
-```c
-typedef struct __attribute__((packed)) {
-    uint16_t flags;       /* VIRTQ_USED_F_NO_NOTIFY=1 */
-    uint16_t idx;
-    struct { uint32_t id; uint32_t len; } ring[/* N */];
-} virtq_used_t;
-```
+The available and used rings have no struct type. `vring_t` holds pointers to
+their fields: `avail_flags`, `avail_idx`, `avail_ring` (driver → device) and
+`used_flags`, `used_idx`, `used_ring` (device → driver), next to the region
+address and size, the descriptor free list (`free_head`, `num_free`), the
+consumer position `last_used_idx`, and the `notify` callback that rings the
+doorbell. Both indices increase monotonically; ring slots are `idx % N`.
 
 Queue index assignments:
 - Queue 0: RX (receiveq0)
@@ -286,174 +289,117 @@ Queue index assignments:
 
 ### Virtio-Net Packet Header
 
-Every packet in both directions (RX and TX) is prefixed with a
-`virtio_net_hdr_t`. Without `VIRTIO_NET_F_MRG_RXBUF`, the header is 10 bytes:
+Every packet in both directions is prefixed with the `virtio_net_hdr` of the
+virtio specification. Under VERSION_1 it is 12 bytes
+(`VIRTIO_NET_HDR_LEN`):
 
-```c
-typedef struct __attribute__((packed)) {
-    uint8_t  flags;        /* VIRTIO_NET_HDR_F_NEEDS_CSUM=1 (set to 0 for baseline) */
-    uint8_t  gso_type;     /* VIRTIO_NET_HDR_GSO_NONE=0 */
-    uint16_t hdr_len;      /* set to 0 for baseline */
-    uint16_t gso_size;     /* set to 0 for baseline */
-    uint16_t csum_start;   /* set to 0 for baseline */
-    uint16_t csum_offset;  /* set to 0 for baseline */
-} virtio_net_hdr_t;        /* 10 bytes; num_buffers only present with MRG_RXBUF */
-```
+| Offset | Width | Field         | Value on TX            |
+|--------|-------|---------------|------------------------|
+| 0      | 8     | flags         | 0                      |
+| 1      | 8     | gso_type      | 0 (`GSO_NONE`)         |
+| 2      | 16    | hdr_len       | 0                      |
+| 4      | 16    | gso_size      | 0                      |
+| 6      | 16    | csum_start    | 0                      |
+| 8      | 16    | csum_offset   | 0                      |
+| 10     | 16    | num_buffers   | 0                      |
 
-For TX: driver prepends a zero-filled `virtio_net_hdr_t` to each frame before
-placing it in the descriptor.
-For RX: driver strips the 10-byte prefix before forwarding to the net-stack.
-
-Buffer size per RX slot: `sizeof(virtio_net_hdr_t) + 1514` = 1524 bytes
-(1514 = max Ethernet frame excluding FCS).
+The driver negotiates no offload, so it defines no struct for the header: it
+zeroes the 12 bytes in front of each transmitted frame and strips them from
+each received one.
 
 ---
 
 ### Packet Buffer Pool
 
-For the copy-first path (phase A/B), the driver allocates a fixed pool of
-pre-mapped DMA buffers at startup rather than per-packet DMA mapping:
+The driver allocates one fixed pool per direction at startup rather than
+mapping per packet. Each pool is a single `region_alloc` region:
 
 ```c
-#define NET_Q_SIZE      256
-#define NET_RX_BUF_SIZE 1524   /* virtio_net_hdr + max Ethernet frame */
-#define NET_TX_BUF_SIZE 1524
-
-/* Allocated as one contiguous DMA borrow per pool */
-static uint8_t *g_rx_buf_virt;         /* virtual base of RX buffer pool */
-static uint64_t g_rx_buf_phys[NET_Q_SIZE]; /* per-slot physical address */
-static int32_t  g_rx_borrow_id;
-
-static uint8_t *g_tx_buf_virt;
-static uint64_t g_tx_buf_phys[NET_Q_SIZE];
-static int32_t  g_tx_borrow_id;
-static uint16_t g_tx_free_head;        /* free-list head (descriptor index) */
-static uint16_t g_tx_next[NET_Q_SIZE]; /* free-list next pointers */
-static uint16_t g_tx_free_count;
+#define VIRTIO_NET_RX_BUF_SIZE  2048u  /* header + up to 1514-byte frame */
+#define VIRTIO_NET_RX_BUF_COUNT 64u    /* pre-posted receive buffers */
+#define VIRTIO_NET_TX_BUF_SIZE  2048u
+#define VIRTIO_NET_TX_BUF_COUNT 64u    /* in-flight transmit buffers */
+#define VIRTIO_NET_MAX_FRAME    1514u  /* Ethernet frame without FCS */
 ```
 
-Pool size: `NET_Q_SIZE × NET_RX_BUF_SIZE` = 256 × 1524 ≈ 381 KB per direction.
-Total DMA allocation at driver init: ≈762 KB plus virtqueue rings (≈24 KB).
+Each pool is 64 × 2048 bytes = 128 KiB (32 pages). With two 3-page rings at
+N = 256, the driver pins 70 pages, within the 80-page budget its manifest's
+`dma.buffer` capability declares.
 
-RX queue is pre-populated: all `NET_Q_SIZE` descriptors point into the pool and
-are added to the available ring before writing DRIVER_OK.
+RX: `rx_arm` posts up to 64 device-writable buffers after DRIVER_OK and kicks
+the queue. `net_drain_rx` copies each completed frame out and re-posts the
+buffer.
 
-TX descriptors are managed with the free-list. On frame send: take from
-free-list; on TX used-ring progress: return to free-list.
+TX: free buffers sit on a stack (`g_tx_buf_free`, `g_tx_buf_top`), and
+`g_tx_desc_buf` maps a descriptor back to its buffer. `tx_reap` returns the
+buffers of completed descriptors to the stack; it runs before each buffer is
+taken and on the TX interrupt.
 
 ---
 
 ### Memory Barrier Rules
 
-Virtio queue updates require ordering between descriptor writes and ring index
-updates. On x86 (TSO model), hardware store ordering is strong, but the
-compiler must not reorder. Use a compiler barrier at each ordering point:
+Ring updates require ordering between descriptor writes, ring entries, and
+ring indices. The vring core provides it with directional atomics on the shared
+index fields:
 
-```c
-/* In WASM-compiled driver code */
-#define virtio_mb() __atomic_thread_fence(__ATOMIC_SEQ_CST)
-```
+1. All descriptor fields and the ring slot are written before the
+   release-store of `avail->idx` (`vring_publish`).
+2. `used->idx` is acquire-loaded before the used ring entry is read
+   (`vring_has_used`, `vring_get_used`).
+3. A full fence (`vring_mb()`) separates the `avail->idx` store from the
+   doorbell in `vring_kick`. The kick always notifies; it does not test the
+   device's NO_NOTIFY flag in `used->flags`.
 
-Required ordering:
-1. Write all descriptor fields before incrementing `avail->idx`.
-2. Read `used->idx` before reading used ring entries.
-3. After writing `avail->idx`, issue QUEUE_NOTIFY if the device hasn't disabled
-   notifications (`used->flags & VIRTQ_USED_F_NO_NOTIFY == 0`).
+The atomics are on the index accesses themselves: a standalone fence next to
+ordinary index loads and stores does not order them for the device.
 
 ---
 
 ### RX Processing Loop
 
-Called when the ISR register bit 0 is set (queue interrupt):
+Runs on the RX vector, or on the INTx fallback on the interrupt and on the
+timed drain (`net_service_rx`):
 
-```c
-static void process_rx_completions(void)
-{
-    while (g_rx_last_used != g_vq_used_rx->idx) {
-        uint32_t slot = g_vq_used_rx->ring[g_rx_last_used % NET_Q_SIZE].id;
-        uint32_t full_len = g_vq_used_rx->ring[g_rx_last_used % NET_Q_SIZE].len;
-        uint32_t frame_len = full_len - (uint32_t)sizeof(virtio_net_hdr_t);
-
-        uint8_t *frame = g_rx_buf_virt + slot * NET_RX_BUF_SIZE
-                         + sizeof(virtio_net_hdr_t);
-
-        /* Forward frame to net-stack via xfer buffer + IPC */
-        wasmos_sys_xfer_buffer_write_to_endpoint(g_stack_endpoint,
-                                                 frame, (int32_t)frame_len, 0);
-        wasmos_ipc_send(g_stack_endpoint, g_endpoint,
-                        NETDRV_IPC_RX_FRAME_NOTIFY, g_next_req_id++,
-                        (int32_t)frame_len, 0, 0, 0);
-
-        /* Re-arm: put descriptor back in available ring */
-        g_vq_desc_rx[slot].addr = g_rx_buf_phys[slot];
-        g_vq_desc_rx[slot].len  = NET_RX_BUF_SIZE;
-        g_vq_desc_rx[slot].flags = VIRTQ_DESC_F_WRITE;
-        g_vq_desc_rx[slot].next  = 0;
-        g_vq_avail_rx->ring[g_vq_avail_rx->idx % NET_Q_SIZE] = (uint16_t)slot;
-        virtio_mb();
-        g_vq_avail_rx->idx++;
-
-        g_stats.rx_packets++;
-        g_rx_last_used++;
-    }
-    /* Kick RX queue if descriptors were re-armed */
-    virtio_modern_notify(&g_dev.vm, g_rxq.notify, VIRTIO_NET_Q_RX);
-}
 ```
+net_drain_rx():
+  while the RX used ring has an entry:
+    strip the 12-byte header, bound the length
+    copy the frame into the queue of every subscriber     (rx_queue_push)
+    re-post the buffer
+  kick the RX queue if anything was re-posted
+
+net_notify_subscriber():
+  send NETDRV_IPC_RX_FRAME_NOTIFY to each subscriber with queued frames,
+  arg0 = frames queued for it
+```
+
+A consumer subscribes with its first `NETDRV_IPC_RX_POLL`. There are
+`VIRTIO_NET_RX_SUBS_MAX` = 2 subscribers with `VIRTIO_NET_RXQ_DEPTH` = 8 frames
+each; a frame that finds a subscriber's queue full is dropped for that
+subscriber and counted in `rx_drops`. The notification is a hint and carries no
+payload: the consumer pulls each frame with `NETDRV_IPC_RX_POLL`, whose reply
+says how many frames are still queued.
 
 ---
 
 ### TX Path (handling NETDRV_IPC_TX_FRAME)
 
-```c
-static void handle_tx_frame(int32_t source, int32_t request_id, int32_t frame_len)
-{
-    if (frame_len <= 0 || frame_len > 1514) {
-        wasmos_ipc_send(source, g_endpoint, NETDRV_IPC_ERROR,
-                        request_id, NET_STATUS_INVALID, 0, 0, 0);
-        return;
-    }
-    if (g_tx_free_count == 0) {
-        wasmos_ipc_send(source, g_endpoint, NETDRV_IPC_ERROR,
-                        request_id, NET_STATUS_QUEUE_FULL, 0, 0, 0);
-        return;
-    }
+`handle_tx_frame` takes the frame length (`arg0`) and the ID of a transfer
+buffer the client granted (`arg1`):
 
-    /* Reclaim completed TX descriptors first */
-    reclaim_tx_completions();
-
-    uint16_t slot = g_tx_free_head;
-    g_tx_free_head = g_tx_next[slot];
-    g_tx_free_count--;
-
-    uint8_t *tx_buf = g_tx_buf_virt + slot * NET_TX_BUF_SIZE;
-    virtio_net_hdr_t *hdr = (virtio_net_hdr_t *)tx_buf;
-    memset(hdr, 0, sizeof(*hdr));
-
-    /* Copy frame from caller's xfer buffer */
-    wasmos_sys_xfer_buffer_copy_from_endpoint(source,
-                                              tx_buf + sizeof(*hdr),
-                                              frame_len, 0);
-
-    g_vq_desc_tx[slot].addr  = g_tx_buf_phys[slot];
-    g_vq_desc_tx[slot].len   = (uint32_t)sizeof(*hdr) + (uint32_t)frame_len;
-    g_vq_desc_tx[slot].flags = 0; /* read-only, no NEXT */
-    g_vq_desc_tx[slot].next  = 0;
-
-    g_vq_avail_tx->ring[g_vq_avail_tx->idx % NET_Q_SIZE] = slot;
-    virtio_mb();
-    g_vq_avail_tx->idx++;
-
-    virtio_modern_notify(&g_dev.vm, g_txq.notify, VIRTIO_NET_Q_TX);
-
-    g_stats.tx_packets++;
-    wasmos_ipc_send(source, g_endpoint, NETDRV_IPC_RESP,
-                    request_id, NET_STATUS_OK, 0, 0, 0);
-}
+```
+length <= 0 or > 1514           → NETDRV_IPC_ERROR, WASMOS_ERR_NET_INVALID
+device or TX pool not ready     → NETDRV_IPC_ERROR, WASMOS_ERR_NET_NOT_READY
+reap completions, take a buffer
+  none free                     → NETDRV_IPC_ERROR, WASMOS_ERR_NET_QUEUE_FULL
+zero the header, copy the frame out of the client's transfer buffer
+  copy refused                  → NETDRV_IPC_ERROR, WASMOS_ERR_NET_IO_ERROR
+add one device-readable descriptor, publish, kick
+reply NETDRV_IPC_RESP, arg0 = 0
 ```
 
-TX completions are reclaimed lazily (before the next TX) by scanning
-`g_tx_last_used != g_vq_used_tx->idx` and returning slots to the free-list.
+The reply means the frame is queued, not that it was transmitted.
 
 ---
 
@@ -472,19 +418,22 @@ apps ──NET_IPC_* sockets──▶ net-stack ──netdrv IPC──▶ virtio
 ```
 
 - **Apps never look up drivers.** They open sockets against the net-stack, so no
-  application is coupled to `virtio.net` (or any concrete driver). Direct
-  driver lookup remains only in low-level driver *conformance tests*
-  (`net_smoke`), which is the correct layer for those.
+  application is coupled to `virtio.net` (or any concrete driver). A
+  program that needs raw frames opens a packet socket, as `net_smoke` does.
 - **The net-stack discovers interfaces by class, not by name.** It calls
   `svc_lookup_class("net.ifc")` and `svc_subscribe_class("net.ifc")` (see
   [Process and IPC → Class-Based Discovery](09-process-and-ipc.md)); each NIC
   driver registers `class="net.ifc"` with an instance index. A second NIC or a
   different driver (e.g. `e1000`) appears as another instance with no net-stack
   change.
-- **Interface storage is bounded and explicit.** The initial broker has eight
-  fixed interface slots. Each slot owns stable lwIP `netif` storage plus the
+- **Interface storage is bounded and explicit.** The broker has eight fixed
+  interface slots (`NET_STACK_MAX_INTERFACES`); a ninth provider is ignored.
+  Each slot (`net_interface_slot_t`) owns stable lwIP `netif` storage plus the
   provider endpoint, class instance, carrier state, and binding lifecycle;
   this avoids a global singleton netif while preserving freestanding bounds.
+  A slot has four TX buffers toward its driver (`NET_STACK_TX_QUEUE_DEPTH`),
+  one frame each; a frame that finds none free is dropped and reported to lwIP
+  as `ERR_MEM`.
 - **Two event streams, two sources.** *Existence* events (a `net.ifc` provider
   registered / unregistered / died) come from the kernel registry's class
   subscription. *Domain* events (link up/down, media change) come from each
@@ -526,8 +475,15 @@ by `tests/unit/test_net_socket.c`. Connected UDP sockets drain complete TX-ring
 datagram records into lwIP `pbuf`s and `udp_sendto`; the UDP receive callback
 writes complete RX-ring records and sends `NET_IPC_RX_NOTIFY`. TCP payload is
 implemented over the same rings: outbound data drains the TX ring via
-`tcp_write`/`tcp_output` (with `tcp_sndbuf` backpressure) and inbound segments
-are copied into the RX ring and acked with `tcp_recved`.
+`altcp_write`/`altcp_output` (with `altcp_sndbuf` backpressure) and inbound
+segments are copied into the RX ring and acked with `altcp_recved`.
+
+A **packet socket** (`NET_SOCKET_AF_PACKET`, `NET_SOCKET_RAW`) carries whole
+Ethernet frames as ring records and bypasses lwIP. It has no pcb and is bound
+from the moment it opens. Its TX goes to the first interface with a driver, and
+every received frame is copied to every open packet socket. The client owns the
+Ethernet header and reads its source address with `NET_IPC_IF_HWADDR`
+(`examples/c/net_smoke`).
 
 **Rationale.** A persistent per-socket ring avoids per-datagram borrow/release
 churn, generalizes to TCP byte streaming without an ABI change, and keeps the
@@ -550,11 +506,13 @@ of relative rate.
   net-stack has not drained yet goes with the ring. An app that must have its
   last bytes sent waits until the TX ring's `read` reaches its `write` before
   it exits; drained bytes are lwIP's to deliver.
-- **Push, both directions, no polling.** Producer writes payload into its ring
-  and rings a doorbell only on an empty→non-empty edge:
+- **Push, both directions.** The producer writes payload into its ring and
+  rings a doorbell only on an empty→non-empty edge. A consumer drains the ring
+  until it is empty instead of counting doorbells:
   - TX ring: app is producer → doorbell `app → net-stack`.
   - RX ring: net-stack is producer → doorbell `net-stack → app` (the app
-    wakeup).
+    wakeup). The implementation does not meet the edge rule here: net-stack
+    rings after every delivered datagram or segment.
   Because each producer respects the consumer's read index and only writes free
   space, push has **no overwrite hazard** — the ring indices *are* the flow
   control (TCP window backpressure / UDP drop fall out of "ring full").
@@ -565,51 +523,67 @@ with `NET_IPC_SOCKET_OPEN`. The descriptor's TX/RX grants remain live for the
 socket lifetime:
 
 ```c
+#define NET_SOCKET_OPEN_DESCRIPTOR_VERSION 1
+#define NET_SOCKET_SNI_MAX                 256
+#define NET_SOCKET_OPEN_FLAG_TLS           0x1
+
 typedef struct __attribute__((packed)) {
     uint16_t version;  /* NET_SOCKET_OPEN_DESCRIPTOR_VERSION */
     uint16_t bytes;    /* sizeof(net_socket_open_descriptor_v1_t) */
     uint32_t family;
     uint32_t type;
     uint32_t stack_id;
-    uint32_t flags;
+    uint32_t flags;    /* NET_SOCKET_OPEN_FLAG_* */
     uint32_t tx_buffer_id;
     uint32_t tx_borrow_id;
-    uint32_t tx_bytes;
+    uint32_t tx_bytes; /* whole region: ring header + capacity */
     uint32_t rx_buffer_id;
     uint32_t rx_borrow_id;
-    uint32_t rx_bytes;
+    uint32_t rx_bytes; /* whole region: ring header + capacity */
+    uint16_t sni_len;  /* TLS: hostname length, 0 = none */
+    uint8_t sni[NET_SOCKET_SNI_MAX];
 } net_socket_open_descriptor_v1_t;
 ```
 
+| Constant | Value | Pairs with |
+|---|---|---|
+| `NET_SOCKET_AF_INET` | 2 | `STREAM`, `DGRAM` |
+| `NET_SOCKET_AF_INET6` | 10 | refused (`WASMOS_ERR_NET_INVALID`) |
+| `NET_SOCKET_AF_PACKET` | 17 | `RAW` |
+| `NET_SOCKET_STREAM` / `_DGRAM` / `_RAW` | 1 / 2 / 3 | |
+
 #### Ring layout
 
-Each ring is one xfer-buffer object sized explicitly (**~128 KiB**, not the
-2 MiB `XFER_TRANSFER_CAPACITY` default; two rings/socket → ~256 KiB/socket, and
-the low buffer zone is `[0, 64 MiB)`, so ~256 sockets is the budget). Layout:
+Each ring is one xfer-buffer object sized by the client: `sizeof(header) +
+capacity`, with a power-of-two capacity. The default transfer-buffer size is
+2 MiB (`PM_XFER_BUFFER_SIZE`), so a client passes the size explicitly; `curl`
+uses 16 KiB of capacity and `net_smoke` 4 KiB. Layout:
 
 ```
 +0            64-byte header (see below)
 +64           data region (capacity bytes, power-of-two)
 ```
 
-Header (fixed 64 bytes, room reserved deliberately so the ABI is not re-cut for
-close/reset/stats later):
+Header (fixed 64 bytes, with room reserved so the ABI is not re-cut for
+close/reset/stats later), from `src/drivers/include/wasmos/ringbuf.h`:
 
 ```c
-typedef struct __attribute__((packed, aligned(64))) {
-    uint32_t magic;        /* 'NRNG' */
-    uint16_t version;
-    uint16_t hdr_bytes;    /* = 64 */
-    uint32_t capacity;     /* data-region bytes; power of two */
-    uint32_t flags;        /* state: PEER_CLOSED, RESET, OVERFLOW_DROPPED, ... */
-    /* producer-owned, on its own cache line to avoid false sharing */
-    uint32_t write;        /* free-running; NOT stored modulo */
-    uint8_t  _pad_w[28];
-    /* consumer-owned, separate cache line */
-    uint32_t read;         /* free-running; NOT stored modulo */
-    uint8_t  _pad_r[/* to 64 */];
-} net_ring_hdr_t;
+typedef struct __attribute__((packed, aligned(64))) wasmos_ringbuf_hdr {
+    uint32_t magic;     /* +0  WASMOS_RINGBUF_MAGIC 0x474E5257, 'WRNG' */
+    uint16_t version;   /* +4  1 */
+    uint16_t hdr_bytes; /* +6  64 */
+    uint32_t capacity;  /* +8  data-region bytes; power of two */
+    uint32_t flags;     /* +12 PEER_CLOSED=1 | RESET=2 | OVERFLOW_DROPPED=4 */
+    uint32_t write;     /* +16 producer-owned; free-running, NOT modulo */
+    uint32_t _pad_w[7]; /* +20 */
+    uint32_t read;      /* +48 consumer-owned; free-running, NOT modulo */
+    uint32_t _pad_r[3]; /* +52 */
+} wasmos_ringbuf_hdr_t;
 ```
+
+The padding keeps the two owners on different words. Both words share the one
+64-byte header, so the layout does not avoid false sharing on a machine with
+64-byte cache lines.
 
 #### Index and framing rules
 
@@ -625,17 +599,33 @@ typedef struct __attribute__((packed, aligned(64))) {
   practice this is compiler barriers plus doing the ops in that order — but the
   ordering discipline is what makes it correct, not the atomicity alone.
 - **Framing:** a **byte-oriented ring**, not fixed slots. TCP is a raw byte
-  stream (no framing). UDP/datagram sockets prefix each record with a small
-  length header inside the ring. Fixed equal-size slots are rejected: they waste
-  space and cannot hold a datagram larger than one slot.
+  stream (no framing). UDP and packet sockets prefix each record with a 4-byte
+  length (`wasmos_ringbuf_write_record`), written all-or-nothing. Fixed
+  equal-size slots are rejected: they waste space and cannot hold a datagram
+  larger than one slot.
+- **UDP record:** behind the length prefix, a UDP record is this header plus
+  `payload_bytes` of payload, at most 1472:
+
+  ```c
+  typedef struct __attribute__((packed)) {
+      uint16_t version;       /* NET_UDP_DATAGRAM_RECORD_VERSION = 1 */
+      uint16_t flags;         /* NET_UDP_DATAGRAM_FLAG_DESTINATION = 1 */
+      uint32_t addr_v4;       /* RX: source; TX: destination if flagged */
+      uint16_t port;
+      uint16_t payload_bytes;
+  } net_udp_datagram_record_v1_t;
+  ```
+
+  Without the flag, a TX record goes to the connected peer.
 
 #### Doorbells and wakeups
 
-- Two doorbell directions (control-plane IPC messages carrying no payload).
+- Two doorbell directions (control-plane IPC messages carrying no payload,
+  `arg0` = socket ID): `NET_IPC_TX_NOTIFY` from the client, which net-stack
+  answers only on error, and `NET_IPC_RX_NOTIFY` from net-stack.
 - Edge-triggered with the standard lost-wakeup discipline: the producer
   publishes its index **then** checks was-empty-and-signals; the consumer
-  re-checks the index **after** arming its wait. (This codebase has a history
-  of IPC lost-wakeup stalls — see `docs/STATUS.md` — so this must be explicit.)
+  re-checks the index **after** arming its wait.
 
 #### Mapping baseline (implemented and validated)
 
@@ -658,117 +648,123 @@ changes.
 
 ### IPC Opcode Allocation
 
-All networking opcodes occupy the 0xA00–0xBFF range in `wasmos_driver_abi.h`.
+All networking opcodes occupy the 0xA00–0xBFF range. They are declared in
+`abi/opcodes.yaml` and generated for C into
+`abi/generated/c/wasmos_opcodes.h`.
 
 ```c
 enum {
     /* virtio-net driver: 0xA00–0xAFF */
-    NETDRV_IPC_LINK_GET          = 0xA00, /* req: –; resp: arg0=link arg2=mtu; MAC in xfer buf */
-    NETDRV_IPC_TX_FRAME          = 0xA01, /* req: arg0=frame_len; frame in xfer buf */
-    NETDRV_IPC_RX_POLL           = 0xA02, /* req: –; resp: arg0=frame_len (0=empty); frame in xfer buf */
-    NETDRV_IPC_STATS_GET         = 0xA03, /* req: –; resp: stats struct in xfer buf */
-    NETDRV_IPC_RX_FRAME_NOTIFY   = 0xA04, /* push driver→stack: arg0=frame_len; frame in xfer buf */
-    NETDRV_IPC_LINK_NOTIFY       = 0xA05, /* push driver→stack: arg0=link up/down */
+    NETDRV_IPC_LINK_GET          = 0xA00, /* arg0=buffer_id for the MAC; resp: link, status, MTU */
+    NETDRV_IPC_TX_FRAME          = 0xA01, /* arg0=frame_len arg1=buffer_id holding the frame */
+    NETDRV_IPC_RX_POLL           = 0xA02, /* arg0=buffer_id for the frame; resp: arg0=frame_len (0=empty) arg1=frames still queued */
+    NETDRV_IPC_STATS_GET         = 0xA03, /* arg0=buffer_id for netdrv_stats_t */
+    NETDRV_IPC_RX_FRAME_NOTIFY   = 0xA04, /* push driver→stack: arg0=frames queued; no payload */
+    NETDRV_IPC_LINK_NOTIFY       = 0xA05, /* push driver→stack: arg0=link_up arg1=status word arg2=MTU */
     NETDRV_IPC_RESP              = 0xA80,
     NETDRV_IPC_ERROR             = 0xAFF,
 
     /* net-stack service: 0xB00–0xBFF */
-    NET_IPC_SOCKET_OPEN          = 0xB00, /* arg0=family arg1=type arg2=stack_id arg3=0 */
-    NET_IPC_BIND                 = 0xB01, /* arg0=sock_id arg1=port arg2=addr_v4_nbo arg3=0 */
-    NET_IPC_CONNECT              = 0xB02, /* arg0=sock_id arg1=port arg2=addr_v4_nbo arg3=0 */
-    NET_IPC_SEND                 = 0xB03, /* arg0=sock_id arg1=data_len arg2=flags arg3=0; data in xfer buf */
-    NET_IPC_RECV                 = 0xB04, /* arg0=sock_id arg1=max_len arg2=flags arg3=0 */
+    NET_IPC_SOCKET_OPEN          = 0xB00, /* arg0=descriptor buffer_id arg1=borrow_id arg2=bytes; resp: arg0=sock_id */
+    NET_IPC_BIND                 = 0xB01, /* arg0=sock_id arg1=port arg2=addr_v4_nbo */
+    NET_IPC_CONNECT              = 0xB02, /* arg0=sock_id arg1=port arg2=addr_v4_nbo */
+    NET_IPC_SEND                 = 0xB03, /* not implemented; superseded by the rings */
+    NET_IPC_RECV                 = 0xB04, /* not implemented; superseded by the rings */
     NET_IPC_CLOSE                = 0xB05, /* arg0=sock_id */
-    NET_IPC_POLL                 = 0xB06, /* arg0=sock_id; resp: arg0=readable|writable flags */
-    NET_IPC_IFADDR_ADD           = 0xB07, /* arg0=if_idx arg1=pfx_len arg2=origin arg3=state; addr in xfer buf */
-    NET_IPC_IFADDR_DEL           = 0xB08, /* arg0=addr_handle */
-    NET_IPC_IFADDR_LIST          = 0xB09, /* arg0=if_idx; resp: addr list in xfer buf */
-    NET_IPC_STACK_CREATE         = 0xB0A, /* arg0=flags; resp: arg0=stack_id */
-    NET_IPC_STACK_DESTROY        = 0xB0B, /* arg0=stack_id */
-    NET_IPC_STACK_SELECT         = 0xB0C, /* arg0=stack_id (sets default for this client endpoint) */
-    NET_IPC_DATA_NOTIFY          = 0xB0D, /* push stack→client: arg0=sock_id arg1=bytes_avail */
+    NET_IPC_POLL                 = 0xB06, /* not implemented */
+    NET_IPC_IFADDR_ADD           = 0xB07, /* arg0=record buffer_id arg1=borrow_id arg2=bytes */
+    NET_IPC_IFADDR_DEL           = 0xB08, /* arg0=if_idx */
+    NET_IPC_IFADDR_LIST          = 0xB09, /* arg0=buffer_id arg1=borrow_id arg2=capacity bytes; resp: arg0=record count */
+    NET_IPC_STACK_CREATE         = 0xB0A, /* not implemented (proposal) */
+    NET_IPC_STACK_DESTROY        = 0xB0B, /* not implemented (proposal) */
+    NET_IPC_STACK_SELECT         = 0xB0C, /* not implemented (proposal) */
+    NET_IPC_DATA_NOTIFY          = 0xB0D, /* reserved; never sent, RX_NOTIFY replaces it */
     NET_IPC_TX_NOTIFY            = 0xB0E, /* push client→stack: arg0=sock_id */
     NET_IPC_RX_NOTIFY            = 0xB0F, /* push stack→client: arg0=sock_id */
     NET_IPC_IF_SET_STATE         = 0xB10, /* arg0=if_idx arg1=1 up / 0 down (admin state) */
     NET_IPC_DHCP_SET             = 0xB11, /* arg0=if_idx arg1=1 start / 0 stop DHCP client */
     NET_IPC_LISTEN               = 0xB12, /* arg0=sock_id; passive-open a bound stream socket */
-    NET_IPC_ACCEPT               = 0xB13, /* arg0=listen_sock arg1=desc_bid arg2=desc_grant arg3=desc_bytes; deferred resp arg0=accepted sock_id */
-    NET_IPC_RESOLVE              = 0xB14, /* arg0=buffer_id arg1=borrow_id arg2=name_len; name in xfer buf; deferred resp arg0=IPv4 (nbo) */
+    NET_IPC_ACCEPT               = 0xB13, /* arg0=listen_sock arg1=desc buffer_id arg2=borrow_id arg3=bytes; deferred resp arg0=accepted sock_id */
+    NET_IPC_RESOLVE              = 0xB14, /* arg0=buffer_id arg1=borrow_id arg2=name_len; deferred resp arg0=status arg1=IPv4 (nbo) */
     NET_IPC_DNS_SET              = 0xB15, /* arg0=count(0..2) arg1/arg2=server IPv4 (nbo); count=0 clears; immediate resp */
-    NET_IPC_DNS_LIST             = 0xB16, /* resp: arg0=count arg1/arg2=server IPv4 (nbo); immediate */
+    NET_IPC_DNS_LIST             = 0xB16, /* resp: arg0=status arg1=count arg2/arg3=server IPv4 (nbo); immediate */
+    NET_IPC_IF_HWADDR            = 0xB17, /* arg0=if_idx (0=first up); resp: arg0=low four MAC bytes arg1=high two */
     NET_IPC_RESP                 = 0xB80,
     NET_IPC_ERROR                = 0xBFF
 };
 ```
 
-`NET_IPC_RESOLVE`/`NET_IPC_DNS_SET`/`NET_IPC_DNS_LIST` back the implemented
-system-wide DNS resolver (lwIP `LWIP_DNS`, deferred resolve reply on the DNS
-callback). A verifying TLS 1.2 client (mbedTLS 3.6 via lwIP `altcp_tls`, full
-certificate-chain + hostname verification) is also implemented, opt-in per
-socket via `NET_SOCKET_OPEN_FLAG_TLS`.
+`NET_IPC_RESOLVE`/`NET_IPC_DNS_SET`/`NET_IPC_DNS_LIST` back the system-wide DNS
+resolver (lwIP `LWIP_DNS`, deferred resolve reply on the DNS callback). At most
+eight resolves may be pending.
 
-Common return codes (packed in arg0 of NET_IPC_ERROR):
-```c
-enum {
-    NET_STATUS_OK          =  0,
-    NET_STATUS_WOULD_BLOCK = -1,
-    NET_STATUS_INVALID     = -2,
-    NET_STATUS_NOT_READY   = -3,
-    NET_STATUS_DENIED      = -4,
-    NET_STATUS_IO_ERROR    = -5,
-    NET_STATUS_QUEUE_FULL  = -6,
-    NET_STATUS_NO_MEM      = -7,
-    NET_STATUS_ADDR_IN_USE = -8,
-    NET_STATUS_TIMEOUT     = -9
-};
-```
+Error codes are the `net` domain (ID 5) of `abi/errors.yaml`, packed as
+`-((5 << 16) | code)` into arg0 of `NET_IPC_ERROR` and `NETDRV_IPC_ERROR`:
+
+| Code | Symbol |
+|---|---|
+| 1 | `WASMOS_ERR_NET_WOULD_BLOCK` |
+| 2 | `WASMOS_ERR_NET_INVALID` |
+| 3 | `WASMOS_ERR_NET_NOT_READY` |
+| 4 | `WASMOS_ERR_NET_DENIED` |
+| 5 | `WASMOS_ERR_NET_IO_ERROR` |
+| 6 | `WASMOS_ERR_NET_QUEUE_FULL` |
+| 7 | `WASMOS_ERR_NET_NO_MEM` |
+| 8 | `WASMOS_ERR_NET_ADDR_IN_USE` |
+| 9 | `WASMOS_ERR_NET_TIMEOUT` |
+
+Success is `WASMOS_ERR_NONE` (0).
 
 ---
 
 ### Concrete IPC Field Layouts
 
-All arg fields are `int32_t`. Addresses and lengths that exceed 32 bits go
-through the xfer buffer.
+Arg fields are 32-bit. Structures and payload go through transfer buffers the
+client grants. Every socket opcode except open must come from the endpoint that
+opened the socket; another sender gets `WASMOS_ERR_NET_DENIED`.
 
-> **Note:** the socket *data-plane* opcodes below (`NET_IPC_SEND`,
-> `NET_IPC_RECV`, and their xfer-buffer payload path) are **superseded** by the
+> **Note:** `NET_IPC_SEND`, `NET_IPC_RECV`, and `NET_IPC_POLL` were the original
+> message-based data plane. The
 > [Socket Data Plane — Shared-Memory Ring Transport](#socket-data-plane--shared-memory-ring-transport-implemented-canonical)
-> above: payload moves through the per-socket rings, not through these
-> messages. The control-plane opcodes (`SOCKET_OPEN`, `BIND`, `CONNECT`,
-> `CLOSE`, `IFADDR_*`, `STACK_*`) remain as specified, with `SOCKET_OPEN`
-> extended to carry the app-owned TX/RX ring `buffer_id`s. The driver-facing
-> `NETDRV_IPC_*` layouts are unaffected.
+> replaces them: payload moves through the per-socket rings. The opcodes stay
+> reserved.
 
-#### NETDRV_IPC_LINK_GET response
+#### NETDRV_IPC_LINK_GET
 ```
-type=NETDRV_IPC_RESP
-arg0 = link_state  (0=down, 1=up)
-arg1 = status_word (raw device status reg, for diagnostics)
-arg2 = mtu         (1500 for baseline)
-arg3 = reserved(0)
-xfer buf[0..5] = MAC address (6 bytes, network byte order)
+Request:
+  arg0 = buffer_id of a transfer buffer granted for writing
+Response (NETDRV_IPC_RESP):
+  arg0 = link_state  (0=down, 1=up)
+  arg1 = status_word (raw device status field, for diagnostics)
+  arg2 = mtu         (1500)
+  arg3 = 0
+  xfer buf[0..5] = MAC address (6 bytes, network byte order)
 ```
+The caller also becomes the recipient of `NETDRV_IPC_LINK_NOTIFY`. The driver
+holds one such subscriber; the latest `LINK_GET` wins.
 
-#### NETDRV_IPC_STATS_GET response
+#### NETDRV_IPC_STATS_GET
 ```
-type=NETDRV_IPC_RESP
-arg0 = 0 (ok)
-xfer buf = netdrv_stats_t:
-  uint32_t rx_packets
-  uint32_t tx_packets
-  uint32_t rx_drops
-  uint32_t tx_drops
-  uint32_t rx_errors
-  uint32_t tx_errors
+Request:
+  arg0 = buffer_id of a transfer buffer granted for writing
+Response (NETDRV_IPC_RESP):
+  arg0 = 0 (ok)
+  xfer buf = netdrv_stats_t:
+    uint32_t rx_packets
+    uint32_t tx_packets
+    uint32_t rx_drops
+    uint32_t tx_drops
+    uint32_t rx_errors
+    uint32_t tx_errors
 ```
 
 #### NET_IPC_SOCKET_OPEN
 ```
 Request:
-  arg0 = family   (2=AF_INET, 10=AF_INET6)
-  arg1 = type     (1=SOCK_STREAM/TCP, 2=SOCK_DGRAM/UDP)
-  arg2 = stack_id (0=default)
-  arg3 = reserved(0)
+  arg0 = buffer_id of the net_socket_open_descriptor_v1_t
+  arg1 = borrow_id of that buffer
+  arg2 = sizeof(net_socket_open_descriptor_v1_t), exactly
+  arg3 = 0
 Response (NET_IPC_RESP):
   arg0 = socket_id (≥0 on success)
 ```
@@ -779,8 +775,6 @@ Request:
   arg0 = socket_id
   arg1 = port (host byte order; 0=any)
   arg2 = IPv4 address in network byte order (0=INADDR_ANY)
-         For IPv6: arg2=0, address (16 bytes) in xfer buf[0..15]
-  arg3 = reserved(0)
 Response (NET_IPC_RESP): arg0=0
 ```
 
@@ -790,52 +784,42 @@ Request:
   arg0 = socket_id
   arg1 = remote port (host byte order)
   arg2 = remote IPv4 addr (network byte order)
-         For IPv6: arg2=0, addr in xfer buf[0..15]
-  arg3 = reserved(0)
 Response (NET_IPC_RESP): arg0=0
-  For TCP: sent after SYN-ACK exchange completes (blocking from client view)
-```
-
-#### NET_IPC_SEND
-```
-Request:
-  arg0 = socket_id
-  arg1 = data_len (bytes)
-  arg2 = flags (0=default, 1=MSG_DONTWAIT)
-  arg3 = reserved(0)
-  xfer buf[0..data_len-1] = payload
-Response (NET_IPC_RESP): arg0=bytes_sent
-Error (NET_IPC_ERROR): arg0=NET_STATUS_WOULD_BLOCK | NET_STATUS_IO_ERROR
-```
-
-#### NET_IPC_RECV
-```
-Request:
-  arg0 = socket_id
-  arg1 = max_len (max bytes caller will accept)
-  arg2 = flags (0=non-blocking poll, 1=blocking)
-  arg3 = reserved(0)
-Response (NET_IPC_RESP):
-  arg0 = bytes_received (0 means no data, caller retries)
-  xfer buf[0..bytes_received-1] = payload
+  For TCP: deferred until the handshake (and the TLS handshake on a TLS socket)
+  completes or fails
 ```
 
 #### NET_IPC_IFADDR_ADD
 ```
 Request:
-  arg0 = if_index (0=first/only interface)
-  arg1 = prefix_len
-  arg2 = origin (0=static, 1=dhcp, 2=slaac)
-  arg3 = state  (0=preferred, 1=tentative, 2=deprecated)
-  xfer buf[0..3]   = IPv4 address (network byte order), or
-  xfer buf[0..15]  = IPv6 address (network byte order)
-Response (NET_IPC_RESP): arg0=addr_handle (opaque, used for IFADDR_DEL)
+  arg0 = buffer_id of one net_ifaddr_record_v1_t
+  arg1 = borrow_id of that buffer
+  arg2 = sizeof(net_ifaddr_record_v1_t), exactly
+Response (NET_IPC_RESP): arg0=0
+```
+`IFADDR_ADD` replaces the interface's one IPv4 address and stops its DHCP
+client. `IFADDR_DEL` clears it, and `IFADDR_LIST` fills an array of the same
+record:
+
+```c
+typedef struct __attribute__((packed)) {
+    uint32_t version;     /* NET_IFADDR_RECORD_VERSION = 1 */
+    uint32_t if_index;
+    uint32_t addr_v4;     /* network byte order, as the next two */
+    uint32_t netmask_v4;
+    uint32_t gateway_v4;
+    uint32_t flags;       /* LINK_UP=1 | ADMIN_UP=2 | DHCP=4 */
+} net_ifaddr_record_v1_t;
 ```
 
 ---
 
 ### Address and Stack-Instance Data Structures
 
+These records are the design for multi-address interfaces and stack instances.
+None of them exists in the source. The implementation keeps one IPv4 address in
+the lwIP `netif` of each interface slot, and copies a socket's `stack_id`
+without interpreting it.
 ```c
 /* Address record (net-stack internal) */
 #define NET_ADDR_FAMILY_V4  2
@@ -877,55 +861,71 @@ typedef struct {
 #define NET_STACK_INSTANCE_MAX 4
 ```
 
-Initial bring-up uses one default instance (`instance_id=0`). The ABI and
-in-memory structure are multi-instance from day one so the later extension is
-additive only.
+Instance 0 is the default instance. The opcodes and the `stack_id` field of the
+open descriptor reserve room for the extension.
 
 ---
 
 ### Socket State Machine
 
-Each `net_socket_t` in the stack service tracks:
+The socket table (`src/services/net_stack/socket.h`) tracks:
 
 ```c
 typedef enum {
-    SOCK_STATE_FREE       = 0,
-    SOCK_STATE_OPEN       = 1, /* created, no addr */
-    SOCK_STATE_BOUND      = 2, /* local addr/port assigned */
-    SOCK_STATE_CONNECTED  = 3, /* UDP connected or TCP established */
-    SOCK_STATE_LISTENING  = 4, /* TCP listen */
-    SOCK_STATE_CLOSING    = 5  /* TCP FIN exchange in progress */
-} sock_state_t;
+    NET_SOCKET_FREE = 0,
+    NET_SOCKET_OPEN,        /* 1: created, no address */
+    NET_SOCKET_BOUND,       /* 2: local address/port assigned */
+    NET_SOCKET_CONNECTING,  /* 3: TCP handshake in progress */
+    NET_SOCKET_CONNECTED,   /* 4: UDP connected or TCP established */
+    NET_SOCKET_LISTENING,   /* 5: TCP listen */
+    NET_SOCKET_ACCEPTING,   /* 6: rings posted by ACCEPT, awaiting a peer */
+    NET_SOCKET_CLOSING      /* 7: lwIP freed the pcb after a fatal error */
+} net_socket_state_t;
 
 typedef struct {
-    sock_state_t  state;
-    uint8_t       family;           /* AF_INET or AF_INET6 */
-    uint8_t       type;             /* SOCK_STREAM or SOCK_DGRAM */
-    int32_t       stack_id;
-    int32_t       client_endpoint;  /* endpoint to push DATA_NOTIFY to */
-    uint16_t      local_port;
-    uint16_t      remote_port;
-    uint32_t      local_addr_v4;
-    uint32_t      remote_addr_v4;
-    uint8_t       local_addr_v6[16];
-    uint8_t       remote_addr_v6[16];
-    /* lwIP PCB pointer: struct udp_pcb * or struct tcp_pcb * */
+    net_socket_state_t state;
+    uint32_t owner_endpoint;      /* client endpoint; target of RX_NOTIFY */
+    uint32_t family;
+    uint32_t type;
+    uint32_t stack_id;            /* carried, not interpreted */
+    uint16_t local_port;          /* host byte order */
+    uint16_t remote_port;
+    uint32_t local_addr_v4;       /* network byte order */
+    uint32_t remote_addr_v4;
+    uint32_t tx_buffer_id;
+    uint32_t tx_borrow_id;
+    uint32_t rx_buffer_id;
+    uint32_t rx_borrow_id;
+    uint32_t connect_request_id;  /* deferred CONNECT/ACCEPT reply */
+    uint8_t connect_pending;
+    uint32_t accept_listener_id;
+    uint16_t sni_len;
+    uint8_t sni[NET_SOCKET_SNI_MAX];
+    void* pcb;                    /* udp_pcb or altcp_pcb; NULL for packet */
+    wasmos_ringbuf_t tx_ring;
+    wasmos_ringbuf_t rx_ring;
 } net_socket_t;
 
-#define NET_SOCKET_MAX 32
+#define NET_SOCKET_MAX 32u
 ```
 
-Transitions:
+A socket ID is the index into the table. Transitions:
+- `FREE` → `OPEN` via `NET_IPC_SOCKET_OPEN`; a packet socket goes straight to
+  `BOUND`
 - `OPEN` → `BOUND` via `NET_IPC_BIND`
-- `OPEN`/`BOUND` → `CONNECTED` via `NET_IPC_CONNECT` (UDP) or after TCP
-  handshake
-- `OPEN`/`BOUND` → `LISTENING` via an implicit `NET_IPC_BIND` + future
-  `NET_IPC_LISTEN` (phase 3)
-- `CONNECTED` → `CLOSING` via `NET_IPC_CLOSE` on TCP
-- `CLOSING` → `FREE` after FIN-ACK exchange (TCP) or immediately (UDP)
+- `OPEN`/`BOUND` → `CONNECTED` via `NET_IPC_CONNECT` (UDP)
+- `OPEN`/`BOUND` → `CONNECTING` → `CONNECTED` via `NET_IPC_CONNECT` (TCP), the
+  second step in lwIP's connected callback, which also sends the reply
+- `BOUND` → `LISTENING` via `NET_IPC_LISTEN`
+- `FREE` → `ACCEPTING` via `NET_IPC_ACCEPT`, then `CONNECTED` when an inbound
+  connection is paired with the slot
+- any TCP state → `CLOSING` when lwIP reports a fatal error; the slot stays
+  occupied until the client closes it
+- any state → `FREE` immediately via `NET_IPC_CLOSE`; lwIP finishes the FIN
+  exchange on its own pcb
 
-The stack service pushes `NET_IPC_DATA_NOTIFY` to the `client_endpoint` when
-lwIP's receive callback fires. The client then calls `NET_IPC_RECV`.
+net-stack writes received payload into the RX ring from lwIP's receive callback
+and sends `NET_IPC_RX_NOTIFY` to `owner_endpoint`.
 
 ---
 
@@ -934,73 +934,69 @@ lwIP's receive callback fires. The client then calls `NET_IPC_RECV`.
 The `net-stack` service embeds lwIP compiled with `NO_SYS=1` (cooperative,
 no RTOS integration). The netif glue:
 
-```c
-/* Called by lwIP to send a frame on the wire */
-static err_t lwip_linkoutput(struct netif *nif, struct pbuf *p)
-{
-    /* Flatten pbuf chain into contiguous xfer buffer */
-    uint32_t total = 0;
-    /* borrow xfer buffer, write pbuf payload */
-    wasmos_sys_xfer_buffer_write_to_endpoint(g_driver_ep, frame_buf, total, 0);
-    wasmos_ipc_send(g_driver_ep, g_ep, NETDRV_IPC_TX_FRAME,
-                    g_req_id++, (int32_t)total, 0, 0, 0);
-    /* wait for NETDRV_IPC_RESP (or poll loop handles it) */
-    return ERR_OK;
-}
+```
+net_stack_linkoutput(netif, pbuf)          /* lwIP → driver */
+  flatten the pbuf chain into one frame
+  net_stack_tx_frame_raw(slot, frame, len)
+    take a free TX slot, or return ERR_MEM
+    copy the frame into its transfer buffer
+    send NETDRV_IPC_TX_FRAME arg0=len arg1=buffer_id
+    /* the driver's reply frees the slot */
 
-/* Called when NETDRV_IPC_RX_FRAME_NOTIFY arrives */
-static void on_rx_frame(int32_t frame_len)
-{
-    struct pbuf *p = pbuf_alloc(PBUF_RAW, (uint16_t)frame_len, PBUF_POOL);
-    wasmos_sys_xfer_buffer_copy_from_endpoint(g_driver_ep, p->payload, frame_len, 0);
-    g_netif.input(p, &g_netif);  /* lwIP ethernet_input / ip_input */
-}
+NETDRV_IPC_RESP to an RX_POLL              /* driver → lwIP */
+  net_stack_deliver_rx(slot, len)
+    copy the frame to every open packet socket
+    pbuf_alloc, copy, ethernet_input
+  poll again while frames remain
 ```
 
-`lwipopts.h` key settings for WASMOS service embedding:
+`lwipopts.h` key settings (abridged):
 ```c
-#define NO_SYS               1
-#define MEM_LIBC_MALLOC      0     /* use pbuf pools, not malloc */
-#define PBUF_POOL_SIZE       128
-#define MEMP_NUM_UDP_PCB     16
-#define MEMP_NUM_TCP_PCB     16
-#define MEMP_NUM_TCP_SEG     64
-#define TCP_WND              (4 * TCP_MSS)
-#define TCP_SND_BUF          (4 * TCP_MSS)
+#define NO_SYS                 1
+#define SYS_LIGHTWEIGHT_PROT   0     /* single thread */
+#define LWIP_NETCONN           0
+#define LWIP_SOCKET            0     /* raw API only */
+#define MEM_LIBC_MALLOC        0     /* lwIP heap and pools, not malloc */
+#define MEMP_MEM_MALLOC        0
+#define MEM_SIZE               (64 * 1024)
+#define PBUF_POOL_SIZE         128
+#define MEMP_NUM_UDP_PCB       16
+#define MEMP_NUM_TCP_PCB       16
+#define MEMP_NUM_TCP_SEG       64
+#define TCP_WND                (4 * TCP_MSS)
+#define TCP_SND_BUF            (4 * TCP_MSS)
+#define LWIP_ARP               1
+#define LWIP_IPV4              1
+#define LWIP_ICMP              1
+#define LWIP_UDP               1
+#define LWIP_TCP               1
+#define LWIP_IPV6              0
+#define LWIP_DHCP              1
+#define LWIP_DNS               1
+#define LWIP_ALTCP             1
+#define LWIP_ALTCP_TLS         1
+#define LWIP_ALTCP_TLS_MBEDTLS 1
+#define ALTCP_MBEDTLS_AUTHMODE MBEDTLS_SSL_VERIFY_REQUIRED
 #define LWIP_NETIF_STATUS_CALLBACK 1
-#define LWIP_ARP             1
-#define LWIP_IPV4            1
-#define LWIP_ICMP            1
-#define LWIP_UDP             1
-#define LWIP_TCP             1
-#define LWIP_IPV6            0     /* phase 4: set to 1 */
 ```
 
-Initial static IP configuration for QEMU user-mode networking:
+Default static configuration for QEMU user-mode networking (Kconfig
+"Networking" menu):
 - IP:      10.0.2.15 / 24
 - Gateway: 10.0.2.2
-- DNS:     10.0.2.3 (not consumed by stack service in phase 2)
+- DNS:     10.0.2.3
 
 ---
 
 ### Buffer and DMA Model
 
-Phase A/B (phases 1–3):
-- Virtqueue ring memory: one `dma_map_borrow` per queue at driver startup.
-  Ring addresses handed over through the common configuration.
-- Packet data: pre-allocated pool of DMA-mapped borrow buffers (one per RX
-  slot, one per TX slot). Physical addresses stored in `g_rx_buf_phys[]` and
-  `g_tx_buf_phys[]`. Data copied through the xfer buffer on the IPC path.
-- `dma_sync_borrow` with `WASMOS_DMA_SYNC_FROM_DEVICE` called after each RX
-  completion before reading frame data; `WASMOS_DMA_SYNC_TO_DEVICE` called
-  before writing TX descriptor.
+- Virtqueue rings and packet pools: `region_alloc` regions owned by the driver
+  for its lifetime. No borrow and no `dma_sync_borrow` is involved.
+- Frames cross the driver↔net-stack boundary by copy, through transfer buffers
+  net-stack owns and lends the driver.
 
-Phase C+ (post-baseline optimization):
-- Replace per-slot pool with dynamic borrow-per-frame; use
-  `dma_map_borrow`/`dma_unmap_borrow` in the TX completion path.
-- Eliminate the copy through the xfer buffer on the RX path by forwarding the
-  borrow handle directly to the stack and unlocking the descriptor only after
-  the stack releases the borrow.
+A per-frame borrow that removes the RX copy is a proposal; see
+[Deferred / Future Work](#deferred--future-work).
 
 ---
 
@@ -1011,7 +1007,7 @@ Responsibilities:
 - bind the `virtio-net` PCI function named in its startup args, over the
   virtio 1.x transport in its BAR 4 window
 - negotiate features (MAC + STATUS baseline only)
-- initialize RX/TX virtqueues and pre-populate RX descriptors
+- initialize RX/TX virtqueues and post RX buffers
 - handle interrupts: an MSI-X vector per source, or on the INTx fallback the
   ISR read-and-clear in the ISR structure, after asking pci-bus to arm the
   function for its pin (`PCI_IPC_INTX_ENABLE_REQ`; transmits wait for the
@@ -1028,14 +1024,15 @@ Non-responsibilities:
 #### 2. `net-stack` Service
 Responsibilities:
 - own protocol state machines and packet classification (via lwIP)
-- maintain ARP/NDP, IPv4/IPv6 config, ICMP/ICMPv6, UDP, and TCP state
+- maintain ARP, IPv4 config (static or DHCP), ICMP, UDP, TCP, and DNS state
 - expose socket-style IPC to clients
-- mediate packet flow to/from `virtio-net` via `NETDRV_IPC_TX_FRAME` and
-  `NETDRV_IPC_RX_FRAME_NOTIFY`
-- await its `virtio.net` service-discovery reply through the native
-  IPC-to-future adapter before binding the driver endpoint
-- support multiple addresses per interface
-- support multiple isolated stack instances with explicit instance selection
+- mediate packet flow to/from `virtio-net` via `NETDRV_IPC_TX_FRAME`,
+  `NETDRV_IPC_RX_FRAME_NOTIFY`, and `NETDRV_IPC_RX_POLL`
+- discover its interfaces through the `net.ifc` class, and await each driver's
+  `NETDRV_IPC_LINK_GET` reply through the native IPC-to-future adapter in a
+  per-interface coroutine
+- proposed: multiple addresses per interface, and isolated stack instances with
+  explicit instance selection
 
 Non-responsibilities:
 - no direct PCI/virtqueue access
@@ -1053,9 +1050,13 @@ ring-3), see
 
 #### 3. Client Apps/Services
 Responsibilities:
-- use net-stack IPC APIs for open/bind/connect/send/recv/close
-- handle `NET_IPC_DATA_NOTIFY` push for incoming data and follow with `NET_IPC_RECV`
-- handle explicit non-blocking/retry statuses (`NET_STATUS_WOULD_BLOCK`)
+- use net-stack IPC APIs for open/bind/connect/listen/accept/close, and move
+  payload through the socket rings
+- handle the `NET_IPC_RX_NOTIFY` doorbell by draining the RX ring
+- handle the packed `WASMOS_ERR_NET_*` codes
+
+`src/libc/include/wasmos/net.h` is the C client library over this contract; the
+`ip` and `curl` utilities use it.
 
 ---
 
@@ -1063,34 +1064,38 @@ Responsibilities:
 
 ```
 initialize():
-  identity from startup args → bdf, irq; locate virtio structures
-  init device (reset, ack, features, queues, driver_ok)
-  read MAC, populate g_dev
-  register 'virtio.net' with svc registry
-  lookup 'net.stack' endpoint (retry with backoff)
+  identity from startup args → bdf, irq
+  look up pci-bus, init device (see the initialization sequence)
+  INTx fallback: ask pci-bus to arm the pin, route the IRQ
+  send one ARP probe to the SLIRP gateway
+  register 'virtio.net' in class 'net.ifc', instance = bdf
   notify_ready()
   loop:
-    wasmos_ipc_recv(g_endpoint)
-    read ISR → if bit0: process_rx_completions()
-    reclaim_tx_completions()
-    dispatch message type:
-      NETDRV_IPC_LINK_GET  → handle_link_get(source, req_id)
-      NETDRV_IPC_TX_FRAME  → handle_tx_frame(source, req_id, arg0=len)
-      NETDRV_IPC_RX_POLL   → handle_rx_poll(source, req_id)
-      NETDRV_IPC_STATS_GET → handle_stats_get(source, req_id)
-      default              → send NETDRV_IPC_ERROR
+    drain every pending message from g_endpoint:
+      WASMOS_IPC_MSI_EVENT_TYPE → net_handle_msi(arg0=entry)
+      WASMOS_IPC_IRQ_EVENT_TYPE → net_handle_irq()
+      NETDRV_IPC_LINK_GET       → handle_link_get
+      NETDRV_IPC_TX_FRAME       → handle_tx_frame
+      NETDRV_IPC_RX_POLL        → handle_rx_poll
+      NETDRV_IPC_STATS_GET      → handle_stats_get
+      default                   → NETDRV_IPC_ERROR
+    wait on the select set (blocking under MSI-X, 10 ms bounded under INTx,
+    draining the RX ring on expiry)
 ```
+
+The driver does not look up net-stack; net-stack finds it through the class.
 
 #### Interrupt Delivery
 
-The driver takes three MSI-X vectors — RX queue, TX queue, and config change —
-and falls back to the shared INTx line only when the device or pci-bus cannot
-provide them. The two paths differ in more than latency:
+The driver takes three MSI-X vectors — RX queue (entry 0), TX queue (entry 1),
+and config change (entry 2) — and falls back to the shared INTx line only when
+the device or pci-bus cannot provide them. The two paths differ in more than
+latency:
 
 | | MSI-X (default) | INTx (fallback) |
 |---|---|---|
 | Event | `WASMOS_IPC_MSI_EVENT_TYPE`, `arg0` = table entry | `WASMOS_IPC_IRQ_EVENT_TYPE`, `arg0` = line |
-| Source identification | the vector itself | read the ISR register |
+| Source identification | the vector itself | read the ISR structure |
 | Epilogue | none | read ISR to de-assert, `irq_ack` to unmask |
 | Idle wait | blocking | bounded timeout + ring drain |
 
@@ -1100,74 +1105,75 @@ re-delivers a reasserted level line unreliably on a steadily-unmasked RTE
 continuous RX could not depend on the interrupt. A message-signalled vector
 re-delivers per notification, so under MSI-X the loop is a plain blocking wait.
 
-Enabling MSI-X shifts the legacy virtio register layout: two 16-bit vector
-registers appear at `0x14`/`0x16` and the device-specific config region moves
-from `0x14` to `0x18`. MSI-X setup therefore runs after feature negotiation and
-before any config or queue register access.
+Vectors are assigned through the common configuration: `config_msix_vector`
+after feature negotiation, and `queue_msix_vector` as each queue is enabled.
+Both are read back, and a refused assignment fails the setup.
 
 ---
 
 ### Stack Service Main Loop Structure
 
 ```
-initialize():
-  init lwIP
-  register 'net.stack' with svc registry
-  notify_ready()
+wasmos_async_main():               /* root coroutine; ELF entry async_initialize */
+  check the native ABI stamp, init the heap and lwIP
+  create the public, control, and driver-reply endpoints
+  notify_ready()                   /* before registration: device-manager
+                                      starts bootstrap services synchronously */
+  watch all three endpoints with one select set
   loop:
-    drain every pending message from g_endpoint
-    dispatch message type:
-      NETDRV_IPC_RX_FRAME_NOTIFY  → on_rx_frame(arg0=len)
-      NET_IPC_SOCKET_OPEN         → map descriptor/rings, handle_socket_open(...)
-      NET_IPC_BIND                → handle_bind(...)
-      NET_IPC_CONNECT             → handle_connect(...)
-      NET_IPC_SEND                → handle_send(...)
-      NET_IPC_RECV                → handle_recv(...)
-      NET_IPC_CLOSE               → handle_close(...)
-      NET_IPC_POLL                → handle_poll(...)
-      NET_IPC_IFADDR_ADD/DEL/LIST → handle_ifaddr(...)
-      NET_IPC_STACK_CREATE/...    → handle_stack_mgmt(...)
-      default                     → send NET_IPC_ERROR
-    sys_check_timeouts()          /* lwIP timers: ARP, TCP retransmit, etc. */
+    drain every pending message from the public endpoint
+    poll the control and driver-reply event loops (budget 8 each)
+    advance: registration as 'net.stack', entropy seeding, interface
+             discovery and binding, interface config, CA trust store
+    sys_check_timeouts()           /* lwIP timers: ARP, TCP retransmit, etc. */
+    log a DHCP timeout; start due RX polls
+    yield to the service pump
 ```
 
-`sys_check_timeouts()` is a lwIP function that must be called periodically
-(every ~250 ms). Since the event loop blocks on `wasmos_ipc_recv`, the
-service needs either a periodic IPC self-wakeup or a timer hostcall to bound
-the timeout check interval.  Use an existing RTC or timer service notification
-for the periodic tick.
+The pump's idle hook (`net_stack_idle`) blocks on the select set when no
+coroutine is ready. The wait is bounded by `sys_timeouts_sleeptime()` and by the
+RX poll interval of three scheduler ticks (12 ms), so lwIP's timers run without
+a separate timer service.
 
 ---
 
 ### Observability Markers
 
+Boot-path markers (abridged; the sources hold the complete set):
+
 ```
 [virtio-net] probe ok bus=%u slot=%u dev=0x%04X irq=%u
-[virtio-net] mac %02X:%02X:%02X:%02X:%02X:%02X io=0x%04X
 [virtio-net] features dev=0x%08X drv=0x%08X
-[virtio-net] queue[%u] size=%u phys_pfn=0x%08X
-[virtio-net] queue init fail q=%u rc=%d
+[virtio-net] msix enabled vectors rx=%u tx=%u cfg=%u
+[virtio-net] msix unavailable; falling back to intx line=%u
+[virtio-net] mac %02X:%02X:%02X:%02X:%02X:%02X modern
+[virtio-net] vq ready rx=%d tx=%d rx_phys=0x%08X tx_phys=0x%08X
 [virtio-net] driver ok link=%s mtu=%u
-[virtio-net] tx ok len=%u free=%u
-[virtio-net] tx queue full free=%u
-[virtio-net] rx frame len=%u
-[virtio-net] isr bit0 rx completions=%u
-[net-stack] netif up ip=10.0.2.15
-[net-stack] ifaddr add ok family=%u pfx=%u
-[net-stack] socket open ok id=%d family=%u type=%u
-[net-stack] arp ok ip=%u.%u.%u.%u
-[net-stack] icmp echo ok src=%u.%u.%u.%u
-[net-stack] udp recv sock=%d len=%u src=%u.%u.%u.%u:%u
-[net-stack] tcp connect ok sock=%d
-[net-stack] tcp accept sock=%d
-[net-stack] data notify sock=%d avail=%u
+[virtio-net] rx armed bufs=%d rx_pool=0x%08X
+[virtio-net] tx armed bufs=%u tx_pool=0x%08X
+[virtio-net] arp request sent len=%u
+[virtio-net] irq rx=%d ethertype=0x%04X gw_mac=...
+[net-stack] lwip_init ok
+[net-stack] registered net.stack
+[net-stack] link up
+[net-stack] link down
+[net-stack] dhcp: requesting lease
+[net-stack] dhcp: no lease
+[net-stack] eth0 <ip>/<prefix> ready
+[net-stack] eth0 driver ended; interface held
+[net-stack] eth0 rebound to a new driver instance
+[net-stack] tls: entropy seeded
+[net-stack] tls: CA trust store loaded
+[net-stack] tls client config ready
 ```
 
 ---
 
 ### Stack Implementation Options
 
-#### Option A: `lwIP` (Recommended Initial Path)
+This records the choice of protocol stack. The implementation is `lwIP`.
+
+#### Option A: `lwIP` (chosen)
 Why:
 - C-first integration fits current service/driver codebase
 - mature IPv4/UDP/TCP behavior with clear raw/netif integration seams
@@ -1187,84 +1193,37 @@ Tradeoffs:
 - feature scope differs from full legacy stacks and may require protocol-policy
   adaptations
 
-Decision:
-- start with `lwIP` for first end-to-end baseline, then re-evaluate `smoltcp`
-  after the driver/IPC contracts are stable.
+---
+
+### Rollout History
+
+Phases 0 through 3 are complete:
+
+- Phase 0: explicit QEMU netdev and NIC model in the run and test targets.
+- Phase 1: `virtio-net` transport on `region_alloc` and the vring core. The
+  first version drove the legacy PCI registers; the modern transport replaced
+  it. A boot-time ARP probe of the SLIRP gateway proves the path end to end
+  (`tests/test_virtio_net_e2e.py`).
+- Phase 2: net-stack with ARP, IPv4, ICMP echo, and UDP over socket rings.
+- Phase 3: TCP. `connect` defers its reply to lwIP's connected/error callback.
+  `NET_IPC_LISTEN` turns a bound stream socket into a listening pcb;
+  `NET_IPC_ACCEPT` posts a client-owned ring pair as an accept slot. The lwIP
+  accept callback pairs an inbound connection with a posted slot and rejects it
+  when none is posted, so the posted ACCEPTs form the effective accept backlog.
+
+DHCP, DNS, the verifying TLS client, packet sockets, and driver restart landed
+on top of that baseline. The naming (`virtio.net`, `net.stack`), the addressing
+profile (static or DHCP, by configuration), the phase of listen/accept, and the
+lwIP timer source (a bounded select wait) are settled.
 
 ---
 
-### Rollout Plan
+### Deferred / Future Work
 
-Phase 0: Deterministic platform wiring
-- Add explicit QEMU netdev + NIC model in `run-qemu*` targets.
-- Add build toggle for `virtio-net` vs `e1000` model selection.
-- Add boot markers for NIC/device visibility.
-
-Done gate:
-- `run-qemu-test` remains green with explicit NIC config.
-
-Phase 1: `virtio-net` transport baseline
-- Phase 1a (probe baseline, DONE): `virtio-net` driver package + devmgr match
-  rule; PCI probe, feature negotiation (MAC + STATUS only), MAC/link markers,
-  `virtio.net` svc registration, and QEMU NIC wiring. Phase 1b subsequently
-  added RX/TX transport.
-- Phase 1b (transport): the prerequisite is **not** reusing the existing borrow
-  DMA plumbing — it is building (1) the driver-owned pinned DMA region primitive
-  ([DMA Transfers](12-dma-transfers.md)) for ring/pool memory, and (2) the
-  transport-neutral vring core + PCI backend
-  ([Process and IPC](09-process-and-ipc.md)). Then: queue init (program
-  QUEUE_ADDRESS from the region's physical base), RX/TX descriptor loops.
-  Status: DONE. Both primitives landed (`region_alloc`, vring core); the driver
-  `region_alloc`s the RX(0)/TX(1) rings and RX/TX packet pools, lays the rings
-  out with the vring core, programs `QUEUE_PFN`, pre-posts RX buffers, and
-  handles `NETDRV_IPC_RX_POLL`/`TX_FRAME`. It routes its device IRQ (line 11) to
-  its endpoint, and a boot-time ARP probe of the SLIRP gateway proves the full
-  path end-to-end with the reply delivered via the interrupt:
-  `[virtio-net] irq routed line=11` / `arp request sent` /
-  `[virtio-net] irq rx=64 ethertype=0x0806 gw_mac=52:55:0A:00:02:02`
-  (guarded by `tests/test_virtio_net_e2e.py`). The IRQ handler reads ISR to
-  de-assert the level-triggered line, reaps TX, drains RX, then `irq_ack`s;
-  frames are counted and recycled for now, with delivery to a consumer via
-  `NETDRV_IPC_RX_FRAME_NOTIFY` coming with the Phase 2 net-stack.
-
-Done gate:
-- driver emits MAC/link markers and can TX/RX raw Ethernet frames in smoke path.
-
-Phase 2: net-stack service baseline (L2/L3/ICMP/UDP)
-- Add `net-stack` service package and startup policy.
-- Integrate lwIP with netif glue.
-- Implement ARP + IPv4 + ICMP echo + UDP send/recv via IPC.
-- Add simple UDP echo sample app for validation.
-
-Done gate:
-- guest ping/UDP echo works on QEMU user-mode network.
-
-Phase 3: TCP baseline
-- Client path (DONE): asynchronous `connect` (reply deferred to the lwIP
-  `connected`/`err` callback), `send`/`recv` streamed over the client TX/RX byte
-  rings (`tcp_write`/`tcp_output` with `tcp_sndbuf` backpressure; inbound
-  segments copied into the RX ring and acked via `tcp_recved`, refused with
-  `ERR_MEM` under ring pressure), and graceful `close` after detaching
-  callbacks. Covered by the SLIRP TCP echo smoke test.
-- Server path (DONE): `NET_IPC_LISTEN` turns a bound stream socket into a
-  listening pcb; `NET_IPC_ACCEPT` posts a client-owned ring pair as an accept
-  slot and its reply is deferred; the lwIP accept callback pairs an inbound
-  connection with the earliest posted slot, answers ACCEPT with the accepted
-  socket id, and rejects (ERR_MEM/RST) when no slot is posted. Multiple posted
-  ACCEPTs form the effective accept backlog. Covered by a SLIRP hostfwd echo
-  test (host connects into the guest listener).
-- Timeouts (PENDING): `sys_check_timeouts()` is advanced from the idle loop;
-  dedicated RTC/timer pacing and retransmit/close-path hardening remain to be
-  validated.
-
-Done gate:
-- stable TCP echo in `run-qemu` validation without boot regressions (client and
-  server paths met); timeout/retransmit hardening still open.
-
-Phase 4: IPv6 + multi-address + multi-instance enablement
+IPv6, multi-address, and multi-instance enablement (phase 4):
 - Set `LWIP_IPV6 1` in `lwipopts.h`; add NDP + ICMPv6 + SLAAC/static v6 config.
 - Enable dual-stack sockets (`AF_INET` + `AF_INET6`) and family-aware
-  bind/connect (IPv6 address in xfer-buffer path).
+  bind/connect, with the 16-byte address in a transfer buffer.
 - Enable multiple addresses per interface with explicit preferred-source rules.
 - Enable multiple stack instances with `NET_IPC_STACK_CREATE/SELECT`.
 
@@ -1272,12 +1231,16 @@ Done gate:
 - dual-stack UDP/TCP validation passes with at least two addresses on one NIC
   and at least two isolated stack instances.
 
-Phase 5: hardening + performance
-- Add negative-path tests (queue full, malformed frames, link down, stack
-  restart).
-- Add counters/diagnostics (`netstat`-style endpoint later).
-- Optional DMA-backed fast path rollout: forward RX borrow handle to stack,
-  eliminate xfer-buffer copy on RX path.
+Hardening and performance (phase 5):
+- Negative-path tests: queue full, malformed frames, stack restart.
+- Validation of retransmit and close-path behavior under loss.
+- Backpressure instead of a drop when all four TX slots of an interface are in
+  flight.
+- Counters/diagnostics (`netstat`-style endpoint).
+- Refill of the TLS entropy pool from the `hrng` service.
+- DMA-backed fast path: forward an RX borrow handle to the stack, release the
+  descriptor only after the stack returns the borrow, and use
+  `dma_map_borrow`/`dma_unmap_borrow` in the TX completion path.
 
 Done gate:
 - regression matrix passes and no startup chain liveness regressions.
@@ -1285,58 +1248,34 @@ Done gate:
 ---
 
 ### Validation Matrix
-- Baseline boot regression:
-  - `ninja -C out/<dir> run-qemu-test`
-- Networking smoke (new target, sequential with existing QEMU tests):
-  - boot + NIC detect + MAC marker + net-stack register + ICMP echo + UDP echo
-- TCP smoke:
-  - TCP connect + echo + close
-- IPv6 + multi-address smoke:
-  - ICMPv6 echo + UDPv6/TCPv6 + multiple addresses on same NIC
-- Multi-instance isolation smoke:
-  - two stack instances with isolated socket/route state
-- Negative behavior:
-  - queue saturation returns `NET_STATUS_QUEUE_FULL`
-  - link-down path returns `NET_STATUS_NOT_READY`
-  - malformed frame path rejected with explicit status
-  - driver without `dma.buffer` cap fails at virtqueue init (startup aborts)
+
+The `networking` battery in `tests/batteries.json` covers:
+- device detection, ARP over the interrupt path, and RX notification
+  (`test_virtio_net_e2e.py`, `test_virtio_net_notify_e2e.py`)
+- ARP, interface addressing, DHCP, link up/down, and driver restart
+  (`test_net_stack_{arp,ifaddr,dhcp,link_notify,driver_restart}_e2e.py`)
+- UDP echo, TCP client echo, and TCP server
+  (`test_net_stack_{udp_echo,tcp_echo,tcp_server}_e2e.py`)
+- DNS, HTTP, and verified HTTPS
+  (`test_net_stack_{dns,dns_resolve,curl,https,https_verify}_e2e.py`)
+
+Host unit tests cover the ring (`test_ringbuf.c`), the socket table
+(`test_net_socket.c`), and the interface-config parser (`test_net_ifcfg.c`).
+
+Not covered:
+- ICMPv6, UDPv6/TCPv6, multiple addresses on one NIC, and stack instances
+  (not implemented)
+- queue saturation returning `WASMOS_ERR_NET_QUEUE_FULL`
+- a driver without the `dma.buffer` capability failing at virtqueue init
 
 ---
 
 ### Risks and Mitigations
-- Risk: large first integration scope causes boot instability.
-  - Mitigation: strict phased rollout and isolated networking smoke target.
 - Risk: ambiguous ownership between driver and stack.
   - Mitigation: lock clear transport-vs-protocol boundary at IPC opcode level.
-- Risk: DMA path introduces hard-to-debug faults early.
-  - Mitigation: copy-first correctness path with DMA only for virtqueue rings;
-    packet-side DMA deferred to phase 5.
-- Risk: lwIP periodic timer not fired, causing TCP retransmit / ARP expiry stall.
-  - Mitigation: wire periodic wakeup via RTC service in phase 3; document as
-    known gap until then.
-- Risk: xfer-buffer contention between concurrent TX requests from multiple clients.
-  - Mitigation: net-stack serializes all driver TX calls; one outstanding TX
-    frame at a time in phase 1/2 baseline.
-
----
-
-### Open Decisions
-- Final endpoint naming for driver/stack services (`virtio.net`, `net.stack`).
-- Static IP first vs DHCP-first in initial user-mode networking profile.
-- Whether TCP listen/accept should be in phase 3 baseline or phase 4 hardening.
-- Timer wakeup mechanism for `sys_check_timeouts()` (RTC service poll vs new
-  timer hostcall).
-
----
-
-### Task Checklist (Execution Order)
-1. Make QEMU NIC settings explicit in all run/test targets.
-2. Add IPC opcode block (0xA00–0xBFF) to `wasmos_driver_abi.h`.
-3. Add `virtio-net` driver package skeleton: probe, feature negotiation, queue
-   init with DMA pool, MAC read, svc register.
-4. Land driver RX/TX loop and ISR-based completion processing.
-5. Add devmgr PCI match rule and capability grant for virtio-net.
-6. Add `net-stack` service with lwIP, ARP/IPv4/ICMP/UDP, socket IPC.
-7. Add TCP baseline and timer tick wiring.
-8. Add IPv6 + multi-address + multi-stack instance support (phase 4).
-9. Evaluate DMA fast path (eliminate xfer-buffer copy on RX) in phase 5.
+- Risk: packet-side DMA introduces hard-to-debug faults.
+  - Mitigation: copy-first correctness path; DMA only for driver-owned rings
+    and pools.
+- Risk: transfer-buffer contention between concurrent TX frames.
+  - Mitigation: net-stack is the driver's only stack client and gives each
+    in-flight frame its own TX slot.

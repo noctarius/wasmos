@@ -1,6 +1,7 @@
 ## Diagnostics and Testing
 
-> **Documentation status: Implemented reference.**
+> **Documentation status: Implemented reference.** Everything described here is
+> implemented.
 
 This document describes the WASMOS diagnostic infrastructure: the serial output
 pipeline, kernel logging, the trace macro system, console ring, exception
@@ -33,7 +34,7 @@ COM1 (a 16550 at port `0x3F8`) on x86_64, the PL011 at `0x09000000` on aarch64
 | `COM1+1` (DLH) | 0x00  | Divisor high byte                     |
 | `COM1+3` (LCR) | 0x03  | 8 bits, no parity, 1 stop bit         |
 | `COM1+2` (FCR) | 0xC7  | Enable FIFO, clear, 14-byte threshold |
-| `COM1+4` (MCR) | 0x0B  | IRQs enabled, RTS/DSR set             |
+| `COM1+4` (MCR) | 0x0B  | DTR, RTS and OUT2 set (IRQ line on)   |
 
 TX is polled (spin on bit 5 of status register `COM1+5`). Every `\n` written
 via `serial_write` emits a preceding `\r` for QEMU's `-serial mon:stdio` mode.
@@ -44,18 +45,25 @@ via `serial_write` emits a preceding `\r` for QEMU's `-serial mon:stdio` mode.
 |----------------------------------|-------------------------------------------|
 | `serial_write(s)`                | Acquires `g_serial_lock` spinlock         |
 | `serial_printf(fmt, ...)`        | Acquires spinlock; 512-byte format buffer |
-| `serial_write_unlocked(s)`       | No lock; calls `preempt_disable/enable`   |
+| `serial_write_unlocked(s)`       | No lock; preemption disabled for the whole write |
 | `serial_printf_unlocked`         | No lock; 512-byte format buffer           |
-| `serial_write_hex64(v)`          | Locked; 18-byte hex string                |
+| `serial_write_hex64(v)`          | Locked; `0x`, 16 digits and a newline     |
 | `serial_write_hex64_unlocked(v)` | Unlocked                                  |
 
 The unlocked variants are used in exception and fault handlers where acquiring
 the spinlock would be unsafe.
 
-The write path always uses direct COM1 I/O (`com1_serial_put_char`). The
-remote serial driver endpoint is retained for read requests only — per-character
-IPC on the write side overflows the 32-slot endpoint queue for strings longer
-than 32 bytes and causes out-of-order output.
+Until the vt registers its console ring (`klog_register_ring`), and after it has
+released it, every write is transmitted by the kernel itself
+(`com1_serial_put_char`). In between, locked writes are published into that ring
+and the vt is the writer of COM1 (doc 19, "Output Sinks"); kernel log the ring
+cannot take stays in the kmsg ring and is published from there
+(`klog_backlog.h`). Unlocked writes always go to COM1 directly, since the ring's
+consumer may be what failed.
+
+The remote serial driver endpoint (`serial_register_remote_driver`) is used for
+read requests only: per-character IPC on the write side would overflow the
+32-slot endpoint queue for strings longer than 32 bytes and reorder output.
 
 #### Kernel Log Ring (kmsg)
 
@@ -68,7 +76,7 @@ needs CRLF (the COM2 replay) expands it.
 ```c
 #define KMSG_SIZE 65536u
 typedef struct {
-    uint64_t next;              /* sequence number of the next byte */
+    uint64_t next;              /* sequence number of the next byte appended */
     uint8_t  data[KMSG_SIZE];
 } kmsg_t;
 ```
@@ -91,7 +99,7 @@ from the start. A read assembled from several bounce pieces stops at the first
 piece that no longer continues the previous one, so it never returns a gap.
 
 A reader can sleep instead of polling: `kmsg_subscribe(endpoint)` registers an
-endpoint the caller owns (`kmsg_notify_t`, 4 slots, one per process; a full
+endpoint the caller owns (`kmsg_notify_t`, `KMSG_SUBSCRIBER_MAX` = 4 slots, one per process; a full
 table is `WASMOS_ERR_KERNEL_NO_SUBSCRIBER_SLOT`). Each kernel-log append only
 marks every subscription owed; `kmsg_poll()`, called from the scheduler loop
 beside `klog_poll()`, sends one payload-less `WASMOS_IPC_KMSG_NOTIFY` per
@@ -107,10 +115,11 @@ that writes `/var/log/messages`.
 #### High-Alias Mode
 
 After the kernel relocates to the higher-half virtual address, `serial_enable_high_alias(1)`
-is called so that `serial_write_unlocked` adjusts pointers for low-address
-kernel globals (GDT/IDT/TSS are accessed via their higher-half addresses, but
-some constants survive from pre-relocation addresses). The alias check compares
-each pointer against `__kernel_start...__kernel_end` symbols.
+is called so that logging works under a root with no low identity mapping: the
+writers reach their own state through `*_slot()` accessors that add the
+higher-half offset, and rebase a string pointer that lies in the kernel image's
+low window (`serial_ptr_needs_kernel_alias`, `__kernel_start`..`__kernel_end`).
+Any other pointer is used as given.
 
 ---
 
@@ -140,11 +149,11 @@ for non-trace kernel messages.
 #if WASMOS_TRACE
 #define trace_write(s)           serial_write(s)
 #define trace_write_unlocked(s)  serial_write_unlocked(s)
-#define trace_do(stmt)           do { stmt; } while (0)
+#define trace_do(...)            do { __VA_ARGS__; } while (0)
 #else
 #define trace_write(s)           ((void)0)
 #define trace_write_unlocked(s)  ((void)0)
-#define trace_do(stmt)           ((void)0)
+#define trace_do(...)            ((void)0)
 #endif
 ```
 
@@ -154,9 +163,8 @@ The `kernel` toolchain profile (`scripts/buildgen/toolchains.py`) passes it as
 `-DWASMOS_TRACE=<0|1>`.
 
 When `WASMOS_TRACE=1`:
-- `[init]` process manager spawn, wasm3 probe results
-- `[kmap]` context dump loop markers (`[kmap] contexts begin/end`, per-PID lines)
-- `[wasm] debug_mark tag=...` from WASM-level `wasmos_debug_mark()` calls
+- `[init]` process manager and boot-module spawn progress
+- `[wasm] debug_mark tag=...` from WASM-level `wasmos_debug_mark()` calls (wasm3)
 - Timer tick progress markers (timer.c)
 - IPC ownership and scheduler transition traces throughout the kernel
 
@@ -166,7 +174,11 @@ remain active.
 
 ---
 
-### Console Ring (Serial → Framebuffer Chardev)
+### Console Ring (kernel-internal)
+
+This ring is a copy of all console text inside the kernel that nothing outside
+`serial.c` reads. It is not the ring the vt drains: that one is a transfer buffer
+the vt owns and registers with `klog_register_ring` (doc 19, "Output Sinks").
 
 `src/kernel/include/console_ring.h`:
 
@@ -182,37 +194,33 @@ typedef struct {
 } console_ring_t;
 ```
 
-Total struct size: 16 + 4080 = 4096 bytes (exactly one page). The ring is
-allocated as a shared-memory region (`mm_shared_create(0, 1, READ|WRITE)`)
-so that the framebuffer chardev can map it and forward serial text to the
-on-screen text console without per-character IPC.
+Total struct size: 16 + 4080 = 4096 bytes (exactly one page). `serial_ring_init`
+takes one physical page (`pfa_alloc_pages(1)`); the page belongs to no buffer
+object, is lent to no process and is never freed.
 
-`serial_ring_write(s)` appends to the ring from within
-`serial_write_unlocked()`. The ring pointer is also accessible via:
+`serial_ring_write(s)` appends every console write, locked or not, through the
+physmap alias of the page, and stores `write_pos` with release order. It
+overwrites the oldest bytes without regard to `read_pos`. Accessors:
 
 ```c
-uint32_t serial_console_ring_id(void);  /* shared-memory object ID */
-void    *serial_console_ring_ptr(void); /* direct kernel pointer    */
+uint32_t serial_console_ring_id(void);  /* always 0: the page has no object id */
+void    *serial_console_ring_ptr(void); /* the page's physical address */
 ```
-
-**Note:** `serial_ring_write` currently returns without writing when
-`g_serial_high_alias_enabled` is set. This is a known limitation in the
-ring-3 strict-mode path — the TODO in `serial.c` tracks routing framebuffer
-logging through a CR3-invariant path.
 
 #### Keyboard Input Ring
 
-A separate 64-byte ring (`g_input_ring[INPUT_RING_SIZE]`) receives keyboard
-bytes pushed from the VT/keyboard driver:
+A separate 64-byte ring (`g_input_ring[INPUT_RING_SIZE]`) holds bytes pushed
+through the `wasmos_input_push` host call until `wasmos_input_read` takes them:
 
 ```c
 #define INPUT_RING_SIZE 64
-void serial_input_push(uint8_t ch);  /* called by keyboard driver   */
-int  serial_input_read(uint8_t *out); /* polled by kernel console API */
+void serial_input_push(uint8_t ch);   /* drops the byte when the ring is full */
+int  serial_input_read(uint8_t *out); /* 1 = a byte, 0 = empty; never blocks  */
 ```
 
-`serial_input_read` is polled by the `wasmos_console_read` WASM host import
-before falling back to polling the console UART directly.
+It is independent of `wasmos_console_read` (doc 17) and of the vt's slot input
+queues, which carry terminal input (doc 19). No component of the tree uses the
+two host calls.
 
 ---
 
@@ -258,7 +266,7 @@ an x86_64 WARP kernel a WARP ring-3 setup -- on the boot CPU before the other
 CPUs start, logging `pfa_free_bytes()` before and after each run;
 `tests/test_teardown_leaks.py` requires the two to match.
 
-The fatal panic dump now prints per-CPU backtraces in this style, resolving
+The fatal panic dump prints per-CPU backtraces in this style, resolving
 kernel return addresses through a build-generated symbol table:
 
 ```
@@ -273,8 +281,7 @@ cpus=4  panicking_cpu=1
     [1] ret=ffffffff8020245e (symbol_name)
 ```
 
-The richer exception-specific serial preamble still prints unlocked output in
-this format:
+An exception-specific preamble precedes it, also through the unlocked writers:
 
 ```
 [cpu] exception vector=<hex16>
@@ -283,16 +290,32 @@ this format:
 [cpu] cs=<hex16>
 [cpu] rflags=<hex16>
 [cpu] cr2=<hex16>         (only for vector 14, #PF)
+[cpu] linmem-fault slot=<n> owner_pid=<n> off=<hex16> reserved=<0|1> present=<0|1>
+                          (only when cr2 lies in a linear-memory slot)
 [cpu] frame=<hex16>
 [cpu] pid=<decimal>
 [cpu] name=<string>
 [cpu] stack base=<hex16>
 [cpu] stack top=<hex16>
+[cpu] ctxsw out|in|restore ctx=<hex16> rip=<hex16> rsp=<hex16> rflags=<hex16>  (three lines)
+[cpu] rip bytes ...       (16 bytes, only when RIP is inside the kernel image)
 [cpu] cr3=<hex16>
 ```
 
-If `RIP` falls within `__kernel_start..__kernel_end`, 16 bytes at `RIP` are
-also dumped via `serial_dump_bytes_unlocked`.
+#### Stopping the Other CPUs and the Thread Table
+
+`kpanic()` (`src/kernel/kpanic.c`) prints one dump: the first CPU to arrive
+stops the others (an NMI on x86_64), waits a bounded time for each to record its
+registers, and prints every CPU's frame and a backtrace of at most 16 frames. A
+CPU that recorded nothing prints `<no NMI capture ...>`.
+
+An NMI outside a panic is a request for a diagnosis, and the machine goes on:
+`kpanic_nmi()` prints `[nmi] unexpected NMI cpu=...` and `diag_dump_threads()`
+prints each live thread's state, block reason, what it waits on and a backtrace,
+then the scheduler's event counters, as `[diag]` lines. A line marked `[diag]!`
+is a scheduler anomaly: a READY thread on no run queue, or a BLOCKED one with an
+unconsumed wake. The test harness injects such an NMI when a command stalls
+(doc 27).
 
 #### Host-side File/Line Decoding
 
@@ -367,8 +390,9 @@ fb_strd  <n>
 System halted.
 ```
 
-After rendering, the CPU executes `cli; hlt` in an infinite loop. There is no
-recovery path from a kernel panic.
+Without a framebuffer the `fb_*` lines are one `framebuffer unavailable`. After
+rendering, `kpanic()` prints the per-CPU dump and halts every CPU with interrupts
+masked. There is no recovery path from a kernel panic.
 
 ---
 
@@ -377,26 +401,32 @@ recovery path from a kernel panic.
 #### Page Fault Classification
 
 `x86_page_fault_handler()` reads `CR2`, identifies the faulting process, and
-classifies via `pf_classify_reason(error_code, cr2, from_user)`:
+classifies via `pf_classify_reason(error_code, cr2, from_user)`, the first match
+in this order:
 
-| `pf_reason_t`         | Condition                                    |
+| Printed reason (`pf_reason_t`) | Condition                           |
 |-----------------------|----------------------------------------------|
-| `user_to_kernel`      | User-mode access to kernel address           |
-| `unmapped`            | Present bit clear, user access               |
+| `user_to_kernel`      | User-mode access outside `USER_VA_MIN`..`USER_VA_MAX` |
+| `unmapped`            | Present bit clear                            |
 | `exec_violation`      | NX (instruction-fetch) fault                 |
 | `write_violation`     | Write to read-only page                      |
 | `protection`          | Other protection fault                       |
 
-The handler first calls `memory_service_handle_fault_ipc()` to give the memory
-service a chance to demand-page. If that returns non-zero and the fault came
-from user space:
+Three kernel-mode faults are resolved first: a linear-memory window entry the
+current root lacks is copied from the kernel root (`paging_sync_linmem_window`),
+a linear-memory page another CPU has just committed is retried, and a wasm3 guest
+store into a read-only window resumes at the guest's trap checkpoint
+(`wasm3_trap_fault`). The handler then calls `memory_service_handle_fault_ipc()`
+to give the memory service a chance to demand-page. If that returns non-zero and
+the fault came from user space:
 
 ```
 [fault] user-pf pid=<n> reason=<name> err=<hex16> cr2=<hex16> rip=<hex16>
 [cpu] user page fault terminate pid=<n> err=<hex16> cr2=<hex16>
 ```
 
-The process is terminated with exit code `-11` and yielded.
+The process is terminated with exit code `-11` and yielded. A kernel-mode fault
+that nothing resolves logs `[cpu] page fault not handled` and panics.
 
 #### User Exception Handling
 
@@ -421,14 +451,15 @@ Defined in `src/kernel/kernel_init_runtime.c`:
 static const uint8_t g_skip_wasm_boot = 0;
 ```
 
-Set to `1` to bypass the full WASM boot chain and run only the wasm3 probe
-(`native-call-min` module). The init process blocks on IPC instead of spawning
-the process manager. Useful for isolating runtime bring-up from service startup.
+Set to `1` to bypass the full WASM boot chain: the init process starts nothing,
+not even the process manager, and blocks on IPC. Useful for isolating kernel
+bring-up from service startup.
 
 #### `wasmos_debug_mark(tag)`
 
-WASM host import (`"wasmos"/"debug_mark"`, signature `i(i)`), linked in
-`wasm3_link.c`. Callable from any WASM module:
+WASM host import (`"wasmos"/"debug_mark"`, signature `i(i)`), implemented in
+`src/kernel/wasm3/link.c`; WARP's (`src/kernel/warp/link.cpp`) is a stub that
+prints nothing. Callable from any WASM module:
 
 ```c
 extern int32_t wasmos_debug_mark(int32_t tag)
@@ -441,7 +472,7 @@ Emits (only when `WASMOS_TRACE=1`):
 [wasm] debug_mark pid=<hex16>
 ```
 
-No-op in production builds.
+No-op in production builds. Returns 0.
 
 #### `wasmos_kmap_dump()` and `wasmos_kmap_dump_all()`
 
@@ -452,22 +483,28 @@ extern int32_t wasmos_kmap_dump(void)     WASMOS_WASM_IMPORT("wasmos", "kmap_dum
 extern int32_t wasmos_kmap_dump_all(void) WASMOS_WASM_IMPORT("wasmos", "kmap_dump_all");
 ```
 
-`wasmos_kmap_dump()` dumps the calling process's user root kernel mappings via
-`paging_dump_user_root_kernel_mappings()`. For ring-3 processes, also verifies
-the user root has no low PML4 slot (user-to-kernel isolation check).
+`wasmos_kmap_dump()` dumps the calling process's user root kernel mappings to the
+kernel log via `paging_dump_user_root_kernel_mappings()` and verifies that the
+root has no low PML4 slot (user-to-kernel isolation check). wasm3 checks the
+context's root, for a ring-3 caller; WARP checks the active root, which is the
+one its guest runs on. Returns 0, `WASMOS_ERR_KERNEL_LOW_SLOT_PRESENT`, or
+`WASMOS_ERR_KERNEL_NO_CALLER`.
 
-`wasmos_kmap_dump_all()` iterates all active processes and performs the same
-dump and verification for each. Returns 0 if all root tables are clean, -1 if
-any ring-3 process fails the low-slot check.
+`wasmos_kmap_dump_all()` dumps every active process's context root, each under a
+`[kmap] pid=... name=...` line, between `[kmap] contexts begin` and `[kmap]
+contexts end count=<n>`. Returns 0, `WASMOS_ERR_KERNEL_NO_CONTEXT_DUMPED` when it
+covered no process, or, on wasm3 only, `WASMOS_ERR_KERNEL_LOW_SLOT_PRESENT` when a
+ring-3 process fails the low-slot check. WARP verifies nothing here: another
+process's active root is not observable from the caller.
 
-Both are unconditionally available; the output detail depends on the paging
-implementation.
+Both are unconditionally available, `WASMOS_TRACE` or not.
 
 ---
 
 ### Integration Test Framework
 
-All integration tests use `scripts/qemu_test_framework.py` as a shared base.
+All integration tests use `scripts/qemu_test_framework.py` as a shared base; doc
+27 is its reference.
 
 #### `QemuSession`
 
@@ -477,30 +514,46 @@ provides:
 ```python
 session.send(line: str)               # write line to QEMU stdin
 session.expect(needle: bytes) -> bool # scan serial output until needle found or timeout
-session.force_stop()                  # send QEMU monitor command to quit
+session.force_stop()                  # send Ctrl-A x, QEMU's quit key
 ```
 
-`expect` returns `False` on timeout (default 120 seconds). The full accumulated
+`expect` returns `False` on timeout (default 120 seconds, times
+`WASMOS_TEST_TIMEOUT_SCALE`). The full accumulated
 serial output is available in `session.buf` for post-run assertions.
 
 #### Default QEMU Command
 
+`build_qemu_cmd()` for x86_64:
+
 ```
 qemu-system-x86_64
-  -m 512M
+  -m 512M                                  (WASMOS_QEMU_MEMORY)
+  -cpu max  [-accel kvm]  [-smp <n>]
   -serial mon:stdio
+  -device virtio-serial-pci,id=klogbus,addr=0x1e        (kernel log to a file;
+  -chardev file,id=klog,path=<syslog>                    or -serial file:<syslog>
+  -device virtconsole,bus=klogbus.0,chardev=klog         with klog_port "com2")
   -drive if=pflash,format=raw,readonly=on,file=<OVMF_CODE>
-  [-drive if=pflash,format=raw,file=<OVMF_VARS>]
   -nographic
+  [-drive if=pflash,format=raw,file=<OVMF_VARS>]
   -drive format=raw,file=fat:rw:<esp_dir>
-  [-drive format=raw,file=fat:rw:<userfs_dir>]
+  [-drive format=raw,snapshot=on,file=<user.img>]
+  [-drive if=ide,index=2,media=disk,format=raw,snapshot=on,file=<wfs.img>]
+  -netdev user,id=net0  -device virtio-net-pci,netdev=net0,id=nic0
+  -device virtio-rng-pci
+  -qmp unix:<socket>,server,wait=off
 ```
+
+On aarch64 the machine, display and input devices come from the `ARCHES` entry
+(`scripts/buildgen/toolchains.py`) and the three disks are virtio-blk devices at
+fixed slots.
 
 The `run-qemu*` targets (`scripts/system/BUILD.py`) export the paths the build
 directory resolved: `WASMOS_OVMF_CODE`/`WASMOS_OVMF_VARS` (from
 `out/<dir>/buildgen-tools.json`), `WASMOS_ESP` (`out/<dir>/esp`),
 `WASMOS_KERNEL`, `WASMOS_USERFS_IMAGE`, `WASMOS_WFS_IMAGE`,
-`WASMOS_WFS_VIRTIO_IMAGE` and `WASMOS_QEMU_SMP_COUNT`. A script run outside a
+`WASMOS_WFS_VIRTIO_IMAGE`, `WASMOS_GAMES_IMAGE`, `WASMOS_QEMU_SMP_COUNT`,
+`WASMOS_QEMU_MEMORY`, `WASMOS_ARCH` and `WASMOS_QEMU`. A script run outside a
 target falls back to `out/default` (its ESP, and the OVMF paths in its
 `buildgen-tools.json`) and fails when no firmware is found.
 
@@ -516,28 +569,32 @@ its `out/<dir>/esp` artifacts. All targets are run as `ninja -C out/<dir> <targe
 
 | Ninja target                       | Script                                        | Pass condition                                            |
 |------------------------------------|-----------------------------------------------|-----------------------------------------------------------|
-| `run-qemu-test`                    | `qemu_halt_test.py`                           | `wamos>` prompt appears; `halt` accepted                  |
-| `run-qemu-cli-test`                | `run_unittest_suite.py --start-dir tests`     | Same (CLI smoke)                                          |
+| `run-qemu-test`                    | `qemu_halt_test.py`                           | early boot line within 20 s, `[calculator] ready` (when installed), net-stack startup lines, `wamos>` prompt, and `halt` powers QEMU off |
+| `run-qemu-bringup-test`            | `qemu_bringup_test.py`                        | the marker `[test] preempt ok` appears                    |
+| `run-qemu-cli-test`                | `run_unittest_suite.py --start-dir tests`     | every `tests/test_*.py` passes, or one battery with `WASMOS_TEST_BATTERY` |
+| `run-qemu-sched-stress-test`       | `qemu_sched_stress_test.py`                   | SMP scheduler stress; needs `WASMOS_SCHED_SMP_STRESS=y`   |
 | `run-qemu-ring3-check`             | `qemu_ring3_halt_test.py`                     | All ring3 markers appear in order (see below)             |
 | `run-qemu-ring3-threading-check`   | `qemu_ring3_halt_test.py --require-threading` | Ring3 markers + threading markers                         |
 | `run-qemu-ring3-fault-storm-check` | `qemu_ring3_fault_storm_test.py`              | Fault-storm markers + ud/gp count ≥ 2 each; up to 3 tries |
 | `run-qemu-ring3-test`              | wrapper                                       | ring3-check in the `out/<dir>/ring3` tree                 |
 | `run-qemu-ring3-threading-test`    | wrapper                                       | ring3-threading-check in `out/<dir>/ring3-threading`      |
 | `run-qemu-ring3-fault-storm-test`  | wrapper                                       | fault-storm-check in `out/<dir>/ring3-fault-storm`        |
-| `run-qemu-ui-test`                 | `qemu_ui_test.py`                             | Ring3 markers + native-call-smoke + UI display            |
+| `run-qemu-ui-test`                 | `qemu_ui_test.py`                             | `wamos>` prompt appears with a display backend attached   |
 | `strict-ring3`                     | wrapper                                       | run-qemu-test + run-qemu-ring3-test                       |
 
 The `*-check` targets assert markers only a ring-3 test configuration emits
 (`WASMOS_RING3_SMOKE`, `WASMOS_PM_TEST_HOOKS`). The `*-test` wrappers configure
 a wasm3 tree beside the current one (`configure --reseed` from
 `configs/wasmos_defconfig` with `--set WASMOS_WASM_RUNTIME_WASM3=y`,
-`WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y`, the current `WASMOS_TRACE`,
-and `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE=y` for the threading tree) and run the
+`WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y`, the current architecture,
+`WASMOS_TRACE` and `WASMOS_TLS_CA_BUNDLE_FETCH`, no SoundFont, and
+`WASMOS_RING3_THREAD_LIFECYCLE_SMOKE=y` for the threading tree) and run the
 matching check there.
 
 #### Ring3 Halt Test Markers
 
-`qemu_ring3_halt_test.py` asserts these appear in serial order before `halt`:
+`qemu_ring3_halt_test.py` asserts that each of these appears before `halt`, in any
+order:
 
 ```
 [kernel] kmain
@@ -550,14 +607,14 @@ native-call-smoke: ipc-call ok
 [test] ring3 thread join self deny ok
 [test] ring3 thread detach syscall ok
 [test] ring3 thread detach invalid deny ok
-[fault] user-pf pid=
-[test] ring3 fault isolate ok
-[test] ring3 fault write reason ok
-[test] ring3 fault exec reason ok
-[test] ring3 fault ud reason ok   (and db/gp/de/of/nm/ss/ac variants)
-[test] ring3 fault exit status ok (and per-fault exit status variants)
 [test] ring3 ipc syscall deny ok
+[test] ring3 ipc syscall arg width deny ok
+[test] ring3 ipc syscall control deny ok
 [test] ring3 ipc syscall ok
+[test] ring3 ipc call deny ok
+[test] ring3 ipc call err rdx zero ok
+[test] ring3 ipc call perm deny ok
+[test] ring3 ipc call control deny ok
 [test] ring3 ipc call ok
 [test] ring3 ipc call correlate ok
 [test] ring3 ipc call source auth ok
@@ -566,9 +623,26 @@ native-call-smoke: ipc-call ok
 [test] pm status owner deny ok
 [test] pm spawn owner deny ok
 [test] ring3 yield syscall ok
+[test] ring3 thread yield syscall ok
 [test] ring3 syscall ok
 [test] ring3 preempt stress ok
 ```
+
+The fault probes follow, by architecture:
+
+```
+[fault] user-pf pid=                 (x86_64)
+reason=user_to_kernel                (x86_64)
+reason=write_violation               (x86_64)
+[test] ring3 fault isolate ok
+[test] ring3 fault write|exec|ud|gp|ac reason ok   (x86_64 also de, db, of, nm, ss;
+                                                    aarch64 also bp)
+[test] ring3 fault exit status ok    (and per fault: write exit status ok, ...)
+```
+
+`--require-threading` adds `[kernel] ring3 threading pid=`, `[test] ring3 thread
+detach join deny ok`, `[test] ring3 thread start record ok` and `[test] threading
+wait kill wake ok`.
 
 #### Fault Storm Markers
 
@@ -576,8 +650,9 @@ native-call-smoke: ipc-call ok
 - Required: `[test] ring3 fault bp exit status ok`, `[test] ring3 containment liveness ok`,
   `[test] ring3 mixed stress ok`, `[test] ring3 watchdog clean ok`, `[test] sched progress ok`
 - Count: `[test] ring3 fault ud reason ok` ≥ 2 and `[test] ring3 fault gp reason ok` ≥ 2
-- Forbidden: `[test] ring3 mixed stress spawn failed`, `[test] ring3 containment liveness mismatch`,
-  `[watchdog] trap frame invalid cs=`
+- Forbidden: `[test] ring3 mixed stress spawn failed`, `[test] ring3 mixed stress exit status mismatch`,
+  `[test] ring3 mixed stress reap failed`, `[test] ring3 containment liveness mismatch`,
+  `[test] ring3 watchdog clean mismatch`, `[watchdog] trap frame invalid cs=`
 - Retries: up to 3 attempts before failure
 
 #### Pre-Commit Gate

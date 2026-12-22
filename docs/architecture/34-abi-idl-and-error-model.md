@@ -1,118 +1,138 @@
 # ABI IDL, Code Generation, and Error Model
 
-> **Documentation status: Design proposal.** No IDL, generator, or unified
-> status type is implemented yet. This document specifies a single-source-of-truth
-> interface description (IDL) that generates the WASM host-call, IPC opcode, and
-> error-code surfaces across every runtime and language variant, and the layered
-> error model those surfaces carry.
+> **Documentation status: Mixed reference and proposal.** The four IDL files,
+> their generators, the checked-in generated files, the drift gates, and the
+> error model (transport status, packed domain codes, the 40-byte error object)
+> are implemented. Remaining proposals: generated marshalling of host-call
+> parameters, typed RPC stubs beyond the `rtc` proof of concept, an ABI-version
+> assertion in every variant, the cause chain on replies other than
+> `PROC_IPC_SPAWN_WATCHED`, and turning the bare-`-1` scan into a hard failure.
+> They are collected under *Rollout Plan*.
 
 ## Motivation
 
-Three recurring costs slow feature work, all rooted in hand-maintained mirrors of
-one logical contract:
+Three recurring costs, all rooted in hand-maintained mirrors of one logical
+contract, led to this design. They describe the state before it:
 
-- **N-site host-call edits.** A new `wasmos.*` host call must be added, in sync,
-  to wasm3 (`src/kernel/wasm3/link.c`), the WARP JIT link table
-  (`src/kernel/warp/link.cpp`, ~54 `LINK("wasmos", …)` wrappers today), the WARP
-  ring-3 numbered dispatch (`warp_ring3_dispatch`, `RAX = 0x100 + id`), the WARP
-  AOT symbol table (`src/tools/warp_aot`), and the per-language stubs in
-  `src/libc` / `src/libsys` (C, Rust, Go, Zig, AssemblyScript). Five to eight
-  edit sites, plus an ABI-version bump kept consistent by hand.
-- **ABI/opcode drift.** IPC opcodes and message shapes live in
-  `src/drivers/include/wasmos_driver_abi.h` and are mirrored by prose tables in
-  the architecture docs; the tables drift out of date because nothing binds them
-  to the header.
-- **Ad-hoc error handling.** Bare `-1` returns remain common despite the
-  named-error rule, and there is no consistent way to carry a lower layer's
+- **N-site host-call edits.** A new `wasmos.*` host call had to be added, in
+  sync, to the wasm3 link table (`src/kernel/wasm3/link.c`), the WARP symbol
+  table (`src/kernel/warp/link.cpp`), the ring-3 numbered dispatch
+  (`warp_ring3_dispatch`), the WARP AOT symbol table (`src/tools/warp_aot`), and
+  the per-language stubs (C, Rust, Go, Zig, AssemblyScript).
+- **ABI/opcode drift.** IPC opcodes lived in
+  `src/drivers/include/wasmos_driver_abi.h` and were mirrored by prose tables in
+  the architecture docs, with nothing binding the two.
+- **Ad-hoc error handling.** Bare `-1` returns were common despite the
+  named-error rule, and there was no consistent way to carry a lower layer's
   failure (for example a driver error) up through intermediate services to the
   client.
 
-The remedy is one machine-readable contract per surface, with all variant sites
-and documentation tables generated from it, plus compile-time assertions that the
-variants agree.
+The remedy is one machine-readable contract per surface, with the variant sites
+and reference tables generated from it and a check that they agree.
 
 ## The IDL
 
-A small set of checked-in YAML files under `abi/` (exact path TBD) is the sole
-source of truth. Generated outputs carry a `GENERATED — do not edit` banner and a
-`quality` sub-check re-runs the generator and fails if the working tree differs,
-so the checked-in generated files can never silently diverge from the IDL.
+The checked-in YAML files under `abi/` are the sole source of truth. Each has one
+generator:
 
-Three sections, one generator family:
+| IDL                   | Generator                       | Owns |
+|-----------------------|---------------------------------|------|
+| `abi/hostcalls.yaml`  | `scripts/gen_abi_hostcalls.py`  | WASM host calls: names, order (= ids), parameters, documentation |
+| `abi/opcodes.yaml`    | `scripts/gen_abi_opcodes.py`    | IPC opcodes: the positive `ipc_message_t.type` values |
+| `abi/constants.yaml`  | `scripts/gen_abi_constants.py`  | Plain values a peer passes or interprets |
+| `abi/errors.yaml`     | `scripts/gen_abi_errors.py`     | The transport status, the domain registry, and the domain codes |
+
+Output goes to `abi/generated/<lang>/` for C, Rust, Go, Zig, and AssemblyScript
+and to `abi/generated/docs/` for the reference tables. It is checked in, so a
+normal build needs neither PyYAML nor a generator run, and every file carries a
+`GENERATED ... DO NOT EDIT` banner. `scripts/quality.sh` (`run_abi_gen_check`)
+re-runs each generator with `--check`, which exits 2 when a checked-in file
+differs from its IDL; without PyYAML the check is skipped, which is why the
+quality workflow installs it.
 
 ### `abi/hostcalls.yaml`
 
-Each entry declares `{ name, id, params, returns }`. Generation is
-unconditional — every host call is emitted for all backends and every language
-stub, so backend/language parity is enforced by construction rather than opted
-into per entry. Generates:
+Each entry declares `name`, `returns`, `params`, and `doc`, with optional
+`module` (default `wasmos`), `runtimes` (default `[warp, wasm3]`), `alias_of`,
+and `wasm3_fn` (the wasm3 body's name where it differs). There is no `id` key:
+**an entry's position in the list is its id**, the ring-3 syscall number
+(`0x100 + id`), and its AOT rebind index, and the generator refuses an explicit
+id. Order is therefore the ABI. A new call is appended; removing one shifts every
+later id and requires rebuilding every guest and clearing `.cache/warp_aot`. The
+`extra:` list holds links outside the id space (the wasm3-only `env.strlen`).
 
-- the wasm3 registration + dispatch block,
-- the WARP JIT `LINK("wasmos", …)` table entries,
-- the WARP ring-3 numbered dispatch case,
-- the WARP AOT symbol-table entry,
-- the guest import stubs for all five languages —
-  `abi/generated/{c/wasmos_imports.h,rust,go,zig,assemblyscript}/wasmos_imports.*`
-  (every `wasmos`-module call, incl. aliases, with its signature + `doc:` as a
-  comment),
-- the host-call reference table in `architecture/13-runtime-and-packaging.md`.
+Generated into `abi/generated/`:
 
-The C stub keeps ergonomic typed signatures (`const char*`, `uint64_t*`, struct
-pointers) via a per-param `c_type:` override — default `int32_t`, since a wasm32
-pointer crosses as an i32 offset. `src/libc/include/wasmos/api.h` reduces to its
-struct typedefs, `#define`s, the two native-only `mutex_*` decls (a driver_api
-vtable entry, not a WASM host call), and a `#include` of the generated header.
-Anything still hand-declared there is guarded by `gen_abi_hostcalls.py
---verify-source` (every `WASMOS_WASM_IMPORT("wasmos", …)` must name a real host
-call with a matching arity), so it can never silently drift. Per-call
-documentation lives in the IDL's `doc:` field — one source, emitted into every
-language stub. The wasi/env-module calls are toolchain-provided and declared by
-neither side.
+| File | Content | Included by |
+|------|---------|-------------|
+| `c/wasmos_hostcall_ids.h`       | the `HC_*` id enum, `HC_COUNT`, and `WASMOS_HOSTCALL_ABI_TAG` | `warp_ring3.h`, `wasmos_app.c`, `warp_aot.cpp` |
+| `c/wasmos_symbols_warp.inc`     | the `WASMOS_SYMBOLS(LINK)` table | `src/kernel/warp/link.cpp` |
+| `c/wasmos_ring3_dispatch.inc`   | `warp_ring3_dispatch_table()`, the argument-unpacking switch over the ids | `src/kernel/warp/link.cpp` |
+| `c/wasmos_link_wasm3.inc`       | `WASMOS_WASM3_LINKS(X)`, with the m3 signature strings and the `out` ranges of each call | `src/kernel/wasm3/link.c` |
+| `c/wasmos_symbols_aot.inc`      | `WASMOS_AOT_SYMBOLS(LINK)`, an arity-matched stub per call | `src/tools/warp_aot/warp_aot.cpp` |
+| `c/wasmos_imports.h` and `{rust,go,zig,assemblyscript}/wasmos_imports.*` | the guest import declarations, with `doc:` as a comment | `src/libc/include/wasmos/api.h` (C); the other languages per app |
+| `docs/hostcalls.md`             | the host-call reference table | - |
+
+The two **wrapper bodies** of a call (`warp_<name>` and the wasm3 `wasmos_<name>`)
+are hand-written; the generated tables name them, so a missing body or a wrong
+arity fails the build. Only `wasmos`-module calls get a client declaration;
+`wasi_snapshot_preview1` and `env` imports are supplied by the toolchains. A call
+restricted by `runtimes` is linked in that runtime only.
+
+The C declarations keep ergonomic typed signatures (`const char*`, `uint64_t*`,
+struct pointers) via a per-param `c_type:` override; the default is `int32_t`,
+since a wasm32 pointer crosses as an i32 offset. `src/libc/include/wasmos/api.h`
+holds the struct typedefs and `#define`s and includes the generated header.
+Hand-written declarations elsewhere in `src/libc` and `src/libsys` are guarded by
+`gen_abi_hostcalls.py --verify-source`: every `WASMOS_WASM_IMPORT("wasmos", ...)`
+must name a host call of matching arity. The exemptions are `mutex_try_lock` and
+`mutex_unlock` (`C_CLIENT_ALLOWLIST`), which `api.h` declares although no kernel
+link table exports them.
 
 #### Parameter model
 
-A name and id are not enough to drive the generator: it must know the full
-**parameter set**, because the marshalling — not the call itself — is what differs
-per backend and is where hand-written code goes wrong. Every parameter carries a
-semantic **kind** as well as a wire type; the kind selects the marshalling wrapper
-the generator emits for each backend.
+Every parameter carries a **kind**. All parameters are `i32` on the wire: a
+wasm32 pointer is an offset into linear memory, and no host call takes a 64-bit
+or floating-point value. The kinds:
 
-Wire types are the WASM value types (`i32`, `i64`, `f32`, `f64`); a wasm32 pointer
-crosses the boundary as an `i32` offset. Parameter kinds:
+- `scalar`: a plain value.
+- `handle`: an opaque id (endpoint, buffer id, pid, select set). It documents
+  intent; the wire form and the generated code are those of a scalar.
+- `ptr`: a linear-memory offset without a stated extent (a futex word).
+- `buf`: a guest range the call reads; `len:` names the parameter that bounds it.
+- `out`: a guest range the call writes. It must state its extent, with either
+  `len:` (a parameter name) or `bytes:` (a fixed size); the generator refuses an
+  `out` with neither or both.
 
-- `scalar` — a plain value (`i32`/`i64`/`f32`/`f64`, with signedness recorded so
-  the language stubs pick `int32_t`/`uint32_t`/etc.). Passed through unmodified.
-- `handle` — an opaque id (`endpoint`, `buffer_id`, `pid`); wire `i32`. Language
-  stubs may use a distinct newtype; the kernel side validates it as an id.
-- `ptr(len = <param>)` — a **linear-memory pointer**: wire `i32` offset, bounded
-  by a companion length parameter (or a fixed size). The generator emits the
-  per-backend resolve-and-bounds-check — `warp_mem(ctx, off, len)` (higher-half
-  alias) for WARP, the per-process memory base for wasm3 — and hands the
-  implementation a validated host pointer. This is the single point that
-  currently must be re-derived by hand in every host call and is the origin of
-  the WARP ring-3 pointer-coherence bug class.
-- `buf` — a `(ptr, len)` pair that travels together; shorthand for a `ptr` plus
-  its bounding `len`, so the grouping (and therefore the bounds check) is explicit
-  in one place.
-- `out(T)` / `outbuf` — caller-provided output pointer(s), resolved and
-  bounds-checked like `ptr`/`buf` but written by the implementation.
+A parameter may also carry `c_type:` (above) and `wasm3: i32`, which passes a
+pointer to the wasm3 body as a raw offset instead of a translated pointer.
 
-`returns` is normally a `scalar` — by convention a `wasmos_status_t` (see the
-error model) or a single value; larger results are returned through `out`/`outbuf`
-parameters rather than a struct-by-value across the boundary.
+What the kinds generate is one check: before the body runs, the dispatch of both
+runtimes refuses a call whose `out` range overlaps one of the caller's read-only
+windows, with `WASMOS_ERR_KERNEL_BAD_POINTER`
+([DMA Transfers](12-dma-transfers.md)). On wasm3 they also select `*` or `i` in
+the m3 signature. **Resolving and bounds-checking the pointer stays in the
+hand-written body**: `warp_mem(ctx, off, len)` on WARP, and `m3ApiCheckMem` plus
+the permission check on wasm3. A range outside linear memory is
+`BAD_POINTER` under WARP and traps the module under wasm3. Generating that step,
+so a body receives validated host pointers, is a proposal.
 
-Illustrative entry:
+`returns` is `status` (0 or a negative code), `value` (a datum `>= 0`, or a
+negative code), or `void`. Larger results are returned through `out` parameters
+rather than a struct by value.
+
+Example entry:
 
 ```yaml
 - name: xfer_buffer_read
-  id: 0x0210
+  returns: status
+  doc: |
+    Copies `len` bytes from transfer buffer `buffer_id` ...
   params:
-    - { name: endpoint,  kind: handle }
     - { name: buffer_id, kind: handle }
-    - { name: dst,       kind: outbuf, len: len }   # linmem out pointer + bound
-    - { name: offset,    kind: scalar, type: u32 }
-    - { name: len,       kind: scalar, type: u32 }
-  returns: { kind: scalar, type: status }           # bytes read, or negative status
+    - { name: dst, kind: out, len: len, c_type: "void*" }
+    - { name: len, kind: scalar }
+    - { name: offset, kind: scalar }
 ```
 
 ### `abi/opcodes.yaml`
@@ -122,12 +142,12 @@ subsystem, each with an optional `kind` (req/resp/error/notify) and `doc:`.
 `scripts/gen_abi_opcodes.py` generates the per-subsystem C enums + subsystem-id
 constants + a `wasmos_opcode_name(subsystem_id, type)` diagnostic lookup
 (`abi/generated/c/wasmos_opcodes.h`), the per-language constants
-(`abi/generated/{rust,go,zig,assemblyscript}/wasmos_opcodes.*`), and the opcode
+(`abi/generated/{rust,go,zig,assemblyscript}/wasmos_opcodes.*`), and the
 reference tables (`abi/generated/docs/opcodes.md`). Every consumer — the core
 `wasmos_driver_abi.h` and the per-service headers `rtc_ipc.h`/`font_ipc.h`/
-`gfx_ipc.h` plus `serial.c` — `#include`s the generated enums; `--verify-source`
-guarded symbol/value parity against the hand-written header before the swap and
-self-skips now.
+`gfx_ipc.h` plus `serial.c` — `#include`s the generated enums. `--verify-source`
+compared the IDL with the hand-written enums while those existed; it skips a
+header that includes the generated file.
 
 ### `abi/constants.yaml`
 
@@ -147,13 +167,14 @@ enum only C could include. A value that crosses a language boundary belongs here
 a descriptor struct still stays hand-written in the per-service header, since
 layout is not what this IDL expresses.
 
-`--verify-source` guarded symbol/value parity against the hand-written constants
-before the swap and self-skips now, exactly as the opcode generator does.
+`--verify-source` skips in the same way as the opcode generator's.
 
 Opcodes are **endpoint-scoped**, not a global namespace: distinct services reuse
 the same value ranges on their own endpoints (`gfx` and `proc_manager` both at
 `0x200`; `font` and `netdrv` both at `0xA00`; `0x223` is both a proc-broker and a
-service-registry request). Each service is its own subsystem, so the per-subsystem
+service-registry request). The generator refuses a duplicate value within a
+subsystem, a duplicate symbol, and a gap in the subsystem ids; the `range:` key is
+documentation and is not checked. Each service is its own subsystem, so the per-subsystem
 enums preserve the reuse and the name lookup is subsystem-scoped (exact, not
 best-effort). Negative `*_ERR_*` codes belong to `abi/errors.yaml`, not here;
 flags and descriptor structs stay hand-written in the per-service headers.
@@ -167,42 +188,53 @@ guest send of such a type to any endpoint through the generated
 the generator refuses any other opcode that takes it, and the generated
 reference tables mark it *kernel-only*.
 
-Landed as Phase 3a (the `wasmos_driver_abi.h` core) + 3b (the per-service
-subsystems `rtc`/`font`/`gfx`/`serial` folded in, and per-language constants).
-
-Phase 3c (typed request/reply stubs) is a proof-of-concept: an optional `rpc:`
+Typed request/reply stubs are a proof of concept: an optional `rpc:`
 block on a request opcode (`reply`/`error` opcodes + `request`/`reply_args`
 arg-word names) generates a typed reply struct + reply-status decoder + a client
 stub — a C **future** stub over the libsys ipc-future bridge
 (`wasmos_rpc_wasm.h`) and an AS **synchronous** stub over `ipc.call`
-(`wasmos_rpc.ts`), proven on the `rtc` family. Bit-level arg packing, the
-transfer-buffer borrow/release ownership contract for payload-carrying opcodes,
-a native runtime flavor, and consumer adoption remain if the pattern is rolled
-out further.
+(`wasmos_rpc.ts`). The two `rtc` requests are the only opcodes that declare it,
+and nothing in the tree calls the stubs. Bit-level arg packing, the
+transfer-buffer borrow/release ownership contract for payload-carrying opcodes, a
+native runtime flavor, and consumer adoption are open.
 
 ### `abi/errors.yaml`
 
-Declares the error vocabulary (see the error model below). Generates the C
-`enum`s, the domain registry, per-language constants, a `wasmos_strerror`-style
-decoder, and the error tables in the capability/diagnostics docs.
+Declares the error vocabulary (see the error model below): the `transport` axis
+and the `domains` registry with its codes. `scripts/gen_abi_errors.py` generates,
+per language, the constants, the packed accessors, the decode lookups, the fixed
+40-byte error object, and its chain helpers, plus the reference tables in
+`abi/generated/docs/errors.md`.
 
-Generated layout: each language's value ABI is emitted to
-`abi/generated/<lang>/wasmos_status.{h,rs,go,zig,ts}` — kept out of the `src/`
-format/lint scope so per-language formatters cannot fight the byte-exact re-gen
-guard, and un-duplicated across the wasm/native split. C carries the full
-reference (constants + the fixed `wasmos_error_t` + chain helpers); the other
-languages get constants + packed accessors + decode lookups, with the fixed
-error object and `wrap`/`is`/`as` chain helpers emitted alongside the runtime
-wrappers. The runtime/IPC wrappers that consume these codes live in
-`src/libsys/{wasm,native}`, not in libc — errors are a service-runtime concern.
+Each language's value ABI is `abi/generated/<lang>/wasmos_status.{h,rs,go,zig,ts}`,
+outside the `src/` format and lint scope so per-language formatters cannot fight
+the byte-exact check. C, Rust, Go, and Zig declare the object as a C-layout
+struct; AssemblyScript, which has none, gets functions over a pointer to the
+40-byte block (`errorInit`, `errorWrap`, ...). The wrappers that move these codes
+over IPC live in `src/libsys/{wasm,native}`, not in libc: errors are a
+service-runtime concern.
+
+**A code's value is its position** in its domain's list, starting at 1. New codes
+are appended; inserting one renumbers every code after it. Domain ids are written
+explicitly and are stable.
 
 ## ABI version
 
-The active ABI version is derived from the IDL (an explicit field or a content
-hash), not tracked by hand. The generator emits a `static_assert` of that version
-into every variant's translation unit, so a stale mirror fails the build instead
-of drifting. This mechanically enforces the libc/libsys parity rule that is
-currently a manual convention (`AGENTS.md`).
+Each IDL carries `abi_version: 1`. Of these only the error version reaches the
+output, as `WASMOS_ABI_ERRORS_VERSION` in C, Rust, Zig, and AssemblyScript, and
+nothing checks it.
+
+The version that is enforced is the **host-call ABI tag**.
+`WASMOS_HOSTCALL_ABI_TAG` is a 32-bit FNV-1a hash over every host call's module,
+name, and stub signature in id order. `warp_aot` writes it beside each AOT binary,
+the packer copies it into the `.wap`, and the kernel uses an AOT binary only when
+its tag equals its own (`wasmos_app_aot_select`), because an AOT binary rebinds
+its imports by position. A mismatch falls back to compiling the module at load.
+Within one tree the variants cannot disagree: all of them are generated from one
+IDL and the `--check` gate rejects a stale file.
+
+A `static_assert` of a derived version in every variant's translation unit, which
+would also catch a guest built against another tree's bindings, is a proposal.
 
 ## Error Model
 
@@ -211,38 +243,56 @@ Mach-style packed, self-describing code so provenance survives propagation.
 
 ### Transport status
 
-A single small global `wasmos_status_t` enum is the kernel/IPC-layer result
-space: `WASMOS_OK = 0` and negative `WASMOS_ERR_{NOENT, DENIED, FULL, INVAL,
-TIMEOUT, NOMEM, UNSUPPORTED, …}`. A service returns this when it, or the
-transport itself, fails. It consolidates today's scattered `IPC_ERR_*` /
-`PROC_PM_ERR_*` fragments.
+`wasmos_status_t` is the kernel/IPC-layer result space, one small global set
+returned when a service, or the transport itself, fails:
+
+| Name | Value | Meaning |
+|------|-------|---------|
+| `WASMOS_OK`          | 0  | success |
+| `WASMOS_INVAL`       | -1 | invalid argument |
+| `WASMOS_DENIED`      | -2 | capability or policy denied the operation |
+| `WASMOS_FULL`        | -3 | destination queue is full |
+| `WASMOS_NOENT`       | -4 | no such object or endpoint |
+| `WASMOS_TIMEOUT`     | -5 | operation timed out |
+| `WASMOS_NOMEM`       | -6 | out of memory |
+| `WASMOS_UNSUPPORTED` | -7 | operation not supported |
+| `WASMOS_PEER_GONE`   | -8 | peer process or endpoint no longer exists |
+| `WASMOS_AGAIN`       | -9 | retryable: resource temporarily unavailable |
+
+The kernel's older `ipc_result_t` (`IPC_ERR_*`, `src/kernel/include/ipc.h`) is
+still a separate enum. Its values coincide with this axis, and static assertions
+in that header keep them equal.
 
 ### Domain errors and the domain registry
 
 Operation-level failures are namespaced. `abi/errors.yaml` holds a **domain
-registry** — each subsystem (`fs`, `net`, `proc`, `driver-class`, …) is assigned a
+registry** — each subsystem (`fs`, `net`, `proc_spawn`, `devmgr`, …) is assigned a
 stable numeric domain id in the YAML and nowhere else — and, per domain, its local
 codes. The generator is the single authority for both, so two subsystems cannot
 collide on a domain id and every language sees identical `(domain, code)`
 constants.
 
-A domain error is carried as a packed status word plus an optional origin:
+A domain error is carried as one packed `int32_t`, the negative of
+`(domain << 16) | code` (`WASMOS_ERR_MAKE`):
 
-- `domain` — which subsystem produced it (from the registry),
-- `code` — domain-local error number,
-- `origin` — optional source pid/context, for diagnostics and the IPC trace.
+- `domain` — which subsystem produced it (from the registry); domain 0 (`none`)
+  is reserved for success,
+- `code` — domain-local error number, from 1.
 
-The packed layout occupies the IPC reply's status field (wire layout specified
-with the opcode message shapes).
+`WASMOS_ERR_DOMAIN_OF` and `WASMOS_ERR_CODE_OF` take it apart, and
+`WASMOS_ERR_NONE` is 0. The packed word occupies the argument word an error reply
+assigns to its code; which word that is belongs to the opcode's contract
+(`PROC_IPC_ERROR` uses arg1, `RTC_IPC_ERROR` arg0). A frame of the error object
+adds an `origin`, the producing pid or context.
 
 ### Propagation policy
 
 - **Default: pass-through with provenance.** Intermediate services forward a
   lower layer's `(domain, code)` unchanged. The client decodes the domain and
-  code; `origin` records which component actually failed.
+  code; where the reply carries frames, `origin` records which component failed.
 - **Wrap only at deliberate abstraction seams.** Where a service must hide the
-  lower detail, it re-maps to its own domain and stores the lower error as a
-  `caused_by` field, so diagnostic precision is not lost. Wrapping is the
+  lower detail, it re-maps to its own domain and keeps the lower error as the next
+  frame of the cause chain, so diagnostic precision is not lost. Wrapping is the
   explicit exception, not the silent default.
 
 This keeps subsystems decoupled (an `fs` code never leaks into `net`'s space)
@@ -259,44 +309,48 @@ optional or variable-length path (optional wire paths diverge; a fixed block
 either carries a frame or carries zero there):
 
 ```c
-struct wasmos_frame {                 /* 8 bytes                                */
+#define WASMOS_ERR_CHAIN_DEPTH 4
+#define WASMOS_ERR_FLAG_TRUNCATED (1u << 0)
+
+typedef struct {                      /* 8 bytes                                */
     uint16_t domain;                  /* 0 = empty slot (terminates the chain)  */
     uint16_t code;                    /* domain-local error code                */
     uint32_t origin;                  /* producing pid/context (0 if none)      */
-};
-struct wasmos_error {                 /* fixed 40 bytes, always carried in full */
+} wasmos_frame_t;
+typedef struct {                      /* fixed 40 bytes, always carried in full */
     wasmos_status_t transport;        /* 4B  OK / TIMEOUT / DENIED / FULL / ...  */
-    uint32_t        flags;            /* 4B  bit0 = chain truncated; rest rsvd   */
-    struct wasmos_frame chain[4];     /* 32B head-first; domain==0 ends the chain*/
-};
+    uint32_t        flags;            /* 4B  WASMOS_ERR_FLAG_TRUNCATED; rest rsvd*/
+    wasmos_frame_t  chain[WASMOS_ERR_CHAIN_DEPTH]; /* 32B head-first             */
+} wasmos_error_t;
 ```
 
 The 4-frame chain is reserved unconditionally; unused frames are zero
-(`domain == 0`). On the wire a reply reserves the `{flags, chain}` block (36 B);
-the caller fills `transport` from the receive primitive.
+(`domain == 0`). On the wire a reply that carries the object reserves the
+`{flags, chain}` block (36 B); the caller fills `transport` from the receive
+primitive. Static assertions pin both sizes.
 
 Gating semantics are strict: `transport != OK` means the operation never ran and
 the chain is undefined (do not read it); `transport == OK` means read the chain —
 `chain[0].domain == 0` is success, otherwise `chain[0]` is the error head. Where a
 result appears:
 
-- **IPC replies / generated RPC stubs** are the home of the full object. It
+- **IPC replies** are the home of the full object. It
   decomposes naturally: `transport` is a property of the *receive* (the
   `wasmos_ipc_*` primitive reports whether a reply arrived at all), and the
   `{flags, chain}` block is carried *inside* the reply. Four argument words
   hold the head code, not the block, so the block travels in the request
   descriptor the client already owns: the server writes it into the client's
   transfer buffer before replying, and the reply's code word is `chain[0]`.
-  `PROC_IPC_SPAWN_WATCHED` is the first carrier
+  `PROC_IPC_SPAWN_WATCHED` is the only carrier
   (`wasmos_spawn_watch_desc_t.error_flags`/`error_chain`;
   [Process and IPC](09-process-and-ipc.md), "Watched Spawn"): the process
   manager wraps the kernel's `process`-domain failure under
   `proc_spawn.SPAWN_FAILED`. A reply without a descriptor carries the head
   alone.
 - **Host calls are degenerate.** A host call is a direct trap, so transport is
-  effectively always OK (or it traps/kills the process); most host calls just
-  return the scalar domain status (see the `xfer_buffer_read` example). The
-  two-field struct is an IPC-path construct, not a per-host-call one.
+  effectively always OK (or it traps/kills the process); a host call returns the
+  scalar status (see the `xfer_buffer_read` example). The error object is an
+  IPC-path construct, not a per-host-call one.
 
   Concrete sign convention for a **value-or-error** host call (one that returns a
   non-negative datum — an offset, id, or count — on success): return that value
@@ -305,9 +359,9 @@ result appears:
   negative of `(domain << 16) | local_code`, so a code is returned, compared and
   decoded as-is — the sign both signals failure (`ret < 0`) and carries the
   reason, and no call site re-signs it. A plain-status host call (no datum)
-  returns `0` or the same code. The overlay mappers are the first
-  migration onto this: their `WASMOS_ERR_LINMEM_*` returns replace the legacy
-  -30 range (Phase-4 subsystem 1).
+  returns `0` or the same code. Some older calls, among them the `ipc_*` and
+  select-set family and `futex_wait`, still document a bare `-1`, which a guest
+  decodes as `WASMOS_INVAL`.
 
   **The success value shares the channel with the error codes**, which bounds
   what a value-or-error host call may return: a datum with bit 31 set is read as
@@ -326,9 +380,10 @@ result appears:
   boundary (the caller cannot be resolved, the guest range is unmapped, the copy
   faulted, a capability check refused, a value does not fit) and the mapping
   failures every mapping call shares (unaligned, no window, paging failed). The
-  counter-example already in the tree is "denied", which exists per-domain,
-  `dma.DENY`, `subsystem.NOT_AUTHORIZED` and `io.NOT_AUTHORIZED` — four spellings
-  of one condition, and the reason new authorization checks go to `kernel`.
+  counter-example in the tree is "denied", which many domains spell for
+  themselves (`dma.DENY`, `net.DENIED`, `rtc.DENIED`, `irq.NOT_AUTHORIZED`,
+  `io.NOT_AUTHORIZED`), and the reason a new authorization check at the host-call
+  boundary goes to `kernel.NOT_AUTHORIZED`.
 
   `wasmos_frame_t` stores the pair in unsigned 16-bit fields (`domain`, `code`) —
   that is the wire encoding of a frame, and `WASMOS_ERR_MAKE` / `_DOMAIN_OF` /
@@ -336,10 +391,9 @@ result appears:
   that yields a packed code (`wasmos_error_head` / `_root` / `_unwrap`) therefore
   returns the negative form, so `wasmos_error_head(e) == WASMOS_ERR_FS_NOT_FOUND`
   holds and `wasmos_strerror(rc)` takes a return value directly.
-- **Language projection** is generated: C gets the flat struct (or an out-param);
-  Rust maps to a domain `Result<T, DomainError>` nested inside a transport
-  `Result<_, TransportError>`. The flat struct is the canonical wire/C form and
-  each language stub projects it idiomatically.
+- **Language projection.** Every language gets the flat object (above). The
+  generator adds a language-idiomatic projection for Zig only; a generated Rust
+  `Result` nesting a domain error in a transport error is a proposal.
   A Zig error carries no value, so `wasmos_status.zig` also declares each
   domain's codes as an error set, `<Domain>Error` with one `<Domain><Code>`
   name per code (`FsError.FsNotFound`), with `<domain>ErrorFromCode` and
@@ -363,79 +417,95 @@ process. The chain is therefore represented as bounded, serializable value data,
 and code generation supplies the Go ergonomics on top.
 
 - **Chain, not a pointer graph.** A wrapped error is the fixed four-frame array
-  of the result object; each frame is the packed `(domain, code, origin)` unit
+  of the result object; each frame is the `(domain, code, origin)` unit
   and "caused-by" is the next frame. `chain[0]` is the head (most abstracted);
   the first `domain == 0` terminates. On overflow beyond four frames the head and
-  the root cause are retained and `flags` bit0 (`truncated`) is set — the root
+  the root cause are retained and `WASMOS_ERR_FLAG_TRUNCATED` is set — the root
   cause is the most diagnostic and is never dropped.
-- **Always present, fixed cost.** The chain is carried in full on every reply, in
-  the reserved 32-byte block; there is no head-only fast path and no opt-in
-  diagnostics path (both would diverge). Unused frames are zero.
-- **Wrap = append; pass-through = forward.** To abstract a lower error a service
-  pushes its own `(domain, code)` frame onto the received chain and forwards; to
-  re-raise it forwards the chain unchanged (provenance already lives in each
-  frame's `origin`).
+- **Fixed cost where carried.** A reply that carries the chain carries it in full,
+  in the reserved 32-byte block; unused frames are zero. A reply without a
+  descriptor carries the head code alone.
+- **Wrap = prepend; pass-through = forward.** To abstract a lower error a service
+  puts its own `(domain, code)` frame at the head of the received chain and
+  forwards; to re-raise it forwards the chain unchanged (provenance already lives
+  in each frame's `origin`).
 
-Generated helpers (from the domain registry, per language) give the Go
-ergonomics without heap or pointers:
+The generated helpers give the Go ergonomics without heap or pointers. In C they
+are `static inline` functions over a caller-owned object:
 
 ```c
-wasmos_error_t wasmos_error_wrap  (wasmos_error_t cause, uint16_t domain, uint16_t code);
-wasmos_error_t wasmos_error_unwrap(wasmos_error_t err);            /* -> next frame (cause) */
-wasmos_error_t wasmos_error_root  (wasmos_error_t err);            /* -> deepest frame      */
-bool           wasmos_error_is    (wasmos_error_t err, wasmos_error_code_t sentinel);
-bool           wasmos_error_as    (wasmos_error_t err, uint16_t domain, uint16_t* out_code);
-int            wasmos_strerror_chain(wasmos_error_t err, char* buf, size_t n);
+void   wasmos_error_init  (wasmos_error_t *e);              /* transport OK, empty chain  */
+bool   wasmos_error_ok    (const wasmos_error_t *e);        /* transport OK, no head      */
+void   wasmos_error_set   (wasmos_error_t *e, wasmos_error_domain_t dom,
+                           uint16_t code, uint32_t origin); /* a chain of one frame       */
+void   wasmos_error_wrap  (wasmos_error_t *e, wasmos_error_domain_t dom,
+                           uint16_t code, uint32_t origin); /* push a new head            */
+wasmos_error_code_t wasmos_error_head  (const wasmos_error_t *e);
+wasmos_error_code_t wasmos_error_unwrap(const wasmos_error_t *e); /* the next frame's code */
+wasmos_error_code_t wasmos_error_root  (const wasmos_error_t *e); /* the deepest frame's   */
+bool   wasmos_error_is    (const wasmos_error_t *e, wasmos_error_code_t sentinel);
+bool   wasmos_error_as    (const wasmos_error_t *e, wasmos_error_domain_t dom,
+                           uint16_t *out_code);
+size_t wasmos_strerror_chain   (const wasmos_error_t *e, char *buf, size_t n);
+size_t wasmos_error_names_chain(const wasmos_error_t *e, char *buf, size_t n);
 ```
 
 Because domains and codes come from the IDL, `wasmos_error_is`/`_as` match on
-generated constants (`WASMOS_ERR_FS_NOENT`, `WASMOS_ERR_DRIVER_EIO`) — type-safe
-sentinel/extraction matching — and `wasmos_strerror_chain` renders a readable
-chain from the generated `(domain,code) -> name` tables
-(`"fs: NOENT <- net: RESET <- driver: EIO@pid7"`), with `origin` feeding the IPC
-trace.
+generated constants such as `WASMOS_ERR_FS_NOT_FOUND`. A single code decodes
+through `wasmos_error_domain_name`, `wasmos_error_code_name` (`"fs.NOT_FOUND"`),
+and `wasmos_strerror` (its description). `wasmos_strerror_chain` renders the
+frames as `domain: description` joined by ` <- `; `wasmos_error_names_chain`
+renders `domain.CODE` names instead, for a module whose data budget has no room
+for the description table. Neither prints `origin`. Rust, Go, Zig, and
+AssemblyScript have the same operations as methods or functions of their own
+naming; the chain renderers exist in C, and the names form also in Zig
+(`Error.renderNames`).
 
-Message policy: free-form per-wrap strings are not carried over IPC (expensive in
+Free-form per-wrap strings are not carried over IPC (expensive in
 no-heap/fixed-payload contexts). The `(domain, code)` identity is the message:
 every code has a generated name, and its `abi/errors.yaml` `description` field
-(defaulting to the symbol name) is generated into the static table. Descriptions
+(defaulting to `domain.CODE`) is generated into the static table. Descriptions
 are fixed, interned strings referenced by id — never a runtime-built string on
 the wire.
 
 ### Enforcement of the no-bare-`-1` rule
 
-A `scripts/quality.sh` lint gate flags `return -1;` in first-party
-`src/services` / `src/drivers` code (allow-listing genuine POSIX-ABI
-boundaries), turning the named-error convention into a checked rule.
+`scripts/quality.sh` (`run_error_code_lint`) scans the C, Zig, and AssemblyScript
+sources under `src/services` and `src/drivers` for `return -1;` and lists the
+hits. The scan is advisory: it does not fail the run while the backlog exists.
 
 ## Rollout Plan
 
-Phased so each step ships independent value:
+Implemented:
 
-1. **Error vocabulary + enforcement.** Add `abi/errors.yaml`, generate
-   `wasmos_status_t`, the domain registry, per-language constants, and
-   `wasmos_strerror`; land the `-1` lint gate. Standalone; no dependency on the
-   host-call or opcode work.
-2. **Host-call generation.** Add `abi/hostcalls.yaml` and the generator for the
-   five-to-eight backend sites plus language stubs; convert existing host calls;
-   add the ABI-version `static_assert`.
-3. **Opcode/message generation.** Add `abi/opcodes.yaml`, generate the enum,
-   the runtime name table, and the doc tables; optionally the typed request/reply
-   stubs.
-4. **Packed-status adoption.** Move services onto the packed `(domain, code)`
-   reply status and the propagation policy, one subsystem at a time.
+1. **Error vocabulary.** `abi/errors.yaml`, `wasmos_status_t`, the domain
+   registry, per-language constants, and `wasmos_strerror`.
+2. **Host-call generation.** `abi/hostcalls.yaml` and the generated kernel tables,
+   AOT table, and language bindings.
+3. **Opcode and value generation.** `abi/opcodes.yaml` and `abi/constants.yaml`,
+   with the enums, the name lookup, and the reference tables.
+4. **Packed-status adoption.** Services and host calls answer with packed codes.
+
+Open:
+
+- Fold `ipc_result_t` into `wasmos_status_t`, and give the calls and services that
+  still return a bare `-1` a code; then make the `-1` scan a hard failure.
+- Carry the cause chain on further replies that have a request descriptor.
+- Generate pointer resolution and bounds checks from the parameter kinds.
+- Extend `rpc:` beyond `rtc`, with a native flavor and callers.
+- Assert an ABI version in every variant's translation unit.
 
 ## Guardrails
 
-- Never modify `libs/warp` or `libs/wasm3`; the generator targets only
-  first-party emission sites.
+- The generators target only first-party emission sites, never `libs/warp` or
+  `libs/wasm3`.
 - Ring-3 is the assumed execution model, not a configuration choice: the WARP
   emission targets the ring-3 path (numbered `warp_ring3_dispatch`) only. There
   is no non-ring3 emission path, and none should be added.
-- The generator lives under `scripts/` or `src/tools/`; generated files are
-  checked in with a `GENERATED` banner and verified by the `quality` target.
-- Generation is a build-time/offline step, not a runtime dependency; the kernel
-  and services consume only the emitted C/headers.
+- The generators live under `scripts/`; generated files are checked in with a
+  `GENERATED` banner and verified by the `quality` target.
+- Generation is an offline step, not a runtime dependency; the kernel and
+  services consume only the emitted sources.
 
 ## Related
 
@@ -443,4 +513,4 @@ Phased so each step ships independent value:
 - [Drivers and Services](15-drivers-and-services.md) — IPC opcode allocation.
 - [Capability and Policy](10-capability-and-policy.md) — error/status reporting.
 - [Process and IPC](09-process-and-ipc.md) — reply status field and the
-  futures direction the typed stubs build on.
+  futures the typed stubs build on.

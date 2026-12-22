@@ -1,6 +1,7 @@
 ## Boot Contract
 
-> **Documentation status: Implemented reference.**
+> **Documentation status: Implemented reference.** The bootloader, the
+> `boot_info_t` contract, and both architectures' entry paths described here ship.
 
 This document describes the full boot handoff chain from UEFI to `kmain`:
 the bootloader's responsibilities, the `boot_info_t` contract, the initfs
@@ -18,14 +19,21 @@ scheduling decisions, or embed OS policy.
 Concrete responsibilities:
 - Open the ESP via `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` and read `\kernel.elf`
   and `\initfs.img` into UEFI pool memory.
-- Validate the ELF header and load all `PT_LOAD` segments at their stated
+- Check the ELF magic and load all `PT_LOAD` segments at their stated
   physical addresses (`AllocatePages(EFI_ALLOCATE_ADDRESS, ...)`), including
   segments with misaligned `p_paddr` and zero-BSS (`p_memsz > p_filesz`)
   regions. Segments whose physical address is zero get `EFI_ALLOCATE_ANY_PAGES`.
+  Executable segments are allocated as `EfiLoaderCode`, the others as
+  `EfiLoaderData` (`src/boot/efi_elf_load.h`).
+- Read the optional `\kernel.cmdline` (`read_kernel_cmdline`): at most 255 bytes,
+  control characters become spaces. A missing file is not an error.
+- Record the partition the image was loaded from, taken from the MEDIA/HARDDRIVE
+  node of the boot device path (`capture_boot_partition`). A path without one is
+  not an error.
 - Validate the initfs blob against the `WMINITFS` magic, version, header size,
   entry size, and per-entry offset/size bounds before use.
 - Locate and snapshot the ACPI RSDP pointer from the UEFI configuration table
-  (ACPI 2.0 preferred; ACPI 1.0 as fallback).
+  (ACPI 2.0 preferred; ACPI 1.0 as fallback), and the console UART the SPCR names.
 - Capture framebuffer parameters before `ExitBootServices()` (see below).
 - Snapshot the UEFI memory map and call `ExitBootServices()` with the correct
   `map_key`. Retry if `EFI_INVALID_PARAMETER` is returned (see below).
@@ -41,19 +49,20 @@ Inside `efi_main`:
 
 ```
 1.  HandleProtocol(image, EFI_LOADED_IMAGE_PROTOCOL_GUID)  → loaded image
+    capture_boot_partition()                               → boot partition
 2.  HandleProtocol(deviceHandle, EFI_SIMPLE_FILE_SYSTEM)   → volume FS
 3.  fs->OpenVolume()                                       → root dir
 4.  read_file_alloc(\kernel.elf)                           → kernel_buf
 5.  read_file_alloc(\initfs.img)                           → initfs_buf
+    read_kernel_cmdline(\kernel.cmdline)                   → cmdline (optional)
 6.  initfs_valid(initfs_buf)                               → abort if invalid
 7.  elf_is_valid(kernel_buf)                               → abort if invalid
 8.  load PT_LOAD segments into physical addresses
 9.  find_acpi_rsdp(system)                                 → rsdp, rsdp_length
 10. capture_framebuffer_snapshot(system)                   → framebuffer_snapshot
-11. ExitBootServices() retry loop (below)
-12. fill boot_info_t blob
-13. (WASMOS_RTC_EFI only) hand the runtime services over (below)
-14. jump to ehdr->e_entry(boot_info_t *)
+11. ExitBootServices() retry loop (below), which fills the boot_info_t blob
+12. (WASMOS_RTC_EFI only) hand the runtime services over (below)
+13. jump to ehdr->e_entry(boot_info_t *)
 ```
 
 Step 10 (framebuffer capture) happens before the `ExitBootServices()` loop
@@ -75,7 +84,7 @@ If `LocateProtocol` fails, try the console output handle directly. If that also
 fails, enumerate all handles with GOP via `LocateHandleBuffer`, calling
 `ConnectController` on each candidate before `HandleProtocol`.
 
-**Stage 3 — PCI direct scan fallback.**
+**Stage 3 — PCI direct scan fallback (x86_64 only).**
 If all UEFI GOP paths fail, scan PCI config space (bus 0–255, device 0–31,
 function 0–7) for class-code `0x03` (display controller) and probe each MMIO
 BAR (32-bit and 64-bit types) by writing `0xFFFFFFFF` and reading back the mask
@@ -89,6 +98,11 @@ and every handle carrying `EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL`,
 (`src/boot/efi_connect.h`, GUIDs in `src/boot/uefi.h`). This binds GOP drivers on
 firmware whose boot manager has not connected them. The passes are best-effort:
 a protocol with no handles is skipped.
+
+**Mode selection** (`gop_select_preferred_mode`) considers only the modes with a
+32-bit RGB or BGR linear framebuffer, picks the one that is exactly
+`WASMOS_DISPLAY_WIDTH` x `WASMOS_DISPLAY_HEIGHT` (1280x800 by default), and
+otherwise the largest one that fits within that size.
 
 **Pixel format encoding in `boot_info_t.flags`:**
 Bits 11:8 carry the `EFI_GRAPHICS_PIXEL_FORMAT` value from the GOP mode info:
@@ -107,14 +121,16 @@ with format bits zero (treated as RGB by convention).
 **Blit-only GOP: the loader allocates the scanout.** A GOP whose mode is
 `PixelBltOnly` (edk2's virtio-gpu driver) reports no linear framebuffer
 (`FrameBufferBase` 0). Mode selection then considers the blit-only modes, and
-the loader allocates `width x height` zeroed BGRX pixels as `EFI_LOADER_DATA`
-(`gop_allocate_scanout`) and hands them over as the framebuffer, with format 1
+the loader allocates a zeroed BGRX buffer as `EFI_LOADER_DATA`
+(`gop_allocate_scanout`) and hands it over as the framebuffer, with format 1
 (BGR). The kernel never reclaims loader data, so the scanout is kernel-owned:
 it outlives the display driver that presents it and stays valid for the panic
 writer. Nothing scans it out by itself; a display driver attaches its pages to
 the device and flushes what is drawn
 ([20-graphics-framebuffer-and-compositor.md](20-graphics-framebuffer-and-compositor.md)).
-The scanout is sized for the boot mode.
+The reservation covers the larger of the boot mode and 1600x900
+(`GOP_SCANOUT_MAX_*`), so a display driver can change the mode without a new
+buffer, and `framebuffer_size` reports the whole reservation.
 
 ---
 
@@ -127,8 +143,8 @@ The bootloader scans `EFI_SYSTEM_TABLE.ConfigurationTable` for two GUIDs:
 ACPI 2.0 is preferred. On the first ACPI 2.0 match the search stops. ACPI 1.0
 is accepted as a fallback if no 2.0 entry is found.
 
-`rsdp_length` is set to 20 bytes for revision 0 (ACPI 1.0) or to
-`acpi_rsdp_t.length` for revision ≥ 2 (ACPI 2.0 extended RSDP).
+`rsdp_length` is set to 20 bytes for a revision below 2 (ACPI 1.0) or to the
+descriptor's own length for revision ≥ 2 (ACPI 2.0 extended RSDP).
 
 ### Console UART from the SPCR
 
@@ -183,7 +199,8 @@ identity map, before entering the kernel (`efi_runtime_handover`,
 copy gets `VirtualStart = PhysicalStart | KERNEL_HIGHER_HALF_BASE`: the
 kernel's direct map already maps it there, the first GiB as device memory and
 RAM as kernel-executable, so the firmware's runtime code needs no mapping of its
-own. A region past the direct-map window (4 GiB) leaves the services unhanded:
+own. A region past the direct-map window (4 GiB), or a non-MMIO region inside the
+first GiB (`KERNEL_DIRECT_MAP_DEVICE_BYTES`), leaves the services unhanded:
 no map call, `BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT` clear. On success
 `efi_runtime_services` holds the table's kernel virtual address, and the kernel
 calls GetTime/SetTime through it (`src/kernel/efi_rtc.c`). The call cannot be
@@ -209,7 +226,8 @@ After initfs copy:          boot_module_t table          (module_count × sizeof
 - `boot_info->memory_map` → start of the memory map copy
 - `boot_info->initfs` → start of the initfs copy
 - `boot_info->boot_config` → pointer into the initfs copy at the offset of the
-  first `WASMOS_INITFS_ENTRY_CONFIG` entry's payload
+  first `WASMOS_INITFS_ENTRY_CONFIG` entry's payload; the shipped initfs manifests
+  (`scripts/initfs.{x86_64,aarch64}.toml`) carry none, so it is null
 - `boot_info->modules` → start of the boot_module_t table
 
 All pointers are physical addresses valid immediately after `ExitBootServices`.
@@ -220,7 +238,8 @@ After `paging_init` the kernel reaches them through the physmap
 
 ### `boot_info_t` Contract
 
-Current version: `BOOT_INFO_VERSION = 7`.
+Current version: `BOOT_INFO_VERSION = 8` (`src/kernel/include/boot.h`). The table
+lists every field in declaration order.
 
 | Field                             | Type       | Meaning                                          |
 |-----------------------------------|------------|--------------------------------------------------|
@@ -245,9 +264,21 @@ Current version: `BOOT_INFO_VERSION = 7`.
 | `initfs_size`                     | `uint32_t` | initfs blob byte length                          |
 | `boot_config`                     | `void *`   | pointer to boot config payload (within initfs)   |
 | `boot_config_size`                | `uint32_t` | boot config payload byte length                  |
-| `boot_partition_*`                | various    | the partition booted from (see `boot.h`)         |
-| `cmdline`                         | `char[]`   | `\kernel.cmdline`, sanitised, NUL-terminated     |
+| `boot_partition_start`            | `uint64_t` | first LBA of the partition booted from           |
+| `boot_partition_size`             | `uint64_t` | its size in blocks                               |
+| `boot_partition_signature`        | `uint8_t[16]` | GPT partition GUID or MBR signature           |
+| `boot_partition_number`           | `uint32_t` | partition number                                 |
+| `boot_partition_signature_type`   | `uint8_t`  | 0 none, 1 MBR, 2 GPT                             |
+| `boot_partition_reserved`         | `uint8_t[3]` | padding                                        |
+| `cmdline`                         | `char[256]` | `\kernel.cmdline`, sanitized, NUL-terminated (`BOOT_CMDLINE_MAX`) |
 | `efi_runtime_services`            | `uint64_t` | runtime services table, KERNEL VIRTUAL address   |
+| `console_uart_base`               | `uint64_t` | physical base of the SPCR's console UART         |
+| `console_uart_type`               | `uint32_t` | SPCR interface type (below)                      |
+| `console_uart_reserved`           | `uint32_t` | zero                                             |
+
+`console_uart_type` values: `BOOT_CONSOLE_UART_16550` `0x00`,
+`BOOT_CONSOLE_UART_PL011` `0x03`, `BOOT_CONSOLE_UART_SBSA_32BIT` `0x0D`, and
+`BOOT_CONSOLE_UART_SBSA` `0x0E`.
 
 **Flag bits:**
 
@@ -259,11 +290,14 @@ Current version: `BOOT_INFO_VERSION = 7`.
 | `BOOT_INFO_FLAG_BOOT_PARTITION_PRESENT` (bit 3) | `boot_partition_*` are valid      |
 | `BOOT_INFO_FLAG_CMDLINE_PRESENT` (bit 4) | `cmdline` holds the ESP's command line   |
 | `BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT` (bit 5) | `efi_runtime_services` is valid      |
+| `BOOT_INFO_FLAG_CONSOLE_UART_PRESENT` (bit 6) | `console_uart_*` are valid          |
 | bits 11:8                                | `EFI_GRAPHICS_PIXEL_FORMAT` (4 bits)     |
 
 **Rules:**
 - `boot_info_t` is append-only and versioned. New fields go at the end.
-- The kernel validates `version` and `size` before accessing any field.
+- The kernel validates `version` and `size` before accessing any other field. A
+  different `version`, or a `size` below its own `sizeof(boot_info_t)`, panics
+  (`invalid_boot_info`).
 - Callers must check individual flag bits before dereferencing the corresponding
   pointer fields.
 
@@ -276,10 +310,10 @@ Each WASMOS-APP entry in the initfs generates one `boot_module_t` record:
 | Field      | Type        | Meaning                                               |
 |------------|-------------|-------------------------------------------------------|
 | `base`     | `uint64_t`  | physical address of the payload (within initfs copy)  |
-| `size`     | `uint32_t`  | payload byte length                                   |
-| `type`     | `uint32_t`  | `BOOT_MODULE_TYPE_WASMOS_APP = 1`                     |
+| `size`     | `uint64_t`  | payload byte length                                   |
+| `type`     | `uint32_t`  | `BOOT_MODULE_TYPE_WASMOS_APP = 1` (`_NONE = 0`)       |
 | `reserved` | `uint32_t`  | zero                                                  |
-| `name`     | `char[48]`  | NUL-terminated copy of `wasmos_initfs_entry_t.path`   |
+| `name`     | `char[48]`  | NUL-terminated copy of `wasmos_initfs_entry_t.path`, cut at 47 characters |
 
 Modules are ordered by their position in the initfs entry table.
 Module indices in the kernel match initfs entry position (first WASMOS-APP
@@ -322,7 +356,7 @@ entry table.
 |-------|----------------------------------|----------------------------|
 | 0     | `WASMOS_INITFS_ENTRY_NONE`       | unused/padding             |
 | 1     | `WASMOS_INITFS_ENTRY_WASMOS_APP` | WASMOS-APP package payload |
-| 2     | `WASMOS_INITFS_ENTRY_CONFIG`     | boot config binary blob    |
+| 2     | `WASMOS_INITFS_ENTRY_CONFIG`     | boot config binary blob (no shipped manifest has one) |
 | 3     | `WASMOS_INITFS_ENTRY_DATA`       | generic data payload       |
 
 **Bootloader validation checks** (fail-fast, abort if any fails):
@@ -332,8 +366,9 @@ entry table.
 4. `header_size == sizeof(wasmos_initfs_header_t)`
 5. `entry_size == sizeof(wasmos_initfs_entry_t)`
 6. `total_size ≤ loaded file size`
-7. for each entry: `entry->offset + entry->size ≤ total_size`
-8. for each entry: `entry->offset ≥ header_size + entry_count * entry_size`
+7. header plus entry table ≤ `total_size`
+8. for each entry: `entry->offset + entry->size ≤ total_size`
+9. for each entry: `entry->offset ≥ header_size + entry_count * entry_size`
    (payload data cannot overlap the header or entry table)
 
 ---
@@ -351,7 +386,7 @@ The kernel ELF has two load groups with different physical and virtual addresses
 ```
 VMA == LMA == 0x100000  (KERNEL_LOAD_BASE)
   .bootstrap.text  (.start.low)       — _start and page-table fill routines
-  .bootstrap.data  (.start.low.data)  — bootstrap_boot_info pointer slot
+  .bootstrap.data  (.start.low.data)  — bootstrap_boot_info slot (unreferenced)
   .bootstrap.bss   (.start.low.bss)   — bootstrap page tables (8 × 4 KiB)
 ```
 
@@ -376,6 +411,9 @@ sections. This means the bootstrap large-page mapping at
 `PML4[511][510][0..31]` (64 MiB, 2 MiB pages starting at physical 0) resolves
 the same bytes as the ELF `PT_LOAD` population at `p_paddr == lma`.
 
+The stack area is an address range the linker script reserves, not a section: it
+is not part of `.bss` and is not zeroed.
+
 ---
 
 ### Kernel Entry and Bootstrap
@@ -384,10 +422,9 @@ the same bytes as the ELF `PT_LOAD` population at `p_paddr == lma`.
 calling convention, which places the first argument in `RCX`. The ELF entry
 point is `_start` in `.start.low`.
 
-**Stage 1: `_start` (physical address ~0x100000, pre-paging)**
+**Stage 1: `_start` (physical address ~0x100000, on the firmware's page tables)**
 
-1. Save `RCX` (`boot_info_t *`) into `bootstrap_boot_info` (a `.start.low.data`
-   slot accessible by RIP-relative addressing).
+1. Move `RCX` (`boot_info_t *`) into `R15`, which carries it to `_start_high`.
 2. Zero-fill the three page-table root pages:
    `bootstrap_pml4`, `bootstrap_pdpt_low`, `bootstrap_pdpt_high`.
 3. Fill four 2 MiB-page PDs (`bootstrap_pd0`–`pd3`) for the identity map
@@ -403,13 +440,15 @@ point is `_start` in `.start.low`.
 
 1. Set `RSP` to `__stack_top` (higher-half virtual address).
 2. Zero the `.bss` region (`__bss_start` to `__bss_end`).
-3. Load `boot_info_t *` from `bootstrap_boot_info` using `movabs` (physical
-   address accessed via the still-present identity map).
-4. Place the pointer in `RDI` (System V x86_64 first argument register).
-5. Call `kmain(boot_info_t *)`.
+3. Move the `boot_info_t *` from `R15` into `RDI` (System V x86_64 first argument
+   register). It is a physical address, read through the identity map.
+4. Call `kmain(boot_info_t *)`.
 
-`kmain` is responsible for building the permanent higher-half kernel page tables
-and may remove the low identity-map slot once the permanent tables are active.
+`paging_init`, called from `mm_init`, replaces these tables with the permanent
+kernel root: the image window, widened to 512 MiB
+(`KERNEL_HIGHER_HALF_WINDOW_BYTES`) at the same base, and the physmap at
+`0xFFFFFF0000000000`. The kernel root keeps an identity map of the first 1 GiB;
+new user roots start with an empty low slot.
 
 **Bootstrap page table layout:**
 
@@ -421,7 +460,7 @@ PML4[511] → bootstrap_pdpt_high
   [510]   → bootstrap_pd_high   (maps physical 0–64 MiB to VMA 0xFFFFFFFF80000000)
 ```
 
-The 64 MiB higher-half window covers the kernel `.text`, `.rodata`, `.data`,
+The 64 MiB bootstrap window (`KERNEL_BOOTSTRAP_WINDOW_BYTES`) covers the kernel `.text`, `.rodata`, `.data`,
 `.bss`, and initial stack regardless of how large the kernel binary grows up to
 that limit.
 
@@ -432,11 +471,12 @@ calling convention, so `boot_info_t *` arrives in `x0`
 (`src/boot/boot.c`). Before the jump the loader cleans every loaded segment to
 the point of coherency and invalidates the instruction cache, and with
 `WASMOS_EFI_RUNTIME` it calls `SetVirtualAddressMap` so UEFI runtime services
-are callable at their direct-map addresses (`boot_info` version 7).
+are callable at their direct-map addresses.
 
 `_start` (`src/kernel/arch/aarch64/entry.S`, run at its physical address):
 
-1. Masks every exception class.
+1. Masks every exception class and records the exception level it was entered at
+   (`aarch64_boot_el`).
 2. Entered at EL2, turns the EL2 MMU off, makes EL1 AArch64 with the timer
    and FP/SIMD untrapped, and drops to EL1h (EL3 entry is not supported);
    entered at EL1, turns the firmware's MMU and caches off.
@@ -460,19 +500,25 @@ the boot-time physical alias, as on x86_64.
 2. Bootloader loads `kernel.elf` and `initfs.img` from the ESP root.
 3. Bootloader validates the ELF header, loads all `PT_LOAD` segments, validates
    the initfs, locates ACPI RSDP, captures the framebuffer snapshot.
-4. Bootloader exits boot services and fills `boot_info_t`.
+4. Bootloader fills `boot_info_t` and exits boot services.
 5. `_start` builds bootstrap page tables and jumps to `_start_high`.
 6. `_start_high` clears `.bss` and calls `kmain(boot_info_t *)`.
 7. `kmain` initializes core subsystems and spawns the kernel `init` task.
-8. `init` starts `device-manager` from the bootstrap module set.
-9. `device-manager` starts `pci-bus`, consumes inventory, and starts the boot
-   disk's driver (`ata` on x86_64, `virtio_blk` on aarch64) via rules;
-   fs-manager mounts `/boot` from it.
-10. `init` waits for FAT readiness, then loads `sysinit` from disk.
-11. `sysinit` reads the boot config and starts configured late user processes.
+8. `init` starts the process manager and then `supervisor` from the boot modules.
+9. `supervisor` starts `fs-manager`, `fs-tmpfs`, `fs-init`, and `device-manager`
+   from the boot modules as critical units.
+10. `device-manager` starts `pci-bus` and `acpi-bus` and applies the initfs rules to
+    what they report: the boot disk's driver (`ata` on x86_64, `virtio_blk` on
+    aarch64), `partition_manager`, `volume_manager`, and `fs_fat` for the boot
+    volume, which is mounted at `/boot`.
+11. `init` waits for the `/boot` mount (`FSMGR_IPC_MOUNT_WAIT_REQ`, at most 60 s;
+    then it panics with `init_no_boot_mount`) and spawns
+    `/boot/system/services/sysinit.wap`.
+12. `sysinit` interprets the `sysinit.rc` script, which starts the remaining
+    services and submits the supervised ones to `supervisor`.
 
-A console UART stub -- COM1 (`0x3F8`) on x86_64, the PL011 at `0x09000000` on
-aarch64 (`arch_console_uart_*`) -- is active from early in `kmain` through all
+A console UART stub (`arch_console_uart_*`) -- COM1 (`0x3F8`) on x86_64, the UART
+the SPCR names on aarch64 -- is active from early in `kmain` through all
 of the above, providing diagnostic output before any driver is online.
 
 ---
@@ -485,12 +531,14 @@ of the above, providing diagnostic output before any driver is online.
 | `_start`      | bootstrap page tables, CR3 load (aarch64: EL drop, TTBR0/TTBR1, MMU on) |
 | `_start_high` | BSS clear, stack setup, `kmain` call                             |
 | `kmain`       | core subsystem init, permanent page tables, `init` task spawn    |
-| `init`        | system bootstrap sequencing (`device-manager` → FAT → `sysinit`) |
-| `sysinit`     | late user process startup from boot config only                  |
+| `init`        | system bootstrap sequencing (process manager → `supervisor` → `/boot` → `sysinit`) |
+| `supervisor`  | the critical boot units and restart of supervised services       |
+| `device-manager` | bus enumeration, driver and mount startup from rules          |
+| `sysinit`     | service startup from the `sysinit.rc` script                     |
 
-`sysinit` is intentionally narrow. It reads the `sysinit.spawn` list from the
-boot config and starts those processes. It is not a second bootstrap coordinator
-and does not make device or mount policy decisions.
+`sysinit` is intentionally narrow. It runs the directives of `sysinit.rc`
+(`start`, `spawn`, `exec`, `wait-svc`, `service`) in order. It is not a second
+bootstrap coordinator and does not make device or mount policy decisions.
 
 ---
 
@@ -509,7 +557,8 @@ and does not make device or mount policy decisions.
 5. **Bootstrap page tables cover both identity and higher-half windows.**
    The identity map (0–4 GiB) keeps `_start` execution coherent during the
    transition; the higher-half window (64 MiB at `0xFFFFFFFF80000000`) is the
-   permanent kernel virtual address range.
+   start of the permanent kernel image window, which `paging_init` widens to
+   512 MiB at the same base.
 6. **No UEFI calls between the final `GetMemoryMap` and `ExitBootServices`.**
    The bootloader builds the `boot_info_t` blob (no allocation) in this window
    to keep `map_key` stable.

@@ -1,39 +1,35 @@
 # Coroutine, Future, and Promise Runtime Design for WASMOS
 
-> **Documentation status: Mixed reference and proposal.** A native,
-> single-worker cooperative coroutine and future/promise cores are implemented
-> for native and C WASM guests; native non-blocking IPC-to-future adaptation is
-> also implemented. Multi-worker scheduling, timers, CQ integration, WASM IPC
-> adaptation, and language-specific WASM wrappers remain proposed. Section 48
-> maps the broader design onto existing kernel and libsys primitives.
+> **Documentation status: Mixed reference and proposal.** Sections 50 and 51
+> describe the shipped runtime: a single-worker, cooperative coroutine and
+> future/promise core for native code (stackful) and for WASM guests
+> (stackless), with IPC-to-future adapters and wrappers for C, Rust, Zig, Go, and
+> AssemblyScript. Section 48 maps the design onto what the kernel and libsys
+> provide. Sections 1–47 are the broader M:N design; identifiers such as
+> `coroutine_spawn`, `future_t`, and `sys_ipc_submit` are design
+> names that do not exist in the source. Section 49 is the layering decision and
+> section 52 is an unimplemented green-thread proposal. Multi-worker scheduling,
+> timer futures, generic cancellation, CQ integration, and preemption are
+> proposals.
 
-**Status:** Proposed — verified against the implementation on 2026-07-18  
 **Target:** WASMOS user-space runtime on an SMP, timer-preemptive microkernel  
 **Primary language model:** C-compatible runtime API  
-**Execution model:** M:N stackful coroutines over kernel-scheduled worker threads (native); single-worker cooperative / stackless for WASM guests  
+**Execution model:** design: M:N stackful coroutines over kernel-scheduled worker threads (native). Shipped: one cooperative worker per runtime, stackful for native code and stackless for WASM guests  
 
-> **Verification note (2026-07-18).** Sections 1–47 are the original aspirational
-> design. They have been checked against the current WASMOS kernel and user-space
-> ABI. The reconciliation lives in two new sections at the end:
+> **How to read this document.** Where a design section and the source differ:
 >
-> - **[§48 Implementation Reality Baseline](#48-implementation-reality-baseline-verified-2026-07-18)** — a primitive-by-primitive
->   mapping of what this design assumes to what actually exists, plus the required
->   adjustments (the biggest: synchronous request/response IPC is being **removed**
->   and the future/promise model *replaces* it — nothing new is layered on top of
->   synchronous IPC, and the `sys_ipc_submit`/completion-token async-IPC syscalls
->   are neither present nor required; the clock is coarse; `futex` is the real
->   wait/wake primitive but is not yet surfaced to libc).
-> - **[§49 Wrapper Architecture](#49-wrapper-architecture-one-contract-native-and-wasm-cores)** — how a *single* future/promise
->   contract is wrapped across both execution substrates (native and WASM) and all
->   five language shims (C, Rust, Go, Zig, AssemblyScript). The key finding is that
->   the **coroutine context-switch layer cannot be one shared implementation**: the
->   native stackful core (`coroutine_switch`) works for ring-3 native code but not
->   for wasm3-interpreted or WARP-JIT guest stacks, and the per-process
->   `runtime_lock` serializes WASM runtime execution. Coroutines are still
->   available to both, via two distinct L2 implementations over one L1 future core.
->
-> Inline `> Verified 2026-07-18:` call-outs flag the sections whose specifics were
-> corrected.
+> - **[§48 Implementation Reality Baseline](#48-implementation-reality-baseline-verified-2026-07-18)**
+>   maps each primitive the design assumes to what exists, and lists the
+>   adjustments. The largest: IPC futures are built on the non-blocking transport
+>   and `request_id` correlation, so the `sys_ipc_submit`/completion-token
+>   syscalls are neither present nor required.
+> - **[§49 Wrapper Architecture](#49-wrapper-architecture-one-contract-native-and-wasm-cores)**
+>   explains why one future/promise contract has two coroutine cores: a native
+>   stack switch cannot swap a wasm3-interpreted or WARP-JIT guest stack, and the
+>   per-process `runtime_lock` serializes WASM execution.
+> - **[§50](#50-native-single-worker-baseline-implemented)** and
+>   **[§51](#51-wasm-stackless-c-baseline-implemented)** are the reference for the
+>   types and functions that exist.
 
 ---
 
@@ -1238,25 +1234,22 @@ Potential wrappers include:
 
 ## 23. IPC Integration
 
-> **Verified 2026-07-18 (updated):** Do not conflate two separate things.
+> **In the implementation:** two things are kept separate.
 > **(a) The synchronous request/response *pattern*** — `wasmos_ipc_call`, the
-> native `IPC_CALL` syscall, and any use of a blocking `ipc_select_one` as a
-> *nested reply-wait inside a handler* — **is being removed.** The future/promise
-> model is its **replacement**, not a layer on top of it; **nothing new is built
-> over synchronous IPC.** **(b) The non-blocking transport** — `ipc_send` (post a
-> message) plus **one per-endpoint receive pump** (`ipc_select_wait`) — remains,
-> because a reply is simply an ordinary message delivered to the caller's own
-> endpoint, correlated by `request_id`. An IPC future is built directly on (b):
-> send the request, record `request_id → promise`, keep pumping the single
-> receiver, and resolve the promise when the correlated reply arrives — never
-> parking in a nested receive. This is the existing `wasmos_sys_event_loop`
-> **intent** table promoted to a first-class promise (`intent.on_resolve` is the
-> continuation). The `sys_ipc_submit`/`sys_ipc_cancel`/completion-token syscalls
-> below **do not exist and are not required**; were a dedicated async
-> submit/completion syscall ever added it would be a *new transport primitive* —
-> still not layered on the removed synchronous path. See
-> [§48.2](#482-required-adjustments) and [§23.3](#233-runtime-request-table). The
-> deadlock that motivates removing synchronous IPC is documented in
+> native `IPC_CALL` syscall, and a blocking `ipc_select_one` used as a nested
+> reply-wait inside a handler — still exists and has callers; retiring it is
+> tracked in [#139](https://github.com/noctarius/wasmos/issues/139). The
+> future/promise model is its replacement, not a layer on top of it.
+> **(b) The non-blocking transport** — `ipc_send` plus one receive pump per
+> endpoint — is what an IPC future is built on, because a reply is an ordinary
+> message delivered to the caller's own endpoint and correlated by `request_id`.
+> The shipped adapters ([§50](#50-native-single-worker-baseline-implemented),
+> [§51](#51-wasm-stackless-c-baseline-implemented)) promote one
+> `wasmos_sys_event_loop` intent into a future this way. The
+> `sys_ipc_submit`/`sys_ipc_cancel`/completion-token syscalls below **do not exist
+> and are not required**. See [§48.2](#482-required-adjustments) and
+> [§23.3](#233-runtime-request-table). The deadlock that motivates retiring
+> synchronous IPC is documented in
 > [`09-process-and-ipc.md`](09-process-and-ipc.md)
 > ("Synchronous request/response IPC — deadlock hazard").
 
@@ -1875,20 +1868,20 @@ Cross-process promises are not part of the generic runtime. IPC transports seria
 
 ## 37. Suggested Kernel Interface
 
-> **Verified 2026-07-18:** Mapping of the idealized names below to what the kernel
+> **In the implementation:** mapping of the idealized names below to what the kernel
 > actually exposes (see [§48.1](#481-primitive-mapping)):
 >
 > | Idealized (below)                 | Actual WASMOS facility                                                                     | Gap                                                                                                      |
 > |-----------------------------------|--------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|
 > | `sys_thread_yield`                | `WASMOS_SYSCALL_YIELD`(3)/`THREAD_YIELD`(8); wasm hostcalls `sched_yield`/`thread_yield`   | none                                                                                                     |
-> | `sys_wait_u32`/`sys_wake_u32`     | `futex_wait`/`futex_wake` (hostcall ids 16/17), keyed by physical address                  | **Not declared in libc `api.h`; absent from the native syscall-trap (`int 0x80` / `svc #0`) path** — must be surfaced      |
-> | `sys_ipc_submit`/`sys_ipc_cancel` | *none* — IPC is synchronous `ipc_send` + `ipc_select_*`; replies correlate by `request_id` | build IPC futures in user space ([§23](#23-ipc-integration)); no submit/completion/cancel syscalls exist |
+> | `sys_wait_u32`/`sys_wake_u32`     | `futex_wait`/`futex_wake` host calls, keyed by physical address | WASM guests only (`wasmos_futex_wait`/`wasmos_futex_wake`); no native syscall or `wasmos_driver_api_t` entry |
+> | `sys_ipc_submit`/`sys_ipc_cancel` | *none* — `ipc_send` + `ipc_select_*`; replies correlate by `request_id` | IPC futures are built in user space ([§50](#50-native-single-worker-baseline-implemented), [§51](#51-wasm-stackless-c-baseline-implemented)); no submit/completion/cancel syscalls exist |
 > | `sys_wait_events` (unified)       | `ipc_select_wait` / `ipc_select_wait_timeout` (≤ `IPC_SELECT_EPS_MAX = 8` endpoints)       | no single unified event syscall; timers/proc-death/IRQ already arrive as endpoint messages/notifications |
 > | `sys_clock_monotonic`             | `sched_ticks` hostcall → `timer_ticks()`                                                   | coarse (~250 Hz / 4 ms), 32-bit (wraps ~198 days), **no vDSO time page**                                 |
 > | `sys_arm_thread_timer`            | *none* — `sched_sleep_ms(ms)` blocks for a duration; `ipc_select_wait_timeout(ms)` or `futex_wait(…, timeout_ms)` bound a wait | ms granularity, tick-quantized                                                                           |
 >
-> The `futex` gap and the missing native-side wait/wake are the two concrete
-> kernel/libc changes this runtime needs before worker parking ([§14](#14-worker-parking-and-lost-wakeups)) can be implemented as written.
+> The missing native-side wait/wake is the concrete kernel change this runtime
+> needs before worker parking ([§14](#14-worker-parking-and-lost-wakeups)) can be implemented as written.
 
 The minimal useful interface is:
 
@@ -2212,6 +2205,16 @@ Inject:
 
 ## 44. Implementation Phases
 
+| Phase | State |
+|---|---|
+| 1. Cooperative single-worker runtime | Implemented with caller-owned records and stacks; no stack allocator, guard pages, or detached reaping |
+| 2. Futures and promises | Implemented for one worker; no locks, broken-promise state, or cancelled state |
+| 3. Timers | Not implemented; the WASM event loop has a bounded poll with an `on_timeout` hook |
+| 4. SMP scheduling | Not implemented |
+| 5. Asynchronous IPC | IPC futures implemented over event-loop intents; the syscalls listed below are not needed |
+| 6. Safe-point preemption | Not implemented |
+| 7. Advanced features | `race` and `all` implemented; the rest is not |
+
 ### Phase 1: Cooperative single-worker runtime
 
 Implement:
@@ -2355,11 +2358,11 @@ This separation provides a generic foundation for IPC, timers, process waits, de
 
 ## 48. Implementation Reality Baseline (verified 2026-07-18)
 
-This section reconciles sections 1–47 with the WASMOS implementation as it exists
-today. Authoritative sources: `src/kernel/include/{thread,process,sched,sched_event,futex,ipc}.h`,
+This section reconciles sections 1–47 with the WASMOS implementation.
+Authoritative sources: `src/kernel/include/{thread,process,sched,sched_event,futex,ipc}.h`,
 `src/kernel/{process,ipc,futex,sched_event,timer}.c`, `src/kernel/syscall.c`,
-`src/kernel/include/warp_ring3.h` (hostcall enum), `src/kernel/{wasm3/link.c,warp/link.cpp}`
-(hostcall tables), `src/libc/include/wasmos/{api,thread,thread_x86_64,ipc}.h`,
+`abi/hostcalls.yaml` (host calls), `src/kernel/{wasm3/link.c,warp/link.cpp}`
+(their implementations), `src/libc/include/wasmos/{api,thread,thread_native,syscall_native,ipc}.h`,
 `src/drivers/include/wasmos_native_driver.h`, and the sibling architecture docs
 [`07-scheduling-and-preemption.md`](07-scheduling-and-preemption.md),
 [`08-threading-and-lifecycle.md`](08-threading-and-lifecycle.md),
@@ -2368,59 +2371,49 @@ today. Authoritative sources: `src/kernel/include/{thread,process,sched,sched_ev
 
 ### 48.1 Primitive mapping
 
-| Design assumption (§)                                                 | What actually exists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Verdict                                                                                                                                                                                                                                                                                                                                               |
-|-----------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Kernel schedules **threads**, not coroutines (§1, §5)                 | `thread_t` is the schedulable unit (`thread.h:31`); per-CPU ready queues `cpu_sched_t` with 7 priority FIFOs; work-stealing `cpu_sched_try_steal` (`sched_thread.c:390`); up to `WASMOS_MAX_CPUS = 16`                                                                                                                                                                                                                                                                                                          | ✅ **Matches.** The two-level split the design relies on is the real kernel model.                                                                                                                                                                                                                                                                     |
-| **N worker threads per process** (§6)                                 | Multiple kernel threads per process are supported: `process_t.thread_count`/`live_thread_count`; `process_thread_spawn_worker_internal` (`process.c:1396`) and `process_thread_spawn_user_internal` (`process.c:1438`). Native ring-3 uses `THREAD_CREATE` (syscall 10). WASM `thread_create` hostcall spawns a VM thread bound to a **named export** (`wasm3/link.c:3111`, `warp/link.cpp:1798`).                                                                                                              | ✅ **Substrate exists** for both native and WASM.                                                                                                                                                                                                                                                                                                      |
-| **Parallel** coroutines across CPUs (§6.1)                            | Threads are globally scheduled and stolen across all CPUs — **but** any process with `needs_runtime_lock` (the built-in wasm3/WARP runtimes) serializes runtime execution under a per-process `runtime_lock` (`process.c:539–550`). Native processes do not take it.                                                                                                                                                                                                                                            | ⚠️ **Split.** Native = true parallelism. WASM = **concurrency only** (one runtime thread runs at a time); coroutines interleave on a single effective worker.                                                                                                                                                                                         |
-| `sys_wait_u32` / `sys_wake_u32` for worker parking (§14, §37)         | `futex_wait(uaddr, expected, timeout_ms, ctx)` / `futex_wake(uaddr, count, ctx)` (`futex.c`), hostcall ids 16/17, keyed by **physical** address (cross-process via a shared transfer buffer), built on `sched_event_t`.                                                                                                                                                                                                                                                                                                    | ⚠️ **Exists but not surfaced.** No `wasmos_futex_*` in libc `api.h`; **absent from the native syscall-trap (`int 0x80` / `svc #0`) path** (`syscall.c` has no futex). Must be wired up before §14 works. `mutex.h:50` even carries a TODO to consume it.                                                                                                                |
-| `sys_thread_yield` (§12.2, §37)                                       | `WASMOS_SYSCALL_YIELD`(3) / `THREAD_YIELD`(8); hostcalls `sched_yield`(13) / `thread_yield`(71).                                                                                                                                                                                                                                                                                                                                                                                                                | ✅ **Matches.**                                                                                                                                                                                                                                                                                                                                        |
-| **Asynchronous IPC** `sys_ipc_submit` + completion tokens (§23, §37)  | **Does not exist.** The synchronous request/response *pattern* (`wasmos_ipc_call`, native `IPC_CALL`, nested `ipc_select_one` reply-waits) **is being removed.** The non-blocking transport stays: `ipc_send` enqueues + `sched_event_wake_one`; the reply is a separate message correlated by `request_id`, drained by the one per-endpoint pump. The existing `wasmos_sys_event_loop` already tracks outgoing requests as **intents** (`request_id → on_resolve` continuation) — a hand-rolled promise table. | ❌ **Biggest correction.** The future/promise + single event-loop model **replaces** synchronous IPC; **nothing is layered on top of it.** Build the request-table directly on the non-blocking transport (`ipc_send` + one per-endpoint pump). No submit/completion/cancel syscall is needed; stale replies are discarded by `request_id`/generation. |
-| Unified `sys_wait_events` (§24)                                       | `ipc_select_wait` / `ipc_select_wait_timeout` block on up to `IPC_SELECT_EPS_MAX = 8` endpoints; timers, process death, and IRQs are already delivered as messages/notifications to endpoints.                                                                                                                                                                                                                                                                                                                  | ⚠️ **Maps to select-sets**, not a new syscall. Note the 8-endpoint cap and that a worker's "wake doorbell" is naturally a `NOTIFICATION` endpoint or a futex word.                                                                                                                                                                                    |
-| `sys_clock_monotonic`, vDSO time page (§15, §25, §37)                 | `sched_ticks` hostcall → `timer_ticks()`; default **250 Hz (4 ms/tick)**, returned as truncated `int32_t` (wraps ~198 days). No ns clock, **no vDSO page**. Timeouts are expressed in **ms** and tick-quantized.                                                                                                                                                                                                                                                                                                | ⚠️ **Coarse.** Safe-point deadline checks (§15.2) pay a real hostcall, not a memory read; fairness/timer granularity is 4 ms. A vDSO time page is a genuine future optimization, not a current facility.                                                                                                                                              |
-| Stackful `coroutine_switch` swaps `RSP` between coroutine stacks (§9) | Kernel has `context_switch.S` for **thread** switching. There is **no** user-space coroutine/fiber/`ucontext` primitive anywhere in `src/` (only WARP's `setjmp/longjmp` trap unwinding). A raw `mov rsp` stack swap is valid for **native ring-3 code** on its own native stack.                                                                                                                                                                                                                               | ⚠️ **Native only.** A wasm3 guest runs on an interpreter-managed value/call stack; a WARP guest runs JIT/ring-3 code the runtime (in `libs/warp`, which must not be modified) controls. Neither guest stack can be swapped by a native `coroutine_switch`. See [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores).                    |
-| Guard-page / reserve-then-commit stacks (§8)                          | MM supports committed regions + guard pages; reserved-VA linear-memory slots (commit-on-demand, 2 GiB reservation) already exist for both runtimes. Per-thread kernel stacks are allocated per thread.                                                                                                                                                                                                                                                                                                          | ✅ **Feasible** for native coroutine stacks; the 1 MiB-reserve / 64 KiB-commit policy is realistic.                                                                                                                                                                                                                                                    |
-| Generic waiter abstraction (§17)                                      | No existing implementation, but the `wasmos_sys_event_loop` intent/handler tables are the de-facto continuation-waiter today.                                                                                                                                                                                                                                                                                                                                                                                   | ✅ **Sound.** Keep it; the intent record *is* the `continuation_waiter` of §17.3.                                                                                                                                                                                                                                                                      |
-| Join via internal future (§28)                                        | Kernel `THREAD_JOIN`(11)/`WAIT`(4) block on `sched_event_t` and wake on exit. A *coroutine* join future is a user-space construct layered above.                                                                                                                                                                                                                                                                                                                                                                | ✅ **Compatible.**                                                                                                                                                                                                                                                                                                                                     |
+| Design assumption (§) | What exists | Verdict |
+|---|---|---|
+| Kernel schedules **threads**, not coroutines (§1, §5) | `thread_t` is the schedulable unit; per-CPU ready queues `cpu_sched_t` with 7 priority levels; work stealing in `cpu_sched_try_steal` (`sched_thread.c`); up to `WASMOS_MAX_CPUS = 16` | **Matches.** |
+| **N worker threads per process** (§6) | `process_t.thread_count`/`live_thread_count`; `process_thread_spawn_worker_internal` and `process_thread_spawn_user_internal` (`process.c`); native code can use the `THREAD_CREATE` syscall (10). WASM guests have no thread-creation host call | **Native only.** |
+| **Parallel** coroutines across CPUs (§6.1) | Threads are scheduled and stolen across all CPUs, but a process with `needs_runtime_lock` (wasm3 and WARP) holds its per-process `runtime_lock` around every entry call (`process_trampoline`). Native processes do not take it | **Split.** Native code could run in parallel; WASM guests get concurrency only. |
+| `sys_wait_u32` / `sys_wake_u32` for worker parking (§14, §37) | `futex_wait(uaddr, expected, timeout_ms, ctx)` / `futex_wake(uaddr, count, ctx)` (`futex.c`), keyed by **physical** address. Libc exposes the host calls as `wasmos_futex_wait`/`wasmos_futex_wake` through `api.h` | **WASM only.** No native syscall or driver-API entry. The guest mutexes do not use it (`TODO(user-mutex-futex)`). |
+| `sys_thread_yield` (§12.2, §37) | Syscalls `YIELD` (3) and `THREAD_YIELD` (8); host calls `sched_yield` and `thread_yield` | **Matches.** |
+| **Asynchronous IPC** `sys_ipc_submit` + completion tokens (§23, §37) | **Does not exist.** `ipc_send` enqueues and wakes the receiver; the reply is a separate message correlated by `request_id` and drained by the endpoint's pump. The event loop tracks outgoing requests as **intents** (`request_id → on_resolve`), and `wasmos_sys_{native,wasm}_ipc_future_t` turns one intent into a future | **Replaced.** Futures sit on the non-blocking transport; no submit/completion/cancel syscall is needed. |
+| Unified `sys_wait_events` (§24) | `ipc_select_wait` / `ipc_select_wait_timeout` block on up to `IPC_SELECT_EPS_MAX = 8` endpoints; process death and IRQs arrive as messages or notifications | **Maps to select sets.** A worker's wake doorbell would be a notification endpoint or a futex word. |
+| `sys_clock_monotonic`, vDSO time page (§15, §25, §37) | `sched_ticks` → `timer_ticks()`; 250 Hz (4 ms per tick), 32-bit (wraps after about 198 days). No ns clock and no vDSO page. Timeouts are in ms and tick-quantized | **Coarse.** Safe-point deadline checks (§15.2) would pay a host call, and timer granularity is 4 ms. |
+| Stackful `coroutine_switch` swaps `RSP` between coroutine stacks (§9) | `wasmos_native_coroutine_context_switch` (`src/libsys/native/coroutine_native_<arch>.S`) does this for native code | **Native only.** A wasm3 guest runs on an interpreter-managed stack and a WARP guest on JIT code in ring 3; neither stack can be swapped by it. See [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores). |
+| Guard-page / reserve-then-commit stacks (§8) | The kernel supports guard pages and reserved-VA linear memory. The shipped runtime takes caller-owned stacks and adds neither | **Feasible**, not implemented. |
+| Generic waiter abstraction (§17) | A future holds two lists: waiting coroutines and continuations (`wasmos_future_continuation_t`) | **Implemented** in this simpler form. |
+| Join via internal future (§28) | Every coroutine record embeds a completion future; `join` awaits it | **Implemented.** |
 
 ### 48.2 Required adjustments
 
-1. **The future/promise + single event-loop model *replaces* synchronous IPC — it
-   is not layered on it.** The synchronous request/response *pattern*
-   (`wasmos_ipc_call`, the native `IPC_CALL` syscall, nested `ipc_select_one`
-   reply-waits) is being **removed**, and **nothing new is added on top of it.** A
-   request returns a future; the runtime records `request_id → promise`; the single
-   per-endpoint receive pump resolves the promise when the correlated reply arrives
-   — never parking in a nested receive. This is the existing `intent` mechanism
-   promoted to first-class promises, built directly on the surviving non-blocking
-   transport (`ipc_send` + one receiver per endpoint). No
-   `sys_ipc_submit`/`sys_ipc_cancel`/completion-token syscalls are needed. This is
-   the documented cure for the real `fs-manager ↔ device-manager` boot deadlock
-   ([`09-process-and-ipc.md`](09-process-and-ipc.md)).
+1. **IPC futures replace synchronous IPC; they are not layered on it.** A request
+   returns a future, the event loop records its `request_id`, and the endpoint's
+   receive pump settles the promise when the correlated reply arrives, never
+   parking in a nested receive. No `sys_ipc_submit`/`sys_ipc_cancel`/
+   completion-token syscalls are needed. This is the documented cure for the
+   `fs-manager ↔ device-manager` boot deadlock
+   ([`09-process-and-ipc.md`](09-process-and-ipc.md)). Synchronous callers remain;
+   see [#139](https://github.com/noctarius/wasmos/issues/139).
 
-2. **Split the coroutine substrate by execution model.** The native stackful core
-   (§7–§15) is implementable as written for ring-3 native services/drivers. WASM
-   guests need a different mechanism (single-worker cooperative fibers or
-   source-language stackless async) — they cannot share `coroutine_switch`. See
-   [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores). This is the
-   central consequence for "coroutines available to both native and WASM."
+2. **The coroutine substrate is split by execution model.** The native stackful
+   core cannot serve WASM guests, which use stackless resumable tasks. See
+   [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores).
 
-3. **Treat WASM concurrency as M:1, not M:N, until the runtime lock is addressed.**
-   `runtime_lock` serializes all runtime execution within a wasm3/WARP process, so
-   the "one worker per CPU" policy (§6.2) yields no parallelism for WASM. Coroutines
-   still deliver useful concurrency (hiding IPC/timer latency) on one worker. True
-   WASM parallelism requires per-instance-reentrant runtimes or one process per
-   parallel lane — out of scope here, tracked separately.
+3. **WASM concurrency is M:1, not M:N.** `runtime_lock` serializes runtime
+   execution within a wasm3/WARP process, so the "one worker per CPU" policy
+   (§6.2) yields no parallelism for WASM. Coroutines still hide IPC and timer
+   latency on one worker. WASM parallelism would require reentrant runtime
+   instances or one process per parallel lane.
 
-4. **Surface `futex` before implementing worker parking (§14).** Add
-   `wasmos_futex_wait`/`wasmos_futex_wake` to libc `api.h` (they already exist as
-   `"wasmos"` imports) and add a native syscall-trap (`int 0x80` / `svc #0`) path for them, or park native
-   workers on an IPC/notification endpoint instead. As written, §14's `sys_wait_u32`
-   loop has no user-space entry point today.
+4. **Native worker parking needs a wait primitive (§14).** `futex_wait` has no
+   native entry point. Either add a syscall path (`int 0x80` / `svc #0`) or park
+   native workers on a notification endpoint.
 
-5. **Re-express all timing in ms/ticks (§15, §25, §26).** Deadlines are
+5. **Timing is in ms/ticks (§15, §25, §26).** Deadlines are
    `sched_ticks()`-based and 4 ms-quantized; there is no ns clock and no vDSO page.
-   Safe-point checks (§15.2) cost a hostcall — budget accordingly, or gate
+   Safe-point checks (§15.2) cost a host call, so budget accordingly, or gate
    preemption checks behind a loop-iteration counter rather than a per-iteration
    clock read.
 
@@ -2431,24 +2424,23 @@ today. Authoritative sources: `src/kernel/include/{thread,process,sched,sched_ev
 
 ### 48.3 Answers to the §46 open questions (as of 2026-07-18)
 
-1. **One event wait for IPC + timers + proc-death + wake?** Partially — `ipc_select_wait[_timeout]` covers up to 8 endpoints, and timer/proc-death/IRQ already arrive as endpoint traffic, so a select-set *is* the unified wait; there is no single `sys_wait_events` beyond it.
-2. **Async IPC buffer pinning/copy?** N/A today — IPC copies a fixed 16-byte `ipc_message_t`; bulk data moves through the borrow/xfer-buffer model, not the async path.
-3. **IPC cancellation syscall?** No. Cancellation is user-space `request_id`/generation discard of late replies.
+1. **One event wait for IPC + timers + proc-death + wake?** Partially — `ipc_select_wait[_timeout]` covers up to 8 endpoints, and process death and IRQs arrive as endpoint traffic, so a select set with a timeout *is* the unified wait; there is no single `sys_wait_events` beyond it.
+2. **Async IPC buffer pinning/copy?** Not applicable — IPC copies a fixed 32-byte `ipc_message_t` (eight 32-bit words: type, source, destination, request ID, and four arguments); bulk data moves through the borrow/xfer-buffer model, not the async path.
+3. **IPC cancellation syscall?** No. Cancellation is local: the intent is removed, and a late reply matches nothing.
 4. **Completion bound to submitter or any worker?** The reply is a message on the caller's reply endpoint; **any thread of that context that owns/pumps the endpoint** can consume it.
 5. **vDSO monotonic clock page?** No — only the `sched_ticks` hostcall (4 ms granularity).
 6. **Fixed CPU allocation vs dynamic?** Dynamic. Global scheduling with work-stealing across up to 16 CPUs; **no per-process reservation**.
 7. **Workers share one address space with distinct kernel identities?** Yes — threads share `context_id`/address space and each has its own `tid` and saved `thread->ctx`.
 8. **WASM migration between workers rebuilding CPU-local JIT state?** Constrained. WARP/wasm3 execution is serialized by `runtime_lock` and carries per-thread ring-3 return state; migration is a kernel scheduler decision, but WASM parallel migration across workers is not a supported concurrency model yet.
-9. **Does TLS identify workers or coroutines?** The kernel identifies the current thread/CPU via `GS`-based per-CPU data (`cpu_local()`); coroutine identity is a user-space runtime concept with no TLS backing today.
+9. **Does TLS identify workers or coroutines?** The kernel identifies the current thread/CPU via `GS`-based per-CPU data (`cpu_local()`); coroutine identity is a user-space runtime concept with no TLS backing.
 10. **User-space pager deadlock on worker exhaustion?** Not a current risk — thread kernel stacks and committed regions are kernel-mapped; there is no user-space pager in the fault path that could deadlock on worker starvation.
 
 ---
 
 ## 49. Wrapper Architecture: One Contract, Native and WASM Cores
 
-This section answers the driving requirement: **coroutines/futures must be usable
-from native apps/drivers/services *and* from WASM apps, so a single core needs
-multiple wrappers.** Verification shows the honest shape is **one shared
+The driving requirement is that **coroutines and futures are usable from native
+drivers and services *and* from WASM guests**. The shape is **one shared
 *future/promise* contract over two distinct *coroutine* cores**, wrapped across the
 two build axes WASMOS already maintains.
 
@@ -2457,106 +2449,134 @@ two build axes WASMOS already maintains.
 Every user-space facility in WASMOS is duplicated along two axes, and any
 coroutine/future API must follow the same layout:
 
-- **Axis A — execution model:** `src/libsys/wasm` (header-only `static inline` C
-  helpers that call `"wasmos"` hostcalls) vs `src/libsys/native`
-  (`libsys_native.c` C exports + `libsys.zig`/`c_abi.zig` Zig wrappers driving the
-  `wasmos_driver_api_t` vtable, ABI magic `'WNAP'`, version 8).
+- **Axis A — execution model:** `src/libsys/wasm` (C sources and headers built on
+  `"wasmos"` host calls) vs `src/libsys/native` (C sources, assembly context
+  switches, and Zig wrappers in `src/libsys/native/zig/` driving the
+  `wasmos_driver_api_t` table, whose ABI stamp is `WASMOS_NATIVE_ABI_MAGIC`,
+  `'WNAP'`, and `WASMOS_NATIVE_ABI_VERSION`).
 - **Axis B — language shim:** `src/libc/include/wasmos/*.h` + `src/libc/src/*.c`
-  (C), and one hand-maintained shim per guest language:
-  `src/libc/rust/wasmos.rs`, `src/libc/go/wasmos.go`, `src/libc/zig/wasmos.zig`,
-  `src/libc/assemblyscript/wasmos.ts`. AGENTS.md mandates these stay in sync.
+  (C), and one shim per guest language: `src/libc/{rust,go,zig,assemblyscript}/`.
+  Each carries the general shim (`wasmos.<ext>`) and a coroutine binding
+  (`coroutine.<ext>`).
 
 ### 49.2 Layering: shared contract, divergent core
 
 ```text
-L2  Coroutine scheduler          NATIVE stackful core        WASM per-language facility
-    (execution contexts)         (§7–§15 as written)         (fibers or stackless async)
+L2  Coroutine scheduler          NATIVE stackful core        WASM stackless core
+    (execution contexts)         (§50; §7–§15 the design)    (§51: resumable tasks)
                                         │                              │
                                         └──────────────┬───────────────┘
-L1  Future / Promise core  ── single CONTRACT (§16–§22, §27–§30), materialized per shim ──
+L1  Future / Promise core  ── single CONTRACT (§16–§22; shipped subset in §50, §51) ──
     (waiter-agnostic; intents = continuation waiters)
                                         │
 L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc_select[_timeout] · sched_ticks ──
     (shared by everyone; §48.1)
 ```
 
-- **L0 (kernel):** already shared and identical for native and WASM (native via
-  `int 0x80` / `wasmos_driver_api_t`; WASM via `"wasmos"` hostcalls).
+- **L0 (kernel):** shared by native and WASM (native via syscalls and
+  `wasmos_driver_api_t`; WASM via `"wasmos"` host calls).
 
-- **L1 — Future/Promise (single contract, replicated code):** the state machine of
-  §16–§22 (`PENDING → READY/FAILED/CANCELLED`, lock-protected waiter list, resolve
-  outside the lock, generic `future_waiter` with a `wake_fn`) is **pure logic over
-  L0** — no stack switching. It can and should be **one design** wrapped in every
-  shim, exactly as the `wasmos_sys_event_loop` intent/handler tables already are on
-  both the wasm and native sides. Build it by promoting today's `intent`
-  (`request_id → on_resolve`) into a first-class `promise`, and today's `handler`
-  table into the incoming-message dispatch. Because IPC replies are just messages,
-  L1 is portable with zero native-vs-WASM difference beyond the shim syntax.
+- **L1 — Future/Promise (single contract, two C implementations and one port):**
+  the state machine `PENDING → READY/FAILED`, waiters, continuations, and
+  settlement are pure logic over L0 with no stack switching. The names and
+  semantics are the same in `coroutine_native.h` and `coroutine_wasm.h`. Rust, Zig,
+  and Go link the WASM C core; AssemblyScript carries a port because `asc` cannot
+  link C objects.
 
-- **L2 — Coroutine scheduler (the part that genuinely diverges):**
+- **L2 — Coroutine scheduler (the part that diverges):**
 
-  - **Native core (single stackful implementation).** For ring-3 native
-    services/drivers this is the design of §7–§15 verbatim: per-coroutine native
-    stacks with a guard page, an asm `coroutine_switch` (callee-saved GPRs + `RSP`),
-    per-worker run queues, and `THREAD_CREATE` workers parked on `futex`/endpoint.
-    This is the "single coroutines implementation" the requirement asks for — it
-    lives once in `src/libsys/native` (C, with the asm switch) and is wrapped for
-    the native languages (C directly; Zig via `libsys.zig`). Native processes take
-    no `runtime_lock`, so this is **true M:N**.
+  - **Native core.** One stackful implementation in `src/libsys/native` (C plus an
+    assembly switch), with C and Zig interfaces. It is single-worker. Native
+    processes take no `runtime_lock`, so the M:N design of §7–§15 remains possible
+    there.
 
-  - **WASM facility (cannot reuse the native core).** A wasm3 or WARP guest cannot
-    have its execution stack swapped by native `coroutine_switch`, and `libs/warp`
-    must not be modified. Two viable wrappers, selectable per language:
-    1. **Single-worker cooperative fibers.** A "coroutine" is a WASM VM thread
-       (`wasmos_thread_create` on a named export) that parks on a `futex` word or a
-       notification endpoint; `coroutine_yield`/`await` returns control to the
-       runtime's L1 event pump. Serialized by `runtime_lock` → **M:1 concurrency**,
-       which is sufficient to overlap IPC/timer latency. Reuses L1 unchanged. This
-       is the recommended first WASM target because it needs no toolchain support.
-    2. **Source-language stackless async (the `continuation_waiter` of §17.3).**
-       Rust `async`/`.await`, Zig async, Go/TinyGo goroutines, AssemblyScript
-       async — the compiler provides suspension; L1 provides the awaitable
-       `future`. Each language shim adapts its native async runtime's waker to
-       `future_waiter.wake`. This is where the per-language wrappers do real,
-       non-identical work.
-
-  So coroutines are delivered to **both** substrates, but L2 is **two
-  implementations sharing one L1 contract**, not one implementation with thin
-  wrappers. The "single core, multiple wrappers" goal holds fully at L1 and holds
-  for the *native* L2 (one core, C+Zig wrappers); the *WASM* L2 is necessarily a
-  family of language-specific facilities over the shared future core.
+  - **WASM core.** A stackless task whose resume function records its own progress.
+    Fibers built on guest threads were considered and rejected: guests have no
+    thread-creation host call. Green threads suspended at the host-call boundary are
+    the open proposal of [§52](#52-green-thread-coroutines-for-wasm-guests-spike).
 
 ### 49.3 Concrete placement
 
-| Layer                      | Native (`src/libsys/native`, `src/libc` native build)                                                                         | WASM (`src/libsys/wasm`, `src/libc/{c,rust,go,zig,assemblyscript}`)                                                                 |
-|----------------------------|-------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------|
-| L1 future/promise contract | `libsys_native.c` (C) + `libsys.zig` (Zig), evolving today's `wasmos_sys_native_event_loop_t` intents into `promise`/`future` | header-only C in `src/libsys/wasm/include/wasmos/` + per-language reimpl in each `wasmos.<ext>`, evolving `wasmos_sys_event_loop_t` |
-| L2 coroutine scheduler     | **one** stackful core: `coroutine_switch.S` + run queues + `THREAD_CREATE` workers, parked on futex/endpoint                  | per-language: cooperative fibers over `wasmos_thread_create`+futex, and/or the language's stackless async bound to `future_waiter`  |
-| Kernel gaps to close first | add native syscall-trap (`int 0x80` / `svc #0`) `futex_wait`/`futex_wake` (or park on endpoints)                                                        | add `wasmos_futex_wait`/`wasmos_futex_wake` to `api.h` (imports already exist)                                                      |
+| Layer | Native (`src/libsys/native`) | WASM (`src/libsys/wasm`, `src/libc`) |
+|---|---|---|
+| L1 + L2 core | `coroutine_native.c`, `coroutine_native_{x86_64,aarch64}.S` | `coroutine_wasm.c`; port in `src/libc/assemblyscript/coroutine.ts` |
+| IPC futures | `ipc_future_native.c` | `ipc_future_wasm.c`; `src/libc/assemblyscript/eventloop.ts` |
+| Service runtime and entry | `service_runtime_native.c`, `service_async_entry_native.c` | `service_runtime_wasm.c`, `service_async_entry_wasm.c`, `app_async_entry_wasm.c`, `go_async_app_wasm.c` |
+| Service watch and await | `svc_watch_native.c` | `svc_watch_wasm.c` |
+| Language bindings | `zig/libsys.zig` | `src/libc/{rust/coroutine.rs,zig/coroutine.zig,go/coroutine.go}`, `go_coroutine_trampoline.c` |
+| Kernel gap for M:N | native `futex_wait`/`futex_wake`, or parking on endpoints | none; one worker per instance |
 
 ### 49.4 Recommended sequencing (supersedes §44 phase boundaries where they conflict)
 
-1. **Native single-worker core first.** Implement the caller-owned native
-   stackful runtime and its local future/promise state in `src/libsys/native`;
-   this is the implemented first slice described in §50.
-2. **C WASM L1/L2 baseline.** The C guest runtime in `src/libsys/wasm` now
-   provides the contract plus explicit stackless resumable tasks. It removes
-   the need for a WASM stackful coroutine core.
-3. **Language shims.** Generalize the existing intent/handler event loop into
-   that contract for Zig, Rust, Go, and AssemblyScript, then expose each
-   language's ergonomic async/state-machine surface.
-4. Defer WASM parallelism (the `runtime_lock` question) and hard preemption (§15.5)
-   as originally planned.
+1. **Native single-worker core.** Done ([§50](#50-native-single-worker-baseline-implemented)).
+2. **C WASM L1/L2 baseline.** Done ([§51](#51-wasm-stackless-c-baseline-implemented)).
+3. **Language shims.** Done for Zig, Rust, Go, and AssemblyScript (§51).
+4. WASM parallelism (the `runtime_lock` question) and hard preemption (§15.5)
+   remain deferred.
 
 ## 50. Native Single-Worker Baseline (implemented)
 
 `src/libsys/native/{coroutine_native.c,coroutine_native_x86_64.S}` implements
-the x86-64 target slice; `coroutine_native_aarch64.S` adds the matching AAPCS64
-host backend for native ARM64 validation. Both use caller-owned coroutine
+the x86-64 target; `coroutine_native_aarch64.S` is the AAPCS64 counterpart for the
+AArch64 target. Both use caller-owned coroutine
 records and stacks plus one cooperative ready queue. No kernel worker is
 created: the runtime runs on the calling native thread.
 
-The initial future/promise core is intentionally local and single-worker:
+The types in `coroutine_native.h` (abridged to the fields that matter to a
+caller; the header is complete):
+
+```c
+typedef enum {
+    WASMOS_NATIVE_COROUTINE_NEW = 0,
+    WASMOS_NATIVE_COROUTINE_READY,    /* 1 */
+    WASMOS_NATIVE_COROUTINE_RUNNING,  /* 2 */
+    WASMOS_NATIVE_COROUTINE_WAITING,  /* 3 */
+    WASMOS_NATIVE_COROUTINE_DEAD,     /* 4 */
+} wasmos_native_coroutine_state_t;
+
+typedef enum {
+    WASMOS_FUTURE_PENDING = 0,
+    WASMOS_FUTURE_READY,              /* 1 */
+    WASMOS_FUTURE_FAILED,             /* 2 */
+} wasmos_future_state_t;
+
+typedef struct wasmos_future {
+    wasmos_future_state_t state;
+    int32_t status;                   /* negative once FAILED, else 0 */
+    uintptr_t value;
+    wasmos_native_coroutine_runtime_t* runtime;  /* bound on first use */
+    wasmos_native_coroutine_t* waiters;
+    wasmos_future_continuation_t* continuations;
+} wasmos_future_t;
+
+typedef struct wasmos_promise {
+    wasmos_future_t* future;
+} wasmos_promise_t;
+```
+
+The saved context is the stack pointer, the callee-saved registers, and the
+resume address: `rsp`, `rbx`, `rbp`, `r12`–`r15`, `rip` on x86-64 (64 bytes) and
+`sp`, `x19`–`x30` on AArch64 (104 bytes). Floating-point and SIMD state is not
+saved. A stack must be at least 1024 bytes.
+
+| Function | Result |
+|---|---|
+| `wasmos_native_coroutine_runtime_init(runtime)` | |
+| `wasmos_native_coroutine_spawn(runtime, coroutine, stack, size, entry, arg)` | 0, or -1 for invalid input |
+| `wasmos_async_start(...)` (same arguments) | completion future, or `NULL` |
+| `wasmos_native_coroutine_run_budget(runtime, budget)` / `_run(runtime)` | coroutines resumed, or -1 for invalid or reentrant use |
+| `wasmos_native_coroutine_runtime_has_ready(runtime)` | whether work is queued |
+| `wasmos_native_coroutine_yield()` | |
+| `wasmos_native_coroutine_exit(result)` | does not return; resolves the completion future, also for a negative result |
+| `wasmos_native_coroutine_join(coroutine, &result)` | 0, or a negative status |
+| `wasmos_future_init(future, promise)` | |
+| `wasmos_future_poll(future, &status, &value)` | whether it has settled |
+| `wasmos_future_await(future, &value)` | 0 or the rejection status; -1 outside a coroutine |
+| `wasmos_future_then(runtime, future, continuation, on_success, on_error, user)` | child future, or `NULL` |
+| `wasmos_future_race(...)` / `wasmos_future_all(...)` | group future, or `NULL` |
+| `wasmos_promise_resolve(promise, value)` / `_reject(promise, status)` | `false` if already settled; a reject status must be negative |
+
+The future/promise core is local and single-worker:
 
 - a future is `PENDING`, `READY`, or `FAILED`;
 - `await` parks the current coroutine in the future's waiter list;
@@ -2565,8 +2585,8 @@ The initial future/promise core is intentionally local and single-worker:
   callbacks and return a child future held by the continuation record; a
   callback resolves that child with its output value or rejects it by returning
   a negative status, while a missing callback forwards the parent outcome;
-  callbacks are queued by `runtime_run()` and never invoked inline by
-  registration or settlement;
+  callbacks are dispatched by `wasmos_native_coroutine_run[_budget]()` and never
+  invoked inline by registration or settlement;
 - every coroutine exposes its exit result as a join future.
 
 `wasmos_async_start()` is the native C async-function boundary: it starts a
@@ -2577,9 +2597,10 @@ The same caller-storage model supports `wasmos_future_race()` and
 `wasmos_future_all()`, with `WASMOS_FUTURE_RACE(...)` and
 `WASMOS_FUTURE_ALL(...)` variadic convenience macros. `race` settles from the
 first source outcome; `all` resolves to the caller's value array after every
-source succeeds, or rejects on the first failure. Neither combinator can
-unregister its source continuations yet, so its group state and continuation
-array must remain live until every source future has settled.
+source succeeds, or rejects on the first failure. When the group settles, the runtime
+unlinks the continuations of the sources that are still pending, so the group
+state, continuation array, and value array must remain live only until the group
+future settles.
 The Zig wrappers take slices for inputs, values, and continuations, checking
 their matching lengths before registering the group.
 
@@ -2587,15 +2608,22 @@ their matching lengths before registering the group.
 caller-owned future. `wasmos_sys_native_ipc_future_send()` posts the ordinary
 non-blocking IPC request and records its generated `request_id`; the existing
 single endpoint pump resolves the operation with a copy of the matched reply.
-A protocol-specific reply-status callback may reject the future. Local
+A protocol-specific reply-status callback may reject the future; a non-negative
+rejection status becomes `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS`. Local
 `wasmos_sys_native_ipc_future_cancel()` removes the intent and rejects it; it
-does not cancel transport work, so a later reply is discarded by request ID.
+does not cancel transport work, so a later reply matches no intent and goes to the
+loop's type or default handler.
 The C and Zig wrappers expose the same caller-storage contract.
-The native net-stack uses this path for its `virtio.net` service lookup: its
-control coroutine awaits the future and only then records the driver endpoint.
-Native services may use libsys's `async_initialize` ELF entry: it starts a
-caller-owned service runtime and invokes `wasmos_async_main` as its predefined
-root coroutine with the loader-provided `wasmos_driver_api_t *`.
+The native net-stack uses this path for `NETDRV_IPC_LINK_GET`: a coroutine per
+interface awaits the driver's reply before the interface comes up.
+
+Native services may use libsys's `async_initialize` ELF entry: it starts the
+service runtime over the global `wasmos_async_service` configuration and invokes
+its `main` callback as the root coroutine with the loader-provided
+`wasmos_driver_api_t *`. The pump resumes one coroutine at a time and then calls the
+service's `idle` hook, or `sched_yield` when it has none. The hook runs on the
+kernel-thread stack and may block; a coroutine must not, because the scheduler
+rejects a thread suspended on a coroutine stack.
 
 Deadlines, generic future cancellation, multi-worker synchronization, CQ
 dispatch, allocator ownership, and guard-page stack allocation are deferred.
@@ -2604,10 +2632,8 @@ dead and no joiner can reference it.
 
 The public C ABI is in
 `src/libsys/native/include/wasmos/coroutine_native.h`. `libsys.zig` exposes the
-same C types and initial runtime/future helpers, so Zig native services can use
-the core when their package links the C and assembly objects. The native
-`net-stack` package links those objects now, providing continuous target-build
-validation before it adopts coroutines for socket operations.
+same C types and functions to Zig native services. The native `net-stack` service
+runs on this runtime.
 
 `tests/unit/test_native_coroutine.c` validates cooperative yield order,
 pending-future suspension/wakeup, duplicate promise settlement rejection,
@@ -2616,14 +2642,13 @@ rejection, and `wasmos_async_start()` completion-future return on x86-64 and
 AArch64 hosts. It also covers waiter and joiner fan-out, terminal callback
 registration, unchanged-outcome forwarding, re-entrant callback dispatch,
 contract rejection, yield stress, and race/all success and failure paths.
-Other development hosts cross-compile the x86-64 target objects instead;
-target-package compilation is additionally validated by the net-stack build.
+`tests/unit/test_native_coroutine.zig` covers the Zig wrappers.
 
 `tests/unit/test_native_ipc_future.c` validates request construction and reply
 copying, protocol-directed rejection, immediate transport-send failure, and
-local cancellation/late-reply discard through a fake native driver API.
+local cancellation and late-reply handling through a fake native driver API.
 
-`future_then` now returns the continuation record's caller-owned child future,
+`wasmos_future_then` returns the continuation record's caller-owned child future,
 so native C and Zig can build value-transforming, rejection-propagating chains
 without allocation.
 
@@ -2647,19 +2672,39 @@ Future callbacks are always queued through `wasmos_wasm_coroutine_run()`;
 neither registration nor promise settlement invokes user callbacks inline.
 `race` settles on the first source outcome, and `all` resolves to the supplied
 value array only after every input succeeds. Group and continuation storage is
-caller-owned and must remain live until all source futures settle.
+caller-owned and must remain live until the group future settles; the runtime then
+unlinks the sources that are still pending.
+
+`coroutine_wasm.h` uses the names of §50 with these differences:
+
+| Item | WASM |
+|---|---|
+| Records | `wasmos_wasm_runtime_t`, `wasmos_wasm_coroutine_t`; states `WASMOS_WASM_COROUTINE_NEW`..`DEAD` = 0..4, as in the native core |
+| Task body | `int32_t (*wasmos_wasm_task_resume_fn)(void *user, uintptr_t *out_value)` |
+| Task results | `WASMOS_WASM_TASK_COMPLETE` 0, `WASMOS_WASM_TASK_YIELDED` 1, negative = failure |
+| Await | `wasmos_future_await` returns `WASMOS_WASM_AWAIT_PENDING` (1) after parking the task |
+| Start | `wasmos_async_start(runtime, coroutine, resume, user)`; there is no `spawn`, stack, or `exit` |
+| Run | `wasmos_wasm_coroutine_run_budget`, `wasmos_wasm_coroutine_run` |
+| Flat chaining | `wasmos_future_then_flat` takes a second continuation; a success callback returns `WASMOS_FUTURE_CHAIN_NEXT` (2) with the next future as its value, and the child adopts that future's outcome |
+
+`service_runtime_wasm.c` supplies the async entry points. `async_initialize`
+(drivers and services) runs the global `wasmos_async_service` configuration and
+`async_wasmos_main` (applications) runs `wasmos_async_app`. Both create the reply
+endpoint and the event loop, start the root task, and alternate one task resume with
+one event-loop poll. While the root task waits, the poll parks on the loop's select
+set.
 
 `tests/unit/test_wasm_coroutine.c` runs the C core as host code and validates
 cooperative yield order, plain pending-future runtime binding, parking/wakeup,
 completion join, duplicate settlement rejection, deferred `then` callbacks,
-value and error propagation, and race/all success and failure behavior. An
-x86-64-host-only `warp_wasm_coroutine_test` target additionally compiles
+value and error propagation, and race/all success and failure behavior. The
+`test_warp_wasm_coroutine` suite, built on x86-64 hosts in WARP configurations,
+additionally compiles
 `tests/unit/wasm_coroutine_warp_fixture.c` to wasm32 and executes it through
-the WARP JIT; it is deliberately excluded on ARM64 hosts while WARP's host
-AArch64 execution path is not yet suitable for this validation.
+the WARP JIT.
 
-`src/libc/rust/coroutine.rs` is the first language wrapper. It links the same
-`coroutine_wasm.c` object into Rust WASM modules and presents `Runtime`,
+`src/libc/rust/coroutine.rs` links the same
+`coroutine_wasm.c` core into Rust WASM modules and presents `Runtime`,
 `Future`, `Promise`, `Coroutine`, `Continuation`, and `FutureGroup` as Rust
 types with methods. Thus `Future::poll`, `Future::await_value`,
 `Future::then`, `Promise::resolve`, `Promise::reject`, `Coroutine::start`,
@@ -2670,25 +2715,37 @@ deferred chaining, race, and all.
 
 `src/libc/zig/coroutine.zig` provides the matching Zig method surface under
 `wasmos.coroutine`. Its `Runtime`, `Future`, `Promise`, `Coroutine`, and
-`FutureGroup` methods bind directly to the same C symbols. Zig WASM app builds
-now compile and link `coroutine_wasm.c`; the host Zig wrapper test covers
-task wakeup/join, deferred chaining, and race behavior against that C core.
+`FutureGroup` methods bind directly to the same C symbols. The host test
+`tests/unit/test_wasm_coroutine.zig` covers task wakeup/join, deferred chaining, and
+race behavior against that C core.
 
 `src/libc/go/coroutine.go` provides the matching TinyGo caller-storage surface.
 `Runtime`, `Future`, `Promise`, `Coroutine`, `Continuation`, and `FutureGroup`
-bind to the C ABI through TinyGo extern declarations; a custom TinyGo wasm
-target compiles and links the same `coroutine_wasm.c` source into Go modules.
+bind to the C ABI through TinyGo extern declarations.
 Go has no portable C function-pointer value, so `Coroutine.Start` and
-`Future.Then` take a wasm table-address `Callback`; language-level callback
-adapters remain future work.
+`Future.Then` take a wasm table-address `Callback`. `Coroutine.StartTask`,
+`Future.ThenGo`, `Future.ThenFlatGo`, and `Future.CatchGo` accept Go code instead:
+`go_coroutine_trampoline.c` passes a 32-bit ID through C and calls back into an
+exported Go function. The Go records are opaque word arrays whose sizes
+`tests/unit/test_go_abi_sizes.c` checks against the C structs.
 
-`wasmos_sys_wasm_ipc_future_t` now adapts one `wasmos_sys_event_loop_t` intent
+`src/libc/assemblyscript/coroutine.ts` is a port of the C core rather than a
+binding, because `asc` has no external linking; `coroutine_wasm.c` is its reference.
+A task is a subclass of `Task` with a `resume` method. `eventloop.ts` provides the
+event loop, `IpcFuture`, and `coroutineMain`, the pump for a driver written as one
+coroutine. `tools/as_coroutine_transform.mjs` lowers a function marked `@coroutine`
+into such a task, with calls to `@suspend` functions as its suspension points.
+`tests/unit/test_as_{coroutine,coroutine_transform,eventloop}.ts` cover them.
+
+`wasmos_sys_wasm_ipc_future_t` adapts one `wasmos_sys_event_loop_t` intent
 into a caller-owned future. It copies the correlated reply before resolving,
 allows a protocol callback to reject it, and rejects immediately on local send
 failure. Local cancellation removes the intent and rejects the future; it does
 not cancel transport work, so any late reply follows ordinary event-loop
 dispatch. Rust, Zig, and Go expose the same event-loop and IPC-future storage
-records over that C implementation.
+records over that C implementation. An intent matches a reply by `request_id` and by
+the endpoint the request was sent to. A loop holds up to 16 outstanding intents and
+takes messages from its receiver and up to 7 more endpoints.
 
 A protocol callback may also answer `WASMOS_SYS_IPC_FUTURE_RESENT`: it has sent
 the request again on the same record, the reply settles nothing, and the future
@@ -2703,19 +2760,28 @@ rejects with the packed code an `FS_IPC_ERROR` reply carries, and on
 `WASMOS_ERR_FS_BUSY` yields and sends the recorded message again, up to
 `WASMOS_SYS_FS_BUSY_RETRY_LIMIT` (256) tries; a failed send or a reply that is
 neither rejects with `WASMOS_ERR_FS_BACKEND_IPC`. Any transfer buffer named by the request
-remains caller-owned until that future settles; this is the building block for
-typed async open/read/write/close/unlink/stat state machines.
+remains caller-owned until that future settles.
 
-Deadlines, transport cancellation, CQ dispatch, parallel workers,
-AssemblyScript support, and Go callback adapters remain deferred.
+Typed operations build on it: `wasmos_sys_wasm_fs_{open,read,write,close,unlink,stat}_async`
+own the transfer buffer of one operation in a `wasmos_sys_wasm_fs_operation_t` until
+`wasmos_sys_wasm_fs_operation_finish()` copies the result out. Rust, Zig, and Go wrap
+them as chainable operations (`open_async`, `openAsync`, and `OpenAsync`, and their
+siblings). Two more layers return futures: a service await
+(`wasmos_sys_svc_await_start`) and the generated request stubs in
+`abi/generated/c/wasmos_rpc_wasm.h`.
+
+Per-future deadlines, transport cancellation, CQ dispatch, and parallel workers are
+deferred.
 
 ---
 
 ## 52. Green-thread coroutines for WASM guests (spike)
 
-> **Status: spike / proposal (2026-08-03).** This section revisits §49's
-> conclusion that WASM guests must be stackless. It is not implemented; it
-> records a mechanism §49 did not evaluate, and the design decisions taken on it.
+> **Status: spike / proposal (2026-08-03).** Not implemented:
+> `abi/hostcalls.yaml` has no coroutine host-call family, and all guest languages use
+> the stackless runtime of §51. This section revisits §49's conclusion that WASM
+> guests must be stackless and records a mechanism §49 did not evaluate, with the
+> design decisions taken on it.
 
 ### 52.1 What this revisits
 
@@ -2747,10 +2813,9 @@ thread" is an implementation detail and never a public name. In particular the
 remaining `thread_*` host calls (`thread_yield`, `thread_gettid`, both used by
 the guest mutex) are **not** the coroutine API, and the public verb stays
 `coroutine`. The threading half of that family — `thread_create`, `thread_join`,
-`thread_detach`, `thread_exit` — has been **removed**: it was wired but never
-called, and the runtime designs above are why it was never going to be. A green
--thread substrate, if one is built, suspends at the host-call boundary (§52.3)
-and does not need guest-visible thread verbs.
+`thread_detach`, `thread_exit` — does not exist for guests. A green-thread
+substrate suspends at the host-call boundary (§52.3) and does not need
+guest-visible thread verbs.
 
 ### 52.3 Suspension mechanism, per backend (engines untouched)
 
@@ -2761,10 +2826,10 @@ context switch performed in **our** glue at that boundary.
 - **WARP.** The guest runs as ring-3 native code; a host call traps via
   `int 0x80` into `syscall_dispatch`, which already mirrors the full ring-3
   frame into `thread_t::ctx` for resumption. Suspend/resume is the kernel thread
-  context switch at that boundary — already working today (`warp_thread_yield` is
-  `process_yield()` in a host call; blocking IPC resumes the guest identically).
+  context switch at that boundary, which works for one invocation (`warp_thread_yield` is
+  a `process_yield()` in a host call; blocking IPC resumes the guest identically).
   Zero lines in `libs/warp`. Concurrent coroutines of one instance need
-  per-coroutine ring-3 stacks (today one fixed 256 KiB stack per address space):
+  per-coroutine ring-3 stacks (there is one fixed 256 KiB stack, `WARP_R3_STACK_SIZE`, per address space):
   ~100–200 LOC of glue in `ring3_trampolines.c` / `warp_driver.cpp`.
 - **wasm3.** The interpreter runs kernel-side. Run `m3_Call` on a switchable C
   stack (the existing `coroutine_native` context switch) and yield at the
@@ -2793,15 +2858,15 @@ cooperative and non-parallel.
 
 ### 52.5 Language parity and the AssemblyScript story
 
-The coroutine primitives are exposed as a generated **host-call family**
+The coroutine primitives would be exposed as a generated **host-call family**
 (`abi/hostcalls.yaml`; shared across WARP and wasm3 by construction via the
 generated dispatch — see doc 34). Every guest language reaches the same surface.
 
-This supersedes §51's "stackless C baseline" as the cross-language story.
-AssemblyScript — which cannot link the C coroutine runtime (`asc` has no external
-linking) and so had no coroutines at all — becomes first-class by calling the
-host-call family, exactly as it reaches any other host call via `@external`. The
-`coroutine.{rs,go,zig}` bindings collapse onto the same surface. For I/O-bound
+This would replace §51's stackless C baseline as the cross-language story.
+AssemblyScript cannot link the C coroutine runtime (`asc` has no external linking)
+and carries a separate port of it; the host-call family would remove that second
+implementation, because AssemblyScript reaches any host call via `@external`. The
+`coroutine.{rs,go,zig}` bindings would collapse onto the same surface. For I/O-bound
 coroutines the per-yield cost is largely absorbed, because the yield rides the
 same host-call trap the awaited IPC already performs.
 

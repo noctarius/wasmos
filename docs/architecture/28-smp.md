@@ -2,16 +2,15 @@
 
 ## Status
 
-> **Documentation status: Implemented reference with deferred CPU hotplug and
-> NUMA work.**
+> **Documentation status: Implemented reference.** The bring-up, per-CPU state,
+> scheduling, and TLB contracts ship on both architectures; CPU hotplug and NUMA
+> awareness are out of scope.
 
 Implemented on x86_64 (Phases 0–9) and on aarch64, where secondaries start
 through PSCI `CPU_ON` ([38-aarch64-platform.md](38-aarch64-platform.md), *SMP*).
 `WASMOS_SMP=0` is the default; on x86_64 enabling it requires
 `WASMOS_IRQ_IOAPIC=1`. The rest of this document describes the x86_64
-bring-up; the per-CPU, scheduler and memory-ordering contracts are shared. All SMP bring-up code is live: MADT discovery,
-LAPIC ICR helpers, AP trampoline, `smp_cpus_up`, AP C entry, per-CPU spinlock
-state, and ready-queue locking. No behavioral change at `WASMOS_SMP=0`.
+bring-up; the per-CPU, scheduler and memory-ordering contracts are shared.
 
 ---
 
@@ -45,7 +44,7 @@ SMP is disabled.
 After bring-up each online AP runs the identical scheduler loop as the BSP:
 
 ```c
-while (1) { process_yield(); }
+kernel_boot_run_scheduler_loop();   /* for (;;) { arch_irq_disable(); process_schedule_once(); ... } */
 ```
 
 The contract for what an AP may do in steady state:
@@ -65,7 +64,7 @@ The contract for what an AP may do in steady state:
   spinlock-protected ready queue.
 - **Serialized global state.** The remaining intentionally global allocators
   and registries (page-frame allocator, process/thread slot tables, MM
-  context/shared-region registries) are serialized with IRQ-safe spinlocks,
+  context registry) are serialized with IRQ-safe spinlocks,
   and the early list fallback arena uses an atomic bump offset during
   bootstrap.
 - **No AP-exclusive device work.** APs do not own interrupts, perform MMIO init,
@@ -84,15 +83,14 @@ queues and work stealing.
 
 `WASMOS_SMP` is a Kconfig bool (`Kconfig`) that depends on `WASMOS_IRQ_IOAPIC`
 on x86_64 and is always available on aarch64; kconfiglib enforces the
-dependency when it resolves a build directory's `.config`.
-`configs/x86_64_wasm3_smp_defconfig`, `configs/x86_64_warp_smp_defconfig` and
-`configs/aarch64_wasm3_smp_defconfig` select it.
+dependency when it resolves a build directory's `.config`. The four
+`configs/{x86_64,aarch64}_{wasm3,warp}_smp_defconfig` files select it.
 
 The `kernel` toolchain profile (`scripts/buildgen/toolchains.py`) passes it to
 every kernel object as `-DWASMOS_SMP=<0|1>` alongside the other `WASMOS_*`
 defines. For an SMP kernel, `scripts/system/BUILD.py` starts QEMU with
-`-smp 4` (`SMP_CPUS`) and exports the count to the test harness as
-`WASMOS_QEMU_SMP_COUNT`.
+`-smp <WASMOS_QEMU_SMP_CPUS>` (Kconfig, 2 to 16, default 4) and exports the count
+to the test harness as `WASMOS_QEMU_SMP_COUNT`.
 
 ---
 
@@ -115,12 +113,17 @@ typedef struct cpu_local {
     volatile uint8_t     in_context_switch; /* offset asserted for context_switch.S */
     arch_cpu_t           arch;              /* architecture-private, see below */
 
-    /* Scheduler state */
+    /* Abridged from here on: the fields the text below refers to, in order. */
     process_t         *current_process;
     thread_t          *current_thread;
+    /* preempt_disable_count, pm_preempt_safe_depth, in_scheduler,
+     * irq_disable_depth, irq_handler_depth, kernel_teardown_depth,
+     * irq_saved_flags */
     cpu_sched_t        sched;
+    /* steal_count, dispatch_count, last_dispatched_pid */
     process_context_t  sched_ctx;
-    /* ... preemption, watchdog, idle-thread fields ... */
+    /* need_resched, current_pid, resched watchdog, last_index,
+     * last_run_result, wasm3 heap binding, idle_thread, abort-loop report */
 } cpu_local_t;
 
 /* x86_64: include/arch/x86_64/cpu_local_arch.h */
@@ -134,6 +137,7 @@ extern cpu_local_t  g_cpus[WASMOS_MAX_CPUS];
 extern uint32_t     g_cpu_count;   /* CPUs discovered in MADT, minimum 1 */
 ```
 
+`in_context_switch` is asserted to be at offset 13.
 `tss_t` and `GDT_ENTRY_COUNT` live in `cpu_x86_64.h`. The SMP bring-up entry
 points (`smp_init`, `smp_cpus_up`, `smp_ap_c_entry`) are declared in the
 neutral `include/smp.h` and implemented in `arch/x86_64/smp.c`.
@@ -165,26 +169,30 @@ The IDT is a single shared global loaded by all CPUs (`lidt` in both
 
 ```
 kmain()
-  ├─ ... memory, framebuffer, serial ...
-  ├─ lapic_init()
-  ├─ ioapic_init()          ← also runs MADT type-0 scan (SMP: fills g_cpus[])
-  ├─ smp_init()             ← initialises g_cpus[0] (BSP), no-op when SMP=0
-  ├─ ... scheduler_init(), drivers, services ...
-  └─ smp_cpus_up()          ← sends INIT-SIPI-SIPI per AP, no-op when SMP=0
+  ├─ cpu_init()             ← fills g_cpus[0] (BSP): GDT, TSS, GS base
+  ├─ mm_init(), ipc_init(), process_init(), ...
+  ├─ idle, init, and the memory-service threads are spawned
+  ├─ timer_init()           ← lapic_init()
+  ├─ irq_late_init()        ← ioapic_init(): MADT scan (SMP: appends APs to g_cpus[])
+  ├─ smp_init()             ← records the BSP's APIC id, no-op when SMP=0
+  ├─ arch_irq_enable()
+  ├─ smp_cpus_up()          ← sends INIT-SIPI-SIPI per AP, no-op when SMP=0
+  └─ kernel_boot_run_scheduler_loop()
 ```
 
-`smp_init()` runs immediately after the interrupt controllers are live. It sets
-up `g_cpus[0]` (BSP) and records the AP count but does not wake any APs.
+`smp_init()` runs immediately after the interrupt controllers are live. It
+records `g_cpus[0].arch.apic_id`, makes the BSP a TLB shootdown target, and logs
+the CPU count. It does not wake any APs.
 
-`smp_cpus_up()` runs after the scheduler is fully initialised so that APs can
-enter the run loop as soon as they complete their per-CPU setup.
+`smp_cpus_up()` runs after the scheduler is initialized so that APs can enter the
+run loop as soon as they complete their per-CPU setup.
 
 ---
 
 ## MADT type-0 CPU discovery
 
-`ioapic.c` already walks the MADT for type-1 (I/O APIC) and type-2 (IRQ
-override) entries. The `madt_parse()` function gains a type-0 arm:
+`madt_parse()` in `ioapic.c` walks the MADT for type-1 (I/O APIC) and type-2 (IRQ
+override) entries, and under `WASMOS_SMP` for type-0 (processor) entries:
 
 ```c
 typedef struct {
@@ -197,8 +205,8 @@ typedef struct {
 
 For each enabled type-0 entry up to `WASMOS_MAX_CPUS`, `madt_parse()` records
 the APIC ID in `g_cpus[g_cpu_count]` and increments `g_cpu_count`. The BSP
-entry (APIC ID matching `lapic_read_id()`) is recognised and fills
-`g_cpus[0]`; APs fill `g_cpus[1..N-1]`.
+entry (APIC ID matching `lapic_read_id()`) is skipped, because `cpu_init()`
+filled `g_cpus[0]`; APs fill `g_cpus[1..N-1]`.
 
 When `WASMOS_SMP = 0` the type-0 branch is compiled out and `g_cpu_count`
 stays 1.
@@ -207,14 +215,14 @@ stays 1.
 
 ## Interrupt Affinity and Timer Delivery
 
-IRQ routing in IOAPIC mode (the only mode that supports SMP) is BSP-centric for
-Phase 0–9. The table below gives the complete picture:
+IRQ routing in IOAPIC mode (the only mode that supports SMP) is BSP-centric.
+The table below gives the complete picture:
 
 | Source                        | Delivered to       | Notes                                                                                                                                                                                                                                            |
 |-------------------------------|--------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Device IRQs (IOAPIC RTE 1–15) | BSP (LAPIC 0) only | All 16 RTEs are programmed with physical destination LAPIC 0. Reprogramming RTE destination for per-CPU affinity is not done in this phase.                                                                                                      |
-| Scheduler timer ticks         | Every online CPU   | Each AP calls `lapic_timer_init()` in `smp_ap_c_entry()`. Every CPU receives its own periodic LAPIC timer interrupt and runs `timer_handle_irq()` / `process_tick()` independently against its own `cpu_local()`.                                |
-| IRQ0 / vector 32 (timer)      | BSP (LAPIC 0) only | In IOAPIC mode the LAPIC timer replaces the PIT. The IOAPIC RTE for IRQ0 still points to physical LAPIC 0; APs receive the timer via their *own* LAPIC timer, not the IOAPIC route. Both paths fire vector 32 and reach `x86_timer_irq_handler`. |
+| Device IRQs (IOAPIC RTE 1–15) | BSP (LAPIC 0) only | All 16 RTEs are programmed with physical destination LAPIC 0. Reprogramming RTE destination for per-CPU affinity is not implemented.                                                                                                      |
+| Scheduler timer ticks         | Every online CPU   | Each AP calls `lapic_ap_enable()` in `smp_ap_c_entry()`. Every CPU receives its own periodic LAPIC timer interrupt and runs `timer_handle_irq()` / `process_tick()` independently against its own `cpu_local()`.                                |
+| IRQ0 / vector 32 (timer)      | Every online CPU   | In IOAPIC mode the LAPIC timer replaces the PIT. The IOAPIC RTE for IRQ0 stays masked; every CPU, the BSP included, takes vector 32 from its *own* LAPIC timer and reaches `x86_timer_irq_handler`. |
 | INIT/SIPI IPIs                | APs (targeted)     | Used only during bring-up.                                                                                                                                                                                                                       |
 | NMI                           | Every CPU, or one  | kpanic's stop (all but self), and the TLB shootdown signal (targeted, per online CPU). See [MM/TLB Safety Contract](#mmtlb-safety-contract). No remote-wakeup IPI exists.                                                                         |
 
@@ -225,17 +233,21 @@ in detail, including how all RTEs default to fixed delivery to LAPIC 0.
 
 ## LAPIC ICR helpers
 
-Three new functions in `lapic.c` (guarded by `#if WASMOS_SMP`):
+Functions in `lapic.c` guarded by `#if WASMOS_SMP`:
 
 ```c
 uint32_t lapic_read_id(void);
 void     lapic_send_init_ipi(uint32_t apic_id);
 void     lapic_send_sipi(uint32_t apic_id, uint8_t vector);
+void     lapic_send_nmi(uint32_t apic_id);      /* TLB shootdown */
+void     lapic_send_nmi_allbutself(void);       /* kpanic stop */
+void     lapic_ap_enable(uint32_t hz);          /* AP LAPIC and timer */
 ```
 
 `lapic_send_*` writes the destination APIC ID into ICR_HI (`LAPIC_REG + 0x310`)
 then the command word into ICR_LO (`LAPIC_REG + 0x300`). Each send busy-waits
-on the delivery-status bit (ICR_LO bit 12) before returning.
+on the delivery-status bit (ICR_LO bit 12) before returning. The INIT helper then
+delays about 10 ms and the SIPI helper about 200 µs.
 
 ---
 
@@ -253,9 +265,10 @@ physical address `0x1000` (vector `0x01` for SIPI). It transitions through
 | `0x508`          | 8 bytes  | 64-bit C entry point (`smp_ap_c_entry`) |
 | `0x510`          | 8 bytes  | Initial RSP (top of AP kernel stack)    |
 | `0x518`          | 6 bytes  | GDT pseudo-descriptor (limit + base)    |
+| `0x51E`          | 4 bytes  | `cpu_id`, passed to the C entry in EDI  |
 
-The trampoline is either linked as a raw `.bin` section or embedded via
-`.incbin` into a C array in `smp.c` and copied to `0x1000` at runtime. Two
+The trampoline is linked into the kernel image as `.text.smp_trampoline`, and
+`smp_trampoline_setup()` copies it to `0x1000` and fills the slots for each AP. Two
 separate 4 KiB PTEs cover the two low pages with distinct permissions:
 
 - `0x1000` — trampoline code page: `MEM_REGION_FLAG_READ | WRITE | EXEC`.
@@ -265,26 +278,24 @@ separate 4 KiB PTEs cover the two low pages with distinct permissions:
   permission on the zero-page.
 
 The `0x1000` page is also reserved from the general page-frame allocator during
-`pfa_init()` so shared-memory objects and kernel allocations cannot be placed on
-the trampoline page.
+`pfa_init()` so no allocation can be placed on the trampoline page.
 
 ### Transition outline
 
 ```
 [16-bit real mode @ 0x1000]
-  enable A20
   load GDT from [0x518]
   set CR0.PE=1
   far jump → [32-bit PM stub]
 
 [32-bit PM stub]
   load CR3 from [0x500]
-  enable PAE (CR4.PAE), set EFER.LME
+  enable PAE (CR4.PAE), set EFER.LME and EFER.NXE
   set CR0.PG=1
   far jump → [64-bit stub]
 
 [64-bit stub]
-  load RSP from [0x510]
+  load RSP from [0x510], EDI from [0x51E]
   call *[0x508]              ; → smp_ap_c_entry(cpu_id)
 ```
 
@@ -297,31 +308,27 @@ void smp_ap_c_entry(uint32_t cpu_id)
 {
     cpu_local_t *cpu = &g_cpus[cpu_id];
 
-    /* Load this CPU's private GDT and TSS. */
-    cpu_gdt_load(cpu);          /* lgdt + ltr */
+    /* Private GDT and TSS, shared IDT, GS base. */
+    x86_ap_cpu_init(cpu_id);
 
-    /* Set GS base so cpu_local() works from here on. */
-    cpu->self = cpu;
-    x86_write_msr(IA32_GS_BASE_MSR, (uint64_t)(uintptr_t)cpu);
+    /* The NMI vector is live: this CPU can take a TLB shootdown. */
+    tlb_shootdown_cpu_online(cpu_id);
 
-    /* Shared IDT — same descriptor as BSP. */
-    idt_load();
+    /* Scheduler state and idle thread exist before the timer can tick. */
+    process_ap_init();
+    process_spawn_idle_ap(cpu_id);
 
-    /* Bring up this CPU's LAPIC and timer. */
-    lapic_enable();
-    lapic_timer_init();
+    lapic_ap_enable(250u);
 
     /* Signal the BSP that this AP is live. */
     __atomic_store_n(&cpu->started, 1, __ATOMIC_RELEASE);
 
-    arch_irq_enable();
-
-    /* Join the scheduler. */
-    while (1) {
-        process_yield();
-    }
+    /* Join the scheduler; never returns. */
+    kernel_boot_run_scheduler_loop();
 }
 ```
+
+The listing is abridged: error reporting is left out.
 
 ---
 
@@ -329,17 +336,19 @@ void smp_ap_c_entry(uint32_t cpu_id)
 
 For each AP `i` in `1..g_cpu_count-1`:
 
-1. Allocate a kernel stack (from the page-frame allocator).
-2. Write AP stack, CR3, entry point, GDT into data slots at `0x500`.
-3. `lapic_send_init_ipi(g_cpus[i].apic_id)`.
-4. Delay ~10 ms.
-5. `lapic_send_sipi(g_cpus[i].apic_id, 0x01)`.
-6. Delay ~200 µs.
-7. Second `lapic_send_sipi` (Intel spec requires two SIPIs).
-8. Spin on `g_cpus[i].started` with a ~100 ms timeout.
+1. Take the AP's IST1 and RSP0 stacks from the static arrays `g_ap_ist_stacks`
+   and `g_ap_rsp0_stacks` (16 KiB each) and fill its GDT and TSS
+   (`x86_cpu_prepare_ap`).
+2. Write AP stack, CR3, entry point, GDT and `cpu_id` into data slots at `0x500`,
+   and copy the trampoline code (`smp_trampoline_setup`).
+3. `lapic_send_init_ipi(g_cpus[i].arch.apic_id)`, which delays ~10 ms.
+4. `lapic_send_sipi(g_cpus[i].arch.apic_id, 0x01)`, which delays ~200 µs.
+5. Second `lapic_send_sipi` (Intel spec requires two SIPIs).
+6. Spin on `g_cpus[i].started`, bounded by 50,000,000 `pause` iterations. The
+   bound is a count, not a duration.
 
 **On success:** the AP is live. `g_cpus[i].started == 1` and the AP is already
-running `process_yield()` in the scheduler loop.
+in the scheduler loop.
 
 **On timeout (degraded mode):** the BSP logs a warning and continues. The
 system is still valid:
@@ -358,6 +367,8 @@ system is still valid:
 
 ### Globals migrated to `cpu_local_t`
 
+Historical mapping from the single-core scheduler:
+
 | Former global (process.c)       | New location                         |
 |---------------------------------|--------------------------------------|
 | `g_current_process`             | `cpu_local()->current_process`       |
@@ -366,16 +377,22 @@ system is still valid:
 | `g_preempt_disable_count`       | `cpu_local()->preempt_disable_count` |
 | `g_in_scheduler`                | `cpu_local()->in_scheduler`          |
 
-`preempt_disable()`, `preempt_enable()`, and `preempt_disable_depth()` become
+`preempt_disable()`, `preempt_enable()`, and `preempt_disable_depth()` are
 thin wrappers around `cpu_local()->preempt_disable_count`.
 
 ### Ready queue
 
-The round-robin ready queue (`g_ready_queue[]` in `process.c`) remains a single
-global for the initial SMP phase. `ready_queue_enqueue()` and
-`ready_queue_dequeue()` are wrapped with an IRQ-safe spinlock
-(`cli`+`xchg` acquire, `xchg`+`sti` release). Per-CPU queues with work
-stealing are a later optimisation.
+Each CPU has its own run queue, `cpu_local()->sched` (`cpu_sched_t`,
+`src/kernel/include/sched.h`), guarded by its own spinlock: one FIFO per priority
+(`SCHED_PRIO_MAX` = 7) and a bitmap of the non-empty ones. `cpu_sched_enqueue()`
+links a READY thread, and `cpu_sched_pick_next()` takes the highest-priority one or
+the CPU's idle thread.
+
+A CPU whose own queue is empty steals: `cpu_sched_try_steal()` try-locks the other
+CPUs' queues and takes the highest-priority thread that is not an idle thread, is
+not marked `sched_sticky`, and may run on the stealing CPU under its affinity.
+[29-threadable-scheduler.md](29-threadable-scheduler.md) describes placement and
+wakeup.
 
 ### Ready-gated spawn for service/driver children
 
@@ -384,35 +401,27 @@ has finished setting `require_explicit_ready = 1`. If the child blocks on IPC
 before PM arms the sync-ready wait, it auto-marks itself ready and the
 `start` call returns prematurely while the service is still initialising.
 
-The fix is `process_spawn_ready_gated()`: it sets `ready = 0` and
-`require_explicit_ready = 1` on the process *before* enqueuing it, so no AP
-can observe the process in a state where it can auto-mark itself ready. This
-helper is used for all service and driver WASMOS-APP children spawned by
-process-manager sync paths.
+`process_spawn_as_ready_gated_parked()` prevents this: it spawns the process
+BLOCKED and sets the explicit-ready requirement, so no CPU can run it. The process
+manager finishes the child's setup and then calls `process_unpark_pid()`, which
+makes it runnable. This helper is used for the children that signal readiness with
+`notify_ready` (`process_manager_spawn.c`); others are spawned parked without the
+gate.
 
 ---
 
-## Spinlock upgrade
+## Spinlocks
 
-The current `spinlock.h` disables interrupts on the calling CPU, which is
-sufficient for single-core. With multiple CPUs, both interrupts and bus-locked
-`xchg` / `cmpxchg` are required.
+`spinlock_t` is one word (`volatile uint32_t state`). `spinlock_lock()` saves and
+disables interrupts, disables preemption, and tries an atomic exchange on the word.
+On failure it undoes all three, calls `arch_cpu_relax()` (`pause` on x86_64), and
+starts over, so a waiting CPU keeps taking interrupts. `spinlock_unlock()` releases
+the word, re-enables preemption, and restores the interrupt state.
 
-Upgrade plan for `spinlock_acquire()`:
-
-```c
-static inline void spinlock_acquire(spinlock_t *lock) {
-    arch_irq_disable();
-    while (__atomic_exchange_n(&lock->locked, 1, __ATOMIC_ACQUIRE)) {
-        arch_irq_enable();
-        arch_cpu_relax();
-        arch_irq_disable();
-    }
-}
-```
-
-The `pause` instruction reduces bus contention during spin and is the canonical
-Intel recommendation for spinlock back-off.
+`spinlock_try_lock()` and the `_noirq` variants touch only the word: the caller owns
+the interrupt and preemption state, and a lock taken with `try_lock` is released
+with `spinlock_unlock_noirq()`. Kernel code uses the `ksync_spinlock_*` wrappers
+from `include/sync/spinlock.h`.
 
 ---
 
@@ -449,8 +458,10 @@ Adding a mapping where none was present needs only the local
   no request ([38-aarch64-platform.md](38-aarch64-platform.md)).
 
 Callers: `linmem_slot_decommit` invalidates a slot's pages everywhere before it
-frees their frames, and `device_window_release` invalidates a window before its
-VA span is reused. `debug.tlb_shootdown_test=1` checks the contract from every
+frees their frames, `device_window_release` invalidates a window before its
+VA span is reused, and `paging.c` itself makes the call when
+`paging_map_4k_in_root` replaces a present entry and in
+`paging_unmap_4k_in_root` and `paging_unmap_range_in_root`. `debug.tlb_shootdown_test=1` checks the contract from every
 CPU (`tests/test_tlb_shootdown.py`).
 
 Address-space teardown (`process_reap`) still relies on the reaped process
@@ -483,11 +494,11 @@ qemu-system-x86_64 ... -smp 2
 
 | Log fragment                            | Meaning                                                                                                   |
 |-----------------------------------------|-----------------------------------------------------------------------------------------------------------|
-| BSP reaches `smp_cpus_up`               | SMP bring-up path entered                                                                                 |
-| AP `g_cpus[1].started` transitions to 1 | AP 1 came online successfully                                                                             |
-| `[test] sched progress ok`              | Scheduler dispatched `SCHED_PROGRESS_MARKER_SWITCHES` threads; with 2 CPUs this proves cross-CPU dispatch |
+| `[smp] bringing up N APs`               | SMP bring-up path entered                                                                                 |
+| `[smp] ap 1 online`                     | AP 1 came online successfully                                                                             |
+| `[test] sched progress ok`              | The CPUs together made `SCHED_PROGRESS_MARKER_SWITCHES` dispatches; it does not show which CPU made them  |
 | `[test] preempt ok`                     | Timer preemption fired on at least one CPU                                                                |
-| No `[smp] AP N timeout` warning         | All MADT-discovered APs came online within the 100 ms window                                              |
+| No `[smp] ap N TIMEOUT` line            | All MADT-discovered APs came online within the bounded wait                                               |
 
 ### Regression targets
 
@@ -498,14 +509,17 @@ qemu-system-x86_64 ... -smp 2
 
 `configs/wasmos_defconfig` leaves `WASMOS_SMP` off, so a tree seeded from it
 does not exercise the AP bring-up path. CI's `defconfig` job
-(`.github/workflows/ci.yml`) builds and boots every configuration -- the four
-`x86_64_{wasm3,warp}_{single,smp}` and the two `aarch64_wasm3_{single,smp}`,
+(`.github/workflows/ci.yml`) builds and boots every configuration -- the eight
+`{x86_64,aarch64}_{wasm3,warp}_{single,smp}`,
 each on its own architecture's runner -- and runs the SMP scheduler stress test
 (`run-qemu-sched-stress-test`) on the `_smp` ones.
 
 ---
 
 ## Files changed / created
+
+Historical record of the change that added SMP. Later changes moved or replaced some
+of this; the sections above describe the current code.
 
 | File                                          | Change                                                                                           |
 |-----------------------------------------------|--------------------------------------------------------------------------------------------------|

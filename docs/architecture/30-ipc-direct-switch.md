@@ -1,8 +1,12 @@
 ## IPC Direct Switch
 
 > **Documentation status: Design proposal.** This optimization is not
-> implemented. It conflicts with the future/promise direction that replaces
-> nested synchronous IPC; reconcile the designs before implementation.
+> implemented. It speeds up nested synchronous IPC, which the future/promise
+> direction ([Coroutines, Futures, Promises](32-coroutines-futures-promises.md))
+> replaces, so the two conflict.
+> [#199](https://github.com/noctarius/wasmos/issues/199) asks for a decision to
+> reconcile this proposal with that direction or drop it, and is open; do not
+> implement it before then.
 
 This document specifies the IPC direct-switch optimization for WASMOS: when a
 caller makes a synchronous IPC request to a service whose receiver thread is
@@ -13,7 +17,8 @@ the service immediately calls a downstream service, that call also direct-switch
 without returning to the scheduler.
 
 The authoritative implementation sources will be `src/kernel/ipc.c`,
-`src/kernel/process.c`, `src/kernel/wasm3_link.c`, and
+`src/kernel/process.c`, the two runtimes' IPC host calls
+(`src/kernel/wasm3/link_ipc.c`, `src/kernel/warp/link_ipc.cpp`), and
 `src/libc/include/wasmos/ipc.h`.  This doc relates to
 `docs/architecture/09-process-and-ipc.md` (IPC transport),
 `docs/architecture/07-scheduling-and-preemption.md` (scheduler), and
@@ -23,8 +28,7 @@ The authoritative implementation sources will be `src/kernel/ipc.c`,
 
 ### Motivation
 
-Caller-CPU bias (already in place) ensures that when a sender wakes a receiver,
-the receiver is enqueued on the sender's CPU.  This eliminates cross-CPU IPC
+A woken receiver is already enqueued on the sender's CPU.  This eliminates cross-CPU IPC
 spinlock contention and improves cache locality.  However, it does not eliminate
 the scheduler round-trip: the sender still blocks, control returns to the
 scheduler, the scheduler dequeues the receiver, and finally dispatches it.  A
@@ -78,37 +82,40 @@ Out of scope:
 - Notification endpoints (no change)
 - Multi-waiter endpoints (the fast path requires exactly one blocked receiver)
 - Kernel-to-kernel calls that do not pass through `ipc_send_from`
-- Cross-CPU considerations specific to per-CPU queue designs (deferred; see SMP Safety section)
+- Work-stealing interactions beyond the SMP Safety section
 
 ---
 
 ### Current State
 
 **Ring3 `IPC_CALL` (syscall 6)**: a single kernel operation — sends to the
-destination, then calls `ipc_recv_blocking_for(source_endpoint)` — but it goes
-through the normal scheduler.  The direct-switch optimization will be applied to
+destination, then calls `ipc_recv_blocking_for(source_endpoint)`, keeping replies
+with another `request_id` in a per-process pending ring and dropping replies from
+the wrong endpoint or owner — but it goes through the normal scheduler.  The direct-switch optimization will be applied to
 this path in Phase 1.
 
 **WASM `wasmos_ipc_call` helper**: a user-space C function in
-`src/libc/include/wasmos/ipc.h` that wraps `wasmos_ipc_send` + `wasmos_ipc_recv`
-in a retry loop.  It is not a kernel primitive; the kernel sees two separate
+`src/libc/include/wasmos/ipc.h` that registers a peer await
+(`wasmos_ipc_peer_await`), sends, retrying a full queue, and receives until the
+reply matches both `request_id` and source.  It is not a kernel primitive; the kernel sees separate
 hostcall invocations and cannot apply direct-switch.  Phase 2 introduces a real
 `"wasmos"."ipc_call"` hostcall.
 
 **Native driver/service API (`wasmos_driver_api_t`)**: native services such as
 `font-service` and `gfx-compositor` run in kernel mode and call IPC through
 function-pointer callbacks in `wasmos_driver_api_t`.  `wasmos_sys_ipc_call_native`
-in `libsys_native.c` is the intended sync-call helper for this path, but
-currently calls `api->ipc_send` + `wasmos_sys_ipc_recv_matching_native` as two
-separate operations, so the kernel cannot apply direct-switch.  Phase 3 adds an
+in `src/libsys/native/zig/libsys_native.c` is the sync-call helper for this path.
+It calls `api->ipc_send` and then polls `api->ipc_recv`, yielding while the queue is
+empty, so the kernel cannot apply direct-switch.  Phase 3 adds an
 `ipc_call` function pointer to `wasmos_driver_api_t` backed by the same
 fast-path kernel function, and updates `wasmos_sys_ipc_call_native` to call it.
-Native services that currently bypass `wasmos_sys_ipc_call_native` with local
-spin-poll wrappers (font-service, gfx-compositor) migrate to it as part of
-Phase 3.
+`gfx-compositor` bypasses `wasmos_sys_ipc_call_native` with a local nested-poll
+wrapper (`ipc_call_budgeted`) and would migrate to it as part of Phase 3;
+`font-service` already issues its requests asynchronously (`sys.intentSend`).
 
-**Caller-CPU bias**: `sched_wake_thread` sets `receiver->last_cpu =
-cpu_local()->cpu_id` before enqueuing the receiver.  This keeps receiver cache
+**Caller-CPU bias**: `sched_wake_thread` enqueues the receiver on the waking CPU's
+queue and, with `WASMOS_SCHED_CALLER_CPU_BIAS` (default on), sets
+`receiver->last_cpu = cpu_local()->cpu_id`.  This keeps receiver cache
 state warm relative to the caller but is not itself a guard condition for the
 direct-switch path.
 
@@ -147,12 +154,11 @@ naturally tends to keep hot working sets on the same CPU.  This is a consequence
 of the bias, not a guard condition.  The fast path is taken regardless of
 `last_cpu`; it never falls back on a cold-cache basis alone.
 
-**Future: per-CPU queues.** When per-CPU ready queues arrive (see
-`docs/architecture/29-threadable-scheduler.md`), the picture changes: a
-BLOCKED thread may be conceptually associated with a specific CPU's queue.
-At that point, `last_cpu` becomes a stronger placement signal and an optional
-same-CPU guard may be added as G6 to avoid unnecessary cross-CPU migrations.
-The current design deliberately omits it.
+**Per-CPU queues.** The scheduler has per-CPU ready queues with work stealing (see
+`docs/architecture/29-threadable-scheduler.md`), but a BLOCKED thread is on none of
+them, so no queue ownership has to be resolved before a switch.  An optional
+same-CPU guard on `last_cpu` (G5) could avoid cross-CPU migrations; this design
+deliberately omits it.
 
 ```c
 #define IPC_DIRECT_SWITCH_MAX_DEPTH  8
@@ -194,7 +200,7 @@ typedef enum {
 ```
 
 A chain-depth counter is added to `cpu_sched_t` (in
-`src/kernel/include/cpu_local.h`):
+`src/kernel/include/sched.h`):
 
 ```c
 typedef struct {
@@ -209,10 +215,9 @@ typedef struct {
 
 A new kernel hostcall is registered alongside `ipc_send` and `ipc_recv`.
 
-**Kernel registration (wasm3_link.c):**
-```c
-rc |= wasm3_link_raw(module, "wasmos", "ipc_call", "i(iiiiiiii)", wasmos_ipc_call_hc);
-```
+**Kernel registration**: an `ipc_call` entry in `abi/hostcalls.yaml`, from which
+the kernel tables of both runtimes and the guest bindings are generated, plus a
+hand-written body per runtime (`wasm3/link_ipc.c`, `warp/link_ipc.cpp`).
 
 **Signature (api.h):**
 ```c
@@ -257,7 +262,7 @@ handler).
    registration (set receiver->wait_event = NULL, pend_state = SCHED_PEND_OK).
 
 5. Deliver the message directly to receiver's pending-message slot:
-   ep->queue[ep->tail] = msg; ep->tail = (ep->tail+1) % IPC_QUEUE_DEPTH; ep->count++
+   ep->queue[ep->tail] = msg; ep->tail = (ep->tail+1) % IPC_QUEUE_SLOTS; ep->count++
    (equivalent to ipc_enqueue, but receiver will see it immediately on resume).
    Alternatively, copy the message fields directly into receiver's
    process context via a pinned per-thread "direct message" slot — avoids
@@ -453,8 +458,9 @@ thread may have been preempted and its context save may still be completing on
 another CPU when the sender evaluates G3.  The existing `blocking_transition`
 flag (an atomic byte on `thread_t`, set at the start of `RUNNING→BLOCKED` and
 cleared after context save completes) guards this window.  The direct-switch path
-spins on `blocking_transition` before proceeding, exactly as `sched_wake_thread`
-already does.
+would spin on `blocking_transition` before proceeding.  `sched_wake_thread` does
+not spin: it publishes `wake_pending` and lets the CPU completing the block perform
+the enqueue, which a switch that must run the receiver at once cannot do.
 
 ```c
 /* After guard evaluation, before removing receiver from wait_list: */
@@ -463,21 +469,18 @@ while (__atomic_load_n(&receiver->blocking_transition, __ATOMIC_ACQUIRE))
 /* Safe: context save is complete on the remote CPU. */
 ```
 
-**Future: per-CPU queues.** When per-CPU queues arrive, a BLOCKED thread becomes
-associated with a specific CPU's scheduling context after work-stealing.  At that
-point the SMP analysis must account for queue migrations, and an optional
-same-CPU guard (G6) may become relevant to avoid moving a thread whose working
-set is remote.  That is a future concern; the current single-queue design
-requires only the `blocking_transition` spin.
+**Per-CPU queues.** A blocked thread is linked on no ready queue, but a wake that
+races the direct switch can enqueue it on another CPU, from which work stealing can
+move it again.  Implementation must therefore take the receiver through the same
+claims the scheduler uses (`on_rq`, `enqueue_owed`, `dispatch_ref`), not only the
+`blocking_transition` check.
 
 ---
 
 ### Fallback Path
 
 When any guard fails, the kernel falls back to the existing `ipc_send_from` +
-`sched_wake_thread` path.  The caller-CPU bias (`receiver->last_cpu =
-cpu_local()->cpu_id`) is set on the receiver before enqueuing, as it already is
-in the current scheduler.
+`sched_wake_thread` path, which enqueues the receiver on the caller's CPU.
 
 No observable behavior change occurs for callers.  From the caller's perspective
 `wasmos_ipc_call` either returns promptly (fast path) or blocks in the normal
@@ -551,9 +554,9 @@ hostcall per attempt.
 `wasmos_driver_api_t`-based callers) use `wasmos_sys_ipc_call_native` /
 `sys.ipcCall` as the sync-call primitive.  Phase 3 wires the `api->ipc_call`
 slot in `wasmos_driver_api_t` and updates `wasmos_sys_ipc_call_native` to call
-it, replacing the current `api->ipc_send` + `wasmos_sys_ipc_recv_matching_native`
-pair.  Services that currently bypass `wasmos_sys_ipc_call_native` with local
-spin-poll wrappers migrate to `sys.ipcCall` as part of Phase 3.
+it, replacing the current `api->ipc_send` + `api->ipc_recv` polling pair.
+`gfx-compositor`, which bypasses `wasmos_sys_ipc_call_native` with a local
+nested-poll wrapper, migrates to `sys.ipcCall` as part of Phase 3.
 
 ---
 
@@ -584,9 +587,8 @@ pass; chain-depth telemetry marker fires at least once under `run-qemu-test`.
 
 #### Phase 2: WASM `"wasmos"."ipc_call"` hostcall
 
-- Register `wasmos_ipc_call_hc` in `wasm3_link.c`.
-- Implement hostcall: same guard + direct-switch logic as Phase 1.
-- Update `api.h` declaration.
+- Add `ipc_call` to `abi/hostcalls.yaml` and regenerate the bindings.
+- Implement the hostcall body in both runtimes: same guard + direct-switch logic as Phase 1.
 - Update `ipc.h` wrapper to call the hostcall instead of the send+recv loop.
 
 Done gate: `run-qemu-test` passes; existing `wasmos_ipc_call` call sites in
@@ -597,12 +599,12 @@ services and apps gain the optimization without source changes.
 - Add `ipc_call` function pointer to `wasmos_driver_api_t`; populate it in
   `native_driver_start` with the same kernel fast-path function used by Phase 1.
 - Update `wasmos_sys_ipc_call_native` in `libsys_native.c` to call `api->ipc_call`
-  instead of `api->ipc_send` + `wasmos_sys_ipc_recv_matching_native`.
-- Migrate `font-service` and `gfx-compositor` from their local `intentSendWithRequestId`
-  spin-poll wrappers to `sys.ipcCall` (`wasmos_sys_ipc_call_native`).
+  instead of `api->ipc_send` + `api->ipc_recv`.
+- Migrate `gfx-compositor` from its local `intentSendWithRequestId` nested-poll
+  wrapper to `sys.ipcCall` (`wasmos_sys_ipc_call_native`).
 
-Done gate: `run-qemu-test` passes; `font-service` and `gfx-compositor` hot call
-paths exercise the fast path; no boot regressions.
+Done gate: `run-qemu-test` passes; `gfx-compositor` hot call paths exercise the
+fast path; no boot regressions.
 
 #### Phase 4: High-frequency call-site audit
 
@@ -639,7 +641,7 @@ Done gate: all selftests pass under `run-qemu-test`; no regressions across
 | Service idle, caller makes `wasmos_ipc_call`      | Fast path taken; chain-depth marker fires                              |
 | Service busy (running on another CPU)             | G3 fails; fallback path; caller-CPU bias enqueues receiver             |
 | Endpoint has queued messages                      | G1 fails; fallback path                                                |
-| Chain depth reaches `IPC_DIRECT_SWITCH_MAX_DEPTH` | G6 fails; fallback path; no fault                                      |
+| Chain depth reaches `IPC_DIRECT_SWITCH_MAX_DEPTH` | G4 fails; fallback path; no fault                                      |
 | Three-hop chain (app → fs → fat)                  | Two direct switches; zero scheduler calls within chain                 |
 | Timer preempts mid-chain service                  | Chain resumes on next dispatch; reply fast path still fires            |
 | Service killed mid-chain                          | Caller unblocks via `sched_event_wake_all`; `sync_prio_saved` restored |
@@ -661,8 +663,8 @@ Done gate: all selftests pass under `run-qemu-test`; no regressions across
    requires a new field and a modified receive path.  Decide before Phase 1
    implementation.
 
-2. **Cross-CPU fast path (Phase 2 extension)**: relax G5 to allow direct switch
-   to a receiver blocked on a different CPU.  The receiver would be "pulled" to
+2. **Cross-CPU fast path (Phase 2 extension)**: whether to direct-switch to a
+   receiver that last ran on a different CPU, or to add G5 and exclude it.  The receiver would be "pulled" to
    the calling CPU (migrated) as part of the switch.  This requires updating
    `receiver->last_cpu` and a TLB/CR3 consideration if the receiver last ran on a
    different CPU's scheduler context.  Deferred until Phase 1 is stable.
@@ -691,7 +693,8 @@ Done gate: all selftests pass under `run-qemu-test`; no regressions across
 4. Implement reply fast path in `ipc_send_from`.
 5. Implement priority inheritance and restore in both paths.
 6. Add priority leak guard to `process_kill` / zombie cleanup.
-7. Register `"wasmos"."ipc_call"` hostcall; implement in `wasm3_link.c`.
-8. Update `api.h` declaration; update `ipc.h` wrapper.
+7. Add the `"wasmos"."ipc_call"` hostcall to `abi/hostcalls.yaml`; implement its
+   body in both runtimes.
+8. Update the `ipc.h` wrapper.
 9. Audit hot-path call sites in services; migrate to `wasmos_ipc_call`.
 10. Add selftests (fast-path hit, depth overflow, mid-chain kill).

@@ -3,6 +3,7 @@
 #include "memory.h"
 #include "kpanic.h"
 #include "ktable.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "serial.h"
 #include "paging.h"
@@ -97,7 +98,7 @@ static inline uintptr_t process_kernel_alias_addr(uintptr_t addr) {
     return addr;
 #else
     uint64_t base = KERNEL_HIGHER_HALF_BASE;
-    if ((uint64_t)addr < base) {
+    if ((uint64_t)addr < KERNEL_LOW_ALIAS_LIMIT) {
         return (uintptr_t)((uint64_t)addr + base);
     }
     return addr;
@@ -202,7 +203,7 @@ static int process_unmap_stack_guards(uint64_t guard_low_virt, uint64_t guard_hi
 /* Give back a [guard][stack][guard] allocation: map every guard page again
  * (paging_map_4k replaces a mapping that is still present, so guards that were
  * never unmapped are harmless) and free the frames.  The guards have to be
- * mapped first: a freed frame is reused through the direct map. */
+ * mapped first: a freed frame is reused through the physmap. */
 static void process_release_stack_frames(uint64_t alloc_base_phys, uint32_t stack_pages) {
     process_restore_stack_guard_mappings(alloc_base_phys, stack_pages);
     pfa_free_pages(alloc_base_phys, (uint64_t)stack_pages + (STACK_GUARD_PAGES * 2u));
@@ -215,30 +216,23 @@ static int process_alloc_stack(process_t* slot, uint32_t stack_pages) {
     /*
      * Stacks are allocated as [guard][usable][guard]. The guard pages are
      * unmapped immediately so any overrun turns into a deterministic page fault
-     * instead of silent memory corruption. They come from inside the kernel
-     * direct map (KERNEL_HIGHER_HALF_WINDOW_BYTES), which is mapped under every
-     * root, so a stack stays reachable whatever root is live.
+     * instead of silent memory corruption. The stack is used at its physmap
+     * address, which is mapped under every root, so a stack stays reachable
+     * whatever root is live; the guards are cut out of the physmap.
      */
     uint64_t total_pages = (uint64_t)stack_pages + (STACK_GUARD_PAGES * 2u);
-    uint64_t base = pfa_alloc_pages_below(total_pages, KERNEL_HIGHER_HALF_WINDOW_BYTES);
-    uint8_t using_higher_half_stack = 1;
+    uint64_t base = pfa_alloc_pages(total_pages);
     if (!base) {
-        /* TODO(ring3-phase2): If stack pressure exceeds the shared higher-half
-         * window, extend the explicit kernel allowlist window instead of
-         * falling back to low-mapped stacks under user CR3 roots. */
-        klog_write("[sched] higher-half stack alloc failed\n");
+        klog_write("[sched] stack alloc failed\n");
         return -1;
     }
 
     uint64_t guard_low = base;
     uint64_t usable_base = base + ((uint64_t)STACK_GUARD_PAGES * PAGE_SIZE);
     uint64_t guard_high = base + ((total_pages - STACK_GUARD_PAGES) * PAGE_SIZE);
-    uint64_t higher_half_base = paging_get_higher_half_base();
-    uint64_t guard_low_virt = using_higher_half_stack ? (higher_half_base + guard_low) : guard_low;
-    uint64_t usable_base_virt =
-        using_higher_half_stack ? (higher_half_base + usable_base) : usable_base;
-    uint64_t guard_high_virt =
-        using_higher_half_stack ? (higher_half_base + guard_high) : guard_high;
+    uint64_t guard_low_virt = (uint64_t)(uintptr_t)phys_to_virt(guard_low);
+    uint64_t usable_base_virt = (uint64_t)(uintptr_t)phys_to_virt(usable_base);
+    uint64_t guard_high_virt = (uint64_t)(uintptr_t)phys_to_virt(guard_high);
 
     /* An unmap can fail (splitting a large mapping needs a table frame).  The
      * stack is not recorded in the slot until both guards are cut, so a failure
@@ -275,7 +269,7 @@ static int process_alloc_thread_stack(thread_t* thread, uint32_t stack_pages) {
         return -1;
     }
     uint64_t total_pages = (uint64_t)stack_pages + (STACK_GUARD_PAGES * 2u);
-    uint64_t base = pfa_alloc_pages_below(total_pages, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t base = pfa_alloc_pages(total_pages);
     if (!base) {
         klog_write("[sched] worker stack alloc failed\n");
         return -1;
@@ -284,10 +278,9 @@ static int process_alloc_thread_stack(thread_t* thread, uint32_t stack_pages) {
     uint64_t guard_low = base;
     uint64_t usable_base = base + ((uint64_t)STACK_GUARD_PAGES * PAGE_SIZE);
     uint64_t guard_high = base + ((total_pages - STACK_GUARD_PAGES) * PAGE_SIZE);
-    uint64_t higher_half_base = paging_get_higher_half_base();
-    uint64_t guard_low_virt = higher_half_base + guard_low;
-    uint64_t usable_base_virt = higher_half_base + usable_base;
-    uint64_t guard_high_virt = higher_half_base + guard_high;
+    uint64_t guard_low_virt = (uint64_t)(uintptr_t)phys_to_virt(guard_low);
+    uint64_t usable_base_virt = (uint64_t)(uintptr_t)phys_to_virt(usable_base);
+    uint64_t guard_high_virt = (uint64_t)(uintptr_t)phys_to_virt(guard_high);
 
     /* As in process_alloc_stack: undone here, since nothing records it yet. */
     if (process_unmap_stack_guards(guard_low_virt, guard_high_virt) != 0) {
@@ -312,16 +305,15 @@ static void process_restore_stack_guard_mappings(uint64_t alloc_base_phys, uint3
     uint64_t total_pages = (uint64_t)stack_pages + (STACK_GUARD_PAGES * 2u);
     uint64_t guard_low = alloc_base_phys;
     uint64_t guard_high = alloc_base_phys + ((total_pages - STACK_GUARD_PAGES) * PAGE_SIZE);
-    uint64_t higher_half_base = paging_get_higher_half_base();
 
     for (uint32_t i = 0; i < STACK_GUARD_PAGES; ++i) {
         uint64_t phys = guard_low + ((uint64_t)i * PAGE_SIZE);
-        uint64_t virt = higher_half_base + phys;
+        uint64_t virt = (uint64_t)(uintptr_t)phys_to_virt(phys);
         (void)paging_map_4k(virt, phys, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE);
     }
     for (uint32_t i = 0; i < STACK_GUARD_PAGES; ++i) {
         uint64_t phys = guard_high + ((uint64_t)i * PAGE_SIZE);
-        uint64_t virt = higher_half_base + phys;
+        uint64_t virt = (uint64_t)(uintptr_t)phys_to_virt(phys);
         (void)paging_map_4k(virt, phys, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE);
     }
 }
@@ -422,7 +414,7 @@ static void context_switch_high(process_context_t* out, process_context_t* in) {
     }
     uint64_t higher_half_base = paging_get_higher_half_base();
     uintptr_t fn = (uintptr_t)&context_switch;
-    if ((uint64_t)fn < higher_half_base) {
+    if ((uint64_t)fn < KERNEL_LOW_ALIAS_LIMIT) {
         fn += (uintptr_t)higher_half_base;
     }
     ((void (*)(process_context_t*, process_context_t*))fn)(out, in);
@@ -638,7 +630,7 @@ static void process_validate_thread_context(process_t* proc, thread_t* thread,
     if (is_user_ctx || (rip >= start && rip < end) || (rip >= low_start && rip < low_end)) {
         if (!is_user_ctx) {
             uint64_t rsp = arch_context_kernel_sp(ctx);
-            if (rsp < higher_half) {
+            if (rsp < KERNEL_SHARED_VA_MIN) {
                 klog_printf("[sched] invalid thread rsp in %s pid=%016llx tid=%016llx\n"
                             "[sched] name=%s\n"
                             "[sched] rip=%016llx\n"
@@ -2100,11 +2092,10 @@ int process_thread_spawn_user_internal(uint32_t owner_pid, const char* name, uin
  * user-mode service/app path is selected and validated end-to-end. */
 int process_set_user_entry(uint32_t pid, uint64_t rip, uint64_t user_rsp) {
     process_t* proc = process_find_by_pid(pid);
-    uint64_t higher_half_base = paging_get_higher_half_base();
     if (!proc || rip == 0 || user_rsp == 0) {
         return -1;
     }
-    if (proc->stack_base < higher_half_base || proc->stack_top < higher_half_base) {
+    if (proc->stack_base < KERNEL_SHARED_VA_MIN || proc->stack_top < KERNEL_SHARED_VA_MIN) {
         return -1;
     }
     uint64_t user_root = mm_context_root_table(proc->context_id);
@@ -2571,7 +2562,8 @@ int process_wake_thread(uint32_t tid) {
  * This wrapper exists only to normalise where the work runs before entering
  * process_schedule_once_impl.  Two independent corrections: if this code is
  * executing from the kernel's low boot alias, it re-enters itself through the
- * higher-half address; and if it arrived on a low-mapped stack, it runs the impl
+ * higher-half address; and if it arrived on a stack below the shared kernel
+ * range (KERNEL_SHARED_VA_MIN), it runs the impl
  * on this CPU's dedicated scheduler stack.  Both matter because the impl
  * switches CR3 to a user root table, under which low addresses are gone. */
 int process_schedule_once(void) {
@@ -2581,21 +2573,21 @@ int process_schedule_once(void) {
 #ifdef WASMOS_PROCESS_TEST_SEAMS
     /* No higher-half alias on the host: report addresses that make the
      * relocation checks below no-ops rather than fabricating a mapping. */
-    here = (uintptr_t)higher_half_base;
-    rsp_cur = (uintptr_t)higher_half_base;
+    here = (uintptr_t)KERNEL_LOW_ALIAS_LIMIT;
+    rsp_cur = (uintptr_t)KERNEL_SHARED_VA_MIN;
 #else
     here = arch_read_pc();
     rsp_cur = arch_read_sp();
 #endif
-    if ((uint64_t)here < higher_half_base) {
+    if ((uint64_t)here < KERNEL_LOW_ALIAS_LIMIT) {
         uintptr_t high_fn = (uintptr_t)&process_schedule_once;
         high_fn += (uintptr_t)higher_half_base;
         int (*fn_high)(void) = (int (*)(void))high_fn;
         return fn_high();
     }
-    if ((uint64_t)rsp_cur < higher_half_base) {
+    if ((uint64_t)rsp_cur < KERNEL_SHARED_VA_MIN) {
         /* TODO(ring3-phase2): Delete this trampoline once all scheduler/trap
-         * ingress paths are guaranteed to arrive on higher-half stacks. */
+         * ingress paths are guaranteed to arrive on kernel-half stacks. */
         return process_run_on_sched_stack(process_schedule_once_impl);
     }
     return process_schedule_once_impl();

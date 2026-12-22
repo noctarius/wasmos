@@ -32,6 +32,7 @@ extern "C" {
 #include "warp_driver_ring3_call_policy.h"
 #include "dylink.h"
 #include "memory.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "wasmos_status.h"
 #ifdef WASMOS_WASM_RUNTIME_WARP
@@ -347,9 +348,6 @@ __attribute__((unused)) static int call_export(wasm_driver_t* driver, const char
 // Ring-3 execution helpers
 // ---------------------------------------------------------------------------
 
-/* Kernel direct-map base for physical → virtual alias translation */
-static constexpr uint64_t kHalfBase = KERNEL_HIGHER_HALF_BASE;
-
 /* Patch the basedata so ring-3 JIT code can reload linMem correctly after
  * any hostcall (LINEAR_MEMORY_BOUNDS_CHECKS=1 caches/restores linMem base
  * around every import call via a double-indirect pointer).
@@ -384,8 +382,8 @@ static void warp_r3_patch_basedata(uint8_t* linmem_kernel_ptr, uint64_t basedata
 
     /* Write alloc-start user VA into the proxy slot (in the ring-3 stack's
      * first page, through the kernel alias). */
-    uint64_t* proxy_kernel = reinterpret_cast<uint64_t*>((stack_phys | kHalfBase) +
-                                                         (at.proxy_user_va - WARP_R3_STACK_BASE));
+    uint64_t* proxy_kernel = reinterpret_cast<uint64_t*>(
+        static_cast<uint8_t*>(phys_to_virt(stack_phys)) + (at.proxy_user_va - WARP_R3_STACK_BASE));
     *proxy_kernel = at.linmem_user_base - basedataLength;
 
     /* Patch the basedata jobMemoryDataPtrPtr field to point to the proxy. */
@@ -505,7 +503,7 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
      *   [+64] entryRsp: uint64_t, captures the user stack pointer at entry
      * The return address (WARP_R3_RET_TRAMPOLINE) and the initial stack pointer
      * are arch_warp_r3_enter's to place. */
-    uint8_t* kstack = reinterpret_cast<uint8_t*>(stack_phys | kHalfBase);
+    uint8_t* kstack = static_cast<uint8_t*>(phys_to_virt(stack_phys));
 
     /* proxy_ptr is already set by warp_r3_patch_basedata. */
 
@@ -675,7 +673,7 @@ extern "C" uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t base
  * have run) and claimed only for cpu_local()->wasm3_heap_bound_pid, so a spawn
  * arming its hint on another CPU at the same time can neither steal nor
  * overwrite this one. A lost arming leaves the linear memory in a contiguous
- * direct-mapped block for the app's lifetime. */
+ * physmap block for the app's lifetime. */
 static void warp_linmem_reserve_hint_for(uint32_t pid, uint64_t initial_linmem) {
     /* Generous default: back every WARP app with a large reserved window so it
      * can grow on demand and host zero-copy overlays, rather than the tiny
@@ -1363,12 +1361,11 @@ int32_t warp_link_table_build(WarpLinkSet* ls, uint64_t user_root) {
         return WASMOS_ERR_DL_LAYOUT;
     }
     ls->table_pages = (bytes + 4095u) / 4096u;
-    ls->table_phys = pfa_alloc_pages_between(
-        ls->table_pages, WARP_JIT_PHYS_MIN, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    ls->table_phys = pfa_alloc_pages_above(ls->table_pages, WARP_JIT_PHYS_MIN);
     if (ls->table_phys == 0u) {
         return WASMOS_ERR_DL_LAYOUT;
     }
-    auto* base = reinterpret_cast<uint8_t*>(ls->table_phys | kHalfBase);
+    auto* base = static_cast<uint8_t*>(phys_to_virt(ls->table_phys));
     __builtin_memset(base, 0, ls->table_pages * 4096u);
     uint8_t* entries = base + (WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE);
     __builtin_memcpy(entries + LinkSetTable::entryCount, &ls->table_size, 4);
@@ -1556,13 +1553,12 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
     ls->stubs_pages =
         (static_cast<uint64_t>(ls->stub_count) * WARP_R3_CALL_STUB_BYTES + 4095u) / 4096u;
     if (ls->stubs_pages != 0u) {
-        ls->stubs_phys = pfa_alloc_pages_between(
-            ls->stubs_pages, WARP_JIT_PHYS_MIN, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+        ls->stubs_phys = pfa_alloc_pages_above(ls->stubs_pages, WARP_JIT_PHYS_MIN);
         if (ls->stubs_phys == 0u) {
             warp_link_log(manifest, 0, "call stubs", WASMOS_ERR_DL_LAYOUT);
             return WASMOS_ERR_DL_LAYOUT;
         }
-        auto* code = reinterpret_cast<uint8_t*>(ls->stubs_phys | kHalfBase);
+        auto* code = static_cast<uint8_t*>(phys_to_virt(ls->stubs_phys));
         __builtin_memset(code, 0, ls->stubs_pages * 4096u);
         for (uint32_t s = 0; s < ls->stub_count; ++s) {
             WarpLinkMember& target = ls->members[ls->stubs[s].target];

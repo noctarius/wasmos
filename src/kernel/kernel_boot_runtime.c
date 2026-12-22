@@ -2,8 +2,8 @@
  *
  * Three unrelated pieces the kernel entry path needs:
  *   - kernel_boot_build_bootinfo_shadow: re-homes the firmware's boot_info and
- *     its blobs into kernel-owned memory addressed through the higher-half
- *     alias, so nothing kernel-side depends on the low identity map.
+ *     its blobs into kernel-owned memory addressed through the physmap, so
+ *     nothing kernel-side depends on the low identity map.
  *   - kernel_boot_run_low_slot_sweep_diagnostic: strips and verifies the low
  *     slot of every live process root, logging (not panicking) on failure.
  *   - kernel_boot_run_scheduler_loop: the BSP's terminal scheduler loop, which
@@ -25,6 +25,7 @@
 #include "arch/arch_cpu.h"
 #include "arch/vm_layout.h"
 #include "paging.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "process.h"
 #include "memory.h"
@@ -251,16 +252,9 @@ void kernel_boot_leak_test(void) {
     klog_write("[leak-test] done\n");
 }
 
-/* Allocate zeroed frames inside the bootstrap window (KERNEL_BOOTSTRAP_WINDOW_BYTES,
- * arch/vm_layout.h: 64 MiB on x86_64, the whole direct map on aarch64, whose RAM
- * starts at 1 GiB) and return the LOW (identity) pointer, with the physical base
- * in *out_phys.  The caller fills the buffer through this low pointer, so this
- * only works while the active root still has the low slot — the kernel root
- * keeps it (paging_init's bootstrap slot), process roots do not.  Callers
- * publish the higher-half alias, never this pointer. */
-static void* boot_shadow_alloc_low(uint64_t size_bytes, uint64_t* out_phys) {
+/* Zeroed frames for `size_bytes`, as their physmap pointer, or 0. */
+static void* boot_shadow_alloc(uint64_t size_bytes) {
     const uint64_t page_size = 0x1000ULL;
-    const uint64_t max_low = KERNEL_BOOTSTRAP_WINDOW_BYTES;
     if (size_bytes == 0) {
         return 0;
     }
@@ -268,18 +262,25 @@ static void* boot_shadow_alloc_low(uint64_t size_bytes, uint64_t* out_phys) {
     if (pages == 0) {
         return 0;
     }
-    uint64_t phys = pfa_alloc_pages_below(pages, max_low);
+    uint64_t phys = pfa_alloc_pages(pages);
     if (!phys) {
         return 0;
     }
-    void* low = ptr_cast(void, phys);
-    memset(low, 0, (size_t)(pages * page_size));
-    if (out_phys) {
-        *out_phys = phys;
-    }
-    return low;
+    void* buf = phys_to_virt(phys);
+    memset(buf, 0, (size_t)(pages * page_size));
+    return buf;
 }
 
+/* The physmap pointer of a loader pointer, which is a physical address: the
+ * loader runs on the firmware's identity map. 0 stays 0. */
+static const void* boot_loader_ptr(const void* loader_ptr) {
+    return loader_ptr ? phys_to_virt((uint64_t)(uintptr_t)loader_ptr) : 0;
+}
+
+/* Copies `size_bytes` at the loader pointer `src_ptr` into fresh frames and
+ * stores their physmap pointer in *dst_ptr (0 for an absent or empty blob).
+ * The source is read through firmware_phys_ptr: the RSDP lies in firmware
+ * memory that need not be in the physmap. */
 static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t size_bytes) {
     if (!dst_ptr) {
         return -1;
@@ -288,33 +289,30 @@ static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t s
     if (!src_ptr || size_bytes == 0) {
         return 0;
     }
-    uint64_t dst_phys = 0;
-    void* dst_low = boot_shadow_alloc_low(size_bytes, &dst_phys);
-    if (!dst_low) {
+    void* dst = boot_shadow_alloc(size_bytes);
+    if (!dst) {
         return -1;
     }
-    memcpy(dst_low, src_ptr, (size_t)size_bytes);
-    *dst_ptr = ptr_cast(void, (dst_phys + KERNEL_HIGHER_HALF_BASE));
+    memcpy(dst, firmware_phys_ptr((uint64_t)(uintptr_t)src_ptr), (size_t)size_bytes);
+    *dst_ptr = dst;
     return 0;
 }
 
 /* Builds a kernel-owned copy of boot_info in *dst, with each referenced blob
  * (RSDP, boot config, initfs modules) re-homed into freshly allocated frames and
- * every pointer in *dst rewritten to that blob's higher-half alias.
+ * every pointer in *dst rewritten to a physmap pointer: the blob's copy, or for
+ * the initfs and the memory map, the loader's own pages, which stay reserved.
  *
- * Both the structure and the blobs are read from src through the LOW identity
- * map, so this must run while the kernel root still has its low slot and after
- * the frame allocator is up.  src is borrowed and can be discarded afterwards;
- * dst must outlive the kernel, since nothing copies it again.
+ * src is the loader's pointer, a physical address, like every pointer inside
+ * it; the structure and the blobs are read through the physmap, wherever the
+ * firmware placed them, so this runs after paging_init.  src is borrowed and
+ * can be discarded afterwards; dst must outlive the kernel, since nothing
+ * copies it again.
  *
  * Returns 0 on success and -1 for a NULL argument or when any blob's frames
  * cannot be allocated.  A partial failure leaves *dst half-rewritten and the
  * frames already taken are not released, so a -1 is not recoverable and the
- * caller panics.
- *
- * FIXME(boot-ram-above-window): on x86_64 a guest with more than about 512 MiB of RAM
- * faults in the memcpy here, reading boot data the firmware placed outside the 512 MiB
- * higher-half window (seen with -m 2G at 0x7db23000; #170). */
+ * caller panics. */
 /* Written once, by kernel_boot_build_bootinfo_shadow on the boot CPU before any other
  * CPU or process runs; read-only afterwards. */
 static uint64_t g_boot_rsdp_phys;
@@ -323,11 +321,13 @@ uint64_t kernel_boot_rsdp_phys(void) {
     return g_boot_rsdp_phys;
 }
 
-int kernel_boot_build_bootinfo_shadow(const boot_info_t* src, boot_info_t* dst) {
-    if (!src || !dst) {
+int kernel_boot_build_bootinfo_shadow(const boot_info_t* loader_src, boot_info_t* dst) {
+    if (!loader_src || !dst) {
         return -1;
     }
+    const boot_info_t* src = (const boot_info_t*)boot_loader_ptr(loader_src);
     memcpy(dst, src, sizeof(*dst));
+    dst->memory_map = (void*)boot_loader_ptr(src->memory_map);
     /* The loader hands the RSDP over by its firmware address, which the low identity
      * map makes a physical one. */
     g_boot_rsdp_phys = src->rsdp && src->rsdp_length ? (uint64_t)(uintptr_t)src->rsdp : 0;
@@ -338,19 +338,10 @@ int kernel_boot_build_bootinfo_shadow(const boot_info_t* src, boot_info_t* dst) 
             &dst->boot_config, src->boot_config, (uint64_t)src->boot_config_size) != 0) {
         return -1;
     }
-    /* Remap initfs to its higher-half virtual alias.  UEFI allocates the initfs
-     * at a physical address, and the shared higher-half window already covers
-     * the first HIGHER_HALF_PDE_COUNT * 2 MiB (512 MiB) of physical RAM, so a
-     * pointer fixup is enough — no data copy.  Without it every kernel caller
-     * dereferencing boot_info->initfs would need the low identity mapping,
-     * which the boot-time sweep strips from process page tables.
-     * TODO: an initfs the firmware placed above that window is not covered by
-     * the alias and this fixup silently produces an unmapped pointer. */
+    /* The initfs stays in the loader's pages, which are RAM and so in the
+     * physmap: a pointer fixup is enough, no data copy. */
     if ((src->flags & BOOT_INFO_FLAG_INITFS_PRESENT) && src->initfs && src->initfs_size > 0) {
-        uint64_t phys = addr_cast(uint64_t, dst->initfs);
-        if (phys < KERNEL_HIGHER_HALF_BASE) {
-            dst->initfs = ptr_cast(void, (phys + KERNEL_HIGHER_HALF_BASE));
-        }
+        dst->initfs = (void*)boot_loader_ptr(src->initfs);
     }
     if (!(src->flags & BOOT_INFO_FLAG_MODULES_PRESENT) || !src->modules || src->module_count == 0 ||
         src->module_entry_size < sizeof(boot_module_t)) {
@@ -362,18 +353,16 @@ int kernel_boot_build_bootinfo_shadow(const boot_info_t* src, boot_info_t* dst) 
         return -1;
     }
 
-    uint64_t table_phys = 0;
-    void* table_low = boot_shadow_alloc_low(table_size, &table_phys);
-    if (!table_low) {
+    uint8_t* table = (uint8_t*)boot_shadow_alloc(table_size);
+    if (!table) {
         return -1;
     }
-    memcpy(table_low, src->modules, (size_t)table_size);
-    dst->modules = ptr_cast(void, (table_phys + KERNEL_HIGHER_HALF_BASE));
+    memcpy(table, boot_loader_ptr(src->modules), (size_t)table_size);
+    dst->modules = table;
 
-    uint8_t* mods_low = (uint8_t*)table_low;
     for (uint32_t i = 0; i < src->module_count; ++i) {
         boot_module_t* mod =
-            (boot_module_t*)(mods_low + (uint64_t)i * (uint64_t)src->module_entry_size);
+            (boot_module_t*)(table + (uint64_t)i * (uint64_t)src->module_entry_size);
         if (!mod || mod->base == 0 || mod->size == 0) {
             continue;
         }
@@ -691,8 +680,8 @@ void kernel_boot_tlb_shootdown_test(uint32_t init_pid) {
         klog_write("[tlb-test] no frames; not run\n");
         return;
     }
-    *(volatile uint32_t*)(uintptr_t)(s->phys_a | KERNEL_HIGHER_HALF_BASE) = TLB_TEST_MARK_A;
-    *(volatile uint32_t*)(uintptr_t)(s->phys_b | KERNEL_HIGHER_HALF_BASE) = TLB_TEST_MARK_B;
+    *(volatile uint32_t*)phys_to_virt(s->phys_a) = TLB_TEST_MARK_A;
+    *(volatile uint32_t*)phys_to_virt(s->phys_b) = TLB_TEST_MARK_B;
 
     /* CPU 0 runs the coordinator; every other started CPU gets a reader. */
     for (uint32_t cpu = 1; cpu < g_cpu_count && cpu < WASMOS_MAX_CPUS; ++cpu) {
@@ -769,7 +758,7 @@ void kernel_boot_asid_test(void) {
             klog_write("[asid-test] setup failed; not run\n");
             goto out;
         }
-        *(volatile uint32_t*)(uintptr_t)(frames[i] | KERNEL_HIGHER_HALF_BASE) = 0xA5100000u + i;
+        *(volatile uint32_t*)phys_to_virt(frames[i]) = 0xA5100000u + i;
     }
     uint64_t home = paging_get_current_root_table();
     arch_irq_flags_t irq = arch_irq_save();

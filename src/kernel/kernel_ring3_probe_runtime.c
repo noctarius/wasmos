@@ -15,6 +15,7 @@
 #include "klog.h"
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "process.h"
 #include "string.h"
 
@@ -64,8 +65,7 @@ static int load_probe_image(process_t* proc, mm_context_t* ctx, const mem_region
         return -1;
     }
     /* Make the copied code visible to instruction fetch (a no-op on x86_64). */
-    paging_sync_instruction_cache(ptr_cast(void, (linear->phys_base | KERNEL_HIGHER_HALF_BASE)),
-                                  code_size);
+    paging_sync_instruction_cache(ptr_cast(void, phys_to_virt(linear->phys_base)), code_size);
     if (map_linear_pages(ctx->root_table,
                          linear->base,
                          linear->phys_base,
@@ -75,9 +75,7 @@ static int load_probe_image(process_t* proc, mm_context_t* ctx, const mem_region
     }
     if (linear->size > code_span) {
         uint32_t data_size = (uint32_t)(linear->size - code_span);
-        memset(ptr_cast(void, ((linear->phys_base + code_span) | KERNEL_HIGHER_HALF_BASE)),
-               0,
-               data_size);
+        memset(ptr_cast(void, phys_to_virt((linear->phys_base + code_span))), 0, data_size);
         if (map_linear_pages(ctx->root_table,
                              linear->base + code_span,
                              linear->phys_base + code_span,
@@ -289,8 +287,7 @@ static int spawn_ring3_fault_probe_named(uint32_t parent_pid, const char* name, 
         goto discard;
     }
     /* Make the copied code visible to instruction fetch (a no-op on x86_64). */
-    paging_sync_instruction_cache(ptr_cast(void, (linear.phys_base | KERNEL_HIGHER_HALF_BASE)),
-                                  code_size);
+    paging_sync_instruction_cache(ptr_cast(void, phys_to_virt(linear.phys_base)), code_size);
     if (map_linear_pages(ctx->root_table,
                          linear.base,
                          linear.phys_base,

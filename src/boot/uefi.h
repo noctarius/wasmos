@@ -20,9 +20,11 @@
 #define EFI_INVALID_PARAMETER ((EFI_STATUS)0x8000000000000002ULL)
 #define EFI_BUFFER_TOO_SMALL ((EFI_STATUS)0x8000000000000005ULL)
 
-/* AllocatePages Type values: ANY_PAGES lets the firmware choose, ADDRESS demands
- * the exact base in *Memory and fails if it is taken. */
+/* AllocatePages Type values: ANY_PAGES lets the firmware choose, MAX_ADDRESS
+ * lets it choose any run that ends at or below the address in *Memory, ADDRESS
+ * demands the exact base in *Memory and fails if it is taken. */
 #define EFI_ALLOCATE_ANY_PAGES 0
+#define EFI_ALLOCATE_MAX_ADDRESS 1
 #define EFI_ALLOCATE_ADDRESS 2
 /* The EFI_MEMORY_TYPEs the loader tags its allocations with, so the kernel can
  * tell its own handoff pages apart from firmware data: EfiLoaderCode for the

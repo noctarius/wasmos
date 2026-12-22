@@ -345,7 +345,7 @@ static void idt_set_gate_ist(uint8_t vector, uintptr_t handler, uint8_t type_att
 
 static uintptr_t x86_kernel_handler_addr(uintptr_t handler) {
     uint64_t higher_half_base = paging_get_higher_half_base();
-    if ((uint64_t)handler < higher_half_base) {
+    if ((uint64_t)handler < KERNEL_LOW_ALIAS_LIMIT) {
         return (uintptr_t)(higher_half_base + (uint64_t)handler);
     }
     return handler;
@@ -353,7 +353,7 @@ static uintptr_t x86_kernel_handler_addr(uintptr_t handler) {
 
 static uint64_t x86_kernel_data_addr(uint64_t addr) {
     uint64_t higher_half_base = paging_get_higher_half_base();
-    if (addr < higher_half_base) {
+    if (addr < KERNEL_LOW_ALIAS_LIMIT) {
         return higher_half_base + addr;
     }
     return addr;

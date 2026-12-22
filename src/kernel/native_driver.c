@@ -7,6 +7,7 @@
 #include "klog.h"
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "process.h"
 #include "thread.h"
@@ -109,7 +110,7 @@ static nd_heap_entry_t* nd_heap_find_locked(uint32_t pid) {
 }
 
 /* Native coroutines may run on a driver-owned low virtual stack. Keep the
- * console staging buffer in the shared higher-half kernel mapping: serial's
+ * console staging buffer in the kernel image window: serial's
  * kernel-alias handling must never mistake a driver stack address for a
  * physical kernel pointer. */
 static char g_nd_console_buffer[128];
@@ -504,12 +505,11 @@ static void nd_borrow_release_frames(uint64_t pinned_phys, uint64_t reserve_phys
  * only read-only, so it stays zero. Allocated on first use and never freed. */
 static uint64_t g_nd_zero_page;
 
-/* A zeroed run of `pages` frames the kernel can address (below the higher-half
- * window, phys | KERNEL_HIGHER_HALF_BASE), or 0. */
+/* A zeroed run of `pages` frames, zeroed through the physmap, or 0. */
 static uint64_t nd_alloc_zeroed(uint64_t pages) {
-    uint64_t phys = pfa_alloc_pages_between(pages, 0u, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t phys = pfa_alloc_pages(pages);
     if (phys != 0u) {
-        memset(ptr_cast(void, phys | KERNEL_HIGHER_HALF_BASE), 0, (size_t)(pages * PAGE_SIZE));
+        memset(phys_to_virt(phys), 0, (size_t)(pages * PAGE_SIZE));
     }
     return phys;
 }
@@ -1011,13 +1011,7 @@ static int nd_dma_region_alloc(uint32_t pages, void** out_ptr, uint64_t* out_phy
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
-    /* The pointer is the direct-map alias, which names a frame only inside the
-     * higher-half window; the reserve's 2 GiB ceiling can reach past it. */
-    if (phys + (uint64_t)pages * PAGE_SIZE > KERNEL_HIGHER_HALF_WINDOW_BYTES) {
-        dma_region_unreserve(proc->context_id, phys, pages);
-        return WASMOS_ERR_DMA_UNAVAILABLE;
-    }
-    void* ptr = ptr_cast(void, (phys | KERNEL_HIGHER_HALF_BASE));
+    void* ptr = ptr_cast(void, phys_to_virt(phys));
     memset(ptr, 0, (size_t)pages * PAGE_SIZE);
     *out_ptr = ptr;
     *out_phys = phys;
@@ -1116,7 +1110,7 @@ static void* nd_vm_map(uint32_t size) {
     if (!phys) {
         return 0;
     }
-    return ptr_cast(void, (phys | KERNEL_HIGHER_HALF_BASE));
+    return ptr_cast(void, phys_to_virt(phys));
 }
 
 static void nd_vm_unmap(void* addr, uint32_t size) {
@@ -1126,7 +1120,7 @@ static void nd_vm_unmap(void* addr, uint32_t size) {
         return;
     }
     pages = ((uint64_t)size + (PAGE_SIZE - 1u)) / PAGE_SIZE;
-    phys = (uint64_t)(uintptr_t)addr - KERNEL_HIGHER_HALF_BASE;
+    phys = virt_to_phys(addr);
     pfa_free_pages(phys, pages);
 }
 static int nd_ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id) {
@@ -1409,7 +1403,7 @@ static int nd_spawn_info(wasmos_spawn_info_t* out, char* args_buf, uint32_t args
     if (phys == 0u) {
         return -1;
     }
-    kva = ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    kva = ptr_cast(uint8_t, phys_to_virt(phys));
     si = (const wasmos_spawn_info_t*)kva;
     if (si->magic != WASMOS_SPAWN_INFO_MAGIC) {
         return -1;

@@ -41,7 +41,7 @@ void wasm3_heap_release(uint32_t pid);
 int wasm3_heap_probe_growth(size_t size);
 
 /* Resolve the physical base backing `size` bytes at kernel pointer `ptr` inside
- * `pid`'s arena.  `ptr` must be a kernel direct-map address returned by this
+ * `pid`'s arena.  `ptr` must be a physmap address returned by this
  * allocator; a pointer into the dedicated-VA linear-memory slot does not resolve,
  * since those pages are scattered and not in an arena chunk.  Returns 0 with
  * *out_phys_base set, or -1 on a null/zero argument, an unknown pid, a pointer outside

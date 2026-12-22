@@ -24,7 +24,7 @@
  * Linear memory pages, under either backend, are allocated at or above this limit
  * (pfa_alloc_pages_above; linmem_slot_commit for slot-backed linear memory).
  * This prevents WARP's ensureLinearSize zero-fill from aliasing active buffer pages
- * via the kernel direct map (phys | KERNEL_HIGHER_HALF_BASE). */
+ * through their physmap alias (physmap.h). */
 #define WASMOS_BUFFER_PHYS_LIMIT (64ULL * 1024ULL * 1024ULL) /* 64 MiB */
 
 /* Semantic purpose of a mapped virtual region; controls page-table flags at fault time. */
@@ -241,5 +241,13 @@ int mm_copy_to_user(uint32_t context_id, uint64_t user_dst, const void* src, uin
  * admits exactly the accesses it was meant to refuse. */
 int mm_user_range_permitted(uint32_t context_id, uint64_t user_addr, uint64_t size,
                             uint32_t needed_flags);
+
+/* Makes the physmap alias of the `pages` frames at `phys` executable (exec != 0,
+ * read/write/execute) or not (read/write), as 4 KiB mappings that split any large
+ * page covering them. For code the kernel runs in ring 0 through the alias (WARP
+ * start functions, JIT wrappers and link-set call stubs); a caller restores
+ * exec == 0 before it frees the frames. Returns 0 on success, -1 on a zero count,
+ * a run outside the physmap or a mapping failure. */
+int mm_physmap_set_exec(uint64_t phys, uint64_t pages, int exec);
 
 #endif

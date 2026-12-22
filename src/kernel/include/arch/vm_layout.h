@@ -11,3 +11,10 @@
 #else
 #include "arch/x86_64/vm_layout.h"
 #endif
+
+/* Every address below this is a low one: user space, or the boot identity
+ * alias of the kernel image that early code may still hold. The kernel half
+ * starts here on both targets (48-bit VAs, x86_64 canonical form and aarch64
+ * TTBR1 alike), so a pointer at or above it -- image window, physmap, MMIO and
+ * linear-memory windows -- is never rebased onto KERNEL_HIGHER_HALF_BASE. */
+#define KERNEL_LOW_ALIAS_LIMIT 0x0000800000000000ULL

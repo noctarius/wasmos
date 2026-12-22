@@ -7,13 +7,14 @@
  *     (kernel root only, cloned or stripped per address space), slot 1 the
  *     user slot, every other slot empty;
  *   - the kernel half is one TTBR1 level-0 table shared by every address
- *     space and never switched. Its slot 511 holds the direct map of physical
- *     [0, KERNEL_HIGHER_HALF_WINDOW_BYTES) as level-1 blocks, the framebuffer
- *     and device-window spans, and the linear-memory window. A walk of an
- *     upper-half VA uses it whatever root it is given.
+ *     space and never switched. Its slot 511 holds the image window of
+ *     physical [0, KERNEL_HIGHER_HALF_WINDOW_BYTES) and the framebuffer and
+ *     device-window spans, slot KERNEL_PHYSMAP_TOP_INDEX the physmap of all
+ *     RAM (physmap.h), and the slots below it the linear-memory window. A walk
+ *     of an upper-half VA uses it whatever root it is given.
  *
- * Tables are reached through the direct map (table_ptr) and their frames come
- * from below the direct-map window. Descriptor fields follow ARM ARM D8.3:
+ * Tables are reached through the physmap (table_ptr); before paging_init
+ * switches TTBR1, through entry.S's image window. Descriptor fields follow ARM ARM D8.3:
  * MAIR index 0 is Device-nGnRE, 1 Normal write-back (entry.S programs MAIR).
  *
  * TLB maintenance uses the inner-shareable broadcast forms, so an invalidation
@@ -30,6 +31,7 @@
 #include "paging.h"
 #include "klog.h"
 #include "memory.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "sync/spinlock.h"
 #include <stdint.h>
@@ -111,7 +113,18 @@ extern uint8_t __kernel_start[];
 extern uint8_t __kernel_end[];
 extern void aarch64_switch_ttbr1(uint64_t ttbr1);
 
+/* Set once paging_init has loaded the TTBR1 table holding the physmap. */
+static uint8_t g_physmap_live;
+
+/* A table frame's kernel address: through the physmap once it is live, before
+ * that through entry.S's image window, which covers every frame alloc_table
+ * hands out until then. `phys` may be a root handle: the ASID above the
+ * output-address field is not part of the frame. */
 static volatile uint64_t* table_ptr(uint64_t phys) {
+    phys &= DESC_OA_MASK;
+    if (g_physmap_live) {
+        return (volatile uint64_t*)phys_to_virt(phys);
+    }
     return ptr_cast(uint64_t, (phys | KERNEL_HIGHER_HALF_BASE));
 }
 
@@ -172,7 +185,8 @@ static void zero_table(uint64_t phys) {
 }
 
 static int alloc_table(uint64_t* out_phys) {
-    uint64_t phys = pfa_alloc_pages_below(1, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t phys = g_physmap_live ? pfa_alloc_pages(1)
+                                   : pfa_alloc_pages_below(1, KERNEL_BOOTSTRAP_WINDOW_BYTES);
     if (!phys) {
         return -1;
     }
@@ -431,26 +445,74 @@ static int build_direct_map_gib(volatile uint64_t* l1_entry, uint64_t gib_base) 
     return 0;
 }
 
+/* Maps the RAM run [base, base + bytes) into the physmap below the level-1
+ * table at *opaque, as 4 KiB pages: Normal write-back, read/write, never
+ * executable, global. Called only from paging_init, before the TTBR1 table
+ * holding the physmap is loaded, so no TLB holds a physmap entry yet.
+ * Returns 0, or -1 when a table frame could not be allocated.
+ * TODO(#712): every table frame comes from below the bootstrap window, about
+ * 2 MiB per GiB of RAM, so a guest with hundreds of GiB fails paging_init. */
+static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
+    uint64_t l1 = *(const uint64_t*)opaque;
+    uint64_t start = (base + PAGE_SIZE_4K - 1u) & ~(PAGE_SIZE_4K - 1u);
+    uint64_t end = (base + bytes) & ~(PAGE_SIZE_4K - 1u);
+    if (end > KERNEL_PHYSMAP_BYTES) {
+        klog_printf("[paging] physmap: RAM above %016llx not mapped\n",
+                    (unsigned long long)KERNEL_PHYSMAP_BYTES);
+        end = KERNEL_PHYSMAP_BYTES;
+    }
+    uint64_t attrs = leaf_attrs(MEM_REGION_FLAG_WRITE) | DESC_PAGE;
+    uint64_t phys = start;
+    while (phys < end) {
+        uint64_t va = KERNEL_PHYSMAP_BASE + phys;
+        uint64_t l2 = 0;
+        uint64_t l3 = 0;
+        if (ensure_table(
+                &table_ptr(l1)[l1_index(va)], va & ~(LEVEL1_BLOCK - 1u), LEVEL1_BLOCK, &l2) != 0 ||
+            ensure_table(
+                &table_ptr(l2)[l2_index(va)], va & ~(LEVEL2_BLOCK - 1u), LEVEL2_BLOCK, &l3) != 0) {
+            return -1;
+        }
+        volatile uint64_t* t3 = table_ptr(l3);
+        uint64_t chunk_end = (phys & ~(LEVEL2_BLOCK - 1u)) + LEVEL2_BLOCK;
+        if (chunk_end > end) {
+            chunk_end = end;
+        }
+        for (; phys < chunk_end; phys += PAGE_SIZE_4K) {
+            t3[l3_index(KERNEL_PHYSMAP_BASE + phys)] = phys | attrs;
+        }
+    }
+    return 0;
+}
+
 /* Builds the kernel's own tables and switches both TTBRs to them, replacing
  * entry.S's bootstrap tables:
  *   - a TTBR1 level-0 table whose slot 511 holds the direct map: the device
  *     GiB (physical [0, 1 GiB) on QEMU virt) as one Device-nGnRE block, the
  *     RAM GiBs as pages and 2 MiB blocks (build_direct_map_gib);
+ *   - the physmap in TTBR1 slot KERNEL_PHYSMAP_TOP_INDEX, 4 KiB pages over
+ *     every RAM run of boot_info's memory map (pfa_for_each_physmap_range);
  *   - the kernel root, whose low slot is the identity map of the window as
  *     1 GiB blocks, exactly as the bootstrap built it.
  * The TTBR0 switch keeps every translation and block size, so it is a plain
  * register write. The TTBR1 switch changes block sizes under live
  * translations, so it runs through aarch64_switch_ttbr1's identity alias.
- * Every table frame comes from below the direct-map window and is never freed.
- * Returns 0, or -1 when a frame could not be allocated. */
-int paging_init(void) {
+ * Every table frame comes from below the image window and is never freed.
+ * Returns 0, or -1 when the memory map is missing or a frame could not be
+ * allocated. */
+int paging_init(const boot_info_t* boot_info) {
     uint64_t root = 0;
     uint64_t low_l1 = 0;
     uint64_t hi_l0 = 0;
     uint64_t hi_l1 = 0;
+    uint64_t physmap_l1 = 0;
     if (alloc_table(&root) != 0 || alloc_table(&low_l1) != 0 || alloc_table(&hi_l0) != 0 ||
-        alloc_table(&hi_l1) != 0) {
+        alloc_table(&hi_l1) != 0 || alloc_table(&physmap_l1) != 0) {
         klog_write("[paging] table alloc failed\n");
+        return -1;
+    }
+    if (pfa_for_each_physmap_range(boot_info, physmap_map_range, &physmap_l1) != 0) {
+        klog_write("[paging] physmap build failed\n");
         return -1;
     }
     volatile uint64_t* low = table_ptr(low_l1);
@@ -469,6 +531,7 @@ int paging_init(void) {
     }
     table_ptr(root)[LOW_L0_INDEX] = low_l1 | DESC_VALID | DESC_TABLE;
     table_ptr(hi_l0)[KERNEL_L0_INDEX] = hi_l1 | DESC_VALID | DESC_TABLE;
+    table_ptr(hi_l0)[KERNEL_PHYSMAP_TOP_INDEX] = physmap_l1 | DESC_VALID | DESC_TABLE;
     table_store_barrier();
     __asm__ volatile("msr ttbr0_el1, %0\n"
                      "isb" ::"r"(root)
@@ -477,12 +540,15 @@ int paging_init(void) {
     void (*switch_ttbr1)(uint64_t) =
         (void (*)(uint64_t))((uintptr_t)aarch64_switch_ttbr1 - (uintptr_t)KERNEL_HIGHER_HALF_BASE);
     switch_ttbr1(hi_l0);
+    g_physmap_live = 1;
     g_kernel_hi_l0 = hi_l0;
     g_kernel_root = root;
-    klog_printf("[paging] ttbr0=%016llx ttbr1=%016llx\n[paging] higher-half=%016llx\n",
+    klog_printf("[paging] ttbr0=%016llx ttbr1=%016llx\n[paging] higher-half=%016llx\n"
+                "[paging] physmap=%016llx\n",
                 (unsigned long long)root,
                 (unsigned long long)hi_l0,
-                (unsigned long long)KERNEL_HIGHER_HALF_BASE);
+                (unsigned long long)KERNEL_HIGHER_HALF_BASE,
+                (unsigned long long)KERNEL_PHYSMAP_BASE);
     return 0;
 }
 

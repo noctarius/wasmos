@@ -2,13 +2,15 @@
  *
  * Replaces WARP's MemUtils.cpp and ExecutableMemory.cpp entirely.
  * All JIT code pages are allocated from the kernel physical frame allocator
- * and written through the kernel direct map: virt = phys | KERNEL_HIGHER_HALF_BASE,
- * valid for a frame below KERNEL_HIGHER_HALF_WINDOW_BYTES (arch/vm_layout.h).
- * A RAM frame's direct-map alias is writable and kernel-executable on every
- * architecture.
+ * and written through the physmap: virt = phys_to_virt(phys) (physmap.h).
+ * A JIT allocation's physmap alias is made read/write/execute for as long as
+ * it is allocated (mm_physmap_set_exec): start functions and JIT wrappers run
+ * in ring 0 through it, everything else in ring 3 through the user mapping
+ * warp_mem_ring3_map_jit installs. Every other allocation's alias stays
+ * non-executable.
  *
- * W^X is not enforced: all JIT pages remain RWX (see setPermissionRX below,
- * which is deliberately left undefined). */
+ * W^X is not enforced on the kernel alias: a JIT page stays RWX (see
+ * setPermissionRX below, which is deliberately left undefined). */
 
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +18,7 @@
 #include <new>
 
 extern "C" {
+#include "physmap.h"
 #include "physmem.h"
 #include "paging.h"
 #include "slab.h"
@@ -41,9 +44,6 @@ extern "C" {
 namespace {
 
 constexpr uint64_t kPageSize = 4096ULL;
-/* Kernel direct-map base: a frame inside KERNEL_HIGHER_HALF_WINDOW_BYTES is reachable at
- * phys | kHalfBase. */
-constexpr uint64_t kHalfBase = KERNEL_HIGHER_HALF_BASE;
 
 inline uint64_t round_up_page(uint64_t n) {
     return (n + kPageSize - 1) & ~(kPageSize - 1);
@@ -69,32 +69,6 @@ static inline bool is_ring3_linmem_kernel_window(uint64_t virt) {
     return linmem_slot_contains(virt) != 0;
 }
 #endif
-
-/* Re-map `pages` 4 KiB pages of a direct-mapped kernel alias onto their own frames as
- * RWX, splitting whatever large-page mapping covered them.  `ptr` must be a kernel
- * higher-half address whose frame is virt - kHalfBase; anything below kHalfBase, a null
- * pointer or a zero count is rejected with -1, as is a mapping failure.  Returns 0 on
- * success.  Idempotent: re-mapping an already-4 KiB-mapped range is harmless. */
-static int remap_direct_alias_pages(uint8_t* ptr, uint64_t pages) {
-    if (!ptr || pages == 0) {
-        return -1;
-    }
-    uint64_t virt = reinterpret_cast<uint64_t>(ptr);
-    if (virt < kHalfBase) {
-        return -1;
-    }
-    for (uint64_t i = 0; i < pages; ++i) {
-        uint64_t page_virt = virt + (i * kPageSize);
-        uint64_t page_phys = page_virt - kHalfBase;
-        if (paging_map_4k(page_virt,
-                          page_phys,
-                          MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC) !=
-            0) {
-            return -1;
-        }
-    }
-    return 0;
-}
 
 /* Tracking table for mmap → phys mapping so munmap can free pages.
  * The type field distinguishes linmem from JIT allocations for ring-3 mapping.
@@ -342,8 +316,8 @@ static Ring3LinmemMapState* ring3_slot_map(uint64_t slot_va_base, bool make) {
  * per-page list.  A VA in the dedicated linmem window is resolved by walking
  * the page tables; a miss there means a tracking gap / uncommitted linmem VA and
  * returns 0 (loud failure at the caller) rather than silently corrupting with a
- * virt-kHalfBase phys.  Direct-mapped pointers (JIT, ad-hoc) fall back to
- * `virt - kHalfBase` (identical to a tracked contiguous entry). */
+ * guessed phys.  Physmap pointers (JIT, ad-hoc) translate arithmetically
+ * (kernel_virt_to_phys, identical to a tracked contiguous entry). */
 extern "C" uint64_t warp_mem_alias_phys(uint64_t virt) {
     if (linmem_slot_contains(virt)) {
         uint64_t phys = paging_virt_to_phys(virt);
@@ -352,10 +326,9 @@ extern "C" uint64_t warp_mem_alias_phys(uint64_t virt) {
         }
         return phys;
     }
-    /* Every tracked allocation's alias is phys | kHalfBase with phys below the
-     * direct map's limit, which equals phys + kHalfBase, so the tracking table
-     * would only ever confirm this subtraction. */
-    return virt - kHalfBase;
+    /* Every tracked allocation's alias is its physmap address, so the tracking
+     * table would only ever confirm this subtraction. */
+    return kernel_virt_to_phys(virt);
 }
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
@@ -376,7 +349,7 @@ extern "C" uint64_t warp_mem_linmem_basedata_length(uint8_t const* linmem_kernel
         }
         return basedata_length;
     }
-    if (linmem_virt < kHalfBase && !is_ring3_linmem_kernel_window(linmem_virt)) {
+    if (linmem_virt < KERNEL_SHARED_VA_MIN && !is_ring3_linmem_kernel_window(linmem_virt)) {
         return 0;
     }
     uint64_t linmem_phys = warp_mem_alias_phys(linmem_virt);
@@ -397,7 +370,7 @@ extern "C" void warp_mem_kmalloc_register(uint64_t phys, uint64_t pages, uint64_
     ksync_spinlock_lock_noirq(&g_mmap_lock);
     auto* slot = alloc_entry();
     if (slot) {
-        slot->virt = reinterpret_cast<uint8_t*>(phys | kHalfBase);
+        slot->virt = static_cast<uint8_t*>(phys_to_virt(phys));
         slot->phys = phys;
         slot->pages = pages;
         slot->type = MMAP_OTHER;
@@ -419,7 +392,7 @@ extern "C" void warp_mem_kmalloc_unregister(uint64_t phys) {
 /* Map JIT binary pages into the ring-3 user CR3 at WARP_R3_JIT_BASE.
  * jit_kernel_ptr = getCompiledBinary().data() (kernel alias of JIT code). */
 /* Returns 0 when every page was mapped, -1 on a null/empty range, a `jit_kernel_ptr`
- * that is not a kernel higher-half address, or a mapping failure — in which case the
+ * that is not a physmap or image-window address, or a mapping failure — in which case the
  * pages mapped so far are left in place. */
 extern "C" int warp_mem_ring3_map_jit(uint64_t user_root, uint8_t const* jit_kernel_ptr,
                                       size_t jit_size) {
@@ -433,7 +406,7 @@ extern "C" int warp_mem_ring3_map_jit_at(uint64_t user_root, uint8_t const* jit_
     if (!jit_kernel_ptr || jit_size == 0)
         return -1;
     uint64_t jit_virt = reinterpret_cast<uint64_t>(jit_kernel_ptr);
-    if (jit_virt < kHalfBase)
+    if (jit_virt < KERNEL_SHARED_VA_MIN)
         return -1;
     uint64_t phys = warp_mem_alias_phys(jit_virt);
     uint64_t pages = (static_cast<uint64_t>(jit_size) + kPageSize - 1) / kPageSize;
@@ -611,7 +584,7 @@ extern "C" int warp_mem_ring3_map_linmem_at(uint64_t user_root, uint8_t const* l
         return rc;
     }
 
-    if (linmem_virt < kHalfBase || user_linmem_base != WARP_R3_LINMEM_BASE) {
+    if (linmem_virt < KERNEL_SHARED_VA_MIN || user_linmem_base != WARP_R3_LINMEM_BASE) {
         klog_write("[warp] r3 linmem: base is not a kernel alias\n");
         return -1;
     }
@@ -721,11 +694,9 @@ namespace {
  * upward and everything else from WASMOS_BUFFER_PHYS_LIMIT upward, so a linear-memory
  * commit's zero-fill cannot land on JIT code.  The zone is an argument because
  * vb::MemUtils' own signatures carry none.  The tracking entry is claimed and filled in
- * one g_mmap_lock section BEFORE the direct-map alias is split into 4 KiB pages, so an
- * entry that cannot be allocated fails the allocation without splitting large pages or
- * spending page-table frames; a failed split releases the entry again.  Returns the
- * kernel alias, or nullptr when no frames, no mapping or no tracking entry is available;
- * nothing stays allocated on failure. */
+ * one g_mmap_lock section; a JIT allocation's alias is then made executable.  Returns the
+ * physmap alias, or nullptr when no frames, no tracking entry or no executable alias is
+ * available; nothing stays allocated on failure. */
 uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
     uint64_t pages = round_up_page(static_cast<uint64_t>(size)) / kPageSize;
 #ifdef WASMOS_WASM_RUNTIME_WARP
@@ -733,11 +704,11 @@ uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
 #else
     uint64_t phys_min = WASMOS_BUFFER_PHYS_LIMIT;
 #endif
-    uint64_t phys = pfa_alloc_pages_between(pages, phys_min, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t phys = pfa_alloc_pages_above(pages, phys_min);
     if (!phys)
         return nullptr;
 
-    uint8_t* virt = reinterpret_cast<uint8_t*>(phys | kHalfBase);
+    uint8_t* virt = static_cast<uint8_t*>(phys_to_virt(phys));
     /* Charged before g_mmap_lock is taken: the charge takes the shim's config lock,
      * and no path nests the two. */
     uint32_t owner = warp_mem_charge_bound(pages * kPageSize);
@@ -757,9 +728,9 @@ uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
         pfa_free_pages(phys, pages);
         return nullptr;
     }
-
-    if (remap_direct_alias_pages(virt, pages) != 0) {
-        klog_write("[warp-mem] remap_direct_alias_pages failed\n");
+    if (type == MMAP_JIT && mm_physmap_set_exec(phys, pages, 1) != 0) {
+        klog_write("[warp-mem] JIT alias could not be made executable\n");
+        (void)mm_physmap_set_exec(phys, pages, 0);
         ksync_spinlock_lock_noirq(&g_mmap_lock);
         clear_entry(slot);
         ksync_spinlock_unlock_noirq(&g_mmap_lock);
@@ -805,30 +776,34 @@ void freePagedMemory(uint8_t* ptr, size_t) noexcept {
     uint64_t phys = 0;
     uint64_t pages = 0;
     uint32_t owner = 0;
+    bool jit = false;
     ksync_spinlock_lock_noirq(&g_mmap_lock);
     auto* e = find_entry(ptr);
     if (e) {
         phys = e->phys;
         pages = e->pages;
         owner = e->owner_pid;
+        jit = e->type == MMAP_JIT;
         clear_entry(e);
     }
     ksync_spinlock_unlock_noirq(&g_mmap_lock);
     if (pages != 0) {
+        /* The frames go back non-executable: their next owner may be data. */
+        if (jit) {
+            (void)mm_physmap_set_exec(phys, pages, 0);
+        }
         warp_mem_discharge(owner, pages * kPageSize);
         pfa_free_pages(phys, pages);
     }
 }
 
-/* setPermissionRWX / setPermissionRX / setPermissionRW are not defined: every page
- * this allocator hands out is RWX and stays RWX, so a permission change cannot be
- * honoured, and a reference to one fails the kernel link instead of reporting a W^X
- * change that did not happen.  Nothing compiled into the kernel calls them; the
- * caller upstream, utils/ExecutableMemory.cpp, is replaced by the ExecutableMemory
- * below.
- * TODO: flip JIT pages to RX/RW through paging_map_4k (splitting the large page that
- * covers them) and define these; until then a code page stays writable and an
- * overwrite of JIT code is not caught. */
+/* setPermissionRWX / setPermissionRX / setPermissionRW are not defined: a JIT page's
+ * kernel alias is RWX for its whole life, so a permission change cannot be honoured,
+ * and a reference to one fails the kernel link instead of reporting a W^X change that
+ * did not happen.  Nothing compiled into the kernel calls them; the caller upstream,
+ * utils/ExecutableMemory.cpp, is replaced by the ExecutableMemory below.
+ * TODO: flip JIT pages to RX/RW through mm_physmap_set_exec and define these; until
+ * then a code page stays writable and an overwrite of JIT code is not caught. */
 
 void memcpyAndClearInstrCache(uint8_t* dest, uint8_t const* src, size_t n) noexcept {
     __builtin_memcpy(dest, src, n);
@@ -870,12 +845,11 @@ void freeVirtualMemory(void* ptr, size_t size) noexcept {
     freePagedMemory(static_cast<uint8_t*>(ptr), size);
 }
 
+/* No-op: allocVirtualMemory's pages are allocated whole and mapped in the
+ * physmap from the start. */
 void commitVirtualMemory(void* ptr, size_t size) {
-    if (!ptr || size == 0) {
-        return;
-    }
-    uint64_t pages = round_up_page(static_cast<uint64_t>(size)) / kPageSize;
-    (void)remap_direct_alias_pages(static_cast<uint8_t*>(ptr), pages);
+    (void)ptr;
+    (void)size;
 }
 
 void uncommitVirtualMemory(void* ptr, size_t size) {

@@ -36,11 +36,16 @@ static uint64_t g_tracked_pages = PFA_STATIC_TRACKED_PAGES;
         kpanic(msg, (uintptr_t)addr, 0ULL);                                                        \
     } while (0)
 
+#define EFI_MEMORY_TYPE_LOADER_CODE 1
+#define EFI_MEMORY_TYPE_LOADER_DATA 2
 #define EFI_MEMORY_TYPE_BOOT_SERVICES_CODE 3
 #define EFI_MEMORY_TYPE_BOOT_SERVICES_DATA 4
+#define EFI_MEMORY_TYPE_RUNTIME_SERVICES_CODE 5
+#define EFI_MEMORY_TYPE_RUNTIME_SERVICES_DATA 6
 #define EFI_MEMORY_TYPE_CONVENTIONAL 7
 #define EFI_MEMORY_TYPE_ACPI_RECLAIM 9
 #define EFI_MEMORY_TYPE_ACPI_NVS 10
+#define EFI_MEMORY_TYPE_PERSISTENT 14
 
 typedef struct {
     uint64_t base;
@@ -93,8 +98,10 @@ extern uint8_t __kernel_end;
 void* physmem_test_phys_ptr(uint64_t phys);
 #endif
 
-/* Kernel pointer to the physical frame `phys`, which must lie inside the shared
- * higher-half window (KERNEL_HIGHER_HALF_WINDOW_BYTES). */
+/* Image-window pointer to the physical frame `phys`, for pfa_init's own
+ * tables, which run before paging_init builds the physmap: `phys` must lie
+ * below KERNEL_BOOTSTRAP_WINDOW_BYTES. The window is shared by every root, so
+ * the pointer stays valid afterwards. */
 static void* pfa_phys_ptr(uint64_t phys) {
 #ifdef WASMOS_PHYSMEM_TEST_SEAMS
     return physmem_test_phys_ptr(phys);
@@ -523,8 +530,9 @@ uint64_t pfa_alloc_pages(uint64_t pages) {
 
 /* pfa_alloc_pages restricted to a physical ceiling: the whole run lies below
  * max_addr, which is rounded down to a page boundary.  Callers use it for memory
- * that must be reachable through a limited window — page tables must land inside
- * the shared higher-half window, and some devices cannot address high memory.
+ * that must be reachable through a limited window — page tables made before the
+ * physmap exists must land inside the boot mapping, and some devices cannot
+ * address high memory.
  *
  * Allocation always carves from the FRONT of a candidate extent, so an extent
  * that starts at or above the ceiling is skipped entirely even if it is the only
@@ -711,6 +719,61 @@ int pfa_page_in_use(uint64_t phys) {
     int in_use = idx < g_tracked_pages && g_refcount[idx] != 0u;
     ksync_spinlock_unlock(&g_pfa_lock);
     return in_use;
+}
+
+/* Whether the physmap maps memory of EFI type `type`: every type the UEFI
+ * specification (7.2, EFI_MEMORY_TYPE) describes as system memory, which
+ * includes what the loader, the firmware's runtime services and the ACPI
+ * tables occupy. Reserved, unusable, MMIO and MMIO port ranges are not RAM. */
+static int is_physmap_ram(uint32_t type) {
+    switch (type) {
+    case EFI_MEMORY_TYPE_LOADER_CODE:
+    case EFI_MEMORY_TYPE_LOADER_DATA:
+    case EFI_MEMORY_TYPE_BOOT_SERVICES_CODE:
+    case EFI_MEMORY_TYPE_BOOT_SERVICES_DATA:
+    case EFI_MEMORY_TYPE_RUNTIME_SERVICES_CODE:
+    case EFI_MEMORY_TYPE_RUNTIME_SERVICES_DATA:
+    case EFI_MEMORY_TYPE_CONVENTIONAL:
+    case EFI_MEMORY_TYPE_ACPI_RECLAIM:
+    case EFI_MEMORY_TYPE_ACPI_NVS:
+    case EFI_MEMORY_TYPE_PERSISTENT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int pfa_for_each_physmap_range(const boot_info_t* boot_info,
+                               int (*fn)(uint64_t base, uint64_t bytes, void* ctx), void* ctx) {
+    if (!boot_info || !boot_info->memory_map || boot_info->memory_desc_size == 0 || !fn) {
+        return -1;
+    }
+    uint64_t desc_size = boot_info->memory_desc_size;
+    uint64_t count = boot_info->memory_map_size / desc_size;
+    const uint8_t* cursor = (const uint8_t*)boot_info->memory_map;
+    uint64_t run_base = 0;
+    uint64_t run_bytes = 0;
+    for (uint64_t i = 0; i < count; ++i, cursor += desc_size) {
+        const efi_memory_descriptor_t* desc = (const efi_memory_descriptor_t*)cursor;
+        if (!is_physmap_ram(desc->Type) || desc->NumberOfPages == 0) {
+            continue;
+        }
+        uint64_t base = desc->PhysicalStart;
+        uint64_t bytes = desc->NumberOfPages * PAGE_SIZE;
+        if (run_bytes != 0 && run_base + run_bytes == base) {
+            run_bytes += bytes;
+            continue;
+        }
+        if (run_bytes != 0) {
+            int rc = fn(run_base, run_bytes, ctx);
+            if (rc != 0) {
+                return rc;
+            }
+        }
+        run_base = base;
+        run_bytes = bytes;
+    }
+    return run_bytes != 0 ? fn(run_base, run_bytes, ctx) : 0;
 }
 
 /* Usable RAM as pfa_init accounted it: the sum of every extent that entered the

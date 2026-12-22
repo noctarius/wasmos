@@ -1,9 +1,11 @@
 /* paging.c - 4-level x86_64 page table management.
- * Provides map/unmap/walk operations for PML4/PDPT/PD/PT page tables.
- * Page tables themselves are read and written through the kernel higher-half
- * alias (table_ptr), and their frames come from physmem.c. */
+ * Provides map/unmap/walk operations for PML4/PDPT/PD/PT page tables, and
+ * builds the kernel root with the physmap (physmap.h). Page tables themselves
+ * are read and written through the physmap (table_ptr), and their frames come
+ * from physmem.c. */
 #include "paging.h"
 #include "klog.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "sync/spinlock.h"
 #include "memory.h"
@@ -35,6 +37,12 @@ static ksync_spinlock_t g_paging_lock;
 #define PT_FLAG_ACCESSED (1ULL << 5)
 #define PT_FLAG_LARGE_PAGE (1ULL << 7)
 #define PT_FLAG_NX (1ULL << 63)
+/* Physical-address field of a paging-structure entry, bits 51:12 (Intel SDM
+ * Vol. 3A 4.5, Tables 4-15 to 4-20). NX (bit 63) and the protection-key and
+ * ignored bits above 51 are not part of the address. */
+#define PT_ADDR_MASK 0x000FFFFFFFFFF000ULL
+/* The same field of a 2 MiB leaf PDE, bits 51:21; bit 12 is PAT there. */
+#define PT_ADDR_MASK_2M 0x000FFFFFFFE00000ULL
 
 /* Number of low identity-mapped PDs (1 GiB each) an address space gets.  0 means
  * user roots carry no low identity mapping at all; paging_init still builds one
@@ -44,15 +52,8 @@ static ksync_spinlock_t g_paging_lock;
 #define IDENTITY_PD_COUNT_MAX 4u
 /* Keep only the minimum higher-half span shared into child CR3 roots. */
 #define HIGHER_HALF_PD_COUNT 1
-/* Limit higher-half sharing to the first 512 MiB window by default. */
-#define HIGHER_HALF_PDE_COUNT 256
-/* Page-table allocations must stay inside the mapped shared higher-half
- * window so zero_page/table_ptr always access mapped memory. */
-/* Keep this consistent with HIGHER_HALF_PDE_COUNT (2 MiB per PDE). */
-#define KERNEL_SHARED_HIGHER_HALF_WINDOW_BYTES (512u * 1024u * 1024u)
-/* TODO: If higher-half kernel allocations grow beyond the default 512 MiB
- * window, teach child roots to map only the specific additional windows they
- * need. */
+/* The image window: KERNEL_HIGHER_HALF_WINDOW_BYTES as 2 MiB pages. */
+#define HIGHER_HALF_PDE_COUNT ((uint32_t)(KERNEL_HIGHER_HALF_WINDOW_BYTES / PAGE_SIZE_2M))
 #define HIGHER_HALF_PDPT_INDEX 510
 #define USER_PML4_INDEX 1
 
@@ -87,9 +88,16 @@ static int paging_verify_user_root_impl(uint64_t root_table, int log_failures) {
         }
         return -1;
     }
+    if (!(root[KERNEL_PHYSMAP_TOP_INDEX] & PT_FLAG_PRESENT) ||
+        root[KERNEL_PHYSMAP_TOP_INDEX] != kernel[KERNEL_PHYSMAP_TOP_INDEX]) {
+        if (log_failures) {
+            klog_write("[paging] verify fail: physmap slot mismatch\n");
+        }
+        return -1;
+    }
 
     for (uint32_t i = 0; i < ENTRIES_PER_TABLE; ++i) {
-        if (i == 0 || i == 511 || i == USER_PML4_INDEX) {
+        if (i == 0 || i == 511 || i == KERNEL_PHYSMAP_TOP_INDEX || i == USER_PML4_INDEX) {
             continue;
         }
         /* A linear-memory window entry is absent until a walk or fault copies
@@ -173,12 +181,17 @@ static void zero_page(uint64_t phys_addr) {
     }
 }
 
+/* A zeroed table frame. Before paging_init loads the kernel root, table_ptr
+ * reaches a frame through entry.S's identity map, so the frame comes from below
+ * KERNEL_BOOT_IDENTITY_BYTES; afterwards through the physmap, which reaches
+ * every frame. */
 static int alloc_table(uint64_t* out_phys) {
     if (!out_phys) {
         return -1;
     }
 
-    uint64_t phys = pfa_alloc_pages_below(1, KERNEL_SHARED_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t phys = g_current_pml4_phys == 0 ? pfa_alloc_pages_below(1, KERNEL_BOOT_IDENTITY_BYTES)
+                                             : pfa_alloc_pages(1);
     if (!phys) {
         return -1;
     }
@@ -269,19 +282,18 @@ void paging_sync_instruction_cache(const void* addr, uint64_t len) {
 }
 
 static uint64_t entry_phys(uint64_t entry) {
-    return entry & ~0xFFFULL;
+    return entry & PT_ADDR_MASK;
 }
 
-/* Address a page table by its physical frame.  Before the first CR3 load the
- * firmware identity map is still active, so the physical address is used
- * directly; afterwards every table is reached through the higher-half alias,
- * which is present in every root.  Valid only for frames inside the shared
- * higher-half window (see alloc_table). */
+/* Address a page table by its physical frame.  Before the first CR3 load
+ * entry.S's identity map of [0, KERNEL_BOOT_IDENTITY_BYTES) is active, so the
+ * physical address is used directly; afterwards every table is reached through
+ * the physmap, which is present in every root. */
 static volatile uint64_t* table_ptr(uint64_t phys_addr) {
     if (g_current_pml4_phys == 0) {
         return ptr_cast(uint64_t, phys_addr);
     }
-    return ptr_cast(uint64_t, (phys_addr | KERNEL_HIGHER_HALF_BASE));
+    return (volatile uint64_t*)phys_to_virt(phys_addr);
 }
 
 static int ensure_table(uint64_t* entry, uint64_t* out_phys, uint64_t table_flags) {
@@ -369,7 +381,7 @@ static int ensure_pt_for_pd(uint64_t* pd_entry, uint64_t table_flags) {
         }
         /* Case 3: explode 2 MiB large page into 512 × 4 KiB entries.
          * base = physical address of the start of the 2 MiB region. */
-        uint64_t base = *pd_entry & ~0x1FFFFFULL;
+        uint64_t base = *pd_entry & PT_ADDR_MASK_2M;
         uint64_t pt_phys = 0;
         if (alloc_table(&pt_phys) != 0) {
             return -1;
@@ -386,7 +398,10 @@ static int ensure_pt_for_pd(uint64_t* pd_entry, uint64_t table_flags) {
         for (uint32_t i = 0; i < ENTRIES_PER_TABLE; ++i) {
             pt[i] = (base + ((uint64_t)i * PAGE_SIZE_4K)) | flags;
         }
-        *pd_entry = pt_phys | flags; /* replace 2 MiB PD entry with new PT */
+        /* The PD entry now references a table: its protection moves to the 512
+         * PTEs, and the entry itself carries none (no NX), so a later 4 KiB
+         * remap of one page can make that page executable. */
+        *pd_entry = pt_phys | PT_FLAG_PRESENT | PT_FLAG_WRITE | table_flags;
         return 0;
     }
 
@@ -399,15 +414,71 @@ static int ensure_pt_for_pd(uint64_t* pd_entry, uint64_t table_flags) {
     return 0;
 }
 
+/* Maps the RAM run [base, base + bytes) into the physmap below `pdpt`: a 2 MiB
+ * page for every 2 MiB chunk the run covers whole and no earlier run has
+ * touched, 4 KiB pages for the rest. Read/write and never executable. Called
+ * only from paging_init, before the kernel root is loaded, so table_ptr is the
+ * identity map and no TLB holds a physmap entry. Returns 0, or -1 when a table
+ * frame could not be allocated. */
+typedef struct {
+    uint64_t pdpt_phys;
+} physmap_build_t;
+
+static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
+    physmap_build_t* build = (physmap_build_t*)opaque;
+    volatile uint64_t* pdpt = table_ptr(build->pdpt_phys);
+    uint64_t start = (base + PAGE_SIZE_4K - 1u) & ~(PAGE_SIZE_4K - 1u);
+    uint64_t end = (base + bytes) & ~(PAGE_SIZE_4K - 1u);
+    if (end > KERNEL_PHYSMAP_BYTES) {
+        klog_printf("[paging] physmap: RAM above %016llx not mapped\n",
+                    (unsigned long long)KERNEL_PHYSMAP_BYTES);
+        end = KERNEL_PHYSMAP_BYTES;
+    }
+    const uint64_t leaf = PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_NX;
+    uint64_t phys = start;
+    while (phys < end) {
+        uint64_t pd_phys = 0;
+        if (ensure_table((uint64_t*)&pdpt[(phys >> 30) & 0x1FFu], &pd_phys, 0) != 0) {
+            return -1;
+        }
+        volatile uint64_t* pd = table_ptr(pd_phys);
+        uint64_t pd_idx = (phys >> 21) & 0x1FFu;
+        if ((phys & (PAGE_SIZE_2M - 1u)) == 0 && end - phys >= PAGE_SIZE_2M &&
+            !(pd[pd_idx] & PT_FLAG_PRESENT)) {
+            pd[pd_idx] = phys | leaf | PT_FLAG_LARGE_PAGE;
+            phys += PAGE_SIZE_2M;
+            continue;
+        }
+        if (pd[pd_idx] & PT_FLAG_LARGE_PAGE) {
+            /* An earlier run mapped this whole chunk already. */
+            phys = (phys & ~(PAGE_SIZE_2M - 1u)) + PAGE_SIZE_2M;
+            continue;
+        }
+        if (ensure_pt_for_pd((uint64_t*)&pd[pd_idx], 0) != 0) {
+            return -1;
+        }
+        volatile uint64_t* pt = table_ptr(entry_phys(pd[pd_idx]));
+        uint64_t chunk_end = (phys & ~(PAGE_SIZE_2M - 1u)) + PAGE_SIZE_2M;
+        if (chunk_end > end) {
+            chunk_end = end;
+        }
+        for (; phys < chunk_end; phys += PAGE_SIZE_4K) {
+            pt[(phys >> 12) & 0x1FFu] = phys | leaf;
+        }
+    }
+    return 0;
+}
+
 /* Builds the kernel root from scratch and installs it in CR3, publishing it as
  * both g_pml4_phys and g_current_pml4_phys.  Runs once on the BSP while the
  * firmware identity map is still the active mapping, which is what lets
  * table_ptr address the freshly allocated frames by physical address.
  *
- * The higher-half alias (PML4 slot 511, PDPT slots 510..) is built from 2 MiB
- * large pages covering the first HIGHER_HALF_PDE_COUNT * 2 MiB of physical RAM;
- * that window is what every later table_ptr/alias access depends on, which is
- * why alloc_table refuses frames above it.
+ * The image window (PML4 slot 511, PDPT slot 510) is built from 2 MiB large
+ * pages covering the first KERNEL_HIGHER_HALF_WINDOW_BYTES of physical memory.
+ * The physmap (PML4 slot KERNEL_PHYSMAP_TOP_INDEX) maps every RAM run of
+ * boot_info's memory map (pfa_for_each_physmap_range); every later table_ptr
+ * access goes through it.
  *
  * With IDENTITY_PD_COUNT == 0 a low identity PD is still built, because the
  * instruction stream is executing from a low VA at the moment CR3 is loaded.
@@ -419,18 +490,24 @@ static int ensure_pt_for_pd(uint64_t* pd_entry, uint64_t table_flags) {
  * Returns 0 on success, -1 if any table frame could not be allocated.  Frames
  * already taken on a failure path are not returned to the allocator; a failure
  * here is fatal to boot anyway. */
-int paging_init(void) {
+int paging_init(const boot_info_t* boot_info) {
     uint64_t pml4_phys = 0;
     uint64_t pdpt_low_phys = 0;
     uint64_t pdpt_high_phys = 0;
+    uint64_t pdpt_physmap_phys = 0;
     uint64_t pd_phys[IDENTITY_PD_COUNT_MAX] = {0};
     uint64_t pd_high_phys[HIGHER_HALF_PD_COUNT] = {0};
     uint8_t bootstrap_low_slot = 0;
     uint32_t identity_pd_count = IDENTITY_PD_COUNT;
 
     if (alloc_table(&pml4_phys) != 0 || alloc_table(&pdpt_low_phys) != 0 ||
-        alloc_table(&pdpt_high_phys) != 0) {
+        alloc_table(&pdpt_high_phys) != 0 || alloc_table(&pdpt_physmap_phys) != 0) {
         klog_write("[paging] table alloc failed\n");
+        return -1;
+    }
+    physmap_build_t build = {pdpt_physmap_phys};
+    if (pfa_for_each_physmap_range(boot_info, physmap_map_range, &build) != 0) {
+        klog_write("[paging] physmap build failed\n");
         return -1;
     }
 
@@ -465,6 +542,7 @@ int paging_init(void) {
         pml4[0] = 0;
     }
     pml4[511] = pdpt_high_phys | PT_FLAG_PRESENT | PT_FLAG_WRITE;
+    pml4[KERNEL_PHYSMAP_TOP_INDEX] = pdpt_physmap_phys | PT_FLAG_PRESENT | PT_FLAG_WRITE;
 
     for (uint32_t pdpt_idx = 0; pdpt_idx < identity_pd_count; ++pdpt_idx) {
         volatile uint64_t* pd = table_ptr(pd_phys[pdpt_idx]);
@@ -513,9 +591,10 @@ paging_init_after_bootstrap:
          * user roots, which already honour IDENTITY_PD_COUNT = 0. */
     }
 
-    klog_printf("[paging] cr3=%016llx\n[paging] higher-half=%016llx\n",
+    klog_printf("[paging] cr3=%016llx\n[paging] higher-half=%016llx\n[paging] physmap=%016llx\n",
                 (unsigned long long)g_pml4_phys,
-                (unsigned long long)KERNEL_HIGHER_HALF_BASE);
+                (unsigned long long)KERNEL_HIGHER_HALF_BASE,
+                (unsigned long long)KERNEL_PHYSMAP_BASE);
     return 0;
 }
 
@@ -556,9 +635,10 @@ __attribute__((naked)) int paging_switch_root(uint64_t root_table) {
 
 /* Allocates a fresh root frame and seeds it with the shared kernel mappings.
  *
- * Slot 511 is copied by VALUE from the kernel root, so the child and the kernel
- * share the same higher-half PDPT frame — the child does not own it and
- * paging_destroy_address_space must not free it.  Slot 0 is either empty
+ * Slots 511 and KERNEL_PHYSMAP_TOP_INDEX are copied by VALUE from the kernel
+ * root, so the child and the kernel share the same image-window and physmap
+ * PDPT frames — the child does not own them and paging_destroy_address_space
+ * must not free them.  Slot 0 is either empty
  * (IDENTITY_PD_COUNT == 0) or a privately allocated PDPT whose first
  * IDENTITY_PD_COUNT entries are copied from the kernel's.  Slot 1 (the user
  * slot) is left empty for paging_map_4k_in_root to populate on demand.
@@ -593,12 +673,13 @@ static int paging_create_address_space_locked(uint64_t* out_root_table) {
     }
 
     /* A child address space starts with only the shared kernel mappings: the
-     * higher-half alias in slot 511, and a private copy of the low
-     * identity/direct-physical PDPT in slot 0 only when IDENTITY_PD_COUNT > 0.
-     * At the current baseline of 0, slot 0 is empty.  Slot 1 stays private for
-     * process-owned mappings. */
+     * image window in slot 511, the physmap in slot KERNEL_PHYSMAP_TOP_INDEX,
+     * and a private copy of the low identity PDPT in slot 0 only when
+     * IDENTITY_PD_COUNT > 0. At the current baseline of 0, slot 0 is empty.
+     * Slot 1 stays private for process-owned mappings. */
     dst[0] = (IDENTITY_PD_COUNT > 0) ? (child_pdpt_low | PT_FLAG_PRESENT | PT_FLAG_WRITE) : 0;
     dst[511] = src[511];
+    dst[KERNEL_PHYSMAP_TOP_INDEX] = src[KERNEL_PHYSMAP_TOP_INDEX];
     /* The linear-memory window entries the kernel root has made so far; one
      * made later is copied when a walk or fault here meets it. */
     for (uint32_t i = WARP_LINMEM_TOP_INDEX; i < WARP_LINMEM_TOP_INDEX + WARP_LINMEM_TOP_COUNT;

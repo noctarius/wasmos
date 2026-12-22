@@ -49,6 +49,7 @@ extern "C" {
 #include "hashmap.h"
 #include "sync/spinlock.h"
 #include "memory.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "thread.h"
 #include "sched_event.h"
@@ -560,8 +561,7 @@ static uint32_t warp_xfer_buffer_read(uint32_t buffer_id, uint32_t ptr_off, uint
     uint64_t phys = xfer_buffer_object_phys(&desc);
     if (!phys)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
-    const uint8_t* src =
-        reinterpret_cast<const uint8_t*>(uintptr_t(phys | KERNEL_HIGHER_HALF_BASE));
+    const uint8_t* src = static_cast<const uint8_t*>(phys_to_virt(phys));
     __builtin_memcpy(wasm_ptr, src + offset, len);
 #ifdef WASMOS_WASM_RUNTIME_WARP
     if (warp_ring3_sync_user_range(ctx, ptr_off, len) != 0)
@@ -605,7 +605,7 @@ static uint32_t warp_xfer_buffer_write(uint32_t buffer_id, uint32_t ptr_off, uin
     uint64_t phys = xfer_buffer_object_phys(&desc);
     if (!phys)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
-    uint8_t* dst = reinterpret_cast<uint8_t*>(uintptr_t(phys | KERNEL_HIGHER_HALF_BASE));
+    uint8_t* dst = static_cast<uint8_t*>(phys_to_virt(phys));
     __builtin_memcpy(dst + offset, wasm_ptr, len);
     return (uint32_t)WASMOS_ERR_NONE;
 }
@@ -753,12 +753,9 @@ static uint32_t warp_buffer_unborrow(uint32_t borrow_id, void* ctx_) {
 // ---------------------------------------------------------------------------
 
 #define WARP_BLOCK_BUF_PAGES 2u /* 8 KB block buffer per process */
-/* Exclusive physical limit for a block buffer: it is reached through the kernel direct map,
- * and its address must pass block_buffer_check_phys (bit 31 clear, so it fits the i32 the
- * host call returns). 512 MiB on x86_64, whose direct map is smaller; 2 GiB on aarch64. */
-#define WARP_BLOCK_BUF_PHYS_LIMIT                                                                  \
-    (KERNEL_HIGHER_HALF_WINDOW_BYTES < BLOCK_BUFFER_PHYS_LIMIT ? KERNEL_HIGHER_HALF_WINDOW_BYTES   \
-                                                               : BLOCK_BUFFER_PHYS_LIMIT)
+/* Exclusive physical limit for a block buffer: its address must pass
+ * block_buffer_check_phys (bit 31 clear, so it fits the i32 the host call returns). */
+#define WARP_BLOCK_BUF_PHYS_LIMIT BLOCK_BUFFER_PHYS_LIMIT
 
 struct WarpBlockSlot {
     uint32_t pid;
@@ -858,7 +855,7 @@ static uint32_t warp_block_buffer_copy(uint32_t phys, uint32_t ptr_off, uint32_t
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     if (!warp_block_pin_by_phys((uint64_t)phys))
         return (uint32_t)WASMOS_ERR_BLOCK_NO_SLOT;
-    uint8_t* buf = reinterpret_cast<uint8_t*>((uint64_t)phys | KERNEL_HIGHER_HALF_BASE);
+    uint8_t* buf = static_cast<uint8_t*>(phys_to_virt((uint64_t)phys));
     __builtin_memcpy(wasm_ptr, buf + offset, len);
     warp_block_unpin((uint64_t)phys);
     return 0;
@@ -880,7 +877,7 @@ static uint32_t warp_block_buffer_write(uint32_t phys, uint32_t ptr_off, uint32_
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     if (!warp_block_pin_by_phys((uint64_t)phys))
         return (uint32_t)WASMOS_ERR_BLOCK_NO_SLOT;
-    uint8_t* buf = reinterpret_cast<uint8_t*>((uint64_t)phys | KERNEL_HIGHER_HALF_BASE);
+    uint8_t* buf = static_cast<uint8_t*>(phys_to_virt((uint64_t)phys));
     __builtin_memcpy(buf + offset, wasm_ptr, len);
     warp_block_unpin((uint64_t)phys);
     return 0;
@@ -1806,7 +1803,7 @@ static uint8_t warp_overlay_map_overlaps(uint32_t pid, uint32_t offset, uint32_t
  * caller's linear memory so the guest does not keep reading the unmapped object.  For a
  * dedicated-VA slot the original frames were released when the window was mapped and
  * cannot be re-derived, so FRESH ZEROED pages are committed instead — the previous
- * contents of that range are not preserved.  For direct-mapped linmem the frame is
+ * contents of that range are not preserved.  For physmap linmem the frame is
  * re-derived from the VA and remapped, preserving contents.  Returns 0 on success, -1
  * for a zero size, an unresolvable or misaligned window, or a mapping failure. */
 static int warp_restore_linear_window(WarpCallContext* ctx, uint32_t offset, uint32_t size) {
@@ -1818,11 +1815,11 @@ static int warp_restore_linear_window(WarpCallContext* ctx, uint32_t offset, uin
         return -1;
     }
     uint64_t virt = addr_cast(uint64_t, base);
-    /* A linmem VA-slot window is NOT in the direct map: its pages are scattered,
-     * so virt - KERNEL_HIGHER_HALF_BASE is not the backing frame.  The slot
-     * window remap replaced the slot's own mapping, so there is nothing to
-     * restore -- re-deriving a phys here would remap foreign frames.  phys is
-     * routed through warp_mem_alias_phys for the direct-mapped case. */
+    /* A linmem VA-slot window is NOT in the physmap: its pages are scattered,
+     * so no arithmetic yields the backing frame.  The slot window remap replaced
+     * the slot's own mapping, so there is nothing to restore -- re-deriving a
+     * phys here would remap foreign frames.  phys is routed through
+     * warp_mem_alias_phys for the physmap case. */
     uint64_t pages_n = ((uint64_t)size + 0xFFFULL) / 0x1000ULL;
     if (linmem_slot_contains(virt)) {
         /* A slot-backed window's original frames are scattered and were released
@@ -1835,7 +1832,7 @@ static int warp_restore_linear_window(WarpCallContext* ctx, uint32_t offset, uin
          * table shared by every process is too costly. */
         return linmem_slot_commit(virt, 0, pages_n);
     }
-    if (virt < KERNEL_HIGHER_HALF_BASE || (virt & 0xFFFULL) != 0) {
+    if (virt < KERNEL_SHARED_VA_MIN || (virt & 0xFFFULL) != 0) {
         return -1;
     }
     for (uint64_t i = 0; i < pages_n; ++i) {
@@ -1844,9 +1841,7 @@ static int warp_restore_linear_window(WarpCallContext* ctx, uint32_t offset, uin
         if (!page_phys) {
             return -1;
         }
-        if (paging_map_4k(page_virt,
-                          page_phys,
-                          MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC) !=
+        if (paging_map_4k(page_virt, page_phys, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE) !=
             0) {
             return -1;
         }
@@ -2465,7 +2460,7 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
          * a fresh one). In a link set the library instances' windows alias the
          * slot's frames (warp_linmem_members_follow), so they are re-pointed at
          * the shared frame first. A page whose remap failed keeps its frame.
-         * Direct-mapped linmem keeps its frame (the VA *is* the frame), so
+         * Physmap linmem keeps its frame (the VA *is* the frame), so
          * nothing is released there.
          *
          * With take_ref, every frame mapped here holds one reference of its
@@ -2641,7 +2636,7 @@ static bool warp_xfer_window_find(uint32_t pid, uint32_t buffer_id, uint32_t bor
  * the frame references the placement took dropped and the entry freed. A page whose
  * re-commit fails is left unmapped and faults when the guest touches it.
  * Returns 0, or -1 when a page was left unmapped; the teardown completes either
- * way. Direct-mapped linmem keeps its frame -- the VA IS the frame -- so
+ * way. Physmap linmem keeps its frame -- the VA IS the frame -- so
  * committing over it would replace live guest memory; it is only unmapped.
  * Caller holds g_overlay_lock. */
 static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
@@ -2944,7 +2939,7 @@ static void warp_phys_map_unplace(WarpCallContext* ctx, const phys_map_window_t*
  * window covers the whole pages the range touches and is placed by warp_linmem_place_phys
  * in the pinned arena; it is a page remap, not a copy.  A range inside a window this
  * process already holds resolves to it (phys_map.h).  Linear memory must be slot-backed:
- * a remap of direct-mapped linear memory would repoint the kernel's direct map of a RAM
+ * a remap of physmap linear memory would repoint the kernel's physmap entry of a RAM
  * frame with nothing to restore it.  Requires mmio.map.  Returns the offset, else
  * WASMOS_INVAL, WASMOS_ERR_KERNEL_NO_CALLER, WASMOS_ERR_KERNEL_NOT_AUTHORIZED,
  * WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE, WASMOS_ERR_KERNEL_NO_WINDOW,

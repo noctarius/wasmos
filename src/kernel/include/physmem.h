@@ -28,10 +28,8 @@ uint64_t pfa_alloc_pages_above(uint64_t pages, uint64_t min_addr);
 
 /* Allocate a contiguous run of pages lying wholly inside [min_addr, max_addr):
  * min_addr rounds up and max_addr down to a page boundary.  For memory that must
- * stay out of a low zone AND be reachable through a bounded window, such as a
- * frame the kernel addresses as phys | KERNEL_HIGHER_HALF_BASE, which is valid
- * only below KERNEL_HIGHER_HALF_WINDOW_BYTES.  Returns 0 for a zero page count or
- * when no free run fits. */
+ * stay out of a low zone AND below a hardware limit.  Returns 0 for a zero page
+ * count or when no free run fits. */
 uint64_t pfa_alloc_pages_between(uint64_t pages, uint64_t min_addr, uint64_t max_addr);
 
 /* Drop one reference on each of `pages` frames starting at base. A frame
@@ -53,6 +51,15 @@ void pfa_pin_pages(uint64_t base, uint64_t pages);
  * (pfa_pin_pages) only when this is 1, and drops one only on a frame it took one
  * on. */
 int pfa_page_in_use(uint64_t phys);
+
+/* Calls fn(base, bytes, ctx) for every run of RAM in boot_info's memory map
+ * that the physmap maps (physmap.h): system-memory types only, adjacent
+ * descriptors of such types merged, in map order. Reads the map through its
+ * physical pointer, so it runs before paging_init replaces the boot identity
+ * map. Returns 0, -1 for a missing map, or the first non-zero value fn
+ * returns, which stops the walk. */
+int pfa_for_each_physmap_range(const boot_info_t* boot_info,
+                               int (*fn)(uint64_t base, uint64_t bytes, void* ctx), void* ctx);
 
 /* Total usable physical bytes reported by the UEFI memory map at boot. */
 uint64_t pfa_total_bytes(void);

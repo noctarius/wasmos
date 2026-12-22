@@ -1,10 +1,11 @@
-/* acpi_aarch64.c - XSDT walk over the firmware's ACPI tables. The tables live
- * in RAM below KERNEL_HIGHER_HALF_WINDOW_BYTES on QEMU virt and are read
- * through the direct map; the RSDP itself is the kernel's shadow copy (see
- * kernel_boot_build_bootinfo_shadow), already a kernel pointer. */
+/* acpi_aarch64.c - XSDT walk over the firmware's ACPI tables. The tables are
+ * read through the image window or the physmap (phys_to_kernel); the RSDP
+ * itself is the kernel's shadow copy (see kernel_boot_build_bootinfo_shadow),
+ * already a kernel pointer. */
 #include "acpi_aarch64.h"
 
 #include "arch/vm_layout.h"
+#include "physmap.h"
 
 static const uint8_t* g_rsdp;
 static uint32_t g_rsdp_length;
@@ -22,11 +23,9 @@ void acpi_init(const boot_info_t* boot_info) {
     g_rsdp_length = boot_info->rsdp_length;
 }
 
+/* A table's kernel address (firmware_phys_ptr), or 0 for a zero address. */
 static const void* phys_to_kernel(uint64_t phys) {
-    if (phys == 0 || phys >= KERNEL_HIGHER_HALF_WINDOW_BYTES) {
-        return 0;
-    }
-    return ptr_cast(void, (phys | KERNEL_HIGHER_HALF_BASE));
+    return phys ? firmware_phys_ptr(phys) : 0;
 }
 
 const acpi_sdt_header_t* acpi_find_table(const char signature[4]) {

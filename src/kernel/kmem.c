@@ -13,8 +13,8 @@
 
 #include "container_alloc.h"
 #include "slab.h"
+#include "physmap.h"
 #include "physmem.h"
-#include "paging.h"
 
 /* Page-backed block for a request the slab cannot serve.
  *
@@ -108,13 +108,10 @@ void* kmem_alloc(size_t size) {
     /* Too big for the slab: take pages, which kmem_free can return. */
     need = (uint64_t)sizeof(kmem_page_header_t) + (uint64_t)size;
     pages = (need + KMEM_PAGE_BYTES - 1u) / KMEM_PAGE_BYTES;
-    /* Constrained to the higher-half window: the block is reached at
-     * `phys | KERNEL_HIGHER_HALF_BASE`, and a frame above the window has no such
-     * alias (paging.h). The unconstrained form can return one, and the header
-     * write below would fault. */
-    phys = pfa_alloc_pages_below(pages, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    /* Any frame: the block is reached through the physmap, which maps all RAM. */
+    phys = pfa_alloc_pages(pages);
     if (phys) {
-        hdr = (kmem_page_header_t*)(uintptr_t)(phys | KERNEL_HIGHER_HALF_BASE);
+        hdr = (kmem_page_header_t*)phys_to_virt(phys);
         hdr->magic = KMEM_PAGE_MAGIC;
         hdr->pages = (uint32_t)pages;
         hdr->phys = phys;

@@ -22,7 +22,7 @@
 #include <string.h>
 
 #include "kmem.h"
-#include "paging.h"
+#include "physmap.h"
 #include "slab.h"
 
 static int g_failures;
@@ -81,10 +81,10 @@ void kfree_small(void* ptr) {
     g_slab_last_free = ptr;
 }
 
-/* The frame allocator. Pages come out of a page-aligned static region so a
- * returned "physical" address behaves like one: page aligned, and mappable to a
- * kernel address by OR-ing the higher-half base, which is exactly what
- * kmem_alloc does with it. */
+/* The frame allocator. Pages come out of a page-aligned static region, and the
+ * "physical" address handed out for one is the address phys_to_virt maps back
+ * onto it, so kmem_alloc's own translation lands on host memory: the
+ * arithmetic under test is genuine, only the memory behind it is the host's. */
 static int g_pfa_allocs;
 static int g_pfa_frees;
 static uint64_t g_pfa_last_free_base;
@@ -94,35 +94,25 @@ static uint64_t g_pfa_fail;
 static uint8_t g_frames[16u * 4096u] __attribute__((aligned(4096)));
 static uint64_t g_frame_next;
 
-/* Always refuses.
- *
- * kmem_alloc turns a physical address into a kernel one by OR-ing
- * KERNEL_HIGHER_HALF_BASE, and no address a host process owns survives that, so
- * the page ALLOCATION path cannot run here at all -- a frame this returned would
- * be dereferenced at a different address and the test would fault rather than
- * assert. Serving nothing keeps that honest: what this file covers is
- * kmem_free's DISCRIMINATOR, and the blocks it is given are built by hand, byte
- * for byte as kmem_alloc lays them out. The allocation path is covered on
- * target, where the mapping is real. */
+/* Serves `pages` frames from g_frames, or refuses when g_pfa_fail is set or
+ * the region is used up. */
 uint64_t pfa_alloc_pages(uint64_t pages) {
-    (void)pages;
     g_pfa_allocs++;
-    return 0;
+    if (g_pfa_fail || g_frame_next + pages > sizeof(g_frames) / 4096u) {
+        return 0;
+    }
+    uint8_t* frame = &g_frames[g_frame_next * 4096u];
+    g_frame_next += pages;
+    return (uint64_t)(uintptr_t)frame - KERNEL_PHYSMAP_BASE;
 }
 
-/* The constrained form, and the ceiling it was asked for.
- *
- * kmem must take frames through THIS one: a page-backed block is reached at
- * `phys | KERNEL_HIGHER_HALF_BASE`, and that alias exists only for the first
- * KERNEL_HIGHER_HALF_WINDOW_BYTES of physical memory. A frame above the window
- * has no alias, so writing the block's header would fault in the kernel. */
+/* The constrained form, counted: kmem has no address limit to ask for. */
 static int g_pfa_below_allocs;
-static uint64_t g_pfa_below_max;
 
 uint64_t pfa_alloc_pages_below(uint64_t pages, uint64_t max_addr) {
     (void)pages;
+    (void)max_addr;
     g_pfa_below_allocs++;
-    g_pfa_below_max = max_addr;
     return 0;
 }
 
@@ -140,7 +130,6 @@ static void reset(void) {
     g_slab_off = 64u;
     g_pfa_allocs = 0;
     g_pfa_below_allocs = 0;
-    g_pfa_below_max = 0;
     g_pfa_frees = 0;
     g_pfa_last_free_base = 0;
     g_pfa_last_free_pages = 0;
@@ -292,29 +281,35 @@ static void test_an_early_arena_block_is_dropped_by_both_other_allocators(void) 
     expect(g_slab_frees == 0, "and it is not a slab block either");
 }
 
-/* A frame for a page-backed block is taken from inside the higher-half window.
+/* A page-backed block lives in any frame and is reached through the physmap.
  *
- * kmem reaches such a block at `phys | KERNEL_HIGHER_HALF_BASE`, and paging.h is
- * explicit that the alias covers only the first KERNEL_HIGHER_HALF_WINDOW_BYTES:
- * "a physical address beyond that has no alias and must not be OR-ed with this
- * base". An unconstrained pfa_alloc_pages can return one above it, and kmem
- * would then fault writing the header -- in the kernel, on a machine with more
- * than 512 MiB of RAM, which no QEMU test configuration has.
+ * kmem writes the block's header at phys_to_virt(phys), which the physmap maps
+ * for every RAM frame, so the frame is taken from the whole allocator: a
+ * ceiling would only make kmem fail early on a low zone that DMA and transfer
+ * buffers compete for. The block round-trips: allocated, written through, and
+ * freed back to the frame allocator at the physical address it came from.
  *
- * `slab_class_grow` already takes its frames this way, for the same reason.
- *
- * Regression: 2026-10-17-kmem-frame-outside-the-direct-map */
-static void test_a_page_backed_frame_comes_from_inside_the_direct_map(void) {
+ * Regression: 2026-10-17-kmem-frame-outside-the-direct-map -- kmem once took
+ * unconstrained frames and reached them through a 512 MiB window, so a frame
+ * above it faulted; the physmap (#180) is what makes every frame reachable. */
+static void test_a_page_backed_block_lives_in_any_frame(void) {
     reset();
     g_slab_limit = 0u; /* nothing is small enough, so the page path is taken */
 
-    (void)kmem_alloc(4000u);
-    expect(g_pfa_below_allocs == 1, "the frame is requested through the constrained allocator");
-    expect(g_pfa_allocs == 0,
-           "and never through the unconstrained one, which can return a frame "
-           "the higher-half alias does not cover");
-    expect(g_pfa_below_max == KERNEL_HIGHER_HALF_WINDOW_BYTES,
-           "bounded by the window paging.h documents, not by a private copy of it");
+    uint8_t* p = (uint8_t*)kmem_alloc(4000u);
+    expect(g_pfa_allocs == 1, "the frame is requested from the whole allocator");
+    expect(g_pfa_below_allocs == 0, "and never under an address ceiling");
+    expect(p != 0 && p > &g_frames[0] && p < &g_frames[2u * 4096u],
+           "the block is the frame's physmap address, past its header");
+    if (!p) {
+        return;
+    }
+    memset(p, 0xA5, 4000u);
+    kmem_free(p);
+    expect(g_pfa_frees == 1, "the frame goes back to the frame allocator");
+    expect(g_pfa_last_free_base == (uint64_t)(uintptr_t)&g_frames[0] - KERNEL_PHYSMAP_BASE,
+           "at the physical address it was taken at");
+    expect(g_pfa_last_free_pages == 1u, "with every page it took");
 }
 
 /* Freeing NULL is a no-op, which callers rely on for their error paths. */
@@ -336,7 +331,7 @@ int main(void) {
     test_a_forged_header_at_the_right_offset_is_still_rejected();
     test_a_well_formed_page_backed_block_returns_its_pages();
     test_an_early_arena_block_is_dropped_by_both_other_allocators();
-    test_a_page_backed_frame_comes_from_inside_the_direct_map();
+    test_a_page_backed_block_lives_in_any_frame();
     test_freeing_null_reaches_nothing();
     test_a_zero_size_request_is_refused();
 

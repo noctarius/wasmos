@@ -63,7 +63,7 @@ static uint8_t g_pic_mask2 = 0xFF;
 #endif
 
 static inline uintptr_t irq_alias_ptr(uintptr_t p) {
-    if (serial_high_alias_enabled() && (uint64_t)p < KERNEL_HIGHER_HALF_BASE) {
+    if (serial_high_alias_enabled() && (uint64_t)p < KERNEL_LOW_ALIAS_LIMIT) {
         p = (uintptr_t)((uint64_t)p + KERNEL_HIGHER_HALF_BASE);
     }
     return p;

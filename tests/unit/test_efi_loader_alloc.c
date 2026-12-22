@@ -34,6 +34,7 @@ static int g_live_pool;
 static int g_live_page_runs;
 static UINTN g_live_pages;
 static UINT64 g_next_page_base;
+static UINT64 g_next_low_page_base;
 static int g_extra_descriptors;
 static int g_get_map_calls;
 
@@ -91,12 +92,22 @@ static EFI_STATUS EFIAPI fake_get_memory_map(UINTN* size, void* map, UINTN* key,
     return EFI_SUCCESS;
 }
 
+/* Like the firmware the harness boots (AAVMF with more than 3 GiB of RAM), the
+ * fake hands an unconstrained request the top of RAM, above 4 GiB, and a
+ * MAX_ADDRESS request a run ending at or below the address it names. */
 static EFI_STATUS EFIAPI fake_allocate_pages(UINTN type, UINTN mem_type, UINTN pages,
                                              UINT64* base) {
-    assert(type == EFI_ALLOCATE_ANY_PAGES);
+    assert(type == EFI_ALLOCATE_ANY_PAGES || type == EFI_ALLOCATE_MAX_ADDRESS);
     assert(mem_type == EFI_LOADER_DATA);
-    *base = g_next_page_base;
-    g_next_page_base += pages * 0x1000u;
+    if (type == EFI_ALLOCATE_MAX_ADDRESS) {
+        UINT64 limit = *base;
+        assert(g_next_low_page_base + pages * 0x1000u - 1u <= limit);
+        *base = g_next_low_page_base;
+        g_next_low_page_base += pages * 0x1000u;
+    } else {
+        *base = g_next_page_base;
+        g_next_page_base += pages * 0x1000u;
+    }
     ++g_live_page_runs;
     g_live_pages += pages;
     return EFI_SUCCESS;
@@ -120,7 +131,8 @@ static void firmware_reset(void) {
     g_live_pool = 0;
     g_live_page_runs = 0;
     g_live_pages = 0;
-    g_next_page_base = 0x40000000ULL;
+    g_next_page_base = 0x13B800000ULL;
+    g_next_low_page_base = 0x40000000ULL;
     g_extra_descriptors = 0;
     g_get_map_calls = 0;
     memset(&g_bs, 0, sizeof(g_bs));
@@ -207,6 +219,20 @@ static void test_a_boot_info_run_that_grows_frees_the_old_run(void) {
     assert(g_live_pages == 12);
 }
 
+/* Regression: #170 -- the kernel reads boot_info and the memory map copied
+ * into this run through entry.S's identity map of the first 4 GiB, before
+ * paging_init builds the physmap. AAVMF with 4 GiB of RAM placed the run at
+ * 0x13b872000, and the kernel faulted on its first read of boot_info. */
+static void test_the_boot_info_run_lies_below_4_gib(void) {
+    firmware_reset();
+    UINT64 base = 0;
+    UINTN capacity = 0;
+    assert(efi_reserve_loader_pages(&g_bs, &base, &capacity, 8) == EFI_SUCCESS);
+    assert(base + 8u * 0x1000u <= 0x100000000ULL);
+    assert(efi_reserve_loader_pages(&g_bs, &base, &capacity, 12) == EFI_SUCCESS);
+    assert(base + 12u * 0x1000u <= 0x100000000ULL);
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_buffer_that_fits_is_read_in_one_call),
@@ -214,6 +240,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_map_that_grows_between_reads_leaves_one_buffer),
         WASMOS_TEST_CASE(test_a_boot_info_run_that_fits_is_kept),
         WASMOS_TEST_CASE(test_a_boot_info_run_that_grows_frees_the_old_run),
+        WASMOS_TEST_CASE(test_the_boot_info_run_lies_below_4_gib),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     firmware_reset();

@@ -66,7 +66,7 @@ typedef struct thread {
     uint8_t is_kernel_worker;
     uint8_t blocking_transition; /* RUNNING→BLOCKED in-progress (atomic) */
     uint8_t wake_pending;        /* waker's half of the wake/block Dekker (atomic) */
-    /* This thread's own kernel stack, as higher-half VAs: [kstack_base,
+    /* This thread's own kernel stack, as physmap VAs: [kstack_base,
      * kstack_top) usable, one unmapped guard page either side.
      * kstack_alloc_base_phys is the physical base of the whole allocation and
      * is what the reaper frees; kstack_pages counts usable pages only. Zero for

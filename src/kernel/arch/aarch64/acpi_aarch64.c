@@ -23,17 +23,9 @@ void acpi_init(const boot_info_t* boot_info) {
     g_rsdp_length = boot_info->rsdp_length;
 }
 
-/* A table's kernel address: through the image window, which maps every
- * memory type, when the table lies inside it; above it through the physmap,
- * which maps the ACPI reclaim and NVS memory the firmware keeps tables in. */
+/* A table's kernel address (firmware_phys_ptr), or 0 for a zero address. */
 static const void* phys_to_kernel(uint64_t phys) {
-    if (phys == 0) {
-        return 0;
-    }
-    if (phys < KERNEL_HIGHER_HALF_WINDOW_BYTES) {
-        return ptr_cast(void, (phys | KERNEL_HIGHER_HALF_BASE));
-    }
-    return phys_to_virt(phys);
+    return phys ? firmware_phys_ptr(phys) : 0;
 }
 
 const acpi_sdt_header_t* acpi_find_table(const char signature[4]) {

@@ -278,7 +278,9 @@ static const void* boot_loader_ptr(const void* loader_ptr) {
 }
 
 /* Copies `size_bytes` at the loader pointer `src_ptr` into fresh frames and
- * stores their physmap pointer in *dst_ptr (0 for an absent or empty blob). */
+ * stores their physmap pointer in *dst_ptr (0 for an absent or empty blob).
+ * The source is read through firmware_phys_ptr: the RSDP lies in firmware
+ * memory that need not be in the physmap. */
 static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t size_bytes) {
     if (!dst_ptr) {
         return -1;
@@ -291,7 +293,7 @@ static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t s
     if (!dst) {
         return -1;
     }
-    memcpy(dst, boot_loader_ptr(src_ptr), (size_t)size_bytes);
+    memcpy(dst, firmware_phys_ptr((uint64_t)(uintptr_t)src_ptr), (size_t)size_bytes);
     *dst_ptr = dst;
     return 0;
 }
@@ -678,8 +680,8 @@ void kernel_boot_tlb_shootdown_test(uint32_t init_pid) {
         klog_write("[tlb-test] no frames; not run\n");
         return;
     }
-    *(volatile uint32_t*)(uintptr_t)(s->phys_a | KERNEL_HIGHER_HALF_BASE) = TLB_TEST_MARK_A;
-    *(volatile uint32_t*)(uintptr_t)(s->phys_b | KERNEL_HIGHER_HALF_BASE) = TLB_TEST_MARK_B;
+    *(volatile uint32_t*)phys_to_virt(s->phys_a) = TLB_TEST_MARK_A;
+    *(volatile uint32_t*)phys_to_virt(s->phys_b) = TLB_TEST_MARK_B;
 
     /* CPU 0 runs the coordinator; every other started CPU gets a reader. */
     for (uint32_t cpu = 1; cpu < g_cpu_count && cpu < WASMOS_MAX_CPUS; ++cpu) {
@@ -756,7 +758,7 @@ void kernel_boot_asid_test(void) {
             klog_write("[asid-test] setup failed; not run\n");
             goto out;
         }
-        *(volatile uint32_t*)(uintptr_t)(frames[i] | KERNEL_HIGHER_HALF_BASE) = 0xA5100000u + i;
+        *(volatile uint32_t*)phys_to_virt(frames[i]) = 0xA5100000u + i;
     }
     uint64_t home = paging_get_current_root_table();
     arch_irq_flags_t irq = arch_irq_save();

@@ -41,6 +41,17 @@ static inline uint64_t kernel_virt_to_phys(uint64_t virt) {
     return 0;
 }
 
+/* Kernel pointer to firmware-owned memory at `phys` (ACPI tables, the RSDP),
+ * which the firmware may type as reserved rather than RAM and so leave out of
+ * the physmap: through the image window, which maps every memory type, when
+ * `phys` lies inside it, else through the physmap. */
+static inline void* firmware_phys_ptr(uint64_t phys) {
+    if (phys < KERNEL_HIGHER_HALF_WINDOW_BYTES) {
+        return (void*)(uintptr_t)(KERNEL_HIGHER_HALF_BASE + phys);
+    }
+    return phys_to_virt(phys);
+}
+
 /* Lowest VA of the kernel range every root maps identically from the start:
  * the physmap and, above it, the kernel image window. An address at or above
  * this (a kernel stack, a slab object, a kernel static) stays valid across a

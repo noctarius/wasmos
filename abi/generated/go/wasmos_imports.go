@@ -1390,3 +1390,34 @@ func SchedSleepMs(a0 int32) int32
 // the transport's negative code for `sel` or `endpoint`.
 //go:wasmimport wasmos ipc_select_wait_recv
 func IpcSelectWaitRecv(a0 int32, a1 int32, a2 int32, a3 int32, a4 int32) int32
+
+// Link the library package held in the caller's transfer buffer
+// `buffer_id` (its first `size` bytes) into the caller's link set
+// (docs/architecture/41-dynamic-libraries.md, "dlopen"), as the soname the
+// wasmos_dl_load_t at `req` names. The caller owns the buffer; the kernel
+// copies the package. A soname already loaded answers its handle without
+// reading the buffer. With buffer_id 0 the call only asks: a soname not
+// loaded answers WASMOS_DL_NEED_LIBRARY naming itself. Otherwise the
+// answer's `status` says what is missing: WASMOS_DL_NEED_LIBRARY with the first NEEDED
+// soname not loaded yet in `needed`, or WASMOS_DL_NEED_MEMORY with the
+// bytes and alignment of the data block the library needs (its data and
+// shadow stack, zeroed, from the caller's allocator) when `memory_base` is
+// 0 or the block offered does not fit. WASMOS_DL_LOADED means the library
+// is linked, its start function run, and `handle` names it; its
+// __wasm_apply_data_relocs and __wasm_call_ctors are the caller's to call,
+// in that order, through the function pointers `relocs` and `ctors`.
+// Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
+//go:wasmimport wasmos dl_load
+func DlLoad(a0 int32, a1 int32, a2 int32) int32
+
+// Look up the export `name` (`name_len` bytes) of the library `handle`
+// (dl_load), or of the main module for handle WASMOS_DL_MAIN, then of the
+// libraries it needs, and write its value to the uint32_t at `out`: a
+// function's slot in the link set's table (a C function pointer), or a
+// data symbol's address. Returns 0, WASMOS_ERR_DL_BAD_HANDLE,
+// WASMOS_ERR_DL_BAD_REQUEST for a name longer than WASMOS_DL_SYMBOL_MAX
+// bytes, WASMOS_ERR_DL_UNRESOLVED when no module there exports the name,
+// WASMOS_ERR_DL_NOT_LINK_SET, or WASMOS_ERR_DL_LAYOUT when the table
+// cannot grow.
+//go:wasmimport wasmos dl_sym
+func DlSym(a0 int32, a1 int32, a2 int32, a3 int32) int32

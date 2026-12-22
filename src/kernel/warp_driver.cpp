@@ -31,6 +31,7 @@ extern "C" {
 #include "paging.h"
 #include "warp_driver_ring3_call_policy.h"
 #include "dylink.h"
+#include "hostcall_dl.h"
 #include "memory.h"
 #include "physmap.h"
 #include "physmem.h"
@@ -721,6 +722,25 @@ struct WarpLinkMember {
      * import the host-call table names binds to another member, or a weak
      * function import stays unresolved. */
     bool aot_unusable;
+    /* The link set's canonical signature id of each of the module's types
+     * (warp_link_canonical_sig), type_count of them. */
+    uint32_t* sig_ids;
+    /* A library loaded by dl_load: the package pages it was copied into, which
+     * `bytes` points into and the link set owns, and the soname it was loaded
+     * as, which plan[k].soname points at. Empty for a member loaded at spawn,
+     * whose package the process manager owns. */
+    uint64_t package_phys;
+    uint64_t package_pages;
+    char soname[65];
+};
+
+/* Pages the kernel maps into a link set's ring-3 root one after the other from
+ * a fixed virtual address (the call stubs, the funcref table), each allocated
+ * on its own so the run grows in place: page i is phys[i]. */
+struct WarpLinkPages {
+    uint64_t* phys;
+    uint32_t count;
+    uint32_t cap;
 };
 
 /* One cross-instance call stub (arch_warp_r3_write_call_stub): the export
@@ -733,19 +753,33 @@ struct WarpLinkStub {
 
 /* A GOT.func entry's table slot: export `name` (function `index`) of member
  * `member`, in table slot `slot` (doc 41, "Table Layout"). One slot per
- * function, however many modules take its address. */
+ * function, however many modules or dl_sym lookups take its address. `owned`
+ * is the copy of the name a dl_sym lookup made, which the link set frees, or
+ * nullptr for a name in a member's name storage. */
 struct WarpLinkGot {
     uint32_t member;
     uint32_t index;
     const char* name;
     uint32_t slot;
+    char* owned;
 };
 
 /* A loaded link set, owned by its wasm_driver_t (link_set). members[0] is the
  * main module, whose instance is also the driver's wasm_module; the others are
  * the libraries in load order, member k in member window k. `ready` counts the
  * members whose instance is initialised, in load order, which is what
- * warp_link_set_pages may read. */
+ * warp_link_set_pages may read. `members` and `plan` have room for every
+ * member window (WARP_R3_MEMBER_MAX libraries), so dl_load appends without
+ * moving them; the link set changes only on its process's own thread, at spawn
+ * and in that process's dl_load and dl_sym host calls.
+ *
+ * The call stubs and the funcref table grow with dl_load and dl_sym: `stubs`
+ * and `got` have room for stub_cap and got_cap entries, `stub_pages` and
+ * `table_pages` are mapped from WARP_R3_STUBS_BASE and WARP_R3_TABLE_BASE.
+ * table_size is the table's entry count, the LinkSetTable::entryCount every
+ * call_indirect bounds its index by. `sigs` holds the link set's canonical
+ * signatures, sig_count of them (warp_link_canonical_sig). heap_base and
+ * heap_end are the values bound to GOT.mem.__heap_base and __heap_end. */
 struct WarpLinkSet {
     uint32_t count;
     WarpLinkMember* members;
@@ -754,14 +788,86 @@ struct WarpLinkSet {
     uint32_t ready;
     WarpLinkStub* stubs;
     uint32_t stub_count;
-    uint64_t stubs_phys;
-    uint64_t stubs_pages;
+    uint32_t stub_cap;
+    WarpLinkPages stub_pages;
     WarpLinkGot* got;
     uint32_t got_count;
+    uint32_t got_cap;
     uint32_t table_size;
-    uint64_t table_phys;
-    uint64_t table_pages;
+    WarpLinkPages table_pages;
+    dylink_str_t* sigs;
+    uint32_t sig_count;
+    uint32_t sig_cap;
+    uint32_t heap_base;
+    uint32_t heap_end;
 };
+
+/* Grows `pages` to `want` pages, each zeroed and mapped with `flags` at
+ * va_base + i * 4096 in `user_root`. Returns 0, or -1 with the pages it did
+ * map kept (internal helper; callers report WASMOS_ERR_DL_LAYOUT). */
+int warp_link_pages_grow(WarpLinkPages& pages, uint32_t want, uint64_t user_root, uint64_t va_base,
+                         uint32_t flags) {
+    if (want <= pages.count) {
+        return 0;
+    }
+    if (want > pages.cap) {
+        uint32_t cap = pages.cap ? pages.cap : 4u;
+        while (cap < want) {
+            cap *= 2u;
+        }
+        auto* phys = new uint64_t[cap]();
+        for (uint32_t i = 0; i < pages.count; ++i) {
+            phys[i] = pages.phys[i];
+        }
+        delete[] pages.phys;
+        pages.phys = phys;
+        pages.cap = cap;
+    }
+    while (pages.count < want) {
+        uint64_t p = pfa_alloc_pages_above(1u, WARP_JIT_PHYS_MIN);
+        if (p == 0u) {
+            return -1;
+        }
+        __builtin_memset(phys_to_virt(p), 0, 4096u);
+        if (paging_map_4k_in_root(
+                user_root, va_base + static_cast<uint64_t>(pages.count) * 4096u, p, flags) != 0) {
+            pfa_free_pages(p, 1u);
+            return -1;
+        }
+        pages.phys[pages.count++] = p;
+    }
+    return 0;
+}
+
+/* The kernel address of byte `offset` of the run; the page must exist. */
+uint8_t* warp_link_pages_at(const WarpLinkPages& pages, uint64_t offset) {
+    return static_cast<uint8_t*>(phys_to_virt(pages.phys[offset / 4096u])) + offset % 4096u;
+}
+
+void warp_link_pages_free(WarpLinkPages& pages) {
+    for (uint32_t i = 0; i < pages.count; ++i) {
+        pfa_free_pages(pages.phys[i], 1u);
+    }
+    delete[] pages.phys;
+    pages = {};
+}
+
+/* Room for `want` entries in the array `items` holding `count` of `cap`. */
+template <typename T>
+void warp_link_reserve(T*& items, uint32_t count, uint32_t& cap, uint32_t want) {
+    if (want <= cap) {
+        return;
+    }
+    uint32_t grown = cap ? cap * 2u : 8u;
+    grown = grown < want ? want : grown;
+    T* next = new T[grown]();
+    for (uint32_t i = 0; i < count; ++i) {
+        next[i] = items[i];
+    }
+    delete[] items;
+    items = next;
+    cap = grown;
+}
 
 /* The link set's memory size in pages: the largest of its instances' own sizes
  * (WasmModule::setSharedLinearMemory), so every instance is bounded by the one
@@ -855,13 +961,16 @@ void warp_link_log(const wasm_driver_manifest_t* manifest, uint32_t member, cons
 }
 
 /* Binds every import of member `index` (doc 41, "Symbol Resolution" and "The
- * Link-Set Profile"): the memory and the table by the link set's sizes, the
- * link-set globals and GOT entries by value, a function of another member
- * through a call stub, a host call through the ring-3 host-call table. An
- * unresolved weak function is left unlinked, so calling it traps. Returns 0 or
- * a WASMOS_ERR_DL_* code. */
-int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, const dylink_layout_out_t& layout,
-                       uint32_t memory_pages, uint32_t heap_base, uint32_t heap_end) {
+ * Link-Set Profile"): the memory and the table by the link set's sizes
+ * (`memory_pages`, `table_size`), the link-set globals and GOT entries by
+ * value, a function of another member through a call stub, a host call
+ * through the ring-3 host-call table. A GOT.func entry for a function no
+ * earlier entry names takes table slot *next_slot, which advances. An
+ * unresolved weak function is left unlinked, so calling it traps. The member
+ * is the last of ls->count; ls->stubs and ls->got have room for its function
+ * and GOT.func imports. Returns 0 or a WASMOS_ERR_DL_* code. */
+int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, uint32_t memory_pages, uint32_t table_size,
+                       uint32_t* next_slot) {
     WarpLinkMember& m = ls->members[index];
     vb::Span<vb::NativeSymbol const> host = warp_wasmos_symbols_ring3();
     dylink_iter_t it;
@@ -890,8 +999,14 @@ int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, const dylink_layout_out_
     __builtin_memset(&it, 0, sizeof(it));
     while (dylink_import_next(&m.module, &it, &imp)) {
         dylink_binding_t b;
-        int32_t rc = dylink_resolve(
-            ls->plan, ls->count, index, &imp, heap_base, heap_end, wasm_driver_import_known, &b);
+        int32_t rc = dylink_resolve(ls->plan,
+                                    ls->count,
+                                    index,
+                                    &imp,
+                                    ls->heap_base,
+                                    ls->heap_end,
+                                    wasm_driver_import_known,
+                                    &b);
         if (rc != 0) {
             return rc;
         }
@@ -920,7 +1035,7 @@ int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, const dylink_layout_out_
                 ++g;
             }
             if (g == ls->got_count) {
-                ls->got[g] = {b.member, b.index, name, layout.got_func_base + g};
+                ls->got[g] = {b.member, b.index, name, (*next_slot)++, nullptr};
                 ++ls->got_count;
             }
             b.value = static_cast<int32_t>(ls->got[g].slot);
@@ -932,7 +1047,7 @@ int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, const dylink_layout_out_
             break;
         case DYLINK_BIND_LINK_TABLE:
             new (&m.globals[m.global_count++])
-                vb::GlobalSymbol(vb::GlobalSymbol::fromUInt32(module, name, layout.table_size));
+                vb::GlobalSymbol(vb::GlobalSymbol::fromUInt32(module, name, table_size));
             break;
         case DYLINK_BIND_VALUE:
             new (&m.globals[m.global_count++])
@@ -999,13 +1114,17 @@ void warp_link_set_free(WarpLinkSet* ls) {
         ::operator delete(m.globals);
         delete[] m.functions;
         delete[] m.names;
+        delete[] m.sig_ids;
+        if (m.package_phys != 0u) {
+            pfa_free_pages(m.package_phys, m.package_pages);
+        }
     }
-    if (ls->stubs_phys != 0u) {
-        pfa_free_pages(ls->stubs_phys, ls->stubs_pages);
+    for (uint32_t g = 0; g < ls->got_count; ++g) {
+        delete[] ls->got[g].owned;
     }
-    if (ls->table_phys != 0u) {
-        pfa_free_pages(ls->table_phys, ls->table_pages);
-    }
+    warp_link_pages_free(ls->stub_pages);
+    warp_link_pages_free(ls->table_pages);
+    delete[] ls->sigs;
     delete[] ls->got;
     delete[] ls->stubs;
     delete[] ls->order;
@@ -1057,6 +1176,87 @@ uint32_t warp_link_aot_basedata(const uint8_t* bytes, uint32_t size) {
     return basedata;
 }
 
+/* Instantiates member `i` of the link set over a linear-memory window onto
+ * its one memory (doc 41, "WARP: One Instance per Module"): from its AOT
+ * binary `aot` (`aot_size` bytes, chosen with status `aot_status` for its own
+ * package's trust and this kernel's architecture and host-call table,
+ * wasmos_app_aot_select) when that binary serves this link set, else compiled
+ * here. The main module's block is the memory (warp_linmem_link_set_hint,
+ * member 0); a library's block is a member slot whose linear-memory pages are
+ * the main block's frames. The block move the hints arm happens at the
+ * instance's first growth -- inside initialisation for a module with data,
+ * which a library's member slot needs before its data is written -- and at
+ * the probe after it otherwise. `who` names the member in the log. Returns 0
+ * with m.mod set, or WASMOS_ERR_DL_INSTANTIATE (logged) with nothing of the
+ * instance left. Runs with the owner's runtime entered; a WARP exception is
+ * caught here. */
+int32_t warp_link_instantiate(WarpLinkSet* ls, uint32_t i, const uint8_t* aot, uint32_t aot_size,
+                              uint32_t aot_status, const char* who, uint32_t pid,
+                              uint32_t heap_size, void* warp_ctx) {
+    WarpLinkMember& m = ls->members[i];
+    const char* why = WASMOS_WARP_RUNTIME_LOAD_AOT ? warp_aot_skip_reason(aot_status) : nullptr;
+    if (why) {
+        klog_printf("[warp-driver] link set: %s, compiling %s at load\n", why, who);
+    }
+    uint32_t aot_basedata = 0;
+    if (aot && aot_size > 0u) {
+        aot_basedata = m.aot_unusable ? 0u : warp_link_aot_basedata(aot, aot_size);
+        klog_printf(aot_basedata ? "[warp-driver] link set: using AOT binary for %s\n"
+                                 : "[warp-driver] link set: %s compiled at load, its AOT "
+                                   "binary does not serve this link set\n",
+                    who);
+    }
+    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
+    ckpt->active = 1;
+    if (warp_setjmp(ckpt->jbuf)) {
+        ckpt->active = 0;
+        /* The WARP exception's cause is not kept across the checkpoint: an
+         * invalid module or exhausted memory. */
+        klog_printf("[warp-driver] link set %s: instantiation: %s\n",
+                    who,
+                    wasmos_strerror(static_cast<wasmos_error_code_t>(WASMOS_ERR_DL_INSTANTIATE)));
+        if (m.mod) {
+            ckpt->active = 1;
+            if (warp_setjmp(ckpt->jbuf) == 0) {
+                delete m.mod;
+            }
+            ckpt->active = 0;
+            m.mod = nullptr;
+        }
+        return WASMOS_ERR_DL_INSTANTIATE;
+    }
+    m.mod = new vb::WasmModule(UINT64_MAX, g_logger, false, warp_ctx, 10U);
+    m.mod->setLinkSetMember(true);
+    /* The link-set values (memory size, __memory_base, __table_base, GOT
+     * entries, shadow stack) are bound at instantiation, never compiled in, so
+     * the code is the same whether compiled here or ahead of time. */
+    vb::WasmModule::CompileResult res;
+    vb::Span<uint8_t const> code(aot, aot_size);
+    vb::Span<uint8_t const> debug;
+    uint32_t bd_len = aot_basedata;
+    if (bd_len == 0u) {
+        vb::Span<uint8_t const> bc(m.bytes, m.size);
+        res = m.mod->compile(bc,
+                             vb::Span<vb::NativeSymbol const>(m.functions, m.function_count),
+                             vb::Span<vb::GlobalSymbol const>(),
+                             false);
+        vb::BinaryModule binary;
+        binary.init(res.getModule().span());
+        bd_len = Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
+        code = res.getModule().span();
+        debug = res.getDebugSymbol().span();
+    }
+    m.mod->setSharedLinearMemory(warp_link_set_pages, ls);
+    m.mod->setLinkSetValues(vb::Span<vb::GlobalSymbol const>(m.globals, m.global_count));
+    warp_linmem_reserve_hint_for(pid, heap_size);
+    warp_linmem_link_set_hint(pid, bd_len, i == 0 ? 0 : 1);
+    m.mod->initFromCompiledBinary(
+        code, vb::Span<vb::NativeSymbol const>(m.functions, m.function_count), debug);
+    (void)m.mod->getLinearMemoryRegion(0xFFFFu, 1u);
+    ckpt->active = 0;
+    return 0;
+}
+
 /* Compiles and instantiates every member of a link set in load order, each over
  * a linear-memory window onto the link set's one memory (doc 41, "WARP: One
  * Instance per Module"): the main module's block is the memory
@@ -1076,8 +1276,8 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
     }
     auto* ls = new WarpLinkSet();
     ls->count = count;
-    ls->members = new WarpLinkMember[count]();
-    ls->plan = new dylink_member_t[count]();
+    ls->members = new WarpLinkMember[WARP_R3_MEMBER_MAX + 1u]();
+    ls->plan = new dylink_member_t[WARP_R3_MEMBER_MAX + 1u]();
     ls->order = new uint32_t[count]();
 
     uint32_t stubs = 0;
@@ -1199,16 +1399,14 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
     if (rc == 0 && (rc = dylink_plan_init_order(ls->plan, count, ls->order)) != 0) {
         warp_link_log(manifest, 0, "initialisation order", rc);
     }
-    ls->stubs = new WarpLinkStub[stubs + 1u]();
-    ls->got = new WarpLinkGot[in.got_func_slots + 1u]();
+    warp_link_reserve(ls->stubs, 0u, ls->stub_cap, stubs + 1u);
+    warp_link_reserve(ls->got, 0u, ls->got_cap, in.got_func_slots + 1u);
     ls->table_size = layout.table_size;
+    ls->heap_base = fixed_heap ? heap_base : layout.memory_end;
+    ls->heap_end = memory_pages * 65536u;
+    uint32_t next_slot = layout.got_func_base;
     for (uint32_t i = 0; i < count && rc == 0; ++i) {
-        rc = warp_link_bind(ls,
-                            i,
-                            layout,
-                            memory_pages,
-                            fixed_heap ? heap_base : layout.memory_end,
-                            memory_pages * 65536u);
+        rc = warp_link_bind(ls, i, memory_pages, layout.table_size, &next_slot);
         if (rc != 0) {
             warp_link_log(manifest, i, "imports", rc);
         }
@@ -1220,16 +1418,8 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
     }
 
     /* Instances, in load order: the main module's memory exists before any
-     * library's window is laid onto it. The block move each hint arms happens
-     * at the instance's first growth -- inside initialisation for a module with
-     * data, which a library's member slot needs before its data is written --
-     * and at the probe after it otherwise. */
-    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
+     * library's window is laid onto it. */
     for (uint32_t i = 0; i < count; ++i) {
-        WarpLinkMember& m = ls->members[i];
-        /* The member's AOT binary, chosen for its own package's trust and this
-         * kernel's architecture and host-call table (wasmos_app_aot_select),
-         * when it serves this link set; else the member is compiled here. */
         const uint8_t* aot = nullptr;
         uint32_t aot_size = 0;
         if (WASMOS_WARP_RUNTIME_LOAD_AOT) {
@@ -1238,37 +1428,10 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
         }
         uint32_t aot_status =
             i == 0 ? manifest->compiled_status : manifest->libraries[i - 1u].compiled_status;
-        const char* why = WASMOS_WARP_RUNTIME_LOAD_AOT ? warp_aot_skip_reason(aot_status) : nullptr;
-        if (why) {
-            char who[64];
-            warp_link_member_name(manifest, i, who, sizeof(who));
-            klog_printf("[warp-driver] link set: %s, compiling %s at load\n", why, who);
-        }
-        uint32_t aot_basedata = 0;
-        if (aot && aot_size > 0u) {
-            char who[64];
-            warp_link_member_name(manifest, i, who, sizeof(who));
-            aot_basedata = m.aot_unusable ? 0u : warp_link_aot_basedata(aot, aot_size);
-            klog_printf(aot_basedata ? "[warp-driver] link set: using AOT binary for %s\n"
-                                     : "[warp-driver] link set: %s compiled at load, its AOT "
-                                       "binary does not serve this link set\n",
-                        who);
-        }
-        ckpt->active = 1;
-        if (warp_setjmp(ckpt->jbuf)) {
-            ckpt->active = 0;
-            /* The WARP exception's cause is not kept across the checkpoint:
-             * an invalid module or exhausted memory. */
-            warp_link_log(manifest, i, "instantiation", WASMOS_ERR_DL_INSTANTIATE);
-            if (i == ls->ready && m.mod) {
-                /* Not yet counted as ready: freed here, the others with the set. */
-                ckpt->active = 1;
-                if (warp_setjmp(ckpt->jbuf) == 0) {
-                    delete m.mod;
-                }
-                ckpt->active = 0;
-                m.mod = nullptr;
-            }
+        char who[64];
+        warp_link_member_name(manifest, i, who, sizeof(who));
+        if (warp_link_instantiate(
+                ls, i, aot, aot_size, aot_status, who, pid, manifest->heap_size, warp_ctx) != 0) {
             if (ls->ready > 0) {
                 /* members[0] is the driver's to delete, which it has not got. */
                 vb::WasmModule* main = ls->members[0].mod;
@@ -1280,62 +1443,50 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
             *out_rc = WASMOS_ERR_DL_INSTANTIATE;
             return nullptr;
         }
-        m.mod = new vb::WasmModule(UINT64_MAX, g_logger, false, warp_ctx, 10U);
-        m.mod->setLinkSetMember(true);
-        /* The link-set values (memory size, __memory_base, __table_base,
-         * GOT entries, shadow stack) are bound at instantiation, never compiled
-         * in, so the code is the same whether compiled here or ahead of time. */
-        vb::WasmModule::CompileResult res;
-        vb::Span<uint8_t const> code(aot, aot_size);
-        vb::Span<uint8_t const> debug;
-        uint32_t bd_len = aot_basedata;
-        if (bd_len == 0u) {
-            vb::Span<uint8_t const> bc(m.bytes, m.size);
-            res = m.mod->compile(bc,
-                                 vb::Span<vb::NativeSymbol const>(m.functions, m.function_count),
-                                 vb::Span<vb::GlobalSymbol const>(),
-                                 false);
-            vb::BinaryModule binary;
-            binary.init(res.getModule().span());
-            bd_len = Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
-            code = res.getModule().span();
-            debug = res.getDebugSymbol().span();
-        }
-        m.mod->setSharedLinearMemory(warp_link_set_pages, ls);
-        m.mod->setLinkSetValues(vb::Span<vb::GlobalSymbol const>(m.globals, m.global_count));
-        warp_linmem_reserve_hint_for(pid, manifest->heap_size);
-        warp_linmem_link_set_hint(pid, bd_len, i == 0 ? 0 : 1);
-        m.mod->initFromCompiledBinary(
-            code, vb::Span<vb::NativeSymbol const>(m.functions, m.function_count), debug);
-        (void)m.mod->getLinearMemoryRegion(0xFFFFu, 1u);
-        ckpt->active = 0;
         ls->ready = i + 1u;
     }
     return ls;
 }
 
 /* The link set's id of function type `type_index` of `module`: the position
- * plus one of its encoding among `sigs`, which it is appended to when new, so
+ * plus one of its encoding among ls->sigs, which it is appended to when new, so
  * equal signatures have one id in every module (WARP's canonical signature
- * map). */
-uint32_t warp_link_canonical_sig(dylink_str_t* sigs, uint32_t* sig_count,
-                                 const dylink_module_t& module, uint32_t type_index) {
+ * map); 0 for a type that does not parse. The encodings point into the
+ * modules, which live as long as the link set. */
+uint32_t warp_link_canonical_sig(WarpLinkSet* ls, const dylink_module_t& module,
+                                 uint32_t type_index) {
     dylink_str_t type;
     if (!dylink_type_signature(&module, type_index, &type)) {
         return 0;
     }
-    for (uint32_t i = 0; i < *sig_count; ++i) {
-        if (sigs[i].len == type.len && __builtin_memcmp(sigs[i].bytes, type.bytes, type.len) == 0) {
+    for (uint32_t i = 0; i < ls->sig_count; ++i) {
+        if (ls->sigs[i].len == type.len &&
+            __builtin_memcmp(ls->sigs[i].bytes, type.bytes, type.len) == 0) {
             return i + 1u;
         }
     }
-    sigs[*sig_count] = type;
-    return ++*sig_count;
+    warp_link_reserve(ls->sigs, ls->sig_count, ls->sig_cap, ls->sig_count + 1u);
+    ls->sigs[ls->sig_count] = type;
+    return ++ls->sig_count;
 }
 
-void warp_link_table_put(uint8_t* entries, uint32_t slot, const WarpLinkMember& m,
+/* Sets member `i`'s canonical signature ids (WarpLinkMember::sig_ids). */
+void warp_link_member_sigs(WarpLinkSet* ls, uint32_t i) {
+    WarpLinkMember& m = ls->members[i];
+    m.sig_ids = new uint32_t[m.module.type_count + 1u]();
+    for (uint32_t t = 0; t < m.module.type_count; ++t) {
+        m.sig_ids[t] = warp_link_canonical_sig(ls, m.module, t);
+    }
+}
+
+/* Writes table entry `slot`: member `m`'s function at JIT body offset
+ * `body_offset` with canonical signature `sig`, naming the instance its code
+ * runs in by ring-3 addresses. The slot's page must exist. */
+void warp_link_table_put(WarpLinkSet* ls, uint32_t slot, const WarpLinkMember& m,
                          uint32_t body_offset, uint32_t sig) {
-    uint8_t* e = entries + static_cast<uint64_t>(slot) * WARP_R3_TABLE_ENTRY_BYTES;
+    uint8_t* e = warp_link_pages_at(ls->table_pages,
+                                    (WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE) +
+                                        static_cast<uint64_t>(slot) * WARP_R3_TABLE_ENTRY_BYTES);
     uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
     uint64_t code = m.at.jit_user_base + body_offset;
     uint64_t job = m.at.linmem_user_base - warp_mem_linmem_basedata_length(linmem);
@@ -1345,76 +1496,91 @@ void warp_link_table_put(uint8_t* entries, uint32_t slot, const WarpLinkMember& 
     __builtin_memcpy(e + LinkSetTable::sigId, &sig, 4);
 }
 
-/* Builds the link set's funcref table (doc 41, "Table Layout"; LinkSetTable)
- * in fresh pages mapped R-- at WARP_R3_TABLE_BASE in `user_root`: every
- * member's own elements at the slots its __table_base put them, each GOT.func
- * slot with its function, every entry naming the instance its code runs in by
- * ring-3 addresses. Binds each instance with a table to it, with its canonical
- * signature map. Every instance is mapped (m.at) and started.
- * Returns 0 or a WASMOS_ERR_DL_* code. */
-int32_t warp_link_table_build(WarpLinkSet* ls, uint64_t user_root) {
-    /* TODO: dlopen grows the table (doc 41, "Table Layout"); it is sized for
-     * the load-time link set and mapped once. */
+/* Whether table entry `slot` is filled. The slot's page must exist. */
+bool warp_link_table_taken(WarpLinkSet* ls, uint32_t slot) {
+    uint64_t code = 0;
+    __builtin_memcpy(
+        &code,
+        warp_link_pages_at(ls->table_pages,
+                           (WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE) +
+                               static_cast<uint64_t>(slot) * WARP_R3_TABLE_ENTRY_BYTES) +
+            LinkSetTable::code,
+        8);
+    return code != 0u;
+}
+
+/* Grows the table's pages to hold `entries` entries, mapped R-- from
+ * WARP_R3_TABLE_BASE in `user_root`. The entry count call_indirect reads is
+ * warp_link_table_publish's to raise. Returns 0 or WASMOS_ERR_DL_LAYOUT. */
+int32_t warp_link_table_reserve(WarpLinkSet* ls, uint32_t entries, uint64_t user_root) {
     uint64_t bytes = (WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE) +
-                     static_cast<uint64_t>(ls->table_size) * WARP_R3_TABLE_ENTRY_BYTES;
+                     static_cast<uint64_t>(entries) * WARP_R3_TABLE_ENTRY_BYTES;
     if (WARP_R3_TABLE_BASE + bytes > WARP_R3_TABLE_LIMIT) {
         return WASMOS_ERR_DL_LAYOUT;
     }
-    ls->table_pages = (bytes + 4095u) / 4096u;
-    ls->table_phys = pfa_alloc_pages_above(ls->table_pages, WARP_JIT_PHYS_MIN);
-    if (ls->table_phys == 0u) {
+    uint32_t pages = static_cast<uint32_t>((bytes + 4095u) / 4096u);
+    if (warp_link_pages_grow(ls->table_pages,
+                             pages,
+                             user_root,
+                             WARP_R3_TABLE_BASE,
+                             MEM_REGION_FLAG_READ | MEM_REGION_FLAG_USER) != 0) {
         return WASMOS_ERR_DL_LAYOUT;
     }
-    auto* base = static_cast<uint8_t*>(phys_to_virt(ls->table_phys));
-    __builtin_memset(base, 0, ls->table_pages * 4096u);
-    uint8_t* entries = base + (WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE);
-    __builtin_memcpy(entries + LinkSetTable::entryCount, &ls->table_size, 4);
+    return 0;
+}
 
-    uint32_t type_total = 0;
-    for (uint32_t i = 0; i < ls->count; ++i) {
-        type_total += ls->members[i].module.type_count;
+/* Raises the entry count call_indirect bounds its index by
+ * (LinkSetTable::entryCount) to ls->table_size, after the entries below it are
+ * written: a release store, so a call that reads the new count reads them. */
+void warp_link_table_publish(WarpLinkSet* ls) {
+    auto* count = reinterpret_cast<uint32_t*>(
+        warp_link_pages_at(ls->table_pages, WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE) +
+        LinkSetTable::entryCount);
+    __atomic_store_n(count, ls->table_size, __ATOMIC_RELEASE);
+}
+
+/* Puts member `i`'s own elements in the table at the slots its __table_base
+ * put them (a fixed-layout main module's at the slots it was linked with,
+ * below table_start; every other member's from its bound __table_base,
+ * WasmModule::getTableElementBase), and binds its instance, when it imports or
+ * defines a table, to the table and the link set's canonical signature map.
+ * The pages for its slots exist. Returns 0 or a WASMOS_ERR_DL_* code. */
+int32_t warp_link_table_member(WarpLinkSet* ls, uint32_t i) {
+    WarpLinkMember& m = ls->members[i];
+    uint32_t base = m.mod->getTableElementBase();
+    for (uint32_t element = 0; element < m.mod->getTableSize(); ++element) {
+        uint32_t body = 0;
+        uint32_t sig = 0;
+        if (!m.mod->getTableElement(element, body, sig)) {
+            continue;
+        }
+        uint32_t slot = base + element;
+        if (slot < element || slot >= ls->table_size || warp_link_table_taken(ls, slot) ||
+            sig >= m.module.type_count) {
+            return WASMOS_ERR_DL_LAYOUT;
+        }
+        warp_link_table_put(ls, slot, m, body, m.sig_ids[sig]);
     }
-    auto* sigs = new dylink_str_t[type_total + 1u];
-    uint32_t sig_count = 0;
-    auto** ids = new uint32_t*[ls->count]();
+    if (!m.module.imports_table && !m.module.defines_table) {
+        return 0;
+    }
     int32_t rc = 0;
-    for (uint32_t i = 0; i < ls->count; ++i) {
-        const dylink_module_t& module = ls->members[i].module;
-        ids[i] = new uint32_t[module.type_count + 1u];
-        for (uint32_t t = 0; t < module.type_count; ++t) {
-            ids[i][t] = warp_link_canonical_sig(sigs, &sig_count, module, t);
-        }
+    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
+    ckpt->active = 1;
+    if (warp_setjmp(ckpt->jbuf) == 0) {
+        m.mod->bindLinkSetTable(static_cast<uintptr_t>(WARP_R3_TABLE_ENTRIES),
+                                vb::Span<uint32_t const>(m.sig_ids, m.module.type_count));
+    } else {
+        rc = WASMOS_ERR_DL_INSTANTIATE;
     }
+    ckpt->active = 0;
+    return rc;
+}
 
-    /* A fixed-layout main module's own elements are at the slots it was
-     * linked with, below table_start; its call_indirect goes through this
-     * table like every member's (WasmModule::setLinkSetMember). Every other
-     * member's elements start at its bound __table_base
-     * (WasmModule::getTableElementBase). */
-    for (uint32_t i = 0; i < ls->count && rc == 0; ++i) {
-        WarpLinkMember& m = ls->members[i];
-        uint32_t base = m.mod->getTableElementBase();
-        for (uint32_t element = 0; element < m.mod->getTableSize(); ++element) {
-            uint32_t body = 0;
-            uint32_t sig = 0;
-            if (!m.mod->getTableElement(element, body, sig)) {
-                continue;
-            }
-            uint32_t slot = base + element;
-            uint64_t taken = 0;
-            if (slot < ls->table_size) {
-                __builtin_memcpy(
-                    &taken, entries + static_cast<uint64_t>(slot) * WARP_R3_TABLE_ENTRY_BYTES, 8);
-            }
-            if (slot < element || slot >= ls->table_size || taken != 0u ||
-                sig >= m.module.type_count) {
-                rc = WASMOS_ERR_DL_LAYOUT;
-                break;
-            }
-            warp_link_table_put(entries, slot, m, body, ids[i][sig]);
-        }
-    }
-    for (uint32_t g = 0; g < ls->got_count && rc == 0; ++g) {
+/* Fills GOT.func entries [from, ls->got_count): each slot with its function.
+ * The pages for the slots exist. Returns 0 or WASMOS_ERR_DL_UNRESOLVED. */
+int32_t warp_link_table_got(WarpLinkSet* ls, uint32_t from) {
+    for (uint32_t g = from; g < ls->got_count; ++g) {
         const WarpLinkGot& got = ls->got[g];
         WarpLinkMember& m = ls->members[got.member];
         uint32_t type_index = 0;
@@ -1426,71 +1592,111 @@ int32_t warp_link_table_build(WarpLinkSet* ls, uint64_t user_root) {
         }
         ckpt->active = 0;
         if (got.slot >= ls->table_size || body == UINT32_MAX ||
-            !dylink_func_type_index(&m.module, got.index, &type_index)) {
-            rc = WASMOS_ERR_DL_UNRESOLVED;
-            break;
+            !dylink_func_type_index(&m.module, got.index, &type_index) ||
+            type_index >= m.module.type_count) {
+            return WASMOS_ERR_DL_UNRESOLVED;
         }
-        warp_link_table_put(entries, got.slot, m, body, ids[got.member][type_index]);
+        warp_link_table_put(ls, got.slot, m, body, m.sig_ids[type_index]);
+    }
+    return 0;
+}
+
+/* Builds the link set's funcref table (doc 41, "Table Layout"; LinkSetTable)
+ * in pages mapped R-- from WARP_R3_TABLE_BASE in `user_root`: every member's
+ * own elements, each GOT.func slot with its function, every entry naming the
+ * instance its code runs in by ring-3 addresses; binds each instance with a
+ * table to it. Every instance is mapped (m.at) and started.
+ * Returns 0 or a WASMOS_ERR_DL_* code. */
+int32_t warp_link_table_build(WarpLinkSet* ls, uint64_t user_root) {
+    int32_t rc = warp_link_table_reserve(ls, ls->table_size, user_root);
+    for (uint32_t i = 0; i < ls->count; ++i) {
+        warp_link_member_sigs(ls, i);
     }
     for (uint32_t i = 0; i < ls->count && rc == 0; ++i) {
-        WarpLinkMember& m = ls->members[i];
-        if (!m.module.imports_table && !m.module.defines_table) {
-            continue;
-        }
-        warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
-        ckpt->active = 1;
-        if (warp_setjmp(ckpt->jbuf) == 0) {
-            m.mod->bindLinkSetTable(static_cast<uintptr_t>(WARP_R3_TABLE_ENTRIES),
-                                    vb::Span<uint32_t const>(ids[i], m.module.type_count));
-        } else {
-            rc = WASMOS_ERR_DL_INSTANTIATE;
-        }
-        ckpt->active = 0;
+        rc = warp_link_table_member(ls, i);
     }
-    for (uint32_t i = 0; i < ls->count; ++i) {
-        delete[] ids[i];
+    if (rc == 0) {
+        rc = warp_link_table_got(ls, 0u);
     }
-    delete[] ids;
-    delete[] sigs;
-    for (uint64_t p = 0; p < ls->table_pages && rc == 0; ++p) {
-        if (paging_map_4k_in_root(user_root,
-                                  WARP_R3_TABLE_BASE + p * 4096u,
-                                  ls->table_phys + p * 4096u,
-                                  MEM_REGION_FLAG_READ | MEM_REGION_FLAG_USER) != 0) {
-            rc = WASMOS_ERR_DL_LAYOUT;
-        }
+    if (rc == 0) {
+        warp_link_table_publish(ls);
     }
     return rc;
 }
 
-/* Binds every member's memory.size and memory.grow to one size, the main
+/* Binds member `i`'s memory.size and memory.grow to one size, the main
  * module's own (Basedata::FromEnd::linMemWasmSize below its ring-3 linMem),
  * which the kernel's overlay mapper and warp_link_set_pages read as well, with
  * the main module's maximum as the link set's (doc 41, "WARP: One Instance per
- * Module"). Runs after the start functions, which run in ring 0 where the
- * ring-3 address is not mapped, and grow no memory. Returns 0 or a packed
- * error. */
-int32_t warp_link_memory_bind(WarpLinkSet* ls) {
+ * Module"). Runs after the member's start function, which runs in ring 0
+ * where the ring-3 address may not be mapped, and grows no memory. Returns 0
+ * or a packed error. */
+int32_t warp_link_memory_bind_member(WarpLinkSet* ls, uint32_t i) {
     const dylink_module_t& main = ls->members[0].module;
+    WarpLinkMember& m = ls->members[i];
+    if (!m.module.imports_memory && !m.module.defines_memory) {
+        return 0;
+    }
     uint64_t cell = ls->members[0].at.linmem_user_base -
                     static_cast<uint64_t>(Basedata::FromEnd::linMemWasmSize);
     uint32_t max_pages = main.memory_has_max ? main.memory_max_pages : 65536u;
     int32_t rc = 0;
+    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
+    ckpt->active = 1;
+    if (warp_setjmp(ckpt->jbuf) == 0) {
+        m.mod->bindLinkSetMemory(static_cast<uintptr_t>(cell), max_pages);
+    } else {
+        rc = WASMOS_ERR_DL_INSTANTIATE;
+    }
+    ckpt->active = 0;
+    return rc;
+}
+
+/* warp_link_memory_bind_member for every member of the link set. */
+int32_t warp_link_memory_bind(WarpLinkSet* ls) {
+    int32_t rc = 0;
     for (uint32_t i = 0; i < ls->count && rc == 0; ++i) {
-        WarpLinkMember& m = ls->members[i];
-        if (!m.module.imports_memory && !m.module.defines_memory) {
-            continue;
-        }
-        warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
-        ckpt->active = 1;
-        if (warp_setjmp(ckpt->jbuf) == 0) {
-            m.mod->bindLinkSetMemory(static_cast<uintptr_t>(cell), max_pages);
-        } else {
-            rc = WASMOS_ERR_DL_INSTANTIATE;
-        }
-        ckpt->active = 0;
+        rc = warp_link_memory_bind_member(ls, i);
     }
     return rc;
+}
+
+/* Writes call stubs [from, ls->stub_count) (arch_warp_r3_write_call_stub): stub
+ * s, at WARP_R3_STUBS_BASE + s * WARP_R3_CALL_STUB_BYTES, calls its target
+ * member's export through that instance's ring-3 wrapper. Grows the stub pages,
+ * mapped R-X from WARP_R3_STUBS_BASE in `user_root`, to hold them. Every target
+ * is mapped (m.at) and started, which resolving an export needs. Returns 0,
+ * WASMOS_ERR_DL_LAYOUT, or WASMOS_ERR_DL_UNRESOLVED. */
+int32_t warp_link_stubs_write(WarpLinkSet* ls, uint32_t from, uint64_t user_root) {
+    uint64_t bytes = static_cast<uint64_t>(ls->stub_count) * WARP_R3_CALL_STUB_BYTES;
+    if (bytes == 0u) {
+        return 0;
+    }
+    if (warp_link_pages_grow(ls->stub_pages,
+                             static_cast<uint32_t>((bytes + 4095u) / 4096u),
+                             user_root,
+                             WARP_R3_STUBS_BASE,
+                             MEM_REGION_FLAG_READ | MEM_REGION_FLAG_EXEC | MEM_REGION_FLAG_USER) !=
+        0) {
+        return WASMOS_ERR_DL_LAYOUT;
+    }
+    for (uint32_t s = from; s < ls->stub_count; ++s) {
+        WarpLinkMember& target = ls->members[ls->stubs[s].target];
+        uint64_t wrapper =
+            warp_r3_resolve_export(target.mod, ls->stubs[s].name, target.at.jit_user_base);
+        if (wrapper == 0) {
+            return WASMOS_ERR_DL_UNRESOLVED;
+        }
+        uint8_t* code =
+            warp_link_pages_at(ls->stub_pages, static_cast<uint64_t>(s) * WARP_R3_CALL_STUB_BYTES);
+        arch_warp_r3_write_call_stub(code,
+                                     wrapper,
+                                     target.at.linmem_user_base,
+                                     WARP_R3_STACK_BASE + WARP_R3_FRAME_TRAP_CODE,
+                                     WARP_R3_RET_TRAMPOLINE);
+        paging_sync_instruction_cache(code, WARP_R3_CALL_STUB_BYTES);
+    }
+    return 0;
 }
 
 /* Publishes a loaded link set in the ring-3 root `user_root` and initialises
@@ -1550,41 +1756,10 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
         }
     }
 
-    ls->stubs_pages =
-        (static_cast<uint64_t>(ls->stub_count) * WARP_R3_CALL_STUB_BYTES + 4095u) / 4096u;
-    if (ls->stubs_pages != 0u) {
-        ls->stubs_phys = pfa_alloc_pages_above(ls->stubs_pages, WARP_JIT_PHYS_MIN);
-        if (ls->stubs_phys == 0u) {
-            warp_link_log(manifest, 0, "call stubs", WASMOS_ERR_DL_LAYOUT);
-            return WASMOS_ERR_DL_LAYOUT;
-        }
-        auto* code = static_cast<uint8_t*>(phys_to_virt(ls->stubs_phys));
-        __builtin_memset(code, 0, ls->stubs_pages * 4096u);
-        for (uint32_t s = 0; s < ls->stub_count; ++s) {
-            WarpLinkMember& target = ls->members[ls->stubs[s].target];
-            uint64_t wrapper =
-                warp_r3_resolve_export(target.mod, ls->stubs[s].name, target.at.jit_user_base);
-            if (wrapper == 0) {
-                warp_link_log(manifest, ls->stubs[s].target, "export", WASMOS_ERR_DL_UNRESOLVED);
-                return WASMOS_ERR_DL_UNRESOLVED;
-            }
-            arch_warp_r3_write_call_stub(code + static_cast<uint64_t>(s) * WARP_R3_CALL_STUB_BYTES,
-                                         wrapper,
-                                         target.at.linmem_user_base,
-                                         WARP_R3_STACK_BASE + WARP_R3_FRAME_TRAP_CODE,
-                                         WARP_R3_RET_TRAMPOLINE);
-        }
-        paging_sync_instruction_cache(code, ls->stubs_pages * 4096u);
-        for (uint64_t p = 0; p < ls->stubs_pages; ++p) {
-            if (paging_map_4k_in_root(user_root,
-                                      WARP_R3_STUBS_BASE + p * 4096u,
-                                      ls->stubs_phys + p * 4096u,
-                                      MEM_REGION_FLAG_READ | MEM_REGION_FLAG_EXEC |
-                                          MEM_REGION_FLAG_USER) != 0) {
-                warp_link_log(manifest, 0, "call stubs", WASMOS_ERR_DL_LAYOUT);
-                return WASMOS_ERR_DL_LAYOUT;
-            }
-        }
+    int32_t stubs_rc = warp_link_stubs_write(ls, 0u, user_root);
+    if (stubs_rc != 0) {
+        warp_link_log(manifest, 0, "call stubs", stubs_rc);
+        return stubs_rc;
     }
 
     int32_t table_rc = warp_link_table_build(ls, user_root);
@@ -1695,10 +1870,411 @@ static int wasm_driver_start_link_set(wasm_driver_t* driver, const wasm_driver_m
     driver->wasm_module = mod;
     driver->started = 1;
     driver->active = 1;
+    warp_bind_driver(driver->owner_pid, driver);
     warp_runtime_leave(prev);
     return 0;
 }
 #endif
+
+#ifdef WASMOS_WASM_RUNTIME_WARP
+// ---------------------------------------------------------------------------
+// dlopen: a library loaded into a running link set (doc 41, "dlopen")
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/* A module with nothing in it: what a library whose dl_load failed after its
+ * instance existed leaves in the plan, so no later resolution or lookup binds
+ * to it. Its instance stays the link set's until teardown. */
+const dylink_module_t k_no_module = {};
+
+/* The table slot of member `member`'s function `index`, export `name` (`len`
+ * bytes): the slot an earlier GOT.func entry or lookup gave it, else a new one
+ * appended to the table, written and published. Returns 0 with *out_slot set,
+ * WASMOS_ERR_DL_LAYOUT when the table cannot grow, or
+ * WASMOS_ERR_DL_UNRESOLVED. */
+int32_t warp_link_func_slot(WarpLinkSet* ls, uint32_t member, uint32_t index, const uint8_t* name,
+                            uint32_t len, uint64_t user_root, uint32_t* out_slot) {
+    for (uint32_t g = 0; g < ls->got_count; ++g) {
+        if (ls->got[g].member == member && ls->got[g].index == index) {
+            *out_slot = ls->got[g].slot;
+            return 0;
+        }
+    }
+    if (ls->table_size == UINT32_MAX ||
+        warp_link_table_reserve(ls, ls->table_size + 1u, user_root) != 0) {
+        return WASMOS_ERR_DL_LAYOUT;
+    }
+    char* owned = new char[len + 1u];
+    __builtin_memcpy(owned, name, len);
+    owned[len] = '\0';
+    warp_link_reserve(ls->got, ls->got_count, ls->got_cap, ls->got_count + 1u);
+    uint32_t g = ls->got_count;
+    ls->got[g] = {member, index, owned, ls->table_size, owned};
+    ++ls->got_count;
+    ++ls->table_size;
+    int32_t rc = warp_link_table_got(ls, g);
+    if (rc != 0) {
+        /* The entry and its slot, never written, are taken back: no later
+         * lookup answers the unfilled slot. */
+        delete[] ls->got[g].owned;
+        --ls->got_count;
+        --ls->table_size;
+        return rc;
+    }
+    warp_link_table_publish(ls);
+    *out_slot = ls->got[g].slot;
+    return 0;
+}
+
+/* The slot of member `k`'s own export `fn`, 0 when it exports none. */
+int32_t warp_link_own_export_slot(WarpLinkSet* ls, uint32_t k, const char* fn, uint64_t user_root,
+                                  uint32_t* out_slot) {
+    dylink_export_t exp;
+    dylink_str_t want = {reinterpret_cast<const uint8_t*>(fn),
+                         static_cast<uint32_t>(__builtin_strlen(fn))};
+    *out_slot = 0;
+    if (!dylink_find_export(&ls->members[k].module, want, DYLINK_KIND_FUNC, &exp)) {
+        return 0;
+    }
+    return warp_link_func_slot(ls, k, exp.index, want.bytes, want.len, user_root, out_slot);
+}
+
+/* Frees what binding member `k` allocated and clears it and its plan entry,
+ * for a dl_load that fails before the member's instance exists. */
+void warp_link_drop_member(WarpLinkSet* ls, uint32_t k) {
+    WarpLinkMember& m = ls->members[k];
+    ::operator delete(m.globals);
+    delete[] m.functions;
+    delete[] m.names;
+    delete[] m.sig_ids;
+    m = WarpLinkMember();
+    ls->plan[k] = dylink_member_t();
+}
+
+/* Takes back what a dl_load that failed after member `k`'s instance existed
+ * gave it: table entries [table_from, ...) are cleared to the null entry over
+ * every reserved page and the table shrinks to `table_from`; GOT.func entries
+ * from `got_from` and call stubs from `stub_from` are dropped. Nothing calls
+ * into the instance afterwards -- its elements are gone and its plan entry is
+ * k_no_module -- so a later dl_load reuses the slots, entries and stubs; the
+ * instance and its package pages stay the link set's until teardown. */
+void warp_link_retire_member(WarpLinkSet* ls, uint32_t k, uint32_t table_from, uint32_t got_from,
+                             uint32_t stub_from) {
+    const uint64_t header = WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE;
+    const uint64_t bytes = static_cast<uint64_t>(ls->table_pages.count) * 4096u;
+    for (uint64_t at = header + static_cast<uint64_t>(table_from) * WARP_R3_TABLE_ENTRY_BYTES;
+         at + WARP_R3_TABLE_ENTRY_BYTES <= bytes;
+         at += WARP_R3_TABLE_ENTRY_BYTES) {
+        __builtin_memset(warp_link_pages_at(ls->table_pages, at), 0, WARP_R3_TABLE_ENTRY_BYTES);
+    }
+    for (uint32_t g = got_from; g < ls->got_count; ++g) {
+        delete[] ls->got[g].owned;
+    }
+    ls->got_count = got_from;
+    ls->stub_count = stub_from;
+    ls->table_size = table_from;
+    if (ls->table_pages.count != 0u) {
+        warp_link_table_publish(ls);
+    }
+    ls->plan[k].module = &k_no_module;
+}
+
+/* Whether member `k`'s module imports the shadow-stack pointer. */
+bool warp_link_imports_stack(const dylink_module_t& module) {
+    dylink_iter_t it;
+    dylink_import_t imp;
+    __builtin_memset(&it, 0, sizeof(it));
+    while (dylink_import_next(&module, &it, &imp)) {
+        if (imp.kind == DYLINK_KIND_GLOBAL && dylink_str_eq(imp.name, "__stack_pointer")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Links library package `package` (`size` bytes) into the link set as member
+ * k = ls->count, following the steps warp_link_set_load and
+ * warp_link_set_start take for one library: admission and the profile, then
+ * NEEDED and the data block (answered to the caller when missing), binding,
+ * instantiation, the start function, the ring-3 windows, the call stubs, the
+ * table. Runs on the process's thread in its dl_load host call, with its
+ * runtime entered and its root loaded. */
+int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t package_phys,
+                          uint64_t package_pages, uint32_t size, hostcall_dl_load_t* req,
+                          bool* out_kept) {
+    const uint8_t* package = static_cast<const uint8_t*>(phys_to_virt(package_phys));
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(package, size, &desc) != 0) {
+        return WASMOS_ERR_DL_BAD_FORMAT;
+    }
+    if ((desc.flags & WASMOS_APP_FLAG_LIBRARY) == 0u) {
+        return WASMOS_ERR_DL_NOT_LIBRARY;
+    }
+    uint32_t trust = WASMOS_APP_TRUST_INVALID;
+    if (wasmos_app_admit(&desc, &trust) != 0) {
+        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
+    }
+    dylink_module_t module;
+    int32_t rc = dylink_module_parse(desc.wasm_bytes, desc.wasm_size, &module);
+    if (rc != 0) {
+        return rc;
+    }
+    /* The libraries it needs are loaded first, by the caller. */
+    dylink_iter_t it;
+    dylink_str_t name;
+    __builtin_memset(&it, 0, sizeof(it));
+    while (dylink_needed_next(&module, &it, &name)) {
+        if (dylink_find_member(ls->plan, ls->count, name) >= 0) {
+            continue;
+        }
+        if (name.len == 0u || name.len > sizeof(req->needed)) {
+            return WASMOS_ERR_DL_NOT_FOUND;
+        }
+        __builtin_memcpy(req->needed, name.bytes, name.len);
+        req->needed_len = name.len;
+        req->status = HOSTCALL_DL_NEED_LIBRARY;
+        return 0;
+    }
+    if (ls->count > WARP_R3_MEMBER_MAX) {
+        return WASMOS_ERR_DL_LAYOUT;
+    }
+
+    const uint32_t k = ls->count;
+    WarpLinkMember& m = ls->members[k];
+    m.bytes = desc.wasm_bytes;
+    m.size = desc.wasm_size;
+    m.module = module;
+    __builtin_memcpy(m.soname, req->soname, req->soname_len);
+    m.soname[req->soname_len] = '\0';
+    dylink_member_t& plan = ls->plan[k];
+    plan.module = &m.module;
+    plan.stack_size = warp_link_imports_stack(m.module) ? kLibraryStackBytes : 0u;
+    /* The library's own role; the members already loaded passed theirs. */
+    dylink_member_t pair[2] = {ls->plan[0], plan};
+    rc = dylink_check_roles(pair, 2u);
+    uint32_t need = 0;
+    uint32_t align = 0;
+    if (rc == 0) {
+        rc = dylink_block_need(&plan, &need, &align);
+    }
+    if (rc != 0) {
+        warp_link_drop_member(ls, k);
+        return rc;
+    }
+    if (req->memory_base == 0u || req->memory_size < need) {
+        req->memory_size = need;
+        req->memory_align = align;
+        req->status = HOSTCALL_DL_NEED_MEMORY;
+        warp_link_drop_member(ls, k);
+        return 0;
+    }
+    uint64_t memory_bytes = static_cast<uint64_t>(warp_link_set_pages(ls)) * 65536u;
+    uint32_t table_end = 0;
+    rc = static_cast<uint64_t>(req->memory_base) + need > memory_bytes
+             ? WASMOS_ERR_DL_BAD_REQUEST
+             : dylink_plan_append(
+                   &plan, req->memory_base, req->memory_size, ls->table_size, &table_end);
+    if (rc != 0) {
+        warp_link_drop_member(ls, k);
+        return rc;
+    }
+
+    /* Binding: its imports resolve over every member, itself included. */
+    uint32_t functions = 0;
+    __builtin_memset(&it, 0, sizeof(it));
+    dylink_import_t imp;
+    while (dylink_import_next(&m.module, &it, &imp)) {
+        functions += imp.kind == DYLINK_KIND_FUNC ? 1u : 0u;
+    }
+    uint32_t got_imports = dylink_count_got_func(&plan, 1u);
+    const uint32_t stub_from = ls->stub_count;
+    const uint32_t got_from = ls->got_count;
+    const uint32_t table_from = ls->table_size;
+    warp_link_reserve(ls->stubs, ls->stub_count, ls->stub_cap, ls->stub_count + functions + 1u);
+    warp_link_reserve(ls->got, ls->got_count, ls->got_cap, ls->got_count + got_imports + 1u);
+    uint32_t next_slot = table_end;
+    ls->count = k + 1u;
+    rc = warp_link_bind(ls, k, warp_link_set_pages(ls), table_end + got_imports, &next_slot);
+    if (rc == 0) {
+        const uint8_t* aot = nullptr;
+        uint32_t aot_size = 0;
+        uint32_t aot_status =
+            wasmos_app_aot_select(&desc, trust, ARCH_ELF_MACHINE, &aot, &aot_size);
+        if (!WASMOS_WARP_RUNTIME_LOAD_AOT) {
+            aot = nullptr;
+            aot_size = 0;
+        }
+        rc = warp_link_instantiate(ls,
+                                   k,
+                                   aot,
+                                   aot_size,
+                                   aot_status,
+                                   m.soname,
+                                   driver->owner_pid,
+                                   driver->manifest.heap_size,
+                                   warp_context_for_pid(driver->owner_pid));
+    }
+    if (rc != 0) {
+        ls->count = k;
+        ls->stub_count = stub_from;
+        ls->got_count = got_from;
+        warp_link_drop_member(ls, k);
+        return rc;
+    }
+    ls->ready = k + 1u;
+    /* The instance, the module view and the canonical signatures it adds
+     * point into the package: the pages are the member's from here. */
+    m.package_phys = package_phys;
+    m.package_pages = package_pages;
+    *out_kept = true;
+
+    /* From here a failure retires the member (warp_link_retire_member). */
+    const uint64_t user_root = driver->r3_user_root;
+    m.at.jit_user_base = WARP_R3_MEMBER_JIT_BASE(k);
+    m.at.proxy_user_va =
+        WARP_R3_STACK_BASE + WARP_R3_FRAME_MEMBER_PROXIES + 8ull * static_cast<uint64_t>(k - 1u);
+    m.at.stack_fence_offset = WARP_R3_LINK_SET_FENCE;
+    vb::Span<uint8_t const> jit = m.mod->getCompiledBinary();
+    rc = warp_mem_ring3_map_jit_at(user_root, jit.data(), jit.size(), m.at.jit_user_base) != 0
+             ? WASMOS_ERR_DL_LAYOUT
+             : 0;
+    if (rc == 0 && warp_driver_start_module(m.mod, user_root) != 0) {
+        rc = WASMOS_ERR_DL_INSTANTIATE;
+    }
+    if (rc == 0) {
+        uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
+        uint64_t window = WARP_R3_MEMBER_LINMEM_BASE(k);
+        m.at.linmem_user_base = window + (reinterpret_cast<uint64_t>(linmem) & 0xFFFULL);
+        rc =
+            warp_mem_ring3_map_linmem_at(user_root, linmem, window) != 0 ? WASMOS_ERR_DL_LAYOUT : 0;
+    }
+    if (rc == 0) {
+        rc = warp_link_stubs_write(ls, stub_from, user_root);
+    }
+    if (rc == 0) {
+        ls->table_size = next_slot;
+        rc = warp_link_table_reserve(ls, ls->table_size, user_root);
+    }
+    if (rc == 0) {
+        warp_link_member_sigs(ls, k);
+        rc = warp_link_table_member(ls, k);
+    }
+    if (rc == 0) {
+        rc = warp_link_table_got(ls, got_from);
+    }
+    if (rc == 0) {
+        rc = warp_link_memory_bind_member(ls, k);
+    }
+    if (rc == 0) {
+        vb::Span<uint8_t const> compiled = m.mod->getCompiledBinary();
+        uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
+        warp_r3_patch_basedata(linmem,
+                               warp_mem_linmem_basedata_length(linmem),
+                               driver->r3_stack_phys,
+                               m.at,
+                               reinterpret_cast<uint64_t>(compiled.data()),
+                               static_cast<uint64_t>(compiled.size()),
+                               reinterpret_cast<uint64_t>(m.mod->getContext()),
+                               reinterpret_cast<uint64_t>(&m.mod->runtime_));
+        warp_link_table_publish(ls);
+        rc = warp_link_own_export_slot(ls, k, "__wasm_apply_data_relocs", user_root, &req->relocs);
+    }
+    if (rc == 0) {
+        rc = warp_link_own_export_slot(ls, k, "__wasm_call_ctors", user_root, &req->ctors);
+    }
+    if (rc != 0) {
+        warp_link_retire_member(ls, k, table_from, got_from, stub_from);
+        return rc;
+    }
+    plan.soname.bytes = reinterpret_cast<const uint8_t*>(m.soname);
+    plan.soname.len = req->soname_len;
+    req->status = HOSTCALL_DL_LOADED;
+    req->handle = k + 1u;
+    return 0;
+}
+
+} // namespace
+
+extern "C" int32_t wasm_driver_dl_lookup(wasm_driver_t* driver, const hostcall_dl_load_t* req,
+                                         uint32_t* out_handle) {
+    auto* ls = driver ? static_cast<WarpLinkSet*>(driver->link_set) : nullptr;
+    if (!ls) {
+        return WASMOS_ERR_DL_NOT_LINK_SET;
+    }
+    if (req->version != HOSTCALL_DL_LOAD_VERSION || req->soname_len == 0u ||
+        req->soname_len > sizeof(req->soname)) {
+        return WASMOS_ERR_DL_BAD_REQUEST;
+    }
+    for (uint32_t i = 0; i < req->soname_len; ++i) {
+        if (req->soname[i] == '/' || req->soname[i] == '\0') {
+            return WASMOS_ERR_DL_BAD_REQUEST;
+        }
+    }
+    dylink_str_t name = {reinterpret_cast<const uint8_t*>(req->soname), req->soname_len};
+    int32_t found = dylink_find_member(ls->plan, ls->count, name);
+    *out_handle = found > 0 ? static_cast<uint32_t>(found) + 1u : 0u;
+    return 0;
+}
+
+extern "C" int32_t wasm_driver_dl_load(wasm_driver_t* driver, uint64_t package_phys,
+                                       uint64_t package_pages, uint32_t size,
+                                       hostcall_dl_load_t* req) {
+    auto* ls = driver ? static_cast<WarpLinkSet*>(driver->link_set) : nullptr;
+    if (!ls) {
+        pfa_free_pages(package_phys, package_pages);
+        return WASMOS_ERR_DL_NOT_LINK_SET;
+    }
+    bool kept = false;
+    uint32_t prev = warp_runtime_enter(driver->owner_pid);
+    int32_t rc = warp_link_dl_load(driver, ls, package_phys, package_pages, size, req, &kept);
+    warp_runtime_leave(prev);
+    if (!kept) {
+        pfa_free_pages(package_phys, package_pages);
+    }
+    if (rc != 0) {
+        /* klog_printf has no precision: the soname is not NUL-terminated. */
+        char who[sizeof(req->soname) + 1u];
+        __builtin_memcpy(who, req->soname, req->soname_len);
+        who[req->soname_len] = '\0';
+        klog_printf("[warp-driver] dl_load %s: %s\n",
+                    who,
+                    wasmos_strerror(static_cast<wasmos_error_code_t>(rc)));
+        return rc;
+    }
+    return 0;
+}
+
+extern "C" int32_t wasm_driver_dl_sym(wasm_driver_t* driver, uint32_t handle, const uint8_t* name,
+                                      uint32_t len, uint32_t* out_value) {
+    auto* ls = driver ? static_cast<WarpLinkSet*>(driver->link_set) : nullptr;
+    if (!ls) {
+        return WASMOS_ERR_DL_NOT_LINK_SET;
+    }
+    if (handle == 0u || handle > ls->count ||
+        (handle > HOSTCALL_DL_MAIN && ls->plan[handle - 1u].soname.len == 0u)) {
+        return WASMOS_ERR_DL_BAD_HANDLE;
+    }
+    auto* scope = new uint32_t[ls->count];
+    uint32_t n = dylink_scope(ls->plan, ls->count, handle - 1u, scope);
+    dylink_symbol_t sym;
+    dylink_str_t want = {name, len};
+    int found = dylink_find_symbol(ls->plan, scope, n, want, &sym);
+    delete[] scope;
+    if (!found) {
+        return WASMOS_ERR_DL_UNRESOLVED;
+    }
+    if (!sym.is_func) {
+        *out_value = sym.address;
+        return 0;
+    }
+    uint32_t prev = warp_runtime_enter(driver->owner_pid);
+    int32_t rc =
+        warp_link_func_slot(ls, sym.member, sym.index, name, len, driver->r3_user_root, out_value);
+    warp_runtime_leave(prev);
+    return rc;
+}
+#endif /* WASMOS_WASM_RUNTIME_WARP */
 
 // ---------------------------------------------------------------------------
 // Public C API
@@ -1924,6 +2500,7 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     warp_phys_map_release_pid(driver->owner_pid);
 #ifdef WASMOS_WASM_RUNTIME_WARP
     /* The libraries before the main module: their windows map its frames. */
+    warp_bind_driver(driver->owner_pid, nullptr);
     warp_link_set_free(static_cast<WarpLinkSet*>(driver->link_set));
     driver->link_set = nullptr;
 #endif

@@ -1,0 +1,7 @@
+version = 1
+
+[package]
+name = "libdlc"
+kind = "library"
+native = false
+aot = true

@@ -10,6 +10,7 @@
 #define WASMOS_WARP_LINK_H
 
 #include "boot.h"
+#include "wasm_driver.h"
 
 #ifdef __cplusplus
 #include "src/WasmModule/WasmModule.hpp"
@@ -34,6 +35,12 @@ vb::Span<vb::NativeSymbol const> warp_wasmos_symbols_ring3(void);
  * entry.  A pid of 0, or an allocation failure in the context table, is a silent
  * no-op — the module is then left with no context and host calls resolve nothing. */
 void warp_bind_module(vb::WasmModule* module, uint32_t pid);
+
+/* Binds `driver`, the started driver of a link set (wasm_driver_t::link_set),
+ * to `pid`'s call context, so the dl_load and dl_sym host calls reach the link
+ * set; nullptr unbinds it, which wasm_driver_stop does before freeing the link
+ * set. A pid without a context is a no-op. */
+void warp_bind_driver(uint32_t pid, wasm_driver_t* driver);
 
 /* Create-or-get the per-pid WARP call context and return it as the opaque `void*`
  * WasmModule::setContext takes.  Returns nullptr for pid 0 or when the context table

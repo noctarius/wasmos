@@ -38,6 +38,7 @@ extern "C" {
 #include "block_buffer.h"
 #include "hostcall_value.h"
 #include "hostcall_ipc_info.h"
+#include "hostcall_dl.h"
 #include "ipc_guest_message.h"
 #include "kenv.h"
 #include "kpanic.h"
@@ -104,6 +105,9 @@ struct WarpCallContext {
     vb::WasmModule* module;
     uint32_t pid;
     const boot_info_t* boot_info;
+    /* The started driver of the pid's link set (warp_bind_driver), nullptr
+     * for a module without one. */
+    wasm_driver_t* driver;
 };
 
 static int warp_require_system_control_capability(uint32_t context_id);
@@ -457,6 +461,123 @@ static uint32_t warp_sched_sleep_ms(uint32_t ms, void* ctx_) {
         return (uint32_t)WASMOS_INVAL;
     }
     sched_sleep_ms(ms);
+    return 0;
+}
+
+/* hostcalls.yaml `dl_load` (docs/architecture/41-dynamic-libraries.md,
+ * "dlopen"): the request at `req_off` is read once into kernel memory; a
+ * library the link set has loaded is answered by handle, one asked about with
+ * buffer_id 0 is answered missing, any other is copied
+ * out of the caller's transfer buffer `buffer_id` (owned, or lent READ) into
+ * kernel pages the link set keeps once it is linked. The answer is written
+ * back only on success. */
+static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off, void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    hostcall_dl_load_t req;
+    uint8_t* req_g = ctx ? static_cast<uint8_t*>(warp_mem(ctx, req_off, sizeof(req))) : nullptr;
+    if (!req_g) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    __builtin_memcpy(&req, req_g, sizeof(req));
+    req.status = HOSTCALL_DL_LOADED;
+    req.handle = 0;
+    req.needed_len = 0;
+    req.relocs = 0;
+    req.ctors = 0;
+    __builtin_memset(req.needed, 0, sizeof(req.needed));
+    uint32_t handle = 0;
+    int32_t rc = wasm_driver_dl_lookup(ctx->driver, &req, &handle);
+    if (rc == 0 && handle != 0u) {
+        req.handle = handle;
+    } else if (rc == 0 && buffer_id == 0u) {
+        /* Only asked: the library itself is what is missing. */
+        __builtin_memcpy(req.needed, req.soname, req.soname_len);
+        req.needed_len = req.soname_len;
+        req.status = HOSTCALL_DL_NEED_LIBRARY;
+    } else if (rc == 0) {
+        uint32_t context_id = 0;
+        xfer_buffer_t desc = {};
+        if ((int32_t)buffer_id <= 0 || size == 0u) {
+            rc = WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+        } else if (warp_current_context_id(&context_id) != 0) {
+            rc = WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+        } else {
+            rc = xfer_buffer_describe(buffer_id, BUFFER_KIND_TRANSFER, context_id, &desc);
+        }
+        if (rc == 0 && !xfer_buffer_can_access(&desc, context_id, BUFFER_BORROW_READ)) {
+            rc = WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+        }
+        if (rc == 0 && size > desc.size_bytes) {
+            rc = WASMOS_ERR_XFER_BUFFER_RANGE;
+        }
+        uint64_t src = rc == 0 ? xfer_buffer_object_phys(&desc) : 0u;
+        if (rc == 0 && src == 0u) {
+            rc = WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+        }
+        uint64_t pages = ((uint64_t)size + 4095u) / 4096u;
+        uint64_t phys = rc == 0 ? pfa_alloc_pages(pages) : 0u;
+        if (rc == 0 && phys == 0u) {
+            rc = WASMOS_NOMEM;
+        }
+        if (rc == 0) {
+            __builtin_memcpy(phys_to_virt(phys), phys_to_virt(src), size);
+            /* The pages are the driver's from here (hostcall_dl.h). */
+            rc = wasm_driver_dl_load(ctx->driver, phys, pages, size, &req);
+        }
+    }
+    if (rc != 0) {
+        return (uint32_t)rc;
+    }
+    /* Resolved again: loading the library may have grown the memory. */
+    req_g = static_cast<uint8_t*>(warp_mem(ctx, req_off, sizeof(req)));
+    if (!req_g) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    __builtin_memcpy(req_g, &req, sizeof(req));
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    if (warp_ring3_sync_user_range(ctx, req_off, sizeof(req)) != 0) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+#endif
+    return 0;
+}
+
+/* hostcalls.yaml `dl_sym`: the name, at most HOSTCALL_DL_SYMBOL_MAX bytes, is
+ * copied into kernel memory before the lookup, which may grow the table; the
+ * value is written only on success. */
+static uint32_t warp_dl_sym(uint32_t handle, uint32_t name_off, uint32_t name_len, uint32_t out_off,
+                            void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    const uint8_t* name_g = ctx && name_len != 0u
+                                ? static_cast<const uint8_t*>(warp_mem(ctx, name_off, name_len))
+                                : nullptr;
+    if (!name_g || !warp_mem(ctx, out_off, 4u)) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    if (name_len > HOSTCALL_DL_SYMBOL_MAX) {
+        return (uint32_t)WASMOS_ERR_DL_BAD_REQUEST;
+    }
+    auto* name = new uint8_t[name_len];
+    if (!name) {
+        return (uint32_t)WASMOS_NOMEM;
+    }
+    __builtin_memcpy(name, name_g, name_len);
+    uint32_t value = 0;
+    int32_t rc = wasm_driver_dl_sym(ctx->driver, handle, name, name_len, &value);
+    delete[] name;
+    if (rc != 0) {
+        return (uint32_t)rc;
+    }
+    auto* out_g = static_cast<uint8_t*>(warp_mem(ctx, out_off, 4u));
+    if (!out_g) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    __builtin_memcpy(out_g, &value, 4u);
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    if (warp_ring3_sync_user_range(ctx, out_off, 4u) != 0) {
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+#endif
     return 0;
 }
 
@@ -3725,6 +3846,13 @@ void warp_bind_module(vb::WasmModule* module, uint32_t pid) {
     c->module = module;
     c->pid = pid;
     module->setContext(c);
+}
+
+void warp_bind_driver(uint32_t pid, wasm_driver_t* driver) {
+    WarpCallContext* c = ctx_find(pid);
+    if (c) {
+        c->driver = driver;
+    }
 }
 
 void* warp_context_for_pid(uint32_t pid) {

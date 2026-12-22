@@ -797,6 +797,54 @@ int32_t dylink_plan_layout(dylink_member_t* members, uint32_t count, const dylin
     return 0;
 }
 
+int32_t dylink_block_need(const dylink_member_t* member, uint32_t* size, uint32_t* align) {
+    if (!member || !member->module || !size || !align) {
+        return WASMOS_ERR_DL_LAYOUT;
+    }
+    const uint32_t stack_align_log2 = 4u;
+    const dylink_module_t* m = member->module;
+    uint64_t need = member->stack_size != 0u ? align_up(m->mem_size, stack_align_log2) +
+                                                   align_up(member->stack_size, stack_align_log2)
+                                             : m->mem_size;
+    if (need > 0xFFFFFFFFull || m->mem_align_log2 > 31u) {
+        return WASMOS_ERR_DL_LAYOUT;
+    }
+    uint32_t log2 = m->mem_align_log2 > stack_align_log2 ? m->mem_align_log2 : stack_align_log2;
+    *size = (uint32_t)need;
+    *align = 1u << log2;
+    return 0;
+}
+
+int32_t dylink_plan_append(dylink_member_t* member, uint32_t base, uint32_t size,
+                           uint32_t table_start, uint32_t* table_end) {
+    uint32_t need = 0;
+    uint32_t align = 0;
+    int32_t rc = dylink_block_need(member, &need, &align);
+    if (rc != 0) {
+        return rc;
+    }
+    if (!table_end || base == 0u || (base & (align - 1u)) != 0u || size < need ||
+        (uint64_t)base + need > 0xFFFFFFFFull) {
+        return WASMOS_ERR_DL_BAD_REQUEST;
+    }
+    const dylink_module_t* m = member->module;
+    uint64_t slot = align_up(table_start, m->table_align_log2);
+    uint64_t end = slot + m->table_size;
+    if (end > 0xFFFFFFFFull) {
+        return WASMOS_ERR_DL_LAYOUT;
+    }
+    member->memory_base = base;
+    member->stack_low = 0;
+    member->stack_high = 0;
+    if (member->stack_size != 0u) {
+        member->stack_low = base + (uint32_t)align_up(m->mem_size, 4u);
+        member->stack_high = member->stack_low + (uint32_t)align_up(member->stack_size, 4u);
+    }
+    member->table_base = (uint32_t)slot;
+    *table_end = (uint32_t)end;
+    return 0;
+}
+
 uint32_t dylink_count_got_func(const dylink_member_t* members, uint32_t count) {
     uint32_t n = 0;
     for (uint32_t i = 0; members && i < count; ++i) {
@@ -942,6 +990,66 @@ static int find_func(const dylink_member_t* members, uint32_t count, dylink_str_
         if (dylink_find_export(members[i].module, name, DYLINK_KIND_FUNC, &e)) {
             *member = i;
             *index = e.index;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+uint32_t dylink_scope(const dylink_member_t* members, uint32_t count, uint32_t start,
+                      uint32_t* scope) {
+    if (!members || !scope || start >= count) {
+        return 0;
+    }
+    if (start == 0u) {
+        for (uint32_t i = 0; i < count; ++i) {
+            scope[i] = i;
+        }
+        return count;
+    }
+    /* Breadth-first: `scope` is the queue, [head, n) the members whose NEEDED
+     * lists are still to be read. */
+    uint32_t n = 0;
+    scope[n++] = start;
+    for (uint32_t head = 0; head < n; ++head) {
+        dylink_iter_t it = {0};
+        dylink_str_t name;
+        while (dylink_needed_next(members[scope[head]].module, &it, &name)) {
+            int32_t found = dylink_find_member(members, count, name);
+            if (found < 0) {
+                continue;
+            }
+            int seen = 0;
+            for (uint32_t k = 0; k < n && !seen; ++k) {
+                seen = scope[k] == (uint32_t)found;
+            }
+            if (!seen && n < count) {
+                scope[n++] = (uint32_t)found;
+            }
+        }
+    }
+    return n;
+}
+
+int dylink_find_symbol(const dylink_member_t* members, const uint32_t* scope, uint32_t scope_count,
+                       dylink_str_t name, dylink_symbol_t* out) {
+    for (uint32_t k = 0; members && scope && out && k < scope_count; ++k) {
+        dylink_member_t one = members[scope[k]];
+        uint32_t index = 0;
+        uint32_t member = 0;
+        int32_t address = 0;
+        if (find_func(&one, 1u, name, &member, &index)) {
+            out->is_func = 1;
+            out->member = scope[k];
+            out->index = index;
+            out->address = 0;
+            return 1;
+        }
+        if (find_data(&one, 1u, name, &address)) {
+            out->is_func = 0;
+            out->member = scope[k];
+            out->index = 0;
+            out->address = (uint32_t)address;
             return 1;
         }
     }

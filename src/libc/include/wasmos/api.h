@@ -172,6 +172,43 @@ typedef struct {
     int32_t destination;
 } wasmos_ipc_message_t;
 
+/* A dl_load request and its answer (docs/architecture/41-dynamic-libraries.md,
+ * "dlopen"), mirrored field for field by the kernel's hostcall_dl_load_t
+ * (src/kernel/include/hostcall_dl.h).
+ *
+ * In: version (WASMOS_DL_LOAD_VERSION); soname/soname_len, the name the library
+ * is loaded as (no '/', at most WASMOS_DL_SONAME_MAX bytes); memory_base and
+ * memory_size, the zeroed data block offered for the library, or 0.
+ * Out: status (WASMOS_DL_*); handle, when LOADED, with relocs and ctors, the
+ * function pointers of the library's own __wasm_apply_data_relocs and
+ * __wasm_call_ctors (0 when it exports none), which the caller calls in that
+ * order; memory_size and memory_align, the block the library needs, when
+ * NEED_MEMORY; needed/needed_len, the NEEDED soname to load first, when
+ * NEED_LIBRARY. */
+#define WASMOS_DL_LOAD_VERSION 1u
+#define WASMOS_DL_SONAME_MAX 64u
+#define WASMOS_DL_LOADED 0u
+#define WASMOS_DL_NEED_MEMORY 1u
+#define WASMOS_DL_NEED_LIBRARY 2u
+/* The dl_sym handle of the main module. A library's handle is never 0. */
+#define WASMOS_DL_MAIN 1u
+/* The longest symbol name dl_sym looks up, in bytes. */
+#define WASMOS_DL_SYMBOL_MAX 4096u
+typedef struct {
+    uint32_t version;
+    uint32_t memory_base;
+    uint32_t memory_size;
+    uint32_t memory_align;
+    uint32_t status;
+    uint32_t handle;
+    uint32_t soname_len;
+    uint32_t needed_len;
+    uint32_t relocs;
+    uint32_t ctors;
+    char soname[64];
+    char needed[64];
+} wasmos_dl_load_t;
+
 /* GENERATED "wasmos"-module host-call import declarations (source of truth:
  * abi/hostcalls.yaml via scripts/gen_abi_hostcalls.py). Included by relative
  * path so the generated header (which lives outside src/, out of the

@@ -238,6 +238,50 @@ int32_t dylink_check_roles(const dylink_member_t* members, uint32_t count);
 int32_t dylink_plan_layout(dylink_member_t* members, uint32_t count, const dylink_layout_in_t* in,
                            dylink_layout_out_t* out);
 
+/* The data block a library loaded into a running link set takes from the
+ * program's allocator (doc 41, "Memory Layout" and "dlopen"): its data, then,
+ * for a member with a stack_size, its shadow stack at the next 16 bytes. *size
+ * is the block's bytes; *align the alignment its address needs, the module's
+ * MEM_INFO alignment and at least 16, so the stack stays 16-byte aligned.
+ * Returns 0, or WASMOS_ERR_DL_LAYOUT when the block exceeds 32 bits. */
+int32_t dylink_block_need(const dylink_member_t* member, uint32_t* size, uint32_t* align);
+
+/* Places a library loaded into a running link set: its data at `base` and its
+ * shadow stack after it, as dylink_block_need sizes them, inside the block
+ * [base, base + size); its table elements from `table_start`, aligned per
+ * MEM_INFO, with *table_end the first slot after them. Sets the member's
+ * memory_base, stack_low, stack_high and table_base. Returns 0,
+ * WASMOS_ERR_DL_BAD_REQUEST for a block at 0, misaligned, smaller than the
+ * library needs or past 32 bits, or WASMOS_ERR_DL_LAYOUT when the table slots
+ * exceed 32 bits. Whether the block is the program's to give is the caller's
+ * to check. */
+int32_t dylink_plan_append(dylink_member_t* member, uint32_t base, uint32_t size,
+                           uint32_t table_start, uint32_t* table_end);
+
+/* The members dl_sym searches for a lookup on member `start` (doc 41,
+ * "dlopen"), in search order, into `scope` (room for `count`): for the main
+ * module (0) every member in load order; for a library, the library, then the
+ * libraries its NEEDED list names, breadth-first, each once. Returns how many
+ * it wrote; a NEEDED name no member has is skipped. */
+uint32_t dylink_scope(const dylink_member_t* members, uint32_t count, uint32_t start,
+                      uint32_t* scope);
+
+/* A symbol dl_sym found: a function (`member`'s function `index`) or a data
+ * symbol at absolute `address`. */
+typedef struct {
+    int is_func;
+    uint32_t member;
+    uint32_t index;
+    uint32_t address;
+} dylink_symbol_t;
+
+/* The first definition of export `name` among the members `scope` lists, in
+ * that order: a function, or a data symbol (an immutable i32 global, whose
+ * value is relative to its module's memory_base). Returns 1 with *out set, or
+ * 0 when none of them exports it. */
+int dylink_find_symbol(const dylink_member_t* members, const uint32_t* scope, uint32_t scope_count,
+                       dylink_str_t name, dylink_symbol_t* out);
+
 /* The number of GOT.func imports across the link set: an upper bound on the
  * table slots their entries need. */
 uint32_t dylink_count_got_func(const dylink_member_t* members, uint32_t count);

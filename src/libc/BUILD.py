@@ -11,6 +11,7 @@ import openlibm_sources
 SOURCES = [
     "args.c",
     "ctype.c",
+    "dlfcn.c",
     "ipc_managed.c",
     "powf.c",
     "process.c",

@@ -34,6 +34,11 @@ extern uintptr_t g_gicd_base;
  * Written once on the boot CPU before any secondary starts. */
 extern uint8_t g_gic_stop_fiq;
 
+/* Whether gic_spi_configure makes an SPI Group 1 (set) or Group 0 (clear): the
+ * group the backend's dist_enable enabled. 1 on a GICv3; written once on the
+ * boot CPU before any SPI is configured. */
+extern uint8_t g_gic_spi_group1;
+
 /* Whether [phys, phys + bytes) lies in the direct map's device GiB. */
 int gic_window_reachable(uint64_t phys, uint64_t bytes);
 
@@ -58,6 +63,11 @@ typedef struct {
     void (*eoi)(uint32_t intid);
     uint32_t (*fiq_ack)(void);
     void (*fiq_eoi)(uint32_t intid);
+    /* gic_irq_adopt_fiq / gic_irq_restore / gic_fiq_repend; NULL where fiq_ack
+     * returns Group 0 interrupts only (GICv3 ICC_IAR0_EL1). */
+    uint32_t (*irq_adopt_fiq)(void);
+    void (*irq_restore)(uint32_t saved);
+    void (*fiq_repend)(uint32_t intid);
     uint32_t (*max_cpus)(void);
 } gic_backend_t;
 

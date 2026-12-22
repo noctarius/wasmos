@@ -24,7 +24,7 @@ int gic_set_platform(const acpi_gic_t* gic, const acpi_sdt_header_t* madt);
 
 /* Choose the backend, bring the distributor up with every SPI disabled, then
  * the boot CPU's own part (gic_cpu_init). The backend is the GIC version the
- * MADT declares, or, where it declares none (or there is no MADT), the
+ * MADT declares, or, where it declares none or an unknown one (or there is no MADT), the
  * distributor's GICD_PIDR2.ArchRev (gic_select_version). Call once on the boot
  * CPU, with IRQs masked, before any other gic_* call but gic_set_platform. */
 void gic_init(void);
@@ -68,10 +68,25 @@ void gic_send_sgi_others(uint32_t intid);
  * no-op before gic_init. */
 void gic_send_stop_others(void);
 
-/* Acknowledge the highest-priority pending Group 0 interrupt (an FIQ) and
- * return its INTID; signal its end. The FIQ counterparts of gic_ack/gic_eoi. */
+/* Acknowledge the interrupt an FIQ signals and return its INTID; signal its
+ * end. The FIQ counterparts of gic_ack/gic_eoi. A GICv3 acknowledges Group 0
+ * only (ICC_IAR0_EL1); a GICv2 with both groups enabled acknowledges the
+ * highest-priority pending interrupt of either group (GICC_CTLR.AckCtl), so it
+ * can return a Group 1 interrupt. */
 uint32_t gic_fiq_ack(void);
 void gic_fiq_eoi(uint32_t intid);
+
+/* Make the interrupt gic_fiq_ack last returned on this CPU the one gic_eoi
+ * ends, so the IRQ dispatch can handle a Group 1 interrupt the FIQ path
+ * acknowledged; returns the state gic_irq_restore puts back afterwards (an IRQ
+ * the FIQ interrupted between its acknowledge and its end). Called with IRQs
+ * and FIQs masked. */
+uint32_t gic_irq_adopt_fiq(void);
+void gic_irq_restore(uint32_t saved);
+
+/* Make the interrupt gic_fiq_ack last returned on this CPU pending again and
+ * end it, so the IRQ path takes it once this CPU unmasks IRQs. */
+void gic_fiq_repend(uint32_t intid);
 
 /* Acknowledge the highest-priority pending interrupt and return its INTID
  * (GIC_INTID_SPURIOUS and the other special values when there is none). */
@@ -100,14 +115,11 @@ void gic_spi_disable(uint32_t intid);
 /* Whether SPI `intid` is enabled at the distributor. */
 int gic_spi_enabled(uint32_t intid);
 
-/* The GIC architecture a platform's controller implements: the MADT GICD
- * entry's version (ACPI_GIC_VERSION_*) where it declares one, else the
- * distributor's GICD_PIDR2.ArchRev (bits 7:4: 1 GICv1, 2 GICv2, 3 GICv3,
- * 4 GICv4; IHI 0048B 4.3.26, IHI 0069 12.1.13). Returns 2 for a GICv1 or
- * GICv2, 3 for a GICv3 or GICv4, and 0 when neither names an architecture the
- * kernel drives. Pure, so the host unit suite runs it. */
-static inline uint32_t gic_select_version(uint8_t madt_version, uint32_t arch_rev) {
-    uint32_t v = madt_version != ACPI_GIC_VERSION_UNKNOWN ? madt_version : arch_rev;
+/* The backend for one GIC architecture number (ACPI_GIC_VERSION_*, which
+ * GICD_PIDR2.ArchRev shares: 1 GICv1, 2 GICv2, 3 GICv3, 4 GICv4; IHI 0048B
+ * 4.3.26, IHI 0069 12.1.13): 2 for a GICv1 or GICv2, 3 for a GICv3 or GICv4,
+ * 0 for any other value. */
+static inline uint32_t gic_backend_for(uint32_t v) {
     if (v == ACPI_GIC_VERSION_V1 || v == ACPI_GIC_VERSION_V2) {
         return 2u;
     }
@@ -115,6 +127,17 @@ static inline uint32_t gic_select_version(uint8_t madt_version, uint32_t arch_re
         return 3u;
     }
     return 0u;
+}
+
+/* The GIC architecture a platform's controller implements: the MADT GICD
+ * entry's version where it names one the kernel drives, else -- absent (0) or
+ * unknown -- the distributor's GICD_PIDR2.ArchRev. Returns 2 or 3
+ * (gic_backend_for), and 0 when neither names an architecture the kernel
+ * drives. A caller passes arch_rev 0 to ask whether the MADT alone decides.
+ * Pure, so the host unit suite runs it. */
+static inline uint32_t gic_select_version(uint8_t madt_version, uint32_t arch_rev) {
+    uint32_t from_madt = gic_backend_for(madt_version);
+    return from_madt != 0u ? from_madt : gic_backend_for(arch_rev);
 }
 
 /* GICv3 only, for the ITS (its_aarch64.c), which a GICv2 does not have. */

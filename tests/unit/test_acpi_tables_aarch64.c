@@ -235,8 +235,9 @@ static void test_a_short_gicd_entry_has_no_version(void) {
     CHECK(gic.gic_version == ACPI_GIC_VERSION_UNKNOWN, "the version is unknown");
 }
 
-/* The backend is the MADT's declared version; only an undeclared one (0) falls
- * back to GICD_PIDR2.ArchRev. GICv1 is driven as a GICv2, GICv4 as a GICv3. */
+/* The backend is the MADT's declared version; an undeclared (0) or unknown one
+ * falls back to GICD_PIDR2.ArchRev. GICv1 is driven as a GICv2, GICv4 as a
+ * GICv3. */
 static void test_the_gic_backend_follows_the_madt_then_arch_rev(void) {
     CHECK(gic_select_version(ACPI_GIC_VERSION_V2, 3) == 2u, "the MADT wins over ArchRev");
     CHECK(gic_select_version(ACPI_GIC_VERSION_V3, 2) == 3u, "in either direction");
@@ -245,7 +246,9 @@ static void test_the_gic_backend_follows_the_madt_then_arch_rev(void) {
     CHECK(gic_select_version(ACPI_GIC_VERSION_UNKNOWN, 2) == 2u, "ArchRev 2 without a version");
     CHECK(gic_select_version(ACPI_GIC_VERSION_UNKNOWN, 4) == 3u, "ArchRev 4 without a version");
     CHECK(gic_select_version(ACPI_GIC_VERSION_UNKNOWN, 0) == 0u, "neither names one");
-    CHECK(gic_select_version(9, 2) == 0u, "a version the kernel does not know is not guessed");
+    CHECK(gic_select_version(9, 2) == 2u,
+          "a MADT version the kernel does not know defers to ArchRev, not to GICv3");
+    CHECK(gic_select_version(9, 0) == 0u, "and with no ArchRev nothing is guessed");
 }
 
 /* A FADT long enough to hold the ARM boot flags at byte 129. */

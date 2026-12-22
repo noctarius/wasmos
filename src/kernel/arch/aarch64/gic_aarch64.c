@@ -4,7 +4,7 @@
  * One kernel image drives a GICv3 (gicv3_aarch64.c) or a GICv2
  * (gicv2_aarch64.c). gic_init picks the backend once, on the boot CPU, before
  * any secondary starts: the GIC version the MADT's GICD entry declares, or,
- * where it declares none, the distributor's own GICD_PIDR2.ArchRev
+ * where it declares none or one the kernel does not know, the distributor's own GICD_PIDR2.ArchRev
  * (gic_select_version). Every gic_* call then goes through that backend's
  * gic_backend_t; the pointer is written once and only read afterwards.
  *
@@ -12,6 +12,8 @@
  * priority, group and trigger -- are programmed here; routing, the CPU
  * interface, SGIs and acknowledgement are the backend's. */
 #include "gic_aarch64.h"
+
+#include <stddef.h>
 
 #include "arch/arch_mmio.h"
 #include "arch/vm_layout.h"
@@ -23,6 +25,7 @@
 /* QEMU virt's distributor until gic_set_platform. */
 uintptr_t g_gicd_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | 0x08000000ULL);
 uint8_t g_gic_stop_fiq;
+uint8_t g_gic_spi_group1 = 1;
 
 /* GICv3 until gic_init has chosen. */
 static const gic_backend_t* g_gic = &gic_v3_backend;
@@ -85,7 +88,10 @@ static uint32_t gicd_arch_rev(void) {
  * addresses describe. A GICv2 whose CPU interface is unreachable cannot take
  * an interrupt at all. */
 static void gic_select_backend(void) {
-    uint32_t rev = g_madt_version == ACPI_GIC_VERSION_UNKNOWN ? gicd_arch_rev() : 0u;
+    /* The distributor is asked whenever the MADT's version is absent or one the
+     * kernel does not know. */
+    int probed = gic_select_version(g_madt_version, 0) == 0u;
+    uint32_t rev = probed ? gicd_arch_rev() : 0u;
     uint32_t version = gic_select_version(g_madt_version, rev);
     if (version == 0u) {
         klog_printf("[gic] version unknown (MADT %u, ArchRev %u): driving it as a GICv3\n",
@@ -105,9 +111,7 @@ static void gic_select_backend(void) {
         g_gic = &gic_v3_backend;
     }
     g_gic_version = version;
-    klog_printf("[gic] GICv%u (%s)\n",
-                (unsigned int)version,
-                g_madt_version != ACPI_GIC_VERSION_UNKNOWN ? "MADT" : "GICD_PIDR2");
+    klog_printf("[gic] GICv%u (%s)\n", (unsigned int)version, probed ? "GICD_PIDR2" : "MADT");
 }
 
 void gic_init(void) {
@@ -170,6 +174,24 @@ void gic_fiq_eoi(uint32_t intid) {
     g_gic->fiq_eoi(intid);
 }
 
+uint32_t gic_irq_adopt_fiq(void) {
+    return g_gic->irq_adopt_fiq != NULL ? g_gic->irq_adopt_fiq() : 0u;
+}
+
+void gic_irq_restore(uint32_t saved) {
+    if (g_gic->irq_restore != NULL) {
+        g_gic->irq_restore(saved);
+    }
+}
+
+void gic_fiq_repend(uint32_t intid) {
+    if (g_gic->fiq_repend != NULL) {
+        g_gic->fiq_repend(intid);
+    } else {
+        g_gic->fiq_eoi(intid);
+    }
+}
+
 uint32_t gic_ack(void) {
     return g_gic->ack();
 }
@@ -186,10 +208,13 @@ void gic_spi_configure(uint32_t intid, int level) {
     ksync_spinlock_lock(&g_gicd_lock);
     g_gic->spi_route(intid);
     arch_mmio_write8(g_gicd_base + GICD_IPRIORITYR + intid, GIC_DEFAULT_PRIORITY);
-    /* Group 1. Write-ignored where the kernel cannot assign groups (a GICv2's
-     * Non-secure view), which leaves the group the firmware chose. */
+    /* The group the backend enabled (g_gic_spi_group1). Write-ignored where the
+     * kernel cannot assign groups (a GICv2's Non-secure view), which leaves the
+     * group the firmware chose -- the one the backend enabled there. */
     uintptr_t group = g_gicd_base + GICD_IGROUPR + (uintptr_t)(intid / 32u) * 4u;
-    arch_mmio_write32(group, arch_mmio_read32(group) | (1u << (intid % 32u)));
+    uint32_t bit = 1u << (intid % 32u);
+    uint32_t groups = arch_mmio_read32(group);
+    arch_mmio_write32(group, g_gic_spi_group1 ? (groups | bit) : (groups & ~bit));
     /* GICD_ICFGR: two bits per INTID, the upper one set for edge-triggered. */
     uintptr_t cfg = g_gicd_base + GICD_ICFGR + (uintptr_t)(intid / 16u) * 4u;
     uint32_t edge = 2u << ((intid % 16u) * 2u);

@@ -14,8 +14,8 @@ typedef struct {
     uintptr_t gicr_base; /* this CPU's GICv3 redistributor (RD_base), kernel VA;
                           * 0 until gic_cpu_init has found it */
     /* GICv2 (gicv2_aarch64.c): this CPU's interface bit in GICD_ITARGETSR and
-     * GICD_SGIR, set by gic_cpu_init, and the GICC_IAR value of the IRQ and of
-     * the FIQ being handled, which GICC_EOIR takes back. */
+     * GICD_SGIR, set by gic_cpu_init, and the acknowledge value of the IRQ and of
+     * the FIQ being handled, which the end-of-interrupt write takes back. */
     uint32_t gicc_irq_iar;
     uint32_t gicc_fiq_iar;
     uint8_t gic_cpu_target;

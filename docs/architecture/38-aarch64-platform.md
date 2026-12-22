@@ -115,8 +115,8 @@ timer (`timer_aarch64.c`). One interface (`gic_aarch64.h`) has two backends, a
 GICv3 (`gicv3_aarch64.c`) and a GICv2 (`gicv2_aarch64.c`, which also drives a
 GICv1); the front end (`gic_aarch64.c`) chooses one in `gic_init`, before any
 secondary CPU starts, from the GIC version the MADT's GICD entry declares, or,
-where it declares none, from the distributor's `GICD_PIDR2.ArchRev`
-(`gic_select_version`). Each backend is a table of functions; the
+where it declares none or one the kernel does not know, from the distributor's
+`GICD_PIDR2.ArchRev` (`gic_select_version`). Each backend is a table of functions; the
 distributor's common part -- disabling the SPIs, an SPI's priority, group and
 trigger, enable and disable -- is the front end's.
 
@@ -144,6 +144,23 @@ own bit from the banked, read-only `GICD_ITARGETSR0..7` in `gic_cpu_init`
 (`cpu_local()->arch.gic_cpu_target`). `GICC_EOIR` takes back the whole
 `GICC_IAR` value, an SGI's source CPU included, so the backend keeps it per CPU,
 apart for the IRQ and the FIQ path.
+
+A GICv2's interrupt groups depend on the view the kernel has
+(`gicv2_groups_aarch64.h`). The boot CPU writes its banked `GICD_IGROUPR0` and
+reads back the SGI bits alone, since an unimplemented PPI reads as zero (a
+GIC-400 has none of PPIs 16..24). Where the writes stick (no Security
+Extensions, as QEMU `virt`'s and KVM's virtual GICv2, or the Secure view) every
+interrupt is Group 1 but the stop SGI. Where every interrupt stays Group 1 the
+stop is an IRQ. In both, both groups are enabled with `GICC_CTLR.AckCtl`, so
+`GICC_IAR` acknowledges either group on either path: the IRQ path handles the
+stop SGI, and a Group 1 interrupt the FIQ path acknowledged goes to the IRQ
+dispatch, or is made pending again where the interrupted context masked IRQs.
+Where the kernel sees one group it cannot change (the Non-secure view of a
+GIC-400 behind TF-A, `GICD_IGROUPRn` RAZ/WI), bit 0 of `GICD_CTLR` and
+`GICC_CTLR` enables it. SPIs are configured into the enabled group, `GICC_CTLR` keeps the firmware's
+bypass-disable bits, and `GICD_SGIR.NSATT` is set only for a Secure write of a
+Group 1 SGI.
+
 An `irq_line` in `irq.h` is the GIC INTID on aarch64; routing goes through the
 same arch-neutral sharing layer as on x86_64, with a slot table in
 `irq_aarch64.c`. The PL011 routes its SPI, and a PCI driver on its INTx
@@ -205,7 +222,7 @@ is [28-smp.md](28-smp.md).
   state (`GICD_CTLR.DS = 1`, QEMU `virt`), and on a GICv2 whose
   `GICD_IGROUPR0` takes the kernel's write -- one without the Security
   Extensions, as QEMU `virt`'s and KVM's virtual GICv2 are -- with
-  `GICC_CTLR.FIQEn` and `AckCtl`, so `GICC_IAR` acknowledges both groups.
+  `GICC_CTLR.FIQEn`.
   The kernel masks only `PSTATE.I`, and every exception handler unmasks F on
   entry, so like x86_64's NMI the stop reaches a CPU spinning with interrupts
   off. Its priority (0x40) is above every IRQ's (0x80), so it also reaches a

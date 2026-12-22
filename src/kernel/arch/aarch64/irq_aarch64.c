@@ -270,12 +270,11 @@ int irq_configure(uint32_t irq_line, uint32_t flags) {
     return 0;
 }
 
-/* Called from aarch64_exception for an IRQ from EL1 or EL0. The tick rearms
- * the timer, runs the scheduler accounting, ends the interrupt and then lets
- * the scheduler preempt the interrupted thread through the frame, in the
+/* Handles the acknowledged interrupt `intid`, ended through gic_eoi. The tick
+ * rearms the timer, runs the scheduler accounting, ends the interrupt and then
+ * lets the scheduler preempt the interrupted thread through the frame, in the
  * order the x86_64 IRQ 0 path uses. */
-static void aarch64_irq_dispatch(irq_frame_t* frame) {
-    uint32_t intid = gic_ack();
+static void aarch64_irq_dispatch(irq_frame_t* frame, uint32_t intid) {
     /* 1020-1023 are the special INTIDs (spurious, among others) and carry no
      * interrupt to end; LPIs start above them, at GIC_LPI_BASE. */
     if (intid >= 1020u && intid < GIC_LPI_BASE) {
@@ -331,8 +330,17 @@ static void aarch64_irq_dispatch(irq_frame_t* frame) {
     gic_eoi(intid);
 }
 
+/* Called from aarch64_exception for an IRQ from EL1 or EL0. */
 void aarch64_irq(irq_frame_t* frame) {
     cpu_local_irq_handler_enter();
-    aarch64_irq_dispatch(frame);
+    aarch64_irq_dispatch(frame, gic_ack());
+    cpu_local_irq_handler_leave();
+}
+
+void aarch64_irq_from_fiq(irq_frame_t* frame, uint32_t intid) {
+    cpu_local_irq_handler_enter();
+    uint32_t saved = gic_irq_adopt_fiq();
+    aarch64_irq_dispatch(frame, intid);
+    gic_irq_restore(saved);
     cpu_local_irq_handler_leave();
 }

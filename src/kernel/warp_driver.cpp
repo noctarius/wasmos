@@ -1497,11 +1497,10 @@ int32_t warp_link_memory_bind(WarpLinkSet* ls) {
 }
 
 /* Publishes a loaded link set in the ring-3 root `user_root` and initialises
- * it (doc 41, "Initialisation"): every instance's code and linear-memory
- * window; each module's start function, in initialisation order, in ring 0
- * with the root loaded, as a single module's runs; the windows again, for the
- * pages the start functions committed; the call stubs; each instance's
- * basedata; then in ring 3, in initialisation order, every module's
+ * it (doc 41, "Initialisation"): every instance's code; each module's start
+ * function, in initialisation order, in ring 0 with the root loaded, as a
+ * single module's runs; every instance's linear-memory window; the call stubs;
+ * each instance's basedata; then in ring 3, in initialisation order, every module's
  * __wasm_apply_data_relocs and every library's __wasm_call_ctors. The main
  * module's constructors are its own entry's to run. Returns 0 or a packed
  * code (logged); the caller tears the root down on failure. */
@@ -1510,16 +1509,12 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
     for (uint32_t i = 0; i < ls->count; ++i) {
         WarpLinkMember& m = ls->members[i];
         vb::Span<uint8_t const> jit = m.mod->getCompiledBinary();
-        uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
-        uint64_t window = i == 0 ? WARP_R3_LINMEM_BASE : WARP_R3_MEMBER_LINMEM_BASE(i);
         m.at.jit_user_base = i == 0 ? WARP_R3_JIT_BASE : WARP_R3_MEMBER_JIT_BASE(i);
-        m.at.linmem_user_base = window + (reinterpret_cast<uint64_t>(linmem) & 0xFFFULL);
         m.at.proxy_user_va =
             i == 0 ? WARP_R3_STACK_BASE
                    : WARP_R3_STACK_BASE + WARP_R3_FRAME_MEMBER_PROXIES + 8u * (i - 1u);
         m.at.stack_fence_offset = WARP_R3_LINK_SET_FENCE;
-        if (warp_mem_ring3_map_jit_at(user_root, jit.data(), jit.size(), m.at.jit_user_base) != 0 ||
-            warp_mem_ring3_map_linmem_at(user_root, linmem, window) != 0) {
+        if (warp_mem_ring3_map_jit_at(user_root, jit.data(), jit.size(), m.at.jit_user_base) != 0) {
             warp_link_log(manifest, i, "ring-3 mapping", WASMOS_ERR_DL_LAYOUT);
             return WASMOS_ERR_DL_LAYOUT;
         }
@@ -1540,16 +1535,19 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
         }
     }
 
-    /* A start function runs top-level code that can commit pages the windows
-     * published above do not map yet (an AssemblyScript module's first
-     * allocation writes the end of its memory), so every window is published
-     * again, which maps the pages committed since (warp_mem_ring3_map_linmem_at
-     * extends a publication into the same root by its new pages). */
+    /* The linear-memory windows are published after the start functions, as
+     * a single module's are (warp_driver_ensure_started): a start function runs
+     * in ring 0 through the kernel aliases and can commit pages (an
+     * AssemblyScript module's first allocation writes the end of its memory),
+     * and a window maps the pages committed when it is published. Every window
+     * maps the frames its slot maps; a library's slot aliases the main slot's,
+     * and follows it when a frame under it changes (warp_linmem_members_follow). */
     for (uint32_t i = 0; i < ls->count; ++i) {
         WarpLinkMember& m = ls->members[i];
+        uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
         uint64_t window = i == 0 ? WARP_R3_LINMEM_BASE : WARP_R3_MEMBER_LINMEM_BASE(i);
-        if (warp_mem_ring3_map_linmem_at(user_root, m.mod->getLinearMemoryRegion(0, 0), window) !=
-            0) {
+        m.at.linmem_user_base = window + (reinterpret_cast<uint64_t>(linmem) & 0xFFFULL);
+        if (warp_mem_ring3_map_linmem_at(user_root, linmem, window) != 0) {
             warp_link_log(manifest, i, "ring-3 mapping", WASMOS_ERR_DL_LAYOUT);
             return WASMOS_ERR_DL_LAYOUT;
         }

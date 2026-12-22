@@ -35,6 +35,8 @@ extern "C" {
 extern "C" void warp_mem_kmalloc_register(uint64_t phys, uint64_t pages, uint64_t data_offset);
 extern "C" void warp_mem_kmalloc_unregister(uint64_t phys);
 extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base);
+extern "C" void warp_mem_ring3_slot_page_follow(uint64_t slot_va_base, uint64_t slot_page,
+                                                uint64_t phys, int writable);
 #endif
 
 /* Physical base of a page-backed allocation's kernel-alias pointer.  Routes
@@ -717,6 +719,15 @@ struct WarpMemberSlot {
     uint64_t committed_pages;
 };
 
+/* Serialises every change to a member slot's aliases of the main block's frames:
+ * the aliasing of member growth (member_commit), a member slot's creation and
+ * release, and warp_linmem_members_follow. Under it the member list of a link set
+ * is stable and a member's committed_pages is the range its aliases cover, so a
+ * follow neither misses an alias being made from a frame it replaces nor maps
+ * into a member slot that is being released. Taken before g_pid_config_lock;
+ * the page tables are changed under it, never under g_pid_config_lock. */
+static ksync_spinlock_t g_member_alias_lock;
+
 /* The member record of the slot at `va_base`, or nullptr. A record is removed
  * only by its own instance's free or by its pid's teardown, neither of which
  * runs while that instance's block is used, so the pointer outlives the lock. */
@@ -739,7 +750,8 @@ static WarpMemberSlot* member_slot_find(WarpPidConfig* cfg, uint64_t va_base) {
 
 /* Back member pages [from, to) of `m`: its own pages below page0 are committed
  * in its slot; its linear-memory pages are committed in the main block's slot
- * (pages already there keep their frames) and aliased into the member's. */
+ * (pages already there keep their frames) and aliased into the member's.
+ * Caller holds g_member_alias_lock. */
 static int member_commit(WarpPidConfig* cfg, WarpMemberSlot* m, uint64_t from, uint64_t to) {
     uint64_t own_to = to < m->page0 ? to : m->page0;
     if (from < own_to && linmem_slot_commit(m->va_base, from, own_to) != 0) {
@@ -774,6 +786,7 @@ static void* warp_linmem_member_move(uint32_t pid, WarpPidConfig* cfg, uint64_t 
     if (slot < 0) {
         return nullptr;
     }
+    ksync_spinlock_lock(&g_member_alias_lock);
     ksync_spinlock_lock(&g_pid_config_lock);
     if (!cfg->members_ready) {
         cfg->members_ready =
@@ -783,6 +796,7 @@ static void* warp_linmem_member_move(uint32_t pid, WarpPidConfig* cfg, uint64_t 
         cfg->members_ready ? static_cast<WarpMemberSlot*>(list_alloc(&cfg->members)) : nullptr;
     ksync_spinlock_unlock(&g_pid_config_lock);
     if (!m) {
+        ksync_spinlock_unlock(&g_member_alias_lock);
         linmem_slot_release((uint32_t)slot);
         return nullptr;
     }
@@ -798,9 +812,11 @@ static void* warp_linmem_member_move(uint32_t pid, WarpPidConfig* cfg, uint64_t 
         ksync_spinlock_lock(&g_pid_config_lock);
         list_remove(&cfg->members, m);
         ksync_spinlock_unlock(&g_pid_config_lock);
+        ksync_spinlock_unlock(&g_member_alias_lock);
         return nullptr;
     }
     m->committed_pages = need_pages;
+    ksync_spinlock_unlock(&g_member_alias_lock);
     AllocHeader* nh = linmem_slot_header(m->va_base);
     nh->size = size;
     nh->capacity = WARP_LINMEM_VA_STRIDE - kLinmemSlotDataOffset;
@@ -833,10 +849,15 @@ static void* warp_linmem_member_grow(void* ptr, size_t size) {
     }
     uint64_t need_pages = (kLinmemSlotDataOffset + (uint64_t)size + kPageSize - 1) / kPageSize;
     if (need_pages > m->committed_pages) {
-        if (member_commit(cfg, m, m->committed_pages, need_pages) != 0) {
+        ksync_spinlock_lock(&g_member_alias_lock);
+        int rc = member_commit(cfg, m, m->committed_pages, need_pages);
+        if (rc == 0) {
+            m->committed_pages = need_pages;
+        }
+        ksync_spinlock_unlock(&g_member_alias_lock);
+        if (rc != 0) {
             return nullptr;
         }
-        m->committed_pages = need_pages;
         hdr->pages = need_pages;
     }
     hdr->size = size;
@@ -848,6 +869,7 @@ static void* warp_linmem_member_grow(void* ptr, size_t size) {
  * frees the library instances first; warp_linmem_slot_free_pid frees any member
  * left), so no frame is freed while a member still maps it. */
 static void member_release(WarpPidConfig* cfg, WarpMemberSlot* m) {
+    ksync_spinlock_lock(&g_member_alias_lock);
 #ifdef WASMOS_WASM_RUNTIME_WARP
     warp_mem_ring3_linmem_slot_forget(m->va_base);
 #endif
@@ -857,6 +879,7 @@ static void member_release(WarpPidConfig* cfg, WarpMemberSlot* m) {
     ksync_spinlock_lock(&g_pid_config_lock);
     list_remove(&cfg->members, m);
     ksync_spinlock_unlock(&g_pid_config_lock);
+    ksync_spinlock_unlock(&g_member_alias_lock);
 }
 
 static void warp_linmem_member_free(void* ptr) {
@@ -947,10 +970,12 @@ void warp_heap_configure(uint32_t pid, uint64_t initial_size, uint64_t max_size)
     cfg->linmem_page0 = 0;
     cfg->pending_page0 = 0;
     cfg->pending_member = 0;
+    ksync_spinlock_lock(&g_member_alias_lock);
     if (cfg->members_ready) {
         list_destroy(&cfg->members);
         cfg->members_ready = 0;
     }
+    ksync_spinlock_unlock(&g_member_alias_lock);
     cfg->charged_bytes = 0;
     cfg->configured = 1;
 }
@@ -997,6 +1022,7 @@ void warp_heap_release(uint32_t pid) {
      * sync teardown already freed it).  Must run BEFORE the cfg is removed — it
      * reads va_base/committed_pages from the cfg to walk-unmap + pfa_free. */
     warp_linmem_slot_free_pid(pid);
+    ksync_spinlock_lock(&g_member_alias_lock);
     ksync_spinlock_lock(&g_pid_config_lock);
     WarpPidConfig* cfg = g_pid_config_map.bucket_count != 0
                              ? static_cast<WarpPidConfig*>(hashmap_get(&g_pid_config_map, pid))
@@ -1007,6 +1033,7 @@ void warp_heap_release(uint32_t pid) {
     }
     (void)hashmap_remove(&g_pid_config_map, pid);
     ksync_spinlock_unlock(&g_pid_config_lock);
+    ksync_spinlock_unlock(&g_member_alias_lock);
 }
 
 /* process.h: the WARP answer is the pages committed into the pid's linear-memory
@@ -1068,6 +1095,47 @@ void warp_linmem_reserve_hint(uint32_t pid, uint64_t reserve_bytes) {
         return;
     }
     __atomic_store_n(&cfg->linmem_reserve_pending, reserve_bytes, __ATOMIC_RELEASE);
+}
+
+/* shim.h. The main block's owner is read from its slot header; the config is
+ * looked up under g_pid_config_lock, which the pid's reap holds to remove it. */
+void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable) {
+    uint32_t slot = 0;
+    if (pages == 0 || linmem_slot_of(main_va, &slot) != 0) {
+        return;
+    }
+    const uint64_t base = linmem_slot_va(slot);
+    const AllocHeader* hdr = linmem_slot_header(base);
+    if (hdr->is_pages != 2) {
+        return;
+    }
+    const uint64_t flags = MEM_REGION_FLAG_READ | (writable ? MEM_REGION_FLAG_WRITE : 0u);
+    ksync_spinlock_lock(&g_member_alias_lock);
+    WarpPidConfig* cfg = pid_config_get(hdr->owner_pid);
+    const uint64_t first = (main_va - base) / kPageSize;
+    if (cfg && cfg->members_ready && cfg->linmem_va_base == base && first >= cfg->linmem_page0) {
+        list_iter_t it;
+        for (void* e = list_first(&cfg->members, &it); e; e = list_next(&it)) {
+            const auto* m = static_cast<const WarpMemberSlot*>(e);
+            for (uint64_t i = 0; i < pages; ++i) {
+                const uint64_t mp = first + i - cfg->linmem_page0 + m->page0;
+                if (mp >= m->committed_pages) {
+                    continue;
+                }
+                const uint64_t member_va = m->va_base + mp * kPageSize;
+                uint64_t phys = paging_virt_to_phys(main_va + i * kPageSize) & ~(kPageSize - 1ULL);
+                if (phys == 0 || paging_map_4k(member_va, phys, flags) != 0) {
+                    phys = 0;
+                    (void)paging_unmap_range_in_root(
+                        paging_get_current_root_table(), member_va, kPageSize);
+                }
+#ifdef WASMOS_WASM_RUNTIME_WARP
+                warp_mem_ring3_slot_page_follow(m->va_base, mp, phys, writable);
+#endif
+            }
+        }
+    }
+    ksync_spinlock_unlock(&g_member_alias_lock);
 }
 
 void warp_linmem_link_set_hint(uint32_t pid, uint32_t basedata_length, int member) {

@@ -184,24 +184,59 @@ static uint32_t abort_access(uint64_t esr) {
     return access;
 }
 
+/* Resolutions of one abort in a row (same ELR and FAR, on one CPU) after which
+ * it is reported as a fault loop. A demand fault resolves once and a remap's
+ * break-before-make window a few times; this many is neither. */
+#define ABORT_REPEAT_REPORT 256u
+
+/* Record that the abort at `elr` on `far` was resolved by `by`, and log it once
+ * when the same abort has been resolved ABORT_REPEAT_REPORT times in a row on
+ * this CPU: the access faults again after every resolution, so the context
+ * never makes progress (#701). */
+static void abort_note_resolved(uint64_t esr, uint64_t far, uint64_t elr, const char* by) {
+    cpu_local_t* cpu = cpu_local();
+    if (cpu->abort_repeat_elr != elr || cpu->abort_repeat_far != far) {
+        cpu->abort_repeat_elr = elr;
+        cpu->abort_repeat_far = far;
+        cpu->abort_repeat_count = 1u;
+        return;
+    }
+    if (++cpu->abort_repeat_count == ABORT_REPEAT_REPORT) {
+        klog_printf("[cpu] abort loop pid=%u esr=%016llx far=%016llx elr=%016llx resolved %u "
+                    "times by %s\n",
+                    (unsigned int)process_current_pid(),
+                    (unsigned long long)esr,
+                    (unsigned long long)far,
+                    (unsigned long long)elr,
+                    (unsigned int)ABORT_REPEAT_REPORT,
+                    by);
+    }
+}
+
 /* Service an instruction or data abort through the memory service, the
  * neutral fault path (memory.h MM_FAULT_*). Returns 0 when the fault was
  * resolved, -1 when it was not; the caller decides what an unresolved abort
  * costs (terminate_el0 for EL0, a panic for EL1). Unlike x86_64 there is no
  * stale-TLB retry: every invalidation here is broadcast (paging.c). The one
- * retry is for a remap's break-before-make window. */
-static int handle_abort(uint64_t esr, uint64_t far) {
+ * retry is for a remap's break-before-make window. A resolved abort at `elr`
+ * is recorded by abort_note_resolved. */
+static int handle_abort(uint64_t esr, uint64_t far, uint64_t elr) {
     /* A translation fault on a page another CPU is remapping right now: the
      * entry is invalid only between its break and its make, and the access
      * succeeds once retried (paging_fault_retry_after_remap). */
     if (FSC_IS_TRANSLATION((uint32_t)ESR_ISS_FSC(esr)) && paging_fault_retry_after_remap(far)) {
+        abort_note_resolved(esr, far, elr, "remap retry");
         return 0;
     }
     process_t* proc = process_get(process_current_pid());
     if (!proc) {
         return -1;
     }
-    return memory_service_handle_fault_ipc(proc->context_id, far, abort_access(esr)) == 0 ? 0 : -1;
+    if (memory_service_handle_fault_ipc(proc->context_id, far, abort_access(esr)) != 0) {
+        return -1;
+    }
+    abort_note_resolved(esr, far, elr, "memory service");
+    return 0;
 }
 
 /* Exception classes the ring-3 suite's fault probes raise, beside the aborts
@@ -310,7 +345,7 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
     if (kind == VECTOR_EL0_SYNC) {
         uint32_t ec = (uint32_t)ESR_EC(esr);
         int is_abort = ec == ESR_EC_IABT_LOWER || ec == ESR_EC_DABT_LOWER;
-        if (is_abort && handle_abort(esr, far) == 0) {
+        if (is_abort && handle_abort(esr, far, frame->elr) == 0) {
             return;
         }
         terminate_el0(is_abort ? "page fault" : "exception", esr, far, frame);
@@ -339,7 +374,7 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
                     return;
                 }
             }
-            if (handle_abort(esr, far) == 0) {
+            if (handle_abort(esr, far, frame->elr) == 0) {
                 return;
             }
             klog_write("[cpu] page fault not handled\n");

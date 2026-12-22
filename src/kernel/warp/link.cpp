@@ -2459,30 +2459,39 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
 #endif
     for (uint64_t i = 0; i < map_pages; ++i) {
         uint64_t page_virt = virt + i * 0x1000ULL;
-        /* Slot-backed linmem: the frame this VA currently maps belongs to the
-         * slot and is about to be replaced by the shared frame.  Release it here
-         * or every map/unmap cycle leaks a page; the unmap path re-commits a
-         * fresh one.  Direct-mapped linmem keeps its frame (the VA *is* the
-         * frame), so nothing to release there. */
-        if (linmem_slot_contains(page_virt)) {
-            uint64_t old_phys = paging_virt_to_phys(page_virt);
-            if (old_phys) {
-                pfa_free_pages(old_phys & ~0xFFFULL, 1);
-            }
-        }
-        /* With take_ref, every frame mapped here holds one reference of its
+        /* Slot-backed linmem: the frame this VA maps belongs to the slot and is
+         * replaced by the shared frame; it is released once nothing maps it any
+         * more, or every map/unmap cycle leaks a page (the unmap path re-commits
+         * a fresh one). In a link set the library instances' windows alias the
+         * slot's frames (warp_linmem_members_follow), so they are re-pointed at
+         * the shared frame first. A page whose remap failed keeps its frame.
+         * Direct-mapped linmem keeps its frame (the VA *is* the frame), so
+         * nothing is released there.
+         *
+         * With take_ref, every frame mapped here holds one reference of its
          * own, taken as it is mapped: linmem_slot_decommit frees each frame
          * still mapped in the slot at teardown, so without it the frame's owner
          * (block slot, DMA region, xfer-buffer object) and the decommit would
          * both free it. Taken only for a page that did map. An explicit unmap
-         * drops it
-         * (warp_xfer_buffer_unmap). Without take_ref (phys_map: firmware frames
-         * the allocator never handed out, which cannot be pinned) the caller
-         * must unmap the window before the slot is decommitted. */
+         * drops it (warp_xfer_buffer_unmap). Without take_ref (phys_map:
+         * firmware frames the allocator never handed out, which cannot be
+         * pinned) the caller must unmap the window before the slot is
+         * decommitted. */
+        const bool slot_page = linmem_slot_contains(page_virt) != 0;
+        const uint64_t old_phys = slot_page ? paging_virt_to_phys(page_virt) & ~0xFFFULL : 0u;
         const uint64_t kernel_flags =
             MEM_REGION_FLAG_READ | (writable ? MEM_REGION_FLAG_WRITE : 0u);
-        if (paging_map_4k(page_virt, phys_base + i * 0x1000ULL, kernel_flags) == 0 && take_ref) {
+        if (paging_map_4k(page_virt, phys_base + i * 0x1000ULL, kernel_flags) != 0) {
+            continue;
+        }
+        if (take_ref) {
             pfa_pin_pages(phys_base + i * 0x1000ULL, 1);
+        }
+        if (slot_page) {
+            warp_linmem_members_follow(page_virt, 1, writable ? 1 : 0);
+        }
+        if (old_phys) {
+            pfa_free_pages(old_phys, 1);
         }
     }
     if (window_pages > (uint64_t)formal_pages && window_pages < 0x10000ULL) {
@@ -2626,9 +2635,10 @@ static bool warp_xfer_window_find(uint32_t pid, uint32_t buffer_id, uint32_t bor
 /* Take an xfer window out of its process, from any process: the window's slot
  * pages get fresh zeroed frames (warp_linmem_place_phys freed the slot's own
  * frames when it installed the buffer's, so their contents are gone), the
- * ring-3 view is republished from them in the guest's user root, and only then
- * -- every CPU has stopped reaching the buffer through either alias -- are the
- * frame references the placement took dropped and the entry freed. A page whose
+ * ring-3 view is republished from them in the guest's user root, a link set's
+ * library windows follow the slot to them (warp_linmem_members_follow), and only
+ * then -- every CPU has stopped reaching the buffer through every alias -- are
+ * the frame references the placement took dropped and the entry freed. A page whose
  * re-commit fails is left unmapped and faults when the guest touches it.
  * Returns 0, or -1 when a page was left unmapped; the teardown completes either
  * way. Direct-mapped linmem keeps its frame -- the VA IS the frame -- so
@@ -2649,6 +2659,9 @@ static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
         rc = -1;
     }
 #endif
+    if (linmem_slot_contains(slot->slot_va)) {
+        warp_linmem_members_follow(slot->slot_va, slot->pages, 1);
+    }
     pfa_free_pages(slot->phys_base, slot->pages);
     slot->phys_base = 0;
     slot->valid = 0;
@@ -2892,16 +2905,17 @@ static int warp_guest_out_writable(void* ctx_, uint32_t off, uint32_t len) {
 // Firmware table mapping (phys_map)
 // ---------------------------------------------------------------------------
 
-/* Unmap a phys_map window from the linear-memory slot.  warp_linmem_place_phys freed the
- * slot's own frames when it installed the firmware's, so a page left mapped would be freed
- * into the allocator by the slot decommit at teardown.  Runs from warp_release_pid before
- * warp_heap_release decommits; the slot VA lies in the kernel half, so the current root
- * reaches it. */
+/* Unmap a phys_map window from the linear-memory slot, and from a link set's library
+ * windows (warp_linmem_members_follow).  warp_linmem_place_phys freed the slot's own frames
+ * when it installed the firmware's, so a page left mapped would be freed into the allocator
+ * by the slot decommit at teardown.  Runs from warp_release_pid before warp_heap_release
+ * decommits; the slot VA lies in the kernel half, so the current root reaches it. */
 static void warp_phys_map_unmap_slot(const phys_map_window_t* window) {
     if (!window->slot_va)
         return;
     for (uint32_t i = 0; i < window->pages; ++i)
         (void)paging_unmap_4k(window->slot_va + (uint64_t)i * 0x1000ULL);
+    warp_linmem_members_follow(window->slot_va, window->pages, 1);
 }
 
 /* Undo a placement the window table could not record: unmap the slot pages, commit a fresh
@@ -2914,6 +2928,7 @@ static void warp_phys_map_unplace(WarpCallContext* ctx, const phys_map_window_t*
         if (linmem_slot_commit(va, 0, 1) != 0)
             klog_write("[warp] phys_map unplace: slot page re-commit failed\n");
     }
+    warp_linmem_members_follow(window->slot_va, window->pages, 1);
 #ifdef WASMOS_WASM_RUNTIME_WARP
     /* Range detach, not the whole-window sync: that one is incremental and never
      * revisits pages it already published, so the ring-3 alias would keep the

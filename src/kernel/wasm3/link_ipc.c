@@ -283,9 +283,10 @@ m3ApiRawFunction(wasmos_ipc_try_recv_messages) {
 /* hostcalls.yaml `ipc_select_wait_recv`: the wait of wasmos_sys_select_wait /
  * wasmos_sys_select_wait_timeout, then a non-blocking receive from `endpoint` alone.
  * An untimed wait whose wake finds the set empty (another receiver took the message)
- * waits again; a timed one reports the timeout. `out` lies in linear memory, which
- * never relocates, so the range checked before the wait is the one written after
- * it. */
+ * waits again; a timed one reports the timeout. An `out` range outside linear memory
+ * traps the module via m3ApiCheckMem, as for ipc_recv_messages; `out` lies in linear
+ * memory, which never relocates, so the range checked before the wait is the one
+ * written after it. */
 m3ApiRawFunction(wasmos_ipc_select_wait_recv) {
     m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, select_id) m3ApiGetArg(int32_t, endpoint)
         m3ApiGetArgMem(uint8_t*, out) m3ApiGetArg(int32_t, len) m3ApiGetArg(int32_t, timeout_ms)

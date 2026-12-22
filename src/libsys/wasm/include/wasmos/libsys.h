@@ -974,11 +974,14 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
 
 /* Park on the loop's select set and receive from the endpoint whose turn it is
  * (ipc_select_wait_recv): one host call whether the message was already queued
- * or arrives during the park. Returns 1 with `*out` filled; otherwise, when the
- * wake was for another endpoint of the set, takes from the loop's endpoints in
- * turn. Returns 0 when the park ends with nothing of the loop's to deliver -- a
- * timeout, a failed wait, or a wake for an endpoint the caller added to the set
- * itself, whose message stays queued for the caller. */
+ * or arrives during the park. Returns 1 with `*out` filled. A timeout returns
+ * 0. Any other outcome -- a wake for another endpoint of the set, a failed
+ * wait, or a failed receive from the endpoint whose turn it is (one destroyed
+ * after it joined the loop) -- takes from the loop's endpoints in turn, which
+ * passes over an endpoint that cannot be received from as take() always has.
+ * Returns 0 when that finds nothing of the loop's, as for a wake for an
+ * endpoint the caller added to the set itself, whose message stays queued for
+ * the caller. */
 static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
                                                  wasmos_ipc_message_t* out) {
     const int32_t count = 1 + loop->extra_count;
@@ -993,7 +996,7 @@ static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
         loop->take_cursor = (slot + 1) % count;
         return 1;
     }
-    return rc == 0 && wasmos_sys_event_loop_take(loop, out);
+    return rc != WASMOS_TIMEOUT && wasmos_sys_event_loop_take(loop, out);
 }
 
 /* Deliver up to `budget` messages (0 is treated as 1) and return how many were

@@ -77,6 +77,10 @@ static int32_t g_last_wait_timeout_ms;
  * once the loop actually blocks. */
 static int g_deliver_on_wait;
 
+/* An endpoint whose receive fails as a destroyed one does (WASMOS_NOENT); -1
+ * for none. */
+static int32_t g_dead_endpoint = -1;
+
 /* Appends one message to the single scripted inbox. Fields other than
  * type/request_id/arg0 are zeroed. A push past INBOX_MAX is dropped silently,
  * so a case that queues more than that is measuring the ring, not the loop. */
@@ -118,6 +122,9 @@ static void inbox_push(int32_t type, int32_t request_id, int32_t arg0) {
  * does. Only the 1/0 half of the contract is under test (the error half is
  * covered by tests/unit/test_hostcall_ipc.cpp). */
 int32_t wasmos_ipc_drain(int32_t endpoint) {
+    if (endpoint == g_dead_endpoint) {
+        return WASMOS_NOENT;
+    }
     for (int k = 0; k < g_inbox_count; ++k) {
         const int idx = (g_inbox_head + k) % INBOX_MAX;
         if (g_inbox[idx].destination != 0 && (int32_t)g_inbox[idx].destination != endpoint) {
@@ -245,9 +252,10 @@ int32_t wasmos_ipc_select_wait(int32_t sel) {
 }
 
 /* The bounded park. Like wasmos_ipc_select_wait it does not actually block --
- * see the MODELLING NOTE -- and it reports WASMOS_TIMEOUT, which is what an
- * elapsed window looks like to the loop. Delivering on it as well is what lets
- * a case show that a message beats the timeout to the handler. */
+ * see the MODELLING NOTE. It reports WASMOS_TIMEOUT, which is what an elapsed
+ * window looks like to the loop, unless it delivers: that is a wake, reported
+ * as ready, and what lets a case show that a message beats the timeout to the
+ * handler. */
 int32_t wasmos_ipc_select_wait_timeout(int32_t sel, int32_t timeout_ms) {
     (void)sel;
     g_select_wait_timeout_calls++;
@@ -255,19 +263,26 @@ int32_t wasmos_ipc_select_wait_timeout(int32_t sel, int32_t timeout_ms) {
     if (g_deliver_on_wait > 0) {
         g_deliver_on_wait--;
         inbox_push(0x7000, 0, 0xBB);
+        return 0;
     }
     return WASMOS_TIMEOUT;
 }
 
-/* One host call: the wait it names (counted with the plain waits, and
- * delivering on them as they do), then a receive from `endpoint` alone. */
+/* One host call, in the kernel's order (stubs_ipc_message.h): a message
+ * already queued on `endpoint` is returned without waiting; otherwise the wait
+ * it names runs (counted with the plain waits, and delivering on them as they
+ * do), then a receive from `endpoint` alone. */
 int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_message_t* out,
                                     int32_t len, int32_t timeout_ms) {
     (void)len;
     g_wait_recv_calls++;
+    const int32_t queued = stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
+    if (queued != 0) {
+        return queued; /* the kernel's wait returns at once on a queued message */
+    }
     const int32_t waited = timeout_ms > 0 ? wasmos_ipc_select_wait_timeout(sel, timeout_ms)
                                           : wasmos_ipc_select_wait(sel);
-    return stub_ipc_select_wait_take(waited, wasmos_ipc_drain(endpoint), out);
+    return waited < 0 ? waited : stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 
 /* Referenced by other inline helpers in libsys.h, never by the dispatch paths
@@ -422,6 +437,7 @@ static void reset(void) {
     g_select_wait_calls = 0;
     g_try_recv_calls = 0;
     g_wait_recv_calls = 0;
+    g_dead_endpoint = -1;
     g_select_destroy_calls = 0;
     g_select_wait_timeout_calls = 0;
     g_last_wait_timeout_ms = -1;
@@ -1201,6 +1217,27 @@ static void test_single_message_polls_take_in_turn(void) {
           "alternating between the receiver and the added endpoint");
 }
 
+/* An added endpoint destroyed while it holds the loop's turn is passed over,
+ * as an empty one is: a park whose receive from it fails takes from the loop's
+ * other endpoints instead of reporting nothing, so the receiver's queue is
+ * still served. */
+static void test_a_dead_endpoint_does_not_hold_the_turn(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1);
+    (void)wasmos_sys_event_loop_add_endpoint(&loop, 5);
+    wasmos_sys_event_register(&loop, 0x7100, on_handler, (void*)"handler");
+    inbox_push_to(1, PEER_EP, 0x7100, 0, 0x10);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "the receiver's message passes the turn on");
+
+    g_dead_endpoint = 5;
+    inbox_push_to(1, PEER_EP, 0x7100, 0, 0x11);
+    inbox_push_to(1, PEER_EP, 0x7100, 0, 0x12);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "the dead endpoint's turn delivers");
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "and so does the next poll");
+    CHECK(g_trace_count == 3 && g_trace[2].arg0 == 0x12, "the receiver's messages arrive in order");
+}
+
 /* A request sent from an added endpoint is answered there, and its reply
  * resolves the intent like any other. */
 static void test_a_reply_on_an_added_endpoint_resolves_its_intent(void) {
@@ -1290,6 +1327,7 @@ int main(void) {
         {"L34 a foreign endpoint in the set is left queued",
          test_a_foreign_endpoint_in_the_set_is_left_queued},
         {"L35 single-message polls take in turn", test_single_message_polls_take_in_turn},
+        {"L36 a dead endpoint does not hold the turn", test_a_dead_endpoint_does_not_hold_the_turn},
         {"L24 a reply on an added endpoint resolves its intent",
          test_a_reply_on_an_added_endpoint_resolves_its_intent},
         {"L25 a probe on an added endpoint is answered from it",

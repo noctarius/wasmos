@@ -534,6 +534,9 @@ export class EventLoop {
              * go stays in the kernel endpoint queue, which is backpressure; the
              * alternative is dropping it. */
             if (this.deferredCount >= DEFERRED_MAX) break;
+            /* TODO(#671): park through ipc_select_wait_recv as the C loop does;
+             * until then a parked message costs a drain probe, the wait and a
+             * second drain, plus a host call per field (readLast). */
             if (!this.take()) {
                 if (i != 0 || this.selectId <= 0) break;
                 if (timeoutMs > 0) {

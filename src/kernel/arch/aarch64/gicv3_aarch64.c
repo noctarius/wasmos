@@ -16,8 +16,8 @@
  * below goes through the calling CPU's frame. Device interrupts (SPIs) and the
  * ITS collection target the boot CPU.
  *
- * TODO: the distributor and the redistributors are reached through the direct
- * map, so a GIC above its device GiB (KERNEL_DIRECT_MAP_DEVICE_BYTES) is
+ * TODO(#381): the distributor and the redistributors are reached through the
+ * direct map, so a GIC above its device GiB (KERNEL_DIRECT_MAP_DEVICE_BYTES) is
  * refused rather than mapped. */
 #include "gic_aarch64.h"
 

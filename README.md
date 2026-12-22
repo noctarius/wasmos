@@ -238,7 +238,7 @@ Key policy/runtime notes:
 - `docs/BUILD_SYSTEM.md`: the Kconfig + Ninja build — build directories, configuration, the `BUILD.py` manifest API, artifacts, run/test targets, and how to add a component
 - `docs/toolchain.md`: the `wasmos-clang` SDK — building a WASMOS application from plain C/C++ with no target triple, sysroot, linker flag or packaging step to state
 - `docs/architecture/`: feature-level architecture docs
-- `docs/architecture/38-aarch64-platform.md`: the aarch64 port on QEMU `virt` — boot, memory layout, GICv3/ITS, ECAM, ACPI devices, and what is still x86_64-only
+- `docs/architecture/38-aarch64-platform.md`: the aarch64 port on QEMU `virt` — boot, memory layout, GICv3/ITS or GICv2/GICv2m, ECAM, ACPI devices, and what is still x86_64-only
 - `docs/architecture/11-ring3-isolation-and-separation.md`: ring-3 isolation and kernel/user-space separation design
 - `docs/architecture/08-threading-and-lifecycle.md`: threading design and rollout
 - `docs/architecture/12-dma-transfers.md`: DMA transfer capability model, phased rollout plan, and validation gates

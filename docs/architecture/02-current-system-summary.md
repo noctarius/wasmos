@@ -74,8 +74,9 @@ replacing the PIT; the I/O APIC is discovered via MADT and programs 16 ISA RTEs
 vectors. Unrecoverable user-mode faults terminate only the faulting process
 (exit code -11); kernel-mode faults remain fatal with a framebuffer panic screen
 showing exception registers, process identity, and crash metadata.
-On aarch64 a GICv3 delivers device interrupts as SPIs through the same IRQ
-route table, the ITS delivers MSIs as LPIs, the EL1 virtual timer drives the
+On aarch64 a GICv3 or a GICv2 delivers device interrupts as SPIs through the
+same IRQ route table, the ITS delivers MSIs as LPIs (a GICv2's GICv2m frame as
+SPIs), the EL1 virtual timer drives the
 tick, and `vectors.S` takes exceptions; the fault report names `esr`, `far`
 and `elr`.
 

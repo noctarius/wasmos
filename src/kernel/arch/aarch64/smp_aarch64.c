@@ -232,10 +232,10 @@ void smp_cpus_up(void) {
 /* kpanic's stop request: an SGI to every other CPU, taken as an FIQ where the
  * kernel owns interrupt groups (a GIC with one security state), so a CPU
  * spinning with IRQs masked is stopped as x86_64's NMI stops it.
- * TODO: where Group 0 is the secure world's (two security states, or a GICv2's
- * Non-secure view), the stop is an ordinary SGI that a CPU with IRQs masked
- * never takes; a pseudo-NMI (priority masking through the PMR instead of
- * DAIF.I) would reach it. */
+ * TODO(#382): where Group 0 is the secure world's (two security states, or a
+ * GICv2's Non-secure view), the stop is an ordinary SGI that a CPU with IRQs
+ * masked never takes; a pseudo-NMI (priority masking through the PMR instead
+ * of DAIF.I) would reach it. */
 void arch_stop_other_cpus(void) {
     gic_send_stop_others();
 }

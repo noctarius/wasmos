@@ -25,9 +25,9 @@
  * GICD_ITARGETSR0..7 (IHI 0048B 4.3.12). There are at most eight. SPIs target
  * the boot CPU.
  *
- * TODO: the distributor and CPU interface are reached through the direct map,
- * so a GIC above its device GiB (KERNEL_DIRECT_MAP_DEVICE_BYTES) is refused
- * rather than mapped. */
+ * TODO(#381): the distributor and CPU interface are reached through the
+ * direct map, so a GIC above its device GiB (KERNEL_DIRECT_MAP_DEVICE_BYTES)
+ * is refused rather than mapped. */
 #include "arch/arch_mmio.h"
 #include "arch/vm_layout.h"
 #include "cpu_local.h"

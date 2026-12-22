@@ -15,7 +15,7 @@ wasmos/
 │   ├── boot/               UEFI bootloader (single .c file + BUILD.py)
 │   ├── kernel/             Kernel: scheduler, IPC, memory, wasm3 hosting
 │   │   ├── arch/x86_64/    CPU init, ISR stubs, context-switch, IRQ, syscall
-│   │   ├── arch/aarch64/   EL1 entry, vectors, paging, GICv3/ITS, timer, ECAM, PSCI
+│   │   ├── arch/aarch64/   EL1 entry, vectors, paging, GICv3/ITS + GICv2/v2m, timer, ECAM, PSCI
 │   │   └── include/        All kernel headers (IPC, process, paging, wasm3, etc.)
 │   ├── drivers/            Device drivers, grouped by the class they provide
 │   │   │                   (a virtio driver sits with its class; installed

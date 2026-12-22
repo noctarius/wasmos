@@ -1240,9 +1240,14 @@ linked feature documents for rationale and rollout plans.
   `gic-version=3` or `gic-version=2` (`WASMOS_QEMU_GIC_VERSION=2` in the
   harness). On a GICv2 the CPU interface is the memory-mapped `GICC`, SGIs go
   through `GICD_SGIR` and SPIs target the boot CPU through `GICD_ITARGETSR`;
-  at most eight CPUs start. The panic stop is a Group 0 FIQ there too
-  (`GICC_CTLR.FIQEn`) when the kernel owns the interrupt groups, which
-  `test_kpanic_stop` passes on under TCG with four CPUs.
+  at most eight CPUs start. MSI and MSI-X go through the GICv2m frame the
+  MADT names (an SPI per vector, written to `MSI_SETSPI_NS`), so the virtio
+  drivers bind MSI-X there as on the ITS. The panic stop is a Group 0 FIQ there
+  too (`GICC_CTLR.FIQEn`) when the kernel owns the interrupt groups, which
+  `test_kpanic_stop` passes on under TCG with four CPUs. CI's
+  `aarch64_warp_smp` job boots `run-qemu-test` on a GICv2, and
+  `test_aarch64_firmware_discovery.Gicv2Test` covers the backend choice, SMP
+  and MSI-X there (skipped under HVF, which has no GICv2).
 - The aarch64 clock is a Kconfig choice (`WASMOS_RTC_*`, "Real-time clock
   (aarch64)"); both serve the `rtc` protocol through the shared core
   (`src/drivers/rtc/core/rtc_core.ts`), as the x86_64 CMOS driver now does. The

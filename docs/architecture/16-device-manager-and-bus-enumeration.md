@@ -183,8 +183,8 @@ while a freshly loaded rule set's metadata is still stale: armed earlier, its
 driver would be spawned without the windows it declared. A driver that cannot
 be described is spawned without declared windows, with the legacy BAR0-derived
 I/O window. The address/data pair a driver carries is the architecture's: a
-LAPIC message on x86_64, the GICv3 ITS doorbell with the slot as EventID on
-aarch64 ([38-aarch64-platform.md](38-aarch64-platform.md)); pci-bus programs it
+LAPIC message on x86_64, the GICv3 ITS doorbell with the slot as EventID, or
+a GICv2m frame's MSI_SETSPI_NS with the slot's SPI, on aarch64 ([38-aarch64-platform.md](38-aarch64-platform.md)); pci-bus programs it
 the same way. An MSI binding whose owner has died belongs to no one: the
 kernel disabled the function's MSI and MSI-X at the owner's reap, and the next
 driver to bind the function takes the binding over.

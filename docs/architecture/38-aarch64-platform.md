@@ -28,7 +28,7 @@ under TCG on CI's aarch64-linux runner. Bare-metal hardware is out of scope.
 | CPUs | single or SMP (PSCI `CPU_ON`) | single or SMP (INIT-SIPI-SIPI) |
 | WASM runtime | wasm3 or WARP (AOT and JIT) | wasm3 or WARP |
 | Loader | `BOOTAA64.EFI` | `BOOTX64.EFI` |
-| Interrupts | GICv3 + ITS (MSI/MSI-X as LPIs), or GICv2 | LAPIC/IOAPIC (or PIC) |
+| Interrupts | GICv3 + ITS (MSI/MSI-X as LPIs), or GICv2 + GICv2m (MSI/MSI-X as SPIs) | LAPIC/IOAPIC (or PIC) |
 | Timer | EL1 virtual timer | LAPIC timer (or PIT) |
 | PCI config | ECAM from the ACPI MCFG | port 0xCF8 |
 | Console | PL011 (ACPI `ARMH0011`) | 16550 on COM1 |
@@ -137,7 +137,7 @@ GIC leaves QEMU virt's addresses.
 | SGIs | `ICC_SGI1R_EL1` / `ICC_SGI0R_EL1` | `GICD_SGIR`, to every interface but the sender's |
 | SPI target | `GICD_IROUTER`, the boot CPU's affinity | `GICD_ITARGETSR`, the boot CPU's interface bit |
 | CPUs | no bound | at most eight interfaces (`GICD_TYPER.CPUNumber`); `smp_init` starts no more |
-| MSI | ITS (LPIs) | none |
+| MSI | ITS (LPIs) | GICv2m MSI frame (SPIs) |
 
 A GICv2 CPU's interface number need not follow its MPIDR: each CPU reads its
 own bit from the banked, read-only `GICD_ITARGETSR0..7` in `gic_cpu_init`
@@ -154,11 +154,19 @@ function (`pci_intx.h`) to the host bridge, whose INTA..INTD are QEMU `virt`'s
 SPIs 3..6, and the INTID written to the register (`pci_cfg_aarch64.c`). Above
 the kernel the line is read as on x86_64.
 
-MSI and MSI-X go through the GICv3 ITS (`its_aarch64.c`, `msi_aarch64.c`):
-vector slot `i` is EventID `i` and LPI 8192 + `i`, and the DeviceID is the
-requester id of the PCI function the calling driver's spawn profile names
-(`pci_function_of_context`). `msi_alloc` therefore keeps its ABI across
-architectures; a caller that drives no function gets `msi.NO_FUNCTION`. The
+MSI and MSI-X go through the GIC's MSI controller (`msi_aarch64.c`), chosen
+with the GIC backend. On a GICv3 it is the ITS (`its_aarch64.c`): vector slot
+`i` is EventID `i` and LPI 8192 + `i`, and the DeviceID is the requester id of
+the PCI function the calling driver's spawn profile names
+(`pci_function_of_context`). On a GICv2 it is the GICv2m MSI frame the MADT
+names (`gicv2m_aarch64.c`; the GIC MSI frame entry, with the SPI range from the
+entry when its flags select it, else from the frame's `MSI_TYPER`): slot `i` is
+the frame's SPI `first + i`, edge-triggered and routed to the boot CPU, and the
+message is that INTID written to `MSI_SETSPI_NS`. Those SPIs are the MSI
+layer's: `irq_register` and `irq_configure` refuse them as lines, and dispatch
+hands them to the vector table before the line table. Either way `msi_alloc`
+keeps its ABI across architectures and GICs; a caller that drives no function
+gets `msi.NO_FUNCTION`. The
 virtio drivers that take interrupts -- block, net, rng, input, gpu -- bind
 MSI-X. The kernel-log console (`char/virtio_serial`) takes none: it disables its
 queue's interrupts, selects `VIRTIO_MSI_NO_VECTOR` and reclaims transmit

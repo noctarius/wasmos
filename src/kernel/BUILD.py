@@ -65,6 +65,7 @@ ARCH = {
             "arch/aarch64/acpi_tables_aarch64.c",
             "arch/aarch64/pci_cfg_aarch64.c",
             "arch/aarch64/its_aarch64.c",
+            "arch/aarch64/gicv2m_aarch64.c",
             "arch/aarch64/msi_aarch64.c",
             "arch/aarch64/platform_aarch64.c",
             "arch/aarch64/smp_aarch64.c",

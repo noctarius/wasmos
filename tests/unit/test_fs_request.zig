@@ -23,7 +23,17 @@ const FS_IPC_ERROR: i32 = 0x4FF;
 
 const Scenario = enum { not_found, busy_twice, stale_first, busy_always, hrng_not_ready };
 
-const Message = wasmos.ipc.Reply;
+/// A message as the kernel writes it: eight words in wasmos_ipc_message_t
+/// order (src/libc/include/wasmos/api.h), independent of the binding's struct,
+/// so a binding that declares the fields in another order fails the cases.
+const Message = [8]i32;
+const W_TYPE = 0;
+const W_REQUEST_ID = 1;
+const W_ARG0 = 2;
+const W_SOURCE = 6;
+const W_DESTINATION = 7;
+/// WASMOS_NOENT (abi/errors.yaml).
+const WASMOS_NOENT: i32 = -4;
 
 var queue: [8]Message = undefined;
 var queue_head: usize = 0;
@@ -33,13 +43,13 @@ var sends: u32 = 0;
 var yields: u32 = 0;
 
 fn push(msg_type: i32, request_id: i32, arg0: i32) void {
-    queue[queue_tail % queue.len] = .{
-        .type = msg_type,
-        .request_id = request_id,
-        .source = FS_ENDPOINT,
-        .destination = REPLY_ENDPOINT,
-        .arg0 = arg0,
-    };
+    var m: Message = @splat(0);
+    m[W_TYPE] = msg_type;
+    m[W_REQUEST_ID] = request_id;
+    m[W_SOURCE] = FS_ENDPOINT;
+    m[W_DESTINATION] = REPLY_ENDPOINT;
+    m[W_ARG0] = arg0;
+    queue[queue_tail % queue.len] = m;
     queue_tail += 1;
 }
 
@@ -96,11 +106,12 @@ export fn ipc_send(
 
 /// Copies the next queued message to `out`, as the kernel's blocking receive
 /// does (abi/hostcalls.yaml); an empty queue is a receive error rather than a
-/// block, so a request that keeps waiting fails the case instead of hanging it.
+/// block (WASMOS_NOENT), so a request that keeps waiting fails the case
+/// instead of hanging it.
 export fn ipc_recv_messages(endpoint: i32, out: [*]Message, len: i32) callconv(.c) i32 {
     std.debug.assert(endpoint == REPLY_ENDPOINT);
     std.debug.assert(len >= @sizeOf(Message));
-    if (queue_head == queue_tail) return -1;
+    if (queue_head == queue_tail) return WASMOS_NOENT;
     out[0] = queue[queue_head % queue.len];
     queue_head += 1;
     return 1;

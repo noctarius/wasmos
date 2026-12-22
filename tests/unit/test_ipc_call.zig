@@ -37,7 +37,15 @@ const DEAD: i32 = 7;
 const WASMOS_NOENT: i32 = -4;
 const WASMOS_IPC_HANGUP: i32 = 0xFF03;
 
-const Message = wasmos.ipc.Reply;
+/// A message as the kernel writes it: eight words in wasmos_ipc_message_t
+/// order (src/libc/include/wasmos/api.h), independent of the binding's struct,
+/// so a binding that declares the fields in another order fails the cases.
+const Message = [8]i32;
+const W_TYPE = 0;
+const W_REQUEST_ID = 1;
+const W_ARG0 = 2;
+const W_SOURCE = 6;
+const W_DESTINATION = 7;
 
 var queue: [8]Message = undefined;
 var queue_head: usize = 0;
@@ -50,13 +58,13 @@ var sends: u32 = 0;
 var sends_unawaited: u32 = 0;
 
 fn push(msg_type: i32, request_id: i32, source: i32, arg0: i32) void {
-    queue[queue_tail % queue.len] = .{
-        .type = msg_type,
-        .request_id = request_id,
-        .source = source,
-        .destination = REPLY_ENDPOINT,
-        .arg0 = arg0,
-    };
+    var m: Message = @splat(0);
+    m[W_TYPE] = msg_type;
+    m[W_REQUEST_ID] = request_id;
+    m[W_SOURCE] = source;
+    m[W_DESTINATION] = REPLY_ENDPOINT;
+    m[W_ARG0] = arg0;
+    queue[queue_tail % queue.len] = m;
     queue_tail += 1;
 }
 
@@ -111,8 +119,8 @@ export fn ipc_send(
 
 /// Copies up to len / 32 queued messages to `out` in queue order, as the
 /// kernel's receive does (abi/hostcalls.yaml). An empty queue is a receive
-/// error for the blocking call rather than a block, so a `call` that keeps
-/// waiting fails the case instead of hanging it.
+/// error (WASMOS_NOENT) for the blocking call rather than a block, so a
+/// `call` that keeps waiting fails the case instead of hanging it.
 fn take(endpoint: i32, out: [*]Message, len: i32) i32 {
     std.debug.assert(endpoint == REPLY_ENDPOINT);
     std.debug.assert(len > 0 and @rem(len, @sizeOf(Message)) == 0);
@@ -128,7 +136,7 @@ fn take(endpoint: i32, out: [*]Message, len: i32) i32 {
 
 export fn ipc_recv_messages(endpoint: i32, out: [*]Message, len: i32) callconv(.c) i32 {
     const n = take(endpoint, out, len);
-    return if (n == 0) -1 else n;
+    return if (n == 0) WASMOS_NOENT else n;
 }
 
 export fn ipc_try_recv_messages(endpoint: i32, out: [*]Message, len: i32) callconv(.c) i32 {
@@ -204,7 +212,7 @@ test "tryRecvBatch takes queued messages in order and stops when empty" {
     push(0x20, 1, SERVER, 100);
     push(0x20, 2, SERVER, 200);
     push(0x20, 3, SERVER, 300);
-    var out: [2]Message = undefined;
+    var out: [2]wasmos.ipc.Reply = undefined;
     try std.testing.expectEqual(@as(usize, 2), try wasmos.ipc.tryRecvBatch(REPLY_ENDPOINT, &out));
     try std.testing.expectEqual(@as(i32, 100), out[0].arg0);
     try std.testing.expectEqual(@as(i32, 200), out[1].arg0);
@@ -218,7 +226,7 @@ test "tryRecvBatch takes queued messages in order and stops when empty" {
 
 test "tryRecv is null on an empty queue" {
     reset();
-    try std.testing.expectEqual(@as(?Message, null), try wasmos.ipc.tryRecv(REPLY_ENDPOINT));
+    try std.testing.expectEqual(@as(?wasmos.ipc.Reply, null), try wasmos.ipc.tryRecv(REPLY_ENDPOINT));
     push(0x20, 4, SERVER, 7);
     const message = (try wasmos.ipc.tryRecv(REPLY_ENDPOINT)).?;
     try std.testing.expectEqual(@as(i32, 7), message.arg0);
@@ -227,7 +235,7 @@ test "tryRecv is null on an empty queue" {
 
 test "an empty batch is refused without a host call" {
     reset();
-    var none: [0]Message = .{};
+    var none: [0]wasmos.ipc.Reply = .{};
     try std.testing.expectError(error.InvalidArgument, wasmos.ipc.recvBatch(REPLY_ENDPOINT, &none));
     try std.testing.expectError(error.InvalidArgument, wasmos.ipc.tryRecvBatch(REPLY_ENDPOINT, &none));
     try std.testing.expectEqual(@as(u32, 0), receives);

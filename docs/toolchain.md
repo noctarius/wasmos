@@ -272,7 +272,13 @@ sources is a consequence of this, not a style choice.
 Two fixed choices come with it. `--transform as_coroutine_transform.mjs` lowers
 `@coroutine` functions into their state machines and is inert for a module that
 uses none, so it applies unconditionally rather than being an opt-in to remember.
-`--runtime stub` is the WASMOS choice: AS's incremental GC is not usable here.
+`--runtime minimal` is the WASMOS choice: AS's TLSF allocator, with a collector
+that runs only on `__collect`, which nothing calls, so an object stays
+allocated for the life of the process. TLSF adds each growth of the memory as a
+region of its own, so pages the kernel commits for a transfer-buffer mapping
+are never part of the heap. A runtime given to `asc` by path is compiled as the
+incremental GC's, with a shadow stack and write barriers, which is why the
+runtime is not forked.
 
 An AS guest's `main` takes the args array — `export function main(args:
 Array<string>): i32` — and omitting the parameter does not compile.
@@ -448,7 +454,8 @@ the libraries when the manifest sets `[link] library_region` (doc 41,
 (`libc.a` for `libc.wlp`, `libsys.a` for `libsys.wlp`, an `-l<name>` for
 `lib<name>.wlp`). Without `libc.a` it links the position-independent `libm.a`
 and exports `__heap_base`, the heap `libc.wlp`'s allocator manages; a
-reference to library data, such as `stderr`, is a link error (#688).
+reference to library data is a link error, and `stdin`, `stdout` and `stderr`
+are function calls (`stdio.h`), so they are not library data.
 `-pie` together with `library_region` is refused.
 
 `wasmos-zig` and `wasmos-rustc` build the same kind of module: the region
@@ -604,7 +611,7 @@ duplicated *flags*, per language:
 |---|---|
 | the wasm linker flags, sysroot, `crt1.o` | `wasmos-clang` |
 | `--stack 8192`, the layout check, shim staging, the C-compat include order | `wasmos-zig` |
-| the coroutine transform, `--runtime stub`, flat staging, the entry convention | `wasmos-asc` |
+| the coroutine transform, the runtime choice (`--runtime minimal`), flat staging, the entry convention | `wasmos-asc` |
 | the `-C link-arg` set and the libsys shims | `wasmos-rustc` |
 | the TinyGo target file and its `TINYGOROOT`-relative `extra-files` | `wasmos-tinygo` |
 

@@ -6,7 +6,7 @@
 > search, and link sets with a shared table and cross-instance calls. Step 7 has
 > `libc.wlp`, `libsys.wlp` and `libui.wlp` and `wasmos-clang -pie` for C and
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
-> unless they opt in. The Zig, Rust, TinyGo and AssemblyScript drivers build
+> unless they opt in, and Explorer does under WARP. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Not implemented: `pkg install` of a library into
 > `/user/lib`, and `dlopen` (step 8) and later steps.
 
@@ -233,7 +233,11 @@ unresolved weak symbol binds to 0.
 Each module is initialised in three steps: its start function, when it has
 one (`__wasm_init_memory`, which copies its data segments and clears its bss),
 then `__wasm_apply_data_relocs`, then `__wasm_call_ctors`; a library exports
-both functions when it has relocations or constructors to run. Modules are initialised dependencies first, in
+both functions when it has relocations or constructors to run. A
+position-independent main module exports its `__wasm_apply_data_relocs`
+(`wasmos-clang -pie` links with `--export-dynamic`), so `wasm-ld` leaves the
+call to the loader, which makes it; the main module's constructors are its
+entry's (`crt1`) to run. Modules are initialised dependencies first, in
 reverse topological order over NEEDED, and the main module last. NEEDED may
 contain cycles, as ELF allows; the modules of a cycle are initialised in load
 order. There are no destructors at exit (the SDK builds with
@@ -262,8 +266,9 @@ it. A consumer that is not C or C++, or a C or C++ program linked without
   its elements through it;
 - it links no archive whose library it names: a C main module that names
   `libc.wlp` takes the math functions `libc.wlp` does not define from the
-  position-independent `libm.a`, and reaches no library data, so it uses
-  `stdin`, `stdout` and `stderr` only through `libc.wlp`'s functions (#688);
+  position-independent `libm.a`, and reaches no library data: `stdin`,
+  `stdout` and `stderr` are calls to `__wasmos_stdin()`, `__wasmos_stdout()`
+  and `__wasmos_stderr()` (`stdio.h`, C11 7.21.1), not data symbols;
 - its allocator: a C, Zig or Rust main module uses `libc.wlp`'s. TinyGo's and
   AssemblyScript's runtimes own the memory above `__heap_base` and grow it by
   bumping through every page up to `memory.size`, which would overwrite a
@@ -273,9 +278,11 @@ it. A consumer that is not C or C++, or a C or C++ program linked without
   `realloc` forward to them when the main module exports all three. `libc.wlp`
   reaches them through `GOT.func` entries rather than function imports, so a
   link set without them leaves its AOT binary valid. Allocation failure then
-  traps instead of returning NULL. The runtimes' heaps also grow over pages
-  the kernel committed for a transfer-buffer mapping, which `libc.wlp`'s own
-  heap skips (#686);
+  traps instead of returning NULL. Like `libc.wlp`'s own heap, the runtimes'
+  heaps skip pages the kernel committed for a transfer-buffer mapping: TinyGo's
+  through `src/libc/go/heap.go` (`-gc=custom`), AssemblyScript's because TLSF
+  (`--runtime minimal`) adds each growth as a region of its own (#695 names
+  the orderings this still depends on);
 - an AssemblyScript main module binds asc's `abort` to its own handler: an
   `env.abort` import would bind to `libc.wlp`'s `abort`, of another
   signature, and refuse the link set.

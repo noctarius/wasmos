@@ -13,7 +13,7 @@
 
 /* Syscall numbers (RAX on x86_64, x8 on aarch64). The values are the ABI
  * between ring-3 native binaries and the kernel's syscall dispatcher: they are append-only, and a
- * number outside this set returns -1. */
+ * number outside this set returns WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL. */
 typedef enum {
     WASMOS_SYSCALL_NOP = 0,
     WASMOS_SYSCALL_GETPID = 1,
@@ -56,6 +56,11 @@ typedef struct {
     int32_t exit_status; /* the joined thread's status; valid only when status == 0 */
 } wasmos_thread_join_result_t;
 
+typedef struct {
+    int64_t status;      /* 0, or a negative WASMOS_INVAL / packed WASMOS_ERR_* code */
+    int32_t exit_status; /* the reaped child's status; valid only when status == 0 */
+} wasmos_wait_result_t;
+
 #if defined(__x86_64__)
 #include "wasmos/syscall_x86_64.h"
 #else
@@ -63,9 +68,12 @@ typedef struct {
 #endif
 
 /* The thin per-call wrappers. Unless a comment below says otherwise they return
- * the kernel's first result register verbatim: 0 or the queried value on success, -1 or a negative
- * packed code on failure. nop/notify_ready/yield/thread_yield always return 0.
- * getpid/gettid return the caller's own ids and cannot fail. */
+ * the kernel's first result register verbatim: 0 or the queried value on
+ * success, a negative code from abi/errors.yaml on failure (wasmos_status.h;
+ * decode with wasmos_strerror). Every call answers WASMOS_ERR_KERNEL_NO_CALLER
+ * when the kernel cannot resolve the calling process, and WASMOS_INVAL for an
+ * argument that is not 32-bit clean. nop/notify_ready/yield/thread_yield always
+ * return 0. getpid/gettid return the caller's own ids and cannot fail. */
 static inline int64_t wasmos_sys_nop(void) {
     return wasmos_syscall0(WASMOS_SYSCALL_NOP);
 }
@@ -84,8 +92,10 @@ static inline int64_t wasmos_sys_thread_yield(void) {
 /* Create a thread that starts at `entry_rip` with its stack pointer set to
  * `user_stack_top`
  * (the caller owns that stack and must keep it alive). Returns the new TID
- * (> 0), or -1 if the thread could not be created. Does not wait for it to
- * run. */
+ * (> 0; the kernel zero-extends it, so it never reads as negative), or a
+ * negative code: WASMOS_INVAL (entry or stack 0),
+ * WASMOS_ERR_PROCESS_THREAD_TABLE_FULL, WASMOS_ERR_PROCESS_KERNEL_STACK or
+ * WASMOS_ERR_THREAD_SPAWN_FAILED. Does not wait for it to run. */
 static inline int64_t wasmos_sys_thread_create(uint64_t entry_rip, uint64_t user_stack_top) {
     return wasmos_syscall6_ret2(WASMOS_SYSCALL_THREAD_CREATE, entry_rip, user_stack_top, 0, 0, 0, 0)
         .r0;
@@ -105,8 +115,10 @@ static inline wasmos_thread_join_result_t wasmos_sys_thread_join(uint32_t tid) {
     out.exit_status = (int32_t)raw.r1;
     return out;
 }
-/* Mark `tid` self-reaping so it can no longer be joined. Returns 0, or -1 for an
- * unknown or already-detached thread. */
+/* Mark `tid` self-reaping so it can no longer be joined. Returns 0, or
+ * WASMOS_INVAL (tid 0), WASMOS_ERR_THREAD_NOT_FOUND (unknown or already
+ * detached), WASMOS_ERR_THREAD_NOT_OWNER (another process's thread) or
+ * WASMOS_ERR_THREAD_BUSY (another thread is joining it). */
 static inline int64_t wasmos_sys_thread_detach(uint32_t tid) {
     return wasmos_syscall1(WASMOS_SYSCALL_THREAD_DETACH, tid);
 }
@@ -121,11 +133,18 @@ static inline int64_t wasmos_sys_mutex_try_lock(uint64_t mutex_addr) {
 static inline int64_t wasmos_sys_mutex_unlock(uint64_t mutex_addr) {
     return wasmos_syscall1(WASMOS_SYSCALL_MUTEX_UNLOCK, mutex_addr);
 }
-/* BLOCK until child process `pid` exits, then return ITS exit status, or -1 if
- * the wait itself failed (no such child, or the caller has no process). A child
- * that exits -1 is therefore indistinguishable from a failed wait. */
-static inline int64_t wasmos_sys_wait(uint32_t pid) {
-    return wasmos_syscall1(WASMOS_SYSCALL_WAIT, pid);
+/* BLOCK until child process `pid` exits and reap it. Uses the two-register
+ * form for the reason wasmos_sys_thread_join gives: r0 carries the outcome and
+ * r1 the child's exit status, which may be any 32-bit value. `.status` is 0 on
+ * success or a negative code -- WASMOS_INVAL (pid 0 or the caller's own),
+ * WASMOS_ERR_KERNEL_NO_SUCH_PROCESS, WASMOS_ERR_KERNEL_NOT_PARENT -- and
+ * `.exit_status` is meaningful only when `.status` is 0. */
+static inline wasmos_wait_result_t wasmos_sys_wait(uint32_t pid) {
+    wasmos_sysret2_t raw = wasmos_syscall6_ret2(WASMOS_SYSCALL_WAIT, pid, 0, 0, 0, 0, 0);
+    wasmos_wait_result_t out;
+    out.status = raw.r0;
+    out.exit_status = (int32_t)raw.r1;
+    return out;
 }
 /* Announce that initialization finished, waking anything waiting for this
  * process to become ready. Returns 0, including when the caller has no process

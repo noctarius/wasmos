@@ -230,7 +230,7 @@ results in `x0`/`x1` ([09-process-and-ipc.md](09-process-and-ipc.md)).
 | 1      | `WASMOS_SYSCALL_GETPID`        | → RAX = current PID                              |
 | 2      | `WASMOS_SYSCALL_EXIT`          | RDI = i32 exit_status                            |
 | 3      | `WASMOS_SYSCALL_YIELD`         | —                                                |
-| 4      | `WASMOS_SYSCALL_WAIT`          | RDI = child pid → RAX = exit status, or -1       |
+| 4      | `WASMOS_SYSCALL_WAIT`          | RDI = child pid → RDX = child exit status        |
 | 5      | `WASMOS_SYSCALL_IPC_NOTIFY`    | RDI = endpoint                                   |
 | 6      | `WASMOS_SYSCALL_IPC_CALL`      | RDI = endpoint, RSI = msg_type, RDX/RCX/R8/R9 = message args → RDX = reply arg0 |
 | 7      | `WASMOS_SYSCALL_GETTID`        | → RAX = current TID                              |
@@ -246,6 +246,31 @@ results in `x0`/`x1` ([09-process-and-ipc.md](09-process-and-ipc.md)).
 | 17     | `WASMOS_SYSCALL_WARP_MEMORY_HELPER` | ring-3 WARP memory helper trampoline        |
 | 18     | `WASMOS_SYSCALL_EXIT_REASON`   | RDI = i32 exit_status, RSI = reason (exited or device gone) |
 | 0x100–0x1FF | WARP host calls           | `WARP_HC_SYSCALL_BASE` + host-call ordinal       |
+
+#### Return Values
+
+RAX (x0) is 0 or a non-negative success value (a pid, a tid,
+`USER_MUTEX_BUSY`), or a negative code from `abi/errors.yaml`
+([34-abi-idl-and-error-model.md](34-abi-idl-and-error-model.md)),
+sign-extended to 64 bits; a tid is zero-extended, so read as `int64_t` a
+success is never negative. A value that spans the full 32-bit range (a joined
+thread's or a reaped child's exit status, an IPC reply word) travels in RDX
+(x1), which the kernel zeroes on every error path. The per-call contract is
+in `src/kernel/include/syscall.h`. Refusals common to every call:
+
+| Refusal                                       | Code                                 |
+|-----------------------------------------------|--------------------------------------|
+| NULL frame, or the calling process is gone    | `WASMOS_ERR_KERNEL_NO_CALLER`        |
+| an argument that is not 32-bit clean          | `WASMOS_INVAL`                       |
+| a number no system call carries               | `WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL`  |
+| `WARP_RETURN` with no ring-3 WARP call active | `WASMOS_ERR_KERNEL_NO_RING3_CALL`    |
+
+`THREAD_CREATE`, `THREAD_JOIN`, `THREAD_DETACH` and `WAIT` pass the process
+layer's packed code through unchanged (`thread.*`, `process.*`,
+`kernel.NO_SUCH_PROCESS`, `kernel.NOT_PARENT`); `IPC_NOTIFY` and `IPC_CALL`
+answer the transport-axis `IPC_ERR_*` values. `MUTEX_TRY_LOCK` and
+`MUTEX_UNLOCK` still answer a bare `-1` for the user-mutex layer's refusals
+(#740).
 
 #### Argument Validation
 

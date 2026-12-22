@@ -2021,7 +2021,11 @@ int process_thread_spawn_worker_internal(uint32_t owner_pid, const char* name,
 
 /* Adds a ring-3 thread to a live process: its own kernel stack for trap entry,
  * plus a user context (USER_CS/SS, entry_rip, user_stack_top) on the owner's
- * root table.  Returns 0 with *out_tid set, or -1.
+ * root table.  Returns 0 with *out_tid set, or a negative packed code that
+ * reaches ring 3 as the THREAD_CREATE result: WASMOS_INVAL (no entry, no stack
+ * or no out_tid), kernel.NO_CALLER (the owner is gone, exiting, or has no root
+ * table), process.THREAD_TABLE_FULL, process.KERNEL_STACK, or
+ * thread.SPAWN_FAILED (the slot could not be published or promoted).
  *
  * user_stack_top is rounded DOWN to 16 bytes rather than refused, because the
  * SysV entry alignment is the kernel's to establish, not the guest's to get
@@ -2039,39 +2043,38 @@ int process_thread_spawn_user_internal(uint32_t owner_pid, const char* name, uin
     uint32_t tid = 0;
     uint32_t stack_pages = 0;
     uint64_t user_root = 0;
-    if (!owner || !out_tid || entry_rip == 0 || user_stack_top == 0) {
-        return -1;
+    int rc = 0;
+    if (!out_tid || entry_rip == 0 || user_stack_top == 0) {
+        return WASMOS_INVAL;
     }
-    if (owner->state == PROCESS_STATE_UNUSED || owner->state == PROCESS_STATE_DEAD ||
+    if (!owner || owner->state == PROCESS_STATE_UNUSED || owner->state == PROCESS_STATE_DEAD ||
         owner->state == PROCESS_STATE_NEW || owner->state == PROCESS_STATE_ZOMBIE ||
         owner->state == PROCESS_STATE_REAPING ||
         __atomic_load_n(&owner->exiting, __ATOMIC_ACQUIRE)) {
-        return -1;
+        return WASMOS_ERR_KERNEL_NO_CALLER;
     }
     if ((user_stack_top & 0xFULL) != 0) {
         user_stack_top &= ~0xFULL;
     }
-    if (thread_spawn_in_owner(owner_pid,
-                              name ? name : "user-thread",
-                              THREAD_STATE_BLOCKED,
-                              THREAD_BLOCK_NONE,
-                              &tid) != 0) {
-        return -1;
+    rc = thread_spawn_in_owner(
+        owner_pid, name ? name : "user-thread", THREAD_STATE_BLOCKED, THREAD_BLOCK_NONE, &tid);
+    if (rc != 0) {
+        return rc == WASMOS_ERR_PROCESS_THREAD_TABLE_FULL ? rc : WASMOS_ERR_THREAD_SPAWN_FAILED;
     }
     thread = thread_get(tid);
     if (!thread) {
         thread_reap(tid);
-        return -1;
+        return WASMOS_ERR_THREAD_SPAWN_FAILED;
     }
     stack_pages = (PROCESS_STACK_SIZE + PAGE_SIZE - 1u) / PAGE_SIZE;
     if (process_alloc_thread_stack(thread, stack_pages) != 0) {
         thread_reap(tid);
-        return -1;
+        return WASMOS_ERR_PROCESS_KERNEL_STACK;
     }
     user_root = mm_context_root_table(owner->context_id);
     if (user_root == 0) {
         thread_reap(tid);
-        return -1;
+        return WASMOS_ERR_KERNEL_NO_CALLER;
     }
     arch_context_set_user_entry(&thread->ctx, entry_rip, user_stack_top);
     arch_context_set_kernel_sp(&thread->ctx, thread->kstack_top - (STACK_REDZONE_BYTES + 8u));
@@ -2086,7 +2089,7 @@ int process_thread_spawn_user_internal(uint32_t owner_pid, const char* name, uin
         process_count_dec(&owner->thread_count);
         process_count_dec(&owner->live_thread_count);
         thread_reap(tid);
-        return -1;
+        return WASMOS_ERR_THREAD_SPAWN_FAILED;
     }
     *out_tid = tid;
     return 0;
@@ -2288,25 +2291,30 @@ int process_set_watch(uint32_t pid, struct ipc_owed* on_ready, struct ipc_owed* 
 /* One step of a parent's wait for `target_pid`.  Tri-state, and the caller loops
  * on it: 0 means the child was a zombie, *out_exit_status is filled and its slot
  * has been reaped; 1 means the caller has been parked and must
- * process_yield(PROCESS_RUN_BLOCKED) and call again on resume; -1 means the wait
- * is impossible and never will succeed (target 0, waiting on itself, no such
- * pid, or the target is not this process's child).
+ * process_yield(PROCESS_RUN_BLOCKED) and call again on resume; a negative packed
+ * code means the wait is impossible and never will succeed: kernel.NO_CALLER (no
+ * process), WASMOS_INVAL (target 0 or waiting on itself),
+ * kernel.NO_SUCH_PROCESS, or kernel.NOT_PARENT (the target is not this
+ * process's child).  The WAIT syscall hands the code to ring 3 unchanged.
  *
  * The parent check is enforced here, which is why the PM — whose interactive
  * children are parented to the CLI, not to it — cannot use this and reaps
  * through process_reap_zombie_pid instead.  The reap is CAS-guarded, so racing
  * an auto-reap on another CPU is safe; only one side frees the slot. */
 int process_wait(process_t* process, uint32_t target_pid, int32_t* out_exit_status) {
-    if (!process || target_pid == 0 || process->pid == target_pid) {
-        return -1;
+    if (!process) {
+        return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    if (target_pid == 0 || process->pid == target_pid) {
+        return WASMOS_INVAL;
     }
 
     process_t* target = process_find_by_pid(target_pid);
     if (!target) {
-        return -1;
+        return WASMOS_ERR_KERNEL_NO_SUCH_PROCESS;
     }
     if (target->parent_pid != process->pid) {
-        return -1;
+        return WASMOS_ERR_KERNEL_NOT_PARENT;
     }
 
     if (target->state == PROCESS_STATE_ZOMBIE) {

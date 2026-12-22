@@ -390,9 +390,10 @@ int process_thread_spawn_worker_internal(uint32_t owner_pid, const char* name,
 /* Add a ring-3 thread to owner_pid: entry_rip/user_stack_top are user VAs in
  * that process's address space, and user_stack_top is rounded DOWN to 16 bytes
  * rather than refused. Runs at SCHED_PRIO_WASM on its own kernel stack.
- * Returns 0 with *out_tid set, else -1 (owner missing/exiting, zero rip or
- * stack, no free slot, stack allocation failed, or the owner has no root
- * table). */
+ * Returns 0 with *out_tid set, else a negative packed code: WASMOS_INVAL (zero
+ * rip or stack, NULL out_tid), WASMOS_ERR_KERNEL_NO_CALLER (owner missing or
+ * exiting, or without a root table), WASMOS_ERR_PROCESS_THREAD_TABLE_FULL,
+ * WASMOS_ERR_PROCESS_KERNEL_STACK, or WASMOS_ERR_THREAD_SPAWN_FAILED. */
 int process_thread_spawn_user_internal(uint32_t owner_pid, const char* name, uint64_t entry_rip,
                                        uint64_t user_stack_top, uint32_t* out_tid);
 /* Look up by pid / context id. Lock-free table scans: NULL if there is no such
@@ -439,8 +440,10 @@ int process_set_watch(uint32_t pid, struct ipc_owed* on_ready, struct ipc_owed* 
  *   1  the caller's CURRENT THREAD has been parked (THREAD_BLOCK_WAIT_PROCESS);
  *      it must return PROCESS_RUN_BLOCKED so the scheduler completes the block,
  *      and retry the call after being woken
- *  -1  refused: NULL process, target_pid 0 or equal to the caller, no such
- *      process, or the target is not this process's child
+ *  <0  refused, a packed code: WASMOS_ERR_KERNEL_NO_CALLER (NULL process),
+ *      WASMOS_INVAL (target_pid 0 or equal to the caller),
+ *      WASMOS_ERR_KERNEL_NO_SUCH_PROCESS, or WASMOS_ERR_KERNEL_NOT_PARENT (the
+ *      target is not this process's child)
  * Only the parent may wait. Blocking is per-thread: the other threads of the
  * process keep running.
  */

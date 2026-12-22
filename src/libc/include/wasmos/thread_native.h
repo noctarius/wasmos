@@ -10,6 +10,7 @@
 
 #include "wasmos_cast.h"
 #include "wasmos/syscall_native.h"
+#include "../../../../abi/generated/c/wasmos_status.h"
 
 #if (defined(__x86_64__) || defined(__aarch64__)) && !defined(__wasm__)
 
@@ -72,9 +73,10 @@ __attribute__((naked, used)) static void wasmos_thread_bootstrap(void) {
  * until the thread has exited and been joined; the hand-off record is written
  * into its top and the new thread runs on the rest. `arg` is passed to `entry`
  * untouched. On success returns the new TID (> 0) and stores it through
- * `out_tid` when that is non-NULL; returns -1 without spawning for a NULL stack
- * or entry or a stack too small to hold the hand-off record, and a negative
- * kernel status if the thread could not be created. `cont` is called with the
+ * `out_tid` when that is non-NULL; returns WASMOS_INVAL without spawning for a
+ * NULL stack or entry or a stack too small to hold the hand-off record, and the
+ * kernel's negative code (wasmos_sys_thread_create) if the thread could not be
+ * created. `cont` is called with the
  * same value in every case. Returns as soon as the thread exists; it does not
  * wait for the thread to run. */
 static inline int32_t wasmos_thread_spawn_cont(void* stack_base, size_t stack_size,
@@ -87,9 +89,9 @@ static inline int32_t wasmos_thread_spawn_cont(void* stack_base, size_t stack_si
 
     if (!stack_base || stack_size < sizeof(wasmos_thread_start_t) || !entry) {
         if (cont) {
-            cont(cont_ctx, -1);
+            cont(cont_ctx, WASMOS_INVAL);
         }
-        return -1;
+        return WASMOS_INVAL;
     }
 
     top = wasmos_thread_align_down((uintptr_t)stack_base + stack_size);
@@ -134,9 +136,10 @@ static inline int32_t wasmos_thread_join_cont(uint32_t tid, wasmos_thread_contin
 }
 
 /* Continuation-style detach: callback receives detach status. Marks `tid` as
- * self-reaping, so it can no longer be joined. Returns 0 on success and -1 on
- * any rejection (unknown tid, already detached, or a caller with no process).
- * Returns immediately. */
+ * self-reaping, so it can no longer be joined. Returns 0 on success or the
+ * kernel's negative code (wasmos_sys_thread_detach: unknown or already detached
+ * tid, another process's thread, a thread being joined, or a caller with no
+ * process). Returns immediately. */
 static inline int32_t wasmos_thread_detach_cont(uint32_t tid, wasmos_thread_continue_fn_t cont,
                                                 void* cont_ctx) {
     int32_t rc = (int32_t)wasmos_sys_thread_detach(tid);

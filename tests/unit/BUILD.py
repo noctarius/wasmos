@@ -433,6 +433,8 @@ TESTS = [
     (RUN, 'test_efi_connect', []),
     (CC, 'test_efi_loader_alloc', [*C11, '-iquote', R('src/boot'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_efi_loader_alloc.c')]),
     (RUN, 'test_efi_loader_alloc', []),
+    (CC, 'test_efi_elf_load', [*C11, '-iquote', R('src/boot'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_efi_elf_load.c')]),
+    (RUN, 'test_efi_elf_load', []),
     (CC, 'test_device_window', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_device_window.c'), R('src/kernel/device_window.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_device_window', []),
     (CC, 'test_tlb_shootdown', [*C11, '-pthread', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_tlb_shootdown.c'), R('src/kernel/tlb_shootdown.c'), R('tests/unit/stubs_spinlock.c')]),

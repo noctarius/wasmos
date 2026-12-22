@@ -6,6 +6,7 @@
 #include "elf.h"
 #include "boot.h"
 #include "efi_connect.h"
+#include "efi_elf_load.h"
 #include "efi_loader_alloc.h"
 #if defined(WASMOS_EFI_RUNTIME) && defined(__aarch64__)
 #include "efi_runtime_map.h"
@@ -1023,7 +1024,9 @@ static void efi_runtime_handover(EFI_SYSTEM_TABLE* system, boot_info_t* info, UI
  *     structurally validate the initfs.
  *  2. Copy each PT_LOAD segment to its p_paddr (see elf.h: p_paddr, not
  *     p_vaddr), zero-filling p_memsz - p_filesz, after backing the destination
- *     with AllocatePages.
+ *     with AllocatePages: EfiLoaderCode for an executable segment, which the
+ *     entry jump fetches through the firmware's page tables, EfiLoaderData
+ *     otherwise (efi_elf_load.h).
  *  3. Locate the ACPI RSDP in the configuration table.
  *  4. Snapshot the framebuffer geometry. This runs BEFORE any map_key is taken,
  *     because GOP discovery connects controllers and allocates, either of which
@@ -1122,71 +1125,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system) {
     }
 
     uefi_log(system, "[boot] Loading PT_LOAD segments\n");
-    UINTN phdrs_end = (UINTN)ehdr->e_phoff + (UINTN)ehdr->e_phnum * sizeof(Elf64_Phdr);
-    if (ehdr->e_phoff >= kernel_size || phdrs_end > kernel_size) {
-        uefi_log(system, "[boot] ELF phdrs out of bounds\n");
-        return 1;
-    }
-    Elf64_Phdr* phdrs = (Elf64_Phdr*)((UINT8*)kernel_buf + ehdr->e_phoff);
-    UINT64 alloc_bases[16];
-    UINT64 alloc_pages[16];
-    UINTN alloc_count = 0;
-    for (UINT16 i = 0; i < ehdr->e_phnum; ++i) {
-        Elf64_Phdr* ph = &phdrs[i];
-        if (ph->p_type != PT_LOAD) {
-            continue;
-        }
-
-        UINT64 page_offset = ph->p_paddr & 0xFFF;
-        UINT64 dest_base = ph->p_paddr - page_offset;
-        UINT64 total_mem = ph->p_memsz + page_offset;
-        UINT64 pages = (total_mem + 0xFFF) / 0x1000;
-        UINT64 dest = dest_base;
-        UINTN alloc_type = EFI_ALLOCATE_ADDRESS;
-        if (dest == 0) {
-            alloc_type = EFI_ALLOCATE_ANY_PAGES;
-        }
-        /* Two PT_LOAD segments can land in the same page once their addresses
-         * are rounded down, and AllocatePages(EFI_ALLOCATE_ADDRESS) fails on
-         * pages an earlier segment already took. Skip the allocation when this
-         * segment's base is inside a range already claimed and just copy into
-         * it. Only the base is tested, so a segment that starts inside a prior
-         * range but extends past its end leaves that tail unallocated. */
-        int already_allocated = 0;
-        for (UINTN j = 0; j < alloc_count; ++j) {
-            UINT64 base = alloc_bases[j];
-            UINT64 end = base + alloc_pages[j] * 0x1000;
-            if (dest >= base && dest < end) {
-                already_allocated = 1;
-                break;
-            }
-        }
-        if (!already_allocated) {
-            status = bs->AllocatePages(alloc_type, EFI_LOADER_DATA, pages, &dest);
-            if (EFI_ERROR(status)) {
-                uefi_log_status(system, "[boot] AllocatePages failed: ", status);
-                return status;
-            }
-            if (alloc_count >= (sizeof(alloc_bases) / sizeof(alloc_bases[0]))) {
-                uefi_log(system, "[boot] too many PT_LOAD segments\n");
-                return EFI_INVALID_PARAMETER;
-            }
-            alloc_bases[alloc_count] = dest;
-            alloc_pages[alloc_count] = pages;
-            alloc_count++;
-        }
-
-        if (ph->p_offset >= kernel_size || ph->p_filesz > kernel_size - ph->p_offset) {
-            uefi_log(system, "[boot] ELF segment out of bounds\n");
-            return 1;
-        }
-        void* segment_src = (UINT8*)kernel_buf + ph->p_offset;
-        void* segment_dst = (UINT8*)(UINTN)dest + page_offset;
-        memcpy8(segment_dst, segment_src, (UINTN)ph->p_filesz);
-        if (ph->p_memsz > ph->p_filesz) {
-            memset8((UINT8*)segment_dst + ph->p_filesz, 0, (UINTN)(ph->p_memsz - ph->p_filesz));
-        }
-        sync_loaded_segment(segment_dst, (UINTN)ph->p_memsz);
+    status = efi_load_elf_segments(bs, kernel_buf, kernel_size, sync_loaded_segment);
+    if (EFI_ERROR(status)) {
+        uefi_log_status(system, "[boot] Loading PT_LOAD segments failed: ", status);
+        return status;
     }
 
     UINT32 rsdp_length = 0;

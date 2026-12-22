@@ -8,6 +8,7 @@
 /* Size of Elf64_Ehdr.e_ident, fixed by the ELF specification. */
 #define EI_NIDENT 16
 #define PT_LOAD 1 /* loadable segment type */
+#define PF_X 0x1  /* p_flags: segment is executable */
 
 /* ELF64 executable header. e_entry addresses _start, which the kernel's linker
  * script places in the identity-mapped bootstrap at KERNEL_LOAD_BASE, so the
@@ -37,11 +38,10 @@ typedef struct {
 
 /* ELF64 program header. p_memsz >= p_filesz; the gap must be zero-filled (BSS).
  *
- * Only entries with p_type == PT_LOAD are processed; p_flags (segment R/W/X
- * permissions) is not consulted, because the bootstrap page tables entry.S
- * builds map everything writable and executable and the kernel installs the real
- * permissions later. p_align is likewise ignored: the loader rounds p_paddr down
- * to a 4 KiB page itself. */
+ * Only entries with p_type == PT_LOAD are processed. Of p_flags only PF_X is
+ * consulted: it selects the EFI memory type of the segment's pages
+ * (efi_elf_load.h). The kernel installs the real page permissions itself.
+ * p_align is ignored: the loader rounds p_paddr down to a 4 KiB page itself. */
 typedef struct {
     uint32_t p_type;
     uint32_t p_flags;

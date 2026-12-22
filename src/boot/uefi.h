@@ -14,6 +14,7 @@
  * EFI_WARN_DELETE_FAILURE) are reported as errors too.  No call site in the
  * loader distinguishes warnings, so the approximation is exact in practice. */
 #define EFI_SUCCESS 0
+#define EFI_LOAD_ERROR ((EFI_STATUS)0x8000000000000001ULL)
 #define EFI_NOT_FOUND ((EFI_STATUS)0x800000000000000EULL)
 #define EFI_ERROR(x) ((x) != EFI_SUCCESS)
 #define EFI_INVALID_PARAMETER ((EFI_STATUS)0x8000000000000002ULL)
@@ -23,8 +24,11 @@
  * the exact base in *Memory and fails if it is taken. */
 #define EFI_ALLOCATE_ANY_PAGES 0
 #define EFI_ALLOCATE_ADDRESS 2
-/* The EFI_MEMORY_TYPE the loader tags every allocation with, so the kernel can
- * tell its own handoff pages apart from firmware data. */
+/* The EFI_MEMORY_TYPEs the loader tags its allocations with, so the kernel can
+ * tell its own handoff pages apart from firmware data: EfiLoaderCode for the
+ * kernel's executable segments (efi_elf_load.h), EfiLoaderData for everything
+ * else. */
+#define EFI_LOADER_CODE 1
 #define EFI_LOADER_DATA 2
 
 typedef uint64_t EFI_STATUS;
@@ -231,7 +235,8 @@ typedef struct _EFI_BOOT_SERVICES {
 } EFI_BOOT_SERVICES;
 
 /* EFI_MEMORY_DESCRIPTOR, one entry of the GetMemoryMap array.  Type is an
- * EFI_MEMORY_TYPE (EFI_LOADER_DATA = 2 is what this loader allocates with),
+ * EFI_MEMORY_TYPE (EFI_LOADER_CODE = 1 and EFI_LOADER_DATA = 2 are what this
+ * loader allocates with),
  * NumberOfPages counts 4 KiB pages from PhysicalStart, and Attribute carries the
  * EFI_MEMORY_* cacheability/protection bits.  VirtualStart stays 0 unless the
  * OS calls SetVirtualAddressMap, which this loader does only for the firmware

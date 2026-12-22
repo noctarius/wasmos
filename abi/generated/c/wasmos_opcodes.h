@@ -1073,7 +1073,8 @@ enum {
      * the subscriber owns) in a transfer buffer the subscriber owns and has
      * lent READ: arg0=buffer_id arg1=offset arg2=size. Answered DEVMGR_IPC_RESP
      * with arg1 = the event sequence at the moment of subscribing. A
-     * subscriber is forgotten when its notify endpoint hangs up.
+     * subscriber is forgotten when the peer hangup of its request arrives:
+     * the device manager keys subscriptions by the subscriber's context.
      * Answered DEVMGR_IPC_ERROR WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until
      * hotplug Phase 3 (#719).
      */
@@ -1098,7 +1099,7 @@ enum {
      * WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 3 (#719).
      */
     DEVMGR_LIST_RECORDS_REQ = 0x90E,
-    /* arg0 = 0, or a packed error code: the id is malformed, or is not in the inventory. */
+    /* arg0 = 0, or a packed error code: for a block or volume, the id is malformed or not in the inventory; for DEVMGR_UNPUBLISH_DEVICE_DESC, NOT_PUBLISHER, STALE_GENERATION or BAD_DESCRIPTOR, and UNSUPPORTED_QUERY until #717. */
     DEVMGR_UNPUBLISH_RESP = 0x982,
     /* One device-record event, sent to every subscriber whose mask covers
      * the record's subsystem: arg0 = DEVMGR_EVENT_ADD or DEVMGR_EVENT_REMOVE,

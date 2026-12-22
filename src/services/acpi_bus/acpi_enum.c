@@ -674,6 +674,14 @@ static void publish_board_devices(enum_state_t* es) {
         desc.prog_if = board->prog_if;
         desc.irq = board->irq;
         str_copy(desc.hid, sizeof(desc.hid), board->hid);
+        /* A board device has no namespace node; its path is
+         * "board:<HID>@<MMIO base>", which no namespace path (always rooted
+         * at '\\') can equal (docs/architecture/43-device-lifecycle.md). */
+        (void)snprintf(desc.path,
+                       sizeof(desc.path),
+                       "board:%s@%08llx",
+                       board->hid,
+                       (unsigned long long)board->mmio);
         add_window(&desc, WASMOS_REGION_GRANT_MMIO, board->mmio, board->length);
         publish(es, &desc);
     }

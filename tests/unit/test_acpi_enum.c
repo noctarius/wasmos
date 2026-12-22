@@ -281,9 +281,10 @@ static void put_drsc_sta(aml_t* a, uint32_t bit) {
 #define SMEM_UNMAPPABLE 0xFED00000u
 
 /* Fixture variants; the base fixture is 0. */
-#define FX_PM_WRITE 0x1u  /* FPU_'s _STA writes the PM register's low byte */
-#define FX_SMEM 0x2u      /* SMEM's _STA reads an unmappable SystemMemory region */
-#define FX_RSDP_REV0 0x4u /* an ACPI 1.0 RSDP (20 bytes) pointing at an RSDT */
+#define FX_PM_WRITE 0x1u   /* FPU_'s _STA writes the PM register's low byte */
+#define FX_SMEM 0x2u       /* SMEM's _STA reads an unmappable SystemMemory region */
+#define FX_RSDP_REV0 0x4u  /* an ACPI 1.0 RSDP (20 bytes) pointing at an RSDT */
+#define FX_BOARD_VIRT 0x8u /* QEMU virt's markers: DSDT OEM ID "BOCHS ", a GTDT */
 
 /* The DSDT's AML. ISA devices sit under a PCI root bridge whose function
  * 00:01.3 carries the serial-port enables, as on a PIIX4. KBD_ comes directly
@@ -453,6 +454,8 @@ static void build_dsdt_aml(aml_t* out, uint32_t variant) {
 #define XSDT_PHYS (FW_BASE + 0x000u)
 #define RSDT_PHYS (FW_BASE + 0x080u)
 #define FADT_PHYS (FW_BASE + 0x100u)
+#define GTDT_PHYS (FW_BASE + 0x300u)
+#define GTDT_LEN 104u
 #define DSDT_PHYS (FW_BASE + 0x400u)
 #define RSDP_PHYS 0x000F0000u
 
@@ -508,6 +511,9 @@ static void build_firmware(fixture_t* fx, uint32_t pci_px13_reg, uint32_t varian
     uint32_t dsdt_len = 36u + aml.n;
     CHECK(DSDT_PHYS - FW_BASE + dsdt_len <= FW_SIZE, "DSDT does not fit the fixture");
     sdt_header(dsdt, "DSDT", dsdt_len, 2);
+    if (variant & FX_BOARD_VIRT) {
+        memcpy(dsdt + 10, "BOCHS ", 6);
+    }
     memcpy(dsdt + 36, aml.b, aml.n);
     dsdt[9] = checksum_fix(dsdt, dsdt_len);
 
@@ -526,15 +532,30 @@ static void build_firmware(fixture_t* fx, uint32_t pci_px13_reg, uint32_t varian
     put_le64(fadt + 140, DSDT_PHYS);
     fadt[9] = checksum_fix(fadt, 276);
 
+    uint32_t tables = 1u;
+    if (variant & FX_BOARD_VIRT) {
+        /* A GTDT with an all-zero body: acpi-bus only looks for its presence. */
+        uint8_t* gtdt = fx->mem + (GTDT_PHYS - FW_BASE);
+        sdt_header(gtdt, "GTDT", GTDT_LEN, 2);
+        gtdt[9] = checksum_fix(gtdt, GTDT_LEN);
+        tables = 2u;
+    }
+
     uint8_t* xsdt = fx->mem + (XSDT_PHYS - FW_BASE);
-    sdt_header(xsdt, "XSDT", 36 + 8, 1);
+    sdt_header(xsdt, "XSDT", 36 + 8 * tables, 1);
     put_le64(xsdt + 36, FADT_PHYS);
-    xsdt[9] = checksum_fix(xsdt, 36 + 8);
+    if (tables == 2u) {
+        put_le64(xsdt + 44, GTDT_PHYS);
+    }
+    xsdt[9] = checksum_fix(xsdt, 36 + 8 * tables);
 
     uint8_t* rsdt = fx->mem + (RSDT_PHYS - FW_BASE);
-    sdt_header(rsdt, "RSDT", 36 + 4, 1);
+    sdt_header(rsdt, "RSDT", 36 + 4 * tables, 1);
     put_le32(rsdt + 36, FADT_PHYS);
-    rsdt[9] = checksum_fix(rsdt, 36 + 4);
+    if (tables == 2u) {
+        put_le32(rsdt + 40, GTDT_PHYS);
+    }
+    rsdt[9] = checksum_fix(rsdt, 36 + 4 * tables);
 
     uint8_t* r = fx->rsdp;
     memcpy(r, "RSD PTR ", 8);
@@ -755,6 +776,26 @@ static void test_a_published_device_names_its_namespace_path(void) {
     }
 }
 
+/* A board device -- the PL031 on QEMU virt, which the DSDT does not list --
+ * has no namespace node; it is published with the path "board:<HID>@<MMIO
+ * base>", never an empty one, so its record identity is unique
+ * (docs/architecture/43-device-lifecycle.md). */
+static void test_a_board_device_names_a_board_path(void) {
+    static fixture_t fx;
+    build_firmware(&fx, COM1_ENABLE, FX_BOARD_VIRT);
+    (void)enumerate(&fx);
+    const wasmos_acpi_device_desc_t* rtc = NULL;
+    if (count_hid(&fx, "PL031", &rtc) != 1u) {
+        dump_published(&fx);
+        CHECK(0, "the board's PL031 was not published exactly once");
+        return;
+    }
+    if (strcmp(rtc->path, "board:PL031@09010000") != 0) {
+        dump_published(&fx);
+        CHECK(0, "the PL031's path is \"%s\", expected board:PL031@09010000", rtc->path);
+    }
+}
+
 /* Regression: #474 -- a device whose _CRS is a method got the resources of the
  * next device's static _CRS: acpi-bus searched the bytes after `_HID` for a
  * static template with no regard for Device boundaries, so on Bochs the PS/2
@@ -868,6 +909,7 @@ int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_static_crs_device_is_published_with_its_resources),
         WASMOS_TEST_CASE(test_a_published_device_names_its_namespace_path),
+        WASMOS_TEST_CASE(test_a_board_device_names_a_board_path),
         WASMOS_TEST_CASE(test_method_crs_yields_the_devices_own_resources),
         WASMOS_TEST_CASE(test_serial_port_present_per_sta_is_published),
         WASMOS_TEST_CASE(test_sta_follows_the_hardware_register),

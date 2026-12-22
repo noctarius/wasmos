@@ -371,8 +371,9 @@ them holds is refused by the `acpi.opregion` deny-list, and the method that
 reads it fails ([Capability and Policy](10-capability-and-policy.md)).
 
 The descriptor (version 2) also carries the device's absolute namespace path,
+or `board:<HID>@<MMIO base>` for a board device, which has no namespace node:
 the identity its record will be keyed by ([Device
-Lifecycle](43-device-lifecycle.md)); acpi-bus does not publish a device whose
+Lifecycle](43-device-lifecycle.md)). acpi-bus does not publish a device whose
 path is unknown or does not fit.
 
 Device-manager records an ACPI device with `bus = 0xFF`, its windows in

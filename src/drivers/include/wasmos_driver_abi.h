@@ -1657,11 +1657,12 @@ typedef struct __attribute__((packed)) {
  * lists them, as region grants, so device-manager grants them in that order and
  * a driver addresses them by that index (io_region_* host calls); an MMIO
  * window is as the firmware gives it and is page-rounded when granted.
- * path is the device's absolute namespace path (\_SB_.COM1), the part of its
- * record identity after "acpi:" (docs/architecture/43-device-lifecycle.md,
- * "Identity per subsystem"); a device whose path does not fit is not
- * published. Extensible the way the PCI descriptor is: bump the version and
- * append fields. */
+ * path is the device's absolute namespace path (\_SB_.COM1), or for a board
+ * device, which has no namespace node, "board:<HID>@<MMIO base>"
+ * (board:PL031@09010000); it is the part of its record identity after "acpi:"
+ * (docs/architecture/43-device-lifecycle.md, "Identity per subsystem"), never
+ * empty, and a device whose path does not fit is not published. Extensible the way the PCI
+ * descriptor is: bump the version and append fields. */
 #define WASMOS_ACPI_DEVICE_DESC_VERSION 2u
 /* Bytes for an ACPI device's namespace path, NUL included: what a record
  * identity leaves after its "acpi:" prefix. */

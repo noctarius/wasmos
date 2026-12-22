@@ -1312,7 +1312,8 @@ subsystems:
           the subscriber owns) in a transfer buffer the subscriber owns and has
           lent READ: arg0=buffer_id arg1=offset arg2=size. Answered DEVMGR_IPC_RESP
           with arg1 = the event sequence at the moment of subscribing. A
-          subscriber is forgotten when its notify endpoint hangs up.
+          subscriber is forgotten when the peer hangup of its request arrives:
+          the device manager keys subscriptions by the subscriber's context.
           Answered DEVMGR_IPC_ERROR WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until
           hotplug Phase 3 (#719).
       - symbol: DEVMGR_UNSUBSCRIBE_REQ
@@ -1339,7 +1340,7 @@ subsystems:
           answers DEVMGR_IPC_RESP. Cursors are generations, so a record removed
           between two pages shifts nothing. Answered DEVMGR_IPC_ERROR
           WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 3 (#719).
-      - { symbol: DEVMGR_UNPUBLISH_RESP, value: 0x982, kind: resp, doc: "arg0 = 0, or a packed error code: the id is malformed, or is not in the inventory." }
+      - { symbol: DEVMGR_UNPUBLISH_RESP, value: 0x982, kind: resp, doc: "arg0 = 0, or a packed error code: for a block or volume, the id is malformed or not in the inventory; for DEVMGR_UNPUBLISH_DEVICE_DESC, NOT_PUBLISHER, STALE_GENERATION or BAD_DESCRIPTOR, and UNSUPPORTED_QUERY until #717." }
       - symbol: DEVMGR_EVENT_NOTIFY
         value: 0x983
         kind: notify

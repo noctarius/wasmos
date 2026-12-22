@@ -132,6 +132,10 @@ typedef struct wasmos_driver_api {
      * proc_notify_ready tells the process manager this driver finished bring-up;
      * a spawner ready-gating on a driver/service stays blocked until it lands,
      * so it must be called exactly once, after the driver can serve requests. */
+    /* TODO(#718): the table has no exit-with-reason entry, so a native driver
+     * whose device is gone cannot end with PROC_EXIT_REASON_DEVICE_GONE
+     * (docs/architecture/43-device-lifecycle.md); only its parent's kill can
+     * record it. */
     void (*proc_exit)(int code);
     void (*proc_notify_ready)(void);
 

@@ -106,7 +106,7 @@ the registry.
 | Subsystem | Identity | Source |
 |-----------|----------|--------|
 | `pci` | `pci:BB:DD.F` | the function's bus, device and function; a hot-added device behind a root port keeps the bus the firmware gave that port |
-| `acpi` | `acpi:` and the device's absolute namespace path (`acpi:\_SB_.COM1`) | `wasmos_acpi_device_desc_t.path` (version 2) |
+| `acpi` | `acpi:` and the device's absolute namespace path (`acpi:\_SB_.COM1`); a board device acpi-bus knows from the board, not the namespace, `acpi:board:<HID>@<MMIO base>` (`acpi:board:PL031@09010000`) | `wasmos_acpi_device_desc_t.path` (version 2) |
 | `block` | the descriptor's `canonical_id` | unchanged (doc 36) |
 | `volume` | the descriptor's `canonical_id` | unchanged (doc 37) |
 | `debug` | `debug:<n>`, the test provider's slot | `debug.hotplug` |
@@ -190,13 +190,21 @@ restarts things treats it as final.
   any other reason (`WASMOS_ERR_PROC_PM_BAD_EXIT_REASON`), returning to the
   caller; `TRAPPED`, `FAULTED`, `KILLED` and `START_FAILED` are recorded only by
   whoever caused them. `proc_exit(code)` is `proc_exit_reason(code,
-  PROC_EXIT_REASON_EXITED)`.
+  PROC_EXIT_REASON_EXITED)`. A native driver's API table has no exit-with-reason
+  entry yet, so such a driver records the reason only through its parent's kill
+  (#718).
 - **A driver stopped because its record was removed** is killed with that
-  reason. `PROC_IPC_KILL` takes the reason in `arg2`: 0 for `KILLED` (every
-  existing caller), or `PROC_EXIT_REASON_DEVICE_GONE`; any other value is
-  refused with `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON`. Only the target's parent
-  may kill it, as today, so only the device manager (for a driver it spawned)
-  and the supervisor (for a unit) can record it.
+  reason. `PROC_IPC_KILL` takes the reason in `arg2`: 0 or
+  `PROC_EXIT_REASON_KILLED` for `KILLED` (0 is what every existing caller
+  sends), or `PROC_EXIT_REASON_DEVICE_GONE`; any other value is refused with
+  `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON`. Only the target's parent may kill it,
+  as today.
+- **Recording the reason takes no authority**: any process may end itself
+  with it, and any parent may kill its child with it. What makes it final is
+  the supervisor's judgment: it counts a `DEVICE_GONE` end as final only for a
+  unit started for a device record (a `<template>@<identity>` unit the device
+  manager submitted); any other unit's `DEVICE_GONE` end is a failure, so a
+  unit cannot opt out of its restart policy by naming the reason (#718).
 - **The supervisor** retracts a unit for removal when the request's
   `wasmos_supervisor_unit_desc_t` carries `SUPERVISOR_UNIT_FLAG_DEVICE_GONE`:
   the instance is killed with reason `DEVICE_GONE`, nothing is restarted, no
@@ -222,8 +230,12 @@ restarts things treats it as final.
 subscriber owns, with a mask of subsystems (`DEVMGR_RECORD_KIND_*` bits), in a
 `wasmos_devmgr_subscribe_desc_t` the subscriber owns. It is open to every
 sender. The answer carries the event sequence number at the moment of
-subscribing. `DEVMGR_UNSUBSCRIBE_REQ` ends a subscription; a subscriber that
-ends is forgotten when its notify endpoint's peer hangup arrives.
+subscribing. `DEVMGR_UNSUBSCRIBE_REQ` ends a subscription. A subscriber that
+ends is forgotten on the peer hangup its `DEVMGR_SUBSCRIBE_REQ` owes it
+([Process and IPC](09-process-and-ipc.md), "Peer Hangup"): the hangup names
+the sender's endpoint and context, not the notify endpoint, so the device
+manager keeps each subscription by the subscriber's context and drops every
+subscription of the context the hangup names.
 
 **Events.** Every accepted publication and every removal is an event, pushed
 as `DEVMGR_EVENT_NOTIFY` to each subscriber whose mask covers it:
@@ -413,8 +425,10 @@ USB is a consumer of this lifecycle and is planned separately (#250).
    removal is a retirement until it is accepted.
 2. **A generation is never reused** while the system runs, and a request naming
    a generation that is not the live record's is refused.
-3. **A device-gone end is final.** No policy restarts a process that ended with
-   `PROC_EXIT_REASON_DEVICE_GONE`, and no restart counter counts it.
+3. **A device-gone end of a device's unit is final.** No policy restarts a
+   unit started for a device record that ended with
+   `PROC_EXIT_REASON_DEVICE_GONE`, and no restart counter counts it; any other
+   unit ending with that reason has failed.
 4. **Only a record's publisher removes it**, and a publisher's end removes
    everything it published.
 5. **Restart and removal reach consumers as different events.** A consumer

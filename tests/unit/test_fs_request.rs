@@ -36,11 +36,16 @@ const BUFFER_ID: i32 = 7;
 const FS_IPC_RESP: i32 = 0x480;
 const FS_IPC_ERROR: i32 = 0x4FF;
 
-/// Field indices of `ipc_last_field` (abi/hostcalls.yaml).
-const F_TYPE: usize = 0;
-const F_REQUEST_ID: usize = 1;
-const F_ARG0: usize = 2;
-const F_SOURCE: usize = 4;
+/// A message as the kernel writes it: eight words in `wasmos_ipc_message_t`
+/// order (src/libc/include/wasmos/api.h), independent of the binding's struct,
+/// so a binding that declares the fields in another order fails the cases.
+const W_TYPE: usize = 0;
+const W_REQUEST_ID: usize = 1;
+const W_ARG0: usize = 2;
+const W_SOURCE: usize = 6;
+const W_DESTINATION: usize = 7;
+/// `WASMOS_NOENT` (abi/errors.yaml).
+const WASMOS_NOENT: i32 = -4;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
@@ -52,7 +57,6 @@ enum Scenario {
 
 struct Fake {
     queue: VecDeque<[i32; 8]>,
-    last: [i32; 8],
     scenario: Scenario,
     sends: u32,
     yields: u32,
@@ -60,7 +64,6 @@ struct Fake {
 
 static FAKE: Mutex<Fake> = Mutex::new(Fake {
     queue: VecDeque::new(),
-    last: [0; 8],
     scenario: Scenario::NotFound,
     sends: 0,
     yields: 0,
@@ -68,10 +71,11 @@ static FAKE: Mutex<Fake> = Mutex::new(Fake {
 
 fn reply(msg_type: i32, request_id: i32, arg0: i32) -> [i32; 8] {
     let mut m = [0; 8];
-    m[F_TYPE] = msg_type;
-    m[F_REQUEST_ID] = request_id;
-    m[F_SOURCE] = FS_ENDPOINT;
-    m[F_ARG0] = arg0;
+    m[W_TYPE] = msg_type;
+    m[W_REQUEST_ID] = request_id;
+    m[W_SOURCE] = FS_ENDPOINT;
+    m[W_DESTINATION] = REPLY_ENDPOINT;
+    m[W_ARG0] = arg0;
     m
 }
 
@@ -162,31 +166,32 @@ pub extern "C" fn ipc_send(
     0
 }
 
-/// Pops the next message into the "last received" slot; an empty queue is a
-/// receive error rather than a block, so a request that keeps waiting fails
+/// Copies the next queued message to `out`, as the kernel's blocking receive
+/// does (abi/hostcalls.yaml); an empty queue is a receive error
+/// (`WASMOS_NOENT`) rather than a block, so a request that keeps waiting fails
 /// the case instead of hanging it.
 #[no_mangle]
-pub extern "C" fn ipc_select_one(endpoint: i32) -> i32 {
+pub extern "C" fn ipc_recv_messages(endpoint: i32, out: *mut [i32; 8], len: i32) -> i32 {
     assert_eq!(endpoint, REPLY_ENDPOINT);
-    let mut f = FAKE.lock().unwrap();
-    match f.queue.pop_front() {
+    assert!(len >= 32);
+    match FAKE.lock().unwrap().queue.pop_front() {
         Some(m) => {
-            f.last = m;
-            0
+            unsafe { out.write(m) };
+            1
         }
-        None => -1,
+        None => WASMOS_NOENT,
     }
 }
 
+/// The binding's non-blocking receive; the FS path under test never calls it.
 #[no_mangle]
-pub extern "C" fn ipc_last_field(field: i32) -> i32 {
-    FAKE.lock().unwrap().last[field as usize]
+pub extern "C" fn ipc_try_recv_messages(_endpoint: i32, _out: *mut [i32; 8], _len: i32) -> i32 {
+    0
 }
 
 fn reset(scenario: Scenario) {
     let mut f = FAKE.lock().unwrap();
     f.queue.clear();
-    f.last = [0; 8];
     f.scenario = scenario;
     f.sends = 0;
     f.yields = 0;

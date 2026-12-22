@@ -1,6 +1,6 @@
 //! `ipc::call` in the Rust binding (src/libc/rust/wasmos.rs), run on the build
-//! host against a fake kernel mailbox that stands in for the four IPC host
-//! calls it reaches.
+//! host against a fake kernel mailbox that stands in for the IPC host calls
+//! it reaches.
 //!
 //! Regression: 2026-11-26-lang-ipc-call-match -- `call` returned the first
 //! message that arrived on the context's managed reply endpoint without
@@ -50,22 +50,25 @@ const DEAD: i32 = 7;
 const WASMOS_NOENT: i32 = -4;
 const WASMOS_IPC_HANGUP: i32 = 0xFF03;
 
+/// A message as the kernel writes it: eight words in `wasmos_ipc_message_t`
+/// order (src/libc/include/wasmos/api.h), independent of the binding's struct,
+/// so a binding that declares the fields in another order fails the cases.
 #[derive(Clone, Copy, Default)]
 struct Message {
     fields: [i32; 8],
 }
 
-/// Field indices of `ipc_last_field` (abi/hostcalls.yaml).
-const F_TYPE: usize = 0;
-const F_REQUEST_ID: usize = 1;
-const F_ARG0: usize = 2;
-const F_ARG1: usize = 3;
-const F_SOURCE: usize = 4;
-const F_DESTINATION: usize = 5;
+const W_TYPE: usize = 0;
+const W_REQUEST_ID: usize = 1;
+const W_ARG0: usize = 2;
+const W_ARG1: usize = 3;
+const W_SOURCE: usize = 6;
+const W_DESTINATION: usize = 7;
 
 struct Mailbox {
     queue: VecDeque<Message>,
-    last: Message,
+    /// Receive host calls made, blocking and non-blocking.
+    receives: u32,
     /// The endpoint the last `ipc_peer_await` on the reply endpoint named.
     awaited: i32,
     sends: u32,
@@ -74,7 +77,7 @@ struct Mailbox {
 
 static MAILBOX: Mutex<Mailbox> = Mutex::new(Mailbox {
     queue: VecDeque::new(),
-    last: Message { fields: [0; 8] },
+    receives: 0,
     awaited: -1,
     sends: 0,
     sends_unawaited: 0,
@@ -92,11 +95,11 @@ pub extern "C" fn ipc_peer_await(waiter: i32, awaited: i32) -> i32 {
 
 fn message(msg_type: i32, request_id: i32, source: i32, arg0: i32) -> Message {
     let mut m = Message::default();
-    m.fields[F_TYPE] = msg_type;
-    m.fields[F_REQUEST_ID] = request_id;
-    m.fields[F_SOURCE] = source;
-    m.fields[F_DESTINATION] = REPLY_ENDPOINT;
-    m.fields[F_ARG0] = arg0;
+    m.fields[W_TYPE] = msg_type;
+    m.fields[W_REQUEST_ID] = request_id;
+    m.fields[W_SOURCE] = source;
+    m.fields[W_DESTINATION] = REPLY_ENDPOINT;
+    m.fields[W_ARG0] = arg0;
     m
 }
 
@@ -128,7 +131,7 @@ pub extern "C" fn ipc_send(
     }
     if arg1 == SCENARIO_HANGUP_INSTEAD {
         let mut hangup = message(WASMOS_IPC_HANGUP, 0, -1, SERVER);
-        hangup.fields[F_ARG1] = 42;
+        hangup.fields[W_ARG1] = 42;
         mb.queue.push_back(hangup);
         return 0;
     }
@@ -147,31 +150,41 @@ pub extern "C" fn ipc_send(
     0
 }
 
-/// Pops the next message into the "last received" slot; an empty queue is a
-/// receive error rather than a block, so a `call` that keeps waiting fails the
-/// case instead of hanging it.
-#[no_mangle]
-pub extern "C" fn ipc_select_one(endpoint: i32) -> i32 {
+/// Copies up to len / 32 queued messages to `out` in queue order, as the
+/// kernel's receive does (abi/hostcalls.yaml).
+fn take(endpoint: i32, out: *mut [i32; 8], len: i32) -> i32 {
     assert_eq!(endpoint, REPLY_ENDPOINT);
+    assert!(len > 0 && len % 32 == 0);
     let mut mb = MAILBOX.lock().unwrap();
-    match mb.queue.pop_front() {
-        Some(m) => {
-            mb.last = m;
-            0
-        }
-        None => -1,
+    mb.receives += 1;
+    let mut n = 0;
+    while n < (len / 32) as usize {
+        let Some(m) = mb.queue.pop_front() else { break };
+        unsafe { out.add(n).write(m.fields) };
+        n += 1;
+    }
+    n as i32
+}
+
+/// An empty queue is a receive error (`WASMOS_NOENT`) rather than a block, so
+/// a `call` that keeps waiting fails the case instead of hanging it.
+#[no_mangle]
+pub extern "C" fn ipc_recv_messages(endpoint: i32, out: *mut [i32; 8], len: i32) -> i32 {
+    match take(endpoint, out, len) {
+        0 => WASMOS_NOENT,
+        n => n,
     }
 }
 
 #[no_mangle]
-pub extern "C" fn ipc_last_field(field: i32) -> i32 {
-    MAILBOX.lock().unwrap().last.fields[field as usize]
+pub extern "C" fn ipc_try_recv_messages(endpoint: i32, out: *mut [i32; 8], len: i32) -> i32 {
+    take(endpoint, out, len)
 }
 
 fn reset() {
     let mut mb = MAILBOX.lock().unwrap();
     mb.queue.clear();
-    mb.last = Message::default();
+    mb.receives = 0;
     mb.awaited = -1;
     mb.sends = 0;
     mb.sends_unawaited = 0;
@@ -264,4 +277,79 @@ fn a_server_with_no_owner_is_refused_before_sending() {
         0,
         "the request was sent anyway"
     );
+}
+
+// #671: a message costs one receive host call, not one per field.
+
+fn receives() -> u32 {
+    MAILBOX.lock().unwrap().receives
+}
+
+#[test]
+fn call_receives_each_message_with_one_host_call() {
+    reset();
+    let _ = call(10, SCENARIO_STALE_FIRST);
+    assert_eq!(receives(), 2);
+}
+
+#[test]
+fn try_recv_batch_takes_queued_messages_in_order_and_stops_when_empty() {
+    reset();
+    {
+        let mut mb = MAILBOX.lock().unwrap();
+        for (rid, arg0) in [(1, 100), (2, 200), (3, 300)] {
+            mb.queue.push_back(message(0x20, rid, SERVER, arg0));
+        }
+    }
+    let mut out = [wasmos::ipc::Reply::default(); 2];
+    assert_eq!(
+        wasmos::ipc::try_recv_batch(REPLY_ENDPOINT, &mut out).ok(),
+        Some(2)
+    );
+    assert_eq!((out[0].arg0, out[1].arg0), (100, 200));
+    assert_eq!(
+        wasmos::ipc::try_recv_batch(REPLY_ENDPOINT, &mut out).ok(),
+        Some(1)
+    );
+    assert_eq!(out[0].arg0, 300);
+    assert_eq!(
+        (out[0].source, out[0].destination),
+        (SERVER, REPLY_ENDPOINT)
+    );
+    assert_eq!(
+        wasmos::ipc::try_recv_batch(REPLY_ENDPOINT, &mut out).ok(),
+        Some(0)
+    );
+    assert_eq!(receives(), 3);
+}
+
+#[test]
+fn try_recv_is_none_on_an_empty_queue() {
+    reset();
+    assert!(matches!(wasmos::ipc::try_recv(REPLY_ENDPOINT), Ok(None)));
+    MAILBOX
+        .lock()
+        .unwrap()
+        .queue
+        .push_back(message(0x20, 4, SERVER, 7));
+    let message = match wasmos::ipc::try_recv(REPLY_ENDPOINT) {
+        Ok(Some(m)) => m,
+        _ => panic!("the queued message was not received"),
+    };
+    assert_eq!((message.request_id, message.arg0), (4, 7));
+}
+
+#[test]
+fn an_empty_batch_is_refused_without_a_host_call() {
+    reset();
+    let mut none: [wasmos::ipc::Reply; 0] = [];
+    assert!(matches!(
+        wasmos::ipc::recv_batch(REPLY_ENDPOINT, &mut none),
+        Err(wasmos::Error::InvalidArgument)
+    ));
+    assert!(matches!(
+        wasmos::ipc::try_recv_batch(REPLY_ENDPOINT, &mut none),
+        Err(wasmos::Error::InvalidArgument)
+    ));
+    assert_eq!(receives(), 0);
 }

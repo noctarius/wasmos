@@ -166,8 +166,7 @@ pub struct FutureGroup {
 }
 
 /// One IPC message in the layout the C event loop uses
-/// (`wasmos_ipc_message_t`). Field order differs from `ipc::Reply` in
-/// `wasmos.rs`: `source` and `destination` come last here.
+/// (`wasmos_ipc_message_t`), the layout of `ipc::Reply` in `wasmos.rs`.
 #[repr(C)]
 pub struct IpcMessage {
     pub type_: i32,

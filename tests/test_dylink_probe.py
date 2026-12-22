@@ -48,6 +48,10 @@ ALONE_LINE = b"dylink_alone: 7 4 5"
 # its allocator growing the link set's memory (0x5a + 0x5a).
 LIBC_SORT_LINE = b"libc_pie: 1 2 3 4"
 LIBC_GROW_LINE = b"libc_pie: grown 180"
+# A pointer in the main module's own data: the loader runs the main module's
+# __wasm_apply_data_relocs as every library's (doc 41, "Initialisation").
+# Regression: 2026-12-22-pie-main-data-relocs
+LIBC_DATA_LINE = b"libc_pie: data two"
 # examples/c/libsys_pie: libsys.wlp's runtime resumes a task of the main module
 # three times (7) and runs its continuation (x6), settling with status 0.
 LIBSYS_LINE = b"libsys_pie: 3 42 0"
@@ -151,7 +155,7 @@ class DylinkProbeWarpTest(_DylinkSession):
 
     def test_a_program_takes_the_c_library_from_libc_wlp(self):
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
-        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
+        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE, LIBC_DATA_LINE])
 
     def test_a_program_takes_the_service_runtime_from_libsys_wlp(self):
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
@@ -189,7 +193,7 @@ class DylinkProbeAotTest(_DylinkSession):
         # load.
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE, MEMORY_LINE])
-        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
+        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE, LIBC_DATA_LINE])
         self._cmd_expect("libui_pie", [LIBUI_LINE])
         self._cmd_expect("pic_libs_pie", [PIC_LIBS_LINE])
         log = self.session.syslog_tail(1 << 20)

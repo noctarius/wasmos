@@ -395,7 +395,8 @@ not a library package, and unsupported runtime.
   `crt1.o`, no libc); `[link] library_region` and `[libraries] needed` for a
   fixed-layout main module; `-pie` for a C or C++ main module that uses
   libraries, which links a position-independent `crt1.o` and `libm.a`
-  (`lib/pic` in the sysroot) and takes the C library and the service runtime
+  (`lib/pic` in the sysroot, which also holds position-independent tinycbor,
+  nanosvg, TinyVG and Monocypher archives for `-l<name>`) and takes the C library and the service runtime
   from `libc.wlp` and `libsys.wlp`; the library-region and allocator-export defaults
   for the other languages' SDK drivers.
 - Build: `guest(..., shared=True)` in `scripts/buildgen/wasmos_rules.py`

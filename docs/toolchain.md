@@ -125,7 +125,8 @@ out/<dir>/wasmos-sdk/
 │   │               monocypher.h + monocypher-ed25519.h
 │   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libsys.a, libui.a,
 │                   libmonocypher.a; libc.wlp, libsys.wlp, libui.wlp; and pic/
-│                   (position-independent crt1.o, libm.a, libtinycbor.a)
+│                   (position-independent crt1.o, libm.a, libtinycbor.a,
+│                   libnanosvg.a, libtinyvg.a, libmonocypher.a)
 ├── share/
 │   ├── cmake/WASMOS/  WASMOSToolchain.cmake, Platform/WASMOS.cmake
 │   └── wasmos/        default-manifest.toml, zig/*.zig, assemblyscript/*.ts,
@@ -463,8 +464,9 @@ functions with `//export`, which gives them the C signature a library export
 has. `wasmos-asc` starts the data at `1024 + library_region` (an AssemblyScript
 module has no shadow stack) and binds asc's `abort` to a trapping handler in
 the module. Both export the language runtime's allocator, which `libc.wlp`'s
-`malloc` family forwards to (doc 41, "Consumers in Other Languages"). nanosvg, TinyVG and Monocypher have no position-independent
-build, so a program linking them is linked statically.
+`malloc` family forwards to (doc 41, "Consumers in Other Languages"). A `-pie` link
+resolves `-ltinycbor`, `-lnanosvg`, `-ltinyvg` and `-lmonocypher` to their
+position-independent archives in `lib/pic`.
 
 ### Headers and compiler-rt
 

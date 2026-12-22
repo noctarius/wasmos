@@ -22,6 +22,9 @@ from qemu_test_framework import (
 )
 
 PROBE = "/boot/examples/sv_probe.wap"
+# The exit status of a process whose entry trapped: the packed
+# app_entry.TRAPPED (abi/errors.yaml), -((domain << 16) | code).
+APP_ENTRY_TRAPPED = -((43 << 16) | 4)
 # The supervised clock driver's unit: device-manager names it after the package
 # and the device's window (the CMOS ports on x86_64, the PL031's MMIO on aarch64).
 RTC_UNIT = {"x86_64": "rtc@acpi:0070", "aarch64": "pl031@acpi:9010000"}
@@ -161,6 +164,15 @@ class SupervisorTests(unittest.TestCase):
             "[supervisor] probe-once ended (trapped",
             log,
             "the restart was not caused by, or not logged as, the trap",
+        )
+        # Regression: 2026-12-22-entry-trap-bare-status -- an entry that
+        # trapped ended its process with status -1, which names no reason; the
+        # status is the packed app_entry.TRAPPED (abi/errors.yaml: domain 43,
+        # code 4).
+        self.assertIn(
+            f"[supervisor] probe-once ended (trapped, status {APP_ENTRY_TRAPPED})",
+            log,
+            "the trap's exit status is not app_entry.TRAPPED",
         )
         self.assertIn("; restart 1 in ", log, "the restart was not the first one")
 

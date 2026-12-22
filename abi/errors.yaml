@@ -744,3 +744,13 @@ domains:
       - { name: NOT_REGISTERED,       description: "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked" }
       - { name: PATH_TOO_LONG,        description: "the path does not fit the transfer buffer" }
       - { name: BAD_FUTURE_STATUS,    description: "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure" }
+
+  app_entry:
+    id: 43
+    description: "calling a started package's entry or another of its exports (wasmos_app_call_entry, wasm_driver_call, wasm_driver_call_unlocked; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process whose entry did not return, PROC_EXIT_REASON_TRAPPED for TRAPPED and PROC_EXIT_REASON_START_FAILED for the others"
+    codes:
+      - { name: NOT_STARTED,    description: "the instance is not running: it was never started, or it was stopped; no guest code ran" }
+      - { name: NO_EXPORT,      description: "the module exports no function of that name" }
+      - { name: START_FUNCTION, description: "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module" }
+      - { name: TRAPPED,        description: "the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap" }
+      - { name: TOO_MANY_ARGS,  description: "the call passes more than four arguments; an entry takes at most four i32 arguments" }

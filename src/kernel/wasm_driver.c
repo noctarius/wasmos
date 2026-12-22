@@ -270,21 +270,23 @@ int wasm_driver_endpoint(const wasm_driver_t* driver, uint32_t* out_endpoint) {
  * wasm_driver_call can proceed meanwhile.  entry_argc above 4 is refused; a NULL
  * entry_argv is read as four zeros.
  *
- * Returns 0 when the guest returned normally, and -1 for an inactive driver, a
- * missing entry export, an argument count over 4, a failed lock, or a wasm3 trap
- * — the wasm3 error is logged, not returned. */
+ * Returns 0 when the guest returned normally, else an app_entry code
+ * (abi/errors.yaml): NOT_STARTED for an inactive driver or a lock that cannot be
+ * taken (a driver being torn down), NO_EXPORT for a missing entry export,
+ * TOO_MANY_ARGS for an argument count over 4, and TRAPPED for a wasm3 trap; the
+ * wasm3 error is logged. */
 int wasm_driver_call_entry(wasm_driver_t* driver) {
     uint32_t argv[4] = {0, 0, 0, 0};
     uint32_t argc = 0;
 
     if (!driver || !driver->active || !driver->runtime || !driver->manifest.entry_export) {
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
 
     argc = driver->manifest.entry_argc;
     if (argc > 4) {
         klog_write("[wasm-driver] entry args too large\n");
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS;
     }
     for (uint32_t i = 0; i < argc; ++i) {
         argv[i] = driver->manifest.entry_argv ? driver->manifest.entry_argv[i] : 0;
@@ -292,7 +294,7 @@ int wasm_driver_call_entry(wasm_driver_t* driver) {
 
     IM3Function func = NULL;
     if (ksync_mutex_lock(&driver->lock) != KSYNC_MUTEX_OK) {
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
     uint32_t previous_pid = wasm_driver_enter_runtime(driver);
     M3Result res = m3_FindFunction(&func, driver->runtime, driver->manifest.entry_export);
@@ -300,7 +302,7 @@ int wasm_driver_call_entry(wasm_driver_t* driver) {
         log_wasm3_error("[wasm-driver] entry lookup failed: ", res, driver->runtime);
         wasm_driver_leave_runtime(previous_pid);
         (void)ksync_mutex_unlock(&driver->lock);
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
     }
     const void* args[4] = {&argv[0], &argv[1], &argv[2], &argv[3]};
     res = wasm_driver_m3_call(func, argc, args);
@@ -308,7 +310,7 @@ int wasm_driver_call_entry(wasm_driver_t* driver) {
         log_wasm3_error("[wasm-driver] entry failed: ", res, driver->runtime);
         wasm_driver_leave_runtime(previous_pid);
         (void)ksync_mutex_unlock(&driver->lock);
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_TRAPPED;
     }
     wasm_driver_leave_runtime(previous_pid);
     (void)ksync_mutex_unlock(&driver->lock);
@@ -322,35 +324,40 @@ int wasm_driver_call_entry(wasm_driver_t* driver) {
  * from argv[0..3].  Unlike wasm_driver_call_entry, this does not check argc.
  * The values are passed by address, so a guest can write back through them.
  *
- * Returns 0 on success and -1 for a NULL driver or export name, an inactive
- * driver, a failed lock, an export that does not exist, or a trap during the
- * call; the wasm3 message is logged rather than returned. */
+ * Returns 0 on success, else an app_entry code (abi/errors.yaml): NOT_STARTED
+ * for a NULL driver, an inactive driver or a lock that cannot be taken,
+ * NO_EXPORT for a NULL name or an export that does not exist, and TRAPPED for a
+ * trap during the call; the wasm3 message is logged rather than returned. */
 int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t argc,
                      uint32_t* argv) {
-    if (!driver || !export_name || !driver->active || !driver->runtime) {
-        return -1;
+    if (!driver || !driver->active || !driver->runtime) {
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
+    }
+    if (!export_name) {
+        return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
     }
 
     if (ksync_mutex_lock(&driver->lock) != KSYNC_MUTEX_OK) {
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
     uint32_t previous_pid = wasm_driver_enter_runtime(driver);
     IM3Function func = NULL;
     M3Result res = m3_FindFunction(&func, driver->runtime, export_name);
-    int ok = 0;
+    int rc = 0;
     if (res) {
         log_wasm3_error("[wasm-driver] lookup failed: ", res, driver->runtime);
+        rc = WASMOS_ERR_APP_ENTRY_NO_EXPORT;
     } else {
         const void* args[4] = {&argv[0], &argv[1], &argv[2], &argv[3]};
         res = wasm_driver_m3_call(func, argc, args);
-        ok = res ? -1 : 0;
         if (res) {
             log_wasm3_error("[wasm-driver] call failed: ", res, driver->runtime);
+            rc = WASMOS_ERR_APP_ENTRY_TRAPPED;
         }
     }
     wasm_driver_leave_runtime(previous_pid);
     (void)ksync_mutex_unlock(&driver->lock);
-    return ok == 0 ? 0 : -1;
+    return rc;
 }
 
 /* wasm_driver_call without driver->lock.  It exists for re-entrant call sites:
@@ -361,8 +368,11 @@ int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t ar
  * Same argv/argc requirements and same return convention as wasm_driver_call. */
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, uint32_t argc,
                               uint32_t* argv, int32_t* out_result) {
-    if (!driver || !export_name || !driver->active || !driver->runtime) {
-        return -1;
+    if (!driver || !driver->active || !driver->runtime) {
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
+    }
+    if (!export_name) {
+        return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
     }
     uint32_t previous_pid = wasm_driver_enter_runtime(driver);
     IM3Function func = NULL;
@@ -370,14 +380,14 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, ui
     if (res) {
         log_wasm3_error("[wasm-driver] lookup failed: ", res, driver->runtime);
         wasm_driver_leave_runtime(previous_pid);
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
     }
     const void* args[4] = {&argv[0], &argv[1], &argv[2], &argv[3]};
     res = wasm_driver_m3_call(func, argc, args);
     if (res) {
         log_wasm3_error("[wasm-driver] call failed: ", res, driver->runtime);
         wasm_driver_leave_runtime(previous_pid);
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_TRAPPED;
     }
 
     int32_t ret_i32 = 0;

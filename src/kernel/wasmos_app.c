@@ -77,7 +77,7 @@ static int wasmos_wasm_subsystem_call_entry(wasmos_app_runtime_state_t* state,
                                             const char* entry_export, uint32_t entry_argc,
                                             uint32_t* entry_argv, int32_t* out_status) {
     if (!state) {
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
     return wasm_driver_call_unlocked(
         &state->wasm, entry_export, entry_argc, entry_argv, out_status);
@@ -128,7 +128,7 @@ static int wasmos_native_subsystem_call_entry(wasmos_app_runtime_state_t* state,
         *out_status = 0;
     }
     if (!state || !state->native.started) {
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
     if (out_status) {
         *out_status = state->native.entry_rc;
@@ -816,16 +816,17 @@ int wasmos_app_requires_explicit_ready(const wasmos_app_desc_t* desc) {
  * diagnostic framing around the call so every package kind logs the same way.
  *
  * BLOCKS for the whole life of the export, which for a service or driver is
- * usually its entire run.  Returns the subsystem's own status — 0 on success —
- * or -1 without calling anything when the instance is inactive, has no vtable,
- * or its vtable has no call_entry. */
+ * usually its entire run.  Returns 0 when the entry returned (its result in
+ * *out_status), else a packed app_entry code (abi/errors.yaml): the subsystem's
+ * own, or NOT_STARTED without calling anything when the instance is inactive,
+ * has no vtable, or its vtable has no call_entry. */
 int wasmos_app_call_entry(wasmos_app_instance_t* instance, int32_t* out_status) {
     if (out_status) {
         *out_status = 0;
     }
     if (!instance || !instance->active || !instance->ops || !instance->ops->call_entry) {
         trace_write("[wasmos-app] entry skipped (inactive)\n");
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
     trace_do(
         klog_printf("[wasmos-app] entry start %s export=%s\n", instance->name, instance->entry));

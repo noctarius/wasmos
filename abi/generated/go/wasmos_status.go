@@ -69,6 +69,7 @@ const (
 	WASMOS_ERR_DOMAIN_DL uint16 = 40
 	WASMOS_ERR_DOMAIN_APP_START uint16 = 41
 	WASMOS_ERR_DOMAIN_LIBSYS uint16 = 42
+	WASMOS_ERR_DOMAIN_APP_ENTRY uint16 = 43
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -529,6 +530,11 @@ const (
 	WASMOS_ERR_LIBSYS_NOT_REGISTERED int32 = -0x002A0008 // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
 	WASMOS_ERR_LIBSYS_PATH_TOO_LONG int32 = -0x002A0009 // the path does not fit the transfer buffer
 	WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS int32 = -0x002A000A // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
+	WASMOS_ERR_APP_ENTRY_NOT_STARTED int32 = -0x002B0001 // the instance is not running: it was never started, or it was stopped; no guest code ran
+	WASMOS_ERR_APP_ENTRY_NO_EXPORT int32 = -0x002B0002 // the module exports no function of that name
+	WASMOS_ERR_APP_ENTRY_START_FUNCTION int32 = -0x002B0003 // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
+	WASMOS_ERR_APP_ENTRY_TRAPPED int32 = -0x002B0004 // the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap
+	WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS int32 = -0x002B0005 // the call passes more than four arguments; an entry takes at most four i32 arguments
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -659,6 +665,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "app_start"
 	case WASMOS_ERR_DOMAIN_LIBSYS:
 		return "libsys"
+	case WASMOS_ERR_DOMAIN_APP_ENTRY:
+		return "app_entry"
 	default:
 		return "unknown"
 	}
@@ -1576,6 +1584,16 @@ func WasmosStrerror(c int32) string {
 		return "the path does not fit the transfer buffer"
 	case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS:
 		return "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure"
+	case WASMOS_ERR_APP_ENTRY_NOT_STARTED:
+		return "the instance is not running: it was never started, or it was stopped; no guest code ran"
+	case WASMOS_ERR_APP_ENTRY_NO_EXPORT:
+		return "the module exports no function of that name"
+	case WASMOS_ERR_APP_ENTRY_START_FUNCTION:
+		return "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module"
+	case WASMOS_ERR_APP_ENTRY_TRAPPED:
+		return "the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap"
+	case WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS:
+		return "the call passes more than four arguments; an entry takes at most four i32 arguments"
 	default:
 		return "unknown error"
 	}

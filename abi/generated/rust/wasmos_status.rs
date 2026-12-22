@@ -61,6 +61,7 @@ pub const WASMOS_ERR_DOMAIN_SYSFS: u16 = 39;
 pub const WASMOS_ERR_DOMAIN_DL: u16 = 40;
 pub const WASMOS_ERR_DOMAIN_APP_START: u16 = 41;
 pub const WASMOS_ERR_DOMAIN_LIBSYS: u16 = 42;
+pub const WASMOS_ERR_DOMAIN_APP_ENTRY: u16 = 43;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -518,6 +519,11 @@ pub const WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: i32 = -0x002A0007; // the peer ans
 pub const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x002A0008; // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
 pub const WASMOS_ERR_LIBSYS_PATH_TOO_LONG: i32 = -0x002A0009; // the path does not fit the transfer buffer
 pub const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
+pub const WASMOS_ERR_APP_ENTRY_NOT_STARTED: i32 = -0x002B0001; // the instance is not running: it was never started, or it was stopped; no guest code ran
+pub const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module exports no function of that name
+pub const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
+pub const WASMOS_ERR_APP_ENTRY_TRAPPED: i32 = -0x002B0004; // the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap
+pub const WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS: i32 = -0x002B0005; // the call passes more than four arguments; an entry takes at most four i32 arguments
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -593,6 +599,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_DL => "dl",
         WASMOS_ERR_DOMAIN_APP_START => "app_start",
         WASMOS_ERR_DOMAIN_LIBSYS => "libsys",
+        WASMOS_ERR_DOMAIN_APP_ENTRY => "app_entry",
         _ => "unknown",
     }
 }
@@ -1054,6 +1061,11 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_LIBSYS_NOT_REGISTERED => "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked",
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "the path does not fit the transfer buffer",
         WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure",
+        WASMOS_ERR_APP_ENTRY_NOT_STARTED => "the instance is not running: it was never started, or it was stopped; no guest code ran",
+        WASMOS_ERR_APP_ENTRY_NO_EXPORT => "the module exports no function of that name",
+        WASMOS_ERR_APP_ENTRY_START_FUNCTION => "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module",
+        WASMOS_ERR_APP_ENTRY_TRAPPED => "the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap",
+        WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS => "the call passes more than four arguments; an entry takes at most four i32 arguments",
         _ => "unknown error",
     }
 }

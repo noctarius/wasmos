@@ -61,6 +61,7 @@ pub const WASMOS_ERR_DOMAIN_SYSFS: u16 = 39;
 pub const WASMOS_ERR_DOMAIN_DL: u16 = 40;
 pub const WASMOS_ERR_DOMAIN_APP_START: u16 = 41;
 pub const WASMOS_ERR_DOMAIN_LIBSYS: u16 = 42;
+pub const WASMOS_ERR_DOMAIN_APP_ENTRY: u16 = 43;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -518,6 +519,11 @@ pub const WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: i32 = -0x002A0007; // the peer ans
 pub const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x002A0008; // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
 pub const WASMOS_ERR_LIBSYS_PATH_TOO_LONG: i32 = -0x002A0009; // the path does not fit the transfer buffer
 pub const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
+pub const WASMOS_ERR_APP_ENTRY_NOT_STARTED: i32 = -0x002B0001; // the instance is not running: it was never started, or it was stopped; no guest code ran
+pub const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module exports no function of that name
+pub const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
+pub const WASMOS_ERR_APP_ENTRY_TRAPPED: i32 = -0x002B0004; // the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap
+pub const WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS: i32 = -0x002B0005; // the call passes more than four arguments; an entry takes at most four i32 arguments
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -590,6 +596,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_DL => "dl",
         WASMOS_ERR_DOMAIN_APP_START => "app_start",
         WASMOS_ERR_DOMAIN_LIBSYS => "libsys",
+        WASMOS_ERR_DOMAIN_APP_ENTRY => "app_entry",
         else => "unknown",
     };
 }
@@ -1052,6 +1059,11 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_LIBSYS_NOT_REGISTERED => "libsys.NOT_REGISTERED",
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "libsys.PATH_TOO_LONG",
         WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "libsys.BAD_FUTURE_STATUS",
+        WASMOS_ERR_APP_ENTRY_NOT_STARTED => "app_entry.NOT_STARTED",
+        WASMOS_ERR_APP_ENTRY_NO_EXPORT => "app_entry.NO_EXPORT",
+        WASMOS_ERR_APP_ENTRY_START_FUNCTION => "app_entry.START_FUNCTION",
+        WASMOS_ERR_APP_ENTRY_TRAPPED => "app_entry.TRAPPED",
+        WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS => "app_entry.TOO_MANY_ARGS",
         else => "unknown",
     };
 }
@@ -1513,6 +1525,11 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_LIBSYS_NOT_REGISTERED => "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked",
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "the path does not fit the transfer buffer",
         WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure",
+        WASMOS_ERR_APP_ENTRY_NOT_STARTED => "the instance is not running: it was never started, or it was stopped; no guest code ran",
+        WASMOS_ERR_APP_ENTRY_NO_EXPORT => "the module exports no function of that name",
+        WASMOS_ERR_APP_ENTRY_START_FUNCTION => "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module",
+        WASMOS_ERR_APP_ENTRY_TRAPPED => "the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap",
+        WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS => "the call passes more than four arguments; an entry takes at most four i32 arguments",
         else => "unknown error",
     };
 }
@@ -3551,8 +3568,39 @@ pub fn libsysErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `app_entry` domain's codes as Zig errors, `AppEntry<Code>`.
+pub const AppEntryError = error{
+    AppEntryNotStarted,
+    AppEntryNoExport,
+    AppEntryStartFunction,
+    AppEntryTrapped,
+    AppEntryTooManyArgs,
+};
+/// The `AppEntryError` a packed `app_entry` code names, or null for any other code.
+pub fn appEntryErrorFromCode(c: i32) ?AppEntryError {
+    return switch (c) {
+        WASMOS_ERR_APP_ENTRY_NOT_STARTED => error.AppEntryNotStarted,
+        WASMOS_ERR_APP_ENTRY_NO_EXPORT => error.AppEntryNoExport,
+        WASMOS_ERR_APP_ENTRY_START_FUNCTION => error.AppEntryStartFunction,
+        WASMOS_ERR_APP_ENTRY_TRAPPED => error.AppEntryTrapped,
+        WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS => error.AppEntryTooManyArgs,
+        else => null,
+    };
+}
+/// The packed code a `AppEntryError` stands for, or null for any other error.
+pub fn appEntryErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.AppEntryNotStarted => WASMOS_ERR_APP_ENTRY_NOT_STARTED,
+        error.AppEntryNoExport => WASMOS_ERR_APP_ENTRY_NO_EXPORT,
+        error.AppEntryStartFunction => WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+        error.AppEntryTrapped => WASMOS_ERR_APP_ENTRY_TRAPPED,
+        error.AppEntryTooManyArgs => WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -3598,6 +3646,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (dlErrorFromCode(c)) |e| return e;
     if (appStartErrorFromCode(c)) |e| return e;
     if (libsysErrorFromCode(c)) |e| return e;
+    if (appEntryErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -3644,6 +3693,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (dlErrorCode(e)) |c| return c;
     if (appStartErrorCode(e)) |c| return c;
     if (libsysErrorCode(e)) |c| return c;
+    if (appEntryErrorCode(e)) |c| return c;
     return null;
 }
 

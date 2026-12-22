@@ -217,17 +217,19 @@ static int warp_driver_start_module(vb::WasmModule* mod, uint64_t user_root) {
  * probed so a ring-3 wrapper does not immediately fault on WARP's own bookkeeping
  * offsets, the linear-memory allocation is (re)published into the user root, and the
  * basedata is patched for user-space execution.  Returns 0 when the driver is started,
- * -1 for an inactive driver, a start() exception, or a linmem mapping failure. */
+ * WASMOS_ERR_APP_ENTRY_NOT_STARTED for an inactive driver, and
+ * WASMOS_ERR_APP_ENTRY_START_FUNCTION for a start() exception or a linmem mapping
+ * failure. */
 static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
                                       uint64_t stack_phys) {
     if (!driver || !driver->active || !driver->wasm_module) {
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
     if (driver->started) {
         return 0;
     }
     if (warp_driver_start_module(module_of(driver), user_root) != 0) {
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
     }
     driver->started = 1;
 #ifdef WASMOS_WASM_RUNTIME_WARP
@@ -241,7 +243,7 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
         driver->r3_linmem_base =
             WARP_R3_LINMEM_BASE + (reinterpret_cast<uint64_t>(linmem) & 0xFFFULL);
         if (warp_mem_ring3_map_linmem(user_root, linmem) != 0) {
-            return -1;
+            return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
         }
         uint64_t bd_len = warp_mem_linmem_basedata_length(linmem);
         WarpR3Placement at = {WARP_R3_JIT_BASE, driver->r3_linmem_base, WARP_R3_STACK_BASE, 64u};
@@ -269,10 +271,11 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
  * JIT wrapper is called directly in ring 0 under an exception checkpoint.  `argc` above
  * 4 is NOT rejected: the extra arguments are dropped and only argv[0..3] are passed, so
  * `argv` must have at least 4 readable elements whenever argc >= 4.  Returns 0 when the
- * call completed, -1 when WARP threw or the guest trapped; on completion `out_result`
- * (optional) receives the export's i32 result. The ring-0 call is typed for one
- * result, so an export without one is refused there (-1); the ring-3 frame's
- * zeroed results slot reads 0 for it. */
+ * call completed, else warp_r3_call_export's code; a ring-0 call that WARP threw out of
+ * returns WASMOS_ERR_APP_ENTRY_TRAPPED, which there also covers a name the module
+ * exports no function for. On completion `out_result` (optional) receives the export's
+ * i32 result. The ring-0 call is typed for one result, so an export without one is
+ * refused there (TRAPPED); the ring-3 frame's zeroed results slot reads 0 for it. */
 static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
                            const uint32_t* argv, uint64_t user_root = 0, uint64_t stack_phys = 0,
                            int32_t* out_result = nullptr) {
@@ -297,7 +300,7 @@ static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
     if (warp_setjmp(ckpt->jbuf)) {
         klog_write("[warp-driver] exception during export call\n");
         ckpt->active = 0;
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_TRAPPED;
     }
     std::array<vb::WasmValue, 1> results{};
     switch (argc) {
@@ -458,7 +461,9 @@ static uint64_t warp_r3_resolve_export(vb::WasmModule* mod, const char* name,
 }
 
 /* Invoke WASM export 'name' in ring 3, blocking the kernel thread until
- * the WARP_RETURN syscall fires.  Returns 0 on success, -1 on error.
+ * the WARP_RETURN syscall fires.  Returns 0 when the call completed,
+ * WASMOS_ERR_APP_ENTRY_NO_EXPORT when the module exports no function `name`,
+ * and WASMOS_ERR_APP_ENTRY_TRAPPED when the guest trapped (logged).
  *
  * Entry/exit contract.  What is saved is exactly the calling process's page-table root,
  * into t->warp_r3_old_cr3, and the resume point, into t->warp_r3_jbuf; both live on the
@@ -486,16 +491,7 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
     uint64_t r3_fn_va = warp_r3_resolve_export(mod, name, jit_user_base);
     if (r3_fn_va == 0) {
         klog_write("[warp-r3] failed to resolve export\n");
-        /* TODO: a missing export and a guest trap (below) both return -1, and the
-         * process manager maps any failed entry to PROC_EXIT_REASON_TRAPPED
-         * (process_manager_spawn.c, wasmos_app_call_entry's caller), so a module
-         * without its entry export is reported as having trapped. The return is
-         * kernel-internal; distinguishing them needs a reason in
-         * wasmos_app_call_entry's result, on both runtimes (wasm_driver.c).
-         * The same bare -1 is the failure of wasm_driver_endpoint,
-         * wasm_driver_call_entry, wasm_driver_call and
-         * wasm_driver_call_unlocked in this file. */
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
     }
 
     /* Set up ring-3 call frame on the user stack (via kernel alias).
@@ -584,7 +580,7 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
         vb::TrapException trap(static_cast<vb::TrapCode>(tc));
         klog_printf(
             "[warp] trap in %s: %s (code %u)\n", name, trap.what(), static_cast<unsigned>(tc));
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_TRAPPED;
     }
 
     /* Ring-3 exceptions enter below this frame, on every CPU the call runs on
@@ -2003,7 +1999,7 @@ int wasm_driver_endpoint(const wasm_driver_t* driver, uint32_t* out) {
 
 int wasm_driver_call_entry(wasm_driver_t* driver) {
     if (!driver || !driver->active || !driver->wasm_module)
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
 #ifdef WASMOS_WASM_RUNTIME_WARP
     /* Use the noirq variant (no preempt_disable) so that:
      *  - the timer can still fire and advance process_tick during the
@@ -2020,14 +2016,15 @@ int wasm_driver_call_entry(wasm_driver_t* driver) {
     uint64_t r3_stack = 0;
 #endif
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
-    if (warp_driver_ensure_started(driver, r3_root, r3_stack) != 0) {
+    int start_rc = warp_driver_ensure_started(driver, r3_root, r3_stack);
+    if (start_rc != 0) {
         warp_runtime_leave(prev);
 #ifdef WASMOS_WASM_RUNTIME_WARP
         ksync_spinlock_unlock_noirq(&driver->lock);
 #else
         ksync_spinlock_unlock(&driver->lock);
 #endif
-        return -1;
+        return start_rc;
     }
 #ifdef WASMOS_WASM_RUNTIME_WARP
     warp_driver_ring3_call_policy_t policy = warp_driver_ring3_call_policy_resolve(r3_root);
@@ -2071,7 +2068,7 @@ int wasm_driver_call_entry(wasm_driver_t* driver) {
 
 int wasm_driver_call(wasm_driver_t* driver, const char* name, uint32_t argc, uint32_t* argv) {
     if (!driver || !driver->active || !driver->wasm_module)
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
 #ifdef WASMOS_WASM_RUNTIME_WARP
     ksync_spinlock_lock_noirq(&driver->lock);
     uint64_t r3_root = driver->r3_user_root;
@@ -2082,14 +2079,15 @@ int wasm_driver_call(wasm_driver_t* driver, const char* name, uint32_t argc, uin
     uint64_t r3_stack = 0;
 #endif
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
-    if (warp_driver_ensure_started(driver, r3_root, r3_stack) != 0) {
+    int start_rc = warp_driver_ensure_started(driver, r3_root, r3_stack);
+    if (start_rc != 0) {
         warp_runtime_leave(prev);
 #ifdef WASMOS_WASM_RUNTIME_WARP
         ksync_spinlock_unlock_noirq(&driver->lock);
 #else
         ksync_spinlock_unlock(&driver->lock);
 #endif
-        return -1;
+        return start_rc;
     }
 #ifdef WASMOS_WASM_RUNTIME_WARP
     warp_driver_ring3_call_policy_t policy = warp_driver_ring3_call_policy_resolve(r3_root);
@@ -2116,7 +2114,7 @@ int wasm_driver_call(wasm_driver_t* driver, const char* name, uint32_t argc, uin
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t argc,
                               uint32_t* argv, int32_t* out_result) {
     if (!driver || !driver->active || !driver->wasm_module)
-        return -1;
+        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
 #ifdef WASMOS_WASM_RUNTIME_WARP
     uint64_t r3_root = driver->r3_user_root;
@@ -2137,9 +2135,10 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t 
     uint64_t r3_root = 0;
     uint64_t r3_stack = 0;
 #endif
-    if (warp_driver_ensure_started(driver, r3_root, r3_stack) != 0) {
+    int start_rc = warp_driver_ensure_started(driver, r3_root, r3_stack);
+    if (start_rc != 0) {
         warp_runtime_leave(prev);
-        return -1;
+        return start_rc;
     }
     int rc = call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack, out_result);
     warp_runtime_leave(prev);

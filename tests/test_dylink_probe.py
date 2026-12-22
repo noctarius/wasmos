@@ -54,6 +54,11 @@ LIBSYS_LINE = b"libsys_pie: 3 42 0"
 # examples/c/libui_pie: libui.wlp, which needs libsys.wlp and libc.wlp, answers
 # a hit test for a point inside and one outside a rectangle.
 LIBUI_LINE = b"libui_pie: 1 0"
+# examples/c/pic_libs_pie: the position-independent nanosvg, TinyVG and
+# Monocypher archives in a -pie main module. An 8x4 SVG rectangle survives a
+# TinyVG round trip as one shape, and BLAKE2b-512("abc") starts ba80a53f
+# (RFC 7693, Appendix A).
+PIC_LIBS_LINE = b"pic_libs_pie: 8 4 1 ba80a53f"
 # examples/zig/dylink_zig and examples/rust/dylink_rust: fixed-layout main
 # modules in Zig and Rust (doc 41, "Consumers in Other Languages") whose task
 # libsys.wlp resumes three times (7) and continues (x6), and whose block from
@@ -150,6 +155,10 @@ class DylinkProbeWarpTest(_DylinkSession):
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("libui_pie", [LIBUI_LINE])
 
+    def test_a_program_links_the_position_independent_archives(self):
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("pic_libs_pie", [PIC_LIBS_LINE])
+
     def test_a_link_set_loads_again_after_its_process_exits(self):
         # Each run builds the link set's address space (a member window per
         # library, the call stubs) and tears it down at exit; a teardown that
@@ -176,6 +185,7 @@ class DylinkProbeAotTest(_DylinkSession):
         self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE, MEMORY_LINE])
         self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
         self._cmd_expect("libui_pie", [LIBUI_LINE])
+        self._cmd_expect("pic_libs_pie", [PIC_LIBS_LINE])
         log = self.session.syslog_tail(1 << 20)
         for member in (
             "dylink-probe",
@@ -185,6 +195,7 @@ class DylinkProbeAotTest(_DylinkSession):
             "libsys.wlp",
             "libui-pie",
             "libui.wlp",
+            "pic-libs-pie",
         ):
             self.assertIn(
                 AOT_MEMBER.format(member),

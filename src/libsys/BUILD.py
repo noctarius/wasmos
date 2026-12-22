@@ -107,3 +107,17 @@ def build(b):
     b.exports["sdk.archives"].append(
         wasm32.archive(f"{b.exports['sdk.libdir']}/libmonocypher.a", mono_objs)
     )
+
+    # The same three, position-independent, in lib/pic: a -pie main module
+    # links -lnanosvg, -ltinyvg and -lmonocypher from there
+    # (docs/architecture/41-dynamic-libraries.md, scripts/sdk/wasmos-clang).
+    pic = ["-fPIC", "-fvisibility=default"]
+    for name, lib in (("nanosvg", svg), ("tinyvg", tvg), ("monocypher", mono)):
+        objs = wasm32.compile(
+            lib["sources"],
+            flags=[*lib["include"], *pic],
+            subdir=f"obj/wasm32-pic/{name}",
+        )
+        b.exports["sdk.archives"].append(
+            wasm32.archive(f"{b.exports['sdk.libdir']}/pic/lib{name}.a", objs)
+        )

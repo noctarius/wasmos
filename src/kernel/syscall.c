@@ -488,6 +488,10 @@ static void syscall_trace_ring3_stress(syscall_frame_t* frame) {
  * trampoline, the memory helper, and a syscall number in [WARP_HC_SYSCALL_BASE,
  * +WARP_HC_MAX), which is forwarded to warp_ring3_dispatch for its own
  * validation. */
+/* TODO(#727): distinct failures here (a NULL frame, a stray WARP_RETURN, the
+ * EXIT, THREAD_*, MUTEX_*, WAIT, IPC_NOTIFY and IPC_CALL refusals, an unknown
+ * call number) all answer a bare -1, so the ring-3 caller cannot tell them
+ * apart; each needs a packed code from abi/errors.yaml. */
 static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
     thread_t* current_thread = 0;
     if (!frame) {

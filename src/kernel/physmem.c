@@ -132,7 +132,7 @@ extern uint8_t __kernel_end;
 void* physmem_test_phys_ptr(uint64_t phys);
 #endif
 
-/* The first violation one call met, reported after g_pfa_lock is released:
+/* The violation that ended a free or pin, reported after g_pfa_lock is released:
  * the log line and the kill both take locks of their own. */
 typedef struct {
     const char* check;
@@ -776,13 +776,34 @@ static int pfa_claim_checked(uint64_t addr, uint64_t pages) {
                     (unsigned long long)found);
         ksync_spinlock_lock(&g_pfa_lock);
         pfa_quarantine_locked(phys);
+        /* Only frames still holding this allocation's single reference go
+         * back: a stale free or pin by another CPU in the unlocked check
+         * changed a frame's count, and that frame is no longer this
+         * allocation's to return (a stale free already inserted it). */
+        uint64_t run_start = 0;
+        uint64_t run_len = 0;
         for (uint64_t j = 0; j < pages; ++j) {
-            uint64_t other = (addr + j * PAGE_SIZE) >> 12;
-            if (j != i && other < g_tracked_pages) {
-                g_refcount[other] = 0;
+            uint64_t other = addr + j * PAGE_SIZE;
+            uint64_t other_idx = other >> 12;
+            int ours = j != i && (other_idx >= g_tracked_pages || g_refcount[other_idx] == 1u);
+            if (ours) {
+                if (other_idx < g_tracked_pages) {
+                    g_refcount[other_idx] = 0;
+                }
+                if (run_len == 0) {
+                    run_start = other;
+                }
+                run_len++;
+                continue;
+            }
+            if (run_len) {
+                pfa_insert_range(run_start, run_len);
+                run_len = 0;
             }
         }
-        pfa_insert_free_frames_locked(addr, pages);
+        if (run_len) {
+            pfa_insert_range(run_start, run_len);
+        }
         ksync_spinlock_unlock(&g_pfa_lock);
         return 0;
     }
@@ -957,9 +978,12 @@ uint64_t pfa_alloc_pages_between(uint64_t pages, uint64_t min_addr, uint64_t max
 /* Drop one reference to each frame in [base, base+pages).  A frame returns to
  * the free list only when its count reaches 0 (poisoned first, once poisoning
  * is live), so this doubles as the unpin operation paired with pfa_pin_pages.
- * A frame whose count is already 0 is a double free (pfa_violation_locked); a
- * quarantined frame is skipped.  Frames outside the tracked window carry no
- * count and go straight back to the free list. */
+ * A frame whose count is already 0 is a double free (pfa_violation_locked),
+ * judged with g_pfa_lock held since the count was read; it ends the call, and
+ * the frames after it are left alone, because a range freed twice may have
+ * been handed out again in part.  A quarantined frame is skipped.  Frames
+ * outside the tracked window carry no count and go straight back to the free
+ * list. */
 void pfa_free_pages(uint64_t base, uint64_t pages) {
     if (base == 0 || pages == 0) {
         return;
@@ -972,7 +996,11 @@ void pfa_free_pages(uint64_t base, uint64_t pages) {
         uint64_t idx = phys >> 12;
         if (idx < g_tracked_pages) {
             uint8_t count = g_refcount[idx];
-            if (count != 0u && count != PFA_REF_QUARANTINED && --g_refcount[idx] == 0) {
+            if (count == 0u) {
+                pfa_violation_locked(&violation, "double-free", phys);
+                break;
+            }
+            if (count != PFA_REF_QUARANTINED && --g_refcount[idx] == 0) {
                 if (run_len == 0)
                     run_start = phys;
                 run_len++;
@@ -980,9 +1008,6 @@ void pfa_free_pages(uint64_t base, uint64_t pages) {
             }
             pfa_release_run_locked(run_start, run_len);
             run_len = 0;
-            if (count == 0u) {
-                pfa_violation_locked(&violation, "double-free", phys);
-            }
         } else {
             /* Outside tracked window — pass straight through to free pool. */
             if (run_len == 0)
@@ -998,8 +1023,9 @@ void pfa_free_pages(uint64_t base, uint64_t pages) {
 /* Take one additional reference on each frame in [base, base+pages), so the
  * frame survives until every holder calls pfa_free_pages.  The frames must
  * already be allocated: pinning a free frame, or one already at PFA_REF_MAX, is
- * a violation (pfa_violation_locked); a quarantined frame is skipped.  Frames
- * outside the tracked window are ignored. */
+ * a violation (pfa_violation_locked) that ends the call; the frames after it
+ * keep their counts.  A quarantined frame is skipped.  Frames outside the
+ * tracked window are ignored. */
 void pfa_pin_pages(uint64_t base, uint64_t pages) {
     if (base == 0 || pages == 0) {
         return;
@@ -1014,8 +1040,10 @@ void pfa_pin_pages(uint64_t base, uint64_t pages) {
         }
         if (g_refcount[idx] == 0) {
             pfa_violation_locked(&violation, "pin of free page", phys);
+            break;
         } else if (g_refcount[idx] == PFA_REF_MAX) {
             pfa_violation_locked(&violation, "refcount overflow", phys);
+            break;
         } else {
             g_refcount[idx]++;
         }

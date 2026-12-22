@@ -472,6 +472,7 @@ static int in_child(void (*body)(void)) {
 #define CHILD_NOT_KILLED 10
 #define CHILD_NOT_QUARANTINED 11
 #define CHILD_REUSED 12
+#define CHILD_FREED_PAST_VIOLATION 13
 
 static void double_free_by_process_7(void) {
     uint64_t baseline = reset_poisoned();
@@ -510,6 +511,29 @@ static void pin_of_free_frame_by_process_7(void) {
     }
 }
 
+/* A stale owner frees its two-frame range a second time after the second
+ * frame went to a new owner. The violation at the first frame ends the free:
+ * the new owner's frame keeps its reference and its contents. */
+static void stale_range_free_by_process_7(void) {
+    uint64_t baseline = reset_poisoned();
+    g_culprit = 7;
+    uint64_t a = pfa_alloc_pages(2);
+    uint64_t b = a + PAGE;
+    pfa_free_pages(a, 2);
+    if (pfa_alloc_pages_above(1, b) != b) {
+        _exit(CHILD_REUSED);
+    }
+    memset(physmem_test_phys_ptr(b), 0x77, PAGE);
+    pfa_free_pages(a, 2);
+    if (g_killed_pid != 7) {
+        _exit(CHILD_NOT_KILLED);
+    }
+    if (pfa_page_in_use(b) != 1 || ((uint8_t*)physmem_test_phys_ptr(b))[PAGE - 1] != 0x77 ||
+        pfa_free_bytes() != baseline - 2u * PAGE) {
+        _exit(CHILD_FREED_PAST_VIOLATION);
+    }
+}
+
 static void double_free_by_the_kernel(void) {
     (void)reset_poisoned();
     uint64_t frame = pfa_alloc_pages(1);
@@ -538,6 +562,13 @@ static void s_a_pin_of_a_free_frame_serving_a_process_kills_it(void) {
           "the frame is quarantined and its later free does nothing");
 }
 
+static void s_a_violation_ends_the_free_of_its_range(void) {
+    int status = in_child(stale_range_free_by_process_7);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) != CHILD_FREED_PAST_VIOLATION,
+          "frames past the violation keep their new owner's reference and contents");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "nothing else went wrong");
+}
+
 static void s_a_double_free_by_the_kernel_still_panics(void) {
     int status = in_child(double_free_by_the_kernel);
     CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "kernel context panics");
@@ -554,6 +585,7 @@ static const wasmos_test_void_case_t k_cases[] = {
     {"a_double_free_serving_a_process_kills_it", s_a_double_free_serving_a_process_kills_it},
     {"a_pin_of_a_free_frame_serving_a_process_kills_it",
      s_a_pin_of_a_free_frame_serving_a_process_kills_it},
+    {"a_violation_ends_the_free_of_its_range", s_a_violation_ends_the_free_of_its_range},
     {"a_double_free_by_the_kernel_still_panics", s_a_double_free_by_the_kernel_still_panics},
     {"a_frame_is_in_use_only_while_allocated", s_a_frame_is_in_use_only_while_allocated},
     {"a_checkerboard_of_frees_is_all_free", s_a_checkerboard_of_frees_is_all_free},

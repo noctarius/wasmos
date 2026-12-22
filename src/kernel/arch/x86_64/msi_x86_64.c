@@ -7,9 +7,9 @@
 #include "serial.h"
 #include "sync/spinlock.h"
 #include "paging.h"
+#include "cpu_local.h"
 #if WASMOS_IRQ_MODE >= 1
 #include "arch/x86_64/lapic.h"
-#include "cpu_local.h"
 #endif
 
 /*

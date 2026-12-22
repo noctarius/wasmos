@@ -61,6 +61,11 @@ typedef struct cpu_local {
      * process_frame_violation_culprit, for which work done inside a handler is
      * the kernel's own. */
     volatile uint32_t irq_handler_depth;
+    /* Nesting of kernel bookkeeping this CPU does inside a process's call but
+     * not on that process's behalf -- tearing down another process it reaps
+     * (process_reap). Read by process_frame_violation_culprit like
+     * irq_handler_depth. */
+    uint32_t kernel_teardown_depth;
     arch_irq_flags_t irq_saved_flags;
 
     /* Per-CPU ready queues (one FIFO per priority level).

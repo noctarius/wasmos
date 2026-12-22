@@ -1316,7 +1316,19 @@ void process_reap_zombie_pid(uint32_t pid) {
     }
 }
 
+static void process_reap_teardown(process_t* proc);
+
+/* Frees an exited process's slot and everything it held. It runs in whichever
+ * call reaps -- a parent's wait, a kill, the scheduler -- so a frame violation
+ * inside it is the kernel's bookkeeping, never the caller's
+ * (kernel_teardown_depth, frame_violation.h). */
 static void process_reap(process_t* proc) {
+    cpu_local()->kernel_teardown_depth++;
+    process_reap_teardown(proc);
+    cpu_local()->kernel_teardown_depth--;
+}
+
+static void process_reap_teardown(process_t* proc) {
     if (!proc) {
         return;
     }
@@ -2492,8 +2504,12 @@ uint32_t process_frame_violation_culprit(void) {
     cpu_local_t* cpu = cpu_local();
     process_t* proc = cpu->current_process;
     thread_t* thread = cpu->current_thread;
-    if (!proc || !thread || cpu->in_scheduler || cpu->in_context_switch ||
-        cpu->irq_handler_depth != 0u) {
+    /* The scheduler clears current_process and current_thread before its own
+     * work and sets them just before a dispatch, so they name a process only
+     * while its code, or the kernel serving it, runs. in_scheduler is no
+     * signal: a thread resumed from process_yield runs with it still set. */
+    if (!proc || !thread || cpu->in_context_switch || cpu->irq_handler_depth != 0u ||
+        cpu->kernel_teardown_depth != 0u) {
         return 0;
     }
     if (proc->is_idle || !proc->from_image || proc->critical || thread->is_kernel_worker) {
@@ -2517,11 +2533,13 @@ void process_frame_violation_kill(uint32_t pid) {
 
 /* Called by syscall_dispatch before it returns to the process: when a request
  * it served raised a frame violation, the thread leaves the CPU instead of
- * returning, and the scheduler ends the process. */
+ * returning, and the scheduler ends the process. A thread that is resumed
+ * anyway leaves again. */
 void process_frame_violation_kill_point(void) {
     process_t* proc = cpu_local()->current_process;
-    if (proc && __atomic_load_n(&proc->frame_violation, __ATOMIC_ACQUIRE)) {
+    while (proc && __atomic_load_n(&proc->frame_violation, __ATOMIC_ACQUIRE)) {
         process_yield(PROCESS_RUN_YIELDED);
+        proc = cpu_local()->current_process;
     }
 }
 
@@ -3011,6 +3029,21 @@ static int process_schedule_once_impl(void) {
     thread_set_current(0);
     critical_section_leave();
 
+    /* A frame violation (frame_violation.h) ends the process here, off its own
+     * CPU, as a remote kill would, and before an enqueue owed to this thread is
+     * settled below, so no other CPU resumes it first; the ZOMBIE branch below
+     * then retires this thread.
+     * TODO(#175): a native EL1 service has no common return point into its
+     * own code, so its violation takes effect only when its thread next leaves
+     * the CPU on its own -- by yielding, blocking or exiting.
+     * TODO(#176): the same holds for a wasm3 guest, whose host calls run in the
+     * ring-0 interpreter and do not pass through syscall_dispatch. */
+    if (__atomic_load_n(&proc->frame_violation, __ATOMIC_ACQUIRE) &&
+        proc->state != PROCESS_STATE_ZOMBIE && !__atomic_load_n(&proc->exiting, __ATOMIC_ACQUIRE)) {
+        klog_printf("[process] pid=%u killed: frame violation\n", (unsigned)proc->pid);
+        process_mark_exited(proc, WASMOS_ERR_KERNEL_FRAME_VIOLATION, PROC_EXIT_REASON_KILLED);
+    }
+
     /* This CPU has stopped naming the thread, so an enqueue that cpu_sched_enqueue
      * refused while it was running here can now be performed.  Settling it here
      * rather than in the result handling below covers every way a dispatch can
@@ -3019,17 +3052,6 @@ static int process_schedule_once_impl(void) {
      * holder past its own check never acted on, and the thread stayed runnable
      * on no run queue for the rest of the boot. */
     sched_settle_deferred_enqueue(thread);
-
-    /* A frame violation (frame_violation.h) ends the process here, off its own
-     * CPU, as a remote kill would; the branch below then retires this thread.
-     * TODO(#175): a native EL1 service has no common return point into its
-     * own code, so its violation takes effect only when its thread next leaves
-     * the CPU on its own -- by yielding, blocking or exiting. */
-    if (__atomic_load_n(&proc->frame_violation, __ATOMIC_ACQUIRE) &&
-        proc->state != PROCESS_STATE_ZOMBIE && !__atomic_load_n(&proc->exiting, __ATOMIC_ACQUIRE)) {
-        klog_printf("[process] pid=%u killed: frame violation\n", (unsigned)proc->pid);
-        process_mark_exited(proc, WASMOS_ERR_KERNEL_FRAME_VIOLATION, PROC_EXIT_REASON_KILLED);
-    }
 
     if (proc->state == PROCESS_STATE_ZOMBIE || __atomic_load_n(&proc->exiting, __ATOMIC_ACQUIRE)) {
         /* A concurrent kill/exit can mark the owner zombie while this thread

@@ -37,8 +37,9 @@ uint64_t pfa_alloc_pages_between(uint64_t pages, uint64_t min_addr, uint64_t max
  * pinned needs as many frees as it has references; once poisoning is enabled it
  * is filled with the poison pattern first. Freeing a frame whose count is
  * already zero is a violation (double free): it panics in kernel context and
- * quarantines the frame and kills the process otherwise (frame_violation.h).
- * Freeing a quarantined frame does nothing. */
+ * otherwise quarantines the frame, kills the process (frame_violation.h) and
+ * ends the call, leaving the frames after it alone. Freeing a quarantined
+ * frame does nothing. */
 void pfa_free_pages(uint64_t base, uint64_t pages);
 
 /* Take one additional reference on each of `pages` frames starting at base, so

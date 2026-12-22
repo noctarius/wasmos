@@ -1650,6 +1650,43 @@ static void s_a_frame_violation_ends_its_process_off_cpu(void) {
     drop_transition_target(pid);
 }
 
+/* #709: a process reaping its child tears the child's address space
+ * down in its own call, and a frame-allocator violation there is the kernel's
+ * bookkeeping bug, not the parent's: the culprit inside the teardown is the
+ * kernel, while outside it the parent's call is the parent's. */
+static void s_a_reap_on_a_processs_behalf_is_kernel_work(void) {
+    uint32_t parent_pid = 0;
+    uint32_t child_pid = 0;
+
+    be_cpu(0);
+    if (process_spawn("reap-parent", idle_main, 0, &parent_pid) != 0 ||
+        process_spawn("reap-child", idle_main, 0, &child_pid) != 0) {
+        CHECK(0, "spawned a parent and a child");
+        return;
+    }
+    (void)process_kill(child_pid, 0);
+    for (uint32_t i = 0; i < 16u; ++i) {
+        (void)process_schedule_once();
+    }
+
+    process_t* parent = process_get(parent_pid);
+    cpu_local_t* cpu = cpu_local();
+    process_t* saved_process = cpu->current_process;
+    thread_t* saved_thread = cpu->current_thread;
+    parent->from_image = 1;
+    cpu->current_process = parent;
+    cpu->current_thread = thread_get(parent->main_tid);
+    CHECK(process_frame_violation_culprit() == parent_pid,
+          "a package process's own call is the process's");
+    g_stub_culprit_at_destroy = 0xFFFFFFFFu;
+    process_reap_zombie_pid(child_pid);
+    CHECK(g_stub_culprit_at_destroy == 0, "the child's teardown is the kernel's");
+    CHECK(process_frame_violation_culprit() == parent_pid, "and the parent's call is again");
+    cpu->current_process = saved_process;
+    cpu->current_thread = saved_thread;
+    drop_transition_target(parent_pid);
+}
+
 /* A watched spawn (PROC_IPC_SPAWN_WATCHED) hands process.c two reserved
  * messages. What the spawner receives is decided here: CHILD_READY once, from
  * the READY latch, and never for a child that ended first; CHILD_EXITED at reap,
@@ -2576,6 +2613,9 @@ int main(void) {
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();
     s_stats_report_what_the_runtime_holds_for_the_process();
+    /* TODO(#729): two more spawns ahead of the join-window case make it fail on
+     * 4 and 8 CPUs, so a case that spawns twice runs after it. */
+    s_a_reap_on_a_processs_behalf_is_kernel_work();
 
     s_healthy_owner_still_runs_and_requeues();
     s_kill_races_the_lifecycle_transitions();

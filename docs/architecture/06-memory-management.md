@@ -102,7 +102,8 @@ and are not checked.
   after it was freed, through a mapping that outlived it (#694 was such a
   case). That frame is quarantined, with one log line naming the frame, the
   first differing offset and the value found there. The other frames of the
-  run go back to the free list, and the allocation repeats. Each repeat
+  run that still hold only this allocation's reference go back to the free
+  list, and the allocation repeats. Each repeat
   removes one frame for good, so the loop ends. The writer is not known, so no
   process is blamed.
 - **Quarantine.** A quarantined frame has count `PFA_REF_QUARANTINED`. It is
@@ -112,17 +113,23 @@ and are not checked.
   handled by origin (`frame_violation.h`):
   - *Kernel context* panics with a `[pfa] BUG:` line, as a broken kernel invariant. That
     covers boot, the scheduler and context switches, IRQ/MSI/NMI handler
-    bodies (`cpu_local_t::irq_handler_depth`), kernel worker threads, and
-    processes that are critical or not spawned from a package image.
+    bodies (`cpu_local_t::irq_handler_depth`), the teardown of a reaped
+    process, whoever's call reaps it (`kernel_teardown_depth`), kernel worker
+    threads, and processes that are critical or not spawned from a package
+    image.
   - *Process context* means a host call, IPC request or fault served for a
     package process. The frame is quarantined and the refcount is left
-    untouched. One `[pfa] violation:` line names the check, the frame and the
+    untouched. The violation ends the free or pin: the frames after it in the
+    range are not touched, since a range freed twice may have been handed out
+    again in part. One `[pfa] violation:` line names the check, the frame and the
     pid, and the process is killed with exit status `kernel.FRAME_VIOLATION`
     and reason `KILLED`. The kill is deferred, because `process_mark_exited`
     cannot run on the CPU's own process. `syscall_dispatch` yields the
     process's thread instead of returning to it, and the scheduler ends the
-    process once the thread is off the CPU. A native EL1 service is ended only
-    when its thread next leaves the CPU on its own (TODO #175).
+    process once the thread is off the CPU, before an enqueue owed to the
+    thread is settled. A native EL1 service (TODO #175) and a wasm3 guest,
+    whose host calls run in the ring-0 interpreter (TODO #176), are ended only
+    when the thread next leaves the CPU on its own.
 - "free-extent table full" remains a panic in every context.
 
 ---

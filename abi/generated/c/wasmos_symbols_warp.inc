@@ -152,4 +152,5 @@
     LINK("wasmos", "sched_sleep_ms", warp_sched_sleep_ms) , \
     LINK("wasmos", "ipc_select_wait_recv", warp_ipc_select_wait_recv) , \
     LINK("wasmos", "dl_load", warp_dl_load) , \
-    LINK("wasmos", "dl_sym", warp_dl_sym)
+    LINK("wasmos", "dl_sym", warp_dl_sym) , \
+    LINK("wasmos", "proc_exit_reason", warp_proc_exit_reason)

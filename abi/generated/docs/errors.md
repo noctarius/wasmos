@@ -109,6 +109,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_VERIFY_READ` | -0x0002002D | the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager |
 | `WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE` | -0x0002002E | the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse |
 | `WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY` | -0x0002002F | the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR |
+| `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020030 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 
@@ -444,6 +445,10 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DEVMGR_NO_SUCH_RECORD` | -0x000A0003 | the canonical id named for retirement is not in the inventory. A retire that silently accepted an unknown id would let a caller retiring twice read the second as having retired something |
 | `WASMOS_ERR_DEVMGR_BAD_RECORD_ID` | -0x000A0004 | the id named for retirement was empty, unterminated, or longer than the inventory's id field |
 | `WASMOS_ERR_DEVMGR_NOT_PUBLISHER` | -0x000A0005 | the sender does not hold the inventory capability for this kind of record (inventory.device for PCI and ACPI devices, inventory.storage for block devices and volumes) |
+| `WASMOS_ERR_DEVMGR_DEVICE_GONE` | -0x000A0006 | the device record the request names was removed: its hardware is gone, and work addressed to it fails rather than waiting (docs/architecture/43-device-lifecycle.md) |
+| `WASMOS_ERR_DEVMGR_STALE_GENERATION` | -0x000A0007 | the request names a generation that is not the live record's for that identity; it is refused, never applied to the record that now holds the identity |
+| `WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR` | -0x000A0008 | the request descriptor is short, of an unknown version, or names a subsystem or flag this device manager does not know |
+| `WASMOS_ERR_DEVMGR_IDENTITY_TAKEN` | -0x000A0009 | the identity of a published record is already held by a live record of another publisher, so the publication is refused |
 
 ### `virtio_blk` (domain 24) — virtio-blk block-device server failures. Distinct from `block`, which describes the staging buffer a transfer moves through: these describe the device and the request, and are what a BLOCK_IPC_ERROR reply carries in arg0.
 

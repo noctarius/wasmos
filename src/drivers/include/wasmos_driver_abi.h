@@ -996,14 +996,17 @@ _Static_assert(sizeof(wasmos_display_mode_desc_t) == 16u,
                "wasmos_display_mode_desc_t is part of the DISPLAY_IPC_SET_MODE_REQ ABI");
 
 /* Names one unit in a request about it (SUPERVISOR_IPC_KILL_REQ,
- * SUPERVISOR_IPC_RETRACT_REQ, abi/opcodes.yaml), in a transfer buffer the caller owns and lends
- * READ to the supervisor. `name` is NUL-terminated; name_len counts its bytes without the NUL. */
+ * SUPERVISOR_IPC_RETRACT_REQ, SUPERVISOR_IPC_STOP_REQ, SUPERVISOR_IPC_START_REQ,
+ * abi/opcodes.yaml), in a transfer buffer the caller owns and lends READ to the
+ * supervisor. `name` is NUL-terminated; name_len counts its bytes without the
+ * NUL. `flags` are SUPERVISOR_UNIT_FLAG_* (abi/constants.yaml), 0 for none. */
 typedef struct {
     uint32_t version; /* SUPERVISOR_UNIT_DESC_VERSION */
     uint32_t name_len;
     char name[SUPERVISOR_UNIT_NAME_MAX + 1];
+    uint32_t flags; /* SUPERVISOR_UNIT_FLAG_* (version 2) */
 } wasmos_supervisor_unit_desc_t;
-_Static_assert(sizeof(wasmos_supervisor_unit_desc_t) == 8u + SUPERVISOR_UNIT_NAME_MAX + 1u,
+_Static_assert(sizeof(wasmos_supervisor_unit_desc_t) == 12u + SUPERVISOR_UNIT_NAME_MAX + 1u,
                "wasmos_supervisor_unit_desc_t is part of the SUPERVISOR_IPC_KILL_REQ ABI");
 
 /* SUPERVISOR_IPC_LIST_REQ request record (abi/opcodes.yaml), in a transfer
@@ -1654,9 +1657,16 @@ typedef struct __attribute__((packed)) {
  * lists them, as region grants, so device-manager grants them in that order and
  * a driver addresses them by that index (io_region_* host calls); an MMIO
  * window is as the firmware gives it and is page-rounded when granted.
- * Extensible the way the PCI descriptor is: bump the version and append
- * fields. */
-#define WASMOS_ACPI_DEVICE_DESC_VERSION 1u
+ * path is the device's absolute namespace path (\_SB_.COM1), or for a board
+ * device, which has no namespace node, "board:<HID>@<MMIO base>"
+ * (board:PL031@09010000); it is the part of its record identity after "acpi:"
+ * (docs/architecture/43-device-lifecycle.md, "Identity per subsystem"), never
+ * empty, and a device whose path does not fit is not published. Extensible the way the PCI
+ * descriptor is: bump the version and append fields. */
+#define WASMOS_ACPI_DEVICE_DESC_VERSION 2u
+/* Bytes for an ACPI device's namespace path, NUL included: what a record
+ * identity leaves after its "acpi:" prefix. */
+#define WASMOS_ACPI_PATH_MAX (DEVMGR_IDENTITY_MAX - 5u)
 /* An 8-character _HID ("ARMH0011", "PNP0501") plus its NUL. */
 #define WASMOS_ACPI_HID_MAX 9u
 /* irq value for a device whose resources name no interrupt. */
@@ -1681,7 +1691,71 @@ typedef struct __attribute__((packed)) {
     uint32_t irq; /* interrupt identifier (ISA line or GSIV), or WASMOS_ACPI_NO_IRQ */
     uint32_t window_count;
     wasmos_region_grant_t windows[WASMOS_REGION_LIMIT];
+    char path[WASMOS_ACPI_PATH_MAX]; /* NUL-terminated (version 2) */
 } wasmos_acpi_device_desc_t;
+
+/* --- Device records (docs/architecture/43-device-lifecycle.md) -------------
+ * A record is named by (identity, generation): the identity is the place the
+ * device occupies, derived by its publisher from the bus; the generation is
+ * the device manager's serial for one arrival at that place, never reused
+ * while the system runs. Every descriptor below travels in a transfer buffer
+ * its sender owns (arg0=buffer_id arg1=offset arg2=size). */
+
+/* DEVMGR_UNPUBLISH_DEVICE_DESC: remove one record. `kind` is one
+ * DEVMGR_RECORD_KIND_* bit; `generation` is the record's, or 0 for the live
+ * record of that identity; `identity` is NUL-terminated and identity_len
+ * counts its bytes without the NUL. Lent READ to the device manager. */
+typedef struct {
+    uint32_t version; /* DEVMGR_UNPUBLISH_DESC_VERSION */
+    uint32_t kind;
+    uint32_t generation;
+    uint32_t identity_len;
+    char identity[DEVMGR_IDENTITY_MAX];
+} wasmos_devmgr_unpublish_desc_t;
+_Static_assert(sizeof(wasmos_devmgr_unpublish_desc_t) == 16u + DEVMGR_IDENTITY_MAX,
+               "wasmos_devmgr_unpublish_desc_t is part of the DEVMGR_UNPUBLISH_DEVICE_DESC ABI");
+
+/* DEVMGR_SUBSCRIBE_REQ and DEVMGR_UNSUBSCRIBE_REQ: `notify_endpoint` is an
+ * endpoint the subscriber owns, which DEVMGR_EVENT_NOTIFY is sent to for every
+ * record whose kind is in `kind_mask` (DEVMGR_RECORD_KIND_* bits). Lent READ. */
+typedef struct {
+    uint32_t version; /* DEVMGR_SUBSCRIBE_DESC_VERSION */
+    uint32_t kind_mask;
+    int32_t notify_endpoint;
+} wasmos_devmgr_subscribe_desc_t;
+_Static_assert(sizeof(wasmos_devmgr_subscribe_desc_t) == 12u,
+               "wasmos_devmgr_subscribe_desc_t is part of the DEVMGR_SUBSCRIBE_REQ ABI");
+
+/* DEVMGR_LIST_RECORDS_REQ: this descriptor, followed by room for `capacity`
+ * wasmos_devmgr_record_entry_t, lent READ|WRITE. The device manager writes up
+ * to `capacity` entries for the records whose kind is in `kind_mask` and whose
+ * generation is above `cursor`, in generation order -- or only the record of
+ * `generation` when it is not 0 -- then fills the outputs. A caller whose
+ * count reached capacity asks again from next_cursor for the rest. */
+typedef struct {
+    uint32_t version;     /* DEVMGR_LIST_DESC_VERSION */
+    uint32_t kind_mask;   /* in: DEVMGR_RECORD_KIND_* bits */
+    uint32_t generation;  /* in: 0 for every record, else only this one */
+    uint32_t cursor;      /* in: the last generation already seen; 0 from the start */
+    uint32_t capacity;    /* in: entries that fit after this descriptor */
+    uint32_t total;       /* out: live records matching kind_mask */
+    uint32_t count;       /* out: entries written */
+    uint32_t next_cursor; /* out: the cursor that continues after them */
+    uint32_t sequence;    /* out: the event sequence at the listing */
+} wasmos_devmgr_list_desc_t;
+_Static_assert(sizeof(wasmos_devmgr_list_desc_t) == 36u,
+               "wasmos_devmgr_list_desc_t is part of the DEVMGR_LIST_RECORDS_REQ ABI");
+
+/* One live record in a DEVMGR_LIST_RECORDS_REQ answer. */
+typedef struct {
+    uint32_t kind;                      /* one DEVMGR_RECORD_KIND_* bit */
+    uint32_t generation;                /* the record's generation */
+    uint32_t publisher_pid;             /* the process that published it */
+    uint32_t drivers;                   /* drivers running for it */
+    char identity[DEVMGR_IDENTITY_MAX]; /* NUL-terminated */
+} wasmos_devmgr_record_entry_t;
+_Static_assert(sizeof(wasmos_devmgr_record_entry_t) == 16u + DEVMGR_IDENTITY_MAX,
+               "wasmos_devmgr_record_entry_t is part of the DEVMGR_LIST_RECORDS_REQ ABI");
 
 /* The DMA half of a spawn profile. `direction_flags` is a mask of
  * WASMOS_DMA_DIR_*; `max_bytes` bounds a single mapping; `window_count` is how

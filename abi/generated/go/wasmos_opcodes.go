@@ -16,11 +16,14 @@ const PROC_IPC_SPAWN int32 = 0x200
 // deferred until it has: PROC_IPC_RESP, arg0=pid arg1=exit status
 // arg2=PROC_EXIT_REASON_*. The child is reaped once the reply is sent.
 const PROC_IPC_WAIT int32 = 0x201
-// End a child: arg0=pid arg1=exit status. Only the target's parent may
-// kill it. On success PROC_IPC_RESP, arg0=pid arg1=status, and the child
-// ends with PROC_EXIT_REASON_KILLED. On failure PROC_IPC_ERROR,
-// arg1=WASMOS_ERR_PROC_PM_KILL_NOT_CHILD (not the caller's live child, or
-// the caller itself), _BAD_ENDPOINT or _NO_CALLER.
+// End a child: arg0=pid arg1=exit status arg2=exit reason. Only the
+// target's parent may kill it. The reason is 0 or PROC_EXIT_REASON_KILLED
+// for a kill, or PROC_EXIT_REASON_DEVICE_GONE for a driver whose device
+// is gone (docs/architecture/43-device-lifecycle.md). On success
+// PROC_IPC_RESP, arg0=pid arg1=status, and the child ends with that
+// reason. On failure PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_PM_KILL_NOT_CHILD
+// (not the caller's live child, or the caller itself),
+// _BAD_EXIT_REASON (any other reason), _BAD_ENDPOINT or _NO_CALLER.
 const PROC_IPC_KILL int32 = 0x202
 // Liveness of a process: arg0=pid. PROC_IPC_RESP, arg0=pid
 // arg1=PROC_STATUS_*; for PROC_STATUS_ZOMBIE also arg2=exit status
@@ -834,7 +837,7 @@ const VIRTIO_SERIAL_IPC_WRITE_REG32_REQ int32 = 0x832
 const VIRTIO_SERIAL_IPC_RESP int32 = 0x8B0
 const VIRTIO_SERIAL_IPC_ERROR int32 = 0x8BF
 
-// device_manager (0x901..0x982)
+// device_manager (0x901..0x9FF)
 const DEVMGR_PCI_SCAN_DONE int32 = 0x901
 const DEVMGR_QUERY_MOUNT_REQ int32 = 0x902
 // Announce one block device to the device-manager inventory as a
@@ -939,8 +942,70 @@ const DEVMGR_UNPUBLISH_VOLUME int32 = 0x909
 // needed. The publisher keeps the buffer, and so stays resident, for as
 // long as the receiver may still read it.
 const DEVMGR_PUBLISH_ACPI_DEVICE_DESC int32 = 0x90A
-// arg0 = 0, or a packed error code: the id is malformed, or is not in the inventory.
+// Remove one device record of any subsystem: its hardware is gone
+// (docs/architecture/43-device-lifecycle.md, "Publication and Removal").
+// Sent to devmgr.inv. The request is a wasmos_devmgr_unpublish_desc_t
+// (subsystem, identity, and the generation or 0 for the live record) in
+// a transfer buffer the publisher owns and has lent READ:
+// arg0=buffer_id arg1=offset arg2=size. Answered with
+// DEVMGR_UNPUBLISH_RESP.
+//
+// Accepted only from the record's publisher, holding the inventory
+// capability of its subsystem (WASMOS_ERR_DEVMGR_NOT_PUBLISHER), and
+// refused for an identity with no live record (NO_SUCH_RECORD), a
+// generation that is not the live record's (STALE_GENERATION) or a
+// malformed descriptor (BAD_DESCRIPTOR, BAD_RECORD_ID). Not refusable
+// for any other reason: no mount and no driver vetoes a removal. The
+// device manager stops the drivers it spawned for the record with
+// PROC_EXIT_REASON_DEVICE_GONE, cancels a spawn in flight, re-arms the
+// record's rules, drops the record and sends DEVMGR_EVENT_REMOVE; the
+// answer follows the drop, before the drivers have ended.
+// Answered WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 1
+// (#717).
+const DEVMGR_UNPUBLISH_DEVICE_DESC int32 = 0x90B
+// Subscribe a notify endpoint to device-record events; open to every
+// sender. Sent to devmgr.query. The request is a
+// wasmos_devmgr_subscribe_desc_t (the subsystem mask and an endpoint
+// the subscriber owns) in a transfer buffer the subscriber owns and has
+// lent READ: arg0=buffer_id arg1=offset arg2=size. Answered DEVMGR_IPC_RESP
+// with arg1 = the event sequence at the moment of subscribing. A
+// subscriber is forgotten when the peer hangup of its request arrives:
+// the device manager keys subscriptions by the subscriber's context.
+// Answered DEVMGR_IPC_ERROR WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until
+// hotplug Phase 3 (#719).
+const DEVMGR_SUBSCRIBE_REQ int32 = 0x90C
+// End the subscription of the notify endpoint named in a
+// wasmos_devmgr_subscribe_desc_t, lent READ: arg0=buffer_id arg1=offset
+// arg2=size. Only the endpoint's owner may end it. Answered
+// DEVMGR_IPC_RESP, or DEVMGR_IPC_ERROR NO_SUCH_RECORD for an endpoint
+// that is not subscribed. Answered DEVMGR_IPC_ERROR
+// WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 3 (#719).
+const DEVMGR_UNSUBSCRIBE_REQ int32 = 0x90D
+// List the live device records; open to every sender. Sent to
+// devmgr.query. The request is a wasmos_devmgr_list_desc_t followed by
+// room for `capacity` wasmos_devmgr_record_entry_t, in a transfer buffer
+// the caller owns and has lent READ|WRITE: arg0=buffer_id arg1=offset
+// arg2=size, where size covers the entries. The device manager writes up
+// to `capacity` entries from the cursor in generation order, then
+// `total`, `count`, `next_cursor` and the current event `sequence`, and
+// answers DEVMGR_IPC_RESP. Cursors are generations, so a record removed
+// between two pages shifts nothing. Answered DEVMGR_IPC_ERROR
+// WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 3 (#719).
+const DEVMGR_LIST_RECORDS_REQ int32 = 0x90E
+// arg0 = 0, or a packed error code: for a block or volume, the id is malformed or not in the inventory; for DEVMGR_UNPUBLISH_DEVICE_DESC, NOT_PUBLISHER, STALE_GENERATION or BAD_DESCRIPTOR, and UNSUPPORTED_QUERY until #717.
 const DEVMGR_UNPUBLISH_RESP int32 = 0x982
+// One device-record event, sent to every subscriber whose mask covers
+// the record's subsystem: arg0 = DEVMGR_EVENT_ADD or DEVMGR_EVENT_REMOVE,
+// arg1 = DEVMGR_RECORD_KIND_*, arg2 = the record's generation, arg3 = the
+// event sequence (from 1, one per event of any subsystem). Not
+// acknowledged; one that finds the subscriber's queue full is dropped,
+// and DEVMGR_LIST_RECORDS_REQ is the authority a subscriber reconciles
+// against.
+const DEVMGR_EVENT_NOTIFY int32 = 0x983
+// arg0 = 0: a subscription was made (arg1 = the event sequence) or ended, or a record listing was written.
+const DEVMGR_IPC_RESP int32 = 0x984
+// arg0 = packed WASMOS_ERR_DEVMGR_* code, for DEVMGR_SUBSCRIBE_REQ, DEVMGR_UNSUBSCRIBE_REQ and DEVMGR_LIST_RECORDS_REQ.
+const DEVMGR_IPC_ERROR int32 = 0x9FF
 const DEVMGR_MOUNT_INFO int32 = 0x980
 const DEVMGR_QUERY_DONE int32 = 0x981
 
@@ -1518,6 +1583,12 @@ const SUPERVISOR_IPC_KILL_REQ int32 = 0x1003
 // unit, 0 when it had no instance and was removed at once. A unit
 // with an instance keeps its name until that instance has ended, so a
 // submission of the same name is refused (EXISTS) until then.
+// With SUPERVISOR_UNIT_FLAG_DEVICE_GONE in the descriptor the retraction
+// is for a removed device (docs/architecture/43-device-lifecycle.md):
+// the instance is killed with PROC_EXIT_REASON_DEVICE_GONE and the answer
+// waits until it has ended, so the name is free when it arrives. The
+// flag is refused WASMOS_ERR_SUPERVISOR_BAD_DESC until hotplug Phase 2
+// (#718).
 const SUPERVISOR_IPC_RETRACT_REQ int32 = 0x1004
 // Stop a unit: its instance is killed and not restarted, its end does
 // not count as a failure, and the unit stays recorded as stopped until

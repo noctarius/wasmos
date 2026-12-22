@@ -16,6 +16,13 @@
  *   entropy     find "virtio-rng" by name watch, ask it for SV_PROBE_ENTROPY_BYTES
  *               (filled by the device's DMA), log "entropy ok" or "entropy
  *               failed <status>", and exit
+ *   gone        send READY, then end with exit status 7 and
+ *               PROC_EXIT_REASON_DEVICE_GONE (proc_exit_reason), as a driver
+ *               whose device left does
+ *   bad-reason  ask proc_exit_reason for PROC_EXIT_REASON_TRAPPED, a reason a
+ *               process may not record for itself; log "bad reason refused"
+ *               when it returns WASMOS_ERR_PROC_PM_BAD_EXIT_REASON (anything
+ *               else: "bad reason not refused"), and exit 0
  * Log lines go to the kernel log, "[sv-probe] <tag> ...". */
 #include <stdint.h>
 
@@ -160,7 +167,9 @@ int main(void) {
     (void)wasmos_startup_args(args, sizeof(args));
     tag = strchr(args, ' ');
     if (!tag) {
-        probe_log("?", "usage: sv_probe <crash|crash-once|hang-once|busy|stay|entropy> <tag>");
+        probe_log("?",
+                  "usage: sv_probe <crash|crash-once|hang-once|busy|stay|entropy|gone|"
+                  "bad-reason> <tag>");
         return 2;
     }
     *tag++ = '\0';
@@ -226,6 +235,20 @@ int main(void) {
         for (;;) {
             (void)wasmos_sys_event_loop_poll(&g_loop, 8);
         }
+    }
+    if (strcmp(args, "gone") == 0) {
+        probe_ready();
+        probe_log(tag, "up; its device goes");
+        (void)wasmos_proc_exit_reason(7, PROC_EXIT_REASON_DEVICE_GONE);
+        probe_log(tag, "still running after proc_exit_reason");
+        return 2;
+    }
+    if (strcmp(args, "bad-reason") == 0) {
+        int32_t rc = wasmos_proc_exit_reason(9, PROC_EXIT_REASON_TRAPPED);
+        probe_log(tag,
+                  rc == WASMOS_ERR_PROC_PM_BAD_EXIT_REASON ? "bad reason refused"
+                                                           : "bad reason not refused");
+        return 0;
     }
     if (strcmp(args, "stay") == 0) {
         probe_ready();

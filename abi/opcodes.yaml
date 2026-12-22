@@ -37,11 +37,14 @@ subsystems:
         value: 0x202
         kind: req
         doc: |
-          End a child: arg0=pid arg1=exit status. Only the target's parent may
-          kill it. On success PROC_IPC_RESP, arg0=pid arg1=status, and the child
-          ends with PROC_EXIT_REASON_KILLED. On failure PROC_IPC_ERROR,
-          arg1=WASMOS_ERR_PROC_PM_KILL_NOT_CHILD (not the caller's live child, or
-          the caller itself), _BAD_ENDPOINT or _NO_CALLER.
+          End a child: arg0=pid arg1=exit status arg2=exit reason. Only the
+          target's parent may kill it. The reason is 0 or PROC_EXIT_REASON_KILLED
+          for a kill, or PROC_EXIT_REASON_DEVICE_GONE for a driver whose device
+          is gone (docs/architecture/43-device-lifecycle.md). On success
+          PROC_IPC_RESP, arg0=pid arg1=status, and the child ends with that
+          reason. On failure PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_PM_KILL_NOT_CHILD
+          (not the caller's live child, or the caller itself),
+          _BAD_EXIT_REASON (any other reason), _BAD_ENDPOINT or _NO_CALLER.
       - symbol: PROC_IPC_STATUS
         value: 0x203
         kind: req
@@ -1137,7 +1140,7 @@ subsystems:
 
   - name: device_manager
     id: 14
-    range: [0x900, 0x982]
+    range: [0x900, 0x9ff]
     opcodes:
       # 0x900 reserved: DEVMGR_PUBLISH_DEVICE, retired. Its four argument words
       # packed bus/device/function/class into one and could not carry an MMIO
@@ -1275,7 +1278,82 @@ subsystems:
           a descriptor the receiver has not read yet and no acknowledgement is
           needed. The publisher keeps the buffer, and so stays resident, for as
           long as the receiver may still read it.
-      - { symbol: DEVMGR_UNPUBLISH_RESP, value: 0x982, kind: resp, doc: "arg0 = 0, or a packed error code: the id is malformed, or is not in the inventory." }
+      - symbol: DEVMGR_UNPUBLISH_DEVICE_DESC
+        value: 0x90b
+        kind: req
+        doc: |
+          Remove one device record of any subsystem: its hardware is gone
+          (docs/architecture/43-device-lifecycle.md, "Publication and Removal").
+          Sent to devmgr.inv. The request is a wasmos_devmgr_unpublish_desc_t
+          (subsystem, identity, and the generation or 0 for the live record) in
+          a transfer buffer the publisher owns and has lent READ:
+          arg0=buffer_id arg1=offset arg2=size. Answered with
+          DEVMGR_UNPUBLISH_RESP.
+
+          Accepted only from the record's publisher, holding the inventory
+          capability of its subsystem (WASMOS_ERR_DEVMGR_NOT_PUBLISHER), and
+          refused for an identity with no live record (NO_SUCH_RECORD), a
+          generation that is not the live record's (STALE_GENERATION) or a
+          malformed descriptor (BAD_DESCRIPTOR, BAD_RECORD_ID). Not refusable
+          for any other reason: no mount and no driver vetoes a removal. The
+          device manager stops the drivers it spawned for the record with
+          PROC_EXIT_REASON_DEVICE_GONE, cancels a spawn in flight, re-arms the
+          record's rules, drops the record and sends DEVMGR_EVENT_REMOVE; the
+          answer follows the drop, before the drivers have ended.
+          Answered WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 1
+          (#717).
+      - symbol: DEVMGR_SUBSCRIBE_REQ
+        value: 0x90c
+        kind: req
+        doc: |
+          Subscribe a notify endpoint to device-record events; open to every
+          sender. Sent to devmgr.query. The request is a
+          wasmos_devmgr_subscribe_desc_t (the subsystem mask and an endpoint
+          the subscriber owns) in a transfer buffer the subscriber owns and has
+          lent READ: arg0=buffer_id arg1=offset arg2=size. Answered DEVMGR_IPC_RESP
+          with arg1 = the event sequence at the moment of subscribing. A
+          subscriber is forgotten when the peer hangup of its request arrives:
+          the device manager keys subscriptions by the subscriber's context.
+          Answered DEVMGR_IPC_ERROR WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until
+          hotplug Phase 3 (#719).
+      - symbol: DEVMGR_UNSUBSCRIBE_REQ
+        value: 0x90d
+        kind: req
+        doc: |
+          End the subscription of the notify endpoint named in a
+          wasmos_devmgr_subscribe_desc_t, lent READ: arg0=buffer_id arg1=offset
+          arg2=size. Only the endpoint's owner may end it. Answered
+          DEVMGR_IPC_RESP, or DEVMGR_IPC_ERROR NO_SUCH_RECORD for an endpoint
+          that is not subscribed. Answered DEVMGR_IPC_ERROR
+          WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 3 (#719).
+      - symbol: DEVMGR_LIST_RECORDS_REQ
+        value: 0x90e
+        kind: req
+        doc: |
+          List the live device records; open to every sender. Sent to
+          devmgr.query. The request is a wasmos_devmgr_list_desc_t followed by
+          room for `capacity` wasmos_devmgr_record_entry_t, in a transfer buffer
+          the caller owns and has lent READ|WRITE: arg0=buffer_id arg1=offset
+          arg2=size, where size covers the entries. The device manager writes up
+          to `capacity` entries from the cursor in generation order, then
+          `total`, `count`, `next_cursor` and the current event `sequence`, and
+          answers DEVMGR_IPC_RESP. Cursors are generations, so a record removed
+          between two pages shifts nothing. Answered DEVMGR_IPC_ERROR
+          WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 3 (#719).
+      - { symbol: DEVMGR_UNPUBLISH_RESP, value: 0x982, kind: resp, doc: "arg0 = 0, or a packed error code: for a block or volume, the id is malformed or not in the inventory; for DEVMGR_UNPUBLISH_DEVICE_DESC, NOT_PUBLISHER, STALE_GENERATION or BAD_DESCRIPTOR, and UNSUPPORTED_QUERY until #717." }
+      - symbol: DEVMGR_EVENT_NOTIFY
+        value: 0x983
+        kind: notify
+        doc: |
+          One device-record event, sent to every subscriber whose mask covers
+          the record's subsystem: arg0 = DEVMGR_EVENT_ADD or DEVMGR_EVENT_REMOVE,
+          arg1 = DEVMGR_RECORD_KIND_*, arg2 = the record's generation, arg3 = the
+          event sequence (from 1, one per event of any subsystem). Not
+          acknowledged; one that finds the subscriber's queue full is dropped,
+          and DEVMGR_LIST_RECORDS_REQ is the authority a subscriber reconciles
+          against.
+      - { symbol: DEVMGR_IPC_RESP, value: 0x984, kind: resp, doc: "arg0 = 0: a subscription was made (arg1 = the event sequence) or ended, or a record listing was written." }
+      - { symbol: DEVMGR_IPC_ERROR, value: 0x9ff, kind: error, doc: "arg0 = packed WASMOS_ERR_DEVMGR_* code, for DEVMGR_SUBSCRIBE_REQ, DEVMGR_UNSUBSCRIBE_REQ and DEVMGR_LIST_RECORDS_REQ." }
       - { symbol: DEVMGR_MOUNT_INFO, value: 0x980, kind: resp }
       # 0x982 reserved: DEVMGR_BLOCK_MOUNT_INFO, retired with its request above.
       - { symbol: DEVMGR_QUERY_DONE, value: 0x981, kind: resp }
@@ -2029,6 +2107,12 @@ subsystems:
           unit, 0 when it had no instance and was removed at once. A unit
           with an instance keeps its name until that instance has ended, so a
           submission of the same name is refused (EXISTS) until then.
+          With SUPERVISOR_UNIT_FLAG_DEVICE_GONE in the descriptor the retraction
+          is for a removed device (docs/architecture/43-device-lifecycle.md):
+          the instance is killed with PROC_EXIT_REASON_DEVICE_GONE and the answer
+          waits until it has ended, so the name is free when it arrives. The
+          flag is refused WASMOS_ERR_SUPERVISOR_BAD_DESC until hotplug Phase 2
+          (#718).
       - symbol: SUPERVISOR_IPC_STOP_REQ
         value: 0x1005
         kind: req

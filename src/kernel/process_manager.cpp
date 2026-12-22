@@ -173,12 +173,14 @@ class ProcessManager {
         return 0;
     }
 
-    /* PROC_IPC_KILL: arg0=pid arg1=exit status. Only the target's parent may
-     * kill it. The PM runs as a process of its own, so the parent check is made
-     * against the sender (process_kill_for), not against the PM. */
+    /* PROC_IPC_KILL: arg0=pid arg1=exit status arg2=exit reason (0 for
+     * PROC_EXIT_REASON_KILLED). Only the target's parent may kill it. The PM runs
+     * as a process of its own, so the parent check is made against the sender
+     * (process_kill_for), not against the PM. */
     int handle_kill(uint32_t pm_context_id, const ipc_message_t* msg) {
         uint32_t owner_context = 0;
         process_t* caller = 0;
+        uint32_t reason = msg->arg2 == 0 ? PROC_EXIT_REASON_KILLED : msg->arg2;
 
         if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK) {
             return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
@@ -192,7 +194,10 @@ class ProcessManager {
             return WASMOS_ERR_PROC_PM_NO_CALLER;
         }
 
-        if (process_kill_for(caller->pid, msg->arg0, (int32_t)msg->arg1) != 0) {
+        if (!process_exit_reason_kill_ok(reason)) {
+            return WASMOS_ERR_PROC_PM_BAD_EXIT_REASON;
+        }
+        if (process_kill_for(caller->pid, msg->arg0, (int32_t)msg->arg1, reason) != 0) {
             return WASMOS_ERR_PROC_PM_KILL_NOT_CHILD;
         }
 

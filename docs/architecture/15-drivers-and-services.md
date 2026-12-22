@@ -730,6 +730,11 @@ whose parent will not run again (below). The policy
   exit reason (`PROC_EXIT_REASON_*`), and any end of an instance the
   supervisor killed. `on-failure` (the default) restarts failures only,
   `always` restarts every end, `never` none.
+  An end with `PROC_EXIT_REASON_DEVICE_GONE` -- a driver whose device left --
+  is still judged a failure; that it stops the unit whatever its policy, and
+  that a removed device's unit is retracted with
+  `SUPERVISOR_UNIT_FLAG_DEVICE_GONE`, is proposed ([Device
+  Lifecycle](43-device-lifecycle.md), #718).
 - **READY** means the unit's endpoint is live, nothing more. A unit with no
   READY within `ready_timeout_ms` (10 s) is killed, as a failure.
 - **Stable** is READY plus `stable_ms` (10 s) survived, plus one liveness probe

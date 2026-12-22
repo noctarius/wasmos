@@ -417,6 +417,50 @@ not yet completed.
 | `PROC_EXIT_REASON_FAULTED` | 3 | A CPU exception in the process's own code ended it. |
 | `PROC_EXIT_REASON_KILLED` | 4 | Another party ended it: its parent (PROC_IPC_KILL), the process manager cleaning up a failed spawn, or the kernel's permission policy. |
 | `PROC_EXIT_REASON_START_FAILED` | 5 | The process never reached its entry: the package did not parse, its start-up state could not be allocated, or its runtime refused it (an app_start code), or its entry could not be called (an app_entry code: no entry export, or a start function that could not run). |
+| `PROC_EXIT_REASON_DEVICE_GONE` | 6 | The device the process drove is gone: it ended itself with proc_exit_reason (or the native exit-with-reason syscall), or its parent killed it with this reason in PROC_IPC_KILL arg2 because the device's record was removed. Neither a failure nor a clean stop: no restart policy restarts it (docs/architecture/43-device-lifecycle.md). |
+
+## devmgr_record_kind
+
+The subsystem of a device record (docs/architecture/43-device-lifecycle.md),
+as wasmos_devmgr_unpublish_desc_t.kind, wasmos_devmgr_record_entry_t.kind
+and DEVMGR_EVENT_NOTIFY arg1 name it. One bit each, so a subscription and a
+listing name a set of them as a mask.
+
+Flag bits: members are OR-able rather than alternatives.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `DEVMGR_RECORD_KIND_PCI` | 0x1 | A PCI function (identity pci:BB:DD.F). |
+| `DEVMGR_RECORD_KIND_ACPI` | 0x2 | An ACPI namespace device (identity acpi:<absolute namespace path>). |
+| `DEVMGR_RECORD_KIND_BLOCK` | 0x4 | A block device (identity: its canonical_id). |
+| `DEVMGR_RECORD_KIND_VOLUME` | 0x8 | A volume (identity: its canonical_id). |
+| `DEVMGR_RECORD_KIND_DEBUG` | 0x10 | A record of the debug.hotplug test provider (identity debug:<slot>). |
+
+## devmgr_event
+
+Kinds of DEVMGR_EVENT_NOTIFY, in arg0.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `DEVMGR_EVENT_ADD` | 1 | A record was accepted: a new device, or a new generation of an identity. |
+| `DEVMGR_EVENT_REMOVE` | 2 | A record was removed: its device is gone. |
+
+## devmgr_record_desc
+
+Versions and sizes of the device-record requests
+(docs/architecture/43-device-lifecycle.md): wasmos_devmgr_unpublish_desc_t,
+wasmos_devmgr_subscribe_desc_t, wasmos_devmgr_list_desc_t and
+wasmos_devmgr_record_entry_t, declared in
+src/drivers/include/wasmos_driver_abi.h.
+
+A reader MUST reject a descriptor whose version it does not know.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `DEVMGR_UNPUBLISH_DESC_VERSION` | 1 | Current wasmos_devmgr_unpublish_desc_t layout. |
+| `DEVMGR_SUBSCRIBE_DESC_VERSION` | 1 | Current wasmos_devmgr_subscribe_desc_t layout. |
+| `DEVMGR_LIST_DESC_VERSION` | 1 | Current wasmos_devmgr_list_desc_t and wasmos_devmgr_record_entry_t layout. |
+| `DEVMGR_IDENTITY_MAX` | 128 | Bytes reserved for a record's identity, NUL included. An ACPI namespace path is the longest form; a publisher that cannot fit an identity fails the publication rather than truncating it, because a truncated identity names a different place. |
 
 ## sched_clock
 
@@ -532,14 +576,26 @@ A reader MUST reject a descriptor whose version it does not know.
 ## supervisor_unit_desc
 
 Version of wasmos_supervisor_unit_desc_t, the record that names one unit
-in a request about it (SUPERVISOR_IPC_KILL_REQ, SUPERVISOR_IPC_RETRACT_REQ), declared in
+in a request about it (SUPERVISOR_IPC_KILL_REQ, SUPERVISOR_IPC_RETRACT_REQ,
+SUPERVISOR_IPC_STOP_REQ, SUPERVISOR_IPC_START_REQ), declared in
 src/drivers/include/wasmos_driver_abi.h.
 
 A reader MUST reject a descriptor whose version it does not know.
 
 | Symbol | Value | Meaning |
 | --- | --- | --- |
-| `SUPERVISOR_UNIT_DESC_VERSION` | 1 | Current wasmos_supervisor_unit_desc_t layout. |
+| `SUPERVISOR_UNIT_DESC_VERSION` | 2 | Current wasmos_supervisor_unit_desc_t layout (2: flags). |
+
+## supervisor_unit_flags
+
+Flags of wasmos_supervisor_unit_desc_t.flags. A request carrying a flag
+the supervisor does not serve is refused WASMOS_ERR_SUPERVISOR_BAD_DESC.
+
+Flag bits: members are OR-able rather than alternatives.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `SUPERVISOR_UNIT_FLAG_DEVICE_GONE` | 0x1 | SUPERVISOR_IPC_RETRACT_REQ only: the unit's device is gone (docs/architecture/43-device-lifecycle.md). The instance is killed with PROC_EXIT_REASON_DEVICE_GONE and the answer is deferred until it has ended, so the unit's name is free when the answer arrives. |
 
 ## supervisor_list_desc
 

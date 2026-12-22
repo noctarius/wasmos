@@ -697,6 +697,7 @@ whoever ends the process, at the point it does so:
 | `FAULTED`      | the CPU exception handlers, for a fault in the process's own code  |
 | `KILLED`       | `process_kill` (`PROC_IPC_KILL`, PM spawn cleanup), the permission policy, and the frame allocator for a frame violation (status `kernel.FRAME_VIOLATION`, [doc 06](06-memory-management.md#frame-poisoning-and-violations)) |
 | `START_FAILED` | the PM, when a package never reaches its entry                     |
+| `DEVICE_GONE`  | a driver whose device is gone, ending itself (`proc_exit_reason`, the native `EXIT_REASON` syscall), or its parent killing it for that (`PROC_IPC_KILL` `arg2`) |
 
 An entry that returns rather than calling the exit host call ends the process
 with what it returned, reason `EXITED`: its i32 result on both runtimes (0 for
@@ -706,6 +707,13 @@ AssemblyScript `coroutineMain` pass a rejected root task's code through, and
 `coroutineMain` reports a coroutine it can never wake as
 `WASMOS_ERR_DRIVER_EVENT_LOOP` -- so the failure is the exit status, not a clean
 0 (#556). A driver that declines its device returns 0 (doc 16, rule 7).
+
+A process ending itself records `EXITED` or `DEVICE_GONE` and nothing else
+(`WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` otherwise, returned to the caller); a
+parent's `PROC_IPC_KILL` records `KILLED` (`arg2` 0) or `DEVICE_GONE`. The
+others are recorded only by whoever caused them. `DEVICE_GONE` is final,
+neither a failure nor a clean stop ([Device Lifecycle](43-device-lifecycle.md));
+the supervisor still judges it a failure until #718.
 
 A process stages its status and reason (`process_set_exit`) before it yields
 `EXITED`; a kill that lands before that yield replaces them, and a kill of an

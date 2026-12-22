@@ -405,6 +405,23 @@ static uint32_t warp_proc_exit(uint32_t code, void* ctx_) {
     return 0;
 }
 
+/* Terminate the caller with `code` and `reason` (EXITED or DEVICE_GONE,
+ * process_exit_reason_self_ok); does not return then. Any other reason returns
+ * WASMOS_ERR_PROC_PM_BAD_EXIT_REASON to the caller. */
+static uint32_t warp_proc_exit_reason(uint32_t code, uint32_t reason, void* ctx_) {
+    (void)ctx_;
+    process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    if (!process_exit_reason_self_ok(reason)) {
+        return (uint32_t)WASMOS_ERR_PROC_PM_BAD_EXIT_REASON;
+    }
+    process_set_exit(proc, static_cast<int32_t>(code), reason);
+    process_yield(PROCESS_RUN_EXITED);
+    return 0;
+}
+
 /* wasi_snapshot_preview1.proc_exit — registered under WARP only; wasm3 links no WASI
  * imports.  Same effect as warp_proc_exit with a void WASM signature. */
 static void warp_wasi_proc_exit(uint32_t code, void* ctx_) {

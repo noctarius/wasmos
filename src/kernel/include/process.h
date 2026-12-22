@@ -473,11 +473,20 @@ int process_thread_detach(process_t* process, uint32_t target_tid);
  * (current_pid == 0) bypass the parent check. */
 int process_kill(uint32_t pid, int32_t exit_status);
 /* process_kill with the parent check made against `requester_pid` instead of
- * the current process: for the process manager, which kills on behalf of the
- * process that sent PROC_IPC_KILL and is itself nobody's parent there.
- * requester_pid 0 skips the check. A process can still not kill itself, nor
- * the current process be killed through this. */
-int process_kill_for(uint32_t requester_pid, uint32_t pid, int32_t exit_status);
+ * the current process, and the exit reason given: for the process manager,
+ * which kills on behalf of the process that sent PROC_IPC_KILL and is itself
+ * nobody's parent there. requester_pid 0 skips the check. A process can still
+ * not kill itself, nor the current process be killed through this. `reason`
+ * is one process_exit_reason_kill_ok accepts; any other is refused (-1). */
+int process_kill_for(uint32_t requester_pid, uint32_t pid, int32_t exit_status, uint32_t reason);
+/* 1 when a process ending itself may record `reason` (PROC_EXIT_REASON_EXITED,
+ * PROC_EXIT_REASON_DEVICE_GONE), else 0. TRAPPED, FAULTED, KILLED and
+ * START_FAILED are recorded only by whoever caused them
+ * (docs/architecture/43-device-lifecycle.md). */
+int process_exit_reason_self_ok(uint32_t reason);
+/* 1 when a parent killing its child may record `reason`
+ * (PROC_EXIT_REASON_KILLED, PROC_EXIT_REASON_DEVICE_GONE), else 0. */
+int process_exit_reason_kill_ok(uint32_t reason);
 /* Read a terminated process's exit status. INVERTED-LOOKING but deliberate:
  * 0 means "it has exited and *out_exit_status is set", 1 means "still alive,
  * nothing written", -1 means no such pid or a NULL out pointer. Callers use

@@ -1775,10 +1775,13 @@ static void s_a_kill_on_behalf_is_judged_by_its_requester(void) {
      * request. */
     saved = cpu_local()->current_pid;
     cpu_local()->current_pid = other + 1000u;
-    CHECK(process_kill_for(other, child, 3) == -1, "a bystander cannot kill the child");
-    CHECK(process_kill_for(child, child, 3) == -1, "nor can the child kill itself through it");
+    CHECK(process_kill_for(other, child, 3, PROC_EXIT_REASON_KILLED) == -1,
+          "a bystander cannot kill the child");
+    CHECK(process_kill_for(child, child, 3, PROC_EXIT_REASON_KILLED) == -1,
+          "nor can the child kill itself through it");
     CHECK(process_get_exit_info(child, &status, &reason) == 1, "the child still runs");
-    CHECK(process_kill_for(parent, child, 3) == 0, "its parent can, through the PM");
+    CHECK(process_kill_for(parent, child, 3, PROC_EXIT_REASON_KILLED) == 0,
+          "its parent can, through the PM");
     cpu_local()->current_pid = saved;
     CHECK(process_get_exit_info(child, &status, &reason) == 0 && status == 3 &&
               reason == PROC_EXIT_REASON_KILLED,
@@ -1786,6 +1789,52 @@ static void s_a_kill_on_behalf_is_judged_by_its_requester(void) {
     drop_transition_target(child);
     drop_transition_target(other);
     drop_transition_target(parent);
+}
+
+/* A parent stopping a driver whose device is gone records
+ * PROC_EXIT_REASON_DEVICE_GONE through the kill; a reason a kill may not
+ * record (a trap, a clean exit) is refused and the child keeps running
+ * (docs/architecture/43-device-lifecycle.md). */
+static void s_a_kill_records_device_gone_and_refuses_other_reasons(void) {
+    uint32_t parent = 0;
+    uint32_t child = 0;
+    uint32_t saved = 0;
+    int32_t status = 0;
+    uint32_t reason = 0;
+
+    be_cpu(0);
+    if (process_spawn("gone-parent", idle_main, 0, &parent) != 0 ||
+        process_spawn_as(parent, "gone-child", idle_main, 0, &child) != 0) {
+        CHECK(0, "spawned the parent and the child");
+        return;
+    }
+    saved = cpu_local()->current_pid;
+    cpu_local()->current_pid = parent + child + 1000u;
+    CHECK(process_kill_for(parent, child, 5, PROC_EXIT_REASON_TRAPPED) == -1,
+          "a kill cannot record a trap");
+    CHECK(process_kill_for(parent, child, 5, PROC_EXIT_REASON_EXITED) == -1, "nor a clean exit");
+    CHECK(process_get_exit_info(child, &status, &reason) == 1, "the child still runs");
+    CHECK(process_kill_for(parent, child, 5, PROC_EXIT_REASON_DEVICE_GONE) == 0,
+          "its parent stops it for its device");
+    cpu_local()->current_pid = saved;
+    CHECK(process_get_exit_info(child, &status, &reason) == 0 && status == 5 &&
+              reason == PROC_EXIT_REASON_DEVICE_GONE,
+          "the child ended device gone");
+    drop_transition_target(child);
+    drop_transition_target(parent);
+}
+
+/* The reasons a process may record ending itself are exactly EXITED and
+ * DEVICE_GONE; the others are recorded only by whoever caused them. */
+static void s_a_self_exit_may_record_exited_or_device_gone_only(void) {
+    CHECK(process_exit_reason_self_ok(PROC_EXIT_REASON_EXITED), "EXITED");
+    CHECK(process_exit_reason_self_ok(PROC_EXIT_REASON_DEVICE_GONE), "DEVICE_GONE");
+    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_NONE), "not NONE");
+    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_TRAPPED), "not TRAPPED");
+    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_FAULTED), "not FAULTED");
+    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_KILLED), "not KILLED");
+    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_START_FAILED), "not START_FAILED");
+    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_DEVICE_GONE + 1u), "not an unknown one");
 }
 
 static uint32_t g_wait_window_victim;
@@ -1855,6 +1904,21 @@ static uint32_t g_join_window_reached; /* the hook ran inside the window */
 /* CPU 1, on its own pthread: held at the start barrier until the joiner is
  * inside its window, then dispatches until the joined thread has retired. CPU 0
  * is never touched -- the joiner is its current thread. */
+/* The CPU whose ready queue holds `t`, when that is not CPU 0 (the joiner's);
+ * otherwise CPU 1, which takes it by work-stealing. Which CPU a new thread is
+ * queued on follows the spawns before it, so the retirer cannot assume one.
+ * Regression: #736 -- a retirer fixed to CPU 1 never dispatched a target queued
+ * elsewhere, and the join parked on a live thread. */
+static uint32_t retirer_cpu_for(const thread_t* t) {
+    const cpu_sched_t* rq = __atomic_load_n(&t->rq, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 1; i < WASMOS_MAX_CPUS; ++i) {
+        if (rq == &g_cpus[i].sched) {
+            return i;
+        }
+    }
+    return 1u;
+}
+
 static void* retirer_cpu(void* arg) {
     uint32_t target_tid = (uint32_t)(uintptr_t)arg;
     be_cpu(1);
@@ -1865,6 +1929,7 @@ static void* retirer_cpu(void* arg) {
         if (!t || t->state == THREAD_STATE_ZOMBIE) {
             break;
         }
+        be_cpu(retirer_cpu_for(t));
         (void)process_schedule_once();
     }
     return NULL;
@@ -2603,6 +2668,8 @@ int main(void) {
     s_a_child_that_dies_first_reports_only_its_exit();
     s_ready_carries_the_liveness_endpoint();
     s_a_kill_on_behalf_is_judged_by_its_requester();
+    s_a_kill_records_device_gone_and_refuses_other_reasons();
+    s_a_self_exit_may_record_exited_or_device_gone_only();
     s_a_child_ending_inside_the_wait_still_wakes_its_parent();
     s_a_thread_exiting_inside_the_join_still_wakes_its_joiner();
     s_an_unwatched_process_owes_nothing();

@@ -347,7 +347,8 @@ unit that gave up, or a driver that unregisters without ending. Its partitions
 stay published and, once the hold window has closed, fail every transfer with
 `WASMOS_ERR_BLOCK_DEV_GONE`. The
 retirement machinery itself exists (below); what is missing is the event that
-should drive it.
+should drive it, which [Device Lifecycle](43-device-lifecycle.md) proposes as
+the record's removal (#721).
 
 #### Rescanning a table
 

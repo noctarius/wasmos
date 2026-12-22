@@ -413,6 +413,19 @@ linked feature documents for rationale and rollout plans.
 
 ### Process Lifecycle
 
+- A process may end with `PROC_EXIT_REASON_DEVICE_GONE` (#716, doc 43): by
+  itself through the `proc_exit_reason` host call or the native `EXIT_REASON`
+  syscall (18), which accept only `EXITED` and `DEVICE_GONE` and return
+  `proc_pm.BAD_EXIT_REASON` otherwise, or killed for it by its parent through
+  `PROC_IPC_KILL` `arg2`. The supervisor and `svc` name it "device gone" but
+  still judge it a failure (#718). The rest of the device-lifecycle ABI is
+  declared and refused: `DEVMGR_UNPUBLISH_DEVICE_DESC` and the record
+  subscribe/list requests answer `devmgr.UNSUPPORTED_QUERY` (#717, #719), the
+  supervisor refuses `SUPERVISOR_UNIT_FLAG_DEVICE_GONE` with `BAD_DESC`
+  (#718). acpi-bus publishes each device's namespace path (ACPI descriptor
+  v2). Pinned by `test_process_lifecycle` (kill reason, self-exit reasons),
+  `test_acpi_enum` (the path) and `tests/test_supervisor.py` (a unit ending
+  device gone; a refused self-recorded trap).
 - A refused spawn says which step refused it (#617, #333). The kernel's
   process creation returns a `process`-domain code per step (`TABLE_FULL`,
   `THREAD_TABLE_FULL`, `ADDRESS_SPACE`, `NAME_TOO_LONG`, `MAIN_THREAD`,

@@ -3866,6 +3866,25 @@ m3ApiRawFunction(wasmos_proc_exit) {
     m3ApiReturn(0);
 }
 
+/* Terminate the calling process with exit status `status` and exit reason `reason`, which
+ * must be EXITED or DEVICE_GONE (process_exit_reason_self_ok): recorded, then the process
+ * yields as EXITED and control does not come back. Returns
+ * WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other reason and WASMOS_ERR_KERNEL_NO_CALLER
+ * when the caller cannot be resolved. */
+m3ApiRawFunction(wasmos_proc_exit_reason) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, status) m3ApiGetArg(uint32_t, reason)
+        process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
+    }
+    if (!process_exit_reason_self_ok(reason)) {
+        m3ApiReturn(WASMOS_ERR_PROC_PM_BAD_EXIT_REASON);
+    }
+    process_set_exit(proc, status, reason);
+    process_yield(PROCESS_RUN_EXITED);
+    m3ApiReturn(0);
+}
+
 /* Set the calling process's ready flag, the signal that its initialisation finished and a
  * spawner may treat the service as usable.  Setting the flag is all this does -- it wakes
  * nothing.  Returns 0 even when the caller cannot be resolved, in which case no flag is

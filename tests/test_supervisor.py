@@ -706,6 +706,50 @@ class SupervisorTests(unittest.TestCase):
         self.assertRegex(out, r"vt: (running|stable), pid [1-9][0-9]*")
         self.assertIn("restarts: 1", out)
 
+    def test_9c_a_driver_whose_device_left_ends_device_gone(self):
+        # A process ending itself may record PROC_EXIT_REASON_DEVICE_GONE
+        # through proc_exit_reason, and the supervisor reports that reason
+        # (docs/architecture/43-device-lifecycle.md). restart=never keeps the
+        # outcome independent of the restart policy, which #718 changes.
+        _submit(
+            self, self.session, f"probe-gone {PROBE} restart=never -- gone probe-gone"
+        )
+        log = _syslog_wait(self.session, "(device gone, status 7)", 30)
+        self.assertTrue(
+            log,
+            "the probe's end was not reported as device gone.\n"
+            f"--- syslog ---\n{self.session.syslog_tail(4096)}\n",
+        )
+        self.assertRegex(
+            log, r"\[supervisor\] probe-gone [a-z ]+ \(device gone, status 7\)"
+        )
+        self.assertNotIn(
+            "[sv-probe] probe-gone still running after proc_exit_reason",
+            self.session.syslog_tail(1 << 20),
+            "proc_exit_reason returned instead of ending the process",
+        )
+        rows = _list_rows(self, self.session)
+        self.assertIn("probe-gone", rows)
+        self.assertEqual(
+            rows["probe-gone"][3:5], ["device", "gone"], rows["probe-gone"]
+        )
+
+    def test_9d_a_process_cannot_record_a_trap_for_itself(self):
+        # TRAPPED is recorded only by the runtime that caught the trap; a
+        # process asking for it is refused and goes on running.
+        _submit(
+            self,
+            self.session,
+            f"probe-bad {PROBE} restart=never -- bad-reason probe-bad",
+        )
+        log = _syslog_wait(self.session, "[sv-probe] probe-bad bad reason", 30)
+        self.assertTrue(
+            log,
+            "the probe never reported what proc_exit_reason answered.\n"
+            f"--- syslog ---\n{self.session.syslog_tail(4096)}\n",
+        )
+        self.assertIn("[sv-probe] probe-bad bad reason refused", log)
+
     def test_4_a_duplicate_unit_is_refused(self):
         start = self.session.send_command(
             f"svc submit probe-once {PROBE} -- crash probe-dup", timeout_s=20

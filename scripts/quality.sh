@@ -647,8 +647,14 @@ PY
         "$(dirname "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' \
             "$(command -v "$clang_tidy")")")/run-clang-tidy" run-clang-tidy)"
 
+    # -hide-progress exists from LLVM 21 on; older run-clang-tidy rejects it.
+    local progress_args=()
+    if "$run_clang_tidy" -h 2>/dev/null | grep -q -- '-hide-progress'; then
+        progress_args=(-hide-progress)
+    fi
+
     "$run_clang_tidy" -clang-tidy-binary "$clang_tidy" "${load_args[@]}" -p "$tidy_db" -quiet \
-        -hide-progress -header-filter="$header_filter"
+        "${progress_args[@]}" -header-filter="$header_filter"
 }
 
 run_go_lint() {

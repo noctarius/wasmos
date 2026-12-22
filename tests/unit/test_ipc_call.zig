@@ -1,6 +1,6 @@
 //! `ipc.call` in the Zig binding (src/libc/zig/wasmos.zig), run on the build
-//! host against a fake kernel mailbox exported here in place of the four IPC
-//! host calls it reaches.
+//! host against a fake kernel mailbox exported here in place of the IPC host
+//! calls it reaches.
 //!
 //! Regression: 2026-11-26-lang-ipc-call-match -- `call` returned the first
 //! message that arrived on the context's managed reply endpoint without
@@ -37,19 +37,21 @@ const DEAD: i32 = 7;
 const WASMOS_NOENT: i32 = -4;
 const WASMOS_IPC_HANGUP: i32 = 0xFF03;
 
-/// Field indices of `ipc_last_field` (abi/hostcalls.yaml).
-const F_TYPE = 0;
-const F_REQUEST_ID = 1;
-const F_ARG0 = 2;
-const F_SOURCE = 4;
-const F_DESTINATION = 5;
-
+/// A message as the kernel writes it: eight words in wasmos_ipc_message_t
+/// order (src/libc/include/wasmos/api.h), independent of the binding's struct,
+/// so a binding that declares the fields in another order fails the cases.
 const Message = [8]i32;
+const W_TYPE = 0;
+const W_REQUEST_ID = 1;
+const W_ARG0 = 2;
+const W_SOURCE = 6;
+const W_DESTINATION = 7;
 
 var queue: [8]Message = undefined;
 var queue_head: usize = 0;
 var queue_tail: usize = 0;
-var last: Message = @splat(0);
+/// Receive host calls made, blocking and non-blocking.
+var receives: u32 = 0;
 /// The endpoint the last ipc_peer_await on the reply endpoint named.
 var awaited: i32 = -1;
 var sends: u32 = 0;
@@ -57,11 +59,11 @@ var sends_unawaited: u32 = 0;
 
 fn push(msg_type: i32, request_id: i32, source: i32, arg0: i32) void {
     var m: Message = @splat(0);
-    m[F_TYPE] = msg_type;
-    m[F_REQUEST_ID] = request_id;
-    m[F_SOURCE] = source;
-    m[F_DESTINATION] = REPLY_ENDPOINT;
-    m[F_ARG0] = arg0;
+    m[W_TYPE] = msg_type;
+    m[W_REQUEST_ID] = request_id;
+    m[W_SOURCE] = source;
+    m[W_DESTINATION] = REPLY_ENDPOINT;
+    m[W_ARG0] = arg0;
     queue[queue_tail % queue.len] = m;
     queue_tail += 1;
 }
@@ -69,7 +71,7 @@ fn push(msg_type: i32, request_id: i32, source: i32, arg0: i32) void {
 fn reset() void {
     queue_head = 0;
     queue_tail = 0;
-    last = @splat(0);
+    receives = 0;
     awaited = -1;
     sends = 0;
     sends_unawaited = 0;
@@ -115,19 +117,30 @@ export fn ipc_send(
     return 0;
 }
 
-/// Pops the next message into the "last received" slot; an empty queue is a
-/// receive error rather than a block, so a `call` that keeps waiting fails the
-/// case instead of hanging it.
-export fn ipc_select_one(endpoint: i32) callconv(.c) i32 {
+/// Copies up to len / 32 queued messages to `out` in queue order, as the
+/// kernel's receive does (abi/hostcalls.yaml). An empty queue is a receive
+/// error (WASMOS_NOENT) for the blocking call rather than a block, so a
+/// `call` that keeps waiting fails the case instead of hanging it.
+fn take(endpoint: i32, out: [*]Message, len: i32) i32 {
     std.debug.assert(endpoint == REPLY_ENDPOINT);
-    if (queue_head == queue_tail) return -1;
-    last = queue[queue_head % queue.len];
-    queue_head += 1;
-    return 0;
+    std.debug.assert(len > 0 and @rem(len, @sizeOf(Message)) == 0);
+    receives += 1;
+    const capacity: usize = @intCast(@divExact(len, @sizeOf(Message)));
+    var n: usize = 0;
+    while (n < capacity and queue_head != queue_tail) : (n += 1) {
+        out[n] = queue[queue_head % queue.len];
+        queue_head += 1;
+    }
+    return @intCast(n);
 }
 
-export fn ipc_last_field(field: i32) callconv(.c) i32 {
-    return last[@intCast(field)];
+export fn ipc_recv_messages(endpoint: i32, out: [*]Message, len: i32) callconv(.c) i32 {
+    const n = take(endpoint, out, len);
+    return if (n == 0) WASMOS_NOENT else n;
+}
+
+export fn ipc_try_recv_messages(endpoint: i32, out: [*]Message, len: i32) callconv(.c) i32 {
+    return take(endpoint, out, len);
 }
 
 fn call(arg0: i32, scenario: i32) !wasmos.ipc.Reply {
@@ -184,4 +197,46 @@ test "a server with no owner is refused before sending" {
     reset();
     try std.testing.expectError(error.PeerGone, wasmos.ipc.call(DEAD, 0x10, 1, SCENARIO_CLEAN, 0, 0));
     try std.testing.expectEqual(@as(u32, 0), sends);
+}
+
+// #671: a message costs one receive host call, not one per field.
+
+test "call receives each message with one host call" {
+    reset();
+    _ = try call(10, SCENARIO_STALE_FIRST);
+    try std.testing.expectEqual(@as(u32, 2), receives);
+}
+
+test "tryRecvBatch takes queued messages in order and stops when empty" {
+    reset();
+    push(0x20, 1, SERVER, 100);
+    push(0x20, 2, SERVER, 200);
+    push(0x20, 3, SERVER, 300);
+    var out: [2]wasmos.ipc.Reply = undefined;
+    try std.testing.expectEqual(@as(usize, 2), try wasmos.ipc.tryRecvBatch(REPLY_ENDPOINT, &out));
+    try std.testing.expectEqual(@as(i32, 100), out[0].arg0);
+    try std.testing.expectEqual(@as(i32, 200), out[1].arg0);
+    try std.testing.expectEqual(@as(usize, 1), try wasmos.ipc.tryRecvBatch(REPLY_ENDPOINT, &out));
+    try std.testing.expectEqual(@as(i32, 300), out[0].arg0);
+    try std.testing.expectEqual(SERVER, out[0].source);
+    try std.testing.expectEqual(REPLY_ENDPOINT, out[0].destination);
+    try std.testing.expectEqual(@as(usize, 0), try wasmos.ipc.tryRecvBatch(REPLY_ENDPOINT, &out));
+    try std.testing.expectEqual(@as(u32, 3), receives);
+}
+
+test "tryRecv is null on an empty queue" {
+    reset();
+    try std.testing.expectEqual(@as(?wasmos.ipc.Reply, null), try wasmos.ipc.tryRecv(REPLY_ENDPOINT));
+    push(0x20, 4, SERVER, 7);
+    const message = (try wasmos.ipc.tryRecv(REPLY_ENDPOINT)).?;
+    try std.testing.expectEqual(@as(i32, 7), message.arg0);
+    try std.testing.expectEqual(@as(i32, 4), message.request_id);
+}
+
+test "an empty batch is refused without a host call" {
+    reset();
+    var none: [0]wasmos.ipc.Reply = .{};
+    try std.testing.expectError(error.InvalidArgument, wasmos.ipc.recvBatch(REPLY_ENDPOINT, &none));
+    try std.testing.expectError(error.InvalidArgument, wasmos.ipc.tryRecvBatch(REPLY_ENDPOINT, &none));
+    try std.testing.expectEqual(@as(u32, 0), receives);
 }

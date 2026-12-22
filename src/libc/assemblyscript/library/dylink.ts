@@ -9,11 +9,6 @@
 // and no zero size to them. When the runtime cannot grow the memory it aborts:
 // libc's malloc, calloc and realloc trap the process rather than return NULL.
 //
-// TODO(#686): the runtime grows its heap through any pages the kernel
-// committed for a transfer-buffer mapping (xfer_buffer_map), which libc's own
-// heap skips; a library allocation after such a mapping can overlap it and
-// corrupt the mapped data.
-//
 // asc's abort(msg, file, line, column) is bound to wasmosAbort, not to an env
 // import: in a link set an env function import binds to a library's export of
 // that name first (doc 41, "Symbol Resolution"), and libc.wlp's abort takes no

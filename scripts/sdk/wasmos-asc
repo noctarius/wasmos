@@ -18,8 +18,15 @@
 # Every module is compiled through as_coroutine_transform.mjs, which lowers
 # @coroutine functions into their state machines. It is inert for a module that
 # uses none, so it applies unconditionally rather than being an opt-in to
-# remember. --runtime stub is the WASMOS choice: AS's incremental GC is not usable
-# here, and a module that allocates does so from its own linear memory.
+# remember. --runtime minimal is the WASMOS choice: AS's TLSF allocator, with a
+# collector that runs only when __collect is called, which nothing does, so an
+# object stays allocated for the life of the process (AS's incremental GC is
+# not usable here). TLSF adds each growth of the memory as a region of its own,
+# from the end the memory had before it grew: pages the kernel commits for a
+# transfer-buffer mapping (xfer_buffer_map), at the end of the memory, are
+# never part of the heap. Its first region is the memory at the first
+# allocation, which an app's runtime makes before main (runtime.ts, the
+# argument array).
 #
 # Link-time memory comes from the manifest's [link] section, as in every other
 # WASMOS language. asc takes PAGES, so the byte value is converted here.
@@ -188,7 +195,7 @@ wasm_out=$(cd "$(dirname "$wasm")" && pwd)/$(basename "$wasm")
     --transform "$sdkroot/libexec/wasmos/as_coroutine_transform.mjs" \
     --target release \
     -Osize \
-    --runtime stub \
+    --runtime minimal \
     --noAssert \
     $initmem_flag \
     $library_flags \

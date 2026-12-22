@@ -72,11 +72,17 @@ RUST_LINE = b"dylink_rust: 3 42 heap ok"
 # examples/go/dylink_go: a Go fixed-layout main module whose task libsys.wlp
 # resumes and continues as above, and whose libc.wlp allocates through the Go
 # runtime (strdup's copy lies below a later Go block that grows the memory, and
-# survives it).
-GO_LINE = b"dylink_go: 3 42 heap ok"
+# survives it). "map ok": the blocks the runtime allocates after a
+# transfer-buffer mapping never overlap it, and the mapped bytes survive them.
+# Regression: #686.
+GO_LINE = b"dylink_go: 3 42 heap ok map ok"
 # examples/assemblyscript/dylink_as: the same for an AssemblyScript main
-# module, whose libc.wlp allocates through the AssemblyScript runtime.
-AS_LINE = b"dylink_as: 3 42 heap ok"
+# module, whose libc.wlp allocates through the AssemblyScript runtime, and
+# whose runtime skips the mapping as well (Regression: #686). Its start
+# function's first allocation writes the end of its initial memory, which ring
+# 3 reaches only because a link set's linear-memory windows are published after
+# the start functions (Regression: 2026-12-22-link-set-window-before-start).
+AS_LINE = b"dylink_as: 3 42 heap ok map ok"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
 UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"

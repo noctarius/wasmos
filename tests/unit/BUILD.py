@@ -711,9 +711,9 @@ def zig_test(
     return argv
 
 
-def as_test(b, name, files):
+def as_test(b, name, files, runtime="stub"):
     """An AssemblyScript suite: stage its files flat (asc resolves imports
-    beside the entry), compile, and run under node."""
+    beside the entry), compile on `runtime`, and run under node."""
     stage = f"as_{name}_src"
     entry = Path(files[-1]).name
     steps = [["mkdir", "-p", stage]] + [["cp", f, f"{stage}/"] for f in files]
@@ -728,7 +728,7 @@ def as_test(b, name, files):
             "release",
             "-O",
             "--runtime",
-            "stub",
+            runtime,
             *extra,
             "--outFile",
             f"{name}.wasm",
@@ -939,6 +939,12 @@ def build(b):
             "test_as_rtc_time",
             [drivers / "rtc/core/rtc_time.ts", shuffle, unit / "test_as_rtc_time.ts"],
         )
+        steps += as_test(
+            b,
+            "test_as_runtime_heap",
+            [shuffle, unit / "test_as_runtime_heap.ts"],
+            runtime="minimal",
+        )
 
     # The Go binding runs on wasm32: Go models every record as an opaque blob
     # sized for wasm32, so a host build would exercise a different ABI.
@@ -951,6 +957,7 @@ def build(b):
                 "cp",
                 libc / "go/coroutine.go",
                 libc / "go/wasmos.go",
+                libc / "go/heap.go",
                 ROOT / "abi/generated/go/wasmos_status.go",
                 unit / "test_wasm_coroutine.go",
                 f"{stage}/",
@@ -966,7 +973,7 @@ def build(b):
                 "-no-debug",
                 "-panic=trap",
                 "-scheduler=none",
-                "-gc=leaking",
+                "-gc=custom",
                 "-o",
                 "test_wasm_coroutine_go.wasm",
                 f"./{stage}",
@@ -987,6 +994,7 @@ def build(b):
                 "cp",
                 libc / "go/coroutine.go",
                 libc / "go/wasmos.go",
+                libc / "go/heap.go",
                 ROOT / "abi/generated/go/wasmos_status.go",
                 unit / "test_fs_request.go",
                 f"{fs_stage}/",
@@ -1001,7 +1009,7 @@ def build(b):
                 "-no-debug",
                 "-panic=trap",
                 "-scheduler=none",
-                "-gc=leaking",
+                "-gc=custom",
                 "-o",
                 "test_fs_request_go.wasm",
                 f"./{fs_stage}",

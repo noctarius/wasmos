@@ -15,6 +15,8 @@
  *     g_stub_fail_guard_unmap is non-zero, that call reports failure, so a case
  *     can fail a spawn at each point after it claims a slot. g_stub_mm_created /
  *     g_stub_mm_destroyed count the contexts mm_context_create handed out and
+ *     (g_stub_culprit_at_destroy: process_frame_violation_culprit() as the last
+ *     mm_context_destroy saw it)
  *     mm_context_destroy took back; g_stub_pfa_pages_allocated /
  *     g_stub_pfa_pages_freed count frames the same way.
  *   - the kernel entry stack: g_stub_kernel_stack holds the last value passed to
@@ -56,6 +58,7 @@ extern uint64_t g_stub_pfa_pages_allocated;
 extern uint64_t g_stub_pfa_pages_freed;
 extern uint32_t g_stub_mm_created;
 extern uint32_t g_stub_mm_destroyed;
+extern uint32_t g_stub_culprit_at_destroy;
 
 extern uint64_t g_stub_kernel_stack;
 extern void (*g_stub_switch_hook)(process_context_t* in);

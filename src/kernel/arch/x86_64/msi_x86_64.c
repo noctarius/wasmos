@@ -7,6 +7,7 @@
 #include "serial.h"
 #include "sync/spinlock.h"
 #include "paging.h"
+#include "cpu_local.h"
 #if WASMOS_IRQ_MODE >= 1
 #include "arch/x86_64/lapic.h"
 #endif
@@ -161,6 +162,7 @@ void x86_msi_handler(uint64_t vector) {
         return;
     }
     uint32_t index = (uint32_t)(vector - MSI_VECTOR_BASE);
+    cpu_local_irq_handler_enter();
     ksync_spinlock_lock(&g_msi_lock);
     (void)msi_vectors_dispatch(msi_vectors_ptr(), MSI_VECTOR_COUNT, index, &g_msi_ops);
     ksync_spinlock_unlock(&g_msi_lock);
@@ -169,4 +171,5 @@ void x86_msi_handler(uint64_t vector) {
 #if WASMOS_IRQ_MODE >= 1
     lapic_eoi();
 #endif
+    cpu_local_irq_handler_leave();
 }

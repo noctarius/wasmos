@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+#include "frame_violation.h"
 #include "memory.h"
 #include "physmap.h"
 #include "process.h"
@@ -84,6 +85,7 @@ uint64_t g_stub_pfa_pages_allocated;
 uint64_t g_stub_pfa_pages_freed;
 uint32_t g_stub_mm_created;
 uint32_t g_stub_mm_destroyed;
+uint32_t g_stub_culprit_at_destroy;
 
 int paging_clone_low_slot_in_root(uint64_t root_table) {
     (void)root_table;
@@ -149,6 +151,7 @@ mm_context_t* mm_context_get(uint32_t id) {
 int mm_context_destroy(uint32_t id) {
     (void)id;
     g_stub_mm_destroyed++;
+    g_stub_culprit_at_destroy = process_frame_violation_culprit();
     return 0;
 }
 int mm_context_region_at(mm_context_t* ctx, uint32_t index, mem_region_t* out_region) {

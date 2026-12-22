@@ -368,6 +368,7 @@ enum {
     WASMOS_ERR_KERNEL_NO_SUCH_PROCESS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 21), /* a pid named as a filter or target is not a live process */
     WASMOS_ERR_KERNEL_PTY_FIXED_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 22), /* a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master */
     WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 23), /* a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever */
+    WASMOS_ERR_KERNEL_FRAME_VIOLATION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 24), /* a request the kernel served for the process freed or pinned a physical frame against the frame allocator's rules (a double free, a pin of a free frame, a reference-count overflow); the frame is quarantined and the process killed with this status (docs/architecture/06-memory-management.md) */
     WASMOS_ERR_BLOCK_NO_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 1), /* no per-process block slot is available */
     WASMOS_ERR_BLOCK_NO_BACKING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 2), /* no physical backing could be obtained for the buffer */
     WASMOS_ERR_BLOCK_ABOVE_4G = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 3), /* the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address */
@@ -921,6 +922,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: return "kernel.NO_SUCH_PROCESS";
     case WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: return "kernel.PTY_FIXED_SLOT";
     case WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL: return "kernel.CONSOLE_RING_TOO_SMALL";
+    case WASMOS_ERR_KERNEL_FRAME_VIOLATION: return "kernel.FRAME_VIOLATION";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "block.NO_SLOT";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "block.NO_BACKING";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "block.ABOVE_4G";
@@ -1390,6 +1392,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: return "a pid named as a filter or target is not a live process";
     case WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: return "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master";
     case WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL: return "a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever";
+    case WASMOS_ERR_KERNEL_FRAME_VIOLATION: return "a request the kernel served for the process freed or pinned a physical frame against the frame allocator's rules (a double free, a pin of a free frame, a reference-count overflow); the frame is quarantined and the process killed with this status (docs/architecture/06-memory-management.md)";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";

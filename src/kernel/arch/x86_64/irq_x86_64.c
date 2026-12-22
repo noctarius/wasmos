@@ -9,6 +9,7 @@
 #include "policy.h"
 #include "sync/spinlock.h"
 #include "paging.h"
+#include "cpu_local.h"
 #if WASMOS_IRQ_MODE >= 1
 #include "arch/x86_64/lapic.h"
 #endif
@@ -456,7 +457,7 @@ void irq_release_context(uint32_t context_id) {
  * 0, the per-tick sharing maintenance pass, the masked dispatch to registered
  * sharers, and finally the EOI appropriate to the delivery path. Takes
  * g_irq_lines_lock around the sharing calls only, so the EOI is issued unlocked. */
-void x86_irq_handler(uint64_t vector) {
+static void x86_irq_dispatch(uint64_t vector) {
     if (vector < IRQ_VECTOR_BASE || vector >= (IRQ_VECTOR_BASE + IRQ_COUNT)) {
         return;
     }
@@ -494,6 +495,12 @@ void x86_irq_handler(uint64_t vector) {
     irq_send_eoi(irq_line);
 }
 
+void x86_irq_handler(uint64_t vector) {
+    cpu_local_irq_handler_enter();
+    x86_irq_dispatch(vector);
+    cpu_local_irq_handler_leave();
+}
+
 /* IRQ 0 handler, called from isr_irq_0 with a borrowed pointer to the register
  * frame the stub built. Runs on the IST1 stack with IF clear.
  *
@@ -520,6 +527,8 @@ void x86_timer_irq_handler(irq_frame_t* frame) {
     }
     /* The common IRQ handler performs accounting and EOI; the scheduler-facing
      * preemption handoff is a second, explicit step. */
-    x86_irq_handler(IRQ_VECTOR_BASE);
+    cpu_local_irq_handler_enter();
+    x86_irq_dispatch(IRQ_VECTOR_BASE);
     process_preempt_from_irq(frame);
+    cpu_local_irq_handler_leave();
 }

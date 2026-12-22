@@ -28,6 +28,7 @@
 #include "arch/arch_context.h"
 #include "arch/arch_cpu.h"
 #include "cpu_local.h"
+#include "frame_violation.h"
 #include "wasmos_status.h"
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
@@ -958,6 +959,7 @@ static void process_reset_slot(process_t* proc) {
     proc->auto_reap = 0;
     proc->reap_requested = 0;
     proc->from_image = 0;
+    proc->frame_violation = 0;
     proc->needs_runtime_lock = 0;
     proc->ready = 0;
     proc->require_explicit_ready = 0;
@@ -1314,7 +1316,19 @@ void process_reap_zombie_pid(uint32_t pid) {
     }
 }
 
+static void process_reap_teardown(process_t* proc);
+
+/* Frees an exited process's slot and everything it held. It runs in whichever
+ * call reaps -- a parent's wait, a kill, the scheduler -- so a frame violation
+ * inside it is the kernel's bookkeeping, never the caller's
+ * (kernel_teardown_depth, frame_violation.h). */
 static void process_reap(process_t* proc) {
+    cpu_local()->kernel_teardown_depth++;
+    process_reap_teardown(proc);
+    cpu_local()->kernel_teardown_depth--;
+}
+
+static void process_reap_teardown(process_t* proc) {
     if (!proc) {
         return;
     }
@@ -1592,6 +1606,7 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     slot->watch_exit = 0;
     slot->critical = 0;
     slot->from_image = 0;
+    slot->frame_violation = 0;
     slot->live_endpoint = IPC_ENDPOINT_NONE;
     /* Set again only by the ready-gated spawn: a slot must not pass its last
      * occupant's gate to an app, which latches READY on its first receive. */
@@ -1808,6 +1823,7 @@ int process_spawn_idle(const char* name, process_entry_t entry, void* arg, uint3
     slot->watch_exit = 0;
     slot->critical = 0;
     slot->from_image = 0;
+    slot->frame_violation = 0;
     slot->live_endpoint = IPC_ENDPOINT_NONE;
     /* Set again only by the ready-gated spawn: a slot must not pass its last
      * occupant's gate to an app, which latches READY on its first receive. */
@@ -2481,6 +2497,52 @@ int process_kill_for(uint32_t requester_pid, uint32_t pid, int32_t exit_status) 
     return 0;
 }
 
+/* frame_violation.h. A process the kernel did not spawn from a package image,
+ * or one marked critical, is the kernel's own: its violation is the kernel's
+ * bug, and the allocator panics on it. */
+uint32_t process_frame_violation_culprit(void) {
+    cpu_local_t* cpu = cpu_local();
+    process_t* proc = cpu->current_process;
+    thread_t* thread = cpu->current_thread;
+    /* The scheduler clears current_process and current_thread before its own
+     * work and sets them just before a dispatch, so they name a process only
+     * while its code, or the kernel serving it, runs. in_scheduler is no
+     * signal: a thread resumed from process_yield runs with it still set. */
+    if (!proc || !thread || cpu->in_context_switch || cpu->irq_handler_depth != 0u ||
+        cpu->kernel_teardown_depth != 0u) {
+        return 0;
+    }
+    if (proc->is_idle || !proc->from_image || proc->critical || thread->is_kernel_worker) {
+        return 0;
+    }
+    return proc->pid;
+}
+
+/* frame_violation.h. Only marks the process: process_mark_exited cannot run on
+ * the process the calling CPU is executing (process_kill_for refuses it), so
+ * the scheduler performs it once the thread is off the CPU
+ * (process_schedule_once_impl), and process_frame_violation_kill_point sends
+ * the thread there at the end of its current call. */
+void process_frame_violation_kill(uint32_t pid) {
+    process_t* proc = process_find_by_pid(pid);
+    if (!proc || proc->state == PROCESS_STATE_ZOMBIE) {
+        return;
+    }
+    __atomic_store_n(&proc->frame_violation, 1u, __ATOMIC_RELEASE);
+}
+
+/* Called by syscall_dispatch before it returns to the process: when a request
+ * it served raised a frame violation, the thread leaves the CPU instead of
+ * returning, and the scheduler ends the process. A thread that is resumed
+ * anyway leaves again. */
+void process_frame_violation_kill_point(void) {
+    process_t* proc = cpu_local()->current_process;
+    while (proc && __atomic_load_n(&proc->frame_violation, __ATOMIC_ACQUIRE)) {
+        process_yield(PROCESS_RUN_YIELDED);
+        proc = cpu_local()->current_process;
+    }
+}
+
 /* Enables or disables "free this slot as soon as it exits with nobody waiting".
  * Returns 0, or -1 for an unknown or free slot.  Enabling it re-tests
  * immediately, so calling this on a process that has ALREADY exited reaps it
@@ -2966,6 +3028,21 @@ static int process_schedule_once_impl(void) {
     cpu_local()->current_thread = 0;
     thread_set_current(0);
     critical_section_leave();
+
+    /* A frame violation (frame_violation.h) ends the process here, off its own
+     * CPU, as a remote kill would, and before an enqueue owed to this thread is
+     * settled below, so no other CPU resumes it first; the ZOMBIE branch below
+     * then retires this thread.
+     * TODO(#175): a native EL1 service has no common return point into its
+     * own code, so its violation takes effect only when its thread next leaves
+     * the CPU on its own -- by yielding, blocking or exiting.
+     * TODO(#176): the same holds for a wasm3 guest, whose host calls run in the
+     * ring-0 interpreter and do not pass through syscall_dispatch. */
+    if (__atomic_load_n(&proc->frame_violation, __ATOMIC_ACQUIRE) &&
+        proc->state != PROCESS_STATE_ZOMBIE && !__atomic_load_n(&proc->exiting, __ATOMIC_ACQUIRE)) {
+        klog_printf("[process] pid=%u killed: frame violation\n", (unsigned)proc->pid);
+        process_mark_exited(proc, WASMOS_ERR_KERNEL_FRAME_VIOLATION, PROC_EXIT_REASON_KILLED);
+    }
 
     /* This CPU has stopped naming the thread, so an enqueue that cpu_sched_enqueue
      * refused while it was running here can now be performed.  Settling it here

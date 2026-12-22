@@ -358,6 +358,7 @@ const (
 	WASMOS_ERR_KERNEL_NO_SUCH_PROCESS int32 = -0x00130015 // a pid named as a filter or target is not a live process
 	WASMOS_ERR_KERNEL_PTY_FIXED_SLOT int32 = -0x00130016 // a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master
 	WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL int32 = -0x00130017 // a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever
+	WASMOS_ERR_KERNEL_FRAME_VIOLATION int32 = -0x00130018 // a request the kernel served for the process freed or pinned a physical frame against the frame allocator's rules (a double free, a pin of a free frame, a reference-count overflow); the frame is quarantined and the process killed with this status (docs/architecture/06-memory-management.md)
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
 	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -1242,6 +1243,8 @@ func WasmosStrerror(c int32) string {
 		return "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master"
 	case WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL:
 		return "a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever"
+	case WASMOS_ERR_KERNEL_FRAME_VIOLATION:
+		return "a request the kernel served for the process freed or pinned a physical frame against the frame allocator's rules (a double free, a pin of a free frame, a reference-count overflow); the frame is quarantined and the process killed with this status (docs/architecture/06-memory-management.md)"
 	case WASMOS_ERR_BLOCK_NO_SLOT:
 		return "no per-process block slot is available"
 	case WASMOS_ERR_BLOCK_NO_BACKING:

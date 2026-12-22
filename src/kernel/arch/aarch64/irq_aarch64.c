@@ -23,6 +23,7 @@
 #include "sync/spinlock.h"
 #include "timer.h"
 #include "wasmos_status.h"
+#include "cpu_local.h"
 
 /* SPIs routed at once. Slot 0 is never used: the sharing layer treats line 0
  * as the timer line and never masks it. */
@@ -258,7 +259,7 @@ int irq_configure(uint32_t irq_line, uint32_t flags) {
  * the timer, runs the scheduler accounting, ends the interrupt and then lets
  * the scheduler preempt the interrupted thread through the frame, in the
  * order the x86_64 IRQ 0 path uses. */
-void aarch64_irq(irq_frame_t* frame) {
+static void aarch64_irq_dispatch(irq_frame_t* frame) {
     uint32_t intid = gic_ack();
     /* 1020-1023 are the special INTIDs (spurious, among others) and carry no
      * interrupt to end; LPIs start above them, at GIC_LPI_BASE. */
@@ -308,4 +309,10 @@ void aarch64_irq(irq_frame_t* frame) {
         }
     }
     gic_eoi(intid);
+}
+
+void aarch64_irq(irq_frame_t* frame) {
+    cpu_local_irq_handler_enter();
+    aarch64_irq_dispatch(frame);
+    cpu_local_irq_handler_leave();
 }

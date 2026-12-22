@@ -89,6 +89,8 @@ void mm_init(const boot_info_t* boot_info) {
         klog_write("[mm] paging init failed\n");
     } else {
         klog_write("[mm] paging init\n");
+        /* Poisoning reaches frames through the physmap paging_init built. */
+        pfa_poison_enable();
     }
 
     if (list_init(&g_contexts, (uint32_t)sizeof(mm_context_t), LIST_IMPL_ARRAY_CHUNK, 16) != 0) {

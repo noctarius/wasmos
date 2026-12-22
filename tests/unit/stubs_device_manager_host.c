@@ -16,6 +16,7 @@
 
 #include "wasmos_opcodes.h"
 #include "stubs_ipc_message.h"
+#include "device_manager_sysfs.h"
 
 /* One file a test serves as fs-manager would, or NULL for none. While it is
  * set, the first FS_IPC_READ_PATH_REQ is answered with as much of it as the
@@ -228,10 +229,10 @@ int32_t dm_sysfs_endpoint(void) {
     return -1;
 }
 void dm_sysfs_poll(void) {}
-void dm_sysfs_publish(const void* record) {
+void dm_sysfs_publish(const dm_record_t* record) {
     (void)record;
 }
-void dm_sysfs_retire(const void* record) {
+void dm_sysfs_retire(const dm_record_t* record) {
     (void)record;
 }
 void dm_sysfs_init(int32_t proc_endpoint, const int32_t* select_ids, uint32_t count) {

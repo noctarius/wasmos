@@ -1245,15 +1245,18 @@ static uint32_t dm_sender_context(const wasmos_ipc_message_t* msg) {
     return (uint32_t)wasmos_ipc_endpoint_owner(msg->source);
 }
 
-/* A publication the record table refused: an unusable identity, or a table
- * that cannot grow. The publication is dropped. */
+/* A publication the record table refused: an unusable identity (a packed
+ * devmgr code), or a table that cannot grow (a transport status,
+ * dm_record_publish). The publication is dropped. */
 static void dm_log_unrecorded(const char* identity, int32_t status) {
     char line[224];
     (void)snprintf(line,
                    sizeof(line),
                    "[device-manager] %s not recorded: %s\n",
                    identity && identity[0] ? identity : "(no identity)",
-                   wasmos_error_code_name((wasmos_error_code_t)status));
+                   WASMOS_ERR_DOMAIN_OF(status) != 0
+                       ? wasmos_error_code_name((wasmos_error_code_t)status)
+                       : "the record table cannot grow");
     console_write(line);
 }
 
@@ -2957,6 +2960,37 @@ static void rule_spawn_give_up(int declined) {
     queue_block_fs_rule_spawns();
 }
 
+/* Disarm the armed PCI or ACPI rule when the record it was armed for is no
+ * longer live, and re-drive the queue: the driver has no device to drive, and
+ * spawning it would hand it neither the device's arguments nor, for a rule with
+ * ENV{RESTART}, to the supervisor (dm_armed_rule_restart finds no record).
+ * Returns 1 when it disarmed. Run before the armed spawn is sent; a spawn
+ * already sent for a record dropped since is the removal's to cancel.
+ * TODO(#717): removal cancels a spawn in flight (doc 43, "Publication and
+ * Removal", step 2). */
+static int dm_disarm_if_armed_record_gone(void) {
+    if (!g_dm.rule_spawn_pending ||
+        (g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_PCI_MATCH &&
+         g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_ACPI_MATCH) ||
+        dm_record_get(g_dm.active_rule_spawn_generation) != 0) {
+        return 0;
+    }
+    char line[160];
+    (void)snprintf(line,
+                   sizeof(line),
+                   "[device-manager] not spawning %s: its device left before the spawn\n",
+                   g_dm.rule_spawn_path);
+    console_write(line);
+    g_dm.rule_spawn_pending = 0;
+    g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
+    g_dm.active_rule_spawn_index = -1;
+    g_dm.active_rule_spawn_generation = 0;
+    g_dm.active_rule_spawn_caps = (spawn_caps_t){0};
+    g_dm.active_rule_fstype[0] = '\0';
+    queue_block_fs_rule_spawns();
+    return 1;
+}
+
 static void rule_spawn_complete(int32_t ok) {
     if (ok) {
         g_dm.rule_spawn_pending = 0;
@@ -3893,6 +3927,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
             if (target == HW_SPAWN_RULE_PATH) {
                 int rc;
+                if (dm_disarm_if_armed_record_gone()) {
+                    continue;
+                }
                 /* An armed rule spawn always carries the kind that armed it.
                  * Kind NONE means something cleared active_rule_spawn_* while
                  * rule_spawn_pending stayed set; the spawn below then degrades

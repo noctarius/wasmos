@@ -1156,6 +1156,48 @@ static void a_driver_that_never_comes_up_does_not_starve_the_queue(void) {
     check(!g_dm.rule_spawn_pending, "and with both settled nothing is re-armed");
 }
 
+static void add_pci_device_and_rule(void);
+
+/* A spawn armed for a device whose record has gone is not sent: the driver
+ * would start with no device arguments, and a supervised rule's driver would
+ * start outside the supervisor. It is disarmed, and the queue moves on. */
+static void a_spawn_armed_for_a_departed_device_is_disarmed(void) {
+    harness_reset();
+    add_pci_device_and_rule();
+    queue_block_fs_rule_spawns();
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH,
+          "the rule is armed for the device");
+    check(!dm_disarm_if_armed_record_gone(), "a live device's spawn is kept");
+
+    dm_record_drop(dm_record_find(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0"));
+    check(dm_disarm_if_armed_record_gone(), "the departed device's spawn is disarmed");
+    check(!g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_NONE,
+          "and nothing is left armed");
+    check(out_has("not spawning system/drivers/virtio_rng.wap"), "which is reported");
+}
+
+/* A PCI rule matches PCI functions only. pci_rule_matches_record compares
+ * class fields an ACPI device has too: the ACPI floppy controller (PNP0700)
+ * reports class 0x01 subclass 0x02, which a class-only PCI rule would
+ * otherwise match. */
+static void a_pci_rule_does_not_match_an_acpi_device(void) {
+    harness_reset();
+    pci_device_record_t* floppy = add_device_record(DEVMGR_RECORD_KIND_ACPI, "acpi:\\_SB_.FDC0");
+    floppy->bus = 0xFFu;
+    floppy->class_code = 0x01u;
+    floppy->subclass = 0x02u;
+    pci_match_rule_t* rule = &g_dm.pci_match_rules[g_dm.pci_match_rule_count++];
+    memset(rule, 0, sizeof(*rule));
+    rule->active = 1;
+    rule->bus = rule->slot = rule->function = rule->prog_if = MATCH_ANY_U8;
+    rule->vendor_id = rule->device_id = MATCH_ANY_U16;
+    rule->class_code = 0x01u;
+    rule->subclass = 0x02u;
+    (void)snprintf(rule->spawn_path, sizeof(rule->spawn_path), "system/drivers/pci_fdc.wap");
+    queue_block_fs_rule_spawns();
+    check(!g_dm.rule_spawn_pending, "the PCI rule is not armed for the ACPI device");
+}
+
 /* A device one ACPI rule spawned a driver for gets no second driver from
  * another rule that also selects it: the firmware's console UART matches both
  * a rule for its port and a rule for the console. */
@@ -1303,6 +1345,8 @@ int main(void) {
     an_oversized_bootstrap_rule_file_is_reported();
     a_driver_that_never_comes_up_does_not_starve_the_queue();
     an_acpi_device_gets_one_driver_however_many_rules_select_it();
+    a_spawn_armed_for_a_departed_device_is_disarmed();
+    a_pci_rule_does_not_match_an_acpi_device();
     publish_after_rules_reports_the_match();
     rescan_after_late_rules_reports_the_match();
     a_rule_matches_only_its_own_backend();

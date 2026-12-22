@@ -71,9 +71,10 @@ dm_record_t* dm_record_get(uint32_t generation);
  * *created = 0 and its generation unchanged. Otherwise a zeroed record with the
  * next generation is returned with *created = 1, kind and identity filled in.
  *
- * Returns NULL with *status = WASMOS_ERR_DEVMGR_BAD_RECORD_ID for an identity
- * that is empty or does not fit DEVMGR_IDENTITY_MAX with its NUL, or the
- * table's status when it cannot grow. *status is WASMOS_OK on success.
+ * Returns NULL with *status = WASMOS_ERR_DEVMGR_BAD_RECORD_ID (a packed code)
+ * for an identity that is empty or does not fit DEVMGR_IDENTITY_MAX with its
+ * NUL, or with a transport status (WASMOS_FULL, WASMOS_NOMEM) when the table
+ * cannot grow. *status is WASMOS_OK on success.
  *
  * TODO(#717): a republication from another publisher is accepted and makes it
  * the record's publisher. Doc 43 refuses it (WASMOS_ERR_DEVMGR_IDENTITY_TAKEN);
@@ -88,8 +89,9 @@ void dm_record_drop(dm_record_t* rec);
 /* The live record of a kind in `kind_mask` with the smallest generation above
  * `after` (0 to start), or NULL. Walking with each returned record's
  * generation visits the records in publication order. A walk that drops the
- * record it was given takes that record's generation first and continues from
- * it: a dropped record is zeroed, generation included. */
+ * record it was given takes that record's generation before the drop and
+ * continues from it: a dropped record's generation is cleared, and a record
+ * must not be read once dropped. */
 dm_record_t* dm_record_next(uint32_t kind_mask, uint32_t after);
 
 /* How many live records have a kind in `kind_mask`. */

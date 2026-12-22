@@ -227,6 +227,27 @@ jobs:
           ./configure "out/${{ matrix.config }}" --set WASMOS_SCHED_SMP_STRESS=y
           ninja -C "out/${{ matrix.config }}" run-qemu-sched-stress-test
 
+      # Ubuntu 24.04's AAVMF does not enforce edk2's DXE NX policy; Debian
+      # trixie's edk2 2025.02 does, and maps EfiLoaderData execute-never in the
+      # page tables live at the loader's jump to the kernel (#702). This boots
+      # the same kernel again on that firmware, fetched from snapshot.debian.org
+      # by content hash and checked against its sha256. One configuration
+      # suffices: the loader is the same in every one. The arm64 runner has no
+      # KVM, and under TCG this firmware boots (under HVF it hangs in its own
+      # GIC driver at ExitBootServices).
+      - name: Boot test on Debian trixie AAVMF 2025.02 (${{ matrix.config }})
+        if: matrix.config == 'aarch64_warp_smp'
+        run: |
+          deb="$RUNNER_TEMP/qemu-efi-aarch64_2025.02-8+deb13u1_all.deb"
+          curl -fsSL --retry 3 -o "$deb" \
+            https://snapshot.debian.org/file/6a7e1464c910a497263c8ec086d1f8be1d1628bd
+          echo "a00b2411a79c8aeafd95a7c868ac3cd1aab592f1af9fff965f02d81a625276ed  $deb" \
+            | sha256sum -c -
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/aavmf-trixie"
+          ./configure "out/${{ matrix.config }}" --set WASMOS_SCHED_SMP_STRESS=n \
+            --aavmf-code="$RUNNER_TEMP/aavmf-trixie/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"
+          ninja -C "out/${{ matrix.config }}" run-qemu-test
+
   # The battery list comes from tests/batteries.json so the matrix and the test
   # runner share one source. Adding a battery there adds a runner here; nothing
   # in this file enumerates them.

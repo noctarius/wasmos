@@ -173,7 +173,7 @@ cp "$source" "$stage/$name.rs"
 # flat; a plain `mod wasmos;` does not work that way.)
 cp "$rustdir/wasmos.rs" "$stage/"
 mkdir -p "$stage/wasmos"
-cp "$rustdir/coroutine.rs" "$stage/wasmos/"
+cp "$rustdir/coroutine.rs" "$rustdir/libcbor.rs" "$rustdir/libvg.rs" "$stage/wasmos/"
 # Extra .rs files are staged beside the app; extra .c files are compiled to objects
 # with the SDK's own clang and handed to the linker through -C link-arg, which is
 # the only way to get an object onto rustc's link line.

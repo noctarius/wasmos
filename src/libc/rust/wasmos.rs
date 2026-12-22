@@ -5,6 +5,12 @@ use core::fmt::{self, Write};
 /// Stackless coroutines, futures/promises, the IPC event loop and the typed
 /// asynchronous filesystem operations; see `coroutine.rs` for the contracts.
 pub mod coroutine;
+/// The CBOR reader and writer of libcbor.wlp, for a module that names
+/// libcbor.wlp in its manifest's [libraries] needed; see `libcbor.rs`.
+pub mod libcbor;
+/// SVG and TinyVG images of libvg.wlp, for a module that names libvg.wlp in
+/// its manifest's [libraries] needed; see `libvg.rs`.
+pub mod libvg;
 
 const FS_IPC_OPEN_REQ: i32 = 0x400;
 const FS_IPC_READ_REQ: i32 = 0x401;

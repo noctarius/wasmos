@@ -15,10 +15,10 @@ heap_pages = 16
 # Above this module's shadow stack and below its data: the libraries' data and
 # 64 KiB shadow stacks. The Go runtime grows the memory past what wasm-ld
 # sizes it to.
-library_region = 262144
+library_region = 393216
 
 [libraries]
-needed = ["libsys.wlp", "libc.wlp"]
+needed = ["libsys.wlp", "libc.wlp", "libcbor.wlp", "libvg.wlp"]
 
 [[capabilities]]
 name = "ipc.basic"

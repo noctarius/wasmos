@@ -1,0 +1,10 @@
+version = 1
+
+# libvg.wlp, nanosvg and the TinyVG decoder behind wasmos/libvg.h as a shared
+# library (docs/architecture/41-dynamic-libraries.md): staged in
+# /boot/system/lib, NEEDS libc.wlp.
+[package]
+name = "libvg"
+kind = "library"
+native = false
+aot = true

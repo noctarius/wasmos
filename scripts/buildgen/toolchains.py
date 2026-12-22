@@ -545,6 +545,8 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         "-include",
         cast_h,
         f"-I{srcdir / 'src/libui/include'}",
+        f"-I{srcdir / 'src/libcbor/include'}",
+        f"-I{srcdir / 'src/libvg/include'}",
         f"-I{libc_inc}",
         f"-I{srcdir / 'src/libsys/wasm/include'}",
         f"-I{srcdir / 'src/drivers/include'}",

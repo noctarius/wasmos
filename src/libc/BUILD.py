@@ -89,6 +89,9 @@ def build(b):
     )
     b.exports["sdk.archives"] += [libm_pic, crt1_pic, libc_wlp]
     b.exports["sdk.libc_wlp"] = libc_wlp
+    # A system library that computes math links the functions it calls from
+    # it, as libc.wlp does (libvg.wlp).
+    b.exports["sdk.libm_pic"] = libm_pic
     b.exports.setdefault("sdk.libraries", []).append(
         ("libc", libc_wlp, b.src("lib.metadata"))
     )

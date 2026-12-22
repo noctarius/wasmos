@@ -62,6 +62,8 @@ pub const WASMOS_ERR_DOMAIN_DL: u16 = 40;
 pub const WASMOS_ERR_DOMAIN_APP_START: u16 = 41;
 pub const WASMOS_ERR_DOMAIN_LIBSYS: u16 = 42;
 pub const WASMOS_ERR_DOMAIN_APP_ENTRY: u16 = 43;
+pub const WASMOS_ERR_DOMAIN_CBOR: u16 = 44;
+pub const WASMOS_ERR_DOMAIN_VG: u16 = 45;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -531,6 +533,20 @@ pub const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module expor
 pub const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
 pub const WASMOS_ERR_APP_ENTRY_TRAPPED: i32 = -0x002B0004; // the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap
 pub const WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS: i32 = -0x002B0005; // the call passes more than four arguments; an entry takes at most four i32 arguments
+pub const WASMOS_ERR_CBOR_MALFORMED: i32 = -0x002C0001; // the buffer is not well-formed CBOR: an item runs past the buffer, a head is invalid, a container does not close, or bytes follow the last item
+pub const WASMOS_ERR_CBOR_TYPE: i32 = -0x002C0002; // the current item is not of the type the call reads, or not an array or map where one is entered
+pub const WASMOS_ERR_CBOR_END: i32 = -0x002C0003; // no item is left at the reader's position: the end of the array or map it is in, or past the top-level item
+pub const WASMOS_ERR_CBOR_RANGE: i32 = -0x002C0004; // the integer does not fit the type it is read as
+pub const WASMOS_ERR_CBOR_NO_SPACE: i32 = -0x002C0005; // the caller's buffer is shorter than the string it is to receive
+pub const WASMOS_ERR_CBOR_NO_KEY: i32 = -0x002C0006; // the map has no entry under that text key
+pub const WASMOS_ERR_CBOR_NOT_IN_CONTAINER: i32 = -0x002C0007; // a leave or an end with no array or map open
+pub const WASMOS_ERR_CBOR_TOO_DEEP: i32 = -0x002C0008; // arrays and maps nest deeper than the library's limit, WASMOS_CBOR_MAX_DEPTH (8)
+pub const WASMOS_ERR_CBOR_UNSUPPORTED: i32 = -0x002C0009; // a floating-point value: libcbor is built without floating point
+pub const WASMOS_ERR_CBOR_UNKNOWN_LENGTH: i32 = -0x002C000A; // the array, map or string has an indefinite length, which the call cannot report
+pub const WASMOS_ERR_CBOR_COUNT: i32 = -0x002C000B; // a definite-length array or map was ended with another number of items than it was begun with
+pub const WASMOS_ERR_VG_SVG_INVALID: i32 = -0x002D0001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
+pub const WASMOS_ERR_VG_TVG_INVALID: i32 = -0x002D0002; // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
+pub const WASMOS_ERR_VG_SIZE: i32 = -0x002D0003; // a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -607,6 +623,8 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_APP_START => "app_start",
         WASMOS_ERR_DOMAIN_LIBSYS => "libsys",
         WASMOS_ERR_DOMAIN_APP_ENTRY => "app_entry",
+        WASMOS_ERR_DOMAIN_CBOR => "cbor",
+        WASMOS_ERR_DOMAIN_VG => "vg",
         _ => "unknown",
     }
 }
@@ -1080,6 +1098,20 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_APP_ENTRY_START_FUNCTION => "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module",
         WASMOS_ERR_APP_ENTRY_TRAPPED => "the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap",
         WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS => "the call passes more than four arguments; an entry takes at most four i32 arguments",
+        WASMOS_ERR_CBOR_MALFORMED => "the buffer is not well-formed CBOR: an item runs past the buffer, a head is invalid, a container does not close, or bytes follow the last item",
+        WASMOS_ERR_CBOR_TYPE => "the current item is not of the type the call reads, or not an array or map where one is entered",
+        WASMOS_ERR_CBOR_END => "no item is left at the reader's position: the end of the array or map it is in, or past the top-level item",
+        WASMOS_ERR_CBOR_RANGE => "the integer does not fit the type it is read as",
+        WASMOS_ERR_CBOR_NO_SPACE => "the caller's buffer is shorter than the string it is to receive",
+        WASMOS_ERR_CBOR_NO_KEY => "the map has no entry under that text key",
+        WASMOS_ERR_CBOR_NOT_IN_CONTAINER => "a leave or an end with no array or map open",
+        WASMOS_ERR_CBOR_TOO_DEEP => "arrays and maps nest deeper than the library's limit, WASMOS_CBOR_MAX_DEPTH (8)",
+        WASMOS_ERR_CBOR_UNSUPPORTED => "a floating-point value: libcbor is built without floating point",
+        WASMOS_ERR_CBOR_UNKNOWN_LENGTH => "the array, map or string has an indefinite length, which the call cannot report",
+        WASMOS_ERR_CBOR_COUNT => "a definite-length array or map was ended with another number of items than it was begun with",
+        WASMOS_ERR_VG_SVG_INVALID => "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size",
+        WASMOS_ERR_VG_TVG_INVALID => "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing",
+        WASMOS_ERR_VG_SIZE => "a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row",
         _ => "unknown error",
     }
 }

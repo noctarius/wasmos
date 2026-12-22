@@ -14,6 +14,10 @@
 // transfer-buffer mapping (xfer_buffer_map): the blocks it allocates after the
 // mapping, until one lies above it, never overlap it, and the mapped bytes stay
 // as written ("map ok"). Regression: #686.
+//
+// It takes CBOR and vector images from libcbor.wlp and libvg.wlp as well,
+// through the SDK's bindings: a map written with libcbor's writer reads back
+// by key, and an 8x4 SVG rectangle measures 8 x 4 and rasterizes opaque red.
 package main
 
 import "unsafe"
@@ -128,6 +132,79 @@ func number(v uintptr) string {
 	return string(digits[n:])
 }
 
+// The bytes handed to the libraries are package-level, as above.
+var (
+	cborText [8]byte
+	vgRGBA   [8 * 4 * 4]byte
+	keyN     = [1]byte{'n'}
+	keyS     = [1]byte{'s'}
+	valueHi  = [2]byte{'h', 'i'}
+	vgWidth  float32
+	vgHeight float32
+)
+
+// An 8 x 4 opaque red rectangle.
+const rectangleSVG = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4'>" +
+	"<rect width='8' height='4' fill='#ff0000'/></svg>"
+
+// cborRoundTrip writes {"n": 42, "s": "hi"} and reads both values back by
+// key, into its result and cborText. It returns the first failing call's code
+// and the text's length.
+func cborRoundTrip() (rc int32, n uint64, textLen uint32) {
+	var writer, reader, data unsafe.Pointer
+	var length uint32
+	rc = cborWriterNew(&writer)
+	steps := []func() int32{
+		func() int32 { return cborWriterBeginMap(writer, 2) },
+		func() int32 { return cborWriterPutText(writer, unsafe.Pointer(&keyN[0]), 1) },
+		func() int32 { return cborWriterPutUint(writer, 42) },
+		func() int32 { return cborWriterPutText(writer, unsafe.Pointer(&keyS[0]), 1) },
+		func() int32 { return cborWriterPutText(writer, unsafe.Pointer(&valueHi[0]), 2) },
+		func() int32 { return cborWriterEnd(writer) },
+		func() int32 { return cborWriterData(writer, &data, &length) },
+		func() int32 { return cborReaderNew(data, length, &reader) },
+		func() int32 { return cborReaderEnter(reader) },
+		func() int32 { return cborReaderFind(reader, unsafe.Pointer(&keyS[0]), 1) },
+		func() int32 {
+			return cborReaderGetText(reader, unsafe.Pointer(&cborText[0]), uint32(len(cborText)), &textLen)
+		},
+		func() int32 { return cborReaderFind(reader, unsafe.Pointer(&keyN[0]), 1) },
+		func() int32 { return cborReaderGetUint(reader, &n) },
+		func() int32 { return cborReaderLeave(reader) },
+	}
+	for _, step := range steps {
+		if rc != 0 {
+			break
+		}
+		rc = step()
+	}
+	cborReaderFree(reader)
+	cborWriterFree(writer)
+	return rc, n, textLen
+}
+
+// vgRectangle parses rectangleSVG into vgWidth and vgHeight and rasterizes it
+// at 8 x 4 into vgRGBA. It returns the first failing call's code.
+func vgRectangle() int32 {
+	var image unsafe.Pointer
+	rc := vgParseSvg(unsafe.Pointer(unsafe.StringData(rectangleSVG)), uint32(len(rectangleSVG)), &image)
+	if rc == 0 {
+		rc = vgSize(image, &vgWidth, &vgHeight)
+	}
+	if rc == 0 {
+		rc = vgRasterize(image, 8, 4, unsafe.Pointer(&vgRGBA[0]), 8*4)
+	}
+	vgFree(image)
+	return rc
+}
+
+func signed(v int32) string {
+	if v < 0 {
+		return "-" + number(uintptr(-int64(v)))
+	}
+	return number(uintptr(v))
+}
+
 func Main(args []string) int32 {
 	runtime.Init()
 	done := task.StartTask(&runtime, 1)
@@ -155,5 +232,12 @@ func Main(args []string) int32 {
 		mapping = "ok"
 	}
 	_ = std.Puts("dylink_go: " + number(uintptr(steps)) + " " + number(value) + " heap " + heap + " map " + mapping + "\n")
+	cborRC, n, textLen := cborRoundTrip()
+	vgRC := vgRectangle()
+	px := (8 + 2) * 4
+	_ = std.Puts("dylink_go: cbor " + signed(cborRC) + " " + number(uintptr(n)) + " " +
+		string(cborText[:textLen]) + " vg " + signed(vgRC) + " " + number(uintptr(vgWidth)) + " " +
+		number(uintptr(vgHeight)) + " " + number(uintptr(vgRGBA[px])) + " " +
+		number(uintptr(vgRGBA[px+3])) + "\n")
 	return 0
 }

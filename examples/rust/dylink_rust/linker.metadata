@@ -14,12 +14,12 @@ heap_pages = 16
 [link]
 # Above this module's shadow stack and below its data: the libraries' data and
 # 64 KiB shadow stacks.
-library_region = 262144
+library_region = 393216
 initial_memory = 1048576
 max_memory = 1048576
 
 [libraries]
-needed = ["libsys.wlp", "libc.wlp"]
+needed = ["libsys.wlp", "libc.wlp", "libcbor.wlp", "libvg.wlp"]
 
 [[capabilities]]
 name = "ipc.basic"

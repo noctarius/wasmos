@@ -93,6 +93,12 @@ GO_LINE = b"dylink_go: 3 42 heap ok map ok"
 # 3 reaches only because a link set's linear-memory windows are published after
 # the start functions (Regression: #686).
 AS_LINE = b"dylink_as: 3 42 heap ok map ok"
+# Every language's fixed-layout main module also takes CBOR from libcbor.wlp
+# and vector images from libvg.wlp through the SDK's bindings: a map written
+# with libcbor's writer reads back by key (42, "hi"), and an 8x4 SVG rectangle
+# measures 8 x 4 and rasterizes opaque red (R 255, A 255); each 0 is a call's
+# status.
+LIBRARIES_TAIL = b": cbor 0 42 hi vg 0 8 4 255 255"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
 UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
@@ -238,11 +244,11 @@ class DylinkLanguagesTest(_DylinkSession):
         # member must log one more AOT line than before this run.
         before = self.session.syslog_tail(1 << 20)
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
-        self._cmd_expect(command, [line])
+        self._cmd_expect(command, [line, command.encode() + LIBRARIES_TAIL])
         if not build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"):
             return
         log = self.session.syslog_tail(1 << 20)
-        for member in (package, "libsys.wlp", "libc.wlp"):
+        for member in (package, "libsys.wlp", "libc.wlp", "libcbor.wlp", "libvg.wlp"):
             marker = AOT_MEMBER.format(member)
             self.assertGreater(
                 log.count(marker),

@@ -43,7 +43,10 @@ typedef void (*efi_elf_segment_sync_fn)(const void* addr, UINTN len);
  * p_memsz) or an executable segment in an EfiLoaderData run,
  * EFI_INVALID_PARAMETER for more than EFI_ELF_LOAD_MAX_RUNS runs, or the
  * status of a failed AllocatePages. Runs allocated before a failure stay
- * allocated. */
+ * allocated.
+ *
+ * TODO(#732): free the runs this call allocated when it fails; they stay held
+ * as loader memory until the firmware resets. */
 static inline EFI_STATUS efi_load_elf_segments(EFI_BOOT_SERVICES* bs, const void* image, UINTN size,
                                                efi_elf_segment_sync_fn sync) {
     const Elf64_Ehdr* ehdr = (const Elf64_Ehdr*)image;
@@ -77,6 +80,9 @@ static inline EFI_STATUS efi_load_elf_segments(EFI_BOOT_SERVICES* bs, const void
                 break;
             }
         }
+        /* TODO(#732): a segment that starts inside run `run` but extends past
+         * its end is copied without its tail pages allocated, so the copy
+         * writes into memory the firmware still considers free. */
         if (run < run_count) {
             if (memory_type == EFI_LOADER_CODE && run_type[run] != EFI_LOADER_CODE) {
                 return EFI_LOAD_ERROR;

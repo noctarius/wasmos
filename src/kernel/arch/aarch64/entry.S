@@ -21,8 +21,9 @@
  *   6. turns the MMU and caches on and jumps to _start_high at its linked
  *      higher-half address.
  * _start_high installs the exception vectors, switches to the kernel stack,
- * zeroes .bss and calls kmain(boot_info). The identity map stays installed as
- * the boot-time physical alias, as on x86_64.
+ * zeroes .bss, points TPIDR_EL1 (cpu_local()) at g_cpus[0] and calls
+ * kmain(boot_info). The identity map stays installed as the boot-time physical
+ * alias, as on x86_64.
  *
  * _start_secondary is where PSCI CPU_ON starts a secondary CPU (WASMOS_SMP):
  * MMU off, at its physical address, x0 = the physical address of the
@@ -257,6 +258,13 @@ _start_high:
     str xzr, [x0], #8
     b 4b
 5:
+    /* TPIDR_EL1 resets to an architecturally UNKNOWN value (Arm ARM, register
+     * description of TPIDR_EL1; KVM loads a poison pattern), and kmain takes
+     * spinlocks, which go through cpu_local(), before cpu_init: it names the
+     * boot CPU's slot of g_cpus (zeroed with .bss above) from the first C
+     * instruction on. */
+    ldr x0, =g_cpus
+    msr tpidr_el1, x0
     ldr x0, =aarch64_boot_el
     str w20, [x0]
     mov x0, x19

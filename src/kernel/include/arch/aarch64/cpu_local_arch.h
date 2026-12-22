@@ -15,8 +15,9 @@ typedef struct {
                           * 0 until gic_cpu_init has found it */
 } arch_cpu_t;
 
-/* The calling CPU's cpu_local_t, read from TPIDR_EL1. Valid once cpu_init()
- * has written TPIDR_EL1; EL0 cannot read or write it. */
+/* The calling CPU's cpu_local_t, read from TPIDR_EL1. The boot CPU's is valid
+ * from kmain's first instruction (entry.S _start_high writes it), a
+ * secondary's from smp_ap_c_entry on; EL0 cannot read or write it. */
 static inline struct cpu_local* arch_cpu_local_self(void) {
     struct cpu_local* p;
     __asm__ volatile("mrs %0, tpidr_el1" : "=r"(p));

@@ -817,6 +817,24 @@ typedef struct {
 _Static_assert(sizeof(wasmos_fs_readdir_desc_t) == 24u,
                "wasmos_fs_readdir_desc_t is part of the FS_IPC_READDIR_REQ ABI");
 
+/* FS_IPC_OPEN_REQ as fs-manager forwards it to a backend
+ * (docs/architecture/18-filesystem-stack.md, "Transfer-Buffer Borrow
+ * Semantics"): the mount-relative path at offset 0 of fs-manager's buffer
+ * (arg0 bytes), a NUL, and this record at the first multiple of 4 after the
+ * NUL. `opener_context` is the context of the client the open is for -- the
+ * process that opened the file, not fs-manager. A backend that needs nothing
+ * but the path ignores the record. */
+#define FS_OPEN_DESC_VERSION 1u
+typedef struct {
+    uint32_t version; /* FS_OPEN_DESC_VERSION */
+    uint32_t opener_context;
+} wasmos_fs_open_desc_t;
+_Static_assert(sizeof(wasmos_fs_open_desc_t) == 8u,
+               "wasmos_fs_open_desc_t is part of the FS_IPC_OPEN_REQ ABI");
+
+/* Where an OPEN's wasmos_fs_open_desc_t starts after a `path_len`-byte path. */
+#define FS_OPEN_DESC_OFFSET(path_len) ((((uint32_t)(path_len)) + 1u + 3u) & ~3u)
+
 /* SYSFS_REGISTER_REQ descriptor (abi/opcodes.yaml; docs/architecture/40-sysfs.md,
  * "Registration"), in a transfer buffer the OWNER owns and lends READ to sysfs:
  * this header, then `count` entries. Each entry is a wasmos_sysfs_entry_t
@@ -874,6 +892,31 @@ typedef struct {
 } wasmos_sysfs_request_t;
 _Static_assert(sizeof(wasmos_sysfs_request_t) == 32u,
                "wasmos_sysfs_request_t is part of the SYSFS_RENDER_REQ ABI");
+
+/* SYSFS_STREAM_OPEN_REQ, _READ_REQ, _WRITE_REQ and _CLOSE_REQ request record,
+ * at the start of a buffer SYSFS owns and lends READ to the owner of a STREAM
+ * node (docs/architecture/40-sysfs.md, "Owner Streams"). `stream` is sysfs's
+ * id for the open descriptor, unique among its open descriptors while that one
+ * is open; every request of one descriptor carries the same id. OPEN reads
+ * `opener_context` (the context that opened the file, as fs-manager names it)
+ * and `flags` (its O_* open flags). READ and WRITE read `data_buffer`, the
+ * reader's buffer, `data_borrow`, sysfs's reborrow of it to the owner for this
+ * one request (WRITE for a READ, READ for a WRITE), and `len`, the most bytes
+ * to move; the bytes are at offset 0 of the reader's buffer. */
+#define WASMOS_SYSFS_STREAM_REQUEST_VERSION 1u
+typedef struct {
+    uint32_t version; /* WASMOS_SYSFS_STREAM_REQUEST_VERSION */
+    uint32_t stream;
+    uint64_t token;
+    uint32_t opener_context;
+    uint32_t flags;
+    int32_t data_buffer;
+    int32_t data_borrow;
+    uint32_t len;
+    uint32_t reserved; /* 0 */
+} wasmos_sysfs_stream_request_t;
+_Static_assert(sizeof(wasmos_sysfs_stream_request_t) == 40u,
+               "wasmos_sysfs_stream_request_t is part of the SYSFS_STREAM_*_REQ ABI");
 
 /* One open file in an FSMGR_IPC_LIST_OPEN_REQ listing: the client context that
  * holds it, the fd that client knows it by, and the length of the absolute path

@@ -15,7 +15,16 @@
  *
  * Prints one "dev-probe: <check> ok" line per check, then "dev-probe: ok" and
  * exits 0; the first failing check prints "dev-probe: <check> FAILED" and the
- * program exits 1. */
+ * program exits 1.
+ *
+ * Two more modes drive the test owner's echo stream, /sys/test/echo
+ * (examples/c/sysfs_probe), whose READ waits until something is written:
+ *
+ *   dev_probe echo-read     open echo, read once, print "dev-probe: echo-read
+ *                           got <bytes>" or "dev-probe: echo-read failed"
+ *   dev_probe echo-write T  stat echo (a character device, writable), open it
+ *                           write-only, write T, print "dev-probe: echo-write
+ *                           ok" */
 #include "fcntl.h"
 #include "stdio.h"
 #include "string.h"
@@ -57,6 +66,44 @@ static int all_zero(const unsigned char* p, size_t n) {
     return 1;
 }
 
+#define ECHO_PATH "/sys/test/echo"
+
+static int echo_read(void) {
+    static char got[64];
+    int fd = open(ECHO_PATH, O_RDONLY);
+    if (fd < 0) {
+        return failed("echo-read open");
+    }
+    ssize_t n = read(fd, got, sizeof(got) - 1u);
+    close(fd);
+    if (n <= 0) {
+        puts("dev-probe: echo-read failed");
+        return 1;
+    }
+    got[n] = '\0';
+    printf("dev-probe: echo-read got %s\n", got);
+    return 0;
+}
+
+static int echo_write(const char* text) {
+    struct stat st;
+    size_t len = strlen(text);
+    if (stat(ECHO_PATH, &st) != 0 || (st.st_mode & S_IFMT) != S_IFCHR || (st.st_mode & 0222) == 0) {
+        return failed("echo-write stat");
+    }
+    int fd = open(ECHO_PATH, O_WRONLY);
+    if (fd < 0) {
+        return failed("echo-write open");
+    }
+    ssize_t n = write(fd, text, len);
+    close(fd);
+    if (n != (ssize_t)len) {
+        return failed("echo-write write");
+    }
+    passed("echo-write");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     static unsigned char buf[64];
     static unsigned char first[ENTROPY_BYTES];
@@ -64,8 +111,12 @@ int main(int argc, char** argv) {
     struct stat st;
     int fd;
 
-    (void)argc;
-    (void)argv;
+    if (argc >= 2 && strcmp(argv[1], "echo-read") == 0) {
+        return echo_read();
+    }
+    if (argc >= 3 && strcmp(argv[1], "echo-write") == 0) {
+        return echo_write(argv[2]);
+    }
 
     if (stat("/dev/null", &st) != 0 || (st.st_mode & S_IFMT) != S_IFCHR || st.st_size != 0) {
         return failed("null stat");

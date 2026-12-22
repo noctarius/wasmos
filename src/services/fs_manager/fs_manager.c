@@ -646,6 +646,11 @@ static int32_t pending_send_path(fsmgr_pending_t* entry) {
     if (tail_len + (second ? second_len + 1 : 0) > size) {
         return WASMOS_ERR_FS_PATH_TOO_LONG;
     }
+    const int32_t opening = entry->req_type == FS_IPC_OPEN_REQ;
+    if (opening &&
+        (int32_t)(FS_OPEN_DESC_OFFSET(tail_len) + sizeof(wasmos_fs_open_desc_t)) > size) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
 
     if (entry->borrow >= 0) {
         (void)wasmos_xfer_buffer_unborrow(entry->borrow);
@@ -666,6 +671,23 @@ static int32_t pending_send_path(fsmgr_pending_t* entry) {
         if (wasmos_xfer_buffer_write(entry->buffer, &nul, 1, tail_len) != 0 ||
             wasmos_xfer_buffer_write(
                 entry->buffer, (const uint8_t*)second, second_len, tail_len + 1) != 0) {
+            return WASMOS_ERR_FS_BUFFER;
+        }
+    }
+    if (opening) {
+        /* The opener travels to the backend after the path, so a backend that
+         * serves its files per process -- a sysfs stream such as tty -- knows
+         * whom the open is for; every request reaches it from fs-manager. A
+         * record fs-manager made for itself names no opener (0). */
+        static const uint8_t pad[4] = {0, 0, 0, 0};
+        const int32_t at = (int32_t)FS_OPEN_DESC_OFFSET(tail_len);
+        const wasmos_fs_open_desc_t desc = {
+            .version = FS_OPEN_DESC_VERSION,
+            .opener_context = entry->context > 0 ? (uint32_t)entry->context : 0u,
+        };
+        if (wasmos_xfer_buffer_write(entry->buffer, pad, at - tail_len, tail_len) != 0 ||
+            wasmos_xfer_buffer_write(
+                entry->buffer, (const uint8_t*)&desc, (int32_t)sizeof(desc), at) != 0) {
             return WASMOS_ERR_FS_BUFFER;
         }
     }

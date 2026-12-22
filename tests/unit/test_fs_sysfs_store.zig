@@ -247,8 +247,7 @@ test "malformed entries are refused" {
         .{ .parent = 0, .token = 1, .kind = DIR, .flags = 0, .name = "test/..", .target = "", .why = .bad_request },
         .{ .parent = 0, .token = 1, .kind = LEAF, .flags = 0, .name = "test", .target = "/x", .why = .bad_request },
         .{ .parent = 0, .token = 1, .kind = LINK, .flags = 0, .name = "test", .target = "", .why = .bad_request },
-        // The first version takes no stream and no writable node from an owner.
-        .{ .parent = 0, .token = 1, .kind = STREAM, .flags = 0, .name = "test", .target = "", .why = .unsupported },
+        // The first version takes no writable node from an owner.
         .{ .parent = 0, .token = 1, .kind = LEAF, .flags = 1, .name = "test", .target = "", .why = .unsupported },
     };
     for (cases) |case| {
@@ -408,6 +407,40 @@ test "an owner attaches below the built-in directories, cannot claim them, and i
     try expectBuiltin(&s, "devices", .dir, .none);
     try expectBuiltin(&s, "devices/char/urandom", .stream, .dev_urandom);
     try std.testing.expect(s.walk("devices/pci", true) == .missing);
+}
+
+test "an owner registers a stream, as vt registers devices/char/tty" {
+    var s = try newStore();
+    defer s.deinit();
+    try s.addBuiltins();
+    var c = TestChecker{ .allow = "devices/char/tty" };
+    var d = Desc{};
+    _ = d.add(0, 7, STREAM, "devices/char/tty", "");
+    try expectApplied(register(&s, OWNER_A, EP_A, &d, &c), 1);
+    switch (s.walk("devices/char/tty", true)) {
+        .node => |n| {
+            try std.testing.expectEqual(store.Kind.stream, n.kind);
+            try std.testing.expectEqual(store.Builtin.none, n.builtin);
+            try std.testing.expectEqual(EP_A, n.endpoint);
+            try std.testing.expectEqual(@as(u64, 7), n.token);
+        },
+        else => return error.TestExpectedEqual,
+    }
+}
+
+test "an owner's end orphans the descriptors open on its streams and no others" {
+    var s = try newStore();
+    defer s.deinit();
+    const a = try s.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = .none, .owner = OWNER_A, .endpoint = EP_A, .token = 7, .stream = 1 });
+    const b = try s.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = .none, .owner = OWNER_B, .endpoint = EP_B, .token = 7, .stream = 2 });
+    const z = try s.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = .dev_zero });
+    try std.testing.expectEqual(@as(usize, 1), s.orphanStreams(OWNER_A));
+    try std.testing.expect(s.getFd(a).?.orphaned);
+    try std.testing.expect(!s.getFd(b).?.orphaned);
+    try std.testing.expect(!s.getFd(z).?.orphaned);
+    // Already orphaned descriptors are not counted again.
+    try std.testing.expectEqual(@as(usize, 0), s.orphanStreams(OWNER_A));
+    try std.testing.expectEqual(@as(u32, 0), s.snapshots);
 }
 
 test "a writable descriptor is recorded as one" {

@@ -445,7 +445,13 @@ client's buffer, joins and normalizes it, and sends the backend the
 mount-relative result in a buffer `fs_manager` owns and lends READ|WRITE at the
 full transfer-buffer size. It is the client of that exchange, so it owns that
 buffer (doc 12); a backend that meets a symbolic link writes the target into it
-(see "Symbolic Links"). The client's buffer is never rewritten in place. The kernel PM reads the packages it spawns as such a client
+(see "Symbolic Links"). An OPEN's buffer also names the client the open is
+for: after the path and its NUL, at the next multiple of 4, a
+`wasmos_fs_open_desc_t` (`wasmos_driver_abi.h`) carries the client's context,
+0 for an open `fs_manager` makes for itself. A backend that serves every
+process alike reads only the path; sysfs passes the context to the owner of a
+stream ([sysfs](40-sysfs.md), "Owner Streams"). The client's buffer is never
+rewritten in place. The kernel PM reads the packages it spawns as such a client
 too -- STAT, OPEN, then READs of at most one transfer buffer each -- granting
 fs-manager through the kernel core API
 ([Process Model and IPC](09-process-and-ipc.md), "Deferred Path Reads").

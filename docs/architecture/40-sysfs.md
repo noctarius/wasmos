@@ -5,8 +5,10 @@
 > `version`, `/dev` and the built-in device nodes `null`, `zero` and `urandom`,
 > the libsys owner helper, device-manager's `devices/`, fs-manager's `mounts/`,
 > the supervisor's `units/` and the process manager's `services/`, `class/`
-> and `proc/` (Implementation Order, steps 1-5) are implemented; steps 6-7 are
-> proposed. The work is tracked by #639.
+> and `proc/` (Implementation Order, steps 1-5) are implemented, as are owner
+> streams and the opener fs-manager names (step 6, first half). `tty`,
+> writable leaves and hotplug (the rest of step 6, and step 7) are proposed.
+> The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
 class discovery), [Capability and Policy](10-capability-and-policy.md),
@@ -357,7 +359,7 @@ appears on either side.
 
 ### Lifetimes
 
-- **An owner ends.** Its endpoint's `WASMOS_IPC_HANGUP` (or its class REMOVE)
+- **An owner ends.** The `WASMOS_IPC_HANGUP` its context's end raises
   makes sysfs remove every node it registered and fail every render pending on
   it. A crashed owner leaves nothing behind, and a restarted one registers
   afresh.
@@ -379,29 +381,95 @@ appears on either side.
 
 ### Writes
 
-The first version serves no write to a registered node: WRITE, MKDIR, UNLINK,
-RMDIR, RENAME and SYMLINK are refused with `WASMOS_ERR_FS_READ_ONLY`, and the
-`flags` field of a registration entry must be 0. The built-in `null` is the one
-node that admits an OPEN for writing and accepts writes, and it discards them;
-a writing OPEN of any other node is refused before its owner is asked.
+WRITE, MKDIR, UNLINK, RMDIR, RENAME and SYMLINK of a registered `DIR`,
+`LEAF`, `LINK` or `LISTED_DIR` are refused with `WASMOS_ERR_FS_READ_ONLY`, and
+the `flags` field of a registration entry must be 0. What takes writes is a
+stream: the built-in `null`, which accepts and discards them, and a `STREAM`
+an owner registers, whose owner serves every READ and WRITE (Owner Streams). A
+writing OPEN of any other node is refused before its owner is asked.
 
-Writes are reserved in the protocol as follows, so that adding them changes no
-existing message:
+Writable leaves are reserved in the protocol, so that adding them changes no
+existing message: a registration entry marked `WRITABLE` will admit WRITE on
+that node, forwarded as `SYSFS_WRITE_REQ` (token, bytes) and answered when the
+owner has applied or refused the value whole. Control actions remain the
+owner's own opcodes; a writable leaf is a setting, not a command channel. None
+is served until a first setting needs one.
 
-- A registration entry marked `WRITABLE` admits WRITE on that node; any other
-  node stays read-only.
-- A write to a `LEAF` is one value, applied whole: sysfs forwards it as
-  `SYSFS_WRITE_REQ` (token, bytes) and answers the reader's WRITE when the
-  owner has applied or refused it. Control actions remain the owner's own
-  opcodes; a writable leaf is a setting, not a command channel.
-- A READ or WRITE on an owner's `STREAM` is forwarded to the owner per request,
-  with the reader's buffer reborrowed along the chain fs-manager already uses
-  for backends ([DMA and Transfers](12-dma-transfers.md)): fs-manager →
-  sysfs → owner, each hop unborrowing its own reborrow when the request ends.
-- `tty` is the first owner stream. It writes to and reads from the opening
-  process's own terminal, so the owner needs the context that opened it, which
-  no FS request carries to a backend today. The OPEN request gains that field
-  together with this write path.
+#### Owner Streams
+
+An owner registers a node of kind `STREAM`; sysfs then forwards each OPEN,
+READ, WRITE and CLOSE of it to the owner, which serves the bytes itself.
+`tty` is the first: vt serves it, reading and writing the terminal of the
+process that opened it.
+
+- **The opener.** fs-manager names the context that opened a file in every
+  OPEN it forwards to a backend ([Filesystem Stack](18-filesystem-stack.md),
+  "Transfer-Buffer Borrow Semantics"), and sysfs passes it to the owner. Any
+  process that finds sysfs's FS endpoint can send it an OPEN, so sysfs
+  believes the record only from the context that holds the service name
+  `fs.vfs`, resolved as Entitlement resolves names; from any other sender, or
+  before the name is resolved, the opener is 0. An owner that serves a
+  process by its context, as `tty` does, refuses an opener of 0. The open
+  flags an owner is told are the O_* flags alone, without fs-manager's
+  `FS_PATH_NOFOLLOW`.
+- **The request.** Every stream request is a `wasmos_sysfs_stream_request_t`
+  (`wasmos_driver_abi.h`) at offset 0 of a buffer sysfs owns and lends the
+  owner READ (`arg0 = buffer_id`, `arg1 = 0`, `arg2 = size`), as a render's is:
+  sysfs is the client of the exchange. It names the node's token, sysfs's id
+  for the open descriptor (`stream`, unique among sysfs's open descriptors
+  while it is open), and for an OPEN the opener's context and open flags.
+- **OPEN** (`SYSFS_STREAM_OPEN_REQ`). The owner accepts with `SYSFS_IPC_RESP`
+  or refuses with a packed code, which fails the OPEN. Until it answers, the
+  descriptor does not exist. The owner deadline applies.
+- **READ** (`SYSFS_STREAM_READ_REQ`) and **WRITE** (`SYSFS_STREAM_WRITE_REQ`).
+  The data never passes through sysfs: sysfs reborrows the grant fs-manager
+  forwarded with the request to the owner for the length of that one request
+  ([DMA and Transfers](12-dma-transfers.md), as a filesystem backend extends
+  the chain to a block server), and names the reader's buffer, the reborrow and
+  the byte count in the request. The owner writes at most that many bytes at
+  offset 0 of the reader's buffer, or reads them from it, and answers with the
+  count in `arg1`. sysfs unborrows its reborrow when the request ends, which
+  revokes the owner's access with it. A READ answered with 0 bytes reads as
+  end of file.
+- **A READ may wait.** A stream READ has no deadline: the owner answers it when
+  it has at least one byte, which for `tty` is when a key is typed. It ends
+  early only when the descriptor is closed or the owner goes away. One READ per
+  descriptor is in flight at a time, since fs-manager forwards a client's
+  requests in order and a client waits for each. A WRITE keeps the owner
+  deadline. While a READ waits, the request occupies one of fs-manager's
+  request records ([Filesystem Stack](18-filesystem-stack.md), "Deferred
+  Replies").
+- **CLOSE** (`SYSFS_STREAM_CLOSE_REQ`). sysfs ends the descriptor at once and
+  answers fs-manager without waiting; the owner's answer is not awaited. A READ
+  still waiting on the descriptor -- its opener has ended and fs-manager is
+  closing what it left open -- fails with `WASMOS_ERR_FS_BAD_FD`, its reborrow
+  is unborrowed, and the owner drops it: an answer for a stream that is closed
+  is discarded.
+- **The node goes.** An unregister removes the name, so a new OPEN fails as
+  not found; a descriptor already open keeps forwarding to the owner, which
+  answers a token it no longer serves with `WASMOS_ERR_SYSFS_NODE_GONE`.
+- **An OPEN ends unanswered.** An OPEN that fails at the owner deadline, or
+  whose answer would reach a fs-manager that has ended, is closed at the owner
+  with `SYSFS_STREAM_CLOSE_REQ`, so an owner that accepts it late does not hold
+  a descriptor nobody uses.
+- **The owner ends.** Its context's hangup fails every request waiting on
+  the owner, and every descriptor open on one of its streams fails its next
+  READ or WRITE with `WASMOS_ERR_SYSFS_NODE_GONE` until it is closed.
+
+#### `tty`
+
+vt registers `devices/char/tty`, so `/dev/tty` reaches it through the `/dev`
+link. An OPEN is accepted when the opener has a controlling slot
+(`process_t.ctty`, [Virtual Terminal](19-virtual-terminal.md)), which vt asks
+the kernel for (`console_ctty_of`), and refused otherwise; the descriptor is
+bound to that slot for its life.
+
+- A WRITE puts the bytes on the slot as the opener's console output would go.
+- A READ takes input typed on the slot after the OPEN. Input is duplicated:
+  every byte the slot's line discipline commits goes to the slot's own queue,
+  which the shell reads, AND to each open `tty` descriptor bound to that slot,
+  each with its own queue. No reader takes a byte from another. A READ waits
+  while its queue is empty.
 
 ---
 
@@ -425,9 +493,11 @@ dangles until the rule has run.
   `fsmgr_backend_fs_name` and in fs-manager's filesystem-type table.
 - A `sysfs` subsystem in `abi/opcodes.yaml`: `SYSFS_REGISTER_REQ`,
   `SYSFS_UNREGISTER_REQ`, `SYSFS_RENDER_REQ`, `SYSFS_LIST_REQ`,
-  `SYSFS_LOOKUP_REQ`, `SYSFS_IPC_RESP`, `SYSFS_IPC_ERROR`, and
-  `SYSFS_WRITE_REQ` reserved. The registration descriptor and the request
-  record are hand-written in `wasmos_driver_abi.h`, as the block descriptors
+  `SYSFS_LOOKUP_REQ`, `SYSFS_STREAM_OPEN_REQ`, `SYSFS_STREAM_READ_REQ`,
+  `SYSFS_STREAM_WRITE_REQ`, `SYSFS_STREAM_CLOSE_REQ`, `SYSFS_IPC_RESP`,
+  `SYSFS_IPC_ERROR`, and `SYSFS_WRITE_REQ` reserved. The registration
+  descriptor, the request record, the stream request record and fs-manager's
+  OPEN opener record are hand-written in `wasmos_driver_abi.h`, as the block descriptors
   are; the node kinds and entry flags are generated constants.
 - Packed codes in the `sysfs` domain of `abi/errors.yaml`: node gone, name
   taken, parent unknown, not entitled, owner timeout, bad request.

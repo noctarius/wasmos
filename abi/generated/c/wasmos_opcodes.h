@@ -2118,6 +2118,37 @@ enum {
      * SYSFS_ENTRY_WRITABLE. The first version sends none.
      */
     SYSFS_WRITE_REQ = 0x1905,
+    /* sysfs to the OWNER of a STREAM node: a descriptor is being opened on
+     * it. arg0 = buffer_id, arg1 = 0, arg2 = size of a buffer sysfs owns and
+     * has lent READ to the owner's endpoint, holding a
+     * wasmos_sysfs_stream_request_t (wasmos_driver_abi.h) that names the
+     * token, sysfs's stream id, the opener's context and the open flags.
+     * SYSFS_IPC_RESP accepts; SYSFS_IPC_ERROR with a packed code refuses,
+     * and the OPEN fails with it. The owner deadline applies
+     * (docs/architecture/40-sysfs.md, "Owner Streams").
+     */
+    SYSFS_STREAM_OPEN_REQ = 0x1906,
+    /* sysfs to the OWNER: read from an open stream. The buffer and request
+     * as for SYSFS_STREAM_OPEN_REQ; the request names the reader's buffer,
+     * sysfs's WRITE reborrow of it to the owner, and the most bytes to
+     * write at its offset 0. SYSFS_IPC_RESP with arg1 = bytes written (0
+     * reads as end of file), or SYSFS_IPC_ERROR. No deadline: the owner
+     * answers when it has a byte. An answer for a stream since closed is
+     * discarded.
+     */
+    SYSFS_STREAM_READ_REQ = 0x1907,
+    /* sysfs to the OWNER: write to an open stream. As for
+     * SYSFS_STREAM_READ_REQ, with a READ reborrow and the bytes at offset 0
+     * of the reader's buffer. SYSFS_IPC_RESP with arg1 = bytes taken, or
+     * SYSFS_IPC_ERROR. The owner deadline applies.
+     */
+    SYSFS_STREAM_WRITE_REQ = 0x1908,
+    /* sysfs to the OWNER: the descriptor `stream` is closed. The buffer and
+     * request as for SYSFS_STREAM_OPEN_REQ. sysfs has already ended the
+     * descriptor and does not wait for the answer; a READ the owner still
+     * holds for it is dropped.
+     */
+    SYSFS_STREAM_CLOSE_REQ = 0x1909,
     /* arg0 = 0; REGISTER: arg1 = entries applied; RENDER, LOOKUP: arg1 = bytes; LIST: arg1 = bytes, arg2 = entries, arg3 = next cursor. */
     SYSFS_IPC_RESP = 0x1980,
     /* arg0 = packed code (WASMOS_ERR_SYSFS_* or WASMOS_ERR_FS_*); REGISTER: arg1 = the index of the entry refused. */
@@ -2642,6 +2673,10 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1903: return "SYSFS_LIST_REQ";
         case 0x1904: return "SYSFS_LOOKUP_REQ";
         case 0x1905: return "SYSFS_WRITE_REQ";
+        case 0x1906: return "SYSFS_STREAM_OPEN_REQ";
+        case 0x1907: return "SYSFS_STREAM_READ_REQ";
+        case 0x1908: return "SYSFS_STREAM_WRITE_REQ";
+        case 0x1909: return "SYSFS_STREAM_CLOSE_REQ";
         case 0x1980: return "SYSFS_IPC_RESP";
         case 0x19FF: return "SYSFS_IPC_ERROR";
         default: return "UNKNOWN";

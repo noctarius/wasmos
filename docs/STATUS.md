@@ -2104,7 +2104,8 @@ linked feature documents for rationale and rollout plans.
   (filesystem battery; a WFS link into the `/wfs/nested` tmpfs, unmount, fsck,
   remount), `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store
   cases, `test_wfs_namespace` and `test_wfs_populate` link cases.
-- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-5.
+- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-5,
+  and owner streams from step 6.
   `fs-sysfs` (`src/drivers/fs/sysfs/`, Zig, async) is mounted at `/sys` by a
   device-manager rule (`fs_sysfs@/sys`, `FS_TYPE_SYSFS`, `mount` lists it as
   `fs-sysfs`) and serves the names owners register; values are rendered by the
@@ -2178,9 +2179,18 @@ linked feature documents for rationale and rollout plans.
   test_8's kill, and a tmpfs mount and its unit appearing on mount and going on
   umount; `services/`, `class/` and `proc/` after that restart, a class
   instance's link read through, fs-manager's process values, and a killed
-  service dropping out of `services/` while its name stays in the table),
-  `tests/unit/test_fs_sysfs_store.zig`
-  (27 cases).
+  service dropping out of `services/` while its name stays in the table; the
+  probe's `test/echo` stream told its opener, a READ waiting until a write, a
+  killed reader's close reaching the owner, and the owner's death failing a
+  waiting READ), `tests/unit/test_fs_sysfs_store.zig` (29 cases).
+  Owner streams: an owner registers a `STREAM`, and sysfs forwards OPEN, READ,
+  WRITE and CLOSE to it as `SYSFS_STREAM_*_REQ` with a
+  `wasmos_sysfs_stream_request_t` in a buffer sysfs lends READ; READ and WRITE
+  reborrow fs-manager's grant on the reader's buffer to the owner for the one
+  request, and a READ has no deadline. fs-manager puts a
+  `wasmos_fs_open_desc_t` (the client's context) after the path of every OPEN
+  it forwards; sysfs believes it only from the `fs.vfs` holder (any sender
+  reaches a backend's FS endpoint: #690). `tty` is not served yet.
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such
   path prefixing it on a whole-segment boundary, so `/` is the owner of last

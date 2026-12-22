@@ -105,6 +105,8 @@ const HRNG_LOOKUP_ENTRIES: usize = 4;
 const BACKEND_CLASS = "fs.backend";
 const SYSFS_CLASS = "sysfs";
 const SYSFS_SERVICE = "sysfs";
+/// fs-manager's service name: the only sender whose opener record is believed.
+const FS_VFS_SERVICE = "fs.vfs";
 const BACKEND_PSEUDO: i32 = 2;
 const NO_DEVICE_ID: i32 = 0;
 const DEFAULT_MOUNT = "/sys";
@@ -310,10 +312,16 @@ const FsCtx = struct {
     path: []u8 = &.{},
     pos: usize = 0,
     follow_final: bool = true,
-    /// An OPEN for writing: admitted only by the built-in null.
+    /// An OPEN for writing: admitted by the built-in null and by an owner's
+    /// stream alone.
     writing: bool = false,
     /// An OPEN for writing only: its descriptor takes no READ.
     write_only: bool = false,
+    /// An OPEN: the context it is for, as fs-manager names it after the path
+    /// (0 when it names none or the OPEN did not come from fs-manager), and
+    /// its O_* flags. An owner's stream is told both.
+    opener: u32 = 0,
+    flags: u32 = 0,
     listing: driver.FsListing = .{},
 
     fn free(self: *FsCtx) void {
@@ -322,7 +330,14 @@ const FsCtx = struct {
     }
 };
 
-const JobOp = enum { render, list, lookup, entropy };
+const JobOp = enum { render, list, lookup, entropy, stream_open, stream_read, stream_write, stream_close };
+
+fn isStreamOp(job_op: JobOp) bool {
+    return switch (job_op) {
+        .stream_open, .stream_read, .stream_write, .stream_close => true,
+        else => false,
+    };
+}
 
 /// A request sysfs sent an owner -- or, for `entropy`, the hrng provider --
 /// waiting for its answer.
@@ -339,9 +354,31 @@ const Job = struct {
     /// Where the owner's answer starts in `bid`: after the request record and,
     /// for a LOOKUP, the name it carries.
     out_offset: u32,
-    /// ENTROPY: the bytes asked for, the most the provider may answer.
+    /// ENTROPY: the bytes asked for, the most the provider may answer. A
+    /// stream READ or WRITE: the most bytes the owner may move.
     want: u32 = 0,
+    /// A stream job: sysfs's id for the descriptor and the node's token, and for a READ or WRITE
+    /// sysfs's reborrow of the reader's buffer to the owner, unborrowed when
+    /// the job ends (-1 otherwise).
+    stream: u32 = 0,
+    token: u64 = 0,
+    data_borrow: i32 = -1,
+    /// A stream READ waits for its owner's answer with no deadline
+    /// (docs/architecture/40-sysfs.md, "Owner Streams"); every other job has
+    /// one.
+    timed: bool = true,
+    /// A CLOSE sent to the owner: nobody waits for its answer, so it ends
+    /// answering nobody.
+    silent: bool = false,
     fs: FsCtx,
+
+    /// Give back what the job holds: the reborrow of the reader's buffer, and
+    /// the request buffer, whose release revokes the owner's grant on it.
+    fn release(self: *Job) void {
+        if (self.data_borrow >= 0) driver.bufferUnborrow(self.data_borrow);
+        self.data_borrow = -1;
+        driver.bufferRelease(self.bid);
+    }
 };
 
 var g_jobs: std.ArrayListUnmanaged(Job) = .empty;
@@ -357,7 +394,11 @@ fn rendersInFlight() u32 {
 }
 
 fn updatePollTimeout() void {
-    loop().poll_timeout_ms = if (g_jobs.items.len != 0 or lookupsInFlight()) DEADLINE_POLL_MS else 0;
+    var timed = false;
+    for (g_jobs.items) |job| {
+        if (job.timed) timed = true;
+    }
+    loop().poll_timeout_ms = if (timed or lookupsInFlight()) DEADLINE_POLL_MS else 0;
 }
 
 /// End job `i` with `code` to its FS requester, releasing everything it held.
@@ -375,9 +416,12 @@ fn failJob(i: usize, code: i32) void {
         line.end();
     }
     var job = g_jobs.orderedRemove(i);
-    driver.bufferRelease(job.bid);
-    failMsg(&job.fs.msg, code);
+    job.release();
+    if (!job.silent) failMsg(&job.fs.msg, code);
     job.fs.free();
+    // An OPEN the owner may still accept: tell it the descriptor will never be
+    // used, unless the owner is what ended.
+    if (job.op == .stream_open and code != goneCode(job.op)) closeStream(job.owner_ep, job.owner_ctx, job.stream, job.token);
     updatePollTimeout();
 }
 
@@ -451,7 +495,7 @@ fn expireJobs() void {
     var i: usize = 0;
     while (i < g_jobs.items.len) {
         const left: i32 = @bitCast(g_jobs.items[i].deadline -% now);
-        if (left <= 0) {
+        if (g_jobs.items[i].timed and left <= 0) {
             failJob(i, timeoutCode(g_jobs.items[i].op));
         } else {
             i += 1;
@@ -480,6 +524,7 @@ fn handleJobAnswer(msg: *const co.IpcMessage) void {
         // one, and reads as the node being gone.
         return failJob(i, if (msg.arg0 < 0) msg.arg0 else status.WASMOS_ERR_SYSFS_NODE_GONE);
     }
+    if (isStreamOp(g_jobs.items[i].op)) return finishStream(i, msg.arg1);
     var job = g_jobs.orderedRemove(i);
     updatePollTimeout();
     // The owner is done writing: drop its grant so the text cannot change.
@@ -496,7 +541,9 @@ fn handleJobAnswer(msg: *const co.IpcMessage) void {
         .list => finishList(&job, bytes, msg.arg2, msg.arg3),
         .lookup => finishLookup(&job, bytes),
         // Entropy answers are HRNG_IPC_*, matched in handleEntropyAnswer.
-        .entropy => {
+        // Stream answers never get here: handleJobAnswer sends them to
+        // finishStream first.
+        .entropy, .stream_open, .stream_read, .stream_write, .stream_close => {
             driver.bufferRelease(job.bid);
             failMsg(&job.fs.msg, status.WASMOS_ERR_HRNG_PROTOCOL);
             job.fs.free();
@@ -616,12 +663,13 @@ fn finish(fs_in: *FsCtx, ref: Ref) void {
             return switch (ref.kind) {
                 .dir, .listed_dir => reply(msg.source, msg.request_id, 0, S_IFDIR | 0o555),
                 .link => reply(msg.source, msg.request_id, @intCast(ref.target_len), S_IFLNK | 0o777),
-                // A stream has no size; null alone takes writes.
-                .stream => reply(msg.source, msg.request_id, 0, S_IFCHR | @as(i32, if (ref.builtin == .dev_null) 0o666 else 0o444)),
+                // A stream has no size. null and an owner's streams take
+                // writes; zero and urandom do not.
+                .stream => reply(msg.source, msg.request_id, 0, S_IFCHR | @as(i32, if (ref.builtin == .dev_null or ref.builtin == .none) 0o666 else 0o444)),
                 else => reply(msg.source, msg.request_id, 0, S_IFREG | 0o444),
             };
         },
-        op.FS_IPC_OPEN_REQ => if (fs.writing and ref.builtin != .dev_null) {
+        op.FS_IPC_OPEN_REQ => if (fs.writing and ref.builtin != .dev_null and !(ref.kind == .stream and ref.builtin == .none)) {
             // Refused before an owner renders for nothing.
             failMsg(msg, if (ref.kind == .dir or ref.kind == .listed_dir) status.WASMOS_ERR_FS_IS_DIR else status.WASMOS_ERR_FS_READ_ONLY);
             return fs.free();
@@ -648,11 +696,9 @@ fn finish(fs_in: *FsCtx, ref: Ref) void {
                 return startJob(fs, ref, .render, op.SYSFS_RENDER_REQ, 0, &.{});
             },
             .stream => {
+                // An owner's stream: the owner accepts or refuses the open.
+                if (ref.builtin == .none) return startStreamOpen(fs, ref);
                 defer fs.free();
-                // An owner's stream is served with the write path
-                // (docs/architecture/40-sysfs.md, "Writes"), and registering
-                // one is refused until then: every stream here is built in.
-                if (ref.builtin == .none) return failMsg(msg, status.WASMOS_ERR_FS_UNSUPPORTED);
                 const fd = g_store.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = ref.builtin, .writable = fs.writing, .readable = !fs.write_only }) catch
                     return failMsg(msg, status.WASMOS_ERR_FS_NO_FD);
                 return reply(msg.source, msg.request_id, fd, 0);
@@ -709,6 +755,194 @@ fn beginWalk(fs_in: FsCtx, path: []const u8, creating: bool) void {
         // Nothing can be created here.
         .missing => failMsg(&fs.msg, if (creating) status.WASMOS_ERR_FS_READ_ONLY else status.WASMOS_ERR_FS_NOT_FOUND),
         .not_dir => failMsg(&fs.msg, status.WASMOS_ERR_FS_NOT_DIR),
+    }
+}
+
+// --- owner streams ---------------------------------------------------------------
+
+/// sysfs's next id for a descriptor of an owner's stream. Counted, not the fd
+/// number, so an answer for a closed descriptor never names a later one.
+var g_next_stream: u32 = 1;
+
+/// The request for one stream job, in a fresh buffer sysfs owns and lends the
+/// owner READ, sent from the owner endpoint
+/// (docs/architecture/40-sysfs.md, "Owner Streams"). For a READ or WRITE,
+/// `data` is fs-manager's grant on the reader's buffer, reborrowed to the
+/// owner with `data_rights` for this one request. Fails the FS request in
+/// `fs` (unless `silent`) when the owner cannot be asked.
+fn startStreamJob(fs_in: FsCtx, job_op: JobOp, owner_ep: i32, owner_ctx: i32, req_in: store.StreamRequest, data: i32, data_rights: i32, silent: bool) void {
+    var fs = fs_in;
+    var req = req_in;
+    req.version = store.STREAM_REQUEST_VERSION;
+    const size: u32 = @sizeOf(store.StreamRequest);
+    var data_borrow: i32 = -1;
+    if (data >= 0) {
+        data_borrow = driver.bufferReborrow(owner_ep, data, data_rights) orelse {
+            if (!silent) failMsg(&fs.msg, status.WASMOS_ERR_FS_REBORROW);
+            return fs.free();
+        };
+        req.data_borrow = data_borrow;
+    }
+    const bid = driver.bufferAcquire(size) orelse {
+        if (data_borrow >= 0) driver.bufferUnborrow(data_borrow);
+        if (!silent) failMsg(&fs.msg, status.WASMOS_ERR_FS_BUFFER);
+        return fs.free();
+    };
+    var job = Job{
+        .id = nextId(),
+        .op = job_op,
+        .owner_ep = owner_ep,
+        .owner_ctx = owner_ctx,
+        .bid = bid,
+        .borrow = -1,
+        .deadline = ticks() +% OWNER_TIMEOUT_TICKS,
+        .out_offset = 0,
+        .want = req.len,
+        .stream = req.stream,
+        .token = req.token,
+        .data_borrow = data_borrow,
+        .timed = job_op != .stream_read,
+        .silent = silent,
+        .fs = fs,
+    };
+    const borrow = if (driver.bufferWrite(bid, std.mem.asBytes(&req), 0))
+        driver.bufferBorrow(owner_ep, bid, driver.BUFFER_GRANT_READ)
+    else
+        null;
+    if (borrow == null or driver.send(owner_ep, g_owner_ep, streamOpcode(job_op), job.id, bid, 0, @intCast(size), 0) != 0) {
+        job.release();
+        // An endpoint that takes no grant or no message is an owner that has
+        // gone.
+        if (!silent) failMsg(&job.fs.msg, status.WASMOS_ERR_SYSFS_NODE_GONE);
+        return job.fs.free();
+    }
+    job.borrow = borrow.?;
+    g_jobs.append(alloc, job) catch {
+        job.release();
+        if (!silent) failMsg(&job.fs.msg, status.WASMOS_ERR_FS_NO_SPACE);
+        job.fs.free();
+        // The owner has the OPEN and may accept it; nothing here would match
+        // its answer.
+        if (job_op == .stream_open) closeStream(owner_ep, owner_ctx, req.stream, req.token);
+        return;
+    };
+    updatePollTimeout();
+}
+
+/// Tell an owner that descriptor `stream` of its stream `token` is closed,
+/// answering nobody.
+fn closeStream(owner_ep: i32, owner_ctx: i32, stream: u32, token: u64) void {
+    startStreamJob(.{ .msg = std.mem.zeroes(co.IpcMessage) }, .stream_close, owner_ep, owner_ctx, .{
+        .version = 0,
+        .stream = stream,
+        .token = token,
+    }, -1, 0, true);
+}
+
+fn streamOpcode(job_op: JobOp) i32 {
+    return switch (job_op) {
+        .stream_open => op.SYSFS_STREAM_OPEN_REQ,
+        .stream_read => op.SYSFS_STREAM_READ_REQ,
+        .stream_write => op.SYSFS_STREAM_WRITE_REQ,
+        else => op.SYSFS_STREAM_CLOSE_REQ,
+    };
+}
+
+/// OPEN of an owner's stream: the owner accepts or refuses it, and only then
+/// does the descriptor exist.
+fn startStreamOpen(fs: FsCtx, ref: Ref) void {
+    const stream = g_next_stream;
+    g_next_stream +%= 1;
+    if (g_next_stream == 0) g_next_stream = 1;
+    startStreamJob(fs, .stream_open, ref.owner_ep, ref.owner_ctx, .{
+        .version = 0,
+        .stream = stream,
+        .token = ref.token,
+        .opener_context = fs.opener,
+        .flags = fs.flags,
+    }, -1, 0, false);
+}
+
+/// READ or WRITE on a descriptor of an owner's stream: arg1 = bytes, arg2 =
+/// the reader's buffer, arg3 = fs-manager's grant on it to sysfs. The bytes
+/// move between the owner and the reader's buffer; sysfs only reborrows.
+fn startStreamIo(msg: *const co.IpcMessage, fd: *store.Fd, job_op: JobOp) void {
+    if (fd.orphaned) return failMsg(msg, status.WASMOS_ERR_SYSFS_NODE_GONE);
+    // fs-manager forwards one client's requests in order and the client waits
+    // for each, so a second READ on a descriptor with one waiting is not a
+    // request fs-manager sends.
+    if (job_op == .stream_read) {
+        for (g_jobs.items) |job| {
+            if (job.op == .stream_read and job.stream == fd.stream) return failMsg(msg, status.WASMOS_ERR_FS_BUSY);
+        }
+    }
+    var want: u32 = @intCast(msg.arg1);
+    const room: u32 = @intCast(driver.xferBufferSize());
+    if (want > room) want = room;
+    if (want == 0) return reply(msg.source, msg.request_id, 0, 0);
+    startStreamJob(.{ .msg = msg.* }, job_op, fd.endpoint, fd.owner, .{
+        .version = 0,
+        .stream = fd.stream,
+        .token = fd.token,
+        .data_buffer = msg.arg2,
+        .len = want,
+    }, msg.arg3, if (job_op == .stream_read) driver.BUFFER_GRANT_WRITE else driver.BUFFER_GRANT_READ, false);
+}
+
+/// A descriptor of an owner's stream has closed: fail the READ waiting on it
+/// (`answer` false when its reader, fs-manager, is gone too) and tell an owner
+/// that is still there.
+fn endStream(fd: store.Fd, answer: bool) void {
+    var i: usize = 0;
+    while (i < g_jobs.items.len) {
+        const job = &g_jobs.items[i];
+        if (job.stream == fd.stream and isStreamOp(job.op) and job.op != .stream_close) {
+            var gone = g_jobs.orderedRemove(i);
+            gone.release();
+            if (answer) failMsg(&gone.fs.msg, status.WASMOS_ERR_FS_BAD_FD);
+            gone.fs.free();
+        } else {
+            i += 1;
+        }
+    }
+    updatePollTimeout();
+    if (!fd.orphaned) closeStream(fd.endpoint, fd.owner, fd.stream, fd.token);
+}
+
+/// An owner's SYSFS_IPC_RESP to stream job `i`: arg1 = bytes for a READ or
+/// WRITE.
+fn finishStream(i: usize, bytes: i32) void {
+    var job = g_jobs.orderedRemove(i);
+    updatePollTimeout();
+    defer job.fs.free();
+    job.release();
+    if (job.silent) return;
+    const msg = &job.fs.msg;
+    switch (job.op) {
+        .stream_open => {
+            const fd = g_store.openFd(.{
+                .buffer = -1,
+                .len = 0,
+                .offset = 0,
+                .builtin = .none,
+                .writable = job.fs.writing,
+                .readable = !job.fs.write_only,
+                .owner = job.owner_ctx,
+                .endpoint = job.owner_ep,
+                .token = job.token,
+                .stream = job.stream,
+            }) catch {
+                failMsg(msg, status.WASMOS_ERR_FS_NO_FD);
+                // The owner accepted a descriptor that will never be used.
+                return closeStream(job.owner_ep, job.owner_ctx, job.stream, job.token);
+            };
+            reply(msg.source, msg.request_id, fd, 0);
+        },
+        .stream_read, .stream_write => {
+            if (bytes < 0 or @as(u32, @intCast(bytes)) > job.want) return failMsg(msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
+            reply(msg.source, msg.request_id, bytes, 0);
+        },
+        else => {},
     }
 }
 
@@ -879,9 +1113,10 @@ fn handleBackendInfo(msg: *const co.IpcMessage) void {
     _ = driver.send(msg.source, endpoint(), op.FSMGR_IPC_BACKEND_INFO_RESP, msg.request_id, BACKEND_PSEUDO, abi.FS_TYPE_SYSFS, name_len, NO_DEVICE_ID);
 }
 
-/// OPEN: arg0 = path length, arg1 = flags, arg2 = the path's buffer. A writing
-/// open is admitted by the built-in null alone and refused as read-only
-/// everywhere else, a creating one of a missing name included
+/// OPEN: arg0 = path length, arg1 = flags, arg2 = the path's buffer, which
+/// holds fs-manager's opener record after the path. A writing open is
+/// admitted by the built-in null and an owner's stream and refused as
+/// read-only everywhere else, a creating one of a missing name included
 /// (docs/architecture/40-sysfs.md, "Writes").
 fn handleOpen(msg: *const co.IpcMessage) void {
     const flags = msg.arg1;
@@ -898,7 +1133,31 @@ fn handleOpen(msg: *const co.IpcMessage) void {
         .follow_final = (flags & abi.FS_PATH_NOFOLLOW) == 0,
         .writing = writing,
         .write_only = (flags & O_ACCESS_MASK) == O_WRONLY,
+        .opener = openerOf(msg),
+        // FS_PATH_NOFOLLOW is a walk flag between fs-manager and its
+        // backends, not an open flag an owner is told.
+        .flags = @bitCast(flags & ~@as(i32, abi.FS_PATH_NOFOLLOW)),
     }, path, writing);
+}
+
+/// The context an OPEN is for: fs-manager's record after the path
+/// (wasmos_fs_open_desc_t), or 0 when the buffer holds none of this version.
+/// The record is believed only from fs-manager, the context that holds the
+/// service name `fs.vfs` (resolved as the entitlement table resolves it): any
+/// process that finds this endpoint can send an OPEN, and an opener it names
+/// would let it read another process's terminal through tty. Until the name
+/// is resolved every opener is 0, and the lookup is started so it soon is.
+fn openerOf(msg: *const co.IpcMessage) u32 {
+    const slot = nameSlot(FS_VFS_SERVICE) orelse return 0;
+    if (slot.ctx <= 0) {
+        _ = lookupService(slot, FS_VFS_SERVICE);
+        return 0;
+    }
+    if (driver.endpointOwner(msg.source) != slot.ctx) return 0;
+    var desc: store.OpenDesc = undefined;
+    const at = store.openDescOffset(@intCast(msg.arg0));
+    if (!driver.bufferReadBytes(msg.arg2, std.mem.asBytes(&desc), @intCast(at))) return 0;
+    return if (desc.version == store.OPEN_DESC_VERSION) desc.opener_context else 0;
 }
 
 /// STAT: arg0 = path length, arg1 = FS_PATH_NOFOLLOW or 0, arg2 = the buffer.
@@ -936,6 +1195,7 @@ fn handleRead(msg: *const co.IpcMessage) void {
     if (msg.arg1 < 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
     // An access-mode violation on the descriptor: it was opened write-only.
     if (!fd.readable) return failMsg(msg, status.WASMOS_ERR_FS_ACCESS);
+    if (fd.owner >= 0) return startStreamIo(msg, fd, .stream_read);
     var want: usize = @intCast(msg.arg1);
     const room = driver.xferBufferSize();
     if (want > room) want = room;
@@ -968,18 +1228,20 @@ fn handleRead(msg: *const co.IpcMessage) void {
     reply(msg.source, msg.request_id, @intCast(want), 0);
 }
 
-/// WRITE: arg0 = fd, arg1 = byte count, arg2 = the client's buffer. Only a
-/// descriptor of null opened for writing takes one, and null discards the
-/// bytes unread: a write of what one transfer carries is answered whole. Any
-/// other node is read-only (docs/architecture/40-sysfs.md, "Writes"); null
-/// opened for reading is an access-mode violation on the descriptor, as tmpfs
-/// reports one.
+/// WRITE: arg0 = fd, arg1 = byte count, arg2 = the client's buffer, arg3 =
+/// fs-manager's grant on it. A descriptor opened for writing takes one: null
+/// discards the bytes unread, so a write of what one transfer carries is
+/// answered whole, and an owner's stream is written by its owner. Any other
+/// node is read-only (docs/architecture/40-sysfs.md, "Writes"); a descriptor
+/// of either opened for reading is an access-mode violation, as tmpfs reports
+/// one.
 fn handleWrite(msg: *const co.IpcMessage) void {
     const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
     if (msg.arg1 < 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
     if (!fd.writable) {
-        return failMsg(msg, if (fd.builtin == .dev_null) status.WASMOS_ERR_FS_ACCESS else status.WASMOS_ERR_FS_READ_ONLY);
+        return failMsg(msg, if (fd.builtin == .dev_null or fd.owner >= 0) status.WASMOS_ERR_FS_ACCESS else status.WASMOS_ERR_FS_READ_ONLY);
     }
+    if (fd.owner >= 0) return startStreamIo(msg, fd, .stream_write);
     var want: usize = @intCast(msg.arg1);
     const room = driver.xferBufferSize();
     if (want > room) want = room;
@@ -999,6 +1261,7 @@ fn handleSeek(msg: *const co.IpcMessage) void {
         .dev_null, .dev_zero, .dev_urandom => return reply(msg.source, msg.request_id, 0, 0),
         .none, .version => {},
     }
+    if (fd.owner >= 0) return reply(msg.source, msg.request_id, 0, 0);
     const size: i64 = fd.len;
     const base: i64 = switch (msg.arg2) {
         SEEK_SET => 0,
@@ -1012,10 +1275,13 @@ fn handleSeek(msg: *const co.IpcMessage) void {
     reply(msg.source, msg.request_id, @intCast(target), 0);
 }
 
-/// CLOSE: arg0 = fd. Releasing a snapshot's buffer is what frees it.
+/// CLOSE: arg0 = fd. Releasing a snapshot's buffer is what frees it. A
+/// descriptor of an owner's stream ends at once: a READ still waiting on it
+/// fails, and the owner is told without being waited for.
 fn handleClose(msg: *const co.IpcMessage) void {
     const fd = g_store.closeFd(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
     if (fd.buffer >= 0) driver.bufferRelease(fd.buffer);
+    if (fd.owner >= 0) endStream(fd, true);
     reply(msg.source, msg.request_id, 0, 0);
 }
 
@@ -1248,6 +1514,24 @@ fn handleLookupAnswer(msg: *const co.IpcMessage) void {
 /// a restarted fs-manager opens afresh.
 fn handleFsHangup(msg: *const co.IpcMessage) void {
     if (g_mount_owner_ctx <= 0 or msg.arg1 != g_mount_owner_ctx) return;
+    // Tell each stream's owner its descriptor is gone; nobody is answered,
+    // since the reader that would be is fs-manager.
+    var it = g_store.fds.valueIterator();
+    while (it.next()) |fd| {
+        if (fd.owner >= 0) endStream(fd.*, false);
+    }
+    // Requests still waiting on an owner answer fs-manager, which is gone: end
+    // them answering nobody. An OPEN among them is closed at its owner.
+    var i: usize = 0;
+    while (i < g_jobs.items.len) {
+        const job = &g_jobs.items[i];
+        if (!job.silent and job.fs.msg.source == g_mount_owner) {
+            job.silent = true;
+            failJob(i, status.WASMOS_ERR_FS_BACKEND_IPC);
+        } else {
+            i += 1;
+        }
+    }
     const closed = g_store.closeAllFds(driver.bufferRelease);
     if (closed != 0) {
         var line = driver.Line{};
@@ -1262,6 +1546,7 @@ fn handleHangup(msg: *const co.IpcMessage) void {
     const ctx = msg.arg1;
     if (ctx <= 0) return;
     if (ctx == g_hrng_ctx) dropHrng();
+    _ = g_store.orphanStreams(ctx);
     const swept = g_store.sweep(ctx);
     if (swept != 0) {
         var line = driver.Line{};
@@ -1340,7 +1625,15 @@ fn onOwnerMessage(msg: *const co.IpcMessage) void {
         op.WASMOS_IPC_HANGUP => handleHangup(msg),
         // A request this endpoint does not serve is answered, so the sender is
         // not left waiting for an answer that never comes.
-        op.SYSFS_RENDER_REQ, op.SYSFS_LIST_REQ, op.SYSFS_LOOKUP_REQ, op.SYSFS_WRITE_REQ => ownerReply(msg.source, msg.request_id, status.WASMOS_ERR_FS_UNSUPPORTED, 0),
+        op.SYSFS_RENDER_REQ,
+        op.SYSFS_LIST_REQ,
+        op.SYSFS_LOOKUP_REQ,
+        op.SYSFS_WRITE_REQ,
+        op.SYSFS_STREAM_OPEN_REQ,
+        op.SYSFS_STREAM_READ_REQ,
+        op.SYSFS_STREAM_WRITE_REQ,
+        op.SYSFS_STREAM_CLOSE_REQ,
+        => ownerReply(msg.source, msg.request_id, status.WASMOS_ERR_FS_UNSUPPORTED, 0),
         else => {},
     }
 }
@@ -1359,6 +1652,9 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     expireLookups();
     if (msg.destination == g_owner_ep) return onOwnerMessage(msg);
 
+    // TODO(#690): every FS request, BACKEND_INFO among them, is served from
+    // any sender rather than fs-manager alone, so a forged BACKEND_INFO moves
+    // the mount owner. Only the opener record is checked (openerOf).
     if (msg.type == op.FSMGR_IPC_BACKEND_INFO_REQ) {
         g_mount_owner = msg.source;
         g_mount_owner_ctx = driver.endpointOwner(msg.source);
@@ -1388,9 +1684,7 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.FS_IPC_CLOSE_REQ => handleClose(msg),
         op.FS_IPC_READDIR_REQ => handleReaddir(msg),
         op.FS_IPC_WRITE_REQ => handleWrite(msg),
-        // TODO(#639): no registered node takes a write until the owner write
-        // path (architecture/40-sysfs.md, "Writes") is served, so tty and
-        // writable settings cannot be offered yet.
+        // Nothing in sysfs is created, removed or renamed by a reader.
         op.FS_IPC_MKDIR_REQ,
         op.FS_IPC_UNLINK_REQ,
         op.FS_IPC_RMDIR_REQ,

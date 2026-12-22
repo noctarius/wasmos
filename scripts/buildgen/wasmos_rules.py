@@ -494,7 +494,7 @@ def asc_tool(b, name, source, wasm, manifest=None):
                 "release",
                 "-Osize",
                 "--runtime",
-                "stub",
+                "minimal",
                 "--noAssert",
                 "--outFile",
                 wasm,

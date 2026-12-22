@@ -143,7 +143,7 @@ target = {
     "rtlib": "compiler-rt",
     "libc": "wasmbuiltins",
     "scheduler": "none",
-    "gc": "leaking",
+    "gc": "custom",
     "default-stack-size": 4096,
     "cflags": [
         "-mnontrapping-fptoint",
@@ -267,7 +267,7 @@ stage_name=$(basename "$stage")
         -no-debug \
         -panic=trap \
         -scheduler=none \
-        -gc=leaking \
+        -gc=custom \
         -o "$wasm_abs" \
         "./$stage_name"
 )

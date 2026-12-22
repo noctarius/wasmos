@@ -472,7 +472,7 @@ groups:
         doc: |
           The process ended itself: an exit call, or its entry returned. The
           status is the one it chose; 0 is a clean stop.
-      - { symbol: PROC_EXIT_REASON_TRAPPED, value: 2, doc: "The guest trapped or aborted inside its runtime." }
+      - { symbol: PROC_EXIT_REASON_TRAPPED, value: 2, doc: "The guest trapped or aborted inside its runtime. When its entry trapped, the status is the packed app_entry.TRAPPED (abi/errors.yaml)." }
       - { symbol: PROC_EXIT_REASON_FAULTED, value: 3, doc: "A CPU exception in the process's own code ended it." }
       - symbol: PROC_EXIT_REASON_KILLED
         value: 4
@@ -483,7 +483,9 @@ groups:
         value: 5
         doc: |
           The process never reached its entry: the package did not parse, its
-          start-up state could not be allocated, or its runtime refused it.
+          start-up state could not be allocated, or its runtime refused it (an
+          app_start code), or its entry could not be called (an app_entry code:
+          no entry export, or a start function that could not run).
 
   - name: sched_clock
     doc: |

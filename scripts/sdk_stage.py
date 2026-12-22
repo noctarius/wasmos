@@ -175,7 +175,7 @@ def main() -> int:
         copy(src / "tools/as_coroutine_transform.mjs", libexec)
     for r in ("wasmos.rs", "coroutine.rs"):
         copy(libc / "rust" / r, share / "rust")
-    for g in ("wasmos.go", "coroutine.go"):
+    for g in ("wasmos.go", "coroutine.go", "heap.go"):
         copy(libc / "go" / g, share / "go")
     # The allocator a Go main module that loads shared libraries exports
     # (wasmos-tinygo stages it only then).

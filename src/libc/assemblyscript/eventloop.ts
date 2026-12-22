@@ -16,8 +16,8 @@
  * Blocking. poll() blocks in ipc_select_wait when there is nothing to do, which
  * is a scheduler block, not a spin. It never calls sched_yield in a loop.
  *
- * Ownership, as in coroutine.ts: `--runtime stub` is a bump allocator with no
- * collector, so nothing here allocates per message or per request. Callers own
+ * Ownership, as in coroutine.ts: the runtime (`--runtime minimal`) never
+ * collects, so nothing here allocates per message or per request. Callers own
  * and REUSE their IpcFuture records.
  */
 

@@ -9,6 +9,11 @@
 // allocates through the AssemblyScript runtime's allocator, which this module
 // exports: a string libc copies (strdup) lies below a block the runtime
 // allocates after it, and survives that block's growing the memory.
+//
+// The runtime's heap also skips the pages the kernel commits for a
+// transfer-buffer mapping (xfer_buffer_map): the blocks it allocates after the
+// mapping, until one lies above it, never overlap it, and the mapped bytes stay
+// as written ("map ok"). Regression: #686.
 
 import {std} from "./wasmos";
 
@@ -42,6 +47,18 @@ declare function futurePoll(future: usize, outStatus: usize, outValue: usize): b
 // libc.wlp.
 @external("env", "strdup")
 declare function strdup(s: usize): usize;
+
+
+@external("wasmos", "xfer_buffer_acquire")
+declare function xferBufferAcquire(minimumSize: i32): i32;
+
+
+@external("wasmos", "xfer_buffer_map")
+declare function xferBufferMap(bufferId: i32): i32;
+
+
+@external("wasmos", "xfer_buffer_release")
+declare function xferBufferRelease(bufferId: i32): i32;
 
 // The C records, sized as coroutine_wasm.h lays them out for wasm32.
 const runtime = memory.data(24, 8);
@@ -90,6 +107,46 @@ function libcAllocatesFromRuntime(): bool {
     return true;
 }
 
+// The mapped buffer's size, and the size of the blocks allocated after it.
+const mapSize: usize = 64 << 10;
+const mapBlock: usize = 64 << 10;
+const mapBlocks = 256;
+
+function runtimeSkipsMapping(): bool {
+    const buffer = xferBufferAcquire(<i32>mapSize);
+    if (buffer < 0) {
+        return false;
+    }
+    const offset = xferBufferMap(buffer);
+    if (offset < 0) {
+        xferBufferRelease(buffer);
+        return false;
+    }
+    const start = <usize>offset;
+    const end = start + mapSize;
+    for (let i: usize = 0; i < mapSize; i++) {
+        store<u8>(start + i, <u8>(i * 7));
+    }
+    let above = false;
+    let clean = true;
+    for (let n = 0; n < mapBlocks && !above && clean; n++) {
+        const block = heap.alloc(mapBlock);
+        if (block < end && block + mapBlock > start) {
+            clean = false;
+            break;
+        }
+        memory.fill(block, 0x5a, mapBlock);
+        above = block >= end;
+    }
+    for (let i: usize = 0; i < mapSize && clean; i++) {
+        if (load<u8>(start + i) != <u8>(i * 7)) {
+            clean = false;
+        }
+    }
+    xferBufferRelease(buffer);
+    return clean && above;
+}
+
 export function main(args: Array<string>): i32 {
     runtimeInit(runtime);
     const done = asyncStart(runtime, task, countToThree.index, steps);
@@ -112,7 +169,9 @@ export function main(args: Array<string>): i32 {
             " " +
             load<u32>(result).toString() +
             " heap " +
-            heapState,
+            heapState +
+            " map " +
+            (runtimeSkipsMapping() ? "ok" : "clobbered"),
     );
     return 0;
 }

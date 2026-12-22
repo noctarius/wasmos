@@ -413,10 +413,10 @@ not yet completed.
 | --- | --- | --- |
 | `PROC_EXIT_REASON_NONE` | 0 | No exit recorded; the process has not ended. |
 | `PROC_EXIT_REASON_EXITED` | 1 | The process ended itself: an exit call, or its entry returned. The status is the one it chose; 0 is a clean stop. |
-| `PROC_EXIT_REASON_TRAPPED` | 2 | The guest trapped or aborted inside its runtime. |
+| `PROC_EXIT_REASON_TRAPPED` | 2 | The guest trapped or aborted inside its runtime. When its entry trapped, the status is the packed app_entry.TRAPPED (abi/errors.yaml). |
 | `PROC_EXIT_REASON_FAULTED` | 3 | A CPU exception in the process's own code ended it. |
 | `PROC_EXIT_REASON_KILLED` | 4 | Another party ended it: its parent (PROC_IPC_KILL), the process manager cleaning up a failed spawn, or the kernel's permission policy. |
-| `PROC_EXIT_REASON_START_FAILED` | 5 | The process never reached its entry: the package did not parse, its start-up state could not be allocated, or its runtime refused it. |
+| `PROC_EXIT_REASON_START_FAILED` | 5 | The process never reached its entry: the package did not parse, its start-up state could not be allocated, or its runtime refused it (an app_start code), or its entry could not be called (an app_entry code: no entry export, or a start function that could not run). |
 
 ## sched_clock
 

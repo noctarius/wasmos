@@ -203,9 +203,6 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # A module that links libc.a keeps its own allocator and exports no
 # __heap_base. The module reaches a library's data only through the library's
 # functions: a reference to library data is a link error.
-# TODO(#688): stdin, stdout and stderr are libc data, so a fixed-layout main
-# module that names libc.wlp cannot use them (fprintf(stderr, ...) fails to
-# link).
 region=$(manifest_get link library_region "$manifest")
 fixed_main=
 system_libs="-L$libdir -lc -lsys"

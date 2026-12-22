@@ -10,8 +10,8 @@
  * and is called again by the runtime. That is what makes it work on a WASM
  * guest at all -- neither engine can swap a guest stack.
  *
- * Ownership: apps are built with `--runtime stub`, a bump allocator with no
- * collector, so every allocation is permanent. Callers own and REUSE their
+ * Ownership: apps are built with `--runtime minimal`, whose collector never
+ * runs, so every allocation is permanent. Callers own and REUSE their
  * Coroutine/Future/Continuation objects, exactly as the C API takes
  * caller-provided structs; allocating a Future per IPC round-trip in a
  * long-lived driver leaks until the process exits. The runtime itself still

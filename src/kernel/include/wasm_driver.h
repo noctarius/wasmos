@@ -137,13 +137,16 @@ void wasm_driver_stop(wasm_driver_t* driver);
 int wasm_driver_endpoint(const wasm_driver_t* driver, uint32_t* out_endpoint);
 
 /* Call the entry export named in driver->manifest, serializing per-driver
- * execution. Returns 0 when the call completed, -1 if the driver is inactive,
- * the export is missing, manifest.entry_argc exceeds 4, or the module trapped. */
+ * execution. Returns 0 when the call completed, else a packed app_entry code
+ * (abi/errors.yaml): NOT_STARTED for an inactive driver, NO_EXPORT for a missing
+ * export, START_FUNCTION when the module's start could not run (WARP),
+ * TOO_MANY_ARGS when manifest.entry_argc exceeds 4 (wasm3), TRAPPED when the
+ * module trapped. */
 int wasm_driver_call_entry(wasm_driver_t* driver);
 
 /* Call an arbitrary export by name with argc i32 arguments from argv,
- * serializing per-driver execution. Returns 0 when the call completed, -1 if
- * the driver is inactive, the export is missing, or the module trapped.
+ * serializing per-driver execution. Returns 0 when the call completed, else a
+ * packed app_entry code, as wasm_driver_call_entry.
  * FIXME: the wasm3 backend marshals through a fixed 4-slot argument array and
  * does not bounds-check argc (wasm_driver_call_entry does), so an argc above 4
  * reads past that array. Keep argc <= 4 and make argv 4 elements wide. */
@@ -153,8 +156,8 @@ int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t ar
  * Callers must provide equivalent higher-level serialization if needed.
  * `out_result` (optional) receives the export's i32 result when the call
  * completed. Entry exports declare one; an export without a result reads 0 on
- * wasm3 and on WARP's ring-3 path, and is refused (-1) on WARP's ring-0 path,
- * whose call is typed for one result. */
+ * wasm3 and on WARP's ring-3 path, and is refused (TRAPPED) on WARP's ring-0
+ * path, whose call is typed for one result. */
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, uint32_t argc,
                               uint32_t* argv, int32_t* out_result);
 

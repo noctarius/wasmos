@@ -9,6 +9,11 @@
 // allocates through the Go runtime's allocator, which this module exports: a
 // string libc copies (strdup) lies below a block the Go runtime allocates
 // after it, and survives that block's growing the memory.
+//
+// The runtime's heap also skips the pages the kernel commits for a
+// transfer-buffer mapping (xfer_buffer_map): the blocks it allocates after the
+// mapping, until one lies above it, never overlap it, and the mapped bytes stay
+// as written ("map ok"). Regression: #686.
 package main
 
 import "unsafe"
@@ -63,6 +68,52 @@ func libcAllocatesFromGo() bool {
 	return true
 }
 
+//go:wasmimport wasmos xfer_buffer_map
+func xferBufferMap(bufferID int32) int32
+
+// The mapped buffer's size, and the size of the blocks allocated after it.
+const (
+	mapSize   = 64 << 10
+	mapBlock  = 64 << 10
+	mapBlocks = 256
+)
+
+func runtimeSkipsMapping() bool {
+	buffer := xferBufferAcquire(mapSize)
+	if buffer < 0 {
+		return false
+	}
+	defer xferBufferRelease(buffer)
+	offset := xferBufferMap(buffer)
+	if offset < 0 {
+		return false
+	}
+	start := uintptr(offset)
+	end := start + mapSize
+	mapped := unsafe.Slice((*byte)(unsafe.Pointer(start)), mapSize)
+	for i := range mapped {
+		mapped[i] = byte(i * 7)
+	}
+	above := false
+	for n := 0; n < mapBlocks && !above; n++ {
+		block := make([]byte, mapBlock)
+		first := uintptr(unsafe.Pointer(&block[0]))
+		if first < end && first+mapBlock > start {
+			return false
+		}
+		for i := range block {
+			block[i] = 0x5a
+		}
+		above = first >= end
+	}
+	for i := range mapped {
+		if mapped[i] != byte(i*7) {
+			return false
+		}
+	}
+	return above
+}
+
 func number(v uintptr) string {
 	if v == 0 {
 		return "0"
@@ -99,6 +150,10 @@ func Main(args []string) int32 {
 	if libcAllocatesFromGo() {
 		heap = "ok"
 	}
-	_ = std.Puts("dylink_go: " + number(uintptr(steps)) + " " + number(value) + " heap " + heap + "\n")
+	mapping := "clobbered"
+	if runtimeSkipsMapping() {
+		mapping = "ok"
+	}
+	_ = std.Puts("dylink_go: " + number(uintptr(steps)) + " " + number(value) + " heap " + heap + " map " + mapping + "\n")
 	return 0
 }

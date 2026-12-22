@@ -430,7 +430,7 @@ export const PROC_EXIT_REASON_NONE: i32 = 0;
 // The process ended itself: an exit call, or its entry returned. The
 // status is the one it chose; 0 is a clean stop.
 export const PROC_EXIT_REASON_EXITED: i32 = 1;
-// The guest trapped or aborted inside its runtime.
+// The guest trapped or aborted inside its runtime. When its entry trapped, the status is the packed app_entry.TRAPPED (abi/errors.yaml).
 export const PROC_EXIT_REASON_TRAPPED: i32 = 2;
 // A CPU exception in the process's own code ended it.
 export const PROC_EXIT_REASON_FAULTED: i32 = 3;
@@ -438,7 +438,9 @@ export const PROC_EXIT_REASON_FAULTED: i32 = 3;
 // manager cleaning up a failed spawn, or the kernel's permission policy.
 export const PROC_EXIT_REASON_KILLED: i32 = 4;
 // The process never reached its entry: the package did not parse, its
-// start-up state could not be allocated, or its runtime refused it.
+// start-up state could not be allocated, or its runtime refused it (an
+// app_start code), or its entry could not be called (an app_entry code:
+// no entry export, or a start function that could not run).
 export const PROC_EXIT_REASON_START_FAILED: i32 = 5;
 
 // sched_clock

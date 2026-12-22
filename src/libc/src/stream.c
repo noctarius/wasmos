@@ -47,9 +47,17 @@ static FILE g_std_streams[3] = {
     {STDOUT_FILENO, LIBC_STREAM_MODE_WRITE, 0, 0, NULL, 0, 0, 0, 0},
     {STDERR_FILENO, LIBC_STREAM_MODE_WRITE, 0, 0, NULL, 0, 0, 0, 0},
 };
-FILE* stdin = &g_std_streams[0];
-FILE* stdout = &g_std_streams[1];
-FILE* stderr = &g_std_streams[2];
+FILE* __wasmos_stdin(void) {
+    return &g_std_streams[0];
+}
+
+FILE* __wasmos_stdout(void) {
+    return &g_std_streams[1];
+}
+
+FILE* __wasmos_stderr(void) {
+    return &g_std_streams[2];
+}
 
 static int stream_open(const FILE* s) {
     return s && s->fd >= 0;

@@ -48,6 +48,10 @@ ALONE_LINE = b"dylink_alone: 7 4 5"
 # its allocator growing the link set's memory (0x5a + 0x5a).
 LIBC_SORT_LINE = b"libc_pie: 1 2 3 4"
 LIBC_GROW_LINE = b"libc_pie: grown 180"
+# A pointer in the main module's own data: the loader runs the main module's
+# __wasm_apply_data_relocs as every library's (doc 41, "Initialisation").
+# Regression: #697
+LIBC_DATA_LINE = b"libc_pie: data two"
 # examples/c/libsys_pie: libsys.wlp's runtime resumes a task of the main module
 # three times (7) and runs its continuation (x6), settling with status 0.
 LIBSYS_LINE = b"libsys_pie: 3 42 0"
@@ -72,11 +76,17 @@ RUST_LINE = b"dylink_rust: 3 42 heap ok"
 # examples/go/dylink_go: a Go fixed-layout main module whose task libsys.wlp
 # resumes and continues as above, and whose libc.wlp allocates through the Go
 # runtime (strdup's copy lies below a later Go block that grows the memory, and
-# survives it).
-GO_LINE = b"dylink_go: 3 42 heap ok"
+# survives it). "map ok": the blocks the runtime allocates after a
+# transfer-buffer mapping never overlap it, and the mapped bytes survive them.
+# Regression: #686.
+GO_LINE = b"dylink_go: 3 42 heap ok map ok"
 # examples/assemblyscript/dylink_as: the same for an AssemblyScript main
-# module, whose libc.wlp allocates through the AssemblyScript runtime.
-AS_LINE = b"dylink_as: 3 42 heap ok"
+# module, whose libc.wlp allocates through the AssemblyScript runtime, and
+# whose runtime skips the mapping as well (Regression: #686). Its start
+# function's first allocation writes the end of its initial memory, which ring
+# 3 reaches only because a link set's linear-memory windows are published after
+# the start functions (Regression: #686).
+AS_LINE = b"dylink_as: 3 42 heap ok map ok"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
 UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
@@ -145,7 +155,7 @@ class DylinkProbeWarpTest(_DylinkSession):
 
     def test_a_program_takes_the_c_library_from_libc_wlp(self):
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
-        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
+        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE, LIBC_DATA_LINE])
 
     def test_a_program_takes_the_service_runtime_from_libsys_wlp(self):
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
@@ -183,7 +193,7 @@ class DylinkProbeAotTest(_DylinkSession):
         # load.
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE, MEMORY_LINE])
-        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE])
+        self._cmd_expect("libc_pie", [LIBC_SORT_LINE, LIBC_GROW_LINE, LIBC_DATA_LINE])
         self._cmd_expect("libui_pie", [LIBUI_LINE])
         self._cmd_expect("pic_libs_pie", [PIC_LIBS_LINE])
         log = self.session.syslog_tail(1 << 20)

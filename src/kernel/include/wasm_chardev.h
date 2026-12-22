@@ -17,9 +17,10 @@ int wasm_chardev_init(uint32_t owner_context_id);
 int wasm_chardev_endpoint(uint32_t* out_endpoint);
 
 /* Invoke the chardev module's entry export, which drains whatever requests are
- * queued on its endpoint. Returns 0 once the call completes, -1 if the module
- * is not running or the call trapped. The return value says nothing about how
- * many messages were handled. */
+ * queued on its endpoint. Returns 0 once the call completes, else
+ * wasm_driver_call_entry's packed app_entry code (abi/errors.yaml):
+ * NOT_STARTED when the module is not running, TRAPPED when the call trapped.
+ * The return value says nothing about how many messages were handled. */
 int wasm_chardev_run(void);
 
 /* Deliver a read request IPC message from client to the chardev endpoint.  The reply is

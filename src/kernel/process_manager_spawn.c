@@ -605,12 +605,13 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         klog_write("[pm] app entry rc=");
         serial_write_hex64((uint64_t)(int64_t)entry_rc);
         klog_write("\n");
-        /* TODO: the status is a bare -1 for a missing entry export, a failed
-         * start function and a guest trap alike (wasm_driver_call_unlocked,
-         * warp_driver_ensure_started, warp_r3_call_export; wasm3's
-         * wasm_driver.c), so a spawner cannot tell which; each needs a packed
-         * code in wasmos_app_call_entry's result. */
-        process_set_exit(process, -1, PROC_EXIT_REASON_TRAPPED);
+        /* The failure's packed app_entry code is the exit status its spawner
+         * reads: a trap ends the process TRAPPED, any other failure (no entry
+         * export, a start that could not run) means the entry never ran. */
+        process_set_exit(process,
+                         entry_rc,
+                         entry_rc == WASMOS_ERR_APP_ENTRY_TRAPPED ? PROC_EXIT_REASON_TRAPPED
+                                                                  : PROC_EXIT_REASON_START_FAILED);
     } else {
         process_set_exit_status(process, entry_status);
     }

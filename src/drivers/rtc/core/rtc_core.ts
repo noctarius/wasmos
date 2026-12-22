@@ -56,9 +56,9 @@ const RTC_NAME_PACKED: i32 = 0x00637472; /* "rtc\0" */
 const g_loop: EventLoop = defaultLoop;
 let g_rtc_ep: i32 = -1;
 let g_clock: RtcClock | null = null;
-/* One scratch record, reused. `--runtime stub` is a bump allocator with no
- * collector, so a StaticArray allocated per request would leak for the life of
- * a driver that runs forever. */
+/* One scratch record, reused. Nothing runs the collector of `--runtime
+ * minimal` (scripts/sdk/wasmos-asc), so a StaticArray allocated per request
+ * would leak for the life of a driver that runs forever. */
 const g_values: StaticArray<i32> = new StaticArray<i32>(RTC_FIELDS);
 
 // --------------------------------------------------------------- suspensions

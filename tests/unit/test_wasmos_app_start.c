@@ -2,7 +2,7 @@
  * (src/kernel/wasmos_app.c): the process manager makes it the exit status of
  * a process that ends PROC_EXIT_REASON_START_FAILED, so every failure is a
  * packed code its spawner can name (abi/errors.yaml, app_start), never a bare
- * -1.
+ * -1; and for wasmos_app_call_entry's result (app_entry).
  *
  * wasmos_app.c is compiled in for real with the subsystem registry under it;
  * the runtime start hooks are stubbed (stubs_app_runtime.c), and
@@ -169,6 +169,19 @@ static int test_a_native_entry_status_is_the_entry_result(void) {
     return rc == 0 && status == WASMOS_ERR_DRIVER_DEVICE_INIT ? 0 : __LINE__;
 }
 
+/* An entry call on an instance that is not running reaches no guest code and
+ * names why (app_entry.NOT_STARTED), never a bare -1: the process manager makes
+ * it the exit status. */
+static int test_an_entry_call_on_a_stopped_instance_is_named(void) {
+    wasmos_app_instance_t app;
+    memset(&app, 0, sizeof(app));
+    int32_t status = 7;
+    if (wasmos_app_call_entry(&app, &status) != WASMOS_ERR_APP_ENTRY_NOT_STARTED || status != 0) {
+        return __LINE__;
+    }
+    return wasmos_app_call_entry(NULL, NULL) == WASMOS_ERR_APP_ENTRY_NOT_STARTED ? 0 : __LINE__;
+}
+
 int main(void) {
     if (wasmos_app_init_subsystems() != 0) {
         printf("test_wasmos_app_start: subsystem registry did not initialize\n");
@@ -184,6 +197,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_capability_that_cannot_be_granted_is_named),
         WASMOS_TEST_CASE(test_a_native_image_that_cannot_run_is_named),
         WASMOS_TEST_CASE(test_a_native_entry_status_is_the_entry_result),
+        WASMOS_TEST_CASE(test_an_entry_call_on_a_stopped_instance_is_named),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {

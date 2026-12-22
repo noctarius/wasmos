@@ -525,11 +525,11 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
                      const wasmos_app_library_t* libs, uint32_t lib_count);
 
 /* Invoke the started instance's entry export through its subsystem's call_entry hook,
- * with the arguments captured at start.  Returns the hook's status (0 = the entry
- * returned, and *out_status holds what it returned: its i32 result, 0 for an entry
- * without one), or -1 when the instance is NULL, inactive, has no call_entry hook, or
- * the entry could not run or trapped.  Blocks for as long as the guest entry point
- * runs. */
+ * with the arguments captured at start.  Returns 0 when the entry returned, and
+ * *out_status holds what it returned (its i32 result, 0 for an entry without one);
+ * else a packed app_entry code (abi/errors.yaml): NOT_STARTED when the instance is
+ * NULL, inactive or has no call_entry hook, or the hook's own code for an entry that
+ * could not run or trapped.  Blocks for as long as the guest entry point runs. */
 int wasmos_app_call_entry(wasmos_app_instance_t* instance, int32_t* out_status);
 
 /* Stop a started instance through its subsystem's stop hook and clear its runtime

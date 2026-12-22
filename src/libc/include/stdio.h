@@ -41,10 +41,18 @@ typedef struct {
 
 /* The standard streams, over descriptors 0, 1 and 2: the console, not the FS
  * manager (see unistd.h). They are not pool streams, so fclose() on one is
- * refused with -1 and the stream stays usable. */
-extern FILE* stdin;
-extern FILE* stdout;
-extern FILE* stderr;
+ * refused with -1 and the stream stays usable.
+ *
+ * Each is the value of a function, as C allows (C11 7.21.1), not an object:
+ * a fixed-layout main module that takes the C library from libc.wlp reaches
+ * the library's functions but none of its data
+ * (docs/architecture/41-dynamic-libraries.md). A stream is not assignable. */
+FILE* __wasmos_stdin(void);
+FILE* __wasmos_stdout(void);
+FILE* __wasmos_stderr(void);
+#define stdin (__wasmos_stdin())
+#define stdout (__wasmos_stdout())
+#define stderr (__wasmos_stderr())
 
 /* Write `len` bytes (embedded NULs included) to the console. Returns 0 on
  * success — a status, not a byte count — and a negative host-call code on

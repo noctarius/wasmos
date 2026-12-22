@@ -802,7 +802,7 @@ EOF
         # generated-code that was never meant to exist.
         "$asc" "$entry_file" \
             --transform "$repo_root/tools/as_coroutine_transform.mjs" \
-            --target release -Osize --runtime stub --noAssert --outFile "$out_file"
+            --target release -Osize --runtime minimal --noAssert --outFile "$out_file"
         rm -rf "$stage_dir"
     done
 }

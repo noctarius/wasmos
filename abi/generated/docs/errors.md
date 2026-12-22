@@ -689,3 +689,13 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_LIBSYS_NOT_REGISTERED` | -0x002A0008 | a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked |
 | `WASMOS_ERR_LIBSYS_PATH_TOO_LONG` | -0x002A0009 | the path does not fit the transfer buffer |
 | `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` | -0x002A000A | a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure |
+
+### `app_entry` (domain 43) — calling a started package's entry or another of its exports (wasmos_app_call_entry, wasm_driver_call, wasm_driver_call_unlocked; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process whose entry did not return, PROC_EXIT_REASON_TRAPPED for TRAPPED and PROC_EXIT_REASON_START_FAILED for the others
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_APP_ENTRY_NOT_STARTED` | -0x002B0001 | the instance is not running: it was never started, or it was stopped; no guest code ran |
+| `WASMOS_ERR_APP_ENTRY_NO_EXPORT` | -0x002B0002 | the module exports no function of that name |
+| `WASMOS_ERR_APP_ENTRY_START_FUNCTION` | -0x002B0003 | the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module |
+| `WASMOS_ERR_APP_ENTRY_TRAPPED` | -0x002B0004 | the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap |
+| `WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS` | -0x002B0005 | the call passes more than four arguments; an entry takes at most four i32 arguments |

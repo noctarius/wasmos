@@ -1433,6 +1433,15 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- CBOR and vector images are system libraries (#698, doc 41):
+  `libcbor.wlp` (`wasmos/libcbor.h`, a handle-based reader and writer over
+  TinyCBOR, error domain `cbor`) and `libvg.wlp` (`wasmos/libvg.h`, SVG and
+  TinyVG parsing and RGBA rasterizing, error domain `vg`), bound for C, Zig,
+  Rust, Go and AssemblyScript. `libsys.wlp` needs `libcbor.wlp`; libui's
+  vector icons draw through libvg; wasm3 and static programs link
+  `libcbor.a` and `libvg.a`. Each `dylink_*` example round-trips a CBOR map
+  and rasterizes an SVG (`tests/test_dylink_probe.py`);
+  `tests/unit/test_libcbor.c` and `test_libvg.c` cover the header contracts.
 - A running WARP program loads libraries with `dlopen` (#713, doc 41,
   "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
   running link set, and libc's `dlfcn.h` reads the package, answers the

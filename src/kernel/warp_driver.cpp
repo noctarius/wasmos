@@ -853,7 +853,8 @@ void warp_link_pages_free(WarpLinkPages& pages) {
 }
 
 /* Room for `want` entries in the array `items` holding `count` of `cap`. */
-template <typename T> void warp_link_reserve(T*& items, uint32_t count, uint32_t& cap, uint32_t want) {
+template <typename T>
+void warp_link_reserve(T*& items, uint32_t count, uint32_t& cap, uint32_t want) {
     if (want <= cap) {
         return;
     }
@@ -1498,13 +1499,13 @@ void warp_link_table_put(WarpLinkSet* ls, uint32_t slot, const WarpLinkMember& m
 /* Whether table entry `slot` is filled. The slot's page must exist. */
 bool warp_link_table_taken(WarpLinkSet* ls, uint32_t slot) {
     uint64_t code = 0;
-    __builtin_memcpy(&code,
-                     warp_link_pages_at(ls->table_pages,
-                                        (WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE) +
-                                            static_cast<uint64_t>(slot) *
-                                                WARP_R3_TABLE_ENTRY_BYTES) +
-                         LinkSetTable::code,
-                     8);
+    __builtin_memcpy(
+        &code,
+        warp_link_pages_at(ls->table_pages,
+                           (WARP_R3_TABLE_ENTRIES - WARP_R3_TABLE_BASE) +
+                               static_cast<uint64_t>(slot) * WARP_R3_TABLE_ENTRY_BYTES) +
+            LinkSetTable::code,
+        8);
     return code != 0u;
 }
 
@@ -1686,8 +1687,8 @@ int32_t warp_link_stubs_write(WarpLinkSet* ls, uint32_t from, uint64_t user_root
         if (wrapper == 0) {
             return WASMOS_ERR_DL_UNRESOLVED;
         }
-        uint8_t* code = warp_link_pages_at(ls->stub_pages,
-                                           static_cast<uint64_t>(s) * WARP_R3_CALL_STUB_BYTES);
+        uint8_t* code =
+            warp_link_pages_at(ls->stub_pages, static_cast<uint64_t>(s) * WARP_R3_CALL_STUB_BYTES);
         arch_warp_r3_write_call_stub(code,
                                      wrapper,
                                      target.at.linmem_user_base,
@@ -2064,7 +2065,8 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, const uint8_t*
     if (rc == 0) {
         const uint8_t* aot = nullptr;
         uint32_t aot_size = 0;
-        uint32_t aot_status = wasmos_app_aot_select(&desc, trust, ARCH_ELF_MACHINE, &aot, &aot_size);
+        uint32_t aot_status =
+            wasmos_app_aot_select(&desc, trust, ARCH_ELF_MACHINE, &aot, &aot_size);
         if (!WASMOS_WARP_RUNTIME_LOAD_AOT) {
             aot = nullptr;
             aot_size = 0;
@@ -2106,8 +2108,8 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, const uint8_t*
         uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
         uint64_t window = WARP_R3_MEMBER_LINMEM_BASE(k);
         m.at.linmem_user_base = window + (reinterpret_cast<uint64_t>(linmem) & 0xFFFULL);
-        rc = warp_mem_ring3_map_linmem_at(user_root, linmem, window) != 0 ? WASMOS_ERR_DL_LAYOUT
-                                                                           : 0;
+        rc =
+            warp_mem_ring3_map_linmem_at(user_root, linmem, window) != 0 ? WASMOS_ERR_DL_LAYOUT : 0;
     }
     if (rc == 0) {
         rc = warp_link_stubs_write(ls, stub_from, user_root);
@@ -2138,8 +2140,7 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, const uint8_t*
                                reinterpret_cast<uint64_t>(m.mod->getContext()),
                                reinterpret_cast<uint64_t>(&m.mod->runtime_));
         warp_link_table_publish(ls);
-        rc = warp_link_own_export_slot(
-            ls, k, "__wasm_apply_data_relocs", user_root, &req->relocs);
+        rc = warp_link_own_export_slot(ls, k, "__wasm_apply_data_relocs", user_root, &req->relocs);
     }
     if (rc == 0) {
         rc = warp_link_own_export_slot(ls, k, "__wasm_call_ctors", user_root, &req->ctors);
@@ -2231,8 +2232,8 @@ extern "C" int32_t wasm_driver_dl_sym(wasm_driver_t* driver, uint32_t handle, co
         return 0;
     }
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
-    int32_t rc = warp_link_func_slot(
-        ls, sym.member, sym.index, name, len, driver->r3_user_root, out_value);
+    int32_t rc =
+        warp_link_func_slot(ls, sym.member, sym.index, name, len, driver->r3_user_root, out_value);
     warp_runtime_leave(prev);
     return rc;
 }

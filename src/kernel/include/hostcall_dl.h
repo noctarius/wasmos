@@ -65,8 +65,8 @@ int32_t wasm_driver_dl_load(wasm_driver_t* driver, uint64_t package_phys, uint64
  * address. Returns 0, WASMOS_ERR_DL_BAD_HANDLE, WASMOS_ERR_DL_UNRESOLVED,
  * WASMOS_ERR_DL_NOT_LINK_SET, or WASMOS_ERR_DL_LAYOUT when the table cannot
  * grow. */
-int32_t wasm_driver_dl_sym(wasm_driver_t* driver, uint32_t handle, const uint8_t* name, uint32_t len,
-                           uint32_t* out_value);
+int32_t wasm_driver_dl_sym(wasm_driver_t* driver, uint32_t handle, const uint8_t* name,
+                           uint32_t len, uint32_t* out_value);
 
 #ifdef __cplusplus
 }

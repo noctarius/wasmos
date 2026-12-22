@@ -1,7 +1,14 @@
 """C example guest modules. Applications and the hello example are staged on
 the ESP under apps/, test probes and fixtures under examples/."""
 
-from wasmos_rules import doom_default_iwad, guest, install, kernel_blob, library_stub, pack
+from wasmos_rules import (
+    doom_default_iwad,
+    guest,
+    install,
+    kernel_blob,
+    library_stub,
+    pack,
+)
 
 # Examples laid out as <name>/<name>.c with <name>/linker.metadata.
 SIMPLE = [

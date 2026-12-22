@@ -62,14 +62,14 @@ int main(void) {
            scale ? scale(4) : -1,
            dlclose(again));
 
-    int missing = dlopen("libdlnone.wlp", RTLD_NOW) == NULL &&
-                  failure("missing") == WASMOS_ERR_DL_NOT_FOUND;
+    int missing =
+        dlopen("libdlnone.wlp", RTLD_NOW) == NULL && failure("missing") == WASMOS_ERR_DL_NOT_FOUND;
     int not_library = dlopen("/boot/examples/dlopen_probe.wap", RTLD_NOW) == NULL &&
                       failure("not a library") == WASMOS_ERR_DL_NOT_LIBRARY;
-    int unresolved = dlopen("libdlc.wlp", RTLD_NOW) == NULL &&
-                     failure("unresolved") == WASMOS_ERR_DL_UNRESOLVED;
-    int no_symbol = dlsym(dla, "dla_nothing") == NULL &&
-                    failure("no symbol") == WASMOS_ERR_DL_UNRESOLVED;
+    int unresolved =
+        dlopen("libdlc.wlp", RTLD_NOW) == NULL && failure("unresolved") == WASMOS_ERR_DL_UNRESOLVED;
+    int no_symbol =
+        dlsym(dla, "dla_nothing") == NULL && failure("no symbol") == WASMOS_ERR_DL_UNRESOLVED;
     /* The library still works after the failures; dlerror reports each
      * failure once. */
     printf("dlopen_probe: failures %d %d %d %d after %d cleared %d\n",

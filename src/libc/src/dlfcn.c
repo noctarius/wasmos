@@ -196,8 +196,8 @@ static int32_t dl_load(const char* file, const char* from_dir, size_t from_dir_l
                 dl_fail(rc, soname, soname_len);
                 break;
             }
-            uintptr_t at = ((uintptr_t)block + req.memory_align - 1u) &
-                           ~(uintptr_t)(req.memory_align - 1u);
+            uintptr_t at =
+                ((uintptr_t)block + req.memory_align - 1u) & ~(uintptr_t)(req.memory_align - 1u);
             req.memory_base = (uint32_t)at;
             continue;
         }

@@ -803,10 +803,9 @@ int32_t dylink_block_need(const dylink_member_t* member, uint32_t* size, uint32_
     }
     const uint32_t stack_align_log2 = 4u;
     const dylink_module_t* m = member->module;
-    uint64_t need = member->stack_size != 0u
-                        ? align_up(m->mem_size, stack_align_log2) +
-                              align_up(member->stack_size, stack_align_log2)
-                        : m->mem_size;
+    uint64_t need = member->stack_size != 0u ? align_up(m->mem_size, stack_align_log2) +
+                                                   align_up(member->stack_size, stack_align_log2)
+                                             : m->mem_size;
     if (need > 0xFFFFFFFFull || m->mem_align_log2 > 31u) {
         return WASMOS_ERR_DL_LAYOUT;
     }

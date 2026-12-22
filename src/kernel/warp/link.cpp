@@ -474,8 +474,7 @@ static uint32_t warp_sched_sleep_ms(uint32_t ms, void* ctx_) {
 static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     hostcall_dl_load_t req;
-    uint8_t* req_g =
-        ctx ? static_cast<uint8_t*>(warp_mem(ctx, req_off, sizeof(req))) : nullptr;
+    uint8_t* req_g = ctx ? static_cast<uint8_t*>(warp_mem(ctx, req_off, sizeof(req))) : nullptr;
     if (!req_g) {
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }
@@ -550,9 +549,9 @@ static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off
 static uint32_t warp_dl_sym(uint32_t handle, uint32_t name_off, uint32_t name_len, uint32_t out_off,
                             void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
-    const uint8_t* name_g =
-        ctx && name_len != 0u ? static_cast<const uint8_t*>(warp_mem(ctx, name_off, name_len))
-                              : nullptr;
+    const uint8_t* name_g = ctx && name_len != 0u
+                                ? static_cast<const uint8_t*>(warp_mem(ctx, name_off, name_len))
+                                : nullptr;
     if (!name_g || !warp_mem(ctx, out_off, 4u)) {
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }

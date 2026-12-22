@@ -255,6 +255,8 @@ const (
 	WASMOS_ERR_VT_PTY_BAD_INPUT int32 = -0x00080011 // the input descriptor cannot be read or does not fit the size it was sent with
 	WASMOS_ERR_VT_PTY_NOT_CTTY int32 = -0x00080012 // the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer
 	WASMOS_ERR_VT_PTY_NOT_LENT int32 = -0x00080013 // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
+	WASMOS_ERR_VT_TTY_NO_MEMORY int32 = -0x00080014 // no /dev/tty descriptor could be recorded: the vt's memory is exhausted
+	WASMOS_ERR_VT_TTY_HUNG_UP int32 = -0x00080015 // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
 	WASMOS_ERR_CHARDEV_NO_DATA int32 = -0x00090001 // no byte is buffered yet (retryable)
 	WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST int32 = -0x00090002 // unknown or unsupported request type
 	WASMOS_ERR_HRNG_INVALID int32 = -0x000E0001 // invalid request arguments (byte count or buffer)
@@ -1028,6 +1030,10 @@ func WasmosStrerror(c int32) string {
 		return "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer"
 	case WASMOS_ERR_VT_PTY_NOT_LENT:
 		return "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs"
+	case WASMOS_ERR_VT_TTY_NO_MEMORY:
+		return "no /dev/tty descriptor could be recorded: the vt's memory is exhausted"
+	case WASMOS_ERR_VT_TTY_HUNG_UP:
+		return "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output"
 	case WASMOS_ERR_CHARDEV_NO_DATA:
 		return "no byte is buffered yet (retryable)"
 	case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST:

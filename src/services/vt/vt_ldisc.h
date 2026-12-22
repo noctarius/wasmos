@@ -31,14 +31,21 @@ typedef struct {
      * woken (VT_IPC_INPUT_NOTIFY). Edge-triggered, because the reader drains
      * the queue fully before it waits again. */
     void (*readable)(void* user, vt_tty_t* tty);
+    /* One byte was committed for the slot's readers -- a line on Enter, a byte
+     * in raw mode, a raw key sequence -- whether or not the slot's own queue
+     * had room for it. vt gives each open /dev/tty descriptor bound to the
+     * slot its own copy (vt_ttydev.h). May be NULL. */
+    void (*committed)(void* user, vt_tty_t* tty, uint8_t ch);
     void* user;
 } vt_ldisc_t;
 
 /* Feed one input byte through the discipline. */
 void vt_ldisc_input(const vt_ldisc_t* ld, vt_tty_t* tty, uint8_t ch);
 
-/* Queue one byte for the reader, bypassing line editing (raw key sequences).
- * Returns 0, or -1 when the queue is full and the byte was dropped. */
+/* Commit one byte for the slot's readers, bypassing line editing (raw key
+ * sequences): it is queued for the slot's reader and passed to `committed`.
+ * Returns 0, or -1 when the slot's queue is full and the byte was dropped
+ * there. */
 int vt_ldisc_push(const vt_ldisc_t* ld, vt_tty_t* tty, uint8_t ch);
 
 /* Take the oldest queued byte. Returns 0, or -1 when the queue is empty. */

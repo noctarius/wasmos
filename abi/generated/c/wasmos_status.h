@@ -265,6 +265,8 @@ enum {
     WASMOS_ERR_VT_PTY_BAD_INPUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 17), /* the input descriptor cannot be read or does not fit the size it was sent with */
     WASMOS_ERR_VT_PTY_NOT_CTTY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 18), /* the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer */
     WASMOS_ERR_VT_PTY_NOT_LENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 19), /* the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs */
+    WASMOS_ERR_VT_TTY_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 20), /* no /dev/tty descriptor could be recorded: the vt's memory is exhausted */
+    WASMOS_ERR_VT_TTY_HUNG_UP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 21), /* the slot this /dev/tty descriptor is bound to has closed, so it takes no more output */
     WASMOS_ERR_CHARDEV_NO_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 1), /* no byte is buffered yet (retryable) */
     WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 2), /* unknown or unsupported request type */
     WASMOS_ERR_HRNG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_HRNG, 1), /* invalid request arguments (byte count or buffer) */
@@ -810,6 +812,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_PTY_BAD_INPUT: return "vt.PTY_BAD_INPUT";
     case WASMOS_ERR_VT_PTY_NOT_CTTY: return "vt.PTY_NOT_CTTY";
     case WASMOS_ERR_VT_PTY_NOT_LENT: return "vt.PTY_NOT_LENT";
+    case WASMOS_ERR_VT_TTY_NO_MEMORY: return "vt.TTY_NO_MEMORY";
+    case WASMOS_ERR_VT_TTY_HUNG_UP: return "vt.TTY_HUNG_UP";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "chardev.NO_DATA";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "chardev.UNSUPPORTED_REQUEST";
     case WASMOS_ERR_HRNG_INVALID: return "hrng.INVALID";
@@ -1272,6 +1276,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_PTY_BAD_INPUT: return "the input descriptor cannot be read or does not fit the size it was sent with";
     case WASMOS_ERR_VT_PTY_NOT_CTTY: return "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer";
     case WASMOS_ERR_VT_PTY_NOT_LENT: return "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs";
+    case WASMOS_ERR_VT_TTY_NO_MEMORY: return "no /dev/tty descriptor could be recorded: the vt's memory is exhausted";
+    case WASMOS_ERR_VT_TTY_HUNG_UP: return "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
     case WASMOS_ERR_HRNG_INVALID: return "invalid request arguments (byte count or buffer)";

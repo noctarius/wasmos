@@ -244,6 +244,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_VT_PTY_BAD_INPUT` | -0x00080011 | the input descriptor cannot be read or does not fit the size it was sent with |
 | `WASMOS_ERR_VT_PTY_NOT_CTTY` | -0x00080012 | the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer |
 | `WASMOS_ERR_VT_PTY_NOT_LENT` | -0x00080013 | the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs |
+| `WASMOS_ERR_VT_TTY_NO_MEMORY` | -0x00080014 | no /dev/tty descriptor could be recorded: the vt's memory is exhausted |
+| `WASMOS_ERR_VT_TTY_HUNG_UP` | -0x00080015 | the slot this /dev/tty descriptor is bound to has closed, so it takes no more output |
 
 ### `chardev` (domain 9) — character-device sample driver failures
 

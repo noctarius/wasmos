@@ -41,6 +41,7 @@ def build(b):
             b.src("vt_history.c"),
             b.src("vt_ldisc.c"),
             b.src("vt_slots.c"),
+            b.src("vt_ttydev.c"),
             *(shared / s for s in SHARED),
         ],
         flags=flags,

@@ -55,6 +55,7 @@
 #include "vt_outmux.h"
 #include "vt_ldisc.h"
 #include "vt_slots.h"
+#include "vt_ttydev.h"
 
 #ifndef WASMOS_TRACE
 #define WASMOS_TRACE 0
@@ -93,6 +94,17 @@ static wasmos_sys_svc_watch_t g_watch_fb;
 static wasmos_sys_svc_watch_t g_watch_kbd;
 static wasmos_sys_svc_watch_t g_watch_sin;
 static wasmos_sys_svc_watch_t g_watch_fs;
+/* /dev/tty (docs/architecture/40-sysfs.md, "`tty`"): vt owns the sysfs STREAM
+ * devices/char/tty through the libsys owner helper, on an endpoint of its own
+ * (the helper's loop serves nothing but the owner). g_vt_ep's select set also
+ * watches g_sysfs_ep, so the main loop's park wakes for it and the owner loop
+ * is drained after every poll. */
+#define VT_SYSFS_LOOP_REQ_BASE 0x7D000000
+#define VT_TTY_TOKEN 1u
+static int32_t g_sysfs_ep = -1;
+static wasmos_sys_event_loop_t g_sysfs_loop;
+static wasmos_sys_sysfs_owner_t g_sysfs_owner;
+static vt_ttydevs_t g_ttydevs;
 static uint32_t g_switch_generation = 1;
 static uint8_t g_switch_barrier = 0;
 /* Suppresses per-cell rendering while a batch of bytes is written to a slot.  The
@@ -227,6 +239,8 @@ static void vt_hangup_shell(int32_t endpoint, uint32_t number, void* user) {
 static void vt_pty_forget(uint32_t number, void* user) {
     (void)user;
     (void)wasmos_console_pty_owner_set((int32_t)number, 0);
+    /* A /dev/tty descriptor on the slot reads end of file from now on. */
+    vt_ttydev_hangup_slot(&g_ttydevs, number);
 }
 
 /* What every close of a pseudo slot does beyond freeing it. */
@@ -1221,8 +1235,17 @@ static void vt_ldisc_wake_reader(void* user, vt_tty_t* tty) {
     vt_notify_reader(tty->slot);
 }
 
+/* Input is duplicated: every committed byte also goes to each /dev/tty
+ * descriptor bound to the slot (vt_ttydev.h). Waiting READs are answered after
+ * the message that committed it, so a line reaches a reader whole. */
+static void vt_ldisc_committed(void* user, vt_tty_t* tty, uint8_t ch) {
+    (void)user;
+    vt_ttydev_commit(&g_ttydevs, tty->slot, ch);
+}
+
 /* The one line discipline every slot's input goes through (vt_ldisc.h). */
-static const vt_ldisc_t g_ldisc = {vt_ldisc_echo_to_slot, vt_ldisc_wake_reader, 0};
+static const vt_ldisc_t g_ldisc = {
+    vt_ldisc_echo_to_slot, vt_ldisc_wake_reader, vt_ldisc_committed, 0};
 
 static int vt_input_q_push(vt_tty_t* tty, uint8_t ch) {
     return vt_ldisc_push(&g_ldisc, tty, ch);
@@ -1867,6 +1890,220 @@ static void vt_on_ready_ack(void* user, const wasmos_ipc_message_t* msg) {
     (void)msg;
 }
 
+/* ------------------------------------------------------------- /dev/tty */
+
+/* devices/char/tty is the vt's one node, and a STREAM: nothing renders. */
+static int32_t vt_tty_on_render(void* user, uint64_t token, char* out, uint32_t cap) {
+    (void)user;
+    (void)token;
+    (void)out;
+    (void)cap;
+    return WASMOS_ERR_SYSFS_NODE_GONE;
+}
+
+/* A sysfs appeared (or asked for the tree again): register the node. A
+ * descriptor a sysfs other than this one opened went with that sysfs. */
+static void vt_tty_on_replay(void* user, wasmos_sys_sysfs_owner_t* owner) {
+    (void)user;
+    (void)vt_ttydev_forget_others(&g_ttydevs, owner->sysfs_endpoint);
+    if (wasmos_sys_sysfs_owner_add(
+            owner, 0, VT_TTY_TOKEN, SYSFS_NODE_STREAM, "devices/char/tty", 0) != 0) {
+        printf("[vt] cannot queue /sys/devices/char/tty\n");
+    }
+}
+
+static void vt_tty_on_refused(void* user, int32_t status, int32_t index) {
+    (void)user;
+    (void)index;
+    printf("[vt] sysfs refused /sys/devices/char/tty: %d\n", (int)status);
+}
+
+/* Answer a request; returns whether the answer was sent. */
+static int vt_tty_answer(const wasmos_sys_sysfs_stream_t* req, int32_t code, uint32_t len) {
+    return wasmos_sys_sysfs_stream_answer(&g_sysfs_owner, req, code, len) == 0;
+}
+
+/* Hold a READ on `dev` until it can be answered. */
+static void vt_tty_hold_read(vt_ttydev_t* dev, const wasmos_sys_sysfs_stream_t* req) {
+    dev->waiting = 1;
+    dev->wait.request_id = req->request_id;
+    dev->wait.data_buffer = req->data_buffer;
+    dev->wait.len = req->len;
+}
+
+/* Answer a READ on `dev` with what its queue holds, up to the READ's length,
+ * or with end of file after a hangup; a reader's buffer that cannot be written
+ * refuses it. The bytes leave the queue only once the answer is sent: a READ
+ * has no deadline at sysfs, so one whose answer was not sent -- sysfs's queue
+ * was full -- is held again with its bytes and answered after the vt's next
+ * wake. */
+static void vt_tty_answer_read(vt_ttydev_t* dev, const wasmos_sys_sysfs_stream_t* req) {
+    uint8_t chunk[VT_TTYDEV_QUEUE];
+    uint32_t cap = req->len < VT_TTYDEV_QUEUE ? req->len : VT_TTYDEV_QUEUE;
+    uint32_t n = vt_ttydev_peek(dev, chunk, cap);
+    int sent;
+    if (n > 0u && wasmos_xfer_buffer_write(req->data_buffer, chunk, (int32_t)n, 0) != 0) {
+        sent = vt_tty_answer(req, WASMOS_ERR_FS_BUFFER, 0);
+    } else if ((sent = vt_tty_answer(req, 0, n)) != 0) {
+        vt_ttydev_drop(dev, n);
+    }
+    if (!sent) {
+        vt_tty_hold_read(dev, req);
+    }
+}
+
+/* Answer every waiting READ that can be: input was committed or a slot hung
+ * up while the last message was handled. */
+static void vt_tty_flush_reads(void) {
+    for (vt_ttydev_t* dev = g_ttydevs.head; dev; dev = dev->next) {
+        if (!dev->waiting || !vt_ttydev_ready(dev)) {
+            continue;
+        }
+        wasmos_sys_sysfs_stream_t req;
+        memset(&req, 0, sizeof(req));
+        req.type = SYSFS_STREAM_READ_REQ;
+        req.source = dev->sysfs_ep;
+        req.request_id = dev->wait.request_id;
+        req.stream = dev->stream;
+        req.data_buffer = dev->wait.data_buffer;
+        req.len = dev->wait.len;
+        dev->waiting = 0;
+        vt_tty_answer_read(dev, &req);
+    }
+}
+
+/* OPEN binds a descriptor to the opener's controlling slot, which the kernel
+ * reports (console_ctty_of); an opener of 0 -- not named by fs-manager -- or a
+ * process with no controlling slot is refused. */
+static void vt_tty_open(const wasmos_sys_sysfs_stream_t* req) {
+    uint32_t ctty = 0;
+    if (req->opener_context == 0u ||
+        wasmos_console_ctty_of((int32_t)req->opener_context, &ctty) != 0 || ctty == 0u ||
+        !vt_slots_get(&g_slots, ctty)) {
+        (void)vt_tty_answer(req, WASMOS_ERR_VT_NO_TTY_FOR_SOURCE, 0);
+        return;
+    }
+    if (!vt_ttydev_open(&g_ttydevs, req->source, req->stream, ctty)) {
+        (void)vt_tty_answer(req, WASMOS_ERR_VT_TTY_NO_MEMORY, 0);
+        return;
+    }
+    (void)vt_tty_answer(req, 0, 0);
+}
+
+/* WRITE puts the bytes on the descriptor's slot as its writer's console output
+ * goes: after what the console ring already holds, and rendered as a console
+ * drain renders, the grid repainted once afterwards rather than cell by cell. */
+static void vt_tty_write(vt_ttydev_t* dev, const wasmos_sys_sysfs_stream_t* req) {
+    uint8_t chunk[128];
+    uint32_t done = 0;
+    int32_t code = 0;
+    if (dev->hung_up) {
+        (void)vt_tty_answer(req, WASMOS_ERR_VT_TTY_HUNG_UP, 0);
+        return;
+    }
+    vt_drain_klog_ring();
+    g_render_defer = 1;
+    while (done < req->len) {
+        uint32_t n = req->len - done < sizeof(chunk) ? req->len - done : (uint32_t)sizeof(chunk);
+        if (wasmos_xfer_buffer_read(req->data_buffer, chunk, (int32_t)n, (int32_t)done) != 0) {
+            code = done > 0u ? 0 : WASMOS_ERR_FS_BUFFER;
+            break;
+        }
+        vt_slot_write(dev->slot, chunk, n);
+        done += n;
+    }
+    g_render_defer = 0;
+    if (done > 0u && dev->slot == g_active_tty && !g_switch_barrier) {
+        (void)vt_replay_tty(g_active_tty, 0);
+    }
+    (void)vt_tty_answer(req, code, done);
+}
+
+static void vt_tty_on_stream(void* user, const wasmos_sys_sysfs_stream_t* req) {
+    (void)user;
+    if (req->token != VT_TTY_TOKEN) {
+        (void)vt_tty_answer(req, WASMOS_ERR_SYSFS_NODE_GONE, 0);
+        return;
+    }
+    if (req->type == SYSFS_STREAM_OPEN_REQ) {
+        vt_tty_open(req);
+        return;
+    }
+    vt_ttydev_t* dev = vt_ttydev_find(&g_ttydevs, req->source, req->stream);
+    if (req->type == SYSFS_STREAM_CLOSE_REQ) {
+        /* A READ the descriptor held is dropped: sysfs has failed it. */
+        if (dev) {
+            vt_ttydev_close(&g_ttydevs, dev);
+        }
+        (void)vt_tty_answer(req, 0, 0);
+        return;
+    }
+    if (!dev) {
+        (void)vt_tty_answer(req, WASMOS_ERR_FS_BAD_FD, 0);
+        return;
+    }
+    if (req->type == SYSFS_STREAM_WRITE_REQ) {
+        vt_tty_write(dev, req);
+        return;
+    }
+    if (req->type != SYSFS_STREAM_READ_REQ) {
+        (void)vt_tty_answer(req, WASMOS_ERR_SYSFS_BAD_REQUEST, 0);
+        return;
+    }
+    if (dev->waiting) {
+        (void)vt_tty_answer(req, WASMOS_ERR_FS_BUSY, 0);
+        return;
+    }
+    if (vt_ttydev_ready(dev)) {
+        vt_tty_answer_read(dev, req);
+        return;
+    }
+    /* Nothing typed yet: the READ waits, with no deadline, for the next
+     * committed byte, the slot's hangup, or the descriptor's CLOSE. */
+    vt_tty_hold_read(dev, req);
+}
+
+/* Start serving /dev/tty. A failure leaves /sys/devices/char/tty absent and
+ * the terminal itself unaffected. */
+static void vt_tty_init(int32_t proc_endpoint) {
+    g_sysfs_ep = wasmos_ipc_create_endpoint();
+    if (g_sysfs_ep < 0) {
+        printf("[vt] /dev/tty endpoint create failed; /dev/tty stays absent\n");
+        return;
+    }
+    /* Parked on through g_loop's select set, so the owner loop's own is not
+     * needed. The endpoint joins that set directly, not as one of g_loop's
+     * endpoints, so g_loop never takes the owner's messages; it joins last,
+     * once the owner is set up, so an endpoint nobody drains never wakes the
+     * vt. */
+    wasmos_sys_event_loop_init(&g_sysfs_loop, g_sysfs_ep, VT_SYSFS_LOOP_REQ_BASE);
+    if (g_sysfs_loop.select_id >= 0) {
+        (void)wasmos_ipc_select_destroy(g_sysfs_loop.select_id);
+        g_sysfs_loop.select_id = -1;
+    }
+    if (wasmos_sys_sysfs_owner_init(&g_sysfs_owner,
+                                    &g_sysfs_loop,
+                                    proc_endpoint,
+                                    vt_tty_on_render,
+                                    vt_tty_on_replay,
+                                    vt_tty_on_refused,
+                                    0) != 0 ||
+        wasmos_sys_sysfs_owner_serve_streams(&g_sysfs_owner, vt_tty_on_stream) != 0 ||
+        g_loop.select_id <= 0 || wasmos_ipc_select_add(g_loop.select_id, g_sysfs_ep) != 0) {
+        printf("[vt] sysfs owner init failed; /dev/tty stays absent\n");
+        g_sysfs_ep = -1;
+    }
+}
+
+/* Serve what reached the /dev/tty endpoint, then answer the READs that input
+ * committed meanwhile made answerable. */
+static void vt_tty_poll(void) {
+    if (g_sysfs_ep >= 0) {
+        (void)wasmos_sys_event_loop_drain(&g_sysfs_loop, 16);
+    }
+    vt_tty_flush_reads();
+}
+
 /* ------------------------------------------------------- client traffic */
 
 /* The vt reads and writes a master's buffers as a grantee. */
@@ -2275,6 +2512,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     vt_start_watch(&g_watch_kbd, "kbd", vt_on_kbd_bound);
     vt_start_watch(&g_watch_sin, "sin", vt_on_sin_bound);
     vt_start_watch(&g_watch_fs, "fs.vfs", vt_on_fs_bound);
+    vt_tty_init(proc_endpoint);
 
     /* Bring up the VT-owned console ring (small, cheap overlay — see
      * vt_klog_ring_init).  The loop below drains it after every wake, and the
@@ -2298,6 +2536,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     for (;;) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 1);
         vt_drain_klog_ring();
+        vt_tty_poll();
         vt_serial_flush();
     }
 }

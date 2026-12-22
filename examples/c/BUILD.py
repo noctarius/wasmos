@@ -1,7 +1,7 @@
 """C example guest modules. Applications and the hello example are staged on
 the ESP under apps/, test probes and fixtures under examples/."""
 
-from wasmos_rules import doom_default_iwad, guest, install, kernel_blob, pack
+from wasmos_rules import doom_default_iwad, guest, install, kernel_blob, library_stub, pack
 
 # Examples laid out as <name>/<name>.c with <name>/linker.metadata.
 SIMPLE = [
@@ -368,6 +368,8 @@ def build(b):
         _simple(c, "trunc_sat", flags=["-mnontrapping-fptoint"])
     with b.component(switch("dylink_probe")) as c:
         _dylink_probe(c)
+    with b.component(switch("dlopen_probe")) as c:
+        _dlopen_probe(c)
     with b.component(switch("dylink_c")) as c:
         # A fixed-layout main module that takes libsys.wlp and libc.wlp in
         # place of libsys.a and libc.a (docs/architecture/41-dynamic-libraries.md,
@@ -432,6 +434,39 @@ def _dylink_probe(b):
     # A position-independent main module linking the position-independent
     # nanosvg, TinyVG and Monocypher archives (lib/pic).
     _simple(b, "pic_libs_pie", pie=True, libs=["-ltinyvg", "-lnanosvg", "-lmonocypher"])
+
+
+def _dlopen_probe(b):
+    # A position-independent main module that loads libraries while it runs
+    # (docs/architecture/41-dynamic-libraries.md, "dlopen"): libdla.wlp, by
+    # path, which needs libdlb.wlp from the same directory, and libdlc.wlp, by
+    # name from /boot/system/lib, whose unresolved import dlopen refuses.
+    libdlb = guest(
+        b,
+        "libdlb",
+        [b.src("dlopen_probe/libdlb.c")],
+        manifest=b.src("dlopen_probe/libdlb.metadata"),
+        shared=True,
+    )
+    install(b, "examples/libdlb.wlp", libdlb)
+    libdla = guest(
+        b,
+        "libdla",
+        [b.src("dlopen_probe/libdla.c")],
+        manifest=b.src("dlopen_probe/libdla.metadata"),
+        shared=True,
+        libs=[library_stub("libdlb")],
+    )
+    install(b, "examples/libdla.wlp", libdla)
+    libdlc = guest(
+        b,
+        "libdlc",
+        [b.src("dlopen_probe/libdlc.c")],
+        manifest=b.src("dlopen_probe/libdlc.metadata"),
+        shared=True,
+    )
+    install(b, "system/lib/libdlc.wlp", libdlc)
+    _simple(b, "dlopen_probe", pie=True)
 
 
 def _aot_probe(b):

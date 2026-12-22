@@ -267,6 +267,7 @@
         "test_unknown_hostcall.py",
         "test_hello_as.py",
         "test_hello_c.py",
+        "test_dlopen_probe.py",
         "test_dylink_probe.py",
         "test_hello_go.py",
         "test_hello_rust.py",

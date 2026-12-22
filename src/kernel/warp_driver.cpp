@@ -2190,9 +2190,12 @@ extern "C" int32_t wasm_driver_dl_load(wasm_driver_t* driver, uint64_t package_p
         driver, ls, static_cast<const uint8_t*>(phys_to_virt(package_phys)), size, req);
     warp_runtime_leave(prev);
     if (rc != 0) {
-        klog_printf("[warp-driver] dl_load %.*s: %s\n",
-                    static_cast<int>(req->soname_len),
-                    req->soname,
+        /* klog_printf has no precision: the soname is not NUL-terminated. */
+        char who[sizeof(req->soname) + 1u];
+        __builtin_memcpy(who, req->soname, req->soname_len);
+        who[req->soname_len] = '\0';
+        klog_printf("[warp-driver] dl_load %s: %s\n",
+                    who,
                     wasmos_strerror(static_cast<wasmos_error_code_t>(rc)));
         return rc;
     }

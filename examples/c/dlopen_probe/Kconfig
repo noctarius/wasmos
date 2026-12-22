@@ -1,0 +1,3 @@
+config WASMOS_PROBE_DLOPEN_PROBE
+    bool "dlopen_probe (a position-independent main module that loads libraries with dlopen)"
+    default y

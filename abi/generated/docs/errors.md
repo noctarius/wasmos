@@ -669,6 +669,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DL_NOT_LINK_SET` | -0x0028000A | dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join |
 | `WASMOS_ERR_DL_BAD_HANDLE` | -0x0028000B | dl_sym names a handle no library of the calling program's link set has |
 | `WASMOS_ERR_DL_BAD_REQUEST` | -0x0028000C | the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library |
+| `WASMOS_ERR_DL_NEEDED_CYCLE` | -0x0028000D | dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only |
 
 ### `app_start` (domain 41) — starting an admitted package in its runtime (wasmos_app_start, wasm_driver_start, native_driver_start; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process that ends PROC_EXIT_REASON_START_FAILED
 

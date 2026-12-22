@@ -509,6 +509,7 @@ pub const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not
 pub const WASMOS_ERR_DL_NOT_LINK_SET: i32 = -0x0028000A; // dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join
 pub const WASMOS_ERR_DL_BAD_HANDLE: i32 = -0x0028000B; // dl_sym names a handle no library of the calling program's link set has
 pub const WASMOS_ERR_DL_BAD_REQUEST: i32 = -0x0028000C; // the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library
+pub const WASMOS_ERR_DL_NEEDED_CYCLE: i32 = -0x0028000D; // dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only
 pub const WASMOS_ERR_APP_START_BAD_NAME: i32 = -0x00290001; // the package's name or entry export does not fit the kernel's instance record
 pub const WASMOS_ERR_APP_START_CAP_GRANT: i32 = -0x00290002; // a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it
 pub const WASMOS_ERR_APP_START_NO_SUBSYSTEM: i32 = -0x00290003; // no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem
@@ -1055,6 +1056,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_DL_NOT_LINK_SET => "dl.NOT_LINK_SET",
         WASMOS_ERR_DL_BAD_HANDLE => "dl.BAD_HANDLE",
         WASMOS_ERR_DL_BAD_REQUEST => "dl.BAD_REQUEST",
+        WASMOS_ERR_DL_NEEDED_CYCLE => "dl.NEEDED_CYCLE",
         WASMOS_ERR_APP_START_BAD_NAME => "app_start.BAD_NAME",
         WASMOS_ERR_APP_START_CAP_GRANT => "app_start.CAP_GRANT",
         WASMOS_ERR_APP_START_NO_SUBSYSTEM => "app_start.NO_SUBSYSTEM",
@@ -1527,6 +1529,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_DL_NOT_LINK_SET => "dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join",
         WASMOS_ERR_DL_BAD_HANDLE => "dl_sym names a handle no library of the calling program's link set has",
         WASMOS_ERR_DL_BAD_REQUEST => "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library",
+        WASMOS_ERR_DL_NEEDED_CYCLE => "dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only",
         WASMOS_ERR_APP_START_BAD_NAME => "the package's name or entry export does not fit the kernel's instance record",
         WASMOS_ERR_APP_START_CAP_GRANT => "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it",
         WASMOS_ERR_APP_START_NO_SUBSYSTEM => "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem",
@@ -3486,6 +3489,7 @@ pub const DlError = error{
     DlNotLinkSet,
     DlBadHandle,
     DlBadRequest,
+    DlNeededCycle,
 };
 /// The `DlError` a packed `dl` code names, or null for any other code.
 pub fn dlErrorFromCode(c: i32) ?DlError {
@@ -3502,6 +3506,7 @@ pub fn dlErrorFromCode(c: i32) ?DlError {
         WASMOS_ERR_DL_NOT_LINK_SET => error.DlNotLinkSet,
         WASMOS_ERR_DL_BAD_HANDLE => error.DlBadHandle,
         WASMOS_ERR_DL_BAD_REQUEST => error.DlBadRequest,
+        WASMOS_ERR_DL_NEEDED_CYCLE => error.DlNeededCycle,
         else => null,
     };
 }
@@ -3520,6 +3525,7 @@ pub fn dlErrorCode(e: anyerror) ?i32 {
         error.DlNotLinkSet => WASMOS_ERR_DL_NOT_LINK_SET,
         error.DlBadHandle => WASMOS_ERR_DL_BAD_HANDLE,
         error.DlBadRequest => WASMOS_ERR_DL_BAD_REQUEST,
+        error.DlNeededCycle => WASMOS_ERR_DL_NEEDED_CYCLE,
         else => null,
     };
 }

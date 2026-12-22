@@ -530,6 +530,7 @@ enum {
     WASMOS_ERR_DL_NOT_LINK_SET = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 10), /* dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join */
     WASMOS_ERR_DL_BAD_HANDLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 11), /* dl_sym names a handle no library of the calling program's link set has */
     WASMOS_ERR_DL_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 12), /* the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library */
+    WASMOS_ERR_DL_NEEDED_CYCLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 13), /* dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only */
     WASMOS_ERR_APP_START_BAD_NAME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_START, 1), /* the package's name or entry export does not fit the kernel's instance record */
     WASMOS_ERR_APP_START_CAP_GRANT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_START, 2), /* a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it */
     WASMOS_ERR_APP_START_NO_SUBSYSTEM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_START, 3), /* no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem */
@@ -1087,6 +1088,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_DL_NOT_LINK_SET: return "dl.NOT_LINK_SET";
     case WASMOS_ERR_DL_BAD_HANDLE: return "dl.BAD_HANDLE";
     case WASMOS_ERR_DL_BAD_REQUEST: return "dl.BAD_REQUEST";
+    case WASMOS_ERR_DL_NEEDED_CYCLE: return "dl.NEEDED_CYCLE";
     case WASMOS_ERR_APP_START_BAD_NAME: return "app_start.BAD_NAME";
     case WASMOS_ERR_APP_START_CAP_GRANT: return "app_start.CAP_GRANT";
     case WASMOS_ERR_APP_START_NO_SUBSYSTEM: return "app_start.NO_SUBSYSTEM";
@@ -1560,6 +1562,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_DL_NOT_LINK_SET: return "dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join";
     case WASMOS_ERR_DL_BAD_HANDLE: return "dl_sym names a handle no library of the calling program's link set has";
     case WASMOS_ERR_DL_BAD_REQUEST: return "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library";
+    case WASMOS_ERR_DL_NEEDED_CYCLE: return "dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only";
     case WASMOS_ERR_APP_START_BAD_NAME: return "the package's name or entry export does not fit the kernel's instance record";
     case WASMOS_ERR_APP_START_CAP_GRANT: return "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it";
     case WASMOS_ERR_APP_START_NO_SUBSYSTEM: return "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem";

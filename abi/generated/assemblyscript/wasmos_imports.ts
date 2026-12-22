@@ -1243,8 +1243,9 @@ export declare function ipc_select_wait_recv(a0: i32, a1: i32, a2: i32, a3: i32,
 // (docs/architecture/41-dynamic-libraries.md, "dlopen"), as the soname the
 // wasmos_dl_load_t at `req` names. The caller owns the buffer; the kernel
 // copies the package. A soname already loaded answers its handle without
-// reading the buffer (buffer_id may be 0). Otherwise the answer's `status`
-// says what is missing: WASMOS_DL_NEED_LIBRARY with the first NEEDED
+// reading the buffer. With buffer_id 0 the call only asks: a soname not
+// loaded answers WASMOS_DL_NEED_LIBRARY naming itself. Otherwise the
+// answer's `status` says what is missing: WASMOS_DL_NEED_LIBRARY with the first NEEDED
 // soname not loaded yet in `needed`, or WASMOS_DL_NEED_MEMORY with the
 // bytes and alignment of the data block the library needs (its data and
 // shadow stack, zeroed, from the caller's allocator) when `memory_base` is

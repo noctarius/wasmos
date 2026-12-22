@@ -466,7 +466,8 @@ static uint32_t warp_sched_sleep_ms(uint32_t ms, void* ctx_) {
 
 /* hostcalls.yaml `dl_load` (docs/architecture/41-dynamic-libraries.md,
  * "dlopen"): the request at `req_off` is read once into kernel memory; a
- * library the link set has loaded is answered by handle, any other is copied
+ * library the link set has loaded is answered by handle, one asked about with
+ * buffer_id 0 is answered missing, any other is copied
  * out of the caller's transfer buffer `buffer_id` (owned, or lent READ) into
  * kernel pages the link set keeps once it is linked. The answer is written
  * back only on success. */
@@ -489,6 +490,11 @@ static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off
     int32_t rc = wasm_driver_dl_lookup(ctx->driver, &req, &handle);
     if (rc == 0 && handle != 0u) {
         req.handle = handle;
+    } else if (rc == 0 && buffer_id == 0u) {
+        /* Only asked: the library itself is what is missing. */
+        __builtin_memcpy(req.needed, req.soname, req.soname_len);
+        req.needed_len = req.soname_len;
+        req.status = HOSTCALL_DL_NEED_LIBRARY;
     } else if (rc == 0) {
         uint32_t context_id = 0;
         xfer_buffer_t desc = {};

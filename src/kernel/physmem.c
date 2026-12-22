@@ -699,6 +699,20 @@ void pfa_pin_pages(uint64_t base, uint64_t pages) {
     ksync_spinlock_unlock(&g_pfa_lock);
 }
 
+/* physmem.h. Read under the lock, so the answer is consistent with a concurrent
+ * free; it stays true only while the caller, or a reference it knows of, holds
+ * the frame. */
+int pfa_page_in_use(uint64_t phys) {
+    uint64_t idx = phys >> 12;
+    if (idx == 0u) {
+        return 0;
+    }
+    ksync_spinlock_lock(&g_pfa_lock);
+    int in_use = idx < g_tracked_pages && g_refcount[idx] != 0u;
+    ksync_spinlock_unlock(&g_pfa_lock);
+    return in_use;
+}
+
 /* Usable RAM as pfa_init accounted it: the sum of every extent that entered the
  * free list, so page 0 is excluded and extents dropped for want of a g_ranges
  * slot are not counted.  This is a boot-time constant — allocation does not

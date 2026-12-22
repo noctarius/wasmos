@@ -244,13 +244,33 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
     return 0;
 }
 
+/* The reference an alias holds on a frame the allocator handed out
+ * (pfa_page_in_use); a firmware or device frame has none to take, and dropping
+ * one on it would hand it to the allocator's free pool. A frame an alias holds a
+ * reference on stays in use until that reference is dropped, so the test at drop
+ * time sees what it saw at take time. */
+static void alias_ref_take(uint64_t phys) {
+    if (phys != 0 && pfa_page_in_use(phys)) {
+        pfa_pin_pages(phys, 1);
+    }
+}
+
+static void alias_ref_drop(uint64_t phys) {
+    if (phys != 0 && pfa_page_in_use(phys)) {
+        pfa_free_pages(phys, 1);
+    }
+}
+
 /* Maps the frames behind pages [src_from_page, src_from_page + (to_page -
  * from_page)) of the slot at src_va_base at pages [from_page, to_page) of the
  * slot at dst_va_base, in the CURRENT root, SUPERVISOR-only like a commit. A
  * destination page already mapped to the same frame is skipped. Returns 0, or
  * -1 when a source page is not committed, a destination page is mapped to
  * another frame, or a mapping fails; pages aliased before the failure stay
- * mapped. The frames stay the source slot's: the destination releases its
+ * mapped. Each alias of a frame the allocator handed out holds a reference of
+ * its own on it, so the frame stays allocated while the alias maps it, whatever
+ * the source slot does with it; a frame the allocator does not own (firmware
+ * under a phys_map window) is aliased without one. The destination releases its
  * aliases with linmem_slot_unmap, never linmem_slot_decommit. */
 int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page,
                       uint64_t src_va_base, uint64_t src_from_page) {
@@ -273,23 +293,68 @@ int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page
         if (paging_map_4k(dst_va, phys, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE) != 0) {
             return -1;
         }
+        alias_ref_take(phys);
     }
     return 0;
 }
 
-/* Unmaps pages [from_page, to_page) of the slot at va_base from the CURRENT
- * root, on every CPU, without freeing their frames: the aliases
- * linmem_slot_alias made. */
-void linmem_slot_unmap(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
-    if (to_page <= from_page) {
-        return;
+/* linmem_slots.h */
+uint64_t linmem_slot_alias_set(uint64_t va_base, uint64_t page, uint64_t phys, int writable) {
+    const uint64_t va = va_base + page * LINMEM_PAGE_SIZE;
+    const uint64_t held = paging_virt_to_phys(va) & ~0xFFFULL;
+    phys &= ~0xFFFULL;
+    if (held == phys) {
+        return 0;
     }
-    (void)paging_unmap_range_in_root(paging_get_current_root_table(),
-                                     va_base + from_page * LINMEM_PAGE_SIZE,
-                                     (to_page - from_page) * LINMEM_PAGE_SIZE);
+    /* The reference on the new frame is taken before any CPU can reach it
+     * through this page; paging_map_4k and the unmap below drop the old
+     * translation on every CPU before they return. */
+    alias_ref_take(phys);
+    if (phys == 0 ||
+        paging_map_4k(va, phys, MEM_REGION_FLAG_READ | (writable ? MEM_REGION_FLAG_WRITE : 0u)) !=
+            0) {
+        alias_ref_drop(phys);
+        if (held != 0) {
+            (void)paging_unmap_range_in_root(paging_get_current_root_table(), va, LINMEM_PAGE_SIZE);
+        }
+    }
+    return held;
+}
+
+/* linmem_slots.h */
+void linmem_slot_alias_put(uint64_t phys) {
+    alias_ref_drop(phys & ~0xFFFULL);
 }
 
 #define LINMEM_DECOMMIT_BATCH 64u
+
+/* Unmaps pages [from_page, to_page) of the slot at va_base from the CURRENT
+ * root, on every CPU, then drops the reference each alias linmem_slot_alias or
+ * linmem_slot_alias_set made holds on its frame (none on a frame the allocator
+ * does not own).  As in linmem_slot_decommit, a reference is dropped only after
+ * the batch's translations are gone from every CPU. */
+void linmem_slot_unmap(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
+    uint64_t frames[LINMEM_DECOMMIT_BATCH];
+    for (uint64_t first = from_page; first < to_page; first += LINMEM_DECOMMIT_BATCH) {
+        uint64_t count = to_page - first;
+        uint32_t held = 0;
+        if (count > LINMEM_DECOMMIT_BATCH) {
+            count = LINMEM_DECOMMIT_BATCH;
+        }
+        for (uint64_t p = first; p < first + count; ++p) {
+            uint64_t phys = paging_virt_to_phys(va_base + p * LINMEM_PAGE_SIZE);
+            if (phys) {
+                frames[held++] = phys & ~0xFFFULL;
+            }
+        }
+        (void)paging_unmap_range_in_root(paging_get_current_root_table(),
+                                         va_base + first * LINMEM_PAGE_SIZE,
+                                         count * LINMEM_PAGE_SIZE);
+        for (uint32_t i = 0; i < held; ++i) {
+            alias_ref_drop(frames[i]);
+        }
+    }
+}
 
 /* Unmaps `pages` pages from va_base in the CURRENT root and frees the frame each
  * one resolved to.  A page that is not mapped is skipped, so the range may be

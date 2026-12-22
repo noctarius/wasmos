@@ -109,8 +109,41 @@ static int decommit_page(uint64_t virt, unsigned* out) {
     return 1;
 }
 
+/* Reference counts of the frames the fake allocator owns for the alias tests:
+ * OWNED_FRAMES frames from OWNED_PHYS. Every other frame is one the allocator
+ * never handed out (a firmware frame, to the alias layer). */
+#define OWNED_FRAMES 4u
+#define OWNED_PHYS 0xC800000ull
+static unsigned g_refs[OWNED_FRAMES];
+
+static int owned_index(uint64_t phys, unsigned* out) {
+    phys &= ~(PAGE - 1u);
+    if (phys < OWNED_PHYS || (phys - OWNED_PHYS) / PAGE >= OWNED_FRAMES) {
+        return 0;
+    }
+    *out = (unsigned)((phys - OWNED_PHYS) / PAGE);
+    return 1;
+}
+
+int pfa_page_in_use(uint64_t phys) {
+    unsigned i = 0;
+    return owned_index(phys, &i) && g_refs[i] != 0u;
+}
+
+void pfa_pin_pages(uint64_t base, uint64_t pages) {
+    unsigned i = 0;
+    for (uint64_t p = 0; p < pages; ++p) {
+        if (owned_index(base + p * PAGE, &i)) {
+            g_refs[i]++;
+        }
+    }
+}
+
 void pfa_free_pages(uint64_t base, uint64_t pages) {
-    (void)pages;
+    unsigned owned = 0;
+    if (pages != 0u && owned_index(base, &owned) && g_refs[owned] != 0u) {
+        g_refs[owned]--;
+    }
     g_frees++;
     g_freed_phys = base;
     if (base >= DECOMMIT_PHYS && base < DECOMMIT_PHYS + DECOMMIT_PAGES * PAGE &&
@@ -161,7 +194,13 @@ int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
     g_map_calls++;
     g_offered_phys = phys;
     if (g_alias_mode) {
-        return alias_find(virt) >= 0 ? -1 : alias_put(virt, phys);
+        /* Like the real primitive, a present page is remapped in place. */
+        int a = alias_find(virt);
+        if (a >= 0) {
+            g_alias_phys[a] = phys;
+            return 0;
+        }
+        return alias_put(virt, phys);
     }
     return -1;
 }
@@ -233,6 +272,74 @@ static void test_alias_maps_the_source_frames_at_the_destination(void) {
           "unmap drops the aliases");
     CHECK(g_frees == 0 && paging_virt_to_phys(src + 2 * PAGE) == 0xA000000ull,
           "unmap frees no frame and leaves the source mapped");
+    g_alias_mode = 0;
+}
+
+/* A library instance's alias of a link set's linear memory holds a reference of
+ * its own on every frame the allocator handed out, so the frame stays allocated
+ * while the alias maps it, whoever else frees it: the main slot replacing it
+ * under a transfer-buffer window, or a buffer's release. A frame the allocator
+ * never handed out (firmware under a phys_map window) is aliased without one,
+ * and the alias's unmap never puts it in the free pool. Without the reference,
+ * an alias left on a frame the main slot gave up reached it after the allocator
+ * handed it out again, and a library's write landed in kernel memory.
+ * Regression: #694 */
+static void test_an_alias_holds_a_reference_on_an_allocated_frame(void) {
+    alias_reset();
+    memset(g_refs, 0, sizeof(g_refs));
+    uint64_t src = linmem_slot_va(2);
+    uint64_t dst = linmem_slot_va(3);
+    const uint64_t owned = OWNED_PHYS + PAGE;
+    const uint64_t firmware = 0xFE000000ull;
+    g_refs[1] = 1u; /* the main slot's own reference */
+    alias_put(src + 2 * PAGE, owned);
+    alias_put(src + 3 * PAGE, firmware);
+    CHECK(linmem_slot_alias(dst, 5, 7, src, 2) == 0, "both pages are aliased");
+    CHECK(g_refs[1] == 2u, "the alias takes a reference on the allocated frame");
+
+    pfa_free_pages(owned, 1);
+    CHECK(pfa_page_in_use(owned), "the frame stays allocated when the main slot gives it up");
+
+    unsigned frees = g_frees;
+    linmem_slot_unmap(dst, 5, 7);
+    CHECK(paging_virt_to_phys(dst + 5 * PAGE) == 0 && paging_virt_to_phys(dst + 6 * PAGE) == 0,
+          "unmap drops both aliases");
+    CHECK(!pfa_page_in_use(owned), "unmap drops the alias's reference");
+    CHECK(g_frees == frees + 1u && g_freed_phys == owned,
+          "the firmware frame is not freed, only the allocated one");
+    g_alias_mode = 0;
+}
+
+/* Re-pointing an alias at the frame its source slot holds now moves the alias's
+ * reference: the new frame gains one before the page reaches it, and the old
+ * frame keeps it until the caller has dropped every other mapping of it (a
+ * ring-3 window) and puts it.
+ * Regression: #694 */
+static void test_repointing_an_alias_moves_its_reference(void) {
+    alias_reset();
+    memset(g_refs, 0, sizeof(g_refs));
+    uint64_t dst = linmem_slot_va(3);
+    const uint64_t first = OWNED_PHYS;
+    const uint64_t second = OWNED_PHYS + 2 * PAGE;
+    g_refs[0] = 1u;
+    g_refs[2] = 1u;
+    CHECK(linmem_slot_alias_set(dst, 4, first, 1) == 0, "an empty page held no frame");
+    CHECK(g_refs[0] == 2u && paging_virt_to_phys(dst + 4 * PAGE) == first,
+          "the alias maps the first frame and holds a reference on it");
+
+    uint64_t old = linmem_slot_alias_set(dst, 4, second, 1);
+    CHECK(old == first && paging_virt_to_phys(dst + 4 * PAGE) == second,
+          "re-pointing returns the frame the page held and maps the new one");
+    CHECK(g_refs[2] == 2u && g_refs[0] == 2u,
+          "the new frame gains a reference; the old one keeps its until put");
+    linmem_slot_alias_put(old);
+    CHECK(g_refs[0] == 1u, "put drops the old frame's reference");
+
+    CHECK(linmem_slot_alias_set(dst, 4, second, 1) == 0 && g_refs[2] == 2u,
+          "re-pointing at the frame already held changes nothing");
+    linmem_slot_alias_put(linmem_slot_alias_set(dst, 4, 0, 1));
+    CHECK(paging_virt_to_phys(dst + 4 * PAGE) == 0 && g_refs[2] == 1u,
+          "re-pointing at no frame unmaps the page and drops its reference");
     g_alias_mode = 0;
 }
 
@@ -422,6 +529,8 @@ int main(void) {
     test_commit_fails_when_no_frame_lies_above_the_floor();
     test_decommit_frees_a_frame_only_after_every_cpu_dropped_it();
     test_alias_maps_the_source_frames_at_the_destination();
+    test_an_alias_holds_a_reference_on_an_allocated_frame();
+    test_repointing_an_alias_moves_its_reference();
     test_commit_keeps_a_page_that_is_already_mapped();
     printf("test_linmem_slots: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

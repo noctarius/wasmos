@@ -53,6 +53,8 @@ static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_recv_messages[] = {{1u, 2u
 static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_try_recv_messages[] = {{1u, 2u, 0u}};
 static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_last_message[] = {{0u, WASMOS_W3_FIXED_LEN, 32u}};
 static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_select_wait_recv[] = {{2u, 3u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_dl_load[] = {{2u, WASMOS_W3_FIXED_LEN, 168u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_dl_sym[] = {{3u, WASMOS_W3_FIXED_LEN, 4u}};
 #define WASMOS_WASM3_LINKS(X) \
     X("wasmos", "ipc_create_endpoint", "i()", wasmos_ipc_create_endpoint, 0, 0u) \
     X("wasmos", "ipc_endpoint_owner", "i(i)", wasmos_ipc_endpoint_owner, 0, 0u) \
@@ -196,4 +198,6 @@ static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_select_wait_recv[] = {{2u,
     X("wasmos", "ipc_try_recv_messages", "i(i*i)", wasmos_ipc_try_recv_messages, wasmos_w3_outs_ipc_try_recv_messages, 1u) \
     X("wasmos", "ipc_last_message", "i(*)", wasmos_ipc_last_message, wasmos_w3_outs_ipc_last_message, 1u) \
     X("wasmos", "sched_sleep_ms", "i(i)", wasmos_sched_sleep_ms, 0, 0u) \
-    X("wasmos", "ipc_select_wait_recv", "i(ii*ii)", wasmos_ipc_select_wait_recv, wasmos_w3_outs_ipc_select_wait_recv, 1u)
+    X("wasmos", "ipc_select_wait_recv", "i(ii*ii)", wasmos_ipc_select_wait_recv, wasmos_w3_outs_ipc_select_wait_recv, 1u) \
+    X("wasmos", "dl_load", "i(ii*)", wasmos_dl_load, wasmos_w3_outs_dl_load, 1u) \
+    X("wasmos", "dl_sym", "i(i*i*)", wasmos_dl_sym, wasmos_w3_outs_dl_sym, 1u)

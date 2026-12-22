@@ -506,6 +506,9 @@ export const WASMOS_ERR_DL_LAYOUT: i32 = -0x00280006; // the link set's data, sh
 export const WASMOS_ERR_DL_NOT_LIBRARY: i32 = -0x00280007; // a NEEDED name or a dl_load buffer holds a package that is not a library package
 export const WASMOS_ERR_DL_RUNTIME: i32 = -0x00280008; // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
 export const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
+export const WASMOS_ERR_DL_NOT_LINK_SET: i32 = -0x0028000A; // dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join
+export const WASMOS_ERR_DL_BAD_HANDLE: i32 = -0x0028000B; // dl_sym names a handle no library of the calling program's link set has
+export const WASMOS_ERR_DL_BAD_REQUEST: i32 = -0x0028000C; // the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library
 export const WASMOS_ERR_APP_START_BAD_NAME: i32 = -0x00290001; // the package's name or entry export does not fit the kernel's instance record
 export const WASMOS_ERR_APP_START_CAP_GRANT: i32 = -0x00290002; // a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it
 export const WASMOS_ERR_APP_START_NO_SUBSYSTEM: i32 = -0x00290003; // no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem
@@ -1044,6 +1047,9 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_DL_NOT_LIBRARY: return "a NEEDED name or a dl_load buffer holds a package that is not a library package";
     case WASMOS_ERR_DL_RUNTIME: return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table";
     case WASMOS_ERR_DL_INSTANTIATE: return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module";
+    case WASMOS_ERR_DL_NOT_LINK_SET: return "dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join";
+    case WASMOS_ERR_DL_BAD_HANDLE: return "dl_sym names a handle no library of the calling program's link set has";
+    case WASMOS_ERR_DL_BAD_REQUEST: return "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library";
     case WASMOS_ERR_APP_START_BAD_NAME: return "the package's name or entry export does not fit the kernel's instance record";
     case WASMOS_ERR_APP_START_CAP_GRANT: return "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it";
     case WASMOS_ERR_APP_START_NO_SUBSYSTEM: return "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem";

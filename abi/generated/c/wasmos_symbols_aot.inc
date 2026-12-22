@@ -154,4 +154,6 @@
     LINK("wasmos", "ipc_try_recv_messages", stub_i3) , \
     LINK("wasmos", "ipc_last_message", stub_i1) , \
     LINK("wasmos", "sched_sleep_ms", stub_i1) , \
-    LINK("wasmos", "ipc_select_wait_recv", stub_i5)
+    LINK("wasmos", "ipc_select_wait_recv", stub_i5) , \
+    LINK("wasmos", "dl_load", stub_i3) , \
+    LINK("wasmos", "dl_sym", stub_i4)

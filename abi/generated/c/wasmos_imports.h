@@ -1235,6 +1235,33 @@ extern int32_t wasmos_sched_sleep_ms(int32_t ms) WASMOS_WASM_IMPORT("wasmos", "s
  * the transport's negative code for `sel` or `endpoint`.
  */
 extern int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_message_t* out, int32_t len, int32_t timeout_ms) WASMOS_WASM_IMPORT("wasmos", "ipc_select_wait_recv");
+/* Link the library package held in the caller's transfer buffer
+ * `buffer_id` (its first `size` bytes) into the caller's link set
+ * (docs/architecture/41-dynamic-libraries.md, "dlopen"), as the soname the
+ * wasmos_dl_load_t at `req` names. The caller owns the buffer; the kernel
+ * copies the package. A soname already loaded answers its handle without
+ * reading the buffer (buffer_id may be 0). Otherwise the answer's `status`
+ * says what is missing: WASMOS_DL_NEED_LIBRARY with the first NEEDED
+ * soname not loaded yet in `needed`, or WASMOS_DL_NEED_MEMORY with the
+ * bytes and alignment of the data block the library needs (its data and
+ * shadow stack, zeroed, from the caller's allocator) when `memory_base` is
+ * 0 or the block offered does not fit. WASMOS_DL_LOADED means the library
+ * is linked, its start function run, and `handle` names it; its
+ * __wasm_apply_data_relocs and __wasm_call_ctors are the caller's to call,
+ * in that order, through the function pointers `relocs` and `ctors`.
+ * Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
+ */
+extern int32_t wasmos_dl_load(int32_t buffer_id, int32_t size, wasmos_dl_load_t* req) WASMOS_WASM_IMPORT("wasmos", "dl_load");
+/* Look up the export `name` (`name_len` bytes) of the library `handle`
+ * (dl_load), or of the main module for handle WASMOS_DL_MAIN, then of the
+ * libraries it needs, and write its value to the uint32_t at `out`: a
+ * function's slot in the link set's table (a C function pointer), or a
+ * data symbol's address. Returns 0, WASMOS_ERR_DL_BAD_HANDLE,
+ * WASMOS_ERR_DL_UNRESOLVED when no module there exports the name,
+ * WASMOS_ERR_DL_NOT_LINK_SET, or WASMOS_ERR_DL_LAYOUT when the table
+ * cannot grow.
+ */
+extern int32_t wasmos_dl_sym(int32_t handle, const char* name, int32_t name_len, uint32_t* out) WASMOS_WASM_IMPORT("wasmos", "dl_sym");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */
@@ -1260,6 +1287,8 @@ WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_endpoint_info_t) == 40, "hostcalls.yaml i
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml console_ctty_of.out bytes: 4");
 WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml acpi_rsdp_phys.out bytes: 8");
 WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_message_t) == 32, "hostcalls.yaml ipc_last_message.out bytes: 32");
+WASMOS_IMPORT_EXTENT(sizeof(wasmos_dl_load_t) == 168, "hostcalls.yaml dl_load.req bytes: 168");
+WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml dl_sym.out bytes: 4");
 #undef WASMOS_IMPORT_EXTENT
 #endif
 

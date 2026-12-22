@@ -1238,3 +1238,30 @@ export declare function sched_sleep_ms(a0: i32): i32;
 // the transport's negative code for `sel` or `endpoint`.
 @external("wasmos", "ipc_select_wait_recv")
 export declare function ipc_select_wait_recv(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32): i32;
+// Link the library package held in the caller's transfer buffer
+// `buffer_id` (its first `size` bytes) into the caller's link set
+// (docs/architecture/41-dynamic-libraries.md, "dlopen"), as the soname the
+// wasmos_dl_load_t at `req` names. The caller owns the buffer; the kernel
+// copies the package. A soname already loaded answers its handle without
+// reading the buffer (buffer_id may be 0). Otherwise the answer's `status`
+// says what is missing: WASMOS_DL_NEED_LIBRARY with the first NEEDED
+// soname not loaded yet in `needed`, or WASMOS_DL_NEED_MEMORY with the
+// bytes and alignment of the data block the library needs (its data and
+// shadow stack, zeroed, from the caller's allocator) when `memory_base` is
+// 0 or the block offered does not fit. WASMOS_DL_LOADED means the library
+// is linked, its start function run, and `handle` names it; its
+// __wasm_apply_data_relocs and __wasm_call_ctors are the caller's to call,
+// in that order, through the function pointers `relocs` and `ctors`.
+// Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
+@external("wasmos", "dl_load")
+export declare function dl_load(a0: i32, a1: i32, a2: i32): i32;
+// Look up the export `name` (`name_len` bytes) of the library `handle`
+// (dl_load), or of the main module for handle WASMOS_DL_MAIN, then of the
+// libraries it needs, and write its value to the uint32_t at `out`: a
+// function's slot in the link set's table (a C function pointer), or a
+// data symbol's address. Returns 0, WASMOS_ERR_DL_BAD_HANDLE,
+// WASMOS_ERR_DL_UNRESOLVED when no module there exports the name,
+// WASMOS_ERR_DL_NOT_LINK_SET, or WASMOS_ERR_DL_LAYOUT when the table
+// cannot grow.
+@external("wasmos", "dl_sym")
+export declare function dl_sym(a0: i32, a1: i32, a2: i32, a3: i32): i32;

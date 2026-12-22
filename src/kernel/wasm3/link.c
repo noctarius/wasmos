@@ -4014,6 +4014,18 @@ m3ApiRawFunction(wasmos_sched_sleep_ms) {
     m3ApiReturn(0);
 }
 
+/* dl_load and dl_sym: wasm3 runs no link sets (docs/architecture/41-dynamic-
+ * libraries.md, "wasm3"), so there is no library to load or look up. */
+m3ApiRawFunction(wasmos_dl_load) {
+    m3ApiReturnType(int32_t);
+    m3ApiReturn(WASMOS_ERR_DL_RUNTIME);
+}
+
+m3ApiRawFunction(wasmos_dl_sym) {
+    m3ApiReturnType(int32_t);
+    m3ApiReturn(WASMOS_ERR_DL_RUNTIME);
+}
+
 m3ApiRawFunction(wasmos_thread_gettid) {
     m3ApiReturnType(int32_t) m3ApiReturn((int32_t)thread_current_tid());
 }

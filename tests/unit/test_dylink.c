@@ -601,6 +601,144 @@ static int test_layout_fixed_main_uses_library_region(void) {
     return 0;
 }
 
+/* --- A library appended to a running link set (dlopen) -------------------- */
+
+static int test_block_need_covers_data_and_stack(void) {
+    fixture_set_t fs;
+    if (!fixture_set(&fs, 4096, 65536))
+        return __LINE__;
+    const dylink_module_t* b = &fs.mods[2];
+    uint32_t size = 0;
+    uint32_t align = 0;
+    if (dylink_block_need(&fs.members[2], &size, &align) != 0)
+        return __LINE__;
+    /* Its data rounded to the stack's 16 bytes, then its 64 KiB stack; an
+     * address aligned per MEM_INFO, never below 16. */
+    uint32_t data = (b->mem_size + 15u) & ~15u;
+    if (size != data + 65536u)
+        return __LINE__;
+    uint32_t want_align = 1u << b->mem_align_log2;
+    if (align != (want_align < 16u ? 16u : want_align))
+        return __LINE__;
+    /* A library without a shadow stack needs its data alone. */
+    fs.members[2].stack_size = 0;
+    if (dylink_block_need(&fs.members[2], &size, &align) != 0 || size != data)
+        return __LINE__;
+    return 0;
+}
+
+static int test_plan_append_places_in_the_block(void) {
+    fixture_set_t fs;
+    if (!fixture_set(&fs, 4096, 65536))
+        return __LINE__;
+    dylink_member_t* m = &fs.members[2];
+    uint32_t size = 0;
+    uint32_t align = 0;
+    if (dylink_block_need(m, &size, &align) != 0)
+        return __LINE__;
+    uint32_t base = 0x40000u;
+    uint32_t table_end = 0;
+    /* Table slot 7 rounded up to the module's table alignment. */
+    if (dylink_plan_append(m, base, size, 7u, &table_end) != 0)
+        return __LINE__;
+    if (m->memory_base != base)
+        return __LINE__;
+    if (m->stack_low != base + ((fs.mods[2].mem_size + 15u) & ~15u) ||
+        m->stack_high != m->stack_low + 65536u || m->stack_high != base + size)
+        return __LINE__;
+    uint32_t talign = 1u << fs.mods[2].table_align_log2;
+    if (m->table_base != ((7u + talign - 1u) & ~(talign - 1u)) ||
+        table_end != m->table_base + fs.mods[2].table_size)
+        return __LINE__;
+    return 0;
+}
+
+static int test_plan_append_refuses_a_bad_block(void) {
+    fixture_set_t fs;
+    if (!fixture_set(&fs, 4096, 65536))
+        return __LINE__;
+    dylink_member_t* m = &fs.members[2];
+    uint32_t size = 0;
+    uint32_t align = 0;
+    uint32_t table_end = 0;
+    if (dylink_block_need(m, &size, &align) != 0)
+        return __LINE__;
+    /* Too small, misaligned, at 0, or past 32 bits. */
+    if (dylink_plan_append(m, 0x40000u, size - 1u, 1u, &table_end) != WASMOS_ERR_DL_BAD_REQUEST)
+        return __LINE__;
+    if (dylink_plan_append(m, 0x40000u + 8u, size, 1u, &table_end) != WASMOS_ERR_DL_BAD_REQUEST)
+        return __LINE__;
+    if (dylink_plan_append(m, 0u, size, 1u, &table_end) != WASMOS_ERR_DL_BAD_REQUEST)
+        return __LINE__;
+    if (dylink_plan_append(m, 0xFFFF0000u, size, 1u, &table_end) != WASMOS_ERR_DL_BAD_REQUEST)
+        return __LINE__;
+    /* libb has one element (b_div): no slot is left after 0xFFFFFFFF. */
+    if (fs.mods[2].table_size != 1u)
+        return __LINE__;
+    if (dylink_plan_append(m, 0x40000u, size, 0xFFFFFFFFu, &table_end) != WASMOS_ERR_DL_LAYOUT)
+        return __LINE__;
+    return 0;
+}
+
+static int planned(fixture_set_t* fs);
+
+static int test_scope_follows_needed(void) {
+    fixture_set_t fs;
+    if (!fixture_set(&fs, 4096, 65536))
+        return __LINE__;
+    uint32_t scope[3];
+    /* The main module searches every member; liba itself then libb, which it
+     * needs; libb itself alone. */
+    if (dylink_scope(fs.members, 3, 0, scope) != 3 || scope[0] != 0 || scope[1] != 1 ||
+        scope[2] != 2)
+        return __LINE__;
+    if (dylink_scope(fs.members, 3, 1, scope) != 2 || scope[0] != 1 || scope[1] != 2)
+        return __LINE__;
+    if (dylink_scope(fs.members, 3, 2, scope) != 1 || scope[0] != 2)
+        return __LINE__;
+    /* A NEEDED name no member has is skipped. */
+    fs.members[2].soname = S("other.wlp");
+    if (dylink_scope(fs.members, 3, 1, scope) != 1 || scope[0] != 1)
+        return __LINE__;
+    return 0;
+}
+
+static int test_find_symbol_in_scope(void) {
+    fixture_set_t fs;
+    if (!planned(&fs))
+        return __LINE__;
+    uint32_t scope[3];
+    uint32_t n = dylink_scope(fs.members, 3, 1, scope);
+    dylink_symbol_t sym;
+    /* A function of a needed library. */
+    if (!dylink_find_symbol(fs.members, scope, n, S("b_get"), &sym) || !sym.is_func ||
+        sym.member != 2)
+        return __LINE__;
+    dylink_export_t e;
+    if (!dylink_find_export(&fs.mods[2], S("b_get"), DYLINK_KIND_FUNC, &e) || sym.index != e.index)
+        return __LINE__;
+    /* A data symbol: its module-relative address plus its module's base. */
+    uint8_t valtype = 0;
+    int has_const = 0;
+    int32_t rel = 0;
+    if (!dylink_find_export(&fs.mods[2], S("b_value"), DYLINK_KIND_GLOBAL, &e) ||
+        !dylink_global_info(&fs.mods[2], e.index, &valtype, &has_const, &rel))
+        return __LINE__;
+    if (!dylink_find_symbol(fs.members, scope, n, S("b_value"), &sym) || sym.is_func ||
+        sym.address != (uint32_t)rel + fs.members[2].memory_base)
+        return __LINE__;
+    /* The main module is outside liba's scope, inside its own. */
+    if (dylink_find_symbol(fs.members, scope, n, S("main_callback"), &sym))
+        return __LINE__;
+    n = dylink_scope(fs.members, 3, 0, scope);
+    if (!dylink_find_symbol(fs.members, scope, n, S("main_callback"), &sym) || !sym.is_func ||
+        sym.member != 0)
+        return __LINE__;
+    if (dylink_find_symbol(fs.members, scope, n, S("no_such_symbol"), &sym))
+        return __LINE__;
+    return 0;
+}
+
 /* --- Resolution ----------------------------------------------------------- */
 
 static int resolve(fixture_set_t* fs, uint32_t count, uint32_t importer, const char* module,
@@ -862,6 +1000,11 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_layout_position_independent_main),
         WASMOS_TEST_CASE(test_layout_overflow_is_layout_error),
         WASMOS_TEST_CASE(test_layout_fixed_main_uses_library_region),
+        WASMOS_TEST_CASE(test_block_need_covers_data_and_stack),
+        WASMOS_TEST_CASE(test_plan_append_places_in_the_block),
+        WASMOS_TEST_CASE(test_plan_append_refuses_a_bad_block),
+        WASMOS_TEST_CASE(test_scope_follows_needed),
+        WASMOS_TEST_CASE(test_find_symbol_in_scope),
         WASMOS_TEST_CASE(test_resolve_link_globals),
         WASMOS_TEST_CASE(test_resolve_data_symbols_are_absolute),
         WASMOS_TEST_CASE(test_resolve_functions_across_modules),

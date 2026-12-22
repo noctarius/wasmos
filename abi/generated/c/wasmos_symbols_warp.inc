@@ -150,4 +150,6 @@
     LINK("wasmos", "ipc_try_recv_messages", warp_ipc_try_recv_messages) , \
     LINK("wasmos", "ipc_last_message", warp_ipc_last_message) , \
     LINK("wasmos", "sched_sleep_ms", warp_sched_sleep_ms) , \
-    LINK("wasmos", "ipc_select_wait_recv", warp_ipc_select_wait_recv)
+    LINK("wasmos", "ipc_select_wait_recv", warp_ipc_select_wait_recv) , \
+    LINK("wasmos", "dl_load", warp_dl_load) , \
+    LINK("wasmos", "dl_sym", warp_dl_sym)

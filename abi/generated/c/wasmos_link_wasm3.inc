@@ -200,4 +200,5 @@ static const wasmos_w3_out_range_t wasmos_w3_outs_dl_sym[] = {{3u, WASMOS_W3_FIX
     X("wasmos", "sched_sleep_ms", "i(i)", wasmos_sched_sleep_ms, 0, 0u) \
     X("wasmos", "ipc_select_wait_recv", "i(ii*ii)", wasmos_ipc_select_wait_recv, wasmos_w3_outs_ipc_select_wait_recv, 1u) \
     X("wasmos", "dl_load", "i(ii*)", wasmos_dl_load, wasmos_w3_outs_dl_load, 1u) \
-    X("wasmos", "dl_sym", "i(i*i*)", wasmos_dl_sym, wasmos_w3_outs_dl_sym, 1u)
+    X("wasmos", "dl_sym", "i(i*i*)", wasmos_dl_sym, wasmos_w3_outs_dl_sym, 1u) \
+    X("wasmos", "proc_exit_reason", "i(ii)", wasmos_proc_exit_reason, 0, 0u)

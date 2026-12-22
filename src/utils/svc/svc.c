@@ -330,6 +330,8 @@ static const char* svc_end_name(uint32_t reason) {
         return "killed";
     case PROC_EXIT_REASON_START_FAILED:
         return "start failed";
+    case PROC_EXIT_REASON_DEVICE_GONE:
+        return "device gone";
     default:
         return "unknown";
     }

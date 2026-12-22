@@ -2493,6 +2493,41 @@ static void dm_handle_inventory_message(void* user, const wasmos_ipc_message_t* 
     }
 }
 
+/* DEVMGR_UNPUBLISH_DEVICE_DESC on devmgr.inv: the removal of a device record
+ * (docs/architecture/43-device-lifecycle.md), answered so its sender never
+ * waits on it.
+ * TODO(#717): records are not yet keyed by (identity, generation), so a removal
+ * is refused WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY and the record, its drivers and
+ * its sysfs directory stay. */
+static void dm_handle_unpublish_device(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    (void)wasmos_ipc_send(msg->source,
+                          g_dm.inventory_endpoint,
+                          DEVMGR_UNPUBLISH_RESP,
+                          msg->request_id,
+                          (int32_t)WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY,
+                          0,
+                          0,
+                          0);
+}
+
+/* DEVMGR_SUBSCRIBE_REQ, DEVMGR_UNSUBSCRIBE_REQ and DEVMGR_LIST_RECORDS_REQ on
+ * devmgr.query (docs/architecture/43-device-lifecycle.md, "Events and the
+ * Record Listing"), answered so their sender never waits on them.
+ * TODO(#719): no record events are published and no listing is written; each
+ * request is refused WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY. */
+static void dm_handle_record_query(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    (void)wasmos_ipc_send(msg->source,
+                          g_dm.query_endpoint,
+                          DEVMGR_IPC_ERROR,
+                          msg->request_id,
+                          (int32_t)WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY,
+                          0,
+                          0,
+                          0);
+}
+
 static int dm_register_inventory_handlers(void) {
     if (wasmos_sys_event_register(
             &g_dm_inventory_loop, DEVMGR_PUBLISH_BLOCK_DEVICE, dm_handle_inventory_message, 0) !=
@@ -2531,6 +2566,11 @@ static int dm_register_inventory_handlers(void) {
             &g_dm_inventory_loop, DEVMGR_ACPI_SCAN_DONE, dm_handle_inventory_message, 0) != 0) {
         return -1;
     }
+    if (wasmos_sys_event_register(
+            &g_dm_inventory_loop, DEVMGR_UNPUBLISH_DEVICE_DESC, dm_handle_unpublish_device, 0) !=
+        0) {
+        return -1;
+    }
     if (wasmos_sys_event_set_default(&g_dm_inventory_loop, dm_handle_ipc_default, 0) != 0) {
         return -1;
     }
@@ -2540,6 +2580,14 @@ static int dm_register_inventory_handlers(void) {
 static int dm_register_query_handlers(void) {
     if (wasmos_sys_event_register(
             &g_dm_query_loop, DEVMGR_QUERY_MOUNT_REQ, dm_handle_inventory_message, 0) != 0) {
+        return -1;
+    }
+    if (wasmos_sys_event_register(
+            &g_dm_query_loop, DEVMGR_SUBSCRIBE_REQ, dm_handle_record_query, 0) != 0 ||
+        wasmos_sys_event_register(
+            &g_dm_query_loop, DEVMGR_UNSUBSCRIBE_REQ, dm_handle_record_query, 0) != 0 ||
+        wasmos_sys_event_register(
+            &g_dm_query_loop, DEVMGR_LIST_RECORDS_REQ, dm_handle_record_query, 0) != 0) {
         return -1;
     }
     if (wasmos_sys_event_set_default(&g_dm_query_loop, dm_handle_ipc_default, 0) != 0) {

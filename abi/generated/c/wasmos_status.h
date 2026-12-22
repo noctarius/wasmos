@@ -161,6 +161,7 @@ enum {
     WASMOS_ERR_PROC_PM_VERIFY_READ = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 45), /* the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager */
     WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 46), /* the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse */
     WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 47), /* the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR */
+    WASMOS_ERR_PROC_PM_BAD_EXIT_REASON = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 48), /* the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) */
     WASMOS_ERR_LINMEM_NO_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 1), /* no free page-aligned window fits in linear memory */
     WASMOS_ERR_LINMEM_MAP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 2), /* paging/linear-memory mapping step failed */
     WASMOS_ERR_LINMEM_NO_BASE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 3), /* the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it */
@@ -390,6 +391,10 @@ enum {
     WASMOS_ERR_DEVMGR_NO_SUCH_RECORD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DEVMGR, 3), /* the canonical id named for retirement is not in the inventory. A retire that silently accepted an unknown id would let a caller retiring twice read the second as having retired something */
     WASMOS_ERR_DEVMGR_BAD_RECORD_ID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DEVMGR, 4), /* the id named for retirement was empty, unterminated, or longer than the inventory's id field */
     WASMOS_ERR_DEVMGR_NOT_PUBLISHER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DEVMGR, 5), /* the sender does not hold the inventory capability for this kind of record (inventory.device for PCI and ACPI devices, inventory.storage for block devices and volumes) */
+    WASMOS_ERR_DEVMGR_DEVICE_GONE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DEVMGR, 6), /* the device record the request names was removed: its hardware is gone, and work addressed to it fails rather than waiting (docs/architecture/43-device-lifecycle.md) */
+    WASMOS_ERR_DEVMGR_STALE_GENERATION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DEVMGR, 7), /* the request names a generation that is not the live record's for that identity; it is refused, never applied to the record that now holds the identity */
+    WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DEVMGR, 8), /* the request descriptor is short, of an unknown version, or names a subsystem or flag this device manager does not know */
+    WASMOS_ERR_DEVMGR_IDENTITY_TAKEN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DEVMGR, 9), /* the identity of a published record is already held by a live record of another publisher, so the publication is refused */
     WASMOS_ERR_VIRTIO_BLK_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VIRTIO_BLK, 1), /* no virtio-blk device was probed, or bring-up did not complete */
     WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VIRTIO_BLK, 2), /* the request's lba, sector count, or buffer argument is unusable */
     WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VIRTIO_BLK, 3), /* unknown or unsupported block opcode */
@@ -719,6 +724,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_VERIFY_READ: return "proc_pm.VERIFY_READ";
     case WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: return "proc_pm.VERIFY_NOT_PACKAGE";
     case WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: return "proc_pm.VERIFY_BAD_REPLY";
+    case WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: return "proc_pm.BAD_EXIT_REASON";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "linmem.NO_WINDOW";
     case WASMOS_ERR_LINMEM_MAP: return "linmem.MAP";
     case WASMOS_ERR_LINMEM_NO_BASE: return "linmem.NO_BASE";
@@ -948,6 +954,10 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_DEVMGR_NO_SUCH_RECORD: return "devmgr.NO_SUCH_RECORD";
     case WASMOS_ERR_DEVMGR_BAD_RECORD_ID: return "devmgr.BAD_RECORD_ID";
     case WASMOS_ERR_DEVMGR_NOT_PUBLISHER: return "devmgr.NOT_PUBLISHER";
+    case WASMOS_ERR_DEVMGR_DEVICE_GONE: return "devmgr.DEVICE_GONE";
+    case WASMOS_ERR_DEVMGR_STALE_GENERATION: return "devmgr.STALE_GENERATION";
+    case WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR: return "devmgr.BAD_DESCRIPTOR";
+    case WASMOS_ERR_DEVMGR_IDENTITY_TAKEN: return "devmgr.IDENTITY_TAKEN";
     case WASMOS_ERR_VIRTIO_BLK_NOT_READY: return "virtio_blk.NOT_READY";
     case WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST: return "virtio_blk.BAD_REQUEST";
     case WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST: return "virtio_blk.UNSUPPORTED_REQUEST";
@@ -1193,6 +1203,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_VERIFY_READ: return "the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager";
     case WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: return "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse";
     case WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: return "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR";
+    case WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: return "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";
@@ -1422,6 +1433,10 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_DEVMGR_NO_SUCH_RECORD: return "the canonical id named for retirement is not in the inventory. A retire that silently accepted an unknown id would let a caller retiring twice read the second as having retired something";
     case WASMOS_ERR_DEVMGR_BAD_RECORD_ID: return "the id named for retirement was empty, unterminated, or longer than the inventory's id field";
     case WASMOS_ERR_DEVMGR_NOT_PUBLISHER: return "the sender does not hold the inventory capability for this kind of record (inventory.device for PCI and ACPI devices, inventory.storage for block devices and volumes)";
+    case WASMOS_ERR_DEVMGR_DEVICE_GONE: return "the device record the request names was removed: its hardware is gone, and work addressed to it fails rather than waiting (docs/architecture/43-device-lifecycle.md)";
+    case WASMOS_ERR_DEVMGR_STALE_GENERATION: return "the request names a generation that is not the live record's for that identity; it is refused, never applied to the record that now holds the identity";
+    case WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR: return "the request descriptor is short, of an unknown version, or names a subsystem or flag this device manager does not know";
+    case WASMOS_ERR_DEVMGR_IDENTITY_TAKEN: return "the identity of a published record is already held by a live record of another publisher, so the publication is refused";
     case WASMOS_ERR_VIRTIO_BLK_NOT_READY: return "no virtio-blk device was probed, or bring-up did not complete";
     case WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST: return "the request's lba, sector count, or buffer argument is unusable";
     case WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST: return "unknown or unsupported block opcode";

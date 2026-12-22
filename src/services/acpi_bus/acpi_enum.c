@@ -580,6 +580,20 @@ static uacpi_iteration_decision visit_device(void* user, uacpi_namespace_node* n
     desc.prog_if = entry->prog_if;
     desc.irq = WASMOS_ACPI_NO_IRQ;
     str_copy(desc.hid, sizeof(desc.hid), hid);
+    /* The namespace path is the record's identity (43-device-lifecycle.md): one
+     * that is unknown or does not fit names no place, so the device is not
+     * published rather than published under a truncated name. */
+    const uacpi_char* path = uacpi_namespace_node_generate_absolute_path(node);
+    size_t path_len = path ? strlen(path) : 0u;
+    if (path_len == 0u || path_len >= sizeof(desc.path)) {
+        (void)printf("[acpi-bus] %s %s: namespace path does not fit; not published\n",
+                     path ? path : "?",
+                     hid);
+        uacpi_free_absolute_path(path);
+        return UACPI_ITERATION_DECISION_CONTINUE;
+    }
+    str_copy(desc.path, sizeof(desc.path), path);
+    uacpi_free_absolute_path(path);
 
     uacpi_resources* res = NULL;
     st = uacpi_get_current_resources(node, &res);

@@ -30,7 +30,8 @@ typedef enum {
     /* Ring-3 WARP execution returns here via the return trampoline. */
     WASMOS_SYSCALL_WARP_RETURN = 16,
     /* Ring-3 WARP memory helper trampoline enters here. */
-    WASMOS_SYSCALL_WARP_MEMORY_HELPER = 17
+    WASMOS_SYSCALL_WARP_MEMORY_HELPER = 17,
+    WASMOS_SYSCALL_EXIT_REASON = 18
 } wasmos_syscall_id_t;
 
 /* Syscall ABI (current minimal contract), in architecture-neutral slots. The
@@ -51,6 +52,12 @@ typedef enum {
  * - NOP:            result=0
  * - GETPID:         result=pid
  * - EXIT:           arg0=exit_status; does not return to caller path
+ * - EXIT_REASON:    arg0=exit_status (sign-extended), arg1=PROC_EXIT_REASON_EXITED or
+ *                   PROC_EXIT_REASON_DEVICE_GONE; does not return to caller path,
+ *                   except result=WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other
+ *                   reason (docs/architecture/43-device-lifecycle.md), WASMOS_INVAL
+ *                   for an argument that is not 32-bit clean, and
+ *                   WASMOS_ERR_KERNEL_NO_CALLER when the caller is not resolved
  * - YIELD:          result=0
  * - WAIT:           arg0=child_pid; result=child_exit_status or -1
  * - IPC_NOTIFY:     arg0=endpoint(32-bit clean); result=ipc_result_t

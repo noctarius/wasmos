@@ -738,6 +738,23 @@ static void test_static_crs_device_is_published_with_its_resources(void) {
     expect_irq(&fx, rtc, 8);
 }
 
+/* A published device carries its absolute namespace path, the identity of its
+ * device record (docs/architecture/43-device-lifecycle.md). */
+static void test_a_published_device_names_its_namespace_path(void) {
+    static fixture_t fx;
+    build_firmware(&fx, COM1_ENABLE, 0);
+    (void)enumerate(&fx);
+    const wasmos_acpi_device_desc_t* rtc = NULL;
+    if (count_hid(&fx, "PNP0B00", &rtc) != 1u) {
+        dump_published(&fx);
+        CHECK(0, "the RTC was not published exactly once");
+    }
+    if (strcmp(rtc->path, "\\_SB_.PCI0.ISA_.RTC_") != 0) {
+        dump_published(&fx);
+        CHECK(0, "the RTC's path is \"%s\", expected \\_SB_.PCI0.ISA_.RTC_", rtc->path);
+    }
+}
+
 /* Regression: #474 -- a device whose _CRS is a method got the resources of the
  * next device's static _CRS: acpi-bus searched the bytes after `_HID` for a
  * static template with no regard for Device boundaries, so on Bochs the PS/2
@@ -850,6 +867,7 @@ int main(void) {
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_static_crs_device_is_published_with_its_resources),
+        WASMOS_TEST_CASE(test_a_published_device_names_its_namespace_path),
         WASMOS_TEST_CASE(test_method_crs_yields_the_devices_own_resources),
         WASMOS_TEST_CASE(test_serial_port_present_per_sta_is_published),
         WASMOS_TEST_CASE(test_sta_follows_the_hardware_register),

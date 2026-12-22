@@ -140,6 +140,7 @@ pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC: i32 = -0x0002002C; // the wasmos_a
 pub const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002D; // the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager
 pub const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002E; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
 pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x0002002F; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
+pub const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
 pub const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 pub const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 pub const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -369,6 +370,10 @@ pub const WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY: i32 = -0x000A0002; // unknown or 
 pub const WASMOS_ERR_DEVMGR_NO_SUCH_RECORD: i32 = -0x000A0003; // the canonical id named for retirement is not in the inventory. A retire that silently accepted an unknown id would let a caller retiring twice read the second as having retired something
 pub const WASMOS_ERR_DEVMGR_BAD_RECORD_ID: i32 = -0x000A0004; // the id named for retirement was empty, unterminated, or longer than the inventory's id field
 pub const WASMOS_ERR_DEVMGR_NOT_PUBLISHER: i32 = -0x000A0005; // the sender does not hold the inventory capability for this kind of record (inventory.device for PCI and ACPI devices, inventory.storage for block devices and volumes)
+pub const WASMOS_ERR_DEVMGR_DEVICE_GONE: i32 = -0x000A0006; // the device record the request names was removed: its hardware is gone, and work addressed to it fails rather than waiting (docs/architecture/43-device-lifecycle.md)
+pub const WASMOS_ERR_DEVMGR_STALE_GENERATION: i32 = -0x000A0007; // the request names a generation that is not the live record's for that identity; it is refused, never applied to the record that now holds the identity
+pub const WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR: i32 = -0x000A0008; // the request descriptor is short, of an unknown version, or names a subsystem or flag this device manager does not know
+pub const WASMOS_ERR_DEVMGR_IDENTITY_TAKEN: i32 = -0x000A0009; // the identity of a published record is already held by a live record of another publisher, so the publication is refused
 pub const WASMOS_ERR_VIRTIO_BLK_NOT_READY: i32 = -0x00180001; // no virtio-blk device was probed, or bring-up did not complete
 pub const WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST: i32 = -0x00180002; // the request's lba, sector count, or buffer argument is unusable
 pub const WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST: i32 = -0x00180003; // unknown or unsupported block opcode
@@ -687,6 +692,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_VERIFY_READ => "proc_pm.VERIFY_READ",
         WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE => "proc_pm.VERIFY_NOT_PACKAGE",
         WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY => "proc_pm.VERIFY_BAD_REPLY",
+        WASMOS_ERR_PROC_PM_BAD_EXIT_REASON => "proc_pm.BAD_EXIT_REASON",
         WASMOS_ERR_LINMEM_NO_WINDOW => "linmem.NO_WINDOW",
         WASMOS_ERR_LINMEM_MAP => "linmem.MAP",
         WASMOS_ERR_LINMEM_NO_BASE => "linmem.NO_BASE",
@@ -916,6 +922,10 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_DEVMGR_NO_SUCH_RECORD => "devmgr.NO_SUCH_RECORD",
         WASMOS_ERR_DEVMGR_BAD_RECORD_ID => "devmgr.BAD_RECORD_ID",
         WASMOS_ERR_DEVMGR_NOT_PUBLISHER => "devmgr.NOT_PUBLISHER",
+        WASMOS_ERR_DEVMGR_DEVICE_GONE => "devmgr.DEVICE_GONE",
+        WASMOS_ERR_DEVMGR_STALE_GENERATION => "devmgr.STALE_GENERATION",
+        WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR => "devmgr.BAD_DESCRIPTOR",
+        WASMOS_ERR_DEVMGR_IDENTITY_TAKEN => "devmgr.IDENTITY_TAKEN",
         WASMOS_ERR_VIRTIO_BLK_NOT_READY => "virtio_blk.NOT_READY",
         WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST => "virtio_blk.BAD_REQUEST",
         WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST => "virtio_blk.UNSUPPORTED_REQUEST",
@@ -1160,6 +1170,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_VERIFY_READ => "the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager",
         WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE => "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse",
         WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY => "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR",
+        WASMOS_ERR_PROC_PM_BAD_EXIT_REASON => "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)",
         WASMOS_ERR_LINMEM_NO_WINDOW => "no free page-aligned window fits in linear memory",
         WASMOS_ERR_LINMEM_MAP => "paging/linear-memory mapping step failed",
         WASMOS_ERR_LINMEM_NO_BASE => "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it",
@@ -1389,6 +1400,10 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_DEVMGR_NO_SUCH_RECORD => "the canonical id named for retirement is not in the inventory. A retire that silently accepted an unknown id would let a caller retiring twice read the second as having retired something",
         WASMOS_ERR_DEVMGR_BAD_RECORD_ID => "the id named for retirement was empty, unterminated, or longer than the inventory's id field",
         WASMOS_ERR_DEVMGR_NOT_PUBLISHER => "the sender does not hold the inventory capability for this kind of record (inventory.device for PCI and ACPI devices, inventory.storage for block devices and volumes)",
+        WASMOS_ERR_DEVMGR_DEVICE_GONE => "the device record the request names was removed: its hardware is gone, and work addressed to it fails rather than waiting (docs/architecture/43-device-lifecycle.md)",
+        WASMOS_ERR_DEVMGR_STALE_GENERATION => "the request names a generation that is not the live record's for that identity; it is refused, never applied to the record that now holds the identity",
+        WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR => "the request descriptor is short, of an unknown version, or names a subsystem or flag this device manager does not know",
+        WASMOS_ERR_DEVMGR_IDENTITY_TAKEN => "the identity of a published record is already held by a live record of another publisher, so the publication is refused",
         WASMOS_ERR_VIRTIO_BLK_NOT_READY => "no virtio-blk device was probed, or bring-up did not complete",
         WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST => "the request's lba, sector count, or buffer argument is unusable",
         WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST => "unknown or unsupported block opcode",
@@ -1704,6 +1719,7 @@ pub const ProcPmError = error{
     ProcPmVerifyRead,
     ProcPmVerifyNotPackage,
     ProcPmVerifyBadReply,
+    ProcPmBadExitReason,
 };
 /// The `ProcPmError` a packed `proc_pm` code names, or null for any other code.
 pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
@@ -1755,6 +1771,7 @@ pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
         WASMOS_ERR_PROC_PM_VERIFY_READ => error.ProcPmVerifyRead,
         WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE => error.ProcPmVerifyNotPackage,
         WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY => error.ProcPmVerifyBadReply,
+        WASMOS_ERR_PROC_PM_BAD_EXIT_REASON => error.ProcPmBadExitReason,
         else => null,
     };
 }
@@ -1808,6 +1825,7 @@ pub fn procPmErrorCode(e: anyerror) ?i32 {
         error.ProcPmVerifyRead => WASMOS_ERR_PROC_PM_VERIFY_READ,
         error.ProcPmVerifyNotPackage => WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE,
         error.ProcPmVerifyBadReply => WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY,
+        error.ProcPmBadExitReason => WASMOS_ERR_PROC_PM_BAD_EXIT_REASON,
         else => null,
     };
 }
@@ -2811,6 +2829,10 @@ pub const DevmgrError = error{
     DevmgrNoSuchRecord,
     DevmgrBadRecordId,
     DevmgrNotPublisher,
+    DevmgrDeviceGone,
+    DevmgrStaleGeneration,
+    DevmgrBadDescriptor,
+    DevmgrIdentityTaken,
 };
 /// The `DevmgrError` a packed `devmgr` code names, or null for any other code.
 pub fn devmgrErrorFromCode(c: i32) ?DevmgrError {
@@ -2820,6 +2842,10 @@ pub fn devmgrErrorFromCode(c: i32) ?DevmgrError {
         WASMOS_ERR_DEVMGR_NO_SUCH_RECORD => error.DevmgrNoSuchRecord,
         WASMOS_ERR_DEVMGR_BAD_RECORD_ID => error.DevmgrBadRecordId,
         WASMOS_ERR_DEVMGR_NOT_PUBLISHER => error.DevmgrNotPublisher,
+        WASMOS_ERR_DEVMGR_DEVICE_GONE => error.DevmgrDeviceGone,
+        WASMOS_ERR_DEVMGR_STALE_GENERATION => error.DevmgrStaleGeneration,
+        WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR => error.DevmgrBadDescriptor,
+        WASMOS_ERR_DEVMGR_IDENTITY_TAKEN => error.DevmgrIdentityTaken,
         else => null,
     };
 }
@@ -2831,6 +2857,10 @@ pub fn devmgrErrorCode(e: anyerror) ?i32 {
         error.DevmgrNoSuchRecord => WASMOS_ERR_DEVMGR_NO_SUCH_RECORD,
         error.DevmgrBadRecordId => WASMOS_ERR_DEVMGR_BAD_RECORD_ID,
         error.DevmgrNotPublisher => WASMOS_ERR_DEVMGR_NOT_PUBLISHER,
+        error.DevmgrDeviceGone => WASMOS_ERR_DEVMGR_DEVICE_GONE,
+        error.DevmgrStaleGeneration => WASMOS_ERR_DEVMGR_STALE_GENERATION,
+        error.DevmgrBadDescriptor => WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR,
+        error.DevmgrIdentityTaken => WASMOS_ERR_DEVMGR_IDENTITY_TAKEN,
         else => null,
     };
 }

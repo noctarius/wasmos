@@ -2475,12 +2475,20 @@ int process_thread_detach(process_t* process, uint32_t target_tid) {
  * child they did not spawn.  Asynchronous: the target is not off-CPU on return,
  * a thread of it may still be finishing a timeslice on another CPU. */
 int process_kill(uint32_t pid, int32_t exit_status) {
-    return process_kill_for(cpu_local()->current_pid, pid, exit_status);
+    return process_kill_for(cpu_local()->current_pid, pid, exit_status, PROC_EXIT_REASON_KILLED);
 }
 
-int process_kill_for(uint32_t requester_pid, uint32_t pid, int32_t exit_status) {
+int process_exit_reason_self_ok(uint32_t reason) {
+    return reason == PROC_EXIT_REASON_EXITED || reason == PROC_EXIT_REASON_DEVICE_GONE;
+}
+
+int process_exit_reason_kill_ok(uint32_t reason) {
+    return reason == PROC_EXIT_REASON_KILLED || reason == PROC_EXIT_REASON_DEVICE_GONE;
+}
+
+int process_kill_for(uint32_t requester_pid, uint32_t pid, int32_t exit_status, uint32_t reason) {
     process_t* target = process_find_by_pid(pid);
-    if (!target) {
+    if (!target || !process_exit_reason_kill_ok(reason)) {
         return -1;
     }
     if (pid == cpu_local()->current_pid || pid == requester_pid) {
@@ -2492,7 +2500,7 @@ int process_kill_for(uint32_t requester_pid, uint32_t pid, int32_t exit_status) 
     if (target->state == PROCESS_STATE_ZOMBIE) {
         return 0;
     }
-    process_mark_exited(target, exit_status, PROC_EXIT_REASON_KILLED);
+    process_mark_exited(target, exit_status, reason);
     process_try_auto_reap(target);
     return 0;
 }

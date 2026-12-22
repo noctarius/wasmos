@@ -156,4 +156,5 @@
     LINK("wasmos", "sched_sleep_ms", stub_i1) , \
     LINK("wasmos", "ipc_select_wait_recv", stub_i5) , \
     LINK("wasmos", "dl_load", stub_i3) , \
-    LINK("wasmos", "dl_sym", stub_i4)
+    LINK("wasmos", "dl_sym", stub_i4) , \
+    LINK("wasmos", "proc_exit_reason", stub_i2)

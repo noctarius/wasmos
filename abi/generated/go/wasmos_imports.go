@@ -1421,3 +1421,13 @@ func DlLoad(a0 int32, a1 int32, a2 int32) int32
 // cannot grow.
 //go:wasmimport wasmos dl_sym
 func DlSym(a0 int32, a1 int32, a2 int32, a3 int32) int32
+
+// Terminate the calling process with exit status `code` and exit reason
+// `reason`: PROC_EXIT_REASON_EXITED (what proc_exit records) or
+// PROC_EXIT_REASON_DEVICE_GONE, for a driver whose device is gone
+// (docs/architecture/43-device-lifecycle.md). Does
+// not return then. Returns WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other
+// reason, which only whoever caused it records, and
+// WASMOS_ERR_KERNEL_NO_CALLER when the caller cannot be resolved.
+//go:wasmimport wasmos proc_exit_reason
+func ProcExitReason(a0 int32, a1 int32) int32

@@ -453,6 +453,8 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
             return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
         }
         return warp_dl_sym((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
+    case HC_PROC_EXIT_REASON:
+        return warp_proc_exit_reason((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

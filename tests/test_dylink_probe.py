@@ -50,7 +50,7 @@ LIBC_SORT_LINE = b"libc_pie: 1 2 3 4"
 LIBC_GROW_LINE = b"libc_pie: grown 180"
 # A pointer in the main module's own data: the loader runs the main module's
 # __wasm_apply_data_relocs as every library's (doc 41, "Initialisation").
-# Regression: 2026-12-22-pie-main-data-relocs
+# Regression: #697
 LIBC_DATA_LINE = b"libc_pie: data two"
 # examples/c/libsys_pie: libsys.wlp's runtime resumes a task of the main module
 # three times (7) and runs its continuation (x6), settling with status 0.
@@ -85,7 +85,7 @@ GO_LINE = b"dylink_go: 3 42 heap ok map ok"
 # whose runtime skips the mapping as well (Regression: #686). Its start
 # function's first allocation writes the end of its initial memory, which ring
 # 3 reaches only because a link set's linear-memory windows are published after
-# the start functions (Regression: 2026-12-22-link-set-window-before-start).
+# the start functions (Regression: #686).
 AS_LINE = b"dylink_as: 3 42 heap ok map ok"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").

@@ -11,6 +11,10 @@
 // finds pages it did not grow, it resumes above them and never hands them out.
 // libc's heap keeps the same rule (src/libc/src/stdlib.c, heap_extend).
 //
+// TODO(#695): a link-set library constructor runs before the main's entry; one
+// that allocates through __wasmos_app_malloc reaches heapAlloc before heapInit,
+// and its block is handed out again once heapInit resets the cursor.
+//
 // The heap never frees: a block stays allocated for the life of the process,
 // as with TinyGo's leaking collector, so the runtime never scans for roots.
 // Every block is zeroed, as Go requires of new memory. When the memory cannot

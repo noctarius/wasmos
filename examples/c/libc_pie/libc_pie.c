@@ -5,7 +5,7 @@
  * data, which is valid only once the loader has run its
  * __wasm_apply_data_relocs (doc 41, "Initialisation").
  *
- * Regression: 2026-12-22-pie-main-data-relocs */
+ * Regression: #697 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -27,6 +27,9 @@
 # never part of the heap. Its first region is the memory at the first
 # allocation, which an app's runtime makes before main (runtime.ts, the
 # argument array).
+# TODO(#695): a driver or service (entry `initialize`) that maps a transfer
+# buffer before its first allocation gets a first region covering the
+# mapping, and the allocator can hand out the mapped pages.
 #
 # Link-time memory comes from the manifest's [link] section, as in every other
 # WASMOS language. asc takes PAGES, so the byte value is converted here.

@@ -165,7 +165,7 @@ class SupervisorTests(unittest.TestCase):
             log,
             "the restart was not caused by, or not logged as, the trap",
         )
-        # Regression: 2026-12-22-entry-trap-bare-status -- an entry that
+        # Regression: #696 -- an entry that
         # trapped ended its process with status -1, which names no reason; the
         # status is the packed app_entry.TRAPPED (abi/errors.yaml: domain 43,
         # code 4).

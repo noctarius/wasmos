@@ -449,7 +449,9 @@ static int build_direct_map_gib(volatile uint64_t* l1_entry, uint64_t gib_base) 
  * table at *opaque, as 4 KiB pages: Normal write-back, read/write, never
  * executable, global. Called only from paging_init, before the TTBR1 table
  * holding the physmap is loaded, so no TLB holds a physmap entry yet.
- * Returns 0, or -1 when a table frame could not be allocated. */
+ * Returns 0, or -1 when a table frame could not be allocated.
+ * TODO(#712): every table frame comes from below the bootstrap window, about
+ * 2 MiB per GiB of RAM, so a guest with hundreds of GiB fails paging_init. */
 static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
     uint64_t l1 = *(const uint64_t*)opaque;
     uint64_t start = (base + PAGE_SIZE_4K - 1u) & ~(PAGE_SIZE_4K - 1u);

@@ -47,11 +47,13 @@ typedef enum {
  *     or a packed WASMOS_ERR_*), sign-extended to 64 bits.  Every call answers
  *     WASMOS_ERR_KERNEL_NO_CALLER when the calling process cannot be resolved
  *     and WASMOS_INVAL for an argument that is not 32-bit clean; a number
- *     outside this enum answers WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL.
+ *     outside this enum, including one with any bit above 31 set, answers
+ *     WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL.
  *   - result2: secondary value for the calls that need one, because a full-range
  *     32-bit result cannot share result with a negative error code (IPC_CALL reply
  *     arg0, THREAD_JOIN and WAIT exit status). Cleared before every such call, so
- *     an error return never leaves a stale value there.
+ *     an error return never leaves a stale value there. Unspecified after
+ *     every other call.
  *
  * Current syscall argument/return contract:
  * - NOP:            result=0

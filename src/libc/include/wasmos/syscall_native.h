@@ -37,8 +37,9 @@ typedef enum {
 
 /* Raw two-register return of a syscall that reports a secondary value: `r0`
  * (RAX on x86_64, x0 on aarch64) carries the outcome and `r1` (RDX / x1) the
- * extra word. The kernel zeroes r1 on every error path, so a stale register is
- * never mistaken for a payload. */
+ * extra word. For the calls that define r1 (IPC_CALL, THREAD_JOIN, WAIT) the
+ * kernel zeroes it on every error path, so a stale register is never mistaken
+ * for a payload; after any other call r1 is unspecified. */
 typedef struct {
     int64_t r0;
     int64_t r1;

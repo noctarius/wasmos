@@ -108,6 +108,9 @@ static inline int32_t wasmos_thread_spawn_cont(void* stack_base, size_t stack_si
         *out_tid = (uint32_t)rc;
     }
 
+    /* TODO(#744): the tid is narrowed to int32_t here, and tids are never
+     * recycled, so a tid at or above 2^31 is returned (and handed to `cont`) as a
+     * negative value that reads as a failed spawn; *out_tid above stays exact. */
     if (cont) {
         cont(cont_ctx, (int32_t)rc);
     }

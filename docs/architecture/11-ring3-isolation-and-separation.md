@@ -253,24 +253,27 @@ RAX (x0) is 0 or a non-negative success value (a pid, a tid,
 `USER_MUTEX_BUSY`), or a negative code from `abi/errors.yaml`
 ([34-abi-idl-and-error-model.md](34-abi-idl-and-error-model.md)),
 sign-extended to 64 bits; a tid is zero-extended, so read as `int64_t` a
-success is never negative. A value that spans the full 32-bit range (a joined
-thread's or a reaped child's exit status, an IPC reply word) travels in RDX
-(x1), which the kernel zeroes on every error path. The per-call contract is
-in `src/kernel/include/syscall.h`. Refusals common to every call:
+success is never negative. A value that spans the full 32-bit range travels
+in RDX (x1). Only three calls define that register: `THREAD_JOIN` (the joined
+thread's exit status), `WAIT` (the reaped child's exit status) and `IPC_CALL`
+(the reply's `arg0`). Each of the three sets it on success and zeroes it on
+every error path. After any other call its contents are unspecified. The
+per-call contract is in `src/kernel/include/syscall.h`. The refusals common to
+every call:
 
 | Refusal                                       | Code                                 |
 |-----------------------------------------------|--------------------------------------|
 | NULL frame, or the calling process is gone    | `WASMOS_ERR_KERNEL_NO_CALLER`        |
 | an argument that is not 32-bit clean          | `WASMOS_INVAL`                       |
-| a number no system call carries               | `WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL`  |
+| a number no system call carries, or any number with a bit above 31 set | `WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL`  |
 | `WARP_RETURN` with no ring-3 WARP call active | `WASMOS_ERR_KERNEL_NO_RING3_CALL`    |
 
 `THREAD_CREATE`, `THREAD_JOIN`, `THREAD_DETACH` and `WAIT` pass the process
 layer's packed code through unchanged (`thread.*`, `process.*`,
 `kernel.NO_SUCH_PROCESS`, `kernel.NOT_PARENT`); `IPC_NOTIFY` and `IPC_CALL`
 answer the transport-axis `IPC_ERR_*` values. `MUTEX_TRY_LOCK` and
-`MUTEX_UNLOCK` still answer a bare `-1` for the user-mutex layer's refusals
-(#740).
+`MUTEX_UNLOCK` answer `-1` for every refusal of the user-mutex layer, so a
+caller cannot tell those refusals apart (#740).
 
 #### Argument Validation
 

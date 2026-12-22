@@ -508,6 +508,12 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
     }
     syscall_trace_ring3_stress(frame);
     syscall_trace_ring3_once(frame);
+    /* The number register is 64 bits wide and every call number fits in 31
+     * bits: a number with a higher bit set names no call, rather than the call
+     * its low half would select once narrowed by the comparisons below. */
+    if (arch_syscall_number(frame) > 0x7FFFFFFFull) {
+        return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL;
+    }
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
     /* WARP ring-3 return: the return trampoline fires this after the JIT

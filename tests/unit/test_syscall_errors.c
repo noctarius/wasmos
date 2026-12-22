@@ -15,8 +15,9 @@
  * process_thread_spawn_user_internal). ipc.c is the real one, so the IPC
  * cases fail for the reason the kernel would.
  *
- * Built twice: plain, and with WASMOS_WASM_RUNTIME_WARP, which adds the
- * WARP_RETURN trampoline path the dispatcher intercepts before its switch.
+ * Built three times: plain, with WASMOS_WASM_RUNTIME_WARP, which adds the
+ * WARP_RETURN trampoline path the dispatcher intercepts before its switch, and
+ * (on an arm64 host) against aarch64's syscall registers.
  *
  * Regression: #727
  */
@@ -244,10 +245,13 @@ static syscall_frame_t make_user_syscall(uint64_t number) {
     return f;
 }
 
-/* The status as ring 3 reads it: the low 32 bits of the result register,
- * sign-extended (docs/architecture/11-ring3-isolation-and-separation.md). */
-static int32_t call(syscall_frame_t* f) {
-    return (int32_t)syscall_dispatch(f);
+/* The whole 64-bit result register, as ring 3 reads it through the libc
+ * wrappers' int64_t. An error is sign-extended and a tid zero-extended
+ * (docs/architecture/11-ring3-isolation-and-separation.md), so a code compared
+ * here must match in all 64 bits: a site that zero-extends a negative code
+ * reads as a large positive value and fails. */
+static int64_t call(syscall_frame_t* f) {
+    return (int64_t)syscall_dispatch(f);
 }
 
 /* A syscall argument with bits above 32, which every 32-bit argument refuses. */
@@ -257,7 +261,7 @@ static int32_t call(syscall_frame_t* f) {
 
 static void test_a_null_frame_has_no_caller(void) {
     reset();
-    CHECK((int32_t)syscall_dispatch(0) == WASMOS_ERR_KERNEL_NO_CALLER,
+    CHECK((int64_t)syscall_dispatch(0) == (int64_t)WASMOS_ERR_KERNEL_NO_CALLER,
           "a NULL frame answers kernel.NO_CALLER");
 }
 
@@ -265,6 +269,14 @@ static void test_an_unknown_number_is_unknown_syscall(void) {
     reset();
     syscall_frame_t f = make_user_syscall(0xFFu);
     CHECK(call(&f) == WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL, "number 255 answers UNKNOWN_SYSCALL");
+    /* The number register is 64 bits wide; bits above 31 name no call, even
+     * when the low half names one (EXIT, NOP). */
+    static const uint64_t wide[] = {0x100000002ull, 0x100000000ull, 0x8000000000000001ull};
+    for (unsigned i = 0; i < sizeof(wide) / sizeof(wide[0]); ++i) {
+        f = make_user_syscall(wide[i]);
+        CHECK(call(&f) == WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL,
+              "a number with a bit above 31 set answers UNKNOWN_SYSCALL");
+    }
 #ifndef WASMOS_WASM_RUNTIME_WARP
     /* Without WARP the trampoline numbers name no system call either. */
     f = make_user_syscall(WASMOS_SYSCALL_WARP_RETURN);
@@ -303,6 +315,14 @@ static void test_thread_create_refusals(void) {
     g_spawn_tid = 17u;
     f = make_user_syscall(WASMOS_SYSCALL_THREAD_CREATE);
     CHECK(call(&f) == 17, "create answers the new tid");
+
+    /* A tid with bit 31 set is zero-extended: positive as int64, upper half 0. */
+    reset();
+    g_spawn_tid = 0x80000001u;
+    f = make_user_syscall(WASMOS_SYSCALL_THREAD_CREATE);
+    uint64_t raw = syscall_dispatch(&f);
+    CHECK(raw == 0x80000001ull, "create zero-extends a tid with bit 31 set");
+    CHECK((raw >> 32) == 0, "the upper 32 bits of a tid are zero");
 }
 
 static void test_thread_detach_refusals(void) {

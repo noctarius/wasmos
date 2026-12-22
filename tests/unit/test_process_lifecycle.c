@@ -1890,10 +1890,10 @@ static void s_a_child_ending_inside_the_wait_still_wakes_its_parent(void) {
     drop_transition_target(parent);
 }
 
-/* Regression: #727 -- process_wait and process_thread_spawn_user_internal
- * answered -1 for every refusal, and the WAIT and THREAD_CREATE syscalls hand
- * their result to ring 3, which could not tell the refusals apart. Each refusal
- * is a distinct packed code. */
+/* Regression: #727 -- the WAIT and THREAD_CREATE syscalls hand the results of
+ * process_wait and process_thread_spawn_user_internal to ring 3 unchanged, so
+ * each refusal of theirs is a distinct packed code a ring-3 caller can tell
+ * apart: INVAL for a bad argument, NO_SUCH_PROCESS, NOT_PARENT, NO_CALLER. */
 static void s_wait_and_user_thread_spawn_refusals_are_distinct(void) {
     uint32_t parent = 0;
     uint32_t child = 0;

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Rebuilds the dylink.0 fixtures of test_dylink from liba.c, libb.c and main.c
-# with LLVM 20 (the CI toolchain) and the SDK's wasm32 code-generation flags,
+# with LLVM 20 (identical output to the LLVM 22 CI toolchain) and the SDK's wasm32 code-generation flags,
 # plus -fPIC/-fvisibility=default (docs/architecture/41-dynamic-libraries.md):
 # libb.wlp, liba.wlp (NEEDS libb.wlp) and the position-independent main module
 # main.wasm (NEEDS liba.wlp). The outputs are checked in; rerun this only when

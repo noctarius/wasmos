@@ -86,6 +86,7 @@ Environment overrides:
                       discovery (default: out/default)
   CLANG_FORMAT        Path to clang-format
   CLANG_TIDY          Path to clang-tidy
+  RUN_CLANG_TIDY      Path to run-clang-tidy (default: beside clang-tidy)
   GO                  Path to go
   GOFMT               Path to gofmt
   ZIG                 Path to zig
@@ -598,7 +599,7 @@ PY
     # sufficient. `ninja -C <dir> lint` builds it as a dependency.
     local -a load_args=()
     if [[ -n "${QUALITY_TIDY_PLUGIN:-}" && -f "$QUALITY_TIDY_PLUGIN" ]]; then
-        load_args+=(--load "$QUALITY_TIDY_PLUGIN")
+        load_args+=(-load "$QUALITY_TIDY_PLUGIN")
     else
         echo "warning: wasmos clang-tidy plugin not found under '${build_dir}';" >&2
         echo "         the wasmos-* checks are NOT running. Build it with:" >&2
@@ -622,8 +623,32 @@ PY
         printf '%s' "${allowed_roots[*]}"
     ))/"
 
-    "$clang_tidy" "${load_args[@]}" -p "$tidy_db" --quiet \
-        --header-filter="$header_filter" "${tidy[@]}"
+    # run-clang-tidy runs one clang-tidy per translation unit, in parallel
+    # across every core, over each file of the compile DB it is given; it exits
+    # non-zero when any instance does. Its positional arguments are regexes
+    # matched anywhere in a path (foo.c would also select foo.cc), so the file
+    # set is passed as the DB itself, cut down to exactly the files above. The
+    # script ships with LLVM beside clang-tidy. It is looked up beside the real
+    # clang-tidy binary after symlinks are resolved, so a versioned name such as
+    # /usr/bin/clang-tidy-20 finds /usr/lib/llvm-20/bin/run-clang-tidy from the
+    # same release.
+    python3 - "$tidy_db/compile_commands.json" "$repo_root" "${tidy[@]}" <<'PY'
+import json, os, sys
+
+db_path, root, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+wanted = {os.path.join(root, f) for f in files}
+db = json.load(open(db_path))
+kept = [e for e in db if os.path.join(e["directory"], e["file"]) in wanted]
+json.dump(kept, open(db_path, "w"))
+PY
+    local run_clang_tidy
+    run_clang_tidy="$(require_tool RUN_CLANG_TIDY \
+        "run-clang-tidy is required. Set RUN_CLANG_TIDY or install LLVM clang-tidy." \
+        "$(dirname "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' \
+            "$(command -v "$clang_tidy")")")/run-clang-tidy" run-clang-tidy)"
+
+    "$run_clang_tidy" -clang-tidy-binary "$clang_tidy" "${load_args[@]}" -p "$tidy_db" -quiet \
+        -header-filter="$header_filter"
 }
 
 run_go_lint() {

@@ -1420,6 +1420,15 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- A running WARP program loads libraries with `dlopen` (#713, doc 41,
+  "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
+  running link set, and libc's `dlfcn.h` reads the package, answers the
+  kernel's NEED_LIBRARY / NEED_MEMORY requests, and runs the library's
+  relocations and constructors. `tests/test_dlopen_probe.py`
+  (examples/c/dlopen_probe) covers a library and the library it needs, the
+  failure codes, ten load-and-exit cycles and AOT. Not tested: a failure after
+  the library's instance exists, which a C-built library cannot reach (it
+  needs a trapping start section or a full table).
 - A guest receives a whole IPC message in one host call (#671):
   `ipc_recv_messages` / `ipc_try_recv_messages` write up to `len / 32`
   messages into a `wasmos_ipc_message_t` array, and `ipc_last_message` copies

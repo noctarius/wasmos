@@ -7,8 +7,9 @@
 > `libc.wlp`, `libsys.wlp` and `libui.wlp` and `wasmos-clang -pie` for C and
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
 > unless they opt in, and Explorer does under WARP. The Zig, Rust, TinyGo and AssemblyScript drivers build
-> fixed-layout main modules that load them. Not implemented: `pkg install` of a library into
-> `/user/lib`, and `dlopen` (step 8) and later steps.
+> fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
+> WARP. Not implemented: `pkg install` of a library into `/user/lib`, and step
+> 9.
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
 container, the runtimes, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
@@ -311,14 +312,58 @@ empty is a link set of the main module alone.
 ### `dlopen`
 
 `dlopen` does not involve the process manager. The program reads the library
-file itself, through its ordinary asynchronous file client, into a transfer
-buffer it owns, and passes the buffer to the `dl_load` host call; the kernel
-validates the package and links it into the running link set, resolving the
-new library's own NEEDED entries against the libraries already loaded. A
-NEEDED library that is not yet loaded is reported back by name, and libc's
-`dlopen` loads it first. `dl_sym` looks up a symbol; `dl_error` returns the
-packed error of the last failure. Loading the same soname twice returns the
-same handle.
+file itself into a transfer buffer it owns and passes the buffer to the
+`dl_load` host call with a request record (`wasmos_dl_load_t`, 168 bytes:
+version, soname, the offered data block, and the answer). The kernel copies the
+package, validates it, and answers what is still missing, one item per call:
+
+- `WASMOS_DL_NEED_LIBRARY`, naming the first NEEDED soname the link set has not
+  loaded. libc's `dlopen` loads that library first, by the same steps, then
+  calls again. A NEEDED cycle among libraries being loaded fails with
+  `DL_NEEDED_CYCLE`: a library is linked only once everything it needs is
+  loaded, so a cycle loads at spawn only.
+- `WASMOS_DL_NEED_MEMORY`, with the size and alignment of the library's data
+  block (its data and shadow stack). libc takes the block from `calloc`, zeroed,
+  and offers it in the next call. A library stays loaded, so the block is never
+  freed.
+- `WASMOS_DL_LOADED`, with the handle and the table slots of the library's
+  `__wasm_apply_data_relocs` and `__wasm_call_ctors` (0 when it exports none).
+  The kernel has run the library's start function; libc calls the two
+  functions, in that order, through those function pointers.
+
+Linking appends the library to the running link set as one more member: its
+own member window, call stubs, GOT and table entries appended in load order,
+then the table's entry count raised last. A soname the link set has loaded
+answers its handle without reading the buffer; a call with buffer 0 only asks,
+and a library not loaded answers `NEED_LIBRARY` naming itself, so a repeated
+`dlopen` reads no file. A failure after the library's instance exists retires
+the member: its table entries are cleared to the null entry, its GOT entries and
+stubs are taken back, and its instance and package stay the link set's until
+teardown with no way to reach them.
+
+The two initialisation functions run in ring 3 from libc rather than from the
+host call because a ring-3 call into the guest cannot nest inside a host call.
+Libraries loaded together are initialised dependencies first, since each
+`dlopen` of a NEEDED library returns before the library that needs it is
+linked.
+
+`dlopen` takes a name containing `/` as a path; a bare soname is searched for
+in `/boot/system/lib`, then `/user/lib`, and a library a dlopened library needs
+also in the directory that library was read from. As at spawn, only a
+library's absence moves the search on. `dlopen(NULL)` returns `RTLD_DEFAULT`.
+
+`dl_sym` looks up an export. With the handle of a library it searches that
+library and the libraries it needs, breadth-first; with `RTLD_DEFAULT`
+(`WASMOS_DL_MAIN`), the whole link set in resolution order. A function's value
+is a table slot, granted on first lookup, so it is a C function pointer; a data
+symbol's value is its address. Names longer than `WASMOS_DL_SYMBOL_MAX`
+(4096 bytes) are refused. There is no `dl_error` host call: libc keeps the
+packed code of the last failure, which `dlerror` formats and
+`wasmos_dlerror_code` returns. `dlclose` only drops the handle; nothing is
+unloaded.
+
+`dl_load` and `dl_sym` exist for WARP only; wasm3 answers
+`WASMOS_ERR_DL_RUNTIME`, as it refuses every link set.
 
 ### WARP: One Instance per Module
 
@@ -398,17 +443,20 @@ library's package is trusted.
 Failures are packed codes in a `DL` domain of `abi/errors.yaml`: library not
 found, malformed `dylink.0`, profile violation (unsupported feature),
 unresolved symbol, signature mismatch, layout (the libraries do not fit),
-not a library package, and unsupported runtime.
+not a library package, and unsupported runtime; for `dlopen`, a caller
+without a link set, an unknown handle, a malformed request, and a NEEDED
+cycle.
 
 ### ABI
 
 - `WASMOS_APP_FLAG_LIBRARY` in `wasmos_wap_format.h`; packer
   `kind = "library"`.
-- Host calls `dl_load`, `dl_sym`, `dl_error` in `abi/hostcalls.yaml`.
-  Adding them changes the host-call ABI tag, so AOT entries packed earlier
-  fall back to JIT until repacked.
-- libc `dlopen`, `dlsym`, `dlerror`, `dlclose` (`dlclose` only drops the
-  handle).
+- Host calls `dl_load` and `dl_sym` in `abi/hostcalls.yaml`, with the
+  request record `wasmos_dl_load_t` and the `WASMOS_DL_*` constants in
+  `wasmos/api.h`. Adding them changed the host-call ABI tag, so AOT entries
+  packed earlier fall back to JIT until repacked.
+- libc `dlfcn.h`: `dlopen`, `dlsym`, `dlerror`, `dlclose` (`dlclose` only
+  drops the handle), `RTLD_DEFAULT`, and `wasmos_dlerror_code`.
 - SDK: `wasmos-clang -shared` for a library (`-fPIC`, default visibility,
   `wasm-ld -shared --experimental-pic --unresolved-symbols=import-dynamic`,
   `__wasm_call_ctors` exported, exports kept, no initial or maximum memory, no

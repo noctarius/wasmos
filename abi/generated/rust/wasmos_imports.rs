@@ -1085,4 +1085,18 @@ unsafe extern "C" {
     /// so a sleep lasts from `ms` to `ms` plus two ticks. `ms` 0 yields the CPU
     /// like sched_yield. Returns 0, or WASMOS_INVAL for a negative `ms`.
     pub fn sched_sleep_ms(a0: i32) -> i32;
+    /// ipc_select_wait followed by ipc_try_recv_messages on `endpoint`, in one
+    /// call. Blocks until any endpoint watched by the select set `sel` has a
+    /// message, or until timeout_ms elapses (0 = no timeout), then dequeues up to
+    /// len / 32 messages already queued on `endpoint` into the
+    /// wasmos_ipc_message_t array at `out`, as ipc_try_recv_messages does.
+    /// Nothing is taken from the set's other endpoints. Returns the number of
+    /// messages written (at least 1); 0 when the wake found `endpoint` empty, so
+    /// another endpoint of the set is what is ready and its messages are still
+    /// queued; WASMOS_TIMEOUT when timeout_ms elapsed with nothing ready (or a
+    /// timed wake found the message taken by another receiver); WASMOS_INVAL
+    /// when `len` is not a positive multiple of 32 or timeout_ms is negative;
+    /// WASMOS_ERR_KERNEL_BAD_POINTER when `out` is not writable linear memory; or
+    /// the transport's negative code for `sel` or `endpoint`.
+    pub fn ipc_select_wait_recv(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> i32;
 }

@@ -3587,6 +3587,36 @@ static uint32_t warp_ipc_try_recv_messages(uint32_t endpoint, uint32_t out_off, 
     return warp_ipc_recv_messages_common(endpoint, out_off, len, ctx_, 0);
 }
 
+/* hostcalls.yaml `ipc_select_wait_recv`: the wait of ipc_select_wait /
+ * ipc_select_wait_timeout, then a non-blocking receive from `endpoint` alone. The
+ * array is resolved before the wait, so a bad range is refused with nothing
+ * waited for or dequeued, and checked again after it, for the reason
+ * warp_ipc_recv_messages_common gives. An untimed wait whose wake finds the set
+ * empty (another receiver took the message) waits again; a timed one reports the
+ * timeout, as ipc_select_wait_timeout does. */
+static uint32_t warp_ipc_select_wait_recv(uint32_t sel_id, uint32_t endpoint, uint32_t out_off,
+                                          uint32_t len, uint32_t timeout_ms, void* ctx_) {
+    if (ipc_guest_message_capacity((int32_t)len) == 0u || (int32_t)timeout_ms < 0)
+        return (uint32_t)WASMOS_INVAL;
+    if ((int32_t)endpoint < 0)
+        return (uint32_t)IPC_ERR_INVALID;
+    if (!warp_mem(warp_call_ctx(ctx_), out_off, len))
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    uint32_t ready = timeout_ms != 0u ? warp_ipc_select_wait_timeout(sel_id, timeout_ms, ctx_)
+                                      : warp_ipc_select_wait(sel_id, ctx_);
+    if ((int32_t)ready < 0)
+        return ready;
+    uint32_t rc = warp_ipc_recv_first(endpoint, (int32_t)len, 0);
+    if ((int32_t)rc <= 0)
+        return rc;
+    uint8_t* out = warp_guest_out_writable(ctx_, out_off, len)
+                       ? static_cast<uint8_t*>(warp_mem(warp_call_ctx(ctx_), out_off, len))
+                       : nullptr;
+    if (!out)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    return warp_ipc_recv_rest(endpoint, out, (int32_t)len);
+}
+
 /* hostcalls.yaml `ipc_last_message`: the caller's last-received message at guest
  * offset `out_off`. */
 static uint32_t warp_ipc_last_message(uint32_t out_off, void* ctx_) {

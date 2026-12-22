@@ -361,6 +361,13 @@ static inline int32_t wasmos_sys_event_loop_add_endpoint(wasmos_sys_event_loop_t
     return WASMOS_ERR_NONE;
 }
 
+/* The endpoint in slot `slot` of the loop's take order: 0 is the receiver
+ * endpoint, 1.. the added endpoints. */
+static inline int32_t wasmos_sys_event_loop_endpoint_at(const wasmos_sys_event_loop_t* loop,
+                                                        int32_t slot) {
+    return slot == 0 ? loop->receiver_endpoint : loop->extra_endpoints[slot - 1];
+}
+
 /* Read the next queued message from one of the loop's endpoints into `out`,
  * starting after the endpoint the previous take used. Returns 1 when a message
  * was read, 0 when every endpoint is empty. */
@@ -369,8 +376,7 @@ static inline int32_t wasmos_sys_event_loop_take(wasmos_sys_event_loop_t* loop,
     const int32_t count = 1 + loop->extra_count;
     for (int32_t k = 0; k < count; ++k) {
         int32_t slot = (loop->take_cursor + k) % count;
-        const int32_t endpoint =
-            slot == 0 ? loop->receiver_endpoint : loop->extra_endpoints[slot - 1];
+        const int32_t endpoint = wasmos_sys_event_loop_endpoint_at(loop, slot);
         if (endpoint < 0 || wasmos_ipc_try_recv_message(endpoint, out) <= 0) {
             continue;
         }
@@ -966,13 +972,43 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
     }
 }
 
-/* Deliver up to `budget` queued messages (0 is treated as 1) and return how
- * many were dispatched; 0 for a NULL loop. Each is delivered by
- * wasmos_sys_event_loop_dispatch(). If nothing is queued on the first iteration
- * and the loop owns a select-set, this PARKS on that set until one of the
- * loop's endpoints becomes ready, so a caller that loops on poll() sleeps rather than spins.
- * Without a select-set (init() could not create one) it degrades to a
- * non-blocking drain and returns 0 immediately - a bare `while (1) poll()` then
+/* Park on the loop's select set and receive from the endpoint whose turn it is
+ * (ipc_select_wait_recv): one host call whether the message was already queued
+ * or arrives during the park. Returns 1 with `*out` filled. A timeout returns
+ * 0. Any other outcome -- a wake for another endpoint of the set, a failed
+ * wait, or a failed receive from the endpoint whose turn it is (one destroyed
+ * after it joined the loop) -- takes from the loop's endpoints in turn, which
+ * passes over an endpoint that cannot be received from as take() always has.
+ * Returns 0 when that finds nothing of the loop's, as for a wake for an
+ * endpoint the caller added to the set itself, whose message stays queued for
+ * the caller. */
+static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
+                                                 wasmos_ipc_message_t* out) {
+    const int32_t count = 1 + loop->extra_count;
+    const int32_t slot = loop->take_cursor % count;
+    const int32_t rc =
+        wasmos_ipc_select_wait_recv(loop->select_id,
+                                    wasmos_sys_event_loop_endpoint_at(loop, slot),
+                                    out,
+                                    (int32_t)sizeof(*out),
+                                    loop->poll_timeout_ms > 0 ? loop->poll_timeout_ms : 0);
+    if (rc > 0) {
+        loop->take_cursor = (slot + 1) % count;
+        return 1;
+    }
+    return rc != WASMOS_TIMEOUT && wasmos_sys_event_loop_take(loop, out);
+}
+
+/* Deliver up to `budget` messages (0 is treated as 1) and return how many were
+ * dispatched; 0 for a NULL loop. Each is delivered by
+ * wasmos_sys_event_loop_dispatch(). When the loop owns a select-set, the first
+ * message comes from a PARK on that set (wasmos_sys_event_loop_park), which
+ * returns at once when one of the loop's endpoints already has a message, so a
+ * caller that loops on poll() sleeps rather than spins; the rest of the budget
+ * takes only what is already queued. A park that delivers nothing ends the
+ * poll and runs on_timeout. Without a select-set (init() could not create one,
+ * or its owner gave it up) poll is a non-blocking drain and returns 0
+ * immediately when nothing is queued - a bare `while (1) poll()` then
  * busy-spins. */
 static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget) {
     int32_t handled = 0;
@@ -984,27 +1020,18 @@ static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, 
     }
     for (int32_t i = 0; i < budget; ++i) {
         wasmos_ipc_message_t msg;
-        if (!wasmos_sys_event_loop_take(loop, &msg)) {
-            /* Nothing queued.  On the first iteration, and only when the loop
-             * owns a select-set, park on it rather than returning 0 into a
-             * caller that would immediately poll again. */
-            if (i != 0 || loop->select_id <= 0) {
-                break;
-            }
+        if (i == 0 && loop->select_id > 0) {
             /* A bounded park is what lets a caller hold a deadline without
              * driving its own pump; on_timeout is then the only thing that
              * runs, and it is what wakes whoever is waiting. */
-            if (loop->poll_timeout_ms > 0) {
-                (void)wasmos_ipc_select_wait_timeout(loop->select_id, loop->poll_timeout_ms);
-            } else {
-                (void)wasmos_ipc_select_wait(loop->select_id);
-            }
-            if (!wasmos_sys_event_loop_take(loop, &msg)) {
+            if (!wasmos_sys_event_loop_park(loop, &msg)) {
                 if (loop->on_timeout) {
                     loop->on_timeout(loop->timeout_user);
                 }
                 break;
             }
+        } else if (!wasmos_sys_event_loop_take(loop, &msg)) {
+            break;
         }
         handled++;
         wasmos_sys_event_loop_dispatch(loop, &msg);

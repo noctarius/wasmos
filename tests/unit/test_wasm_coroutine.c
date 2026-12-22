@@ -145,6 +145,17 @@ int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out
     (void)len;
     return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
+int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_message_t* out,
+                                    int32_t len, int32_t timeout_ms) {
+    (void)len;
+    const int32_t queued = stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
+    if (queued != 0) {
+        return queued; /* the kernel's wait returns at once on a queued message */
+    }
+    const int32_t waited = timeout_ms > 0 ? wasmos_ipc_select_wait_timeout(sel, timeout_ms)
+                                          : wasmos_ipc_select_wait(sel);
+    return waited < 0 ? waited : stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
+}
 
 /* Select-set creation always fails, so an event loop built on these stubs keeps
  * select_id < 0 and never blocks in wasmos_ipc_select_wait: the cases below

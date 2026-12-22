@@ -117,6 +117,17 @@ int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out
     (void)len;
     return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
+int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_message_t* out,
+                                    int32_t len, int32_t timeout_ms) {
+    (void)len;
+    const int32_t queued = stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
+    if (queued != 0) {
+        return queued; /* the kernel's wait returns at once on a queued message */
+    }
+    const int32_t waited = timeout_ms > 0 ? wasmos_ipc_select_wait_timeout(sel, timeout_ms)
+                                          : wasmos_ipc_select_wait(sel);
+    return waited < 0 ? waited : stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
+}
 
 int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32_t request_id,
                         int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) {

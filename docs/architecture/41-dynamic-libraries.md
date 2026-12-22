@@ -439,7 +439,7 @@ both. A library with no initialised data has no start function.
    JIT and AOT.
 7. The system libraries: `libc.wlp`, `libsys.wlp` and `libui.wlp`, built
    position-independent, replacing the per-language copies and substitutes
-   in every language's SDK; package-size and spawn-time measurements. They
+   in every language's SDK. They
    depend on the shared table (callbacks into the main module: `qsort`,
    coroutine resume functions, UI handlers) and on direct instance-switching
    calls (every libc call crosses a module boundary); `memcpy` and `memset`

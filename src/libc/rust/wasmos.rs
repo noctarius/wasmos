@@ -23,14 +23,6 @@ const FS_IPC_ERROR: i32 = 0x4FF;
 /// FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself.
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
-const IPC_FIELD_TYPE: i32 = 0;
-const IPC_FIELD_REQUEST_ID: i32 = 1;
-const IPC_FIELD_ARG0: i32 = 2;
-const IPC_FIELD_ARG1: i32 = 3;
-const IPC_FIELD_SOURCE: i32 = 4;
-const IPC_FIELD_DESTINATION: i32 = 5;
-const IPC_FIELD_ARG2: i32 = 6;
-const IPC_FIELD_ARG3: i32 = 7;
 /// WASMOS_IPC_HANGUP (abi/opcodes.yaml) and WASMOS_NOENT (abi/errors.yaml).
 const WASMOS_IPC_HANGUP: i32 = 0xFF03;
 const WASMOS_NOENT: i32 = -4;
@@ -82,8 +74,10 @@ unsafe extern "C" {
         arg2: i32,
         arg3: i32,
     ) -> i32;
-    fn ipc_select_one(endpoint: i32) -> i32;
-    fn ipc_last_field(field: i32) -> i32;
+    // `out` is a linear-memory offset on wasm32; declaring it a pointer lets
+    // the host unit tests stub the call with a native address.
+    fn ipc_recv_messages(endpoint: i32, out: *mut ipc::Reply, len: i32) -> i32;
+    fn ipc_try_recv_messages(endpoint: i32, out: *mut ipc::Reply, len: i32) -> i32;
     fn ipc_peer_await(waiter: i32, awaited: i32) -> i32;
     fn fs_endpoint() -> i32;
     fn xfer_buffer_size() -> i32;
@@ -494,28 +488,18 @@ fn fs_request_words(
         }
         // A reply carrying another request's id is a leftover from a call that
         // already returned; it is dropped and the wait goes on.
-        loop {
-            if unsafe { ipc_select_one(reply_endpoint) } < 0 {
-                return Err(Error::HostCallFailed);
+        let answer = loop {
+            let message = ipc::recv(reply_endpoint)?;
+            if message.request_id == request_id {
+                break message;
             }
-            if unsafe { ipc_last_field(IPC_FIELD_REQUEST_ID) } == request_id {
-                break;
-            }
-        }
+        };
 
-        let response_type = unsafe { ipc_last_field(IPC_FIELD_TYPE) };
-        let code = unsafe { ipc_last_field(IPC_FIELD_ARG0) };
-        if response_type == FS_IPC_RESP {
-            return Ok(unsafe {
-                [
-                    code,
-                    ipc_last_field(IPC_FIELD_ARG1),
-                    ipc_last_field(IPC_FIELD_ARG2),
-                    ipc_last_field(IPC_FIELD_ARG3),
-                ]
-            });
+        let code = answer.arg0;
+        if answer.r#type == FS_IPC_RESP {
+            return Ok([code, answer.arg1, answer.arg2, answer.arg3]);
         }
-        if response_type != FS_IPC_ERROR || code >= 0 {
+        if answer.r#type != FS_IPC_ERROR || code >= 0 {
             return Err(Error::BadResponse);
         }
         // The backend is given a turn to retire a record, and the request goes
@@ -621,40 +605,76 @@ pub mod std {
 /// while a request is outstanding uses `coroutine::EventLoop` instead.
 pub mod ipc {
     use super::{
-        ensure_ipc_reply_endpoint, ipc_create_endpoint, ipc_last_field, ipc_peer_await,
-        ipc_select_one, ipc_send, next_ipc_request_id, Error, IPC_FIELD_ARG0, IPC_FIELD_ARG1,
-        IPC_FIELD_ARG2, IPC_FIELD_ARG3, IPC_FIELD_DESTINATION, IPC_FIELD_REQUEST_ID,
-        IPC_FIELD_SOURCE, IPC_FIELD_TYPE, WASMOS_IPC_HANGUP, WASMOS_NOENT,
+        ensure_ipc_reply_endpoint, ipc_create_endpoint, ipc_peer_await, ipc_recv_messages,
+        ipc_send, ipc_try_recv_messages, next_ipc_request_id, Error, WASMOS_IPC_HANGUP,
+        WASMOS_NOENT,
     };
 
-    /// A received message, copied out of the caller's last-received slot. The
-    /// four argument words are protocol-defined; `source` is the endpoint to
-    /// address a reply to, `destination` the endpoint it arrived on.
-    #[derive(Clone, Copy, Debug)]
+    /// A received message in the layout `ipc_recv_messages` writes
+    /// (`wasmos_ipc_message_t`, abi/hostcalls.yaml): 32 bytes, field for
+    /// field. The four argument words are protocol-defined; `source` is the
+    /// endpoint to address a reply to, `destination` the endpoint it arrived
+    /// on.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct Reply {
         pub r#type: i32,
         pub request_id: i32,
-        pub source: i32,
-        pub destination: i32,
         pub arg0: i32,
         pub arg1: i32,
         pub arg2: i32,
         pub arg3: i32,
+        pub source: i32,
+        pub destination: i32,
     }
 
-    fn read_reply() -> Reply {
-        unsafe {
-            Reply {
-                r#type: ipc_last_field(IPC_FIELD_TYPE),
-                request_id: ipc_last_field(IPC_FIELD_REQUEST_ID),
-                source: ipc_last_field(IPC_FIELD_SOURCE),
-                destination: ipc_last_field(IPC_FIELD_DESTINATION),
-                arg0: ipc_last_field(IPC_FIELD_ARG0),
-                arg1: ipc_last_field(IPC_FIELD_ARG1),
-                arg2: ipc_last_field(IPC_FIELD_ARG2),
-                arg3: ipc_last_field(IPC_FIELD_ARG3),
-            }
+    const _: () = assert!(core::mem::size_of::<Reply>() == 32);
+
+    fn batch_bytes(out: &[Reply]) -> Result<i32, Error> {
+        if out.is_empty() || out.len() > i32::MAX as usize / core::mem::size_of::<Reply>() {
+            return Err(Error::InvalidArgument);
         }
+        Ok((out.len() * core::mem::size_of::<Reply>()) as i32)
+    }
+
+    /// Receive up to `out.len()` messages queued on `endpoint` into `out`, in
+    /// queue order, blocking only until the first arrives: one
+    /// `ipc_recv_messages` host call. Returns how many were written (at least
+    /// 1). A server drains a busy endpoint with `try_recv_batch` until it
+    /// returns fewer than `out.len()`. `InvalidArgument` for an empty `out` or
+    /// one whose byte size does not fit an i32; `HostCallFailed` on an invalid
+    /// endpoint or a receive error.
+    pub fn recv_batch(endpoint: i32, out: &mut [Reply]) -> Result<usize, Error> {
+        let len = batch_bytes(out)?;
+        let n = unsafe { ipc_recv_messages(endpoint, out.as_mut_ptr(), len) };
+        if n <= 0 {
+            return Err(Error::HostCallFailed);
+        }
+        Ok(n as usize)
+    }
+
+    /// Non-blocking `recv_batch`: returns the count written, 0 when none was
+    /// queued. One `ipc_try_recv_messages` host call; the errors of
+    /// `recv_batch`.
+    pub fn try_recv_batch(endpoint: i32, out: &mut [Reply]) -> Result<usize, Error> {
+        let len = batch_bytes(out)?;
+        let n = unsafe { ipc_try_recv_messages(endpoint, out.as_mut_ptr(), len) };
+        if n < 0 {
+            return Err(Error::HostCallFailed);
+        }
+        Ok(n as usize)
+    }
+
+    /// Non-blocking `recv`: the next message queued on `endpoint`, or `None`
+    /// when none is queued. One `ipc_try_recv_messages` host call.
+    /// `HostCallFailed` on an invalid endpoint or a receive error.
+    pub fn try_recv(endpoint: i32) -> Result<Option<Reply>, Error> {
+        let mut message = [Reply::default()];
+        Ok(if try_recv_batch(endpoint, &mut message)? == 0 {
+            None
+        } else {
+            Some(message[0])
+        })
     }
 
     /// Send a request to server and block until its reply arrives on the
@@ -693,18 +713,12 @@ pub mod ipc {
             return Err(Error::HostCallFailed);
         }
         loop {
-            if unsafe { ipc_select_one(reply_ep) } < 0 {
-                return Err(Error::HostCallFailed);
-            }
-            if unsafe { ipc_last_field(IPC_FIELD_TYPE) } == WASMOS_IPC_HANGUP
-                && unsafe { ipc_last_field(IPC_FIELD_ARG0) } == server
-            {
+            let message = recv(reply_ep)?;
+            if message.r#type == WASMOS_IPC_HANGUP && message.arg0 == server {
                 return Err(Error::PeerGone);
             }
-            if unsafe { ipc_last_field(IPC_FIELD_REQUEST_ID) } == request_id
-                && unsafe { ipc_last_field(IPC_FIELD_SOURCE) } == server
-            {
-                return Ok(read_reply());
+            if message.request_id == request_id && message.source == server {
+                return Ok(message);
             }
         }
     }
@@ -713,12 +727,12 @@ pub mod ipc {
     /// Parks the process indefinitely: no timeout, no interruption. Every
     /// message queued on `endpoint` is returned, replies and requests alike, so
     /// a server that also issues requests must demultiplex on `request_id`
-    /// itself. `HostCallFailed` on an invalid endpoint or a receive error.
+    /// itself. One `ipc_recv_messages` host call. `HostCallFailed` on an
+    /// invalid endpoint or a receive error.
     pub fn recv(endpoint: i32) -> Result<Reply, Error> {
-        if unsafe { ipc_select_one(endpoint) } < 0 {
-            return Err(Error::HostCallFailed);
-        }
-        Ok(read_reply())
+        let mut message = [Reply::default()];
+        recv_batch(endpoint, &mut message)?;
+        Ok(message[0])
     }
 
     /// Send a reply from a server back to the caller's private reply endpoint.

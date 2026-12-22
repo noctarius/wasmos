@@ -35,12 +35,11 @@ unsafe extern "C" {
     fn sched_ticks() -> i32;
     fn ipc_create_endpoint() -> i32;
     fn ipc_send(dst: i32, src: i32, ty: i32, rid: i32, a0: i32, a1: i32, a2: i32, a3: i32) -> i32;
-    fn ipc_select_one(endpoint: i32) -> i32;
-    fn ipc_drain(endpoint: i32) -> i32;
+    fn ipc_recv_messages(endpoint: i32, out: i32, len: i32) -> i32;
+    fn ipc_try_recv_messages(endpoint: i32, out: i32, len: i32) -> i32;
     fn ipc_select_create() -> i32;
     fn ipc_select_add(select_id: i32, endpoint: i32) -> i32;
     fn ipc_select_wait_timeout(select_id: i32, timeout_ms: i32) -> i32;
-    fn ipc_last_field(field: i32) -> i32;
     fn spawn_info_buffer() -> i32;
     fn xfer_buffer_read(buffer_id: i32, ptr: i32, len: i32, offset: i32) -> i32;
     fn xfer_buffer_acquire(minimum_size: i32) -> i32;
@@ -66,13 +65,46 @@ unsafe extern "C" {
 }
 
 // IPC "last message" field indices (see wasmos ipc host ABI).
-const F_TYPE: i32 = 0;
-const F_REQID: i32 = 1;
-const F_ARG0: i32 = 2;
-const F_ARG1: i32 = 3;
-const F_SOURCE: i32 = 4;
-const F_ARG2: i32 = 6;
-const F_ARG3: i32 = 7;
+/// One received message in the layout `ipc_recv_messages` writes
+/// (`wasmos_ipc_message_t`, abi/hostcalls.yaml).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Msg {
+    ty: i32,
+    rid: i32,
+    a0: i32,
+    a1: i32,
+    a2: i32,
+    a3: i32,
+    source: i32,
+    destination: i32,
+}
+
+const _: () = assert!(core::mem::size_of::<Msg>() == 32);
+
+/// Block until a message is queued on `ep` and receive it: one
+/// `ipc_recv_messages` host call. `None` on a receive error.
+fn recv_msg(ep: i32) -> Option<Msg> {
+    let mut m = Msg::default();
+    let n = unsafe { ipc_recv_messages(ep, &mut m as *mut Msg as i32, 32) };
+    if n == 1 {
+        Some(m)
+    } else {
+        None
+    }
+}
+
+/// The next message queued on `ep`, or `None` when none is (or on a receive
+/// error): one `ipc_try_recv_messages` host call, never blocking.
+fn try_recv_msg(ep: i32) -> Option<Msg> {
+    let mut m = Msg::default();
+    let n = unsafe { ipc_try_recv_messages(ep, &mut m as *mut Msg as i32, 32) };
+    if n == 1 {
+        Some(m)
+    } else {
+        None
+    }
+}
 
 // Service registry opcodes.
 const SVC_IPC_LOOKUP_REQ: i32 = 0x221;
@@ -172,22 +204,14 @@ struct Window {
 static mut BACK: [u32; (W * H) as usize] = [0; (W * H) as usize];
 
 impl Window {
-    /// Wait for the reply matching `rid` on `ep`. Blocks (sleeps in-kernel) on
-    /// `ipc_select_one` for each incoming message rather than busy-polling;
+    /// Wait for the reply matching `rid` on `ep`. Blocks (sleeps in-kernel) in
+    /// `ipc_recv_messages` for each incoming message rather than busy-polling;
     /// bounded so a lost reply during setup fails instead of hanging forever.
     fn wait_reply(&self, ep: i32, rid: i32) -> Option<(i32, i32, i32, i32, i32)> {
         for _ in 0..64 {
-            if unsafe { ipc_select_one(ep) } != 1 {
-                return None;
-            }
-            let got = unsafe { ipc_last_field(F_REQID) };
-            if got == rid {
-                let ty = unsafe { ipc_last_field(F_TYPE) };
-                let a0 = unsafe { ipc_last_field(F_ARG0) };
-                let a1 = unsafe { ipc_last_field(F_ARG1) };
-                let a2 = unsafe { ipc_last_field(F_ARG2) };
-                let a3 = unsafe { ipc_last_field(F_ARG3) };
-                return Some((ty, a0, a1, a2, a3));
+            let m = recv_msg(ep)?;
+            if m.rid == rid {
+                return Some((m.ty, m.a0, m.a1, m.a2, m.a3));
             }
         }
         None
@@ -635,26 +659,23 @@ impl Window {
         self.ptr_prev = self.ptr_buttons;
         self.key = 0;
         loop {
-            // Non-blocking drain: ipc_drain returns 0 on an empty endpoint.
-            if unsafe { ipc_drain(self.event_ep) } != 1 {
+            let Some(m) = try_recv_msg(self.event_ep) else {
                 break;
-            }
+            };
             // Only the compositor's messages are events or their replies.
-            if unsafe { ipc_last_field(F_SOURCE) } != self.gfx_ep {
+            if m.source != self.gfx_ep {
                 continue;
             }
-            let ty = unsafe { ipc_last_field(F_TYPE) };
+            let ty = m.ty;
             if ty == GFX_IPC_EVENTS_PENDING {
                 self.fetch_events();
                 continue;
             }
-            if self.fetch_rid == 0 || unsafe { ipc_last_field(F_REQID) } != self.fetch_rid {
+            if self.fetch_rid == 0 || m.rid != self.fetch_rid {
                 continue;
             }
             self.fetch_rid = 0;
-            let status = unsafe { ipc_last_field(F_ARG0) };
-            let written = unsafe { ipc_last_field(F_ARG1) };
-            let remaining = unsafe { ipc_last_field(F_ARG2) };
+            let (status, written, remaining) = (m.a0, m.a1, m.a2);
             if ty != GFX_IPC_RESP || status != WASMOS_ERR_NONE || written <= 0 {
                 continue;
             }

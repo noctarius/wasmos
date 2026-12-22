@@ -1,11 +1,12 @@
 /* efi_runtime_map.h - the virtual map the loader hands SetVirtualAddressMap
  * for the firmware clock (Kconfig WASMOS_RTC_EFI, aarch64).
  *
- * Every EFI_MEMORY_RUNTIME region is named at the address the kernel's direct
- * map already gives it, phys | KERNEL_HIGHER_HALF_BASE, so the firmware's
+ * Every EFI_MEMORY_RUNTIME region is named at the address the kernel's image
+ * window already gives it, phys | KERNEL_HIGHER_HALF_BASE, so the firmware's
  * runtime code runs where the kernel calls it and needs no mapping of its own.
- * The direct map covers physical [0, KERNEL_HIGHER_HALF_WINDOW_BYTES) (the
- * aarch64 vm_layout.h). Header-only and free of firmware calls, so the decision
+ * The window covers physical [0, KERNEL_HIGHER_HALF_WINDOW_BYTES) with every
+ * memory type and is executable, unlike the physmap (the aarch64
+ * vm_layout.h). Header-only and free of firmware calls, so the decision
  * is reachable from a host test (tests/unit/test_efi_runtime_map.c). */
 #ifndef WASMOS_BOOT_EFI_RUNTIME_MAP_H
 #define WASMOS_BOOT_EFI_RUNTIME_MAP_H
@@ -14,7 +15,7 @@
 
 #include "arch/aarch64/vm_layout.h"
 
-/* Whether the runtime region `d` can be reached through the direct map: its
+/* Whether the runtime region `d` can be reached through the image window: its
  * end inside the window, and outside the Device-nGnRE head unless it is device
  * registers. Firmware code there would take an instruction abort on its first
  * call, and firmware data an alignment fault. */
@@ -30,7 +31,7 @@ static inline int efi_runtime_region_reachable(const EFI_MEMORY_DESCRIPTOR* d) {
 }
 
 /* Gives every runtime region of `map` (desc_size apart, map_bytes long) its
- * direct-map VirtualStart. Returns 1 when every region is reachable, or 0 with
+ * image-window VirtualStart. Returns 1 when every region is reachable, or 0 with
  * the map unchanged when one is not: SetVirtualAddressMap must then not be
  * called. */
 static inline int efi_runtime_map_assign(UINT8* map, UINTN map_bytes, UINTN desc_size) {

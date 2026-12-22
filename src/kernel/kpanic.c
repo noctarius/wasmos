@@ -5,6 +5,7 @@
 #include "kallsyms.h"
 #include "serial.h"
 #include "paging.h"
+#include "physmap.h"
 #include "ipc.h"
 #include "process.h"
 #include "process_manager_internal.h"
@@ -30,11 +31,16 @@ typedef struct {
 static panic_cpu_ctx_t g_panic_ctx[WASMOS_MAX_CPUS];
 static volatile uint32_t g_panicking; /* 0 until the first CPU wins the panic  */
 
-/* Names an address, or says why it has no name.  Only kernel-range addresses are
+/* Names an address, or says why it has no name.  Only kernel-image addresses are
  * looked up: kallsyms answers with the nearest preceding symbol whatever it is
  * handed, so a guest RIP would come back wearing the name of whichever kernel
- * symbol sorts below it -- a wrong answer that reads exactly like a right one. */
+ * symbol sorts below it -- a wrong answer that reads exactly like a right one.
+ * A physmap address (JIT code a start function runs in ring 0) is named as one. */
 static void panic_print_symbol(uint64_t addr) {
+    if (virt_is_physmap(addr)) {
+        serial_printf_unlocked(" (physmap)");
+        return;
+    }
     if (addr < paging_get_higher_half_base()) {
         serial_printf_unlocked(" (user/guest)");
         return;
@@ -49,15 +55,14 @@ static void panic_print_symbol(uint64_t addr) {
 /* Conservative "could this plausibly be a kernel stack pointer?" screen for the
  * frame-pointer walk: a nested fault mid-panic would be fatal, so obviously bad
  * frame pointers are rejected before dereferencing.  Only alignment and the
- * higher-half range are checked, so a mapped-looking but bogus address still
- * gets through. */
+ * shared kernel range (physmap and image window) are checked, so a mapped-looking but bogus address
+ * still gets through. */
 static int panic_ptr_ok(uint64_t p) {
-    uint64_t hh = paging_get_higher_half_base();
     if (p == 0 || (p & 0x7u) != 0u) {
         return 0; /* null or misaligned                            */
     }
-    if (p < hh) {
-        return 0; /* not in the higher-half kernel VA window        */
+    if (p < KERNEL_SHARED_VA_MIN) {
+        return 0; /* not in the physmap or the kernel image window  */
     }
     return 1;
 }

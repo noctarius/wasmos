@@ -18,6 +18,7 @@
 extern "C" {
 #include "klog.h"
 #include "slab.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "paging.h"
 #include "memory.h"
@@ -41,7 +42,7 @@ extern "C" void warp_mem_ring3_slot_page_follow(uint64_t slot_va_base, uint64_t 
 
 /* Physical base of a page-backed allocation's kernel-alias pointer.  Routes
  * through the mem_utils tracking table / PT-walk so linmem VA-slot pointers
- * resolve correctly (identical to `virt - kHalfBase` for direct-mapped ones). */
+ * resolve correctly (kernel_virt_to_phys for physmap ones). */
 extern "C" uint64_t warp_mem_alias_phys(uint64_t virt);
 
 #include "src/WasmModule/WasmModule.hpp"
@@ -136,12 +137,9 @@ struct AllocHeader {
 
 /* kLargeThreshold: header + payload at or below this goes to the small pool; above it
  *   to whole physical pages.  112 is the largest usable slab block.
- * kHalfBase: kernel direct-map base — a frame inside KERNEL_HIGHER_HALF_WINDOW_BYTES is
- *   reachable at phys | kHalfBase.
  * kWarpSmallBlockSize: small-pool block stride; one page yields
  *   kWarpSmallBlocksPerPage blocks because block 0 holds the page's own metadata. */
 static constexpr size_t kLargeThreshold = 112; /* slab max usable */
-static constexpr uint64_t kHalfBase = KERNEL_HIGHER_HALF_BASE;
 static constexpr size_t kPageSize = 4096UL;
 static constexpr size_t kWarpSmallBlockSize = 256UL;
 
@@ -173,23 +171,6 @@ static inline uint64_t phys_of_pages_ptr(void* p) {
     return warp_mem_alias_phys(reinterpret_cast<uint64_t>(p));
 }
 
-static int warp_map_page_alias(uint64_t phys, uint64_t pages) {
-    if (!phys || pages == 0) {
-        return -1;
-    }
-    for (uint64_t i = 0; i < pages; ++i) {
-        uint64_t page_phys = phys + (i * kPageSize);
-        uint64_t page_virt = page_phys + kHalfBase;
-        if (paging_map_4k(page_virt,
-                          page_phys,
-                          MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC) !=
-            0) {
-            return -1;
-        }
-    }
-    return 0;
-}
-
 static WarpSmallPage* warp_small_page_for(void* raw) {
     return reinterpret_cast<WarpSmallPage*>(reinterpret_cast<uintptr_t>(raw) & ~(kPageSize - 1U));
 }
@@ -197,16 +178,12 @@ static WarpSmallPage* warp_small_page_for(void* raw) {
 static void* warp_small_alloc(void) {
     ksync_spinlock_lock(&g_warp_small_lock);
     if (g_warp_small_free == nullptr) {
-        uint64_t phys =
-            pfa_alloc_pages_between(1U, WASMOS_BUFFER_PHYS_LIMIT, KERNEL_HIGHER_HALF_WINDOW_BYTES);
-        if (!phys || warp_map_page_alias(phys, 1U) != 0) {
-            if (phys) {
-                pfa_free_pages(phys, 1U);
-            }
+        uint64_t phys = pfa_alloc_pages_above(1U, WASMOS_BUFFER_PHYS_LIMIT);
+        if (!phys) {
             ksync_spinlock_unlock(&g_warp_small_lock);
             return nullptr;
         }
-        auto* page = reinterpret_cast<WarpSmallPage*>(phys | kHalfBase);
+        auto* page = static_cast<WarpSmallPage*>(phys_to_virt(phys));
         page->next = g_warp_small_pages;
         page->phys = phys;
         page->free_blocks = kWarpSmallBlocksPerPage;
@@ -287,19 +264,14 @@ static void* warp_kmalloc_for(size_t const size, uint32_t const pid) {
     } else {
         /* Large path: physical page allocator */
         uint64_t pages = (static_cast<uint64_t>(total) + kPageSize - 1) / kPageSize;
-        uint64_t phys = pfa_alloc_pages_between(
-            pages, WASMOS_BUFFER_PHYS_LIMIT, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+        uint64_t phys = pfa_alloc_pages_above(pages, WASMOS_BUFFER_PHYS_LIMIT);
         if (!phys) {
-            return nullptr;
-        }
-        if (warp_map_page_alias(phys, pages) != 0) {
-            pfa_free_pages(phys, pages);
             return nullptr;
         }
 #ifdef WASMOS_WASM_RUNTIME_WARP
         warp_mem_kmalloc_register(phys, pages, sizeof(AllocHeader));
 #endif
-        auto* hdr = reinterpret_cast<AllocHeader*>(phys | kHalfBase);
+        auto* hdr = static_cast<AllocHeader*>(phys_to_virt(phys));
         hdr->size = size;
         hdr->capacity = pages * kPageSize - sizeof(AllocHeader);
         hdr->pages = pages;
@@ -316,7 +288,7 @@ static void* warp_krealloc(void* const ptr, size_t const size) {
     size_t old_bytes = old_hdr->size;
 
     /* Dedicated-VA linmem slot (is_pages==2): dispatch FIRST — its VA base is
-     * NOT in the direct map, so phys_of_pages_ptr() on it would be garbage. */
+     * NOT in the physmap, so phys_of_pages_ptr() on it would be garbage. */
     if (old_hdr->is_pages == 4) {
         if (!size) {
             warp_linmem_member_free(ptr);
@@ -433,7 +405,7 @@ static void warp_kfree(void* const ptr) {
     }
     if (hdr->is_pages == 2) {
         /* Dedicated-VA linmem slot — dispatch BEFORE phys_of_pages_ptr (its VA
-         * base is not in the direct map).  Idempotent with the reap-path free. */
+         * base is not in the physmap).  Idempotent with the reap-path free. */
         warp_linmem_slot_free_pid(hdr->owner_pid);
         return;
     }
@@ -697,7 +669,7 @@ static void* warp_linmem_move(uint32_t pid, void* old_ptr, size_t old_bytes, siz
                 (unsigned long long)cfg->heap_size);
 #endif
 
-    /* Free the old contiguous direct-map block; from here the linear memory is
+    /* Free the old contiguous physmap block; from here the linear memory is
      * counted through linmem_committed_pages instead. */
     AllocHeader* old_hdr = header_of(old_ptr);
     warp_discharge(old_hdr);

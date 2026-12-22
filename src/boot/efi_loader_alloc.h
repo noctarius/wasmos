@@ -1,6 +1,6 @@
 /* efi_loader_alloc.h - the two buffers the ExitBootServices loop sizes and
  * re-sizes: the pool buffer GetMemoryMap fills and the page run that holds
- * boot_info, the map copy, initfs and the module table.
+ * boot_info, the map copy, initfs and the module table, below 4 GiB.
  *
  * Every byte allocated as EFI_LOADER_DATA and still allocated at
  * ExitBootServices stays reserved for the kernel's lifetime, so growing either
@@ -43,10 +43,17 @@ static inline EFI_STATUS efi_read_memory_map(EFI_BOOT_SERVICES* bs, void** map, 
     }
 }
 
-/* Ensures the page run at *base holds at least `pages` pages. A run of
- * *capacity pages that is too small is freed before its replacement is
- * allocated; on failure *base is 0, *capacity is 0 and the status is returned.
- * The caller rebuilds the run's contents after every call. */
+/* Highest address the boot_info run may occupy, plus one: the kernel reads
+ * boot_info and the memory map copied into it through entry.S's identity map,
+ * which covers [0, 4 GiB) until paging_init builds the physmap
+ * (KERNEL_BOOT_IDENTITY_BYTES, kernel arch/vm_layout.h). */
+#define EFI_BOOT_INFO_LIMIT 0x100000000ULL
+
+/* Ensures the page run at *base holds at least `pages` pages, lying wholly
+ * below EFI_BOOT_INFO_LIMIT. A run of *capacity pages that is too small is
+ * freed before its replacement is allocated; on failure *base is 0, *capacity
+ * is 0 and the status is returned. The caller rebuilds the run's contents
+ * after every call. */
 static inline EFI_STATUS efi_reserve_loader_pages(EFI_BOOT_SERVICES* bs, UINT64* base,
                                                   UINTN* capacity, UINTN pages) {
     if (*base && *capacity >= pages) {
@@ -57,7 +64,8 @@ static inline EFI_STATUS efi_reserve_loader_pages(EFI_BOOT_SERVICES* bs, UINT64*
         *base = 0;
         *capacity = 0;
     }
-    EFI_STATUS status = bs->AllocatePages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, base);
+    *base = EFI_BOOT_INFO_LIMIT - 1u;
+    EFI_STATUS status = bs->AllocatePages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA, pages, base);
     if (EFI_ERROR(status)) {
         *base = 0;
         return status;

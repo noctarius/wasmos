@@ -5,6 +5,7 @@
 #include "kpanic.h"
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "process_manager.h"
 #include "process_manager_internal.h"
 #include "serial.h"
@@ -145,7 +146,7 @@ static int init_send_spawn_path(process_t* process, init_state_t* state, const c
         (void)xfer_buffer_release_owned(&buf);
         return -1;
     }
-    p = ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    p = ptr_cast(uint8_t, phys_to_virt(phys));
     memcpy(p, path, path_len);
     msg.type = PROC_IPC_SPAWN_PATH;
     msg.source = state->reply_endpoint;
@@ -210,7 +211,7 @@ static uint8_t* init_buffer(process_t* process, uint32_t size, xfer_buffer_owner
         (void)xfer_buffer_release_owned(out);
         return 0;
     }
-    return ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    return ptr_cast(uint8_t, phys_to_virt(phys));
 }
 
 static int init_send(process_t* process, uint32_t endpoint, ipc_message_t* msg) {

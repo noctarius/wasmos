@@ -5,8 +5,9 @@
  * SMP build allows: warp_runtime_enter does not serialize them. The physical
  * frame allocator and the page-table writers are stubbed. The frame allocator
  * hands out distinct ranges and records the zone floor it was asked for, and
- * paging_map_4k yields the thread, standing in for the page-table work that
- * separates claiming a tracking slot from filling it on target. Pointers are
+ * paging_map_4k and mm_physmap_set_exec yield the thread, standing in for the
+ * page-table work that separates claiming a tracking slot from filling it on
+ * target. Pointers are
  * never dereferenced: the cases allocate, resolve and free, and assert on what
  * the table answers. */
 
@@ -44,8 +45,7 @@ constexpr int kIterations = 20000;
 constexpr uint64_t kPage = 4096u;
 
 /* Frames come from a bump pointer above both zone floors that wraps inside a
- * 1 GiB window, so no two allocations alive at once share a range and every
- * address stays below the 2 GiB the kernel's direct map covers. */
+ * 1 GiB window, so no two allocations alive at once share a range. */
 constexpr uint64_t kPhysBase = 1ULL << 28;
 constexpr uint64_t kPhysWindow = 1ULL << 30;
 std::atomic<uint64_t> g_next_phys{0};
@@ -93,19 +93,19 @@ extern "C" uint64_t pfa_alloc_pages_above(uint64_t pages, uint64_t min_addr) {
     return kPhysBase + (g_next_phys.fetch_add(pages * kPage) % kPhysWindow);
 }
 
-/* The WARP allocator asks for a floor AND the direct-map window as a ceiling;
- * the frames handed out here all lie inside both. */
-extern "C" uint64_t pfa_alloc_pages_between(uint64_t pages, uint64_t min_addr, uint64_t max_addr) {
-    (void)max_addr;
-    return pfa_alloc_pages_above(pages, min_addr);
-}
-
 extern "C" void pfa_free_pages(uint64_t, uint64_t) {
     g_frees.fetch_add(1);
 }
 
 extern "C" int paging_map_4k(uint64_t, uint64_t, uint64_t) {
     g_alias_remaps.fetch_add(1);
+    sched_yield();
+    return 0;
+}
+
+/* A JIT allocation's physmap alias is made executable page by page. */
+extern "C" int mm_physmap_set_exec(uint64_t, uint64_t pages, int) {
+    g_alias_remaps.fetch_add(static_cast<int>(pages));
     sched_yield();
     return 0;
 }
@@ -258,11 +258,12 @@ static void test_concurrent_allocations_keep_their_zone(void) {
 }
 
 /* Review of PR #93 -- an allocation finding no tracking entry split and remapped its
- * direct-map alias before discovering there was none, consuming page-table frames
- * and leaving 2 MiB pages split, then failed anyway. The table has no capacity, so
- * the case runs out of the allocator behind it: registrations fill every free entry
- * until one needs a new chunk the allocator refuses, and the allocation after them
- * must fail without touching a page table. */
+ * kernel alias before discovering there was none, consuming page-table frames and
+ * leaving 2 MiB pages split, then failed anyway. A JIT allocation still remaps its
+ * physmap alias (executable). The table has no capacity, so the case runs out of
+ * the allocator behind it: registrations fill every free entry until one needs a
+ * new chunk the allocator refuses, and the JIT allocation after them must fail
+ * without touching a page table. */
 static void test_an_untrackable_allocation_fails_before_touching_page_tables(void) {
     const uint64_t base = 0x7000000ULL;
     g_container_alloc_fails.store(true);
@@ -275,7 +276,7 @@ static void test_an_untrackable_allocation_fails_before_touching_page_tables(voi
     g_alias_remaps.store(0);
     bool threw = false;
     try {
-        (void)vb::MemUtils::allocVirtualMemory(4 * kPage);
+        (void)vb::MemUtils::mapRXMemory(4 * kPage, 0);
     } catch (const std::bad_alloc&) {
         threw = true;
     }
@@ -286,7 +287,7 @@ static void test_an_untrackable_allocation_fails_before_touching_page_tables(voi
     }
     if (g_untracked_registers.load() == 0 || !threw || remaps != 0) {
         std::fprintf(stderr,
-                     "untrackable allocation: refused=%d threw=%d, %d direct-map pages remapped\n",
+                     "untrackable allocation: refused=%d threw=%d, %d alias pages remapped\n",
                      g_untracked_registers.load(),
                      threw,
                      remaps);

@@ -90,7 +90,8 @@ void pfa_free_pages(uint64_t phys, uint64_t pages) {
     (void)pages;
 }
 
-int paging_init(void) {
+int paging_init(const boot_info_t* boot_info) {
+    (void)boot_info;
     return 0;
 }
 

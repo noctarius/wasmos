@@ -5,6 +5,7 @@
 #include "ipc.h"
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "sync/spinlock.h"
 #include "stdlib.h"
 #include "string.h"
@@ -140,12 +141,12 @@ int futex_wait(uint32_t uaddr, uint32_t expected, uint32_t timeout_ms, uint32_t 
 
     /* Re-read the futex word under the event lock to prevent the lost-wakeup
      * race: if the word already changed, return immediately.  Read through the
-     * kernel's higher-half alias of the same physical page the guest writes, so
+     * physmap alias of the same physical page the guest writes, so
      * no user mapping has to be walked.  The load is plain rather than atomic:
      * a concurrent guest write is only guaranteed to be observed by the NEXT
      * pass, which is why the caller must treat a 0 return as "re-check the word
      * yourself" and not as "the word equals `expected`". */
-    uint32_t* kaddr = ptr_cast(uint32_t, (paddr + KERNEL_HIGHER_HALF_BASE));
+    uint32_t* kaddr = (uint32_t*)phys_to_virt(paddr);
     if (*kaddr != expected) {
         ksync_spinlock_unlock(&ft->event.lock);
         return 0;

@@ -16,6 +16,7 @@
 #include "klog.h"
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "process.h"
 #include "process_manager.h"
 #include "wasmos_driver_abi.h"
@@ -78,7 +79,7 @@ static uint32_t broker_selftest_stage_path(broker_spawn_request_state_t* state, 
     if (phys == 0u) {
         return 0u;
     }
-    buf = ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    buf = ptr_cast(uint8_t, phys_to_virt(phys));
     memcpy(buf, path, path_len);
     return (state->caller_buf.buffer.buffer_id << 12) | (path_len & 0xFFFu);
 }

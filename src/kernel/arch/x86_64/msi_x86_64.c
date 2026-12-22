@@ -36,7 +36,7 @@ static ksync_spinlock_t g_msi_lock;
 
 static inline msi_vector_t* msi_vectors_ptr(void) {
     uintptr_t p = (uintptr_t)&g_msi_vectors[0];
-    if (serial_high_alias_enabled() && (uint64_t)p < KERNEL_HIGHER_HALF_BASE) {
+    if (serial_high_alias_enabled() && (uint64_t)p < KERNEL_LOW_ALIAS_LIMIT) {
         p = (uintptr_t)((uint64_t)p + KERNEL_HIGHER_HALF_BASE);
     }
     return (msi_vector_t*)(void*)p;

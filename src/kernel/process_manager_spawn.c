@@ -15,6 +15,7 @@
 #include "pci_config.h"
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "native_driver.h"
 #include "string.h"
@@ -106,7 +107,7 @@ static uint8_t* pm_xfer_owner_ptr(const xfer_buffer_owner_t* owner) {
     if (phys == 0u) {
         return 0;
     }
-    return ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    return ptr_cast(uint8_t, phys_to_virt(phys));
 }
 
 /* Release a PM-owned per-operation buffer and mark the binding empty so a
@@ -139,7 +140,7 @@ const uint8_t* pm_foreign_xfer_ptr(uint32_t buffer_id, uint32_t owner_context, u
     if (out_size) {
         *out_size = desc.size_bytes;
     }
-    return ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    return ptr_cast(uint8_t, phys_to_virt(phys));
 }
 
 int pm_lent_region_pin(uint32_t pm_context_id, uint32_t client_context, uint32_t buffer_id,
@@ -163,7 +164,7 @@ int pm_lent_region_pin(uint32_t pm_context_id, uint32_t client_context, uint32_t
         out->pages = 0;
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    out->ptr = ptr_cast(uint8_t, (win.phys_base | KERNEL_HIGHER_HALF_BASE)) + off;
+    out->ptr = ptr_cast(uint8_t, phys_to_virt(win.phys_base)) + off;
     return WASMOS_ERR_NONE;
 }
 
@@ -300,7 +301,7 @@ static int pm_slot_alloc_owned_blob(pm_app_state_t* slot, const uint8_t* blob, u
                     (unsigned)blob_size);
         return PM_SPAWN_INTERNAL_ERR_ALLOC;
     }
-    dst = ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    dst = ptr_cast(uint8_t, phys_to_virt(phys));
     for (uint32_t i = 0; i < blob_size; ++i) {
         dst[i] = blob[i];
     }
@@ -521,7 +522,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
 #endif
             return PROCESS_RUN_EXITED;
         }
-        si_buf = ptr_cast(uint8_t, (si_phys | KERNEL_HIGHER_HALF_BASE));
+        si_buf = ptr_cast(uint8_t, phys_to_virt(si_phys));
         si = (wasmos_spawn_info_t*)si_buf;
         si->magic = WASMOS_SPAWN_INFO_MAGIC;
         si->version = WASMOS_SPAWN_INFO_VERSION;
@@ -1605,7 +1606,7 @@ static void pm_path_job_on_reply(uint32_t pm_context_id, pm_path_job_t* job,
         }
         job->data_phys = phys;
         job->data_pages = (uint32_t)pages;
-        job->data = ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+        job->data = ptr_cast(uint8_t, phys_to_virt(phys));
         job->size = (uint32_t)result;
         job->got = 0u;
         if (pm_path_job_stage_path(job) != 0 || pm_path_job_send(pm_context_id,

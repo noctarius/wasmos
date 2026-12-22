@@ -5,7 +5,7 @@
  * entry sizes, a 4 KiB command queue (128 commands), one 4 KiB interrupt
  * translation table per device (256 EventIDs), and an LPI configuration table
  * for INTIDs below 2^LPI_ID_BITS. Every table is Normal write-back inner
- * shareable memory from below the direct-map window, which the ITS reads
+ * shareable memory reached through the physmap, which the ITS reads
  * coherently; it is never freed.
  *
  * The ITS is the one the ACPI MADT names (its_set_base, from irq_late_init),
@@ -21,6 +21,7 @@
 #include "gic_aarch64.h"
 #include "klog.h"
 #include "physmem.h"
+#include "physmap.h"
 
 /* QEMU virt's ITS until its_set_base; 0 when the platform has none. */
 static uint64_t g_gits_phys = 0x08080000ULL;
@@ -89,11 +90,11 @@ static void gits_write64(uint32_t reg, uint64_t value) {
     arch_mmio_write32((uintptr_t)(GITS_BASE + reg + 4u), (uint32_t)(value >> 32));
 }
 
-/* Zeroed frames below the direct-map window, or 0. */
+/* Zeroed frames, or 0. */
 static uint64_t alloc_zeroed(uint64_t pages) {
-    uint64_t phys = pfa_alloc_pages_below(pages, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t phys = pfa_alloc_pages(pages);
     if (phys) {
-        __builtin_memset(ptr_cast(void, (phys | KERNEL_HIGHER_HALF_BASE)), 0, pages * PAGE);
+        __builtin_memset(ptr_cast(void, phys_to_virt(phys)), 0, pages * PAGE);
     }
     return phys;
 }
@@ -191,8 +192,8 @@ int its_init(void) {
         return -1;
     }
     uint64_t pend = (pend_raw + 0xFFFFULL) & ~0xFFFFULL;
-    g_queue = ptr_cast(uint64_t, (queue | KERNEL_HIGHER_HALF_BASE));
-    g_lpi_config = ptr_cast(uint8_t, (config | KERNEL_HIGHER_HALF_BASE));
+    g_queue = ptr_cast(uint64_t, phys_to_virt(queue));
+    g_lpi_config = ptr_cast(uint8_t, phys_to_virt(config));
     gits_write64(GITS_CBASER,
                  queue | GITS_BASER_VALID | GITS_BASER_CACHE_WB | GITS_BASER_SHARE_INNER |
                      (ITS_QUEUE_BYTES / PAGE - 1u));

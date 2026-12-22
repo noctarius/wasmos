@@ -206,7 +206,7 @@ uint64_t linmem_slot_va(uint32_t slot) {
  *
  * Frames are allocated one at a time and are not contiguous, all at or above
  * WASMOS_BUFFER_PHYS_LIMIT: linear memory stays out of the transfer-buffer zone
- * so a zero-fill through the direct map never lands on a live buffer
+ * so a zero-fill through the physmap never lands on a live buffer
  * (memory.h).  Each mapped frame becomes the slot's to free through
  * linmem_slot_decommit.
  *

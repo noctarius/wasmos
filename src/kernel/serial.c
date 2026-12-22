@@ -23,6 +23,7 @@
 #include "kmsg.h"
 #include "memory.h"
 #include "physmem.h"
+#include "physmap.h"
 #include "serial.h"
 #include "stdio.h"
 
@@ -307,10 +308,14 @@ static void serial_ring_init(void) {
     }
     *ring_id_slot = 0;
     *ring_slot = ptr_cast(console_ring_t, phys_base);
-    (*ring_slot)->write_pos = 0;
-    (*ring_slot)->read_pos = 0;
-    (*ring_slot)->capacity = CONSOLE_RING_DATA_SIZE;
-    (*ring_slot)->_pad = 0;
+    /* Through the physmap once it is live (the alias flag is armed after
+     * paging_init), else through the boot identity map. */
+    console_ring_t* ring = g_serial_high_alias_enabled ? (console_ring_t*)phys_to_virt(phys_base)
+                                                       : ptr_cast(console_ring_t, phys_base);
+    ring->write_pos = 0;
+    ring->read_pos = 0;
+    ring->capacity = CONSOLE_RING_DATA_SIZE;
+    ring->_pad = 0;
 }
 
 static uint32_t serial_remote_next_request_id(void) {
@@ -438,7 +443,7 @@ uint32_t serial_console_ring_id(void) {
 }
 
 /* The console ring's raw backing address: a PHYSICAL
- * base, NOT rebased onto the higher-half alias even when that alias is armed.
+ * base, NOT rebased onto the physmap even when the alias is armed.
  * serial_ring_write does that rebasing itself on every write; a caller that
  * dereferences this pointer has to do the same, or run under a root that still
  * identity-maps low memory.  0 when the ring could not be created. */
@@ -517,11 +522,10 @@ static void serial_ring_write(const char* s) {
         return;
     }
     /* After the higher-half alias switch the ring holds a raw physical pointer.
-     * Convert it to the kernel higher-half alias so writes reach mapped memory
-     * from any CR3.  The ring is allocated well below 512 MiB so the alias
-     * always falls inside the shared higher-half window. */
-    if (g_serial_high_alias_enabled && addr_cast(uint64_t, ring) < KERNEL_HIGHER_HALF_BASE) {
-        ring = ptr_cast(console_ring_t, (addr_cast(uint64_t, ring) + KERNEL_HIGHER_HALF_BASE));
+     * Convert it to its physmap alias so writes reach mapped memory from any
+     * CR3. */
+    if (g_serial_high_alias_enabled && addr_cast(uint64_t, ring) < KERNEL_SHARED_VA_MIN) {
+        ring = (console_ring_t*)phys_to_virt(addr_cast(uint64_t, ring));
     }
     uint32_t cap = ring->capacity;
     uint32_t wp = ring->write_pos;
@@ -549,14 +553,11 @@ static uint32_t console_ring_publish(uint32_t slot, const char* s) {
         return 0;
     }
     uint32_t bytes = *serial_klog_ring_bytes_slot();
-    /* The stored base is a raw physical address; reach it through the kernel
-     * higher-half alias so writes land from any CR3, exactly as
-     * serial_ring_write does for console_ring. */
-    if (g_serial_high_alias_enabled && phys < KERNEL_HIGHER_HALF_BASE) {
-        phys += KERNEL_HIGHER_HALF_BASE;
-    }
+    /* The stored base is a raw physical address; reach it through the physmap
+     * so writes land from any CR3, exactly as serial_ring_write does for
+     * console_ring. */
     wasmos_ringbuf_t rb;
-    if (wasmos_ringbuf_attach(&rb, ptr_cast(void, phys), bytes) != 0) {
+    if (wasmos_ringbuf_attach(&rb, phys_to_virt(phys), bytes) != 0) {
         return 0;
     }
     uint8_t record[VT_CONSOLE_RECORD_MAX];
@@ -591,12 +592,8 @@ static int console_ring_attach_locked(wasmos_ringbuf_t* rb) {
     if (!phys) {
         return -1;
     }
-    if (g_serial_high_alias_enabled && phys < KERNEL_HIGHER_HALF_BASE) {
-        phys += KERNEL_HIGHER_HALF_BASE;
-    }
-    return wasmos_ringbuf_attach(rb, ptr_cast(void, phys), *serial_klog_ring_bytes_slot()) == 0
-               ? 0
-               : -1;
+    return wasmos_ringbuf_attach(rb, phys_to_virt(phys), *serial_klog_ring_bytes_slot()) == 0 ? 0
+                                                                                              : -1;
 }
 
 int console_ring_drained(void) {
@@ -702,10 +699,7 @@ int klog_register_ring(uint32_t owner_context_id, uint32_t id, uint32_t notify_e
     if ((base & 0xFFFull) != 0) {
         return WASMOS_ERR_KERNEL_UNALIGNED;
     }
-    uint64_t alias = base;
-    if (g_serial_high_alias_enabled && alias < KERNEL_HIGHER_HALF_BASE) {
-        alias += KERNEL_HIGHER_HALF_BASE;
-    }
+    void* alias = phys_to_virt(base);
     /* Validate the region is an initialized ringbuf before accepting it, so a
      * bad/foreign id cannot wedge klog output. */
     wasmos_ringbuf_t rb;

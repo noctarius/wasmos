@@ -29,7 +29,7 @@ static uint32_t g_panic_bg = 0x00000000;
  * serial_enable_high_alias is set, a low-VA global address is stale, so every
  * static below is addressed through a *_slot() accessor rather than directly. */
 static inline uintptr_t framebuffer_alias_ptr(uintptr_t p) {
-    if (serial_high_alias_enabled() && (uint64_t)p < KERNEL_HIGHER_HALF_BASE) {
+    if (serial_high_alias_enabled() && (uint64_t)p < KERNEL_LOW_ALIAS_LIMIT) {
         p = (uintptr_t)((uint64_t)p + KERNEL_HIGHER_HALF_BASE);
     }
     return p;

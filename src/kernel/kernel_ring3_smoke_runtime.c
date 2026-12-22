@@ -14,6 +14,7 @@
 #include "klog.h"
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "process.h"
 #include "process_manager.h"
 #include "syscall.h"
@@ -179,8 +180,7 @@ int kernel_ring3_spawn_smoke_process(uint32_t parent_pid, uint32_t* out_pid) {
         return -1;
     }
     /* Make the copied code visible to instruction fetch (a no-op on x86_64). */
-    paging_sync_instruction_cache(ptr_cast(void, (linear.phys_base | KERNEL_HIGHER_HALF_BASE)),
-                                  code_size);
+    paging_sync_instruction_cache(ptr_cast(void, phys_to_virt(linear.phys_base)), code_size);
     if (map_linear_pages(ctx->root_table,
                          linear.base,
                          linear.phys_base,

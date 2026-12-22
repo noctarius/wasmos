@@ -6,6 +6,7 @@
 #include "kpanic.h"
 #include "klog.h"
 #include "paging.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "serial.h"
 #include "list.h"
@@ -30,7 +31,7 @@ static uint8_t g_mm_copy_stacks[WASMOS_MAX_CPUS][MM_COPY_STACK_BYTES] __attribut
 /* Kernel higher-half alias of a low (identity-mapped) address; already-high
  * addresses pass through unchanged. */
 static inline uintptr_t mm_kernel_alias_addr(uintptr_t addr) {
-    if ((uint64_t)addr < KERNEL_HIGHER_HALF_BASE) {
+    if ((uint64_t)addr < KERNEL_LOW_ALIAS_LIMIT) {
         return (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
     }
     return addr;
@@ -84,7 +85,7 @@ void mm_init(const boot_info_t* boot_info) {
     klog_write("[mm] init\n");
     ksync_spinlock_init(&g_contexts_lock);
     pfa_init(boot_info);
-    if (paging_init() != 0) {
+    if (paging_init(boot_info) != 0) {
         klog_write("[mm] paging init failed\n");
     } else {
         klog_write("[mm] paging init\n");
@@ -943,15 +944,15 @@ typedef struct {
 /* Run fn(arg) on this CPU's higher-half copy stack.  The user-copy helpers flip
  * CR3 to a process root, which carries no low identity mapping, so a stack that
  * currently lives at a low VA would disappear mid-copy.  A stack already in the
- * higher half is safe under any root and is used as-is.  Returns fn's value, or
+ * shared kernel range (KERNEL_SHARED_VA_MIN: physmap or image window) is safe
+ * under any root and is used as-is.  Returns fn's value, or
  * -1 for a NULL fn (internal-only; never crosses a subsystem boundary). */
 static int mm_run_on_copy_stack(mm_copy_work_fn fn, void* arg) {
     if (!fn) {
         return -1;
     }
 
-    uint64_t higher_half_base = paging_get_higher_half_base();
-    if (arch_read_sp() >= higher_half_base) {
+    if (arch_read_sp() >= KERNEL_SHARED_VA_MIN) {
         return fn(arg);
     }
 
@@ -1263,6 +1264,23 @@ int mm_context_map_physical(uint32_t context_id, uint64_t virt, uint64_t phys, u
         }
         current_virt += PAGE_SIZE;
         current_phys += PAGE_SIZE;
+    }
+    return 0;
+}
+
+int mm_physmap_set_exec(uint64_t phys, uint64_t pages, int exec) {
+    if (pages == 0 || phys + pages * PAGE_SIZE > KERNEL_PHYSMAP_BYTES) {
+        return -1;
+    }
+    uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    if (exec) {
+        flags |= MEM_REGION_FLAG_EXEC;
+    }
+    for (uint64_t i = 0; i < pages; ++i) {
+        uint64_t page_phys = phys + i * PAGE_SIZE;
+        if (paging_map_4k((uint64_t)(uintptr_t)phys_to_virt(page_phys), page_phys, flags) != 0) {
+            return -1;
+        }
     }
     return 0;
 }

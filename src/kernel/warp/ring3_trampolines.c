@@ -21,6 +21,7 @@
 #include <stddef.h>
 
 #include "physmem.h"
+#include "physmap.h"
 #include "paging.h"
 #include "memory.h"
 #include "klog.h"
@@ -30,9 +31,9 @@
 
 #define PAGE_SIZE 4096ULL
 
-/* Kernel alias of a physical page. */
+/* Physmap alias of a physical page. */
 static inline uint8_t* kptr(uint64_t phys) {
-    return ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    return ptr_cast(uint8_t, phys_to_virt(phys));
 }
 
 /* Map one 4 KiB page at user VA in the given root, with specified flags. */
@@ -59,8 +60,7 @@ int warp_r3_setup(uint64_t* out_user_root, uint64_t* out_stack_phys) {
     }
 
     /* --- HC trampoline page --- */
-    uint64_t hc_phys =
-        pfa_alloc_pages_between(1, WARP_JIT_PHYS_MIN, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t hc_phys = pfa_alloc_pages_above(1, WARP_JIT_PHYS_MIN);
     if (!hc_phys) {
         klog_write("[warp-r3] failed to alloc HC trampoline page\n");
         paging_destroy_address_space(root);
@@ -86,8 +86,7 @@ int warp_r3_setup(uint64_t* out_user_root, uint64_t* out_stack_phys) {
     }
 
     /* --- Return trampoline page --- */
-    uint64_t ret_phys =
-        pfa_alloc_pages_between(1, WARP_JIT_PHYS_MIN, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t ret_phys = pfa_alloc_pages_above(1, WARP_JIT_PHYS_MIN);
     if (!ret_phys) {
         klog_write("[warp-r3] failed to alloc return trampoline page\n");
         pfa_free_pages(hc_phys, 1);
@@ -113,8 +112,7 @@ int warp_r3_setup(uint64_t* out_user_root, uint64_t* out_stack_phys) {
     }
 
     /* --- Ring-3 user stack --- */
-    uint64_t stack_phys = pfa_alloc_pages_between(
-        WARP_R3_STACK_PAGES, WARP_JIT_PHYS_MIN, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    uint64_t stack_phys = pfa_alloc_pages_above(WARP_R3_STACK_PAGES, WARP_JIT_PHYS_MIN);
     if (!stack_phys) {
         klog_write("[warp-r3] failed to alloc ring-3 stack\n");
         pfa_free_pages(hc_phys, 1);

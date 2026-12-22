@@ -8,7 +8,7 @@
  * The interesting part is the address key: the kernel keys on the PHYSICAL
  * address of the word, so two contexts sharing a page must converge on one
  * entry. The mm stub here places the fake "physical" base so that
- * paddr + KERNEL_HIGHER_HALF_BASE lands on a real host buffer, which is exactly
+ * phys_to_virt(paddr) lands on a real host buffer, which is exactly
  * the translation futex_wait performs — the arithmetic under test is genuine,
  * only the memory behind it is host-allocated.
  *
@@ -28,6 +28,7 @@
 #include "ipc.h"
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "sched.h"
 #include "sched_event.h"
 #include "thread.h"
@@ -199,10 +200,10 @@ static struct mm_context g_ctx_b = {CTX_B};
 static struct mm_context g_ctx_shared = {CTX_SHARED};
 static struct mm_context g_ctx_no_region = {CTX_NO_REGION};
 
-/* futex.c reads the word at paddr + KERNEL_HIGHER_HALF_BASE, so hand back a
+/* futex.c reads the word at phys_to_virt(paddr), so hand back a
  * phys_base that makes that land on the host buffer. */
 static uint64_t fake_phys_of(const void* p) {
-    return (uint64_t)((uintptr_t)p - (uintptr_t)KERNEL_HIGHER_HALF_BASE);
+    return (uint64_t)((uintptr_t)p - (uintptr_t)KERNEL_PHYSMAP_BASE);
 }
 
 /* Resolves the four fixture context ids, and NULL for anything else -- which is how the
@@ -229,7 +230,7 @@ mm_context_t* mm_context_get(uint32_t id) {
 }
 
 /* Describes the fixture's linear-memory region: WORDS words, with phys_base chosen so
- * that futex.c's paddr + KERNEL_HIGHER_HALF_BASE lands on the host buffer backing that
+ * that futex.c's phys_to_virt(paddr) lands on the host buffer backing that
  * context. Returns 0 when a region is produced, -1 for a NULL context, a type other than
  * MEM_REGION_WASM_LINEAR, or CTX_NO_REGION -- the same polarity as the kernel's, which
  * scans the context's region list for the first entry of that type.

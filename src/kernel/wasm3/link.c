@@ -10,6 +10,7 @@
 #include "ipc.h"
 #include "arch/arch_io.h"
 #include "physmem.h"
+#include "physmap.h"
 #include "hostcall_dma.h"
 #include "process.h"
 #include "process_manager.h"
@@ -1804,7 +1805,7 @@ m3ApiRawFunction(wasmos_xfer_buffer_read) {
     if (phys == 0) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NOT_FOUND);
     }
-    const uint8_t* src = ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    const uint8_t* src = ptr_cast(uint8_t, phys_to_virt(phys));
     if (wasm_copy_to_user_bytes(proc->context_id, ptr_user, src + offset, (uint32_t)len) != 0) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_RANGE);
     }
@@ -1867,7 +1868,7 @@ m3ApiRawFunction(wasmos_xfer_buffer_write) {
     if (phys == 0) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NOT_FOUND);
     }
-    uint8_t* dst = ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+    uint8_t* dst = ptr_cast(uint8_t, phys_to_virt(phys));
     uint32_t copied = 0;
     uint8_t bounce[256];
     while (copied < (uint32_t)len) {

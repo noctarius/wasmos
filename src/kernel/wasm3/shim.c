@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include "process.h"
 #include "physmem.h"
+#include "physmap.h"
 #include "paging.h"
 #include "memory.h"
 #include "shim.h"
@@ -32,8 +33,8 @@
 #define WASM3_HEAP_MAX_BYTES (2ULL * 1024ULL * 1024ULL * 1024ULL)
 #define WASM3_HEAP_MAX_CHUNKS 64u
 
-/* One contiguous physical run of the arena. `base` is its kernel direct-map alias
- * (phys + KERNEL_HIGHER_HALF_BASE) and `offset` the bump frontier within it: bytes
+/* One contiguous physical run of the arena. `base` is its physmap alias
+ * phys_to_virt(phys) and `offset` the bump frontier within it: bytes
  * below `offset` are handed out, bytes above are free. Only the tail chunk is ever
  * bumped. */
 typedef struct {
@@ -50,7 +51,7 @@ typedef struct {
     size_t committed_size;
     uint32_t chunk_count;
     /* Dedicated-VA linear-memory slot.  WASM linear memory lives in a
-     * reserved-VA slot (linmem_slots), not the direct-map chunk arena, so its
+     * reserved-VA slot (linmem_slots), not the physmap chunk arena, so its
      * base is pinned for the process lifetime and it grows by committing tail
      * pages (never relocates).  linmem_slot == LINMEM_SLOT_NONE until reserved. */
     uint32_t linmem_slot;
@@ -287,7 +288,7 @@ static int wasm3_heap_grow(wasm3_heap_slot_t* slot, size_t min_total) {
         if (phys) {
             wasm3_heap_chunk_t* chunk = &slot->chunks[slot->chunk_count++];
             chunk->phys = phys;
-            chunk->base = ptr_cast(uint8_t, (phys + KERNEL_HIGHER_HALF_BASE));
+            chunk->base = ptr_cast(uint8_t, phys_to_virt(phys));
             chunk->size = (size_t)pages * 4096u;
             chunk->offset = 0;
             slot->committed_size += chunk->size;
@@ -591,7 +592,7 @@ int wasm3_heap_query_phys(uint32_t pid, const void* ptr, uint64_t size, uint64_t
 
 /* ---- Dedicated-VA linear-memory slot -------------------------------------- *
  * WASM linear memory is backed by a reserved-VA slot (linmem_slots) instead of
- * the direct-map chunk arena: the base is pinned for the process lifetime and
+ * the physmap chunk arena: the base is pinned for the process lifetime and
  * growth commits scattered tail pages in place (never relocates).  The block is
  * positioned so m3MemData (block + data_offset) is page-aligned within the
  * slot, so each guest page maps 1:1 to a slot page.  Reserve/grow/free are

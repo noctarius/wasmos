@@ -1,7 +1,7 @@
 #include "slab.h"
 #include "sync/spinlock.h"
+#include "physmap.h"
 #include "physmem.h"
-#include "paging.h"
 #include <stdint.h>
 
 /*
@@ -9,18 +9,14 @@
  *
  * Each size class starts on a fixed static buffer and, once that is exhausted,
  * grows on demand: a fresh 4 KiB frame is allocated from the physical page
- * allocator (constrained to the kernel higher-half direct-map window so it is
- * reachable at phys | KERNEL_HIGHER_HALF_BASE) and carved into chunks that are
+ * allocator, reached through the physmap, and carved into chunks that are
  * pushed onto the class free list. No compile-time count caps the growth; the
- * limit is free physical memory inside that window.
+ * limit is free physical memory.
  *
  * Grown frames are never returned to the page allocator: a freed chunk goes back
  * on its class free list and the frame stays owned by the class for good.
  */
 
-/* The higher-half direct-map window: frames above it are not mapped at
- * phys | KERNEL_HIGHER_HALF_BASE and could not be dereferenced. */
-#define SLAB_GROW_WINDOW_BYTES KERNEL_HIGHER_HALF_WINDOW_BYTES
 #define SLAB_GROW_FRAME_BYTES 4096u
 
 #define SLAB_CLASS_COUNT 3u
@@ -91,11 +87,11 @@ static int find_class(size_t total_size) {
  * (e.g. the page allocator is not yet initialised during very early boot, in
  * which case the caller falls back to reporting exhaustion). */
 static int slab_class_grow(slab_class_t* klass) {
-    uint64_t phys = pfa_alloc_pages_below(1, SLAB_GROW_WINDOW_BYTES);
+    uint64_t phys = pfa_alloc_pages(1);
     if (!phys) {
         return -1;
     }
-    uint8_t* frame = (uint8_t*)(uintptr_t)(phys | KERNEL_HIGHER_HALF_BASE);
+    uint8_t* frame = (uint8_t*)phys_to_virt(phys);
     uint32_t count = SLAB_GROW_FRAME_BYTES / klass->chunk_size;
     for (uint32_t i = 0; i < count; ++i) {
         slab_node_t* node = ptr_cast(slab_node_t, frame + (uint32_t)klass->chunk_size * i);
@@ -111,8 +107,8 @@ static int slab_class_grow(slab_class_t* klass) {
  * without touching the lock.
  *
  * 0 is also returned when the class free list is empty and slab_class_grow
- * cannot obtain a frame — during very early boot, or once the higher-half window
- * is out of memory.  Takes g_slab_lock for the list manipulation.
+ * cannot obtain a frame — during very early boot, or once physical memory is
+ * exhausted.  Takes g_slab_lock for the list manipulation.
  *
  * The block is uninitialised.  It must be released with kfree_small, which reads
  * the header immediately below the pointer. */

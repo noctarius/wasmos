@@ -214,7 +214,7 @@ typedef struct process {
     uint64_t ctx_canary_pre;
     process_context_t ctx;
     uint64_t ctx_canary_post;
-    /* Kernel stack of the main thread, as higher-half VAs: [stack_base,
+    /* Kernel stack of the main thread, as physmap VAs: [stack_base,
      * stack_top) is usable, with one unmapped guard page either side.
      * stack_alloc_base_phys is the physical base of the whole allocation
      * (guards included) and is what the reaper frees; stack_pages counts the

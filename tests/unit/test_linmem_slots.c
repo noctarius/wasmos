@@ -3,7 +3,7 @@
  *
  * Linear memory, under either backend, lives at or above WASMOS_BUFFER_PHYS_LIMIT
  * and transfer-buffer backing below it (memory.h): WARP's ensureLinearSize
- * zero-fills linear memory through the kernel direct map, and the floor is what
+ * zero-fills linear memory through the physmap, and the floor is what
  * keeps that fill off a live transfer buffer.
  *
  * Regression: 2026-11-27-linmem-commit-floor. linmem_slot_commit took its frames

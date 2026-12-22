@@ -22,11 +22,12 @@
  * bases a single module uses; each library instance has a member window of its
  * own, and its linear-memory window maps the same frames as the main module's.
  *
- * Physical zone separation (prevents commitVirtualMemory from zeroing JIT):
- *   linmem: pfa_alloc_pages_between(WASMOS_BUFFER_PHYS_LIMIT = 64 MiB, window)
- *   JIT:    pfa_alloc_pages_between(WARP_JIT_PHYS_MIN       = 256 MiB, window)
- * where the window is KERNEL_HIGHER_HALF_WINDOW_BYTES: the kernel reaches these
- * frames at phys | KERNEL_HIGHER_HALF_BASE, which is valid only inside it.
+ * Physical zone floors (keep commitVirtualMemory's zero-fill off the low buffer
+ * zone and JIT pages):
+ *   linmem: pfa_alloc_pages_above(WASMOS_BUFFER_PHYS_LIMIT = 64 MiB)
+ *   JIT:    pfa_alloc_pages_above(WARP_JIT_PHYS_MIN       = 256 MiB)
+ * The kernel reaches these frames through the physmap (physmap.h), so neither
+ * zone has a ceiling.
  */
 #ifndef WASMOS_WARP_RING3_H
 #define WASMOS_WARP_RING3_H
@@ -102,7 +103,7 @@
 
 /* Physical zone floor for JIT allocations (separate from linmem zone).  Above the 64 MiB
  * low buffer zone and above where linear memory is taken, so WARP's linear-memory zero-fill
- * through the kernel direct map cannot land on a JIT page. */
+ * through the physmap cannot land on a JIT page. */
 #define WARP_JIT_PHYS_MIN (256ULL * 1024ULL * 1024ULL)
 
 /* Ordered hostcall IDs — generated from abi/hostcalls.yaml

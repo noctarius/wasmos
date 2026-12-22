@@ -4,15 +4,15 @@
 
 #include "boot.h"
 
-/* Re-home the firmware's boot_info and its blobs into kernel-owned memory addressed
- * through the higher-half alias, so no later kernel code depends on the low identity map.
- * *dst is a shallow copy of *src with the RSDP and boot-config blobs duplicated into
- * freshly allocated frames and the initfs pointer rebased onto its alias (no copy — the
- * shared higher-half window already covers it, provided the firmware placed it inside
- * that window).  Returns 0 on success, -1 on a NULL argument or a failed allocation, in
- * which case *dst may hold a partially rebuilt copy.  Records the RSDP's firmware
- * physical address for kernel_boot_rsdp_phys. */
-int kernel_boot_build_bootinfo_shadow(const boot_info_t* src, boot_info_t* dst);
+/* Re-home the loader's boot_info and its blobs into kernel-owned memory addressed
+ * through the physmap, so no later kernel code depends on the low identity map.
+ * loader_src is the loader's pointer, a physical address; call after paging_init.
+ * *dst is a shallow copy of it with the RSDP, boot-config and module blobs duplicated
+ * into freshly allocated frames and the initfs and memory-map pointers rebased onto the
+ * physmap (no copy).  Returns 0 on success, -1 on a NULL argument or a failed
+ * allocation, in which case *dst may hold a partially rebuilt copy.  Records the RSDP's
+ * firmware physical address for kernel_boot_rsdp_phys. */
+int kernel_boot_build_bootinfo_shadow(const boot_info_t* loader_src, boot_info_t* dst);
 
 /* The physical address at which the firmware placed the RSDP, as the loader handed it
  * over, recorded by kernel_boot_build_bootinfo_shadow; 0 when no RSDP was handed over.

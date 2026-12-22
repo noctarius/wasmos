@@ -33,6 +33,7 @@
 #include <stdio.h>
 
 #include "memory.h"
+#include "physmap.h"
 #include "process.h"
 #include "ipc.h"
 #include "cpu_local.h"
@@ -99,12 +100,13 @@ int paging_verify_user_root_no_low_slot(uint64_t root_table, int log_failures) {
 }
 
 /* Frames come from the host heap, page-aligned so the callers' masking and
- * guard-page arithmetic behave. pfa_free_pages cannot free them: process.c
- * frees sub-ranges of an allocation (guard pages separately from the stack),
- * which free() cannot express. A lifecycle test leaks its stacks by design;
- * the alternative is a real allocator, which is a different test's subject. */
-uint64_t pfa_alloc_pages_below(uint64_t pages, uint64_t max_addr) {
-    (void)max_addr;
+ * guard-page arithmetic behave, and are handed out as the "physical" address
+ * phys_to_virt maps back onto the host buffer. pfa_free_pages cannot free them:
+ * process.c frees sub-ranges of an allocation (guard pages separately from the
+ * stack), which free() cannot express. A lifecycle test leaks its stacks by
+ * design; the alternative is a real allocator, which is a different test's
+ * subject. */
+uint64_t pfa_alloc_pages(uint64_t pages) {
     if (pages == 0 || g_stub_fail_pfa_alloc) {
         return 0;
     }
@@ -118,7 +120,7 @@ uint64_t pfa_alloc_pages_below(uint64_t pages, uint64_t max_addr) {
         return 0;
     }
     g_stub_pfa_pages_allocated += pages;
-    return (uint64_t)(uintptr_t)p;
+    return (uint64_t)(uintptr_t)p - KERNEL_PHYSMAP_BASE;
 }
 void pfa_free_pages(uint64_t base, uint64_t pages) {
     (void)base;

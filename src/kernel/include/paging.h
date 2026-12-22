@@ -17,14 +17,17 @@
 
 #include <stdint.h>
 #include "arch/vm_layout.h"
+#include "boot.h"
 
-/* Build the kernel root page table and load it into CR3, replacing the firmware's
- * identity map.  Maps the shared higher-half window (see KERNEL_HIGHER_HALF_BASE) and
- * keeps a low identity PDPT in the kernel root only, so early code that still writes
- * through low physical addresses keeps working.  Returns 0 on success, -1 if any page-
- * table frame could not be allocated.  Call once, before any other paging entry point;
- * every table frame comes from pfa_alloc_pages_below and is never freed. */
-int paging_init(void);
+/* Build the kernel root page table and load it into CR3, replacing entry.S's
+ * bootstrap tables.  Maps the image window (see KERNEL_HIGHER_HALF_BASE), the
+ * physmap of every RAM run in boot_info's memory map (physmap.h), and keeps a low
+ * identity PDPT in the kernel root only, so early code that still writes through
+ * low physical addresses keeps working.  Returns 0 on success, -1 if the memory
+ * map is missing or any page-table frame could not be allocated.  Call once, after
+ * pfa_init and before any other paging entry point; the kernel root's table frames
+ * are never freed. */
+int paging_init(const boot_info_t* boot_info);
 
 /* Value of KERNEL_HIGHER_HALF_BASE, for callers that convert physical addresses to the
  * kernel alias without including this header's constants. */

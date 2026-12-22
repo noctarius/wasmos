@@ -1028,7 +1028,10 @@ enum {
  * every NMI during a panic, goes to kpanic_nmi, which halts during a panic and
  * otherwise logs and dumps the thread table. regs is borrowed for the call. */
 void x86_nmi_handler(uint64_t* regs) {
-    if (tlb_shootdown_service(cpu_local()->cpu_id) && !kpanic_in_progress()) {
+    cpu_local_irq_handler_enter();
+    int serviced = tlb_shootdown_service(cpu_local()->cpu_id);
+    cpu_local_irq_handler_leave();
+    if (serviced && !kpanic_in_progress()) {
         return;
     }
     kpanic_nmi(regs[NMI_REG_RIP],

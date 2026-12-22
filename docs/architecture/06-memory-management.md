@@ -65,7 +65,13 @@ A byte-per-page refcount array tracks allocation state:
   faulting. The image window stays mapped under every root, so the pointers
   remain valid after `paging_init`.
 
-Maximum refcount per page: 255. `pfa_pin_pages` halts on overflow.
+Count values: 0 is free, 1-254 are references held, and 255
+(`PFA_REF_QUARANTINED`) marks a quarantined frame (§Frame Poisoning and
+Violations). A pin past 254 is a violation.
+
+A one-bit-per-frame poison bitmap sits beside the array: in BSS for the first
+64 MiB, and after the dynamic array, in the same allocation, once it is
+upgraded.
 
 #### Allocation and Free
 
@@ -76,11 +82,48 @@ Maximum refcount per page: 255. `pfa_pin_pages` halts on overflow.
 | `pfa_free_pages(base, n)`            | Decrements refcount; pages reaching 0 are re-inserted sorted and coalesced |
 | `pfa_pin_pages(base, n)`             | Increments refcount (used for shared-memory pinning)                       |
 
-**Double-free detection:** `pfa_free_pages` halts via `PFA_BUG` if any page
-has refcount 0 at free time. `pfa_pin_pages` halts on pin of a free page.
-
 Both `pfa_alloc_pages` and `pfa_alloc_pages_below` return 0 on failure.
 The caller must check before use; no fallback or retry is performed.
+
+#### Frame Poisoning and Violations
+
+Poisoning is always on; there is no build switch. `mm_init` enables it with
+`pfa_poison_enable` once `paging_init` has built the physmap, through which
+the allocator reaches every frame. Frames freed before that hold no pattern
+and are not checked.
+
+- **Poison on free.** When a frame's last reference drops, `pfa_free_pages`
+  fills it with `PFA_POISON_PATTERN` and sets its poison bit before the frame
+  rejoins the free list. The fill runs outside `g_pfa_lock`: the frame is on
+  no list and belongs to nobody. Only frames still at count 0 are inserted
+  afterwards.
+- **Check before reuse.** Each allocation checks every frame it carved whose
+  poison bit is set, outside the lock. If a word differs, the frame was written
+  after it was freed, through a mapping that outlived it (#694 was such a
+  case). That frame is quarantined, with one log line naming the frame, the
+  first differing offset and the value found there. The other frames of the
+  run go back to the free list, and the allocation repeats. Each repeat
+  removes one frame for good, so the loop ends. The writer is not known, so no
+  process is blamed.
+- **Quarantine.** A quarantined frame has count `PFA_REF_QUARANTINED`. It is
+  never on the free list, `pfa_page_in_use` reports it in use, and frees and
+  pins of it do nothing. `pfa_quarantined_pages` counts quarantined frames.
+- **Violations.** A double free, a pin of a free frame and a pin past 254 are
+  handled by origin (`frame_violation.h`):
+  - *Kernel context* panics with a `[pfa] BUG:` line, as a broken kernel invariant. That
+    covers boot, the scheduler and context switches, IRQ/MSI/NMI handler
+    bodies (`cpu_local_t::irq_handler_depth`), kernel worker threads, and
+    processes that are critical or not spawned from a package image.
+  - *Process context* means a host call, IPC request or fault served for a
+    package process. The frame is quarantined and the refcount is left
+    untouched. One `[pfa] violation:` line names the check, the frame and the
+    pid, and the process is killed with exit status `kernel.FRAME_VIOLATION`
+    and reason `KILLED`. The kill is deferred, because `process_mark_exited`
+    cannot run on the CPU's own process. `syscall_dispatch` yields the
+    process's thread instead of returning to it, and the scheduler ends the
+    process once the thread is off the CPU. A native EL1 service is ended only
+    when its thread next leaves the CPU on its own (TODO #175).
+- "free-extent table full" remains a panic in every context.
 
 ---
 

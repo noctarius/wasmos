@@ -126,6 +126,10 @@ void sched_wake_thread(thread_t* t) {
     }
 }
 
+/* No process in this suite raises a frame violation (frame_violation.h), so
+ * syscall_dispatch's kill point always returns. */
+void process_frame_violation_kill_point(void) {}
+
 /* Returns immediately, because a host stub cannot suspend its caller; see the
  * MODELLING NOTE at the top of the file. An installed g_yield_hook -- the peer
  * service -- fires at most once per install, before the caller is unlinked from

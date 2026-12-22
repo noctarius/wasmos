@@ -19,6 +19,7 @@
 #include "serial.h"
 #include "user_mutex.h"
 #include "sync/spinlock.h"
+#include "frame_violation.h"
 #ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_ring3.h"
 #include "cpu_local.h"
@@ -487,7 +488,7 @@ static void syscall_trace_ring3_stress(syscall_frame_t* frame) {
  * trampoline, the memory helper, and a syscall number in [WARP_HC_SYSCALL_BASE,
  * +WARP_HC_MAX), which is forwarded to warp_ring3_dispatch for its own
  * validation. */
-uint64_t syscall_dispatch(syscall_frame_t* frame) {
+static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
     thread_t* current_thread = 0;
     if (!frame) {
         return (uint64_t)-1;
@@ -1052,4 +1053,13 @@ uint64_t syscall_dispatch(syscall_frame_t* frame) {
     default:
         return (uint64_t)-1;
     }
+}
+
+/* The ring-3 system-call entry on both architectures: serves the call
+ * (syscall_dispatch_call), then is the kill point for a frame violation the
+ * call raised (frame_violation.h), so the process never runs again after it. */
+uint64_t syscall_dispatch(syscall_frame_t* frame) {
+    uint64_t result = syscall_dispatch_call(frame);
+    process_frame_violation_kill_point();
+    return result;
 }

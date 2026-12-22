@@ -347,6 +347,7 @@ pub const WASMOS_ERR_KERNEL_BAD_KEY_ID: i32 = -0x00130014; // a key id offered t
 pub const WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: i32 = -0x00130015; // a pid named as a filter or target is not a live process
 pub const WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: i32 = -0x00130016; // a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master
 pub const WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL: i32 = -0x00130017; // a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever
+pub const WASMOS_ERR_KERNEL_FRAME_VIOLATION: i32 = -0x00130018; // a request the kernel served for the process freed or pinned a physical frame against the frame allocator's rules (a double free, a pin of a free frame, a reference-count overflow); the frame is quarantined and the process killed with this status (docs/architecture/06-memory-management.md)
 pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -889,6 +890,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_KERNEL_NO_SUCH_PROCESS => "kernel.NO_SUCH_PROCESS",
         WASMOS_ERR_KERNEL_PTY_FIXED_SLOT => "kernel.PTY_FIXED_SLOT",
         WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL => "kernel.CONSOLE_RING_TOO_SMALL",
+        WASMOS_ERR_KERNEL_FRAME_VIOLATION => "kernel.FRAME_VIOLATION",
         WASMOS_ERR_BLOCK_NO_SLOT => "block.NO_SLOT",
         WASMOS_ERR_BLOCK_NO_BACKING => "block.NO_BACKING",
         WASMOS_ERR_BLOCK_ABOVE_4G => "block.ABOVE_4G",
@@ -1357,6 +1359,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_KERNEL_NO_SUCH_PROCESS => "a pid named as a filter or target is not a live process",
         WASMOS_ERR_KERNEL_PTY_FIXED_SLOT => "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master",
         WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL => "a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever",
+        WASMOS_ERR_KERNEL_FRAME_VIOLATION => "a request the kernel served for the process freed or pinned a physical frame against the frame allocator's rules (a double free, a pin of a free frame, a reference-count overflow); the frame is quarantined and the process killed with this status (docs/architecture/06-memory-management.md)",
         WASMOS_ERR_BLOCK_NO_SLOT => "no per-process block slot is available",
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
         WASMOS_ERR_BLOCK_ABOVE_4G => "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address",
@@ -2614,6 +2617,7 @@ pub const KernelError = error{
     KernelNoSuchProcess,
     KernelPtyFixedSlot,
     KernelConsoleRingTooSmall,
+    KernelFrameViolation,
 };
 /// The `KernelError` a packed `kernel` code names, or null for any other code.
 pub fn kernelErrorFromCode(c: i32) ?KernelError {
@@ -2641,6 +2645,7 @@ pub fn kernelErrorFromCode(c: i32) ?KernelError {
         WASMOS_ERR_KERNEL_NO_SUCH_PROCESS => error.KernelNoSuchProcess,
         WASMOS_ERR_KERNEL_PTY_FIXED_SLOT => error.KernelPtyFixedSlot,
         WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL => error.KernelConsoleRingTooSmall,
+        WASMOS_ERR_KERNEL_FRAME_VIOLATION => error.KernelFrameViolation,
         else => null,
     };
 }
@@ -2670,6 +2675,7 @@ pub fn kernelErrorCode(e: anyerror) ?i32 {
         error.KernelNoSuchProcess => WASMOS_ERR_KERNEL_NO_SUCH_PROCESS,
         error.KernelPtyFixedSlot => WASMOS_ERR_KERNEL_PTY_FIXED_SLOT,
         error.KernelConsoleRingTooSmall => WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL,
+        error.KernelFrameViolation => WASMOS_ERR_KERNEL_FRAME_VIOLATION,
         else => null,
     };
 }

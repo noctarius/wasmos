@@ -54,6 +54,13 @@ typedef struct cpu_local {
 
     /* Per-CPU IRQ-disable nesting (moved from spinlock.c globals for SMP safety). */
     volatile uint32_t irq_disable_depth;
+    /* Nesting of hardware interrupt handlers running on this CPU: non-zero
+     * while an IRQ, MSI or NMI handler body runs, whatever process it
+     * interrupted. Incremented and decremented by the architecture's handler
+     * entry points only (cpu_local_irq_handler_enter/_leave); read by
+     * process_frame_violation_culprit, for which work done inside a handler is
+     * the kernel's own. */
+    volatile uint32_t irq_handler_depth;
     arch_irq_flags_t irq_saved_flags;
 
     /* Per-CPU ready queues (one FIFO per priority level).
@@ -152,4 +159,15 @@ static inline cpu_local_t* cpu_local(void) {
 /* Return the calling CPU's scheduler state. */
 static inline cpu_sched_t* cpu_sched(void) {
     return &cpu_local()->sched;
+}
+
+/* Bracket a hardware interrupt handler's body (irq_handler_depth). A handler
+ * that preempts does so by rewriting its return frame, not by switching away,
+ * so every enter is matched by a leave on the same CPU. */
+static inline void cpu_local_irq_handler_enter(void) {
+    cpu_local()->irq_handler_depth++;
+}
+
+static inline void cpu_local_irq_handler_leave(void) {
+    cpu_local()->irq_handler_depth--;
 }

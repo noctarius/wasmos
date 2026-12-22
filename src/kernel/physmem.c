@@ -8,13 +8,30 @@
  * no longer needs after ExitBootServices (is_usable).  The kernel image and the
  * AP trampoline page are carved out of the free list by pfa_init; everything the
  * firmware did not report as usable (ACPI tables, MMIO, runtime services) is
- * simply never added. */
+ * simply never added.
+ *
+ * Poisoning (docs/architecture/06-memory-management.md, Frame Poisoning and
+ * Violations): once pfa_poison_enable runs, a frame whose last reference drops
+ * is filled with PFA_POISON_PATTERN through the physmap before it rejoins the
+ * free list, and g_poisoned records that it holds the pattern. Allocation
+ * checks the pattern in every frame it hands out that holds it; a frame found
+ * changed is quarantined. A quarantined frame carries PFA_REF_QUARANTINED: it
+ * is never on the free list, and frees and pins of it do nothing.
+ *
+ * A double free, a pin of a free frame and a pin past PFA_REF_MAX are
+ * violations. In kernel context they panic; while the CPU serves a process
+ * (frame_violation.h) the frame is quarantined, one line is logged and the
+ * process is killed. */
 #include "physmem.h"
+#include "frame_violation.h"
 #include "paging.h"
 #include "klog.h"
 #include "kpanic.h"
 #include "sync/spinlock.h"
 #include "string.h"
+#ifndef WASMOS_PHYSMEM_TEST_SEAMS
+#include "physmap.h"
+#endif
 
 #define PAGE_SIZE 0x1000ULL
 
@@ -29,6 +46,23 @@ static uint8_t g_refcount_static[PFA_STATIC_TRACKED_PAGES];
 
 static uint8_t* g_refcount = g_refcount_static;
 static uint64_t g_tracked_pages = PFA_STATIC_TRACKED_PAGES;
+
+/* A frame's count is 0 (free), 1..PFA_REF_MAX (references held), or
+ * PFA_REF_QUARANTINED (never reused, frees and pins ignored). */
+#define PFA_REF_MAX 254u
+#define PFA_REF_QUARANTINED 255u
+
+/* One bit per tracked frame: set while a free frame holds the poison pattern.
+ * Written with atomic byte operations, because one byte covers eight frames
+ * whose owners run on different CPUs; a bit itself changes only while its frame
+ * belongs to nobody (freed, not yet handed out) or to the allocation checking
+ * it. Sized and moved with g_refcount. */
+static uint8_t g_poisoned_static[PFA_STATIC_TRACKED_PAGES / 8u];
+static uint8_t* g_poisoned = g_poisoned_static;
+/* Set once by pfa_poison_enable; frames are reached through the physmap. */
+static uint8_t g_poison_live;
+/* Frames quarantined since boot, under g_pfa_lock. */
+static uint64_t g_quarantined;
 
 #define PFA_BUG(msg, addr)                                                                         \
     do {                                                                                           \
@@ -98,6 +132,14 @@ extern uint8_t __kernel_end;
 void* physmem_test_phys_ptr(uint64_t phys);
 #endif
 
+/* The first violation one call met, reported after g_pfa_lock is released:
+ * the log line and the kill both take locks of their own. */
+typedef struct {
+    const char* check;
+    uint64_t phys;
+    uint32_t pid;
+} pfa_violation_t;
+
 /* Image-window pointer to the physical frame `phys`, for pfa_init's own
  * tables, which run before paging_init builds the physmap: `phys` must lie
  * below KERNEL_BOOTSTRAP_WINDOW_BYTES. The window is shared by every root, so
@@ -108,6 +150,63 @@ static void* pfa_phys_ptr(uint64_t phys) {
 #else
     return ptr_cast(void, phys + KERNEL_HIGHER_HALF_BASE);
 #endif
+}
+
+/* Kernel pointer to the frame `phys`, for poisoning: through the physmap, so
+ * valid only once paging_init has built it (pfa_poison_enable). */
+static uint64_t* pfa_frame_words(uint64_t phys) {
+#ifdef WASMOS_PHYSMEM_TEST_SEAMS
+    return (uint64_t*)physmem_test_phys_ptr(phys);
+#else
+    return (uint64_t*)phys_to_virt(phys);
+#endif
+}
+
+/* Whether the frame `phys` takes part in poisoning: tracked, so it has a bit,
+ * and (in the kernel) inside the physmap. */
+static int pfa_frame_poisonable(uint64_t phys) {
+    if ((phys >> 12) >= g_tracked_pages) {
+        return 0;
+    }
+#ifdef WASMOS_PHYSMEM_TEST_SEAMS
+    return 1;
+#else
+    return phys + PAGE_SIZE <= KERNEL_PHYSMAP_BYTES;
+#endif
+}
+
+static int pfa_poison_bit(uint64_t idx) {
+    return (__atomic_load_n(&g_poisoned[idx >> 3], __ATOMIC_RELAXED) >> (idx & 7u)) & 1u;
+}
+
+static void pfa_poison_bit_set(uint64_t idx, int on) {
+    uint8_t mask = (uint8_t)(1u << (idx & 7u));
+    if (on) {
+        __atomic_fetch_or(&g_poisoned[idx >> 3], mask, __ATOMIC_RELAXED);
+    } else {
+        __atomic_fetch_and(&g_poisoned[idx >> 3], (uint8_t)~mask, __ATOMIC_RELAXED);
+    }
+}
+
+static void pfa_poison_frame(uint64_t phys) {
+    uint64_t* words = pfa_frame_words(phys);
+    for (uint64_t i = 0; i < PAGE_SIZE / 8u; ++i) {
+        words[i] = PFA_POISON_PATTERN;
+    }
+}
+
+/* Whether the poisoned frame `phys` was written since it was poisoned; on 1,
+ * *out_offset and *out_found name the first word that differs. */
+static int pfa_frame_changed(uint64_t phys, uint64_t* out_offset, uint64_t* out_found) {
+    const uint64_t* words = pfa_frame_words(phys);
+    for (uint64_t i = 0; i < PAGE_SIZE / 8u; ++i) {
+        if (words[i] != PFA_POISON_PATTERN) {
+            *out_offset = i * 8u;
+            *out_found = words[i];
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int is_usable(uint32_t type) {
@@ -341,8 +440,10 @@ static int pfa_upgrade_refcount(uint64_t* out_pages, uint64_t* out_alloc_pages) 
     }
 
     /* One byte of refcount per tracked frame, so the array is needed_pages BYTES
-     * long and occupies that many bytes rounded up to whole frames. */
-    uint64_t rc_alloc_pages = (needed_pages + PAGE_SIZE - 1) / PAGE_SIZE;
+     * long, followed by the poison bitmap's needed_pages BITS, together rounded
+     * up to whole frames. */
+    uint64_t bitmap_bytes = (needed_pages + 7u) / 8u;
+    uint64_t rc_alloc_pages = (needed_pages + bitmap_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     if (out_alloc_pages)
         *out_alloc_pages = rc_alloc_pages;
     if (out_pages)
@@ -355,7 +456,7 @@ static int pfa_upgrade_refcount(uint64_t* out_pages, uint64_t* out_alloc_pages) 
     }
 
     uint8_t* dyn = (uint8_t*)pfa_phys_ptr(rc_phys);
-    memset(dyn, 0, (size_t)needed_pages);
+    memset(dyn, 0, (size_t)(needed_pages + bitmap_bytes));
     memcpy(dyn, g_refcount_static, (size_t)PFA_STATIC_TRACKED_PAGES);
 
     /* Mark the array's own backing pages as in-use regardless of where they landed. */
@@ -366,6 +467,8 @@ static int pfa_upgrade_refcount(uint64_t* out_pages, uint64_t* out_alloc_pages) 
     }
 
     g_refcount = dyn;
+    /* Every bit is clear: pfa_init runs before poisoning is enabled. */
+    g_poisoned = dyn + needed_pages;
     g_tracked_pages = needed_pages;
     return 1;
 }
@@ -423,6 +526,10 @@ void pfa_init(const boot_info_t* boot_info) {
     g_ram_range_count = 0;
     g_ram_ranges_truncated = 0;
     g_acpi_range_count = 0;
+    g_poison_live = 0;
+    g_quarantined = 0;
+    g_poisoned = g_poisoned_static;
+    memset(g_poisoned_static, 0, sizeof(g_poisoned_static));
     if (!boot_info || !boot_info->memory_map || boot_info->memory_desc_size == 0) {
         klog_write("[pfa] no memory map\n");
         return;
@@ -505,14 +612,199 @@ static uint64_t pfa_alloc_pages_nolock(uint64_t pages) {
     return 0;
 }
 
+/* Takes the free frame `phys` off the free list, if it is on it: a frame at
+ * count 0 may instead be between a free's count drop and its insertion, and
+ * that free inserts only frames still at count 0 (pfa_release_run_locked).
+ * Splitting an extent needs a table slot, which the worst-case sizing provides
+ * (g_ranges): the frame leaves the list as an allocated one would. */
+static void pfa_remove_free_frame_locked(uint64_t phys) {
+    for (uint32_t i = 0; i < g_range_count; ++i) {
+        pfa_range_t* range = &g_ranges[i];
+        uint64_t end = range->base + range->pages * PAGE_SIZE;
+        if (phys < range->base || phys >= end) {
+            continue;
+        }
+        if (range->pages == 1u) {
+            for (uint32_t j = i; j + 1 < g_range_count; ++j) {
+                g_ranges[j] = g_ranges[j + 1];
+            }
+            g_range_count--;
+        } else if (phys == range->base) {
+            range->base += PAGE_SIZE;
+            range->pages--;
+        } else if (phys + PAGE_SIZE == end) {
+            range->pages--;
+        } else {
+            if (g_range_count >= g_range_capacity) {
+                PFA_BUG("free-extent table full", phys);
+            }
+            for (uint32_t j = g_range_count; j > i + 1; --j) {
+                g_ranges[j] = g_ranges[j - 1];
+            }
+            g_ranges[i + 1].base = phys + PAGE_SIZE;
+            g_ranges[i + 1].pages = (end - phys - PAGE_SIZE) / PAGE_SIZE;
+            range->pages = (phys - range->base) / PAGE_SIZE;
+            g_range_count++;
+        }
+        return;
+    }
+}
+
+/* Quarantines the tracked frame `phys` for good: off the free list if it is
+ * free, count PFA_REF_QUARANTINED, no poison bit. Caller holds g_pfa_lock. */
+static void pfa_quarantine_locked(uint64_t phys) {
+    uint64_t idx = phys >> 12;
+    if (g_refcount[idx] == PFA_REF_QUARANTINED) {
+        return;
+    }
+    if (g_refcount[idx] == 0) {
+        pfa_remove_free_frame_locked(phys);
+    }
+    g_refcount[idx] = PFA_REF_QUARANTINED;
+    pfa_poison_bit_set(idx, 0);
+    g_quarantined++;
+}
+
+/* A violation `check` on the tracked frame `phys`. In kernel context it
+ * panics, as a broken kernel invariant. Serving a process, it quarantines the
+ * frame and records the first violation of the call in *v for
+ * pfa_violation_report. Caller holds g_pfa_lock. */
+static void pfa_violation_locked(pfa_violation_t* v, const char* check, uint64_t phys) {
+    uint32_t pid = process_frame_violation_culprit();
+    if (pid == 0) {
+        klog_printf("[pfa] BUG: %s phys=0x%016llX\n", check, (unsigned long long)phys);
+        kpanic(check, (uintptr_t)phys, 0ULL);
+    }
+    pfa_quarantine_locked(phys);
+    if (!v->check) {
+        v->check = check;
+        v->phys = phys;
+        v->pid = pid;
+    }
+}
+
+/* Logs the violation *v recorded and kills its process; nothing when none was
+ * recorded. Called without g_pfa_lock. */
+static void pfa_violation_report(const pfa_violation_t* v) {
+    if (!v->check) {
+        return;
+    }
+    klog_printf("[pfa] violation: %s phys=0x%016llX pid=%u: frame quarantined, process killed\n",
+                v->check,
+                (unsigned long long)v->phys,
+                (unsigned)v->pid);
+    process_frame_violation_kill(v->pid);
+}
+
+/* Returns the frames of [start, start + pages) that are still at count 0 to
+ * the free list, as contiguous sub-runs; a frame quarantined meanwhile stays
+ * out. Caller holds g_pfa_lock. */
+static void pfa_insert_free_frames_locked(uint64_t start, uint64_t pages) {
+    uint64_t run_start = 0;
+    uint64_t run_len = 0;
+    for (uint64_t i = 0; i < pages; ++i) {
+        uint64_t phys = start + i * PAGE_SIZE;
+        uint64_t idx = phys >> 12;
+        if (idx < g_tracked_pages && g_refcount[idx] != 0) {
+            if (run_len) {
+                pfa_insert_range(run_start, run_len);
+                run_len = 0;
+            }
+            continue;
+        }
+        if (run_len == 0) {
+            run_start = phys;
+        }
+        run_len++;
+    }
+    if (run_len) {
+        pfa_insert_range(run_start, run_len);
+    }
+}
+
+/* Releases the run of frames a free took to count 0. With poisoning live the
+ * lock is dropped while the frames are filled -- they belong to nobody and are
+ * on no list, so no other CPU touches them legitimately -- and each is marked
+ * as holding the pattern before it is inserted. Caller holds g_pfa_lock, and
+ * holds it again on return. */
+static void pfa_release_run_locked(uint64_t start, uint64_t pages) {
+    if (pages == 0) {
+        return;
+    }
+    if (__atomic_load_n(&g_poison_live, __ATOMIC_ACQUIRE)) {
+        ksync_spinlock_unlock(&g_pfa_lock);
+        for (uint64_t i = 0; i < pages; ++i) {
+            uint64_t phys = start + i * PAGE_SIZE;
+            if (pfa_frame_poisonable(phys)) {
+                pfa_poison_frame(phys);
+            }
+        }
+        ksync_spinlock_lock(&g_pfa_lock);
+        for (uint64_t i = 0; i < pages; ++i) {
+            uint64_t phys = start + i * PAGE_SIZE;
+            uint64_t idx = phys >> 12;
+            if (pfa_frame_poisonable(phys) && g_refcount[idx] == 0) {
+                pfa_poison_bit_set(idx, 1);
+            }
+        }
+    }
+    pfa_insert_free_frames_locked(start, pages);
+}
+
+/* Checks the run [addr, addr + pages) an allocation just took: every frame
+ * that holds the poison pattern must still hold it. Returns 1 and clears the
+ * frames' poison bits when they all do. Otherwise the first changed frame is
+ * logged and quarantined, the run's other frames go back to the free list
+ * untouched (their bits intact), and 0 tells the caller to allocate again. */
+static int pfa_claim_checked(uint64_t addr, uint64_t pages) {
+    if (!__atomic_load_n(&g_poison_live, __ATOMIC_ACQUIRE)) {
+        return 1;
+    }
+    for (uint64_t i = 0; i < pages; ++i) {
+        uint64_t phys = addr + i * PAGE_SIZE;
+        uint64_t idx = phys >> 12;
+        uint64_t offset = 0;
+        uint64_t found = 0;
+        if (idx >= g_tracked_pages || !pfa_poison_bit(idx) ||
+            !pfa_frame_changed(phys, &offset, &found)) {
+            continue;
+        }
+        klog_printf("[pfa] frame 0x%016llX written after free: offset 0x%llX holds "
+                    "0x%016llX; quarantined\n",
+                    (unsigned long long)phys,
+                    (unsigned long long)offset,
+                    (unsigned long long)found);
+        ksync_spinlock_lock(&g_pfa_lock);
+        pfa_quarantine_locked(phys);
+        for (uint64_t j = 0; j < pages; ++j) {
+            uint64_t other = (addr + j * PAGE_SIZE) >> 12;
+            if (j != i && other < g_tracked_pages) {
+                g_refcount[other] = 0;
+            }
+        }
+        pfa_insert_free_frames_locked(addr, pages);
+        ksync_spinlock_unlock(&g_pfa_lock);
+        return 0;
+    }
+    for (uint64_t i = 0; i < pages; ++i) {
+        uint64_t idx = (addr + i * PAGE_SIZE) >> 12;
+        if (idx < g_tracked_pages) {
+            pfa_poison_bit_set(idx, 0);
+        }
+    }
+    return 1;
+}
+
 /* First-fit from the front of the first free extent that is large enough, so the
  * result is `pages` PHYSICALLY CONTIGUOUS frames.  The returned value is a
- * physical address with no mapping attached: reach it through the kernel
- * higher-half alias, or map it, before dereferencing.
+ * physical address with no mapping attached: reach it through the physmap
+ * (physmap.h), or map it, before dereferencing.
  *
  * Each frame's refcount is SET to 1 rather than incremented, so a caller holds
  * exactly one reference and one pfa_free_pages of the same range releases it.
- * Frames beyond the tracked window carry no count at all.
+ * Frames beyond the tracked window carry no count at all. A frame found written
+ * after it was freed is quarantined and the search repeats (pfa_claim_checked);
+ * every repeat removes one frame for good, so it ends.
  *
  * Returns 0 for a zero page count and when no extent can satisfy the request;
  * there is no partial allocation.  Takes g_pfa_lock, so this must not be called
@@ -522,10 +814,14 @@ uint64_t pfa_alloc_pages(uint64_t pages) {
     if (pages == 0) {
         return 0;
     }
-    ksync_spinlock_lock(&g_pfa_lock);
-    uint64_t addr = pfa_alloc_pages_nolock(pages);
-    ksync_spinlock_unlock(&g_pfa_lock);
-    return addr;
+    for (;;) {
+        ksync_spinlock_lock(&g_pfa_lock);
+        uint64_t addr = pfa_alloc_pages_nolock(pages);
+        ksync_spinlock_unlock(&g_pfa_lock);
+        if (addr == 0 || pfa_claim_checked(addr, pages)) {
+            return addr;
+        }
+    }
 }
 
 /* pfa_alloc_pages restricted to a physical ceiling: the whole run lies below
@@ -542,10 +838,14 @@ uint64_t pfa_alloc_pages_below(uint64_t pages, uint64_t max_addr) {
     if (pages == 0 || max_addr == 0) {
         return 0;
     }
-    ksync_spinlock_lock(&g_pfa_lock);
-    uint64_t addr = pfa_alloc_pages_below_nolock(pages, max_addr);
-    ksync_spinlock_unlock(&g_pfa_lock);
-    return addr;
+    for (;;) {
+        ksync_spinlock_lock(&g_pfa_lock);
+        uint64_t addr = pfa_alloc_pages_below_nolock(pages, max_addr);
+        ksync_spinlock_unlock(&g_pfa_lock);
+        if (addr == 0 || pfa_claim_checked(addr, pages)) {
+            return addr;
+        }
+    }
 }
 
 static uint64_t pfa_alloc_pages_below_nolock(uint64_t pages, uint64_t max_addr) {
@@ -585,11 +885,8 @@ uint64_t pfa_alloc_pages_above(uint64_t pages, uint64_t min_addr) {
     return pfa_alloc_pages_between(pages, min_addr, UINT64_MAX);
 }
 
-uint64_t pfa_alloc_pages_between(uint64_t pages, uint64_t min_addr, uint64_t max_addr) {
-    if (pages == 0) {
-        return 0;
-    }
-    ksync_spinlock_lock(&g_pfa_lock);
+static uint64_t pfa_alloc_pages_between_nolock(uint64_t pages, uint64_t min_addr,
+                                               uint64_t max_addr) {
     uint64_t floor = (min_addr + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
     uint64_t ceiling = max_addr & ~(PAGE_SIZE - 1ULL);
     for (uint32_t i = 0; i < g_range_count; ++i) {
@@ -638,39 +935,53 @@ uint64_t pfa_alloc_pages_between(uint64_t pages, uint64_t min_addr, uint64_t max
             if (idx < g_tracked_pages)
                 g_refcount[idx] = 1;
         }
-        ksync_spinlock_unlock(&g_pfa_lock);
         return start;
     }
-    ksync_spinlock_unlock(&g_pfa_lock);
     return 0;
 }
 
+uint64_t pfa_alloc_pages_between(uint64_t pages, uint64_t min_addr, uint64_t max_addr) {
+    if (pages == 0) {
+        return 0;
+    }
+    for (;;) {
+        ksync_spinlock_lock(&g_pfa_lock);
+        uint64_t addr = pfa_alloc_pages_between_nolock(pages, min_addr, max_addr);
+        ksync_spinlock_unlock(&g_pfa_lock);
+        if (addr == 0 || pfa_claim_checked(addr, pages)) {
+            return addr;
+        }
+    }
+}
+
 /* Drop one reference to each frame in [base, base+pages).  A frame returns to
- * the free list only when its count reaches 0, so this doubles as the unpin
- * operation paired with pfa_pin_pages.  Freeing a frame whose count is already 0
- * is a bug and panics.  Frames outside the tracked window carry no count and go
- * straight back to the free list. */
+ * the free list only when its count reaches 0 (poisoned first, once poisoning
+ * is live), so this doubles as the unpin operation paired with pfa_pin_pages.
+ * A frame whose count is already 0 is a double free (pfa_violation_locked); a
+ * quarantined frame is skipped.  Frames outside the tracked window carry no
+ * count and go straight back to the free list. */
 void pfa_free_pages(uint64_t base, uint64_t pages) {
     if (base == 0 || pages == 0) {
         return;
     }
+    pfa_violation_t violation = {0};
     ksync_spinlock_lock(&g_pfa_lock);
     uint64_t run_start = 0, run_len = 0;
     for (uint64_t i = 0; i < pages; i++) {
         uint64_t phys = base + i * PAGE_SIZE;
         uint64_t idx = phys >> 12;
         if (idx < g_tracked_pages) {
-            if (g_refcount[idx] == 0)
-                PFA_BUG("double-free", phys);
-            if (--g_refcount[idx] == 0) {
+            uint8_t count = g_refcount[idx];
+            if (count != 0u && count != PFA_REF_QUARANTINED && --g_refcount[idx] == 0) {
                 if (run_len == 0)
                     run_start = phys;
                 run_len++;
-            } else {
-                if (run_len) {
-                    pfa_insert_range(run_start, run_len);
-                    run_len = 0;
-                }
+                continue;
+            }
+            pfa_release_run_locked(run_start, run_len);
+            run_len = 0;
+            if (count == 0u) {
+                pfa_violation_locked(&violation, "double-free", phys);
             }
         } else {
             /* Outside tracked window — pass straight through to free pool. */
@@ -679,32 +990,49 @@ void pfa_free_pages(uint64_t base, uint64_t pages) {
             run_len++;
         }
     }
-    if (run_len) {
-        pfa_insert_range(run_start, run_len);
-    }
+    pfa_release_run_locked(run_start, run_len);
     ksync_spinlock_unlock(&g_pfa_lock);
+    pfa_violation_report(&violation);
 }
 
 /* Take one additional reference on each frame in [base, base+pages), so the
  * frame survives until every holder calls pfa_free_pages.  The frames must
- * already be allocated: pinning a free frame, or overflowing the 8-bit count,
- * panics.  Frames outside the tracked window are ignored. */
+ * already be allocated: pinning a free frame, or one already at PFA_REF_MAX, is
+ * a violation (pfa_violation_locked); a quarantined frame is skipped.  Frames
+ * outside the tracked window are ignored. */
 void pfa_pin_pages(uint64_t base, uint64_t pages) {
     if (base == 0 || pages == 0) {
         return;
     }
+    pfa_violation_t violation = {0};
     ksync_spinlock_lock(&g_pfa_lock);
     for (uint64_t i = 0; i < pages; i++) {
-        uint64_t idx = (base + i * PAGE_SIZE) >> 12;
-        if (idx < g_tracked_pages) {
-            if (g_refcount[idx] == 0)
-                PFA_BUG("pin of free page", base + i * PAGE_SIZE);
-            if (g_refcount[idx] == 255)
-                PFA_BUG("refcount overflow", base + i * PAGE_SIZE);
+        uint64_t phys = base + i * PAGE_SIZE;
+        uint64_t idx = phys >> 12;
+        if (idx >= g_tracked_pages || g_refcount[idx] == PFA_REF_QUARANTINED) {
+            continue;
+        }
+        if (g_refcount[idx] == 0) {
+            pfa_violation_locked(&violation, "pin of free page", phys);
+        } else if (g_refcount[idx] == PFA_REF_MAX) {
+            pfa_violation_locked(&violation, "refcount overflow", phys);
+        } else {
             g_refcount[idx]++;
         }
     }
     ksync_spinlock_unlock(&g_pfa_lock);
+    pfa_violation_report(&violation);
+}
+
+void pfa_poison_enable(void) {
+    __atomic_store_n(&g_poison_live, 1u, __ATOMIC_RELEASE);
+}
+
+uint64_t pfa_quarantined_pages(void) {
+    ksync_spinlock_lock(&g_pfa_lock);
+    uint64_t pages = g_quarantined;
+    ksync_spinlock_unlock(&g_pfa_lock);
+    return pages;
 }
 
 /* physmem.h. Read under the lock, so the answer is consistent with a concurrent

@@ -77,6 +77,8 @@ void pfa_init(const boot_info_t* boot_info) {
     (void)boot_info;
 }
 
+void pfa_poison_enable(void) {}
+
 uint64_t pfa_alloc_pages(uint64_t pages) {
     pthread_mutex_lock(&g_frame_lock);
     uint64_t phys = g_next_frame;

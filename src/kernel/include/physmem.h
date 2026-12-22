@@ -34,14 +34,19 @@ uint64_t pfa_alloc_pages_between(uint64_t pages, uint64_t min_addr, uint64_t max
 
 /* Drop one reference on each of `pages` frames starting at base. A frame
  * rejoins the free pool only when its count reaches zero, so a frame that was
- * pinned needs as many frees as it has references. Freeing a frame whose count
- * is already zero panics as a double-free. */
+ * pinned needs as many frees as it has references; once poisoning is enabled it
+ * is filled with the poison pattern first. Freeing a frame whose count is
+ * already zero is a violation (double free): it panics in kernel context and
+ * quarantines the frame and kills the process otherwise (frame_violation.h).
+ * Freeing a quarantined frame does nothing. */
 void pfa_free_pages(uint64_t base, uint64_t pages);
 
 /* Take one additional reference on each of `pages` frames starting at base, so
  * a second owner's free does not release the frame while the first still uses
- * it. The frames must already be allocated: pinning a free frame panics.
- * Frames outside the tracked refcount window are silently skipped. */
+ * it. The frames must already be allocated: pinning a free frame, or a frame
+ * already holding 254 references, is a violation handled as in
+ * pfa_free_pages. Pinning a quarantined frame does nothing. Frames outside the
+ * tracked refcount window are silently skipped. */
 void pfa_pin_pages(uint64_t base, uint64_t pages);
 
 /* 1 when the frame holding `phys` is one the allocator handed out and still
@@ -51,6 +56,22 @@ void pfa_pin_pages(uint64_t base, uint64_t pages);
  * (pfa_pin_pages) only when this is 1, and drops one only on a frame it took one
  * on. */
 int pfa_page_in_use(uint64_t phys);
+
+/* Starts poisoning: from now on a frame whose last reference drops is filled
+ * with PFA_POISON_PATTERN before it rejoins the free pool, and an allocation
+ * checks that pattern in every frame it hands out. A frame found changed was
+ * written after it was freed: it is quarantined -- never handed out or freed
+ * again -- with one log line, and the allocation takes another frame. Called
+ * once paging_init has built the physmap, through which the frames are
+ * reached; frames freed before that hold no pattern and are not checked. */
+void pfa_poison_enable(void);
+
+/* Frames quarantined since boot: written after free, or named in a violation
+ * by a process. */
+uint64_t pfa_quarantined_pages(void);
+
+/* The 8-byte pattern a free frame is filled with, repeated. */
+#define PFA_POISON_PATTERN 0xF4EEF4EEDEADF4EEULL
 
 /* Calls fn(base, bytes, ctx) for every run of RAM in boot_info's memory map
  * that the physmap maps (physmap.h): system-memory types only, adjacent

@@ -82,6 +82,7 @@
 #include "thread.h"
 #include "sched.h"
 #include "cpu_local.h"
+#include "frame_violation.h"
 #include "stubs_process_platform.h"
 #include "wasmos_status.h"
 
@@ -1601,6 +1602,54 @@ static void s_a_kill_overrides_a_staged_exit_but_not_a_finished_one(void) {
     CHECK(process_get_exit_info(pid, &status, &reason) == -1, "a reaped pid has no exit info");
 }
 
+/* #709: a frame-allocator violation raised while the kernel serves a process
+ * ends that process -- kernel.FRAME_VIOLATION, reason KILLED -- once its
+ * thread is off the CPU, never while it runs there. The worker raises it from
+ * inside its own dispatch, the way a host call would, and returns as if the
+ * call had completed: the process must still be marked live at that point
+ * and dead after the dispatch. */
+static uint32_t g_violation_seen_live;
+
+static process_run_result_t violating_worker(process_t* process, uint32_t tid, void* arg) {
+    (void)tid;
+    (void)arg;
+    process_frame_violation_kill(process->pid);
+    g_violation_seen_live = process->state != PROCESS_STATE_ZOMBIE &&
+                            !__atomic_load_n(&process->exiting, __ATOMIC_ACQUIRE);
+    return PROCESS_RUN_YIELDED;
+}
+
+static void s_a_frame_violation_ends_its_process_off_cpu(void) {
+    uint32_t pid = 0;
+    uint32_t tid = 0;
+    int32_t status = 0;
+    uint32_t reason = 0;
+
+    be_cpu(0);
+    CHECK(process_frame_violation_culprit() == 0,
+          "with no process running the culprit is the kernel");
+    if (process_spawn("frame-violator", idle_main, 0, &pid) != 0 ||
+        process_thread_spawn_worker_internal(pid, "violator", violating_worker, 0, &tid) != 0) {
+        CHECK(0, "spawned a violating process");
+        return;
+    }
+    g_violation_seen_live = 0;
+    CHECK(dispatch_until_zombie(pid), "the violating process ended");
+    CHECK(g_violation_seen_live, "it was not killed while its thread ran");
+    CHECK(process_get_exit_info(pid, &status, &reason) == 0, "it is collectable");
+    CHECK(status == WASMOS_ERR_KERNEL_FRAME_VIOLATION, "its status is kernel.FRAME_VIOLATION");
+    CHECK(reason == PROC_EXIT_REASON_KILLED, "its reason is KILLED");
+    drop_transition_target(pid);
+
+    if (process_spawn("frame-reuse", idle_main, 0, &pid) != 0) {
+        CHECK(0, "spawned into a reused slot");
+        return;
+    }
+    process_t* proc = process_get(pid);
+    CHECK(proc && proc->frame_violation == 0, "a reused slot carries no violation");
+    drop_transition_target(pid);
+}
+
 /* A watched spawn (PROC_IPC_SPAWN_WATCHED) hands process.c two reserved
  * messages. What the spawner receives is decided here: CHILD_READY once, from
  * the READY latch, and never for a child that ended first; CHILD_EXITED at reap,
@@ -2512,6 +2561,7 @@ int main(void) {
     s_an_exit_publishes_the_reason_it_staged();
     s_an_exit_with_nothing_staged_is_exited();
     s_a_kill_overrides_a_staged_exit_but_not_a_finished_one();
+    s_a_frame_violation_ends_its_process_off_cpu();
     s_a_watched_child_reports_ready_once_then_its_exit();
     s_a_child_that_dies_first_reports_only_its_exit();
     s_ready_carries_the_liveness_endpoint();

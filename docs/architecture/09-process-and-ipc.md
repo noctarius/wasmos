@@ -684,7 +684,7 @@ whoever ends the process, at the point it does so:
 | `EXITED`       | an exit host call or syscall, or the entry returning               |
 | `TRAPPED`      | a guest trap (the entry call fails) or a runtime `abort`           |
 | `FAULTED`      | the CPU exception handlers, for a fault in the process's own code  |
-| `KILLED`       | `process_kill` (`PROC_IPC_KILL`, PM spawn cleanup) and the permission policy |
+| `KILLED`       | `process_kill` (`PROC_IPC_KILL`, PM spawn cleanup), the permission policy, and the frame allocator for a frame violation (status `kernel.FRAME_VIOLATION`, [doc 06](06-memory-management.md#frame-poisoning-and-violations)) |
 | `START_FAILED` | the PM, when a package never reaches its entry                     |
 
 An entry that returns rather than calling the exit host call ends the process

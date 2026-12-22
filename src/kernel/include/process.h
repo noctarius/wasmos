@@ -205,6 +205,11 @@ typedef struct process {
      * A process without it is the kernel's own. Read by the process manager
      * only (pm_requester_cap_mask). */
     uint8_t from_image;
+    /* Set (atomically) by process_frame_violation_kill: a request the kernel
+     * served for this process broke a frame-allocator rule. The scheduler ends
+     * the process with kernel.FRAME_VIOLATION when its thread next leaves the
+     * CPU (frame_violation.h); cleared when the slot is reused. */
+    uint8_t frame_violation;
     char runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1]; /* "KERNEL", "WARP", ... */
     /* Template context filled at spawn and copied into the main thread; also
      * refreshed from the interrupted frame on preemption. The context the

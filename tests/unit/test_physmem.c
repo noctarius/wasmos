@@ -22,6 +22,15 @@
  * every later exec failed with "transfer buffer unavailable" (CI boot-and-init,
  * warp_smp and wasm3_smp, test_logger).
  *
+ * Poisoning (#709): once enabled, a frame whose last reference drops is filled
+ * with PFA_POISON_PATTERN and checked when it is handed out again. A frame
+ * written after it was freed -- the write a mapping that outlived its frame
+ * makes (#694) -- is quarantined instead of reaching its next owner. A double
+ * free or a pin of a free frame made while the CPU serves a process
+ * quarantines the frame and kills that process; made by the kernel it still
+ * panics. The cases write into freed frames through the same host memory the
+ * allocator poisons, and stand in for process.c's two frame_violation.h hooks.
+ *
  * src/kernel/physmem.c is linked in whole, built with WASMOS_PHYSMEM_TEST_SEAMS
  * so the frames it keeps its own tables in are host memory; klog is silenced
  * here and kpanic aborts (stubs_kpanic.c).
@@ -39,6 +48,7 @@
 #include "test_shuffle.h"
 
 #include "boot.h"
+#include "frame_violation.h"
 #include "physmem.h"
 
 static int g_failures;
@@ -79,6 +89,21 @@ void* physmem_test_phys_ptr(uint64_t phys) {
         _exit(TOUCHED_UNMAPPED);
     }
     return g_backing + phys;
+}
+
+/* frame_violation.h stand-ins: g_culprit is the pid the CPU serves (0 for the
+ * kernel), and every kill request is recorded. */
+static uint32_t g_culprit;
+static uint32_t g_killed_pid;
+static uint32_t g_kill_requests;
+
+uint32_t process_frame_violation_culprit(void) {
+    return g_culprit;
+}
+
+void process_frame_violation_kill(uint32_t pid) {
+    g_killed_pid = pid;
+    g_kill_requests++;
 }
 
 void klog_write(const char* s) {
@@ -343,7 +368,193 @@ static void s_a_frame_is_in_use_only_while_allocated(void) {
     reset();
 }
 
+/* reset() with poisoning on and no process being served. */
+static uint64_t reset_poisoned(void) {
+    uint64_t baseline = reset();
+    pfa_poison_enable();
+    g_culprit = 0;
+    g_killed_pid = 0;
+    g_kill_requests = 0;
+    return baseline;
+}
+
+static void s_a_freed_frame_holds_the_poison_pattern(void) {
+    (void)reset_poisoned();
+    uint64_t frame = pfa_alloc_pages(1);
+    CHECK(frame != 0, "a frame is allocated");
+    memset(physmem_test_phys_ptr(frame), 0x11, PAGE);
+    pfa_free_pages(frame, 1);
+    const uint64_t* words = (const uint64_t*)physmem_test_phys_ptr(frame);
+    int all = 1;
+    for (uint64_t i = 0; i < PAGE / 8u; ++i) {
+        all &= words[i] == PFA_POISON_PATTERN;
+    }
+    CHECK(all, "every word of the freed frame is the poison pattern");
+    reset();
+}
+
+static void s_an_untouched_freed_frame_is_handed_out_again(void) {
+    uint64_t baseline = reset_poisoned();
+    uint64_t frame = pfa_alloc_pages(1);
+    pfa_free_pages(frame, 1);
+    uint64_t again = pfa_alloc_pages(1);
+    CHECK(again == frame, "a frame still holding the pattern is reused");
+    pfa_free_pages(again, 1);
+    CHECK(pfa_free_bytes() == baseline, "nothing is lost");
+    CHECK(pfa_quarantined_pages() == 0, "nothing is quarantined");
+    reset();
+}
+
+static void s_a_frame_written_after_free_is_quarantined(void) {
+    uint64_t baseline = reset_poisoned();
+    uint64_t frame = pfa_alloc_pages(1);
+    pfa_free_pages(frame, 1);
+    /* The stale mapping's write. */
+    ((uint8_t*)physmem_test_phys_ptr(frame))[0x7c4] = 0x5a;
+    uint64_t next = pfa_alloc_pages(1);
+    CHECK(next != 0, "the allocation still succeeds");
+    CHECK(next != frame, "the written frame is not handed out");
+    CHECK(pfa_quarantined_pages() == 1, "it is quarantined");
+    CHECK(pfa_page_in_use(frame) == 1, "a quarantined frame is never free");
+    pfa_free_pages(next, 1);
+    CHECK(pfa_free_bytes() == baseline - PAGE, "only the quarantined frame is gone");
+    /* A free of it -- the stale owner's -- changes nothing. */
+    pfa_free_pages(frame, 1);
+    CHECK(pfa_free_bytes() == baseline - PAGE, "freeing a quarantined frame does nothing");
+    CHECK(g_kill_requests == 0, "a write after free kills nobody: its writer is unknown");
+    reset();
+}
+
+static void s_a_run_skips_a_frame_written_after_free(void) {
+    uint64_t baseline = reset_poisoned();
+    uint64_t run = pfa_alloc_pages(4);
+    pfa_free_pages(run, 4);
+    ((uint8_t*)physmem_test_phys_ptr(run + 2u * PAGE))[8] ^= 0xff;
+    uint64_t again = pfa_alloc_pages(4);
+    CHECK(again != 0, "a 4-frame run is still allocated");
+    CHECK(again + 4u * PAGE <= run + 2u * PAGE || again > run + 2u * PAGE,
+          "the run does not contain the written frame");
+    pfa_free_pages(again, 4);
+    CHECK(pfa_free_bytes() == baseline - PAGE, "the run's other frames went back to the pool");
+    reset();
+}
+
+static void s_frames_freed_before_poisoning_are_not_checked(void) {
+    (void)reset();
+    uint64_t frame = pfa_alloc_pages(1);
+    pfa_free_pages(frame, 1);
+    ((uint8_t*)physmem_test_phys_ptr(frame))[0] = 0x33;
+    pfa_poison_enable();
+    uint64_t again = pfa_alloc_pages(1);
+    CHECK(again == frame, "a frame freed before the physmap existed holds no pattern to check");
+    CHECK(pfa_quarantined_pages() == 0, "and is not quarantined");
+    reset();
+}
+
+/* Runs `body` in a child, so a kpanic (abort) ends the child, not the suite.
+ * Returns the wait status. */
+static int in_child(void (*body)(void)) {
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        body();
+        fflush(stdout);
+        _exit(0);
+    }
+    int status = 0;
+    if (pid < 0 || waitpid(pid, &status, 0) != pid) {
+        return -1;
+    }
+    return status;
+}
+
+/* Exit codes the children report a failed expectation with. */
+#define CHILD_NOT_KILLED 10
+#define CHILD_NOT_QUARANTINED 11
+#define CHILD_REUSED 12
+
+static void double_free_by_process_7(void) {
+    uint64_t baseline = reset_poisoned();
+    g_culprit = 7;
+    uint64_t frame = pfa_alloc_pages(1);
+    pfa_free_pages(frame, 1);
+    pfa_free_pages(frame, 1);
+    if (g_killed_pid != 7 || g_kill_requests != 1) {
+        _exit(CHILD_NOT_KILLED);
+    }
+    if (pfa_page_in_use(frame) != 1 || pfa_free_bytes() != baseline - PAGE) {
+        _exit(CHILD_NOT_QUARANTINED);
+    }
+    for (uint64_t i = 0; i < 8u; ++i) {
+        if (pfa_alloc_pages(1) == frame) {
+            _exit(CHILD_REUSED);
+        }
+    }
+}
+
+static void pin_of_free_frame_by_process_7(void) {
+    uint64_t baseline = reset_poisoned();
+    g_culprit = 7;
+    uint64_t frame = pfa_alloc_pages(1);
+    pfa_free_pages(frame, 1);
+    pfa_pin_pages(frame, 1);
+    if (g_killed_pid != 7 || g_kill_requests != 1) {
+        _exit(CHILD_NOT_KILLED);
+    }
+    if (pfa_page_in_use(frame) != 1 || pfa_free_bytes() != baseline - PAGE) {
+        _exit(CHILD_NOT_QUARANTINED);
+    }
+    pfa_free_pages(frame, 1);
+    if (pfa_free_bytes() != baseline - PAGE) {
+        _exit(CHILD_NOT_QUARANTINED);
+    }
+}
+
+static void double_free_by_the_kernel(void) {
+    (void)reset_poisoned();
+    uint64_t frame = pfa_alloc_pages(1);
+    pfa_free_pages(frame, 1);
+    pfa_free_pages(frame, 1);
+}
+
+static void s_a_double_free_serving_a_process_kills_it(void) {
+    int status = in_child(double_free_by_process_7);
+    CHECK(WIFEXITED(status), "the kernel does not panic");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) != CHILD_NOT_KILLED,
+          "the process it served is killed, once");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) != CHILD_NOT_QUARANTINED,
+          "the frame is quarantined, out of the free pool");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) != CHILD_REUSED,
+          "the frame is never handed out again");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "nothing else went wrong");
+}
+
+static void s_a_pin_of_a_free_frame_serving_a_process_kills_it(void) {
+    int status = in_child(pin_of_free_frame_by_process_7);
+    CHECK(WIFEXITED(status), "the kernel does not panic");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) != CHILD_NOT_KILLED,
+          "the process it served is killed, once");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "the frame is quarantined and its later free does nothing");
+}
+
+static void s_a_double_free_by_the_kernel_still_panics(void) {
+    int status = in_child(double_free_by_the_kernel);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "kernel context panics");
+}
+
 static const wasmos_test_void_case_t k_cases[] = {
+    {"a_freed_frame_holds_the_poison_pattern", s_a_freed_frame_holds_the_poison_pattern},
+    {"an_untouched_freed_frame_is_handed_out_again",
+     s_an_untouched_freed_frame_is_handed_out_again},
+    {"a_frame_written_after_free_is_quarantined", s_a_frame_written_after_free_is_quarantined},
+    {"a_run_skips_a_frame_written_after_free", s_a_run_skips_a_frame_written_after_free},
+    {"frames_freed_before_poisoning_are_not_checked",
+     s_frames_freed_before_poisoning_are_not_checked},
+    {"a_double_free_serving_a_process_kills_it", s_a_double_free_serving_a_process_kills_it},
+    {"a_pin_of_a_free_frame_serving_a_process_kills_it",
+     s_a_pin_of_a_free_frame_serving_a_process_kills_it},
+    {"a_double_free_by_the_kernel_still_panics", s_a_double_free_by_the_kernel_still_panics},
     {"a_frame_is_in_use_only_while_allocated", s_a_frame_is_in_use_only_while_allocated},
     {"a_checkerboard_of_frees_is_all_free", s_a_checkerboard_of_frees_is_all_free},
     {"fragmented_memory_freed_is_contiguous_again", s_fragmented_memory_freed_is_contiguous_again},

@@ -3,7 +3,10 @@
  * (isr_syscall_128 for x86_64 int 0x80) with the frame's number slot selecting
  * the call.  Arguments arrive as 64-bit slots but the ABI is 32-bit (see
  * syscall.h): syscall_arg_u32/_i32 reject a value that does not fit,
- * so a caller cannot smuggle bits through the upper half.  Entries that name a
+ * so a caller cannot smuggle bits through the upper half.  The calls are
+ * defined in abi/syscalls.yaml; a case here is one that IDL marks
+ * `dispatch: manual`, and every other number goes to the generated
+ * syscall_native_dispatch.  Entries that name a
  * kernel object (endpoint, pid, tid) resolve it against the calling process's
  * context and refuse anything it does not own; the WARP hostcall range is
  * forwarded to warp_ring3_dispatch, which does its own validation, for a thread
@@ -126,6 +129,11 @@ static int syscall_arg_i32(uint64_t raw, int32_t* out) {
     *out = (int32_t)raw;
     return 0;
 }
+
+/* The dispatch of the calls abi/syscalls.yaml marks `dispatch: generated`
+ * (scripts/gen_abi_syscalls.py); their bodies are in syscall_native.c. */
+#include "wasmos_syscall_bodies.h"
+#include "wasmos_syscall_dispatch.inc"
 
 /* Ring-3 self-test wiring.  Each installs one distinguished endpoint id that
  * IPC_CALL / IPC_NOTIFY special-case, so a guest can exercise a path that has no
@@ -1112,8 +1120,14 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
             return 0;
         }
     }
-    default:
+    default: {
+        /* Every call whose case is not hand-written above. */
+        uint64_t result = 0;
+        if (syscall_native_dispatch(frame, (uint32_t)arch_syscall_number(frame), &result)) {
+            return result;
+        }
         return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL;
+    }
     }
 }
 

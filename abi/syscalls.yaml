@@ -1,0 +1,321 @@
+# WASMOS native system-call ABI — single source of truth.
+#
+# The calls a ring-3 native process raises with `int 0x80` (x86_64) or `svc #0`
+# (aarch64): the number in RAX / x8, up to six arguments in RDI, RSI, RDX, RCX,
+# R8, R9 / x0..x5, the result in RAX / x0 and, for the calls that define one, a
+# second result in RDX / x1. `scripts/gen_abi_syscalls.py` generates (from this
+# file): the `wasmos_syscall_id_t` enum the kernel and libc share, the ABI tag,
+# the kernel's dispatch with its argument checks, the prototypes of the kernel
+# bodies, the libc wrappers and the reference table. See
+# docs/architecture/34-abi-idl-and-error-model.md and
+# docs/architecture/11-ring3-isolation-and-separation.md.
+#
+# This is not abi/hostcalls.yaml. A WASM host call names guest memory by wasm32
+# linear-memory offset and its id is a position in the WARP and AOT link tables;
+# a native call names memory by 64-bit user virtual address and its number is
+# written here.
+#
+# NUMBER RULES (load-bearing):
+#   - `number` is the ABI. It is written explicitly, entries are listed in
+#     ascending order, and a number is never reused or changed: ADDING is
+#     append-only, RETIRING leaves the number unassigned.
+#   - Every number is below 0x100. In a WARP kernel the range 0x100..0x1FF is
+#     the WARP host-call range (WARP_HC_SYSCALL_BASE, warp_ring3.h).
+#
+# Entry keys:
+#   name      lower_snake. The enumerator is WASMOS_SYSCALL_<NAME>, the libc
+#             wrapper wasmos_sys_<name>, the kernel body sys_native_<name>.
+#   number    the call number.
+#   returns   status   0 (or a documented positive non-error such as IPC_EMPTY),
+#                      or a negative code from abi/errors.yaml, sign-extended.
+#             value    a datum >= 0, zero-extended to 64 bits, or a negative
+#                      code, sign-extended. Read as int64_t a datum is never
+#                      negative.
+#             noreturn the call does not come back on its success path.
+#   result2   (optional) the name of the value the call returns in the second
+#             result register. The kernel zeroes that register before any
+#             refusal of such a call. After a call without `result2` the
+#             register is unspecified.
+#   dispatch  generated (default): the generator emits the dispatch case, which
+#             latches the arguments, zeroes result2, resolves the caller
+#             (WASMOS_ERR_KERNEL_NO_CALLER), checks every `u32`/`i32` argument
+#             (WASMOS_INVAL) and every `out` range
+#             (WASMOS_ERR_KERNEL_BAD_POINTER), then calls the hand-written
+#             body sys_native_<name> (src/kernel/syscall_native.c).
+#             manual: the case is hand-written in src/kernel/syscall.c.
+#   wrapper   generated (default) | manual (hand-written in
+#             src/libc/include/wasmos/syscall_native.h) | none (the number is
+#             not for user code).
+#   caller    true (default) | false: a generated dispatch case resolves the
+#             calling process and passes it to the body, or does neither.
+#   runtime   (optional) `warp`: the number is served in WARP kernels only.
+#   doc       the contract; emitted over the libc wrapper and into the
+#             reference table.
+#   params    positional, at most six. Each has `name`, `kind` and:
+#     kind scalar   a plain value. `type`: u32 (default; the 64-bit slot must be
+#                   zero above bit 31), i32 (the slot must be the sign extension
+#                   of its low half) or u64 (the whole slot).
+#          handle   an id (endpoint, pid, tid, buffer, borrow, select set):
+#                   documents intent; checked and typed as a scalar.
+#          ptr      a user virtual address whose extent the body defines.
+#          buf      a user virtual address the call reads; `len:` names the
+#                   parameter holding its size in bytes, or `bytes:` gives a
+#                   fixed size. The body reads it through mm_user_read.
+#          out      a user virtual address the call writes, with `len:` or
+#                   `bytes:` as for buf. The generated dispatch refuses a range
+#                   the caller's context may not write before the body runs, so
+#                   a body never consumes something it then cannot deliver; the
+#                   body writes it through mm_user_write.
+#          ignored  the slot is accepted and never read. A context id a caller
+#                   supplies is one: the kernel uses the calling process's own
+#                   context.
+#     c_type  (ptr/buf/out, optional) the libc wrapper's parameter type;
+#             default `void*`, `const void*` for buf.
+
+abi_version: 1
+
+syscalls:
+  - name: nop
+    number: 0
+    returns: status
+    dispatch: manual
+    caller: false
+    doc: |
+      Does nothing. Returns 0.
+    params: []
+
+  - name: getpid
+    number: 1
+    returns: value
+    dispatch: manual
+    caller: false
+    doc: |
+      Returns the calling process's pid. Cannot fail.
+    params: []
+
+  - name: exit
+    number: 2
+    returns: noreturn
+    dispatch: manual
+    wrapper: manual
+    doc: |
+      Ends the calling process with `status` as its exit status. Does not
+      return, except WASMOS_INVAL for a `status` slot that is not a
+      sign-extended int32 and WASMOS_ERR_KERNEL_NO_CALLER when the caller is not
+      resolved.
+    params:
+      - { name: status, kind: scalar, type: i32 }
+
+  - name: yield
+    number: 3
+    returns: status
+    dispatch: manual
+    caller: false
+    doc: |
+      Reschedules, leaving the caller runnable. Returns 0 once it runs again.
+    params: []
+
+  - name: wait
+    number: 4
+    returns: status
+    result2: exit_status
+    dispatch: manual
+    wrapper: manual
+    doc: |
+      Blocks until child process `pid` exits and reaps it. Returns 0 with the
+      child's exit status in result2, which spans the whole 32-bit range and so
+      cannot share the result with an error code. Returns WASMOS_INVAL (pid 0
+      or the caller's own), WASMOS_ERR_KERNEL_NO_SUCH_PROCESS or
+      WASMOS_ERR_KERNEL_NOT_PARENT with result2 = 0.
+    params:
+      - { name: pid, kind: handle }
+
+  - name: ipc_notify
+    number: 5
+    returns: status
+    dispatch: manual
+    doc: |
+      Sends a contentless notification to `endpoint`. Returns 0 (IPC_OK) or a
+      negative IPC_ERR_* (no such endpoint, permission denied, queue full).
+      Does not block.
+    params:
+      - { name: endpoint, kind: handle }
+
+  - name: ipc_call
+    number: 6
+    returns: status
+    result2: reply_arg0
+    dispatch: manual
+    doc: |
+      Synchronous request/reply: the kernel assigns the request id, sends the
+      message to `endpoint` from an implicit per-process reply endpoint, and
+      blocks until the authentic reply to that id arrives; replies with other
+      ids are held for later and forged sources are dropped. Returns 0 with the
+      reply's arg0 in result2, or a negative IPC_ERR_* with result2 = 0. The
+      reply's arg1..arg3 are not returned.
+    params:
+      - { name: endpoint, kind: handle }
+      - { name: type, kind: scalar }
+      - { name: arg0, kind: scalar }
+      - { name: arg1, kind: scalar }
+      - { name: arg2, kind: scalar }
+      - { name: arg3, kind: scalar }
+
+  - name: gettid
+    number: 7
+    returns: value
+    dispatch: manual
+    caller: false
+    doc: |
+      Returns the calling thread's tid. Cannot fail.
+    params: []
+
+  - name: thread_yield
+    number: 8
+    returns: status
+    dispatch: manual
+    caller: false
+    doc: |
+      Reschedules, leaving the calling thread runnable. Returns 0.
+    params: []
+
+  - name: thread_exit
+    number: 9
+    returns: noreturn
+    dispatch: manual
+    wrapper: manual
+    doc: |
+      Ends the calling thread with `status`. When it is the last live thread of
+      the process, the process exits. Does not return, except WASMOS_INVAL for a
+      `status` slot that is not a sign-extended int32 and
+      WASMOS_ERR_KERNEL_NO_CALLER.
+    params:
+      - { name: status, kind: scalar, type: i32 }
+
+  - name: thread_create
+    number: 10
+    returns: value
+    dispatch: manual
+    doc: |
+      Creates a thread in the calling process that starts at `entry_pc` with its
+      stack pointer at `user_stack_top`; the caller owns that stack and keeps it
+      alive. Returns the new tid (> 0), or WASMOS_INVAL (entry or stack 0),
+      WASMOS_ERR_PROCESS_THREAD_TABLE_FULL, WASMOS_ERR_PROCESS_KERNEL_STACK or
+      WASMOS_ERR_THREAD_SPAWN_FAILED. Does not wait for the thread to run.
+    params:
+      - { name: entry_pc, kind: scalar, type: u64 }
+      - { name: user_stack_top, kind: scalar, type: u64 }
+
+  - name: thread_join
+    number: 11
+    returns: status
+    result2: exit_status
+    dispatch: manual
+    wrapper: manual
+    doc: |
+      Blocks until thread `tid` exits. Returns 0 with its exit status in
+      result2, which spans the whole 32-bit range: a thread exiting -1 would
+      otherwise read as a failed join. Returns a negative code (WASMOS_INVAL, a
+      self-join, a detached or unknown tid) with result2 = 0.
+    params:
+      - { name: tid, kind: handle }
+
+  - name: thread_detach
+    number: 12
+    returns: status
+    dispatch: manual
+    doc: |
+      Marks thread `tid` self-reaping, so it can no longer be joined. Returns 0,
+      or WASMOS_INVAL (tid 0), WASMOS_ERR_THREAD_NOT_FOUND (unknown or already
+      detached), WASMOS_ERR_THREAD_NOT_OWNER (another process's thread) or
+      WASMOS_ERR_THREAD_BUSY (another thread is joining it).
+    params:
+      - { name: tid, kind: handle }
+
+  - name: notify_ready
+    number: 13
+    returns: status
+    dispatch: manual
+    caller: false
+    doc: |
+      Announces that the calling process finished its initialization, which
+      unblocks a parent waiting in PROC_IPC_SPAWN_SYNC. With no parent waiting
+      the flag is stored and read by the process manager's next poll. Returns
+      0, also when the caller has no process to mark.
+    params: []
+
+  - name: mutex_try_lock
+    number: 14
+    returns: status
+    dispatch: manual
+    doc: |
+      Kernel-arbitrated recursive lock on the wasmos_mutex_t at `mutex_addr`,
+      which is 4-byte aligned and in the caller's own address space. Returns 0
+      when the calling thread now holds the mutex, 1 (USER_MUTEX_BUSY) when
+      another thread owns it (never blocks), -1 for a bad address or a depth
+      overflow, or WASMOS_ERR_KERNEL_NO_CALLER.
+
+      TODO(#740): the user-mutex layer answers a bare -1 for distinct refusals.
+    params:
+      - { name: mutex_addr, kind: ptr, c_type: uint64_t }
+
+  - name: mutex_unlock
+    number: 15
+    returns: status
+    dispatch: manual
+    doc: |
+      Releases one level of the wasmos_mutex_t at `mutex_addr`. Returns 0, -1
+      for a bad address or when the calling thread is not the owner, or
+      WASMOS_ERR_KERNEL_NO_CALLER.
+
+      TODO(#740): the user-mutex layer answers a bare -1 for distinct refusals.
+    params:
+      - { name: mutex_addr, kind: ptr, c_type: uint64_t }
+
+  - name: warp_return
+    number: 16
+    returns: noreturn
+    dispatch: manual
+    wrapper: none
+    caller: false
+    runtime: warp
+    doc: |
+      The ring-3 WARP return trampoline: completes the calling thread's ring-3
+      WARP call and does not return. With none in flight it returns
+      WASMOS_ERR_KERNEL_NO_RING3_CALL. Outside a WARP kernel the number answers
+      WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL.
+    params:
+      - { name: wrapper_result, kind: scalar, type: u64 }
+
+  - name: warp_memory_helper
+    number: 17
+    returns: value
+    dispatch: manual
+    wrapper: none
+    caller: false
+    runtime: warp
+    doc: |
+      The ring-3 WARP memory helper trampoline: grows the calling guest's
+      linear memory to at least `min_linmem_len` bytes and returns the user
+      address of the allocation start, or 0 on refusal. Served only for a thread
+      with a ring-3 WARP call in flight; any other caller, and any caller
+      outside a WARP kernel, gets WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL.
+    params:
+      - { name: min_linmem_len, kind: scalar, type: u64 }
+      - { name: basedata_len, kind: scalar }
+      - { name: original_linmem_user_va, kind: scalar, type: u64 }
+
+  - name: exit_reason
+    number: 18
+    returns: status
+    dispatch: manual
+    doc: |
+      Ends the calling process with `status` and `reason`,
+      PROC_EXIT_REASON_EXITED or PROC_EXIT_REASON_DEVICE_GONE
+      (docs/architecture/43-device-lifecycle.md), and does not return then.
+      Returns WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other reason without
+      exiting, WASMOS_INVAL for an argument slot of the wrong width, or
+      WASMOS_ERR_KERNEL_NO_CALLER.
+    params:
+      - { name: status, kind: scalar, type: i32 }
+      - { name: reason, kind: scalar }

@@ -581,6 +581,18 @@ The counters below are per-CPU fields of `cpu_local_t`.
 hardware interrupts.  `wasm3_runtime_enter` / `wasm3_runtime_leave` hold it across
 each call into the wasm3 interpreter.
 
+A level is owned by the thread that raised it, and a CPU enters its scheduler
+context at depth 0.  A thread that switches away voluntarily while holding a
+level (`process_yield`: a wasm3 guest blocking or yielding inside a host call
+holds the interpreter's) takes the level with it: `process_yield` records the
+count, zeroes the CPU's, and writes the recorded count to the CPU that resumes
+the thread, so the matching `preempt_enable()` is correct after a migration.  A
+thread that ends its run for good inside a level drops it.  The other two ways
+off a CPU hold none: a preemption is refused at any depth above 0, and
+`process_trampoline_hand_back` unwinds what an entry function left raised.  A
+level left on the CPU would be inherited by every context the dispatcher resumes
+there.
+
 **`irq_disable_depth` + `irq_saved_flags`** — managed by spinlocks
 (`sync/spinlock.h`).  `ksync_spinlock_lock` saves RFLAGS, issues `cli`, increments the
 depth counter, calls `preempt_disable()`.  `ksync_spinlock_unlock` reverses on the

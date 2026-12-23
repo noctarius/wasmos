@@ -2285,7 +2285,18 @@ void process_set_exit_status(process_t* process, int32_t exit_status) {
  * passing YIELDED after blocking would unlink the thread from its wait list.
  *
  * With no current process (the scheduler's own context) it returns immediately,
- * which for a caller expecting to park means it spins instead. */
+ * which for a caller expecting to park means it spins instead.
+ *
+ * Preemption depth: a level the caller holds stays with the THREAD, not with
+ * the CPU. The CPU goes to the scheduler at depth 0 and the level is back on
+ * whichever CPU resumes the thread, where the caller's matching
+ * preempt_enable() lands. A wasm3 guest blocking in a host call is the
+ * standing case: it is inside wasm3_runtime_enter's level. The dispatcher
+ * resumes saved contexts without passing process_trampoline, so a level left
+ * on the CPU would be inherited by every thread resumed there ("Preemption
+ * Disable and Spinlocks", 07-scheduling-and-preemption.md). A run that ends
+ * here for good (EXITED, THREAD_EXITED) never resumes, and its level ends with
+ * it. */
 void process_yield(process_run_result_t result) {
     if (!cpu_local()->current_process) {
         return;
@@ -2303,7 +2314,16 @@ void process_yield(process_run_result_t result) {
     if (thread) {
         thread->wasm3_heap_bound_pid = cpu_local()->wasm3_heap_bound_pid;
     }
+    /* Kept on this thread's stack across the switch. Dropping the CPU's count
+     * here opens no preemption window: this is ring-0 code, and
+     * process_preempt_from_irq declines a kernel-origin frame. */
+    uint32_t held_depth = cpu_local()->preempt_disable_count;
+    cpu_local()->preempt_disable_count = 0;
     context_switch_high(ctx, &cpu_local()->sched_ctx);
+    /* Possibly a different CPU from the one above: cpu_local() is re-read. The
+     * dispatcher switches in at depth 0, so the thread's level is the whole
+     * count. */
+    cpu_local()->preempt_disable_count = held_depth;
 }
 
 /* Marks a process as one that must announce itself (PROC_IPC_NOTIFY_READY /
@@ -3613,7 +3633,9 @@ int process_preempt_from_irq(irq_frame_t* frame) {
 }
 
 /* Per-CPU nesting counter for "do not preempt me".  Nestable, so every disable
- * must be matched by exactly one enable.
+ * must be matched by exactly one enable.  A level held across process_yield
+ * moves with the thread: the CPU it leaves drops to 0 and the CPU that resumes
+ * it takes the level back, so the matching enable is correct on either.
  *
  * Interrupts are NOT masked: this only suppresses the scheduler's decision to
  * switch away at the IRQ return path, so device IRQs keep being serviced while

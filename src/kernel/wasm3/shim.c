@@ -196,7 +196,10 @@ void wasm3_heap_restore_pid(uint32_t previous_pid) {
 uint32_t wasm3_runtime_enter(uint32_t pid) {
     /* Bind this CPU's wasm3 heap to pid for the duration of the m3_* call.
      * Preemption is disabled to keep the CPU-local heap binding coherent for
-     * the duration of the m3_* call. */
+     * the duration of the m3_* call. A guest that blocks or yields inside a
+     * host call leaves the CPU through process_yield, which carries both the
+     * binding and this level with the thread; the CPU it leaves is at depth
+     * 0. */
     preempt_disable();
     return wasm3_heap_bind_pid(pid);
 }

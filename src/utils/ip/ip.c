@@ -21,7 +21,9 @@
  *
  * `<name>` is ethN/enN; its trailing digits are the interface index. Talks to the
  * `net.stack` service via NET_IPC_IFADDR_ADD/DEL/LIST, NET_IPC_IF_SET_STATE,
- * NET_IPC_DHCP_SET, and NET_IPC_DNS_SET/LIST.
+ * NET_IPC_DHCP_SET, and NET_IPC_DNS_SET/LIST. The name is awaited and each
+ * request sent as an IPC future on one libsys event loop, which ip runs until
+ * the future settles; nothing waits in a receive on one reply.
  *
  * Every subcommand prints one `[ip] ...` line and returns 0 on success, 1 on
  * any failure (bad arguments, no net.stack, or a non-RESP reply).
@@ -30,7 +32,9 @@
 
 #include "stdio.h"
 #include "wasmos/api.h"
+#include "wasmos/coroutine_wasm.h"
 #include "wasmos/ipc.h"
+#include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 
@@ -176,27 +180,82 @@ static uint32_t name_to_index(const char* name) {
     return idx;
 }
 
-/* Block on `ep` until the reply carrying `request_id` arrives, discarding up to
- * 16 messages that carry a different id. Returns 0 with *message filled, or -1
- * if the endpoint errors or 16 mismatched messages arrive first.
- * TODO(#673): a synchronous request/reply -- ip blocks until the reply arrives
- * and serves nothing meanwhile; a future or an event loop replaces it. */
-static int recv_reply(int32_t ep, int32_t request_id, wasmos_ipc_message_t* message) {
-    for (int rounds = 0; rounds < 16; ++rounds) {
-        int got = 0;
-        for (int spin = 0; spin < 300000; ++spin) {
-            if (wasmos_ipc_recv_message(ep, message) == 1) {
-                got = 1;
-                break;
-            }
-            (void)wasmos_sched_yield();
-        }
-        if (!got)
-            return -1;
-        if (message->request_id == request_id)
-            return 0;
+/* How long net.stack has to register its name. */
+#define IP_NAME_TIMEOUT_MS 5000
+/* How often an idle poll returns while the name is awaited, so the await's
+ * deadline is checked even when no message arrives. */
+#define IP_POLL_MS 100
+
+/* Every reply reaches ip on one endpoint, routed by one event loop: a reply
+ * settles the IPC future of its request, and the kernel's HANGUP for net.stack
+ * reaches its handler. */
+static wasmos_sys_event_loop_t g_loop;
+static wasmos_sys_svc_watch_set_t g_watches;
+static int32_t g_reply_ep = -1;
+static int32_t g_stack_ep = -1;
+/* The request whose reply is outstanding, NULL between requests. */
+static wasmos_sys_wasm_ipc_future_t* g_in_flight;
+
+/* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, registered with
+ * wasmos_ipc_peer_await) rejects the outstanding request with
+ * WASMOS_PEER_GONE. */
+static void ip_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if ((int32_t)msg->arg0 == g_stack_ep && g_in_flight) {
+        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
     }
-    return -1;
+}
+
+/* Reply-status callback of every request: a NET_IPC_RESP resolves (its arg0 is
+ * the request's result, checked by the caller where the request defines one);
+ * a NET_IPC_ERROR rejects with the code it carries; anything else with
+ * WASMOS_ERR_NET_UNEXPECTED_REPLY. */
+static int32_t ip_reply_status(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    if (reply->type == NET_IPC_RESP) {
+        return 0;
+    }
+    if (reply->type == NET_IPC_ERROR && (int32_t)reply->arg0 < 0) {
+        return (int32_t)reply->arg0;
+    }
+    return WASMOS_ERR_NET_UNEXPECTED_REPLY;
+}
+
+/* Run the loop until `future` settles: each poll parks on the loop's select
+ * set until a message arrives. Returns 0 with the resolved value in
+ * *out_value (optional), or the code the future was rejected with. */
+static int32_t ip_await(wasmos_future_t* future, uintptr_t* out_value) {
+    int32_t status = WASMOS_ERR_LIBSYS_BAD_ARGS;
+    uintptr_t value = 0;
+    if (!future) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    while (!wasmos_future_poll(future, &status, &value)) {
+        (void)wasmos_sys_event_loop_poll(&g_loop, 1);
+        wasmos_sys_svc_watch_set_expire(&g_watches);
+    }
+    if (out_value) {
+        *out_value = value;
+    }
+    return status;
+}
+
+/* Send one request to net.stack as an IPC future and await its reply into
+ * *out. Returns 0 or the code the future was rejected with. */
+static int32_t ip_request(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
+                          wasmos_ipc_message_t* out) {
+    static wasmos_sys_wasm_ipc_future_t request;
+    wasmos_sys_wasm_ipc_future_init(&request, ip_reply_status, 0);
+    g_in_flight = &request;
+    int32_t status =
+        ip_await(wasmos_sys_wasm_ipc_future_send(
+                     &g_loop, &request, g_stack_ep, g_reply_ep, type, arg0, arg1, arg2, arg3, 0),
+                 0);
+    g_in_flight = 0;
+    if (status == 0) {
+        *out = *wasmos_sys_wasm_ipc_future_reply(&request);
+    }
+    return status;
 }
 
 static void usage(void) {
@@ -205,12 +264,9 @@ static void usage(void) {
          "[<ip2>] | ip dns del <ip>");
 }
 
-static int cmd_dhcp(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char* dev,
-                    uint32_t on) {
+static int cmd_dhcp(const char* dev, uint32_t on) {
     wasmos_ipc_message_t message;
-    if (wasmos_ipc_send(
-            stack_ep, reply_ep, NET_IPC_DHCP_SET, *rid, name_to_index(dev), on, 0u, 0) != 0 ||
-        recv_reply(reply_ep, (*rid)++, &message) != 0 || message.type != NET_IPC_RESP) {
+    if (ip_request(NET_IPC_DHCP_SET, name_to_index(dev), on, 0u, 0, &message) != 0) {
         puts(on ? "[ip] dhcp on failed" : "[ip] dhcp off failed");
         return 1;
     }
@@ -218,11 +274,9 @@ static int cmd_dhcp(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char
     return 0;
 }
 
-static int dns_query(int32_t stack_ep, int32_t reply_ep, int32_t* rid, uint32_t servers[2],
-                     uint32_t* out_count) {
+static int dns_query(uint32_t servers[2], uint32_t* out_count) {
     wasmos_ipc_message_t message;
-    if (wasmos_ipc_send(stack_ep, reply_ep, NET_IPC_DNS_LIST, *rid, 0, 0, 0, 0) != 0 ||
-        recv_reply(reply_ep, (*rid)++, &message) != 0 || message.type != NET_IPC_RESP) {
+    if (ip_request(NET_IPC_DNS_LIST, 0, 0, 0, 0, &message) != 0) {
         return 1;
     }
     *out_count = message.arg1 > 2u ? 2u : message.arg1;
@@ -231,19 +285,15 @@ static int dns_query(int32_t stack_ep, int32_t reply_ep, int32_t* rid, uint32_t 
     return 0;
 }
 
-static int dns_apply(int32_t stack_ep, int32_t reply_ep, int32_t* rid, uint32_t count, uint32_t s0,
-                     uint32_t s1) {
+static int dns_apply(uint32_t count, uint32_t s0, uint32_t s1) {
     wasmos_ipc_message_t message;
-    return (wasmos_ipc_send(stack_ep, reply_ep, NET_IPC_DNS_SET, *rid, count, s0, s1, 0) != 0 ||
-            recv_reply(reply_ep, (*rid)++, &message) != 0 || message.type != NET_IPC_RESP)
-               ? 1
-               : 0;
+    return (ip_request(NET_IPC_DNS_SET, count, s0, s1, 0, &message) != 0) ? 1 : 0;
 }
 
-static int cmd_dns_show(int32_t stack_ep, int32_t reply_ep, int32_t* rid) {
+static int cmd_dns_show(void) {
     uint32_t servers[2];
     uint32_t count = 0u;
-    if (dns_query(stack_ep, reply_ep, rid, servers, &count) != 0) {
+    if (dns_query(servers, &count) != 0) {
         puts("[ip] dns show failed");
         return 1;
     }
@@ -263,8 +313,7 @@ static int cmd_dns_show(int32_t stack_ep, int32_t reply_ep, int32_t* rid) {
     return 0;
 }
 
-static int cmd_dns_set(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char* ip1,
-                       const char* ip2) {
+static int cmd_dns_set(const char* ip1, const char* ip2) {
     uint32_t s0 = 0u;
     uint32_t s1 = 0u;
     uint32_t count = 0u;
@@ -281,7 +330,7 @@ static int cmd_dns_set(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const c
         }
         count = 2u;
     }
-    if (dns_apply(stack_ep, reply_ep, rid, count, s0, s1) != 0) {
+    if (dns_apply(count, s0, s1) != 0) {
         puts("[ip] dns set failed");
         return 1;
     }
@@ -289,7 +338,7 @@ static int cmd_dns_set(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const c
     return 0;
 }
 
-static int cmd_dns_del(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char* ip) {
+static int cmd_dns_del(const char* ip) {
     uint32_t target = 0u;
     uint32_t servers[2];
     uint32_t count = 0u;
@@ -300,7 +349,7 @@ static int cmd_dns_del(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const c
         puts("[ip] bad dns address");
         return 1;
     }
-    if (dns_query(stack_ep, reply_ep, rid, servers, &count) != 0) {
+    if (dns_query(servers, &count) != 0) {
         puts("[ip] dns del failed");
         return 1;
     }
@@ -308,7 +357,7 @@ static int cmd_dns_del(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const c
         if (servers[i] != target)
             keep[kept++] = servers[i];
     }
-    if (dns_apply(stack_ep, reply_ep, rid, kept, keep[0], keep[1]) != 0) {
+    if (dns_apply(kept, keep[0], keep[1]) != 0) {
         puts("[ip] dns del failed");
         return 1;
     }
@@ -316,12 +365,9 @@ static int cmd_dns_del(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const c
     return 0;
 }
 
-static int cmd_dev_state(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char* dev,
-                         uint32_t up) {
+static int cmd_dev_state(const char* dev, uint32_t up) {
     wasmos_ipc_message_t message;
-    if (wasmos_ipc_send(
-            stack_ep, reply_ep, NET_IPC_IF_SET_STATE, *rid, name_to_index(dev), up, 0u, 0) != 0 ||
-        recv_reply(reply_ep, (*rid)++, &message) != 0 || message.type != NET_IPC_RESP) {
+    if (ip_request(NET_IPC_IF_SET_STATE, name_to_index(dev), up, 0u, 0, &message) != 0) {
         puts(up ? "[ip] dev up failed" : "[ip] dev down failed");
         return 1;
     }
@@ -329,7 +375,7 @@ static int cmd_dev_state(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const
     return 0;
 }
 
-static int cmd_show(int32_t stack_ep, int32_t reply_ep, int32_t* rid) {
+static int cmd_show(void) {
     uint8_t records[IP_MAX_IFACES * IP_IFADDR_RECORD_BYTES];
     wasmos_ipc_message_t message;
     int32_t bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(records));
@@ -338,20 +384,12 @@ static int cmd_show(int32_t stack_ep, int32_t reply_ep, int32_t* rid) {
     if (bid < 0)
         return 1;
     grant = wasmos_xfer_buffer_borrow(
-        stack_ep, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+        g_stack_ep, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
     if (grant < 0) {
         (void)wasmos_xfer_buffer_release(bid);
         return 1;
     }
-    if (wasmos_ipc_send(stack_ep,
-                        reply_ep,
-                        NET_IPC_IFADDR_LIST,
-                        *rid,
-                        bid,
-                        grant,
-                        (int32_t)sizeof(records),
-                        0) != 0 ||
-        recv_reply(reply_ep, (*rid)++, &message) != 0 || message.type != NET_IPC_RESP ||
+    if (ip_request(NET_IPC_IFADDR_LIST, bid, grant, (int32_t)sizeof(records), 0, &message) != 0 ||
         (int32_t)message.arg0 < 0) {
         puts("[ip] list failed");
         (void)wasmos_xfer_buffer_release(bid);
@@ -396,8 +434,7 @@ static int cmd_show(int32_t stack_ep, int32_t reply_ep, int32_t* rid) {
     return 0;
 }
 
-static int cmd_add(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char* cidr,
-                   const char* dev) {
+static int cmd_add(const char* cidr, const char* dev) {
     uint8_t record[24] = {0};
     char ipbuf[24];
     uint32_t addr_no;
@@ -436,15 +473,12 @@ static int cmd_add(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char*
         (void)wasmos_xfer_buffer_release(bid);
         return 1;
     }
-    grant = wasmos_xfer_buffer_borrow(stack_ep, bid, WASMOS_BUFFER_GRANT_READ);
+    grant = wasmos_xfer_buffer_borrow(g_stack_ep, bid, WASMOS_BUFFER_GRANT_READ);
     if (grant < 0) {
         (void)wasmos_xfer_buffer_release(bid);
         return 1;
     }
-    if (wasmos_ipc_send(
-            stack_ep, reply_ep, NET_IPC_IFADDR_ADD, *rid, bid, grant, (int32_t)sizeof(record), 0) !=
-            0 ||
-        recv_reply(reply_ep, (*rid)++, &message) != 0 || message.type != NET_IPC_RESP) {
+    if (ip_request(NET_IPC_IFADDR_ADD, bid, grant, (int32_t)sizeof(record), 0, &message) != 0) {
         puts("[ip] addr add failed");
         (void)wasmos_xfer_buffer_release(bid);
         return 1;
@@ -454,11 +488,9 @@ static int cmd_add(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char*
     return 0;
 }
 
-static int cmd_del(int32_t stack_ep, int32_t reply_ep, int32_t* rid, const char* dev) {
+static int cmd_del(const char* dev) {
     wasmos_ipc_message_t message;
-    if (wasmos_ipc_send(
-            stack_ep, reply_ep, NET_IPC_IFADDR_DEL, *rid, name_to_index(dev), 0u, 0u, 0) != 0 ||
-        recv_reply(reply_ep, (*rid)++, &message) != 0 || message.type != NET_IPC_RESP) {
+    if (ip_request(NET_IPC_IFADDR_DEL, name_to_index(dev), 0u, 0u, 0, &message) != 0) {
         puts("[ip] addr del failed");
         return 1;
     }
@@ -474,8 +506,6 @@ int main(int argc, char** argv) {
     int n;
     int32_t proc_ep = wasmos_startup_arg(0);
     int32_t reply_ep = wasmos_ipc_create_endpoint();
-    int32_t rid = 1;
-    int32_t stack_ep = -1;
 
     args[0] = '\0';
     (void)wasmos_startup_args(args, sizeof(args));
@@ -489,48 +519,62 @@ int main(int argc, char** argv) {
         usage();
         return 1;
     }
-    for (int spin = 0; spin < 4096 && stack_ep < 0; ++spin) {
-        stack_ep = wasmos_svc_lookup(proc_ep, reply_ep, "net.stack", rid++);
-        if (stack_ep < 0)
-            (void)wasmos_sched_yield();
+    g_reply_ep = reply_ep;
+    wasmos_sys_event_loop_init(&g_loop, reply_ep, 1);
+    g_loop.poll_timeout_ms = IP_POLL_MS;
+    if (wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, ip_on_hangup, 0) != 0 ||
+        wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_ep) != 0) {
+        puts("[ip] setup failed");
+        return 1;
     }
-    if (stack_ep < 0) {
+    static wasmos_sys_svc_await_t await_stack;
+    uintptr_t endpoint = 0;
+    if (ip_await(
+            wasmos_sys_svc_await_start(&g_watches, &await_stack, "net.stack", IP_NAME_TIMEOUT_MS),
+            &endpoint) != 0) {
+        puts("[ip] no net.stack");
+        return 1;
+    }
+    g_stack_ep = (int32_t)endpoint;
+    /* Nothing is left to time out: from here a poll parks until a message. */
+    g_loop.poll_timeout_ms = 0;
+    if (wasmos_ipc_peer_await(reply_ep, g_stack_ep) == WASMOS_NOENT) {
         puts("[ip] no net.stack");
         return 1;
     }
 
     if (str_eq(tok[0], "dev")) {
         if (n >= 3 && str_eq(tok[2], "up"))
-            return cmd_dev_state(stack_ep, reply_ep, &rid, tok[1], 1u);
+            return cmd_dev_state(tok[1], 1u);
         if (n >= 3 && str_eq(tok[2], "down"))
-            return cmd_dev_state(stack_ep, reply_ep, &rid, tok[1], 0u);
+            return cmd_dev_state(tok[1], 0u);
         usage();
         return 1;
     }
     if (str_eq(tok[0], "dhcp")) {
         if (n >= 3 && str_eq(tok[2], "on"))
-            return cmd_dhcp(stack_ep, reply_ep, &rid, tok[1], 1u);
+            return cmd_dhcp(tok[1], 1u);
         if (n >= 3 && str_eq(tok[2], "off"))
-            return cmd_dhcp(stack_ep, reply_ep, &rid, tok[1], 0u);
+            return cmd_dhcp(tok[1], 0u);
         usage();
         return 1;
     }
     if (str_eq(tok[0], "dns")) {
         if (n == 1 || str_eq(tok[1], "show") || str_eq(tok[1], "list"))
-            return cmd_dns_show(stack_ep, reply_ep, &rid);
+            return cmd_dns_show();
         if (n >= 3 && str_eq(tok[1], "set"))
-            return cmd_dns_set(stack_ep, reply_ep, &rid, tok[2], n >= 4 ? tok[3] : 0);
+            return cmd_dns_set(tok[2], n >= 4 ? tok[3] : 0);
         if (n >= 3 && str_eq(tok[1], "del"))
-            return cmd_dns_del(stack_ep, reply_ep, &rid, tok[2]);
+            return cmd_dns_del(tok[2]);
         usage();
         return 1;
     }
     if (n >= 5 && str_eq(tok[1], "add") && str_eq(tok[3], "dev"))
-        return cmd_add(stack_ep, reply_ep, &rid, tok[2], tok[4]);
+        return cmd_add(tok[2], tok[4]);
     if (n >= 4 && str_eq(tok[1], "del") && str_eq(tok[2], "dev"))
-        return cmd_del(stack_ep, reply_ep, &rid, tok[3]);
+        return cmd_del(tok[3]);
     if (n == 1 || str_eq(tok[1], "show") || str_eq(tok[1], "list"))
-        return cmd_show(stack_ep, reply_ep, &rid);
+        return cmd_show();
     usage();
     return 1;
 }

@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import socket
 import threading
@@ -11,6 +12,13 @@ from scripts.qemu_test_framework import (
     requires_package,
 )
 
+# One `lsipc` endpoint line: id, owner pid, owner name, kind, queued, blocked
+# receivers, select watch, refused sends, peer count.
+LSIPC_LINE = re.compile(
+    rb"^(\d+)\s+(\d+)\s+(\S+)\s+(msg|note)\s+(\d+)\s+(\d+)\s+(yes|no)\s+(\d+)\s+(\d+)\s*$",
+    re.M,
+)
+
 
 @requires_package("system/drivers/virtio_net.wap")
 class NetStackUdpEchoE2ETest(unittest.TestCase):
@@ -19,6 +27,10 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
     session: QemuSession | None = None
     echo_socket: socket.socket | None = None
     echo_thread: threading.Thread | None = None
+    # Set by the echo thread once the guest's datagram has arrived; the thread
+    # holds the echo back until `echo_release` is set.
+    datagram_seen = threading.Event()
+    echo_release = threading.Event()
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -31,6 +43,8 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
             assert cls.echo_socket is not None
             try:
                 data, peer = cls.echo_socket.recvfrom(2048)
+                cls.datagram_seen.set()
+                cls.echo_release.wait(timeout=60)
                 cls.echo_socket.sendto(data, peer)
             except OSError:
                 pass
@@ -53,15 +67,51 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
             cls.session.close()
         if cls.echo_socket:
             cls.echo_socket.close()
+        cls.echo_release.set()
         if cls.echo_thread:
             cls.echo_thread.join(timeout=1)
 
+    def _assert_client_parked_on_its_loop(self) -> None:
+        assert self.session is not None
+        start = self.session.send_command("lsipc", timeout_s=30)
+        self.assertTrue(
+            self.session.expect_from(start, b"endpoint(s)", timeout_s=30),
+            f"lsipc did not finish.\n--- tail ---\n{self.session.tail()}\n",
+        )
+        listing = bytes(self.session.buf[start:])
+        client = [
+            line for line in LSIPC_LINE.findall(listing) if line[2] == b"net-udp-echo"
+        ]
+        self.assertTrue(
+            client, f"no endpoint of the client is listed.\n{listing[-3000:]!r}"
+        )
+        blocked = [line for line in client if int(line[5]) != 0]
+        self.assertEqual(
+            blocked,
+            [],
+            "the client awaits the echo's NET_IPC_RX_NOTIFY on its event loop, "
+            "parked on the loop's select set; a thread blocked in a receive on "
+            f"its endpoint serves nothing else.\n{listing[-3000:]!r}",
+        )
+
     def test_udp_echo_via_socket_rings(self) -> None:
+        """Regression: #673
+
+        While the echo is held back on the host, the client's endpoints have
+        no blocked receiver: it waits for the RX doorbell on its event loop.
+        Once released, the echo arrives through the RX ring.
+        """
         assert self.session is not None
         self.assertTrue(
             self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
         )
         self.session.send("spawn /boot/examples/net_udp_echo")
+        self.assertTrue(
+            self.datagram_seen.wait(timeout=60),
+            f"the guest's datagram did not reach the host.\n{self.session.tail()}",
+        )
+        self._assert_client_parked_on_its_loop()
+        self.echo_release.set()
         self.assertTrue(
             self.session.expect(b"[net-udp-echo] echo ok", timeout_s=60),
             "UDP echo did not traverse the socket TX/RX rings through SLIRP",

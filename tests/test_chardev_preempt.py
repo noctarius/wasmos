@@ -49,6 +49,13 @@ class ChardevPreemptTest(unittest.TestCase):
             ],
         )
 
+    def test_exec_chardev_client(self):
+        """The tutorial client prints nothing: its exit status is its whole
+        result, 0 when both exchanges were answered as the protocol says."""
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("chardevc", [])
+        self._cmd_expect("echo chardevc status=${?}.", [b"chardevc status=0."])
+
 
 if __name__ == "__main__":
     unittest.main()

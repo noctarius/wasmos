@@ -109,8 +109,9 @@ It is a normal WASM driver packed as a WASMOS-APP, loaded from initfs and
 started at boot by device-manager (via a `SUBSYSTEM=="boot"` rule), exactly
 like every other driver. Its `initialize` export creates a service endpoint,
 self-registers under the service name `"chardev"` with the process manager,
-and then serves request/reply IPC. Clients resolve it at runtime with
-`wasmos_svc_lookup(..., "chardev", ...)`.
+and then serves request/reply IPC. Its clients (`examples/c/chardev_client`,
+`examples/c/chardev_preempt`) await the name with `wasmos_sys_svc_await_start`
+and send each request as an IPC future on a libsys event loop.
 
 #### State
 

@@ -1062,7 +1062,10 @@ Responsibilities:
 - handle the packed `WASMOS_ERR_NET_*` codes
 
 `src/libc/include/wasmos/net.h` is the C client library over this contract; the
-`ip` and `curl` utilities use it.
+`curl` and `host` utilities use it. The `ip` utility and the
+`examples/c/net_udp_echo` and `examples/c/net_tcp_server` probes speak the
+protocol directly: each request is an IPC future on a libsys event loop, and
+the RX doorbell a loop handler.
 
 ---
 

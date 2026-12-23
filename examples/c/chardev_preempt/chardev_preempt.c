@@ -1,21 +1,96 @@
 /* chardev_preempt - chardev_client run under scheduler pressure.
  *
  * Same write-then-read exchange with the wasm chardev driver as
- * chardev_client, with a different byte value and request ids, and it prints an
- * "ok" line on success so a boot test can match on output rather than only on
- * the exit status. It exists as a second, concurrently spawned chardev consumer:
- * with both in flight the driver has to keep each client's request id and reply
- * separate across preemption.
+ * chardev_client, with a different byte value and an event loop that draws its
+ * request ids from a different base, and it prints an "ok" line on success so
+ * a boot test can match on output rather than only on the exit status. It
+ * exists as a second, concurrently spawned chardev consumer: with both in
+ * flight the driver has to keep each client's request id and reply separate
+ * across preemption.
  *
- * Returns 0 on success and -1 at the first failed step.
+ * As in chardev_client, the driver's name is awaited and each request sent as
+ * an IPC future on the loop, which main() runs until that future settles; a
+ * HANGUP of the driver rejects an outstanding request with WASMOS_PEER_GONE.
  *
- * Precondition: the "chardev" driver must be running. */
+ * Returns 0 on success, otherwise the packed code of the first failed step (as
+ * chardev_client documents them).
+ *
+ * Precondition: the "chardev" driver must be running or about to register. */
 #include <stdint.h>
 #include "stdio.h"
 #include "wasmos/api.h"
+#include "wasmos/coroutine_wasm.h"
 #include "wasmos/ipc.h"
+#include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
+
+#define PREEMPT_NAME_TIMEOUT_MS 10000
+/* How often an idle poll returns, so the name await's deadline is checked. */
+#define PREEMPT_POLL_MS 100
+#define PREEMPT_REQUEST_ID_BASE 101
+
+typedef struct {
+    int32_t type;
+    int32_t value;
+} preempt_expect_t;
+
+static wasmos_sys_event_loop_t g_loop;
+static wasmos_sys_svc_watch_set_t g_watches;
+static int32_t g_chardev_endpoint = -1;
+/* The request whose reply is outstanding; NULL between requests. */
+static wasmos_sys_wasm_ipc_future_t* g_in_flight;
+
+static void preempt_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if ((int32_t)msg->arg0 == g_chardev_endpoint && g_in_flight) {
+        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
+    }
+}
+
+/* The driver's negative status is passed on; any other reply but the expected
+ * type with status 0 and the written byte is WASMOS_ERR_CHARDEV_BAD_REPLY. */
+static int32_t preempt_reply_status(void* user, const wasmos_ipc_message_t* reply) {
+    const preempt_expect_t* expect = (const preempt_expect_t*)user;
+    if ((int32_t)reply->arg0 < 0) {
+        return (int32_t)reply->arg0;
+    }
+    if ((int32_t)reply->type != expect->type || reply->arg0 != 0 ||
+        (reply->arg1 & 0xFFu) != ((uint32_t)expect->value & 0xFFu)) {
+        return WASMOS_ERR_CHARDEV_BAD_REPLY;
+    }
+    return 0;
+}
+
+/* Run the loop until `future` settles; 0 with its value, or its rejection. */
+static int32_t preempt_await(wasmos_future_t* future, uintptr_t* out_value) {
+    int32_t status = WASMOS_ERR_LIBSYS_BAD_ARGS;
+    uintptr_t value = 0;
+    if (!future) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    while (!wasmos_future_poll(future, &status, &value)) {
+        (void)wasmos_sys_event_loop_poll(&g_loop, 1);
+        wasmos_sys_svc_watch_set_expire(&g_watches);
+    }
+    if (out_value) {
+        *out_value = value;
+    }
+    return status;
+}
+
+static int32_t preempt_request(int32_t reply_endpoint, int32_t type, int32_t arg0,
+                               const preempt_expect_t* expect) {
+    static wasmos_sys_wasm_ipc_future_t request;
+    wasmos_sys_wasm_ipc_future_init(&request, preempt_reply_status, (void*)expect);
+    g_in_flight = &request;
+    int32_t status = preempt_await(
+        wasmos_sys_wasm_ipc_future_send(
+            &g_loop, &request, g_chardev_endpoint, reply_endpoint, type, arg0, 0, 0, 0, 0),
+        0);
+    g_in_flight = 0;
+    return status;
+}
 
 int main(int argc, char** argv) {
     int32_t proc_endpoint = wasmos_startup_arg(0);
@@ -24,62 +99,45 @@ int main(int argc, char** argv) {
 
     int32_t reply_endpoint = wasmos_ipc_create_endpoint();
     if (reply_endpoint < 0) {
-        return -1;
+        return reply_endpoint;
     }
     if (proc_endpoint <= 0) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    wasmos_sys_event_loop_init(&g_loop, reply_endpoint, PREEMPT_REQUEST_ID_BASE);
+    g_loop.poll_timeout_ms = PREEMPT_POLL_MS;
+    int32_t status = wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, preempt_on_hangup, 0);
+    if (status == 0) {
+        status = wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_endpoint);
+    }
+    if (status != 0) {
+        return status;
     }
 
-    int32_t chardev_endpoint = -1;
-    for (int32_t spins = 0; spins < 2048; ++spins) {
-        chardev_endpoint = wasmos_svc_lookup(proc_endpoint, reply_endpoint, "chardev", 100 + spins);
-        if (chardev_endpoint >= 0) {
-            break;
-        }
-        (void)wasmos_sched_yield();
+    static wasmos_sys_svc_await_t await_chardev;
+    uintptr_t endpoint = 0;
+    status = preempt_await(
+        wasmos_sys_svc_await_start(&g_watches, &await_chardev, "chardev", PREEMPT_NAME_TIMEOUT_MS),
+        &endpoint);
+    if (status != 0) {
+        return status;
     }
-    if (chardev_endpoint < 0) {
-        return -1;
+    g_chardev_endpoint = (int32_t)endpoint;
+    g_loop.poll_timeout_ms = 0;
+    if (wasmos_ipc_peer_await(reply_endpoint, g_chardev_endpoint) == WASMOS_NOENT) {
+        return WASMOS_PEER_GONE;
     }
 
-    const int32_t write_req = 101;
-    const int32_t read_req = 102;
     const int32_t write_value = 0x5A;
-
-    /* TODO(#673): a synchronous request/reply per exchange below; awaiting the
-     * reply through a future or an event loop replaces it. */
-    if (wasmos_ipc_send(chardev_endpoint,
-                        reply_endpoint,
-                        WASM_CHARDEV_IPC_WRITE_REQ,
-                        write_req,
-                        write_value,
-                        0,
-                        0,
-                        0) != 0) {
-        return -1;
+    const preempt_expect_t write_reply = {WASM_CHARDEV_IPC_WRITE_RESP, write_value};
+    status = preempt_request(reply_endpoint, WASM_CHARDEV_IPC_WRITE_REQ, write_value, &write_reply);
+    if (status != 0) {
+        return status;
     }
-
-    wasmos_ipc_message_t resp;
-    if (wasmos_ipc_recv_message(reply_endpoint, &resp) < 0) {
-        return -1;
-    }
-    if (resp.type != WASM_CHARDEV_IPC_WRITE_RESP || resp.request_id != write_req ||
-        resp.arg0 != 0 || (resp.arg1 & 0xFF) != (write_value & 0xFF)) {
-        return -1;
-    }
-
-    if (wasmos_ipc_send(
-            chardev_endpoint, reply_endpoint, WASM_CHARDEV_IPC_READ_REQ, read_req, 0, 0, 0, 0) !=
-        0) {
-        return -1;
-    }
-
-    if (wasmos_ipc_recv_message(reply_endpoint, &resp) < 0) {
-        return -1;
-    }
-    if (resp.type != WASM_CHARDEV_IPC_READ_RESP || resp.request_id != read_req || resp.arg0 != 0 ||
-        (resp.arg1 & 0xFF) != (write_value & 0xFF)) {
-        return -1;
+    const preempt_expect_t read_reply = {WASM_CHARDEV_IPC_READ_RESP, write_value};
+    status = preempt_request(reply_endpoint, WASM_CHARDEV_IPC_READ_REQ, 0, &read_reply);
+    if (status != 0) {
+        return status;
     }
 
     static const char ok[] = "chardev-preempt: ok\n";

@@ -256,6 +256,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 |---|---|---|
 | `WASMOS_ERR_CHARDEV_NO_DATA` | -0x00090001 | no byte is buffered yet (retryable) |
 | `WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST` | -0x00090002 | unknown or unsupported request type |
+| `WASMOS_ERR_CHARDEV_BAD_REPLY` | -0x00090003 | a client's verdict on a chardev reply that breaks the protocol (docs/architecture/17-console-io-and-character-device.md): a reply of another type than the request's, or one that carries another byte than the client wrote, with no error code of its own |
 
 ### `hrng` (domain 14) — hardware RNG provider failures (was HRNG_STATUS_*)
 

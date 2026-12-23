@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import socket
 import unittest
@@ -14,6 +15,12 @@ from scripts.qemu_test_framework import (
 HOST_PORT = 5570
 GUEST_PORT = 5571
 PAYLOAD = b"wasmos-tcp-srv"
+# One `lsipc` endpoint line: id, owner pid, owner name, kind, queued, blocked
+# receivers, select watch, refused sends, peer count.
+LSIPC_LINE = re.compile(
+    rb"^(\d+)\s+(\d+)\s+(\S+)\s+(msg|note)\s+(\d+)\s+(\d+)\s+(yes|no)\s+(\d+)\s+(\d+)\s*$",
+    re.M,
+)
 
 
 @requires_package("system/drivers/virtio_net.wap")
@@ -45,7 +52,36 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
             cls.session.force_stop()
             cls.session.close()
 
+    def _assert_server_parked_on_its_loop(self) -> None:
+        assert self.session is not None
+        start = self.session.send_command("lsipc", timeout_s=30)
+        self.assertTrue(
+            self.session.expect_from(start, b"endpoint(s)", timeout_s=30),
+            f"lsipc did not finish.\n--- tail ---\n{self.session.tail()}\n",
+        )
+        listing = bytes(self.session.buf[start:])
+        server = [
+            line for line in LSIPC_LINE.findall(listing) if line[2] == b"net-tcp-srv"
+        ]
+        self.assertTrue(
+            server, f"no endpoint of the server is listed.\n{listing[-3000:]!r}"
+        )
+        blocked = [line for line in server if int(line[5]) != 0]
+        self.assertEqual(
+            blocked,
+            [],
+            "the server awaits its deferred ACCEPT reply as a future on its event "
+            "loop, parked on the loop's select set; a thread blocked in a receive "
+            f"on its reply endpoint serves nothing else.\n{listing[-3000:]!r}",
+        )
+
     def test_tcp_server_accepts_and_echoes(self) -> None:
+        """Regression: #673
+
+        While the posted ACCEPT is outstanding the server's endpoints have no
+        blocked receiver: the deferred reply settles a future on its event
+        loop. Then the host connects in and the segment is echoed back.
+        """
         assert self.session is not None
         self.assertTrue(
             self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
@@ -55,6 +91,7 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
             self.session.expect(b"[net-tcp-srv] listening", timeout_s=60),
             "server did not reach the listening state",
         )
+        self._assert_server_parked_on_its_loop()
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
             client.settimeout(60)
             client.connect(("127.0.0.1", HOST_PORT))

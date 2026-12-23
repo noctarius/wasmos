@@ -4,28 +4,68 @@
  * for the common two-word answer), which talks to the FS manager service, with
  * the data in a transfer buffer the caller owns. The three standard descriptors are the exception:
  * read on STDIN_FILENO and write on STDOUT_FILENO/STDERR_FILENO go straight to the console host
- * calls and never reach the FS manager. */
+ * calls and never reach the FS manager.
+ *
+ * Every function here returns its failure as a packed code from
+ * abi/errors.yaml (negative), never a bare -1, so a caller testing `< 0` is
+ * served as POSIX promises and one that wants the reason has it. */
 #include "fcntl.h"
 #include "stdio.h"
 #include "string.h"
 #include "unistd.h"
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
+#include "wasmos/libsys.h"
 #include "wasmos_driver_abi.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
+/* libc's filesystem client (docs/architecture/14-libsys-and-service-runtime.md,
+ * "libc File Calls"): an endpoint libc owns, the libsys event loop over it, and
+ * the one FS request in flight. The endpoint is libc's alone, so the loop
+ * receives nothing but fs-manager's answers and the kernel's hangup of it: a
+ * message for any other purpose arrives on an endpoint of the caller's and is
+ * never taken here. */
 static int32_t g_fs_reply_endpoint = -1;
-static int32_t g_fs_request_id = 1;
+static wasmos_sys_event_loop_t g_fs_loop;
+static uint8_t g_fs_loop_ready;
+static wasmos_sys_wasm_fs_request_t g_fs_request;
+/* &g_fs_request while a call waits for its answer, NULL between calls. */
+static wasmos_sys_wasm_fs_request_t* g_fs_in_flight;
 
-static int32_t libc_fs_reply_endpoint(void) {
-    if (g_fs_reply_endpoint >= 0) {
-        return g_fs_reply_endpoint;
+/* fs-manager ended (WASMOS_IPC_HANGUP naming it in arg0, from the kernel): the
+ * request waiting on it is rejected with WASMOS_PEER_GONE, as its answer cannot
+ * come. A hangup delivered between calls finds nothing in flight. */
+static void libc_fs_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (g_fs_in_flight && (int32_t)msg->arg0 == g_fs_in_flight->fs_endpoint) {
+        wasmos_sys_wasm_ipc_future_cancel(&g_fs_in_flight->ipc, WASMOS_PEER_GONE);
     }
+}
 
-    g_fs_reply_endpoint = wasmos_ipc_create_endpoint();
-    return g_fs_reply_endpoint;
+/* Create the endpoint and the loop on first use. Returns 0, or
+ * WASMOS_ERR_FS_NOT_READY when the endpoint or the loop's select set cannot be
+ * created: without the set the loop cannot park, and waiting would spin. A
+ * failed attempt is made again by the next call; the endpoint is kept. */
+static int32_t libc_fs_client_ready(void) {
+    if (g_fs_loop_ready) {
+        return 0;
+    }
+    if (g_fs_reply_endpoint < 0) {
+        g_fs_reply_endpoint = wasmos_ipc_create_endpoint();
+        if (g_fs_reply_endpoint < 0) {
+            g_fs_reply_endpoint = -1;
+            return WASMOS_ERR_FS_NOT_READY;
+        }
+    }
+    wasmos_sys_event_loop_init(&g_fs_loop, g_fs_reply_endpoint, 1);
+    if (g_fs_loop.select_id <= 0 ||
+        wasmos_sys_event_register(&g_fs_loop, WASMOS_IPC_HANGUP, libc_fs_on_hangup, 0) != 0) {
+        return WASMOS_ERR_FS_NOT_READY;
+    }
+    g_fs_loop_ready = 1;
+    return 0;
 }
 
 static int32_t libc_fs_endpoint(void) {
@@ -35,7 +75,8 @@ static int32_t libc_fs_endpoint(void) {
 /* Owner-push grant: the client owns `buffer_id` and grants the FS manager R|W
  * over it for one request, returning the borrow_id to ship in arg3. fs-manager
  * reborrows this to the backend and unborrows it before replying, so the
- * client's release() afterwards finds no active borrows. Returns b1 (>0) or <0.
+ * client's release() afterwards finds no active borrows. Returns b1 (>0) or the
+ * borrow's negative code.
  * TODO: narrow rights per op (READ needs W, WRITE needs R) once profiled. */
 static int32_t libc_fs_grant(int32_t buffer_id) {
     return wasmos_xfer_buffer_borrow(
@@ -43,29 +84,35 @@ static int32_t libc_fs_grant(int32_t buffer_id) {
 }
 
 /* Acquire a per-operation transfer buffer, write the NUL-terminated path into
- * it, and return the buffer_id (or -1). The caller owns the buffer, passes the
- * buffer_id in arg2 of the FS request (the FS side borrows it), and must release
- * it with wasmos_xfer_buffer_release once the reply is received. *out_len is set
- * to the path length (excluding the NUL) for the request's path_len arg. */
+ * it, and return the buffer_id, or WASMOS_ERR_FS_BAD_ARGS for a NULL or empty
+ * path, WASMOS_ERR_FS_PATH_TOO_LONG for one the buffer cannot hold, the
+ * acquire's code, or WASMOS_ERR_FS_BUFFER when the path cannot be written. The
+ * caller owns the buffer, passes the buffer_id in arg2 of the FS request (the
+ * FS side borrows it), and must release it with wasmos_xfer_buffer_release once
+ * the reply is received. *out_len is set to the path length (excluding the
+ * NUL) for the request's path_len arg. */
 static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
     size_t path_len;
     int32_t bid;
 
     if (!path) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
 
     path_len = strlen(path);
-    if (path_len == 0 || path_len >= (size_t)wasmos_xfer_buffer_size()) {
-        return -1;
+    if (path_len == 0) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (path_len >= (size_t)wasmos_xfer_buffer_size()) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
     }
     bid = wasmos_xfer_buffer_acquire((int32_t)(path_len + 1u));
     if (bid < 0) {
-        return -1;
+        return bid;
     }
     if (wasmos_xfer_buffer_write(bid, path, (int32_t)(path_len + 1u), 0) != 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return WASMOS_ERR_FS_BUFFER;
     }
     if (out_len) {
         *out_len = path_len;
@@ -73,85 +120,73 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
     return bid;
 }
 
-/* Attempts of a request the backend refused as BUSY, one scheduler yield apart.
+/* Send an FS IPC request and wait for its FS_IPC_RESP.
  *
- * WASMOS_ERR_FS_BUSY means the backend had no free op-context or task slot --
- * abi/errors.yaml marks it retryable for exactly this reason, and fs_wfs raises
- * it from every site where wasmos_async_start cannot get one. It is a transient
- * shortage under concurrent load, not a property of the request, so a client
- * that gives up on it turns someone else's busy moment into its own failure.
- * The bound is a livelock guard, not a latency budget: the backend only has to
- * be scheduled once to free a slot. */
-#define LIBC_FS_BUSY_RETRY_LIMIT 256
-
-/* Send an FS IPC request and wait for FS_IPC_RESP; skips unmatched messages.
+ * The request is a libsys FS request future (wasmos_sys_wasm_fs_request_t,
+ * docs/architecture/32-coroutines-futures-promises.md, section 51) sent from
+ * libc's endpoint, and the call waits for it by polling libc's loop, which
+ * parks on the loop's select set until a message arrives. The future keeps the
+ * exchange's rules: a WASMOS_ERR_FS_BUSY answer says nothing about the request
+ * and is sent again, a yield apart (WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries); a
+ * full fs-manager queue is retried; an answer carrying another request's id is
+ * a leftover of a call that already returned and settles nothing.
  *
- * Returns 0 on success and copies the response to *out_reply. On failure
- * returns the PACKED reason the backend sent (a negative WASMOS_ERR_*), never a
- * bare -1: the reason arrives in FS_IPC_ERROR.arg0 and discarding it left every
- * caller reporting "it failed" for a missing file, a full open-file table and a
- * transient slot shortage alike. Callers may still test the result against zero.
+ * Before each send the endpoint awaits fs-manager (wasmos_ipc_peer_await), so
+ * the kernel reports fs-manager's end even when it never answered this
+ * endpoint (docs/architecture/09-process-and-ipc.md, "Peer Hangup").
  *
- * A BUSY reply is retried here rather than reported, because it says nothing
- * about the request -- see LIBC_FS_BUSY_RETRY_LIMIT.
- *
- * TODO(#673): a synchronous request/reply. Every libc file call blocks here
- * until fs-manager answers and receives nothing else meanwhile; a component that
- * fs-manager waits on cannot use these calls without closing a deadlock loop. */
+ * Returns 0 and copies the response to *out_reply. On failure returns the
+ * PACKED reason (a negative WASMOS_ERR_*), never a bare -1: the code an
+ * FS_IPC_ERROR carries (BUSY once the retries are spent), WASMOS_PEER_GONE when
+ * fs-manager has ended or ends before it answers, WASMOS_ERR_FS_BACKEND_IPC for
+ * a send that failed or an answer that is neither, WASMOS_ERR_FS_NOT_READY when
+ * there is no fs-manager or libc's client cannot be set up. */
 static int libc_fs_exchange(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
                             wasmos_ipc_message_t* out_reply) {
-    int32_t fs_endpoint = libc_fs_endpoint();
-    int32_t reply_endpoint = libc_fs_reply_endpoint();
-    wasmos_ipc_message_t reply;
-    int32_t request_id;
-    int32_t busy_tries = 0;
+    const int32_t fs_endpoint = libc_fs_endpoint();
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+    int32_t rc;
 
-    if (fs_endpoint < 0 || reply_endpoint < 0) {
+    if (fs_endpoint < 0) {
         return WASMOS_ERR_FS_NOT_READY;
     }
-
-    for (;;) {
-        int32_t send_rc;
-
-        request_id = g_fs_request_id++;
-        if (g_fs_request_id < 1) {
-            g_fs_request_id = 1;
-        }
-
-        /* Retry a full destination queue rather than failing the call. Every
-         * service in the tree sends this way; this path did not, so a burst of
-         * concurrent FS traffic surfaced as a failed read or write. */
-        send_rc = wasmos_ipc_send_retry(
-            fs_endpoint, reply_endpoint, type, request_id, arg0, arg1, arg2, arg3, 0);
-        if (send_rc != 0) {
-            return WASMOS_ERR_FS_BACKEND_IPC;
-        }
-
-        for (;;) {
-            if (wasmos_ipc_recv_message(reply_endpoint, &reply) < 0) {
-                return WASMOS_ERR_FS_BACKEND_IPC;
-            }
-            /* A reply carrying another request's id is a leftover from a call
-             * that already returned; drop it and keep waiting for ours. */
-            if (reply.request_id != request_id) {
-                continue;
-            }
-            break;
-        }
-
-        if (reply.type == FS_IPC_RESP) {
-            break;
-        }
-        if (reply.arg0 == WASMOS_ERR_FS_BUSY && ++busy_tries < LIBC_FS_BUSY_RETRY_LIMIT) {
-            /* Give the backend a chance to retire whatever holds the slot. */
-            (void)wasmos_sched_yield();
-            continue;
-        }
-        /* Anything else is the backend's verdict on this request; hand the
-         * caller the reason rather than the fact of failure. */
-        return (reply.arg0 != 0) ? reply.arg0 : WASMOS_ERR_FS_BACKEND_IPC;
+    rc = libc_fs_client_ready();
+    if (rc != 0) {
+        return rc;
     }
-    *out_reply = reply;
+    /* What arrived since the last call -- an answer to a request that already
+     * returned, a hangup -- is delivered first, with nothing in flight to take
+     * it. */
+    while (wasmos_sys_event_loop_drain(&g_fs_loop, 8) > 0) {
+    }
+    if (wasmos_ipc_peer_await(g_fs_reply_endpoint, fs_endpoint) == WASMOS_NOENT) {
+        return WASMOS_PEER_GONE;
+    }
+    wasmos_sys_wasm_fs_request_init(&g_fs_request);
+    future = wasmos_sys_wasm_fs_request_send(&g_fs_loop,
+                                             &g_fs_request,
+                                             fs_endpoint,
+                                             g_fs_reply_endpoint,
+                                             type,
+                                             arg0,
+                                             arg1,
+                                             arg2,
+                                             arg3,
+                                             0);
+    if (!future) {
+        return WASMOS_ERR_FS_BACKEND_IPC;
+    }
+    g_fs_in_flight = &g_fs_request;
+    while (!wasmos_future_poll(future, &status, &value)) {
+        (void)wasmos_sys_event_loop_poll(&g_fs_loop, 1);
+    }
+    g_fs_in_flight = 0;
+    if (status != 0) {
+        return status;
+    }
+    *out_reply = *wasmos_sys_wasm_fs_request_reply(&g_fs_request);
     return 0;
 }
 
@@ -183,29 +218,27 @@ int open(const char* path, int flags, ...) {
 
     access_mode = flags & (O_WRONLY | O_RDWR);
     if ((flags & ~(O_WRONLY | O_RDWR | O_CREAT | O_APPEND | O_TRUNC | O_NOFOLLOW)) != 0) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     if (access_mode != O_RDONLY && access_mode != O_WRONLY && access_mode != O_RDWR) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     if ((flags & (O_APPEND | O_TRUNC)) && access_mode == O_RDONLY) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
 
     bid = libc_fs_stage_path(path, &path_len);
     if (bid < 0) {
-        return -1;
+        return bid;
     }
     b1 = libc_fs_grant(bid);
     if (b1 < 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return b1;
     }
     rc = libc_fs_request(FS_IPC_OPEN_REQ, (int32_t)path_len, flags, bid, b1, &fd, NULL);
     (void)wasmos_xfer_buffer_release(bid);
     if (rc != 0) {
-        /* The packed reason, not a bare -1: it is already negative, so a caller
-         * testing `fd < 0` is unaffected and one that wants to know WHY now can. */
         return (int)rc;
     }
     return (int)fd;
@@ -218,28 +251,24 @@ ssize_t read(int fd, void* buf, size_t count) {
     size_t buffer_cap;
     int32_t bid;
     int32_t b1;
-    int failed = 0;
+    int32_t failed = 0;
 
     if (!buf) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     if (count == 0) {
         return 0;
     }
     if (fd == STDIN_FILENO) {
-        int32_t got = wasmos_console_read(addr_cast(int32_t, buf), (int32_t)count);
-        if (got < 0) {
-            return -1;
-        }
-        return (ssize_t)got;
+        return (ssize_t)wasmos_console_read(addr_cast(int32_t, buf), (int32_t)count);
     }
     if (fd == STDOUT_FILENO || fd == STDERR_FILENO) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_FD;
     }
 
     chunk_max = (size_t)wasmos_xfer_buffer_size();
     if (chunk_max == 0) {
-        return -1;
+        return WASMOS_ERR_FS_BUFFER;
     }
     buffer_cap = count < chunk_max ? count : chunk_max;
     /* Own one buffer and grant the FS manager once; reuse both across the whole
@@ -247,12 +276,12 @@ ssize_t read(int fd, void* buf, size_t count) {
      * the grant — the client never unborrows. */
     bid = wasmos_xfer_buffer_acquire((int32_t)buffer_cap);
     if (bid < 0) {
-        return -1;
+        return bid;
     }
     b1 = libc_fs_grant(bid);
     if (b1 < 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return b1;
     }
 
     while (done < count) {
@@ -261,16 +290,15 @@ ssize_t read(int fd, void* buf, size_t count) {
         if (chunk > chunk_max) {
             chunk = chunk_max;
         }
-        if (libc_fs_request(FS_IPC_READ_REQ, fd, (int32_t)chunk, bid, b1, &got, NULL) != 0 ||
-            got < 0 || (size_t)got > chunk) {
-            failed = 1;
-            break;
+        failed = libc_fs_request(FS_IPC_READ_REQ, fd, (int32_t)chunk, bid, b1, &got, NULL);
+        if (failed == 0 && (got < 0 || (size_t)got > chunk)) {
+            failed = WASMOS_ERR_FS_BACKEND_IPC;
         }
-        if (got == 0) {
+        if (failed != 0 || got == 0) {
             break;
         }
         if (wasmos_xfer_buffer_read(bid, dst + done, got, 0) != 0) {
-            failed = 1;
+            failed = WASMOS_ERR_FS_BUFFER;
             break;
         }
         done += (size_t)got;
@@ -280,8 +308,8 @@ ssize_t read(int fd, void* buf, size_t count) {
     }
 
     (void)wasmos_xfer_buffer_release(bid);
-    if (failed && done == 0) {
-        return -1;
+    if (failed != 0 && done == 0) {
+        return (ssize_t)failed;
     }
     return (ssize_t)done;
 }
@@ -293,10 +321,10 @@ ssize_t write(int fd, const void* buf, size_t count) {
     size_t buffer_cap;
     int32_t bid;
     int32_t b1;
-    int failed = 0;
+    int32_t failed = 0;
 
     if (!buf) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     if (count == 0) {
         return 0;
@@ -304,29 +332,29 @@ ssize_t write(int fd, const void* buf, size_t count) {
     if (fd == STDOUT_FILENO || fd == STDERR_FILENO) {
         int32_t wrote = wasmos_console_write(addr_cast(int32_t, buf), (int32_t)count);
         if (wrote < 0) {
-            return -1;
+            return (ssize_t)wrote;
         }
         return (ssize_t)count;
     }
     if (fd == STDIN_FILENO) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_FD;
     }
 
     chunk_max = (size_t)wasmos_xfer_buffer_size();
     if (chunk_max == 0) {
-        return -1;
+        return WASMOS_ERR_FS_BUFFER;
     }
     buffer_cap = count < chunk_max ? count : chunk_max;
     /* Own one buffer and grant the FS manager once; reuse both across the whole
      * chunk loop. release() at the end cascade-revokes the grant. */
     bid = wasmos_xfer_buffer_acquire((int32_t)buffer_cap);
     if (bid < 0) {
-        return -1;
+        return bid;
     }
     b1 = libc_fs_grant(bid);
     if (b1 < 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return b1;
     }
 
     while (done < count) {
@@ -336,15 +364,14 @@ ssize_t write(int fd, const void* buf, size_t count) {
             chunk = chunk_max;
         }
         if (wasmos_xfer_buffer_write(bid, src + done, (int32_t)chunk, 0) != 0) {
-            failed = 1;
+            failed = WASMOS_ERR_FS_BUFFER;
             break;
         }
-        if (libc_fs_request(FS_IPC_WRITE_REQ, fd, (int32_t)chunk, bid, b1, &wrote, NULL) != 0 ||
-            wrote < 0 || (size_t)wrote > chunk) {
-            failed = 1;
-            break;
+        failed = libc_fs_request(FS_IPC_WRITE_REQ, fd, (int32_t)chunk, bid, b1, &wrote, NULL);
+        if (failed == 0 && (wrote < 0 || (size_t)wrote > chunk)) {
+            failed = WASMOS_ERR_FS_BACKEND_IPC;
         }
-        if (wrote == 0) {
+        if (failed != 0 || wrote == 0) {
             break;
         }
         done += (size_t)wrote;
@@ -354,8 +381,8 @@ ssize_t write(int fd, const void* buf, size_t count) {
     }
 
     (void)wasmos_xfer_buffer_release(bid);
-    if (failed && done == 0) {
-        return -1;
+    if (failed != 0 && done == 0) {
+        return (ssize_t)failed;
     }
     return (ssize_t)done;
 }
@@ -369,11 +396,10 @@ off_t lseek(int fd, off_t offset, int whence) {
     int seek_rc;
 
     if (offset < (off_t)INT32_MIN || offset > (off_t)INT32_MAX) {
-        return (off_t)-1;
+        return (off_t)WASMOS_ERR_FS_RANGE;
     }
     seek_rc = libc_fs_request(FS_IPC_SEEK_REQ, fd, (int32_t)offset, whence, 0, &result, NULL);
     if (seek_rc != 0) {
-        /* The packed reason, already negative, rather than a bare -1. */
         return (off_t)seek_rc;
     }
     return (off_t)result;
@@ -389,17 +415,17 @@ static int libc_fs_stat(const char* path, struct stat* st, int32_t flags) {
     int rc;
 
     if (!path || !st) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
 
     bid = libc_fs_stage_path(path, &path_len);
     if (bid < 0) {
-        return -1;
+        return bid;
     }
     b1 = libc_fs_grant(bid);
     if (b1 < 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return b1;
     }
     rc = libc_fs_request(FS_IPC_STAT_REQ, (int32_t)path_len, flags, bid, b1, &size, &mode);
     (void)wasmos_xfer_buffer_release(bid);
@@ -428,12 +454,12 @@ int symlink(const char* target, const char* link_path) {
     int rc;
 
     if (!target || !link_path) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     link_len = strlen(link_path);
     target_len = strlen(target);
     if (link_len == 0 || target_len == 0) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     /* The link path at 0 and the target at link_len + 1, each NUL-terminated:
      * FS_IPC_SYMLINK_REQ's layout, which is RENAME's. */
@@ -469,12 +495,15 @@ ssize_t readlink(const char* path, char* buf, size_t size) {
     int32_t b1;
     int rc;
 
-    if (!path || !buf || size == 0 || cap <= 0) {
-        return -1;
+    if (!path || !buf || size == 0) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (cap <= 0) {
+        return WASMOS_ERR_FS_BUFFER;
     }
     path_len = strlen(path);
     if (path_len == 0) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     if (path_len >= (size_t)cap) {
         return WASMOS_ERR_FS_PATH_TOO_LONG;
@@ -521,12 +550,12 @@ static int libc_fs_path_op(int32_t type, const char* path) {
 
     bid = libc_fs_stage_path(path, &path_len);
     if (bid < 0) {
-        return -1;
+        return bid;
     }
     b1 = libc_fs_grant(bid);
     if (b1 < 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return b1;
     }
     rc = libc_fs_request(type, (int32_t)path_len, 0, bid, b1, NULL, NULL);
     (void)wasmos_xfer_buffer_release(bid);
@@ -545,33 +574,33 @@ int rename(const char* old_path, const char* new_path) {
     int rc;
 
     if (!old_path || !new_path) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     old_len = strlen(old_path);
     new_len = strlen(new_path);
     if (old_len == 0 || new_len == 0) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
     /* Both paths travel in one buffer, each NUL-terminated: source at 0,
      * destination at old_len + 1.  fat_op_rename derives the second offset
      * rather than being told it, so the two cannot disagree. */
     if (old_len + new_len + 2u > (size_t)wasmos_xfer_buffer_size()) {
-        return -1;
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
     }
     bid = wasmos_xfer_buffer_acquire((int32_t)(old_len + new_len + 2u));
     if (bid < 0) {
-        return -1;
+        return bid;
     }
     if (wasmos_xfer_buffer_write(bid, old_path, (int32_t)(old_len + 1u), 0) != 0 ||
         wasmos_xfer_buffer_write(bid, new_path, (int32_t)(new_len + 1u), (int32_t)(old_len + 1u)) !=
             0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return WASMOS_ERR_FS_BUFFER;
     }
     b1 = libc_fs_grant(bid);
     if (b1 < 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return b1;
     }
     rc =
         libc_fs_request(FS_IPC_RENAME_REQ, (int32_t)old_len, (int32_t)new_len, bid, b1, NULL, NULL);
@@ -595,30 +624,35 @@ ssize_t listdir(char* buf, size_t count) {
     int32_t cursor = 0;
     int32_t bid;
     int32_t grant;
-    int failed = 0;
+    int32_t failed = 0;
     const size_t chunk_max = (size_t)wasmos_xfer_buffer_size();
 
-    if (!buf || count == 0 || chunk_max == 0) {
-        return -1;
+    if (!buf || count == 0) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (chunk_max == 0) {
+        return WASMOS_ERR_FS_BUFFER;
     }
     /* One buffer, lent WRITE once, for every chunk of the listing: fs-manager
      * reborrows it to the backend, which writes whole lines into it. release()
      * at the end revokes the grant. */
     bid = wasmos_xfer_buffer_acquire((int32_t)chunk_max);
     if (bid < 0) {
-        return -1;
+        return bid;
     }
     grant = libc_fs_grant(bid);
     if (grant < 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return grant;
     }
     for (;;) {
         wasmos_ipc_message_t reply;
-        if (libc_fs_exchange(FS_IPC_READDIR_REQ, cursor, (int32_t)chunk_max, bid, grant, &reply) !=
-                0 ||
-            reply.arg1 < 0 || (size_t)reply.arg1 > chunk_max || reply.arg3 < 0) {
-            failed = 1;
+        failed =
+            libc_fs_exchange(FS_IPC_READDIR_REQ, cursor, (int32_t)chunk_max, bid, grant, &reply);
+        if (failed == 0 && (reply.arg1 < 0 || (size_t)reply.arg1 > chunk_max || reply.arg3 < 0)) {
+            failed = WASMOS_ERR_FS_BACKEND_IPC;
+        }
+        if (failed != 0) {
             break;
         }
         size_t take = (size_t)reply.arg1;
@@ -626,7 +660,7 @@ ssize_t listdir(char* buf, size_t count) {
             take = count - 1u - done;
         }
         if (take > 0 && wasmos_xfer_buffer_read(bid, buf + done, (int32_t)take, 0) != 0) {
-            failed = 1;
+            failed = WASMOS_ERR_FS_BUFFER;
             break;
         }
         done += take;
@@ -638,8 +672,8 @@ ssize_t listdir(char* buf, size_t count) {
         cursor = reply.arg3;
     }
     (void)wasmos_xfer_buffer_release(bid);
-    if (failed) {
-        return -1;
+    if (failed != 0) {
+        return (ssize_t)failed;
     }
     buf[done] = '\0';
     return (ssize_t)done;
@@ -669,7 +703,7 @@ int readline(char* s, int size) {
     int pos = 0;
 
     if (!s || size <= 1) {
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
 
     while (pos + 1 < size) {
@@ -677,7 +711,7 @@ int readline(char* s, int size) {
         ssize_t rc = read(STDIN_FILENO, &ch, 1u);
         if (rc < 0) {
             s[0] = '\0';
-            return -1;
+            return (int)rc;
         }
         if (rc == 0) {
             break;

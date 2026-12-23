@@ -396,6 +396,7 @@ reply or event runs, so the shell waits for nothing inside a hook:
 | `on_echo`     | `console_write` + newline                          | — |
 | `on_echo_ex`  | `console_write` + optional newline                 | — |
 | `on_export`   | no-op (exports handled by script state)            | — |
+| `on_load`     | filesystem job (`cli_file_start`, read to its end) | the file's whole text (`wasmos_script_runner_loaded`) |
 
 A script's `exec` differs from a line typed at the prompt: typed, a service or
 driver returns the prompt at its READY with `$? = 0`; in a script, `exec` waits
@@ -408,9 +409,16 @@ A `start`, `spawn` or `wait-svc` that fails does not fail the script. A script
 that ends prints `script ok` / `source ok`; one that cannot be opened or fails
 prints nothing.
 
-The runner reads the file through libc `fopen`/`fgets`, and path resolution
-probes with `open()`: these are libc's synchronous filesystem requests, the one
-place the shell still waits on a peer (`TODO(#673)` in `cli.c`).
+The shell reads every script file itself (the runner's `on_load` hook): one
+filesystem job opens the file, reads it to its end and closes it through the
+libsys FS futures on the shell's loop (`wasmos_sys_wasm_fs_*_async`, doc 32
+§51), and hands the whole text to `wasmos_script_runner_loaded()`. A file that
+cannot be read fails the script as one that cannot be opened. A file runs once
+its whole text is read, so a source that never ends (`source /dev/tty`) never
+runs; the shell keeps serving its loop while it waits. The shell makes no libc
+file call: no step and no command waits for fs-manager outside the loop.
+fs-manager's end (`WASMOS_IPC_HANGUP`; the shell's endpoint awaits it from
+bring-up) rejects the job's request with `WASMOS_PEER_GONE`.
 
 #### Environment Commands
 
@@ -437,7 +445,8 @@ propagate to scripts.
 
 #### Path Resolution
 
-The CLI resolves executable paths through `cli_resolve_exec_path()`:
+The CLI resolves executable paths through `cli_resolve_exec_path()`, and a bare
+name through the command lookup (`cli_lookup_start`):
 
 1. Take the first argument of the line's argument list (`cli_split_command`)
    as the program name.
@@ -446,11 +455,15 @@ The CLI resolves executable paths through `cli_resolve_exec_path()`:
 4. If the name is an absolute path (`/`-prefixed), use it directly.
 5. If the name contains no `/`, search `PATH` directories in order:
    - Split `PATH` on `:`.
-   - For each segment, try `open(<segment>/<name>)`. First success wins.
+   - For each segment, probe `<segment>/<name>` by opening it (and closing it
+     again) as a filesystem job on the shell's loop. First success wins.
    - If `PATH` exhausted, try `<cwd>/<name>`.
    - If nothing was found, print `no such command found: <cmd>` when every probe
      answered `fs.NOT_FOUND`, else `could not look up <cmd>: <domain>/<code>`
-     with the first other failure.
+     with the first other failure. In a script the command's `${?}` is that
+     first failure, or `fs.NOT_FOUND`.
+   The probes run from the main loop between polls, so the shell serves its
+   loop while fs-manager answers them.
 6. If the name contains `/` but is not absolute, combine with `g_cwd`.
 
 The rest of the list is the process's arguments. The line becomes the list

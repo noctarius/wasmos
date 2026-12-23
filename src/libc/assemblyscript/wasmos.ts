@@ -3,9 +3,13 @@ import {
     WASMOS_ERR_FS_BUFFER,
     WASMOS_ERR_FS_BUSY,
     WASMOS_ERR_FS_NOT_READY,
+    WASMOS_FULL,
     WASMOS_INVAL,
     WASMOS_NOENT,
+    WASMOS_PEER_GONE,
 } from "./wasmos_status";
+import {FutureState} from "./coroutine";
+import {EventLoop, IpcFuture, IpcMessage, OnMessage, ReplyStatus} from "./eventloop";
 
 const FS_IPC_OPEN_REQ: i32 = 0x400;
 const FS_IPC_READ_REQ: i32 = 0x401;
@@ -159,22 +163,28 @@ const XFER_GRANT_RW: i32 = 0x3;
 @external("wasmos", "mutex_unlock") declare function mutex_unlock(ptr: i32): i32;
 
 let g_fsReplyEndpoint: i32 = -1;
-let g_fsRequestId: i32 = 1;
 /* The outcome of the last FS request (fsLastError): 0 or a packed code. */
 let g_fsLastError: i32 = 0;
 
 /**
  * How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
- * BUSY, as the C binding does (LIBC_FS_BUSY_RETRY_LIMIT, src/libc/src/unistd.c).
+ * BUSY, as the C binding does (WASMOS_SYS_FS_BUSY_RETRY_LIMIT,
+ * src/libsys/wasm/include/wasmos/libsys.h).
  */
 const FS_BUSY_RETRY_LIMIT: i32 = 256;
+/**
+ * How many sends of one FS request find fs-manager's queue full before the
+ * request fails, as the C binding does (WASMOS_SYS_FS_SEND_RETRY_LIMIT).
+ */
+const FS_SEND_RETRY_LIMIT: i32 = 4096;
 
 /**
  * The outcome of the last FS request, as C's libc_fs_exchange reports it: 0
  * after a request that succeeded, else the negative packed code
  * (abi/errors.yaml, generated in wasmos_status.ts) it failed with -- the code
  * the filesystem's error reply carried, such as WASMOS_ERR_FS_NOT_FOUND,
- * WASMOS_ERR_FS_NOT_READY when no FS service is registered, or
+ * WASMOS_ERR_FS_NOT_READY when no FS service is registered, WASMOS_PEER_GONE
+ * when fs-manager has ended or ends before it answers, or
  * WASMOS_ERR_FS_BACKEND_IPC when the exchange itself failed. A failure before
  * any request is attempted (an empty path, no transfer buffer) leaves it alone.
  */
@@ -420,15 +430,6 @@ function ensureFsReplyEndpoint(): i32 {
     return g_fsReplyEndpoint;
 }
 
-function nextFsRequestId(): i32 {
-    const requestId = g_fsRequestId;
-    g_fsRequestId += 1;
-    if (g_fsRequestId < 1) {
-        g_fsRequestId = 1;
-    }
-    return requestId;
-}
-
 class FsResponse {
     constructor(
         public arg0: i32 = 0,
@@ -449,50 +450,151 @@ export class FileStat {
     ) {}
 }
 
-// TODO(#673): a synchronous request/reply, the AssemblyScript twin of C's
-// libc_fs_exchange: every File and fs call blocks here until the filesystem
-// answers, so a component that serves an endpoint cannot serve it meanwhile.
+/*
+ * The filesystem client behind File and fs, the AssemblyScript twin of C's
+ * libc file calls (src/libc/src/unistd.c; docs/architecture/14-libsys-and-
+ * service-runtime.md, "libc File Calls"): an endpoint of its own, an
+ * EventLoop over it, and the one request in flight as an IpcFuture. A call
+ * waits for its answer by polling that loop, which parks on the loop's select
+ * set; the caller's own endpoints are never received from. The endpoint is the
+ * binding's alone, so its loop receives only fs-manager's answers -- an answer
+ * carrying another request's id is a leftover of a call that already returned
+ * and is dropped -- and the kernel's hangup of fs-manager, which rejects the
+ * request in flight with WASMOS_PEER_GONE. Everything is allocated once, on
+ * the first request: the runtime never collects.
+ */
+
+/** The FS reply rule: FS_IPC_RESP resolves; an FS_IPC_ERROR rejects with the
+ * packed code it carries (BUSY included, retried by fsRequest); anything else
+ * is WASMOS_ERR_FS_BACKEND_IPC. */
+class FsReplyStatus extends ReplyStatus {
+    call(reply: IpcMessage): i32 {
+        if (reply.type == FS_IPC_RESP) return 0;
+        if (reply.type != FS_IPC_ERROR || reply.arg0 >= 0) return WASMOS_ERR_FS_BACKEND_IPC;
+        return reply.arg0;
+    }
+}
+
+/** fs-manager ended (arg0 names its endpoint): the request in flight cannot be
+ * answered. A hangup between requests finds nothing in flight. */
+class FsOnHangup extends OnMessage {
+    call(msg: IpcMessage): void {
+        const request = g_fsRequest;
+        if (g_fsInFlight && request !== null && msg.arg0 == g_fsAwaited) {
+            request.cancel(WASMOS_PEER_GONE);
+        }
+    }
+}
+
+/** A message no request claims -- a leftover answer -- is dropped, so none
+ * piles up in the loop's deferred ring. */
+class FsDropUnclaimed extends OnMessage {
+    call(msg: IpcMessage): void {}
+}
+
+let g_fsLoop: EventLoop | null = null;
+let g_fsRequest: IpcFuture | null = null;
+let g_fsInFlight: bool = false;
+/* The fs-manager endpoint the request in flight went to. */
+let g_fsAwaited: i32 = -1;
+
+/* The loop, set up on first use. null while the endpoint or the loop's select
+ * set cannot be created: without the set a wait could not park. */
+function fsLoop(): EventLoop | null {
+    const replyEndpoint = ensureFsReplyEndpoint();
+    if (replyEndpoint < 0) {
+        return null;
+    }
+    let loop = g_fsLoop;
+    if (loop !== null && loop.canBlock()) {
+        return loop;
+    }
+    if (loop === null) {
+        loop = new EventLoop();
+        g_fsLoop = loop;
+        g_fsRequest = new IpcFuture(new FsReplyStatus());
+    }
+    loop.init(replyEndpoint, 1);
+    if (!loop.canBlock()) {
+        return null;
+    }
+    loop.setDefault(new FsDropUnclaimed());
+    loop.register(WASMOS_IPC_HANGUP, new FsOnHangup());
+    return loop;
+}
+
+/*
+ * Send one FS request and wait for its FS_IPC_RESP. A WASMOS_ERR_FS_BUSY answer
+ * says nothing about the request: it is sent again, a yield apart, up to
+ * FS_BUSY_RETRY_LIMIT tries; a full fs-manager queue is retried likewise up to
+ * FS_SEND_RETRY_LIMIT sends. Before the send the endpoint awaits fs-manager
+ * (ipc_peer_await), so its end is reported even before it ever answered.
+ *
+ * Returns the response, or null with g_fsLastError set: the packed code an
+ * FS_IPC_ERROR carried, WASMOS_PEER_GONE when fs-manager has ended or ends
+ * before it answers, WASMOS_ERR_FS_NOT_READY without an fs-manager or a loop,
+ * or WASMOS_ERR_FS_BACKEND_IPC for a send that failed or an answer that is
+ * neither.
+ */
 function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsResponse | null {
     const endpoint = fs_endpoint();
-    const replyEndpoint = ensureFsReplyEndpoint();
-    if (endpoint < 0 || replyEndpoint < 0) {
+    if (endpoint < 0) {
         g_fsLastError = WASMOS_ERR_FS_NOT_READY;
         return null;
     }
+    const loop = fsLoop();
+    const request = g_fsRequest;
+    if (loop === null || request === null) {
+        g_fsLastError = WASMOS_ERR_FS_NOT_READY;
+        return null;
+    }
+    if (ipc_peer_await(loop.receiverEndpoint, endpoint) == WASMOS_NOENT) {
+        g_fsLastError = WASMOS_PEER_GONE;
+        return null;
+    }
+    g_fsAwaited = endpoint;
 
-    for (let busyTries = 1; ; busyTries++) {
-        const requestId = nextFsRequestId();
-        if (ipc_send(endpoint, replyEndpoint, type, requestId, arg0, arg1, arg2, arg3) != 0) {
+    let busyTries = 1;
+    let fullSends = 1;
+    for (;;) {
+        request.init(request.replyStatus);
+        const future = request.send(
+            loop,
+            endpoint,
+            loop.receiverEndpoint,
+            type,
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+        );
+        if (future === null) {
             g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
             return null;
         }
-        // A reply carrying another request's id is a leftover from a call that
-        // already returned; it is dropped and the wait goes on.
-        do {
-            if (ipc_recv_messages(replyEndpoint, IPC_RECV_SCRATCH, IPC_MESSAGE_BYTES) <= 0) {
-                g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
-                return null;
+        if (future.state == FutureState.Failed) {
+            // The send failed: settled before anything was in flight.
+            if (future.status == WASMOS_FULL && fullSends < FS_SEND_RETRY_LIMIT) {
+                fullSends++;
+                thread_yield();
+                continue;
             }
-        } while (ipcScratch(IPC_MSG_REQUEST_ID) != requestId);
-
-        const replyType = ipcScratch(IPC_MSG_TYPE);
-        const code = ipcScratch(IPC_MSG_ARG0);
-        if (replyType == FS_IPC_RESP) {
-            g_fsLastError = 0;
-            return new FsResponse(
-                code,
-                ipcScratch(IPC_MSG_ARG1),
-                ipcScratch(IPC_MSG_ARG2),
-                ipcScratch(IPC_MSG_ARG3),
-            );
-        }
-        if (replyType != FS_IPC_ERROR || code >= 0) {
             g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
             return null;
         }
-        // BUSY says nothing about the request: fs-manager had no record free.
-        // The backend is given a turn to retire one, and the request goes again.
+        g_fsInFlight = true;
+        while (future.state == FutureState.Pending) {
+            loop.poll(1);
+        }
+        g_fsInFlight = false;
+        if (future.state != FutureState.Failed) {
+            const reply = request.reply;
+            g_fsLastError = 0;
+            return new FsResponse(reply.arg0, reply.arg1, reply.arg2, reply.arg3);
+        }
+        const code = future.status;
         if (code == WASMOS_ERR_FS_BUSY && busyTries < FS_BUSY_RETRY_LIMIT) {
+            busyTries++;
             thread_yield();
             continue;
         }

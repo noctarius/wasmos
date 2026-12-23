@@ -19,3 +19,4 @@ def build(b):
     # Read by tests/test_cli.py through the shell's `script` and `source`.
     install(b, "examples/cli_script_smoke.rc", b.root / "scripts/cli_script_smoke.rc")
     install(b, "examples/cli_source_smoke.rc", b.root / "scripts/cli_source_smoke.rc")
+    install(b, "examples/cli_tty_wait.rc", b.root / "scripts/cli_tty_wait.rc")

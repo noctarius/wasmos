@@ -23,8 +23,8 @@ const (
 )
 
 // fsBusyRetryLimit is how many WASMOS_ERR_FS_BUSY answers one FS request takes
-// before it reports BUSY, as the C binding does (LIBC_FS_BUSY_RETRY_LIMIT,
-// src/libc/src/unistd.c).
+// before it reports BUSY, as the C binding does (WASMOS_SYS_FS_BUSY_RETRY_LIMIT,
+// src/libsys/wasm/include/wasmos/libsys.h).
 const fsBusyRetryLimit = 256
 
 const (

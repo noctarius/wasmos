@@ -2751,16 +2751,20 @@ A protocol callback may also answer `WASMOS_SYS_IPC_FUTURE_RESENT`: it has sent
 the request again on the same record, the reply settles nothing, and the future
 waits for the next one.
 
-The synchronous filesystem shims remain available. Their additive async entry
-points (`fs.RequestAsync`, `wasmos::fs::request_async`, and
-`wasmos.fs.requestAsync`) submit an FS protocol message through a caller-owned
-`FSRequest` and return its future. The future reports a request the way the
-synchronous bindings do (`libc_fs_exchange`): it resolves on `FS_IPC_RESP`,
-rejects with the packed code an `FS_IPC_ERROR` reply carries, and on
-`WASMOS_ERR_FS_BUSY` yields and sends the recorded message again, up to
-`WASMOS_SYS_FS_BUSY_RETRY_LIMIT` (256) tries; a failed send or a reply that is
-neither rejects with `WASMOS_ERR_FS_BACKEND_IPC`. Any transfer buffer named by the request
-remains caller-owned until that future settles.
+The FS request future (`wasmos_sys_wasm_fs_request_t`) is the one FS exchange
+of the C bindings: libc's file calls are this record, sent from libc's own
+endpoint and waited on by libc's own loop (doc 14, "libc File Calls"). The
+Rust, Go and Zig shims keep a synchronous exchange of their own (`fsRequest`,
+#139); their additive async entry points (`fs.RequestAsync`,
+`wasmos::fs::request_async`, and `wasmos.fs.requestAsync`) submit an FS
+protocol message through a caller-owned `FSRequest` and return its future. The
+future resolves on `FS_IPC_RESP`, rejects with the packed code an
+`FS_IPC_ERROR` reply carries, and on `WASMOS_ERR_FS_BUSY` yields and sends the
+recorded message again, up to `WASMOS_SYS_FS_BUSY_RETRY_LIMIT` (256) tries. A
+send that finds fs-manager's queue full is tried again, a yield apart, up to
+`WASMOS_SYS_FS_SEND_RETRY_LIMIT` (4096) times; a send that fails otherwise or a
+reply that is neither rejects with `WASMOS_ERR_FS_BACKEND_IPC`. Any transfer
+buffer named by the request remains caller-owned until that future settles.
 
 Typed operations build on it: `wasmos_sys_wasm_fs_{open,read,write,close,unlink,stat}_async`
 own the transfer buffer of one operation in a `wasmos_sys_wasm_fs_operation_t` until

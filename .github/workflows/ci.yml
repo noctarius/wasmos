@@ -271,17 +271,38 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       qemu: ${{ steps.resolve.outputs.qemu }}
+      prebuilt: ${{ steps.resolve.outputs.prebuilt }}
+      prebuilt_trees: ${{ steps.resolve.outputs.prebuilt_trees }}
       host: ${{ steps.resolve.outputs.host }}
       hosts: ${{ steps.resolve.outputs.hosts }}
     steps:
       - uses: actions/checkout@v4
       # --matrix is the script's own view of tests/batteries.json, including the
       # architecture and runtime axes, so no list is written out again here.
+      # A self_hosted cell (tests/batteries.json) leaves `qemu` for `prebuilt`,
+      # in the order that list gives (longest first, so that the self-hosted
+      # runners pack them): its tree is built once per runtime
+      # (`prebuilt_trees`, each with the batteries that tree serves) and its
+      # battery runs from that tree.
       - id: resolve
         run: |
           python3 scripts/run_unittest_suite.py --verify-batteries
           cells=$(python3 scripts/run_unittest_suite.py --matrix)
-          echo "qemu=$(printf '%s' "$cells" | python3 -c "import json,sys;print(json.dumps([c for c in json.load(sys.stdin) if c['needs_qemu']]))")" >> "$GITHUB_OUTPUT"
+          echo "qemu=$(printf '%s' "$cells" | python3 -c "import json,sys;print(json.dumps([c for c in json.load(sys.stdin) if c['needs_qemu'] and not c.get('self_hosted')]))")" >> "$GITHUB_OUTPUT"
+          echo "prebuilt=$(printf '%s' "$cells" | python3 -c "
+          import json, sys
+          order = [(e['battery'], e['runtime']) for e in json.load(open('tests/batteries.json'))['self_hosted']]
+          cells = [c for c in json.load(sys.stdin) if c.get('self_hosted')]
+          print(json.dumps(sorted(cells, key=lambda c: order.index((c['battery'], c['runtime'])))))
+          ")" >> "$GITHUB_OUTPUT"
+          echo "prebuilt_trees=$(printf '%s' "$cells" | python3 -c "
+          import json, sys
+          trees = {}
+          for c in json.load(sys.stdin):
+              if c.get('self_hosted'):
+                  trees.setdefault(c['runtime'], []).append(c['battery'])
+          print(json.dumps([{'runtime': r, 'batteries': b} for r, b in trees.items()]))
+          ")" >> "$GITHUB_OUTPUT"
           echo "host=$(printf '%s' "$cells" | python3 -c "import json,sys;print(json.dumps([c['battery'] for c in json.load(sys.stdin) if not c['needs_qemu']]))")" >> "$GITHUB_OUTPUT"
           echo "hosts=$(python3 scripts/run_unittest_suite.py --host-matrix)" >> "$GITHUB_OUTPUT"
 
@@ -357,6 +378,8 @@ jobs:
   # An aarch64 cell runs on an arm64 runner, so the guest is native to the
   # host's ISA (TCG still, see below); its toolchain is the arm64 build of each
   # tool, and its firmware is QEMU's own AAVMF, which configure finds itself.
+  # The cells tests/batteries.json lists as self_hosted run in the
+  # prebuilt-tree / integration-tests-prebuilt jobs below instead.
   integration-tests:
     name: ${{ matrix.battery }} (QEMU, ${{ matrix.runtime }})
     needs: batteries
@@ -597,3 +620,318 @@ jobs:
               echo "(no runtime registration marker at all)"
             exit 1
           fi
+
+  # The tree of every runtime with a self_hosted cell (tests/batteries.json),
+  # built once on a hosted arm64 runner and handed to the cells' battery jobs
+  # as an artifact: the self-hosted runners carry QEMU and Python, not the
+  # build toolchain. The same steps as integration-tests up to the build.
+  prebuilt-tree:
+    name: ${{ matrix.runtime }} (build for prebuilt batteries)
+    needs: batteries
+    if: needs.batteries.outputs.prebuilt_trees != '[]'
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.batteries.outputs.prebuilt_trees) }}
+    env:
+      # The ring-3 gate below boots under TCG here, as integration-tests does.
+      WASMOS_TEST_TIMEOUT_SCALE: "3"
+    steps:
+      - uses: actions/checkout@v4
+
+      # QEMU and AAVMF: configure records the firmware path in the tree, and
+      # the ring-3 gate below boots.
+      - name: Install build + emulation toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build python3-pip curl xz-utils qemu-system-arm qemu-efi-aarch64
+          python3 -m pip install --user kconfiglib "fonttools==4.60.1"
+
+      - name: Cache fetched fonts
+        uses: actions/cache@v4
+        with:
+          path: .cache/fonts
+          key: fonts-${{ hashFiles('scripts/buildgen/font_sources.py') }}
+
+      - name: Cache fetched CA bundle
+        uses: actions/cache@v4
+        with:
+          path: .cache/ca-certs
+          key: ca-certs-${{ hashFiles('scripts/fetch_ca_certs.py') }}
+
+      - name: Install LLVM ${{ env.LLVM_VERSION }}
+        run: |
+          .github/scripts/install-llvm.sh "${LLVM_VERSION}"
+          echo "/usr/lib/llvm-${LLVM_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Install Zig
+        run: |
+          zig="zig-$(uname -m)-linux-${ZIG_VERSION}"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${zig}.tar.xz" | tar -xJ
+          echo "$PWD/${zig}" >> "$GITHUB_PATH"
+
+      - name: Install Rust wasm target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Install TinyGo
+        run: |
+          deb="tinygo_${TINYGO_VERSION}_$(dpkg --print-architecture).deb"
+          curl -fsSLO "https://github.com/tinygo-org/tinygo/releases/download/v${TINYGO_VERSION}/${deb}"
+          sudo dpkg -i "${deb}"
+
+      - name: Install AssemblyScript
+        run: |
+          npm install
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # The configuration integration-tests gives a cell, games image included.
+      - name: Configure (${{ matrix.runtime }})
+        run: |
+          ./configure out/build "configs/${{ matrix.runtime }}_defconfig"
+          ./configure out/build --set WASMOS_GAMES_IMAGE=n
+
+      # Exactly what run-qemu-cli-test depends on, and its command line with
+      # the environment it sets, for scripts/ci_battery_handoff.py to replay.
+      - name: Build (${{ matrix.runtime }})
+        run: |
+          mapfile -t inputs < <(python3 scripts/ci_battery_handoff.py inputs out/build)
+          ninja -C out/build "${inputs[@]}"
+          python3 scripts/ci_battery_handoff.py save out/build
+
+      # What a battery reads from the build: the paths in run-env.json, the
+      # files scripts/qemu_test_framework.py consults (.config, esp-plan.json,
+      # buildgen-tools.json), and the fonts the build fetched, which
+      # tests/test_font_service_large_font.py installs. Paths are kept
+      # relative to the workspace.
+      - name: Upload the tree
+        uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt-${{ matrix.runtime }}
+          path: |
+            .cache/fonts/*.ttf
+            out/build/run-env.json
+            out/build/esp/
+            out/build/kernel.elf
+            out/build/*.img
+            out/build/.config
+            out/build/esp-plan.json
+            out/build/buildgen-tools.json
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+      # tests/test_ring3_smoke_target.py configures and builds a shadow tree,
+      # which needs this toolchain, so a prebuilt battery skips it; it runs
+      # here, once per tree whose boot-and-init battery is prebuilt. After the
+      # upload, so that its failure does not also cost the batteries their tree.
+      - name: Ring-3 smoke gate (boot-and-init's toolchain-bound test)
+        if: contains(matrix.batteries, 'boot-and-init')
+        env:
+          WASMOS_KERNEL: ${{ github.workspace }}/out/build/kernel.elf
+        run: python3 -m unittest -v tests.test_ring3_smoke_target
+
+  # The self_hosted cells' batteries, from the tree prebuilt-tree uploaded.
+  # On the self-hosted arm64 runners (Raspberry Pi 4) they boot under KVM,
+  # whose GIC-400 host gives the guest a GICv2 only, hence gic-version=2
+  # (#699). On a hosted runner they boot under TCG exactly as
+  # integration-tests would. The job name is integration-tests' own, so a
+  # cell keeps its check name wherever it runs.
+  integration-tests-prebuilt:
+    name: ${{ matrix.battery }} (QEMU, ${{ matrix.runtime }})
+    needs: [batteries, prebuilt-tree]
+    if: needs.batteries.outputs.prebuilt != '[]'
+    # The repository is public: a pull request from a fork must never run on
+    # a self-hosted runner, where its code would execute on the owner's
+    # machine. Only pushes, manual dispatches (write access) and pull requests
+    # whose head branch lives in this repository go there; a fork's pull
+    # request -- or one whose head repository is gone, which compares unequal
+    # -- runs the same cells on a hosted runner under TCG.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository)
+          && fromJSON('["self-hosted", "Linux", "ARM64"]')
+          || 'ubuntu-24.04-arm' }}
+    # Bounds a wedged battery on a self-hosted runner, which has no other
+    # limit than GitHub's six hours; the longest TCG battery takes ~45 min.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.batteries.outputs.prebuilt) }}
+    env:
+      QEMU_BIN: qemu-system-aarch64
+      # The session holding this job's battery and every QEMU it starts; a
+      # file in the runner's own work directory, so a later job on the same
+      # runner finds it after one that died before its cleanup ran.
+      BATTERY_SID_FILE: ${{ github.workspace }}/../battery.sid
+      # The processes a battery session holds: the runners and every QEMU.
+      BATTERY_PROCS: 'qemu-system-aarch64|scripts/(ci_battery_handoff|run_unittest_suite|unittest_results)\.py'
+      # Debian's AAVMF without Secure Boot, on the self-hosted runners.
+      SELF_HOSTED_FIRMWARE: /usr/share/AAVMF/AAVMF_CODE.no-secboot.fd
+    steps:
+      # A self-hosted runner keeps its disk between jobs: no QEMU of an
+      # earlier job may survive into this one, and no tree or ESP of it may
+      # be mistaken for this one's.
+      - name: Reap an earlier job's battery
+        if: runner.environment == 'self-hosted'
+        run: |
+          # Only the battery's own processes of that session: after a reboot
+          # the recorded id may have been reused by an unrelated one.
+          if [ -f "$BATTERY_SID_FILE" ]; then
+            sid=$(cat "$BATTERY_SID_FILE")
+            pgrep -a -s "$sid" -f "$BATTERY_PROCS" || true
+            pkill -KILL -s "$sid" -f "$BATTERY_PROCS" || true
+            rm -f "$BATTERY_SID_FILE"
+          fi
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+
+      - uses: actions/checkout@v4
+
+      - name: Download the tree
+        uses: actions/download-artifact@v4
+        with:
+          name: prebuilt-${{ matrix.runtime }}
+
+      # The self-hosted runners have QEMU and Debian's AAVMF installed; a
+      # battery there must boot under KVM, because TCG on a Raspberry Pi takes
+      # hours. A hosted runner installs the emulator (no toolchain: nothing is
+      # built here) and opens nothing, having no /dev/kvm.
+      - name: Emulator
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+              echo "::error::/dev/kvm is not usable by $(id -un) ($(ls -l /dev/kvm 2>&1)); add the runner user to the kvm group"
+              exit 1
+            fi
+            if [ ! -r "$SELF_HOSTED_FIRMWARE" ]; then
+              echo "::error::no firmware at $SELF_HOSTED_FIRMWARE (Debian package qemu-efi-aarch64)"
+              exit 1
+            fi
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64
+          fi
+          "$QEMU_BIN" --version | head -1
+          python3 --version
+
+      # integration-tests' core capture, on a hosted runner only: it sets the
+      # host's kernel.core_pattern, which a self-hosted runner's user may not.
+      - name: Collect QEMU core dumps
+        if: runner.environment == 'github-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/cores"
+          sudo sysctl -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%E.%p"
+          ulimit -c unlimited
+          sh -c 'kill -SEGV $$' || true
+          shopt -s nullglob
+          canary=("$RUNNER_TEMP"/cores/core.*)
+          if [ ${#canary[@]} -eq 0 ]; then
+            echo "::error::core capture is not working (core_pattern=$(cat /proc/sys/kernel/core_pattern), ulimit -c=$(ulimit -c))"
+            exit 1
+          fi
+          rm -f "${canary[@]}"
+
+      # The battery runs in a session of its own whose id is recorded, so the
+      # cleanup step -- which runs on a cancelled job too -- kills exactly this
+      # job's QEMU and nothing else on the machine.
+      # Under KVM the Pi boots a guest in ~20 s, against minutes under TCG;
+      # a scale of 2 keeps headroom for two batteries sharing its four cores.
+      # The rest is integration-tests' battery step.
+      - name: Run battery (${{ matrix.battery }}, ${{ matrix.runtime }})
+        id: battery
+        continue-on-error: true
+        env:
+          WASMOS_TEST_BATTERY: ${{ matrix.battery }}
+          WASMOS_TEST_EVIDENCE: ${{ runner.temp }}/evidence
+          WASMOS_TEST_RESULTS: ${{ runner.temp }}/results.json
+          WASMOS_TEST_TIMEOUT_SCALE: ${{ runner.environment == 'self-hosted' && '2' || '3' }}
+          # This runner's emulator and, on a self-hosted one, its firmware:
+          # run-env.json names the build host's.
+          WASMOS_QEMU: ${{ env.QEMU_BIN }}
+          WASMOS_QEMU_ACCEL: ${{ runner.environment == 'self-hosted' && 'kvm' || '' }}
+          WASMOS_QEMU_GIC_VERSION: ${{ runner.environment == 'self-hosted' && '2' || '' }}
+          WASMOS_OVMF_CODE: ${{ runner.environment == 'self-hosted' && env.SELF_HOSTED_FIRMWARE || '' }}
+        run: |
+          set -o pipefail
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then ulimit -c unlimited; fi
+          setsid -w sh -c 'echo $$ > "$BATTERY_SID_FILE"; exec python3 scripts/ci_battery_handoff.py run out/build' \
+            2>&1 | tee "$RUNNER_TEMP/battery.log"
+
+      - name: Report tests (${{ matrix.battery }}, ${{ matrix.runtime }})
+        if: ${{ !cancelled() && steps.battery.outcome != 'skipped' }}
+        run: |
+          python3 scripts/ci_test_report.py --results "$RUNNER_TEMP/results.json" \
+            --step-outcome "${{ steps.battery.outcome }}" \
+            --label "${{ matrix.battery }} (${{ matrix.runtime }})"
+
+      - name: Upload test evidence
+        if: always() && steps.battery.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-evidence-${{ matrix.battery }}-${{ matrix.runtime }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Backtrace QEMU crashes
+        if: always() && runner.environment == 'github-hosted'
+        run: |
+          shopt -s nullglob
+          for other in "$RUNNER_TEMP"/cores/core.*; do
+            case "$other" in
+              *"$QEMU_BIN".*) ;;
+              *) echo "::warning::a process other than QEMU dumped core: $other" ;;
+            esac
+          done
+          cores=("$RUNNER_TEMP"/cores/core.*"$QEMU_BIN".*)
+          if [ ${#cores[@]} -eq 0 ]; then
+            echo "no QEMU core dumps"
+            exit 0
+          fi
+          sudo apt-get install -y --no-install-recommends gdb
+          export DEBUGINFOD_URLS="https://debuginfod.ubuntu.com"
+          for core in "${cores[@]}"; do
+            echo "::error::QEMU crashed: $core"
+            gdb -batch -iex "set debuginfod enabled on" \
+              -ex "info sharedlibrary" -ex "bt full" -ex "thread apply all bt" \
+              "$(command -v "$QEMU_BIN")" "$core" 2>&1 | tee "$core.bt.txt"
+            zstd -q -T0 --rm "$core"
+          done
+          exit 1
+
+      - name: Upload QEMU crash evidence
+        if: always() && runner.environment == 'github-hosted'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-crash-${{ matrix.battery }}-${{ matrix.runtime }}
+          path: ${{ runner.temp }}/cores/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Confirm the runtime under test
+        run: |
+          case "${{ matrix.runtime }}" in
+            *warp_*)  want=WARP ;;
+            *wasm3_*) want=WASM3 ;;
+          esac
+          if ! grep -qE "register request=WASM runtime=$want\b" "$RUNNER_TEMP/battery.log"; then
+            echo "::error::expected runtime=$want, but the boot log says:"
+            grep -E "register request=WASM runtime=" "$RUNNER_TEMP/battery.log" || \
+              echo "(no runtime registration marker at all)"
+            exit 1
+          fi
+
+      # Runs on failure and cancellation alike: kills what is left of this
+      # job's battery session and frees the runner's disk (an SD card) of the
+      # tree and images.
+      - name: Clean up the self-hosted runner
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f "$BATTERY_SID_FILE" ]; then
+            pkill -KILL -s "$(cat "$BATTERY_SID_FILE")" -f "$BATTERY_PROCS" || true
+            rm -f "$BATTERY_SID_FILE"
+          fi
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete

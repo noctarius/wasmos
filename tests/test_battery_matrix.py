@@ -61,6 +61,65 @@ class MatrixCells(unittest.TestCase):
         )
 
 
+A64_FULL = {"defconfig": "aarch64_warp_smp", "tier": "full"}
+
+
+def two_arch_manifest(self_hosted):
+    return {
+        "arches": [
+            {"name": "x86_64", "runtimes": [FULL]},
+            {"name": "aarch64", "runtimes": [A64_FULL]},
+        ],
+        "self_hosted": self_hosted,
+        "batteries": [CORE, HEAVY, HOST],
+    }
+
+
+class SelfHostedCells(unittest.TestCase):
+    """self_hosted moves named QEMU cells to the self-hosted KVM runners; the
+    matrix marks exactly those, and --verify-batteries refuses an entry that
+    could not run there accelerated."""
+
+    def test_listed_cell_is_marked_and_no_other(self):
+        cells = suite.matrix_cells(
+            two_arch_manifest([{"battery": "heavy", "runtime": "aarch64_warp_smp"}])
+        )
+        marked = {(c["battery"], c["runtime"]) for c in cells if c.get("self_hosted")}
+        self.assertEqual(marked, {("heavy", "aarch64_warp_smp")})
+        self.assertTrue(
+            all("self_hosted" in c for c in cells if c.get("runtime")), cells
+        )
+
+    def test_manifest_without_list_marks_nothing(self):
+        cells = suite.matrix_cells(manifest([FULL], [CORE]))
+        self.assertFalse(any(c.get("self_hosted") for c in cells), cells)
+
+    def test_valid_list_passes(self):
+        m = two_arch_manifest([{"battery": "core", "runtime": "aarch64_warp_smp"}])
+        self.assertEqual(suite.verify_self_hosted(m), [])
+
+    def test_unknown_cell_is_refused(self):
+        m = two_arch_manifest([{"battery": "nope", "runtime": "aarch64_warp_smp"}])
+        found = suite.verify_self_hosted(m)
+        self.assertTrue(any("no QEMU cell" in p for p in found), found)
+
+    def test_host_battery_is_refused(self):
+        m = two_arch_manifest([{"battery": "host", "runtime": "aarch64_warp_smp"}])
+        self.assertTrue(suite.verify_self_hosted(m))
+
+    def test_x86_cell_is_refused(self):
+        m = two_arch_manifest([{"battery": "core", "runtime": "x86_64_warp_smp"}])
+        found = suite.verify_self_hosted(m)
+        self.assertTrue(any("x86_64 cell" in p for p in found), found)
+
+    def test_duplicate_and_malformed_entries_are_refused(self):
+        entry = {"battery": "core", "runtime": "aarch64_warp_smp"}
+        self.assertTrue(suite.verify_self_hosted(two_arch_manifest([entry, entry])))
+        self.assertTrue(
+            suite.verify_self_hosted(two_arch_manifest([dict(entry, runner="pi")]))
+        )
+
+
 class VerifyAxes(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

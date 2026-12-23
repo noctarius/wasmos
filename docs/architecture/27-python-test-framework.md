@@ -99,6 +99,7 @@ Read by the harness itself rather than into the configuration:
 | `WASMOS_QEMU_SYSLOG_DIR` | Where per-session kernel-log captures go (default: the temp directory) |
 | `WASMOS_QEMU_STALL_DUMP`, `WASMOS_QEMU_STALL_DUMP_MAX` | `0` disables the stall dump; at most this many per session (2) |
 | `WASMOS_TEST_TIMEOUT_SCALE` | Multiplies every wait's budget |
+| `WASMOS_TEST_PREBUILT` | `1` when the tree was built on another host (`scripts/ci_battery_handoff.py`); a test that needs the build toolchain skips |
 
 #### ESP isolation
 
@@ -404,6 +405,7 @@ class TestKeyboardInput(unittest.TestCase):
 | `scripts/qemu_ring3_fault_storm_test.py` | Scheduler liveness under repeated fault load               |
 | `scripts/qemu_ui_test.py`                | UI + serial boot smoke with display backend auto-detection |
 | `scripts/run_unittest_suite.py`          | `unittest` runner for `tests/`, whole or one battery       |
+| `scripts/ci_battery_handoff.py`          | `run-qemu-cli-test` replayed from a tree built elsewhere   |
 
 ---
 

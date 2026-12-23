@@ -40,7 +40,22 @@
     "kernel headers natively, so an arm64 host exercises paths an x86_64 host",
     "never does. A host without one (aarch64-darwin: macOS runners are scarce",
     "and slow) is supported and tested locally only. The QEMU harness picks the",
-    "accelerator from the host (KVM, HVF, TCG for a foreign guest)."
+    "accelerator from the host (KVM, HVF, TCG for a foreign guest).",
+    "",
+    "self_hosted lists the QEMU cells (battery, runtime) that run under KVM on",
+    "the self-hosted arm64 runners (Raspberry Pi 4, GICv2) instead of under TCG",
+    "on a GitHub-hosted arm64 runner. A cell belongs here because its TCG run is",
+    "the long pole of a CI run (25 minutes or more); the rest stay on hosted",
+    "runners, because two self-hosted runners serve every cell listed and queue",
+    "the excess. The cell is built on a hosted runner either way; only its",
+    "battery runs on the self-hosted one. A pull request from a fork runs these",
+    "cells on the hosted runner under TCG: the repository is public, and the",
+    "workflow (.github/workflows/ci.yml, integration-tests-prebuilt) never",
+    "schedules a fork's code on a self-hosted runner. The list runs longest",
+    "first (minutes under KVM on the Pi: 19, 17, 17, 12, 12, 8): the jobs are",
+    "queued in its order, so the runners take the long ones first and pack the",
+    "rest behind them. --verify-batteries refuses an entry that names no",
+    "aarch64 cell of the matrix."
   ],
   "hosts": [
     {
@@ -83,6 +98,14 @@
         }
       ]
     }
+  ],
+  "self_hosted": [
+    {"battery": "graphics-and-vt", "runtime": "aarch64_warp_smp"},
+    {"battery": "filesystem", "runtime": "aarch64_warp_smp"},
+    {"battery": "boot-and-init", "runtime": "aarch64_warp_smp"},
+    {"battery": "filesystem", "runtime": "aarch64_wasm3_smp"},
+    {"battery": "boot-and-init", "runtime": "aarch64_wasm3_smp"},
+    {"battery": "scheduler-and-ipc", "runtime": "aarch64_warp_smp"}
   ],
   "batteries": [
     {
@@ -302,6 +325,7 @@
         "test_audio_segments.py",
         "test_ci_test_report.py",
         "test_battery_matrix.py",
+        "test_ci_battery_handoff.py",
         "test_gen_abi_opcodes.py"
       ]
     }

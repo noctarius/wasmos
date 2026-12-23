@@ -127,7 +127,8 @@ wasmos/
 │   ├── qemu_bringup_test.py    Boot until a kernel marker
 │   ├── qemu_sched_stress_test.py SMP scheduler stress test
 │   ├── run_bochs.sh            Boot under Bochs
-│   └── run_unittest_suite.py   unittest runner, whole suite or one battery
+│   ├── run_unittest_suite.py   unittest runner, whole suite or one battery
+│   └── ci_battery_handoff.py   Runs a battery from a tree built on another host
 ├── tests/                  Integration and regression tests (abridged)
 │   ├── batteries.json      Partition of the suite into CI batteries
 │   ├── unit/               Host-compiled unit tests
@@ -338,6 +339,15 @@ runs `scripts/run_unittest_suite.py --start-dir tests`. This discovers and
 runs all `test_*.py` files in `tests/` as Python `unittest` cases, most
 driving a `QemuSession` against a fresh ESP copy. `WASMOS_TEST_BATTERY=<name>`
 limits the run to one battery of `tests/batteries.json`.
+
+`scripts/ci_battery_handoff.py` runs the same target on a host without the
+build toolchain: `save` stores the target's command and environment in
+`<dir>/run-env.json` with repository paths relative, `run` replays it in
+another checkout, where a non-empty variable of the running host (its
+firmware, its emulator) wins. CI uses it for the cells `self_hosted` lists in
+`tests/batteries.json`: a hosted runner builds the tree, a self-hosted arm64
+runner (Raspberry Pi 4) runs the battery under KVM on a GICv2 guest, and a
+pull request from a fork runs it on a hosted runner under TCG instead.
 
 #### Host Kernel Unit Tests
 

@@ -9,6 +9,16 @@ from scripts.qemu_test_framework import default_build_dir
 
 
 class Ring3SmokeTargetTests(unittest.TestCase):
+    # The target configures and builds a wasm3 shadow tree beside this one, so
+    # it needs the build toolchain at run time. A battery run from a tree built
+    # on another machine (scripts/ci_battery_handoff.py) has none; CI runs this
+    # test in the job that built the tree instead (.github/workflows/ci.yml,
+    # prebuilt-tree).
+    @unittest.skipIf(
+        os.environ.get("WASMOS_TEST_PREBUILT") == "1",
+        "prebuilt tree: run-qemu-ring3-test builds a shadow tree and needs the "
+        "build toolchain; CI runs it where the tree was built",
+    )
     def test_run_qemu_ring3_target(self) -> None:
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
         # Resolved, not hardcoded to "build". A tree configured under any other

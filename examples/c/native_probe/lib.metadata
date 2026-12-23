@@ -1,0 +1,7 @@
+version = 1
+
+[package]
+name = "libnbprobe"
+kind = "library"
+native = false
+aot = true

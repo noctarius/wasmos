@@ -1,0 +1,57 @@
+# The bridged interface of libnbprobe.wlp (scripts/gen_native_lib.py), the
+# native-backed library examples/c/native_probe loads.
+library: nbprobe
+fibers: 4
+# Larger than the 256 KiB ring-3 stack wasm code runs on, so nb_deep shows
+# native code running on a stack of its own.
+fiber_stack: 0x80000
+callbacks:
+  - name: compare
+    params:
+      - {name: a, type: ptr, const: true}
+      - {name: b, type: ptr, const: true}
+    returns: i32
+  - name: visit
+    params:
+      - {name: depth, type: u32}
+    returns: u32
+functions:
+  - name: nb_add
+    params:
+      - {name: a, type: i32}
+      - {name: b, type: i64}
+    returns: i64
+  - name: nb_sort
+    params:
+      - {name: base, type: ptr, len: "(uint64_t)count * 4u"}
+      - {name: count, type: u32}
+      - {name: cmp, type: funcref}
+    returns: u32
+  - name: nb_reenter
+    params:
+      - {name: depth, type: u32}
+      - {name: visit, type: funcref}
+    returns: u32
+  - name: nb_deep
+    params:
+      - {name: bytes, type: u32}
+    returns: u64
+  - name: nb_fill
+    params:
+      - {name: dst, type: ptr, len: "len"}
+      - {name: len, type: u32}
+      - {name: seed, type: u32}
+    returns: u32
+  - name: nb_strlen
+    params:
+      - {name: s, type: str}
+    returns: u32
+  - name: nb_alloc
+    params:
+      - {name: size, type: u32}
+    returns: ptr
+  - name: nb_free
+    params:
+      - {name: p, type: ptr}
+  - name: nb_overflow
+    returns: u32

@@ -1300,6 +1300,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system) {
      * The default must not be relied on to match the kernel's expectation. */
     void(__attribute__((ms_abi)) * kernel_entry)(boot_info_t*) =
         (void(__attribute__((ms_abi))*)(boot_info_t*))(UINTN)ehdr->e_entry;
+    /* UEFI leaves IA32_GS_BASE undefined at the handoff (OVMF leaves 0, where
+     * a %gs:0 load reads identity-mapped low memory unnoticed). The kernel
+     * contract is that entry.S loads it before kmain; a non-canonical value
+     * here makes any %gs access before that point a #GP at once, as KVM's
+     * poisoned TPIDR_EL1 does on aarch64 (#745). Regression: #750. */
+    __asm__ volatile("wrmsr" : : "c"(0xC0000101u), "a"(0xBADC0DEu), "d"(0xDEADBEEFu));
 #else
     /* The aarch64 kernel _start reads boot_info from x0 (AAPCS64 arg0), the
      * only calling convention the target has. */

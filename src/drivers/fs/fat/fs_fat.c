@@ -4,8 +4,13 @@
  * pool) and a fixed pool + FIFO of in-flight operation contexts.  Accepts many
  * client requests but drives ONE active op at a time to completion (the single
  * block buffer serializes physical I/O); each op is a resumable coroutine
- * advanced across block-I/O completions.  The reactor loop blocks only in its
- * top-level select_wait; the one-time init handshakes above it are synchronous.
+ * advanced across block-I/O completions.
+ *
+ * The driver waits in exactly one place, the reactor's select_wait, and for no
+ * answer anywhere else: bring-up is the first op the reactor drives (IDENTIFY,
+ * then the mount), and every request it makes of the process manager is sent
+ * and answered on the control endpoint (docs/architecture/09-process-and-ipc.md,
+ * "Synchronous request/response IPC").
  *
  * The intricate FAT logic lives in fat_geom/fat_name/fat_alloc/fat_dir/fat_file;
  * this file is only the transport + scheduling glue. */
@@ -67,22 +72,39 @@ static uint32_t g_requested_instance = 0u;
  * (architecture/37-volume-manager.md §3). Zero until the id is known good. */
 static uint32_t g_volume_instance = 0u;
 
-/* The endpoint this driver takes replies to requests it ISSUES on, as opposed
- * to g_fs_endpoint, where it receives the ones it serves. Held at file scope
- * because the volume is claimed from the mount path and released from the
- * unmount path, which are different scopes. */
-static int32_t g_reply_endpoint = -1;
+/* The control endpoint: where the answers to this driver's own requests of the
+ * process manager arrive (the `volume` class enumeration, the registration),
+ * matched by the FAT_CTL_* request id, and where the volume manager's answer to
+ * a claim lands and is dropped. Apart from g_fs_endpoint, where the driver
+ * receives what it serves, and from the block layer's two endpoints, whose
+ * messages that layer matches itself. */
+static int32_t g_ctl_endpoint = -1;
+#define FAT_CTL_VOLUME_ENUMERATE 1
+#define FAT_CTL_REGISTER 2
+#define FAT_CTL_CLAIM 3
 
-/* The volume manager's endpoint, resolved once when the claim is taken and kept
- * for the release.
- *
- * Resolved once because the release runs inside the reactor, and
- * wasmos_svc_lookup_class BLOCKS on g_reply_endpoint while DISCARDING every
- * message that is not its reply -- which is where this driver's outstanding
- * block replies land. A lookup there would consume one and leave the operation
- * it belonged to unable to complete. The claim is taken at bring-up, where
- * nothing is in flight. */
+/* The endpoint of the volume manager instance that published this driver's
+ * volume, found when the volume is advertised and kept for the release; -1
+ * when nothing published it. */
 static int32_t g_volmgr_endpoint = -1;
+
+/* Bring-up (fat_op_bringup): the descriptor its IDENTIFY reads, and whether it
+ * got that far. */
+static wasmos_block_descriptor_t g_desc;
+static uint8_t g_identified = 0;
+
+/* The name this backend registers under, built from the mount path. */
+static char g_service_name[WASMOS_SVC_NAME_MAX];
+
+/* What stands between a mounted volume and the ready notification. The buffers
+ * hold a request's payload until its answer arrives; -1 when none is out. */
+static int32_t g_volume_enum_bid = -1;
+static int32_t g_register_bid = -1;
+static uint8_t g_advertised = 0;    /* the registration has been sent */
+static uint8_t g_claim_settled = 0; /* the volume is claimed, or has no publisher */
+static uint8_t g_registered = 0;    /* the process manager accepted the registration */
+static uint8_t g_pulled = 0;        /* fs-manager has pulled this backend's identity */
+static uint8_t g_ready_sent = 0;
 
 /* The quiesce ops, one per kind of WASMOS_IPC_SHUTDOWN_REQ that ends in work:
  * [FAT_QUIESCE_MACHINE] a halt or reboot from the process manager's sequence,
@@ -103,7 +125,8 @@ static uint8_t g_unmounted = 0;
 
 /* In-flight op pool + FIFO of queued (not-yet-active) ops. The FIFO holds
  * client ops and quiesce ops alike, which is what drains a quiesce: it runs
- * after every request that arrived before it. */
+ * after every request that arrived before it. The bring-up op is the first
+ * thing through it. */
 #define FAT_FIFO_CAP (FAT_MAX_INFLIGHT + FAT_QUIESCE_KINDS)
 static fat_op_ctx_t g_ops[FAT_MAX_INFLIGHT];
 static fat_op_ctx_t* g_fifo[FAT_FIFO_CAP];
@@ -112,7 +135,7 @@ static uint32_t g_fifo_tail = 0;
 static uint32_t g_fifo_len = 0;
 static fat_op_ctx_t* g_active = 0;
 
-/* Park the driver permanently after a fatal init failure.  Never returns: it
+/* Park the driver permanently after a fatal bring-up failure.  Never returns: it
  * waits on a private endpoint nobody sends to, keeping the process alive instead
  * of exiting.  Only when the endpoint itself cannot be created does the loop
  * degenerate into a spin. */
@@ -126,7 +149,7 @@ static _Noreturn void fat_stall(void) {
     }
 }
 
-/* --- init-time handshakes (one-time, pre-reactor; synchronous by nature). --- */
+/* --- startup arguments --- */
 
 /* Startup-argument blob this driver reads. Large enough for
  * `driver=<name> unit=<n> id=<canonical id> mount=<path>`, whose id alone may be
@@ -244,90 +267,21 @@ static uint32_t fat_volume_instance_of(const char* id) {
  * invisible to all three: the claim was the only live record of what is mounted
  * and only WFS wrote to it.
  *
- * Blocking the mount on the round trip would make an advisory record able to
- * stall a boot, so no reply is awaited. A volume no volume manager published is
- * simply not claimed, which is why a failed lookup is not an error.
- */
+ * The answer is addressed to the control endpoint and dropped there; nothing
+ * waits on it, so an advisory record cannot stall a boot. A volume no volume
+ * manager published has no endpoint to claim at and is simply not claimed. */
 static void fat_volume_claim(int32_t claim) {
-    /* Sized to the volume manager's own capacity (MAX_VOLUMES in
-     * volume_manager.zig). wasmos_svc_lookup_class writes min(total, cap)
-     * entries and returns the TOTAL, so a smaller array does not fail -- it
-     * silently returns a prefix, and a volume outside it would be read as
-     * absent. A claim skipped that way leaves a mounted filesystem looking
-     * unmounted to everything that consults the flag. */
-    svc_class_entry_t providers[16];
-    int32_t n;
-    int32_t i;
-
-    if (g_volume_instance == 0u) {
-        return;
-    }
-    if (g_volmgr_endpoint < 0) {
-        n = wasmos_svc_lookup_class(g_proc_endpoint,
-                                    g_reply_endpoint,
-                                    "volume",
-                                    providers,
-                                    (int32_t)(sizeof(providers) / sizeof(providers[0])),
-                                    1);
-        if (n < 0) {
-            return;
-        }
-        if (n > (int32_t)(sizeof(providers) / sizeof(providers[0]))) {
-            n = (int32_t)(sizeof(providers) / sizeof(providers[0]));
-        }
-        for (i = 0; i < n; ++i) {
-            if (providers[i].instance == g_volume_instance) {
-                g_volmgr_endpoint = (int32_t)providers[i].endpoint;
-                break;
-            }
-        }
-    }
-    if (g_volmgr_endpoint < 0) {
+    if (g_volume_instance == 0u || g_volmgr_endpoint < 0) {
         return;
     }
     (void)wasmos_ipc_send(g_volmgr_endpoint,
-                          g_fs_endpoint,
+                          g_ctl_endpoint,
                           VOLUME_IPC_CLAIM_REQ,
-                          1,
+                          FAT_CTL_CLAIM,
                           (int32_t)g_volume_instance,
                           claim,
                           0,
                           0);
-}
-
-/* Resolve the block server for this instance's disk through the `block` service
- * CLASS, matching the instance the disk's canonical id fingerprints to.
- *
- * Resolution is by class rather than by the plain `block` NAME because a name
- * resolves to one provider for the whole system: it could only ever reach the
- * ATA driver, so no rule could mount a filesystem on any other backend however
- * well that backend worked. The instance is derived from the pair, so the same
- * disk answers every boot regardless of probe order.
- *
- * Returns the provider's endpoint, or -1 while it has not registered yet -- the
- * caller retries, because a filesystem may well be spawned before its disk's
- * driver has finished coming up. */
-static int32_t fat_lookup_block_server(int32_t reply_endpoint, uint32_t instance,
-                                       int32_t request_id) {
-    svc_class_entry_t providers[8];
-    int32_t n = wasmos_svc_lookup_class(g_proc_endpoint,
-                                        reply_endpoint,
-                                        "block",
-                                        providers,
-                                        (int32_t)(sizeof(providers) / sizeof(providers[0])),
-                                        request_id);
-    if (n < 0) {
-        return -1;
-    }
-    if (n > (int32_t)(sizeof(providers) / sizeof(providers[0]))) {
-        n = (int32_t)(sizeof(providers) / sizeof(providers[0]));
-    }
-    for (int32_t i = 0; i < n; ++i) {
-        if (providers[i].instance == instance) {
-            return (int32_t)providers[i].endpoint;
-        }
-    }
-    return -1;
 }
 
 /* Send a reply, treating a full receiver queue as backpressure rather than
@@ -391,79 +345,6 @@ static void fat_report_backend_info(int32_t dst, int32_t request_id, int32_t buf
                          FS_TYPE_FAT,
                          name_len,
                          source_len);
-}
-
-/* IDENTIFY this driver's volume, filling *out_desc.
- *
- * The descriptor is what says WHAT this device is. `partition` nonzero means a
- * partition, which the partition manager serves by rebasing every transfer onto
- * its window -- so its LBA 0 is the volume's boot sector and it holds no table.
- * That is the whole reason this driver parses no partition table for a volume
- * the partition manager named: it read the table already, and a second reader is
- * a second answer. `lba_start` records where the window sits on the underlying
- * disk and is never an address a client sends.
- *
- * The buffer is acquired HERE and lent to the backend for the round trip, then
- * released on every path. The client of a request owns the transfer buffer and
- * the server is a transient grantee; release cascade-revokes the grant
- * (docs/architecture/12-dma-transfers.md).
- *
- * Returns 0 on success.
- * TODO(#673): a synchronous exchange (send, then block on the reply endpoint)
- * whose failures are a bare -1; the driver serves nothing while the block
- * server answers, and its caller cannot tell the failures apart. */
-static int fat_identify_device(wasmos_block_descriptor_t* out_desc) {
-    int32_t reply = g_blk.reply_endpoint;
-    int32_t req_id = 41;
-    int32_t desc_bid = -1;
-    int32_t rc = -1;
-    wasmos_ipc_message_t reply_msg;
-    if (!out_desc) {
-        return -1;
-    }
-    desc_bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(*out_desc));
-    if (desc_bid < 0) {
-        fat_log("identify buffer unavailable\n");
-        return -1;
-    }
-    if (wasmos_xfer_buffer_borrow(g_blk.block_endpoint, desc_bid, WASMOS_BUFFER_GRANT_WRITE) < 0) {
-        fat_log("identify buffer grant failed\n");
-        (void)wasmos_xfer_buffer_release(desc_bid);
-        return -1;
-    }
-    if (wasmos_ipc_send(g_blk.block_endpoint,
-                        reply,
-                        BLOCK_IPC_IDENTIFY_REQ,
-                        req_id,
-                        (int32_t)g_requested_instance,
-                        desc_bid,
-                        0,
-                        0) == 0 &&
-        wasmos_ipc_recv_message(reply, &reply_msg) >= 0 &&
-        reply_msg.type == BLOCK_IPC_IDENTIFY_RESP && reply_msg.request_id == req_id &&
-        reply_msg.arg0 == 0 && reply_msg.arg1 >= (int32_t)sizeof(*out_desc)) {
-        rc = wasmos_xfer_buffer_read(desc_bid, out_desc, (int32_t)sizeof(*out_desc), 0);
-    }
-    (void)wasmos_xfer_buffer_release(desc_bid);
-    if (rc != 0) {
-        fat_log("identify failed\n");
-        return -1;
-    }
-    if (out_desc->version != BLOCK_DESCRIPTOR_VERSION) {
-        fat_log("identify descriptor version mismatch\n");
-        return -1;
-    }
-    /* The block layer addresses sectors with a 32-bit LBA, so a volume longer
-     * than that has a tail this driver cannot reach. Refused rather than
-     * silently truncated: a filesystem mounted over part of itself corrupts the
-     * rest of it on the first allocation past the boundary.
-     * TODO: BLOCK_IPC_READ_REQ's LBA argument is what caps this; widening it is
-     * what lifts the 2 TiB ceiling. */
-    if (out_desc->lba_count > 0xFFFFFFFFull) {
-        fat_log("volume extends beyond the addressable range\n");
-        return -1;
-    }
-    return 0;
 }
 
 /* --- op pool / FIFO --- */
@@ -549,9 +430,35 @@ static fat_r_t fat_op_quiesce(fat_op_ctx_t* op, fat_block_t* blk) {
     FAT_CO_END(op);
 }
 
+/* The bring-up steps: IDENTIFY the device, then mount what is on it.
+ *
+ * IDENTIFY comes first because the descriptor says WHAT this device is.
+ * `partition` nonzero means a partition, which the partition manager serves by
+ * rebasing every transfer onto its window -- so its LBA 0 is the volume's boot
+ * sector and it holds no table. That is the whole reason this driver parses no
+ * partition table for a volume the partition manager named: it read the table
+ * already, and a second reader is a second answer. `lba_start` records where
+ * the window sits on the underlying disk and is never an address a client
+ * sends. A driver that mounted first would have to work that out by looking.
+ *
+ * Nothing is advertised from here: the volume is registered only once this op
+ * has completed (fat_bringup_done), so the driver never claims or announces a
+ * volume it has not identified and parsed. */
+static fat_r_t fat_op_bringup(fat_op_ctx_t* op, fat_block_t* blk) {
+    FAT_CO_BEGIN(op);
+    FAT_CO_AWAIT(op, fat_block_identify(blk, &g_desc));
+    g_identified = 1;
+    g_mount_unit = (uint8_t)(g_desc.unit & 0xFFu);
+    fat_mount_init(&g_mnt, g_desc.partition != 0u ? 1u : 0u);
+    FAT_CO_AWAIT(op, fat_geom_mount_step(&g_mnt, blk));
+    FAT_CO_END(op);
+}
+
 /* Advance the active op one step (dispatch to its coroutine). */
 static fat_r_t fat_op_dispatch(fat_op_ctx_t* op) {
     switch (op->op) {
+    case FAT_OP_BRINGUP:
+        return fat_op_bringup(op, &g_blk);
     case FAT_OP_QUIESCE:
         return fat_op_quiesce(op, &g_blk);
     case FAT_OP_OPEN:
@@ -619,7 +526,172 @@ static void fat_quiesce_done(fat_op_ctx_t* op, fat_r_t r) {
     }
 }
 
+/* Tell the process manager this backend is ready, once everything a caller of
+ * a ready backend relies on holds: the registration was accepted, the volume
+ * is claimed (or has no publisher to claim at), and fs-manager, which owns the
+ * mount, has pulled the backend's identity.
+ *
+ * Not waited for: fs-manager may already be calling into this backend (mount
+ * points), with the process manager waiting on fs-manager. See
+ * wasmos_sys_notify_ready_nowait. */
+static void fat_report_ready(void) {
+    if (g_ready_sent || !g_registered || !g_claim_settled || !g_pulled) {
+        return;
+    }
+    g_ready_sent = 1;
+    if (wasmos_sys_notify_ready_nowait(g_proc_endpoint) != 0) {
+        fat_log("ready notification failed\n");
+    }
+}
+
+/* Register this backend under the fs.backend class (SVC_IPC_REGISTER_DESC_REQ,
+ * docs/architecture/09-process-and-ipc.md, "Class-Based Discovery"). The
+ * descriptor is staged in a buffer this driver owns and keeps until the answer
+ * arrives on the control endpoint (fat_on_registered). Returns 0, or
+ * WASMOS_ERR_FS_BUFFER when the descriptor could not be staged and
+ * WASMOS_ERR_FS_IO when the request could not be sent.
+ *
+ * The class INSTANCE is a fingerprint of the MOUNT PATH, not a packed
+ * (kind, unit) pair. A path is unique by construction -- fs-manager refuses
+ * a second mount at one -- while a unit is not: it is backend-local, and a
+ * partition reports the unit of the disk it lives on, so two partitions of
+ * one disk derived the same instance and the second registration was refused
+ * with its mount never appearing. fs_wfs and fs_tmpfs derive theirs the same
+ * way.
+ *
+ * WANTS_SHUTDOWN: a halt must not cut power while the device's write cache
+ * still holds this volume's last writes, or while a client write is
+ * half-way through its FAT and directory updates. */
+static int32_t fat_register_send(void) {
+    svc_register_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = WASMOS_SVC_REGISTER_DESC_VERSION;
+    desc.service_endpoint = (uint32_t)g_fs_endpoint;
+    desc.flags = WASMOS_SVC_FLAG_WANTS_SHUTDOWN;
+    str_copy(desc.name, sizeof(desc.name), g_service_name);
+    desc.instance = wasmos_class_instance_fingerprint(g_mount_name);
+    str_copy(desc.class_name, sizeof(desc.class_name), FSMGR_BACKEND_CLASS);
+    g_register_bid = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
+    if (g_register_bid < 0) {
+        g_register_bid = -1;
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    if (wasmos_ipc_send(g_proc_endpoint,
+                        g_ctl_endpoint,
+                        SVC_IPC_REGISTER_DESC_REQ,
+                        FAT_CTL_REGISTER,
+                        0,
+                        (int32_t)sizeof(desc),
+                        g_register_bid,
+                        0) != 0) {
+        (void)wasmos_xfer_buffer_release(g_register_bid);
+        g_register_bid = -1;
+        return WASMOS_ERR_FS_IO;
+    }
+    return 0;
+}
+
+/* The registration's answer. A refusal is fatal: an unregistered backend is
+ * one fs-manager never finds. */
+static void fat_on_registered(const wasmos_ipc_message_t* m) {
+    (void)wasmos_xfer_buffer_release(g_register_bid);
+    g_register_bid = -1;
+    if (m->type != SVC_IPC_REGISTER_RESP || m->arg0 != 0) {
+        (void)printf("[fat] fs.backend register failed err=%d\n", (int)fat_svc_error_code(m));
+        fat_stall();
+    }
+    g_registered = 1;
+    /* The MOUNT is named, not just the fact of registering. A boot carries more
+     * than one FAT backend -- /boot and /user -- and a log that cannot tell
+     * them apart cannot answer the one question a stalled boot raises: did
+     * /boot's instance come up? One capture of `[BUG][P0]` showed a single
+     * "fs.backend registered" and no /boot mount, and which of the two had
+     * registered was unknowable from the log. */
+    (void)printf("[fat] fs.backend registered mount=%s\n", g_mount_name);
+}
+
+/* The `volume` class enumeration's answer: find the provider that published
+ * this driver's volume and claim the volume there. A refused enumeration, or
+ * one that does not name the volume, leaves it unclaimed. */
+static void fat_on_volume_providers(const wasmos_ipc_message_t* m) {
+    if (m->type == SVC_IPC_LOOKUP_CLASS_RESP) {
+        g_volmgr_endpoint = fat_class_provider(g_volume_enum_bid, m->arg0, g_volume_instance);
+    }
+    (void)wasmos_xfer_buffer_release(g_volume_enum_bid);
+    g_volume_enum_bid = -1;
+    fat_volume_claim(1);
+    g_claim_settled = 1;
+}
+
+/* Take one message from the control endpoint: an answer from the process
+ * manager, matched by request id to the request still waiting for it. Anything
+ * else there -- the volume manager's answer to a claim, a hangup -- has no
+ * waiter and is dropped. */
+static void fat_on_control(void) {
+    wasmos_ipc_message_t m;
+    if (wasmos_ipc_try_recv_message(g_ctl_endpoint, &m) <= 0) {
+        return;
+    }
+    if (m.source != g_proc_endpoint) {
+        return;
+    }
+    if (m.request_id == FAT_CTL_VOLUME_ENUMERATE && g_volume_enum_bid >= 0) {
+        fat_on_volume_providers(&m);
+    } else if (m.request_id == FAT_CTL_REGISTER && g_register_bid >= 0) {
+        fat_on_registered(&m);
+    }
+    fat_report_ready();
+}
+
+/* Advertise the mounted volume: claim it, then register the backend.
+ *
+ * The claim is asked for the moment the volume is mounted rather than once the
+ * driver is ready: between those two points the volume is already being read,
+ * and a tool that checked the claim in that window would see an unheld volume
+ * it is free to write over. Its enumeration goes out ahead of the registration
+ * and the ready notification waits for it (fat_report_ready). */
+static void fat_advertise(void) {
+    int32_t rc;
+    g_volume_instance = fat_volume_instance_of(g_source_id);
+    if (g_volume_instance != 0u) {
+        rc = fat_class_enumerate(
+            g_proc_endpoint, g_ctl_endpoint, "volume", FAT_CTL_VOLUME_ENUMERATE);
+        if (rc >= 0) {
+            g_volume_enum_bid = rc;
+        }
+    }
+    if (g_volume_enum_bid < 0) {
+        g_claim_settled = 1;
+    }
+    rc = fat_register_send();
+    if (rc != 0) {
+        (void)printf("[fat] fs.backend register failed err=%d\n", (int)rc);
+        fat_stall();
+    }
+    g_advertised = 1;
+}
+
+/* Bring-up ended. A failure is fatal and leaves the process parked rather
+ * than exiting (fat_stall): there is no requester to answer, and the failed
+ * step and its packed code are what the log carries -- the block server's own
+ * code when it refused, WASMOS_ERR_BLOCK_DEV_GONE when it ended and did not
+ * come back. */
+static void fat_bringup_done(fat_op_ctx_t* op, fat_r_t r) {
+    if (r != FAT_R_DONE) {
+        (void)printf("[fat] %s failed mount=%s err=%d\n",
+                     g_identified ? "mount" : "identify",
+                     g_mount_name,
+                     (int)op->err);
+        fat_stall();
+    }
+    fat_advertise();
+}
+
 static void fat_send_response(fat_op_ctx_t* op, fat_r_t r) {
+    if (op->op == FAT_OP_BRINGUP) {
+        fat_bringup_done(op, r);
+        return;
+    }
     if (op->op == FAT_OP_QUIESCE) {
         fat_quiesce_done(op, r);
         return;
@@ -652,28 +724,16 @@ static void fat_send_response(fat_op_ctx_t* op, fat_r_t r) {
     }
 }
 
-/* Drive the active op: run the mount prerequisite (if needed) then dispatch,
- * completing (send + free) on DONE/ERR or leaving it active on WAIT. */
+/* Drive the active op one step, completing it (answer + free) on DONE/ERR or
+ * leaving it active on WAIT. The volume is mounted by the time any op but
+ * bring-up runs: bring-up is the first op queued, the FIFO runs ops in order,
+ * and a bring-up that fails parks the process. */
 static void fat_drive_active(void) {
     fat_r_t r;
     if (!g_active) {
         return;
     }
     fat_block_set_owner(&g_blk, g_active);
-
-    if (!fat_mount_ready(&g_mnt)) {
-        r = fat_geom_mount_step(&g_mnt, &g_blk);
-        if (r == FAT_R_WAIT) {
-            return;
-        }
-        if (r == FAT_R_ERR) {
-            fat_send_response(g_active, FAT_R_ERR);
-            fat_op_free(g_active);
-            g_active = 0;
-            return;
-        }
-        /* mounted: fall through to the op's own work */
-    }
 
     r = fat_op_dispatch(g_active);
     if (r == FAT_R_WAIT) {
@@ -762,82 +822,39 @@ static void fat_activate_next(void) {
     }
 }
 
-/* Drive the mount coroutine to completion at init, using the reactor's own mount
- * step and block-completion path.  Blocking on the reply is admissible here and
- * only here: it is one-time bring-up with no client ops in flight, like the
- * IDENTIFY / backend-info handshakes.  A mount failure is fatal (fat_stall). */
-static void fat_mount_bringup(void) {
-    static fat_op_ctx_t boot;
-    memset(&boot, 0, sizeof(boot));
-    boot.in_use = 1;
-    for (;;) {
-        fat_r_t r;
-        fat_block_set_owner(&g_blk, &boot);
-        r = fat_geom_mount_step(&g_mnt, &g_blk);
-        if (r == FAT_R_DONE) {
-            return;
-        }
-        if (r == FAT_R_ERR) {
-            fat_log("mount failed\n");
-            fat_stall();
-        }
-        /* r == FAT_R_WAIT: a block read was submitted; wait for its reply. */
-        for (;;) {
-            int ok = 0;
-            if (fat_block_complete(&g_blk, &ok) != &boot) {
-                /* A transfer held for a restarting disk driver waits on the
-                 * follow endpoint, which nothing reads before the reactor
-                 * runs; the volume is not mounted, so nothing is lost by
-                 * stopping. */
-                if (fat_block_holding(&g_blk)) {
-                    fat_log("disk driver ended during mount\n");
-                    fat_stall();
-                }
-                continue; /* spurious / unmatched reply */
-            }
-            if (!ok) {
-                fat_log("mount io error\n");
-                fat_stall();
-            }
-            break;
-        }
-    }
-}
-
-/* Driver entry point: acquire a block server, mount the volume, register under
- * the fs.backend class, then run the reactor loop forever.
+/* Driver entry point: create the endpoints, read the startup arguments, start
+ * finding the disk's server, queue bring-up as the first op, and run the
+ * reactor loop.
  *
- * The block server is discovered through the `block` service CLASS, by the
- * instance the `id=` this driver was spawned with fingerprints to; that
- * discovery loop spins with a yield until that disk's driver registers, so this
- * call does not return until it exists.
+ * Nothing here waits for an answer. The block server is found through the
+ * `block` service CLASS, by the instance the `id=` this driver was spawned
+ * with fingerprints to (fat_block_follow); until it registers, bring-up's
+ * IDENTIFY is held by the block layer and the reactor serves whatever else
+ * arrives -- a class event, the server's hangup, a shutdown request.
  *
- * Mounting happens BEFORE the ready notification, so the driver never advertises
- * a volume it has not parsed. On success this does not return: the reactor loop
- * is unbounded. Every bring-up failure calls fat_stall() rather than returning,
- * so a failed mount leaves the process parked instead of exiting -- there is no
- * failure status on this path for a caller to observe. */
+ * The order bring-up keeps: IDENTIFY, then the mount, then the claim and the
+ * registration, then the ready notification. So the driver never advertises or
+ * claims a volume it has not identified and parsed.
+ *
+ * This returns only after an unmount. Every bring-up failure calls
+ * fat_stall() rather than returning, so a failed mount leaves the process
+ * parked instead of exiting -- there is no failure status on this path for a
+ * caller to observe. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
-    int32_t block_endpoint;
     int32_t reply_endpoint;
     int32_t follow_endpoint;
     int32_t sel;
     char mount_alias[32];
-    /* The registry's own capacity, NUL included. A longer name is truncated
-     * silently -- by wasmos_svc_register_class_flags into the descriptor, and
-     * again by the process manager reading it -- so sizing this buffer to match
-     * is what keeps the name that registers equal to the name built here. */
-    char service_name[WASMOS_SVC_NAME_MAX];
     int32_t mount_alias_len;
-    wasmos_block_descriptor_t desc;
+    fat_op_ctx_t* bringup;
 
     g_proc_endpoint = wasmos_startup_proc_endpoint();
 
     g_fs_endpoint = wasmos_ipc_create_endpoint();
     reply_endpoint = wasmos_ipc_create_endpoint();
     follow_endpoint = wasmos_ipc_create_endpoint();
-    g_reply_endpoint = reply_endpoint;
-    if (g_fs_endpoint < 0 || reply_endpoint < 0 || follow_endpoint < 0) {
+    g_ctl_endpoint = wasmos_ipc_create_endpoint();
+    if (g_fs_endpoint < 0 || reply_endpoint < 0 || follow_endpoint < 0 || g_ctl_endpoint < 0) {
         fat_log("endpoint create failed\n");
         fat_stall();
     }
@@ -847,7 +864,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * publish. `id=` is the ONLY device token this driver takes -- a second place
      * that spells a disk is a second place that can disagree with the publisher,
      * and a disagreement leaves this driver waiting forever on an instance nobody
-     * holds. The backend and unit are read off the descriptor below instead. */
+     * holds. The backend and unit are read off the descriptor instead. */
     g_requested_instance = fat_parse_requested_instance();
     if (g_requested_instance == 0u) {
         fat_log("startup args missing id=; cannot resolve a block device\n");
@@ -859,54 +876,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         fat_log("startup args missing mount=; no mount point for this volume\n");
         fat_stall();
     }
-    const uint32_t instance = g_requested_instance;
-    /* Subscribed BEFORE the server is looked up, so a server that ends and is
-     * replaced after the lookup is announced on follow_endpoint rather than
-     * lost in between. The events queue there until the reactor reads them;
-     * an ADD naming the server already bound changes nothing. */
-    fat_block_configure(&g_blk, -1, reply_endpoint, instance);
-    if (fat_block_follow(&g_blk, g_proc_endpoint, follow_endpoint) != 0) {
-        fat_log("block class subscription failed; a restarted disk driver is not followed\n");
-    }
-    for (int32_t attempt = 0;; ++attempt) {
-        block_endpoint = fat_lookup_block_server(reply_endpoint, instance, 1 + attempt);
-        if (block_endpoint > 0) {
-            break;
-        }
-        (void)wasmos_sched_yield();
-    }
-
-    g_blk.block_endpoint = block_endpoint;
-    if (fat_block_setup(&g_blk) != 0) {
-        fat_log("block buffer missing\n");
-        fat_stall();
-    }
-    /* IDENTIFY before mounting: the descriptor says whether this device is a
-     * partition, and therefore whether its first sector is a boot sector or may
-     * be a table. A driver that mounted first would have to work that out by
-     * looking, which is the guess this change removes. */
-    if (fat_identify_device(&desc) != 0) {
-        fat_stall();
-    }
-    g_mount_unit = (uint8_t)(desc.unit & 0xFFu);
-    fat_mount_init(&g_mnt, desc.partition != 0u ? 1u : 0u);
-    fat_open_pool_init(&g_pool);
-    /* Mount before signalling ready, so the driver only ever advertises a
-     * validated, parsed volume. */
-    fat_mount_bringup();
-
-    /* Claimed the moment the volume is mounted rather than once the driver is
-     * ready: between those two points the volume is already being read, and a
-     * tool that checked the claim in that window would see an unheld volume it
-     * is free to write over. */
-    g_volume_instance = fat_volume_instance_of(g_source_id);
-    fat_volume_claim(1);
-
     /* Named after the MOUNT, not the disk. Nothing looks a filesystem backend up
      * by name -- fs-manager finds them by CLASS -- but the kernel's panic dump
      * reads it, and it is the only copy of this mount's identity the kernel has;
-     * see wasmos_svc_name_from_mount. */
-    if (wasmos_svc_name_from_mount(service_name, sizeof(service_name), "fs.fat", mount_alias) ==
+     * see wasmos_svc_name_from_mount. The buffer is the registry's own capacity,
+     * NUL included, so the name that registers is the name built here. */
+    if (wasmos_svc_name_from_mount(g_service_name, sizeof(g_service_name), "fs.fat", mount_alias) ==
         0u) {
         fat_log("service name could not be built\n");
         fat_stall();
@@ -918,61 +893,38 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     str_copy(g_mount_name, sizeof(g_mount_name), mount_alias);
     g_mount_len = mount_alias_len;
-    /* The class INSTANCE is a fingerprint of the MOUNT PATH, not a packed
-     * (kind, unit) pair. A path is unique by construction -- fs-manager refuses
-     * a second mount at one -- while a unit is not: it is backend-local, and a
-     * partition reports the unit of the disk it lives on, so two partitions of
-     * one disk derived the same instance and the second registration was refused
-     * with its mount never appearing. fs_wfs and fs_tmpfs derive theirs the same
-     * way. */
-    /* WANTS_SHUTDOWN: a halt must not cut power while the device's write cache
-     * still holds this volume's last writes, or while a client write is
-     * half-way through its FAT and directory updates. */
-    if (wasmos_svc_register_class_flags(g_proc_endpoint,
-                                        g_fs_endpoint,
-                                        service_name,
-                                        FSMGR_BACKEND_CLASS,
-                                        wasmos_class_instance_fingerprint(mount_alias),
-                                        WASMOS_SVC_FLAG_WANTS_SHUTDOWN,
-                                        1) != 0) {
-        fat_log("fs.backend register failed\n");
+
+    /* The layer starts with no server. Its subscription and enumeration are
+     * answered on follow_endpoint, in the reactor; a layer that could send
+     * neither can never learn of a server. */
+    fat_block_configure(&g_blk, -1, reply_endpoint, g_requested_instance);
+    if (fat_block_setup(&g_blk) != 0) {
+        fat_log("block buffer missing\n");
         fat_stall();
     }
-    /* The MOUNT is named, not just the fact of registering. A boot carries more
-     * than one FAT backend -- /boot and /user -- and a log that cannot tell
-     * them apart cannot answer the one question a stalled boot raises: did
-     * /boot's instance come up? One capture of `[BUG][P0]` showed a single
-     * "fs.backend registered" and no /boot mount, and which of the two had
-     * registered was unknowable from the log. */
-    (void)printf("[fat] fs.backend registered mount=%s\n", mount_alias);
-
-    /* Wait for fs-manager's first info pull before signalling ready. */
-    for (;;) {
-        wasmos_ipc_message_t m;
-        if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
-            continue;
-        }
-        if (m.type == FSMGR_IPC_BACKEND_INFO_REQ) {
-            fat_report_backend_info(m.source, m.request_id, m.arg0);
-            break;
-        }
+    if (fat_block_follow(&g_blk, g_proc_endpoint, follow_endpoint) != 0) {
+        fat_log("block class discovery failed; the disk driver cannot be found\n");
+        fat_stall();
     }
-    /* Not waited for: fs-manager may already be calling into this backend
-     * (mount points), with the PM waiting on fs-manager. See
-     * wasmos_sys_notify_ready_nowait. */
-    if (wasmos_sys_notify_ready_nowait(g_proc_endpoint) != 0) {
-        fat_log("ready notification failed\n");
-    }
+    fat_open_pool_init(&g_pool);
 
-    /* Reactor: select on the service endpoint, the block reply endpoint and the
-     * endpoint `block` class events arrive on. */
+    /* Reactor: select on the service endpoint, the block reply endpoint, the
+     * endpoint `block` class events arrive on, and the control endpoint. */
     sel = wasmos_ipc_select_create();
     if (sel < 0 || wasmos_ipc_select_add(sel, g_fs_endpoint) != 0 ||
         wasmos_ipc_select_add(sel, reply_endpoint) != 0 ||
-        wasmos_ipc_select_add(sel, follow_endpoint) != 0) {
+        wasmos_ipc_select_add(sel, follow_endpoint) != 0 ||
+        wasmos_ipc_select_add(sel, g_ctl_endpoint) != 0) {
         fat_log("select setup failed\n");
         fat_stall();
     }
+
+    /* Bring-up is the first op the reactor activates; every request that
+     * arrives meanwhile queues behind it. It takes a context from the client
+     * pool, which is empty here, and gives it back when it ends. */
+    bringup = fat_op_alloc();
+    bringup->op = FAT_OP_BRINGUP;
+    fat_fifo_push(bringup);
 
     for (;;) {
         int32_t ready;
@@ -989,9 +941,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         if (g_unmounted) {
             break;
         }
-        /* A held transfer has a deadline (fat_block_expire), so the wait is
-         * bounded while one is held and checked after every wake: traffic on
-         * the service endpoint must not keep a held op past its window. */
+        /* A request held for a server that ended has a deadline
+         * (fat_block_expire), so the wait is bounded while one is held and
+         * checked after every wake: traffic on the service endpoint must not
+         * keep a held op past its window. */
         if (fat_block_holding(&g_blk)) {
             int ok = 0;
             ready = wasmos_ipc_select_wait_timeout(sel, FAT_HOLD_POLL_MS);
@@ -1009,6 +962,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             fat_settle_block(o, ok);
             continue;
         }
+        if (ready == g_ctl_endpoint) {
+            fat_on_control();
+            continue;
+        }
         if (ready == g_fs_endpoint) {
             int32_t type = -1;
             fat_op_ctx_t* op;
@@ -1018,7 +975,14 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             }
             type = m.type;
             if (type == FSMGR_IPC_BACKEND_INFO_REQ) {
-                fat_report_backend_info(m.source, m.request_id, m.arg0);
+                /* Answered only once the volume is advertised: nobody was
+                 * told of this endpoint before then, and a pull names the
+                 * mount's owner (fat_report_backend_info). */
+                if (g_advertised) {
+                    fat_report_backend_info(m.source, m.request_id, m.arg0);
+                    g_pulled = 1;
+                    fat_report_ready();
+                }
                 continue;
             }
             if (type == WASMOS_IPC_SHUTDOWN_REQ) {

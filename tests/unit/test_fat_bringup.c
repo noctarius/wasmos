@@ -1,0 +1,1051 @@
+/* Host unit test for fs-fat's bring-up (src/drivers/fs/fat/fs_fat.c): the whole
+ * driver, from `initialize` to its ready notification, against a scripted
+ * kernel, process manager and block server.
+ *
+ * The driver is linked unchanged. WASMOS_WASM_IMPORT expands to nothing off
+ * wasm, so the host calls it reaches are the definitions below. The peers are
+ * modelled as the concurrent processes they are: a request is recorded when it
+ * is sent and answered only once the driver WAITS, so an answer is never
+ * already there when a send returns. A wait with nothing to deliver runs the
+ * case's next scripted step -- a peer ending, a successor registering, the
+ * mount owner pulling the backend's identity -- and a case ends when the driver
+ * waits with the script exhausted.
+ *
+ * What a case observes is what the driver sent and how it waited. A blocking
+ * receive on ONE endpoint that an answer is owed to is a synchronous
+ * request/reply: nothing arriving anywhere else can be handled while it lasts
+ * (docs/architecture/09-process-and-ipc.md, "Synchronous request/response IPC").
+ *
+ * The driver keeps file-scope state, so every case runs in a forked child.
+ */
+#include <setjmp.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "wasmos_driver_abi.h"
+#include "wasmos_status.h"
+
+#include "fat_block.h"
+#include "fat_types.h"
+
+/* The FAT headers bring wasmos/api.h (through wasmos/fs_listing.h), so the
+ * stubs below are checked against the real host-call declarations. */
+
+int32_t initialize(void);
+
+static int g_failures;
+static int g_checks;
+
+static void expect(int cond, const char* what) {
+    g_checks++;
+    if (!cond) {
+        g_failures++;
+        printf("[fail] %s\n", what);
+    }
+}
+
+/* --- the scripted world ---------------------------------------------------- */
+
+#define PROC_EP 5
+#define FSMGR_EP 6
+#define VOLMGR_EP 7
+#define SERVER_EP 30
+#define SUCCESSOR_EP 31
+#define DRIVER_EP_BASE 100
+#define DRIVER_EP_MAX 16
+#define QUEUE_MAX 32
+#define SENT_MAX 96
+#define BUFFER_MAX 24
+#define BUFFER_BYTES 512
+#define GRANT_MAX 48
+#define WORK_MAX 16
+#define SYNC_WAIT_MAX 16
+
+static const char k_device_id[] = "block:test:0";
+static const char k_startup_args[] = "id=block:test:0 mount=/mnt ";
+
+/* Exits of a run, through g_exit. */
+enum { EXIT_RETURNED = 1, EXIT_IDLE, EXIT_STALLED, EXIT_OVERFLOW };
+static jmp_buf g_exit;
+
+/* The driver's endpoints, in creation order. */
+typedef struct {
+    wasmos_ipc_message_t q[QUEUE_MAX];
+    int count;
+    /* Answers owed to this endpoint: requests sent from it and not yet answered. */
+    int owed;
+    int32_t owed_type; /* the request the last one answers */
+    /* A peer has been told of this endpoint: it was the source of a send or was
+     * named in a subscription or a registration. An endpoint no peer knows can
+     * never receive anything, so a wait on it is a park, not an exchange. */
+    int known;
+} endpoint_t;
+
+static endpoint_t g_eps[DRIVER_EP_MAX];
+static int g_ep_count;
+
+/* Every send, in order. */
+static wasmos_ipc_message_t g_sent[SENT_MAX];
+static int g_sent_count;
+
+/* Transfer buffers. Owner 0 is the driver; anything else is a peer's endpoint. */
+typedef struct {
+    int live;
+    int32_t owner;
+    uint8_t bytes[BUFFER_BYTES];
+} buffer_t;
+static buffer_t g_buffers[BUFFER_MAX];
+
+typedef struct {
+    int live;
+    int32_t buffer;
+    int32_t grantee;
+    int32_t flags;
+} grant_t;
+static grant_t g_grants[GRANT_MAX];
+
+/* Requests the peers have received and not yet answered. */
+static wasmos_ipc_message_t g_work[WORK_MAX];
+static int g_work_count;
+
+/* The block server: the endpoint of the live instance, or -1. */
+static int32_t g_live_server = SERVER_EP;
+/* Whether that instance is registered under the `block` class. */
+static int g_server_registered = 1;
+/* Withheld answers: the server receives the request and sits on it. */
+static int g_hold_identify;
+static int g_hold_reads;
+/* What IDENTIFY answers: a descriptor, or this BLOCK_IPC_ERROR code if nonzero. */
+static wasmos_block_descriptor_t g_descriptor;
+static int32_t g_identify_error;
+/* The volume manager publishes this driver's volume under the `volume` class. */
+static int g_volume_published = 1;
+
+/* The disk: sector 0 and nothing else. */
+static uint8_t g_boot_sector[FAT_SECTOR_SIZE];
+/* The shared block buffer the server lands a staged read in. */
+static uint8_t g_block_buffer[FAT_MAX_SECTOR_BYTES];
+
+/* The process manager's records. */
+static int32_t g_follow_endpoint = -1;
+static int g_registered;
+static svc_register_desc_t g_registration;
+static int g_ready_notified;
+
+/* Waits on one endpoint for an answer owed to it, by the request awaited. */
+static int32_t g_sync_waits[SYNC_WAIT_MAX];
+static int g_sync_wait_count;
+/* wasmos_sched_yield calls: a driver polling for something instead of waiting. */
+static int g_yields;
+
+static uint32_t g_ticks;
+
+/* The case's script: one step per wait that found nothing to deliver. Returns 0
+ * once it has nothing left. */
+static int (*g_script)(int step);
+static int g_step;
+
+static endpoint_t* ep_of(int32_t id) {
+    if (id < DRIVER_EP_BASE || id >= DRIVER_EP_BASE + g_ep_count) {
+        return 0;
+    }
+    return &g_eps[id - DRIVER_EP_BASE];
+}
+
+/* Deliver a message to one of the driver's endpoints. */
+static void deliver(int32_t endpoint, int32_t type, int32_t request_id, int32_t source,
+                    int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) {
+    endpoint_t* ep = ep_of(endpoint);
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = type;
+    m.request_id = request_id;
+    m.source = source;
+    m.destination = endpoint;
+    m.arg0 = arg0;
+    m.arg1 = arg1;
+    m.arg2 = arg2;
+    m.arg3 = arg3;
+    if (!ep || ep->count >= QUEUE_MAX) {
+        longjmp(g_exit, EXIT_OVERFLOW);
+    }
+    ep->q[ep->count++] = m;
+}
+
+/* Answer `req`: a reply to its source, which settles one owed answer. */
+static void answer(const wasmos_ipc_message_t* req, int32_t type, int32_t arg0, int32_t arg1) {
+    endpoint_t* ep = ep_of(req->source);
+    if (ep && ep->owed > 0) {
+        ep->owed--;
+    }
+    deliver(req->source, type, req->request_id, req->destination, arg0, arg1, 0, 0);
+}
+
+static int granted(int32_t buffer, int32_t grantee, int32_t flags) {
+    for (int i = 0; i < GRANT_MAX; ++i) {
+        if (g_grants[i].live && g_grants[i].buffer == buffer && g_grants[i].grantee == grantee &&
+            (g_grants[i].flags & flags) == flags) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static buffer_t* buffer_of(int32_t id) {
+    if (id <= 0 || id >= BUFFER_MAX || !g_buffers[id].live) {
+        return 0;
+    }
+    return &g_buffers[id];
+}
+
+/* The process manager's side of one request. */
+static void pm_serve(const wasmos_ipc_message_t* req) {
+    switch (req->type) {
+    case SVC_IPC_SUBSCRIBE_CLASS_REQ: {
+        endpoint_t* notify = ep_of(req->arg0);
+        g_follow_endpoint = req->arg0;
+        if (notify) {
+            notify->known = 1;
+        }
+        answer(req, SVC_IPC_SUBSCRIBE_CLASS_RESP, 0, 0);
+        break;
+    }
+    case SVC_IPC_LOOKUP_CLASS_REQ: {
+        buffer_t* b = buffer_of(req->arg0);
+        svc_class_entry_t entry;
+        int32_t count = 0;
+        memset(&entry, 0, sizeof(entry));
+        if (!b) {
+            answer(req, SVC_IPC_ERROR, req->type, WASMOS_ERR_PROC_PM_CALLER_FSBUF);
+            break;
+        }
+        if (strcmp((const char*)b->bytes, "block") == 0) {
+            if (g_live_server >= 0 && g_server_registered) {
+                entry.instance = wasmos_block_fingerprint(k_device_id);
+                entry.endpoint = (uint32_t)g_live_server;
+                count = 1;
+            }
+        } else if (strcmp((const char*)b->bytes, "volume") == 0) {
+            if (g_volume_published) {
+                entry.instance = wasmos_block_fingerprint("volume:block:test:0");
+                entry.endpoint = VOLMGR_EP;
+                count = 1;
+            }
+        }
+        if (count > 0 && req->arg1 > 0) {
+            memcpy(b->bytes, &entry, sizeof(entry));
+        }
+        answer(req, SVC_IPC_LOOKUP_CLASS_RESP, count, 0);
+        break;
+    }
+    case SVC_IPC_REGISTER_DESC_REQ: {
+        buffer_t* b = buffer_of(req->arg2);
+        endpoint_t* service;
+        if (!b) {
+            answer(req, SVC_IPC_ERROR, req->type, WASMOS_ERR_PROC_PM_CALLER_FSBUF);
+            break;
+        }
+        memcpy(&g_registration, b->bytes, sizeof(g_registration));
+        g_registered = 1;
+        service = ep_of((int32_t)g_registration.service_endpoint);
+        if (service) {
+            service->known = 1;
+        }
+        answer(req, SVC_IPC_REGISTER_RESP, 0, 0);
+        break;
+    }
+    case PROC_IPC_NOTIFY_READY:
+        /* Its acknowledgement goes to an endpoint the driver never reads. */
+        g_ready_notified = 1;
+        break;
+    default:
+        break;
+    }
+}
+
+/* The block server's side of one request. Returns 0 when it sits on it. */
+static int server_serve(const wasmos_ipc_message_t* req) {
+    const int32_t server = req->destination;
+    if (req->type == BLOCK_IPC_IDENTIFY_REQ) {
+        buffer_t* b = buffer_of(req->arg1);
+        if (g_hold_identify) {
+            return 0;
+        }
+        if (g_identify_error != 0) {
+            answer(req, BLOCK_IPC_ERROR, g_identify_error, 0);
+        } else if (!b || !granted(req->arg1, server, WASMOS_BUFFER_GRANT_WRITE)) {
+            answer(req, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR, 0);
+        } else {
+            memcpy(b->bytes, &g_descriptor, sizeof(g_descriptor));
+            answer(req, BLOCK_IPC_IDENTIFY_RESP, 0, (int32_t)sizeof(g_descriptor));
+        }
+        return 1;
+    }
+    if (req->type == BLOCK_IPC_READ_REQ) {
+        buffer_t* b = buffer_of(req->arg0);
+        wasmos_block_request_t desc;
+        if (g_hold_reads) {
+            return 0;
+        }
+        if (!b || !granted(req->arg0, server, WASMOS_BUFFER_GRANT_READ)) {
+            answer(req, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
+            return 1;
+        }
+        memcpy(&desc, b->bytes, sizeof(desc));
+        memset(g_block_buffer, 0, sizeof(g_block_buffer));
+        if (desc.lba == 0u) {
+            memcpy(g_block_buffer, g_boot_sector, sizeof(g_boot_sector));
+        }
+        answer(req, BLOCK_IPC_READ_RESP, 0, 1);
+        return 1;
+    }
+    answer(req, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_UNSUPPORTED_REQUEST, 0);
+    return 1;
+}
+
+/* Let every peer act on what it has received. */
+static void peers_run(void) {
+    int kept = 0;
+    for (int i = 0; i < g_work_count; ++i) {
+        const wasmos_ipc_message_t req = g_work[i];
+        if (req.destination == PROC_EP) {
+            pm_serve(&req);
+        } else if (req.destination == g_live_server) {
+            if (!server_serve(&req)) {
+                g_work[kept++] = req;
+            }
+        }
+        /* A request to an ended server, or to the volume manager, gets nothing. */
+    }
+    g_work_count = kept;
+}
+
+/* The live block server ends: what it held is lost, its grants end, the kernel
+ * owes a hangup to every endpoint that sent to it, and the registry announces
+ * the removal. */
+static void server_ends(void) {
+    const int32_t ended = g_live_server;
+    int kept = 0;
+    g_live_server = -1;
+    for (int i = 0; i < g_work_count; ++i) {
+        if (g_work[i].destination != ended) {
+            g_work[kept++] = g_work[i];
+        }
+    }
+    g_work_count = kept;
+    for (int i = 0; i < GRANT_MAX; ++i) {
+        if (g_grants[i].live && g_grants[i].grantee == ended) {
+            g_grants[i].live = 0;
+        }
+    }
+    for (int i = 0; i < g_ep_count; ++i) {
+        int sent_to = 0;
+        for (int s = 0; s < g_sent_count; ++s) {
+            if (g_sent[s].destination == ended && g_sent[s].source == DRIVER_EP_BASE + i) {
+                sent_to = 1;
+            }
+        }
+        if (sent_to) {
+            deliver(DRIVER_EP_BASE + i, WASMOS_IPC_HANGUP, 0, 0, ended, 0, 0, 0);
+        }
+    }
+    if (g_follow_endpoint >= 0 && g_server_registered) {
+        deliver(g_follow_endpoint,
+                SVC_IPC_CLASS_EVENT,
+                0,
+                PROC_EP,
+                SVC_CLASS_EVENT_REMOVE,
+                (int32_t)wasmos_block_fingerprint(k_device_id),
+                ended,
+                0);
+    }
+}
+
+/* An instance of the disk's driver registers at `endpoint`. */
+static void server_registers(int32_t endpoint) {
+    g_live_server = endpoint;
+    g_server_registered = 1;
+    if (g_follow_endpoint >= 0) {
+        deliver(g_follow_endpoint,
+                SVC_IPC_CLASS_EVENT,
+                0,
+                PROC_EP,
+                SVC_CLASS_EVENT_ADD,
+                (int32_t)wasmos_block_fingerprint(k_device_id),
+                endpoint,
+                0);
+    }
+}
+
+/* fs-manager pulls the backend's identity from the endpoint it registered. */
+#define FSMGR_BUFFER 20
+static void fsmgr_pulls_info(void) {
+    g_buffers[FSMGR_BUFFER].live = 1;
+    g_buffers[FSMGR_BUFFER].owner = FSMGR_EP;
+    deliver((int32_t)g_registration.service_endpoint,
+            FSMGR_IPC_BACKEND_INFO_REQ,
+            77,
+            FSMGR_EP,
+            FSMGR_BUFFER,
+            0,
+            0,
+            0);
+}
+
+/* The driver waits and nothing is queued for it: run the peers, then the
+ * script. Returns 0 once the script has nothing left. */
+static int world_turns(void) {
+    const int before = g_work_count;
+    peers_run();
+    if (g_work_count != before) {
+        return 1;
+    }
+    if (g_script && g_script(g_step)) {
+        g_step++;
+        return 1;
+    }
+    return 0;
+}
+
+/* --- the stubbed kernel ---------------------------------------------------- */
+
+int32_t wasmos_startup_proc_endpoint(void) {
+    return PROC_EP;
+}
+
+uint32_t wasmos_startup_args(char* dst, uint32_t cap) {
+    const uint32_t n = (uint32_t)sizeof(k_startup_args);
+    if (!dst || cap < n) {
+        return 0u;
+    }
+    memcpy(dst, k_startup_args, n);
+    return n - 1u;
+}
+
+int32_t wasmos_console_write(int32_t buf, int32_t len) {
+    (void)buf;
+    return len;
+}
+
+int32_t wasmos_sched_ticks(void) {
+    return (int32_t)g_ticks;
+}
+
+int32_t wasmos_sched_yield(void) {
+    g_yields++;
+    if (!world_turns()) {
+        longjmp(g_exit, EXIT_IDLE);
+    }
+    return 0;
+}
+
+int32_t wasmos_ipc_create_endpoint(void) {
+    if (g_ep_count >= DRIVER_EP_MAX) {
+        return WASMOS_FULL;
+    }
+    return DRIVER_EP_BASE + g_ep_count++;
+}
+
+int32_t wasmos_ipc_endpoint_owner(int32_t endpoint) {
+    return endpoint;
+}
+
+int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
+    (void)waiter;
+    return awaited == PROC_EP || awaited == g_live_server ? 0 : WASMOS_NOENT;
+}
+
+int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t arg0,
+                        int32_t arg1, int32_t arg2, int32_t arg3) {
+    wasmos_ipc_message_t m;
+    endpoint_t* from = ep_of(src);
+    memset(&m, 0, sizeof(m));
+    m.type = type;
+    m.request_id = request_id;
+    m.source = src;
+    m.destination = dest;
+    m.arg0 = arg0;
+    m.arg1 = arg1;
+    m.arg2 = arg2;
+    m.arg3 = arg3;
+    if (g_sent_count >= SENT_MAX || g_work_count >= WORK_MAX) {
+        longjmp(g_exit, EXIT_OVERFLOW);
+    }
+    g_sent[g_sent_count++] = m;
+    if (from) {
+        from->known = 1;
+    }
+    /* Requests that are answered; everything else the driver sends is a reply
+     * or a notification. */
+    if (type == SVC_IPC_SUBSCRIBE_CLASS_REQ || type == SVC_IPC_LOOKUP_CLASS_REQ ||
+        type == SVC_IPC_REGISTER_DESC_REQ || type == BLOCK_IPC_IDENTIFY_REQ ||
+        type == BLOCK_IPC_READ_REQ) {
+        if (from) {
+            from->owed++;
+            from->owed_type = type;
+        }
+        g_work[g_work_count++] = m;
+    } else if (type == PROC_IPC_NOTIFY_READY) {
+        g_work[g_work_count++] = m;
+    }
+    return 0;
+}
+
+static int32_t take(endpoint_t* ep, wasmos_ipc_message_t* out) {
+    *out = ep->q[0];
+    memmove(&ep->q[0], &ep->q[1], (size_t)(ep->count - 1) * sizeof(ep->q[0]));
+    ep->count--;
+    return 1;
+}
+
+int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    endpoint_t* ep = ep_of(endpoint);
+    (void)len;
+    if (!ep) {
+        return WASMOS_NOENT;
+    }
+    return ep->count > 0 ? take(ep, out) : 0;
+}
+
+/* A blocking receive on one endpoint. */
+int32_t wasmos_ipc_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
+    endpoint_t* ep = ep_of(endpoint);
+    (void)len;
+    if (!ep) {
+        return WASMOS_NOENT;
+    }
+    if (ep->count == 0) {
+        if (!ep->known) {
+            longjmp(g_exit, EXIT_STALLED);
+        }
+        if (ep->owed > 0 && g_sync_wait_count < SYNC_WAIT_MAX) {
+            g_sync_waits[g_sync_wait_count++] = ep->owed_type;
+        }
+    }
+    while (ep->count == 0) {
+        if (!world_turns()) {
+            longjmp(g_exit, EXIT_IDLE);
+        }
+    }
+    return take(ep, out);
+}
+
+#define SELECT_ID 3
+static int32_t g_select_eps[DRIVER_EP_MAX];
+static int g_select_count;
+
+int32_t wasmos_ipc_select_create(void) {
+    return SELECT_ID;
+}
+
+int32_t wasmos_ipc_select_add(int32_t sel, int32_t endpoint) {
+    if (sel != SELECT_ID || !ep_of(endpoint) || g_select_count >= DRIVER_EP_MAX) {
+        return WASMOS_INVAL;
+    }
+    g_select_eps[g_select_count++] = endpoint;
+    return 0;
+}
+
+static int32_t select_ready(void) {
+    for (int i = 0; i < g_select_count; ++i) {
+        if (ep_of(g_select_eps[i])->count > 0) {
+            return g_select_eps[i];
+        }
+    }
+    return -1;
+}
+
+int32_t wasmos_ipc_select_wait(int32_t sel) {
+    (void)sel;
+    for (;;) {
+        const int32_t ready = select_ready();
+        if (ready >= 0) {
+            return ready;
+        }
+        if (!world_turns()) {
+            longjmp(g_exit, EXIT_IDLE);
+        }
+    }
+}
+
+int32_t wasmos_ipc_select_wait_timeout(int32_t sel, int32_t timeout_ms) {
+    int32_t ready = select_ready();
+    (void)sel;
+    if (ready >= 0) {
+        return ready;
+    }
+    if (!world_turns()) {
+        longjmp(g_exit, EXIT_IDLE);
+    }
+    ready = select_ready();
+    if (ready >= 0) {
+        return ready;
+    }
+    g_ticks += (uint32_t)(((uint64_t)(uint32_t)timeout_ms * WASMOS_SCHED_TICK_HZ + 999u) / 1000u);
+    return WASMOS_TIMEOUT;
+}
+
+int32_t wasmos_xfer_buffer_acquire(int32_t minimum_size) {
+    if (minimum_size > BUFFER_BYTES) {
+        return WASMOS_INVAL;
+    }
+    for (int32_t id = 1; id < FSMGR_BUFFER; ++id) {
+        if (!g_buffers[id].live) {
+            memset(&g_buffers[id], 0, sizeof(g_buffers[id]));
+            g_buffers[id].live = 1;
+            return id;
+        }
+    }
+    return WASMOS_FULL;
+}
+
+int32_t wasmos_xfer_buffer_release(int32_t buffer_id) {
+    buffer_t* b = buffer_of(buffer_id);
+    if (!b || b->owner != 0) {
+        return WASMOS_INVAL;
+    }
+    b->live = 0;
+    for (int i = 0; i < GRANT_MAX; ++i) {
+        if (g_grants[i].live && g_grants[i].buffer == buffer_id) {
+            g_grants[i].live = 0;
+        }
+    }
+    return 0;
+}
+
+int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t flags) {
+    if (!buffer_of(buffer_id) || grantee < 0) {
+        return WASMOS_INVAL;
+    }
+    for (int i = 0; i < GRANT_MAX; ++i) {
+        /* One active borrow per object per borrower. */
+        if (g_grants[i].live && g_grants[i].buffer == buffer_id && g_grants[i].grantee == grantee) {
+            return WASMOS_INVAL;
+        }
+    }
+    for (int i = 0; i < GRANT_MAX; ++i) {
+        if (!g_grants[i].live) {
+            g_grants[i].live = 1;
+            g_grants[i].buffer = buffer_id;
+            g_grants[i].grantee = grantee;
+            g_grants[i].flags = flags;
+            return i + 1;
+        }
+    }
+    return WASMOS_FULL;
+}
+
+int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
+    if (borrow_id <= 0 || borrow_id > GRANT_MAX) {
+        return WASMOS_INVAL;
+    }
+    g_grants[borrow_id - 1].live = 0;
+    return 0;
+}
+
+int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t flags) {
+    (void)grantee, (void)borrow_id, (void)flags;
+    return WASMOS_INVAL;
+}
+
+int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) {
+    buffer_t* b = buffer_of(buffer_id);
+    if (!b || len < 0 || offset < 0 || offset + len > BUFFER_BYTES) {
+        return WASMOS_INVAL;
+    }
+    memcpy(dst, b->bytes + offset, (size_t)len);
+    return 0;
+}
+
+int32_t wasmos_xfer_buffer_write(int32_t buffer_id, const void* src, int32_t len, int32_t offset) {
+    buffer_t* b = buffer_of(buffer_id);
+    if (!b || len < 0 || offset < 0 || offset + len > BUFFER_BYTES) {
+        return WASMOS_INVAL;
+    }
+    memcpy(b->bytes + offset, src, (size_t)len);
+    return 0;
+}
+
+int32_t wasmos_xfer_buffer_size(void) {
+    return BUFFER_BYTES;
+}
+
+/* No case sends a request that names a client's buffer. */
+int32_t wasmos_xfer_buffer_lent_by(int32_t buffer_id, int32_t lender_context, int32_t flags) {
+    (void)buffer_id, (void)lender_context, (void)flags;
+    return WASMOS_INVAL;
+}
+
+int32_t wasmos_block_buffer_phys(void) {
+    return 0x1000;
+}
+
+/* A guest address is 32 bits; on the host the driver's cast keeps the low half
+ * of a pointer into its own image. The high half is that of any other object
+ * in the image, corrected for one that straddles a 4 GiB boundary. */
+static uint8_t* host_pointer(int32_t guest) {
+    const uintptr_t anchor = (uintptr_t)&g_block_buffer;
+    uintptr_t p = (anchor & ~(uintptr_t)0xFFFFFFFFu) | (uintptr_t)(uint32_t)guest;
+    if (p > anchor && p - anchor > (uintptr_t)0x80000000u) {
+        p -= (uintptr_t)0x100000000u;
+    } else if (anchor > p && anchor - p > (uintptr_t)0x80000000u) {
+        p += (uintptr_t)0x100000000u;
+    }
+    return (uint8_t*)p;
+}
+
+int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t offset) {
+    (void)phys;
+    if (len < 0 || offset < 0 || (size_t)(offset + len) > sizeof(g_block_buffer)) {
+        return WASMOS_INVAL;
+    }
+    memcpy(host_pointer(dst), g_block_buffer + offset, (size_t)len);
+    return 0;
+}
+
+int32_t wasmos_block_buffer_write(int32_t phys, int32_t src, int32_t len, int32_t offset) {
+    (void)phys, (void)src, (void)len, (void)offset;
+    return 0;
+}
+
+/* --- fixture --------------------------------------------------------------- */
+
+/* A FAT16 volume's boot sector: 512-byte sectors, one per cluster, 20000 of
+ * them, which the cluster-count rule reads as FAT16. */
+static void build_boot_sector(void) {
+    memset(g_boot_sector, 0, sizeof(g_boot_sector));
+    g_boot_sector[0] = 0xEB;
+    g_boot_sector[11] = 0x00; /* bytes per sector = 512 */
+    g_boot_sector[12] = 0x02;
+    g_boot_sector[13] = 1;    /* sectors per cluster */
+    g_boot_sector[14] = 1;    /* reserved sectors */
+    g_boot_sector[16] = 2;    /* FATs */
+    g_boot_sector[18] = 0x02; /* root entries = 512 */
+    g_boot_sector[19] = 0x20; /* total sectors = 20000 */
+    g_boot_sector[20] = 0x4E;
+    g_boot_sector[21] = 0xF8; /* media */
+    g_boot_sector[22] = 80;   /* sectors per FAT */
+    g_boot_sector[510] = 0x55;
+    g_boot_sector[511] = 0xAA;
+}
+
+static void fixture(void) {
+    build_boot_sector();
+    memset(&g_descriptor, 0, sizeof(g_descriptor));
+    g_descriptor.version = BLOCK_DESCRIPTOR_VERSION;
+    g_descriptor.unit = 3u;
+    g_descriptor.partition = 1u;
+    g_descriptor.sector_bytes = FAT_SECTOR_SIZE;
+    g_descriptor.lba_count = 20000u;
+    memcpy(g_descriptor.canonical_id, k_device_id, sizeof(k_device_id));
+}
+
+/* Run the driver until it waits with nothing left to happen. */
+static int run_driver(int (*script)(int step)) {
+    int why;
+    g_script = script;
+    g_step = 0;
+    why = setjmp(g_exit);
+    if (why == 0) {
+        (void)initialize();
+        why = EXIT_RETURNED;
+    }
+    return why;
+}
+
+/* Index of the first send of `type` at or after `from`, or -1. */
+static int sent_index(int32_t type, int from) {
+    for (int i = from; i < g_sent_count; ++i) {
+        if (g_sent[i].type == type) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int sent_count_of(int32_t type) {
+    int n = 0;
+    for (int i = 0; i < g_sent_count; ++i) {
+        if (g_sent[i].type == type) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static int sync_waited_for(int32_t type) {
+    for (int i = 0; i < g_sync_wait_count; ++i) {
+        if (g_sync_waits[i] == type) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The driver's buffers still live, the mount owner's aside. */
+static int live_driver_buffers(void) {
+    int n = 0;
+    for (int i = 1; i < FSMGR_BUFFER; ++i) {
+        if (g_buffers[i].live) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* The volume came up: registered under fs.backend, pulled, and ready. */
+static void expect_brought_up(void) {
+    expect(g_registered, "the driver registers");
+    expect(strcmp(g_registration.class_name, FSMGR_BACKEND_CLASS) == 0,
+           "...under the fs.backend class");
+    expect((g_registration.flags & WASMOS_SVC_FLAG_WANTS_SHUTDOWN) != 0u,
+           "...asking to be quiesced before a halt");
+    expect(sent_index(FSMGR_IPC_BACKEND_INFO_RESP, 0) >= 0, "the identity pull is answered");
+    expect(g_ready_notified, "the driver reports ready");
+}
+
+/* --- cases ----------------------------------------------------------------- */
+
+static int script_pull(int step) {
+    if (step == 0 && g_registered) {
+        fsmgr_pulls_info();
+        return 1;
+    }
+    return 0;
+}
+
+/* Regression: #673 -- fs-fat sent BLOCK_IPC_IDENTIFY_REQ and then blocked on its
+ * reply endpoint until the block server answered. Nothing else was received
+ * meanwhile: not the server's hangup, not a class event naming its successor,
+ * not a request on the service endpoint. The same shape held for the two class
+ * lookups, the mount's sector reads and the registration, so a peer that needed
+ * this driver in order to answer waited on it for ever. */
+static void test_bring_up_waits_for_no_answer_on_one_endpoint(void) {
+    int identify;
+    int read;
+    int reg;
+    fixture();
+    expect(run_driver(script_pull) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(!sync_waited_for(BLOCK_IPC_IDENTIFY_REQ),
+           "IDENTIFY's answer is not waited for on the reply endpoint alone");
+    expect(!sync_waited_for(SVC_IPC_LOOKUP_CLASS_REQ), "nor is a class lookup's");
+    expect(!sync_waited_for(BLOCK_IPC_READ_REQ), "nor is a mount read's");
+    expect(!sync_waited_for(SVC_IPC_REGISTER_DESC_REQ), "nor is the registration's");
+    expect(g_sync_wait_count == 0, "no answer at all is waited for on one endpoint");
+    expect(g_yields == 0, "and nothing is polled for");
+
+    identify = sent_index(BLOCK_IPC_IDENTIFY_REQ, 0);
+    read = sent_index(BLOCK_IPC_READ_REQ, 0);
+    reg = sent_index(SVC_IPC_REGISTER_DESC_REQ, 0);
+    expect(identify >= 0 && read > identify, "the device is identified before it is read");
+    expect(reg > read, "and the volume is read before it is advertised");
+    expect(g_sent[identify].destination == SERVER_EP &&
+               (uint32_t)g_sent[identify].arg0 == wasmos_block_fingerprint(k_device_id),
+           "IDENTIFY names the disk by its class instance");
+    expect(live_driver_buffers() == 1, "only the block request buffer outlives bring-up");
+}
+
+static int script_restart_then_pull(int step) {
+    switch (step) {
+    case 0:
+        /* The server has the request in hand and ends without answering. */
+        server_ends();
+        return 1;
+    case 1:
+        g_hold_identify = 0;
+        g_hold_reads = 0;
+        server_registers(SUCCESSOR_EP);
+        return 1;
+    default:
+        return script_pull(step - 2);
+    }
+}
+
+/* Regression: #673 -- a block server that ended while IDENTIFY was outstanding
+ * left fs-fat with a hangup it read as a failed IDENTIFY, and the driver
+ * parked for good although the disk's driver was back a moment later. */
+static void test_a_server_that_ends_during_identify_is_followed(void) {
+    int first;
+    int second;
+    fixture();
+    g_hold_identify = 1;
+    expect(run_driver(script_restart_then_pull) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    first = sent_index(BLOCK_IPC_IDENTIFY_REQ, 0);
+    second = sent_index(BLOCK_IPC_IDENTIFY_REQ, first + 1);
+    expect(first >= 0 && g_sent[first].destination == SERVER_EP, "IDENTIFY goes to the server");
+    expect(second > first && g_sent[second].destination == SUCCESSOR_EP,
+           "...and again to its successor");
+    expect(second > first && g_sent[second].request_id != g_sent[first].request_id,
+           "...under a new request id");
+    expect(sent_count_of(BLOCK_IPC_IDENTIFY_REQ) == 2, "...exactly once");
+    expect_brought_up();
+    expect(sent_index(BLOCK_IPC_READ_REQ, 0) > second,
+           "nothing is read before the successor has identified the device");
+}
+
+/* Regression: #673 -- a block server that ended during the mount's first read
+ * parked fs-fat: the mount waited on the reply endpoint alone, where the
+ * successor's registration never arrives. */
+static void test_a_server_that_ends_during_the_mount_read_is_followed(void) {
+    int first;
+    int second;
+    fixture();
+    g_hold_reads = 1;
+    expect(run_driver(script_restart_then_pull) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    first = sent_index(BLOCK_IPC_READ_REQ, 0);
+    second = sent_index(BLOCK_IPC_READ_REQ, first + 1);
+    expect(first >= 0 && g_sent[first].destination == SERVER_EP,
+           "the boot sector is asked of the server");
+    expect(second > first && g_sent[second].destination == SUCCESSOR_EP,
+           "...and again of its successor");
+    expect(sent_count_of(BLOCK_IPC_IDENTIFY_REQ) == 1, "the device is not identified again");
+    expect_brought_up();
+}
+
+static int script_register_then_pull(int step) {
+    if (step == 0) {
+        server_registers(SERVER_EP);
+        return 1;
+    }
+    return script_pull(step - 1);
+}
+
+/* Regression: #673 -- a filesystem spawned before its disk's driver registered
+ * looked the driver up synchronously in a loop, yielding between tries. */
+static void test_a_server_that_registers_later_is_waited_for_not_polled(void) {
+    fixture();
+    g_live_server = -1;
+    g_server_registered = 0;
+    expect(run_driver(script_register_then_pull) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(g_yields == 0, "the server's registration is not polled for");
+    expect(sent_count_of(SVC_IPC_LOOKUP_CLASS_REQ) <= 2,
+           "the block class is enumerated once, the volume class once");
+    expect(g_sync_wait_count == 0, "and no answer is waited for on one endpoint");
+}
+
+/* The driver advertises only a volume it has identified: a refused IDENTIFY
+ * ends bring-up before the device is read. */
+static void test_a_refused_identify_reads_and_advertises_nothing(void) {
+    fixture();
+    g_identify_error = WASMOS_ERR_BLOCK_DEV_NO_SUCH_UNIT;
+    expect(run_driver(script_pull) == EXIT_STALLED, "the driver parks");
+    expect(sent_count_of(BLOCK_IPC_IDENTIFY_REQ) == 1, "IDENTIFY was asked once");
+    expect(sent_index(BLOCK_IPC_READ_REQ, 0) < 0, "the device is not read");
+    expect(!g_registered, "nothing is registered");
+    expect(!g_ready_notified, "and the driver does not report ready");
+}
+
+/* A descriptor of a layout this driver does not know describes nothing it can
+ * rely on, the partition flag included. */
+static void test_an_unknown_descriptor_version_reads_and_advertises_nothing(void) {
+    fixture();
+    g_descriptor.version = BLOCK_DESCRIPTOR_VERSION + 1u;
+    expect(run_driver(script_pull) == EXIT_STALLED, "the driver parks");
+    expect(sent_index(BLOCK_IPC_READ_REQ, 0) < 0, "the device is not read");
+    expect(!g_registered, "nothing is registered");
+}
+
+/* A volume whose tail the 32-bit transfer LBA cannot reach is refused whole. */
+static void test_a_volume_beyond_the_addressable_range_is_refused(void) {
+    fixture();
+    g_descriptor.lba_count = 0x100000000ull;
+    expect(run_driver(script_pull) == EXIT_STALLED, "the driver parks");
+    expect(sent_index(BLOCK_IPC_READ_REQ, 0) < 0, "the device is not read");
+    expect(!g_registered, "nothing is registered");
+}
+
+/* A first sector that is no boot sector fails the mount, after IDENTIFY and
+ * before anything is advertised. */
+static void test_a_volume_that_does_not_mount_is_not_advertised(void) {
+    fixture();
+    g_boot_sector[510] = 0;
+    expect(run_driver(script_pull) == EXIT_STALLED, "the driver parks");
+    expect(sent_index(BLOCK_IPC_READ_REQ, 0) > sent_index(BLOCK_IPC_IDENTIFY_REQ, 0),
+           "the device was identified, then read");
+    expect(!g_registered, "nothing is registered");
+}
+
+/* The claim is what tells fsck, mkfs and the partition manager the volume is
+ * in use, so it is taken before the driver reports ready. */
+static void test_the_volume_is_claimed_before_the_driver_is_ready(void) {
+    int claim;
+    fixture();
+    expect(run_driver(script_pull) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    claim = sent_index(VOLUME_IPC_CLAIM_REQ, 0);
+    expect(claim >= 0 && g_sent[claim].destination == VOLMGR_EP,
+           "the claim goes to the volume's provider");
+    expect(claim >= 0 &&
+               (uint32_t)g_sent[claim].arg0 == wasmos_block_fingerprint("volume:block:test:0") &&
+               g_sent[claim].arg1 == 1,
+           "...naming the volume, as a claim");
+    expect(claim >= 0 && claim < sent_index(PROC_IPC_NOTIFY_READY, 0),
+           "...before the ready notification");
+    expect_brought_up();
+}
+
+/* A volume nothing published is not claimed, and the mount stands anyway. */
+static void test_an_unpublished_volume_is_mounted_unclaimed(void) {
+    fixture();
+    g_volume_published = 0;
+    expect(run_driver(script_pull) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect(sent_index(VOLUME_IPC_CLAIM_REQ, 0) < 0, "no claim is sent");
+    expect_brought_up();
+}
+
+/* --- runner ---------------------------------------------------------------- */
+
+typedef void (*case_fn)(void);
+
+/* Run one case in a child, since the driver's file-scope state cannot be
+ * reset. Returns 1 when the case failed. */
+static int run_case(const char* name, case_fn fn) {
+    int status = 0;
+    pid_t pid;
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0) {
+        printf("[fail] %s: fork failed\n", name);
+        return 1;
+    }
+    if (pid == 0) {
+        fn();
+        if (g_failures != 0) {
+            printf("[fail] %s: %d of %d checks\n", name, g_failures, g_checks);
+        }
+        fflush(stdout);
+        _exit(g_failures == 0 ? 0 : 1);
+    }
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
+        printf("[fail] %s: the case did not exit\n", name);
+        return 1;
+    }
+    return WEXITSTATUS(status) != 0;
+}
+
+#define RUN_CASE(fn) failed += run_case(#fn, fn), cases++
+
+int main(void) {
+    int failed = 0;
+    int cases = 0;
+    RUN_CASE(test_bring_up_waits_for_no_answer_on_one_endpoint);
+    RUN_CASE(test_a_server_that_ends_during_identify_is_followed);
+    RUN_CASE(test_a_server_that_ends_during_the_mount_read_is_followed);
+    RUN_CASE(test_a_server_that_registers_later_is_waited_for_not_polled);
+    RUN_CASE(test_a_refused_identify_reads_and_advertises_nothing);
+    RUN_CASE(test_an_unknown_descriptor_version_reads_and_advertises_nothing);
+    RUN_CASE(test_a_volume_beyond_the_addressable_range_is_refused);
+    RUN_CASE(test_a_volume_that_does_not_mount_is_not_advertised);
+    RUN_CASE(test_the_volume_is_claimed_before_the_driver_is_ready);
+    RUN_CASE(test_an_unpublished_volume_is_mounted_unclaimed);
+    printf("test_fat_bringup: %d cases, %d failed\n", cases, failed);
+    return failed == 0 ? 0 : 1;
+}

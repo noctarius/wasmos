@@ -296,6 +296,10 @@ TESTS = [
     (RUN, 'test_supervisor_unit', []),
     (CC, 'test_fat_block', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_block.c'), R('src/drivers/fs/fat/fat_block.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_fat_block', []),
+    # The whole driver, fs_fat.c included, against a scripted kernel: bring-up
+    # from `initialize` to the ready notification.
+    (CC, 'test_fat_bringup', [*C11, '-ftrivial-auto-var-init=zero', '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_bringup.c'), R('src/drivers/fs/fat/fs_fat.c'), R('src/drivers/fs/fat/fat_block.c'), R('src/drivers/fs/fat/fat_dir.c'), R('src/drivers/fs/fat/fat_geom.c'), R('src/drivers/fs/fat/fat_alloc.c'), R('src/drivers/fs/fat/fat_name.c'), R('src/drivers/fs/fat/fat_file.c'), R('src/drivers/fs/fat/fat_util.c'), R('src/libc/src/string.c')]),
+    (RUN, 'test_fat_bringup', []),
     # Zero-initialised locals, as in the wasm build fs-fat runs as: a step that
     # reads a C local after a yield then sees what the driver sees (#676).
     (CC, 'test_fat_dir', [*C11, '-ftrivial-auto-var-init=zero', "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_dir.c'), R('src/drivers/fs/fat/fat_dir.c'), R('src/drivers/fs/fat/fat_geom.c'), R('src/drivers/fs/fat/fat_alloc.c'), R('src/drivers/fs/fat/fat_name.c'), R('src/drivers/fs/fat/fat_file.c'), R('src/drivers/fs/fat/fat_util.c'), R('src/libc/src/string.c')]),

@@ -3,7 +3,9 @@
  * itself (that is the block server's job).  Staged transfers are one 512-byte
  * sector each and blk->sector is a 1-sector cache tagged by loaded_lba; only
  * fat_block_read_direct moves more than a sector, and it lands in the client's
- * buffer without touching the cache. */
+ * buffer without touching the cache.  No request is waited for here: each is
+ * sent, or held, and its answer is taken by fat_block_complete when the
+ * reactor finds one queued. */
 #include "fat_block.h"
 
 #include <string.h>
@@ -24,6 +26,9 @@ void fat_block_configure(fat_block_t* blk, int32_t block_endpoint, int32_t reply
     blk->reply_endpoint = reply_endpoint;
     blk->follow_endpoint = -1;
     blk->follow_bid = -1;
+    blk->lookup_bid = -1;
+    blk->follow_err = 0;
+    blk->bound = 0u;
     blk->req_borrow = -1;
     blk->target = target;
     blk->req_bid = -1;
@@ -38,6 +43,10 @@ void fat_block_configure(fat_block_t* blk, int32_t block_endpoint, int32_t reply
     blk->direct_sectors = 0;
     blk->write_pending = 0;
     blk->flush_pending = 0;
+    blk->ident_pending = 0;
+    blk->ident_bid = -1;
+    blk->ident_borrow = -1;
+    blk->ident_out = 0;
     blk->loaded_lba = FAT_BLOCK_NO_LBA;
     blk->cur_req_type = 0;
     memset(&blk->cur_req, 0, sizeof(blk->cur_req));
@@ -46,30 +55,6 @@ void fat_block_configure(fat_block_t* blk, int32_t block_endpoint, int32_t reply
     blk->gone = 0u;
     blk->hold_deadline = 0u;
     blk->owner = 0;
-}
-
-int fat_block_setup(fat_block_t* blk) {
-    blk->buf_phys = wasmos_block_buffer_phys();
-    if (blk->buf_phys < 0) {
-        return -1;
-    }
-    /* Acquire and lend the request buffer ONCE. Doing it per transfer would be
-     * the expensive shape people assume a descriptor forces; it is not the shape
-     * the descriptor asks for, and a re-grant would fail ALREADY_BORROWED
-     * anyway. */
-    blk->req_bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(wasmos_block_request_t));
-    if (blk->req_bid < 0) {
-        return -1;
-    }
-    blk->req_borrow =
-        wasmos_xfer_buffer_borrow(blk->block_endpoint, blk->req_bid, WASMOS_BUFFER_GRANT_READ);
-    if (blk->req_borrow < 0) {
-        blk->req_borrow = -1;
-        (void)wasmos_xfer_buffer_release(blk->req_bid);
-        blk->req_bid = -1;
-        return -1;
-    }
-    return 0;
 }
 
 /* fat_block_server_ready's answer when no server is there but the hold window
@@ -96,52 +81,102 @@ static int32_t fat_block_next_id(fat_block_t* blk) {
     return id;
 }
 
-/* End the outstanding transfer as failed with `err`. Returns its op. */
+/* Give back what an IDENTIFY holds. Releasing the buffer revokes the server's
+ * grant of it with it. Does nothing when no IDENTIFY is outstanding. */
+static void fat_block_identify_end(fat_block_t* blk) {
+    if (blk->ident_bid >= 0) {
+        (void)wasmos_xfer_buffer_release(blk->ident_bid);
+    }
+    blk->ident_bid = -1;
+    blk->ident_borrow = -1;
+    blk->ident_out = 0;
+}
+
+/* End the outstanding request as failed with `err`. Returns its op. */
 static fat_op_ctx_t* fat_block_fail_current(fat_block_t* blk, int32_t err) {
     blk->cur_req_id = 0;
     blk->held = 0u;
     blk->direct_read = 0u;
     blk->loaded_lba = FAT_BLOCK_NO_LBA;
+    fat_block_identify_end(blk);
     fat_block_set_err(blk, err);
     return blk->owner;
 }
 
-/* Park the outstanding transfer until a server is there. It takes a fresh id:
+/* Park the outstanding request until a server is there. It takes a fresh id:
  * the instance that ended may still have answered the old one, and that reply
- * must not complete the resend. */
+ * must not complete the resend. A request parked for the first server to
+ * register is the ordinary start of a mount and is not reported. */
 static void fat_block_hold(fat_block_t* blk) {
     blk->cur_req_id = fat_block_next_id(blk);
     blk->held = 1u;
-    if (!blk->hold_logged) {
+    if (blk->bound && !blk->hold_logged) {
         blk->hold_logged = 1u;
         (void)printf("[fat] holding a block transfer until the disk driver returns\n");
     }
 }
 
-/* Stage cur_req and hand its buffer to the server. Returns 0, or -1 when the
- * request could not be written or sent. */
-static int fat_block_submit(fat_block_t* blk) {
+/* Lend the descriptor buffer to the bound server and send the IDENTIFY. A
+ * grant to an instance that ended is dropped first: a buffer is lent to one
+ * borrower at a time. Returns 0 or a packed code, as fat_block_submit. */
+static int32_t fat_block_submit_identify(fat_block_t* blk) {
+    if (blk->ident_borrow >= 0) {
+        (void)wasmos_xfer_buffer_unborrow(blk->ident_borrow);
+        blk->ident_borrow = -1;
+    }
+    blk->ident_borrow =
+        wasmos_xfer_buffer_borrow(blk->block_endpoint, blk->ident_bid, WASMOS_BUFFER_GRANT_WRITE);
+    if (blk->ident_borrow < 0) {
+        blk->ident_borrow = -1;
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    if (wasmos_ipc_send(blk->block_endpoint,
+                        blk->reply_endpoint,
+                        BLOCK_IPC_IDENTIFY_REQ,
+                        blk->cur_req_id,
+                        (int32_t)blk->target,
+                        blk->ident_bid,
+                        0,
+                        0) != 0) {
+        return WASMOS_ERR_FS_IO;
+    }
+    return 0;
+}
+
+/* Put the outstanding request on the wire: a transfer or a flush stages
+ * cur_req in the request buffer the server already holds a grant of, an
+ * IDENTIFY lends its own buffer. Returns 0; WASMOS_ERR_FS_BUFFER when an
+ * IDENTIFY's buffer could not be lent; WASMOS_ERR_FS_IO when the request could
+ * not be staged or sent. */
+static int32_t fat_block_submit(fat_block_t* blk) {
+    if (blk->cur_req_type == BLOCK_IPC_IDENTIFY_REQ) {
+        return fat_block_submit_identify(blk);
+    }
     if (blk->req_bid < 0 ||
         wasmos_xfer_buffer_write(blk->req_bid, &blk->cur_req, (int32_t)sizeof(blk->cur_req), 0) !=
             0) {
-        return -1;
+        return WASMOS_ERR_FS_IO;
     }
-    return wasmos_ipc_send(blk->block_endpoint,
-                           blk->reply_endpoint,
-                           blk->cur_req_type,
-                           blk->cur_req_id,
-                           blk->req_bid,
-                           0,
-                           (int32_t)sizeof(blk->cur_req),
-                           0);
+    if (wasmos_ipc_send(blk->block_endpoint,
+                        blk->reply_endpoint,
+                        blk->cur_req_type,
+                        blk->cur_req_id,
+                        blk->req_bid,
+                        0,
+                        (int32_t)sizeof(blk->cur_req),
+                        0) != 0) {
+        return WASMOS_ERR_FS_IO;
+    }
+    return 0;
 }
 
-/* Send the held transfer to the server just bound. A direct read names a grant
+/* Send the held request to the server just bound. A direct read names a grant
  * of the client's buffer, and the ended instance's grant ended with it, so the
  * buffer is reborrowed to the successor first, and the op keeps the new grant
  * for its later reads. Returns the op to fail when the resend could not be
  * made, else NULL. */
 static fat_op_ctx_t* fat_block_resend(fat_block_t* blk) {
+    int32_t rc;
     if (!blk->held || blk->block_endpoint < 0) {
         return 0;
     }
@@ -164,8 +199,9 @@ static fat_op_ctx_t* fat_block_resend(fat_block_t* blk) {
         blk->cur_req.dst_borrow_id = borrow;
     }
     blk->held = 0u;
-    if (fat_block_submit(blk) != 0) {
-        return fat_block_fail_current(blk, WASMOS_ERR_FS_IO);
+    rc = fat_block_submit(blk);
+    if (rc != 0) {
+        return fat_block_fail_current(blk, rc);
     }
     return 0;
 }
@@ -193,10 +229,11 @@ static fat_op_ctx_t* fat_block_server_gone(fat_block_t* blk) {
     return 0;
 }
 
-/* A new instance serves the disk at `endpoint`: lend it the request buffer. The
+/* An instance serves the disk at `endpoint`: lend it the request buffer. The
  * previous grant is revoked first; a buffer is lent to one borrower at a
- * time. */
-static void fat_block_rebind(fat_block_t* blk, int32_t endpoint) {
+ * time. Returns 0, or -1 with the layer left without a server when the buffer
+ * could not be lent. */
+static int fat_block_rebind(fat_block_t* blk, int32_t endpoint) {
     if (blk->req_borrow >= 0) {
         (void)wasmos_xfer_buffer_unborrow(blk->req_borrow);
         blk->req_borrow = -1;
@@ -205,18 +242,99 @@ static void fat_block_rebind(fat_block_t* blk, int32_t endpoint) {
     blk->req_borrow = wasmos_xfer_buffer_borrow(endpoint, blk->req_bid, WASMOS_BUFFER_GRANT_READ);
     if (blk->req_borrow < 0) {
         blk->req_borrow = -1;
-        return;
+        return -1;
     }
     blk->block_endpoint = endpoint;
+    blk->bound = 1u;
     blk->gone = 0u;
     blk->hold_logged = 0u;
+    return 0;
 }
 
-/* Act on `m`, a message received on the follow endpoint. SVC_IPC_CLASS_EVENT for
- * `block`: arg0 the kind, arg1 the instance, arg2 the provider's endpoint. One
- * instance has one live provider, so an ADD naming another endpoint is a new
- * instance of the server, and what the layer holds is resent to it. Returns
- * the op of a transfer that could not be resent, or NULL. */
+int fat_block_setup(fat_block_t* blk) {
+    blk->buf_phys = wasmos_block_buffer_phys();
+    if (blk->buf_phys < 0) {
+        return -1;
+    }
+    /* Acquired ONCE and lent once per server instance. Doing either per
+     * transfer would be the expensive shape people assume a descriptor forces;
+     * it is not the shape the descriptor asks for, and a re-grant would fail
+     * ALREADY_BORROWED anyway. A layer configured without a server lends it
+     * when one is bound (fat_block_bind). */
+    blk->req_bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(wasmos_block_request_t));
+    if (blk->req_bid < 0) {
+        blk->req_bid = -1;
+        return -1;
+    }
+    if (blk->block_endpoint >= 0 && fat_block_rebind(blk, blk->block_endpoint) != 0) {
+        (void)wasmos_xfer_buffer_release(blk->req_bid);
+        blk->req_bid = -1;
+        return -1;
+    }
+    return 0;
+}
+
+/* No server can be learned of: the disk is taken to be gone, and a request
+ * held for one fails with `err`. Returns its op, or NULL when nothing was
+ * held. */
+static fat_op_ctx_t* fat_block_unresolvable(fat_block_t* blk, int32_t err) {
+    blk->gone = 1u;
+    return blk->held ? fat_block_fail_current(blk, err) : 0;
+}
+
+/* An instance serves the disk at `provider`, an endpoint the layer is not
+ * bound to: what the previous instance left unanswered is held, the layer
+ * moves, and what is held is sent. Returns the op of a request that could not
+ * be sent, or NULL.
+ *
+ * A first server that cannot be lent the request buffer leaves nothing to
+ * wait for -- no outage is being timed -- so what is held fails at once. For a
+ * successor the hold window stays open and closes it (fat_block_expire). */
+static fat_op_ctx_t* fat_block_bind(fat_block_t* blk, int32_t provider) {
+    fat_op_ctx_t* failed = fat_block_server_gone(blk);
+    if (fat_block_rebind(blk, provider) != 0) {
+        if (!failed && !blk->bound) {
+            failed = fat_block_unresolvable(blk, WASMOS_ERR_FS_BUFFER);
+        }
+        return failed;
+    }
+    if (!failed) {
+        failed = fat_block_resend(blk);
+    }
+    return failed;
+}
+
+/* The request ids of the two requests sent from the follow endpoint. Class
+ * events carry none, and each answer is told apart by its type as well. */
+#define FAT_BLOCK_RID_SUBSCRIBE 1
+#define FAT_BLOCK_RID_ENUMERATE 2
+
+/* The enumeration's answer: `count` provider records in lookup_bid. The disk's
+ * instance among them binds the layer, unless an ADD already has. A disk not
+ * among them is waited for through the subscription, when there is one. */
+static fat_op_ctx_t* fat_block_on_enumerated(fat_block_t* blk, int32_t count) {
+    int32_t provider;
+    if (blk->lookup_bid < 0) {
+        return 0;
+    }
+    provider = fat_class_provider(blk->lookup_bid, count, blk->target);
+    (void)wasmos_xfer_buffer_release(blk->lookup_bid);
+    blk->lookup_bid = -1;
+    if (provider >= 0) {
+        return provider != blk->block_endpoint ? fat_block_bind(blk, provider) : 0;
+    }
+    if (blk->block_endpoint < 0 && blk->follow_err != 0) {
+        return fat_block_unresolvable(blk, blk->follow_err);
+    }
+    return 0;
+}
+
+/* Act on `m`, a message received on the follow endpoint: the answer to the
+ * subscription or the enumeration, or a SVC_IPC_CLASS_EVENT for `block` (arg0
+ * the kind, arg1 the instance, arg2 the provider's endpoint). One instance has
+ * one live provider, so an ADD naming another endpoint is a new instance of
+ * the server, and what the layer holds is sent to it. Returns the op of a
+ * request that failed, or NULL. */
 static fat_op_ctx_t* fat_block_on_follow(fat_block_t* blk, const wasmos_ipc_message_t* m) {
     int32_t type = m->type;
     int32_t kind = m->arg0;
@@ -224,12 +342,26 @@ static fat_op_ctx_t* fat_block_on_follow(fat_block_t* blk, const wasmos_ipc_mess
     int32_t provider = m->arg2;
     fat_op_ctx_t* failed = 0;
 
+    if (type == SVC_IPC_LOOKUP_CLASS_RESP) {
+        return fat_block_on_enumerated(blk, m->arg0);
+    }
+    if (type == SVC_IPC_ERROR && m->request_id == FAT_BLOCK_RID_ENUMERATE) {
+        if (blk->lookup_bid >= 0) {
+            (void)wasmos_xfer_buffer_release(blk->lookup_bid);
+            blk->lookup_bid = -1;
+        }
+        (void)printf("[fat] block class enumeration refused\n");
+        /* An ADD may already have bound the layer; only a layer still without
+         * a server is left with no way to find one. */
+        return blk->block_endpoint < 0 ? fat_block_unresolvable(blk, fat_svc_error_code(m)) : 0;
+    }
     if (type == SVC_IPC_SUBSCRIBE_CLASS_RESP || type == SVC_IPC_ERROR) {
         if (blk->follow_bid >= 0) {
             (void)wasmos_xfer_buffer_release(blk->follow_bid);
             blk->follow_bid = -1;
         }
         if (type == SVC_IPC_ERROR) {
+            blk->follow_err = fat_svc_error_code(m);
             (void)printf("[fat] block class subscription refused; a restarted disk driver "
                          "is not followed\n");
         }
@@ -243,19 +375,15 @@ static fat_op_ctx_t* fat_block_on_follow(fat_block_t* blk, const wasmos_ipc_mess
             failed = fat_block_server_gone(blk);
         }
     } else if (kind == SVC_CLASS_EVENT_ADD && provider >= 0 && provider != blk->block_endpoint) {
-        failed = fat_block_server_gone(blk);
-        fat_block_rebind(blk, provider);
-        if (!failed) {
-            failed = fat_block_resend(blk);
-        }
+        failed = fat_block_bind(blk, provider);
     }
     return failed;
 }
 
 /* 0 when a live instance serves the disk; FAT_BLOCK_HOLD when none does but
- * the layer follows its server and the hold window is open; otherwise
- * WASMOS_ERR_BLOCK_DEV_GONE, which also marks the disk gone once the window has
- * closed.
+ * the layer follows its server and either no instance has registered yet or
+ * the hold window is open; otherwise WASMOS_ERR_BLOCK_DEV_GONE, which also
+ * marks the disk gone once the window has closed.
  *
  * The await registered here also makes the server's end reach reply_endpoint
  * if it never answers. Its refusal with NOENT says the endpoint has no live
@@ -280,6 +408,9 @@ static int32_t fat_block_server_ready(fat_block_t* blk) {
     if (blk->follow_endpoint < 0 || blk->gone) {
         return WASMOS_ERR_BLOCK_DEV_GONE;
     }
+    if (!blk->bound) {
+        return FAT_BLOCK_HOLD;
+    }
     if (fat_block_window_closed(blk)) {
         blk->gone = 1u;
         return WASMOS_ERR_BLOCK_DEV_GONE;
@@ -287,22 +418,24 @@ static int32_t fat_block_server_ready(fat_block_t* blk) {
     return FAT_BLOCK_HOLD;
 }
 
-/* Send the request just staged in cur_req, or hold it when `ready` is
- * FAT_BLOCK_HOLD. Returns 0, or WASMOS_ERR_FS_IO when it could not be sent. */
+/* Send the request just staged, or hold it when `ready` is FAT_BLOCK_HOLD.
+ * Returns 0, or fat_block_submit's code when it could not be sent. */
 static int32_t fat_block_dispatch(fat_block_t* blk, int32_t ready) {
+    int32_t rc;
     if (ready == FAT_BLOCK_HOLD) {
         fat_block_hold(blk);
         return 0;
     }
-    if (fat_block_submit(blk) != 0) {
+    rc = fat_block_submit(blk);
+    if (rc != 0) {
         blk->cur_req_id = 0;
-        return WASMOS_ERR_FS_IO;
     }
-    return 0;
+    return rc;
 }
 
 int32_t fat_block_follow(fat_block_t* blk, int32_t proc_endpoint, int32_t follow_endpoint) {
     static const char k_class[] = "block";
+    int32_t lookup;
     int32_t bid = wasmos_xfer_stage(k_class, (int32_t)sizeof(k_class));
     if (bid < 0) {
         return WASMOS_ERR_FS_BUFFER;
@@ -310,7 +443,7 @@ int32_t fat_block_follow(fat_block_t* blk, int32_t proc_endpoint, int32_t follow
     if (wasmos_ipc_send(proc_endpoint,
                         follow_endpoint,
                         SVC_IPC_SUBSCRIBE_CLASS_REQ,
-                        1,
+                        FAT_BLOCK_RID_SUBSCRIBE,
                         follow_endpoint,
                         bid,
                         0,
@@ -320,6 +453,11 @@ int32_t fat_block_follow(fat_block_t* blk, int32_t proc_endpoint, int32_t follow
     }
     blk->follow_bid = bid;
     blk->follow_endpoint = follow_endpoint;
+    lookup = fat_class_enumerate(proc_endpoint, follow_endpoint, k_class, FAT_BLOCK_RID_ENUMERATE);
+    if (lookup < 0) {
+        return lookup;
+    }
+    blk->lookup_bid = lookup;
     return 0;
 }
 
@@ -335,14 +473,14 @@ fat_op_ctx_t* fat_block_event(fat_block_t* blk, int* out_ok) {
 }
 
 int fat_block_holding(const fat_block_t* blk) {
-    return blk->held;
+    return blk->held && blk->bound;
 }
 
 fat_op_ctx_t* fat_block_expire(fat_block_t* blk, int* out_ok) {
     if (out_ok) {
         *out_ok = 0;
     }
-    if (!blk->held || blk->block_endpoint >= 0 || !fat_block_window_closed(blk)) {
+    if (!blk->held || !blk->bound || blk->block_endpoint >= 0 || !fat_block_window_closed(blk)) {
         return 0;
     }
     blk->gone = 1u;
@@ -545,6 +683,82 @@ fat_r_t fat_block_flush(fat_block_t* blk) {
     return FAT_R_WAIT;
 }
 
+fat_r_t fat_block_identify(fat_block_t* blk, wasmos_block_descriptor_t* out) {
+    int32_t rc;
+
+    if (blk->ident_pending) {
+        blk->ident_pending = 0; /* resumed: the descriptor is in *out */
+        return FAT_R_DONE;
+    }
+    if (!out || blk->reply_endpoint < 0) {
+        fat_block_set_err(blk, WASMOS_ERR_FS_BAD_ARGS);
+        return FAT_R_ERR;
+    }
+    rc = fat_block_server_ready(blk);
+    if (rc < 0) {
+        fat_block_set_err(blk, rc);
+        return FAT_R_ERR;
+    }
+    blk->ident_bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(*out));
+    if (blk->ident_bid < 0) {
+        blk->ident_bid = -1;
+        fat_block_set_err(blk, WASMOS_ERR_FS_BUFFER);
+        return FAT_R_ERR;
+    }
+    blk->ident_out = out;
+    blk->cur_req_id = fat_block_next_id(blk);
+    blk->wait_lba = 0u;
+    blk->wait_resp_type = BLOCK_IPC_IDENTIFY_RESP;
+    blk->copy_into_sector = 0u;
+    blk->cur_req_type = BLOCK_IPC_IDENTIFY_REQ;
+    /* An IDENTIFY names its device in an argument and stages no descriptor. */
+    memset(&blk->cur_req, 0, sizeof(blk->cur_req));
+    rc = fat_block_dispatch(blk, rc);
+    if (rc != 0) {
+        fat_block_identify_end(blk);
+        fat_block_set_err(blk, rc);
+        return FAT_R_ERR;
+    }
+    blk->ident_pending = 1;
+    return FAT_R_WAIT;
+}
+
+/* Take the answer to the outstanding IDENTIFY: validate it, copy the
+ * descriptor out, and give the buffer back. Returns 0, or the packed code
+ * fat_block_identify documents. */
+static int32_t fat_block_identify_take(fat_block_t* blk, const wasmos_ipc_message_t* reply) {
+    wasmos_block_descriptor_t desc;
+    int32_t err = 0;
+
+    if (reply->type == BLOCK_IPC_ERROR || reply->arg0 < 0) {
+        /* The server's refusal, relayed: it names what the server could not
+         * do, which nothing here can restate. */
+        err = reply->arg0 < 0 ? reply->arg0 : WASMOS_ERR_FS_IO;
+    } else if (reply->type != BLOCK_IPC_IDENTIFY_RESP || reply->arg0 != 0 ||
+               reply->arg1 < (int32_t)sizeof(desc)) {
+        err = WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED;
+    } else if (wasmos_xfer_buffer_read(blk->ident_bid, &desc, (int32_t)sizeof(desc), 0) != 0) {
+        err = WASMOS_ERR_FS_BUFFER;
+    } else if (desc.version != BLOCK_DESCRIPTOR_VERSION) {
+        (void)printf("[fat] identify descriptor version mismatch\n");
+        err = WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_VERSION;
+    } else if (desc.lba_count > 0xFFFFFFFFull) {
+        /* This layer addresses sectors with a 32-bit LBA, so a volume longer
+         * than that has a tail it cannot reach. Refused rather than silently
+         * truncated: a filesystem mounted over part of itself corrupts the
+         * rest of it on the first allocation past the boundary.
+         * TODO: fat_block_start's `lba` parameter is what caps this; the
+         * request descriptor already carries 64 bits, so widening the layer
+         * is what lifts the 2 TiB ceiling. */
+        (void)printf("[fat] volume extends beyond the addressable range\n");
+        err = WASMOS_ERR_FS_VOLUME_TOO_LARGE;
+    } else if (blk->ident_out) {
+        *blk->ident_out = desc;
+    }
+    fat_block_identify_end(blk);
+    return err;
+}
+
 void fat_block_release(fat_block_t* blk, fat_op_ctx_t* ctx) {
     if (blk->owner == ctx) {
         blk->owner = 0;
@@ -555,6 +769,10 @@ void fat_block_release(fat_block_t* blk, fat_op_ctx_t* ctx) {
         blk->direct_read = 0u;
         blk->write_pending = 0u;
         blk->flush_pending = 0u;
+        blk->ident_pending = 0u;
+        /* Nor may it leave *ident_out, which is the op's storage, to be
+         * written by an answer that arrives after it. */
+        fat_block_identify_end(blk);
     }
 }
 
@@ -587,6 +805,17 @@ fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok) {
         return 0; /* stale/unmatched reply */
     }
     blk->cur_req_id = 0;
+
+    /* An IDENTIFY moved nothing through the staged sector either. */
+    if (blk->cur_req_type == BLOCK_IPC_IDENTIFY_REQ) {
+        int32_t err = fat_block_identify_take(blk, &reply);
+        if (err != 0) {
+            fat_block_set_err(blk, err);
+        } else if (out_ok) {
+            *out_ok = 1;
+        }
+        return owner;
+    }
 
     /* A direct read never touched the staged sector, so its outcome says nothing
      * about the cache either way — leave loaded_lba exactly as it was. */
@@ -623,4 +852,63 @@ fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok) {
         *out_ok = 1;
     }
     return owner;
+}
+
+int32_t fat_class_enumerate(int32_t proc_endpoint, int32_t reply_endpoint, const char* class_name,
+                            int32_t request_id) {
+    const int32_t size = wasmos_xfer_buffer_size();
+    const int32_t name_len = (int32_t)strlen(class_name) + 1;
+    int32_t bid;
+
+    if (name_len > (int32_t)WASMOS_SVC_CLASS_MAX || size < name_len) {
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    bid = wasmos_xfer_buffer_acquire(size);
+    if (bid < 0) {
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    if (wasmos_xfer_buffer_write(bid, class_name, name_len, 0) != 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    if (wasmos_ipc_send(proc_endpoint,
+                        reply_endpoint,
+                        SVC_IPC_LOOKUP_CLASS_REQ,
+                        request_id,
+                        bid,
+                        size / (int32_t)sizeof(svc_class_entry_t),
+                        0,
+                        0) != 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return WASMOS_ERR_FS_IO;
+    }
+    return bid;
+}
+
+int32_t fat_class_provider(int32_t buffer_id, int32_t count, uint32_t instance) {
+    const int32_t cap = wasmos_xfer_buffer_size() / (int32_t)sizeof(svc_class_entry_t);
+    if (count > cap) {
+        count = cap;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        svc_class_entry_t entry;
+        if (wasmos_xfer_buffer_read(
+                buffer_id, &entry, (int32_t)sizeof(entry), i * (int32_t)sizeof(entry)) != 0) {
+            return -1;
+        }
+        if (entry.instance == instance) {
+            return (int32_t)entry.endpoint;
+        }
+    }
+    return -1;
+}
+
+int32_t fat_svc_error_code(const wasmos_ipc_message_t* m) {
+    if (m->arg0 < 0) {
+        return m->arg0;
+    }
+    if (m->arg1 < 0) {
+        return m->arg1;
+    }
+    return WASMOS_ERR_FS_BACKEND_IPC;
 }

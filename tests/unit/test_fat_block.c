@@ -1,5 +1,6 @@
 /* Host unit test for fs-fat's block layer (src/drivers/fs/fat/fat_block.c):
- * what it sends a block server, and what it does when that server ends.
+ * how it finds its block server, what it sends it, and what it does when that
+ * server ends.
  *
  * The IPC hostcalls the layer reaches the server through are defined here --
  * WASMOS_WASM_IMPORT expands to nothing off wasm, so these definitions link. A
@@ -53,9 +54,45 @@ static int g_sent_count;
 
 /* The endpoint a live server owns; -1 when its owner has ended. */
 static int32_t g_live_server = SERVER_EP;
-/* Grants of the request buffer, by grantee endpoint. */
+/* Grants, in order: the grantee endpoint and the buffer lent. */
 static int32_t g_grants[QUEUE_MAX];
+static int32_t g_grant_buffers[QUEUE_MAX];
 static int g_grant_count;
+
+/* Transfer buffers: ids FIRST_BUFFER.. in acquisition order. */
+#define FIRST_BUFFER 7
+#define BUFFER_MAX 16
+static int g_buffer_live[BUFFER_MAX];
+static int g_buffer_count;
+
+static int buffer_live(int32_t id) {
+    return id >= FIRST_BUFFER && id < FIRST_BUFFER + g_buffer_count &&
+           g_buffer_live[id - FIRST_BUFFER];
+}
+
+static int live_buffers(void) {
+    int n = 0;
+    for (int i = 0; i < g_buffer_count; ++i) {
+        n += g_buffer_live[i];
+    }
+    return n;
+}
+
+/* 1 when `buffer` was lent to `endpoint` by the most recent grant of it. */
+static int lent_to(int32_t buffer, int32_t endpoint) {
+    for (int i = g_grant_count - 1; i >= 0; --i) {
+        if (g_grant_buffers[i] == buffer) {
+            return g_grants[i] == endpoint;
+        }
+    }
+    return 0;
+}
+
+/* What a server and the process manager write into a buffer lent to them: the
+ * descriptor an IDENTIFY answers with, and the `block` class's providers. */
+static wasmos_block_descriptor_t g_identity;
+static svc_class_entry_t g_providers[4];
+static int g_provider_count;
 
 static void queue(int32_t endpoint, int32_t type, int32_t request_id, int32_t source, int32_t arg0,
                   int32_t arg1, int32_t arg2) {
@@ -162,14 +199,23 @@ int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t
     return 0;
 }
 
+int32_t wasmos_xfer_buffer_size(void) {
+    return 4096;
+}
+
 int32_t wasmos_xfer_buffer_acquire(int32_t size) {
     (void)size;
-    return 7;
+    if (g_buffer_count >= BUFFER_MAX) {
+        return WASMOS_FULL;
+    }
+    g_buffer_live[g_buffer_count] = 1;
+    return FIRST_BUFFER + g_buffer_count++;
 }
 
 int32_t wasmos_xfer_buffer_borrow(int32_t endpoint, int32_t buffer, int32_t flags) {
-    (void)buffer, (void)flags;
+    (void)flags;
     if (g_grant_count < QUEUE_MAX) {
+        g_grant_buffers[g_grant_count] = buffer;
         g_grants[g_grant_count++] = endpoint;
     }
     return 100 + g_grant_count;
@@ -181,8 +227,26 @@ int32_t wasmos_xfer_buffer_unborrow(int32_t borrow) {
 }
 
 int32_t wasmos_xfer_buffer_release(int32_t buffer) {
-    (void)buffer;
+    if (!buffer_live(buffer)) {
+        return WASMOS_INVAL;
+    }
+    g_buffer_live[buffer - FIRST_BUFFER] = 0;
     return 0;
+}
+
+int32_t wasmos_xfer_buffer_read(int32_t buffer, void* dst, int32_t len, int32_t offset) {
+    if (!buffer_live(buffer)) {
+        return WASMOS_INVAL;
+    }
+    if (len == (int32_t)sizeof(g_identity) && offset == 0) {
+        memcpy(dst, &g_identity, sizeof(g_identity));
+        return 0;
+    }
+    if (len == (int32_t)sizeof(g_providers[0]) && offset / len < g_provider_count) {
+        memcpy(dst, &g_providers[offset / len], sizeof(g_providers[0]));
+        return 0;
+    }
+    return WASMOS_INVAL;
 }
 
 /* The descriptor last staged in the request buffer: what the server reads when
@@ -230,6 +294,17 @@ static void fixture(void) {
     g_queued = 0;
     g_sent_count = 0;
     g_grant_count = 0;
+    g_buffer_count = 0;
+    memset(g_buffer_live, 0, sizeof(g_buffer_live));
+    memset(&g_identity, 0, sizeof(g_identity));
+    g_identity.version = BLOCK_DESCRIPTOR_VERSION;
+    g_identity.unit = 3u;
+    g_identity.partition = 2u;
+    g_identity.lba_count = 4096u;
+    g_providers[0].instance = TARGET;
+    g_providers[0].endpoint = SERVER_EP;
+    g_providers[0].pid = 9u;
+    g_provider_count = 1;
     g_reborrow_count = 0;
     g_reborrow_grantee = -1;
     memset(&g_desc, 0, sizeof(g_desc));
@@ -312,18 +387,56 @@ static void test_a_failed_write_leaves_the_next_write_to_be_sent(void) {
     expect(g_sent_count == 2, "...and sent");
 }
 
+/* Send the layer's subscription and enumeration, and check their shape. */
+static void follow(void) {
+    expect(fat_block_follow(&g_blk, PROC_EP, FOLLOW_EP) == 0, "the layer starts following");
+    expect(g_sent_count == 2 && (int32_t)g_sent[0].destination == PROC_EP &&
+               g_sent[0].type == SVC_IPC_SUBSCRIBE_CLASS_REQ &&
+               (int32_t)g_sent[0].arg0 == FOLLOW_EP,
+           "it subscribes at the process manager, naming the follow endpoint for its events");
+    expect(g_sent_count == 2 && (int32_t)g_sent[1].destination == PROC_EP &&
+               g_sent[1].type == SVC_IPC_LOOKUP_CLASS_REQ && (int32_t)g_sent[1].source == FOLLOW_EP,
+           "...and then enumerates the class, answered on the follow endpoint");
+}
+
+/* The process manager's answers to what follow() sent: the subscription
+ * accepted, and the providers in g_providers. */
+static void pm_answers_follow(void) {
+    queue(FOLLOW_EP, SVC_IPC_SUBSCRIBE_CLASS_RESP, (int32_t)g_sent[0].request_id, PROC_EP, 0, 0, 0);
+    queue(FOLLOW_EP,
+          SVC_IPC_LOOKUP_CLASS_RESP,
+          (int32_t)g_sent[1].request_id,
+          PROC_EP,
+          g_provider_count,
+          0,
+          0);
+}
+
 /* The fixture, following its server. */
 static void following_fixture(void) {
     int ok = 0;
     fixture();
-    expect(fat_block_follow(&g_blk, PROC_EP, FOLLOW_EP) == 0, "the subscription is sent");
-    expect(g_sent_count == 1 && (int32_t)g_sent[0].destination == PROC_EP &&
-               g_sent[0].type == SVC_IPC_SUBSCRIBE_CLASS_REQ &&
-               (int32_t)g_sent[0].arg0 == FOLLOW_EP,
-           "...to the process manager, naming the follow endpoint for its events");
-    queue(FOLLOW_EP, SVC_IPC_SUBSCRIBE_CLASS_RESP, 1, PROC_EP, 0, 0, 0);
-    expect(fat_block_event(&g_blk, &ok) == 0, "its answer fails nothing");
+    follow();
+    pm_answers_follow();
+    expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == 0, "nor does an enumeration naming the bound server");
+    expect(g_sent_count == 2 && g_grant_count == 1, "...which changes nothing");
+    expect(live_buffers() == 1, "only the request buffer is kept");
     g_sent_count = 0;
+}
+
+/* A layer configured without a server, as the driver starts: it has the
+ * request buffer and nobody to lend it to. */
+static void unbound_fixture(void) {
+    fixture();
+    memset(&g_blk, 0, sizeof(g_blk));
+    g_buffer_count = 0;
+    g_grant_count = 0;
+    fat_block_configure(&g_blk, -1, REPLY_EP, TARGET);
+    expect(fat_block_setup(&g_blk) == 0, "a layer without a server sets up");
+    expect(g_grant_count == 0, "...lending its request buffer to nobody");
+    fat_block_set_owner(&g_blk, &g_op);
+    follow();
 }
 
 static void server_ends(int with_hangup) {
@@ -600,6 +713,303 @@ static void test_a_held_flush_is_resent_to_the_successor(void) {
     expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 1, "its reply completes the op");
 }
 
+/* --- IDENTIFY -------------------------------------------------------------- */
+
+/* The descriptor buffer of the IDENTIFY last sent. */
+static int32_t identify_buffer(void) {
+    return (int32_t)g_sent[g_sent_count - 1].arg1;
+}
+
+static void test_an_identify_names_the_disk_and_lands_the_descriptor(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 0;
+    int32_t bid;
+    fixture();
+    memset(&desc, 0xEE, sizeof(desc));
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY is submitted");
+    expect(g_sent_count == 1 && g_sent[0].type == BLOCK_IPC_IDENTIFY_REQ &&
+               (int32_t)g_sent[0].destination == SERVER_EP && (int32_t)g_sent[0].source == REPLY_EP,
+           "...to the server, answered on the reply endpoint");
+    expect((uint32_t)g_sent[0].arg0 == TARGET, "...naming the disk by its class instance");
+    bid = identify_buffer();
+    expect(buffer_live(bid) && bid != FIRST_BUFFER, "...with a buffer of its own for the answer");
+    expect(lent_to(bid, SERVER_EP), "...lent to the server");
+    expect(!fat_block_idle(&g_blk), "the request is outstanding");
+    queue(REPLY_EP,
+          BLOCK_IPC_IDENTIFY_RESP,
+          (int32_t)g_sent[0].request_id,
+          SERVER_EP,
+          0,
+          (int32_t)sizeof(desc),
+          0);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 1, "its reply completes the op");
+    expect(desc.version == BLOCK_DESCRIPTOR_VERSION && desc.unit == 3u && desc.partition == 2u,
+           "the descriptor is the server's");
+    expect(!buffer_live(bid), "the buffer is given back");
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_DONE, "the op's resume sees one IDENTIFY");
+    expect(g_sent_count == 1, "...without sending another");
+    expect(fat_block_idle(&g_blk), "nothing is left outstanding");
+}
+
+/* An IDENTIFY that fails with `expected`, answered by a reply of `type`
+ * carrying `status` and `bytes`. */
+static void identify_fails(int32_t type, int32_t status, int32_t bytes, int32_t expected,
+                           const char* what) {
+    wasmos_block_descriptor_t desc;
+    wasmos_block_descriptor_t untouched;
+    int ok = 1;
+    int32_t bid;
+    memset(&desc, 0xEE, sizeof(desc));
+    memset(&untouched, 0xEE, sizeof(untouched));
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY is submitted");
+    bid = identify_buffer();
+    queue(REPLY_EP, type, (int32_t)g_sent[0].request_id, SERVER_EP, status, bytes, 0);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 0, "its reply fails the op");
+    expect(g_op.err == expected, what);
+    expect(memcmp(&desc, &untouched, sizeof(desc)) == 0, "the caller's descriptor is not written");
+    expect(!buffer_live(bid), "the buffer is given back");
+}
+
+/* Regression: #673 -- every way IDENTIFY could fail reached fs-fat's bring-up
+ * as one bare -1, so the log could not say whether the server refused, the
+ * descriptor was unusable or the volume was out of reach. */
+static void test_a_failed_identify_names_its_failure(void) {
+    fat_op_ctx_t next;
+    wasmos_block_descriptor_t desc;
+
+    fixture();
+    identify_fails(BLOCK_IPC_ERROR,
+                   WASMOS_ERR_BLOCK_DEV_NO_SUCH_UNIT,
+                   0,
+                   WASMOS_ERR_BLOCK_DEV_NO_SUCH_UNIT,
+                   "a refusal carries the server's own code");
+
+    fixture();
+    identify_fails(BLOCK_IPC_IDENTIFY_RESP,
+                   0,
+                   (int32_t)sizeof(desc) - 1,
+                   WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED,
+                   "a short descriptor is malformed");
+
+    fixture();
+    identify_fails(BLOCK_IPC_READ_RESP,
+                   0,
+                   (int32_t)sizeof(desc),
+                   WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED,
+                   "an answer of another type is malformed");
+
+    fixture();
+    g_identity.version = BLOCK_DESCRIPTOR_VERSION + 1u;
+    identify_fails(BLOCK_IPC_IDENTIFY_RESP,
+                   0,
+                   (int32_t)sizeof(desc),
+                   WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_VERSION,
+                   "an unknown layout names its version");
+
+    fixture();
+    g_identity.lba_count = 0x100000000ull;
+    identify_fails(BLOCK_IPC_IDENTIFY_RESP,
+                   0,
+                   (int32_t)sizeof(desc),
+                   WASMOS_ERR_FS_VOLUME_TOO_LARGE,
+                   "a device beyond a 32-bit LBA is too large");
+
+    /* The failed op's yield-once latch does not outlive it. */
+    fat_block_release(&g_blk, &g_op);
+    memset(&next, 0, sizeof(next));
+    fat_block_set_owner(&g_blk, &next);
+    g_sent_count = 0;
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "the next op's IDENTIFY is submitted");
+    expect(g_sent_count == 1, "...and sent");
+}
+
+/* Regression: #673 -- a server that ended with IDENTIFY outstanding failed the
+ * mount for good. The request is held like any other and asked of the
+ * successor, which needs its own grant of the descriptor buffer: the ended
+ * instance's grant ended with it. */
+static void test_a_held_identify_is_resent_with_the_buffer_lent_to_the_successor(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 0;
+    int32_t first;
+    int32_t bid;
+    following_fixture();
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY is submitted");
+    first = (int32_t)g_sent[0].request_id;
+    bid = identify_buffer();
+    server_ends(1);
+    expect(fat_block_complete(&g_blk, &ok) == 0, "the hangup holds it");
+    expect(fat_block_event(&g_blk, &ok) == 0, "the REMOVE behind it fails nothing");
+    expect(fat_block_holding(&g_blk) && buffer_live(bid), "it is held, buffer and all");
+    successor_registers();
+    expect(fat_block_event(&g_blk, &ok) == 0, "the successor's ADD fails nothing");
+    expect(g_sent_count == 2 && g_sent[1].type == BLOCK_IPC_IDENTIFY_REQ &&
+               (int32_t)g_sent[1].destination == SUCCESSOR_EP,
+           "the IDENTIFY is resent to the successor");
+    expect((int32_t)g_sent[1].request_id != first, "...under a new request id");
+    expect(identify_buffer() == bid && lent_to(bid, SUCCESSOR_EP),
+           "...with the same buffer, lent to the successor");
+    queue(REPLY_EP, BLOCK_IPC_IDENTIFY_RESP, first, SERVER_EP, 0, (int32_t)sizeof(desc), 0);
+    expect(fat_block_complete(&g_blk, &ok) == 0, "a late reply to the old send completes nothing");
+    queue(REPLY_EP,
+          BLOCK_IPC_IDENTIFY_RESP,
+          (int32_t)g_sent[1].request_id,
+          SUCCESSOR_EP,
+          0,
+          (int32_t)sizeof(desc),
+          0);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 1, "the successor's reply does");
+    expect(desc.unit == 3u && !buffer_live(bid),
+           "the descriptor lands and the buffer is given back");
+}
+
+static void test_a_held_identify_whose_server_never_returns_ends_gone(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 1;
+    int32_t bid;
+    following_fixture();
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY is submitted");
+    bid = identify_buffer();
+    server_ends(1);
+    expect(fat_block_complete(&g_blk, &ok) == 0, "the hangup holds it");
+    g_ticks += HOLD_TICKS;
+    expect(fat_block_expire(&g_blk, &ok) == &g_op && ok == 0, "the closed window fails it");
+    expect(g_op.err == WASMOS_ERR_BLOCK_DEV_GONE, "...naming the server's end");
+    expect(!buffer_live(bid), "the buffer is given back");
+}
+
+/* --- finding the first server ---------------------------------------------- */
+
+/* Regression: #673 -- fs-fat found its disk's server by asking the process
+ * manager and blocking on the answer, again and again until the server had
+ * registered. The layer starts without one instead, and a request begun then
+ * waits for whichever of the enumeration and a registration names the disk. */
+static void test_a_request_before_the_server_is_known_waits_for_the_enumeration(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 0;
+    unbound_fixture();
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY begun then waits");
+    expect(g_sent_count == 2, "...and is sent nowhere");
+    expect(!fat_block_holding(&g_blk), "no outage is being timed");
+    g_ticks += HOLD_TICKS * 2u;
+    expect(fat_block_expire(&g_blk, &ok) == 0, "...so no window closes on it");
+    pm_answers_follow();
+    expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == 0, "nor does the enumeration's");
+    expect(g_grant_count >= 1 && lent_to(FIRST_BUFFER, SERVER_EP),
+           "the server it names is lent the request buffer");
+    expect(g_sent_count == 3 && g_sent[2].type == BLOCK_IPC_IDENTIFY_REQ &&
+               (int32_t)g_sent[2].destination == SERVER_EP,
+           "and the IDENTIFY is sent to it");
+    expect(live_buffers() == 2, "the enumeration's buffer is given back");
+    queue(REPLY_EP,
+          BLOCK_IPC_IDENTIFY_RESP,
+          (int32_t)g_sent[2].request_id,
+          SERVER_EP,
+          0,
+          (int32_t)sizeof(desc),
+          0);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 1, "its reply completes the op");
+    expect(fat_need_sector(&g_blk, 5u) == FAT_R_WAIT, "a read is submitted");
+    expect(g_sent[g_sent_count - 1].type == BLOCK_IPC_READ_REQ &&
+               (int32_t)g_sent[g_sent_count - 1].destination == SERVER_EP,
+           "...to the same server");
+}
+
+/* A filesystem may be started before its disk's driver: the enumeration then
+ * names nothing, and the driver's registration is what binds the layer. */
+static void test_a_server_that_registers_after_the_enumeration_is_bound_by_its_add(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 0;
+    unbound_fixture();
+    g_provider_count = 0;
+    g_live_server = -1;
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY begun then waits");
+    pm_answers_follow();
+    expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == 0, "nor does an enumeration naming no disk");
+    expect(g_sent_count == 2 && !fat_block_idle(&g_blk), "the IDENTIFY still waits");
+    g_live_server = SERVER_EP;
+    queue(FOLLOW_EP,
+          SVC_IPC_CLASS_EVENT,
+          0,
+          PROC_EP,
+          SVC_CLASS_EVENT_ADD,
+          (int32_t)TARGET,
+          SERVER_EP);
+    expect(fat_block_event(&g_blk, &ok) == 0, "the driver's ADD fails nothing");
+    expect(g_sent_count == 3 && g_sent[2].type == BLOCK_IPC_IDENTIFY_REQ &&
+               (int32_t)g_sent[2].destination == SERVER_EP,
+           "and the IDENTIFY is sent to it");
+}
+
+/* An ADD that arrives between the subscription and the enumeration's answer
+ * binds the layer first; the enumeration naming the same endpoint then
+ * changes nothing. */
+static void test_an_enumeration_naming_the_bound_server_sends_nothing_twice(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 0;
+    unbound_fixture();
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY begun then waits");
+    queue(FOLLOW_EP,
+          SVC_IPC_CLASS_EVENT,
+          0,
+          PROC_EP,
+          SVC_CLASS_EVENT_ADD,
+          (int32_t)TARGET,
+          SERVER_EP);
+    pm_answers_follow();
+    expect(fat_block_event(&g_blk, &ok) == 0, "the ADD binds the layer");
+    expect(g_sent_count == 3, "...and sends the IDENTIFY");
+    expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == 0, "nor does the enumeration's");
+    expect(g_sent_count == 3 && g_grant_count == 2, "nothing is sent or lent again");
+}
+
+/* With the subscription refused no later registration is announced, so an
+ * enumeration that does not name the disk leaves nothing to wait for. */
+static void test_a_disk_that_can_never_be_found_fails_the_waiting_request(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 1;
+    int32_t bid;
+
+    unbound_fixture();
+    g_provider_count = 0;
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY begun then waits");
+    bid = FIRST_BUFFER + g_buffer_count - 1;
+    queue(FOLLOW_EP,
+          SVC_IPC_ERROR,
+          (int32_t)g_sent[0].request_id,
+          PROC_EP,
+          SVC_IPC_SUBSCRIBE_CLASS_REQ,
+          WASMOS_ERR_PROC_PM_NOT_AUTHORIZED,
+          0);
+    queue(FOLLOW_EP, SVC_IPC_LOOKUP_CLASS_RESP, (int32_t)g_sent[1].request_id, PROC_EP, 0, 0, 0);
+    expect(fat_block_event(&g_blk, &ok) == 0, "a refused subscription alone fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == &g_op && ok == 0,
+           "an enumeration without the disk then fails the request");
+    expect(g_op.err == WASMOS_ERR_PROC_PM_NOT_AUTHORIZED, "...with the process manager's code");
+    expect(!buffer_live(bid) && fat_block_idle(&g_blk), "nothing is left outstanding");
+    g_op.err = 0;
+    expect(fat_need_sector(&g_blk, 5u) == FAT_R_ERR && g_op.err == WASMOS_ERR_BLOCK_DEV_GONE,
+           "and a later request fails at once");
+
+    unbound_fixture();
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY begun then waits");
+    queue(FOLLOW_EP, SVC_IPC_SUBSCRIBE_CLASS_RESP, (int32_t)g_sent[0].request_id, PROC_EP, 0, 0, 0);
+    queue(FOLLOW_EP,
+          SVC_IPC_ERROR,
+          (int32_t)g_sent[1].request_id,
+          PROC_EP,
+          SVC_IPC_LOOKUP_CLASS_REQ,
+          WASMOS_ERR_PROC_PM_CALLER_FSBUF,
+          0);
+    expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == &g_op && ok == 0,
+           "a refused enumeration fails the request");
+    expect(g_op.err == WASMOS_ERR_PROC_PM_CALLER_FSBUF, "...with the process manager's code");
+    expect(live_buffers() == 1, "only the request buffer is kept");
+}
+
 int main(void) {
     test_a_read_is_sent_to_the_server_and_completes();
     test_a_read_in_flight_when_its_server_ends_fails_gone();
@@ -618,6 +1028,14 @@ int main(void) {
     test_a_flush_names_the_disk_and_keeps_the_cached_sector();
     test_a_failed_flush_leaves_the_next_flush_to_be_sent();
     test_a_held_flush_is_resent_to_the_successor();
+    test_an_identify_names_the_disk_and_lands_the_descriptor();
+    test_a_failed_identify_names_its_failure();
+    test_a_held_identify_is_resent_with_the_buffer_lent_to_the_successor();
+    test_a_held_identify_whose_server_never_returns_ends_gone();
+    test_a_request_before_the_server_is_known_waits_for_the_enumeration();
+    test_a_server_that_registers_after_the_enumeration_is_bound_by_its_add();
+    test_an_enumeration_naming_the_bound_server_sends_nothing_twice();
+    test_a_disk_that_can_never_be_found_fails_the_waiting_request();
     printf("test_fat_block: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

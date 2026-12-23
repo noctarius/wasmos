@@ -351,6 +351,9 @@ export const WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: i32 = -0x00130015; // a pid name
 export const WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: i32 = -0x00130016; // a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master
 export const WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL: i32 = -0x00130017; // a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever
 export const WASMOS_ERR_KERNEL_FRAME_VIOLATION: i32 = -0x00130018; // a request the kernel served for the process freed or pinned a physical frame against the frame allocator's rules (a double free, a pin of a free frame, a reference-count overflow); the frame is quarantined and the process killed with this status (docs/architecture/06-memory-management.md)
+export const WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL: i32 = -0x00130019; // a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h)
+export const WASMOS_ERR_KERNEL_NO_RING3_CALL: i32 = -0x0013001A; // the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete
+export const WASMOS_ERR_KERNEL_NOT_PARENT: i32 = -0x0013001B; // the process named in a wait is not a child of the caller; only its parent may wait for it
 export const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 export const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 export const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -914,6 +917,9 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: return "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master";
     case WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL: return "a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever";
     case WASMOS_ERR_KERNEL_FRAME_VIOLATION: return "a request the kernel served for the process freed or pinned a physical frame against the frame allocator's rules (a double free, a pin of a free frame, a reference-count overflow); the frame is quarantined and the process killed with this status (docs/architecture/06-memory-management.md)";
+    case WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL: return "a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h)";
+    case WASMOS_ERR_KERNEL_NO_RING3_CALL: return "the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete";
+    case WASMOS_ERR_KERNEL_NOT_PARENT: return "the process named in a wait is not a child of the caller; only its parent may wait for it";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";

@@ -1890,6 +1890,44 @@ static void s_a_child_ending_inside_the_wait_still_wakes_its_parent(void) {
     drop_transition_target(parent);
 }
 
+/* Regression: #727 -- the WAIT and THREAD_CREATE syscalls hand the results of
+ * process_wait and process_thread_spawn_user_internal to ring 3 unchanged, so
+ * each refusal of theirs is a distinct packed code a ring-3 caller can tell
+ * apart: INVAL for a bad argument, NO_SUCH_PROCESS, NOT_PARENT, NO_CALLER. */
+static void s_wait_and_user_thread_spawn_refusals_are_distinct(void) {
+    uint32_t parent = 0;
+    uint32_t child = 0;
+    uint32_t stranger = 0;
+    uint32_t tid = 0;
+    int32_t status = 0;
+
+    be_cpu(0);
+    if (process_spawn("refuse-parent", idle_main, 0, &parent) != 0 ||
+        process_spawn_as(parent, "refuse-child", idle_main, 0, &child) != 0 ||
+        process_spawn("refuse-stranger", idle_main, 0, &stranger) != 0) {
+        CHECK(0, "spawned a parent, its child and an unrelated process");
+        return;
+    }
+    process_t* proc = process_get(parent);
+    CHECK(process_wait(proc, 0, &status) == WASMOS_INVAL, "waiting on pid 0 is INVAL");
+    CHECK(process_wait(proc, parent, &status) == WASMOS_INVAL, "waiting on itself is INVAL");
+    CHECK(process_wait(proc, 0x7FFFFFF0u, &status) == WASMOS_ERR_KERNEL_NO_SUCH_PROCESS,
+          "waiting on an unknown pid is NO_SUCH_PROCESS");
+    CHECK(process_wait(proc, stranger, &status) == WASMOS_ERR_KERNEL_NOT_PARENT,
+          "waiting on another's process is NOT_PARENT");
+
+    CHECK(process_thread_spawn_user_internal(parent, "t", 0, 0x1000u, &tid) == WASMOS_INVAL,
+          "a user thread with no entry is INVAL");
+    CHECK(process_thread_spawn_user_internal(parent, "t", 0x1000u, 0, &tid) == WASMOS_INVAL,
+          "a user thread with no stack is INVAL");
+    CHECK(process_thread_spawn_user_internal(0x7FFFFFF0u, "t", 0x1000u, 0x2000u, &tid) ==
+              WASMOS_ERR_KERNEL_NO_CALLER,
+          "a user thread for an unknown owner is NO_CALLER");
+    drop_transition_target(stranger);
+    drop_transition_target(child);
+    drop_transition_target(parent);
+}
+
 static process_run_result_t retire_at_once_worker(process_t* process, uint32_t tid, void* arg) {
     (void)process;
     (void)tid;
@@ -2672,6 +2710,7 @@ int main(void) {
     s_a_self_exit_may_record_exited_or_device_gone_only();
     s_a_child_ending_inside_the_wait_still_wakes_its_parent();
     s_a_reap_on_a_processs_behalf_is_kernel_work();
+    s_wait_and_user_thread_spawn_refusals_are_distinct();
     s_a_thread_exiting_inside_the_join_still_wakes_its_joiner();
     s_an_unwatched_process_owes_nothing();
     s_a_failed_spawn_gives_its_slot_back();

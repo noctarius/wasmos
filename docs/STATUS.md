@@ -1739,6 +1739,14 @@ linked feature documents for rationale and rollout plans.
   `WASMOS_NOENT`, and generic argument shape stays on the transport axis. A
   subsystem domain holds only what is genuinely its own; anything a second
   subsystem would also need lives in `kernel`.
+- The ring-3 syscall dispatcher's own refusals (`src/kernel/syscall.c`, #727)
+  are codes from `abi/errors.yaml`. A missing caller is `kernel.NO_CALLER`. An
+  unknown number, including any number with a bit above 31 set, is
+  `kernel.UNKNOWN_SYSCALL`. A stray WARP return is `kernel.NO_RING3_CALL`.
+  `process_wait` and `process_thread_spawn_user_internal` pass their own packed
+  codes through. `WAIT` delivers the child's exit status in the secondary
+  register, as `THREAD_JOIN` does. `MUTEX_TRY_LOCK` and `MUTEX_UNLOCK` pass the
+  user-mutex layer's `-1` through (#740).
 - Two host-call returns changed meaning during that migration, because `-1` had
   been used for something that is not a failure: `input_read` reports
   `WASMOS_AGAIN` when no key is queued, and `console_write` treats a zero-length

@@ -102,7 +102,7 @@ gate) on x86_64 and `svc #0` from EL0 on aarch64. Both reach
 | `RAX`  | `x8` in, `x0` out | Syscall ID (see `wasmos_syscall_id_t`); primary return value on completion |
 | `RDI`  | `x0`    | arg0                                                                        |
 | `RSI`  | `x1`    | arg1                                                                        |
-| `RDX`  | `x2`; `x1` out | arg2 / secondary return (`IPC_CALL` reply `arg0`, `THREAD_JOIN` exit status) |
+| `RDX`  | `x2`; `x1` out | arg2 / secondary return (`IPC_CALL` reply `arg0`, `THREAD_JOIN` and `WAIT` exit status, on success) |
 | `RCX`  | `x3`    | arg3                                                                        |
 | `R8`   | `x4`    | arg4                                                                        |
 | `R9`   | `x5`    | arg5                                                                        |
@@ -117,15 +117,15 @@ All 32-bit-field syscall arguments are validated as 32-bit-clean.
 | 1  | `GETPID`        | —                                                         | `pid`                                |
 | 2  | `EXIT`          | `RDI=exit_status (i32)`                                   | does not return                      |
 | 3  | `YIELD`         | —                                                         | 0                                    |
-| 4  | `WAIT`          | `RDI=child_pid`                                           | child exit status or -1              |
+| 4  | `WAIT`          | `RDI=child_pid`                                           | `RAX=0`/error, `RDX=exit status`     |
 | 5  | `IPC_NOTIFY`    | `RDI=endpoint`                                            | `ipc_result_t`                       |
 | 6  | `IPC_CALL`      | `RDI=dst, RSI=type, RDX=arg0, RCX=arg1, R8=arg2, R9=arg3` | `RAX=ipc_result_t`, `RDX=reply.arg0` |
 | 7  | `GETTID`        | —                                                         | current `tid`                        |
 | 8  | `THREAD_YIELD`  | —                                                         | 0                                    |
 | 9  | `THREAD_EXIT`   | `RDI=exit_status (i32)`                                   | does not return                      |
-| 10 | `THREAD_CREATE` | `RDI=entry_rip, RSI=user_stack_top`                       | `tid` or -1                          |
+| 10 | `THREAD_CREATE` | `RDI=entry_rip, RSI=user_stack_top`                       | `tid` or a negative packed code     |
 | 11 | `THREAD_JOIN`   | `RDI=target_tid`                                          | `RAX=0`, `RDX=exit status`; or a negative packed code |
-| 12 | `THREAD_DETACH` | `RDI=target_tid`                                          | 0 or -1                              |
+| 12 | `THREAD_DETACH` | `RDI=target_tid`                                          | 0 or a negative packed code          |
 | 13 | `NOTIFY_READY`  | —                                                         | 0                                    |
 | 14 | `MUTEX_TRY_LOCK` | `RDI=user_mutex_ptr`                                     | 0 acquired, 1 busy, -1 invalid       |
 | 15 | `MUTEX_UNLOCK`  | `RDI=user_mutex_ptr`                                      | 0 or -1                              |
@@ -135,6 +135,11 @@ All 32-bit-field syscall arguments are validated as 32-bit-clean.
 
 A WARP guest's host calls are system calls too, numbered from
 `WARP_HC_SYSCALL_BASE` ([WARP Ring 3](31-warp-ring3-implementation.md)).
+
+An error is a negative code from `abi/errors.yaml`, sign-extended into `RAX`;
+the codes each call answers are listed in
+[11-ring3-isolation-and-separation.md](11-ring3-isolation-and-separation.md)
+and `src/kernel/include/syscall.h`.
 
 `WAIT` and `THREAD_JOIN` park the caller with `process_set_blocked`, yield
 `PROCESS_RUN_BLOCKED` and test again after each wake; the target's exit wakes

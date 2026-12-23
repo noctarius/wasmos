@@ -470,13 +470,19 @@ static void syscall_trace_ring3_stress(syscall_frame_t* frame) {
  * The returned value is stored over the frame's saved RAX before POP_REGS, so it
  * IS the guest's RAX on return.  Fields written into `frame` are likewise
  * restored into the guest — which is how the secondary return works: THREAD_JOIN
- * delivers the joined status and IPC_CALL the reply's arg0 in the result2 slot, both
- * cleared up front so a failure never leaves a stale value there.
+ * delivers the joined status, WAIT the reaped child's status and IPC_CALL the
+ * reply's arg0 in the result2 slot, each cleared up front so a failure never
+ * leaves a stale value there.
  *
- * `frame` is borrowed and must not be retained.  A NULL frame and an unknown
- * call number both answer (uint64_t)-1; per-call errors are the packed
- * abi/errors.yaml or IPC_ERR_* codes, sign-extended into RAX, so a guest reads
- * them back as negative int32.
+ * `frame` is borrowed and must not be retained.  Every refusal is a negative
+ * code from abi/errors.yaml -- a transport value (WASMOS_INVAL for an argument
+ * that is not 32-bit clean; the IPC_ERR_* aliases of the transport axis) or a
+ * packed (domain, code) -- sign-extended into RAX, so a guest reads it back as a
+ * negative int32.  A NULL frame and a call whose process cannot be resolved
+ * answer kernel.NO_CALLER, an unknown call number kernel.UNKNOWN_SYSCALL.  A
+ * success value in RAX is 0 or non-negative (a pid, a tid, USER_MUTEX_BUSY);
+ * a value that spans the full 32-bit range (a joined thread's or a reaped
+ * child's exit status, IPC_CALL's reply word) travels in result2 instead.
  *
  * Blocking calls (WAIT, THREAD_JOIN, and IPC_CALL awaiting its reply) park the
  * caller inside this handler and resume here, so the handler can span many
@@ -488,14 +494,10 @@ static void syscall_trace_ring3_stress(syscall_frame_t* frame) {
  * trampoline, the memory helper, and a syscall number in [WARP_HC_SYSCALL_BASE,
  * +WARP_HC_MAX), which is forwarded to warp_ring3_dispatch for its own
  * validation. */
-/* TODO(#727): distinct failures here (a NULL frame, a stray WARP_RETURN, the
- * EXIT, THREAD_*, MUTEX_*, WAIT, IPC_NOTIFY and IPC_CALL refusals, an unknown
- * call number) all answer a bare -1, so the ring-3 caller cannot tell them
- * apart; each needs a packed code from abi/errors.yaml. */
 static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
     thread_t* current_thread = 0;
     if (!frame) {
-        return (uint64_t)-1;
+        return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
     }
     current_thread = thread_get(thread_current_tid());
     /* Keep thread-resume context aligned with the latest syscall trap frame so
@@ -506,19 +508,25 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
     }
     syscall_trace_ring3_stress(frame);
     syscall_trace_ring3_once(frame);
+    /* The number register is 64 bits wide and every call number fits in 31
+     * bits: a number with a higher bit set names no call, rather than the call
+     * its low half would select once narrowed by the comparisons below. */
+    if (arch_syscall_number(frame) > 0x7FFFFFFFull) {
+        return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL;
+    }
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
     /* WARP ring-3 return: the return trampoline fires this after the JIT
      * wrapper returns. Syscall argument 0 holds the wrapper's raw return
-     * register (trap code or return value). */
+     * register (trap code or return value). With no ring-3 call in flight on
+     * this thread there is nothing to resume, and the guest is told so. */
     if ((uint32_t)arch_syscall_number(frame) == WASMOS_SYSCALL_WARP_RETURN) {
         thread_t* r3t = cpu_local()->current_thread;
         if (r3t && r3t->warp_r3_active) {
             r3t->warp_r3_active = 0;
             warp_longjmp(r3t->warp_r3_jbuf);
         }
-        arch_syscall_set_result(frame, (uint64_t)-1);
-        return 0;
+        return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_RING3_CALL;
     }
     if ((uint32_t)arch_syscall_number(frame) == WASMOS_SYSCALL_WARP_MEMORY_HELPER) {
         uint32_t basedata_len = 0;
@@ -566,10 +574,10 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         process_t* proc = process_get(process_current_pid());
         int32_t exit_status = 0;
         if (!proc) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
         if (syscall_arg_i32(arch_syscall_arg(frame, 0), &exit_status) != 0) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_INVAL;
         }
         process_set_exit_status(proc, exit_status);
         process_yield(PROCESS_RUN_EXITED);
@@ -617,10 +625,10 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         process_t* proc = process_get(process_current_pid());
         int32_t exit_status = 0;
         if (!proc) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
         if (syscall_arg_i32(arch_syscall_arg(frame, 0), &exit_status) != 0) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_INVAL;
         }
         if (!g_ring3_thread_exit_logged && arch_syscall_from_user(frame) &&
             name_eq(proc->name, "ring3-native")) {
@@ -644,18 +652,22 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         uint32_t tid = 0;
         uint64_t entry_rip = arch_syscall_arg(frame, 0);
         uint64_t user_stack_top = arch_syscall_arg(frame, 1);
+        int spawn_rc = 0;
         if (!proc) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
         if (!g_ring3_thread_create_logged && arch_syscall_from_user(frame) &&
             name_eq(proc->name, "ring3-native")) {
             g_ring3_thread_create_logged = 1;
             klog_write("[test] ring3 thread create syscall ok\n");
         }
-        if (process_thread_spawn_user_internal(
-                proc->pid, "user-thread", entry_rip, user_stack_top, &tid) != 0) {
-            return (uint64_t)-1;
+        spawn_rc = process_thread_spawn_user_internal(
+            proc->pid, "user-thread", entry_rip, user_stack_top, &tid);
+        if (spawn_rc != 0) {
+            return (uint64_t)(int64_t)spawn_rc; /* already a packed code */
         }
+        /* A tid is zero-extended into the 64-bit result and an error code
+         * sign-extended, so read as int64 a tid is > 0 and an error < 0. */
         return tid;
     }
     case WASMOS_SYSCALL_THREAD_JOIN: {
@@ -664,6 +676,12 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         int join_rc = -1;
         int32_t exit_status = 0;
         uint32_t self_tid = thread_current_tid();
+        /* RDX carries the joined thread's exit status, RAX the outcome.  The
+         * status is guest-chosen and spans the whole 32-bit range, so it cannot
+         * share RAX with the outcome: a thread exiting -1 would be
+         * indistinguishable from a failed join.  Cleared before the first
+         * refusal so an error return never leaves a stale status in RDX. */
+        arch_syscall_set_result2(frame, 0);
         if (!proc) {
             return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
@@ -675,12 +693,6 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         if (syscall_arg_u32(arch_syscall_arg(frame, 0), &target_tid) != 0) {
             return (uint64_t)(int64_t)WASMOS_INVAL;
         }
-        /* RDX carries the joined thread's exit status, RAX the outcome.  The
-         * status is guest-chosen and spans the whole 32-bit range, so it cannot
-         * share RAX with the outcome: a thread exiting -1 would be
-         * indistinguishable from a failed join.  Cleared up front so an error
-         * return never leaves a stale status in RDX. */
-        arch_syscall_set_result2(frame, 0);
         for (;;) {
             join_rc = process_thread_join(proc, target_tid, &exit_status);
             if (join_rc == 0) {
@@ -713,7 +725,7 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         uint32_t target_tid = 0;
         int detach_rc = -1;
         if (!proc) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
         if (!g_ring3_thread_detach_logged && arch_syscall_from_user(frame) &&
             name_eq(proc->name, "ring3-native")) {
@@ -721,7 +733,7 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
             klog_write("[test] ring3 thread detach syscall ok\n");
         }
         if (syscall_arg_u32(arch_syscall_arg(frame, 0), &target_tid) != 0) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_INVAL;
         }
         detach_rc = process_thread_detach(proc, target_tid);
         if (detach_rc < 0) {
@@ -730,7 +742,7 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
                 g_ring3_thread_detach_invalid_deny_logged = 1;
                 klog_write("[test] ring3 thread detach invalid deny ok\n");
             }
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)detach_rc; /* already a packed code */
         }
         if (!g_ring3_thread_detach_helper_ok_logged && arch_syscall_from_user(frame) &&
             !name_eq(proc->name, "ring3-native") && target_tid != thread_current_tid()) {
@@ -746,10 +758,13 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         }
         return 0;
     }
+    /* TODO(#740): user_mutex_user_try_lock/_unlock answer a bare -1 for a bad
+     * address, a failed copy, a depth overflow and a non-owner unlock alike, and
+     * both cases below hand it to ring 3 unchanged. */
     case WASMOS_SYSCALL_MUTEX_TRY_LOCK: {
         process_t* proc = process_get(process_current_pid());
         if (!proc) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
         return (uint64_t)(int64_t)user_mutex_user_try_lock(
             proc->context_id, arch_syscall_arg(frame, 0), thread_current_tid(), 0);
@@ -757,7 +772,7 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
     case WASMOS_SYSCALL_MUTEX_UNLOCK: {
         process_t* proc = process_get(process_current_pid());
         if (!proc) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
         return (uint64_t)(int64_t)user_mutex_user_unlock(
             proc->context_id, arch_syscall_arg(frame, 0), thread_current_tid(), 0);
@@ -767,19 +782,25 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         uint32_t target_pid = 0;
         int32_t exit_status = 0;
         int wait_rc = 0;
+        /* RDX carries the reaped child's exit status, RAX the outcome, for the
+         * reason THREAD_JOIN gives: the status spans the whole 32-bit range
+         * and cannot share RAX with an error code.  Cleared before the first
+         * refusal so an error return never leaves a stale status in RDX. */
+        arch_syscall_set_result2(frame, 0);
         if (!proc) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
         if (syscall_arg_u32(arch_syscall_arg(frame, 0), &target_pid) != 0) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_INVAL;
         }
         for (;;) {
             wait_rc = process_wait(proc, target_pid, &exit_status);
             if (wait_rc == 0) {
-                return (uint64_t)(int64_t)exit_status;
+                arch_syscall_set_result2(frame, (uint64_t)(uint32_t)exit_status);
+                return 0;
             }
             if (wait_rc < 0) {
-                return (uint64_t)-1;
+                return (uint64_t)(int64_t)wait_rc; /* already a packed code */
             }
             process_yield(PROCESS_RUN_BLOCKED);
         }
@@ -796,7 +817,7 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         uint32_t endpoint = 0;
         int rc = IPC_ERR_INVALID;
         if (!proc) {
-            return (uint64_t)-1;
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
         }
         if (syscall_arg_u32(arch_syscall_arg(frame, 0), &endpoint) != 0) {
             if (name_eq(proc->name, "ring3-smoke") && !g_ring3_ipc_arg_width_deny_logged) {
@@ -844,9 +865,6 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         ipc_message_t req;
         ipc_message_t resp;
         syscall_ipc_call_slot_t* slot = 0;
-        if (!proc) {
-            return (uint64_t)-1;
-        }
         /* The secondary-return register is also an argument register -- RDX,
          * argument 2, on x86_64; x1, argument 1, on aarch64 -- so every
          * argument is latched before it is cleared.
@@ -856,12 +874,16 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
          * path.  That has to happen BEFORE the argument-width check below, not
          * after: that check is the one rejection where the register still holds
          * caller-supplied input, which a caller reading it after a failed call
-         * would take for a reply payload. */
+         * would take for a reply payload.  The missing-caller refusal follows
+         * the clear for the same reason. */
         uint64_t raw_args[6];
         for (unsigned i = 0; i < 6u; ++i) {
             raw_args[i] = arch_syscall_arg(frame, i);
         }
         arch_syscall_set_result2(frame, 0);
+        if (!proc) {
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+        }
         if (syscall_arg_u32(raw_args[0], &destination) != 0 ||
             syscall_arg_u32(raw_args[1], &msg_type) != 0 ||
             syscall_arg_u32(raw_args[2], &arg0) != 0 || syscall_arg_u32(raw_args[3], &arg1) != 0 ||
@@ -1073,7 +1095,7 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         }
     }
     default:
-        return (uint64_t)-1;
+        return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL;
     }
 }
 

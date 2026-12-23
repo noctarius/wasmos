@@ -1,0 +1,23 @@
+version = 1
+
+[package]
+name = "native-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+initial_memory = 262144
+max_memory = 8388608
+
+[libraries]
+needed = ["libnbprobe.wlp"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

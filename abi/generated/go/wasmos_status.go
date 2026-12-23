@@ -72,6 +72,7 @@ const (
 	WASMOS_ERR_DOMAIN_APP_ENTRY uint16 = 43
 	WASMOS_ERR_DOMAIN_CBOR uint16 = 44
 	WASMOS_ERR_DOMAIN_VG uint16 = 45
+	WASMOS_ERR_DOMAIN_NLIB uint16 = 46
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -532,6 +533,8 @@ const (
 	WASMOS_ERR_DL_BAD_HANDLE int32 = -0x0028000B // dl_sym names a handle no library of the calling program's link set has
 	WASMOS_ERR_DL_BAD_REQUEST int32 = -0x0028000C // the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library
 	WASMOS_ERR_DL_NEEDED_CYCLE int32 = -0x0028000D // dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only
+	WASMOS_ERR_DL_NATIVE_ABSENT int32 = -0x0028000E // a library imports from wasmos:native and its package carries no native payload this kernel runs: none for the architecture, one built against another WASMOS_NLIB_ABI_VERSION, or the package is not signed by a trusted key (native code has no bytecode to fall back to)
+	WASMOS_ERR_DL_NATIVE_IMAGE int32 = -0x0028000F // a library's native payload is not a loadable image: not an ELF64 shared object of the architecture, a segment outside the file or writable and executable, an undefined symbol, a relocation other than the relative one, no wasmos_nlib_descriptor or one outside its bounds (wasmos_native_lib.h)
 	WASMOS_ERR_APP_START_BAD_NAME int32 = -0x00290001 // the package's name or entry export does not fit the kernel's instance record
 	WASMOS_ERR_APP_START_CAP_GRANT int32 = -0x00290002 // a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it
 	WASMOS_ERR_APP_START_NO_SUBSYSTEM int32 = -0x00290003 // no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem
@@ -567,6 +570,10 @@ const (
 	WASMOS_ERR_VG_SVG_INVALID int32 = -0x002D0001 // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 	WASMOS_ERR_VG_TVG_INVALID int32 = -0x002D0002 // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
 	WASMOS_ERR_VG_SIZE int32 = -0x002D0003 // a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row
+	WASMOS_ERR_NLIB_NO_FIBER int32 = -0x002E0001 // every fiber of the library holds a suspended or running call: calls nest deeper than the library's fiber count
+	WASMOS_ERR_NLIB_BAD_FIBER int32 = -0x002E0002 // resume names no fiber that is suspended in a callback
+	WASMOS_ERR_NLIB_BAD_POINTER int32 = -0x002E0003 // a pointer argument or the reply record lies outside the linear memory native code may address
+	WASMOS_ERR_NLIB_BAD_CALLBACK int32 = -0x002E0004 // the native code asked for a callback the facade does not have
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -703,6 +710,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "cbor"
 	case WASMOS_ERR_DOMAIN_VG:
 		return "vg"
+	case WASMOS_ERR_DOMAIN_NLIB:
+		return "nlib"
 	default:
 		return "unknown"
 	}
@@ -1620,6 +1629,10 @@ func WasmosStrerror(c int32) string {
 		return "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library"
 	case WASMOS_ERR_DL_NEEDED_CYCLE:
 		return "dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only"
+	case WASMOS_ERR_DL_NATIVE_ABSENT:
+		return "a library imports from wasmos:native and its package carries no native payload this kernel runs: none for the architecture, one built against another WASMOS_NLIB_ABI_VERSION, or the package is not signed by a trusted key (native code has no bytecode to fall back to)"
+	case WASMOS_ERR_DL_NATIVE_IMAGE:
+		return "a library's native payload is not a loadable image: not an ELF64 shared object of the architecture, a segment outside the file or writable and executable, an undefined symbol, a relocation other than the relative one, no wasmos_nlib_descriptor or one outside its bounds (wasmos_native_lib.h)"
 	case WASMOS_ERR_APP_START_BAD_NAME:
 		return "the package's name or entry export does not fit the kernel's instance record"
 	case WASMOS_ERR_APP_START_CAP_GRANT:
@@ -1690,6 +1703,14 @@ func WasmosStrerror(c int32) string {
 		return "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing"
 	case WASMOS_ERR_VG_SIZE:
 		return "a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row"
+	case WASMOS_ERR_NLIB_NO_FIBER:
+		return "every fiber of the library holds a suspended or running call: calls nest deeper than the library's fiber count"
+	case WASMOS_ERR_NLIB_BAD_FIBER:
+		return "resume names no fiber that is suspended in a callback"
+	case WASMOS_ERR_NLIB_BAD_POINTER:
+		return "a pointer argument or the reply record lies outside the linear memory native code may address"
+	case WASMOS_ERR_NLIB_BAD_CALLBACK:
+		return "the native code asked for a callback the facade does not have"
 	default:
 		return "unknown error"
 	}

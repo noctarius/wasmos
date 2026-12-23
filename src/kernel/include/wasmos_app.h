@@ -75,16 +75,21 @@ typedef struct {
     char subsystem_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
     const uint8_t* wasm_bytes;
     uint32_t wasm_size;
-    /* The package's WARP AOT binaries, one per architecture, each tagged with the
-     * ELF e_machine of the code it holds (EM_X86_64, EM_AARCH64).  WARP records no
-     * ISA in a compiled binary, so the tag is the only thing that keeps a binary
-     * for one architecture from executing on another; wasmos_app_compiled_for
-     * selects by it.  The parser guarantees non-zero sizes and distinct tags. */
+    /* The package's compiled binaries: WARP AOT binaries and, in a library
+     * package, native payloads (`kind`, WASMOS_APP_COMPILED_KIND_*), one of
+     * each kind per architecture, each tagged with the ELF e_machine of the
+     * code it holds (EM_X86_64, EM_AARCH64).  WARP records no ISA in a compiled
+     * binary, so the tag is the only thing that keeps a binary for one
+     * architecture from executing on another; wasmos_app_compiled_for selects
+     * an AOT binary by it.  The parser guarantees non-zero sizes and a distinct
+     * (kind, machine) per record. */
     uint32_t compiled_count;
     struct {
         uint16_t machine;
-        /* The host-call table the binary was compiled against
-         * (WASMOS_HOSTCALL_ABI_TAG of the building tree); never 0. */
+        uint16_t kind;
+        /* The ABI the binary was built against, never 0: for an AOT binary the
+         * host-call table (WASMOS_HOSTCALL_ABI_TAG of the building tree), for a
+         * native payload WASMOS_NLIB_ABI_VERSION. */
         uint32_t hostcall_abi;
         const uint8_t* bytes;
         uint32_t size;
@@ -367,7 +372,10 @@ typedef struct {
  * admitted. Every member must parse within the link-set profile and have the
  * role its place gives it (dylink_check_roles), every NEEDED name must name a
  * member, and every import of every member must resolve to the link set, a
- * host call the runtime provides (its import_known hook), or a weak zero.
+ * host call the runtime provides (its import_known hook), a weak zero, or,
+ * for a library's import from WASMOS_NLIB_IMPORT_MODULE, a native payload its
+ * package carries for this kernel and the library's trust
+ * (WASMOS_ERR_DL_NATIVE_ABSENT, WASMOS_ERR_DL_NATIVE_IMAGE otherwise).
  * Returns 0, WASMOS_ERR_DL_NOT_LIBRARY for a library package without
  * WASMOS_APP_FLAG_LIBRARY, a WASMOS_ERR_DL_* code from dylink.h, or
  * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL when the subsystem cannot judge
@@ -463,6 +471,27 @@ int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, con
  * status but SELECTED costs start-up time, never correctness. */
 uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, uint16_t machine,
                                const uint8_t** bytes, uint32_t* size);
+
+/* What became of a library package's native payloads
+ * (wasmos_app_native_select). */
+#define WASMOS_APP_NATIVE_ABSENT 0u     /* the package carries none */
+#define WASMOS_APP_NATIVE_SELECTED 1u   /* the payload for this machine is used */
+#define WASMOS_APP_NATIVE_OTHER_ARCH 2u /* none is for this machine */
+#define WASMOS_APP_NATIVE_UNTRUSTED 3u  /* the package's signature is not trusted */
+#define WASMOS_APP_NATIVE_STALE_ABI 4u  /* built against another WASMOS_NLIB_ABI_VERSION */
+
+/* The native payload of a native-backed library package
+ * (docs/architecture/41-dynamic-libraries.md) of trust level `trust` for ELF
+ * machine `machine`, under the gate an AOT binary passes
+ * (wasmos_app_aot_select): only a SYSTEM or PUBLISHER package's native code
+ * runs, and only a payload built against this kernel's
+ * WASMOS_NLIB_ABI_VERSION. *bytes and *size are set for
+ * WASMOS_APP_NATIVE_SELECTED and cleared otherwise. Native code has no
+ * bytecode to fall back to: a facade that imports from
+ * WASMOS_NLIB_IMPORT_MODULE loads only with SELECTED, and the link set is
+ * refused with WASMOS_ERR_DL_NATIVE_ABSENT otherwise. */
+uint32_t wasmos_app_native_select(const wasmos_app_desc_t* desc, uint32_t trust, uint16_t machine,
+                                  const uint8_t** bytes, uint32_t* size);
 
 /* Index into info's boot module table of the WASMOS-APP whose embedded app name
  * is the name_len bytes at `name`, or 0xFFFFFFFF when the table holds none (or

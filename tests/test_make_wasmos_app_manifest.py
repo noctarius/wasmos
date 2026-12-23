@@ -1,4 +1,4 @@
-"""make_wasmos_app's app manifest and asset table (.wap v14).
+"""make_wasmos_app's app manifest and asset table (.wap v14 and later).
 
 The packer turns a linker manifest's [app] tables into the package's
 app.manifest asset -- deterministic CBOR written with TinyCBOR -- and packs each
@@ -165,7 +165,7 @@ class AppManifestTest(unittest.TestCase):
         result, wap = self.pack(GOLDEN_TOML)
         self.assertEqual(result.returncode, 0, result.stderr)
         hdr = header(wap)
-        self.assertEqual(hdr["version"], 14)
+        self.assertEqual(hdr["version"], 15)
         self.assertEqual(hdr["header_size"], struct.calcsize(HEADER))
         self.assertTrue(hdr["flags"] & FLAG_WANTS_GUI)
         # Header, name, entry, no deps/caps/regions, two 12-byte mem hints.

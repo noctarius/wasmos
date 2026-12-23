@@ -1118,7 +1118,13 @@ int32_t dylink_resolve(const dylink_member_t* members, uint32_t count, uint32_t 
     case DYLINK_KIND_FUNC: {
         uint32_t member = 0;
         uint32_t index = 0;
-        if (env && find_func(members, count, imp->name, &member, &index)) {
+        if (dylink_str_eq(imp->module, DYLINK_NATIVE_MODULE)) {
+            if (importer == 0u) {
+                return WASMOS_ERR_DL_UNRESOLVED;
+            }
+            b.kind = DYLINK_BIND_NATIVE;
+            b.member = importer;
+        } else if (env && find_func(members, count, imp->name, &member, &index)) {
             dylink_str_t want;
             dylink_str_t have;
             uint32_t have_type = 0;

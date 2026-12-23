@@ -134,6 +134,21 @@ void arch_warp_r3_write_call_stub(uint8_t* dst, uint64_t wrapper_va, uint64_t li
     put_u64(dst + 88, return_va);
 }
 
+/* AAPCS64: ctx is x2; x16 is an intra-procedure-call scratch register.
+ *    0 ldr x2, linmem
+ *    4 ldr x16, target
+ *    8 br x16
+ *   12 brk #0
+ *   16 linmem, 24 target */
+void arch_warp_r3_write_native_stub(uint8_t* dst, uint64_t target_va, uint64_t linmem_va) {
+    put_insn(dst + 0, a64_ldr_literal(2u, 16u - 0u));
+    put_insn(dst + 4, a64_ldr_literal(16u, 24u - 4u));
+    put_insn(dst + 8, A64_BR_X16);
+    put_insn(dst + 12, A64_BRK0);
+    put_u64(dst + 16, linmem_va);
+    put_u64(dst + 24, target_va);
+}
+
 _Static_assert(offsetof(arch_warp_r3_call_t, entry_va) == 0, "entry_va offset");
 _Static_assert(offsetof(arch_warp_r3_call_t, return_va) == 8, "return_va offset");
 _Static_assert(offsetof(arch_warp_r3_call_t, stack_top_va) == 16, "stack_top_va offset");

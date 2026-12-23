@@ -17,7 +17,9 @@
  *   mem_hint_count x wasmos_mem_hint_t
  *   asset_count x (wasmos_app_asset_record_t + name bytes + data bytes)
  *   the WASM or ELF payload                   (header wasm_size)
- *   compiled_count x wasmos_app_compiled_record_t, then the AOT binaries
+ *   compiled_count x wasmos_app_compiled_record_t, then the binaries the
+ *   records describe, in their order: WARP AOT binaries and, in a library
+ *   package, native payloads (WASMOS_APP_COMPILED_KIND_*)
  *   the signature record, if signature_size != 0
  *
  * Every record is packed and little-endian. Names are raw bytes with no
@@ -30,10 +32,14 @@
 /* First 8 bytes of every package, compared byte for byte (not NUL-terminated). */
 #define WASMOS_APP_MAGIC "WASMOSAP"
 #define WASMOS_APP_MAGIC_LEN 8u
-/* The only container version a parser accepts; it is bound to an exact
+/* The container version a packer writes. A version is bound to an exact
  * header_size, so a blob whose header_size disagrees is rejected rather than
  * reinterpreted. */
-#define WASMOS_APP_VERSION 14u
+#define WASMOS_APP_VERSION 15u
+/* The oldest version a parser accepts. Versions 14 and 15 share one header;
+ * a version 14 package has no record kinds: every compiled record is a WARP
+ * AOT binary and the record's kind field is not read. */
+#define WASMOS_APP_VERSION_MIN 14u
 /* On-wire width of the subsystem tag. */
 #define WASMOS_APP_SUBSYSTEM_TAG_LEN 8u
 
@@ -63,9 +69,24 @@
  * format version of its own. */
 #define WASMOS_APP_FLAG_LIBRARY (1u << 8)
 
-/* Most WARP AOT binaries one package carries: one per architecture it ships
- * compiled code for (v12; each tagged with its host-call table since v13). */
+/* Most compiled records one package carries: a WARP AOT binary per
+ * architecture it ships compiled code for (v12; each tagged with its host-call
+ * table since v13) and, in a library package, a native payload per
+ * architecture (v15). */
 #define WASMOS_APP_MAX_COMPILED 4u
+
+/* `kind` of a compiled record (v15). A package carries at most one record of
+ * each kind per machine.
+ *   AOT     a WARP AOT binary of the package's wasm module; `abi` is the
+ *           host-call table it was compiled against (WASMOS_HOSTCALL_ABI_TAG).
+ *   NATIVE  the native payload of a native-backed library
+ *           (docs/architecture/41-dynamic-libraries.md): an ELF64 ET_DYN image
+ *           of the record's machine that the package's wasm module, its
+ *           facade, calls through imports of module WASMOS_NLIB_IMPORT_MODULE
+ *           (wasmos/native_lib.h); `abi` is WASMOS_NLIB_ABI_VERSION. Valid in a
+ *           library package only. */
+#define WASMOS_APP_COMPILED_KIND_AOT 0u
+#define WASMOS_APP_COMPILED_KIND_NATIVE 1u
 
 /* `kind` values of a memory-hint record in the blob.  Only STACK and HEAP are consumed
  * by the parser (as min_pages); the others are parsed for section walking and ignored. */
@@ -182,12 +203,14 @@ typedef struct __attribute__((packed)) {
     uint32_t max_pages;
 } wasmos_mem_hint_t;
 
-/* One AOT table record: the ELF e_machine of the binary's code, its byte length,
- * and the host-call table it was compiled against. `reserved` is written as 0 and
- * not read. */
+/* One compiled-table record: the ELF e_machine of the binary's code, what the
+ * binary is (WASMOS_APP_COMPILED_KIND_*; written as 0 and not read in a
+ * version 14 package), its byte length, and the ABI it was built against,
+ * never 0: the host-call table of an AOT binary, WASMOS_NLIB_ABI_VERSION of a
+ * native payload. */
 typedef struct __attribute__((packed)) {
     uint16_t machine;
-    uint16_t reserved;
+    uint16_t kind;
     uint32_t size;
     uint32_t hostcall_abi;
 } wasmos_app_compiled_record_t;

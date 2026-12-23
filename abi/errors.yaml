@@ -735,6 +735,8 @@ domains:
       - { name: BAD_HANDLE,    description: "dl_sym names a handle no library of the calling program's link set has" }
       - { name: BAD_REQUEST,   description: "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library" }
       - { name: NEEDED_CYCLE,  description: "dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only" }
+      - { name: NATIVE_ABSENT, description: "a library imports from wasmos:native and its package carries no native payload this kernel runs: none for the architecture, one built against another WASMOS_NLIB_ABI_VERSION, or the package is not signed by a trusted key (native code has no bytecode to fall back to)" }
+      - { name: NATIVE_IMAGE,  description: "a library's native payload is not a loadable image: not an ELF64 shared object of the architecture, a segment outside the file or writable and executable, an undefined symbol, a relocation other than the relative one, no wasmos_nlib_descriptor or one outside its bounds (wasmos_native_lib.h)" }
 
   app_start:
     id: 41
@@ -795,3 +797,12 @@ domains:
       - { name: SVG_INVALID, description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }
       - { name: TVG_INVALID, description: "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing" }
       - { name: SIZE,        description: "a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row" }
+
+  nlib:
+    id: 46
+    description: "the bridge between a native-backed library's facade and its native code (wasmos_native_lib.h; docs/architecture/41-dynamic-libraries.md): statuses a bridged call returns in place of WASMOS_NLIB_DONE. Loading such a library fails with dl codes"
+    codes:
+      - { name: NO_FIBER,     description: "every fiber of the library holds a suspended or running call: calls nest deeper than the library's fiber count" }
+      - { name: BAD_FIBER,    description: "resume names no fiber that is suspended in a callback" }
+      - { name: BAD_POINTER,  description: "a pointer argument or the reply record lies outside the linear memory native code may address" }
+      - { name: BAD_CALLBACK, description: "the native code asked for a callback the facade does not have" }

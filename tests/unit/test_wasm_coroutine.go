@@ -607,6 +607,98 @@ func testIPCCallEndsWhenTheServerEnds() int32 {
 	return 0
 }
 
+// ------------------------------------------------------------- ipc receive
+
+//go:wasmimport wasmos_test ipc_receives
+func ipcReceives() int32
+
+//go:wasmimport wasmos_test ipc_enqueue
+func ipcEnqueue(endpoint int32, base int32)
+
+// checkWords reports whether msg holds base, base + 1, ..., base + 7 in
+// wasmos_ipc_message_t order, the words ipc_enqueue queued.
+func checkWords(msg IPCReply, base int32) bool {
+	return msg.Type == base && msg.RequestID == base+1 && msg.Arg0 == base+2 &&
+		msg.Arg1 == base+3 && msg.Arg2 == base+4 && msg.Arg3 == base+5 &&
+		msg.Source == base+6 && msg.Destination == base+7
+}
+
+// Each message a Call waits through, decoys included, arrives whole in one
+// receive host call.
+func testCallReceivesEachMessageWithOneHostCall() int32 {
+	_ = ipcReceives()
+	if _, err := ipc.Call(5, 0x10, 1, 1, 0, 0); err != ErrOK {
+		return 1150
+	}
+	// The stale reply, then the answer.
+	if n := ipcReceives(); n != 2 {
+		return 1151
+	}
+	_ = ipcCallStats()
+	return 0
+}
+
+// Recv and the batch receives place every word of wasmos_ipc_message_t in the
+// IPCReply field of the same name, take queued messages in order, and stop
+// when the queue is empty.
+func testRecvBatchTakesQueuedMessagesInOrder() int32 {
+	const ep = 40
+	ipcEnqueue(ep, 100)
+	msg, err := ipc.Recv(ep)
+	if err != ErrOK || !checkWords(msg, 100) {
+		return 1160
+	}
+	ipcEnqueue(ep, 200)
+	ipcEnqueue(ep, 300)
+	ipcEnqueue(ep, 400)
+	_ = ipcReceives()
+	var batch [2]IPCReply
+	n, err := ipc.TryRecvBatch(ep, batch[:])
+	if err != ErrOK || n != 2 || !checkWords(batch[0], 200) || !checkWords(batch[1], 300) {
+		return 1161
+	}
+	n, err = ipc.RecvBatch(ep, batch[:])
+	if err != ErrOK || n != 1 || !checkWords(batch[0], 400) {
+		return 1162
+	}
+	n, err = ipc.TryRecvBatch(ep, batch[:])
+	if err != ErrOK || n != 0 {
+		return 1163
+	}
+	if ipcReceives() != 3 {
+		return 1164
+	}
+	return 0
+}
+
+// TryRecv on an empty queue is "nothing yet", not an error; an empty batch is
+// refused before any host call.
+func testTryRecvAndEmptyBatch() int32 {
+	const ep = 41
+	if _, ok, err := ipc.TryRecv(ep); ok || err != ErrOK {
+		return 1170
+	}
+	ipcEnqueue(ep, 500)
+	if msg, ok, err := ipc.TryRecv(ep); !ok || err != ErrOK || !checkWords(msg, 500) {
+		return 1171
+	}
+	_ = ipcReceives()
+	if _, err := ipc.RecvBatch(ep, nil); err != ErrInvalidArgument {
+		return 1172
+	}
+	if _, err := ipc.TryRecvBatch(ep, []IPCReply{}); err != ErrInvalidArgument {
+		return 1173
+	}
+	if ipcReceives() != 0 {
+		return 1174
+	}
+	// An empty queue fails a blocking receive in the fake (WASMOS_NOENT).
+	if _, err := ipc.Recv(ep); err != ErrHostCallFailed {
+		return 1175
+	}
+	return 0
+}
+
 //go:wasmexport runTests
 func runTests() int32 {
 	if rc := testFFISmoke(); rc != 0 {
@@ -637,6 +729,15 @@ func runTests() int32 {
 		return rc
 	}
 	if rc := testIPCCallEndsWhenTheServerEnds(); rc != 0 {
+		return rc
+	}
+	if rc := testCallReceivesEachMessageWithOneHostCall(); rc != 0 {
+		return rc
+	}
+	if rc := testRecvBatchTakesQueuedMessagesInOrder(); rc != 0 {
+		return rc
+	}
+	if rc := testTryRecvAndEmptyBatch(); rc != 0 {
 		return rc
 	}
 	return testCallbackRegistryReclaim()

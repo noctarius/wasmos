@@ -54,8 +54,7 @@ type FSOperation struct{ storage [32]uint32 }
 // storage needed by one typed filesystem thenable.
 //
 // IPCFutureReply, declared just below it, is one IPC message in the layout the C
-// event loop uses (wasmos_ipc_message_t); its field order differs from IPCReply
-// in wasmos.go, where Source and Destination come before the argument words.
+// event loop uses (wasmos_ipc_message_t), the layout of IPCReply in wasmos.go.
 type AsyncFSOperation struct {
 	operation    FSOperation
 	future       *Future

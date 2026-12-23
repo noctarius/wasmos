@@ -118,6 +118,15 @@ void process_set_exit_status(process_t* p, int32_t status) {
     (void)p;
     (void)status;
 }
+int process_exit_reason_self_ok(uint32_t reason) {
+    (void)reason;
+    return 1;
+}
+void process_set_exit(process_t* p, int32_t status, uint32_t reason) {
+    (void)p;
+    (void)status;
+    (void)reason;
+}
 int process_thread_detach(process_t* p, uint32_t tid) {
     (void)p;
     (void)tid;
@@ -286,8 +295,9 @@ static void test_an_unknown_number_is_unknown_syscall(void) {
 }
 
 static void test_exit_refusals(void) {
-    static const uint32_t numbers[] = {WASMOS_SYSCALL_EXIT, WASMOS_SYSCALL_THREAD_EXIT};
-    for (unsigned i = 0; i < 2u; ++i) {
+    static const uint32_t numbers[] = {
+        WASMOS_SYSCALL_EXIT, WASMOS_SYSCALL_EXIT_REASON, WASMOS_SYSCALL_THREAD_EXIT};
+    for (unsigned i = 0; i < sizeof(numbers) / sizeof(numbers[0]); ++i) {
         reset();
         g_have_proc = 0;
         syscall_frame_t f = make_user_syscall(numbers[i]);
@@ -451,7 +461,7 @@ int main(void) {
     } tests[] = {
         {"E1 a NULL frame has no caller", test_a_null_frame_has_no_caller},
         {"E2 an unknown number is UNKNOWN_SYSCALL", test_an_unknown_number_is_unknown_syscall},
-        {"E3 EXIT and THREAD_EXIT refusals", test_exit_refusals},
+        {"E3 EXIT, EXIT_REASON and THREAD_EXIT refusals", test_exit_refusals},
         {"E4 THREAD_CREATE refusals", test_thread_create_refusals},
         {"E5 THREAD_DETACH refusals", test_thread_detach_refusals},
         {"E6 THREAD_JOIN without a caller clears result2",

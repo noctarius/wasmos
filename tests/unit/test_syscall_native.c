@@ -532,6 +532,34 @@ static void test_console_calls(void) {
     CHECK(wasmos_sys_console_read(in, 8) == 1 && in[0] == 'z', "the rest follows");
     CHECK(wasmos_sys_console_read(in, 8) == 0, "nothing pending reads 0");
     CHECK(wasmos_sys_console_read(in, 0) == WASMOS_INVAL, "len 0 is INVAL");
+
+    /* The refusal of a value precedes the refusal of a pointer
+     * (abi/syscalls.yaml, `precheck`). */
+    int outside = 0;
+    g_sn.serial_input = "q";
+    g_sn.serial_taken = 0;
+    CHECK(wasmos_sys_console_read(ptr_cast(char, &outside), 0x80000000u) == WASMOS_INVAL,
+          "len above INT32_MAX is INVAL, also with a buffer the caller may not write");
+    CHECK(wasmos_sys_console_read(ptr_cast(char, &outside), 0) == WASMOS_INVAL, "and so is len 0");
+    CHECK(wasmos_sys_console_read(ptr_cast(char, &outside), 1) == WASMOS_ERR_KERNEL_BAD_POINTER &&
+              g_sn.serial_taken == 0,
+          "a valid len with that buffer is BAD_POINTER and takes no byte");
+
+    /* A page that goes away during the read: the bytes stored before it are
+     * consumed from the console, so their count is the answer. */
+    memset(in, '#', sizeof(in));
+    g_sn.serial_input = "abcd";
+    g_sn.serial_taken = 0;
+    g_sn.user_copy_rc = WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE;
+    g_sn.user_write_ok_first = g_sn.user_writes + 2u;
+    CHECK(wasmos_sys_console_read(in, 4) == 2 && in[0] == 'a' && in[1] == 'b' && in[2] == '#',
+          "a write that fails after two bytes returns 2");
+    g_sn.serial_input = "e";
+    g_sn.serial_taken = 0;
+    g_sn.user_write_ok_first = 0;
+    CHECK(wasmos_sys_console_read(in, 4) == WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "a write that fails on the first byte returns the accessor's code");
+    g_sn.user_copy_rc = 0;
 }
 
 /* Decision 5 of #175: the framebuffer calls and the FRAMEBUFFER buffer kind
@@ -674,16 +702,23 @@ static void test_vm_map_and_unmap(void) {
     g_sn.region_base = MM_USER_NATIVE_HEAP_BASE + 0x3000u;
     CHECK(wasmos_sys_vm_map(0x2001) == (int64_t)(MM_USER_NATIVE_HEAP_BASE + 0x3000u),
           "vm_map returns the region's user address");
-    CHECK(g_sn.region_pages == 3 && g_sn.region_owned == 1 &&
+    CHECK(g_sn.region_reserves == 1 && g_sn.region_pages == 3 &&
               g_sn.region_window == MM_USER_NATIVE_HEAP_BASE && g_sn.core_context == CALLER_CTX,
-          "three owned pages in the caller's heap window");
-    CHECK(g_sn.placed_frames_were_zero, "the frames are zeroed before the process can reach them");
+          "three pages reserved in the caller's heap window");
+    CHECK(g_sn.region_flags ==
+              (MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER),
+          "as user read-write memory");
+    /* The call reserves; a page gets its frame at first touch (memory.h,
+     * mm_user_region_reserve; tests/unit/test_mm_user_access.c). */
+    CHECK(wasmos_sys_vm_map(0xFFFFFFFFu) == (int64_t)(MM_USER_NATIVE_HEAP_BASE + 0x3000u) &&
+              g_sn.region_pages == 0x100000u,
+          "the largest size is a reservation like any other");
+    CHECK(g_sn.pfa_allocs == 0 && g_sn.region_places == 0,
+          "vm_map allocates no frame, whatever the size");
     g_sn.region_rc = WASMOS_ERR_KERNEL_NO_WINDOW;
-    CHECK(wasmos_sys_vm_map(4096) == WASMOS_ERR_KERNEL_NO_WINDOW && g_sn.pfa_frees == 1,
-          "a window refusal frees the frames");
-    g_sn.region_rc = 0;
-    g_sn.pfa_fail = 1;
-    CHECK(wasmos_sys_vm_map(4096) == WASMOS_NOMEM, "no frames is NOMEM");
+    CHECK(wasmos_sys_vm_map(4096) == WASMOS_ERR_KERNEL_NO_WINDOW, "a window refusal is passed on");
+    g_sn.region_rc = WASMOS_NOMEM;
+    CHECK(wasmos_sys_vm_map(4096) == WASMOS_NOMEM, "and so is a region record that cannot be had");
 
     reset();
     int local = 0;
@@ -770,6 +805,15 @@ static void test_early_log(void) {
     CHECK(wasmos_sys_early_log_copy(out, 590, 11) == WASMOS_INVAL, "a range past the end");
     CHECK(wasmos_sys_early_log_copy(out, 601, 0) == WASMOS_INVAL, "an offset past the end");
     CHECK(wasmos_sys_early_log_copy(0, 600, 0) == 0, "len 0 needs no buffer");
+
+    /* The refusal of a value precedes the refusal of a pointer. */
+    int outside = 0;
+    CHECK(wasmos_sys_early_log_copy(&outside, 590, 11) == WASMOS_INVAL,
+          "a range past the end is INVAL, also with a dst the caller may not write");
+    CHECK(wasmos_sys_early_log_copy(&outside, 601, 0) == WASMOS_INVAL,
+          "and so is an offset past the end");
+    CHECK(wasmos_sys_early_log_copy(&outside, 0, 4) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "a range inside the log with that dst is BAD_POINTER");
 }
 
 static void test_endpoint_queries(void) {

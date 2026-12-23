@@ -52,6 +52,12 @@ typedef enum {
  * PCD|PWT (UC under the default PAT); an arm64 port as a Device-nGnRE
  * attribute. */
 #define MEM_REGION_FLAG_DEVICE (1u << 4)
+/* Anonymous memory: the region records no backing (phys_base 0).  A page gets
+ * its own zeroed frame at first touch -- a fault, or an mm_user_access that
+ * reaches it -- and the page table is the only record of that frame.
+ * mm_user_region_remove and mm_context_destroy free the frames of the pages
+ * that were touched.  Set by mm_user_region_reserve only. */
+#define MEM_REGION_FLAG_ANON (1u << 30)
 /* Physical backing is owned by another subsystem and must not be freed by
  * mm_context_destroy(). Set by mm_context_rebind_wasm_linear once the
  * placeholder region has been rebound to a runtime-owned allocation. */
@@ -137,9 +143,10 @@ int mm_context_alloc_region(mm_context_t* ctx, uint64_t pages, uint32_t flags,
 
 /* Address windows of a native ring-3 process (docs/architecture/11, "Native
  * System Calls"), inside the user slot and clear of the fixed per-type bases
- * (linear memory, stack, heap, IPC, device).  mm_user_region_place carves page
- * runs out of them: anonymous memory (the vm_map call) from the heap window, a
- * driver-owned DMA region (dma_region_alloc) from the DMA window. */
+ * (linear memory, stack, heap, IPC, device).  Page runs are carved out of
+ * them: anonymous memory (the vm_map call, mm_user_region_reserve) from the
+ * heap window, a driver-owned DMA region (dma_region_alloc,
+ * mm_user_region_place) from the DMA window. */
 #define MM_USER_NATIVE_HEAP_BASE 0x0000008500000000ULL
 #define MM_USER_NATIVE_HEAP_SIZE 0x0000000100000000ULL
 #define MM_USER_NATIVE_DMA_BASE 0x0000008600000000ULL
@@ -169,9 +176,26 @@ int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t
                              uint64_t pages, uint64_t phys_base, int owned, uint32_t flags,
                              mem_region_type_t type, uint64_t* out_base);
 
+/* Reserve `pages` 4 KiB pages of anonymous memory in context_id, at the lowest
+ * address of [window_base, window_base + window_size) where they fit with one
+ * unmapped page between them and the next region, and record them as a
+ * MEM_REGION_FLAG_ANON region of `type` with `flags` (MEM_REGION_FLAG_USER
+ * included by the caller).  No frame is allocated and nothing is mapped: each
+ * page gets a zeroed frame at first touch, so the cost of the call does not
+ * depend on `pages`, and a touch that finds no free frame is refused (the
+ * fault is not resolved; mm_user_access answers
+ * WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE).
+ *
+ * Returns 0 with the region's base in *out_base, else WASMOS_INVAL,
+ * WASMOS_ERR_KERNEL_NO_WINDOW or WASMOS_NOMEM as mm_user_region_place. */
+int32_t mm_user_region_reserve(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                               uint64_t pages, uint32_t flags, mem_region_type_t type,
+                               uint64_t* out_base);
+
 /* Remove the user region of context_id that starts at `base` and spans `size`
  * bytes (rounded up to whole pages): unmap its pages on every CPU, drop the
- * record, and free the frames when the region owns them.  A frame the kernel
+ * record, and free the frames when the region owns them -- for an anonymous
+ * region, the frame of every page that was touched.  A frame the kernel
  * holds through mm_user_access at that moment stays allocated until that access
  * ends.  The pair must name a whole region exactly; a part of one, or a range
  * covering two, is refused.

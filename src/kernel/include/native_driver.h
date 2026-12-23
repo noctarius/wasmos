@@ -60,7 +60,9 @@ void native_driver_xfer_windows_revoked(uint32_t buffer_id);
 
 /* Write the first min(len, NATIVE_CONSOLE_CHUNK_MAX) bytes at `bytes`, kernel
  * memory, to text slot `tty` (console_write_tty). A NULL pointer or a zero
- * length writes nothing. */
+ * length writes nothing. The bytes of one call reach the console contiguously;
+ * two calls are not ordered against another writer, so a write a caller splits
+ * into chunks can interleave with another process's at a chunk boundary. */
 void native_console_write_chunk(uint32_t tty, const char* bytes, uint32_t len);
 
 /* Acquire a transfer-buffer object of `kind` (BUFFER_KIND_TRANSFER or

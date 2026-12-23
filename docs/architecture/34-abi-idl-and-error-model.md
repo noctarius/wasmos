@@ -224,7 +224,11 @@ second result register, a `doc`, and up to six positional `params`:
 
 `dispatch: manual` marks a call whose case is hand-written in
 `src/kernel/syscall.c`; `wrapper: manual` or `none` one whose libc wrapper is
-hand-written or absent; `caller: false` a call that needs no calling process.
+hand-written or absent; `caller: false` a call that needs no calling process
+(it never answers `WASMOS_ERR_KERNEL_NO_CALLER`); `precheck: true` a call
+whose hand-written `sys_native_<name>_check` the dispatch runs after the
+argument-width checks and before any `out` range check, so the refusal of a
+value precedes the refusal of a pointer.
 
 `scripts/gen_abi_syscalls.py` generates:
 

@@ -77,7 +77,7 @@ int32_t mm_user_write(uint32_t context_id, uint64_t user_dst, const void* src, u
     if (mm_user_range_permitted(context_id, user_dst, size, MEM_REGION_FLAG_WRITE) != 0) {
         return WASMOS_ERR_KERNEL_BAD_POINTER;
     }
-    if (g_sn.user_copy_rc != 0) {
+    if (g_sn.user_copy_rc != 0 && g_sn.user_writes > g_sn.user_write_ok_first) {
         return g_sn.user_copy_rc;
     }
     memcpy((void*)(uintptr_t)user_dst, src, (size_t)size);
@@ -103,6 +103,23 @@ int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t
             break;
         }
     }
+    if (g_sn.region_rc != 0) {
+        return g_sn.region_rc;
+    }
+    *out_base = g_sn.region_base;
+    return 0;
+}
+
+int32_t mm_user_region_reserve(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                               uint64_t pages, uint32_t flags, mem_region_type_t type,
+                               uint64_t* out_base) {
+    (void)window_size;
+    (void)type;
+    sn_core(context_id);
+    g_sn.region_reserves++;
+    g_sn.region_window = window_base;
+    g_sn.region_pages = pages;
+    g_sn.region_flags = flags;
     if (g_sn.region_rc != 0) {
         return g_sn.region_rc;
     }

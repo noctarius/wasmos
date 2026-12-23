@@ -992,6 +992,111 @@ static void s_a_user_mutex_state_straddling_two_pages_round_trips(void) {
           "a mutex outside the caller's regions is refused");
 }
 
+/* mm_user_region_reserve (memory.h): anonymous memory, the vm_map call of a
+ * native ring-3 process. A reservation costs no frame; a page gets a zeroed
+ * one at first touch, through a fault or through mm_user_access, and the
+ * touched frames go back at removal and at context teardown. */
+static void s_a_reserved_region_takes_frames_only_when_touched(void) {
+    const uint64_t window = MM_USER_NATIVE_HEAP_BASE;
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
+    uint64_t base = 0;
+    uint64_t other = 0;
+    uint64_t mapped = 0;
+    char back[4] = {1, 1, 1, 1};
+    const char text[4] = {'q', 'r', 's', 't'};
+
+    /* The window's page tables exist after this, so the counts below are
+     * frames of pages only. */
+    CHECK(mm_user_region_reserve(CTX_A, window, 0x100000u * PAGE, 4, rw, MEM_REGION_HEAP, &base) ==
+                  0 &&
+              base == window,
+          "a reservation lands at the window's base");
+    CHECK(mm_user_write(CTX_A, base, text, 1) == 0, "one touch builds the page tables");
+    CHECK(mm_user_region_remove(CTX_A, base, 4 * PAGE) == 0, "and the region is removed");
+
+    /* Every free frame is dirty, so a page that reads zero was zeroed. */
+    uint64_t dirty = pfa_alloc_pages(8);
+    CHECK(dirty != 0, "eight frames to dirty");
+    memset(g_ram + dirty, 0x5A, 8 * PAGE);
+    pfa_free_pages(dirty, 8);
+
+    const uint64_t free_before = pfa_free_bytes();
+    CHECK(mm_user_region_reserve(
+              CTX_A, window, 0x100000u * PAGE, 0xFFFFFu, rw, MEM_REGION_HEAP, &base) == 0 &&
+              base == window,
+          "a reservation of nearly 4 GiB succeeds");
+    CHECK(pfa_free_bytes() == free_before, "and takes no frame");
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, base) == 0, "nothing is mapped");
+
+    CHECK(mm_user_read(CTX_A, back, base + PAGE - 2, 4) == 0 && back[0] == 0 && back[1] == 0 &&
+              back[2] == 0 && back[3] == 0,
+          "an untouched range reads zero");
+    CHECK(pfa_free_bytes() == free_before - 2 * PAGE, "the two pages it crossed have frames");
+    CHECK(mm_user_write(CTX_A, base + PAGE - 2, text, 4) == 0 &&
+              mm_user_read(CTX_A, back, base + PAGE - 2, 4) == 0 && memcmp(back, text, 4) == 0,
+          "a write reads back");
+    CHECK(pfa_free_bytes() == free_before - 2 * PAGE, "a touched page keeps its frame");
+
+    const uint64_t far = base + 0x80000u * PAGE;
+    CHECK(mm_handle_page_fault(CTX_A, far + 8, MM_FAULT_USER | MM_FAULT_WRITE, &mapped) == 0 &&
+              mapped == far,
+          "a fault deep in the region is resolved");
+    const uint64_t far_frame = paging_virt_to_phys_in_root(g_a->root_table, far);
+    CHECK(far_frame != 0, "with a frame of its own");
+    const uint8_t* far_bytes = g_ram + (far_frame & ~(PAGE - 1ULL));
+    int zero = 1;
+    for (uint64_t i = 0; i < PAGE; ++i) {
+        zero = zero && far_bytes[i] == 0;
+    }
+    CHECK(zero, "that is zeroed");
+    CHECK(mm_handle_page_fault(CTX_A, far, MM_FAULT_USER, &mapped) == 0 &&
+              paging_virt_to_phys_in_root(g_a->root_table, far) == far_frame,
+          "a second fault on the page keeps the frame");
+    CHECK(mm_handle_page_fault(CTX_A, base + 0xFFFFFu * PAGE, MM_FAULT_USER, &mapped) != 0,
+          "the guard page after the region is not resolved");
+    CHECK(mm_user_read(CTX_B, back, base, 1) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "another context does not reach the region");
+
+    CHECK(mm_user_region_reserve(CTX_A, window, 0x100000u * PAGE, 1, rw, MEM_REGION_HEAP, &other) ==
+              WASMOS_ERR_KERNEL_NO_WINDOW,
+          "the window is full");
+    CHECK(mm_user_region_reserve(CTX_A,
+                                 window,
+                                 0x100000u * PAGE,
+                                 1,
+                                 rw | MEM_REGION_FLAG_PHYS_EXTERNAL,
+                                 MEM_REGION_HEAP,
+                                 &other) == WASMOS_INVAL,
+          "an anonymous region cannot name external backing");
+
+    const uint64_t first_frame =
+        paging_virt_to_phys_in_root(g_a->root_table, base) & ~(PAGE - 1ULL);
+    CHECK(mm_user_region_remove(CTX_A, base, 0xFFFFFu * PAGE) == 0, "the region is removed");
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, base) == 0 &&
+              paging_virt_to_phys_in_root(g_a->root_table, far) == 0,
+          "its touched pages are unmapped");
+    CHECK(!pfa_page_in_use(first_frame) && !pfa_page_in_use(far_frame & ~(PAGE - 1ULL)),
+          "and their frames are freed");
+    CHECK(pfa_free_bytes() >= free_before - 8 * PAGE,
+          "nothing but page tables of the far page stays allocated");
+
+    /* Teardown frees what a process leaves mapped. */
+    const uint32_t ctx_c = 23u;
+    const uint64_t free_before_c = pfa_free_bytes();
+    mm_context_t* c = mm_context_create(ctx_c);
+    CHECK(c != 0, "a third context");
+    CHECK(mm_user_region_reserve(ctx_c, window, 0x100000u * PAGE, 64, rw, MEM_REGION_HEAP, &base) ==
+              0,
+          "it reserves 64 pages");
+    int touched = 1;
+    for (uint64_t i = 0; i < 40; ++i) {
+        touched = touched && mm_user_write(ctx_c, base + i * PAGE, text, 1) == 0;
+    }
+    CHECK(touched, "and touches 40 of them");
+    CHECK(mm_context_destroy(ctx_c) == 0, "the context is destroyed");
+    CHECK(pfa_free_bytes() == free_before_c, "and every frame it took is free again");
+}
+
 int main(void) {
     g_host_cpu_local = &g_cpus[0];
     g_ram = (uint8_t*)calloc(1, WINDOW_BYTES);
@@ -1044,6 +1149,7 @@ int main(void) {
     s_concurrent_unmaps_never_leave_a_write_in_a_freed_frame();
     s_a_user_mutex_state_straddling_two_pages_round_trips();
     s_a_placed_region_is_reached_and_removed();
+    s_a_reserved_region_takes_frames_only_when_touched();
 
     CHECK(atomic_load(&g_root_switches) == 0, "no access switched the root table");
     printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);

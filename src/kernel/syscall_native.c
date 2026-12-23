@@ -82,10 +82,13 @@ int64_t sys_native_console_write(process_t* caller, uint64_t buf, uint32_t len) 
     return 0;
 }
 
+int32_t sys_native_console_read_check(process_t* caller, uint64_t buf, uint32_t len) {
+    (void)caller;
+    (void)buf;
+    return (int32_t)len <= 0 ? WASMOS_INVAL : 0;
+}
+
 int64_t sys_native_console_read(process_t* caller, uint64_t buf, uint32_t len) {
-    if ((int32_t)len <= 0) {
-        return WASMOS_INVAL;
-    }
     uint32_t n = 0;
     while (n < len) {
         uint8_t c = 0;
@@ -93,10 +96,11 @@ int64_t sys_native_console_read(process_t* caller, uint64_t buf, uint32_t len) {
             break;
         }
         /* The dispatch found the range writable; a page that went away since
-         * costs this one byte. */
+         * costs this one byte and ends the read. The bytes already stored are
+         * consumed from the console, so their count is the answer. */
         int32_t rc = mm_user_write(caller->context_id, buf + n, &c, 1u);
         if (rc != 0) {
-            return rc;
+            return n != 0u ? (int64_t)n : rc;
         }
         ++n;
     }
@@ -187,12 +191,18 @@ int64_t sys_native_early_log_size(void) {
     return (int64_t)serial_early_log_size();
 }
 
+int32_t sys_native_early_log_copy_check(process_t* caller, uint64_t dst, uint32_t offset,
+                                        uint32_t len) {
+    (void)caller;
+    (void)dst;
+    const uint32_t total = serial_early_log_size();
+    return (offset > total || len > total - offset) ? WASMOS_INVAL : 0;
+}
+
+/* serial_early_log_size never shrinks (it saturates at the ring's capacity), so
+ * the range sys_native_early_log_copy_check accepted is still inside the log. */
 int64_t sys_native_early_log_copy(process_t* caller, uint64_t dst, uint32_t offset, uint32_t len) {
     uint8_t bounce[SYS_NATIVE_BOUNCE_BYTES];
-    const uint32_t total = serial_early_log_size();
-    if (offset > total || len > total - offset) {
-        return WASMOS_INVAL;
-    }
     uint32_t done = 0;
     while (done < len) {
         uint32_t n = len - done;
@@ -350,31 +360,26 @@ int64_t sys_native_ipc_select_destroy(process_t* caller, uint32_t select_id) {
     return 0;
 }
 
+/* Reserves address space only: mm_user_region_reserve allocates no frame, and
+ * each page of the region gets a zeroed one at first touch, so the cost of the
+ * call does not grow with `size`.
+ * TODO(#784): a process has no limit on the pages it commits this way or on
+ * the regions it creates; one process can exhaust the frame allocator. */
 int64_t sys_native_vm_map(process_t* caller, uint32_t size) {
     uint64_t base = 0;
     if (size == 0u) {
         return WASMOS_INVAL;
     }
     const uint64_t pages = ((uint64_t)size + (PAGE_SIZE - 1u)) / PAGE_SIZE;
-    const uint64_t phys = pfa_alloc_pages(pages);
-    if (phys == 0u) {
-        return WASMOS_NOMEM;
-    }
-    /* Zeroed before the process can reach them: the frames may have held
-     * another process's data. */
-    memset(ptr_cast(void, phys_to_virt(phys)), 0, (size_t)(pages * PAGE_SIZE));
     int32_t rc =
-        mm_user_region_place(caller->context_id,
-                             MM_USER_NATIVE_HEAP_BASE,
-                             MM_USER_NATIVE_HEAP_SIZE,
-                             pages,
-                             phys,
-                             1,
-                             MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER,
-                             MEM_REGION_HEAP,
-                             &base);
+        mm_user_region_reserve(caller->context_id,
+                               MM_USER_NATIVE_HEAP_BASE,
+                               MM_USER_NATIVE_HEAP_SIZE,
+                               pages,
+                               MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER,
+                               MEM_REGION_HEAP,
+                               &base);
     if (rc != 0) {
-        pfa_free_pages(phys, pages);
         return rc;
     }
     return (int64_t)base;
@@ -417,9 +422,11 @@ int64_t sys_native_dma_region_alloc(process_t* caller, uint32_t pages, uint64_t*
     memset(ptr_cast(void, phys_to_virt(phys)), 0, (size_t)pages * PAGE_SIZE);
     /* The region owns the frames, so they are freed with the process's address
      * space; the DMA budget is per context and goes with the context.
-     * TODO(#175): a device that still holds the physical address can write the
-     * frames after its driver exits; quiescing the device first belongs to the
-     * driver-exit path (docs/architecture/43-device-lifecycle.md).
+     * The reap path quiesces the PCI function the context drives before the
+     * regions are released (pci_quiesce_context, process.c).
+     * TODO(#785): a function no spawn profile named is never quiesced, so a
+     * driver spawned without a descriptor leaves a device that can still
+     * write these frames after they are freed.
      * TODO(#175): the mapping is write-back cached; a write-combining policy
      * for scanout regions is not offered. */
     rc = mm_user_region_place(caller->context_id,

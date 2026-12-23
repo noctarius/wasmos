@@ -389,9 +389,17 @@ process (`memory.h`):
 `mm_user_region_place(context, window, pages, frames, owned, ...)` records a
 region backed by a contiguous frame run at the lowest gap of a window, with one
 unmapped page between it and the next region; its pages arrive through
-`mm_handle_page_fault`. `mm_user_region_remove(context, base, size)` removes a
+`mm_handle_page_fault`. `mm_user_region_reserve(context, window, pages, ...)`
+records an anonymous region (`MEM_REGION_FLAG_ANON`) the same way with no
+backing at all: the call allocates no frame, so its cost does not depend on the
+size. A page of such a region gets a zeroed frame of its own at first touch —
+a fault, or an `mm_user_access` that reaches it — and the page table is the
+only record of that frame; a touch that finds no free frame is refused.
+`mm_user_region_remove(context, base, size)` removes a
 whole region: it unmaps the pages on every CPU while holding the context's
-region lock, drops the record, and frees the frames when the region owns them.
+region lock (one invalidation per range, `paging_unmap_range_in_root`), drops
+the record, and frees the frames when the region owns them — for an anonymous
+region, the frame of every touched page, as context teardown does too.
 A frame the kernel holds through `mm_user_access` at that moment stays
 allocated until that access ends. The calls that use them are in
 [11-ring3-isolation-and-separation.md](11-ring3-isolation-and-separation.md#native-system-calls).

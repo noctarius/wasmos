@@ -181,6 +181,14 @@ void native_driver_heap_release(uint32_t pid) {
  * API implementations
  * ---------------------------------------------------------------------- */
 
+/* Writes len <= NATIVE_CONSOLE_CHUNK_MAX bytes to text slot `tty` through
+ * g_nd_console_buffer; the caller holds g_nd_console_lock. */
+static void nd_console_write_chunk_locked(uint32_t tty, const char* bytes, uint32_t len) {
+    memcpy(g_nd_console_buffer, bytes, len);
+    g_nd_console_buffer[len] = '\0';
+    console_write_tty(tty, g_nd_console_buffer);
+}
+
 /* Contract on the declaration in native_driver.h. */
 void native_console_write_chunk(uint32_t tty, const char* bytes, uint32_t len) {
     if (!bytes || len == 0u) {
@@ -190,24 +198,27 @@ void native_console_write_chunk(uint32_t tty, const char* bytes, uint32_t len) {
         len = NATIVE_CONSOLE_CHUNK_MAX;
     }
     ksync_spinlock_lock_noirq(&g_nd_console_lock);
-    memcpy(g_nd_console_buffer, bytes, len);
-    g_nd_console_buffer[len] = '\0';
-    console_write_tty(tty, g_nd_console_buffer);
+    nd_console_write_chunk_locked(tty, bytes, len);
     ksync_spinlock_unlock_noirq(&g_nd_console_lock);
 }
 
+/* The ring-0 table entry holds g_nd_console_lock across the whole write, so
+ * the bytes of one call reach the console contiguously whatever their count:
+ * `ptr` is kernel-reachable memory and no access to it can fault or block. */
 static int nd_console_write(const char* ptr, int len) {
     if (!ptr || len <= 0) {
         return WASMOS_INVAL;
     }
     uint32_t remaining = (uint32_t)len;
     uint32_t tty = process_current_ctty();
+    ksync_spinlock_lock_noirq(&g_nd_console_lock);
     while (remaining > 0u) {
         uint32_t chunk =
             remaining > NATIVE_CONSOLE_CHUNK_MAX ? NATIVE_CONSOLE_CHUNK_MAX : remaining;
-        native_console_write_chunk(tty, ptr + ((uint32_t)len - remaining), chunk);
+        nd_console_write_chunk_locked(tty, ptr + ((uint32_t)len - remaining), chunk);
         remaining -= chunk;
     }
+    ksync_spinlock_unlock_noirq(&g_nd_console_lock);
     return 0;
 }
 

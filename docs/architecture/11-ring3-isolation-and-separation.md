@@ -309,9 +309,13 @@ call through it; no loader starts a native service in ring 3 yet (#175).
 
 Each call is a generated dispatch case and a hand-written body. The case
 (`abi/generated/c/wasmos_syscall_dispatch.inc`) latches the argument registers,
-zeroes the second result register, resolves the calling process, checks every
-32-bit argument and checks that every address the call writes is writable by
-the calling context. The body decodes and validates, then calls the same core
+zeroes the second result register, resolves the calling process (except for
+`sched_ticks`, `early_log_size` and `ipc_endpoint_has_cap`, which act on no
+caller), checks every 32-bit argument, runs the call's value check where the
+IDL marks one (`precheck`: `console_read`, `early_log_copy`) and checks that
+every address the call writes is writable by the calling context. A call
+answers its refusals in that order, so the refusal of a value precedes the
+refusal of a pointer. The body decodes and validates, then calls the same core
 the table entry and the WASM host call of that name use: the `native_*`
 functions of `native_driver.c` for transfer buffers, port I/O, the framebuffer
 geometry and the startup record; `ipc.c`, `io_region.c`, `dma_region_reserve`
@@ -350,11 +354,11 @@ later call accepts a pointer into it:
 | Call                                | Window                                   | Backing |
 |-------------------------------------|------------------------------------------|---------|
 | `xfer_buffer_acquire`, `xfer_buffer_map_borrowed` | device window, `0x84_0000_0000`, 16 MiB per mapping | the object's frames, mapped eagerly; the region owns none |
-| `vm_map`                            | `MM_USER_NATIVE_HEAP_BASE` `0x85_0000_0000`, 4 GiB | zeroed frames the region owns, demand-mapped, freed by `vm_unmap` or at exit |
+| `vm_map`                            | `MM_USER_NATIVE_HEAP_BASE` `0x85_0000_0000`, 4 GiB | anonymous: the call reserves addresses only; each page gets a zeroed frame at first touch, freed by `vm_unmap` or at exit. No per-process limit (#784) |
 | `dma_region_alloc`                  | `MM_USER_NATIVE_DMA_BASE` `0x86_0000_0000`, 4 GiB  | zeroed contiguous frames below 2 GiB the region owns, freed at exit |
 
-`mm_user_region_place` picks the lowest gap in a window and leaves one unmapped
-page between regions; `mm_user_region_remove` unmaps a whole region on every
+`mm_user_region_place` and `mm_user_region_reserve` pick the lowest gap in a
+window and leave one unmapped page between regions; `mm_user_region_remove` unmaps a whole region on every
 CPU and frees the frames it owns. The framebuffer object is device memory:
 mapped for the process, and not reachable as a system-call argument
 (`WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE`).

@@ -207,8 +207,10 @@ case a prefix may have been written.
 Reads at most `len` pending bytes of the kernel serial console into
 `buf` without blocking. Returns the number of bytes stored, 0 when none
 is pending; WASMOS_INVAL for `len` 0 or above INT32_MAX; or
-WASMOS_ERR_KERNEL_BAD_POINTER. A byte is taken from the console only
-once the bytes before it are stored.
+WASMOS_ERR_KERNEL_BAD_POINTER for a `buf` range the caller may not
+write. A page of `buf` that stops being writable during the call ends
+the read: the call returns the count stored before it, or
+WASMOS_ERR_KERNEL_BAD_POINTER when that count is 0.
 
 ## 21: `framebuffer_info`
 
@@ -394,8 +396,11 @@ left untouched.
 
 ## 46: `vm_map`
 
-Maps `size` bytes, rounded up to whole pages, of zeroed anonymous
-read-write memory into the calling process and returns its user address.
+Reserves `size` bytes, rounded up to whole pages, of zeroed anonymous
+read-write memory in the calling process and returns its user address.
+A page takes physical memory when it is first touched; a touch that
+finds none faults the process, or is refused with
+WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE when a system call makes it.
 The pages are private to the process and freed by vm_unmap or at its
 exit. Returns WASMOS_INVAL (`size` 0), WASMOS_NOMEM or
 WASMOS_ERR_KERNEL_NO_WINDOW.

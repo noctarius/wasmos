@@ -61,9 +61,11 @@ wasmos_sysret2_t wasmos_syscall6_ret2(uint64_t id, uint64_t arg0, uint64_t arg1,
 /* The per-call wrappers generated from abi/syscalls.yaml, each documented with
  * its call's contract. The wrappers below them are the ones the IDL marks
  * `wrapper: manual`: calls that do not return, and calls whose second result
- * is decoded into a typed record. Every call answers
+ * is decoded into a typed record. A call that acts on its caller answers
  * WASMOS_ERR_KERNEL_NO_CALLER when the kernel cannot resolve the calling
- * process, and WASMOS_INVAL for an argument that is not 32-bit clean. */
+ * process; a call the IDL marks `caller: false` (sched_ticks, early_log_size,
+ * ipc_endpoint_has_cap) resolves none and never answers it. Every call answers
+ * WASMOS_INVAL for an argument that is not 32-bit clean. */
 #include "../../../../abi/generated/c/wasmos_syscall_wrappers.h"
 
 /* Join returns two things, so it uses the two-register form: r0 carries the

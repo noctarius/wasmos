@@ -10,8 +10,11 @@
 
 /* The hand-written kernel bodies of the generated dispatch cases
  * (src/kernel/syscall_native.c). A body runs after the dispatch resolved
- * the caller, checked every 32-bit argument and found every `out` range
- * writable by the caller's context. A pointer argument arrives as its
+ * the caller (for a call that has one), checked every 32-bit argument, ran
+ * the call's sys_native_<name>_check (for a call the IDL marks `precheck`;
+ * same arguments, 0 or the refusal the call answers) and found every `out`
+ * range writable by the caller's context, in that order. A pointer argument
+ * arrives as its
  * 64-bit user address and is reached only through mm_user_read and
  * mm_user_write (memory.h). The return value is the call's result register:
  * 0 or a datum >= 0, or a negative code from abi/errors.yaml. A body with an
@@ -19,6 +22,7 @@
  * entry and reaches the caller as stored. */
 int64_t sys_native_console_write(process_t* caller, uint64_t buf, uint32_t len);
 int64_t sys_native_console_read(process_t* caller, uint64_t buf, uint32_t len);
+int32_t sys_native_console_read_check(process_t* caller, uint64_t buf, uint32_t len);
 int64_t sys_native_framebuffer_info(process_t* caller, uint64_t out);
 int64_t sys_native_framebuffer_pixel(process_t* caller, uint32_t x, uint32_t y, uint32_t color);
 int64_t sys_native_io_in8(process_t* caller, uint32_t port, uint64_t* out_value);
@@ -31,6 +35,7 @@ int64_t sys_native_ipc_recv(process_t* caller, uint32_t endpoint, uint64_t out_m
 int64_t sys_native_sched_ticks(void);
 int64_t sys_native_early_log_size(void);
 int64_t sys_native_early_log_copy(process_t* caller, uint64_t dst, uint32_t offset, uint32_t len);
+int32_t sys_native_early_log_copy_check(process_t* caller, uint64_t dst, uint32_t offset, uint32_t len);
 int64_t sys_native_ipc_endpoint_owner(process_t* caller, uint32_t endpoint, uint64_t* out_owner_context_id);
 int64_t sys_native_console_register_fb(process_t* caller, uint32_t endpoint);
 int64_t sys_native_spawn_info(process_t* caller, uint64_t out, uint64_t args, uint32_t args_cap);

@@ -35,6 +35,9 @@ typedef struct {
      * range mm_user_range_permitted accepts: a page that lost its frame
      * between the check and the copy. */
     int32_t user_copy_rc;
+    /* When non-zero, mm_user_write answers user_copy_rc only once this many
+     * writes have succeeded since sn_reset. */
+    unsigned user_write_ok_first;
     unsigned user_reads;
     unsigned user_writes;
 
@@ -77,13 +80,15 @@ typedef struct {
     int pfa_fail;
     unsigned pfa_allocs;
     unsigned pfa_frees;
-    uint64_t region_base;   /* what mm_user_region_place stores */
-    int32_t region_rc;      /* what mm_user_region_place / remove answer */
-    uint64_t region_window; /* the window_base of the last place */
+    uint64_t region_base;   /* what mm_user_region_place / reserve store */
+    int32_t region_rc;      /* what mm_user_region_place / reserve / remove answer */
+    uint64_t region_window; /* the window_base of the last place or reserve */
     uint64_t region_pages;
     int region_owned;
     uint64_t region_removed_base;
     unsigned region_places;
+    unsigned region_reserves;
+    uint32_t region_flags; /* the flags of the last reserve */
     unsigned region_removes;
     int placed_frames_were_zero; /* the frames handed to place read all-zero */
     unsigned dma_unreserves;

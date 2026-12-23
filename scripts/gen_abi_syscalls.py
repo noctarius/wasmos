@@ -111,6 +111,7 @@ class Model:
             e.setdefault("dispatch", "generated")
             e.setdefault("wrapper", "generated")
             e.setdefault("caller", True)
+            e.setdefault("precheck", False)
             e.setdefault("params", [])
             if e.get("returns") not in RETURNS:
                 die(f"{name}: returns must be one of {RETURNS}")
@@ -124,6 +125,10 @@ class Model:
                 die(f"{name}: no doc")
             if e["dispatch"] == "generated" and e["returns"] == "noreturn":
                 die(f"{name}: a noreturn call needs a manual dispatch")
+            if e["precheck"] not in (True, False):
+                die(f"{name}: precheck must be true or false")
+            if e["precheck"] and e["dispatch"] != "generated":
+                die(f"{name}: precheck needs a generated dispatch")
             if len(e["params"]) > MAX_PARAMS:
                 die(f"{name}: more than {MAX_PARAMS} params")
             e["params"] = [self._param(name, e, dict(p)) for p in e["params"]]
@@ -181,9 +186,10 @@ class Model:
 C_TYPE = {"u32": "uint32_t", "i32": "int32_t", "u64": "uint64_t"}
 
 
-def body_params(e):
+def body_params(e, result2=True):
     """The body's parameter list: the caller, every argument the kernel reads
-    (a pointer as its 64-bit user address), and the result2 slot."""
+    (a pointer as its 64-bit user address), and the result2 slot unless
+    result2 is False."""
     out = []
     if e["caller"]:
         out.append("process_t* caller")
@@ -194,7 +200,7 @@ def body_params(e):
             out.append(f"{C_TYPE[p['type']]} {p['name']}")
         else:
             out.append(f"uint64_t {p['name']}")
-    if e.get("result2"):
+    if result2 and e.get("result2"):
         out.append(f"uint64_t* out_{e['result2']}")
     return out or ["void"]
 
@@ -270,8 +276,11 @@ def emit_bodies(m):
     w("")
     w("/* The hand-written kernel bodies of the generated dispatch cases")
     w(" * (src/kernel/syscall_native.c). A body runs after the dispatch resolved")
-    w(" * the caller, checked every 32-bit argument and found every `out` range")
-    w(" * writable by the caller's context. A pointer argument arrives as its")
+    w(" * the caller (for a call that has one), checked every 32-bit argument, ran")
+    w(" * the call's sys_native_<name>_check (for a call the IDL marks `precheck`;")
+    w(" * same arguments, 0 or the refusal the call answers) and found every `out`")
+    w(" * range writable by the caller's context, in that order. A pointer argument")
+    w(" * arrives as its")
     w(" * 64-bit user address and is reached only through mm_user_read and")
     w(" * mm_user_write (memory.h). The return value is the call's result register:")
     w(" * 0 or a datum >= 0, or a negative code from abi/errors.yaml. A body with an")
@@ -281,6 +290,10 @@ def emit_bodies(m):
         if e["dispatch"] != "generated":
             continue
         w(f"int64_t {Model.body(e)}({', '.join(body_params(e))});")
+        if e["precheck"]:
+            w(
+                f"int32_t {Model.body(e)}_check({', '.join(body_params(e, result2=False))});"
+            )
     w("")
     w("#endif /* WASMOS_GENERATED_SYSCALL_BODIES_H */")
     w("")
@@ -314,6 +327,22 @@ def _dispatch_case(e):
         w("            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;")
         w("            return 1;")
         w("        }")
+    args = []
+    if e["caller"]:
+        args.append("caller")
+    for i, p in enumerate(params):
+        if p["kind"] == "ignored":
+            continue
+        if p["kind"] in ("scalar", "handle") and p["type"] != "u64":
+            args.append(p["name"])
+        else:
+            args.append(f"raw{i}")
+    if e["precheck"]:
+        w(f"        const int32_t refused = {Model.body(e)}_check({', '.join(args)});")
+        w("        if (refused != 0) {")
+        w("            *out_result = (uint64_t)(int64_t)refused;")
+        w("            return 1;")
+        w("        }")
     for i, p in enumerate(params):
         if p["kind"] != "out":
             continue
@@ -333,16 +362,6 @@ def _dispatch_case(e):
         w("            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_BAD_POINTER;")
         w("            return 1;")
         w("        }")
-    args = []
-    if e["caller"]:
-        args.append("caller")
-    for i, p in enumerate(params):
-        if p["kind"] == "ignored":
-            continue
-        if p["kind"] in ("scalar", "handle") and p["type"] != "u64":
-            args.append(p["name"])
-        else:
-            args.append(f"raw{i}")
     if e.get("result2"):
         args.append("&result2")
     w(f"        *out_result = (uint64_t){Model.body(e)}({', '.join(args)});")
@@ -366,10 +385,13 @@ def emit_dispatch(m):
     w(" * result register is also an argument register (RDX, argument 2, on x86_64;")
     w(" * x1, argument 1, on aarch64), and a call with a second result zeroes it")
     w(" * before any refusal. The refusals, in order: WASMOS_ERR_KERNEL_NO_CALLER")
-    w(" * when the calling process is not resolved, WASMOS_INVAL for a u32 or i32")
-    w(" * argument whose 64-bit slot does not fit, WASMOS_ERR_KERNEL_BAD_POINTER")
-    w(" * for an `out` range the caller's context may not write")
-    w(" * (mm_user_range_permitted). An `ignored` argument is never read. */")
+    w(" * when the calling process is not resolved (a call the IDL marks")
+    w(" * `caller: false` resolves none and never answers it), WASMOS_INVAL for a")
+    w(" * u32 or i32 argument whose 64-bit slot does not fit, the refusal of the")
+    w(" * call's sys_native_<name>_check for a call the IDL marks `precheck`,")
+    w(" * WASMOS_ERR_KERNEL_BAD_POINTER for an `out` range the caller's context may")
+    w(" * not write (mm_user_range_permitted). An `ignored` argument is never")
+    w(" * read. */")
     w("#ifdef WASMOS_WASM_RUNTIME_WARP")
     w(f"_Static_assert(WARP_HC_SYSCALL_BASE == 0x{NUMBER_LIMIT:X}u,")
     w(

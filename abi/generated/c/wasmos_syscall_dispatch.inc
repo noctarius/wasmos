@@ -12,10 +12,13 @@
  * result register is also an argument register (RDX, argument 2, on x86_64;
  * x1, argument 1, on aarch64), and a call with a second result zeroes it
  * before any refusal. The refusals, in order: WASMOS_ERR_KERNEL_NO_CALLER
- * when the calling process is not resolved, WASMOS_INVAL for a u32 or i32
- * argument whose 64-bit slot does not fit, WASMOS_ERR_KERNEL_BAD_POINTER
- * for an `out` range the caller's context may not write
- * (mm_user_range_permitted). An `ignored` argument is never read. */
+ * when the calling process is not resolved (a call the IDL marks
+ * `caller: false` resolves none and never answers it), WASMOS_INVAL for a
+ * u32 or i32 argument whose 64-bit slot does not fit, the refusal of the
+ * call's sys_native_<name>_check for a call the IDL marks `precheck`,
+ * WASMOS_ERR_KERNEL_BAD_POINTER for an `out` range the caller's context may
+ * not write (mm_user_range_permitted). An `ignored` argument is never
+ * read. */
 #ifdef WASMOS_WASM_RUNTIME_WARP
 _Static_assert(WARP_HC_SYSCALL_BASE == 0x100u,
                "abi/syscalls.yaml numbers stay below the WARP host-call range");
@@ -50,6 +53,11 @@ static int syscall_native_dispatch(syscall_frame_t* frame, uint32_t number,
         uint32_t len = 0;
         if (syscall_arg_u32(raw1, &len) != 0) {
             *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        const int32_t refused = sys_native_console_read_check(caller, raw0, len);
+        if (refused != 0) {
+            *out_result = (uint64_t)(int64_t)refused;
             return 1;
         }
         if (len != 0u && mm_user_range_permitted(caller->context_id, raw0, len, MEM_REGION_FLAG_WRITE) != 0) {
@@ -228,6 +236,11 @@ static int syscall_native_dispatch(syscall_frame_t* frame, uint32_t number,
         uint32_t len = 0;
         if (syscall_arg_u32(raw1, &offset) != 0 || syscall_arg_u32(raw2, &len) != 0) {
             *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        const int32_t refused = sys_native_early_log_copy_check(caller, raw0, offset, len);
+        if (refused != 0) {
+            *out_result = (uint64_t)(int64_t)refused;
             return 1;
         }
         if (len != 0u && mm_user_range_permitted(caller->context_id, raw0, len, MEM_REGION_FLAG_WRITE) != 0) {

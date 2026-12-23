@@ -148,7 +148,17 @@ def _signing_seed(b, name, manifest: Path):
     return b.exports["signing.seed"]
 
 
-def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="wap"):
+def pack(
+    b,
+    name,
+    image,
+    manifest,
+    aot=None,
+    sign=True,
+    hostcall_abi=None,
+    ext="wap",
+    native=None,
+):
     """Pack a module image (.wasm or native .elf) into <name>.<ext>: .wap, or
     .wlp for a library package (docs/architecture/41-dynamic-libraries.md).
 
@@ -166,7 +176,9 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="
     when it ends in ".pem": both only a test of the signature policy wants. Any
     other value stops the generation rather than signing with a build key.
     `hostcall_abi` (an int) makes the AOT records name another host-call table
-    than the tree's: a test fixture for a binary the kernel must not run."""
+    than the tree's: a test fixture for a binary the kernel must not run.
+    `native` maps an architecture to the native payload a native-backed
+    library carries for it (native_payload())."""
     sdk = b.exports["sdk"]
     manifest = Path(manifest)
     b.regen_on(manifest)  # `aot = true` is read at generation time
@@ -179,6 +191,7 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="
     if aot and warp_aot:
         tools = warp_aot["tools"]
         member = _manifest_needs_libraries(manifest)
+        cached = b.root / "scripts/warp_aot_cached.py"
         if aot == "all":
             arches = sorted(tools)
         elif aot == "foreign":
@@ -187,22 +200,31 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="
             arches = [warp_aot["tree"]]
         for arch in arches:
             warpbin = f"{name}.{arch}.warpbin"
+            # warp_aot runs through the content-addressed cache
+            # (scripts/warp_aot_cached.py, docs/BUILD_SYSTEM.md Section 8): the
+            # edge's inputs are unchanged, and a clean build directory copies
+            # the outputs of an unchanged module instead of compiling it.
             b.command(
                 [warpbin, f"{warpbin}.abi"],
                 [
+                    b.tools["python"],
+                    cached,
                     _run(tools[arch]),
                     *(["--link-set-member"] if member else []),
                     image,
                     warpbin,
                 ],
                 inputs=[image],
-                implicit=[tools[arch]],
+                implicit=[tools[arch], cached],
                 description=f"AOT {warpbin}",
             )
             argv += ["--compiled", f"{arch}={warpbin}"]
             implicit += [warpbin, f"{warpbin}.abi"]
         if hostcall_abi is not None:
             argv += ["--hostcall-abi", f"0x{hostcall_abi:08X}"]
+    for native_arch, elf in sorted((native or {}).items()):
+        argv += ["--native", f"{native_arch}={elf}"]
+        implicit.append(elf)
     # The kernel grants a privileged capability only to a package signed with
     # the build's key (docs/architecture/10-capability-and-policy.md).
     if sign is True:
@@ -238,6 +260,7 @@ def guest(
     embeds=(),
     shared=False,
     pie=False,
+    native=None,
 ):
     """Build a guest module with the staged SDK and pack it into <name>.wap.
 
@@ -261,6 +284,8 @@ def guest(
     linking against a library names the module file among its link inputs
     (`libs`), and wasm-ld records that file's name, <name>.wlp, in its NEEDED
     list; returns the package path, and `library_stub(name)` the module's.
+    `native` (pack()) makes the library native-backed: the module is its
+    facade.
 
     `pie=True` builds a position-independent main module (C only) that takes
     the C library and the service runtime from libc.wlp and libsys.wlp
@@ -353,7 +378,81 @@ def guest(
             implicit=deps,
             description=f"WASM[{lang}] {wasm}",
         )
-    return pack(b, name, wasm, manifest, aot=aot, ext="wlp" if shared else "wap")
+    return pack(
+        b,
+        name,
+        wasm,
+        manifest,
+        aot=aot,
+        ext="wlp" if shared else "wap",
+        native=native,
+    )
+
+
+# A native payload (src/drivers/include/wasmos_native_lib.h): position-
+# independent freestanding code with nothing exported but what a source marks,
+# and no floating-point or vector register use -- the kernel does not preserve
+# those of ring-3 code across preemption.
+NATIVE_PAYLOAD_CFLAGS = [
+    "-std=c11",
+    "-O2",
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fPIC",
+    "-fvisibility=hidden",
+    "-fno-stack-protector",
+    "-fno-strict-aliasing",
+    "-mgeneral-regs-only",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+]
+# A shared object linked at 0 whose only dynamic relocations are relative
+# ones, with a SysV hash table and each segment on pages of its own.
+NATIVE_PAYLOAD_LDFLAGS = [
+    "-shared",
+    "-Bsymbolic",
+    "--no-undefined",
+    "-z",
+    "text",
+    "-z",
+    "max-page-size=4096",
+    "-z",
+    "separate-loadable-segments",
+    "--hash-style=sysv",
+    "--build-id=none",
+    "--strip-debug",
+]
+
+
+def native_payload(b, name, sources, flags=()):
+    """Build the native payload of native-backed library `name` for the tree's
+    architecture: `sources` (the library's native code and its generated
+    <library>_native.c, scripts/gen_native_lib.py) with the bridge runtime
+    (src/libnbridge/native), linked into native/<name>.<arch>.so. Returns the
+    {arch: path} mapping pack(native=...) takes."""
+    target = arch(b.cfg)
+    native = b.toolchain("native")
+    runtime = b.root / "src/libnbridge/native"
+    includes = [
+        f"-I{b.root / 'src/libnbridge/include'}",
+        f"-I{b.root / 'src/drivers/include'}",
+        f"-I{b.root / 'abi/generated/c'}",
+    ]
+    objs = native.compile(
+        [
+            *sources,
+            runtime / "nbridge.c",
+            runtime / "nbridge_mem.c",
+            runtime / f"nbridge_switch_{target.name}.S",
+        ],
+        cflags=[*NATIVE_PAYLOAD_CFLAGS, *includes, *flags],
+        subdir=f"obj/native-payload/{name}",
+    )
+    elf = native.link(
+        f"native/{name}.{target.name}.so", objs, flags=NATIVE_PAYLOAD_LDFLAGS
+    )
+    return {target.name: elf}
 
 
 def library_stub(name):

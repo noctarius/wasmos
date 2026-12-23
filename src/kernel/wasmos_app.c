@@ -8,6 +8,7 @@
 #include "klog.h"
 #include "kmem.h"
 #include "native_driver.h"
+#include "native_lib.h"
 #include "serial.h"
 #include "sync/spinlock.h"
 #include "subsystem_registry.h"
@@ -429,8 +430,8 @@ static int dep_record_valid(const wasmos_app_dep_record_t* dep) {
  * hostile package is rejected rather than parsed off the end.
  *
  * Returns 0 on success and -1 for a NULL argument, a blob too short to hold a
- * header, a version other than WASMOS_APP_VERSION, or any field that fails
- * validation. */
+ * header, a version outside [WASMOS_APP_VERSION_MIN, WASMOS_APP_VERSION], or
+ * any field that fails validation. */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc) {
     if (!blob || !out_desc || blob_size < sizeof(wasmos_app_header_t)) {
         return -1;
@@ -449,7 +450,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     char subsystem_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
     subsystem_tag_default_for_flags(0, subsystem_tag);
     uint32_t region_count = 0;
-    if (version != WASMOS_APP_VERSION) {
+    if (version < WASMOS_APP_VERSION_MIN || version > WASMOS_APP_VERSION) {
         return -1;
     }
     header_size = hdr->header_size;
@@ -616,7 +617,10 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     const uint8_t* wasm_bytes = &blob[off];
     off += wasm_size;
 
-    /* The AOT table, then the binaries it describes, in its order. */
+    /* The compiled table, then the binaries it describes, in its order. A
+     * version 14 record has no kind: it is an AOT binary. A native payload
+     * belongs to a library package only, whose wasm module is its facade
+     * (wasmos_wap_format.h, WASMOS_APP_COMPILED_KIND_NATIVE). */
     uint32_t table_size = compiled_count * (uint32_t)sizeof(wasmos_app_compiled_record_t);
     if (check_bounds(off, table_size, blob_size) != 0) {
         return -1;
@@ -626,16 +630,24 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     for (uint32_t i = 0; i < compiled_count; ++i) {
         wasmos_app_compiled_record_t rec;
         memcpy(&rec, table + i * sizeof(rec), sizeof(rec));
+        uint16_t kind = version >= 15u ? rec.kind : (uint16_t)WASMOS_APP_COMPILED_KIND_AOT;
         if (rec.machine == 0u || rec.size == 0u || rec.hostcall_abi == 0u ||
             check_bounds(off, rec.size, blob_size) != 0) {
             return -1;
         }
+        if (kind != WASMOS_APP_COMPILED_KIND_AOT &&
+            (kind != WASMOS_APP_COMPILED_KIND_NATIVE || (flags & WASMOS_APP_FLAG_LIBRARY) == 0u ||
+             wasm_size == 0u)) {
+            return -1;
+        }
         for (uint32_t j = 0; j < i; ++j) {
-            if (out_desc->compiled[j].machine == rec.machine) {
+            if (out_desc->compiled[j].machine == rec.machine &&
+                out_desc->compiled[j].kind == kind) {
                 return -1;
             }
         }
         out_desc->compiled[i].machine = rec.machine;
+        out_desc->compiled[i].kind = kind;
         out_desc->compiled[i].hostcall_abi = rec.hostcall_abi;
         out_desc->compiled[i].bytes = &blob[off];
         out_desc->compiled[i].size = rec.size;
@@ -707,7 +719,8 @@ int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, con
     *bytes = 0;
     *size = 0;
     for (uint32_t i = 0; i < desc->compiled_count; ++i) {
-        if (desc->compiled[i].machine == machine) {
+        if (desc->compiled[i].kind == WASMOS_APP_COMPILED_KIND_AOT &&
+            desc->compiled[i].machine == machine) {
             *bytes = desc->compiled[i].bytes;
             *size = desc->compiled[i].size;
             return 0;
@@ -729,14 +742,19 @@ uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, ui
                                const uint8_t** bytes, uint32_t* size) {
     *bytes = 0;
     *size = 0;
-    if (desc->compiled_count == 0) {
+    uint32_t aot_count = 0;
+    for (uint32_t i = 0; i < desc->compiled_count; ++i) {
+        aot_count += desc->compiled[i].kind == WASMOS_APP_COMPILED_KIND_AOT ? 1u : 0u;
+    }
+    if (aot_count == 0) {
         return WASMOS_APP_AOT_ABSENT;
     }
     if (!wasmos_app_aot_trusted(trust)) {
         return WASMOS_APP_AOT_UNTRUSTED;
     }
     for (uint32_t i = 0; i < desc->compiled_count; ++i) {
-        if (desc->compiled[i].machine != machine) {
+        if (desc->compiled[i].kind != WASMOS_APP_COMPILED_KIND_AOT ||
+            desc->compiled[i].machine != machine) {
             continue;
         }
         if (desc->compiled[i].hostcall_abi != WASMOS_HOSTCALL_ABI_TAG) {
@@ -747,6 +765,35 @@ uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, ui
         return WASMOS_APP_AOT_SELECTED;
     }
     return WASMOS_APP_AOT_OTHER_ARCH;
+}
+
+uint32_t wasmos_app_native_select(const wasmos_app_desc_t* desc, uint32_t trust, uint16_t machine,
+                                  const uint8_t** bytes, uint32_t* size) {
+    *bytes = 0;
+    *size = 0;
+    uint32_t native_count = 0;
+    for (uint32_t i = 0; i < desc->compiled_count; ++i) {
+        native_count += desc->compiled[i].kind == WASMOS_APP_COMPILED_KIND_NATIVE ? 1u : 0u;
+    }
+    if (native_count == 0) {
+        return WASMOS_APP_NATIVE_ABSENT;
+    }
+    if (!wasmos_app_aot_trusted(trust)) {
+        return WASMOS_APP_NATIVE_UNTRUSTED;
+    }
+    for (uint32_t i = 0; i < desc->compiled_count; ++i) {
+        if (desc->compiled[i].kind != WASMOS_APP_COMPILED_KIND_NATIVE ||
+            desc->compiled[i].machine != machine) {
+            continue;
+        }
+        if (desc->compiled[i].hostcall_abi != WASMOS_NLIB_ABI_VERSION) {
+            return WASMOS_APP_NATIVE_STALE_ABI;
+        }
+        *bytes = desc->compiled[i].bytes;
+        *size = desc->compiled[i].size;
+        return WASMOS_APP_NATIVE_SELECTED;
+    }
+    return WASMOS_APP_NATIVE_OTHER_ARCH;
 }
 
 /* Looks up the registered handler for a package's subsystem tag and copies its
@@ -1339,6 +1386,24 @@ static void wasmos_app_log_link_refusal(const wasmos_app_desc_t* desc,
     klog_write("\n");
 }
 
+/* Whether library `lib`, whose facade imports from WASMOS_NLIB_IMPORT_MODULE,
+ * carries a native payload this kernel runs for the library's trust
+ * (wasmos_app_native_select) that validates as an image (native_lib_parse).
+ * Returns 0, WASMOS_ERR_DL_NATIVE_ABSENT or WASMOS_ERR_DL_NATIVE_IMAGE. The
+ * loader checks each imported function against the payload's exports. */
+static int32_t wasmos_app_check_native(const wasmos_app_library_t* lib) {
+    wasmos_app_desc_t desc;
+    const uint8_t* bytes = 0;
+    uint32_t size = 0;
+    native_lib_image_t image;
+    if (wasmos_app_parse(lib->blob, lib->blob_size, &desc) != 0 ||
+        wasmos_app_native_select(&desc, lib->trust, ARCH_ELF_MACHINE, &bytes, &size) !=
+            WASMOS_APP_NATIVE_SELECTED) {
+        return WASMOS_ERR_DL_NATIVE_ABSENT;
+    }
+    return native_lib_parse(bytes, size, ARCH_ELF_MACHINE, &image);
+}
+
 int32_t wasmos_app_check_link_set(const wasmos_app_desc_t* desc, const wasmos_app_library_t* libs,
                                   uint32_t lib_count) {
     wasmos_app_subsystem_info_t subsystem;
@@ -1399,6 +1464,9 @@ int32_t wasmos_app_check_link_set(const wasmos_app_desc_t* desc, const wasmos_ap
             dylink_binding_t binding;
             rc = dylink_resolve(
                 members, count, i, &imp, 0u, 0u, subsystem.ops->import_known, &binding);
+            if (rc == 0 && binding.kind == DYLINK_BIND_NATIVE) {
+                rc = wasmos_app_check_native(&libs[i - 1u]);
+            }
             if (rc != 0) {
                 wasmos_app_log_link_refusal(desc, libs, i, &imp, rc);
             }
@@ -1562,6 +1630,11 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
                                                                   ARCH_ELF_MACHINE,
                                                                   &start_libs[i].compiled_bytes,
                                                                   &start_libs[i].compiled_size);
+            start_libs[i].native_status = wasmos_app_native_select(&lib,
+                                                                   libs[i].trust,
+                                                                   ARCH_ELF_MACHINE,
+                                                                   &start_libs[i].native_bytes,
+                                                                   &start_libs[i].native_size);
         }
         params.libraries = start_libs;
         params.library_count = lib_count;

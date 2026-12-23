@@ -5,7 +5,9 @@ import struct
 WASM_MAGIC = b"\0asm"
 WASM_VERSION = 1
 WASMOS_MAGIC = b"WASMOSAP"
-WASMOS_APP_VERSION = 14
+WASMOS_APP_VERSION = 15
+# Version 14 has the same header; its compiled records have no kind.
+WASMOS_APP_VERSION_MIN = 14
 # ELF e_machine values that tag a package's WARP AOT binaries.
 AOT_MACHINES = {62: "x86_64", 183: "aarch64"}
 # Signature algorithms of the record that ends a signed package.
@@ -157,10 +159,13 @@ def parse_wasmos_app(data):
     asset_count, off = read_u32_le(data, off)
     asset_offset, off = read_u32_le(data, off)
     asset_size, off = read_u32_le(data, off)
-    if version != WASMOS_APP_VERSION or header_size != off:
+    if (
+        not WASMOS_APP_VERSION_MIN <= version <= WASMOS_APP_VERSION
+        or header_size != off
+    ):
         raise ReadError(
             f"unsupported WASMOS-APP version {version} (header_size {header_size}); "
-            f"this tool reads version {WASMOS_APP_VERSION} only"
+            f"this tool reads versions {WASMOS_APP_VERSION_MIN} to {WASMOS_APP_VERSION}"
         )
     # Sections begin immediately after the fixed header and are walked in exactly
     # the order the packer writes them. Every count has to be stepped over, even
@@ -207,18 +212,25 @@ def parse_wasmos_app(data):
     if wasm_off + wasm_size > len(data):
         raise ReadError("wasm payload exceeds file size")
     off += wasm_size
+    # Each record: u16 machine, u16 kind (0 = WARP AOT binary, 1 = native
+    # payload of a native-backed library; not read in version 14), u32 size,
+    # u32 ABI tag.
     aot = []
+    native = []
+    compiled_bytes = 0
     for _ in range(compiled_count):
         machine, off = read_u16_le(data, off)
-        _, off = read_u16_le(data, off)
+        kind, off = read_u16_le(data, off)
         size, off = read_u32_le(data, off)
-        _hostcall_abi, off = read_u32_le(data, off)
-        aot.append((AOT_MACHINES.get(machine, f"e_machine {machine}"), size))
+        _abi, off = read_u32_le(data, off)
+        entry = (AOT_MACHINES.get(machine, f"e_machine {machine}"), size)
+        (native if version >= 15 and kind == 1 else aot).append(entry)
+        compiled_bytes += size
     # The binaries follow the table back to back; a table that claims more than
     # the file holds is refused, as the kernel's parser refuses it.
-    if off + sum(size for _, size in aot) > len(data):
-        raise ReadError("AOT binaries exceed file size")
-    off += sum(size for _, size in aot)
+    if off + compiled_bytes > len(data):
+        raise ReadError("compiled binaries exceed file size")
+    off += compiled_bytes
     signature = None
     if signature_size:
         # The record that ends a signed package: u16 algorithm, u16 length, the
@@ -239,6 +251,7 @@ def parse_wasmos_app(data):
         "signed": signature_size != 0,
         "signature": signature,
         "aot": aot,
+        "native": native,
         "assets": assets,
     }
 
@@ -562,6 +575,10 @@ def main():
                 print("signed: no")
             aot = ", ".join(f"{arch} ({size} bytes)" for arch, size in app_info["aot"])
             print(f"aot: {aot or 'none'}")
+            payloads = ", ".join(
+                f"{arch} ({size} bytes)" for arch, size in app_info["native"]
+            )
+            print(f"native: {payloads or 'none'}")
             assets = ", ".join(
                 f"{name} ({fmt}, {size} bytes)"
                 for name, fmt, size in app_info["assets"]

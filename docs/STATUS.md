@@ -1515,6 +1515,20 @@ linked feature documents for rationale and rollout plans.
   failure codes, ten load-and-exit cycles and AOT. Not tested: a failure after
   the library's instance exists, which a C-built library cannot reach (it
   needs a trapping start section or a full table).
+- A library's functions may be native code (doc 41, "Native-Backed
+  Libraries"): a `.wlp` of package format 15 carries a native payload per
+  architecture next to its wasm facade, the kernel maps the payload and its
+  fiber stacks into the process and binds the facade's `wasmos:native`
+  imports to it, and native code reaches wasm code only by suspending its
+  fiber in a callback. `scripts/gen_native_lib.py` generates both halves of
+  the bridge from a `*.nlib.yaml` (C facade). `tests/test_native_backed_probe.py`
+  (examples/c/native_probe) covers calls, callbacks, re-entry, fiber
+  exhaustion, the native stack and heap, AOT and load-time compilation,
+  `dlopen`, and a trap and a stack overflow ending only the process, on
+  x86_64 and aarch64. Not built: `libtls.wlp`, facades in the other languages,
+  payloads for an architecture other than the tree's, and preserving
+  floating-point state across preemption, without which a payload is compiled
+  for the general-purpose registers only.
 - A guest receives a whole IPC message in one host call (#671):
   `ipc_recv_messages` / `ipc_try_recv_messages` write up to `len / 32`
   messages into a `wasmos_ipc_message_t` array, and `ipc_last_message` copies
@@ -1835,8 +1849,9 @@ linked feature documents for rationale and rollout plans.
   Their ids were deleted rather than reserved, and the whole host-call id space
   renumbered densely. That shifts every later ring-3 syscall number and AOT
   rebind position, which is safe here only because there are no out-of-tree
-  guests: everything is rebuilt from source and `.cache/warp_aot` is cleared in
-  the same change. The IDL header now states that rule instead of the previous
+  guests: everything is rebuilt from source, and the AOT cache follows on its
+  own, since the `warp_aot` binary that embeds the table is part of every
+  `.cache/warp_aot` key. The IDL header now states that rule instead of the previous
   append-only one.
 - The native driver API (`wasmos_native_driver.h`, ABI 13) had the same defect on
   its own surface and was converted with it: `io_in8`/`io_in16` report the value
@@ -2780,8 +2795,8 @@ linked feature documents for rationale and rollout plans.
   no `messages.1` (the async FS client has no rename).
 - WARP notes for the vt: its ring and blit overlays need `INITIAL_MEMORY` /
   `heap_pages` tuned so each window lands in declared linear memory below the
-  2 MiB low-guard, and `--initial/max-memory` changes are content-cached under
-  `.cache/warp_aot`.
+  2 MiB low-guard. A `--initial/max-memory` change changes the module's bytes
+  and so its `.cache/warp_aot` key (`scripts/warp_aot_cached.py`).
 
 ## Drivers and Hardware
 

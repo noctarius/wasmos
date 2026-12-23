@@ -8,10 +8,11 @@ typedef struct __attribute__((packed)) {
 } wasmos_exec_wap_header_prefix_t;
 
 /* Whether `blob` starts with a WASMOS-APP container header: right magic, the
- * current version, and exactly that version's header size.
+ * version the parser accepts, and exactly that version's header size.
  *
- * Only one version exists, so the size is a constant rather than a table lookup.
- * Both come from the shared layout the parser uses (wasmos_wap_format.h). */
+ * Every accepted version has one header size, so the size is a constant rather
+ * than a table lookup. Both come from the shared layout the parser uses
+ * (wasmos_wap_format.h). */
 static int wasmos_exec_is_wap_blob(const uint8_t* blob, uint32_t blob_size) {
     const wasmos_exec_wap_header_prefix_t* hdr = 0;
     uint16_t version = 0u;
@@ -26,7 +27,7 @@ static int wasmos_exec_is_wap_blob(const uint8_t* blob, uint32_t blob_size) {
     }
     version = hdr->version;
     header_size = hdr->header_size;
-    if (version != WASMOS_EXEC_APP_VERSION) {
+    if (version < WASMOS_APP_VERSION_MIN || version > WASMOS_EXEC_APP_VERSION) {
         return 0;
     }
     if (header_size != WASMOS_EXEC_APP_HEADER_SIZE) {

@@ -18,6 +18,7 @@
 #include "wasmos_wap_format.h"
 #include "make_wasmos_app_manifest.h"
 #include "make_wasmos_app_needed.h"
+#include "native_lib.h"
 
 /* ELF e_machine values that tag the WARP AOT binaries. */
 #define EM_X86_64 62u
@@ -688,14 +689,20 @@ static int read_abi_sidecar(const char* path, uint32_t* out) {
     return 0;
 }
 
-/* Load one `--compiled <arch>=<path>` argument: `arch` is x86_64 or aarch64.
- * Fills *rec and hands the bytes to *data (malloc'd, the caller frees). Returns
- * 0, or -1 after a message for an unknown architecture, an unreadable or empty
- * file, or a file over 4 GiB. */
-static int load_compiled(const char* arg, wasmos_app_compiled_record_t* rec, uint8_t** data) {
+/* Load one `--compiled <arch>=<path>` or `--native <arch>=<path>` argument:
+ * `arch` is x86_64 or aarch64, `kind` the record's WASMOS_APP_COMPILED_KIND_*.
+ * An AOT binary's ABI tag comes from its .abi sidecar; a native payload is
+ * validated as the kernel validates it (native_lib_parse) and tagged
+ * WASMOS_NLIB_ABI_VERSION. Fills *rec and hands the bytes to *data (malloc'd,
+ * the caller frees). Returns 0, or -1 after a message for an unknown
+ * architecture, an unreadable or empty file, a file over 4 GiB, or a native
+ * payload the kernel would refuse. */
+static int load_compiled(const char* arg, uint16_t kind, wasmos_app_compiled_record_t* rec,
+                         uint8_t** data) {
+    const char* flag = kind == WASMOS_APP_COMPILED_KIND_NATIVE ? "--native" : "--compiled";
     const char* eq = strchr(arg, '=');
     if (!eq) {
-        fprintf(stderr, "--compiled wants <arch>=<path>: %s\n", arg);
+        fprintf(stderr, "%s wants <arch>=<path>: %s\n", flag, arg);
         return -1;
     }
     size_t arch_len = (size_t)(eq - arg);
@@ -704,13 +711,13 @@ static int load_compiled(const char* arg, wasmos_app_compiled_record_t* rec, uin
     } else if (arch_len == 7 && strncmp(arg, "aarch64", 7) == 0) {
         rec->machine = EM_AARCH64;
     } else {
-        fprintf(stderr, "--compiled: unknown architecture in %s\n", arg);
+        fprintf(stderr, "%s: unknown architecture in %s\n", flag, arg);
         return -1;
     }
-    rec->reserved = 0;
+    rec->kind = kind;
     const char* path = eq + 1;
-    uint32_t hostcall_abi = 0;
-    if (read_abi_sidecar(path, &hostcall_abi) != 0) {
+    uint32_t hostcall_abi = WASMOS_NLIB_ABI_VERSION;
+    if (kind == WASMOS_APP_COMPILED_KIND_AOT && read_abi_sidecar(path, &hostcall_abi) != 0) {
         return -1;
     }
     rec->hostcall_abi = hostcall_abi;
@@ -738,6 +745,19 @@ static int load_compiled(const char* arg, wasmos_app_compiled_record_t* rec, uin
     }
     fclose(cf);
     rec->size = (uint32_t)csz;
+    native_lib_image_t image;
+    if (kind == WASMOS_APP_COMPILED_KIND_NATIVE &&
+        native_lib_parse(*data, rec->size, rec->machine, &image) != 0) {
+        fprintf(stderr,
+                "%s: not a native payload the kernel loads: an ELF64 shared object of the "
+                "architecture, linked at 0, with no undefined symbol, only relative "
+                "relocations, a SysV hash table and no writable executable segment "
+                "(wasmos_native_lib.h)\n",
+                path);
+        free(*data);
+        *data = NULL;
+        return -1;
+    }
     return 0;
 }
 
@@ -945,7 +965,8 @@ static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
  *   --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled <arch>=<in.warpbin>]...
  *       Preferred form. Everything except the payload comes from the linker
  *       manifest; each --compiled adds a pre-built WARP AOT binary for one
- *       architecture (load_compiled).
+ *       architecture, and each --native <arch>=<in.elf> the native payload of
+ *       a native-backed library for one (load_compiled).
  *
  *   --check-deps <manifest>...
  *       Writes nothing; fails on a cycle of [deps] needs edges (check_deps).
@@ -1021,6 +1042,7 @@ int main(int argc, char** argv) {
         const char* in_path = NULL;
         const char* out_path = NULL;
         const char* compiled_arg[WASMOS_APP_MAX_COMPILED];
+        uint16_t compiled_kind[WASMOS_APP_MAX_COMPILED];
         uint32_t compiled_count = 0;
         const char* sign_seed_path = NULL;
         const char* sign_rsa_path = NULL;
@@ -1033,11 +1055,16 @@ int main(int argc, char** argv) {
                 in_path = argv[i + 1];
             } else if (strcmp(argv[i], "--out") == 0) {
                 out_path = argv[i + 1];
-            } else if (strcmp(argv[i], "--compiled") == 0) {
+            } else if (strcmp(argv[i], "--compiled") == 0 || strcmp(argv[i], "--native") == 0) {
                 if (compiled_count >= WASMOS_APP_MAX_COMPILED) {
-                    fprintf(stderr, "more than %u --compiled binaries\n", WASMOS_APP_MAX_COMPILED);
+                    fprintf(stderr,
+                            "more than %u --compiled and --native binaries\n",
+                            WASMOS_APP_MAX_COMPILED);
                     return 1;
                 }
+                compiled_kind[compiled_count] = argv[i][2] == 'n'
+                                                    ? (uint16_t)WASMOS_APP_COMPILED_KIND_NATIVE
+                                                    : (uint16_t)WASMOS_APP_COMPILED_KIND_AOT;
                 compiled_arg[compiled_count++] = argv[i + 1];
             } else if (strcmp(argv[i], "--sign") == 0) {
                 sign_seed_path = argv[i + 1];
@@ -1060,7 +1087,8 @@ int main(int argc, char** argv) {
         if (!in_path || !out_path || (sign_seed_path && sign_rsa_path)) {
             fprintf(stderr,
                     "usage: %s --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled "
-                    "<arch>=<in.warpbin>]... [--sign <seed.hex> | --sign-rsa <key.pem>] "
+                    "<arch>=<in.warpbin>]... [--native <arch>=<in.elf>]... [--sign <seed.hex> | "
+                    "--sign-rsa <key.pem>] "
                     "[--hostcall-abi <tag>]\n",
                     argv[0]);
             return 1;
@@ -1152,22 +1180,35 @@ int main(int argc, char** argv) {
         }
         fclose(in);
 
-        /* The WARP AOT binaries, one per architecture. */
+        /* The WARP AOT binaries and a library's native payloads, one of each
+         * kind per architecture. */
         uint8_t* compiled_data[WASMOS_APP_MAX_COMPILED] = {0};
         wasmos_app_compiled_record_t compiled_rec[WASMOS_APP_MAX_COMPILED];
         for (uint32_t i = 0; i < compiled_count; ++i) {
-            if (load_compiled(compiled_arg[i], &compiled_rec[i], &compiled_data[i]) != 0) {
+            if (load_compiled(
+                    compiled_arg[i], compiled_kind[i], &compiled_rec[i], &compiled_data[i]) != 0) {
                 free_compiled(compiled_data, compiled_count);
                 free(wasm);
                 return 1;
             }
-            if (hostcall_abi != 0u) {
+            if (compiled_kind[i] == WASMOS_APP_COMPILED_KIND_NATIVE &&
+                (flags & WASMOS_APP_FLAG_LIBRARY) == 0u) {
+                fprintf(stderr,
+                        "--native: only a library package carries a native payload "
+                        "(docs/architecture/41-dynamic-libraries.md): %s\n",
+                        compiled_arg[i]);
+                free_compiled(compiled_data, compiled_count);
+                free(wasm);
+                return 1;
+            }
+            if (hostcall_abi != 0u && compiled_kind[i] == WASMOS_APP_COMPILED_KIND_AOT) {
                 compiled_rec[i].hostcall_abi = hostcall_abi;
             }
             for (uint32_t j = 0; j < i; ++j) {
-                if (compiled_rec[j].machine == compiled_rec[i].machine) {
+                if (compiled_rec[j].machine == compiled_rec[i].machine &&
+                    compiled_rec[j].kind == compiled_rec[i].kind) {
                     fprintf(stderr,
-                            "two --compiled binaries for one architecture: %s\n",
+                            "two binaries of one kind for one architecture: %s\n",
                             compiled_arg[i]);
                     free_compiled(compiled_data, compiled_count);
                     free(wasm);
@@ -1298,7 +1339,8 @@ int main(int argc, char** argv) {
                 "usage: %s <in.wasm> <out.wap> <name> <entry> <stack_pages> <heap_pages> <flags> "
                 "<cap_count> [<cap_name> <cap_flags>]...\n"
                 "       %s --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled "
-                "<arch>=<in.warpbin>]... [--sign <seed.hex> | --sign-rsa <key.pem>]\n"
+                "<arch>=<in.warpbin>]... [--native <arch>=<in.elf>]... [--sign <seed.hex> | "
+                "--sign-rsa <key.pem>]\n"
                 "       %s --pubkey-c <system-seed.hex> <out.c>\n"
                 "       %s --pubkey-pem <seed.hex> <out.pem>\n"
                 "       %s --genkey-rsa <bits> <out.pem>\n"

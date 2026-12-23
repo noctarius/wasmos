@@ -64,6 +64,7 @@ pub const WASMOS_ERR_DOMAIN_LIBSYS: u16 = 42;
 pub const WASMOS_ERR_DOMAIN_APP_ENTRY: u16 = 43;
 pub const WASMOS_ERR_DOMAIN_CBOR: u16 = 44;
 pub const WASMOS_ERR_DOMAIN_VG: u16 = 45;
+pub const WASMOS_ERR_DOMAIN_NLIB: u16 = 46;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -521,6 +522,8 @@ pub const WASMOS_ERR_DL_NOT_LINK_SET: i32 = -0x0028000A; // dl_load or dl_sym fr
 pub const WASMOS_ERR_DL_BAD_HANDLE: i32 = -0x0028000B; // dl_sym names a handle no library of the calling program's link set has
 pub const WASMOS_ERR_DL_BAD_REQUEST: i32 = -0x0028000C; // the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library
 pub const WASMOS_ERR_DL_NEEDED_CYCLE: i32 = -0x0028000D; // dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only
+pub const WASMOS_ERR_DL_NATIVE_ABSENT: i32 = -0x0028000E; // a library imports from wasmos:native and its package carries no native payload this kernel runs: none for the architecture, one built against another WASMOS_NLIB_ABI_VERSION, or the package is not signed by a trusted key (native code has no bytecode to fall back to)
+pub const WASMOS_ERR_DL_NATIVE_IMAGE: i32 = -0x0028000F; // a library's native payload is not a loadable image: not an ELF64 shared object of the architecture, a segment outside the file or writable and executable, an undefined symbol, a relocation other than the relative one, no wasmos_nlib_descriptor or one outside its bounds (wasmos_native_lib.h)
 pub const WASMOS_ERR_APP_START_BAD_NAME: i32 = -0x00290001; // the package's name or entry export does not fit the kernel's instance record
 pub const WASMOS_ERR_APP_START_CAP_GRANT: i32 = -0x00290002; // a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it
 pub const WASMOS_ERR_APP_START_NO_SUBSYSTEM: i32 = -0x00290003; // no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem
@@ -556,6 +559,10 @@ pub const WASMOS_ERR_CBOR_COUNT: i32 = -0x002C000B; // a definite-length array o
 pub const WASMOS_ERR_VG_SVG_INVALID: i32 = -0x002D0001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 pub const WASMOS_ERR_VG_TVG_INVALID: i32 = -0x002D0002; // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
 pub const WASMOS_ERR_VG_SIZE: i32 = -0x002D0003; // a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row
+pub const WASMOS_ERR_NLIB_NO_FIBER: i32 = -0x002E0001; // every fiber of the library holds a suspended or running call: calls nest deeper than the library's fiber count
+pub const WASMOS_ERR_NLIB_BAD_FIBER: i32 = -0x002E0002; // resume names no fiber that is suspended in a callback
+pub const WASMOS_ERR_NLIB_BAD_POINTER: i32 = -0x002E0003; // a pointer argument or the reply record lies outside the linear memory native code may address
+pub const WASMOS_ERR_NLIB_BAD_CALLBACK: i32 = -0x002E0004; // the native code asked for a callback the facade does not have
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -631,6 +638,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_APP_ENTRY => "app_entry",
         WASMOS_ERR_DOMAIN_CBOR => "cbor",
         WASMOS_ERR_DOMAIN_VG => "vg",
+        WASMOS_ERR_DOMAIN_NLIB => "nlib",
         else => "unknown",
     };
 }
@@ -1093,6 +1101,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_DL_BAD_HANDLE => "dl.BAD_HANDLE",
         WASMOS_ERR_DL_BAD_REQUEST => "dl.BAD_REQUEST",
         WASMOS_ERR_DL_NEEDED_CYCLE => "dl.NEEDED_CYCLE",
+        WASMOS_ERR_DL_NATIVE_ABSENT => "dl.NATIVE_ABSENT",
+        WASMOS_ERR_DL_NATIVE_IMAGE => "dl.NATIVE_IMAGE",
         WASMOS_ERR_APP_START_BAD_NAME => "app_start.BAD_NAME",
         WASMOS_ERR_APP_START_CAP_GRANT => "app_start.CAP_GRANT",
         WASMOS_ERR_APP_START_NO_SUBSYSTEM => "app_start.NO_SUBSYSTEM",
@@ -1128,6 +1138,10 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_VG_SVG_INVALID => "vg.SVG_INVALID",
         WASMOS_ERR_VG_TVG_INVALID => "vg.TVG_INVALID",
         WASMOS_ERR_VG_SIZE => "vg.SIZE",
+        WASMOS_ERR_NLIB_NO_FIBER => "nlib.NO_FIBER",
+        WASMOS_ERR_NLIB_BAD_FIBER => "nlib.BAD_FIBER",
+        WASMOS_ERR_NLIB_BAD_POINTER => "nlib.BAD_POINTER",
+        WASMOS_ERR_NLIB_BAD_CALLBACK => "nlib.BAD_CALLBACK",
         else => "unknown",
     };
 }
@@ -1589,6 +1603,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_DL_BAD_HANDLE => "dl_sym names a handle no library of the calling program's link set has",
         WASMOS_ERR_DL_BAD_REQUEST => "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library",
         WASMOS_ERR_DL_NEEDED_CYCLE => "dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only",
+        WASMOS_ERR_DL_NATIVE_ABSENT => "a library imports from wasmos:native and its package carries no native payload this kernel runs: none for the architecture, one built against another WASMOS_NLIB_ABI_VERSION, or the package is not signed by a trusted key (native code has no bytecode to fall back to)",
+        WASMOS_ERR_DL_NATIVE_IMAGE => "a library's native payload is not a loadable image: not an ELF64 shared object of the architecture, a segment outside the file or writable and executable, an undefined symbol, a relocation other than the relative one, no wasmos_nlib_descriptor or one outside its bounds (wasmos_native_lib.h)",
         WASMOS_ERR_APP_START_BAD_NAME => "the package's name or entry export does not fit the kernel's instance record",
         WASMOS_ERR_APP_START_CAP_GRANT => "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it",
         WASMOS_ERR_APP_START_NO_SUBSYSTEM => "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem",
@@ -1624,6 +1640,10 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VG_SVG_INVALID => "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size",
         WASMOS_ERR_VG_TVG_INVALID => "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing",
         WASMOS_ERR_VG_SIZE => "a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row",
+        WASMOS_ERR_NLIB_NO_FIBER => "every fiber of the library holds a suspended or running call: calls nest deeper than the library's fiber count",
+        WASMOS_ERR_NLIB_BAD_FIBER => "resume names no fiber that is suspended in a callback",
+        WASMOS_ERR_NLIB_BAD_POINTER => "a pointer argument or the reply record lies outside the linear memory native code may address",
+        WASMOS_ERR_NLIB_BAD_CALLBACK => "the native code asked for a callback the facade does not have",
         else => "unknown error",
     };
 }
@@ -3590,6 +3610,8 @@ pub const DlError = error{
     DlBadHandle,
     DlBadRequest,
     DlNeededCycle,
+    DlNativeAbsent,
+    DlNativeImage,
 };
 /// The `DlError` a packed `dl` code names, or null for any other code.
 pub fn dlErrorFromCode(c: i32) ?DlError {
@@ -3607,6 +3629,8 @@ pub fn dlErrorFromCode(c: i32) ?DlError {
         WASMOS_ERR_DL_BAD_HANDLE => error.DlBadHandle,
         WASMOS_ERR_DL_BAD_REQUEST => error.DlBadRequest,
         WASMOS_ERR_DL_NEEDED_CYCLE => error.DlNeededCycle,
+        WASMOS_ERR_DL_NATIVE_ABSENT => error.DlNativeAbsent,
+        WASMOS_ERR_DL_NATIVE_IMAGE => error.DlNativeImage,
         else => null,
     };
 }
@@ -3626,6 +3650,8 @@ pub fn dlErrorCode(e: anyerror) ?i32 {
         error.DlBadHandle => WASMOS_ERR_DL_BAD_HANDLE,
         error.DlBadRequest => WASMOS_ERR_DL_BAD_REQUEST,
         error.DlNeededCycle => WASMOS_ERR_DL_NEEDED_CYCLE,
+        error.DlNativeAbsent => WASMOS_ERR_DL_NATIVE_ABSENT,
+        error.DlNativeImage => WASMOS_ERR_DL_NATIVE_IMAGE,
         else => null,
     };
 }
@@ -3815,8 +3841,36 @@ pub fn vgErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `nlib` domain's codes as Zig errors, `Nlib<Code>`.
+pub const NlibError = error{
+    NlibNoFiber,
+    NlibBadFiber,
+    NlibBadPointer,
+    NlibBadCallback,
+};
+/// The `NlibError` a packed `nlib` code names, or null for any other code.
+pub fn nlibErrorFromCode(c: i32) ?NlibError {
+    return switch (c) {
+        WASMOS_ERR_NLIB_NO_FIBER => error.NlibNoFiber,
+        WASMOS_ERR_NLIB_BAD_FIBER => error.NlibBadFiber,
+        WASMOS_ERR_NLIB_BAD_POINTER => error.NlibBadPointer,
+        WASMOS_ERR_NLIB_BAD_CALLBACK => error.NlibBadCallback,
+        else => null,
+    };
+}
+/// The packed code a `NlibError` stands for, or null for any other error.
+pub fn nlibErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.NlibNoFiber => WASMOS_ERR_NLIB_NO_FIBER,
+        error.NlibBadFiber => WASMOS_ERR_NLIB_BAD_FIBER,
+        error.NlibBadPointer => WASMOS_ERR_NLIB_BAD_POINTER,
+        error.NlibBadCallback => WASMOS_ERR_NLIB_BAD_CALLBACK,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -3865,6 +3919,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (appEntryErrorFromCode(c)) |e| return e;
     if (cborErrorFromCode(c)) |e| return e;
     if (vgErrorFromCode(c)) |e| return e;
+    if (nlibErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -3914,6 +3969,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (appEntryErrorCode(e)) |c| return c;
     if (cborErrorCode(e)) |c| return c;
     if (vgErrorCode(e)) |c| return c;
+    if (nlibErrorCode(e)) |c| return c;
     return null;
 }
 

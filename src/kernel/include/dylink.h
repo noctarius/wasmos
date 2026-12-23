@@ -311,7 +311,16 @@ typedef enum {
     DYLINK_BIND_FUNC,
     /* The runtime's host call module.name. */
     DYLINK_BIND_HOST,
+    /* A function of the importing library's own native payload
+     * (wasmos_native_lib.h): an import from DYLINK_NATIVE_MODULE. The
+     * loader finds the export and checks its signature; `member` is the
+     * importer. */
+    DYLINK_BIND_NATIVE,
 } dylink_bind_kind_t;
+
+/* The import module a library's facade takes native functions from; equal to
+ * WASMOS_NLIB_IMPORT_MODULE (wasmos_native_lib.h), which the loader asserts. */
+#define DYLINK_NATIVE_MODULE "wasmos:native"
 
 typedef struct {
     dylink_bind_kind_t kind;
@@ -331,7 +340,10 @@ typedef int (*dylink_host_known_fn)(const uint8_t* module, uint32_t module_len, 
  * Resolution"): the link-set globals by name; otherwise the first member in
  * load order that exports the symbol with a matching kind and type; otherwise,
  * for an `env` function, a host call; otherwise, when the import is weak, the
- * value 0 (for a function: a stub that traps when called).
+ * value 0 (for a function: a stub that traps when called). A function import
+ * from DYLINK_NATIVE_MODULE never resolves to a member or a host call: in a
+ * library it is DYLINK_BIND_NATIVE, weak or not, and in the main module, which
+ * has no native payload, it is unresolved.
  * `heap_base`/`heap_end` are the values bound to GOT.mem.__heap_base and
  * GOT.mem.__heap_end. A GOT.func binding leaves `value` 0: the loader assigns
  * the table slot. Returns 0, WASMOS_ERR_DL_UNRESOLVED, WASMOS_ERR_DL_SIGNATURE,

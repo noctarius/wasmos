@@ -447,6 +447,95 @@ reaches that frame after the allocator hands it out again (#694). The windows
 are published once, after the start functions, as for a single module; the
 start functions run in ring 0 through the kernel aliases.
 
+### Native-Backed Libraries
+
+A library package may carry native code next to its wasm module: one native
+payload per architecture, a compiled record of kind
+`WASMOS_APP_COMPILED_KIND_NATIVE` (`wasmos_wap_format.h`, package format 15).
+The wasm module of such a library is its *facade*: every function it exports
+calls into the payload of the same package. Consumers link and call the
+library like any other; only the facade knows the code behind it is native.
+`src/drivers/include/wasmos_native_lib.h` is the ABI between the two halves
+and the kernel.
+
+**Payload.** A self-contained ELF64 shared object (`ET_DYN`) linked at
+address 0: no undefined symbol, no dynamic relocation other than the relative
+one, a SysV hash table, no segment both writable and executable. Its dynamic
+symbol table is its export table. The facade's side of it is one data symbol,
+`wasmos_nlib_descriptor`: the fiber count and stack size the library asks for,
+and a table of the functions it bridges, each with its name and WARP signature
+string. The payload is compiled for the general-purpose registers only
+(`-mgeneral-regs-only`): the kernel does not preserve the floating-point and
+vector registers of ring-3 code across preemption. `native_lib.c` validates,
+lays out and relocates an image and looks its symbols up; it depends on no
+runtime and no address space, and `native_lib_map.c` maps an image into a
+given root at a given base. The packer validates a payload with the same code.
+
+**Trust.** A payload is native code and runs under the gate an AOT binary
+passes: only from a package whose signature the kernel trusts, and only when
+it was built against this kernel's `WASMOS_NLIB_ABI_VERSION`
+(`wasmos_app_native_select`). There is no bytecode to fall back to: a library
+that imports from `wasmos:native` without a usable payload is refused with
+`NATIVE_ABSENT` at admission, before a process exists. Native code runs at the
+privilege of the process and has its whole address space: the wasm sandbox
+does not bound it.
+
+**Binding.** A function a library imports from module `wasmos:native` binds
+to the export of that name in the library's own payload (`dylink_resolve`,
+`DYLINK_BIND_NATIVE`); the signatures must be equal (`SIGNATURE`), and an
+import the descriptor does not name is `UNRESOLVED`. The module is reserved:
+no host call and no link-set member defines a symbol in it, and the main
+module, which has no payload, cannot import from it. The import is a WARP V2
+import bound to a stub in the link set's stub pages
+(`arch_warp_r3_write_native_stub`), which replaces the context argument with
+the facade's linear-memory base and jumps to the native function. An AOT
+binary leaves the import late-bound, as it does a cross-instance call, so a
+facade runs from its AOT binary or compiled at load, at spawn and in `dlopen`.
+
+**Address space.** The image of member k's payload lies in the member's
+window, 2 GiB above its code (`WARP_R3_MEMBER_NATIVE_BASE(k)`, at most 1 GiB),
+with its segments' permissions. Its fiber stacks lie in a region of their own
+(`WARP_R3_FIBER_BASE`, 32 MiB per library), each below a page that is never
+mapped: native code that overruns a stack faults, which ends the process.
+Images and stacks are mapped before the member's first call and freed with the
+link set.
+
+**Fibers and callbacks.** Native code does not run on the stack wasm code
+runs on, and never calls wasm code. A bridged call enters the payload's
+runtime (`src/libnbridge/native`), which runs the function on a free fiber and
+returns a status: `WASMOS_NLIB_DONE` with the result in the reply record, or
+`WASMOS_NLIB_CALLBACK` with the fiber suspended and the callback's id and
+arguments in the record. The facade's loop (`wasmos_nlib_drive`) runs the
+callback as ordinary wasm code and resumes the fiber with its result through
+the `__wasmos_nlib_resume` import, until the function is done. A callback may
+call the library again; the nested call takes another fiber, and
+`WASMOS_ERR_NLIB_NO_FIBER` answers a call that finds none. A trap in a
+callback ends the process like any trap. A fiber switch preserves the
+callee-saved registers of the platform ABI, which WARP relies on across an
+import call.
+
+**Memory.** Native code addresses the link set's linear memory through the
+facade instance's window, at the base its stub passes, and pointers cross the
+bridge as linear-memory offsets. That window maps the pages the facade
+instance has itself reached ("WARP: One Instance per Module"), and a ring-3
+fault on a page it does not map ends the process. The facade therefore reads
+the last byte of the reply record and of every pointer parameter with a
+declared length before the call (`wasmos_nlib_touch`), which extends the
+window over the range; a range outside the linear memory traps there. The
+library's native heap (`wasmos_nbridge_malloc`) lives in linear memory too: it
+sub-allocates arenas the facade takes from the link set's allocator through a
+reserved callback, so a block native code returns is addressable by wasm code.
+
+**Building one.** A library's interface is a `<name>.nlib.yaml` file;
+`scripts/gen_native_lib.py` generates the facade (imports, exported wrappers,
+callback dispatch) and the payload's thunks, export table and descriptor into
+`abi/generated/nlib/<library>/`, checked in and verified by the quality gate.
+`native_payload()` and `guest(shared=True, native=...)` in
+`scripts/buildgen/wasmos_rules.py` build and pack the two halves; the packer
+takes a payload as `--native <arch>=<elf>`. The generated facade is C;
+bindings for the other languages call its exported functions.
+`examples/c/native_probe` is the reference library and consumer.
+
 ### wasm3
 
 wasm3 does not load link sets. On a wasm3 kernel `wasmos_app_check_imports`
@@ -482,6 +571,15 @@ Failures are packed codes in the `dl` domain (id 40) of `abi/errors.yaml`,
 | `BAD_HANDLE`   | `dl_sym` names a handle the link set does not have           |
 | `BAD_REQUEST`  | the `dl_load` request record is malformed                    |
 | `NEEDED_CYCLE` | `dlopen` of a library whose NEEDED list leads back to itself |
+| `NATIVE_ABSENT` | a library imports from `wasmos:native` and its package has no native payload this kernel runs |
+| `NATIVE_IMAGE` | a native payload or its descriptor is malformed              |
+
+Failures of a bridged call at run time are packed codes in the `nlib` domain
+(id 46), `WASMOS_ERR_NLIB_<name>`: `NO_FIBER` (every fiber is in use),
+`BAD_FIBER` (a resume or abandon names no suspended fiber), `BAD_POINTER` (a
+pointer argument or the reply record lies outside the linear memory) and
+`BAD_CALLBACK` (the native code asked for a callback the facade does not
+have).
 
 ### ABI
 

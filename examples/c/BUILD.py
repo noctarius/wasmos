@@ -7,6 +7,7 @@ from wasmos_rules import (
     install,
     kernel_blob,
     library_stub,
+    native_payload,
     pack,
 )
 
@@ -377,6 +378,8 @@ def build(b):
         _dylink_probe(c)
     with b.component(switch("dlopen_probe")) as c:
         _dlopen_probe(c)
+    with b.component(switch("native_probe")) as c:
+        _native_probe(c)
     with b.component(switch("dylink_c")) as c:
         # A fixed-layout main module that takes libsys.wlp and libc.wlp in
         # place of libsys.a and libc.a (docs/architecture/41-dynamic-libraries.md,
@@ -474,6 +477,47 @@ def _dlopen_probe(b):
     )
     install(b, "system/lib/libdlc.wlp", libdlc)
     _simple(b, "dlopen_probe", pie=True)
+
+
+def _native_probe(b):
+    # A native-backed library (docs/architecture/41-dynamic-libraries.md,
+    # "Native-Backed Libraries") and a position-independent main module that
+    # calls it. The library is packed twice from one facade and one payload:
+    # libnbprobe.wlp with the facade's AOT binary, which the main module
+    # needs, and libnbprobej.wlp without one, which it loads with dlopen.
+    gen = b.root / "abi/generated/nlib/nbprobe"
+    payload = native_payload(
+        b,
+        "libnbprobe",
+        [b.src("native_probe/nbprobe_native.c"), gen / "nbprobe_native.c"],
+        flags=[f"-I{gen}"],
+    )
+    facade = [gen / "nbprobe_facade.c", b.root / "src/libnbridge/facade/nlib_facade.c"]
+    for name, manifest, aot in (
+        ("libnbprobe", "native_probe/lib.metadata", None),
+        ("libnbprobej", "native_probe/libj.metadata", False),
+    ):
+        wlp = guest(
+            b,
+            name,
+            facade,
+            manifest=b.src(manifest),
+            flags=[f"-I{gen}"],
+            shared=True,
+            aot=aot,
+            native=payload,
+        )
+        install(b, f"system/lib/{name}.wlp", wlp)
+    wap = guest(
+        b,
+        "native_probe",
+        [b.src("native_probe/native_probe.c")],
+        manifest=b.src("native_probe/linker.metadata"),
+        flags=[f"-I{gen}"],
+        libs=[library_stub("libnbprobe")],
+        pie=True,
+    )
+    install(b, "examples/native_probe.wap", wap)
 
 
 def _aot_probe(b):

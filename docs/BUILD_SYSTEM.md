@@ -334,7 +334,8 @@ part only when the other is on.
   `None` and builds nothing.
 - `pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None,
   ext="wap")` — pack and sign an image, as `.wap` or `.wlp`; under WARP, a wasm module whose manifest
-  says `aot = true` is compiled by `warp_aot` and bundled with its `.warpbin`.
+  says `aot = true` is compiled by `warp_aot` (through the AOT cache, Section 8)
+  and bundled with its `.warpbin`.
 - `native(b, name, objs, entry, manifest=None, image_base=None, elf=None)` and
   `zig_object(b, out, root, includes, modules, implicit=(), root_deps=None)` — native ring-3
   modules: static ELF, packed without AOT. A Zig module's C declarations come
@@ -381,6 +382,29 @@ mbedTLS).
 
 **Host tools**: `make_wasmos_app` (the packer), `mkfs_wfs` (WFS formatter,
 built from the driver's own layout sources), `warp_aot` (WARP trees only).
+
+**AOT cache** (`scripts/warp_aot_cached.py`): every AOT edge runs `warp_aot`
+through a content-addressed cache in `<repo>/.cache/warp_aot` (gitignored,
+outside every build directory), so a deleted or new build directory copies the
+`.warpbin` and `.warpbin.abi` of each unchanged module instead of compiling it.
+The key is the SHA-256 of the module's bytes, the `warp_aot` flags
+(`--link-set-member`) and the `warp_aot` binary, which carries the target
+architecture, the code generator and the host-call table; a change to any of
+them is a miss, and nothing ever needs clearing by hand. The edge keeps its
+inputs (the image, the tool, the wrapper), so incremental builds are unchanged.
+Entries are written by temporary file and rename, so parallel jobs, build
+directories and worktrees may share one directory. Rust and TinyGo modules
+differ between build directories (above), so theirs hit only from a build
+directory at the same path.
+
+| Variable | Effect |
+|----------|--------|
+| `WASMOS_AOT_CACHE_DIR` | the cache directory; set empty, the cache is off and `warp_aot` always runs |
+| `WASMOS_AOT_CACHE_MAX_AGE_DAYS` | entries unused for this many days are deleted, at most once a day (default 30; `0` keeps everything) |
+| `WASMOS_AOT_CACHE_VERBOSE` | `1` prints `hit` or `miss` per AOT edge |
+
+The variables are read when the edge runs, from the environment `ninja` is
+started in. `rm -rf .cache/warp_aot` is always safe.
 
 **System image** (`scripts/system/BUILD.py`): `initfs.img` and
 `initfs_config.bin` from `scripts/initfs.<arch>.toml` and the bootstrap rules

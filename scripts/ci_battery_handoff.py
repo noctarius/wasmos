@@ -16,8 +16,10 @@ host. This script carries the target's command across instead.
                      root stored relative to it
     run BUILD_DIR    run that command from the repository root of this
                      checkout, with the stored paths resolved against it;
-                     refused (status 2) when a stored path or a tree file the
-                     harness reads (.config, esp-plan.json) is missing
+                     refused (status 2) when run-env.json is unreadable, or a
+                     stored path, a tree file the harness reads (.config,
+                     esp-plan.json) or an absolute firmware or emulator path
+                     is missing
 
 A variable set non-empty in the environment of `run` overrides the stored one:
 the running host names its own firmware (WASMOS_OVMF_CODE) and emulator
@@ -126,27 +128,40 @@ def save(build_dir):
 TREE_FILES = (".config", "esp-plan.json")
 
 
-def missing_paths(spec, root, build_dir):
-    """The paths a battery needs from the handed-over tree that do not exist:
-    every root-relative path in the stored environment, plus TREE_FILES."""
+def battery_env(spec, root, environ):
+    """The environment the battery runs with: `environ`, and each stored
+    variable it does not set non-empty, paths resolved against root."""
+    env = dict(environ)
+    for name, value in spec["env"].items():
+        if not env.get(name):
+            env[name] = _resolve(value, root)
+    return env
+
+
+def missing_paths(spec, root, build_dir, env):
+    """The paths a battery needs that do not exist: every root-relative path
+    in the stored environment, TREE_FILES, and every absolute path among the
+    stored variables' values in `env` (the firmware, an emulator named by
+    path), whether stored or set by the running host."""
     wanted = [_resolve(v, root) for v in spec["env"].values() if isinstance(v, dict)]
     wanted += [os.path.join(build_dir, f) for f in TREE_FILES]
-    return [p for p in wanted if not os.path.exists(p)]
+    wanted += [env[n] for n in spec["env"] if os.path.isabs(env.get(n, ""))]
+    return sorted({p for p in wanted if not os.path.exists(p)})
 
 
 def run(build_dir):
-    with open(os.path.join(build_dir, ENV_FILE), "r", encoding="utf-8") as f:
-        spec = json.load(f)
-    missing = missing_paths(spec, REPO_ROOT, build_dir)
-    if missing:
-        print(
-            "ci_battery_handoff: the tree lacks " + ", ".join(missing), file=sys.stderr
-        )
+    path = os.path.join(build_dir, ENV_FILE)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            spec = json.load(f)
+    except (OSError, ValueError) as exc:
+        print(f"ci_battery_handoff: no usable {path}: {exc}", file=sys.stderr)
         return 2
-    env = dict(os.environ)
-    for name, value in spec["env"].items():
-        if not env.get(name):
-            env[name] = _resolve(value, REPO_ROOT)
+    env = battery_env(spec, REPO_ROOT, os.environ)
+    missing = missing_paths(spec, REPO_ROOT, build_dir, env)
+    if missing:
+        print("ci_battery_handoff: missing " + ", ".join(missing), file=sys.stderr)
+        return 2
     env["WASMOS_TEST_PREBUILT"] = "1"
     # The stored interpreter is the build host's; this host's runs the battery.
     argv = [sys.executable] + [_resolve(w, REPO_ROOT) for w in spec["argv"][1:]]

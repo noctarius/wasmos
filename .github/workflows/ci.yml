@@ -479,7 +479,14 @@ jobs:
       # the environment it sets, for scripts/ci_battery_handoff.py to replay.
       - name: Build (${{ matrix.runtime }})
         run: |
-          mapfile -t inputs < <(python3 scripts/ci_battery_handoff.py inputs out/build)
+          # Through a file, so that a failing or empty query fails the step
+          # instead of handing ninja no targets, which builds its default.
+          python3 scripts/ci_battery_handoff.py inputs out/build > "$RUNNER_TEMP/inputs.txt"
+          mapfile -t inputs < "$RUNNER_TEMP/inputs.txt"
+          if [ ${#inputs[@]} -eq 0 ]; then
+            echo "::error::run-qemu-cli-test lists no inputs"
+            exit 1
+          fi
           ninja -C out/build "${inputs[@]}"
           python3 scripts/ci_battery_handoff.py save out/build
 
@@ -528,13 +535,24 @@ jobs:
   integration-tests:
     name: ${{ matrix.battery }} (QEMU, ${{ matrix.runtime }})
     needs: [batteries, prebuilt-tree]
-    # The repository is public: a pull request from a fork must never run on
-    # a self-hosted runner, where its code would execute on the owner's
-    # machine. A self_hosted cell goes there only for pushes, manual
-    # dispatches (write access) and pull requests whose head branch lives in
-    # this repository; a fork's pull request -- or one whose head repository
-    # is gone, which compares unequal -- runs it on a hosted runner under TCG
-    # like every other cell.
+    # Each runtime's cells depend on that runtime's tree only: a failed or
+    # skipped prebuilt-tree leg must not skip the cells of the healthy
+    # runtimes. A cell whose tree is missing fails at its download step, so
+    # it is red, never skipped into a green run.
+    if: ${{ !cancelled() && needs.batteries.result == 'success' }}
+    # The expression below keeps THIS repository's workflow from routing a
+    # fork's pull request to a self-hosted runner: a self_hosted cell goes
+    # there only for pushes, manual dispatches (write access) and pull
+    # requests whose head branch lives in this repository; a fork's pull
+    # request -- or one whose head repository is gone, which compares
+    # unequal -- runs it on a hosted runner under TCG like every other cell.
+    # It is NOT a security boundary: a fork's pull request runs the workflow
+    # file of its own merge ref and can rewrite this expression or the
+    # self_hosted list. The boundary is the repository setting that requires
+    # approval before any outside contributor's workflow runs (not only a
+    # first-time contributor's) plus a runner group restricted to this
+    # repository; both must be in place before tests/batteries.json lists a
+    # self_hosted cell.
     runs-on: >-
       ${{ (matrix.self_hosted &&
            (github.event_name != 'pull_request' ||
@@ -654,10 +672,17 @@ jobs:
           chmod u+w "$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
 
       - name: Download the tree
+        id: download
         uses: actions/download-artifact@v4
         with:
           name: tree-${{ matrix.runtime }}
           path: ${{ runner.temp }}
+
+      - name: Explain a missing tree
+        if: failure() && steps.download.outcome == 'failure'
+        run: |
+          echo "::error::no tree-${{ matrix.runtime }} artifact: its prebuilt-tree leg failed or was skipped, or (on a re-run) the artifact expired after its 3 days of retention; re-run the whole workflow"
+          exit 1
 
       - name: Unpack the tree
         run: |

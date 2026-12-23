@@ -76,8 +76,9 @@ class MissingPaths(unittest.TestCase):
                 },
                 "argv": ["python3"],
             }
+            env = handoff.battery_env(spec, root, {})
             self.assertEqual(
-                sorted(handoff.missing_paths(spec, root, build)),
+                handoff.missing_paths(spec, root, build, env),
                 sorted(
                     [
                         os.path.join(build, "kernel.elf"),
@@ -85,6 +86,36 @@ class MissingPaths(unittest.TestCase):
                     ]
                 ),
             )
+
+    def test_absent_firmware_is_reported_whoever_names_it(self):
+        """The stored firmware path is the build host's; the running host's
+        replaces it, and a path that exists on neither is reported."""
+        with tempfile.TemporaryDirectory() as build:
+            for name in handoff.TREE_FILES:
+                open(os.path.join(build, name), "w").close()
+            fw = os.path.join(build, "fw.fd")
+            spec = {
+                "env": {
+                    "WASMOS_OVMF_CODE": "/nonexistent/build-host/fw.fd",
+                    "WASMOS_QEMU": "qemu-system-aarch64",
+                },
+                "argv": ["python3"],
+            }
+            stored = handoff.battery_env(spec, build, {})
+            self.assertEqual(
+                handoff.missing_paths(spec, build, build, stored),
+                ["/nonexistent/build-host/fw.fd"],
+            )
+            open(fw, "w").close()
+            hosted = handoff.battery_env(spec, build, {"WASMOS_OVMF_CODE": fw})
+            self.assertEqual(handoff.missing_paths(spec, build, build, hosted), [])
+
+    def test_run_without_run_env_exits_2(self):
+        with tempfile.TemporaryDirectory() as build:
+            rc = subprocess.call(
+                [sys.executable, SCRIPT, "run", build], stderr=subprocess.DEVNULL
+            )
+            self.assertEqual(rc, 2)
 
     def test_run_refuses_an_incomplete_tree(self):
         with tempfile.TemporaryDirectory() as build:
@@ -112,6 +143,12 @@ class TargetInputs(unittest.TestCase):
             handoff.target_inputs(query),
             ["kernel.elf", "esp.stamp", "wfs.img", "order.stamp"],
         )
+
+
+# Existing files standing in for the build host's and the running host's
+# firmware: `run` refuses an absolute firmware path that does not exist.
+BUILD_FW = os.path.join(ROOT, "AGENTS.md")
+HOST_FW = os.path.join(ROOT, "README.md")
 
 
 class Run(unittest.TestCase):
@@ -154,19 +191,19 @@ class Run(unittest.TestCase):
 
     def test_running_host_overrides_stored_value(self):
         _, seen = self.run_spec(
-            {"WASMOS_OVMF_CODE": "/build/fw.fd", "WASMOS_ARCH": "aarch64"},
-            extra_env={"WASMOS_OVMF_CODE": "/host/fw.fd"},
+            {"WASMOS_OVMF_CODE": BUILD_FW, "WASMOS_ARCH": "aarch64"},
+            extra_env={"WASMOS_OVMF_CODE": HOST_FW},
         )
-        self.assertEqual(seen["WASMOS_OVMF_CODE"], "/host/fw.fd")
+        self.assertEqual(seen["WASMOS_OVMF_CODE"], HOST_FW)
         self.assertEqual(seen["WASMOS_ARCH"], "aarch64")
 
     def test_empty_host_value_keeps_stored_value(self):
         """A workflow sets WASMOS_OVMF_CODE on a self-hosted runner and leaves
         it empty on a hosted one, whose tree names its own firmware."""
         _, seen = self.run_spec(
-            {"WASMOS_OVMF_CODE": "/build/fw.fd"}, extra_env={"WASMOS_OVMF_CODE": ""}
+            {"WASMOS_OVMF_CODE": BUILD_FW}, extra_env={"WASMOS_OVMF_CODE": ""}
         )
-        self.assertEqual(seen["WASMOS_OVMF_CODE"], "/build/fw.fd")
+        self.assertEqual(seen["WASMOS_OVMF_CODE"], BUILD_FW)
 
     def test_exit_status_is_the_batterys(self):
         rc, _ = self.run_spec({}, exit_code=3)

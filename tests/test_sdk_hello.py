@@ -126,6 +126,7 @@ class SdkHelloTest(unittest.TestCase):
             ],
         )
 
+    @requires_package("apps/sdkzig.wap")
     @requires_build_output(
         SDK_ZIG_WAP,
         reason="SDK Zig smoke app not staged (needs zig and the wasmos-sdk target)",
@@ -140,6 +141,7 @@ class SdkHelloTest(unittest.TestCase):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("sdkzig", [b"Hello WASMOS from Zig via the SDK!"])
 
+    @requires_package("apps/sdkas.wap")
     @requires_build_output(
         SDK_AS_WAP,
         reason="SDK AssemblyScript smoke app not staged (needs asc and the wasmos-sdk target)",
@@ -153,6 +155,7 @@ class SdkHelloTest(unittest.TestCase):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("sdkas", [b"Hello WASMOS from AssemblyScript via the SDK!"])
 
+    @requires_package("apps/sdkrust.wap")
     @requires_build_output(
         SDK_RUST_WAP,
         reason="SDK Rust smoke app not staged (needs rustc and the wasmos-sdk target)",
@@ -167,6 +170,7 @@ class SdkHelloTest(unittest.TestCase):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("sdkrust", [b"Hello WASMOS from Rust via the SDK!"])
 
+    @requires_package("apps/sdkgo.wap")
     @requires_build_output(
         SDK_GO_WAP,
         reason="SDK Go smoke app not staged (needs tinygo, wasm-opt and the wasmos-sdk target)",

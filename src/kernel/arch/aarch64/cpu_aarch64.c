@@ -38,10 +38,10 @@ uint32_t g_cpu_count = 1;
  * answers HVC. */
 uint32_t aarch64_boot_el;
 
-/* Point TPIDR_EL1 at the boot CPU's slot, so cpu_local() resolves on an SMP
- * build, and set up the interrupt layer's bookkeeping (irq_init); the GIC
- * itself comes up in irq_late_init, once the ACPI MADT can be read. entry.S
- * installed the exception vectors before kmain. */
+/* Fill in the boot CPU's slot and set up the interrupt layer's bookkeeping
+ * (irq_init); the GIC itself comes up in irq_late_init, once the ACPI MADT can
+ * be read. entry.S installed the exception vectors and pointed TPIDR_EL1 at
+ * this slot before kmain. */
 void cpu_init(void) {
     cpu_local_t* bsp = &g_cpus[0];
     uint64_t mpidr;
@@ -50,7 +50,6 @@ void cpu_init(void) {
     bsp->cpu_id = 0;
     bsp->started = 1;
     bsp->arch.mpidr = mpidr & 0xFF00FFFFFFULL;
-    __asm__ volatile("msr tpidr_el1, %0" ::"r"(bsp) : "memory");
     irq_init();
 }
 

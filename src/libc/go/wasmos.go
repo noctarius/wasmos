@@ -28,15 +28,6 @@ const (
 const fsBusyRetryLimit = 256
 
 const (
-	ipcFieldType        int32 = 0
-	ipcFieldRequestID   int32 = 1
-	ipcFieldArg0        int32 = 2
-	ipcFieldArg1        int32 = 3
-	ipcFieldSource      int32 = 4
-	ipcFieldDestination int32 = 5
-	ipcFieldArg2        int32 = 6
-	ipcFieldArg3        int32 = 7
-
 	// WASMOS_IPC_HANGUP (abi/opcodes.yaml) and WASMOS_NOENT (abi/errors.yaml).
 	wasmosIPCHangup int32 = 0xFF03
 	wasmosNoEnt     int32 = -4
@@ -121,11 +112,18 @@ func ipcCreateEndpoint() int32
 //go:wasmimport wasmos ipc_send
 func ipcSend(destinationEndpoint int32, sourceEndpoint int32, msgType int32, requestID int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) int32
 
-//go:wasmimport wasmos ipc_select_one
-func ipcRecv(endpoint int32) int32
+// The host writes the messages and keeps no reference to out, so it does not
+// escape: a caller's receive buffer stays on its stack, off a heap that never
+// frees (heap.go). TinyGo refuses a struct pointer in a wasmimport signature;
+// unsafe.Pointer is the linear-memory offset.
+//
+//go:wasmimport wasmos ipc_recv_messages
+//go:noescape
+func ipcRecvMessages(endpoint int32, out unsafe.Pointer, len int32) int32
 
-//go:wasmimport wasmos ipc_last_field
-func ipcLastField(field int32) int32
+//go:wasmimport wasmos ipc_try_recv_messages
+//go:noescape
+func ipcTryRecvMessages(endpoint int32, out unsafe.Pointer, len int32) int32
 
 //go:wasmimport wasmos ipc_peer_await
 func ipcPeerAwait(waiter int32, awaited int32) int32
@@ -257,19 +255,27 @@ type stdAPI struct{}
 
 var std = stdAPI{}
 
-// IPCReply is a received message, copied out of the caller's last-received
-// slot. The four argument words are protocol-defined; Source is the endpoint to
-// address a reply to, Destination the endpoint it arrived on.
+// IPCReply is one received message, laid out as wasmos_ipc_message_t (32
+// bytes, abi/hostcalls.yaml ipc_recv_messages) so the receive host calls write
+// it in place. The four argument words are protocol-defined; Source is the
+// endpoint to address a reply to, Destination the endpoint it arrived on.
 type IPCReply struct {
 	Type        int32
 	RequestID   int32
-	Source      int32
-	Destination int32
 	Arg0        int32
 	Arg1        int32
 	Arg2        int32
 	Arg3        int32
+	Source      int32
+	Destination int32
 }
+
+// ipcReplySize is sizeof(wasmos_ipc_message_t); the two array types fail to
+// compile if IPCReply is any other size.
+const ipcReplySize = 32
+
+var _ [ipcReplySize - unsafe.Sizeof(IPCReply{})]byte
+var _ [unsafe.Sizeof(IPCReply{}) - ipcReplySize]byte
 
 type ipcAPI struct{}
 
@@ -363,17 +369,13 @@ func nextIPCRequestID() int32 {
 	return id
 }
 
-func readIPCReply() IPCReply {
-	return IPCReply{
-		Type:        ipcLastField(ipcFieldType),
-		RequestID:   ipcLastField(ipcFieldRequestID),
-		Source:      ipcLastField(ipcFieldSource),
-		Destination: ipcLastField(ipcFieldDestination),
-		Arg0:        ipcLastField(ipcFieldArg0),
-		Arg1:        ipcLastField(ipcFieldArg1),
-		Arg2:        ipcLastField(ipcFieldArg2),
-		Arg3:        ipcLastField(ipcFieldArg3),
+// ipcBatchBytes is the byte length of out for a batch receive, or 0 when out
+// is empty or too long for the int32 length the host call takes.
+func ipcBatchBytes(out []IPCReply) int32 {
+	if len(out) == 0 || len(out) > 0x7FFFFFFF/ipcReplySize {
+		return 0
 	}
+	return int32(len(out) * ipcReplySize)
 }
 
 // Call sends a request to server and blocks until its reply arrives on the
@@ -400,14 +402,15 @@ func (ipcAPI) Call(server int32, msgType int32, arg0 int32, arg1 int32, arg2 int
 		return IPCReply{}, ErrHostCallFailed
 	}
 	for {
-		if ipcRecv(replyEp) < 0 {
-			return IPCReply{}, ErrHostCallFailed
+		msg, err := ipc.Recv(replyEp)
+		if err != ErrOK {
+			return IPCReply{}, err
 		}
-		if ipcLastField(ipcFieldType) == wasmosIPCHangup && ipcLastField(ipcFieldArg0) == server {
+		if msg.Type == wasmosIPCHangup && msg.Arg0 == server {
 			return IPCReply{}, ErrPeerGone
 		}
-		if ipcLastField(ipcFieldRequestID) == requestID && ipcLastField(ipcFieldSource) == server {
-			return readIPCReply(), ErrOK
+		if msg.RequestID == requestID && msg.Source == server {
+			return msg, ErrOK
 		}
 	}
 }
@@ -415,13 +418,64 @@ func (ipcAPI) Call(server int32, msgType int32, arg0 int32, arg1 int32, arg2 int
 // Recv blocks until a message arrives on endpoint (for servers).
 // It parks the process indefinitely: no timeout, no interruption. Every message
 // queued on endpoint is returned, replies and requests alike, so a server that
-// also issues requests must demultiplex on RequestID itself. ErrHostCallFailed
-// on an invalid endpoint or a receive error.
+// also issues requests must demultiplex on RequestID itself. The message
+// arrives whole, in one host call; a refused receive returns the code
+// ipc_recv_messages reports, as RecvBatch does.
 func (ipcAPI) Recv(endpoint int32) (IPCReply, Error) {
-	if ipcRecv(endpoint) < 0 {
-		return IPCReply{}, ErrHostCallFailed
+	var msg [1]IPCReply
+	if _, err := ipc.RecvBatch(endpoint, msg[:]); err != ErrOK {
+		return IPCReply{}, err
 	}
-	return readIPCReply(), ErrOK
+	return msg[0], ErrOK
+}
+
+// TryRecv takes the next message queued on endpoint without blocking. ok is
+// false when the queue is empty; a refused receive returns its code, as
+// TryRecvBatch does.
+func (ipcAPI) TryRecv(endpoint int32) (msg IPCReply, ok bool, err Error) {
+	var one [1]IPCReply
+	n, err := ipc.TryRecvBatch(endpoint, one[:])
+	if err != ErrOK || n == 0 {
+		return IPCReply{}, false, err
+	}
+	return one[0], true, ErrOK
+}
+
+// RecvBatch blocks until a message is queued on endpoint, then takes up to
+// len(out) queued messages into out in queue order, without waiting for more
+// than the first, in one host call. It returns how many it wrote, at least 1.
+// ErrInvalidArgument for an empty out, refused before the host call. A refused
+// receive returns the packed code ipc_recv_messages reports, unchanged
+// (abi/hostcalls.yaml): WASMOS_NOENT for an endpoint that does not exist,
+// WASMOS_DENIED for one the caller does not own, and so on. ErrBadResponse if
+// the host reports zero messages, which its contract rules out.
+func (ipcAPI) RecvBatch(endpoint int32, out []IPCReply) (int, Error) {
+	size := ipcBatchBytes(out)
+	if size == 0 {
+		return 0, ErrInvalidArgument
+	}
+	n := ipcRecvMessages(endpoint, unsafe.Pointer(&out[0]), size)
+	if n < 0 {
+		return 0, Error(n)
+	}
+	if n == 0 {
+		return 0, ErrBadResponse
+	}
+	return int(n), ErrOK
+}
+
+// TryRecvBatch is RecvBatch without blocking: it returns 0 when nothing is
+// queued on endpoint, and the same error codes otherwise.
+func (ipcAPI) TryRecvBatch(endpoint int32, out []IPCReply) (int, Error) {
+	size := ipcBatchBytes(out)
+	if size == 0 {
+		return 0, ErrInvalidArgument
+	}
+	n := ipcTryRecvMessages(endpoint, unsafe.Pointer(&out[0]), size)
+	if n < 0 {
+		return 0, Error(n)
+	}
+	return int(n), ErrOK
 }
 
 // Reply sends a reply from a server back to the caller's private reply endpoint.
@@ -654,39 +708,53 @@ func nextFSRequestID() int32 {
 	return requestID
 }
 
+// fsRequest is fsExchange returning the answer's arg0 and arg1, which is all
+// most requests carry back.
 func fsRequest(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (int32, int32, Error) {
+	reply, err := fsExchange(msgType, arg0, arg1, arg2, arg3)
+	if err != ErrOK {
+		return -1, 0, err
+	}
+	return reply.Arg0, reply.Arg1, ErrOK
+}
+
+// fsExchange sends one request to fs-manager and returns its FS_IPC_RESP
+// whole. An FS_IPC_ERROR returns the packed code it carries; BUSY is retried
+// up to fsBusyRetryLimit times; any other reply is ErrBadResponse.
+func fsExchange(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (IPCReply, Error) {
 	endpoint := fsEndpoint()
 	if endpoint < 0 {
-		return -1, 0, ErrNotAvailable
+		return IPCReply{}, ErrNotAvailable
 	}
 
 	replyEndpoint, err := ensureFSReplyEndpoint()
 	if err != ErrOK {
-		return -1, 0, err
+		return IPCReply{}, err
 	}
 
 	for busyTries := 1; ; busyTries++ {
 		requestID := nextFSRequestID()
 		if ipcSend(endpoint, replyEndpoint, msgType, requestID, arg0, arg1, arg2, arg3) != 0 {
-			return -1, 0, ErrHostCallFailed
+			return IPCReply{}, ErrHostCallFailed
 		}
 		// A reply carrying another request's id is a leftover from a call that
 		// already returned; it is dropped and the wait goes on.
+		var reply IPCReply
 		for {
-			if ipcRecv(replyEndpoint) < 0 {
-				return -1, 0, ErrHostCallFailed
+			reply, err = ipc.Recv(replyEndpoint)
+			if err != ErrOK {
+				return IPCReply{}, err
 			}
-			if ipcLastField(ipcFieldRequestID) == requestID {
+			if reply.RequestID == requestID {
 				break
 			}
 		}
-		replyType := ipcLastField(ipcFieldType)
-		code := ipcLastField(ipcFieldArg0)
-		if replyType == fsIPCResp {
-			return code, ipcLastField(ipcFieldArg1), ErrOK
+		code := reply.Arg0
+		if reply.Type == fsIPCResp {
+			return reply, ErrOK
 		}
-		if replyType != fsIPCError || code >= 0 {
-			return -1, 0, ErrBadResponse
+		if reply.Type != fsIPCError || code >= 0 {
+			return IPCReply{}, ErrBadResponse
 		}
 		// BUSY says nothing about the request: fs-manager had no record free.
 		// The backend is given a turn to retire one, and the request goes again.
@@ -694,7 +762,7 @@ func fsRequest(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (i
 			_ = threadYield()
 			continue
 		}
-		return -1, 0, Error(code)
+		return IPCReply{}, Error(code)
 	}
 }
 
@@ -1112,11 +1180,12 @@ func (fsAPI) ReadDir(buffer []byte) (int, Error) {
 	done := 0
 	cursor := int32(0)
 	for {
-		if _, _, err := fsRequest(fsIPCReaddirReq, cursor, chunk, lent.bid, lent.b1); err != ErrOK {
+		reply, err := fsExchange(fsIPCReaddirReq, cursor, chunk, lent.bid, lent.b1)
+		if err != ErrOK {
 			return 0, err
 		}
-		size := ipcLastField(ipcFieldArg1)
-		next := ipcLastField(ipcFieldArg3)
+		size := reply.Arg1
+		next := reply.Arg3
 		if size < 0 || size > chunk || next < 0 {
 			return 0, ErrBadResponse
 		}

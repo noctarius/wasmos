@@ -19,10 +19,18 @@ const [wasmPath, label] = process.argv.slice(2);
  * SERVER is answered on the sender's endpoint with arg0 + 1; arg1 selects what
  * is queued AHEAD of that answer: nothing (0), a stale reply carrying another
  * request id (1), or an impostor carrying this request id from another endpoint
- * (2). Both decoys carry arg0 = -1. ipc_select_one pops into the
- * "last received" slot and fails on an empty queue rather than blocking, so a
- * Call that keeps waiting fails its case instead of hanging the suite.
- * ipc_pending (module wasmos_test) reports what is still queued.
+ * (2). Both decoys carry arg0 = -1.
+ *
+ * ipc_recv_messages and ipc_try_recv_messages write each message as the eight
+ * int32 words of wasmos_ipc_message_t in C order (type, request_id, arg0..arg3,
+ * source, destination) straight into linear memory, independently of how the
+ * Go binding declares IPCReply, so a binding whose field order disagrees reads
+ * the wrong words. ipc_recv_messages fails with WASMOS_NOENT on an empty queue
+ * rather than blocking, so a Call that keeps waiting fails its case instead of
+ * hanging the suite. ipc_pending (module wasmos_test) reports what is still
+ * queued, ipc_receives how many receive host calls were made since it was last
+ * read, and ipc_enqueue(endpoint, base) queues a message whose eight words are
+ * base, base + 1, ..., base + 7.
  *
  * ipc_peer_await records the endpoint the reply endpoint awaits and refuses
  * DEAD, an endpoint with no owner, with WASMOS_NOENT; arg1 = 3 has the server
@@ -35,21 +43,43 @@ const DEAD = 7;
 const CALL_REPLY_ENDPOINT = 90;
 const WASMOS_NOENT = -4;
 const WASMOS_IPC_HANGUP = 0xff03;
+const MESSAGE_BYTES = 32;
+const W_TYPE = 0;
+const W_REQUEST_ID = 1;
+const W_ARG0 = 2;
+const W_SOURCE = 6;
+const W_DESTINATION = 7;
 function fakeMailbox() {
   const queues = new Map();
-  let last = new Int32Array(8);
+  let memory = null;
+  let receives = 0;
   let awaited = -1;
   let sends = 0;
   let sendsUnawaited = 0;
   const push = (endpoint, type, requestId, source, arg0) => {
     const m = new Int32Array(8);
-    m[0] = type;
-    m[1] = requestId;
-    m[2] = arg0;
-    m[4] = source;
-    m[5] = endpoint;
+    m[W_TYPE] = type;
+    m[W_REQUEST_ID] = requestId;
+    m[W_ARG0] = arg0;
+    m[W_SOURCE] = source;
+    m[W_DESTINATION] = endpoint;
+    enqueue(endpoint, m);
+  };
+  const enqueue = (endpoint, m) => {
     if (!queues.has(endpoint)) queues.set(endpoint, []);
     queues.get(endpoint).push(m);
+  };
+  /* Move up to len / 32 queued messages to `out`; the count taken. */
+  const take = (endpoint, out, len) => {
+    receives++;
+    const q = queues.get(endpoint) || [];
+    const words = new Int32Array(memory.buffer);
+    let n = 0;
+    while (n < Math.floor(len / MESSAGE_BYTES) && q.length > 0) {
+      words.set(q.shift(), (out + n * MESSAGE_BYTES) >> 2);
+      n++;
+    }
+    return n;
   };
   const fs = fakeFs(push);
   return {
@@ -86,14 +116,25 @@ function fakeMailbox() {
       push(src, type, requestId, SERVER, arg0 + 1);
       return 0;
     },
-    ipc_select_one: (endpoint) => {
-      const q = queues.get(endpoint);
-      if (!q || q.length === 0) return -1;
-      last = q.shift();
-      return 0;
+    setMemory: (m) => {
+      memory = m;
     },
-    ipc_last_field: (field) => last[field],
+    ipc_recv_messages: (endpoint, out, len) => {
+      const n = take(endpoint, out, len);
+      return n === 0 ? WASMOS_NOENT : n;
+    },
+    ipc_try_recv_messages: take,
     ipc_pending: (endpoint) => (queues.get(endpoint) || []).length,
+    ipc_receives: () => {
+      const n = receives;
+      receives = 0;
+      return n;
+    },
+    ipc_enqueue: (endpoint, base) => {
+      const m = new Int32Array(8);
+      for (let i = 0; i < 8; i++) m[i] = base + i;
+      enqueue(endpoint, m);
+    },
   };
 }
 /* A fake fs-manager on FS_ENDPOINT for the FS request path
@@ -171,19 +212,23 @@ const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {
     ipc_select_destroy: () => 0,
     ipc_create_endpoint: mailbox.ipc_create_endpoint,
     ipc_send: mailbox.ipc_send,
-    ipc_select_one: mailbox.ipc_select_one,
-    ipc_last_field: mailbox.ipc_last_field,
+    ipc_recv_messages: mailbox.ipc_recv_messages,
+    ipc_try_recv_messages: mailbox.ipc_try_recv_messages,
     ipc_peer_await: mailbox.ipc_peer_await,
     fs_endpoint: () => FS_ENDPOINT,
     thread_yield: mailbox.fs.yield,
   },
   wasmos_test: {
     ipc_pending: mailbox.ipc_pending,
+    ipc_receives: mailbox.ipc_receives,
+    ipc_enqueue: mailbox.ipc_enqueue,
     ipc_call_stats: mailbox.ipc_call_stats,
     fs_sends: mailbox.fs.sends,
     fs_yields: mailbox.fs.yields,
   },
 });
+
+mailbox.setMemory(instance.exports.memory);
 
 /* TinyGo initialises package globals in _initialize; calling an export before
  * it runs leaves them zero, which traps on the first map/slice access. */

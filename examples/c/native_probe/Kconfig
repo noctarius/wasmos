@@ -1,0 +1,3 @@
+config WASMOS_PROBE_NATIVE_PROBE
+    bool "native_probe (a main module that calls a native-backed library)"
+    default y

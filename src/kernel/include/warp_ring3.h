@@ -11,11 +11,15 @@
  *   WARP_R3_MEMHELPER_TRAMPOLINE = RET page + 0x10, R-X, 1 stub
  *   WARP_R3_ENTRY_TRAMPOLINE = RET page + 0x20, R-X, 1 stub
  *   WARP_R3_STACK_BASE     = 0x00A080002000  user stack,    RW-, 256 KiB
+ *   WARP_R3_FIBER_BASE     = 0x00A100000000  fiber stacks of native-backed
+ *                            libraries, RW-, 32 x 32 MiB
  *   WARP_R3_STUBS_BASE     = 0x00B000000000  cross-instance call stubs, R-X
  *   WARP_R3_TABLE_BASE     = 0x00B800000000  link-set funcref table, R--
  *   WARP_R3_MEMBER_BASE    = 0x00C000000000  link-set library k (1..32): JIT
- *                            at MEMBER_BASE + (k-1) * MEMBER_STRIDE, linear
- *                            memory at that + MEMBER_LINMEM_OFFSET
+ *                            at MEMBER_BASE + (k-1) * MEMBER_STRIDE, the
+ *                            native payload of a native-backed library at
+ *                            that + MEMBER_NATIVE_OFFSET, linear memory at
+ *                            that + MEMBER_LINMEM_OFFSET
  *
  * The main module of a dylink.0 link set (docs/architecture/41-dynamic-
  * libraries.md, "WARP: One Instance per Module") uses the JIT and linear-memory
@@ -51,7 +55,19 @@
 #define WARP_R3_STACK_PAGES (WARP_R3_STACK_SIZE / 4096ULL)
 #define WARP_R3_STACK_TOP (WARP_R3_STACK_BASE + WARP_R3_STACK_SIZE)
 
-/* Cross-instance call stubs of a link set (arch_warp_r3_write_call_stub), one
+/* Fiber stacks of the native-backed libraries of a link set
+ * (docs/architecture/41-dynamic-libraries.md; wasmos_native_lib.h): library k
+ * (1..WARP_R3_MEMBER_MAX) owns WARP_R3_FIBER_STRIDE bytes from
+ * WARP_R3_FIBER_MEMBER_BASE(k), which holds WASMOS_NLIB_MAX_FIBERS stacks of
+ * WASMOS_NLIB_MAX_FIBER_STACK bytes, each below one page that is never mapped.
+ * The region lies between the ring-3 stack and the call stubs. */
+#define WARP_R3_FIBER_BASE (USER_VA_MIN + 0x2100000000ULL)
+#define WARP_R3_FIBER_STRIDE 0x2000000ULL
+#define WARP_R3_FIBER_MEMBER_BASE(k)                                                               \
+    (WARP_R3_FIBER_BASE + ((uint64_t)(k) - 1u) * WARP_R3_FIBER_STRIDE)
+
+/* Cross-instance call stubs of a link set (arch_warp_r3_write_call_stub) and
+ * the stubs of its native imports (arch_warp_r3_write_native_stub), one
  * WARP_R3_CALL_STUB_BYTES apart, in pages mapped R-X. */
 #define WARP_R3_STUBS_BASE (USER_VA_MIN + 0x3000000000ULL)
 #define WARP_R3_STUBS_LIMIT (USER_VA_MIN + 0x3800000000ULL)
@@ -65,9 +81,11 @@
 #define WARP_R3_TABLE_LIMIT (USER_VA_MIN + 0x4000000000ULL)
 
 /* Member windows of link-set library instances: 8 GiB each, the JIT code at the
- * window's base (up to 4 GiB) and the linear-memory window, basedata below it,
- * from MEMBER_LINMEM_OFFSET (up to 4 GiB, which a 2 GiB linear-memory slot and
- * its basedata fit). They fill the rest of the user slot. */
+ * window's base (up to MEMBER_NATIVE_OFFSET, 2 GiB), the image of a
+ * native-backed library's native payload from MEMBER_NATIVE_OFFSET (up to
+ * WASMOS_NLIB_MAX_IMAGE, 1 GiB) and the linear-memory window, basedata below
+ * it, from MEMBER_LINMEM_OFFSET (up to 4 GiB, which a 2 GiB linear-memory slot
+ * and its basedata fit). They fill the rest of the user slot. */
 #define WARP_R3_MEMBER_BASE (USER_VA_MIN + 0x4000000000ULL)
 #define WARP_R3_MEMBER_STRIDE 0x200000000ULL
 #define WARP_R3_MEMBER_LINMEM_OFFSET 0x100000000ULL
@@ -75,6 +93,8 @@
 #define WARP_R3_MEMBER_JIT_BASE(k)                                                                 \
     (WARP_R3_MEMBER_BASE + ((uint64_t)(k) - 1u) * WARP_R3_MEMBER_STRIDE)
 #define WARP_R3_MEMBER_LINMEM_BASE(k) (WARP_R3_MEMBER_JIT_BASE(k) + WARP_R3_MEMBER_LINMEM_OFFSET)
+#define WARP_R3_MEMBER_NATIVE_OFFSET 0x80000000ULL
+#define WARP_R3_MEMBER_NATIVE_BASE(k) (WARP_R3_MEMBER_JIT_BASE(k) + WARP_R3_MEMBER_NATIVE_OFFSET)
 
 /* The call frame at the bottom of the ring-3 stack, as byte offsets from
  * WARP_R3_STACK_BASE (warp_r3_call_export fills it through the kernel alias).

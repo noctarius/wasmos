@@ -1512,6 +1512,20 @@ linked feature documents for rationale and rollout plans.
   failure codes, ten load-and-exit cycles and AOT. Not tested: a failure after
   the library's instance exists, which a C-built library cannot reach (it
   needs a trapping start section or a full table).
+- A library's functions may be native code (doc 41, "Native-Backed
+  Libraries"): a `.wlp` of package format 15 carries a native payload per
+  architecture next to its wasm facade, the kernel maps the payload and its
+  fiber stacks into the process and binds the facade's `wasmos:native`
+  imports to it, and native code reaches wasm code only by suspending its
+  fiber in a callback. `scripts/gen_native_lib.py` generates both halves of
+  the bridge from a `*.nlib.yaml` (C facade). `tests/test_native_backed_probe.py`
+  (examples/c/native_probe) covers calls, callbacks, re-entry, fiber
+  exhaustion, the native stack and heap, AOT and load-time compilation,
+  `dlopen`, and a trap and a stack overflow ending only the process, on
+  x86_64 and aarch64. Not built: `libtls.wlp`, facades in the other languages,
+  payloads for an architecture other than the tree's, and preserving
+  floating-point state across preemption, without which a payload is compiled
+  for the general-purpose registers only.
 - A guest receives a whole IPC message in one host call (#671):
   `ipc_recv_messages` / `ipc_try_recv_messages` write up to `len / 32`
   messages into a `wasmos_ipc_message_t` array, and `ipc_last_message` copies
@@ -1520,15 +1534,18 @@ linked feature documents for rationale and rollout plans.
   every case through both. The C receive paths use them: libc
   (`wasmos_ipc_call_retry`, `wasmos_ipc_message_read_last`, the net and proc
   helpers), libsys (`recv_matching`, `await_reply`, the event loop) and the C
-  services and drivers (cli, fs-manager, fs-fat, fs-wfs, fs-init, ata). The
-  libsys receive helpers pass on the receive's own code;
-  `WASMOS_ERR_LIBSYS_RECEIVE_FAILED` is retired. Measured on one aarch64 WARP
-  boot under TCG: 827k system calls before, 452k after, `ipc_last_field` 380k →
-  2.3k. Polling dominates what is left (`ipc_try_recv_messages` 116k, mostly
-  empty). The Zig (#737), Rust (#748), Go (#757) and AssemblyScript (#758)
-  libraries receive whole messages too, and the AssemblyScript event loop parks
-  through `ipc_select_wait_recv` as the C loop does; the sync exchanges and bare
-  `-1`s left in the touched files are #673.
+  services and drivers (every C guest; none calls `ipc_select_one`,
+  `ipc_drain` or `ipc_last_field`, #767). The libsys receive helpers pass on
+  the receive's own code; `WASMOS_ERR_LIBSYS_RECEIVE_FAILED` is retired. The
+  Zig (#737), Rust (#748), Go (#757) and AssemblyScript (#758) libraries
+  receive whole messages too, and the C and AssemblyScript event loops park
+  through `ipc_select_wait_recv` (#728). One aarch64 WARP boot to `boot
+  complete` under TCG (`-smp 4`, `-d int`) takes 323k ring-3 system calls
+  against 827k before; `ipc_last_field` (382k) and `ipc_drain` (129k) are at
+  zero. The largest remaining are `ipc_send` 47k, WARP returns 28k,
+  `ipc_try_recv_messages` 27k, `ipc_select_wait` 25k and
+  `ipc_select_wait_recv` 20k. The sync exchanges and bare `-1`s left in the
+  touched files are #673.
 - fs-manager takes from the endpoint its select-set wait names, in batches of
   eight, and reads the clock once per turn, so a wake costs one receive and one
   `sched_ticks` (HVF boot: its `ipc_try_recv_messages` calls 60k → 13k). The

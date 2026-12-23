@@ -892,6 +892,52 @@ static int test_resolve_falls_back_to_host_calls(void) {
     return 0;
 }
 
+static int host_all(const uint8_t* m, uint32_t ml, const uint8_t* n, uint32_t nl) {
+    (void)m;
+    (void)ml;
+    (void)n;
+    (void)nl;
+    return 1;
+}
+
+static int test_resolve_native_imports_bind_to_the_importers_payload(void) {
+    /* x exports f; y imports wasmos:native.f. The import is y's own native
+     * payload's, whatever the link set exports under that name and whatever
+     * host calls the runtime knows; the main module has no payload. */
+    static buf_t bx;
+    build_lib(&bx, "f", 0, NULL);
+    static dylink_module_t mods[3];
+    dylink_member_t members[3];
+    memset(members, 0, sizeof(members));
+    for (uint32_t i = 0; i < 3; ++i) {
+        if (dylink_module_parse(bx.b, bx.n, &mods[i]) != 0)
+            return __LINE__;
+        members[i].module = &mods[i];
+    }
+    dylink_import_t imp;
+    memset(&imp, 0, sizeof(imp));
+    imp.module.bytes = (const uint8_t*)DYLINK_NATIVE_MODULE;
+    imp.module.len = (uint32_t)strlen(DYLINK_NATIVE_MODULE);
+    imp.name.bytes = (const uint8_t*)"f";
+    imp.name.len = 1;
+    imp.kind = DYLINK_KIND_FUNC;
+    dylink_binding_t b;
+    for (int weak = 0; weak < 2; ++weak) {
+        imp.weak = weak;
+        memset(&b, 0, sizeof(b));
+        if (dylink_resolve(members, 3, 2, &imp, 0, 0, host_all, &b) != 0 ||
+            b.kind != DYLINK_BIND_NATIVE || b.member != 2u)
+            return __LINE__;
+        if (dylink_resolve(members, 3, 1, &imp, 0, 0, host_none, &b) != 0 ||
+            b.kind != DYLINK_BIND_NATIVE || b.member != 1u)
+            return __LINE__;
+    }
+    imp.weak = 0;
+    if (dylink_resolve(members, 3, 0, &imp, 0, 0, host_all, &b) != WASMOS_ERR_DL_UNRESOLVED)
+        return __LINE__;
+    return 0;
+}
+
 static int test_resolve_signature_mismatch(void) {
     /* x exports f of type (i32)->i32; y imports env.f as (i32,i32)->i32. */
     static buf_t bx;
@@ -1012,6 +1058,7 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_resolve_missing_symbol_is_unresolved),
         WASMOS_TEST_CASE(test_resolve_falls_back_to_host_calls),
         WASMOS_TEST_CASE(test_resolve_signature_mismatch),
+        WASMOS_TEST_CASE(test_resolve_native_imports_bind_to_the_importers_payload),
         WASMOS_TEST_CASE(test_resolve_first_definition_wins),
         WASMOS_TEST_CASE(test_resolve_weak_function_without_definition),
     };

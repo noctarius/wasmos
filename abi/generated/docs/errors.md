@@ -682,6 +682,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DL_BAD_HANDLE` | -0x0028000B | dl_sym names a handle no library of the calling program's link set has |
 | `WASMOS_ERR_DL_BAD_REQUEST` | -0x0028000C | the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library |
 | `WASMOS_ERR_DL_NEEDED_CYCLE` | -0x0028000D | dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only |
+| `WASMOS_ERR_DL_NATIVE_ABSENT` | -0x0028000E | a library imports from wasmos:native and its package carries no native payload this kernel runs: none for the architecture, one built against another WASMOS_NLIB_ABI_VERSION, or the package is not signed by a trusted key (native code has no bytecode to fall back to) |
+| `WASMOS_ERR_DL_NATIVE_IMAGE` | -0x0028000F | a library's native payload is not a loadable image: not an ELF64 shared object of the architecture, a segment outside the file or writable and executable, an undefined symbol, a relocation other than the relative one, no wasmos_nlib_descriptor or one outside its bounds (wasmos_native_lib.h) |
 
 ### `app_start` (domain 41) — starting an admitted package in its runtime (wasmos_app_start, wasm_driver_start, native_driver_start; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process that ends PROC_EXIT_REASON_START_FAILED
 
@@ -742,3 +744,12 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_VG_SVG_INVALID` | -0x002D0001 | the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size |
 | `WASMOS_ERR_VG_TVG_INVALID` | -0x002D0002 | the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing |
 | `WASMOS_ERR_VG_SIZE` | -0x002D0003 | a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row |
+
+### `nlib` (domain 46) — the bridge between a native-backed library's facade and its native code (wasmos_native_lib.h; docs/architecture/41-dynamic-libraries.md): statuses a bridged call returns in place of WASMOS_NLIB_DONE. Loading such a library fails with dl codes
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_NLIB_NO_FIBER` | -0x002E0001 | every fiber of the library holds a suspended or running call: calls nest deeper than the library's fiber count |
+| `WASMOS_ERR_NLIB_BAD_FIBER` | -0x002E0002 | resume names no fiber that is suspended in a callback |
+| `WASMOS_ERR_NLIB_BAD_POINTER` | -0x002E0003 | a pointer argument or the reply record lies outside the linear memory native code may address |
+| `WASMOS_ERR_NLIB_BAD_CALLBACK` | -0x002E0004 | the native code asked for a callback the facade does not have |

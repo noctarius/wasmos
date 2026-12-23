@@ -81,6 +81,8 @@ def build(b):
                 b.src("scripts/make_wasmos_app_manifest.c"),
                 b.src("scripts/make_wasmos_app_rsa.c"),
                 b.src("scripts/make_wasmos_app_needed.c"),
+                # The kernel's validator of a native payload (--native).
+                b.src("src/kernel/native_lib.c"),
                 *b.exports["monocypher"]["sources"],
                 *b.exports["tinycbor"]["sources"],
                 *b.exports["nanosvg"]["sources"],
@@ -91,7 +93,13 @@ def build(b):
             + b.exports["tinycbor"]["include"]
             + b.exports["tinyvg"]["include"]
             + packer_mbedtls_flags
-            + [f"-I{b.root / 'src/drivers/include'}"],
+            + [
+                f"-I{b.root / 'src/drivers/include'}",
+                # Quoted includes only: the kernel's directory also holds its
+                # own freestanding <string.h>.
+                "-iquote",
+                str(b.root / "src/kernel/include"),
+            ],
         )
         + host.compile(packer_mbedtls, flags=packer_mbedtls_flags, subdir="obj/packer_mbedtls"),
         # nanosvg and tinyvg call libm, which glibc keeps out of libc.

@@ -61,13 +61,12 @@ Sizing constants, from `cli_types.h` unless noted:
 | `CLI_ENV_NAME_MAX`     | 24    | Maximum env var name length including NUL    |
 | `CLI_ENV_VALUE_MAX`    | 96    | Maximum env var value length including NUL   |
 | `CLI_PATH_MAX`         | 1024  | Working-directory path including NUL (fs-manager's `FSMGR_PATH_MAX`) |
-| `CLI_VT_SEND_RETRIES`  | 16384 | Yield-and-retry rounds for the writer registration send |
-| `CLI_REQ_SEND_RETRIES` | 8192  | Yield-and-retry rounds for FS/proc request sends |
-| `CLI_VT_RESP_RETRIES`  | 4096  | Rounds waiting for a VT response, each parked up to `CLI_VT_WAIT_MS` |
-| `CLI_VT_WAIT_MS` (`cli.c`)     | 20    | Longest single park for a VT reply, ms |
-| `CLI_IDLE_WAIT_MS` (`cli.c`)   | 1000  | Idle park backstop, ms                 |
+| `CLI_REQ_SEND_RETRIES` | 8192  | Times a request is sent again, a yield apart, while the peer's queue is full |
+| `CLI_VT_REPLY_MS` (`cli.c`)    | 30000 | How long a vt request waits for its reply, ms |
+| `CLI_WAIT_SVC_MS` (`cli.c`)    | 5000  | How long a script's `wait-svc` waits for the name, ms |
+| `CLI_IDLE_WAIT_MS` (`cli.c`)   | 1000  | Longest park of the loop once the shell is up, ms; the input backstop |
 | `CLI_PEER_AWAIT_MS` (`cli.c`)  | 30000 | How long bring-up waits for each peer, ms |
-| `CLI_PEER_WAIT_MS` (`cli.c`)   | 100   | Park bound while awaiting peers, ms    |
+| `CLI_PEER_WAIT_MS` (`cli.c`)   | 100   | Park bound while a service name is awaited, ms |
 | `CLI_ARG_LIST_MAX` (`cli.c`)   | 352   | A command line as an argument list, bytes |
 | `CLI_LS_POOL_BYTES`, `CLI_LS_MAX_ENTRIES` (`cli.c`) | 4096, 192 | Largest listing `ls` sorts |
 
@@ -81,50 +80,73 @@ program path holds at most 95 characters.
 
 ### Phase State Machine
 
-The main loop dispatches on a single `cli_phase_t` variable:
+The shell has one endpoint (`g_endpoint`) and one libsys event loop on it
+(`g_loop`, doc 09 "libsys Event Loop"). Every request it makes — to the vt,
+fs-manager and the process manager — is an intent on that loop, and the reply
+runs a callback. It makes no synchronous request/reply: no step waits for one
+peer's answer, so while a reply or a foreground child is outstanding the loop
+still dispatches the vt's pushes and hangup, child lifecycle events and
+liveness probes.
+
+Each pass of the main loop runs the step of the current `cli_phase_t` and, when
+the phase did not change, polls the loop (`wasmos_sys_event_loop_poll`, which
+parks until a message arrives or `poll_timeout_ms` passes) and then runs
+`cli_tick`, the shell's clock:
 
 ```
-CLI_PHASE_INIT (0)
-  │  set default env, create endpoints, send PROC_IPC_NOTIFY_READY,
-  │  start awaiting fs.vfs, devmgr.query and vt by name
+CLI_PHASE_INIT
+  │  set default env, create the endpoint and its loop, send
+  │  PROC_IPC_NOTIFY_READY, start awaiting fs.vfs, devmgr.query and vt by name
   ▼
-CLI_PHASE_AWAIT_PEERS (1)
+CLI_PHASE_AWAIT_PEERS
   │  until each peer registered or CLI_PEER_AWAIT_MS passed
-  │  then: register as VT writer, set raw input mode, print the banner
+  │  then: send VT_IPC_REGISTER_WRITER (without a vt: banner, PROMPT)
   ▼
-CLI_PHASE_PROMPT (2)
+CLI_PHASE_VT_SETUP
+  │  no step: the registration's reply sends VT_IPC_SET_MODE_REQ, and that
+  │  one's reply prints the banner
+  ▼
+CLI_PHASE_PROMPT
   │  emit "<cwd> wamos> " prompt
   ▼
-CLI_PHASE_READ (3)
-  │  read one character per iteration; assemble line
-  │  on \r/\n: invoke cli_handle_line()
-  │    → returns 0 (synchronous command) → back to PROMPT
-  │    → returns 1 (async IPC command) → advance to WAIT_IPC
+CLI_PHASE_READ
+  │  send VT_IPC_READ_REQ when a read is due; its reply delivers a character
+  │  on \r/\n: cli_handle_line() returns the next phase
+  │    → PROMPT (the command ended there)
+  │    → WAIT_IPC (a reply or a child is outstanding)
+  │    → SCRIPT (`script` / `source`)
   ▼
-CLI_PHASE_WAIT_IPC (4)
-  │  blocking receive (wasmos_ipc_recv_message) on the reply endpoint
-  │  on a listing chunk that is not the last: ask for the next, stay in WAIT_IPC
-  │  on final response: clear pending state, back to PROMPT
+CLI_PHASE_WAIT_IPC
+  │  no step: the reply callback or child event of the command in flight
+  │  returns to PROMPT (cli_command_done)
+CLI_PHASE_SCRIPT
+  │  one line of the script per step; a line that waits (start, spawn, exec,
+  │  wait-svc) leaves the step idle until its reply or event completes it
   ▼
-CLI_PHASE_FAILED (5) — stall loop, no recovery
+CLI_PHASE_FAILED — stall loop, no recovery
 ```
 
 A peer that does not register in time stays unresolved (-1): commands that need
 it fail. READY is sent before any peer is awaited, because the spawner waiting
 for it may be what starts that peer.
 
-The `PENDING_*` enum tracks which async operation is in flight during
-`WAIT_IPC`:
+`cli_tick` gives up a vt request whose reply did not come within
+`CLI_VT_REPLY_MS` (its intent is cancelled; a late reply is then reported as
+unclaimed), expires name awaits past their deadline, and marks a read due every
+`CLI_IDLE_WAIT_MS` while the shell reads.
+
+One command is in flight at a time. A filesystem command is tracked by the
+`PENDING_*` enum, and `cli_on_fs_reply` continues it:
 
 | Pending state      | Triggered by                   | Resolution                         |
 |--------------------|--------------------------------|------------------------------------|
 | `PENDING_NONE`     | —                              | —                                  |
 | `PENDING_LIST`     | `ls`                           | listing chunks → print entries     |
 | `PENDING_CD`       | `cd`                           | FS_IPC_RESP → update `g_cwd`, `g_cwd_phys` |
-| `PENDING_EXEC`     | exec fallthrough               | PROC_IPC_RESP → pid → PENDING_WAIT |
-| `PENDING_WAIT`     | foreground process wait        | PROC_IPC_RESP → exit code → `$?`   |
-| `PENDING_SPAWN`    | `spawn`                        | PROC_IPC_RESP → back to PROMPT     |
 | `PENDING_LS_LINK`  | a symbolic link while `ls` prints | FS_IPC_RESP → print its target, go on printing |
+
+A spawn in flight is tracked by `g_spawn` ("Process Execution"), a vt request
+by `g_vt_req`.
 
 ---
 
@@ -171,14 +193,18 @@ characters.
 #### `$?` — Exit Status
 
 `$?` is a local variable holding the most recent exit code:
-- Set to `"0"` when a service or driver starts successfully (PM has sent
-  `NOTIFY_READY` before the spawn reply arrives).
-- Set to the decimal exit code string when a foreground application exits.
-- Set to `"-1"` when the PM accepted the spawn but the wait for the process could
-  not be requested.
-- Not modified by a command that could not be resolved, by a spawn the PM refused
+- Set to `"0"` when a service or driver started in the foreground reports
+  READY (`PROC_IPC_CHILD_READY`), and to its exit status when it ends before
+  that.
+- Set to the decimal exit status when a foreground application exits
+  (`PROC_IPC_CHILD_EXITED`).
+- Not modified by a command that could not be resolved, by a spawn that failed
   (which prints `exec failed: <reason>`), or by `spawn` (detached background
   invocations).
+
+In a script, `${?}` after `exec` is the child's exit status, or the packed code
+(`abi/errors.yaml`) the exec failed with: `fs.NOT_FOUND` for a command that
+does not exist, the process manager's refusal otherwise.
 
 ---
 
@@ -336,14 +362,15 @@ which routes through the `fs.vfs` endpoint.
 
 #### TTY Switching
 
-`tty <0-3>` calls `cli_switch_tty(tty, 1, &err)`, which sends
-`VT_IPC_SWITCH_TTY` with the target TTY number and waits up to
-`CLI_VT_RESP_RETRIES` rounds for a `VT_IPC_RESP`. Switching to TTY 0 prints
+`tty <0-3>` sends `VT_IPC_SWITCH_TTY` with the target TTY number; the vt's
+reply ends the command. Switching to TTY 0 prints
 `"switched to tty0 (system console)"`.
 
-`tty -s <1-3>` calls `cli_bind_serial_tty`, which sends `VT_IPC_BIND_SERIAL_REQ`:
-the serial console moves to that slot and the visible slot does not change (doc
-19). The vt refuses slot 0.
+`tty -s <1-3>` sends `VT_IPC_BIND_SERIAL_REQ`: the serial console moves to that
+slot and the visible slot does not change (doc 19). The vt refuses slot 0.
+
+A refusal prints the vt's packed code; a request with no reply within
+`CLI_VT_REPLY_MS` prints `libsys.NO_REPLY`'s.
 
 #### Scripting
 
@@ -354,17 +381,36 @@ the serial console moves to that slot and the visible slot does not change (doc
 | `source <file>`    | Current scope: locals + exports cloned; mutations        |
 | `. <file>`         | written back to CLI env after the script exits           |
 
-Both modes use the same `wasmos_script_run()` call via callback ops:
+Both modes run on the resumable script runner (`wasmos_script_runner_*`,
+`wasmos/script.h`), stepped one line per pass of the main loop in
+`CLI_PHASE_SCRIPT`. A command that waits returns `WASMOS_SCRIPT_HOOK_PENDING`
+and is finished by `wasmos_script_runner_complete()` from the loop callback its
+reply or event runs, so the shell waits for nothing inside a hook:
 
-| Callback      | Maps to                                            |
-|---------------|----------------------------------------------------|
-| `on_start`    | `cli_spawn_exec_path` (no-wait)                    |
-| `on_spawn`    | `cli_spawn_exec_path` (no-wait)                    |
-| `on_exec`     | `cli_spawn_exec_path` + `cli_wait_for_pid_exit`    |
-| `on_wait_svc` | `wasmos_sys_svc_lookup_retry` (up to 256 attempts) |
-| `on_echo`     | `console_write` + newline                          |
-| `on_echo_ex`  | `console_write` + optional newline                 |
-| `on_export`   | no-op (exports handled by script state)            |
+| Callback      | Maps to                                            | Continues at |
+|---------------|----------------------------------------------------|--------------|
+| `on_start`    | watched spawn (`cli_spawn_line`, `CLI_SPAWN_START`) | a service's or driver's READY (or its exit); the spawn reply for an app |
+| `on_spawn`    | watched spawn (`CLI_SPAWN_START`)                  | as `on_start` |
+| `on_exec`     | watched spawn (`CLI_SPAWN_WAIT_EXIT`)              | the child's exit, whose status is `${?}`; a service's or driver's READY does not end it |
+| `on_wait_svc` | `wasmos_sys_svc_watch_start`                       | the name's binding, or `CLI_WAIT_SVC_MS` |
+| `on_echo`     | `console_write` + newline                          | — |
+| `on_echo_ex`  | `console_write` + optional newline                 | — |
+| `on_export`   | no-op (exports handled by script state)            | — |
+
+A script's `exec` differs from a line typed at the prompt: typed, a service or
+driver returns the prompt at its READY with `$? = 0`; in a script, `exec` waits
+for the exit of whatever it started. Whether a child owes a READY is read from
+its package flags in the spawn reply (service or driver), which is the process
+manager's rule for the built-in subsystems; the reply does not carry the
+subsystem's own verdict (`TODO` at `cli_on_spawn_reply`).
+
+A `start`, `spawn` or `wait-svc` that fails does not fail the script. A script
+that ends prints `script ok` / `source ok`; one that cannot be opened or fails
+prints nothing.
+
+The runner reads the file through libc `fopen`/`fgets`, and path resolution
+probes with `open()`: these are libc's synchronous filesystem requests, the one
+place the shell still waits on a peer (`TODO(#673)` in `cli.c`).
 
 #### Environment Commands
 
@@ -420,39 +466,38 @@ Any command that is not a built-in falls through to foreground execution:
 1. cli_split_command(): the line becomes an argument list (wasmos/args.h:
    quotes and escapes honoured); its first argument is the command
 2. cli_resolve_exec_path() on the command
-3. Write resolved path to the xfer buffer at offset 0 (path_len bytes)
-4. Write the rest of the list at offset path_len+1 (args_len bytes)
-5. Send PROC_IPC_SPAWN_PATH(arg0=flags (0),
-   arg1=(buffer_id << 12) | path_len, arg2=args_len)
-6. Wait for PROC_IPC_RESP → get spawned pid (arg0) + spawn_flags (arg1)
-   The caller-owned xfer buffer stays live until this matching PM reply arrives;
-   PM reads it later by ownership rather than consuming it at send time.
-   → if service/driver flag set: PM already waited for NOTIFY_READY
-     → set $?="0", back to PROMPT
-   → else: send PROC_IPC_WAIT(pid) → PENDING_WAIT
-7. Wait for PROC_IPC_RESP → exit_code in arg1 → set $?=exit_code
-8. Back to CLI_PHASE_PROMPT
+3. cli_spawn_send(): acquire a transfer buffer and write a
+   wasmos_spawn_watch_desc_t at offset 0 (notify_endpoint = the shell's
+   endpoint, tty = 0), the resolved path behind it and the rest of the list
+   behind the path; lend the buffer to the process manager READ|WRITE
+4. Send PROC_IPC_SPAWN_WATCHED(arg0=buffer_id, arg1=0, arg2=region size) as an
+   intent; the shell is in WAIT_IPC
+5. Reply (cli_on_spawn_reply): release the buffer
+   → PROC_IPC_ERROR: print "exec failed: <reason>", back to PROMPT
+   → PROC_IPC_RESP: pid in arg0, app flags in arg1
+6. Event on the shell's endpoint for that pid:
+   → app: PROC_IPC_CHILD_EXITED → $? = exit status (arg1)
+   → service/driver: PROC_IPC_CHILD_READY → $? = "0";
+     PROC_IPC_CHILD_EXITED first → $? = exit status
+7. Back to CLI_PHASE_PROMPT
 ```
 
-The CLI blocks in `WAIT_IPC` during step 6 and again during step 7. A line
-with an open quote, or one too long for the argument list, runs nothing and says
-so.
+Every spawn the shell makes is a watched spawn (doc 09, "Watched Spawn"): the
+request is a descriptor in a buffer the shell owns, the process manager reaps
+the child, and the child's READY and exit arrive as events behind the spawn's
+reply. The shell sends neither `PROC_IPC_SPAWN_PATH` nor `PROC_IPC_WAIT`. The
+prompt returns only after step 6; until then the shell reads no input, and the
+loop keeps dispatching. A path longer than `SPAWN_WATCH_PATH_MAX` or an
+argument list longer than `SPAWN_WATCH_ARGS_MAX` is refused before anything is
+sent (`fs.PATH_TOO_LONG`, `proc_spawn.ARGS_TOOBIG`). A line with an open quote,
+or one too long for the argument list, runs nothing and says so.
 
 #### Background Execution (`spawn`)
 
-`spawn <cmd>` uses the same path resolution and xfer-buffer write as foreground,
-but sets `PROC_SPAWN_PATH_FLAG_DETACH` in the IPC flags:
-
-```
-1. cli_split_command(), cli_resolve_exec_path()
-2. Write path + argument list to the xfer buffer
-3. Send PROC_IPC_SPAWN_PATH with FLAG_DETACH set → PENDING_SPAWN
-4. Wait for PROC_IPC_RESP (pm confirms process started)
-5. $? is not modified; back to CLI_PHASE_PROMPT
-```
-
-`spawn` does not block on process exit. The spawned process runs independently
-until it terminates or crashes.
+`spawn <cmd>` sends the same watched spawn and ends at the process manager's
+reply (step 5): `$?` is not modified, a failure prints
+`spawn failed: <reason>`, and the child's events are dropped when they arrive.
+The spawned process runs independently until it terminates or crashes.
 
 ---
 
@@ -596,19 +641,22 @@ with its kind's icon.
 All input arrives through the VT — there is no serial fallback. The READ step
 is push-driven:
 
-1. The CLI drains the VT queue with `cli_vt_read_char` (`VT_IPC_READ_REQ` on its
-   registered TTY), one character per loop iteration until the queue is empty.
-   It reads whether or not its slot is visible: the vt queues serial bytes on the
-   serial-bound slot and keys on the visible one, so no gate is needed.
-2. If a transient VT read error occurs (`rc < 0`) it is treated as "no char" and
-   retried on the next wake (the endpoints are not torn down, and no serial
-   `wasmos_console_read()` fallback is used). The exception is a read the vt
-   refuses with `vt.BAD_TTY_ID`: the home slot no longer exists, which happens
-   only when its pseudo slot is closed (doc 19, "Pseudo Slots"), and the CLI
-   exits.
-3. When nothing is queued, the CLI blocks in `cli_idle_wait`
-   (`wasmos_ipc_select_wait_timeout`) until the VT pushes `VT_IPC_INPUT_NOTIFY`
-   (or the backstop interval elapses) — no yield-spin.
+1. The CLI sends `VT_IPC_READ_REQ` for its registered TTY as an intent whenever
+   a read is due: on entering the READ phase, after a reply that carried a
+   character (so the queue is drained until it answers empty), on the VT's
+   `VT_IPC_INPUT_NOTIFY`, and at the `CLI_IDLE_WAIT_MS` backstop. One read is in
+   flight at a time. It reads whether or not its slot is visible: the vt queues
+   serial bytes on the serial-bound slot and keys on the visible one, so no
+   gate is needed.
+2. A read the vt refuses, or one that cannot be sent, is retried at the next
+   notify or backstop (no serial `wasmos_console_read()` fallback is used). The
+   exception is a read the vt refuses with `vt.BAD_TTY_ID`: the home slot no
+   longer exists, which happens only when its pseudo slot is closed (doc 19,
+   "Pseudo Slots"), and the CLI exits.
+3. When nothing is due, the CLI is parked in the loop's poll until a message
+   arrives or `CLI_IDLE_WAIT_MS` elapses — no yield-spin.
+4. No read is sent while a command, a foreground child or a script is in
+   flight; what is typed meanwhile stays in the vt's queue for the next prompt.
 
 #### Keyboard Handling
 
@@ -668,14 +716,18 @@ successor.
 ### VT Registration
 
 At the end of `CLI_PHASE_AWAIT_PEERS`, the CLI sends `VT_IPC_REGISTER_WRITER` with
-its `g_home_tty` number and then `VT_IPC_SET_MODE_REQ` with `VT_INPUT_MODE_RAW`.
+its `g_home_tty` number, and from that reply's callback `VT_IPC_SET_MODE_REQ` with
+`VT_INPUT_MODE_RAW` (`CLI_PHASE_VT_SETUP`); the banner and the first prompt
+follow the second reply, so the order of the two requests is the order of
+their replies.
 The registration makes the CLI the slot's writer, which the vt requires for the
 mode request and uses to know that the slot has a shell. It carries no output.
 
 The `vt` name can still point at a dead vt's endpoint; the registration then fails
 with `WASMOS_NOENT`, and the CLI waits for the successor's binding
-(`wasmos_sys_svc_watch_forget`). When the registration or the mode request fails
-otherwise, the CLI continues without the vt: it prints, but receives no input.
+(`wasmos_sys_svc_watch_forget`). When the registration or the mode request is
+refused, cannot be sent, or has no reply within `CLI_VT_REPLY_MS`, the CLI logs
+the code and continues without the vt: it prints, but receives no input.
 
 ---
 
@@ -685,25 +737,26 @@ The CLI connects to these services during bring-up:
 
 | Endpoint name | Stored in          | Used for                              |
 |---------------|--------------------|---------------------------------------|
-| — (spawn-info) | `g_proc_endpoint` | Spawn, wait, ready, svc lookup and watches |
+| — (spawn-info) | `g_proc_endpoint` | Watched spawn, ready, svc watches |
 | `fs.vfs`      | `g_fs_endpoint`    | List, read link, chdir                |
 | `vt`          | `g_vt_endpoint`    | Read, switch TTY, bind serial, register, input mode |
 | `devmgr.query` | `g_devmgr_endpoint` | Resolved only; no command uses it   |
 
-The CLI also allocates its own reply endpoint (`g_reply_endpoint`) for
-receiving responses, and a VT client endpoint (`g_vt_client_endpoint`) for
-VT interactions and pushes, drained by one libsys event loop (`g_loop`).
+The CLI creates one endpoint of its own (`g_endpoint`): every request is sent
+from it, and every reply, vt push, service-name event and child lifecycle event
+arrives on it and is dispatched by the one libsys event loop (`g_loop`).
 
 ---
 
 ### Structural Invariants
 
-1. **One outstanding request at a time.** The CLI tracks at most one
-   `g_pending_req` ID. This keeps the state machine simple and makes
-   test sequences deterministic.
+1. **One command in flight at a time.** The shell reads no input while a
+   command's reply, a foreground child or a script is outstanding. This keeps
+   the state machine simple and makes test sequences deterministic.
 
-2. **Stale response = fatal.** If `resp_req != g_pending_req` on a response in
-   `WAIT_IPC`, the CLI calls `cli_fail_and_stall()`.
+2. **No synchronous request/reply.** Every request is an intent on `g_loop`;
+   nothing but the loop receives from `g_endpoint`. A message that matches no
+   intent and no handler is reported (`[cli] unclaimed ipc ...`), not fatal.
 
 3. **Output goes to the controlling slot.** The shell and the programs it starts
    write only through the kernel console call; whether the text reaches the
@@ -715,5 +768,5 @@ VT interactions and pushes, drained by one libsys event loop (`g_loop`).
 
 5. **Script scope is explicit.** `source`/`.` propagates mutations back;
    `script` does not. This is enforced by the `source_mode` parameter to
-   `cli_run_script()` and the `cli_scope_from_script()` call that only
-   executes in source mode.
+   `cli_script_start()` and the `cli_scope_from_script()` call that only
+   executes when a sourced script ends without failing.

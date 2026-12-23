@@ -724,7 +724,8 @@ maps a borrow with the `dma_map_borrow`, `dma_sync_borrow` and
 
 **Async spawn** (`PROC_IPC_SPAWN_PATH` for regular apps): the PM loads and
 spawns the app, then immediately responds with `PROC_IPC_RESP, arg0=child_pid,
-arg1=app_flags`.  The CLI sends `PROC_IPC_WAIT` for regular apps; for a package
+arg1=app_flags`.  A spawner that waits for a regular app sends `PROC_IPC_WAIT`
+(the CLI does neither: it spawns watched, doc 23 "Process Execution"); for a package
 that requires an explicit READY (`wasmos_app_requires_explicit_ready`: a service or
 driver whose subsystem gates readiness), and without `PROC_SPAWN_PATH_FLAG_DETACH`, the PM defers the
 response until the child is ready (`pm_handle_notify_ready`, or

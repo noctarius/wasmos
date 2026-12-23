@@ -1,0 +1,17 @@
+version = 1
+
+# A service that becomes ready and later ends with a status, for a spawner that
+# tells the two apart (tests/test_cli.py).
+[package]
+name = "svc_exit"
+entry = "initialize"
+kind = "service"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

@@ -104,6 +104,13 @@ jobs:
       - name: Run kernel unit tests
         run: ninja -C out/unit run-kernel-unit-tests
 
+      # The host-tools battery runs this file without ccache and with Ubuntu's
+      # clang 18, where its #embed case skips; this job has both tools.
+      - name: Compiler cache tests (ccache, #embed)
+        env:
+          WASMOS_REQUIRE_CCACHE_TEST: "1"
+        run: python3 -m unittest -v tests.test_buildgen_ccache
+
       - name: Compiler cache statistics
         if: ${{ !cancelled() }}
         run: CCACHE_DIR="$PWD/.cache/ccache" ccache -s

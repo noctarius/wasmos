@@ -13,6 +13,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -95,8 +96,27 @@ class FindCcacheTest(TempTree):
         with self.assertRaises(SystemExit):
             self.find({"ccache": str(self.tmp / "missing")}, self.bindir)
 
-    def test_bare_name_override_returns_to_path(self):
-        self.assertEqual(self.find({"ccache": "ccache"}, self.bindir), str(self.tool))
+    def choice(self, value, cwd):
+        old = os.getcwd()
+        os.chdir(cwd)
+        try:
+            with mock.patch.dict(os.environ, {"PATH": str(self.bindir)}):
+                return toolchains.ccache_choice(value)
+        finally:
+            os.chdir(old)
+
+    def test_relative_path_is_recorded_absolute(self):
+        # The compile edges run in the build directory, not where configure ran.
+        other = script(self.tmp / "other/my-cache", "exit 0\n")
+        self.assertEqual(self.choice("other/my-cache", self.tmp), str(other))
+        self.assertEqual(self.choice("./my-cache", self.tmp / "other"), str(other))
+
+    def test_bare_name_is_looked_up_on_path(self):
+        self.assertEqual(self.choice("ccache", self.tmp), str(self.tool))
+
+    def test_auto_and_none_are_not_paths(self):
+        self.assertIsNone(self.choice("auto", self.tmp))
+        self.assertEqual(self.choice("none", self.tmp), "none")
 
 
 class ConfigureOptionsTest(unittest.TestCase):
@@ -114,6 +134,83 @@ class ConfigureOptionsTest(unittest.TestCase):
     def test_neither_option_leaves_discovery_alone(self):
         _, args = self.configure.parse_args(["out/x"])
         self.assertIsNone(args.ccache)
+
+
+class OverridePersistenceTest(TempTree):
+    """configure records the choice in <builddir>/buildgen-overrides.json and
+    a later configure of that directory reads it back."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure = load_configure()
+        self.bindir = self.tmp / "bin"
+        self.on_path = script(self.bindir / "ccache", "exit 0\n")
+        self.other = script(self.tmp / "other/my-cache", "exit 0\n")
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+
+    def reconfigure(self, *options) -> str:
+        """One configure of the build directory with `options`: the ccache
+        tool discovery resolves from the record it leaves."""
+        _, args = self.configure.parse_args([str(self.out), *options])
+        with mock.patch.dict(os.environ, {"PATH": str(self.bindir)}):
+            self.configure.update_overrides(self.out, args)
+            recorded = json.loads((self.out / "buildgen-overrides.json").read_text())
+            return toolchains.find_ccache(recorded)
+
+    def test_off_switch_stays_with_the_build_directory(self):
+        self.assertEqual(self.reconfigure(), str(self.on_path))
+        self.assertEqual(self.reconfigure("--no-ccache"), "")
+        self.assertEqual(self.reconfigure(), "")
+        self.assertEqual(self.reconfigure("--set", "WASMOS_SMP=y"), "")
+
+    def test_named_ccache_stays_with_the_build_directory(self):
+        self.assertEqual(self.reconfigure("--ccache", str(self.other)), str(self.other))
+        self.assertEqual(self.reconfigure(), str(self.other))
+
+    def test_auto_returns_to_detection(self):
+        self.reconfigure("--no-ccache")
+        self.assertEqual(self.reconfigure("--ccache=auto"), str(self.on_path))
+        self.assertEqual(self.reconfigure(), str(self.on_path))
+        self.assertNotIn(
+            "ccache", json.loads((self.out / "buildgen-overrides.json").read_text())
+        )
+
+    def test_auto_without_ccache_on_path_is_no_launcher(self):
+        self.reconfigure("--ccache", str(self.other))
+        self.on_path.unlink()
+        self.assertEqual(self.reconfigure("--ccache=auto"), "")
+
+    def test_other_tool_overrides_are_kept(self):
+        self.reconfigure("--zig", "/opt/zig", "--no-ccache")
+        self.reconfigure("--ccache=auto")
+        recorded = json.loads((self.out / "buildgen-overrides.json").read_text())
+        self.assertEqual(recorded, {"zig": "/opt/zig"})
+
+
+class ShadowTreeTest(unittest.TestCase):
+    """A ring-3 shadow tree (scripts/system/BUILD.py) is configured with its
+    parent's compiler launcher."""
+
+    def options(self, tools):
+        system = runpy.run_path(str(ROOT / "scripts/system/BUILD.py"))
+        return system["shadow_tool_options"](tools)
+
+    def parsed(self, tools):
+        _, args = load_configure().parse_args(["out/x", *self.options(tools)])
+        return args
+
+    def test_parent_without_ccache_turns_it_off_in_the_shadow_tree(self):
+        self.assertEqual(
+            self.parsed({"clang": "/llvm/clang", "ccache": ""}).ccache, "none"
+        )
+        # A parent configured before the launcher existed has no record.
+        self.assertEqual(self.parsed({"clang": "/llvm/clang"}).ccache, "none")
+
+    def test_parent_ccache_is_the_shadow_trees(self):
+        args = self.parsed({"clang": "/llvm/clang", "ccache": "/opt/bin/ccache"})
+        self.assertEqual(args.ccache, "/opt/bin/ccache")
+        self.assertEqual(args.clang, "/llvm/clang")
 
 
 class CacheLocationTest(TempTree):
@@ -241,6 +338,47 @@ class FakeConfig:
         return 1 if self.get(name, False) else 0
 
 
+class DebugCompilationDirTest(unittest.TestCase):
+    """The -g profiles (kernel, loader) record "." as their compilation
+    directory under ccache, so a cached object names no build directory;
+    without ccache their flags are untouched."""
+
+    TOOLS = {
+        "clang": "/llvm/bin/clang",
+        "clangxx": "/llvm/bin/clang++",
+        "ld.lld": "/llvm/bin/ld.lld",
+        "lld-link": "/llvm/bin/lld-link",
+        "llvm-ar": "/llvm/bin/llvm-ar",
+        "wasm-ld": "/llvm/bin/wasm-ld",
+        "clang-resource-dir": "/llvm/lib/clang/22",
+    }
+    FLAG = "-ffile-compilation-dir=."
+
+    def profiles(self, ccache, arch="x86_64"):
+        cfg = FakeConfig({"WASMOS_ARCH_AARCH64": arch == "aarch64"})
+        return toolchains.profiles(ROOT, cfg, {**self.TOOLS, "ccache": ccache})
+
+    def test_debug_profiles_are_relocatable_under_ccache(self):
+        for arch in ("x86_64", "aarch64"):
+            profiles = self.profiles("/opt/bin/ccache", arch)
+            for name in ("kernel", "kernel-warp", "efi"):
+                tc = profiles[name]
+                self.assertIn("-g", tc.cflags)
+                self.assertIn(self.FLAG, tc.cflags, f"{arch} {name}")
+            self.assertIn(self.FLAG, profiles["kernel"].cxxflags)
+            self.assertIn(self.FLAG, profiles["kernel"].asflags)
+
+    def test_profiles_without_debug_information_are_untouched(self):
+        profiles = self.profiles("/opt/bin/ccache")
+        for name in ("wasm32", "host", "probe", "native"):
+            self.assertNotIn(self.FLAG, profiles[name].cflags, name)
+
+    def test_without_ccache_no_profile_changes(self):
+        for tc in self.profiles("").values():
+            for flags in (tc.cflags, tc.cxxflags, tc.asflags, tc.ldflags):
+                self.assertNotIn(self.FLAG, flags, tc.name)
+
+
 class GuestCompileTest(TempTree):
     """wasmos_rules.guest: the C compile edges go through the SDK driver."""
 
@@ -336,6 +474,19 @@ class DriverLauncherTest(TempTree):
         self.assertTrue(lines[1].startswith("CC --target=wasm32-unknown-unknown"))
         self.assertTrue(lines[1].endswith("-o x.o -c x.c"), lines[1])
 
+    def test_launcher_path_may_contain_a_space(self):
+        spaced = script(
+            self.tmp / "my tools/fake-launcher", 'echo "LAUNCH $1"\nexec "$@"\n'
+        )
+        lines = self.run_driver({"WASMOS_CC_LAUNCHER": str(spaced)})
+        self.assertEqual(lines[0], f"LAUNCH {self.cc}")
+        self.assertTrue(lines[1].startswith("CC --target=wasm32-unknown-unknown"))
+
+    def test_empty_launcher_is_no_launcher(self):
+        lines = self.run_driver({"WASMOS_CC_LAUNCHER": ""})
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("CC --target=wasm32-unknown-unknown"))
+
 
 def _clang_with_embed() -> str:
     """An LLVM clang that implements C23 #embed (19 or newer), or ""."""
@@ -354,16 +505,31 @@ def _clang_with_embed() -> str:
     return ""
 
 
-@unittest.skipUnless(shutil.which("ccache"), "needs ccache")
 class EmbedInputTest(TempTree):
     """A file a source reads with #embed is an input of its cached object:
-    under the launcher's settings, a changed embed is a cache miss."""
+    under the launcher's settings, a changed embed is a cache miss.
+
+    Needs ccache and an LLVM clang with #embed. Without them the test skips,
+    unless WASMOS_REQUIRE_CCACHE_TEST is set: CI's unit-tests job, which has
+    both, sets it, so the case cannot skip there unnoticed."""
 
     def setUp(self):
         super().setUp()
         self.clang = _clang_with_embed()
-        if not self.clang:
-            self.skipTest("needs LLVM clang 19 or newer")
+        missing = [
+            what
+            for what, found in (
+                ("ccache", shutil.which("ccache")),
+                ("LLVM clang 19 or newer", self.clang),
+            )
+            if not found
+        ]
+        if missing and os.environ.get("WASMOS_REQUIRE_CCACHE_TEST"):
+            self.fail(
+                f"WASMOS_REQUIRE_CCACHE_TEST is set, but there is no {missing[0]}"
+            )
+        if missing:
+            self.skipTest(f"needs {' and '.join(missing)}")
         write(
             self.tmp / "src/e.c",
             """\

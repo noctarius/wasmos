@@ -21,8 +21,9 @@
 # file describes the application (see share/wasmos/default-manifest.toml). The
 # defaults match a one-page module and are only right for trivial programs.
 #
-# WASMOS_CC_LAUNCHER, when set, names a compiler launcher (ccache): a compile-only
-# invocation (-c) runs the compiler through it. Linking never does.
+# WASMOS_CC_LAUNCHER, when set and not empty, is the path of a compiler launcher
+# (ccache): a compile-only invocation (-c) runs the compiler through it. Linking
+# never does.
 set -e
 
 # Resolve this script's directory through symlinks without requiring GNU readlink.
@@ -169,7 +170,7 @@ if [ "$compile_only" = 1 ]; then
         set_output="-o $output"
     fi
     # shellcheck disable=SC2086
-    exec $WASMOS_CC_LAUNCHER "$cc" $common $set_output $args
+    exec ${WASMOS_CC_LAUNCHER:+"$WASMOS_CC_LAUNCHER"} "$cc" $common $set_output $args
 fi
 
 if [ ! -f "$manifest" ]; then

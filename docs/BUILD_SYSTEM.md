@@ -122,10 +122,13 @@ When `ccache` is on `PATH`, `configure` records it and the build runs every
 C/C++ compile through it; `configure` prints the ccache and the cache directory
 it uses. Without one, the build is the same as before: `build.ninja` carries no
 launcher at all. `--no-ccache` turns it off for a build directory and
-`--ccache=<path>` names a specific one; like the tool paths, the choice stays
-with the directory until the other option is given (`--ccache=ccache` returns
-to the one on `PATH`). A build directory configured before ccache was installed
-picks it up at its next `./configure`.
+`--ccache=<path>` names a specific one (recorded as an absolute path); like the
+tool paths, the choice stays with the directory
+(`buildgen-overrides.json`). `--ccache=auto` forgets it: the directory goes
+back to the ccache on `PATH`, or to none when there is none. A build directory
+configured before ccache was installed picks it up at its next `./configure`.
+The ring-3 shadow trees (`run-qemu-ring3-test` and its siblings) are configured
+with their parent's choice, `--no-ccache` included.
 
 | Compiles | Through ccache |
 |----------|----------------|
@@ -147,19 +150,23 @@ so they do not depend on the shell or on the user's ccache configuration:
 |---------|-----|
 | `CCACHE_DIR=<checkout>/.cache/ccache` | one cache per checkout |
 | `CCACHE_BASEDIR=<source tree>` | paths under the source tree, which the build passes absolute (`-I`, `-include`, `--sysroot`, the source itself), reach the compiler relative to the build directory, so build directories at the same depth below their source tree (`out/<name>`) share results, across worktrees too. Tool directories outside the tree (`-B`, the clang resource directory) stay absolute and are the same for every tree on one machine |
-| `CCACHE_NOHASHDIR=1` | the build directory is not part of the key of an object compiled with `-g` (kernel, loader) |
+| `CCACHE_NOHASHDIR=1` | the build directory is not part of the key of an object compiled with `-g` (kernel, loader); those profiles add `-ffile-compilation-dir=.` under ccache, so the object does not record it either |
 | `CCACHE_DEPEND=1` | an object's inputs are the files in the compiler's depfile (`-MD`, on every compile edge). A file read by `#embed` is listed there and nowhere in preprocessor output: without depend mode ccache serves the object built from the embed's previous content (`tests/test_buildgen_ccache.py`) |
 
 Depfiles come out of the cache with the same relative paths, so they are valid
 in the build directory that receives them, and ninja's header dependencies stay
 exact.
 
-Two things differ from a build without ccache, both consequences of the
-relative paths: `__FILE__` expands to a path relative to the build directory
-(`../../libs/lwip/src/core/tcp.c`), and so do the file names in DWARF. With
-`CCACHE_NOHASHDIR`, the `DW_AT_comp_dir` of a cached object names the build
-directory that compiled it first; a debugger resolves the relative names
-against it. Code generation is not affected.
+A build through ccache records no absolute source-tree or build-directory
+path, which is what lets an object move between build directories and
+worktrees. It differs from a build without ccache in two ways: `__FILE__`
+expands to a path relative to the build directory
+(`../../libs/lwip/src/core/tcp.c`), and DWARF carries the same relative file
+names with `DW_AT_comp_dir` `.` (`-ffile-compilation-dir=.` in the `-g`
+profiles, `toolchains.profiles`). Debug information therefore resolves from the
+build directory that holds the object: run `gdb`, `llvm-addr2line` and
+`scripts/decode_kernel_panic.py` there, or give the debugger the directory
+(`directory out/<name>` in gdb). Code generation is not affected.
 
 `compile_commands.json` never contains the launcher: `lint`, clangd and CLion
 replay the real compiler.

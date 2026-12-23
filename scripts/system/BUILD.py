@@ -51,6 +51,18 @@ SHADOW_TOOLS = [
     "aavmf-code",
     "aavmf-vars",
 ]
+
+
+def shadow_tool_options(tools):
+    """The configure options that give a ring-3 shadow tree its parent's
+    tools: each recorded path of SHADOW_TOOLS, and the parent's compiler
+    launcher -- its ccache, or --no-ccache when it compiles without one, so a
+    shadow tree never picks one up from PATH on its own."""
+    options = [f"--{key}={tools[key]}" for key in SHADOW_TOOLS if tools.get(key)]
+    ccache = tools.get("ccache")
+    return options + ([f"--ccache={ccache}"] if ccache else ["--no-ccache"])
+
+
 # What run-qemu-bringup-test waits for on an architecture whose kernel cannot
 # reach the CLI yet: the preemption self-test passed, which takes the MMU and
 # demand paging, context switches, the scheduler, the timer interrupt and
@@ -1087,7 +1099,7 @@ def run_targets(b, esp_stamp, images):
     ]
     # The shadow tree builds and boots with exactly this tree's toolchain and
     # firmware, including paths given to this tree's configure.
-    inherited = [f"--{key}={tools[key]}" for key in SHADOW_TOOLS if tools.get(key)]
+    inherited = shadow_tool_options(tools)
     for target, subdir, check, extra in shadows:
         tree = out / subdir
         sets = [

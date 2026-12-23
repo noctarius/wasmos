@@ -193,8 +193,8 @@ wasmos-clang++ app.cpp -o app              # -fno-exceptions -fno-rtti
 A `-c` invocation compiles only: no crt, no libraries, no packaging. That is the
 shape a build system drives, compiling each source before linking the objects, and
 it is what makes the CMake integration below work. With `WASMOS_CC_LAUNCHER` set
-to a compiler launcher (`WASMOS_CC_LAUNCHER=ccache`), a `-c` invocation runs its
-compiler through it; linking and packaging never do.
+to the path of a compiler launcher (`WASMOS_CC_LAUNCHER=ccache`), a `-c`
+invocation runs its compiler through it; linking and packaging never do.
 
 Configuration queries use the standard clang spellings where they exist:
 

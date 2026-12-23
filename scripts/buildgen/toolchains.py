@@ -259,19 +259,33 @@ def checkout_root(srcdir: Path) -> Path:
     return srcdir
 
 
+def ccache_choice(value: str) -> str | None:
+    """The form a `--ccache` argument is recorded in: None for "auto" (no
+    record: the ccache on PATH, when there is one), "none" for `--no-ccache`,
+    else the absolute path of the named executable. A bare name is looked up
+    on PATH, anything else is taken relative to the working directory; the
+    compile edges run in the build directory, so the record is absolute."""
+    if value == "auto":
+        return None
+    if value == "none":
+        return value
+    path = shutil.which(os.path.abspath(value) if os.sep in value else value)
+    if not path:
+        raise SystemExit(f"buildgen: --ccache {value}: not an executable")
+    return os.path.abspath(path)
+
+
 def find_ccache(overrides: dict[str, str]) -> str:
-    """The ccache the compile edges are launched through, or "" for none:
-    the path `--ccache` gave, nothing after `--no-ccache` (recorded as
-    "none"), else the one on PATH."""
+    """The ccache the compile edges are launched through, as an absolute
+    path, or "" for none: the recorded choice (ccache_choice), else the one
+    on PATH."""
     choice = overrides.get("ccache", "")
     if choice == "none":
         return ""
     if choice:
-        path = shutil.which(choice)
-        if not path:
-            raise SystemExit(f"buildgen: --ccache {choice}: not an executable")
-        return path
-    return shutil.which("ccache") or ""
+        return ccache_choice(choice)
+    path = shutil.which("ccache")
+    return os.path.abspath(path) if path else ""
 
 
 def ccache_environment(srcdir: Path) -> list[str]:
@@ -290,8 +304,9 @@ def ccache_environment(srcdir: Path) -> list[str]:
     are then relative as well.
 
     CCACHE_NOHASHDIR: the build directory is not part of the key of an object
-    with debug information (-g: kernel and loader). Its DW_AT_comp_dir names
-    the build directory that compiled it first.
+    with debug information (-g: kernel and loader). Those profiles compile
+    with -ffile-compilation-dir=. under ccache (profiles()), so the object
+    does not name the build directory that compiled it.
 
     CCACHE_DEPEND: the key's inputs are the files the compiler's own depfile
     lists (every compile edge passes -MD), not the ones named in preprocessor
@@ -475,6 +490,14 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         "-Wno-error=c23-extensions",
         "-g",
     ]
+    if tools.get("ccache"):
+        # A cached object is reused in other build directories and worktrees
+        # (ccache_environment), so its compilation directory (DW_AT_comp_dir, and the
+        # command line CodeView records for the loader) is "." rather than the
+        # directory that compiled it first; with the relative file names
+        # CCACHE_BASEDIR produces, debug information resolves from whichever
+        # build directory holds the object.
+        common.append("-ffile-compilation-dir=.")
     trace = f"-DWASMOS_TRACE={cfg.flag('WASMOS_TRACE')}"
 
     # UEFI loader: PE/COFF via lld-link, compiled and linked in one step.

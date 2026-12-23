@@ -1,7 +1,9 @@
 import {
     WASMOS_ERR_FS_BACKEND_IPC,
+    WASMOS_ERR_FS_BUFFER,
     WASMOS_ERR_FS_BUSY,
     WASMOS_ERR_FS_NOT_READY,
+    WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
     WASMOS_INVAL,
     WASMOS_NOENT,
 } from "./wasmos_status";
@@ -308,20 +310,16 @@ export class Mutex {
 
     /**
      * Acquires the mutex, yielding the thread between attempts while another
-     * owner holds it. Returns 0 once held, or the negative code that ended the
-     * retry loop. A yield-spin, not a sleep.
+     * owner holds it. Returns what the attempt that ended the wait returned
+     * (tryLock): 0 once held, or its negative code. A yield-spin, not a sleep.
      */
-    // TODO(#673): the bare -1 after the loop is unreachable, but it is the
-    // shape a named code replaces.
     lock(): i32 {
-        while (true) {
-            const rc = this.tryLock();
-            if (rc != 1) {
-                return rc;
-            }
+        let rc = this.tryLock();
+        while (rc == 1) {
             thread_yield();
+            rc = this.tryLock();
         }
-        return -1;
+        return rc;
     }
 
     /**
@@ -452,6 +450,9 @@ export class FileStat {
     ) {}
 }
 
+// TODO(#673): a synchronous request/reply, the AssemblyScript twin of C's
+// libc_fs_exchange: every File and fs call blocks here until the filesystem
+// answers, so a component that serves an endpoint cannot serve it meanwhile.
 function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsResponse | null {
     const endpoint = fs_endpoint();
     const replyEndpoint = ensureFsReplyEndpoint();
@@ -702,20 +703,28 @@ export class File {
 
     /**
      * Writes `buffer` at the file's current offset and returns how many bytes
-     * the FS manager accepted, or -1 when nothing at all could be written.
+     * the FS manager accepted, or, when nothing at all could be written, the
+     * negative packed code (abi/errors.yaml) of what stopped it:
+     *
+     * - the code xfer_buffer_size, xfer_buffer_acquire, xfer_buffer_borrow or
+     *   xfer_buffer_write refused with, or WASMOS_ERR_FS_BUFFER when the
+     *   transfer-buffer kind reports no capacity;
+     * - the code of the request that failed, as fsLastError() reports it: the
+     *   one the filesystem's error reply carried, WASMOS_ERR_FS_NOT_READY, or
+     *   WASMOS_ERR_FS_BACKEND_IPC;
+     * - a negative count in the filesystem's response, passed on as it is;
+     * - WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for a response that claims more
+     *   bytes than the chunk held.
      *
      * Chunked over the transfer buffer: a chunk only partially accepted ends the
      * loop, so a short return is a real short write. A failure after some bytes
      * went out reports those bytes rather than the error, so a return below
      * `buffer.length` does not distinguish a short write from a failed one.
      */
-    // TODO(#673): write and seek return a bare -1 for every failure (no
-    // transfer buffer, a refused grant, an FS error reply), so a caller cannot
-    // tell them apart; fsLastError() names only the FS reply cases.
     write(buffer: Uint8Array): i32 {
         const bufferLimit = xfer_buffer_size();
         if (bufferLimit <= 0) {
-            return -1;
+            return bufferLimit < 0 ? bufferLimit : WASMOS_ERR_FS_BUFFER;
         }
 
         // Own one buffer and grant the FS manager once; reuse both across the whole
@@ -723,27 +732,37 @@ export class File {
         // cascade-revokes the grant.
         const bid = xfer_buffer_acquire(bufferLimit);
         if (bid < 0) {
-            return -1;
+            return bid;
         }
         const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
         if (b1 < 0) {
             xfer_buffer_release(bid);
-            return -1;
+            return b1;
         }
         let done = 0;
-        let failed = false;
+        // 0, or the negative code that ended the loop early.
+        let failure = 0;
         while (done < buffer.length) {
             let chunkLen = buffer.length - done;
             if (chunkLen > bufferLimit) {
                 chunkLen = bufferLimit;
             }
-            if (xfer_buffer_write(bid, (buffer.dataStart as i32) + done, chunkLen, 0) != 0) {
-                failed = true;
+            const copied = xfer_buffer_write(bid, (buffer.dataStart as i32) + done, chunkLen, 0);
+            if (copied != 0) {
+                failure = copied;
                 break;
             }
             const response = fsRequest(FS_IPC_WRITE_REQ, this.fd, chunkLen, bid, b1);
-            if (response == null || response.arg0 < 0 || response.arg0 > chunkLen) {
-                failed = true;
+            if (response == null) {
+                failure = g_fsLastError;
+                break;
+            }
+            if (response.arg0 < 0) {
+                failure = response.arg0;
+                break;
+            }
+            if (response.arg0 > chunkLen) {
+                failure = WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
                 break;
             }
             done += response.arg0;
@@ -752,22 +771,26 @@ export class File {
             }
         }
         xfer_buffer_release(bid);
-        if (failed && done == 0) {
-            return -1;
+        if (failure != 0 && done == 0) {
+            return failure;
         }
         return done;
     }
 
     /**
      * Moves the file offset to `offset` bytes from the SEEK_SET / SEEK_CUR /
-     * SEEK_END origin and returns the new absolute offset, or -1. A target
-     * outside [0, size] is refused by the backend; seeking past the end does not
-     * extend the file.
+     * SEEK_END origin and returns the new absolute offset, or the negative
+     * packed code (abi/errors.yaml) the request failed with, as fsLastError()
+     * reports it: the one the filesystem's error reply carried,
+     * WASMOS_ERR_FS_NOT_READY, or WASMOS_ERR_FS_BACKEND_IPC. A negative offset
+     * in the filesystem's response is passed on as it is. A target outside
+     * [0, size] is refused by the backend; seeking past the end does not extend
+     * the file.
      */
     seek(offset: i32, whence: i32): i32 {
         const response = fsRequest(FS_IPC_SEEK_REQ, this.fd, offset, whence, 0);
-        if (response == null || response.arg0 < 0) {
-            return -1;
+        if (response == null) {
+            return g_fsLastError;
         }
         return response.arg0;
     }

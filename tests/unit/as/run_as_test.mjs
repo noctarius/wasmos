@@ -69,11 +69,30 @@ const FS_MODE_BUSY_ALWAYS = 4; /* BUSY on every send */
 let fsMode = FS_MODE_OK;
 let fsSends = 0;
 let fsYields = 0;
+/* arg0 of the fake's response: the count a WRITE accepted, the offset a SEEK
+   reached. */
+let fsReplyArg0 = 0;
+
+/* The transfer-buffer calls File.write reaches, by the XFER_CALL_* index
+ * harness.xferFail takes. Each answers with its entry when that is negative,
+ * and otherwise as a buffer that works: xfer_buffer_size with the entry itself
+ * (the capacity in bytes), acquire and borrow with an id, write with 0. */
+const XFER_CALL_SIZE = 0;
+const XFER_CALL_ACQUIRE = 1;
+const XFER_CALL_BORROW = 2;
+const XFER_CALL_WRITE = 3;
+const XFER_DEFAULTS = [4096, 0, 0, 0];
+let xferRc = [...XFER_DEFAULTS];
+
+/* mutex_try_lock answers 1 (held by another thread) this many times, then
+   mutexFinalRc. */
+let mutexBusyLeft = 0;
+let mutexFinalRc = 0;
 
 function fsAnswer(src, requestId) {
   fsSends++;
   const error = (id, code) => plant(src, FS_IPC_ERROR, id, FS_ENDPOINT, code, 0, 0, 0);
-  const ok = () => plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, 0, 0, 0, 0);
+  const ok = () => plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, fsReplyArg0, 0, 0, 0);
   if (fsMode === FS_MODE_NOT_FOUND) error(requestId, WASMOS_ERR_FS_NOT_FOUND);
   else if (fsMode === FS_MODE_BUSY_TWICE && fsSends <= 2) error(requestId, WASMOS_ERR_FS_BUSY);
   else if (fsMode === FS_MODE_STALE_FIRST) {
@@ -176,6 +195,19 @@ const wasmos = {
   thread_yield: () => {
     fsYields++;
     return 0;
+  },
+  xfer_buffer_size: () => xferRc[XFER_CALL_SIZE],
+  xfer_buffer_acquire: () => (xferRc[XFER_CALL_ACQUIRE] < 0 ? xferRc[XFER_CALL_ACQUIRE] : 7),
+  xfer_buffer_borrow: () => (xferRc[XFER_CALL_BORROW] < 0 ? xferRc[XFER_CALL_BORROW] : 1),
+  xfer_buffer_write: () => xferRc[XFER_CALL_WRITE],
+  xfer_buffer_read: () => 0,
+  xfer_buffer_release: () => 0,
+  mutex_try_lock: () => {
+    if (mutexBusyLeft > 0) {
+      mutexBusyLeft--;
+      return 1;
+    }
+    return mutexFinalRc;
   },
   ipc_select_create: () => {
     if (selectBroken) return -1;
@@ -288,6 +320,24 @@ const harness = {
      the last reset. */
   fsSends: () => fsSends,
   fsYields: () => fsYields,
+  /* arg0 of the fake fs-manager's responses from here on. */
+  fsReplyArg0: (value) => {
+    fsReplyArg0 = value;
+    return 0;
+  },
+  /* What transfer-buffer call `call` (XFER_CALL_* above) answers from here on:
+     a negative code refuses it, and for xfer_buffer_size any value is the
+     capacity it reports. */
+  xferFail: (call, rc) => {
+    xferRc[call] = rc;
+    return 0;
+  },
+  /* mutex_try_lock reports another owner `busy` times, then answers `rc`. */
+  mutexScript: (busy, rc) => {
+    mutexBusyLeft = busy;
+    mutexFinalRc = rc;
+    return 0;
+  },
   /* Sends attempted since the last reset, counting the ones made to fail. */
   sendCount: () => sendCount,
   /* Return the fabric to its start state between cases: queues, select sets, the
@@ -310,6 +360,10 @@ const harness = {
     fsMode = FS_MODE_OK;
     fsSends = 0;
     fsYields = 0;
+    fsReplyArg0 = 0;
+    xferRc = [...XFER_DEFAULTS];
+    mutexBusyLeft = 0;
+    mutexFinalRc = 0;
     return 0;
   },
 };

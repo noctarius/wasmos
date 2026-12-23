@@ -522,6 +522,8 @@ TESTS = [
     (RUN, 'test_libui_shim_alloc', []),
     (CC, 'test_libc_ipc_call', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_libc_ipc_call.c')]),
     (RUN, 'test_libc_ipc_call', []),
+    (CC, 'test_libc_net', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_libc_net.c')]),
+    (RUN, 'test_libc_net', []),
     (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_string', []),
     (CC, 'test_libc_startup_argv', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), "-I" + R('src/drivers/include'), "-I" + R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_startup_argv.c'), R('src/libc/src/spawn_info.c')]),

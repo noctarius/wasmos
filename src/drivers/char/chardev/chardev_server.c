@@ -52,12 +52,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     wasmos_sys_notify_ready(proc_endpoint, g_service_endpoint);
 
     for (;;) {
-        int32_t recv_rc = wasmos_ipc_select_one(g_service_endpoint);
-        if (recv_rc < 0) {
+        wasmos_ipc_message_t msg;
+        if (wasmos_ipc_recv_message(g_service_endpoint, &msg) < 0) {
             continue;
         }
-        wasmos_ipc_message_t msg;
-        wasmos_ipc_message_read_last(&msg);
 
         switch ((uint32_t)msg.type) {
         case WASM_CHARDEV_IPC_READ_REQ:

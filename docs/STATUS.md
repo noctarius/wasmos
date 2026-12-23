@@ -230,7 +230,7 @@ linked feature documents for rationale and rollout plans.
   MSI-capable functions once a sound card is attached (#456).
 - `pci-bus` is now a resident service (name `"pci"`, opcodes `0xd00`–`0xdff`)
   rather than a one-shot scanner, because it is the only holder of the
-  0xCF8/0xCFC window. Its request loop blocks on `wasmos_ipc_select_one`; moving
+  0xCF8/0xCFC window. Its request loop blocks on `wasmos_ipc_recv_message`; moving
   it to the coroutine runtime is a follow-up needed once it must originate
   requests while serving (hot-plug).
 - `mmio_write32` is the one primitive that lets a bus driver write a device

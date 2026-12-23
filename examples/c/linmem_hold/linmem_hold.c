@@ -31,8 +31,9 @@ int main(void) {
     int32_t endpoint = wasmos_ipc_create_endpoint();
     puts("linmem-hold: holding");
     /* Nothing ever sends here: the receive parks the process for good. */
+    wasmos_ipc_message_t ignored;
     while (endpoint >= 0) {
-        (void)wasmos_ipc_select_one(endpoint);
+        (void)wasmos_ipc_recv_message(endpoint, &ignored);
     }
     return 0;
 }

@@ -18,7 +18,7 @@
  * that pair into the device. Neither side can do the other's half, which is what
  * keeps the vector binding tied to an endpoint the requesting driver owns.
  *
- * The request loop blocks in wasmos_ipc_select_one and never spins. That is
+ * The request loop blocks in wasmos_ipc_recv_message and never spins. That is
  * sufficient while every request is answered from config space without calling
  * anyone else.
  * TODO: move this loop onto the coroutine/event-loop runtime once pci-bus has to
@@ -826,12 +826,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     wasmos_sys_notify_ready(proc_endpoint, source_endpoint);
 
     for (;;) {
-        int32_t rc = wasmos_ipc_select_one(service_endpoint);
-        if (rc < 0) {
+        wasmos_ipc_message_t msg;
+        if (wasmos_ipc_recv_message(service_endpoint, &msg) < 0) {
             continue;
         }
-        wasmos_ipc_message_t msg;
-        wasmos_ipc_message_read_last(&msg);
         handle_request(service_endpoint, &msg);
     }
 }

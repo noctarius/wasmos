@@ -307,7 +307,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     /* Resident from here on: nothing is served, and the process stays only so
      * the descriptor buffer outlives device-manager's reads of it. */
+    wasmos_ipc_message_t ignored;
     for (;;) {
-        (void)wasmos_ipc_select_one(st.src_ep);
+        (void)wasmos_ipc_recv_message(st.src_ep, &ignored);
     }
 }

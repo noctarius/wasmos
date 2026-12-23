@@ -78,10 +78,12 @@ Inside `initialize`:
    - **class** (preferred for backend-neutral drivers): `wasmos_svc_register_class(proc_ep, ep, "virtio-rng", "hrng", 0, 1)` — concrete name + virtual class (`virtio_rng.c:411`; needs the `svc.class` capability).
 3. `wasmos_sys_notify_ready(proc_ep, ep)`.
 4. Event loop that **blocks at idle** (hard rule: never busy-spin —
-   `[[feedback_no_busy_spin_prefer_event_loops]]`): drain with
-   `wasmos_ipc_drain(ep)` + `wasmos_ipc_message_read_last(&msg)`, dispatch, then
-   `wasmos_ipc_select_wait_timeout(sel, ms)` (`virtio_rng.c:417-431`); or the
-   simpler blocking `wasmos_ipc_select_one(ep)` (`chardev_server.c:50`).
+   `[[feedback_no_busy_spin_prefer_event_loops]]`): take each queued message
+   whole with `wasmos_ipc_try_recv_message(ep, &msg)` (one host call), dispatch,
+   then `wasmos_ipc_select_wait_timeout(sel, ms)` (`virtio_rng.c`); or the
+   simpler blocking `wasmos_ipc_recv_message(ep, &msg)` (`chardev_server.c`).
+   Messages whose payload is not needed drain in batches:
+   `while (wasmos_ipc_try_recv_batch(ep, buf, 8) == 8) {}`.
 
 Reply with `wasmos_ipc_send(dest, ep, type, req_id, a0..a3)` /
 `wasmos_ipc_reply(...)`. Move bulk data through **borrowed transfer buffers**

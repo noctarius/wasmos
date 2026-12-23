@@ -178,13 +178,14 @@ static uint32_t name_to_index(const char* name) {
 
 /* Block on `ep` until the reply carrying `request_id` arrives, discarding up to
  * 16 messages that carry a different id. Returns 0 with *message filled, or -1
- * if the endpoint errors or 16 mismatched messages arrive first. */
+ * if the endpoint errors or 16 mismatched messages arrive first.
+ * TODO(#673): a synchronous request/reply -- ip blocks until the reply arrives
+ * and serves nothing meanwhile; a future or an event loop replaces it. */
 static int recv_reply(int32_t ep, int32_t request_id, wasmos_ipc_message_t* message) {
     for (int rounds = 0; rounds < 16; ++rounds) {
         int got = 0;
         for (int spin = 0; spin < 300000; ++spin) {
-            if (wasmos_ipc_select_one(ep) == 1) {
-                wasmos_ipc_message_read_last(message);
+            if (wasmos_ipc_recv_message(ep, message) == 1) {
                 got = 1;
                 break;
             }

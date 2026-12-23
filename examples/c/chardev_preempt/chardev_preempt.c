@@ -46,6 +46,8 @@ int main(int argc, char** argv) {
     const int32_t read_req = 102;
     const int32_t write_value = 0x5A;
 
+    /* TODO(#673): a synchronous request/reply per exchange below; awaiting the
+     * reply through a future or an event loop replaces it. */
     if (wasmos_ipc_send(chardev_endpoint,
                         reply_endpoint,
                         WASM_CHARDEV_IPC_WRITE_REQ,
@@ -57,11 +59,10 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    if (wasmos_ipc_select_one(reply_endpoint) < 0) {
+    wasmos_ipc_message_t resp;
+    if (wasmos_ipc_recv_message(reply_endpoint, &resp) < 0) {
         return -1;
     }
-    wasmos_ipc_message_t resp;
-    wasmos_ipc_message_read_last(&resp);
     if (resp.type != WASM_CHARDEV_IPC_WRITE_RESP || resp.request_id != write_req ||
         resp.arg0 != 0 || (resp.arg1 & 0xFF) != (write_value & 0xFF)) {
         return -1;
@@ -73,10 +74,9 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    if (wasmos_ipc_select_one(reply_endpoint) < 0) {
+    if (wasmos_ipc_recv_message(reply_endpoint, &resp) < 0) {
         return -1;
     }
-    wasmos_ipc_message_read_last(&resp);
     if (resp.type != WASM_CHARDEV_IPC_READ_RESP || resp.request_id != read_req || resp.arg0 != 0 ||
         (resp.arg1 & 0xFF) != (write_value & 0xFF)) {
         return -1;

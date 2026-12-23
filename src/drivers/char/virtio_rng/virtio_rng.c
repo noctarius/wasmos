@@ -244,9 +244,9 @@ static int setup_queue(void) {
  * sharer/ack/deadline machinery in the kernel. A message-signalled vector is
  * nobody else's. Returns 0 when MSI-X is live.
  *
- * TODO: both pci-bus requests below are synchronous wasmos_ipc_call round
+ * TODO(#139): both pci-bus requests below are synchronous wasmos_ipc_call round
  * trips, which AGENTS.md no longer allows for new code; they predate that rule
- * and move to a future together with the driver's bring-up (#139). */
+ * and move to a future together with the driver's bring-up. */
 static int rng_setup_msix(void) {
     if (g_pci_endpoint < 0) {
         return -1;
@@ -350,9 +350,11 @@ static void rng_service_irq(void) {
     if (!g_irq_routed && !g_dev.msix_enabled) {
         return;
     }
-    /* Drain the interrupt endpoint: several events may have been queued. */
-    while (wasmos_ipc_drain(g_irq_endpoint) > 0) {
-        /* The payload names only the source; the work is the same. */
+    /* Drain the interrupt endpoint: several events may have been queued, and
+     * the payload names only the source, so the work is the same. A short
+     * batch means the queue is empty. */
+    wasmos_ipc_message_t events[8];
+    while (wasmos_ipc_try_recv_batch(g_irq_endpoint, events, 8) == 8) {
     }
     if (g_dev.msix_enabled) {
         /* Nothing to de-assert and nothing to ack: the vector is edge-triggered
@@ -590,9 +592,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
          * dispatched line masked until EVERY sharer acks, so deferring this ack
          * stalls the other driver's interrupts as well. */
         rng_service_irq();
-        while (wasmos_ipc_drain(g_endpoint) > 0) {
-            wasmos_ipc_message_t msg;
-            wasmos_ipc_message_read_last(&msg);
+        wasmos_ipc_message_t msg;
+        while (wasmos_ipc_try_recv_message(g_endpoint, &msg) > 0) {
             if (msg.source < 0) {
                 continue; /* stray notification / IRQ echo */
             }

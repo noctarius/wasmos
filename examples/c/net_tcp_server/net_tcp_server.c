@@ -51,8 +51,7 @@ static void put_u16(uint8_t* out, uint32_t offset, uint16_t value) {
 
 static int recv_on(int32_t ep, wasmos_ipc_message_t* message) {
     for (int spin = 0; spin < 400000; ++spin) {
-        if (wasmos_ipc_select_one(ep) == 1) {
-            wasmos_ipc_message_read_last(message);
+        if (wasmos_ipc_recv_message(ep, message) == 1) {
             return 0;
         }
         (void)wasmos_sched_yield();
@@ -60,6 +59,8 @@ static int recv_on(int32_t ep, wasmos_ipc_message_t* message) {
     return -1;
 }
 
+/* TODO(#673): a synchronous request/reply -- the caller blocks until the reply
+ * arrives and serves nothing meanwhile; a future or an event loop replaces it. */
 static int recv_reply(int32_t ep, int32_t request_id, wasmos_ipc_message_t* message) {
     for (int rounds = 0; rounds < 64; ++rounds) {
         if (recv_on(ep, message) != 0) {
@@ -244,8 +245,10 @@ int main(int argc, char** argv) {
                 }
                 (void)wasmos_ipc_select_wait_timeout(wait_set, DRAIN_POLL_MS);
                 /* A notification still queued (RX, EOF) would make every wait
-                 * return at once; nothing here needs it, so drop it. */
-                while (wasmos_ipc_drain(reply_ep) > 0) {
+                 * return at once; nothing here needs it, so drop it. A short
+                 * batch means the queue is empty. */
+                wasmos_ipc_message_t dropped[8];
+                while (wasmos_ipc_try_recv_batch(reply_ep, dropped, 8) == 8) {
                 }
             }
         }

@@ -2495,7 +2495,8 @@ static void cli_idle_wait(void) {
      * full dispatch rate, and it pegs the CPU the rest of the system needs. A
      * blocking receive on the input endpoint parks the thread instead, which is
      * the worst case this path is allowed to have. */
-    (void)wasmos_ipc_select_one(g_vt_client_endpoint);
+    wasmos_ipc_message_t ignored;
+    (void)wasmos_ipc_recv_message(g_vt_client_endpoint, &ignored);
 }
 
 static void cli_phase_prompt_step(void) {

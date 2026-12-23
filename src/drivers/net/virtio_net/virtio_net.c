@@ -728,9 +728,9 @@ static void net_handle_msi(int32_t entry) {
  * Must run after feature negotiation and before queue setup, which binds each
  * queue to its entry. Returns 0 when MSI-X is live.
  *
- * TODO: the pci-bus requests here are synchronous wasmos_ipc_call round trips,
- * which AGENTS.md no longer allows for new code; they predate that rule and move
- * to a future together with the driver's bring-up (#139). */
+ * TODO(#139): the pci-bus requests here are synchronous wasmos_ipc_call round
+ * trips, which AGENTS.md no longer allows for new code; they predate that rule
+ * and move to a future together with the driver's bring-up. */
 static int net_setup_msix(void) {
     if (g_pci_endpoint < 0) {
         return -1;
@@ -1151,8 +1151,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
          * only on the "ready" branch deadlocks: a client blocked on a LINK_GET/TX
          * reply never gets it, because its request sits undrained on the timeout
          * branch. */
-        while (wasmos_ipc_drain(g_endpoint) > 0) {
-            wasmos_ipc_message_read_last(&msg);
+        while (wasmos_ipc_try_recv_message(g_endpoint, &msg) > 0) {
             /* Hardware IRQ arrives as WASMOS_IPC_IRQ_EVENT_TYPE with source=NONE (< 0),
              * so handle it before the source check that guards request traffic. */
             if (msg.type == WASMOS_IPC_IRQ_EVENT_TYPE) {

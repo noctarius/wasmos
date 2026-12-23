@@ -8,8 +8,10 @@
  *   3. resolve the service by name with wasmos_svc_lookup, retrying with
  *      sched_yield because a driver may still be registering (bounded at 2048
  *      attempts rather than waiting forever);
- *   4. send a request and block for its reply with wasmos_ipc_select_one +
- *      wasmos_ipc_message_read_last.
+ *   4. send a request and block for its reply with wasmos_ipc_recv_message,
+ *      which takes the whole message in one host call.
+ *      TODO(#673): this is a synchronous request/reply; the example should
+ *      await the reply through a future or an event loop instead.
  *
  * The exchange itself writes one byte to the wasm chardev driver and reads it
  * back, checking the opcode, the request id and the echoed byte each time.
@@ -64,12 +66,10 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    if (wasmos_ipc_select_one(reply_endpoint) < 0) {
+    wasmos_ipc_message_t resp;
+    if (wasmos_ipc_recv_message(reply_endpoint, &resp) < 0) {
         return -1;
     }
-
-    wasmos_ipc_message_t resp;
-    wasmos_ipc_message_read_last(&resp);
     if (resp.type != WASM_CHARDEV_IPC_WRITE_RESP || resp.request_id != write_request_id ||
         resp.arg0 != 0 || (resp.arg1 & 0xFF) != (write_value & 0xFF)) {
         return -1;
@@ -86,11 +86,9 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    if (wasmos_ipc_select_one(reply_endpoint) < 0) {
+    if (wasmos_ipc_recv_message(reply_endpoint, &resp) < 0) {
         return -1;
     }
-
-    wasmos_ipc_message_read_last(&resp);
     if (resp.type != WASM_CHARDEV_IPC_READ_RESP || resp.request_id != read_request_id ||
         resp.arg0 != 0 || (resp.arg1 & 0xFF) != (write_value & 0xFF)) {
         return -1;

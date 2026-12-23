@@ -317,8 +317,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     for (;;) {
         /* Every message is either a KMSG_NOTIFY or something nobody should send
          * here; either way the answer is to drain. No request is served, so
-         * nothing is replied to. */
-        while (wasmos_ipc_drain(g_endpoint) > 0) {
+         * nothing is replied to. A short batch means the queue is empty. */
+        wasmos_ipc_message_t discarded[8];
+        while (wasmos_ipc_try_recv_batch(g_endpoint, discarded, 8) == 8) {
         }
         drain_kernel_log();
         if (!wasmos_sys_wait_parked(wasmos_ipc_select_wait(g_select))) {

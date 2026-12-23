@@ -13,6 +13,12 @@ typedef struct {
     uint64_t mpidr;      /* MPIDR_EL1 affinity of this CPU (Aff3..Aff0) */
     uintptr_t gicr_base; /* this CPU's GICv3 redistributor (RD_base), kernel VA;
                           * 0 until gic_cpu_init has found it */
+    /* GICv2 (gicv2_aarch64.c): this CPU's interface bit in GICD_ITARGETSR and
+     * GICD_SGIR, set by gic_cpu_init, and the acknowledge value of the IRQ and of
+     * the FIQ being handled, which the end-of-interrupt write takes back. */
+    uint32_t gicc_irq_iar;
+    uint32_t gicc_fiq_iar;
+    uint8_t gic_cpu_target;
 } arch_cpu_t;
 
 /* The calling CPU's cpu_local_t, read from TPIDR_EL1. Valid once cpu_init()

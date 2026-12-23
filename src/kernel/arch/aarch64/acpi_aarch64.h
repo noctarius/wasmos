@@ -28,17 +28,37 @@ void acpi_init(const boot_info_t* boot_info);
  * direct map, or 0 when there is no RSDP, no XSDT or no such table. */
 const acpi_sdt_header_t* acpi_find_table(const char signature[4]);
 
-/* The GIC the MADT describes (ACPI 6.5, 5.2.12.15-18), as physical addresses:
- * the distributor and the ITS (0 when the MADT lists none), and how the
+/* The GIC the MADT describes (ACPI 6.5, 5.2.12.14-18), as physical addresses:
+ * the distributor and its GIC version, the GICv2 CPU interface, the ITS and
+ * the GICv2m MSI frame (each 0 when the MADT lists none), and how the GICv3
  * redistributors are described -- by GICR discovery ranges, or, when there are
  * none, by each CPU's GICC entry naming its own frame. The redistributors
  * themselves are looked up per CPU (acpi_madt_gicr_range,
- * acpi_madt_gicc_redistributor). */
+ * acpi_madt_gicc_redistributor).
+ *
+ * gic_version is the GICD entry's GIC version field: ACPI_GIC_VERSION_* or 0
+ * when the firmware leaves it to hardware discovery. gicc is the first non-zero
+ * Physical Base Address of a GICC entry -- every CPU's interface sits at the
+ * same address, banked per CPU (GICv2, IHI 0048B 4.1.1). msi_spi_base and
+ * msi_spi_count are the MSI frame's SPI range when its flags select the table's
+ * values (SPI Count/Base Select), else 0, and the frame's MSI_TYPER then names
+ * the range. */
+#define ACPI_GIC_VERSION_UNKNOWN 0u
+#define ACPI_GIC_VERSION_V1 1u
+#define ACPI_GIC_VERSION_V2 2u
+#define ACPI_GIC_VERSION_V3 3u
+#define ACPI_GIC_VERSION_V4 4u
+
 typedef struct {
     uint64_t gicd;
+    uint64_t gicc;
     uint64_t its;
+    uint64_t msi_frame;
     uint32_t gicr_ranges;
     uint32_t gicc_redistributors;
+    uint16_t msi_spi_base;
+    uint16_t msi_spi_count;
+    uint8_t gic_version;
 } acpi_gic_t;
 
 /* Fill *out from the firmware's MADT. Returns 0, or -1 when there is no MADT or

@@ -230,6 +230,18 @@ jobs:
           ./configure "out/${{ matrix.config }}" --set WASMOS_SCHED_SMP_STRESS=y
           ninja -C "out/${{ matrix.config }}" run-qemu-sched-stress-test
 
+      # One kernel image drives a GICv3 or a GICv2 (#699). This boots it again
+      # on QEMU virt's GICv2, where MSI-X goes through the GICv2m frame: the GIC
+      # KVM gives a guest on a GICv2 host such as the Raspberry Pi 4's GIC-400.
+      # TCG, like every boot on the arm64 runner.
+      - name: Boot test on a GICv2 (${{ matrix.config }})
+        if: matrix.config == 'aarch64_warp_smp'
+        env:
+          WASMOS_QEMU_GIC_VERSION: "2"
+        run: |
+          ./configure "out/${{ matrix.config }}" --set WASMOS_SCHED_SMP_STRESS=n
+          ninja -C "out/${{ matrix.config }}" run-qemu-test
+
       # Ubuntu 24.04's AAVMF does not enforce edk2's DXE NX policy; Debian
       # trixie's edk2 2025.02 does, and maps EfiLoaderData execute-never in the
       # page tables live at the loader's jump to the kernel (#702). This boots

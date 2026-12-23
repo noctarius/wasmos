@@ -33,8 +33,8 @@ The kernel does exactly five things and no more:
    ownership, and borrow-buffer bulk transfer. The kernel routes messages; it
    does not interpret them.
 4. **Interrupts and exceptions** — timer and interrupt dispatch through the
-   architecture's controller (PIC or LAPIC/IOAPIC on x86_64, GICv3 and the
-   generic timer on aarch64). User-mode faults terminate only the faulting process. Kernel-mode
+   architecture's controller (PIC or LAPIC/IOAPIC on x86_64, a GICv3 or GICv2
+   and the generic timer on aarch64). User-mode faults terminate only the faulting process. Kernel-mode
    faults remain fatal.
 5. **Capability enforcement** — per-context grants for I/O ports, IRQ routing,
    MMIO, DMA, and system control. The kernel checks grants at every privileged

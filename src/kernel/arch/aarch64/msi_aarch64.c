@@ -1,18 +1,28 @@
-/* msi_aarch64.c - message-signalled interrupts through the GICv3 ITS.
- * Implements msi.h on the neutral vector table (msi_vectors.h).
+/* msi_aarch64.c - message-signalled interrupts through the GICv3 ITS or a
+ * GICv2's GICv2m MSI frame, whichever the GIC has (gic_version). Implements
+ * msi.h on the neutral vector table (msi_vectors.h).
  *
- * Slot `index` of the vector table is EventID `index` of the caller's PCI
+ * ITS: slot `index` of the vector table is EventID `index` of the caller's PCI
  * function and LPI GIC_LPI_BASE + index. The device identity the ITS needs
  * comes from the kernel's record of which function the calling context drives
  * (pci_function_of_context, from its spawn profile), so the host call carries
- * no device argument. The vector number handed back keeps the msi.h numbering
- * (MSI_VECTOR_BASE + index): drivers see the index in an event's arg0 on every
- * architecture.
+ * no device argument.
  *
- * g_msi_lock serialises the vector table and every ITS command. */
+ * GICv2m: slot `index` is the frame's SPI gicv2m_spi_first() + index, edge
+ * triggered and routed to the boot CPU; the message is that SPI's INTID
+ * written to MSI_SETSPI_NS, whatever the device. A slot past the frame's SPI
+ * count is not handed out. The caller must still drive a PCI function, as with
+ * the ITS, so msi_alloc refuses the same callers on either GIC.
+ *
+ * The vector number handed back keeps the msi.h numbering (MSI_VECTOR_BASE +
+ * index): drivers see the index in an event's arg0 on every architecture.
+ *
+ * g_msi_lock serialises the vector table, every ITS command and every change
+ * to a GICv2m SPI. */
 #include "msi.h"
 
 #include "gic_aarch64.h"
+#include "gicv2m_aarch64.h"
 #include "ipc.h"
 #include "its_aarch64.h"
 #include "pci_config.h"
@@ -23,7 +33,14 @@ static msi_vector_t g_msi_vectors[MSI_VECTOR_COUNT];
 /* DeviceID (requester id) each allocated slot was mapped for. */
 static uint16_t g_msi_bdf[MSI_VECTOR_COUNT];
 static ksync_spinlock_t g_msi_lock;
-static uint8_t g_its_ready;
+
+/* The MSI controller aarch64_msi_late_init brought up; written once. */
+typedef enum {
+    MSI_BACKEND_NONE = 0,
+    MSI_BACKEND_ITS,
+    MSI_BACKEND_GICV2M,
+} msi_backend_t;
+static msi_backend_t g_msi_backend;
 
 static int msi_ops_deliver(uint32_t endpoint, uint32_t index) {
     ipc_message_t msg;
@@ -45,10 +62,41 @@ void msi_init(void) {
     msi_vectors_init(g_msi_vectors, MSI_VECTOR_COUNT);
 }
 
-/* Bring the ITS up; called from irq_late_init, once the frame allocator can
- * provide its tables. Until it succeeds msi_alloc reports UNSUPPORTED. */
+/* Bring up the GIC's MSI controller: the ITS on a GICv3, the GICv2m frame on
+ * a GICv2. Called from irq_late_init after gic_init, once the frame allocator
+ * can provide the ITS's tables. Until it succeeds msi_alloc reports
+ * UNSUPPORTED. */
 void aarch64_msi_late_init(void) {
-    g_its_ready = its_init() == 0 ? 1u : 0u;
+    if (gic_version() == 2u) {
+        g_msi_backend = gicv2m_init() == 0 ? MSI_BACKEND_GICV2M : MSI_BACKEND_NONE;
+    } else {
+        g_msi_backend = its_init() == 0 ? MSI_BACKEND_ITS : MSI_BACKEND_NONE;
+    }
+}
+
+/* Route slot `index` for the function `bdf`. Returns 0, or -1 when the
+ * controller has no room for it. */
+static int msi_map(uint16_t bdf, uint32_t index) {
+    if (g_msi_backend == MSI_BACKEND_ITS) {
+        return its_map_event(bdf, index, GIC_LPI_BASE + index);
+    }
+    if (index >= gicv2m_spi_count()) {
+        return -1;
+    }
+    uint32_t spi = gicv2m_spi_first() + index;
+    gic_spi_configure(spi, 0);
+    gic_spi_enable(spi);
+    return 0;
+}
+
+/* Undo msi_map: a message the device still sends afterwards is discarded (ITS)
+ * or raises a disabled SPI (GICv2m). */
+static void msi_unmap(uint32_t index) {
+    if (g_msi_backend == MSI_BACKEND_ITS) {
+        its_unmap_event(g_msi_bdf[index], index, GIC_LPI_BASE + index);
+    } else {
+        gic_spi_disable(gicv2m_spi_first() + index);
+    }
 }
 
 int msi_alloc(uint32_t context_id, uint32_t endpoint, uint32_t* out_address_lo,
@@ -62,7 +110,7 @@ int msi_alloc(uint32_t context_id, uint32_t endpoint, uint32_t* out_address_lo,
         owner_context_id != context_id) {
         return WASMOS_ERR_MSI_BAD_ENDPOINT;
     }
-    if (!g_its_ready) {
+    if (g_msi_backend == MSI_BACKEND_NONE) {
         return WASMOS_ERR_MSI_UNSUPPORTED;
     }
     uint16_t bdf = 0;
@@ -72,8 +120,9 @@ int msi_alloc(uint32_t context_id, uint32_t endpoint, uint32_t* out_address_lo,
     uint32_t index = 0;
     ksync_spinlock_lock(&g_msi_lock);
     int rc = msi_vectors_alloc(g_msi_vectors, MSI_VECTOR_COUNT, context_id, endpoint, &index);
-    if (rc == 0 && its_map_event(bdf, index, GIC_LPI_BASE + index) != 0) {
-        /* The ITS has no room for the device or its translation table. */
+    if (rc == 0 && msi_map(bdf, index) != 0) {
+        /* The ITS has no room for the device or its translation table, or the
+         * slot is past the GICv2m frame's SPIs. */
         (void)msi_vectors_free(g_msi_vectors, MSI_VECTOR_COUNT, index, context_id);
         rc = WASMOS_ERR_MSI_NO_VECTORS;
     }
@@ -84,10 +133,16 @@ int msi_alloc(uint32_t context_id, uint32_t endpoint, uint32_t* out_address_lo,
     if (rc != 0) {
         return rc;
     }
-    uint64_t doorbell = its_translater_phys();
+    uint64_t doorbell;
+    if (g_msi_backend == MSI_BACKEND_ITS) {
+        doorbell = its_translater_phys();
+        *out_data = index;
+    } else {
+        doorbell = gicv2m_setspi_phys();
+        *out_data = gicv2m_spi_first() + index;
+    }
     *out_address_lo = (uint32_t)doorbell;
     *out_address_hi = (uint32_t)(doorbell >> 32);
-    *out_data = index;
     *out_vector = MSI_VECTOR_BASE + index;
     return 0;
 }
@@ -100,7 +155,7 @@ int msi_free(uint32_t context_id, uint32_t vector) {
     ksync_spinlock_lock(&g_msi_lock);
     if (msi_vectors_in_use(g_msi_vectors, MSI_VECTOR_COUNT, index) &&
         g_msi_vectors[index].owner_context_id == context_id) {
-        its_unmap_event(g_msi_bdf[index], index, GIC_LPI_BASE + index);
+        msi_unmap(index);
     }
     int rc = msi_vectors_free(g_msi_vectors, MSI_VECTOR_COUNT, index, context_id);
     ksync_spinlock_unlock(&g_msi_lock);
@@ -112,17 +167,35 @@ void msi_release_context(uint32_t context_id) {
     for (uint32_t index = 0; index < MSI_VECTOR_COUNT; ++index) {
         if (msi_vectors_in_use(g_msi_vectors, MSI_VECTOR_COUNT, index) &&
             g_msi_vectors[index].owner_context_id == context_id) {
-            its_unmap_event(g_msi_bdf[index], index, GIC_LPI_BASE + index);
+            msi_unmap(index);
         }
     }
     msi_vectors_release_context(g_msi_vectors, MSI_VECTOR_COUNT, context_id);
     ksync_spinlock_unlock(&g_msi_lock);
 }
 
-/* Deliver LPI `intid` to the endpoint its slot is bound to. */
-void aarch64_msi_dispatch(uint32_t intid) {
-    uint32_t index = intid - GIC_LPI_BASE;
+static void msi_dispatch_index(uint32_t index) {
     ksync_spinlock_lock(&g_msi_lock);
     (void)msi_vectors_dispatch(g_msi_vectors, MSI_VECTOR_COUNT, index, &g_msi_ops);
     ksync_spinlock_unlock(&g_msi_lock);
+}
+
+/* Deliver LPI `intid` to the endpoint its slot is bound to. */
+void aarch64_msi_dispatch(uint32_t intid) {
+    msi_dispatch_index(intid - GIC_LPI_BASE);
+}
+
+int aarch64_msi_owns_spi(uint32_t intid) {
+    return g_msi_backend == MSI_BACKEND_GICV2M && intid >= gicv2m_spi_first() &&
+           intid - gicv2m_spi_first() < gicv2m_spi_count();
+}
+
+/* Deliver SPI `intid`, when it is one of the GICv2m frame's, to the endpoint
+ * its slot is bound to. Returns 1 when it was, else 0. */
+int aarch64_msi_dispatch_spi(uint32_t intid) {
+    if (!aarch64_msi_owns_spi(intid)) {
+        return 0;
+    }
+    msi_dispatch_index(intid - gicv2m_spi_first());
+    return 1;
 }

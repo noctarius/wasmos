@@ -1,7 +1,9 @@
 /* test_acpi_tables_aarch64.c - acpi_parse_madt_gic and acpi_parse_fadt_psci
  * (src/kernel/arch/aarch64/acpi_tables_aarch64.c): the GIC and the PSCI conduit
  * the aarch64 kernel takes from the firmware's ACPI tables instead of QEMU
- * virt's fixed addresses.
+ * virt's fixed addresses; and gic_select_version
+ * (src/kernel/arch/aarch64/gic_aarch64.h), which picks the GIC backend from
+ * them.
  *
  * Tables are built byte by byte from the ACPI 6.5 layouts (MADT 5.2.12, FADT
  * 5.2.9). Pure decoding, so the suite runs on any host. */
@@ -12,6 +14,7 @@
 #include <string.h>
 
 #include "arch/aarch64/acpi_aarch64.h"
+#include "arch/aarch64/gic_aarch64.h"
 #include "test_shuffle.h"
 
 #define CHECK(cond, msg)                                                                           \
@@ -59,6 +62,30 @@ static void add_gicc(uint64_t mpidr, uint64_t gicr) {
 static void add_gicd(uint64_t base) {
     uint32_t e = madt_entry(0x0C, 24);
     put_u64(e + 8, base);
+}
+
+static void add_gicd_version(uint64_t base, uint8_t version) {
+    uint32_t e = madt_entry(0x0C, 24);
+    put_u64(e + 8, base);
+    g_table[e + 20] = version;
+}
+
+/* A GICC entry naming a GICv2 CPU interface (Physical Base Address, offset
+ * 32) and no redistributor. */
+static void add_gicc_v2(uint64_t mpidr, uint64_t gicc) {
+    uint32_t e = madt_entry(0x0B, 80);
+    put_u64(e + 32, gicc);
+    put_u64(e + 68, mpidr);
+}
+
+/* A GIC MSI frame (type 0xD): base at 8, flags at 16, SPI count at 20, SPI
+ * base at 22. */
+static void add_msi_frame(uint64_t base, uint32_t flags, uint16_t count, uint16_t spi_base) {
+    uint32_t e = madt_entry(0x0D, 24);
+    put_u64(e + 8, base);
+    put_u32(e + 16, flags);
+    memcpy(g_table + e + 20, &count, sizeof(count));
+    memcpy(g_table + e + 22, &spi_base, sizeof(spi_base));
 }
 
 static void add_gicr(uint64_t base, uint32_t length) {
@@ -161,6 +188,69 @@ static void test_a_zero_length_entry_ends_the_walk(void) {
     CHECK(acpi_madt_gicr_range(table(), 0, &base, &bytes) != 0, "by the range lookup either");
 }
 
+/* QEMU virt's MADT with gic-version=2, in the order its firmware writes it:
+ * every CPU's GICC entry names the one banked CPU interface and no
+ * redistributor, the GICD entry declares version 2, and a GICv2m MSI frame
+ * stands where a GICv3 machine lists its ITS. */
+static void test_a_gicv2_madt_names_the_cpu_interface_and_msi_frame(void) {
+    madt_begin();
+    add_gicc_v2(0, 0x08010000u);
+    add_gicc_v2(1, 0x08010000u);
+    add_gicd_version(0x08000000u, 2);
+    add_msi_frame(0x08020000u, 1, 64, 80);
+    acpi_gic_t gic;
+    CHECK(acpi_parse_madt_gic(table(), &gic) == 0, "it parses");
+    CHECK(gic.gic_version == ACPI_GIC_VERSION_V2, "the GICD entry's version");
+    CHECK(gic.gicc == 0x08010000u, "the CPU interface's base");
+    CHECK(gic.gicr_ranges == 0u && gic.gicc_redistributors == 0u, "no redistributors");
+    CHECK(gic.its == 0u, "no ITS");
+    CHECK(gic.msi_frame == 0x08020000u, "the MSI frame's base");
+    CHECK(gic.msi_spi_base == 80u && gic.msi_spi_count == 64u,
+          "the frame's flags select the table's SPI range");
+    CHECK(gic_select_version(gic.gic_version, 0) == 2u, "and the GICv2 backend is chosen");
+}
+
+/* With bit 0 of its flags clear the MSI frame's SPI fields are not to be used:
+ * the frame's own MSI_TYPER names the range (ACPI 6.5, 5.2.12.16). */
+static void test_an_msi_frame_without_the_select_flag_defers_to_msi_typer(void) {
+    madt_begin();
+    add_gicd_version(0x08000000u, 2);
+    add_msi_frame(0x08020000u, 0, 64, 80);
+    acpi_gic_t gic;
+    CHECK(acpi_parse_madt_gic(table(), &gic) == 0, "it parses");
+    CHECK(gic.msi_frame == 0x08020000u, "the frame is found");
+    CHECK(gic.msi_spi_base == 0u && gic.msi_spi_count == 0u, "its SPI fields are ignored");
+}
+
+/* A GICD entry shorter than ACPI 5.1's 24 bytes has no version byte: the
+ * version is unknown, not whatever follows the entry. */
+static void test_a_short_gicd_entry_has_no_version(void) {
+    madt_begin();
+    uint32_t e = madt_entry(0x0C, 16);
+    put_u64(e + 8, 0x08000000u);
+    add_its(0x08080000u);
+    g_table[e + 20] = 3; /* the ITS entry's ID field, at the offset a version would be */
+    acpi_gic_t gic;
+    CHECK(acpi_parse_madt_gic(table(), &gic) == 0, "it parses");
+    CHECK(gic.gic_version == ACPI_GIC_VERSION_UNKNOWN, "the version is unknown");
+}
+
+/* The backend is the MADT's declared version; an undeclared (0) or unknown one
+ * falls back to GICD_PIDR2.ArchRev. GICv1 is driven as a GICv2, GICv4 as a
+ * GICv3. */
+static void test_the_gic_backend_follows_the_madt_then_arch_rev(void) {
+    CHECK(gic_select_version(ACPI_GIC_VERSION_V2, 3) == 2u, "the MADT wins over ArchRev");
+    CHECK(gic_select_version(ACPI_GIC_VERSION_V3, 2) == 3u, "in either direction");
+    CHECK(gic_select_version(ACPI_GIC_VERSION_V1, 0) == 2u, "GICv1 as GICv2");
+    CHECK(gic_select_version(ACPI_GIC_VERSION_V4, 0) == 3u, "GICv4 as GICv3");
+    CHECK(gic_select_version(ACPI_GIC_VERSION_UNKNOWN, 2) == 2u, "ArchRev 2 without a version");
+    CHECK(gic_select_version(ACPI_GIC_VERSION_UNKNOWN, 4) == 3u, "ArchRev 4 without a version");
+    CHECK(gic_select_version(ACPI_GIC_VERSION_UNKNOWN, 0) == 0u, "neither names one");
+    CHECK(gic_select_version(9, 2) == 2u,
+          "a MADT version the kernel does not know defers to ArchRev, not to GICv3");
+    CHECK(gic_select_version(9, 0) == 0u, "and with no ArchRev nothing is guessed");
+}
+
 /* A FADT long enough to hold the ARM boot flags at byte 129. */
 static void fadt_with_flags(uint16_t flags, uint32_t length) {
     memset(g_table, 0, sizeof(g_table));
@@ -190,6 +280,10 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_madt_without_a_distributor_is_refused),
         WASMOS_TEST_CASE(test_a_zero_length_entry_ends_the_walk),
         WASMOS_TEST_CASE(test_the_fadt_selects_the_psci_conduit),
+        WASMOS_TEST_CASE(test_a_gicv2_madt_names_the_cpu_interface_and_msi_frame),
+        WASMOS_TEST_CASE(test_an_msi_frame_without_the_select_flag_defers_to_msi_typer),
+        WASMOS_TEST_CASE(test_a_short_gicd_entry_has_no_version),
+        WASMOS_TEST_CASE(test_the_gic_backend_follows_the_madt_then_arch_rev),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_acpi_tables_aarch64: ok\n");

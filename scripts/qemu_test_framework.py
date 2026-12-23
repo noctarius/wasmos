@@ -118,6 +118,11 @@ class QemuConfig:
     # test that needs a device the whole suite must not carry -- an attached
     # virtio-blk disk, say. A tuple so the default stays immutable.
     extra_args: tuple = ()
+    # The GIC version QEMU virt emulates on aarch64: "2" (a GICv2 with a GICv2m
+    # MSI frame) or "3" (a GICv3 with an ITS). Empty takes
+    # WASMOS_QEMU_GIC_VERSION, else the machine's own (gic-version=3 in
+    # toolchains.ARCHES). Refused on an architecture without a GIC.
+    gic_version: str = ""
 
     def __post_init__(self) -> None:
         # Fill the optional disks in from the environment when a caller built the
@@ -141,6 +146,15 @@ class QemuConfig:
             raise ValueError(
                 f"klog_port 'com2' needs a second UART; {self.arch} has none"
             )
+        if not self.gic_version:
+            self.gic_version = os.environ.get("WASMOS_QEMU_GIC_VERSION", "").strip()
+        if self.gic_version:
+            if self.gic_version not in ("2", "3"):
+                raise ValueError(
+                    f"gic_version {self.gic_version!r}: QEMU virt takes 2 or 3"
+                )
+            if not any("gic-version=" in a for a in ARCHES[self.arch].qemu_machine):
+                raise ValueError(f"gic_version needs a GIC; {self.arch} has none")
         if not self.qemu_binary:
             self.qemu_binary = os.environ.get("WASMOS_QEMU", f"qemu-system-{self.arch}")
         if not self.wfs_virtio_image:
@@ -753,6 +767,16 @@ def default_accel(guest_arch: str) -> str:
     return "tcg"
 
 
+def qemu_machine_args(machine: tuple, gic_version: str) -> list:
+    """The ARCHES machine arguments, with QEMU virt's gic-version=N replaced by
+    gic_version when one is given (QemuConfig.gic_version)."""
+    if not gic_version:
+        return list(machine)
+    return [
+        re.sub(r"gic-version=\w+", f"gic-version={gic_version}", a) for a in machine
+    ]
+
+
 def build_qemu_cmd(cfg: QemuConfig) -> list:
     arch = ARCHES[cfg.arch]
     accel = os.environ.get("WASMOS_QEMU_ACCEL", "").strip() or default_accel(cfg.arch)
@@ -761,7 +785,7 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
     cpu = "host" if accel in ("kvm", "hvf") and arch.name == "aarch64" else "max"
     cmd = [
         cfg.qemu_binary or f"qemu-system-{arch.name}",
-        *arch.qemu_machine,
+        *qemu_machine_args(arch.qemu_machine, cfg.gic_version),
         *(arch.qemu_display if cfg.display_devices is None else cfg.display_devices),
         *arch.qemu_input,
         "-m",

@@ -1171,6 +1171,33 @@ int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
     return rc;
 }
 
+/* Every listed page is cleared first, with only the local INVLPG each, and
+ * then one paging_invalidate_range_all covers the span from the lowest to the
+ * highest page unmapped; a span above the per-page limit drops the whole TLB
+ * (arch_tlb_invalidate_local), so its cost does not grow with the span. */
+int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint32_t count) {
+    uint32_t unmapped = 0;
+    uint64_t lowest = ~0ULL;
+    uint64_t highest = 0;
+    if (!root_table || !virts) {
+        return -1;
+    }
+    ksync_spinlock_lock(&g_paging_lock);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t page = virts[i] & ~0xFFFULL;
+        if (paging_unmap_4k_in_root_locked(root_table, page) == 0) {
+            unmapped++;
+            lowest = page < lowest ? page : lowest;
+            highest = page > highest ? page : highest;
+        }
+    }
+    if (unmapped != 0u) {
+        paging_invalidate_range_all(lowest, highest - lowest + 0x1000ULL);
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return (int)unmapped;
+}
+
 /* Every present page is cleared first, with only the local INVLPG each, and
  * then the whole range goes in one paging_invalidate_range_all. */
 int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {

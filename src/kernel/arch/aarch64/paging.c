@@ -799,7 +799,11 @@ static int paging_map_4k_in_root_locked(uint64_t root_table, uint64_t virt, uint
         __atomic_fetch_add(&g_bbm_seq, 1u, __ATOMIC_RELEASE);
         return 0;
     }
-    *pte = desc;
+    /* The frame's contents are ordered before the descriptor that makes it
+     * reachable, as a table's are (table_publish): a caller that zeroes a
+     * frame and maps it relies on no CPU reading the frame's previous
+     * contents through the new translation (mm_anon_page_map_locked). */
+    table_publish(pte, desc);
     table_store_barrier();
     return 0;
 }
@@ -871,6 +875,22 @@ int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
     int rc = paging_unmap_4k_in_root_locked(root_table, virt);
     ksync_spinlock_unlock(&g_paging_lock);
     return rc;
+}
+
+/* Each page's unmap already broadcasts its invalidation (TLBI VAAE1IS). */
+int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint32_t count) {
+    uint32_t unmapped = 0;
+    if (!root_table || !virts) {
+        return -1;
+    }
+    ksync_spinlock_lock(&g_paging_lock);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (paging_unmap_4k_in_root_locked(root_table, virts[i] & ~0xFFFULL) == 0) {
+            unmapped++;
+        }
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return (int)unmapped;
 }
 
 /* Each page's unmap already broadcasts its invalidation (TLBI VAAE1IS). */

@@ -308,7 +308,7 @@ startup record. The table itself is unchanged and ring-0 native services still
 call through it; no loader starts a native service in ring 3 yet (#175).
 
 Each call is a generated dispatch case and a hand-written body. The case
-(`abi/generated/c/wasmos_syscall_dispatch.inc`) latches the argument registers,
+(`abi/generated/kernel/wasmos_syscall_dispatch.inc`) latches the argument registers,
 zeroes the second result register, resolves the calling process (except for
 `sched_ticks`, `early_log_size` and `ipc_endpoint_has_cap`, which act on no
 caller), checks every 32-bit argument, runs the call's value check where the

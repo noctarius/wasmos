@@ -237,10 +237,16 @@ value precedes the refusal of a pointer.
 | Output | Content | Consumer |
 |--------|---------|----------|
 | `abi/generated/c/wasmos_syscall_ids.h` | `wasmos_syscall_id_t`, `WASMOS_NATIVE_SYSCALL_ABI_TAG` | `src/kernel/include/syscall.h`, `src/libc/include/wasmos/syscall_native.h` |
-| `abi/generated/c/wasmos_syscall_dispatch.inc` | `syscall_native_dispatch`: one case per `dispatch: generated` call | `src/kernel/syscall.c` |
-| `abi/generated/c/wasmos_syscall_bodies.h` | prototypes of the bodies `sys_native_<name>` | `src/kernel/syscall_native.c` |
+| `abi/generated/kernel/wasmos_syscall_dispatch.inc` | `syscall_native_dispatch`: one case per `dispatch: generated` call | `src/kernel/syscall.c` |
+| `abi/generated/kernel/wasmos_syscall_bodies.h` | prototypes of the bodies `sys_native_<name>` | `src/kernel/syscall_native.c` |
 | `abi/generated/c/wasmos_syscall_wrappers.h` | `wasmos_sys_<name>` inline wrappers | `src/libc/include/wasmos/syscall_native.h` |
 | `abi/generated/docs/syscalls.md` | the reference table | documentation |
+
+The kernel-only output is under `abi/generated/kernel/`: the SDK sysroot ships
+every header of `abi/generated/c/` (`scripts/sdk_stage.py`), and each of those
+compiles on its own (`tests/test_sdk_headers.py`).
+`wasmos_syscall_wrappers.h` included alone includes `wasmos/syscall_native.h`,
+which brings the wrappers in after the declarations they need.
 
 A body's prototype is generated, so a change to an entry's parameters fails the
 kernel build until the body follows. The generator refuses a number at or above

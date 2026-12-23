@@ -92,6 +92,12 @@ typedef struct {
     uint64_t backing_pages;
     uint32_t flags; /* MEM_REGION_FLAG_* mask */
     mem_region_type_t type;
+    /* MEM_REGION_FLAG_ANON only: the page-aligned address (uint64_t) of every
+     * page of the region that has a frame, one element per page, in no order.
+     * A page is in the list exactly while the page table maps it, so removal
+     * and teardown visit the touched pages and nothing else.  Uninitialised
+     * (zero) for every other region. */
+    list_t anon_pages;
 } mem_region_t;
 
 /* Per-process memory context.  root_table is the physical address of the PML4.
@@ -184,7 +190,9 @@ int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t
  * page gets a zeroed frame at first touch, so the cost of the call does not
  * depend on `pages`, and a touch that finds no free frame is refused (the
  * fault is not resolved; mm_user_access answers
- * WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE).
+ * WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE).  Removing the region and
+ * destroying the context cost in proportion to the pages that were touched,
+ * not to `pages`.
  *
  * Returns 0 with the region's base in *out_base, else WASMOS_INVAL,
  * WASMOS_ERR_KERNEL_NO_WINDOW or WASMOS_NOMEM as mm_user_region_place. */
@@ -312,8 +320,9 @@ uint64_t mm_user_wasm_linear_base(void);
  *     MEM_REGION_FLAG_USER, READ and needed_flags (as mm_user_range_permitted).
  *     A range refused here reaches no callback.
  *   - Per page: a page with no translation is demand-mapped from its region's
- *     backing; the leaf entry itself must grant the access to user mode, so a
- *     page mapped read-only inside a writable region (a read-only transfer-buffer
+ *     backing, or, in an anonymous region (MEM_REGION_FLAG_ANON), given a
+ *     fresh zeroed frame -- a read does that too; the leaf entry itself must grant the access to
+ * user mode, so a page mapped read-only inside a writable region (a read-only transfer-buffer
  *     window) is refused for WRITE; the frame must take a reference
  *     (pfa_try_pin_page).
  *
@@ -352,8 +361,11 @@ uint64_t mm_user_wasm_linear_base(void);
  *                                            range, or a leaf entry that denies
  *                                            the access;
  *   WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE  a permitted page with no frame to
- *                                            hold: a region without backing, a
- *                                            page unmapped while the access ran,
+ *                                            hold: a region without backing, an
+ *                                            untouched page of an anonymous
+ *                                            region when no frame (or no record
+ *                                            for it) can be allocated, a page
+ *                                            unmapped while the access ran,
  *                                            or a frame the accessor does not
  *                                            reach (above);
  *   fn's own non-zero value.

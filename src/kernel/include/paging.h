@@ -106,6 +106,14 @@ int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt);
  * root_table. */
 int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len);
 
+/* paging_unmap_4k_in_root for each of the `count` page addresses in `virts`,
+ * which need not be adjacent or ordered, with one cross-CPU invalidation for
+ * all of them: on return no CPU can reach any of the old frames through these
+ * VAs.  The cost is proportional to `count`, whatever the distance between the
+ * pages.  Pages that are not mapped are skipped.  Returns the number of pages
+ * unmapped, or -1 for a 0 root_table or a NULL virts. */
+int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint32_t count);
+
 /* Remove the low identity mapping (PML4[0]) from a user root, the last step before that
  * address space runs ring-3 code with no identity window.  Reloads CR3 when root_table
  * is the live root, and frees the low PDPT frame unless it is the one the kernel root

@@ -9,9 +9,9 @@ Generates:
   - abi/generated/c/wasmos_syscall_ids.h        the wasmos_syscall_id_t enum
                                                 and WASMOS_NATIVE_SYSCALL_ABI_TAG,
                                                 shared by the kernel and libc
-  - abi/generated/c/wasmos_syscall_bodies.h     prototypes of the kernel bodies
+  - abi/generated/kernel/wasmos_syscall_bodies.h     prototypes of the kernel bodies
                                                 (sys_native_<name>)
-  - abi/generated/c/wasmos_syscall_dispatch.inc the kernel's dispatch of every
+  - abi/generated/kernel/wasmos_syscall_dispatch.inc the kernel's dispatch of every
                                                 `dispatch: generated` call, with
                                                 its argument checks
   - abi/generated/c/wasmos_syscall_wrappers.h   the libc wrappers
@@ -32,8 +32,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IDL_PATH = os.path.join(REPO_ROOT, "abi", "syscalls.yaml")
 GEN_ROOT = os.path.join(REPO_ROOT, "abi", "generated")
 IDS_H = os.path.join(GEN_ROOT, "c", "wasmos_syscall_ids.h")
-BODIES_H = os.path.join(GEN_ROOT, "c", "wasmos_syscall_bodies.h")
-DISPATCH_INC = os.path.join(GEN_ROOT, "c", "wasmos_syscall_dispatch.inc")
+# Kernel-only output lives outside abi/generated/c: scripts/sdk_stage.py ships
+# every header of that directory in the SDK sysroot.
+BODIES_H = os.path.join(GEN_ROOT, "kernel", "wasmos_syscall_bodies.h")
+DISPATCH_INC = os.path.join(GEN_ROOT, "kernel", "wasmos_syscall_dispatch.inc")
 WRAPPERS_H = os.path.join(GEN_ROOT, "c", "wasmos_syscall_wrappers.h")
 SYSCALLS_MD = os.path.join(GEN_ROOT, "docs", "syscalls.md")
 
@@ -447,6 +449,13 @@ def emit_wrappers(m):
     w(" * wasmos_sysret2_t: r0 is that result register and r1 the second value,")
     w(" * which the kernel zeroes on every refusal. An i32 argument is passed")
     w(" * sign-extended, the form the kernel accepts. */")
+    w("/* wasmos/syscall_native.h includes this file after the call numbers, the")
+    w(" * result records and the trap stubs the wrappers are built on. Included on")
+    w(" * its own, this file includes that header, which brings the wrappers in at")
+    w(" * that point. */")
+    w("#ifndef WASMOS_LIBC_WASMOS_SYSCALL_NATIVE_H")
+    w('#include "wasmos/syscall_native.h"')
+    w("#else")
     w("#ifndef WASMOS_GENERATED_SYSCALL_WRAPPERS_H")
     w("#define WASMOS_GENERATED_SYSCALL_WRAPPERS_H")
     for e in m.calls:
@@ -470,6 +479,7 @@ def emit_wrappers(m):
         w("}")
     w("")
     w("#endif /* WASMOS_GENERATED_SYSCALL_WRAPPERS_H */")
+    w("#endif /* WASMOS_LIBC_WASMOS_SYSCALL_NATIVE_H */")
     w("")
     return "\n".join(o)
 

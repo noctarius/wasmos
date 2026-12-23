@@ -132,8 +132,8 @@ static int syscall_arg_i32(uint64_t raw, int32_t* out) {
 
 /* The dispatch of the calls abi/syscalls.yaml marks `dispatch: generated`
  * (scripts/gen_abi_syscalls.py); their bodies are in syscall_native.c. */
-#include "wasmos_syscall_bodies.h"
-#include "wasmos_syscall_dispatch.inc"
+#include "../../abi/generated/kernel/wasmos_syscall_bodies.h"
+#include "../../abi/generated/kernel/wasmos_syscall_dispatch.inc"
 
 /* Ring-3 self-test wiring.  Each installs one distinguished endpoint id that
  * IPC_CALL / IPC_NOTIFY special-case, so a guest can exercise a path that has no

@@ -241,10 +241,38 @@ int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
     return pte ? 0 : -1;
 }
 
+/* What the removal of a region cost, for the cases that bound it: pages a
+ * range unmap stepped over, sparse-unmap calls and the pages they named, and
+ * translations asked for. */
+static _Atomic uint64_t g_range_unmap_steps;
+static _Atomic uint64_t g_unmap_pages_calls;
+static _Atomic uint64_t g_unmap_pages_named;
+static _Atomic uint64_t g_translations;
+/* Set when a sparse unmap names a page whose frame is already free: the frame
+ * was freed before its page was unmapped. */
+static atomic_int g_unmapped_a_freed_frame;
+
 int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
     int unmapped = 0;
     for (uint64_t page = virt & ~(PAGE - 1); page < virt + len; page += PAGE) {
+        atomic_fetch_add(&g_range_unmap_steps, 1);
         if (paging_unmap_4k_in_root(root_table, page) == 0) {
+            unmapped++;
+        }
+    }
+    return unmapped;
+}
+
+int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint32_t count) {
+    int unmapped = 0;
+    atomic_fetch_add(&g_unmap_pages_calls, 1);
+    atomic_fetch_add(&g_unmap_pages_named, count);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t frame = paging_virt_to_phys_in_root(root_table, virts[i]) & ~(PAGE - 1);
+        if (frame != 0 && !pfa_page_in_use(frame)) {
+            atomic_store(&g_unmapped_a_freed_frame, 1);
+        }
+        if (paging_unmap_4k_in_root(root_table, virts[i]) == 0) {
             unmapped++;
         }
     }
@@ -260,6 +288,7 @@ int paging_unmap_4k(uint64_t virt) {
 }
 
 uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
+    atomic_fetch_add(&g_translations, 1);
     pthread_mutex_lock(&g_paging_lock);
     model_pte_t* pte = model_pte(root_table, virt & ~(PAGE - 1), 0);
     uint64_t phys = pte ? (pte->frame | (virt & (PAGE - 1))) : 0;
@@ -1097,6 +1126,270 @@ static void s_a_reserved_region_takes_frames_only_when_touched(void) {
     CHECK(pfa_free_bytes() == free_before_c, "and every frame it took is free again");
 }
 
+/* The cost of removing an anonymous region and of destroying its context is
+ * bounded by the pages that were touched, not by the reservation: a process
+ * that reserves 4 GiB and touches two pages pays for two. */
+static void s_freeing_an_anonymous_region_costs_what_was_touched(void) {
+    const uint64_t window = MM_USER_NATIVE_HEAP_BASE;
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
+    const uint64_t pages = 0xFFFFFu;
+    const char byte = 'k';
+    uint64_t base = 0;
+    const uint64_t free_before = pfa_free_bytes();
+
+    CHECK(mm_user_region_reserve(
+              CTX_A, window, 0x100000u * PAGE, pages, rw, MEM_REGION_HEAP, &base) == 0,
+          "nearly 4 GiB are reserved");
+    CHECK(mm_user_write(CTX_A, base, &byte, 1) == 0 &&
+              mm_user_write(CTX_A, base + (pages - 1) * PAGE, &byte, 1) == 0,
+          "the first and the last page are touched");
+    uint64_t steps = atomic_load(&g_range_unmap_steps);
+    uint64_t calls = atomic_load(&g_unmap_pages_calls);
+    uint64_t named = atomic_load(&g_unmap_pages_named);
+    uint64_t translations = atomic_load(&g_translations);
+    CHECK(mm_user_region_remove(CTX_A, base, pages * PAGE) == 0, "the region is removed");
+    CHECK(atomic_load(&g_range_unmap_steps) == steps, "no range unmap walks the reservation");
+    CHECK(atomic_load(&g_unmap_pages_calls) == calls + 1 &&
+              atomic_load(&g_unmap_pages_named) == named + 2,
+          "one unmap names the two touched pages");
+    /* Two by the removal, two by the fake unmap's own freed-frame check. */
+    CHECK(atomic_load(&g_translations) == translations + 4,
+          "and only the touched pages are translated");
+    CHECK(pfa_free_bytes() == free_before, "both frames are free again");
+
+    /* 70 pages spread over the reservation: three batches of at most 32. */
+    CHECK(mm_user_region_reserve(
+              CTX_A, window, 0x100000u * PAGE, pages, rw, MEM_REGION_HEAP, &base) == 0,
+          "reserved again");
+    int touched = 1;
+    for (uint64_t i = 0; i < 70; ++i) {
+        touched = touched && mm_user_write(CTX_A, base + i * 14000u * PAGE, &byte, 1) == 0;
+    }
+    CHECK(touched, "70 scattered pages are touched");
+    CHECK(pfa_free_bytes() == free_before - 70 * PAGE, "each has a frame");
+    steps = atomic_load(&g_range_unmap_steps);
+    calls = atomic_load(&g_unmap_pages_calls);
+    named = atomic_load(&g_unmap_pages_named);
+    translations = atomic_load(&g_translations);
+    atomic_store(&g_unmapped_a_freed_frame, 0);
+    CHECK(mm_user_region_remove(CTX_A, base, pages * PAGE) == 0, "the region is removed");
+    CHECK(atomic_load(&g_unmap_pages_calls) == calls + 3 &&
+              atomic_load(&g_unmap_pages_named) == named + 70,
+          "in batches of 32, 32 and 6 pages");
+    CHECK(atomic_load(&g_range_unmap_steps) == steps &&
+              atomic_load(&g_translations) == translations + 140,
+          "at a cost of the 70 pages");
+    CHECK(!atomic_load(&g_unmapped_a_freed_frame),
+          "every batch is unmapped before any of its frames is freed");
+    int unmapped = 1;
+    for (uint64_t i = 0; i < 70; ++i) {
+        unmapped =
+            unmapped && paging_virt_to_phys_in_root(g_a->root_table, base + i * 14000u * PAGE) == 0;
+    }
+    CHECK(unmapped, "no touched page stays mapped");
+    CHECK(pfa_free_bytes() == free_before, "and all 70 frames are free");
+    CHECK(pfa_quarantined_pages() == 0, "none of them was written after it was freed");
+
+    /* Teardown: the same bound, with no unmap at all. */
+    const uint32_t ctx_d = 24u;
+    mm_context_t* d = mm_context_create(ctx_d);
+    CHECK(d != 0, "a context of its own");
+    CHECK(mm_user_region_reserve(
+              ctx_d, window, 0x100000u * PAGE, pages, rw, MEM_REGION_HEAP, &base) == 0 &&
+              mm_user_write(ctx_d, base, &byte, 1) == 0 &&
+              mm_user_write(ctx_d, base + (pages - 1) * PAGE, &byte, 1) == 0,
+          "reserves nearly 4 GiB and touches two pages");
+    calls = atomic_load(&g_unmap_pages_calls);
+    steps = atomic_load(&g_range_unmap_steps);
+    translations = atomic_load(&g_translations);
+    CHECK(mm_context_destroy(ctx_d) == 0, "the context is destroyed");
+    CHECK(atomic_load(&g_translations) == translations + 2 &&
+              atomic_load(&g_unmap_pages_calls) == calls &&
+              atomic_load(&g_range_unmap_steps) == steps,
+          "teardown translates the two touched pages and unmaps nothing");
+    CHECK(pfa_free_bytes() == free_before, "and frees their frames");
+}
+
+/* Two threads of a process touching the same untouched anonymous pages: each
+ * page ends up with exactly one frame, whichever of a fault and an
+ * mm_user_access gets there first. */
+typedef struct {
+    uint64_t base;
+    uint64_t pages;
+    int cpu;
+    int through_accessor;
+    _Atomic uint64_t failures;
+} anon_toucher_t;
+
+/* Both threads start their walk together (macOS has no pthread barrier). */
+static atomic_int g_anon_go;
+
+static void* anon_toucher(void* arg) {
+    anon_toucher_t* t = (anon_toucher_t*)arg;
+    g_host_cpu_local = &g_cpus[t->cpu];
+    while (!atomic_load(&g_anon_go)) {
+    }
+    for (uint64_t i = 0; i < t->pages; ++i) {
+        uint64_t page = t->base + i * PAGE;
+        if (t->through_accessor) {
+            uint8_t mark = (uint8_t)(i | 1u);
+            if (mm_user_write(CTX_A, page + 9, &mark, 1) != 0) {
+                atomic_fetch_add(&t->failures, 1);
+            }
+        } else if (mm_handle_page_fault(CTX_A, page, MM_FAULT_USER | MM_FAULT_WRITE, 0) != 0) {
+            atomic_fetch_add(&t->failures, 1);
+        }
+    }
+    return 0;
+}
+
+static void anon_race(int second_through_accessor, const char* what) {
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
+    /* Within the page-table model's MODEL_PTES entries. */
+    const uint64_t pages = 300;
+    uint64_t base = 0;
+    const uint64_t free_before = pfa_free_bytes();
+    CHECK(
+        mm_user_region_reserve(
+            CTX_A, MM_USER_NATIVE_HEAP_BASE, 0x100000u * PAGE, pages, rw, MEM_REGION_HEAP, &base) ==
+            0,
+        what);
+    anon_toucher_t one = {.base = base, .pages = pages, .cpu = 1, .through_accessor = 0};
+    anon_toucher_t two = {
+        .base = base, .pages = pages, .cpu = 2, .through_accessor = second_through_accessor};
+    pthread_t a;
+    pthread_t b;
+    atomic_store(&g_anon_go, 0);
+    pthread_create(&a, 0, anon_toucher, &one);
+    pthread_create(&b, 0, anon_toucher, &two);
+    atomic_store(&g_anon_go, 1);
+    pthread_join(a, 0);
+    pthread_join(b, 0);
+    CHECK(atomic_load(&one.failures) == 0 && atomic_load(&two.failures) == 0,
+          "every touch of both threads succeeds");
+    CHECK(pfa_free_bytes() == free_before - pages * PAGE, "each page has exactly one frame");
+    if (second_through_accessor) {
+        int kept = 1;
+        for (uint64_t i = 0; i < pages; ++i) {
+            uint8_t mark = 0;
+            kept = kept && mm_user_read(CTX_A, &mark, base + i * PAGE + 9, 1) == 0 &&
+                   mark == (uint8_t)(i | 1u);
+        }
+        CHECK(kept, "and no write was lost to a frame the fault replaced");
+    }
+    CHECK(mm_user_region_remove(CTX_A, base, pages * PAGE) == 0, "the region is removed");
+    CHECK(pfa_free_bytes() == free_before, "and no frame leaked");
+}
+
+static void s_two_threads_touching_one_anonymous_page_share_one_frame(void) {
+    for (int round = 0; round < 8; ++round) {
+        anon_race(0, "two threads fault the same 300 untouched pages");
+        anon_race(1, "a fault races mm_user_access on the same 300 untouched pages");
+    }
+}
+
+/* Removal while the kernel holds an anonymous page through mm_user_access:
+ * the frame stays allocated, unpoisoned, until the access ends. */
+typedef struct {
+    uint64_t base;
+    uint64_t frame;
+    int32_t remove_rc;
+    int in_use_during;
+    int poisoned_during;
+} anon_remove_t;
+
+static int32_t remove_the_region_under_the_access(void* arg, void* piece, uint64_t offset,
+                                                  uint64_t len) {
+    (void)offset;
+    anon_remove_t* r = (anon_remove_t*)arg;
+    uint8_t* bytes = (uint8_t*)piece;
+    memset(bytes, 0xB1, (size_t)len);
+    r->remove_rc = mm_user_region_remove(CTX_A, r->base, 4 * PAGE);
+    r->in_use_during = pfa_page_in_use(r->frame);
+    uint64_t word = 0;
+    memcpy(&word, g_ram + r->frame + 512, sizeof(word));
+    r->poisoned_during = word == PFA_POISON_PATTERN;
+    memset(bytes, 0xB2, (size_t)len);
+    return 0;
+}
+
+static void s_removing_an_anonymous_region_does_not_free_a_held_frame(void) {
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
+    anon_remove_t r = {0};
+    const char byte = 'h';
+    const uint64_t free_before = pfa_free_bytes();
+    CHECK(mm_user_region_reserve(
+              CTX_A, MM_USER_NATIVE_HEAP_BASE, 0x100000u * PAGE, 4, rw, MEM_REGION_HEAP, &r.base) ==
+                  0 &&
+              mm_user_write(CTX_A, r.base, &byte, 1) == 0,
+          "an anonymous page is touched");
+    r.frame = paging_virt_to_phys_in_root(g_a->root_table, r.base) & ~(PAGE - 1);
+    CHECK(mm_user_access(
+              CTX_A, r.base, PAGE, MEM_REGION_FLAG_WRITE, remove_the_region_under_the_access, &r) ==
+              0,
+          "the access completes");
+    CHECK(r.remove_rc == 0, "the removal under it succeeds");
+    CHECK(r.in_use_during == 1 && !r.poisoned_during,
+          "the frame stays allocated and unpoisoned while the access holds it");
+    CHECK(pfa_page_in_use(r.frame) == 0 && pfa_free_bytes() == free_before,
+          "once the access is over the frame is free");
+    CHECK(pfa_quarantined_pages() == 0, "no frame was written after it was freed");
+    CHECK(mm_user_write(CTX_A, r.base, &byte, 1) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "the range is no longer permitted");
+}
+
+/* With no free frame a touch is refused and leaves nothing behind. */
+static void s_an_anonymous_touch_without_a_free_frame_is_refused(void) {
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
+    uint64_t base = 0;
+    char back = 1;
+    const char byte = 'e';
+    const uint64_t free_before = pfa_free_bytes();
+    CHECK(mm_user_region_reserve(
+              CTX_A, MM_USER_NATIVE_HEAP_BASE, 0x100000u * PAGE, 8, rw, MEM_REGION_HEAP, &base) ==
+                  0 &&
+              mm_user_write(CTX_A, base, &byte, 1) == 0,
+          "an anonymous region with one touched page");
+
+    uint64_t count = pfa_free_bytes() / PAGE;
+    uint64_t* held = (uint64_t*)calloc(count, sizeof(uint64_t));
+    uint64_t n = 0;
+    while (n < count) {
+        uint64_t frame = pfa_alloc_pages(1);
+        if (!frame) {
+            break;
+        }
+        held[n++] = frame;
+    }
+    CHECK(pfa_free_bytes() == 0, "every frame is taken");
+    CHECK(mm_handle_page_fault(CTX_A, base + PAGE, MM_FAULT_USER | MM_FAULT_WRITE, 0) != 0,
+          "a fault on an untouched page is not resolved");
+    CHECK(mm_user_read(CTX_A, &back, base + 2 * PAGE, 1) ==
+                  WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE &&
+              back == 1,
+          "a read of one is USER_PAGE_UNAVAILABLE");
+    CHECK(mm_user_write(CTX_A, base + 3 * PAGE, &byte, 1) ==
+              WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "and so is a write");
+    CHECK(mm_user_read(CTX_A, &back, base, 1) == 0 && back == 'e',
+          "the page touched before is still reached");
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, base + PAGE) == 0 &&
+              paging_virt_to_phys_in_root(g_a->root_table, base + 2 * PAGE) == 0 &&
+              paging_virt_to_phys_in_root(g_a->root_table, base + 3 * PAGE) == 0,
+          "the refused pages are not mapped");
+    for (uint64_t i = 0; i < n; ++i) {
+        pfa_free_pages(held[i], 1);
+    }
+    free(held);
+
+    CHECK(mm_user_write(CTX_A, base + PAGE, &byte, 1) == 0, "with frames back the touch succeeds");
+    const uint64_t named = atomic_load(&g_unmap_pages_named);
+    CHECK(mm_user_region_remove(CTX_A, base, 8 * PAGE) == 0, "the region is removed");
+    CHECK(atomic_load(&g_unmap_pages_named) == named + 2,
+          "the refused touches left no record: two pages are unmapped");
+    CHECK(pfa_free_bytes() == free_before, "and nothing leaked");
+}
+
 int main(void) {
     g_host_cpu_local = &g_cpus[0];
     g_ram = (uint8_t*)calloc(1, WINDOW_BYTES);
@@ -1150,6 +1443,10 @@ int main(void) {
     s_a_user_mutex_state_straddling_two_pages_round_trips();
     s_a_placed_region_is_reached_and_removed();
     s_a_reserved_region_takes_frames_only_when_touched();
+    s_freeing_an_anonymous_region_costs_what_was_touched();
+    s_two_threads_touching_one_anonymous_page_share_one_frame();
+    s_removing_an_anonymous_region_does_not_free_a_held_frame();
+    s_an_anonymous_touch_without_a_free_frame_is_refused();
 
     CHECK(atomic_load(&g_root_switches) == 0, "no access switched the root table");
     printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);

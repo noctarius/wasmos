@@ -11,6 +11,13 @@
  * wasmos_sysret2_t: r0 is that result register and r1 the second value,
  * which the kernel zeroes on every refusal. An i32 argument is passed
  * sign-extended, the form the kernel accepts. */
+/* wasmos/syscall_native.h includes this file after the call numbers, the
+ * result records and the trap stubs the wrappers are built on. Included on
+ * its own, this file includes that header, which brings the wrappers in at
+ * that point. */
+#ifndef WASMOS_LIBC_WASMOS_SYSCALL_NATIVE_H
+#include "wasmos/syscall_native.h"
+#else
 #ifndef WASMOS_GENERATED_SYSCALL_WRAPPERS_H
 #define WASMOS_GENERATED_SYSCALL_WRAPPERS_H
 
@@ -475,3 +482,4 @@ static inline int64_t wasmos_sys_xfer_buffer_lent_borrow(uint32_t buffer_id, uin
 }
 
 #endif /* WASMOS_GENERATED_SYSCALL_WRAPPERS_H */
+#endif /* WASMOS_LIBC_WASMOS_SYSCALL_NATIVE_H */

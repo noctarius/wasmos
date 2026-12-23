@@ -1,7 +1,7 @@
 /* syscall_native.c - Kernel bodies of the native driver API system calls.
  *
  * One sys_native_<name> per `dispatch: generated` entry of abi/syscalls.yaml,
- * declared by abi/generated/c/wasmos_syscall_bodies.h and called by the
+ * declared by abi/generated/kernel/wasmos_syscall_bodies.h and called by the
  * generated dispatch (wasmos_syscall_dispatch.inc, included by syscall.c). The
  * per-call contract is the entry's `doc` in abi/syscalls.yaml; see also
  * docs/architecture/11-ring3-isolation-and-separation.md, "Native System
@@ -40,7 +40,7 @@
 #include "timer.h"
 #include "wasmos_spawn_info.h"
 #include "wasmos_status.h"
-#include "wasmos_syscall_bodies.h"
+#include "../../abi/generated/kernel/wasmos_syscall_bodies.h"
 #include "xfer_buffer.h"
 
 /* The fixed sizes abi/syscalls.yaml gives as `bytes:`. */

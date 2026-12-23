@@ -1,16 +1,20 @@
-/* chardev_preempt - chardev_client run under scheduler pressure.
+/* chardev_preempt - chardev_client's exchange, started from the shell.
  *
  * Same write-then-read exchange with the wasm chardev driver as
  * chardev_client, with a different byte value and an event loop that draws its
  * request ids from a different base, and it prints an "ok" line on success so
- * a boot test can match on output rather than only on the exit status. It
- * exists as a second, concurrently spawned chardev consumer: with both in
- * flight the driver has to keep each client's request id and reply separate
- * across preemption.
+ * a shell test (tests/test_chardev_preempt.py) can match on output rather than
+ * only on the exit status. What it checks is that the driver answers each
+ * request with the request's own type, request id and byte while the probe is
+ * an ordinary preemptible process among the running system's. It runs alone:
+ * the driver keeps one byte for all clients, so another client writing between
+ * this probe's write and read would fail its read check.
  *
  * As in chardev_client, the driver's name is awaited and each request sent as
- * an IPC future on the loop, which main() runs until that future settles; a
- * HANGUP of the driver rejects an outstanding request with WASMOS_PEER_GONE.
+ * an IPC future on the loop, which main() runs until that future settles. A
+ * HANGUP of the driver rejects an outstanding request with WASMOS_PEER_GONE,
+ * and a reply from the driver that matches no outstanding request (another
+ * request id) rejects it with WASMOS_ERR_CHARDEV_BAD_REPLY.
  *
  * Returns 0 on success, otherwise the packed code of the first failed step (as
  * chardev_client documents them).
@@ -40,6 +44,18 @@ static wasmos_sys_svc_watch_set_t g_watches;
 static int32_t g_chardev_endpoint = -1;
 /* The request whose reply is outstanding; NULL between requests. */
 static wasmos_sys_wasm_ipc_future_t* g_in_flight;
+
+/* Default handler: a message that matches no outstanding request and no
+ * handler. One from the driver answers a request this client does not have
+ * outstanding -- it carries another request id -- and fails the outstanding
+ * one with WASMOS_ERR_CHARDEV_BAD_REPLY rather than leaving it to wait for a
+ * reply that will not come. */
+static void preempt_on_unclaimed(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if ((int32_t)msg->source == g_chardev_endpoint && g_in_flight) {
+        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_ERR_CHARDEV_BAD_REPLY);
+    }
+}
 
 static void preempt_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
@@ -102,11 +118,14 @@ int main(int argc, char** argv) {
         return reply_endpoint;
     }
     if (proc_endpoint <= 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT;
     }
     wasmos_sys_event_loop_init(&g_loop, reply_endpoint, PREEMPT_REQUEST_ID_BASE);
     g_loop.poll_timeout_ms = PREEMPT_POLL_MS;
     int32_t status = wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, preempt_on_hangup, 0);
+    if (status == 0) {
+        status = wasmos_sys_event_set_default(&g_loop, preempt_on_unclaimed, 0);
+    }
     if (status == 0) {
         status = wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_endpoint);
     }

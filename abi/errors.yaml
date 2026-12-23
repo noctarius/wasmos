@@ -287,7 +287,7 @@ domains:
       - { name: NO_DATA,             description: "no byte is buffered yet (retryable)" }
       - { name: UNSUPPORTED_REQUEST, description: "unknown or unsupported request type" }
       # Appended, never inserted: a code's value is its position.
-      - { name: BAD_REPLY,           description: "a client's verdict on a chardev reply that breaks the protocol (docs/architecture/17-console-io-and-character-device.md): a reply of another type than the request's, or one that carries another byte than the client wrote, with no error code of its own" }
+      - { name: BAD_REPLY,           description: "a chardev reply of the wrong type, request or byte" }
 
   hrng:
     id: 14

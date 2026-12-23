@@ -255,7 +255,7 @@ pub const WASMOS_ERR_VT_TTY_NO_MEMORY: i32 = -0x00080014; // no /dev/tty descrip
 pub const WASMOS_ERR_VT_TTY_HUNG_UP: i32 = -0x00080015; // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
 pub const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 pub const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
-pub const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a client's verdict on a chardev reply that breaks the protocol (docs/architecture/17-console-io-and-character-device.md): a reply of another type than the request's, or one that carries another byte than the client wrote, with no error code of its own
+pub const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a chardev reply of the wrong type, request or byte
 pub const WASMOS_ERR_HRNG_INVALID: i32 = -0x000E0001; // invalid request arguments (byte count or buffer)
 pub const WASMOS_ERR_HRNG_NOT_READY: i32 = -0x000E0002; // entropy source is not initialized or has no entropy yet
 pub const WASMOS_ERR_HRNG_IO_ERROR: i32 = -0x000E0003; // the RNG device reported a failure
@@ -842,7 +842,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_VT_TTY_HUNG_UP => "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output",
         WASMOS_ERR_CHARDEV_NO_DATA => "no byte is buffered yet (retryable)",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "unknown or unsupported request type",
-        WASMOS_ERR_CHARDEV_BAD_REPLY => "a client's verdict on a chardev reply that breaks the protocol (docs/architecture/17-console-io-and-character-device.md): a reply of another type than the request's, or one that carries another byte than the client wrote, with no error code of its own",
+        WASMOS_ERR_CHARDEV_BAD_REPLY => "a chardev reply of the wrong type, request or byte",
         WASMOS_ERR_HRNG_INVALID => "invalid request arguments (byte count or buffer)",
         WASMOS_ERR_HRNG_NOT_READY => "entropy source is not initialized or has no entropy yet",
         WASMOS_ERR_HRNG_IO_ERROR => "the RNG device reported a failure",

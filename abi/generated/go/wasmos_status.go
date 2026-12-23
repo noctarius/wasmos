@@ -266,7 +266,7 @@ const (
 	WASMOS_ERR_VT_TTY_HUNG_UP int32 = -0x00080015 // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
 	WASMOS_ERR_CHARDEV_NO_DATA int32 = -0x00090001 // no byte is buffered yet (retryable)
 	WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST int32 = -0x00090002 // unknown or unsupported request type
-	WASMOS_ERR_CHARDEV_BAD_REPLY int32 = -0x00090003 // a client's verdict on a chardev reply that breaks the protocol (docs/architecture/17-console-io-and-character-device.md): a reply of another type than the request's, or one that carries another byte than the client wrote, with no error code of its own
+	WASMOS_ERR_CHARDEV_BAD_REPLY int32 = -0x00090003 // a chardev reply of the wrong type, request or byte
 	WASMOS_ERR_HRNG_INVALID int32 = -0x000E0001 // invalid request arguments (byte count or buffer)
 	WASMOS_ERR_HRNG_NOT_READY int32 = -0x000E0002 // entropy source is not initialized or has no entropy yet
 	WASMOS_ERR_HRNG_IO_ERROR int32 = -0x000E0003 // the RNG device reported a failure
@@ -1102,7 +1102,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST:
 		return "unknown or unsupported request type"
 	case WASMOS_ERR_CHARDEV_BAD_REPLY:
-		return "a client's verdict on a chardev reply that breaks the protocol (docs/architecture/17-console-io-and-character-device.md): a reply of another type than the request's, or one that carries another byte than the client wrote, with no error code of its own"
+		return "a chardev reply of the wrong type, request or byte"
 	case WASMOS_ERR_HRNG_INVALID:
 		return "invalid request arguments (byte count or buffer)"
 	case WASMOS_ERR_HRNG_NOT_READY:

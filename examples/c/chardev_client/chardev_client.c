@@ -31,13 +31,16 @@
  *
  * The exchange itself writes one byte to the wasm chardev driver and reads it
  * back; each reply must be of the request's type and carry status 0 and the
- * byte written (docs/architecture/17-console-io-and-character-device.md).
+ * byte written (docs/architecture/17-console-io-and-character-device.md). A
+ * reply from the driver that matches no outstanding request (another request
+ * id) reaches the loop's default handler, which fails the outstanding request.
  *
- * Returns 0 on success, otherwise the packed code of the first failed step: the
- * code of the host call or of the name await, the driver's own status
- * (WASMOS_ERR_CHARDEV_*), WASMOS_PEER_GONE, or WASMOS_ERR_CHARDEV_BAD_REPLY for
- * a reply that breaks the protocol. There is no console output, so the exit
- * status is the whole result.
+ * Returns 0 on success, otherwise the packed code of the first failed step:
+ * WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT when the spawn info names no process
+ * manager, the code of the host call or of the name await, the driver's own
+ * status (WASMOS_ERR_CHARDEV_*), WASMOS_PEER_GONE, or
+ * WASMOS_ERR_CHARDEV_BAD_REPLY for a reply that breaks the protocol. There is no console output, so
+ * the exit status is the whole result.
  *
  * Precondition: the "chardev" driver must be running or about to register. */
 #include <stdint.h>
@@ -68,6 +71,18 @@ static int32_t g_chardev_endpoint = -1;
 static wasmos_sys_wasm_ipc_future_t* g_in_flight;
 
 /* The kernel reports the end of an awaited peer with arg0 naming its endpoint. */
+/* Default handler: a message that matches no outstanding request and no
+ * handler. One from the driver answers a request this client does not have
+ * outstanding -- it carries another request id -- and fails the outstanding
+ * one with WASMOS_ERR_CHARDEV_BAD_REPLY rather than leaving it to wait for a
+ * reply that will not come. */
+static void chardev_on_unclaimed(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if ((int32_t)msg->source == g_chardev_endpoint && g_in_flight) {
+        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_ERR_CHARDEV_BAD_REPLY);
+    }
+}
+
 static void chardev_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if ((int32_t)msg->arg0 == g_chardev_endpoint && g_in_flight) {
@@ -132,11 +147,14 @@ int main(int argc, char** argv) {
         return reply_endpoint;
     }
     if (proc_endpoint <= 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT;
     }
     wasmos_sys_event_loop_init(&g_loop, reply_endpoint, 1);
     g_loop.poll_timeout_ms = CHARDEV_POLL_MS;
     int32_t status = wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, chardev_on_hangup, 0);
+    if (status == 0) {
+        status = wasmos_sys_event_set_default(&g_loop, chardev_on_unclaimed, 0);
+    }
     if (status == 0) {
         status = wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_endpoint);
     }

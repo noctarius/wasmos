@@ -66,6 +66,16 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
         self.assertTrue(
             server, f"no endpoint of the server is listed.\n{listing[-3000:]!r}"
         )
+        # WAIT 0 alone also holds for a thread spinning on try-receive. SEL
+        # yes says an endpoint is watched by a select set: the loop's
+        # endpoint, which a parked poll waits on. (The process owns one more
+        # endpoint, created at startup and never received from.)
+        watched = [line for line in server if line[6] == b"yes"]
+        self.assertTrue(
+            watched,
+            "no endpoint of the server is in a select set, so nothing parks on it: "
+            f"its event loop has no select set to wait on.\n{listing[-3000:]!r}",
+        )
         blocked = [line for line in server if int(line[5]) != 0]
         self.assertEqual(
             blocked,

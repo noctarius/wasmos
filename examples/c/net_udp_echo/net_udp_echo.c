@@ -79,6 +79,9 @@ static wasmos_sys_wasm_ipc_future_t* g_in_flight;
 static int32_t g_rx_socket = -1;
 static int g_rx_ready;
 static int g_stack_gone;
+/* The code of net.stack's NET_IPC_ERROR answer to a TX doorbell, 0 while there
+ * is none. */
+static int32_t g_tx_error;
 
 /* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, registered with
  * wasmos_ipc_peer_await) rejects the outstanding request with WASMOS_PEER_GONE
@@ -91,6 +94,16 @@ static void udp_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     g_stack_gone = 1;
     if (g_in_flight) {
         wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
+    }
+}
+
+/* A NET_IPC_ERROR from net.stack that answers no outstanding request: its
+ * refusal of a TX doorbell, which carries the doorbell's request id 0. It ends
+ * every wait with the code it carries. */
+static void udp_on_net_error(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if ((int32_t)msg->source == g_stack_ep) {
+        g_tx_error = (int32_t)msg->arg0 < 0 ? (int32_t)msg->arg0 : WASMOS_ERR_NET_UNEXPECTED_REPLY;
     }
 }
 
@@ -164,6 +177,7 @@ int main(int argc, char** argv) {
     g_loop.poll_timeout_ms = UDP_POLL_MS;
     if (wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, udp_on_hangup, 0) != 0 ||
         wasmos_sys_event_register(&g_loop, NET_IPC_RX_NOTIFY, udp_on_rx_notify, 0) != 0 ||
+        wasmos_sys_event_register(&g_loop, NET_IPC_ERROR, udp_on_net_error, 0) != 0 ||
         wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_ep) != 0) {
         puts("[net-udp-echo] setup failed");
         return 1;
@@ -254,8 +268,9 @@ int main(int argc, char** argv) {
         record[16u + i] = payload[i];
     }
     uint32_t write = sizeof(record);
-    /* The doorbell is not a request: net-stack answers it only on error, and
-     * such an answer reaches the loop like any other unclaimed message. */
+    /* The doorbell is not a request: net-stack answers it only on error, with a
+     * NET_IPC_ERROR that matches no outstanding request and reaches
+     * udp_on_net_error, which ends the wait below. */
     g_rx_socket = socket_id;
     if (wasmos_xfer_buffer_write(tx_bid, record, sizeof(record), RING_HEADER_BYTES) != 0 ||
         wasmos_xfer_buffer_write(tx_bid, &write, sizeof(write), 16) != 0 ||
@@ -264,8 +279,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     /* The echo arrives as NET_IPC_RX_NOTIFY naming the socket. */
-    while (!g_rx_ready && !g_stack_gone) {
+    while (!g_rx_ready && !g_stack_gone && g_tx_error == 0) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 1);
+    }
+    if (g_tx_error != 0) {
+        printf("[net-udp-echo] send refused (%d)\n", (int)g_tx_error);
+        return 1;
     }
     uint8_t response[sizeof(payload) - 1];
     uint8_t length_bytes[4];

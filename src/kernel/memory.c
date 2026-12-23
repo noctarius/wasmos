@@ -299,23 +299,29 @@ static uint64_t mm_region_backing_page(const mem_region_t* region, uint64_t page
  * region->anon_pages; the caller holds ctx->regions_lock and found no
  * translation for the page.  The frame is zeroed before it is mapped: it may
  * have held another process's data, and paging_map_4k_in_root orders the
- * zeroing before the translation that exposes it.  Returns 0, or -1 when no
- * frame is free, the record cannot be allocated or the mapping fails; nothing
- * stays allocated then. */
+ * zeroing before the translation that exposes it.
+ *
+ * The frame is taken before the record.  A touch that finds no free frame
+ * therefore asks kmem for nothing: with no frame the record could only come
+ * from kmem's early arena, which has no reclaim, and a process retrying the
+ * touch would use the arena up (kmem.c).
+ *
+ * Returns 0, or -1 when no frame is free, the record cannot be allocated or the
+ * mapping fails; the frame and the record are released again then. */
 static int mm_anon_page_map_locked(mm_context_t* ctx, mem_region_t* region, uint64_t page_base) {
-    uint64_t* record = (uint64_t*)list_alloc(&region->anon_pages);
-    if (!record) {
-        return -1;
-    }
     uint64_t frame = pfa_alloc_pages(1);
     if (!frame) {
-        (void)list_remove(&region->anon_pages, record);
+        return -1;
+    }
+    uint64_t* record = (uint64_t*)list_alloc(&region->anon_pages);
+    if (!record) {
+        pfa_free_pages(frame, 1);
         return -1;
     }
     memset(mm_frame_ptr(frame), 0, PAGE_SIZE);
     if (paging_map_4k_in_root(ctx->root_table, page_base, frame, region->flags) < 0) {
-        pfa_free_pages(frame, 1);
         (void)list_remove(&region->anon_pages, record);
+        pfa_free_pages(frame, 1);
         return -1;
     }
     *record = page_base;

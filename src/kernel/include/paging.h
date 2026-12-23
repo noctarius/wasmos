@@ -107,11 +107,14 @@ int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt);
 int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len);
 
 /* paging_unmap_4k_in_root for each of the `count` page addresses in `virts`,
- * which need not be adjacent or ordered, with one cross-CPU invalidation for
- * all of them: on return no CPU can reach any of the old frames through these
- * VAs.  The cost is proportional to `count`, whatever the distance between the
- * pages.  Pages that are not mapped are skipped.  Returns the number of pages
- * unmapped, or -1 for a 0 root_table or a NULL virts. */
+ * which need not be adjacent or ordered: every page's translation is
+ * invalidated on every CPU before the call returns, so no CPU can reach any of
+ * the old frames through these VAs.  The cost is proportional to `count`,
+ * whatever the distance between the pages.  How the invalidations are issued
+ * is the architecture's: x86_64 sends one shootdown covering the span from the
+ * lowest to the highest page, which drops the whole TLB of every CPU when the
+ * span is long; aarch64 broadcasts one TLBI per page.  Pages that are not mapped are skipped.
+ * Returns the number of pages unmapped, or -1 for a 0 root_table or a NULL virts. */
 int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint32_t count);
 
 /* Remove the low identity mapping (PML4[0]) from a user root, the last step before that

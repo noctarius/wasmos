@@ -45,7 +45,9 @@
 #include "boot.h"
 #include "cpu_local.h"
 #include "frame_violation.h"
+#include "container_alloc.h"
 #include "klog.h"
+#include "kmem.h"
 #include "memory.h"
 #include "paging.h"
 #include "physmem.h"
@@ -1338,6 +1340,91 @@ static void s_removing_an_anonymous_region_does_not_free_a_held_frame(void) {
           "the range is no longer permitted");
 }
 
+/* The slab refuses every request while this is set (stubs_slab.c), so kmem
+ * serves a container element from its early arena or not at all. */
+static atomic_int g_slab_refuses;
+
+int stubs_slab_refuse(size_t size) {
+    (void)size;
+    return atomic_load(&g_slab_refuses);
+}
+
+/* A touch needs a frame and a record of the page (mem_region_t.anon_pages).
+ * The frame is taken first: a touch that finds none asks kmem for nothing, so
+ * retrying it cannot use up kmem's early arena, which has no reclaim. A touch
+ * whose record cannot be had gives its frame back. */
+static void s_an_anonymous_touch_without_a_record_is_refused(void) {
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
+    uint64_t base = 0;
+    char back = 1;
+    const char byte = 'r';
+    const uint64_t free_before = pfa_free_bytes();
+    CHECK(mm_user_region_reserve(
+              CTX_A, MM_USER_NATIVE_HEAP_BASE, 0x100000u * PAGE, 8, rw, MEM_REGION_HEAP, &base) ==
+                  0 &&
+              mm_user_write(CTX_A, base, &byte, 1) == 0,
+          "an anonymous region with one touched page");
+
+    /* No frame, and a slab that sends kmem to its arena. */
+    uint64_t count = pfa_free_bytes() / PAGE;
+    uint64_t* held = (uint64_t*)calloc(count, sizeof(uint64_t));
+    uint64_t n = 0;
+    while (n < count) {
+        uint64_t frame = pfa_alloc_pages(1);
+        if (!frame) {
+            break;
+        }
+        held[n++] = frame;
+    }
+    atomic_store(&g_slab_refuses, 1);
+    const uint32_t arena_before = kmem_early_arena_used();
+    int refused = 1;
+    for (int i = 0; i < 64; ++i) {
+        refused = refused && mm_user_write(CTX_A, base + PAGE, &byte, 1) ==
+                                 WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE;
+    }
+    CHECK(refused, "64 touches with no free frame are refused");
+    CHECK(kmem_early_arena_used() == arena_before,
+          "and none of them took anything from kmem's early arena");
+
+    /* One frame, and no record to be had. kmem serves a request the slab
+     * refuses from a frame, then from the arena (kmem.c), so the arena is
+     * drained while no frame is free, and the one frame freed after that is
+     * the frame the touch itself takes: its record then has no source. */
+    while (container_alloc(16) != 0) {
+    }
+    CHECK(n > 0, "frames are held");
+    pfa_free_pages(held[--n], 1);
+    const uint64_t free_with_frames = pfa_free_bytes();
+    CHECK(free_with_frames == PAGE, "exactly one frame is free");
+    CHECK(mm_handle_page_fault(CTX_A, base + PAGE, MM_FAULT_USER | MM_FAULT_WRITE, 0) != 0,
+          "a fault whose record cannot be allocated is not resolved");
+    CHECK(mm_user_read(CTX_A, &back, base + 2 * PAGE, 1) ==
+                  WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE &&
+              back == 1 &&
+              mm_user_write(CTX_A, base + 3 * PAGE, &byte, 1) ==
+                  WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "a read and a write are USER_PAGE_UNAVAILABLE");
+    CHECK(pfa_free_bytes() == free_with_frames, "each refused touch gave its frame back");
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, base + PAGE) == 0 &&
+              paging_virt_to_phys_in_root(g_a->root_table, base + 2 * PAGE) == 0 &&
+              paging_virt_to_phys_in_root(g_a->root_table, base + 3 * PAGE) == 0,
+          "and mapped nothing");
+    atomic_store(&g_slab_refuses, 0);
+
+    CHECK(mm_user_write(CTX_A, base + PAGE, &byte, 1) == 0,
+          "with the slab back the touch succeeds");
+    for (uint64_t i = 0; i < n; ++i) {
+        pfa_free_pages(held[i], 1);
+    }
+    free(held);
+    const uint64_t named = atomic_load(&g_unmap_pages_named);
+    CHECK(mm_user_region_remove(CTX_A, base, 8 * PAGE) == 0, "the region is removed");
+    CHECK(atomic_load(&g_unmap_pages_named) == named + 2,
+          "the refused touches left no record: two pages are unmapped");
+    CHECK(pfa_free_bytes() == free_before, "and nothing leaked");
+}
+
 /* With no free frame a touch is refused and leaves nothing behind. */
 static void s_an_anonymous_touch_without_a_free_frame_is_refused(void) {
     const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
@@ -1447,6 +1534,8 @@ int main(void) {
     s_two_threads_touching_one_anonymous_page_share_one_frame();
     s_removing_an_anonymous_region_does_not_free_a_held_frame();
     s_an_anonymous_touch_without_a_free_frame_is_refused();
+    /* Last: it drains kmem's early arena, which has no reclaim. */
+    s_an_anonymous_touch_without_a_record_is_refused();
 
     CHECK(atomic_load(&g_root_switches) == 0, "no access switched the root table");
     printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);

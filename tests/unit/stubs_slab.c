@@ -39,6 +39,16 @@ __attribute__((weak)) void pfa_free_pages(uint64_t base, uint64_t pages) {
     (void)pages;
 }
 
+/* A suite that needs the slab to fail defines this (strong) and returns
+ * non-zero for a request kalloc_small must refuse: kmem then falls back to its
+ * early arena, and fails once that is used up. The weak default refuses
+ * nothing, so a suite that does not define it sees no failure. */
+int stubs_slab_refuse(size_t size);
+__attribute__((weak)) int stubs_slab_refuse(size_t size) {
+    (void)size;
+    return 0;
+}
+
 /* Nothing to build: the host heap is already usable, so a suite may skip this
  * call entirely and still allocate, which on target it could not. */
 void slab_init(void) {}
@@ -53,6 +63,9 @@ void slab_init(void) {}
  * one hands back the full size. size == 0 follows host malloc: it may return
  * either NULL or a unique freeable pointer. */
 void* kalloc_small(size_t size) {
+    if (stubs_slab_refuse(size)) {
+        return 0;
+    }
     return malloc(size);
 }
 

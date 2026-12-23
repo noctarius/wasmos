@@ -29,8 +29,9 @@ files exist. A cache that cannot be read or written costs the compile and never
 fails the build.
 
 Environment:
-  WASMOS_AOT_CACHE_DIR       the cache directory (default <repo>/.cache/warp_aot,
-                             gitignored). Set to the empty string, the cache is
+  WASMOS_AOT_CACHE_DIR       the cache directory (default .cache/warp_aot in
+                             the checkout's main working tree, shared by its
+                             linked worktrees; gitignored). Set to the empty string, the cache is
                              off and warp_aot runs every time.
   WASMOS_AOT_CACHE_MAX_AGE_DAYS
                              entries unused for this many days are deleted
@@ -51,8 +52,13 @@ import tempfile
 import time
 from pathlib import Path
 
+# toolchains is imported as a top-level module from scripts/buildgen, the form
+# buildgen.py and qemu_test_framework.py use: once buildgen.py is imported as
+# `buildgen`, that name is a module and `buildgen.toolchains` no longer resolves.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "buildgen"))
+from toolchains import checkout_root  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CACHE_DIR = REPO_ROOT / ".cache" / "warp_aot"
 DEFAULT_MAX_AGE_DAYS = 30
 
 # Bumped when the key's composition or the entry layout changes, so entries of
@@ -110,12 +116,19 @@ def copy_atomic(src, dst):
         raise
 
 
+def default_cache_dir(srcdir=REPO_ROOT) -> Path:
+    """`.cache/warp_aot` in the main working tree of the checkout `srcdir`
+    belongs to, so every linked worktree shares one cache, as with the
+    compiler cache (toolchains.checkout_root)."""
+    return checkout_root(Path(srcdir)) / ".cache" / "warp_aot"
+
+
 def cache_dir_from_env(environ=None):
     """The cache directory, or None when WASMOS_AOT_CACHE_DIR is set empty."""
     environ = os.environ if environ is None else environ
     value = environ.get("WASMOS_AOT_CACHE_DIR")
     if value is None:
-        return DEFAULT_CACHE_DIR
+        return default_cache_dir()
     return Path(value) if value else None
 
 

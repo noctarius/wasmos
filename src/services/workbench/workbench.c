@@ -409,7 +409,7 @@ static int32_t context_to_name(int32_t context_id, char* out, int32_t cap, uint3
                                                   addr_cast(int32_t, &stats));
         if (rc < 0)
             continue;
-        /* Kernel writes into WASM linear memory via mm_copy_to_user; sync
+        /* Kernel writes into WASM linear memory via mm_user_write; sync
          * is required for the data to be visible on the WASM side. */
         if (wasmos_sync_user_read(addr_cast(int32_t, namebuf), (int32_t)sizeof(namebuf)) != 0 ||
             wasmos_sync_user_read(addr_cast(int32_t, &parent_pid), (int32_t)sizeof(parent_pid)) !=

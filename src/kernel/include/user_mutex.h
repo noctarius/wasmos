@@ -1,9 +1,9 @@
 /* user_mutex.h - Kernel-backed recursive mutex for ring-3 processes.
  *
- * The mutex state lives in user memory (user_mutex_state_t is written through
- * mm_copy_to_user).  The kernel validates ownership and performs the lock/unlock
- * atomically from the syscall path, avoiding the need for a futex-style sleep queue
- * in the simple single-waiter case.  Recursion is allowed within the same tid. */
+ * The mutex state lives in user memory (user_mutex_state_t is read and written
+ * through mm_user_read / mm_user_write).  The kernel validates ownership and performs the
+ * lock/unlock atomically from the syscall path, avoiding the need for a futex-style sleep queue in
+ * the simple single-waiter case.  Recursion is allowed within the same tid. */
 #ifndef WASMOS_KERNEL_USER_MUTEX_H
 #define WASMOS_KERNEL_USER_MUTEX_H
 

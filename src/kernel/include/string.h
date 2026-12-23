@@ -11,7 +11,8 @@
  * literal reached through the identity map stays readable under a root that has no low
  * mapping.  Buffers outside the kernel image are used as given.  strlen, str_copy and the
  * mem* family perform no such translation.  None of these validate that a pointer belongs
- * to the caller's address space — user pointers go through mm_copy_from_user instead. */
+ * to the caller's address space — a user range is validated and reached through
+ * mm_user_access (memory.h), never dereferenced. */
 
 /* Copies n bytes strictly forward and returns dst.  Not overlap-safe: overlapping ranges
  * need memmove.  Passing NULL with a non-zero n faults. */

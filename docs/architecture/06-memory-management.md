@@ -6,7 +6,8 @@
 
 This document covers the WASMOS kernel memory subsystem in full implementation
 detail: the physical frame allocator, the paging layer, memory contexts,
-the user virtual address space layout, pinned buffer windows, user-pointer copy,
+the user virtual address space layout, pinned buffer windows, kernel access to
+user memory,
 and the slab allocator. The authoritative sources are `src/kernel/physmem.c`,
 `src/kernel/arch/x86_64/paging.c`, `src/kernel/memory.c`, `src/kernel/slab.c`,
 `src/kernel/kmem.c`, and their headers.
@@ -508,29 +509,69 @@ runtime, and a module containing one fails to compile when it is spawned.
 
 ---
 
-### User-Pointer Copy
+### Kernel Access to User Memory
 
-`mm_copy_from_user` and `mm_copy_to_user` are the only safe paths for reading
-or writing user-space memory from kernel code. They perform a CR3-switch-
-around-copy using a 256-byte bounce buffer to keep kernel accesses under
-kernel CR3 at all times.
+Kernel code never dereferences a user virtual address. Every root maps all RAM
+at `KERNEL_PHYSMAP_BASE` (§Address Space Layout), so the kernel reaches a user
+page through the frame behind it. There is no root switch, no bounce buffer and
+no dedicated stack, and the access does not depend on which address space the
+CPU runs on: any context can be named, for example to write a reply into
+another process's buffer. Physical memory is mapped, not copied.
 
-#### Copy Protocol
+`mm_user_access(context_id, user_addr, size, needed_flags, fn, arg)`
+(`memory.h`, `memory.c`) is the one validated path from a user range to kernel
+pointers. It calls `fn(arg, piece, offset, len)` once per page of the range, in
+ascending order; `piece` is the physmap pointer to that page's bytes. User
+pages are not physically contiguous, so a piece never crosses a page.
 
-1. Validate arguments (non-null, non-zero context, non-zero addresses).
-2. `mm_ensure_user_range_mapped`: walks the range page by page, finding each
-   region and calling `paging_map_4k_in_root` on any unmapped pages; pages
-   already mapped stay as they are. It holds `regions_lock`. This
-   demand-maps the full range before the CR3 switch so the copy never takes
-   a page fault mid-transfer.
-3. `mm_run_on_copy_stack` runs the copy on the CPU's own 8 KiB stack in
-   `g_mm_copy_stacks`, which is mapped under every root.
-4. Per-chunk loop (256 bytes per iteration):
-   - `mm_copy_from_user`: `paging_switch_root(user_root)` → `memcpy(bounce, user_src, n)` → `paging_switch_root(prev_root)` → `memcpy(dst, bounce, n)`
-   - `mm_copy_to_user`: `memcpy(bounce, src, n)` → `paging_switch_root(user_root)` → `memcpy(user_dst, bounce, n)` → `paging_switch_root(prev_root)`
-5. If `paging_switch_root(prev_root)` fails after a user CR3 was loaded, the copy
-   panics (`mm: cannot restore the kernel page table`) because it cannot safely return with the CPU still
-   under the user page table.
+#### Access Protocol
+
+1. Arguments: a context other than 0, a non-zero address and size, a range that
+   does not wrap, `needed_flags` of `MEM_REGION_FLAG_READ` and/or `WRITE`.
+2. The whole range is checked against the context's regions under
+   `regions_lock`: every page lies in a region carrying `USER`, `READ` and the
+   needed flags. A range refused here reaches no callback.
+3. Per page, under `regions_lock`:
+   - `paging_pin_user_page_in_root` walks the context's page tables and takes
+     one reference on the frame (`pfa_pin_pages`) under the page-table lock, so
+     the walk and the pin are one step with respect to every map and unmap. The
+     leaf entry itself must grant the access to user mode: a page mapped
+     read-only inside a writable region, such as a read-only transfer-buffer
+     window in linear memory, is refused for a write. The frame must be one the
+     frame allocator counts references on; device and firmware memory are not
+     reached.
+   - A page with no translation is demand-mapped from its region's backing
+     (`mm_ensure_user_range_mapped_locked`; pages already mapped stay as they
+     are) and pinned.
+4. `fn` runs on the physmap pointer with no mm lock held, then the reference is
+   dropped (`pfa_free_pages`). One frame is held at a time.
+
+**Frames are held for the access.** An owner unmaps a page before it frees the
+frame, so a frame pinned under the page-table lock is live, and a thread of the
+process that unmaps and frees the page while `fn` runs leaves the frame
+allocated until `fn` returns. The kernel therefore never touches a freed frame,
+which poison-on-free (§Frame Poisoning and Violations) would report as a write
+after free (`tests/unit/test_mm_user_access.c`).
+
+**Copies.** `mm_user_read` and `mm_user_write` are `memcpy` over the accessor,
+for fixed-size values. A request descriptor the kernel validates and then acts
+on is read into a kernel struct first: other threads of the process can rewrite
+user memory at any moment, and the snapshot keeps the value checked and the
+value used the same. That is the only reason for the copy.
+
+**Results.** 0, or a packed code (`abi/errors.yaml`, domain `kernel`) that may
+cross a subsystem boundary unchanged: `BAD_POINTER` for a refused argument,
+context or range, or a leaf entry that denies the access;
+`USER_PAGE_UNAVAILABLE` for a permitted page with no frame to hold (a region
+without backing, a page unmapped during the access, device memory). A callback's
+own non-zero value stops the walk and is returned. A failure after the first
+page leaves the earlier pages visited.
+
+WARP host calls reach guest memory through the kernel alias of the linear-memory
+slot, bounds-checked by `warp_mem`, not through this accessor
+([31-warp-ring3-implementation.md](31-warp-ring3-implementation.md) §13.4). Its
+callers are the wasm3 host calls, the process manager's spawn path, the user
+mutex and the ring-3 probe loaders.
 
 `mm_user_range_permitted(context_id, addr, size, needed_flags)` is a pure
 permission check (no mapping; 0 means permitted) used by syscall entry paths that need to
@@ -551,7 +592,7 @@ place, allowing the same offset to resolve to different physical pages:
 - **wasm3 (historical).** The interpreter executed loads and stores against its own
   heap-backed block (the *host view*), while the process
   `MEM_REGION_WASM_LINEAR` mapping (the *user view*, validated by
-  `mm_copy_*_user`) is a separate description of the same address range. Startup
+  the user-memory accessor) is a separate description of the same address range. Startup
   layout and `m3_ResizeMemory()` growth can leave the two describing different
   physical backings.
 - **WARP (historical).** Growth reallocated and copied the backing (see
@@ -570,12 +611,13 @@ every view references:
 - Reserve a 2 GiB linear-memory VA slot up front; demand-commit pages
   in place; never relocate (the reserve-and-commit model shared with WARP).
 - The interpreter's block and `MEM_REGION_WASM_LINEAR` describe the **same
-  physical pages** for the module's lifetime, so `mm_copy_*_user` is the single
-  source of truth.
+  physical pages** for the module's lifetime, so the user-memory accessor
+  (`mm_user_access`) and the interpreter see the same bytes.
 - Pinned windows (above) are placed above the formal size, or in a gap an
   earlier window left there; heap and data commit from the bottom.
 
-With unified ownership, `mm_copy_*_user` is the sole copy path. The redundant
+With unified ownership, the accessor is the kernel's only path to guest memory
+under wasm3. The redundant
 host-view write and read-side reconciliation are absent from the implementation.
 
 ---

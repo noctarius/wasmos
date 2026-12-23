@@ -147,6 +147,33 @@ void paging_sync_instruction_cache(const void* addr, uint64_t len);
  * pages.  Used to recover scattered phys from a dedicated-VA linmem pointer. */
 uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt);
 
+/* Outcome of paging_pin_user_page_in_root. */
+typedef enum {
+    PAGING_PIN_OK = 0,   /* *out_frame holds one reference taken for the caller */
+    PAGING_PIN_UNMAPPED, /* the page has no translation in the root */
+    PAGING_PIN_DENIED,   /* not a user-slot address, or the leaf entry lacks user access or,
+                          * for MEM_REGION_FLAG_WRITE, write access */
+    PAGING_PIN_NOT_RAM   /* the leaf names a frame the frame allocator counts no references
+                          * on: device or firmware memory (pfa_page_in_use) */
+} paging_pin_result_t;
+
+/* Resolve the user page containing `virt` in root_table and take one reference on
+ * the frame behind it (pfa_pin_pages), as one step with respect to every map and
+ * unmap of that root: the walk and the pin run under the page-table lock.  An
+ * owner unmaps a page before it frees the frame (paging_unmap_4k_in_root), so a
+ * frame pinned here is live, and stays allocated until the caller drops the
+ * reference with pfa_free_pages(*out_frame, 1), whatever happens to the mapping in
+ * between.  That is what lets kernel code touch the frame through the physmap
+ * (physmap.h) without running on the root.
+ *
+ * needed_flags is a MEM_REGION_FLAG_READ / MEM_REGION_FLAG_WRITE mask; the leaf
+ * entry itself must grant the access to user mode, so a page mapped read-only
+ * inside a writable region is refused for WRITE.  *out_frame is the page-aligned
+ * physical address and is written only for PAGING_PIN_OK.  Never blocks; takes
+ * the page-table lock and, beneath it, the frame allocator's. */
+paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t virt,
+                                                 uint32_t needed_flags, uint64_t* out_frame);
+
 /* paging_virt_to_phys_in_root against this CPU's live CR3.  0 means "not mapped", which
  * is indistinguishable from a legitimate mapping of physical frame 0. */
 uint64_t paging_virt_to_phys(uint64_t virt);

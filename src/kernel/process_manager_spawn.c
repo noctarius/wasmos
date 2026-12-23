@@ -2946,7 +2946,7 @@ int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg)
             path[i] = (char)caller_fs_buf[i];
         }
     } else {
-        if (mm_copy_from_user(owner_context, path, (uint64_t)path_ptr, path_len) != 0) {
+        if (mm_user_read(owner_context, path, (uint64_t)path_ptr, path_len) != 0) {
             return WASMOS_ERR_PROC_PM_USER_COPY;
         }
     }

@@ -49,9 +49,10 @@ Per-process user CR3 roots with fault-driven mapping of process virtual regions,
 guard pages, and stack canaries. User-root verification enforces low-slot
 stripping and a constrained kernel transition footprint before CPL3 entry.
 User mappings enforce W^X; out-of-slot and permission violations are denied.
-User-pointer copy layer (`mm_copy_from_user`/`mm_copy_to_user`) performs
-user-range permission checks and temporary CR3-switch-around-copy with a kernel
-bounce buffer, so kernel accesses always happen under kernel CR3.
+The user-memory accessor (`mm_user_access`, with `mm_user_read`/`mm_user_write`
+over it) checks a user range against the context's regions, pins the frames
+behind it and reaches them through the physmap, so the kernel never
+dereferences a user address and never switches roots to do so.
 On aarch64 the same slot geometry sits under TTBR0 (per-process) and TTBR1 (the
 shared kernel half, never switched), with the image window at
 `0xFFFFFF8000000000` (`src/kernel/arch/aarch64/paging.c`). On both

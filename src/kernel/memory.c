@@ -3,7 +3,6 @@
  * mm_handle_page_fault() demand-maps pages on first access.
  * Cross-process sharing is the transfer-buffer registry's job, not this file's. */
 #include "memory.h"
-#include "kpanic.h"
 #include "klog.h"
 #include "paging.h"
 #include "physmap.h"
@@ -12,8 +11,7 @@
 #include "list.h"
 #include "sync/spinlock.h"
 #include "string.h"
-#include "arch/arch_context.h"
-#include "cpu_local.h"
+#include "wasmos_status.h"
 
 #define PAGE_SIZE 0x1000ULL
 #define MM_USER_LINEAR_BASE 0x0000008000000000ULL
@@ -21,27 +19,15 @@
 #define MM_USER_HEAP_BASE 0x0000008200000000ULL
 #define MM_USER_IPC_BASE 0x0000008300000000ULL
 #define MM_USER_DEVICE_BASE 0x0000008400000000ULL
-#define MM_COPY_STACK_BYTES 8192u
 static const boot_info_t* g_boot_info;
 static list_t g_contexts;
 static ksync_spinlock_t g_contexts_lock;
 static mm_context_t g_root_ctx;
-static uint8_t g_mm_copy_stacks[WASMOS_MAX_CPUS][MM_COPY_STACK_BYTES] __attribute__((aligned(16)));
-
-/* Kernel higher-half alias of a low (identity-mapped) address; already-high
- * addresses pass through unchanged. */
-static inline uintptr_t mm_kernel_alias_addr(uintptr_t addr) {
-    if ((uint64_t)addr < KERNEL_LOW_ALIAS_LIMIT) {
-        return (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
-    }
-    return addr;
-}
 
 static int mm_region_flags_valid(uint32_t flags);
 static int mm_range_permitted_locked(mm_context_t* ctx, uint64_t cur, uint64_t end,
                                      uint32_t needed_flags);
 static int mm_fault_map_locked(mm_context_t* ctx, uint64_t addr, uint32_t access);
-typedef int (*mm_copy_work_fn)(void* arg);
 static mem_region_t* mm_context_add_region_slot(mm_context_t* ctx, uint64_t base, uint64_t size,
                                                 uint32_t flags, mem_region_type_t type);
 static void mm_context_release_regions(mm_context_t* ctx);
@@ -287,31 +273,6 @@ static void mm_context_release_regions(mm_context_t* ctx) {
     ksync_spinlock_unlock(&ctx->regions_lock);
 }
 
-static void mm_trace_copy_fail(const char* op, const char* stage, uint32_t context_id,
-                               uint64_t user_addr, uint64_t size, uint64_t root_expected,
-                               uint64_t root_current, uint64_t chunk_user_addr,
-                               uint64_t chunk_size) {
-    trace_do(klog_write("[mm-copy] fail op="));
-    trace_do(klog_write(op));
-    trace_do(klog_write(" stage="));
-    trace_do(klog_write(stage));
-    trace_do(klog_write(" ctx="));
-    trace_do(serial_write_hex64((uint64_t)context_id));
-    trace_do(klog_write(" user="));
-    trace_do(serial_write_hex64(user_addr));
-    trace_do(klog_write(" size="));
-    trace_do(serial_write_hex64(size));
-    trace_do(klog_write(" root_expected="));
-    trace_do(serial_write_hex64(root_expected));
-    trace_do(klog_write(" root_current="));
-    trace_do(serial_write_hex64(root_current));
-    trace_do(klog_write(" chunk_user="));
-    trace_do(serial_write_hex64(chunk_user_addr));
-    trace_do(klog_write(" chunk_size="));
-    trace_do(serial_write_hex64(chunk_size));
-    trace_do(klog_write("\n"));
-}
-
 /* The frame backing the page at `page_base` in `region`: its contiguous
  * backing, phys_base + (page VA - region->base).  0 for a region without
  * backing -- phys_base 0, as mm_context_add_region leaves it -- which a caller
@@ -324,7 +285,12 @@ static uint64_t mm_region_backing_page(const mem_region_t* region, uint64_t page
     return region->phys_base + (page_base - region->base);
 }
 
-/* mm_ensure_user_range_mapped's body; the caller holds ctx->regions_lock. */
+/* Demand-maps every page of [user_addr, user_addr + size) that has no
+ * translation yet, from its region's contiguous backing; the caller holds
+ * ctx->regions_lock.  Each page's region must carry USER and READ, and WRITE
+ * when needed_flags asks for it.  Returns 0 once the range is mapped, -1 for an
+ * address in no region, a region without those flags, or a region without
+ * backing (internal: mm_user_page_pin_locked turns it into a packed code). */
 static int mm_ensure_user_range_mapped_locked(mm_context_t* ctx, uint64_t user_addr, uint64_t size,
                                               uint32_t needed_flags) {
     if (ctx->root_table == 0 || user_addr == 0 || size == 0) {
@@ -364,17 +330,6 @@ static int mm_ensure_user_range_mapped_locked(mm_context_t* ctx, uint64_t user_a
         cur = page_base + PAGE_SIZE;
     }
     return 0;
-}
-
-static int mm_ensure_user_range_mapped(mm_context_t* ctx, uint64_t user_addr, uint64_t size,
-                                       uint32_t needed_flags) {
-    if (!ctx) {
-        return -1;
-    }
-    ksync_spinlock_lock(&ctx->regions_lock);
-    int rc = mm_ensure_user_range_mapped_locked(ctx, user_addr, size, needed_flags);
-    ksync_spinlock_unlock(&ctx->regions_lock);
-    return rc;
 }
 
 /* Permission check for a user virtual range, answering 0 for PERMITTED and -1
@@ -912,298 +867,150 @@ uint64_t mm_context_root_table(uint32_t id) {
     return ctx->root_table;
 }
 
-typedef struct {
-    uint32_t context_id;
-    uint64_t user_addr;
-    uint64_t size;
-    uint64_t root_table;
-    uint64_t prev_root;
-    uint8_t* kernel_ptr;
-} mm_copy_from_user_args_t;
+#ifdef WASMOS_MM_TEST_SEAMS
+/* Supplied by the host test: backs the fake physical map with host memory. */
+void* mm_test_phys_ptr(uint64_t phys);
+#endif
 
-typedef struct {
-    uint32_t context_id;
-    uint64_t user_addr;
-    uint64_t size;
-    uint64_t root_table;
-    uint64_t prev_root;
-    const uint8_t* kernel_ptr;
-} mm_copy_to_user_args_t;
-
-/* Read from a user address space; runs under mm_run_on_copy_stack.
- *
- * The copy must be chunked through a stack-allocated bounce buffer because
- * `dst` is a kernel pointer that is NOT mapped in the user page table.
- * Per iteration:
- *   1. Switch CR3 to the user page table (user_cur becomes accessible).
- *   2. memcpy into bounce[] — a local stack buffer that IS in both maps.
- *   3. Switch CR3 back to the previous kernel root immediately.
- *   4. memcpy from bounce[] into the kernel dst — now under kernel tables.
- *
- * Chunks are 256 bytes to keep the bounce buffer small (stack space is
- * limited on the copy-stack) while amortising the two CR3 switches per
- * iteration over a reasonable number of bytes. */
-/* Run fn(arg) on this CPU's higher-half copy stack.  The user-copy helpers flip
- * CR3 to a process root, which carries no low identity mapping, so a stack that
- * currently lives at a low VA would disappear mid-copy.  A stack already in the
- * shared kernel range (KERNEL_SHARED_VA_MIN: physmap or image window) is safe
- * under any root and is used as-is.  Returns fn's value, or
- * -1 for a NULL fn (internal-only; never crosses a subsystem boundary). */
-static int mm_run_on_copy_stack(mm_copy_work_fn fn, void* arg) {
-    if (!fn) {
-        return -1;
-    }
-
-    if (arch_read_sp() >= KERNEL_SHARED_VA_MIN) {
-        return fn(arg);
-    }
-
-    uintptr_t stack_top = mm_kernel_alias_addr(
-        (uintptr_t)&g_mm_copy_stacks[cpu_local()->cpu_id][MM_COPY_STACK_BYTES]);
-    stack_top &= ~(uintptr_t)0xFULL;
-    return (int32_t)arch_call_on_stack(
-        stack_top, (arch_stack_fn_t)fn, addr_cast(uint64_t, arg), 0, 0);
+/* Kernel pointer to the frame `frame`, which the caller holds a reference on. */
+static uint8_t* mm_frame_ptr(uint64_t frame) {
+#ifdef WASMOS_MM_TEST_SEAMS
+    return (uint8_t*)mm_test_phys_ptr(frame);
+#else
+    return (uint8_t*)phys_to_virt(frame);
+#endif
 }
 
-static int mm_copy_from_user_impl(void* opaque) {
-    mm_copy_from_user_args_t* args = (mm_copy_from_user_args_t*)opaque;
-    if (!args) {
-        return -1;
+/* Pins the frame behind the user page containing `addr` for mm_user_access; the
+ * caller holds ctx->regions_lock.  A page that is not mapped yet is demand-mapped
+ * from its region's backing first, and the pin is tried once more.  Returns 0
+ * with *out_frame holding one reference, or the packed code mm_user_access
+ * reports. */
+static int32_t mm_user_page_pin_locked(mm_context_t* ctx, uint64_t addr, uint32_t needed_flags,
+                                       uint64_t* out_frame) {
+    for (int mapped = 0;; mapped = 1) {
+        switch (paging_pin_user_page_in_root(ctx->root_table, addr, needed_flags, out_frame)) {
+        case PAGING_PIN_OK:
+            return 0;
+        case PAGING_PIN_DENIED:
+            return WASMOS_ERR_KERNEL_BAD_POINTER;
+        case PAGING_PIN_NOT_RAM:
+            return WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE;
+        case PAGING_PIN_UNMAPPED:
+            break;
+        }
+        if (mapped) {
+            /* Mapped a moment ago and gone again: an unmap by another thread
+             * of the process won the race. */
+            return WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE;
+        }
+        if (mm_ensure_user_range_mapped_locked(ctx, addr, 1, needed_flags) != 0) {
+            /* Either the regions changed since the range was checked, or the
+             * region has no backing to map. */
+            return mm_range_permitted_locked(
+                       ctx, addr, addr + 1, needed_flags | MEM_REGION_FLAG_READ) != 0
+                       ? WASMOS_ERR_KERNEL_BAD_POINTER
+                       : WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE;
+        }
     }
-    uint8_t* dst_bytes = args->kernel_ptr;
-    uint64_t remaining = args->size;
-    uint64_t user_cur = args->user_addr;
-    const uint64_t chunk_size = 256ULL;
-    uint8_t bounce[256];
+}
 
-    while (remaining > 0) {
-        uint64_t n = (remaining < chunk_size) ? remaining : chunk_size;
-        if (paging_switch_root(args->root_table) != 0) {
-            mm_trace_copy_fail("from",
-                               "switch_to_user",
-                               args->context_id,
-                               args->user_addr,
-                               args->size,
-                               args->root_table,
-                               paging_get_current_root_table(),
-                               user_cur,
-                               n);
-            return -1;
+/* The validated accessor for user memory (contract: memory.h).
+ *
+ * Order of work: the whole range is checked against the regions first, so a
+ * refused range reaches no callback.  Then, page by page: regions_lock is taken,
+ * the page is demand-mapped if needed and its frame pinned under the page-table
+ * lock, regions_lock is dropped, the callback runs on the physmap pointer with no
+ * mm lock held, and the reference is dropped.  One frame is held at a time, so
+ * the range has no size limit and nothing is allocated. */
+int32_t mm_user_access(uint32_t context_id, uint64_t user_addr, uint64_t size,
+                       uint32_t needed_flags, mm_user_access_fn fn, void* arg) {
+    const uint32_t access_mask = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    if (context_id == 0 || user_addr == 0 || size == 0 || !fn ||
+        (needed_flags & access_mask) == 0 || (needed_flags & ~access_mask) != 0) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    mm_context_t* ctx = mm_context_get(context_id);
+    if (!ctx || ctx->root_table == 0) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    uint64_t end = user_addr + size;
+    if (end < user_addr) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+
+    ksync_spinlock_lock(&ctx->regions_lock);
+    int permitted =
+        mm_range_permitted_locked(ctx, user_addr, end, needed_flags | MEM_REGION_FLAG_READ);
+    ksync_spinlock_unlock(&ctx->regions_lock);
+    if (permitted != 0) {
+        trace_do(klog_printf("[mm-user] refused ctx=%u addr=%016llx size=%016llx flags=%x\n",
+                             context_id,
+                             (unsigned long long)user_addr,
+                             (unsigned long long)size,
+                             needed_flags));
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+
+    uint64_t cur = user_addr;
+    while (cur < end) {
+        uint64_t page_end = (cur & ~(PAGE_SIZE - 1ULL)) + PAGE_SIZE;
+        /* page_end is 0 for the last page of the address space. */
+        uint64_t len = (page_end != 0 && page_end < end ? page_end : end) - cur;
+        uint64_t frame = 0;
+
+        ksync_spinlock_lock(&ctx->regions_lock);
+        int32_t rc = mm_user_page_pin_locked(ctx, cur, needed_flags, &frame);
+        ksync_spinlock_unlock(&ctx->regions_lock);
+        if (rc != 0) {
+            trace_do(klog_printf("[mm-user] page ctx=%u addr=%016llx flags=%x rc=%d\n",
+                                 context_id,
+                                 (unsigned long long)cur,
+                                 needed_flags,
+                                 (int)rc));
+            return rc;
         }
-        memcpy(bounce, ptr_cast(void, user_cur), (size_t)n);
-        if (paging_switch_root(args->prev_root) != 0) {
-            mm_trace_copy_fail("from",
-                               "switch_to_prev",
-                               args->context_id,
-                               args->user_addr,
-                               args->size,
-                               args->prev_root,
-                               paging_get_current_root_table(),
-                               user_cur,
-                               n);
-            /* Cannot return: the CPU is still under the user page table, so
-             * every kernel address is unmapped and unwinding would fault.
-             * kpanic emits the reason before halting; a bare halt would wedge
-             * the machine with nothing on the wire. */
-            kpanic("mm: cannot restore the kernel page table",
-                   args->context_id,
-                   (uint64_t)args->user_addr);
+
+        rc = fn(arg, mm_frame_ptr(frame) + (cur & (PAGE_SIZE - 1ULL)), cur - user_addr, len);
+        pfa_free_pages(frame, 1);
+        if (rc != 0) {
+            return rc;
         }
-        memcpy(dst_bytes, bounce, (size_t)n);
-        dst_bytes += n;
-        user_cur += n;
-        remaining -= n;
+        cur += len;
     }
     return 0;
 }
 
-/* Copies `size` bytes out of another address space: user_src is a VIRTUAL
- * address in context_id's address space and dst is an ordinary kernel pointer,
- * borrowed for the call.  The two are never valid at the same time, which is why
- * the copy is chunked through a bounce buffer with a CR3 flip per chunk.
- *
- * The range is permission-checked and demand-mapped first, so it must lie in
- * USER regions carrying READ.  The copy then runs on this CPU's higher-half
- * copy stack, because the process root has no low identity mapping.
- *
- * Returns 0 on success and -1 for a zero context, a NULL dst, a zero user_src,
- * a zero size, an unknown context, a context without an address space, or a
- * range that is not permitted or cannot be mapped.  A partial copy is possible
- * on the -1 from the copy itself.  Panics if the kernel root cannot be restored
- * mid-copy, since returning would fault on every kernel address.
- *
- * Not reentrant on one CPU: the copy stack is per-CPU and switching CR3 mid-copy
- * means this must not be called from an interrupt that can land inside it. */
-int mm_copy_from_user(uint32_t context_id, void* dst, uint64_t user_src, uint64_t size) {
-    if (context_id == 0 || !dst || user_src == 0 || size == 0) {
-        mm_trace_copy_fail("from",
-                           "arg",
-                           context_id,
-                           user_src,
-                           size,
-                           0,
-                           paging_get_current_root_table(),
-                           user_src,
-                           0);
-        return -1;
-    }
-    mm_context_t* ctx = mm_context_get(context_id);
-    if (!ctx || ctx->root_table == 0) {
-        mm_trace_copy_fail("from",
-                           "ctx",
-                           context_id,
-                           user_src,
-                           size,
-                           0,
-                           paging_get_current_root_table(),
-                           user_src,
-                           0);
-        return -1;
-    }
-    if (mm_ensure_user_range_mapped(ctx, user_src, size, MEM_REGION_FLAG_READ) != 0) {
-        mm_trace_copy_fail("from",
-                           "map",
-                           context_id,
-                           user_src,
-                           size,
-                           ctx->root_table,
-                           paging_get_current_root_table(),
-                           user_src,
-                           size);
-        return -1;
-    }
-
-    /* Read the ACTUAL current CPU's root rather than the global mirror kept by
-     * paging_switch_root, which is last-writer-wins under SMP and can contain
-     * another CPU's page table.  Restoring the wrong root after the user-space
-     * copy would leave this CPU with a stripped identity map. */
-    uint64_t cur_root = paging_get_current_root_table();
-    mm_copy_from_user_args_t args = {
-        .context_id = context_id,
-        .user_addr = user_src,
-        .size = size,
-        .root_table = ctx->root_table,
-        .prev_root = cur_root,
-        .kernel_ptr = (uint8_t*)dst,
-    };
-    return mm_run_on_copy_stack(mm_copy_from_user_impl, &args);
-}
-
-static int mm_copy_to_user_impl(void* opaque) {
-    mm_copy_to_user_args_t* args = (mm_copy_to_user_args_t*)opaque;
-    if (!args) {
-        return -1;
-    }
-    const uint8_t* src_bytes = args->kernel_ptr;
-    uint64_t remaining = args->size;
-    uint64_t user_cur = args->user_addr;
-    const uint64_t chunk_size = 256ULL;
-    uint8_t bounce[256];
-
-    while (remaining > 0) {
-        uint64_t n = (remaining < chunk_size) ? remaining : chunk_size;
-        memcpy(bounce, src_bytes, (size_t)n);
-        if (paging_switch_root(args->root_table) != 0) {
-            mm_trace_copy_fail("to",
-                               "switch_to_user",
-                               args->context_id,
-                               args->user_addr,
-                               args->size,
-                               args->root_table,
-                               paging_get_current_root_table(),
-                               user_cur,
-                               n);
-            return -1;
-        }
-        memcpy(ptr_cast(void, user_cur), bounce, (size_t)n);
-        if (paging_switch_root(args->prev_root) != 0) {
-            mm_trace_copy_fail("to",
-                               "switch_to_prev",
-                               args->context_id,
-                               args->user_addr,
-                               args->size,
-                               args->prev_root,
-                               paging_get_current_root_table(),
-                               user_cur,
-                               n);
-            /* Cannot return: the CPU is still under the user page table, so
-             * every kernel address is unmapped and unwinding would fault.
-             * kpanic emits the reason before halting; a bare halt would wedge
-             * the machine with nothing on the wire. */
-            kpanic("mm: cannot restore the kernel page table",
-                   args->context_id,
-                   (uint64_t)args->user_addr);
-        }
-        src_bytes += n;
-        user_cur += n;
-        remaining -= n;
-    }
+static int32_t mm_user_read_piece(void* arg, void* piece, uint64_t offset, uint64_t len) {
+    memcpy((uint8_t*)arg + offset, piece, (size_t)len);
     return 0;
 }
 
-/* The write direction of mm_copy_from_user: src is a borrowed kernel pointer and
- * user_dst a VIRTUAL address in context_id's address space.  The range must lie
- * in USER regions carrying WRITE.  Same bounce-buffer chunking, same copy-stack
- * requirement, same panic if the kernel root cannot be restored, and the same
- * possibility of a partial write when the copy itself fails.
- *
- * Returns 0 on success, -1 for a zero context, a zero user_dst, a NULL src, a
- * zero size, an unknown context, a context without an address space, or a range
- * that is not permitted or cannot be mapped. */
-int mm_copy_to_user(uint32_t context_id, uint64_t user_dst, const void* src, uint64_t size) {
-    if (context_id == 0 || user_dst == 0 || !src || size == 0) {
-        mm_trace_copy_fail("to",
-                           "arg",
-                           context_id,
-                           user_dst,
-                           size,
-                           0,
-                           paging_get_current_root_table(),
-                           user_dst,
-                           0);
-        return -1;
+int32_t mm_user_read(uint32_t context_id, void* dst, uint64_t user_src, uint64_t size) {
+    if (!dst) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
     }
-    mm_context_t* ctx = mm_context_get(context_id);
-    if (!ctx || ctx->root_table == 0) {
-        mm_trace_copy_fail("to",
-                           "ctx",
-                           context_id,
-                           user_dst,
-                           size,
-                           0,
-                           paging_get_current_root_table(),
-                           user_dst,
-                           0);
-        return -1;
-    }
-    if (mm_ensure_user_range_mapped(ctx, user_dst, size, MEM_REGION_FLAG_WRITE) != 0) {
-        mm_trace_copy_fail("to",
-                           "map",
-                           context_id,
-                           user_dst,
-                           size,
-                           ctx->root_table,
-                           paging_get_current_root_table(),
-                           user_dst,
-                           size);
-        return -1;
-    }
-
-    /* Read the ACTUAL current CPU's root — see mm_copy_from_user for rationale. */
-    uint64_t cur_root = paging_get_current_root_table();
-    mm_copy_to_user_args_t args = {
-        .context_id = context_id,
-        .user_addr = user_dst,
-        .size = size,
-        .root_table = ctx->root_table,
-        .prev_root = cur_root,
-        .kernel_ptr = (const uint8_t*)src,
-    };
-    return mm_run_on_copy_stack(mm_copy_to_user_impl, &args);
+    return mm_user_access(
+        context_id, user_src, size, MEM_REGION_FLAG_READ, mm_user_read_piece, dst);
 }
 
-/* TODO: Migrate pointer-bearing syscall and IPC entry paths to this helper
- * family so kernel code stops dereferencing user virtual addresses directly. */
+typedef struct {
+    const uint8_t* src;
+} mm_user_write_args_t;
+
+static int32_t mm_user_write_piece(void* arg, void* piece, uint64_t offset, uint64_t len) {
+    memcpy(piece, ((const mm_user_write_args_t*)arg)->src + offset, (size_t)len);
+    return 0;
+}
+
+int32_t mm_user_write(uint32_t context_id, uint64_t user_dst, const void* src, uint64_t size) {
+    if (!src) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    mm_user_write_args_t args = {.src = (const uint8_t*)src};
+    return mm_user_access(
+        context_id, user_dst, size, MEM_REGION_FLAG_WRITE, mm_user_write_piece, &args);
+}
 
 /* Overlays an arbitrary PHYSICAL range onto a window of a context's WASM_LINEAR
  * region — the mechanism behind zero-copy device and shared-buffer views into

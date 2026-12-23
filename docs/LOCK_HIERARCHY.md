@@ -150,8 +150,11 @@ innermost memory lock: nothing that holds it may acquire any other lock, and it
 must not log. The transfer-buffer revoke hook runs after `g_xfer_lock` is
 released, so the hook may take the window locks below, which nest `g_xfer_lock`.
 
-`g_user_mutex_lock` is held across user copies and so nests `g_contexts_lock`,
-`regions_lock`, and `g_paging_lock`.
+`g_user_mutex_lock` is held across the read and the write of the mutex state
+(`mm_user_read`, `mm_user_write`) and so nests `g_contexts_lock`,
+`regions_lock`, `g_paging_lock` and `g_pfa_lock`. The user-memory accessor
+pins a frame under `regions_lock` → `g_paging_lock` → `g_pfa_lock`
+(`paging_pin_user_page_in_root`) and calls its callback with none of them held.
 
 ### Runtime group
 

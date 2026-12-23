@@ -27,13 +27,13 @@
 #include <stdio.h>
 #include <time.h>
 
-#include "arch/arch_context.h"
 #include "boot.h"
 #include "cpu_local.h"
 #include "klog.h"
 #include "memory.h"
 #include "paging.h"
 #include "physmem.h"
+#include "wasmos_status.h"
 
 static int g_failures;
 static int g_checks;
@@ -60,14 +60,6 @@ void klog_write(const char* s) {
 
 void klog_printf(const char* fmt, ...) {
     (void)fmt;
-}
-
-/* The user-copy helpers' stack switch; nothing here copies. */
-uint64_t arch_call_on_stack(uintptr_t stack_top, arch_stack_fn_t fn, uint64_t a0, uint64_t a1,
-                            uint64_t a2) {
-    (void)stack_top;
-    uint64_t (*call)(uint64_t, uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t, uint64_t))fn;
-    return call(a0, a1, a2);
 }
 
 static uint64_t g_next_frame = 0x10000000ull;
@@ -109,10 +101,7 @@ uint64_t paging_get_higher_half_base(void) {
     return 0xFFFF800000000000ull;
 }
 
-/* Counted and always refused. Only the user-copy helpers switch roots, and on
- * the host a switch that "succeeded" would let them memcpy from a user VA that
- * is not mapped in this process; refusing makes a copy that got past its
- * preflight fail instead of crashing, and the count shows it got that far. */
+/* Counted and always refused: nothing here may switch roots. */
 static atomic_int g_root_switches;
 
 int paging_switch_root(uint64_t root_table) {
@@ -149,6 +138,17 @@ uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
     (void)root_table;
     (void)virt;
     return 0;
+}
+
+/* Nothing is ever mapped as far as the accessor can see: an access that gets
+ * past its region check asks for a demand map. */
+paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t virt,
+                                                 uint32_t needed_flags, uint64_t* out_frame) {
+    (void)root_table;
+    (void)virt;
+    (void)needed_flags;
+    (void)out_frame;
+    return PAGING_PIN_UNMAPPED;
 }
 
 int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
@@ -269,7 +269,7 @@ static void s_a_fault_never_maps_past_the_backing_a_rebind_installs(void) {
 }
 
 /* Regression: 2026-11-26-fault-maps-physical-page-0 -- the fault path and the
- * user-copy preflight mapped region->phys_base + (page VA - region->base) with
+ * user-memory access path mapped region->phys_base + (page VA - region->base) with
  * no check that the region had backing at all. A region added without one (mm_context_add_region
  * leaves phys_base 0) resolved a fault to physical page 0 onwards -- low physical memory the
  * process was never given -- and mapped it into the process. */
@@ -293,18 +293,19 @@ static void s_a_fault_in_a_region_without_backing_maps_nothing(void) {
     CHECK(rc != 0, "the fault is refused");
     CHECK(atomic_load(&g_map_count) == 0, "and nothing is mapped");
 
-    /* The user-copy helpers map a range before copying it, through their own
-     * preflight (mm_ensure_user_range_mapped), not the fault path. Both
-     * directions must refuse the same region before any mapping or root
-     * switch. */
+    /* The user-memory accessor demand-maps a page before it pins it, through
+     * its own step (mm_ensure_user_range_mapped_locked), not the fault path.
+     * Both directions must refuse the same region without mapping anything. */
     uint8_t bytes[64] = {0};
     atomic_store(&g_root_switches, 0);
-    CHECK(mm_copy_from_user(CONTEXT_ID + 1u, bytes, base + PAGE, sizeof(bytes)) != 0,
-          "a copy from the region is refused");
-    CHECK(mm_copy_to_user(CONTEXT_ID + 1u, base + PAGE, bytes, sizeof(bytes)) != 0,
-          "a copy to the region is refused");
-    CHECK(atomic_load(&g_map_count) == 0, "neither copy mapped anything");
-    CHECK(atomic_load(&g_root_switches) == 0, "neither copy got as far as the copy itself");
+    CHECK(mm_user_read(CONTEXT_ID + 1u, bytes, base + PAGE, sizeof(bytes)) ==
+              WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "a read of the region is refused as unavailable");
+    CHECK(mm_user_write(CONTEXT_ID + 1u, base + PAGE, bytes, sizeof(bytes)) ==
+              WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "a write to the region is refused as unavailable");
+    CHECK(atomic_load(&g_map_count) == 0, "neither access mapped anything");
+    CHECK(atomic_load(&g_root_switches) == 0, "and neither switched roots");
     (void)mm_context_destroy(CONTEXT_ID + 1u);
 }
 

@@ -952,6 +952,44 @@ uint64_t paging_virt_to_phys(uint64_t virt) {
     return paging_virt_to_phys_in_root(0, virt);
 }
 
+paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t virt,
+                                                 uint32_t needed_flags, uint64_t* out_frame) {
+    if (!root_table || !out_frame || !virt_is_lower(virt) || l0_index(virt) != USER_L0_INDEX) {
+        return PAGING_PIN_DENIED;
+    }
+    paging_pin_result_t result = PAGING_PIN_UNMAPPED;
+    ksync_spinlock_lock(&g_paging_lock);
+    /* The user slot holds 4 KiB pages only (paging_map_4k_in_root), so a block
+     * on the way down is not a user mapping; under the lock no leaf is in the
+     * invalid half of a break-before-make remap. */
+    uint64_t entry = table_ptr(root_table)[l0_index(virt)];
+    uint64_t leaf = 0;
+    if (entry_is_table(entry)) {
+        entry = table_ptr(entry_phys(entry))[l1_index(virt)];
+        if (entry_is_table(entry)) {
+            entry = table_ptr(entry_phys(entry))[l2_index(virt)];
+            if (entry_is_table(entry)) {
+                leaf = table_ptr(entry_phys(entry))[l3_index(virt)];
+            }
+        }
+    }
+    if (leaf & DESC_VALID) {
+        uint64_t frame = entry_phys(leaf);
+        if (!(leaf & DESC_AP_EL0) ||
+            ((needed_flags & MEM_REGION_FLAG_WRITE) && (leaf & DESC_AP_RDONLY))) {
+            result = PAGING_PIN_DENIED;
+        } else if (!pfa_page_in_use(frame)) {
+            result = PAGING_PIN_NOT_RAM;
+        } else {
+            pfa_pin_pages(frame, 1);
+            *out_frame = frame;
+            result = PAGING_PIN_OK;
+        }
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return result;
+}
+
 int paging_verify_user_root(uint64_t root_table, int log_failures) {
     return verify_user_root(root_table, log_failures ? 1 : 0);
 }

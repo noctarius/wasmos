@@ -1,0 +1,791 @@
+/* test_mm_user_access.c — kernel access to user memory through the physmap
+ * (mm_user_access, mm_user_read, mm_user_write; src/kernel/memory.c, contract
+ * in src/kernel/include/memory.h).
+ *
+ * The accessor turns (context, user range, access) into kernel pointers, one
+ * per page, without running on the context's root. The cases pin its contract:
+ *   - a permitted range is reached, and the bytes land in the frames the
+ *     context's page tables name;
+ *   - a refused range (the kernel's context, an unknown context, a kernel
+ *     address, another context's range, a region without the flags, a range
+ *     past its region, a wrap, a zero or NULL argument) reaches no callback;
+ *   - a permitted page with no translation yet is demand-mapped;
+ *   - a range crossing pages arrives as one piece per page, each in its own
+ *     frame;
+ *   - a page a sibling thread unmaps and frees during the access stays
+ *     allocated, unpoisoned, until the access is over, and is freed then;
+ *   - a page mapped read-only inside a writable region is not written;
+ *   - device memory is refused, not dereferenced;
+ *   - no root switch is ever made.
+ *
+ * memory.c, physmem.c and user_mutex.c are linked in whole. The frame allocator
+ * is the real one, poisoning included (WASMOS_PHYSMEM_TEST_SEAMS), over a fake
+ * memory map backed by host memory; memory.c reaches frames through the same
+ * host memory (WASMOS_MM_TEST_SEAMS) where the kernel uses the physmap. Paging
+ * is a model: a table of (root, page) -> (frame, flags) under one lock, with
+ * paging_pin_user_page_in_root resolving and pinning under that lock as the
+ * architecture implementations do under theirs. The architecture walks
+ * themselves are exercised by the QEMU boots, not here.
+ */
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "boot.h"
+#include "cpu_local.h"
+#include "frame_violation.h"
+#include "klog.h"
+#include "memory.h"
+#include "paging.h"
+#include "physmem.h"
+#include "user_mutex.h"
+#include "wasmos_status.h"
+
+static int g_failures;
+static int g_checks;
+
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        g_checks++;                                                                                \
+        if (!(cond)) {                                                                             \
+            g_failures++;                                                                          \
+            printf("  [FAIL] %s (%s:%d)\n", (msg), __FILE__, __LINE__);                            \
+        }                                                                                          \
+    } while (0)
+
+#define PAGE 4096ull
+#define RW_USER (MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER)
+
+_Thread_local cpu_local_t* g_host_cpu_local;
+cpu_local_t g_cpus[WASMOS_MAX_CPUS];
+
+/* --- The fake machine: RAM, and what stands in for the physmap. ------------ */
+
+/* One conventional-memory extent inside the allocator's static refcount window
+ * (as tests/unit/test_physmem.c). */
+#define MAP_BASE 0x100000ull
+#define MAP_PAGES 4096ull
+#define WINDOW_BYTES (64ull * 1024 * 1024)
+/* A physical address the allocator does not track: device memory. */
+#define DEVICE_PHYS 0x30000000ull
+
+uint8_t __kernel_start;
+uint8_t __kernel_end;
+
+static uint8_t* g_ram;
+static atomic_int g_touched_outside_ram;
+
+static void* ram_ptr(uint64_t phys) {
+    if (phys >= WINDOW_BYTES) {
+        /* The kernel would fault here; the test reports it instead. */
+        atomic_store(&g_touched_outside_ram, 1);
+        static uint8_t sink[PAGE];
+        return sink;
+    }
+    return g_ram + phys;
+}
+
+void* physmem_test_phys_ptr(uint64_t phys) {
+    return ram_ptr(phys);
+}
+
+void* mm_test_phys_ptr(uint64_t phys) {
+    return ram_ptr(phys);
+}
+
+uint32_t process_frame_violation_culprit(void) {
+    return 0; /* the kernel: a violation panics, which aborts the test */
+}
+
+void process_frame_violation_kill(uint32_t pid) {
+    (void)pid;
+}
+
+void klog_write(const char* s) {
+    (void)s;
+}
+
+void klog_printf(const char* fmt, ...) {
+    (void)fmt;
+}
+
+/* --- The paging model. ------------------------------------------------------ */
+
+typedef struct {
+    uint64_t root;
+    uint64_t page;
+    uint64_t frame;
+    uint64_t flags;
+    int present;
+} model_pte_t;
+
+#define MODEL_PTES 512
+static model_pte_t g_ptes[MODEL_PTES];
+static pthread_mutex_t g_paging_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int g_map_count;
+static atomic_int g_root_switches;
+
+/* The entry for (root, page), or a free one when `make` is set; the caller
+ * holds g_paging_lock. */
+static model_pte_t* model_pte(uint64_t root, uint64_t page, int make) {
+    model_pte_t* spare = 0;
+    for (int i = 0; i < MODEL_PTES; ++i) {
+        if (g_ptes[i].present && g_ptes[i].root == root && g_ptes[i].page == page) {
+            return &g_ptes[i];
+        }
+        if (!g_ptes[i].present && !spare) {
+            spare = &g_ptes[i];
+        }
+    }
+    return make ? spare : 0;
+}
+
+static int virt_is_user_slot(uint64_t virt) {
+    return ((virt >> 39) & 0x1FFull) == 1 && (virt >> 48) == 0;
+}
+
+int paging_init(const boot_info_t* boot_info) {
+    (void)boot_info;
+    return 0;
+}
+
+uint64_t paging_get_root_table(void) {
+    return 0x1000;
+}
+
+uint64_t paging_get_current_root_table(void) {
+    return 0x1000;
+}
+
+uint64_t paging_get_higher_half_base(void) {
+    return 0xFFFFFFFF80000000ull;
+}
+
+int paging_switch_root(uint64_t root_table) {
+    (void)root_table;
+    atomic_fetch_add(&g_root_switches, 1);
+    return -1;
+}
+
+int paging_create_address_space(uint64_t* out_root_table) {
+    *out_root_table = pfa_alloc_pages(1);
+    return *out_root_table ? 0 : -1;
+}
+
+void paging_destroy_address_space(uint64_t root_table) {
+    pthread_mutex_lock(&g_paging_lock);
+    for (int i = 0; i < MODEL_PTES; ++i) {
+        if (g_ptes[i].present && g_ptes[i].root == root_table) {
+            g_ptes[i].present = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_paging_lock);
+    pfa_free_pages(root_table, 1);
+}
+
+int paging_verify_user_root(uint64_t root_table, int log_failures) {
+    (void)root_table;
+    (void)log_failures;
+    return 0;
+}
+
+void paging_dump_user_root_kernel_mappings(uint64_t root_table) {
+    (void)root_table;
+}
+
+int paging_map_4k_in_root(uint64_t root_table, uint64_t virt, uint64_t phys, uint64_t flags) {
+    if (virt_is_user_slot(virt) != ((flags & MEM_REGION_FLAG_USER) != 0)) {
+        return -1;
+    }
+    pthread_mutex_lock(&g_paging_lock);
+    model_pte_t* pte = model_pte(root_table, virt & ~(PAGE - 1), 1);
+    int rc = -1;
+    if (pte) {
+        pte->root = root_table;
+        pte->page = virt & ~(PAGE - 1);
+        pte->frame = phys & ~(PAGE - 1);
+        pte->flags = flags;
+        pte->present = 1;
+        atomic_fetch_add(&g_map_count, 1);
+        rc = 0;
+    }
+    pthread_mutex_unlock(&g_paging_lock);
+    return rc;
+}
+
+int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
+    pthread_mutex_lock(&g_paging_lock);
+    model_pte_t* pte = model_pte(root_table, virt & ~(PAGE - 1), 0);
+    if (pte) {
+        pte->present = 0;
+    }
+    pthread_mutex_unlock(&g_paging_lock);
+    return pte ? 0 : -1;
+}
+
+int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
+    int unmapped = 0;
+    for (uint64_t page = virt & ~(PAGE - 1); page < virt + len; page += PAGE) {
+        if (paging_unmap_4k_in_root(root_table, page) == 0) {
+            unmapped++;
+        }
+    }
+    return unmapped;
+}
+
+int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
+    return paging_map_4k_in_root(paging_get_current_root_table(), virt, phys, flags);
+}
+
+int paging_unmap_4k(uint64_t virt) {
+    return paging_unmap_4k_in_root(paging_get_current_root_table(), virt);
+}
+
+uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
+    pthread_mutex_lock(&g_paging_lock);
+    model_pte_t* pte = model_pte(root_table, virt & ~(PAGE - 1), 0);
+    uint64_t phys = pte ? (pte->frame | (virt & (PAGE - 1))) : 0;
+    pthread_mutex_unlock(&g_paging_lock);
+    return phys;
+}
+
+uint64_t paging_virt_to_phys(uint64_t virt) {
+    return paging_virt_to_phys_in_root(paging_get_current_root_table(), virt);
+}
+
+/* The walk and the pin are one step under the page-table lock, as in
+ * arch/x86_64/paging.c and arch/aarch64/paging.c. */
+paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t virt,
+                                                 uint32_t needed_flags, uint64_t* out_frame) {
+    if (!root_table || !out_frame || !virt_is_user_slot(virt)) {
+        return PAGING_PIN_DENIED;
+    }
+    paging_pin_result_t result = PAGING_PIN_UNMAPPED;
+    pthread_mutex_lock(&g_paging_lock);
+    model_pte_t* pte = model_pte(root_table, virt & ~(PAGE - 1), 0);
+    if (pte) {
+        if (!(pte->flags & MEM_REGION_FLAG_USER) ||
+            ((needed_flags & MEM_REGION_FLAG_WRITE) && !(pte->flags & MEM_REGION_FLAG_WRITE))) {
+            result = PAGING_PIN_DENIED;
+        } else if (!pfa_page_in_use(pte->frame)) {
+            result = PAGING_PIN_NOT_RAM;
+        } else {
+            pfa_pin_pages(pte->frame, 1);
+            *out_frame = pte->frame;
+            result = PAGING_PIN_OK;
+        }
+    }
+    pthread_mutex_unlock(&g_paging_lock);
+    return result;
+}
+
+/* --- Helpers. ---------------------------------------------------------------- */
+
+#define CTX_A 21u
+#define CTX_B 22u
+/* Bases of regions the cases add, clear of the fixed linear/stack/heap bases. */
+#define EXTRA_BASE 0x0000008040000000ull
+#define RO_BASE 0x0000008050000000ull
+#define KERNEL_ONLY_BASE 0x0000008060000000ull
+#define NO_BACKING_BASE 0x0000008070000000ull
+#define B_ONLY_BASE 0x0000008090000000ull
+
+static mm_context_t* g_a;
+static mm_context_t* g_b;
+static mem_region_t g_a_heap; /* 4 pages, READ|WRITE|USER, contiguous backing */
+
+/* A region of `pages` pages at `base` in ctx whose pages are frames the test
+ * owns and has mapped (the shape of a transfer-buffer window: a region record
+ * without backing, plus explicit mappings). Fills frames[] with them. */
+static void add_mapped_region(mm_context_t* ctx, uint64_t base, uint32_t pages, uint32_t flags,
+                              uint64_t* frames) {
+    CHECK(mm_context_add_region(ctx, base, pages * PAGE, flags, MEM_REGION_HEAP) == 0,
+          "a region was added");
+    for (uint32_t i = 0; i < pages; ++i) {
+        frames[i] = pfa_alloc_pages(1);
+        CHECK(frames[i] != 0, "a frame was allocated");
+        CHECK(paging_map_4k_in_root(ctx->root_table, base + i * PAGE, frames[i], flags) == 0,
+              "the frame was mapped");
+    }
+}
+
+static int g_calls;
+
+static int32_t count_calls(void* arg, void* piece, uint64_t offset, uint64_t len) {
+    (void)arg;
+    (void)piece;
+    (void)offset;
+    (void)len;
+    g_calls++;
+    return 0;
+}
+
+/* An access expected to be refused before any callback. */
+static void check_refused(uint32_t context_id, uint64_t addr, uint64_t size, uint32_t flags,
+                          const char* what) {
+    g_calls = 0;
+    int maps = atomic_load(&g_map_count);
+    int32_t rc = mm_user_access(context_id, addr, size, flags, count_calls, 0);
+    CHECK(rc == WASMOS_ERR_KERNEL_BAD_POINTER, what);
+    CHECK(g_calls == 0, "a refused range reaches no callback");
+    CHECK(atomic_load(&g_map_count) == maps, "a refused range maps nothing");
+}
+
+/* --- Cases. ------------------------------------------------------------------ */
+
+static void s_a_permitted_range_is_read_and_written_in_its_frame(void) {
+    const char msg[] = "through the physmap";
+    uint64_t addr = g_a_heap.base + 100;
+    CHECK(mm_user_write(CTX_A, addr, msg, sizeof(msg)) == 0, "a write to the heap succeeds");
+    /* The heap's backing is contiguous: page 0 is phys_base. */
+    CHECK(memcmp(g_ram + g_a_heap.phys_base + 100, msg, sizeof(msg)) == 0,
+          "the bytes are in the frame the region maps");
+    char back[sizeof(msg)] = {0};
+    CHECK(mm_user_read(CTX_A, back, addr, sizeof(back)) == 0, "a read of the heap succeeds");
+    CHECK(memcmp(back, msg, sizeof(msg)) == 0, "and returns the bytes written");
+}
+
+static void s_refused_ranges_reach_no_callback(void) {
+    uint64_t heap = g_a_heap.base;
+    uint32_t rd = MEM_REGION_FLAG_READ;
+    uint32_t wr = MEM_REGION_FLAG_WRITE;
+
+    check_refused(0, heap, 16, rd, "the kernel's own context is refused");
+    check_refused(999, heap, 16, rd, "an unknown context is refused");
+    check_refused(CTX_A, 0, 16, rd, "a NULL address is refused");
+    check_refused(CTX_A, heap, 0, rd, "a zero size is refused");
+    check_refused(CTX_A, heap, 16, 0, "an access asking for nothing is refused");
+    check_refused(CTX_A, heap, 16, MEM_REGION_FLAG_EXEC, "an EXEC access is refused");
+    check_refused(CTX_A, 0xFFFFFFFF80001000ull, 16, rd, "a kernel image address is refused");
+    check_refused(CTX_A, 0xFFFFFF0000100000ull, 16, wr, "a physmap address is refused");
+    check_refused(CTX_A, 0x0000008700000000ull, 16, rd, "an address in no region is refused");
+    check_refused(CTX_A, heap + 4 * PAGE - 8, 16, rd, "a range running past its region is refused");
+    check_refused(CTX_A, heap + 8, UINT64_MAX - 4, rd, "a range that wraps is refused");
+    check_refused(CTX_A, UINT64_MAX - 8, 16, wr, "a range wrapping past the top is refused");
+    g_calls = 0;
+    CHECK(mm_user_access(CTX_A, heap, 16, rd, 0, 0) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "a NULL callback is refused");
+    uint8_t byte = 0;
+    CHECK(mm_user_read(CTX_A, 0, heap, 1) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "a read into a NULL kernel buffer is refused");
+    CHECK(mm_user_write(CTX_A, heap, 0, 1) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "a write from a NULL kernel buffer is refused");
+    (void)byte;
+}
+
+static void s_another_contexts_range_is_refused(void) {
+    uint64_t frame = 0;
+    add_mapped_region(g_b, B_ONLY_BASE, 1, RW_USER, &frame);
+    memset(g_ram + frame, 0x5A, PAGE);
+
+    uint8_t probe[8] = {0};
+    CHECK(mm_user_read(CTX_B, probe, B_ONLY_BASE, sizeof(probe)) == 0,
+          "the owner reads its own range");
+    CHECK(probe[0] == 0x5A, "and sees its bytes");
+    check_refused(CTX_A,
+                  B_ONLY_BASE,
+                  8,
+                  MEM_REGION_FLAG_READ,
+                  "another context's range is refused for reading");
+    check_refused(CTX_A,
+                  B_ONLY_BASE,
+                  8,
+                  MEM_REGION_FLAG_WRITE,
+                  "another context's range is refused for writing");
+    CHECK(g_ram[frame] == 0x5A, "and its bytes are untouched");
+
+    /* Any context can be named, not only one the CPU runs on: nothing here
+     * ever switched roots to reach B. */
+    const uint8_t reply[4] = {1, 2, 3, 4};
+    CHECK(mm_user_write(CTX_B, B_ONLY_BASE + 16, reply, sizeof(reply)) == 0,
+          "a write into another process's buffer by its context id succeeds");
+    CHECK(memcmp(g_ram + frame + 16, reply, sizeof(reply)) == 0, "and lands in its frame");
+}
+
+static void s_region_flags_gate_the_access(void) {
+    uint64_t ro_frame = 0;
+    add_mapped_region(g_a, RO_BASE, 1, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_USER, &ro_frame);
+    memset(g_ram + ro_frame, 0x11, PAGE);
+    uint8_t byte = 0;
+    CHECK(mm_user_read(CTX_A, &byte, RO_BASE, 1) == 0 && byte == 0x11,
+          "a read-only region is readable");
+    check_refused(CTX_A, RO_BASE, 1, MEM_REGION_FLAG_WRITE, "a read-only region is not writable");
+    check_refused(CTX_A,
+                  RO_BASE,
+                  1,
+                  MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE,
+                  "nor accessible read-write");
+    CHECK(g_ram[ro_frame] == 0x11, "its bytes are untouched");
+
+    /* A supervisor region inside the user slot's range of the table: no USER. */
+    CHECK(mm_context_add_region(g_a,
+                                KERNEL_ONLY_BASE,
+                                PAGE,
+                                MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE,
+                                MEM_REGION_HEAP) == 0,
+          "a supervisor region was added");
+    check_refused(
+        CTX_A, KERNEL_ONLY_BASE, 8, MEM_REGION_FLAG_READ, "a region without USER is refused");
+}
+
+static void s_an_unmapped_permitted_page_is_demand_mapped(void) {
+    /* Page 2 of the heap has never been touched. */
+    uint64_t addr = g_a_heap.base + 2 * PAGE + 7;
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, addr) == 0, "the page starts unmapped");
+    int maps = atomic_load(&g_map_count);
+    const uint8_t bytes[3] = {9, 8, 7};
+    CHECK(mm_user_write(CTX_A, addr, bytes, sizeof(bytes)) == 0,
+          "a write to a not-yet-mapped page succeeds");
+    CHECK(atomic_load(&g_map_count) == maps + 1, "one page was mapped for it");
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, addr) == g_a_heap.phys_base + 2 * PAGE + 7,
+          "to the frame its region backs it with");
+    CHECK(memcmp(g_ram + g_a_heap.phys_base + 2 * PAGE + 7, bytes, sizeof(bytes)) == 0,
+          "and the bytes are there");
+    uint8_t back[3] = {0};
+    CHECK(mm_user_read(CTX_A, back, addr, sizeof(back)) == 0 &&
+              atomic_load(&g_map_count) == maps + 1,
+          "a second access maps nothing more");
+}
+
+static void s_a_region_without_backing_is_unavailable(void) {
+    CHECK(mm_context_add_region(g_a, NO_BACKING_BASE, 2 * PAGE, RW_USER, MEM_REGION_HEAP) == 0,
+          "a region without backing was added");
+    g_calls = 0;
+    int maps = atomic_load(&g_map_count);
+    CHECK(mm_user_access(CTX_A, NO_BACKING_BASE, 16, MEM_REGION_FLAG_READ, count_calls, 0) ==
+              WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "a page with nothing to map is unavailable, not a bad pointer");
+    CHECK(g_calls == 0 && atomic_load(&g_map_count) == maps, "and nothing is mapped or visited");
+}
+
+typedef struct {
+    int pieces;
+    uint64_t offset[4];
+    uint64_t len[4];
+    void* ptr[4];
+} piece_log_t;
+
+static int32_t log_and_fill(void* arg, void* piece, uint64_t offset, uint64_t len) {
+    piece_log_t* log = (piece_log_t*)arg;
+    if (log->pieces < 4) {
+        log->offset[log->pieces] = offset;
+        log->len[log->pieces] = len;
+        log->ptr[log->pieces] = piece;
+    }
+    log->pieces++;
+    for (uint64_t i = 0; i < len; ++i) {
+        ((uint8_t*)piece)[i] = (uint8_t)(offset + i);
+    }
+    return 0;
+}
+
+static void s_a_page_crossing_range_arrives_one_piece_per_frame(void) {
+    /* Three pages on frames that are not adjacent, in reverse physical order. */
+    uint64_t frames[3];
+    uint64_t spare[3];
+    CHECK(mm_context_add_region(g_a, EXTRA_BASE, 3 * PAGE, RW_USER, MEM_REGION_HEAP) == 0,
+          "a three-page region was added");
+    for (int i = 0; i < 3; ++i) {
+        frames[2 - i] = pfa_alloc_pages(1);
+        spare[i] = pfa_alloc_pages(1); /* keeps the three apart */
+    }
+    for (int i = 0; i < 3; ++i) {
+        CHECK(paging_map_4k_in_root(g_a->root_table, EXTRA_BASE + i * PAGE, frames[i], RW_USER) ==
+                  0,
+              "a page was mapped");
+    }
+    CHECK(frames[1] != frames[0] + PAGE && frames[2] != frames[1] + PAGE,
+          "the frames are not physically contiguous");
+
+    /* From 16 bytes before the end of page 0 to 32 bytes into page 2. */
+    uint64_t start = EXTRA_BASE + PAGE - 16;
+    uint64_t size = 16 + PAGE + 32;
+    piece_log_t log = {0};
+    CHECK(mm_user_access(CTX_A, start, size, MEM_REGION_FLAG_WRITE, log_and_fill, &log) == 0,
+          "the access succeeds");
+    CHECK(log.pieces == 3, "one callback per page");
+    CHECK(log.offset[0] == 0 && log.len[0] == 16, "the first piece ends at the page boundary");
+    CHECK(log.offset[1] == 16 && log.len[1] == PAGE, "the second is a whole page");
+    CHECK(log.offset[2] == 16 + PAGE && log.len[2] == 32, "the third is the tail");
+    CHECK(log.ptr[0] == g_ram + frames[0] + PAGE - 16, "piece 0 points into page 0's frame");
+    CHECK(log.ptr[1] == g_ram + frames[1], "piece 1 points at page 1's frame");
+    CHECK(log.ptr[2] == g_ram + frames[2], "piece 2 points at page 2's frame");
+
+    /* The copy helpers over the same range see one linear run of bytes. */
+    static uint8_t back[16 + PAGE + 32];
+    CHECK(mm_user_read(CTX_A, back, start, size) == 0, "a read across the pages succeeds");
+    int linear = 1;
+    for (uint64_t i = 0; i < size; ++i) {
+        if (back[i] != (uint8_t)i) {
+            linear = 0;
+        }
+    }
+    CHECK(linear, "and returns the bytes in range order");
+    for (int i = 0; i < 3; ++i) {
+        pfa_free_pages(spare[i], 1);
+    }
+}
+
+static int32_t stop_at_second(void* arg, void* piece, uint64_t offset, uint64_t len) {
+    (void)piece;
+    (void)offset;
+    (void)len;
+    int* calls = (int*)arg;
+    return ++*calls == 2 ? -77 : 0;
+}
+
+static void s_a_callbacks_value_stops_the_walk(void) {
+    int calls = 0;
+    CHECK(mm_user_access(
+              CTX_A, EXTRA_BASE, 3 * PAGE, MEM_REGION_FLAG_READ, stop_at_second, &calls) == -77,
+          "the callback's non-zero value is the result");
+    CHECK(calls == 2, "and no page after it is visited");
+}
+
+static void s_a_read_only_page_in_a_writable_region_is_not_written(void) {
+    /* The shape of a read-only transfer-buffer window placed in a guest's
+     * writable linear memory: the region says WRITE, the page does not. */
+    uint64_t page = g_a_heap.base + 3 * PAGE;
+    uint64_t frame = pfa_alloc_pages(1);
+    memset(g_ram + frame, 0x33, PAGE);
+    CHECK(paging_map_4k_in_root(
+              g_a->root_table, page, frame, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_USER) == 0,
+          "a read-only page was mapped in the heap");
+    const uint8_t bytes[4] = {0xEE, 0xEE, 0xEE, 0xEE};
+    CHECK(mm_user_write(CTX_A, page + 8, bytes, sizeof(bytes)) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "a write to it is refused");
+    CHECK(g_ram[frame + 8] == 0x33, "and the frame is untouched");
+    uint8_t byte = 0;
+    CHECK(mm_user_read(CTX_A, &byte, page + 8, 1) == 0 && byte == 0x33, "a read still succeeds");
+    (void)paging_unmap_4k_in_root(g_a->root_table, page);
+    pfa_free_pages(frame, 1);
+}
+
+static void s_device_memory_is_refused_not_dereferenced(void) {
+    /* A device page (a framebuffer window) in the guest's writable memory. */
+    uint64_t page = g_a_heap.base + 3 * PAGE;
+    CHECK(paging_map_4k_in_root(g_a->root_table, page, DEVICE_PHYS, RW_USER) == 0,
+          "a device page was mapped in the heap");
+    g_calls = 0;
+    atomic_store(&g_touched_outside_ram, 0);
+    CHECK(mm_user_access(CTX_A, page, 64, MEM_REGION_FLAG_WRITE, count_calls, 0) ==
+              WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "an access to device memory is unavailable");
+    CHECK(g_calls == 0, "no callback saw a pointer to it");
+    CHECK(!atomic_load(&g_touched_outside_ram), "and nothing outside RAM was dereferenced");
+    (void)paging_unmap_4k_in_root(g_a->root_table, page);
+}
+
+/* The sibling: unmaps the page the access is on and frees its frame, as the
+ * owner of a window does (unmap first, then free). */
+typedef struct {
+    uint64_t root;
+    uint64_t page;
+    uint64_t frame;
+    uint64_t free_before;
+    int in_use_during;
+    int poisoned_during;
+    uint64_t free_during;
+} sibling_t;
+
+static int32_t unmap_and_free_under_the_access(void* arg, void* piece, uint64_t offset,
+                                               uint64_t len) {
+    (void)offset;
+    sibling_t* s = (sibling_t*)arg;
+    uint8_t* bytes = (uint8_t*)piece;
+    memset(bytes, 0xA1, (size_t)len);
+
+    (void)paging_unmap_4k_in_root(s->root, s->page);
+    pfa_free_pages(s->frame, 1);
+
+    s->in_use_during = pfa_page_in_use(s->frame);
+    s->free_during = pfa_free_bytes();
+    uint64_t word = 0;
+    memcpy(&word, g_ram + s->frame + 512, sizeof(word));
+    s->poisoned_during = word == PFA_POISON_PATTERN;
+    /* The kernel keeps using the piece after the unmap: these stores must land
+     * in a frame nobody else can be handed. */
+    memset(bytes, 0xA2, (size_t)len);
+    return 0;
+}
+
+static void s_a_sibling_unmap_during_the_access_does_not_free_the_held_frame(void) {
+    uint64_t page = g_a_heap.base + 3 * PAGE;
+    sibling_t s = {.root = g_a->root_table, .page = page};
+    s.frame = pfa_alloc_pages(1);
+    CHECK(s.frame != 0, "a window frame was allocated");
+    CHECK(paging_map_4k_in_root(g_a->root_table, page, s.frame, RW_USER) == 0,
+          "and mapped in the heap");
+    s.free_before = pfa_free_bytes();
+
+    CHECK(mm_user_access(
+              CTX_A, page, PAGE, MEM_REGION_FLAG_WRITE, unmap_and_free_under_the_access, &s) == 0,
+          "the access completes");
+    CHECK(s.in_use_during == 1, "the frame stays allocated while the access holds it");
+    CHECK(s.free_during == s.free_before, "the owner's free released nothing yet");
+    CHECK(!s.poisoned_during, "and the frame was not poisoned under the kernel's pointer");
+
+    CHECK(pfa_page_in_use(s.frame) == 0, "once the access is over the frame is free");
+    CHECK(pfa_free_bytes() == s.free_before + PAGE, "and counted free");
+    uint64_t word = 0;
+    memcpy(&word, g_ram + s.frame + 512, sizeof(word));
+    CHECK(word == PFA_POISON_PATTERN, "poisoned on that last release, not before");
+    CHECK(pfa_quarantined_pages() == 0, "no frame was written after it was freed");
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, page) == 0, "the page stays unmapped");
+}
+
+/* The same race with real concurrency: one thread writes a page through the
+ * accessor while another maps, unmaps and frees the frame behind it. A write
+ * that reached a frame after its last reference dropped would land in a
+ * poisoned free frame, which the allocator's check-before-reuse quarantines. */
+static atomic_int g_stop;
+static _Atomic uint64_t g_churn_rounds;
+static _Atomic uint64_t g_writes_ok;
+static _Atomic uint64_t g_writes_bad;
+
+static void* churning_sibling(void* arg) {
+    g_host_cpu_local = &g_cpus[1];
+    uint64_t page = *(uint64_t*)arg;
+    while (!atomic_load(&g_stop)) {
+        uint64_t frame = pfa_alloc_pages(1);
+        if (!frame) {
+            continue;
+        }
+        (void)paging_map_4k_in_root(g_a->root_table, page, frame, RW_USER);
+        (void)paging_unmap_4k_in_root(g_a->root_table, page);
+        pfa_free_pages(frame, 1);
+        atomic_fetch_add(&g_churn_rounds, 1);
+    }
+    return 0;
+}
+
+static void* accessing_thread(void* arg) {
+    g_host_cpu_local = &g_cpus[2];
+    uint64_t page = *(uint64_t*)arg;
+    static const uint8_t bytes[256] = {[0 ... 255] = 0xC3};
+    while (!atomic_load(&g_stop)) {
+        int32_t rc = mm_user_write(CTX_A, page + 64, bytes, sizeof(bytes));
+        if (rc == 0) {
+            atomic_fetch_add(&g_writes_ok, 1);
+        } else if (rc != WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE) {
+            atomic_fetch_add(&g_writes_bad, 1);
+        }
+    }
+    return 0;
+}
+
+static void s_concurrent_unmaps_never_leave_a_write_in_a_freed_frame(void) {
+    /* A region without backing, so a page the sibling has unmapped is
+     * unavailable rather than demand-mapped. */
+    uint64_t page = NO_BACKING_BASE;
+    uint64_t free_before = pfa_free_bytes();
+    pthread_t sibling;
+    pthread_t accessor;
+    atomic_store(&g_stop, 0);
+    pthread_create(&sibling, 0, churning_sibling, &page);
+    pthread_create(&accessor, 0, accessing_thread, &page);
+    struct timespec nap = {1, 0};
+    nanosleep(&nap, 0);
+    atomic_store(&g_stop, 1);
+    pthread_join(sibling, 0);
+    pthread_join(accessor, 0);
+
+    CHECK(atomic_load(&g_churn_rounds) > 100, "the sibling churned the mapping");
+    CHECK(atomic_load(&g_writes_ok) > 0, "some writes found the page mapped");
+    CHECK(atomic_load(&g_writes_bad) == 0,
+          "every other write was reported unavailable, nothing else");
+    /* Take every frame once: an allocation checks the poison of each frame it
+     * hands out, so a write after free shows up as a quarantined frame. */
+    uint64_t pages = pfa_free_bytes() / PAGE;
+    uint64_t* held = (uint64_t*)calloc(pages, sizeof(uint64_t));
+    uint64_t n = 0;
+    while (n < pages) {
+        uint64_t frame = pfa_alloc_pages(1);
+        if (!frame) {
+            break;
+        }
+        held[n++] = frame;
+    }
+    CHECK(pfa_quarantined_pages() == 0, "no frame was written after it was freed");
+    for (uint64_t i = 0; i < n; ++i) {
+        pfa_free_pages(held[i], 1);
+    }
+    free(held);
+    CHECK(pfa_free_bytes() == free_before, "and every frame is accounted for");
+}
+
+static void s_a_user_mutex_state_straddling_two_pages_round_trips(void) {
+    /* user_mutex.c reads the state, changes it and writes it back through the
+     * accessor; a 4-byte-aligned state can sit across a page boundary. */
+    uint64_t addr = EXTRA_BASE + PAGE - 4;
+    const user_mutex_state_t unlocked = {0};
+    CHECK(mm_user_write(CTX_A, addr, &unlocked, sizeof(unlocked)) == 0, "the state was cleared");
+    user_mutex_state_t seen = {0};
+    CHECK(user_mutex_user_try_lock(CTX_A, addr, 5u, &seen) == USER_MUTEX_OK, "tid 5 locks it");
+    CHECK(user_mutex_user_try_lock(CTX_A, addr, 6u, &seen) == USER_MUTEX_BUSY,
+          "tid 6 finds it busy");
+    user_mutex_state_t in_memory = {0};
+    CHECK(mm_user_read(CTX_A, &in_memory, addr, sizeof(in_memory)) == 0 &&
+              in_memory.owner_tid == 5u && in_memory.recursion_depth == 1u,
+          "the state in user memory names the owner");
+    CHECK(user_mutex_user_unlock(CTX_A, addr, 5u, &seen) == USER_MUTEX_OK, "tid 5 unlocks it");
+    CHECK(user_mutex_user_try_lock(CTX_A, 0x0000008700000000ull, 5u, 0) < 0,
+          "a mutex outside the caller's regions is refused");
+}
+
+int main(void) {
+    g_host_cpu_local = &g_cpus[0];
+    g_ram = (uint8_t*)calloc(1, WINDOW_BYTES);
+    if (!g_ram) {
+        printf("out of host memory\n");
+        return 1;
+    }
+
+    typedef struct {
+        uint32_t Type;
+        uint64_t PhysicalStart;
+        uint64_t VirtualStart;
+        uint64_t NumberOfPages;
+        uint64_t Attribute;
+    } efi_desc_t;
+    static efi_desc_t map[1];
+    static boot_info_t boot_info;
+    map[0].Type = 7; /* EfiConventionalMemory */
+    map[0].PhysicalStart = MAP_BASE;
+    map[0].NumberOfPages = MAP_PAGES;
+    boot_info.memory_map = map;
+    boot_info.memory_map_size = sizeof(map[0]);
+    boot_info.memory_desc_size = sizeof(map[0]);
+    mm_init(&boot_info);
+
+    printf("test_mm_user_access\n");
+    g_a = mm_context_create(CTX_A);
+    g_b = mm_context_create(CTX_B);
+    if (!g_a || !g_b || mm_context_region_for_type(g_a, MEM_REGION_HEAP, &g_a_heap) != 0) {
+        printf("  [FAIL] the contexts could not be set up\n");
+        return 1;
+    }
+
+    /* In a fixed order: later cases use regions earlier ones added. */
+    s_a_permitted_range_is_read_and_written_in_its_frame();
+    s_refused_ranges_reach_no_callback();
+    s_another_contexts_range_is_refused();
+    s_region_flags_gate_the_access();
+    s_an_unmapped_permitted_page_is_demand_mapped();
+    s_a_region_without_backing_is_unavailable();
+    s_a_page_crossing_range_arrives_one_piece_per_frame();
+    s_a_callbacks_value_stops_the_walk();
+    s_a_read_only_page_in_a_writable_region_is_not_written();
+    s_device_memory_is_refused_not_dereferenced();
+    s_a_sibling_unmap_during_the_access_does_not_free_the_held_frame();
+    s_concurrent_unmaps_never_leave_a_write_in_a_freed_frame();
+    s_a_user_mutex_state_straddling_two_pages_round_trips();
+
+    CHECK(atomic_load(&g_root_switches) == 0, "no access switched the root table");
+    printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
+    return g_failures ? 1 : 0;
+}

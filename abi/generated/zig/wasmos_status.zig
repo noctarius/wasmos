@@ -108,7 +108,7 @@ pub const WASMOS_ERR_PROC_PM_SPAWN_FAILED: i32 = -0x0002000A; // PM failed to cr
 pub const WASMOS_ERR_PROC_PM_CAPS_APPLY: i32 = -0x0002000B; // capability profile application failed after spawn
 pub const WASMOS_ERR_PROC_PM_BAD_CAPS: i32 = -0x0002000C; // capability payload or compact cap fields were invalid
 pub const WASMOS_ERR_PROC_PM_BAD_USER_PTR: i32 = -0x0002000D; // supplied user pointer could not be resolved safely
-pub const WASMOS_ERR_PROC_PM_USER_COPY: i32 = -0x0002000E; // mm_copy_from_user failed for PM input payload
+pub const WASMOS_ERR_PROC_PM_USER_COPY: i32 = -0x0002000E; // reading the PM input payload from the caller's memory failed
 pub const WASMOS_ERR_PROC_PM_META_LOOKUP: i32 = -0x0002000F; // module metadata lookup failed
 pub const WASMOS_ERR_PROC_PM_META_NOT_DRIVER: i32 = -0x00020010; // requested module metadata was not for a driver
 pub const WASMOS_ERR_PROC_PM_META_BAD_SOURCE: i32 = -0x00020011; // unsupported module metadata source selector
@@ -354,6 +354,7 @@ pub const WASMOS_ERR_KERNEL_FRAME_VIOLATION: i32 = -0x00130018; // a request the
 pub const WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL: i32 = -0x00130019; // a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h)
 pub const WASMOS_ERR_KERNEL_NO_RING3_CALL: i32 = -0x0013001A; // the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete
 pub const WASMOS_ERR_KERNEL_NOT_PARENT: i32 = -0x0013001B; // the process named in a wait is not a child of the caller; only its parent may wait for it
+pub const WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE: i32 = -0x0013001C; // a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory
 pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -925,6 +926,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL => "kernel.UNKNOWN_SYSCALL",
         WASMOS_ERR_KERNEL_NO_RING3_CALL => "kernel.NO_RING3_CALL",
         WASMOS_ERR_KERNEL_NOT_PARENT => "kernel.NOT_PARENT",
+        WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE => "kernel.USER_PAGE_UNAVAILABLE",
         WASMOS_ERR_BLOCK_NO_SLOT => "block.NO_SLOT",
         WASMOS_ERR_BLOCK_NO_BACKING => "block.NO_BACKING",
         WASMOS_ERR_BLOCK_ABOVE_4G => "block.ABOVE_4G",
@@ -1174,7 +1176,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_CAPS_APPLY => "capability profile application failed after spawn",
         WASMOS_ERR_PROC_PM_BAD_CAPS => "capability payload or compact cap fields were invalid",
         WASMOS_ERR_PROC_PM_BAD_USER_PTR => "supplied user pointer could not be resolved safely",
-        WASMOS_ERR_PROC_PM_USER_COPY => "mm_copy_from_user failed for PM input payload",
+        WASMOS_ERR_PROC_PM_USER_COPY => "reading the PM input payload from the caller's memory failed",
         WASMOS_ERR_PROC_PM_META_LOOKUP => "module metadata lookup failed",
         WASMOS_ERR_PROC_PM_META_NOT_DRIVER => "requested module metadata was not for a driver",
         WASMOS_ERR_PROC_PM_META_BAD_SOURCE => "unsupported module metadata source selector",
@@ -1420,6 +1422,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL => "a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h)",
         WASMOS_ERR_KERNEL_NO_RING3_CALL => "the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete",
         WASMOS_ERR_KERNEL_NOT_PARENT => "the process named in a wait is not a child of the caller; only its parent may wait for it",
+        WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE => "a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory",
         WASMOS_ERR_BLOCK_NO_SLOT => "no per-process block slot is available",
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
         WASMOS_ERR_BLOCK_ABOVE_4G => "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address",
@@ -2706,6 +2709,7 @@ pub const KernelError = error{
     KernelUnknownSyscall,
     KernelNoRing3Call,
     KernelNotParent,
+    KernelUserPageUnavailable,
 };
 /// The `KernelError` a packed `kernel` code names, or null for any other code.
 pub fn kernelErrorFromCode(c: i32) ?KernelError {
@@ -2737,6 +2741,7 @@ pub fn kernelErrorFromCode(c: i32) ?KernelError {
         WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL => error.KernelUnknownSyscall,
         WASMOS_ERR_KERNEL_NO_RING3_CALL => error.KernelNoRing3Call,
         WASMOS_ERR_KERNEL_NOT_PARENT => error.KernelNotParent,
+        WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE => error.KernelUserPageUnavailable,
         else => null,
     };
 }
@@ -2770,6 +2775,7 @@ pub fn kernelErrorCode(e: anyerror) ?i32 {
         error.KernelUnknownSyscall => WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL,
         error.KernelNoRing3Call => WASMOS_ERR_KERNEL_NO_RING3_CALL,
         error.KernelNotParent => WASMOS_ERR_KERNEL_NOT_PARENT,
+        error.KernelUserPageUnavailable => WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
         else => null,
     };
 }

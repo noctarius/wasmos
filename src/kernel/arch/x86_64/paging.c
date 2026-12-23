@@ -1046,6 +1046,42 @@ uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
     return (pte & PHYS_MASK) | (virt & 0xFFFULL);
 }
 
+paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t virt,
+                                                 uint32_t needed_flags, uint64_t* out_frame) {
+    if (!root_table || !out_frame || !is_user_slot_virt(virt)) {
+        return PAGING_PIN_DENIED;
+    }
+    paging_pin_result_t result = PAGING_PIN_UNMAPPED;
+    ksync_spinlock_lock(&g_paging_lock);
+    /* The user slot holds 4 KiB leaves only (paging_map_4k_in_root), and its
+     * table entries carry USER and WRITE, so the leaf decides the access. */
+    volatile uint64_t* table = table_ptr(root_table);
+    uint64_t entry = table[(virt >> 39) & 0x1FF];
+    for (int shift = 30; shift >= 12 && (entry & PT_FLAG_PRESENT); shift -= 9) {
+        if (entry & PT_FLAG_LARGE_PAGE) {
+            entry = 0;
+            break;
+        }
+        table = table_ptr(entry_phys(entry));
+        entry = table[(virt >> shift) & 0x1FF];
+    }
+    if (entry & PT_FLAG_PRESENT) {
+        uint64_t frame = entry_phys(entry);
+        if (!(entry & PT_FLAG_USER) ||
+            ((needed_flags & MEM_REGION_FLAG_WRITE) && !(entry & PT_FLAG_WRITE))) {
+            result = PAGING_PIN_DENIED;
+        } else if (!pfa_page_in_use(frame)) {
+            result = PAGING_PIN_NOT_RAM;
+        } else {
+            pfa_pin_pages(frame, 1);
+            *out_frame = frame;
+            result = PAGING_PIN_OK;
+        }
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return result;
+}
+
 /* paging_virt_to_phys_in_root against the executing CPU's live CR3. */
 /* x86_64 replaces a present entry in place (paging_map_4k_in_root), so a remap
  * never leaves a translation gap to wait out. */

@@ -119,7 +119,7 @@ const (
 	WASMOS_ERR_PROC_PM_CAPS_APPLY int32 = -0x0002000B // capability profile application failed after spawn
 	WASMOS_ERR_PROC_PM_BAD_CAPS int32 = -0x0002000C // capability payload or compact cap fields were invalid
 	WASMOS_ERR_PROC_PM_BAD_USER_PTR int32 = -0x0002000D // supplied user pointer could not be resolved safely
-	WASMOS_ERR_PROC_PM_USER_COPY int32 = -0x0002000E // mm_copy_from_user failed for PM input payload
+	WASMOS_ERR_PROC_PM_USER_COPY int32 = -0x0002000E // reading the PM input payload from the caller's memory failed
 	WASMOS_ERR_PROC_PM_META_LOOKUP int32 = -0x0002000F // module metadata lookup failed
 	WASMOS_ERR_PROC_PM_META_NOT_DRIVER int32 = -0x00020010 // requested module metadata was not for a driver
 	WASMOS_ERR_PROC_PM_META_BAD_SOURCE int32 = -0x00020011 // unsupported module metadata source selector
@@ -365,6 +365,7 @@ const (
 	WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL int32 = -0x00130019 // a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h)
 	WASMOS_ERR_KERNEL_NO_RING3_CALL int32 = -0x0013001A // the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete
 	WASMOS_ERR_KERNEL_NOT_PARENT int32 = -0x0013001B // the process named in a wait is not a child of the caller; only its parent may wait for it
+	WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE int32 = -0x0013001C // a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
 	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -794,7 +795,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_PROC_PM_BAD_USER_PTR:
 		return "supplied user pointer could not be resolved safely"
 	case WASMOS_ERR_PROC_PM_USER_COPY:
-		return "mm_copy_from_user failed for PM input payload"
+		return "reading the PM input payload from the caller's memory failed"
 	case WASMOS_ERR_PROC_PM_META_LOOKUP:
 		return "module metadata lookup failed"
 	case WASMOS_ERR_PROC_PM_META_NOT_DRIVER:
@@ -1285,6 +1286,8 @@ func WasmosStrerror(c int32) string {
 		return "the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete"
 	case WASMOS_ERR_KERNEL_NOT_PARENT:
 		return "the process named in a wait is not a child of the caller; only its parent may wait for it"
+	case WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE:
+		return "a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory"
 	case WASMOS_ERR_BLOCK_NO_SLOT:
 		return "no per-process block slot is available"
 	case WASMOS_ERR_BLOCK_NO_BACKING:

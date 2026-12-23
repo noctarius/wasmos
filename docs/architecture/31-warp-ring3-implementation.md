@@ -478,11 +478,12 @@ aarch64 unsigned, so a fence must be below kernel stacks in both orders. It
 disables the check for the ring-0 start function. Ring-3 code runs against the
 fence `warp_r3_patch_basedata` writes, inside the user stack.
 
-### 13.4  `mm_copy_to_user` in hostcalls
+### 13.4  Guest memory in hostcalls
 
 Host calls read and write guest memory through the kernel alias, resolved and
-bounds-checked by `warp_mem`. `mm_copy_to_user` is not involved while that alias
-exists.
+bounds-checked by `warp_mem`. The user-memory accessor (`mm_user_access`,
+[06-memory-management.md](06-memory-management.md)) is not involved while that
+alias exists.
 
 ### 13.5  Open items
 

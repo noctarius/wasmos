@@ -61,7 +61,7 @@ static int load_probe_image(process_t* proc, mm_context_t* ctx, const mem_region
         0) {
         return -1;
     }
-    if (mm_copy_to_user(proc->context_id, linear->base, src, code_size) != 0) {
+    if (mm_user_write(proc->context_id, linear->base, src, code_size) != 0) {
         return -1;
     }
     /* Make the copied code visible to instruction fetch (a no-op on x86_64). */
@@ -283,7 +283,7 @@ static int spawn_ring3_fault_probe_named(uint32_t parent_pid, const char* name, 
         0) {
         goto discard;
     }
-    if (mm_copy_to_user(proc->context_id, linear.base, code, code_size) != 0) {
+    if (mm_user_write(proc->context_id, linear.base, code, code_size) != 0) {
         goto discard;
     }
     /* Make the copied code visible to instruction fetch (a no-op on x86_64). */

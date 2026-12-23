@@ -1446,6 +1446,25 @@ linked feature documents for rationale and rollout plans.
   boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). WARP JIT
   allocations keep an executable physmap alias for their lifetime. The
   aarch64 physmap's 4 KiB tables all come from below 4 GiB (#712).
+- Kernel access to user memory goes through the physmap (#175 phase P1a-0):
+  `mm_user_access` checks a `(context, range, access)` against the context's
+  regions, demand-maps and pins each page's frame under the page-table lock
+  (`paging_pin_user_page_in_root`) and hands a callback one physmap pointer
+  per page; `mm_user_read`/`mm_user_write` are `memcpy` over it. No root
+  switch, bounce buffer or copy stack remains in `memory.c`. A page mapped
+  read-only inside a writable region is refused for a write, and device memory
+  is refused (`kernel.USER_PAGE_UNAVAILABLE`). Host-tested against the real
+  frame allocator in `tests/unit/test_mm_user_access.c`, including a sibling
+  unmap during the access. The native loader's `copy_into_root` still switches
+  roots (`TODO(#175)` in `native_driver.c`).
+- Boot cost baseline for the #175 migration, measured 2026-12-23 at
+  `3b3334bfe6` (kernel's first line to the CLI prompt, `-smp 4`, 512 MiB, the
+  `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG
+  makes 290k-336k SVCs per boot to halt (the 827k/452k figures above predate
+  the later receive-path work) and takes 245-265 s on a Pi 4 and about 58 s on
+  an Apple Silicon host; aarch64 wasm3 under TCG takes 54-57 s on the Pi 4 with
+  no SVCs; x86_64 on KVM takes 5.4-5.8 s (WARP) and 1.0-1.9 s (wasm3). The
+  user-memory accessor changed none of these beyond run-to-run variation.
 - Cross-CPU TLB invalidation: `paging_invalidate_range_all` returns once every
   CPU has dropped the range -- an NMI request/acknowledgement on x86_64
   (`tlb_shootdown.c`, host-tested in `test_tlb_shootdown`), broadcast

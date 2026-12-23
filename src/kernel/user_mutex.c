@@ -9,15 +9,21 @@
  *
  * Return contract of both entry points: >= 0 is the op's own result
  * (USER_MUTEX_OK / USER_MUTEX_BUSY), -1 for a bad context/address, a
- * misaligned user_addr, a failed user copy in either direction, or a state the
- * op rejects (unlock by a non-owner, recursion-depth overflow).
+ * misaligned user_addr, a refused or failed user-memory access in either
+ * direction (mm_user_read / mm_user_write, memory.h), or a state the op rejects
+ * (unlock by a non-owner, recursion-depth overflow).
+ * TODO(#740): every one of those refusals is the same bare -1, in
+ * user_mutex_access below and in user_mutex.h's state transitions, and it
+ * reaches ring 3 (syscall.c MUTEX_TRY_LOCK / MUTEX_UNLOCK) and native drivers
+ * (native_driver.c nd_mutex_*) unchanged, so a caller cannot tell a bad pointer
+ * from a non-owner unlock.
  *
- * out_state is optional and is written on EVERY path that reaches the copy step,
+ * out_state is optional and is written on EVERY path that reaches the read,
  * success or failure: it reports the state as the op left it, which for a
  * rejected op is the state read from user memory and for an unreadable address
  * is all-zero.  It is therefore a diagnostic, not a success signal — read the
  * return value for that.  Neither entry point blocks; the only wait is the
- * spinlock, held across two user-memory copies. */
+ * spinlock, held across the read and the write of the state. */
 #include "user_mutex.h"
 
 #include "memory.h"
@@ -39,10 +45,12 @@ static int user_mutex_access(uint32_t context_id, uint64_t user_addr, uint32_t t
     }
 
     ksync_spinlock_lock(&g_user_mutex_lock);
-    if (mm_copy_from_user(context_id, &state, user_addr, (uint64_t)sizeof(state)) == 0) {
+    /* The state is copied out, changed, and copied back: it is 4-byte aligned
+     * only, so it may straddle two pages, and the lock makes the pair atomic
+     * against every other kernel-side lock or unlock. */
+    if (mm_user_read(context_id, &state, user_addr, (uint64_t)sizeof(state)) == 0) {
         rc = op(&state, tid);
-        if (rc >= 0 &&
-            mm_copy_to_user(context_id, user_addr, &state, (uint64_t)sizeof(state)) != 0) {
+        if (rc >= 0 && mm_user_write(context_id, user_addr, &state, (uint64_t)sizeof(state)) != 0) {
             rc = -1;
         }
     }

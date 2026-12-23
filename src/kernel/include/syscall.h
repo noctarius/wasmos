@@ -115,6 +115,11 @@ typedef enum {
  * - WARP_RETURN:    (WARP kernels) completes the thread's ring-3 WARP call and
  *                   does not return; with none in flight, result=
  *                   WASMOS_ERR_KERNEL_NO_RING3_CALL.
+ * - WARP_MEMORY_HELPER and the host-call range [WARP_HC_SYSCALL_BASE,
+ *                   +WARP_HC_MAX): (WARP kernels) served only for a thread with
+ *                   a ring-3 WARP call in flight, whose JIT trampolines set the
+ *                   registers; for any other caller result=
+ *                   WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL.
  */
 /* Dispatch one syscall. Returns the value the arch entry stub hands back as
  * `result` (the per-syscall contract above), or WASMOS_ERR_KERNEL_NO_CALLER for a NULL frame.

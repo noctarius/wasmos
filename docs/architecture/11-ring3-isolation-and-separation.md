@@ -267,6 +267,13 @@ every call:
 | an argument that is not 32-bit clean          | `WASMOS_INVAL`                       |
 | a number no system call carries, or any number with a bit above 31 set | `WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL`  |
 | `WARP_RETURN` with no ring-3 WARP call active | `WASMOS_ERR_KERNEL_NO_RING3_CALL`    |
+| `WARP_MEMORY_HELPER` or a WARP host-call number (0x100–0x1FF) from a thread with no ring-3 WARP call active | `WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL` |
+
+The WARP host-call dispatch reads its call context from the caller's registers,
+which the JIT's trampolines set for a WARP guest. Ring-3 code that is not a WARP
+guest chooses its own registers, so `syscall_dispatch` serves the memory helper
+and the host-call range only while the calling thread has a ring-3 WARP call in
+flight (`thread_t.warp_r3_active`).
 
 `THREAD_CREATE`, `THREAD_JOIN`, `THREAD_DETACH` and `WAIT` pass the process
 layer's packed code through unchanged (`thread.*`, `process.*`,

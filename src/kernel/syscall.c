@@ -6,7 +6,8 @@
  * so a caller cannot smuggle bits through the upper half.  Entries that name a
  * kernel object (endpoint, pid, tid) resolve it against the calling process's
  * context and refuse anything it does not own; the WARP hostcall range is
- * forwarded to warp_ring3_dispatch, which does its own validation. */
+ * forwarded to warp_ring3_dispatch, which does its own validation, for a thread
+ * inside a ring-3 WARP call only. */
 #include "syscall.h"
 #include "klog.h"
 #include "ipc.h"
@@ -493,7 +494,9 @@ static void syscall_trace_ring3_stress(syscall_frame_t* frame) {
  * Under WARP three ranges are intercepted before the switch — the return
  * trampoline, the memory helper, and a syscall number in [WARP_HC_SYSCALL_BASE,
  * +WARP_HC_MAX), which is forwarded to warp_ring3_dispatch for its own
- * validation. */
+ * validation. The memory helper and the host-call range are served only for a
+ * thread with a ring-3 WARP call in flight; any other caller gets
+ * kernel.UNKNOWN_SYSCALL. */
 static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
     thread_t* current_thread = 0;
     if (!frame) {
@@ -528,7 +531,23 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         }
         return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_RING3_CALL;
     }
-    if ((uint32_t)arch_syscall_number(frame) == WASMOS_SYSCALL_WARP_MEMORY_HELPER) {
+    /* The memory helper and the host-call range belong to a thread with a
+     * ring-3 WARP call in flight (warp_r3_call_export arms warp_r3_active; only
+     * WARP_RETURN above disarms it). Their handlers resolve kernel state from
+     * the caller's registers: the generated host-call dispatch hands the last
+     * argument register to warp_call_ctx (src/kernel/warp/link.cpp) as a kernel
+     * pointer. The JIT's trampolines set those registers for a WARP guest; any
+     * other ring-3 code chooses them itself, so for it these numbers name no
+     * call. */
+    const uint64_t number = arch_syscall_number(frame);
+    if ((uint32_t)number == WASMOS_SYSCALL_WARP_MEMORY_HELPER ||
+        (number >= WARP_HC_SYSCALL_BASE && number < WARP_HC_SYSCALL_BASE + WARP_HC_MAX)) {
+        thread_t* r3t = cpu_local()->current_thread;
+        if (!r3t || !r3t->warp_r3_active) {
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL;
+        }
+    }
+    if ((uint32_t)number == WASMOS_SYSCALL_WARP_MEMORY_HELPER) {
         uint32_t basedata_len = 0;
         if (syscall_arg_u32(arch_syscall_arg(frame, 1), &basedata_len) != 0) {
             arch_syscall_set_result(frame, 0);
@@ -541,9 +560,8 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         return arch_syscall_result(frame);
     }
     /* WARP ring-3 hostcall: stub N raises syscall WARP_HC_SYSCALL_BASE + N. */
-    if (arch_syscall_number(frame) >= WARP_HC_SYSCALL_BASE &&
-        arch_syscall_number(frame) < WARP_HC_SYSCALL_BASE + WARP_HC_MAX) {
-        uint32_t hc_id = (uint32_t)(arch_syscall_number(frame) - WARP_HC_SYSCALL_BASE);
+    if (number >= WARP_HC_SYSCALL_BASE && number < WARP_HC_SYSCALL_BASE + WARP_HC_MAX) {
+        uint32_t hc_id = (uint32_t)(number - WARP_HC_SYSCALL_BASE);
         arch_syscall_set_result(frame, (uint64_t)warp_ring3_dispatch(hc_id, (void*)frame));
         return arch_syscall_result(frame);
     }

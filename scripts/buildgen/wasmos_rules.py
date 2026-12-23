@@ -179,6 +179,7 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="
     if aot and warp_aot:
         tools = warp_aot["tools"]
         member = _manifest_needs_libraries(manifest)
+        cached = b.root / "scripts/warp_aot_cached.py"
         if aot == "all":
             arches = sorted(tools)
         elif aot == "foreign":
@@ -187,16 +188,22 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="
             arches = [warp_aot["tree"]]
         for arch in arches:
             warpbin = f"{name}.{arch}.warpbin"
+            # warp_aot runs through the content-addressed cache
+            # (scripts/warp_aot_cached.py, docs/BUILD_SYSTEM.md Section 8): the
+            # edge's inputs are unchanged, and a clean build directory copies
+            # the outputs of an unchanged module instead of compiling it.
             b.command(
                 [warpbin, f"{warpbin}.abi"],
                 [
+                    b.tools["python"],
+                    cached,
                     _run(tools[arch]),
                     *(["--link-set-member"] if member else []),
                     image,
                     warpbin,
                 ],
                 inputs=[image],
-                implicit=[tools[arch]],
+                implicit=[tools[arch], cached],
                 description=f"AOT {warpbin}",
             )
             argv += ["--compiled", f"{arch}={warpbin}"]

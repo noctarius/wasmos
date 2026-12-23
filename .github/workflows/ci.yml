@@ -203,6 +203,23 @@ jobs:
           zig version; rustc --version; tinygo version || true
           asc --version || true
 
+      - name: Cache WARP AOT outputs
+        # The content-addressed cache scripts/warp_aot_cached.py keeps in
+        # .cache/warp_aot. An entry is keyed by its inputs, so any restored
+        # cache is valid and unchanged modules skip warp_aot; the commit in the
+        # key makes every run save what it added, and restore-keys fall back to
+        # the configuration's latest cache, then to another configuration's for
+        # the same host (the single and SMP trees share the compiler). Unused
+        # entries age out (WASMOS_AOT_CACHE_MAX_AGE_DAYS).
+        if: contains(matrix.config, '_warp_')
+        uses: actions/cache@v4
+        with:
+          path: .cache/warp_aot
+          key: warp-aot-${{ runner.os }}-${{ runner.arch }}-${{ matrix.config }}-${{ github.sha }}
+          restore-keys: |
+            warp-aot-${{ runner.os }}-${{ runner.arch }}-${{ matrix.config }}-
+            warp-aot-${{ runner.os }}-${{ runner.arch }}-
+
       # No games image (WASMOS_GAMES_IMAGE): every run target depends on it,
       # and building it downloads the Doom WAD pack, which no gate here uses.
       - name: Configure (${{ matrix.config }})
@@ -457,6 +474,23 @@ jobs:
           cp "$code" "$RUNNER_TEMP/ovmf/OVMF_CODE.fd"
           cp "$vars" "$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
           chmod u+w "$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
+
+      - name: Cache WARP AOT outputs
+        # The content-addressed cache scripts/warp_aot_cached.py keeps in
+        # .cache/warp_aot. An entry is keyed by its inputs, so any restored
+        # cache is valid and unchanged modules skip warp_aot; the commit in the
+        # key makes every run save what it added, and restore-keys fall back to
+        # the configuration's latest cache, then to another configuration's for
+        # the same host (the single and SMP trees share the compiler). Unused
+        # entries age out (WASMOS_AOT_CACHE_MAX_AGE_DAYS).
+        if: contains(matrix.runtime, '_warp_')
+        uses: actions/cache@v4
+        with:
+          path: .cache/warp_aot
+          key: warp-aot-${{ runner.os }}-${{ runner.arch }}-${{ matrix.runtime }}-${{ github.sha }}
+          restore-keys: |
+            warp-aot-${{ runner.os }}-${{ runner.arch }}-${{ matrix.runtime }}-
+            warp-aot-${{ runner.os }}-${{ runner.arch }}-
 
       # The runtime is pinned by the defconfig the build directory is seeded
       # from (skills/wasmos-build-and-run).

@@ -58,7 +58,9 @@ and `wasm3_fn` (the wasm3 body's name where it differs). There is no `id` key:
 **an entry's position in the list is its id**, the ring-3 syscall number
 (`0x100 + id`), and its AOT rebind index, and the generator refuses an explicit
 id. Order is therefore the ABI. A new call is appended; removing one shifts every
-later id and requires rebuilding every guest and clearing `.cache/warp_aot`. The
+later id and requires rebuilding every guest. The AOT cache needs no clearing:
+`warp_aot` embeds the table, so its binary and with it every `.cache/warp_aot`
+key changes (`docs/BUILD_SYSTEM.md`, Section 8). The
 `extra:` list holds links outside the id space (the wasm3-only `env.strlen`).
 
 Generated into `abi/generated/`:

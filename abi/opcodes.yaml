@@ -1300,8 +1300,6 @@ subsystems:
           PROC_EXIT_REASON_DEVICE_GONE, cancels a spawn in flight, re-arms the
           record's rules, drops the record and sends DEVMGR_EVENT_REMOVE; the
           answer follows the drop, before the drivers have ended.
-          Answered WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 1
-          (#717).
       - symbol: DEVMGR_SUBSCRIBE_REQ
         value: 0x90c
         kind: req
@@ -1340,7 +1338,7 @@ subsystems:
           answers DEVMGR_IPC_RESP. Cursors are generations, so a record removed
           between two pages shifts nothing. Answered DEVMGR_IPC_ERROR
           WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 3 (#719).
-      - { symbol: DEVMGR_UNPUBLISH_RESP, value: 0x982, kind: resp, doc: "arg0 = 0, or a packed error code: for a block or volume, the id is malformed or not in the inventory; for DEVMGR_UNPUBLISH_DEVICE_DESC, NOT_PUBLISHER, STALE_GENERATION or BAD_DESCRIPTOR, and UNSUPPORTED_QUERY until #717." }
+      - { symbol: DEVMGR_UNPUBLISH_RESP, value: 0x982, kind: resp, doc: "arg0 = 0, or a packed error code: for a block or volume, the id is malformed or not in the inventory; for DEVMGR_UNPUBLISH_DEVICE_DESC, NOT_PUBLISHER, NO_SUCH_RECORD, STALE_GENERATION, BAD_RECORD_ID or BAD_DESCRIPTOR." }
       - symbol: DEVMGR_EVENT_NOTIFY
         value: 0x983
         kind: notify

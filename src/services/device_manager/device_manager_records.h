@@ -19,7 +19,14 @@
  *
  * Rule bookkeeping lives in the record and leaves with it: which PCI and ACPI
  * rules spawned a driver for it, and which gave up on it. A bit is a rule's
- * index in its table. */
+ * index in its table. So do the drivers started for it (dm_driver_t), which a
+ * removal stops.
+ *
+ * A record's publisher is the context that published it. A publication of a
+ * live identity by another context is refused, unless the record is orphaned:
+ * its publisher ended, and the record is held for WASMOS_BLOCK_HOLD_MS in case
+ * a restarted publisher republishes it (docs/architecture/43-device-lifecycle.md,
+ * "Publication and Removal"). */
 #ifndef DEVICE_MANAGER_RECORDS_H
 #define DEVICE_MANAGER_RECORDS_H
 
@@ -42,6 +49,10 @@ typedef struct {
     /* An ACPI device's ordinal among the live devices of its _HID, fixed when
      * the record is created; its sysfs name is `<HID>.<ordinal>`. */
     uint32_t acpi_ordinal;
+    /* 1 from its publisher's end until a republication adopts it or the sweep
+     * removes it at orphan_deadline (wasmos_sched_ticks). */
+    uint32_t orphaned;
+    uint32_t orphan_deadline;
     union {
         pci_device_record_t dev; /* DEVMGR_RECORD_KIND_PCI and _ACPI */
         block_device_record_t block;
@@ -49,8 +60,30 @@ typedef struct {
     } u;
 } dm_record_t;
 
-/* Empty the table, dropping every record. WASMOS_OK, or WASMOS_NOMEM when its
- * store cannot be created (every publication is then refused). */
+/* What a removal does to one driver started for a record. */
+enum {
+    DM_DRIVER_LIVE = 0,  /* running; nothing asked of it */
+    DM_DRIVER_STOP_DUE,  /* its record was removed; the stop is not sent yet */
+    DM_DRIVER_STOP_SENT, /* the kill or retraction is out; its answer forgets it */
+};
+
+/* A driver started for a record: a supervised unit (unit non-empty), which a
+ * removal retracts, or a process this service spawned itself (pid), which a
+ * removal kills with PROC_EXIT_REASON_DEVICE_GONE. Entries live in a table of
+ * their own, keyed by their id, so they outlive the record they were started
+ * for until their stop is answered. */
+typedef struct {
+    idtable_header_t header; /* id: the entry's handle */
+    uint32_t generation;     /* the record it was started for */
+    uint32_t pid;            /* 0 for a supervised unit */
+    uint32_t state;          /* DM_DRIVER_* */
+    int32_t stop_bid;        /* the retraction's transfer buffer while STOP_SENT, else -1 */
+    char unit[SUPERVISOR_UNIT_NAME_MAX + 1];
+} dm_driver_t;
+
+/* Empty the table, dropping every record and driver entry. WASMOS_OK, or
+ * WASMOS_NOMEM when a store cannot be created (every publication is then
+ * refused). */
 int dm_records_init(void);
 
 /* A record's generation. */
@@ -71,19 +104,21 @@ dm_record_t* dm_record_get(uint32_t generation);
  * *created = 0 and its generation unchanged. Otherwise a zeroed record with the
  * next generation is returned with *created = 1, kind and identity filled in.
  *
- * Returns NULL with *status = WASMOS_ERR_DEVMGR_BAD_RECORD_ID (a packed code)
- * for an identity that is empty or does not fit DEVMGR_IDENTITY_MAX with its
- * NUL, or with a transport status (WASMOS_FULL, WASMOS_NOMEM) when the table
- * cannot grow. *status is WASMOS_OK on success.
+ * The live record of that identity is a republication when `publisher`
+ * published it, or when it is orphaned: an orphan is adopted, `publisher`
+ * becoming its publisher, and is no longer orphaned. Either is returned with
+ * *created = 0 and its generation unchanged.
  *
- * TODO(#717): a republication from another publisher is accepted and makes it
- * the record's publisher. Doc 43 refuses it (WASMOS_ERR_DEVMGR_IDENTITY_TAKEN);
- * that needs the publisher-death sweep first, or a restarted publisher could
- * never publish its devices again. */
+ * Returns NULL with *status = WASMOS_ERR_DEVMGR_IDENTITY_TAKEN when another
+ * live publisher holds the identity, WASMOS_ERR_DEVMGR_BAD_RECORD_ID (packed
+ * codes) for an identity that is empty or does not fit DEVMGR_IDENTITY_MAX
+ * with its NUL, or with a transport status (WASMOS_FULL, WASMOS_NOMEM) when the
+ * table cannot grow. *status is WASMOS_OK on success. */
 dm_record_t* dm_record_publish(uint32_t kind, const char* identity, uint32_t publisher,
                                int* created, int32_t* status);
 
-/* Drop a record. Its pointer and payload are invalid afterwards. */
+/* Drop a record, and every driver entry still LIVE for it. Its pointer and
+ * payload are invalid afterwards. */
 void dm_record_drop(dm_record_t* rec);
 
 /* The live record of a kind in `kind_mask` with the smallest generation above
@@ -100,5 +135,40 @@ uint32_t dm_record_count(uint32_t kind_mask);
 /* Clear every record's PCI (`pci` non-zero) and/or ACPI rule bookkeeping: a
  * reloaded rule set matches every device afresh. */
 void dm_records_clear_rule_state(int pci, int acpi);
+
+/* Orphan every live record `publisher` published and that is not already
+ * orphaned, to be removed at `deadline` (wasmos_sched_ticks) unless adopted.
+ * A context that ends is reported once per endpoint it used, so a record
+ * already orphaned keeps its first deadline. Returns how many it orphaned. */
+uint32_t dm_records_orphan(uint32_t publisher, uint32_t deadline);
+
+/* The orphan to remove first at `now`, or NULL when none is due: the deepest
+ * due orphan -- a volume, then a partition, then a whole disk, then a PCI or
+ * ACPI device -- and among equals the one published first. Removing it and
+ * asking again unwinds a dead publisher's records deepest first. */
+dm_record_t* dm_record_next_due_orphan(uint32_t now);
+
+/* 1 with *deadline set to the earliest orphan deadline, or 0 when no record is
+ * orphaned. */
+int dm_records_orphan_deadline(uint32_t* deadline);
+
+/* Remember a driver started for the record of `generation`: `pid` for one this
+ * service spawned, or `unit` (non-empty) for a supervised one. WASMOS_OK, the
+ * table's status when it cannot grow, or WASMOS_INVAL for neither. */
+int dm_driver_add(uint32_t generation, uint32_t pid, const char* unit);
+
+/* The driver entry with this id, or NULL. */
+dm_driver_t* dm_driver_get(uint32_t id);
+
+/* The first entry (lowest id) above `after` in `state`, for `generation` when it
+ * is non-zero, or NULL. */
+dm_driver_t* dm_driver_next(uint32_t generation, uint32_t state, uint32_t after);
+
+/* Forget a driver entry. */
+void dm_driver_forget(dm_driver_t* drv);
+
+/* Forget the LIVE entry of a process that ended by itself: nothing is left for
+ * a removal to stop, and its pid may be handed out again. */
+void dm_driver_forget_pid(uint32_t pid);
 
 #endif

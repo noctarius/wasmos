@@ -418,10 +418,8 @@ linked feature documents for rationale and rollout plans.
   syscall (18), which accept only `EXITED` and `DEVICE_GONE` and return
   `proc_pm.BAD_EXIT_REASON` otherwise, or killed for it by its parent through
   `PROC_IPC_KILL` `arg2`. The supervisor and `svc` name it "device gone" but
-  still judge it a failure (#718). The rest of the device-lifecycle ABI is
-  declared and refused: `DEVMGR_UNPUBLISH_DEVICE_DESC` and the record
-  subscribe/list requests answer `devmgr.UNSUPPORTED_QUERY` (#717, #719), the
-  supervisor refuses `SUPERVISOR_UNIT_FLAG_DEVICE_GONE` with `BAD_DESC`
+  still judge it a failure (#718). The record subscribe/list requests answer
+  `devmgr.UNSUPPORTED_QUERY` (#719), and the supervisor refuses `SUPERVISOR_UNIT_FLAG_DEVICE_GONE` with `BAD_DESC`
   (#718). acpi-bus publishes each device's namespace path (ACPI descriptor
   v2). Pinned by `test_process_lifecycle` (kill reason, self-exit reasons),
   `test_acpi_enum` (the path) and `tests/test_supervisor.py` (a unit ending
@@ -432,11 +430,18 @@ linked feature documents for rationale and rollout plans.
   record's identity is `acpi:` and its namespace path; a republication keeps
   the generation, a retirement ends it. Rule bookkeeping (spawned, given up)
   is per record, and sysfs `devices/` tokens carry the generation, so a token
-  of a retired record renders "node gone". Each record notes its publisher,
-  but a republication by another publisher still takes the record over: the
-  publisher check, `DEVMGR_UNPUBLISH_DEVICE_DESC` and the publisher-death
-  sweep remain #717. Pinned by `test_device_manager_records` and
-  `test_device_manager_block_rules`.
+  of a retired record renders "node gone". A publication of another live
+  publisher's identity is refused `devmgr.IDENTITY_TAKEN`.
+  `DEVMGR_UNPUBLISH_DEVICE_DESC` removes a record for its publisher: the
+  drivers started for it are stopped (a spawned child killed `DEVICE_GONE`, a
+  supervised unit retracted), a spawn in flight for it is cancelled, and its
+  rules match the next generation afresh. A publisher that ends orphans its
+  records for `WASMOS_BLOCK_HOLD_MS`; a successor republishing one within the
+  hold adopts it unchanged, and the rest are removed deepest first. Every PCI
+  and ACPI driver is spawned watched, so its pid is known for the stop. No
+  publisher sends a removal yet; no event announces one (#719), and a
+  removed volume's mounts stay attached (#721). Pinned by
+  `test_device_manager_records` and `test_device_manager_block_rules`.
 - A refused spawn says which step refused it (#617, #333). The kernel's
   process creation returns a `process`-domain code per step (`TABLE_FULL`,
   `THREAD_TABLE_FULL`, `ADDRESS_SPACE`, `NAME_TOO_LONG`, `MAIN_THREAD`,

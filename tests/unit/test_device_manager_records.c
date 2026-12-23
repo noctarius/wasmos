@@ -203,16 +203,104 @@ static void a_sysfs_token_of_a_departed_record_renders_node_gone(void) {
           "a directory token renders nothing");
 }
 
-static void a_republication_by_another_publisher_takes_the_record_over(void) {
-    /* TODO(#717): doc 43 refuses this with IDENTITY_TAKEN once the
-     * publisher-death sweep exists; until then a restarted publisher must be
-     * able to republish its devices. */
-    (void)dm_records_init();
+/* Another live publisher's identity is refused, and the record is left as it
+ * was: a second driver claiming a device that one already drives is a fault,
+ * not a takeover (docs/architecture/43-device-lifecycle.md, "Publication"). */
+static void another_live_publishers_identity_is_refused(void) {
+    int32_t status = 0;
+    int created = 0;
+    dm_records_init();
     dm_record_t* r = publish(DEVMGR_RECORD_KIND_BLOCK, "block:ata:0", PUBLISHER_A, 0);
-    dm_record_t* again = publish(DEVMGR_RECORD_KIND_BLOCK, "block:ata:0", PUBLISHER_B, 0);
-    check(r && again == r, "the republication updates the record in place");
-    check(again && again->header.owner_context_id == PUBLISHER_B,
-          "and the record's publisher is the one that republished it");
+    dm_record_t* again =
+        dm_record_publish(DEVMGR_RECORD_KIND_BLOCK, "block:ata:0", PUBLISHER_B, &created, &status);
+    check(r && !again && status == WASMOS_ERR_DEVMGR_IDENTITY_TAKEN,
+          "a publication of another live publisher's identity is refused IDENTITY_TAKEN");
+    check(r && r->header.owner_context_id == PUBLISHER_A && !r->orphaned,
+          "and the record keeps its publisher");
+}
+
+/* A publisher that ends orphans its records; a restarted publisher
+ * republishing one within the hold adopts it under the same generation. */
+static void a_restarted_publisher_adopts_its_predecessors_record(void) {
+    int created = 1;
+    dm_records_init();
+    dm_record_t* disk = publish(DEVMGR_RECORD_KIND_BLOCK, "block:virtio:1", PUBLISHER_A, 0);
+    dm_record_t* other = publish(DEVMGR_RECORD_KIND_PCI, "pci:00:02.0", PUBLISHER_B, 0);
+    const uint32_t gen = disk ? dm_record_generation(disk) : 0u;
+    check(dm_records_orphan(PUBLISHER_A, 100u) == 1u,
+          "the ended publisher's one record is orphaned");
+    check(dm_records_orphan(PUBLISHER_A, 900u) == 0u,
+          "a second hangup of the same context orphans nothing more");
+    check(disk && disk->orphaned && disk->orphan_deadline == 100u, "and keeps the first deadline");
+    check(other && !other->orphaned, "another publisher's record is untouched");
+    dm_record_t* back = publish(DEVMGR_RECORD_KIND_BLOCK, "block:virtio:1", PUBLISHER_B, &created);
+    check(back && back == disk && created == 0 && dm_record_generation(back) == gen,
+          "the restarted publisher adopts the record under its generation");
+    check(back && back->header.owner_context_id == PUBLISHER_B && !back->orphaned,
+          "and becomes its publisher; the record is no longer orphaned");
+    uint32_t deadline = 0;
+    check(!dm_records_orphan_deadline(&deadline), "no hold is left");
+}
+
+/* An orphan is due once its hold has passed, measured across the tick
+ * counter's wrap, and dead publishers' records unwind deepest first: a volume,
+ * then a partition, then the disk, then the device beneath. */
+static void due_orphans_unwind_deepest_first(void) {
+    dm_records_init();
+    dm_record_t* pci = publish(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0", PUBLISHER_A, 0);
+    dm_record_t* disk = publish(DEVMGR_RECORD_KIND_BLOCK, "block:virtio:0", PUBLISHER_A, 0);
+    dm_record_t* part = publish(DEVMGR_RECORD_KIND_BLOCK, "block:virtio:0:p1", PUBLISHER_A, 0);
+    dm_record_t* vol = publish(DEVMGR_RECORD_KIND_VOLUME, "volume:uuid", PUBLISHER_A, 0);
+    if (!pci || !disk || !part || !vol) {
+        check(0, "four records are published");
+        return;
+    }
+    part->u.block.desc.partition = 1u;
+    const uint32_t deadline = 0xFFFFFFF0u;
+    check(dm_records_orphan(PUBLISHER_A, deadline) == 4u, "all four are orphaned");
+    uint32_t earliest = 0;
+    check(dm_records_orphan_deadline(&earliest) && earliest == deadline,
+          "the hold ends at the deadline");
+    check(!dm_record_next_due_orphan(deadline - 1u), "nothing is due before the deadline");
+    const char* expect[] = {"volume:uuid", "block:virtio:0:p1", "block:virtio:0", "pci:00:04.0"};
+    for (uint32_t k = 0; k < 4u; ++k) {
+        dm_record_t* due = dm_record_next_due_orphan(deadline + 0x20u); /* past the wrap */
+        check(due && strcmp(due->identity, expect[k]) == 0, expect[k]);
+        if (due) {
+            dm_record_drop(due);
+        }
+    }
+    check(!dm_record_next_due_orphan(deadline + 0x20u), "and then none is left");
+}
+
+/* A record's drivers are remembered until their stop is answered, which can
+ * outlive the record; a driver that ended by itself is forgotten, and dropping
+ * a record forgets the drivers no removal asked to stop. */
+static void driver_entries_follow_their_stop_not_their_record(void) {
+    dm_records_init();
+    dm_record_t* rec = publish(DEVMGR_RECORD_KIND_PCI, "pci:00:05.0", PUBLISHER_A, 0);
+    const uint32_t gen = rec ? dm_record_generation(rec) : 0u;
+    check(dm_driver_add(gen, 0u, 0) == WASMOS_INVAL, "a driver needs a pid or a unit");
+    check(dm_driver_add(gen, 7u, "virtio_net@pci:00:05.0") == WASMOS_INVAL, "and not both");
+    check(dm_driver_add(gen, 7u, 0) == WASMOS_OK &&
+              dm_driver_add(gen, 0u, "virtio_net@x") == WASMOS_OK &&
+              dm_driver_add(gen, 9u, 0) == WASMOS_OK,
+          "a pid and a unit are remembered");
+    dm_driver_forget_pid(9u);
+    dm_driver_t* first = dm_driver_next(gen, DM_DRIVER_LIVE, 0u);
+    dm_driver_t* second = first ? dm_driver_next(gen, DM_DRIVER_LIVE, first->header.id) : 0;
+    check(first && first->pid == 7u && second && strcmp(second->unit, "virtio_net@x") == 0 &&
+              !dm_driver_next(gen, DM_DRIVER_LIVE, second->header.id),
+          "a child that ended by itself is forgotten");
+    if (first) {
+        first->state = DM_DRIVER_STOP_SENT;
+    }
+    dm_record_drop(rec);
+    check(!dm_driver_next(gen, DM_DRIVER_LIVE, 0u), "dropping the record forgets its live drivers");
+    dm_driver_t* stopping = dm_driver_next(gen, DM_DRIVER_STOP_SENT, 0u);
+    check(stopping && stopping->pid == 7u, "while a stop in flight outlives it");
+    dm_driver_forget(stopping);
+    check(!dm_driver_next(0u, DM_DRIVER_STOP_SENT, 0u), "until its answer forgets it");
 }
 
 int main(void) {
@@ -225,7 +313,10 @@ int main(void) {
     a_walk_is_in_publication_order_and_survives_a_drop();
     a_rule_reload_clears_the_bookkeeping_of_its_kind();
     a_sysfs_token_of_a_departed_record_renders_node_gone();
-    a_republication_by_another_publisher_takes_the_record_over();
+    another_live_publishers_identity_is_refused();
+    a_restarted_publisher_adopts_its_predecessors_record();
+    due_orphans_unwind_deepest_first();
+    driver_entries_follow_their_stop_not_their_record();
     if (g_failures != 0) {
         printf("test_device_manager_records: %d failure(s)\n", g_failures);
         return 1;

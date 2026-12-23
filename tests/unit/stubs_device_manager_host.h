@@ -1,0 +1,32 @@
+/* stubs_device_manager_host.h - what the device-manager host stubs
+ * (stubs_device_manager_host.c) let a test control and observe. */
+#ifndef WASMOS_TESTS_UNIT_STUBS_DEVICE_MANAGER_HOST_H
+#define WASMOS_TESTS_UNIT_STUBS_DEVICE_MANAGER_HOST_H
+
+#include <stdint.h>
+
+/* One message the code under test sent, in wasmos_ipc_send's argument order. */
+typedef struct {
+    int32_t dest;
+    int32_t type;
+    int32_t request_id;
+    int32_t arg0;
+    int32_t arg1;
+    int32_t arg2;
+    int32_t arg3;
+} test_sent_t;
+
+#define TEST_SENT_MAX 64u
+
+extern const char* g_test_fs_file;
+extern int32_t g_test_fs_file_len;
+extern uint32_t g_test_sender_context; /* every endpoint's owner */
+extern int32_t g_test_sender_has_cap;  /* wasmos_ipc_endpoint_has_cap's answer */
+extern uint32_t g_test_ticks;          /* wasmos_sched_ticks */
+extern const void* g_test_desc;        /* read back from buffer g_test_desc_bid */
+extern int32_t g_test_desc_len;
+extern int32_t g_test_desc_bid;
+extern test_sent_t g_test_sent[TEST_SENT_MAX];
+extern uint32_t g_test_sent_count;
+
+#endif

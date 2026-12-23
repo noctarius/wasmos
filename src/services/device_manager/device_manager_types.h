@@ -452,7 +452,11 @@ typedef struct {
     /* One SUPERVISOR_IPC_SUBMIT_REQ in flight for the armed rule, held like
      * mount_req_pending: the rule is retired when the supervisor answers. */
     uint8_t submit_req_pending;
-    int32_t submit_req_bid;      /* owner-push buffer lent READ to the supervisor */
+    int32_t submit_req_bid; /* owner-push buffer lent READ to the supervisor */
+    /* Set when the record the submission is for was removed before the
+     * supervisor answered: an accepted unit is retracted, not recorded. */
+    uint8_t submit_cancelled;
+    char submit_unit[SUPERVISOR_UNIT_NAME_MAX + 1]; /* the submitted unit's name */
     int32_t sv_endpoint;         /* receives the submit reply and the name watch's events;
                                   * -1 when the supervisor is not followed */
     int32_t supervisor_endpoint; /* bound by the "supervisor" name watch; -1 until then */
@@ -461,6 +465,10 @@ typedef struct {
      * (PROC_IPC_CHILD_READY), retried when the child exits first, and given up
      * when watch_spawn_deadline passes with neither. */
     uint8_t watch_spawn_pending;
+    /* Set when the record the spawn is for was removed before the PM answered:
+     * the child it names is killed with PROC_EXIT_REASON_DEVICE_GONE. The spawn
+     * stays pending until that answer, so no other spawn is sent meanwhile. */
+    uint8_t watch_spawn_cancelled;
     int32_t watch_spawn_bid;         /* owner-push buffer lent READ|WRITE to the PM */
     uint32_t watch_spawn_pid;        /* the child, once the PM has answered; 0 before */
     uint32_t watch_spawn_deadline;   /* sched_ticks by which the child must be READY */

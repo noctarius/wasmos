@@ -959,8 +959,6 @@ pub const DEVMGR_PUBLISH_ACPI_DEVICE_DESC: i32 = 0x90A;
 /// PROC_EXIT_REASON_DEVICE_GONE, cancels a spawn in flight, re-arms the
 /// record's rules, drops the record and sends DEVMGR_EVENT_REMOVE; the
 /// answer follows the drop, before the drivers have ended.
-/// Answered WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 1
-/// (#717).
 pub const DEVMGR_UNPUBLISH_DEVICE_DESC: i32 = 0x90B;
 /// Subscribe a notify endpoint to device-record events; open to every
 /// sender. Sent to devmgr.query. The request is a
@@ -991,7 +989,7 @@ pub const DEVMGR_UNSUBSCRIBE_REQ: i32 = 0x90D;
 /// between two pages shifts nothing. Answered DEVMGR_IPC_ERROR
 /// WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY until hotplug Phase 3 (#719).
 pub const DEVMGR_LIST_RECORDS_REQ: i32 = 0x90E;
-/// arg0 = 0, or a packed error code: for a block or volume, the id is malformed or not in the inventory; for DEVMGR_UNPUBLISH_DEVICE_DESC, NOT_PUBLISHER, STALE_GENERATION or BAD_DESCRIPTOR, and UNSUPPORTED_QUERY until #717.
+/// arg0 = 0, or a packed error code: for a block or volume, the id is malformed or not in the inventory; for DEVMGR_UNPUBLISH_DEVICE_DESC, NOT_PUBLISHER, NO_SUCH_RECORD, STALE_GENERATION, BAD_RECORD_ID or BAD_DESCRIPTOR.
 pub const DEVMGR_UNPUBLISH_RESP: i32 = 0x982;
 /// One device-record event, sent to every subscriber whose mask covers
 /// the record's subsystem: arg0 = DEVMGR_EVENT_ADD or DEVMGR_EVENT_REMOVE,

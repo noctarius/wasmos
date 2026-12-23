@@ -1339,12 +1339,220 @@ static void a_supervised_rule_waits_for_the_supervisor(void) {
           "without a supervisor watch a supervised rule is spawned directly");
 }
 
+/* ---------------------------------------------------- record removal */
+
+#include "stubs_device_manager_host.h"
+
+static void removal_reset(void) {
+    harness_reset();
+    memset(&g_dm_spawn_loop, 0, sizeof(g_dm_spawn_loop));
+    memset(&g_dm_sv_loop, 0, sizeof(g_dm_sv_loop));
+    g_dm.supervisor_endpoint = -1;
+    g_dm.spawn_endpoint = 30;
+    g_dm.proc_endpoint = 31;
+    g_test_sent_count = 0;
+    g_test_ticks = 1000u;
+    g_test_sender_context = TEST_PUBLISHER;
+    g_test_sender_has_cap = 1;
+    g_test_desc = 0;
+}
+
+/* The nth (from 0) message of `type` sent since the reset, or NULL. */
+static const test_sent_t* sent_of(int32_t type, uint32_t nth) {
+    for (uint32_t k = 0; k < g_test_sent_count; ++k) {
+        if (g_test_sent[k].type == type && nth-- == 0u) {
+            return &g_test_sent[k];
+        }
+    }
+    return 0;
+}
+
+/* Send DEVMGR_UNPUBLISH_DEVICE_DESC as the current sender, and return the
+ * code its DEVMGR_UNPUBLISH_RESP carried (1 when none was sent). */
+static int32_t unpublish(uint32_t kind, const char* identity, uint32_t generation) {
+    static wasmos_devmgr_unpublish_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = DEVMGR_UNPUBLISH_DESC_VERSION;
+    desc.kind = kind;
+    desc.generation = generation;
+    desc.identity_len = (uint32_t)strlen(identity);
+    memcpy(desc.identity, identity, desc.identity_len + 1u);
+    g_test_desc = &desc;
+    g_test_desc_len = (int32_t)sizeof(desc);
+    const uint32_t before = g_test_sent_count;
+    wasmos_ipc_message_t msg = {.type = DEVMGR_UNPUBLISH_DEVICE_DESC,
+                                .request_id = 5,
+                                .arg0 = g_test_desc_bid,
+                                .arg1 = 0,
+                                .arg2 = (int32_t)sizeof(desc),
+                                .source = 40};
+    dm_handle_unpublish_device(0, &msg);
+    for (uint32_t k = before; k < g_test_sent_count; ++k) {
+        if (g_test_sent[k].type == (int32_t)DEVMGR_UNPUBLISH_RESP) {
+            return g_test_sent[k].arg0;
+        }
+    }
+    return 1;
+}
+
+/* The armed rule's watched spawn answered with `pid`, which then latched
+ * READY. */
+static void start_armed_driver(uint32_t pid) {
+    g_dm.watch_spawn_pending = 1;
+    g_dm.watch_spawn_pid = pid;
+    wasmos_ipc_message_t ready = {.type = PROC_IPC_CHILD_READY, .arg0 = (int32_t)pid};
+    dm_on_child_ready(0, &ready);
+}
+
+/* A removed device's driver is killed with the device-gone reason, the removal
+ * is answered once the record is dropped, and the rule that matched the
+ * device matches its next arrival afresh. */
+static void a_removed_device_stops_its_driver_and_rearms_its_rule(void) {
+    removal_reset();
+    add_pci_device_and_rule();
+    queue_block_fs_rule_spawns();
+    const uint32_t gen = g_dm.active_rule_spawn_generation;
+    start_armed_driver(42u);
+    dm_record_t* rec = dm_record_find(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0");
+    check(rec && rec->pci_rules_spawned == 1u && !g_dm.rule_spawn_pending,
+          "the rule's driver came up for the device");
+
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0", 0u) == 0, "the removal is accepted");
+    check(!dm_record_find(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0") && !dm_record_get(gen),
+          "and the record is gone");
+    const test_sent_t* kill = sent_of(PROC_IPC_KILL, 0u);
+    check(kill && kill->arg0 == 42 && kill->arg2 == PROC_EXIT_REASON_DEVICE_GONE,
+          "its driver is killed with PROC_EXIT_REASON_DEVICE_GONE");
+    check(out_has("removed pci:00:04.0"), "and the removal is logged");
+
+    add_device_record(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0");
+    dm_record_t* back = dm_record_find(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0");
+    back->u.dev.vendor_id = 0x1AF4u;
+    back->u.dev.device_id = 0x1005u;
+    back->u.dev.device = 4u;
+    back->u.dev.io_port_base = 0xC000u;
+    queue_block_fs_rule_spawns();
+    check(dm_record_generation(back) != gen && g_dm.rule_spawn_pending &&
+              g_dm.active_rule_spawn_generation == dm_record_generation(back),
+          "the replugged device is a new generation, and the rule is armed for it again");
+}
+
+/* A removal names its record exactly and comes from that record's publisher;
+ * anything else is refused and changes nothing. */
+static void a_removal_is_refused_unless_it_names_the_live_record_of_its_sender(void) {
+    removal_reset();
+    add_device_record(DEVMGR_RECORD_KIND_PCI, "pci:00:06.0");
+    const uint32_t gen =
+        dm_record_generation(dm_record_find(DEVMGR_RECORD_KIND_PCI, "pci:00:06.0"));
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:06.0", gen + 1u) ==
+              WASMOS_ERR_DEVMGR_STALE_GENERATION,
+          "a generation that is not the live record's is refused STALE_GENERATION");
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:07.0", 0u) == WASMOS_ERR_DEVMGR_NO_SUCH_RECORD,
+          "an identity with no record is refused NO_SUCH_RECORD");
+    check(unpublish(DEVMGR_RECORD_KIND_BLOCK, "pci:00:06.0", 0u) ==
+              WASMOS_ERR_DEVMGR_NO_SUCH_RECORD,
+          "an identity is looked up within its kind");
+    check(unpublish(0x40u, "pci:00:06.0", 0u) == WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR,
+          "an unknown kind is refused BAD_DESCRIPTOR");
+    g_test_sender_context = TEST_PUBLISHER + 1u;
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:06.0", 0u) == WASMOS_ERR_DEVMGR_NOT_PUBLISHER,
+          "another context than the publisher is refused NOT_PUBLISHER");
+    g_test_sender_context = TEST_PUBLISHER;
+    g_test_sender_has_cap = 0;
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:06.0", 0u) == WASMOS_ERR_DEVMGR_NOT_PUBLISHER,
+          "a sender without the inventory capability is refused NOT_PUBLISHER");
+    g_test_sender_has_cap = 1;
+    check(dm_record_get(gen) != 0, "and after every refusal the record is still there");
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:06.0", gen) == 0,
+          "naming the live generation removes it");
+}
+
+/* A device removed while its driver is being spawned does not keep the driver:
+ * the child the PM names afterwards is killed, and the queue moves on. */
+static void a_device_removed_during_its_spawn_does_not_keep_the_driver(void) {
+    removal_reset();
+    add_pci_device_and_rule();
+    queue_block_fs_rule_spawns();
+    g_dm.watch_spawn_pending = 1; /* sent; the PM has not answered */
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0", 0u) == 0, "the removal is accepted");
+    check(g_dm.watch_spawn_pending && g_dm.watch_spawn_cancelled && !sent_of(PROC_IPC_KILL, 0u),
+          "the spawn stays pending until the PM names the child");
+    wasmos_ipc_message_t answer = {.type = PROC_IPC_RESP, .arg0 = 55};
+    g_dm.watch_spawn_bid = -1;
+    dm_on_watch_spawn_reply(0, &answer);
+    const test_sent_t* kill = sent_of(PROC_IPC_KILL, 0u);
+    check(kill && kill->arg0 == 55 && kill->arg2 == PROC_EXIT_REASON_DEVICE_GONE,
+          "the child it names is killed with PROC_EXIT_REASON_DEVICE_GONE");
+    check(!g_dm.watch_spawn_pending && !g_dm.rule_spawn_pending &&
+              g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_NONE,
+          "and nothing is left armed");
+
+    /* Named already: killed at once. */
+    removal_reset();
+    add_pci_device_and_rule();
+    queue_block_fs_rule_spawns();
+    g_dm.watch_spawn_pending = 1;
+    g_dm.watch_spawn_pid = 56u;
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0", 0u) == 0, "a later removal is accepted");
+    kill = sent_of(PROC_IPC_KILL, 0u);
+    check(kill && kill->arg0 == 56 && !g_dm.watch_spawn_pending && !g_dm.rule_spawn_pending,
+          "a child already named is killed at once and the rule disarmed");
+}
+
+/* A publisher that ends leaves its records held for WASMOS_BLOCK_HOLD_MS. A
+ * successor that republishes within the hold keeps them, their generations
+ * and their drivers; what no one republishes is removed when the hold ends. */
+static void a_dead_publishers_records_are_held_then_removed(void) {
+    const uint32_t hold = (WASMOS_BLOCK_HOLD_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    removal_reset();
+    add_pci_device_and_rule();
+    queue_block_fs_rule_spawns();
+    const uint32_t gen = g_dm.active_rule_spawn_generation;
+    start_armed_driver(61u);
+    add_device_record(DEVMGR_RECORD_KIND_ACPI, "acpi:\\_SB_.COM1");
+
+    wasmos_ipc_message_t hangup = {.type = WASMOS_IPC_HANGUP, .arg1 = (int32_t)TEST_PUBLISHER};
+    dm_on_inventory_hangup(0, &hangup);
+    check(out_has("holding its 2 record(s)"), "the publisher's end holds both of its records");
+    g_test_ticks += hold - 1u;
+    dm_sweep_due_orphans();
+    check(dm_record_get(gen) != 0, "nothing is removed before the hold ends");
+
+    int created = 1;
+    int32_t status = 0;
+    dm_record_t* adopted =
+        dm_publish(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0", 99u, &created, &status);
+    check(adopted && dm_record_generation(adopted) == gen && created == 0,
+          "a successor republishing within the hold adopts the record under its generation");
+    check(out_has("adopted by a restarted publisher"), "which is logged");
+
+    g_test_ticks += 1u;
+    dm_sweep_due_orphans();
+    check(dm_record_get(gen) != 0 && !sent_of(PROC_IPC_KILL, 0u),
+          "the adopted record and its driver stay when the hold ends");
+    check(!dm_record_find(DEVMGR_RECORD_KIND_ACPI, "acpi:\\_SB_.COM1"),
+          "the record no one republished is removed");
+    check(out_has("its publisher ended and did not republish it"), "and the cause is logged");
+
+    hangup.arg1 = 99;
+    dm_on_inventory_hangup(0, &hangup);
+    g_test_ticks += hold;
+    dm_sweep_due_orphans();
+    const test_sent_t* kill = sent_of(PROC_IPC_KILL, 0u);
+    check(!dm_record_get(gen) && kill && kill->arg0 == 61,
+          "when the successor ends too, the record goes and its driver is stopped");
+}
+
 int main(void) {
     a_pci_rule_waits_for_its_drivers_metadata();
     a_supervised_rule_waits_for_the_supervisor();
     an_oversized_bootstrap_rule_file_is_reported();
     a_driver_that_never_comes_up_does_not_starve_the_queue();
     an_acpi_device_gets_one_driver_however_many_rules_select_it();
+    a_removed_device_stops_its_driver_and_rearms_its_rule();
+    a_removal_is_refused_unless_it_names_the_live_record_of_its_sender();
+    a_device_removed_during_its_spawn_does_not_keep_the_driver();
+    a_dead_publishers_records_are_held_then_removed();
     a_spawn_armed_for_a_departed_device_is_disarmed();
     a_pci_rule_does_not_match_an_acpi_device();
     publish_after_rules_reports_the_match();

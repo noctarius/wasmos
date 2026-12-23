@@ -379,11 +379,11 @@ appears on either side.
   idempotent: a name the same owner already holds at the same place is
   accepted, so an ADD that arrives while an owner is mid-update does no harm.
 - **Hotplug.** device-manager registers a device when its record is published
-  and unregisters a block device or a volume when its record is retired; the
-  record's generation in the token turns a render for the old device into "node
-  gone". Proposed: the same for PCI and ACPI devices. Their records are never
-  removed (`DEVMGR_UNPUBLISH_DEVICE_DESC` is refused, #717), so their nodes stay
-  ([Device Lifecycle](43-device-lifecycle.md), "sysfs").
+  and unregisters it when its record is retired or removed, a PCI or ACPI
+  device included (`DEVMGR_UNPUBLISH_DEVICE_DESC`, a dead publisher's hold
+  ending); the record's generation in the token turns a render for the old
+  device into "node gone" ([Device Lifecycle](43-device-lifecycle.md),
+  "sysfs").
 
 ---
 

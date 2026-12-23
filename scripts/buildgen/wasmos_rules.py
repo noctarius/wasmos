@@ -288,12 +288,20 @@ def guest(
         cflags = [f"-DWASMOS_TRACE={b.cfg.flag('WASMOS_TRACE')}", *flags]
         if shared or pie:
             cflags.append("-fPIC")
+        # The driver runs its compiler through $WASMOS_CC_LAUNCHER, set
+        # beside the launcher's own environment (`env NAME=VALUE ...`).
+        compile_head = head
+        if b.launcher:
+            *settings, ccache = b.launcher
+            compile_head = [*settings, f"WASMOS_CC_LAUNCHER={ccache}", *head]
         objs = []
         for src in sources:
             obj = b.obj_path(src, subdir=f"obj/guest/{name}")
             b.command(
                 [obj],
-                head + cflags + ["-MD", "-MF", f"{obj}.d", "-c", src, "-o", obj],
+                compile_head
+                + cflags
+                + ["-MD", "-MF", f"{obj}.d", "-c", src, "-o", obj],
                 inputs=[src],
                 implicit=[*sdk["deps"], *embeds],
                 depfile=f"{obj}.d",

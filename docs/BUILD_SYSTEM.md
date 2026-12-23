@@ -94,6 +94,7 @@ directory keeps the toolchain it was configured with.
 | a QEMU offering `virtio-gpu-gl-pci` (virgl) | `run-qemu-3d` only | `--qemu-gl=`, `--qemu-gl-aarch64=` |
 | `git`, a C++ compiler + `make`; SDL2 for the display | `run-bochs*` (fetches and builds Bochs `WASMOS_BOCHS_COMMIT` into `.cache/bochs` on first use) | `--set WASMOS_BOCHS_COMMIT=`, `WASMOS_BOCHS_REPO=`; `sdl2-config` on `PATH` |
 | `clang-format`, `clang-tidy`, `llvm-config`, `black`, `ruff`, `gofmt`, `go`, `rustfmt` | quality gates | `CLANG_FORMAT` pins the formatter |
+| `ccache` | optional: launcher of the C/C++ compile edges ([Compiler Cache](#compiler-cache)) | `--ccache=`, `--no-ccache` |
 
 AppleClang is rejected. On macOS: `brew install llvm lld qemu ninja` and
 `python3 -m pip install kconfiglib fonttools`. OVMF candidates are searched in the common
@@ -114,6 +115,58 @@ The release is pinned in Kconfig (`WASMOS_QEMU_GL_REPOSITORY`,
 `WASMOS_QEMU_GL_RELEASE`, `WASMOS_QEMU_GL_SHA256`, menu "Emulation (QEMU)"); the
 fetched archive is kept only when its SHA-256 matches, each release unpacks into
 its own directory, and the build never replaces the QEMU the test targets use.
+
+### Compiler Cache
+
+When `ccache` is on `PATH`, `configure` records it and the build runs every
+C/C++ compile through it; `configure` prints the ccache and the cache directory
+it uses. Without one, the build is the same as before: `build.ninja` carries no
+launcher at all. `--no-ccache` turns it off for a build directory and
+`--ccache=<path>` names a specific one; like the tool paths, the choice stays
+with the directory until the other option is given (`--ccache=ccache` returns
+to the one on `PATH`). A build directory configured before ccache was installed
+picks it up at its next `./configure`.
+
+| Compiles | Through ccache |
+|----------|----------------|
+| `cc` rule edges: kernel, loader, native modules, probes, SDK archives (`wasm32`), host tools (`warp_aot`), the host objects of unit tests built with `compile()` | yes: `$launcher` in the rule (`toolchains.compiler_launcher`) |
+| guest C/C++ objects (`wasmos_rules.guest`) | yes: the edge sets `WASMOS_CC_LAUNCHER`, which `wasmos-clang -c` runs its compiler through |
+| unit tests compiled and linked by one multi-source command (`tests/unit/BUILD.py`), every link, Zig/Rust/Go/AssemblyScript, WARP AOT | no: ccache caches single-source `-c` compiles only |
+
+The cache is `<checkout>/.cache/ccache` (gitignored), where `<checkout>` is the
+main working tree: every build directory and every linked git worktree of one
+checkout share it. Its size limit is ccache's own (5 GiB by default);
+`CCACHE_DIR=.cache/ccache ccache -M 2G` changes it and
+`CCACHE_DIR=.cache/ccache ccache -s` prints the statistics. `CCACHE_DISABLE=1
+ninja ...` bypasses the cache for one build.
+
+The settings are part of each compile command (`toolchains.ccache_environment`),
+so they do not depend on the shell or on the user's ccache configuration:
+
+| Setting | Why |
+|---------|-----|
+| `CCACHE_DIR=<checkout>/.cache/ccache` | one cache per checkout |
+| `CCACHE_BASEDIR=<source tree>` | paths under the source tree, which the build passes absolute (`-I`, `-include`, `--sysroot`, the source itself), reach the compiler relative to the build directory, so build directories at the same depth below their source tree (`out/<name>`) share results, across worktrees too. Tool directories outside the tree (`-B`, the clang resource directory) stay absolute and are the same for every tree on one machine |
+| `CCACHE_NOHASHDIR=1` | the build directory is not part of the key of an object compiled with `-g` (kernel, loader) |
+| `CCACHE_DEPEND=1` | an object's inputs are the files in the compiler's depfile (`-MD`, on every compile edge). A file read by `#embed` is listed there and nowhere in preprocessor output: without depend mode ccache serves the object built from the embed's previous content (`tests/test_buildgen_ccache.py`) |
+
+Depfiles come out of the cache with the same relative paths, so they are valid
+in the build directory that receives them, and ninja's header dependencies stay
+exact.
+
+Two things differ from a build without ccache, both consequences of the
+relative paths: `__FILE__` expands to a path relative to the build directory
+(`../../libs/lwip/src/core/tcp.c`), and so do the file names in DWARF. With
+`CCACHE_NOHASHDIR`, the `DW_AT_comp_dir` of a cached object names the build
+directory that compiled it first; a debugger resolves the relative names
+against it. Code generation is not affected.
+
+`compile_commands.json` never contains the launcher: `lint`, clangd and CLion
+replay the real compiler.
+
+A compile whose flags name the build directory in an option ccache does not
+treat as a path (`--embed-dir=`, used by the workbench) hits only within its own
+build directory.
 
 ---
 

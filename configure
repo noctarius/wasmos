@@ -17,6 +17,12 @@ finds it at the root. The link is created when it is missing or dangling and is
 otherwise left alone; --ide-link re-points it at this build directory,
 --no-ide-link leaves it untouched. A regular file at that path is never
 replaced.
+
+A ccache on PATH is used as the launcher of the C/C++ compile edges, with its
+cache in <checkout>/.cache/ccache. --ccache PATH names another one and
+--no-ccache turns it off; like the tool paths, either choice stays with the
+build directory until the other option is given (`--ccache ccache` returns to
+the one on PATH).
 """
 
 from __future__ import annotations
@@ -58,6 +64,7 @@ TOOL_OPTIONS = [
     "aavmf-code",
     "aavmf-vars",
     "clang-tidy-include",
+    "ccache",
 ]
 
 
@@ -183,6 +190,13 @@ def parse_args(argv: list[str] | None = None):
         ap.add_argument(
             f"--{t}", dest=t.replace(".", "_").replace("-", "_"), metavar="PATH"
         )
+    ap.add_argument(
+        "--no-ccache",
+        dest="ccache",
+        action="store_const",
+        const="none",
+        help="compile without ccache even when one is installed",
+    )
     # Intermixed: options may sit between the two positionals
     # (`./configure <dir> --reseed <defconfig>`).
     args = ap.parse_intermixed_args(argv)
@@ -297,6 +311,9 @@ def main() -> int:
         )
         tools = toolchains.discover(overrides, SRCDIR)
         tools["python"] = sys.executable
+        if tools["ccache"]:
+            cache = toolchains.checkout_root(SRCDIR) / ".cache/ccache"
+            print(f"configure: compiling through {tools['ccache']} (cache: {cache})")
         configure_3d(tools, overrides, tree_arch(dotconfig), args.builddir, dotconfig)
         tools_file.write_text(json.dumps(tools, indent=1, sort_keys=True) + "\n")
 

@@ -13,6 +13,7 @@
 #include "tlb_shootdown.h"
 #if WASMOS_SMP
 #include "arch/x86_64/lapic.h"
+#include "arch/x86_64/paging_leaf.h"
 #endif
 #include <stdint.h>
 
@@ -28,21 +29,6 @@ static ksync_spinlock_t g_paging_lock;
 #define PAGE_SIZE_4K 0x1000ULL
 #define PAGE_SIZE_2M 0x200000ULL
 #define ENTRIES_PER_TABLE 512
-
-#define PT_FLAG_PRESENT (1ULL << 0)
-#define PT_FLAG_WRITE (1ULL << 1)
-#define PT_FLAG_USER (1ULL << 2)
-#define PT_FLAG_PWT (1ULL << 3)
-#define PT_FLAG_PCD (1ULL << 4)
-#define PT_FLAG_ACCESSED (1ULL << 5)
-#define PT_FLAG_LARGE_PAGE (1ULL << 7)
-#define PT_FLAG_NX (1ULL << 63)
-/* Physical-address field of a paging-structure entry, bits 51:12 (Intel SDM
- * Vol. 3A 4.5, Tables 4-15 to 4-20). NX (bit 63) and the protection-key and
- * ignored bits above 51 are not part of the address. */
-#define PT_ADDR_MASK 0x000FFFFFFFFFF000ULL
-/* The same field of a 2 MiB leaf PDE, bits 51:21; bit 12 is PAT there. */
-#define PT_ADDR_MASK_2M 0x000FFFFFFFE00000ULL
 
 /* Number of low identity-mapped PDs (1 GiB each) an address space gets.  0 means
  * user roots carry no low identity mapping at all; paging_init still builds one
@@ -1065,17 +1051,15 @@ paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t v
         table = table_ptr(entry_phys(entry));
         entry = table[(virt >> shift) & 0x1FF];
     }
-    if (entry & PT_FLAG_PRESENT) {
-        uint64_t frame = entry_phys(entry);
-        if (!(entry & PT_FLAG_USER) ||
-            ((needed_flags & MEM_REGION_FLAG_WRITE) && !(entry & PT_FLAG_WRITE))) {
-            result = PAGING_PIN_DENIED;
-        } else if (!pfa_page_in_use(frame)) {
-            result = PAGING_PIN_NOT_RAM;
-        } else {
-            pfa_pin_pages(frame, 1);
+    uint64_t frame = 0;
+    result = paging_x86_64_user_leaf_access(entry, needed_flags, &frame);
+    if (result == PAGING_PIN_OK) {
+        /* One allocator critical section decides and counts; a frame it will
+         * not count (device memory, firmware RAM, a full count) is refused. */
+        if (pfa_try_pin_page(frame)) {
             *out_frame = frame;
-            result = PAGING_PIN_OK;
+        } else {
+            result = PAGING_PIN_NOT_RAM;
         }
     }
     ksync_spinlock_unlock(&g_paging_lock);

@@ -24,8 +24,10 @@
  * host memory (WASMOS_MM_TEST_SEAMS) where the kernel uses the physmap. Paging
  * is a model: a table of (root, page) -> (frame, flags) under one lock, with
  * paging_pin_user_page_in_root resolving and pinning under that lock as the
- * architecture implementations do under theirs. The architecture walks
- * themselves are exercised by the QEMU boots, not here.
+ * architecture implementations do under theirs. The table walks of the
+ * architectures are exercised by the QEMU boots; the decision each takes from
+ * a leaf entry (arch/<arch>/paging_leaf.h) is exercised here on real entry
+ * encodings.
  */
 
 #include <pthread.h>
@@ -35,6 +37,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "arch/aarch64/paging_leaf.h"
+#include "arch/x86_64/paging_leaf.h"
 #include "boot.h"
 #include "cpu_local.h"
 #include "frame_violation.h"
@@ -97,12 +101,19 @@ void* mm_test_phys_ptr(uint64_t phys) {
     return ram_ptr(phys);
 }
 
+/* frame_violation.h stand-ins: g_culprit is the pid the CPU serves (0 for the
+ * kernel, whose violations panic and abort the test); kill requests are
+ * counted. */
+static uint32_t g_culprit;
+static uint32_t g_kill_requests;
+
 uint32_t process_frame_violation_culprit(void) {
-    return 0; /* the kernel: a violation panics, which aborts the test */
+    return g_culprit;
 }
 
 void process_frame_violation_kill(uint32_t pid) {
     (void)pid;
+    g_kill_requests++;
 }
 
 void klog_write(const char* s) {
@@ -271,10 +282,9 @@ paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t v
         if (!(pte->flags & MEM_REGION_FLAG_USER) ||
             ((needed_flags & MEM_REGION_FLAG_WRITE) && !(pte->flags & MEM_REGION_FLAG_WRITE))) {
             result = PAGING_PIN_DENIED;
-        } else if (!pfa_page_in_use(pte->frame)) {
+        } else if (!pfa_try_pin_page(pte->frame)) {
             result = PAGING_PIN_NOT_RAM;
         } else {
-            pfa_pin_pages(pte->frame, 1);
             *out_frame = pte->frame;
             result = PAGING_PIN_OK;
         }
@@ -580,6 +590,156 @@ static void s_device_memory_is_refused_not_dereferenced(void) {
     (void)paging_unmap_4k_in_root(g_a->root_table, page);
 }
 
+/* Regression: #768 review -- the pin checked "in use" and then took the
+ * reference in two separate allocator critical sections, through pfa_pin_pages,
+ * which treats a count already at its maximum as a frame violation. A guest
+ * pointer into a frame that legitimately holds the maximum number of
+ * references therefore quarantined the frame and killed the calling process
+ * (or panicked the kernel), reported with the page-table and region locks
+ * held. */
+static void s_a_frame_at_the_reference_limit_is_unavailable_not_a_violation(void) {
+    uint64_t page = g_a_heap.base + 3 * PAGE;
+    uint64_t frame = pfa_alloc_pages(1);
+    CHECK(frame != 0, "a frame was allocated");
+    /* 253 more owners: the count is at its maximum, 254. */
+    for (int i = 0; i < 253; ++i) {
+        pfa_pin_pages(frame, 1);
+    }
+    CHECK(paging_map_4k_in_root(g_a->root_table, page, frame, RW_USER) == 0,
+          "the frame was mapped in the heap");
+    g_calls = 0;
+    g_culprit = 77; /* the CPU serves a process: a violation would kill it */
+    g_kill_requests = 0;
+    int32_t rc = mm_user_access(CTX_A, page, 16, MEM_REGION_FLAG_READ, count_calls, 0);
+    g_culprit = 0;
+    CHECK(rc == WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "a frame that can take no further reference is unavailable");
+    CHECK(g_calls == 0, "no callback ran without a reference");
+    CHECK(g_kill_requests == 0, "the caller is not killed for it");
+    CHECK(pfa_quarantined_pages() == 0, "and the frame is not quarantined");
+
+    (void)paging_unmap_4k_in_root(g_a->root_table, page);
+    uint64_t free_before = pfa_free_bytes();
+    for (int i = 0; i < 254; ++i) {
+        pfa_free_pages(frame, 1);
+    }
+    CHECK(pfa_free_bytes() == free_before + PAGE, "its 254 references all still count");
+}
+
+/* Kernel buffers handed to mm_user_read / mm_user_write may be the physmap
+ * alias of the very frame the user range resolves to (a transfer buffer the
+ * caller also has mapped in its linear memory), so the copy has memmove
+ * semantics. */
+static void s_a_copy_whose_kernel_buffer_aliases_the_user_frame_is_overlap_safe(void) {
+    uint64_t page = g_a_heap.base + 3 * PAGE;
+    uint64_t frame = pfa_alloc_pages(1);
+    CHECK(frame != 0, "a frame was allocated");
+    CHECK(paging_map_4k_in_root(g_a->root_table, page, frame, RW_USER) == 0, "and mapped");
+    uint8_t* alias = (uint8_t*)mm_test_phys_ptr(frame);
+    uint8_t expect[256];
+    for (int i = 0; i < 256; ++i) {
+        alias[i] = (uint8_t)i;
+        expect[i] = (uint8_t)i;
+    }
+    /* Read user bytes [0, 200) into the same frame 8 bytes further on. */
+    CHECK(mm_user_read(CTX_A, alias + 8, page, 200) == 0, "an overlapping read succeeds");
+    CHECK(memcmp(alias + 8, expect, 200) == 0, "and delivers the bytes as they were");
+    for (int i = 0; i < 256; ++i) {
+        alias[i] = (uint8_t)i;
+    }
+    /* Write kernel bytes [8, 208) of the frame to user offset 0. */
+    CHECK(mm_user_write(CTX_A, page, alias + 8, 200) == 0, "an overlapping write succeeds");
+    CHECK(memcmp(alias, expect + 8, 200) == 0, "and delivers the bytes as they were");
+    (void)paging_unmap_4k_in_root(g_a->root_table, page);
+    pfa_free_pages(frame, 1);
+}
+
+/* The decision each architecture's pin walk takes from the leaf entry it
+ * found, on the encodings the page-table code writes and the ones it must
+ * not mistake for them. */
+static void s_the_x86_64_leaf_entry_decides_the_access(void) {
+    const uint32_t rd = MEM_REGION_FLAG_READ;
+    const uint32_t wr = MEM_REGION_FLAG_WRITE;
+    const uint64_t pa = 0x0000000123456000ull;
+    uint64_t frame = 0;
+
+    CHECK(paging_x86_64_user_leaf_access(0, rd, &frame) == PAGING_PIN_UNMAPPED,
+          "an empty entry is unmapped");
+    CHECK(paging_x86_64_user_leaf_access(pa | PT_FLAG_WRITE | PT_FLAG_USER, rd, &frame) ==
+              PAGING_PIN_UNMAPPED,
+          "a not-present entry is unmapped whatever else it holds");
+    CHECK(frame == 0, "and names no frame");
+
+    uint64_t user_rw = pa | PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_USER | PT_FLAG_NX;
+    CHECK(paging_x86_64_user_leaf_access(user_rw, rd, &frame) == PAGING_PIN_OK && frame == pa,
+          "a user read-write page is readable, and NX is not part of its frame");
+    frame = 0;
+    CHECK(paging_x86_64_user_leaf_access(user_rw, rd | wr, &frame) == PAGING_PIN_OK && frame == pa,
+          "and writable");
+
+    uint64_t user_ro = pa | PT_FLAG_PRESENT | PT_FLAG_USER | PT_FLAG_NX | PT_FLAG_ACCESSED;
+    frame = 0;
+    CHECK(paging_x86_64_user_leaf_access(user_ro, rd, &frame) == PAGING_PIN_OK && frame == pa,
+          "a user read-only page is readable");
+    frame = 0;
+    CHECK(paging_x86_64_user_leaf_access(user_ro, wr, &frame) == PAGING_PIN_DENIED && frame == 0,
+          "and not writable");
+
+    uint64_t kernel_rw = pa | PT_FLAG_PRESENT | PT_FLAG_WRITE;
+    CHECK(paging_x86_64_user_leaf_access(kernel_rw, rd, &frame) == PAGING_PIN_DENIED,
+          "a supervisor page is not readable for a user");
+    CHECK(paging_x86_64_user_leaf_access(kernel_rw, wr, &frame) == PAGING_PIN_DENIED,
+          "nor writable");
+
+    /* Bit 7 of a 4 KiB PTE is PAT; bits 52..62 are ignored or protection keys. */
+    uint64_t odd = user_rw | (1ull << 7) | (0x7ffull << 52);
+    frame = 0;
+    CHECK(paging_x86_64_user_leaf_access(odd, wr, &frame) == PAGING_PIN_OK && frame == pa,
+          "PAT and the high ignored bits change neither the decision nor the frame");
+}
+
+static void s_the_aarch64_leaf_descriptor_decides_the_access(void) {
+    const uint32_t rd = MEM_REGION_FLAG_READ;
+    const uint32_t wr = MEM_REGION_FLAG_WRITE;
+    const uint64_t pa = 0x0000000123456000ull;
+    const uint64_t page = DESC_VALID | DESC_PAGE | DESC_AF | DESC_SH_INNER | DESC_ATTR_NORMAL;
+    uint64_t frame = 0;
+
+    CHECK(paging_aarch64_user_leaf_access(0, rd, &frame) == PAGING_PIN_UNMAPPED,
+          "an empty descriptor is unmapped");
+    CHECK(paging_aarch64_user_leaf_access(pa | DESC_PAGE | DESC_AP_EL0, rd, &frame) ==
+              PAGING_PIN_UNMAPPED,
+          "an invalid descriptor is unmapped whatever else it holds");
+    CHECK(paging_aarch64_user_leaf_access(pa | DESC_VALID | DESC_AF | DESC_AP_EL0, rd, &frame) ==
+              PAGING_PIN_UNMAPPED,
+          "the reserved level-3 encoding 0b01 is not a page");
+    CHECK(frame == 0, "and none of them names a frame");
+
+    uint64_t user_rw = pa | page | DESC_AP_EL0 | DESC_NG | DESC_UXN | DESC_PXN;
+    CHECK(paging_aarch64_user_leaf_access(user_rw, rd, &frame) == PAGING_PIN_OK && frame == pa,
+          "an EL0 read-write page is readable, and UXN/PXN are not part of its frame");
+    frame = 0;
+    CHECK(paging_aarch64_user_leaf_access(user_rw, rd | wr, &frame) == PAGING_PIN_OK && frame == pa,
+          "and writable");
+
+    uint64_t user_ro = user_rw | DESC_AP_RDONLY;
+    frame = 0;
+    CHECK(paging_aarch64_user_leaf_access(user_ro, rd, &frame) == PAGING_PIN_OK && frame == pa,
+          "an EL0 read-only page is readable");
+    frame = 0;
+    CHECK(paging_aarch64_user_leaf_access(user_ro, wr, &frame) == PAGING_PIN_DENIED && frame == 0,
+          "and not writable");
+
+    uint64_t kernel_rw = pa | page | DESC_UXN | DESC_PXN;
+    CHECK(paging_aarch64_user_leaf_access(kernel_rw, rd, &frame) == PAGING_PIN_DENIED,
+          "an EL1-only page is not readable for EL0");
+    CHECK(paging_aarch64_user_leaf_access(kernel_rw | DESC_AP_RDONLY, rd, &frame) ==
+              PAGING_PIN_DENIED,
+          "read-only or not");
+    CHECK(paging_aarch64_user_leaf_access(kernel_rw, wr, &frame) == PAGING_PIN_DENIED,
+          "nor writable");
+}
+
 /* The sibling: unmaps the page the access is on and frees its frame, as the
  * owner of a window does (unmap first, then free). */
 typedef struct {
@@ -781,6 +941,10 @@ int main(void) {
     s_a_callbacks_value_stops_the_walk();
     s_a_read_only_page_in_a_writable_region_is_not_written();
     s_device_memory_is_refused_not_dereferenced();
+    s_a_frame_at_the_reference_limit_is_unavailable_not_a_violation();
+    s_a_copy_whose_kernel_buffer_aliases_the_user_frame_is_overlap_safe();
+    s_the_x86_64_leaf_entry_decides_the_access();
+    s_the_aarch64_leaf_descriptor_decides_the_access();
     s_a_sibling_unmap_during_the_access_does_not_free_the_held_frame();
     s_concurrent_unmaps_never_leave_a_write_in_a_freed_frame();
     s_a_user_mutex_state_straddling_two_pages_round_trips();

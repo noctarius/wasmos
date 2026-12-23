@@ -153,12 +153,13 @@ typedef enum {
     PAGING_PIN_UNMAPPED, /* the page has no translation in the root */
     PAGING_PIN_DENIED,   /* not a user-slot address, or the leaf entry lacks user access or,
                           * for MEM_REGION_FLAG_WRITE, write access */
-    PAGING_PIN_NOT_RAM   /* the leaf names a frame the frame allocator counts no references
-                          * on: device or firmware memory (pfa_page_in_use) */
+    PAGING_PIN_NOT_RAM   /* the leaf names a frame that takes no reference
+                          * (pfa_try_pin_page): device memory, firmware RAM the frame
+                          * allocator never handed out, or a frame whose count is full */
 } paging_pin_result_t;
 
 /* Resolve the user page containing `virt` in root_table and take one reference on
- * the frame behind it (pfa_pin_pages), as one step with respect to every map and
+ * the frame behind it (pfa_try_pin_page), as one step with respect to every map and
  * unmap of that root: the walk and the pin run under the page-table lock.  An
  * owner unmaps a page before it frees the frame (paging_unmap_4k_in_root), so a
  * frame pinned here is live, and stays allocated until the caller drops the

@@ -981,8 +981,10 @@ int32_t mm_user_access(uint32_t context_id, uint64_t user_addr, uint64_t size,
     return 0;
 }
 
+/* memmove: the kernel buffer may be the physmap alias of the frame `piece`
+ * lies in (memory.h). */
 static int32_t mm_user_read_piece(void* arg, void* piece, uint64_t offset, uint64_t len) {
-    memcpy((uint8_t*)arg + offset, piece, (size_t)len);
+    memmove((uint8_t*)arg + offset, piece, (size_t)len);
     return 0;
 }
 
@@ -999,7 +1001,7 @@ typedef struct {
 } mm_user_write_args_t;
 
 static int32_t mm_user_write_piece(void* arg, void* piece, uint64_t offset, uint64_t len) {
-    memcpy(piece, ((const mm_user_write_args_t*)arg)->src + offset, (size_t)len);
+    memmove(piece, ((const mm_user_write_args_t*)arg)->src + offset, (size_t)len);
     return 0;
 }
 

@@ -224,7 +224,7 @@ uint64_t mm_user_wasm_linear_base(void);
  * virtual address: no root switch, no bounce buffer, and no dependence on which
  * address space the CPU runs on.  mm_user_access is the one validated path from
  * a (context_id, user range) to kernel pointers; mm_user_read and mm_user_write
- * are memcpy over it.
+ * are overlap-safe copies over it.
  *
  * mm_user_access validates [user_addr, user_addr + size) and calls fn once per
  * page of it, in ascending order:
@@ -244,8 +244,22 @@ uint64_t mm_user_wasm_linear_base(void);
  *   - Per page: a page with no translation is demand-mapped from its region's
  *     backing; the leaf entry itself must grant the access to user mode, so a
  *     page mapped read-only inside a writable region (a read-only transfer-buffer
- *     window) is refused for WRITE; the frame must be RAM the frame allocator
- *     counts references on.
+ *     window) is refused for WRITE; the frame must take a reference
+ *     (pfa_try_pin_page).
+ *
+ * Frames the accessor does not reach.  The kernel touches a frame only while it
+ * holds a reference on it, so a page whose frame cannot take one is refused
+ * with WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE even though the process itself
+ * reads and writes it freely:
+ *   - frames the frame allocator does not track or never handed out: device
+ *     memory and firmware RAM.  In a guest these are the windows made by
+ *     wasmos_framebuffer_map, by wasmos_xfer_buffer_map of a
+ *     BUFFER_KIND_FRAMEBUFFER buffer, and by wasmos_phys_map (firmware ACPI
+ *     tables).  A host call given a pointer into such a window fails; a guest
+ *     moves the bytes through its own memory instead.
+ *   - a frame already holding the maximum number of references (254), and a
+ *     quarantined frame.
+ * The refusal is an error to the caller and never a frame violation.
  *
  * Ownership and lifetime: the accessor holds one reference on the frame
  * (paging_pin_user_page_in_root) from before fn sees `piece` until fn returns.
@@ -270,8 +284,8 @@ uint64_t mm_user_wasm_linear_base(void);
  *   WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE  a permitted page with no frame to
  *                                            hold: a region without backing, a
  *                                            page unmapped while the access ran,
- *                                            or device or firmware memory, which
- *                                            this accessor does not reach;
+ *                                            or a frame the accessor does not
+ *                                            reach (above);
  *   fn's own non-zero value.
  * The two codes are packed (abi/errors.yaml, domain kernel) and may cross a
  * subsystem boundary unchanged.  A failure after the first page leaves the
@@ -282,13 +296,16 @@ int32_t mm_user_access(uint32_t context_id, uint64_t user_addr, uint64_t size,
 
 /* Copy `size` bytes from user_src in context_id into the kernel buffer `dst`
  * (mm_user_access with MEM_REGION_FLAG_READ).  This is how a request descriptor
- * is snapshotted before the kernel validates it and acts on it.  Returns 0, or
+ * is snapshotted before the kernel validates it and acts on it.  `dst` may
+ * overlap the frames behind the user range (a physmap pointer into a buffer the
+ * caller also has mapped): each page is copied as by memmove.  Returns 0, or
  * mm_user_access's code; WASMOS_ERR_KERNEL_BAD_POINTER for a NULL dst.  On
  * failure `dst` may hold the bytes of the pages before the failing one. */
 int32_t mm_user_read(uint32_t context_id, void* dst, uint64_t user_src, uint64_t size);
 
 /* Copy `size` bytes from the kernel buffer `src` to user_dst in context_id
- * (mm_user_access with MEM_REGION_FLAG_WRITE).  Returns 0, or mm_user_access's
+ * (mm_user_access with MEM_REGION_FLAG_WRITE).  `src` may overlap the frames
+ * behind the user range, as for mm_user_read.  Returns 0, or mm_user_access's
  * code; WASMOS_ERR_KERNEL_BAD_POINTER for a NULL src. */
 int32_t mm_user_write(uint32_t context_id, uint64_t user_dst, const void* src, uint64_t size);
 

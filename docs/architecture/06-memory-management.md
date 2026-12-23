@@ -85,6 +85,7 @@ upgraded.
 | `pfa_alloc_pages_between(n, min, max)` | First-fit within `[min, max)`; may carve from the front, back, or middle of an extent |
 | `pfa_free_pages(base, n)`            | Decrements refcount; pages reaching 0 are re-inserted sorted and coalesced |
 | `pfa_pin_pages(base, n)`             | Increments refcount (transfer-buffer CPU windows, linear-memory aliases, block-buffer windows, the package image) |
+| `pfa_try_pin_page(phys)`             | Increments one frame's refcount if it can carry a reference, decided under one lock hold; returns 0 without a violation for an untracked, free, quarantined or full (254) frame (the user-memory accessor) |
 
 Every allocator returns 0 on failure.
 The caller must check before use; no fallback or retry is performed.
@@ -533,13 +534,12 @@ pages are not physically contiguous, so a piece never crosses a page.
    needed flags. A range refused here reaches no callback.
 3. Per page, under `regions_lock`:
    - `paging_pin_user_page_in_root` walks the context's page tables and takes
-     one reference on the frame (`pfa_pin_pages`) under the page-table lock, so
+     one reference on the frame (`pfa_try_pin_page`) under the page-table lock, so
      the walk and the pin are one step with respect to every map and unmap. The
      leaf entry itself must grant the access to user mode: a page mapped
      read-only inside a writable region, such as a read-only transfer-buffer
-     window in linear memory, is refused for a write. The frame must be one the
-     frame allocator counts references on; device and firmware memory are not
-     reached.
+     window in linear memory, is refused for a write. The frame must take the
+     reference (§Frames the Accessor Does Not Reach).
    - A page with no translation is demand-mapped from its region's backing
      (`mm_ensure_user_range_mapped_locked`; pages already mapped stay as they
      are) and pinned.
@@ -553,8 +553,10 @@ allocated until `fn` returns. The kernel therefore never touches a freed frame,
 which poison-on-free (§Frame Poisoning and Violations) would report as a write
 after free (`tests/unit/test_mm_user_access.c`).
 
-**Copies.** `mm_user_read` and `mm_user_write` are `memcpy` over the accessor,
-for fixed-size values. A request descriptor the kernel validates and then acts
+**Copies.** `mm_user_read` and `mm_user_write` are copies over the accessor,
+for fixed-size values. The kernel buffer may be a physmap pointer into the very
+frame the user range resolves to (a transfer buffer its owner also has mapped),
+so each page is copied as by `memmove`. A request descriptor the kernel validates and then acts
 on is read into a kernel struct first: other threads of the process can rewrite
 user memory at any moment, and the snapshot keeps the value checked and the
 value used the same. That is the only reason for the copy.
@@ -563,9 +565,31 @@ value used the same. That is the only reason for the copy.
 cross a subsystem boundary unchanged: `BAD_POINTER` for a refused argument,
 context or range, or a leaf entry that denies the access;
 `USER_PAGE_UNAVAILABLE` for a permitted page with no frame to hold (a region
-without backing, a page unmapped during the access, device memory). A callback's
+without backing, a page unmapped during the access, a frame the accessor does
+not reach). A callback's
 own non-zero value stops the walk and is returned. A failure after the first
 page leaves the earlier pages visited.
+
+#### Frames the Accessor Does Not Reach
+
+The kernel touches a frame only while it holds a reference on it. A page whose
+frame cannot take one (`pfa_try_pin_page`) is refused with
+`USER_PAGE_UNAVAILABLE`, although the process itself reads and writes the page
+freely:
+
+- **Frames the frame allocator does not track or never handed out: device
+  memory and firmware RAM.** In a guest these are the linear-memory windows
+  made by `wasmos_framebuffer_map`, by `wasmos_xfer_buffer_map` of a
+  `BUFFER_KIND_FRAMEBUFFER` buffer, and by `wasmos_phys_map` (firmware ACPI
+  tables). A wasm3-tier host call given a pointer into such a window fails; the
+  guest moves the bytes through its own memory. Device memory is in no physmap
+  at all, so there is no kernel pointer to hand out for it.
+- **A frame already holding the maximum of 254 references, and a quarantined
+  frame.**
+
+The refusal is an error to the caller. It is never a frame violation
+(§Frame Poisoning and Violations): the frame is named by a guest pointer, not
+by a kernel owner that could have got its accounting wrong.
 
 WARP host calls reach guest memory through the kernel alias of the linear-memory
 slot, bounds-checked by `warp_mem`, not through this accessor

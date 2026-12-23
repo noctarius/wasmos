@@ -50,12 +50,26 @@ void pfa_free_pages(uint64_t base, uint64_t pages);
  * tracked refcount window are silently skipped. */
 void pfa_pin_pages(uint64_t base, uint64_t pages);
 
+/* Take one additional reference on the frame holding `phys` if it can carry
+ * one, deciding and counting in one critical section: 1 when the reference was
+ * taken (released with pfa_free_pages), 0 when it was not -- the frame is
+ * outside the tracked range (device memory, firmware RAM the allocator never
+ * owned), free, quarantined, or already holds 254 references. A refusal is an
+ * answer, never a violation: nothing is quarantined, killed or logged. It is
+ * the pin for a caller that names a frame it found in a page table on behalf
+ * of somebody else's pointer and cannot vouch for; an owner taking a second
+ * reference on its own frame uses pfa_pin_pages, where the same conditions are
+ * bugs. Safe with a page-table lock held (docs/LOCK_HIERARCHY.md). */
+int pfa_try_pin_page(uint64_t phys);
+
 /* 1 when the frame holding `phys` is one the allocator handed out and still
  * counts references on (tracked, refcount non-zero), else 0: a frame outside the
  * tracked range, a free frame, and a firmware or device frame the allocator never
  * owned. A mapping that names a frame it did not allocate takes a reference
  * (pfa_pin_pages) only when this is 1, and drops one only on a frame it took one
- * on. */
+ * on. The answer and a later pin are two critical sections: a caller that
+ * cannot rule out a concurrent free or a full count between them uses
+ * pfa_try_pin_page. */
 int pfa_page_in_use(uint64_t phys);
 
 /* Starts poisoning: from now on a frame whose last reference drops is filled

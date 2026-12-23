@@ -17,6 +17,7 @@
 #include "wasmos_opcodes.h"
 #include "stubs_ipc_message.h"
 #include "device_manager_sysfs.h"
+#include "stubs_device_manager_host.h"
 
 /* One file a test serves as fs-manager would, or NULL for none. While it is
  * set, the first FS_IPC_READ_PATH_REQ is answered with as much of it as the
@@ -26,6 +27,35 @@ const char* g_test_fs_file;
 int32_t g_test_fs_file_len;
 static int32_t g_fs_reply_id;
 static int32_t g_fs_reply_len = -1;
+
+/* What the device-record removal tests control and observe: the context and
+ * capability every sender has, the scheduler clock, one request descriptor a
+ * sender lent (read back from buffer g_test_desc_bid), and every message sent.
+ * Sends of a kill, a retraction or an unpublish answer succeed; every other
+ * send still fails, as above. */
+uint32_t g_test_sender_context;
+int32_t g_test_sender_has_cap = 1;
+uint32_t g_test_ticks;
+const void* g_test_desc;
+int32_t g_test_desc_len;
+int32_t g_test_desc_bid = 77;
+test_sent_t g_test_sent[TEST_SENT_MAX];
+uint32_t g_test_sent_count;
+
+int32_t wasmos_ipc_endpoint_owner(int32_t endpoint) {
+    (void)endpoint;
+    return (int32_t)g_test_sender_context;
+}
+
+int32_t wasmos_ipc_endpoint_has_cap(int32_t endpoint, int32_t cap) {
+    (void)endpoint;
+    (void)cap;
+    return g_test_sender_has_cap;
+}
+
+int32_t wasmos_sched_ticks(void) {
+    return (int32_t)g_test_ticks;
+}
 
 int32_t wasmos_ipc_drain(int32_t endpoint) {
     (void)endpoint;
@@ -96,11 +126,15 @@ int32_t wasmos_ipc_select_wait_timeout(int32_t sel, int32_t timeout_ms) {
 
 int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t arg0,
                         int32_t arg1, int32_t arg2, int32_t arg3) {
-    (void)dest;
     (void)src;
-    (void)arg0;
-    (void)arg2;
-    (void)arg3;
+    if (g_test_sent_count < TEST_SENT_MAX) {
+        g_test_sent[g_test_sent_count++] =
+            (test_sent_t){dest, type, request_id, arg0, arg1, arg2, arg3};
+    }
+    if (type == (int32_t)PROC_IPC_KILL || type == (int32_t)SUPERVISOR_IPC_RETRACT_REQ ||
+        type == (int32_t)DEVMGR_UNPUBLISH_RESP) {
+        return 0;
+    }
     if (g_test_fs_file && type == (int32_t)FS_IPC_READ_PATH_REQ) {
         g_fs_reply_id = request_id;
         g_fs_reply_len = g_test_fs_file_len < arg1 ? g_test_fs_file_len : arg1;
@@ -131,7 +165,13 @@ int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t fl
 
 /* Reads back the served file; the reply is consumed by the read. */
 int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) {
-    (void)buffer_id;
+    if (g_test_desc && buffer_id == g_test_desc_bid) {
+        if (offset < 0 || len < 0 || offset + len > g_test_desc_len) {
+            return -1;
+        }
+        memcpy(dst, (const char*)g_test_desc + offset, (size_t)len);
+        return 0;
+    }
     if (!g_test_fs_file || g_fs_reply_len < 0 || offset != 0 || len > g_fs_reply_len) {
         return -1;
     }

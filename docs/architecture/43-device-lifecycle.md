@@ -4,9 +4,9 @@
 > served by none of the services yet, except the exit reason
 > `PROC_EXIT_REASON_DEVICE_GONE`, which the process manager records and
 > `proc_exit_reason` reports, and the ACPI namespace path in the device
-> descriptor. device-manager's record table (identity, generation, per-record
-> rule state, generation-bearing sysfs tokens) is in place; removal and the
-> publisher check are not (#717). "What Exists" describes the source. The work
+> descriptor, and device-manager's record lifecycle: the record table,
+> `DEVMGR_UNPUBLISH_DEVICE_DESC`, the publisher check and the publisher-death
+> hold (#717). "What Exists" describes the source. The work
 > is tracked by #250 and the
 > issues named in "Implementation Order".
 
@@ -38,10 +38,16 @@ test provider all drive the same record lifecycle in the device manager.
   (`DEVMGR_PUBLISH_DEVICE_DESC`, `DEVMGR_PUBLISH_ACPI_DEVICE_DESC`), and the
   device manager matches rules against them and spawns drivers. Block devices
   and volumes are published whenever they appear.
-- **Retirement** exists for block devices and volumes only, and it is orderly
-  and refusable: fs-manager refuses to unmount a busy mount, and
+- **Retirement** of block devices and volumes is orderly and refusable:
+  fs-manager refuses to unmount a busy mount, and
   `DEVMGR_UNPUBLISH_BLOCK_DEVICE` / `_VOLUME` retire the inventory record (doc
   36, "Rescanning a table").
+- **Removal.** The device manager serves `DEVMGR_UNPUBLISH_DEVICE_DESC`,
+  refuses a publication of another live publisher's identity, and holds a
+  dead publisher's records for adoption ("Publication and Removal"). No
+  publisher sends a removal yet, a supervised driver is retracted without
+  `SUPERVISOR_UNIT_FLAG_DEVICE_GONE` (#718), no event announces it (#719), and
+  a removed volume's mounts stay attached (#721).
 - **Driver death is a restart.** The supervisor respawns a unit by its policy,
   clients rebind through name watches, and the partition manager holds I/O and
   resends it to the successor (doc 36). For a device that is gone, each of
@@ -142,7 +148,10 @@ cannot be recorded is logged and dropped.
 stamps it with a generation. A publication whose identity already names a live
 record of the same publisher is a republication of that device: the record is
 updated in place, its generation unchanged. One whose identity names another
-publisher's live record is refused and logged.
+publisher's live record is refused (`WASMOS_ERR_DEVMGR_IDENTITY_TAKEN`) and
+logged, unless that record is orphaned (Publisher death, below): an orphan is
+adopted by the publication, which makes its sender the publisher and is
+otherwise a republication.
 
 **Removal.** `DEVMGR_UNPUBLISH_DEVICE_DESC` removes one record of any
 subsystem. The request names the subsystem, the identity and, optionally, the
@@ -157,12 +166,16 @@ order, the device manager
 1. stops every driver it spawned for the record: a supervised unit is
    retracted for removal (below), an unsupervised driver killed with reason
    `DEVICE_GONE`;
-2. cancels a spawn still in flight for it: the process is killed with reason
-   `DEVICE_GONE` when the spawn's answer arrives;
-3. re-arms the rules that matched it, so the next generation is matched as a
-   new device;
-4. drops the record and unregisters its sysfs directory;
+2. re-arms the rules that matched it, so the next generation is matched as a
+   new device: the rule bookkeeping is the record's and leaves with it;
+3. drops the record and unregisters its sysfs directory;
+4. cancels a spawn still in flight for it: the process is killed with reason
+   `DEVICE_GONE` as soon as the spawn's answer names it, and a submitted
+   unit is retracted once the supervisor accepts it;
 5. publishes `DEVMGR_EVENT_REMOVE`.
+
+The stops are queued and sent as the device manager's request slots allow, so
+a removal of many records is never refused for want of one.
 
 The removal is answered (`DEVMGR_UNPUBLISH_RESP`) once the record is dropped,
 before the drivers have ended.
@@ -173,11 +186,25 @@ fs-manager has agreed to unmount; `DEVMGR_UNPUBLISH_DEVICE_DESC` with subsystem
 `block` or `volume` is the removal of one, which no mount refuses (Storage,
 below).
 
-**Publisher death.** A publisher that ends -- crashed, killed or exited -- is
-the removal of every record it published, in one sweep, deepest first (a
-volume before its block device, a partition before its disk). The device
-manager learns of the end from the peer hangup on the publisher's endpoint
-(doc 09).
+**Publisher death.** A publisher that ends -- crashed, killed or exited --
+orphans every record it published. The device manager learns of the end from
+the peer hangup on `devmgr.inv` (doc 09), whose messages arrive in order, so
+the hangup precedes any publication by a successor. An orphan is held for
+`WASMOS_BLOCK_HOLD_MS`, the window a block client holds a disk's transfers
+through a driver restart (`abi/constants.yaml`, `block_hold`):
+
+- a publisher that republishes the identity within the hold -- the restarted
+  driver of a disk, a restarted bus service -- adopts the record: the same
+  generation, its drivers untouched, its rules not matched again. A
+  supervised restart is therefore invisible above the record, as it is above
+  the block client;
+- an orphan not republished when the hold ends is removed as above. The
+  orphans due together go deepest first: a volume, then a partition, then a
+  whole disk, then a PCI or ACPI device.
+
+A restart that takes longer than the hold, or a publisher that is not
+restarted, is the removal of what it published and the arrival of whatever it
+publishes later.
 
 ---
 

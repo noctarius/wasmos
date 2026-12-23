@@ -447,7 +447,7 @@ driver (`dm_acpi_device_driven`).
 | `DEVMGR_UNPUBLISH_BLOCK_DEVICE` | 0x908 | publisher → devmgr | Retire a block device by canonical id |
 | `DEVMGR_UNPUBLISH_VOLUME`     | 0x909 | publisher → devmgr   | Retire a volume by canonical id |
 | `DEVMGR_PUBLISH_ACPI_DEVICE_DESC` | 0x90A | acpi_bus → devmgr | One ACPI device (descriptor) |
-| `DEVMGR_UNPUBLISH_DEVICE_DESC` | 0x90B | publisher → devmgr | Remove one record (proposed, doc 43) |
+| `DEVMGR_UNPUBLISH_DEVICE_DESC` | 0x90B | publisher → devmgr | Remove one record (doc 43, "Publication and Removal") |
 | `DEVMGR_SUBSCRIBE_REQ` / `DEVMGR_UNSUBSCRIBE_REQ` | 0x90C / 0x90D | any → devmgr.query | Record events (proposed, doc 43) |
 | `DEVMGR_LIST_RECORDS_REQ` | 0x90E | any → devmgr.query | List the live records (proposed, doc 43) |
 | `DEVMGR_MOUNT_INFO`           | 0x980 | devmgr → requester   | Mount record found           |

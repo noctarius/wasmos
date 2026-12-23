@@ -182,6 +182,8 @@ static void dm_handle_ipc_default(void* user, const wasmos_ipc_message_t* msg);
 static void dm_handle_rules_reply(void* user, const wasmos_ipc_message_t* msg);
 static void dm_handle_mount_reply(void* user, const wasmos_ipc_message_t* msg);
 static int dm_register_ipc_handlers(void);
+static void dm_remove_record(dm_record_t* record, const char* why);
+static void dm_on_inventory_hangup(void* user, const wasmos_ipc_message_t* msg);
 static int dm_register_inventory_handlers(void);
 static int dm_register_query_handlers(void);
 static int dm_register_rules_handlers(void);
@@ -1244,9 +1246,9 @@ static uint32_t dm_sender_context(const wasmos_ipc_message_t* msg) {
     return (uint32_t)wasmos_ipc_endpoint_owner(msg->source);
 }
 
-/* A publication the record table refused: an unusable identity (a packed
- * devmgr code), or a table that cannot grow (a transport status,
- * dm_record_publish). The publication is dropped. */
+/* A publication the record table refused: an identity another live publisher
+ * holds or an unusable one (packed devmgr codes), or a table that cannot grow
+ * (a transport status, dm_record_publish). The publication is dropped. */
 static void dm_log_unrecorded(const char* identity, int32_t status) {
     char line[224];
     (void)snprintf(line,
@@ -1257,6 +1259,27 @@ static void dm_log_unrecorded(const char* identity, int32_t status) {
                        ? wasmos_error_code_name((wasmos_error_code_t)status)
                        : "the record table cannot grow");
     console_write(line);
+}
+
+/* dm_record_publish, logging the adoption of an orphan: a restarted publisher
+ * taking back a record its predecessor left, so nothing is stopped or
+ * re-matched (docs/architecture/43-device-lifecycle.md, "Publication and
+ * Removal"). */
+static dm_record_t* dm_publish(uint32_t kind, const char* identity, uint32_t publisher,
+                               int* created, int32_t* status) {
+    const dm_record_t* prior = dm_record_find(kind, identity);
+    const int was_orphan = prior && prior->orphaned;
+    dm_record_t* record = dm_record_publish(kind, identity, publisher, created, status);
+    if (record && was_orphan) {
+        char line[224];
+        (void)snprintf(line,
+                       sizeof(line),
+                       "[device-manager] %s adopted by a restarted publisher (generation %u)\n",
+                       identity,
+                       (unsigned)dm_record_generation(record));
+        console_write(line);
+    }
+    return record;
 }
 
 /* The smallest ordinal no other live ACPI record of `hid` holds: in acpi-bus's
@@ -1305,7 +1328,7 @@ static void registry_add_from_desc(int32_t buffer_id, int32_t offset, int32_t si
                    (unsigned)desc.bus,
                    (unsigned)desc.device,
                    (unsigned)desc.function);
-    record = dm_record_publish(DEVMGR_RECORD_KIND_PCI, identity, publisher, &created, &status);
+    record = dm_publish(DEVMGR_RECORD_KIND_PCI, identity, publisher, &created, &status);
     if (!record) {
         dm_log_unrecorded(identity, status);
         return;
@@ -1366,7 +1389,7 @@ static void registry_add_from_acpi_desc(int32_t buffer_id, int32_t offset, int32
         return;
     }
     (void)snprintf(identity, sizeof(identity), "acpi:%s", desc.path);
-    record = dm_record_publish(DEVMGR_RECORD_KIND_ACPI, identity, publisher, &created, &status);
+    record = dm_publish(DEVMGR_RECORD_KIND_ACPI, identity, publisher, &created, &status);
     if (!record) {
         dm_log_unrecorded(identity, status);
         return;
@@ -2094,8 +2117,7 @@ static void registry_add_block(const wasmos_block_descriptor_t* in, uint32_t pub
         return;
     }
     desc.label[sizeof(desc.label) - 1u] = '\0';
-    record = dm_record_publish(
-        DEVMGR_RECORD_KIND_BLOCK, desc.canonical_id, publisher, &created, &status);
+    record = dm_publish(DEVMGR_RECORD_KIND_BLOCK, desc.canonical_id, publisher, &created, &status);
     if (!record) {
         dm_log_unrecorded(desc.canonical_id, status);
         return;
@@ -2260,8 +2282,7 @@ static void registry_add_volume(const wasmos_volume_descriptor_t* in, uint32_t p
         return;
     }
     desc.label[sizeof(desc.label) - 1u] = '\0';
-    record = dm_record_publish(
-        DEVMGR_RECORD_KIND_VOLUME, desc.canonical_id, publisher, &created, &status);
+    record = dm_publish(DEVMGR_RECORD_KIND_VOLUME, desc.canonical_id, publisher, &created, &status);
     if (!record) {
         dm_log_unrecorded(desc.canonical_id, status);
         return;
@@ -2520,22 +2541,69 @@ static void dm_handle_inventory_message(void* user, const wasmos_ipc_message_t* 
     }
 }
 
-/* DEVMGR_UNPUBLISH_DEVICE_DESC on devmgr.inv: the removal of a device record
- * (docs/architecture/43-device-lifecycle.md), answered so its sender never
- * waits on it.
- * TODO(#717): records are not yet keyed by (identity, generation), so a removal
- * is refused WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY and the record, its drivers and
- * its sysfs directory stay. */
+/* The removal a DEVMGR_UNPUBLISH_DEVICE_DESC asks for, or why it is refused:
+ * the descriptor in the sender's buffer (arg0=buffer_id arg1=offset
+ * arg2=size), checked against the record it names and the sender. Answered
+ * from here, before the removed record's drivers have ended
+ * (abi/opcodes.yaml). */
+static int32_t dm_unpublish_device(const wasmos_ipc_message_t* msg) {
+    static wasmos_devmgr_unpublish_desc_t desc;
+    int32_t cap;
+    dm_record_t* record;
+    if (msg->arg2 < (int32_t)sizeof(desc) || msg->arg1 < 0 ||
+        wasmos_xfer_buffer_read(msg->arg0, &desc, (int32_t)sizeof(desc), msg->arg1) != 0 ||
+        desc.version != DEVMGR_UNPUBLISH_DESC_VERSION) {
+        return WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR;
+    }
+    switch (desc.kind) {
+    case DEVMGR_RECORD_KIND_PCI:
+    case DEVMGR_RECORD_KIND_ACPI:
+        cap = WASMOS_CAP_INVENTORY_DEVICE;
+        break;
+    case DEVMGR_RECORD_KIND_BLOCK:
+    case DEVMGR_RECORD_KIND_VOLUME:
+        cap = WASMOS_CAP_INVENTORY_STORAGE;
+        break;
+    default:
+        return WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR;
+    }
+    if (desc.identity_len == 0u || desc.identity_len >= DEVMGR_IDENTITY_MAX ||
+        desc.identity[desc.identity_len] != '\0' || strlen(desc.identity) != desc.identity_len) {
+        return WASMOS_ERR_DEVMGR_BAD_RECORD_ID;
+    }
+    if (wasmos_ipc_endpoint_has_cap(msg->source, cap) != 1) {
+        return WASMOS_ERR_DEVMGR_NOT_PUBLISHER;
+    }
+    record = dm_record_find(desc.kind, desc.identity);
+    if (!record) {
+        return WASMOS_ERR_DEVMGR_NO_SUCH_RECORD;
+    }
+    if (desc.generation != 0u && desc.generation != dm_record_generation(record)) {
+        return WASMOS_ERR_DEVMGR_STALE_GENERATION;
+    }
+    if (record->header.owner_context_id != dm_sender_context(msg)) {
+        return WASMOS_ERR_DEVMGR_NOT_PUBLISHER;
+    }
+    dm_remove_record(record, "its publisher removed it");
+    return 0;
+}
+
+/* DEVMGR_UNPUBLISH_DEVICE_DESC on devmgr.inv: the removal of one device record
+ * (docs/architecture/43-device-lifecycle.md, "Publication and Removal"),
+ * answered DEVMGR_UNPUBLISH_RESP with 0 or the refusal's code. */
 static void dm_handle_unpublish_device(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    (void)wasmos_ipc_send(msg->source,
-                          g_dm.inventory_endpoint,
-                          DEVMGR_UNPUBLISH_RESP,
-                          msg->request_id,
-                          (int32_t)WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY,
-                          0,
-                          0,
-                          0);
+    const int32_t rc = dm_unpublish_device(msg);
+    if (rc != 0) {
+        char line[160];
+        (void)snprintf(line,
+                       sizeof(line),
+                       "[device-manager] removal refused: %s\n",
+                       wasmos_error_code_name((wasmos_error_code_t)rc));
+        console_write(line);
+    }
+    (void)wasmos_ipc_send(
+        msg->source, g_dm.inventory_endpoint, DEVMGR_UNPUBLISH_RESP, msg->request_id, rc, 0, 0, 0);
 }
 
 /* DEVMGR_SUBSCRIBE_REQ, DEVMGR_UNSUBSCRIBE_REQ and DEVMGR_LIST_RECORDS_REQ on
@@ -2596,6 +2664,10 @@ static int dm_register_inventory_handlers(void) {
     if (wasmos_sys_event_register(
             &g_dm_inventory_loop, DEVMGR_UNPUBLISH_DEVICE_DESC, dm_handle_unpublish_device, 0) !=
         0) {
+        return -1;
+    }
+    if (wasmos_sys_event_register(
+            &g_dm_inventory_loop, WASMOS_IPC_HANGUP, dm_on_inventory_hangup, 0) != 0) {
         return -1;
     }
     if (wasmos_sys_event_set_default(&g_dm_inventory_loop, dm_handle_ipc_default, 0) != 0) {
@@ -2959,26 +3031,13 @@ static void rule_spawn_give_up(int declined) {
     queue_block_fs_rule_spawns();
 }
 
-/* Disarm the armed PCI or ACPI rule when the record it was armed for is no
- * longer live, and re-drive the queue: the driver has no device to drive, and
- * spawning it would hand it neither the device's arguments nor, for a rule with
- * ENV{RESTART}, to the supervisor (dm_armed_rule_restart finds no record).
- * Returns 1 when it disarmed. Run before the armed spawn is sent; a spawn
- * already sent for a record dropped since is the removal's to cancel.
- * TODO(#717): removal cancels a spawn in flight (doc 43, "Publication and
- * Removal", step 2). */
-static int dm_disarm_if_armed_record_gone(void) {
-    if (!g_dm.rule_spawn_pending ||
-        (g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_PCI_MATCH &&
-         g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_ACPI_MATCH) ||
-        dm_record_get(g_dm.active_rule_spawn_generation) != 0) {
-        return 0;
-    }
-    char line[160];
-    (void)snprintf(line,
-                   sizeof(line),
-                   "[device-manager] not spawning %s: its device left before the spawn\n",
-                   g_dm.rule_spawn_path);
+/* Clear the armed PCI or ACPI rule without completing or retrying it, and
+ * re-drive the queue: its record has been removed, so the driver has no
+ * device. The log reads `<verb> <driver>: <reason>`. */
+static void dm_disarm_armed(const char* verb, const char* reason) {
+    char line[192];
+    (void)snprintf(
+        line, sizeof(line), "[device-manager] %s %s: %s\n", verb, g_dm.rule_spawn_path, reason);
     console_write(line);
     g_dm.rule_spawn_pending = 0;
     g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
@@ -2987,7 +3046,285 @@ static int dm_disarm_if_armed_record_gone(void) {
     g_dm.active_rule_spawn_caps = (spawn_caps_t){0};
     g_dm.active_rule_fstype[0] = '\0';
     queue_block_fs_rule_spawns();
+}
+
+/* Disarm the armed PCI or ACPI rule when the record it was armed for is no
+ * longer live: spawning its driver would hand it neither the device's
+ * arguments nor, for a rule with ENV{RESTART}, to the supervisor
+ * (dm_armed_rule_restart finds no record). Returns 1 when it disarmed. Run
+ * before the armed spawn is sent; a spawn already sent is cancelled by the
+ * removal (dm_cancel_spawn_for). */
+static int dm_disarm_if_armed_record_gone(void) {
+    if (!g_dm.rule_spawn_pending ||
+        (g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_PCI_MATCH &&
+         g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_ACPI_MATCH) ||
+        dm_record_get(g_dm.active_rule_spawn_generation) != 0) {
+        return 0;
+    }
+    dm_disarm_armed("not spawning", "its device left before the spawn");
     return 1;
+}
+
+/* Remember the driver the armed PCI or ACPI rule just started for its record:
+ * the child's pid for a spawn of this service's own, or the unit's name for a
+ * submission the supervisor accepted. A removal stops what is remembered; a
+ * driver that cannot be remembered is logged, and a removal then leaves it
+ * running. */
+static void dm_remember_armed_driver(uint32_t pid, const char* unit) {
+    if ((g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_PCI_MATCH &&
+         g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_ACPI_MATCH) ||
+        !dm_record_get(g_dm.active_rule_spawn_generation)) {
+        return;
+    }
+    int rc = dm_driver_add(g_dm.active_rule_spawn_generation, pid, unit);
+    if (rc != WASMOS_OK) {
+        (void)printf("[device-manager] %s not remembered (status %d); a removal of its device "
+                     "will not stop it\n",
+                     g_dm.rule_spawn_path,
+                     (int)rc);
+    }
+}
+
+/* Queue the stop of a driver whose record is already gone: a child or unit a
+ * cancelled spawn started after all. */
+static void dm_stop_orphan_driver(uint32_t generation, uint32_t pid, const char* unit) {
+    if (dm_driver_add(generation, pid, unit) != WASMOS_OK) {
+        (void)printf("[device-manager] cannot stop %s for a removed device: no memory\n",
+                     unit && unit[0] ? unit : g_dm.rule_spawn_path);
+        return;
+    }
+    for (dm_driver_t* drv = dm_driver_next(generation, DM_DRIVER_LIVE, 0u); drv;
+         drv = dm_driver_next(generation, DM_DRIVER_LIVE, 0u)) {
+        drv->state = DM_DRIVER_STOP_DUE;
+    }
+}
+
+/* The answer to one stop: PROC_IPC_KILL or SUPERVISOR_IPC_RETRACT_REQ. `user`
+ * is the driver entry's id. The retraction's buffer is released, which revokes
+ * its loan, and the entry is forgotten either way: a kill refused NOT_CHILD
+ * names a driver that had already ended, and any other refusal is logged and
+ * not retried, since the device it drove is gone. */
+static void dm_on_stop_reply(void* user, const wasmos_ipc_message_t* msg) {
+    dm_driver_t* drv = dm_driver_get((uint32_t)(uintptr_t)user);
+    if (!drv) {
+        return;
+    }
+    if (drv->stop_bid >= 0) {
+        (void)wasmos_xfer_buffer_release(drv->stop_bid);
+    }
+    const int refused =
+        drv->unit[0] != '\0' ? msg->type != SUPERVISOR_IPC_RESP : msg->type != PROC_IPC_RESP;
+    const int32_t code = drv->unit[0] != '\0' ? msg->arg0 : msg->arg1;
+    if (refused && !(drv->unit[0] == '\0' && code == WASMOS_ERR_PROC_PM_KILL_NOT_CHILD)) {
+        char line[192];
+        (void)snprintf(line,
+                       sizeof(line),
+                       "[device-manager] stopping the driver of a removed device (%s%s) failed: "
+                       "%s\n",
+                       drv->unit[0] != '\0' ? "unit " : "pid ",
+                       drv->unit[0] != '\0' ? drv->unit : "",
+                       wasmos_error_code_name((wasmos_error_code_t)code));
+        console_write(line);
+    }
+    dm_driver_forget(drv);
+}
+
+/* 1 when `loop` has more than one intent slot free. A stop never takes a
+ * loop's last slot: that one is the armed rule's, whose spawn or submission
+ * would otherwise fail and burn a retry while a removal's stops drain. */
+static int dm_loop_has_spare_intent(const wasmos_sys_event_loop_t* loop) {
+    int32_t free_slots = 0;
+    for (int32_t k = 0; k < WASMOS_SYS_INTENT_MAX; ++k) {
+        free_slots += loop->intents[k].in_use ? 0 : 1;
+    }
+    return free_slots > 1;
+}
+
+/* Send the stop of one driver due to stop. Returns 0 when it was sent, or
+ * refused for good (logged, and the entry forgotten), and
+ * WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL when it is to be retried: its loop has no
+ * spare intent slot, the peer's queue or memory is momentarily full, or, for a
+ * unit, the supervisor is not bound yet. The entry then stays due and the pump
+ * sends it on a later turn. */
+static int32_t dm_send_stop(dm_driver_t* drv) {
+    void* user = (void*)(uintptr_t)drv->header.id;
+    int32_t rc;
+    if (!dm_loop_has_spare_intent(drv->unit[0] == '\0' ? &g_dm_spawn_loop : &g_dm_sv_loop)) {
+        return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
+    }
+    if (drv->unit[0] == '\0') {
+        rc = wasmos_sys_intent_send(&g_dm_spawn_loop,
+                                    g_dm.proc_endpoint,
+                                    g_dm.spawn_endpoint,
+                                    PROC_IPC_KILL,
+                                    (int32_t)drv->pid,
+                                    0,
+                                    PROC_EXIT_REASON_DEVICE_GONE,
+                                    0,
+                                    dm_on_stop_reply,
+                                    user,
+                                    0);
+    } else {
+        /* SUPERVISOR_UNIT_FLAG_DEVICE_GONE is refused until #718, so the unit
+         * is retracted plainly: killed, not restarted, its end no failure. */
+        static wasmos_supervisor_unit_desc_t desc;
+        int32_t bid;
+        if (g_dm.supervisor_endpoint < 0) {
+            return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
+        }
+        memset(&desc, 0, sizeof(desc));
+        desc.version = SUPERVISOR_UNIT_DESC_VERSION;
+        desc.name_len = (uint32_t)strlen(drv->unit);
+        memcpy(desc.name, drv->unit, desc.name_len + 1u);
+        bid = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
+        if (bid < 0) {
+            rc = WASMOS_NOMEM;
+        } else if (wasmos_xfer_buffer_borrow(
+                       g_dm.supervisor_endpoint, bid, WASMOS_BUFFER_GRANT_READ) < 0) {
+            (void)wasmos_xfer_buffer_release(bid);
+            rc = WASMOS_ERR_LIBSYS_BAD_ARGS;
+        } else {
+            rc = wasmos_sys_intent_send(&g_dm_sv_loop,
+                                        g_dm.supervisor_endpoint,
+                                        g_dm.sv_endpoint,
+                                        SUPERVISOR_IPC_RETRACT_REQ,
+                                        bid,
+                                        0,
+                                        (int32_t)sizeof(desc),
+                                        0,
+                                        dm_on_stop_reply,
+                                        user,
+                                        0);
+            if (rc != 0) {
+                (void)wasmos_xfer_buffer_release(bid);
+            } else {
+                drv->stop_bid = bid;
+            }
+        }
+    }
+    if (rc == WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL || rc == WASMOS_FULL || rc == WASMOS_NOMEM) {
+        return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
+    }
+    if (rc != 0) {
+        (void)printf("[device-manager] cannot stop the driver of a removed device (%s): %d\n",
+                     drv->unit[0] != '\0' ? drv->unit : "pid",
+                     (int)rc);
+        dm_driver_forget(drv);
+        return 0;
+    }
+    drv->state = DM_DRIVER_STOP_SENT;
+    return 0;
+}
+
+/* Send every due stop the loops have room for. */
+static void dm_pump_driver_stops(void) {
+    uint32_t after = 0;
+    for (dm_driver_t* drv = dm_driver_next(0u, DM_DRIVER_STOP_DUE, 0u); drv;
+         drv = dm_driver_next(0u, DM_DRIVER_STOP_DUE, after)) {
+        after = drv->header.id;
+        (void)dm_send_stop(drv);
+    }
+}
+
+/* Cancel the armed rule's spawn when it is for the record of `generation`
+ * (docs/architecture/43-device-lifecycle.md, "Publication and Removal",
+ * step 2). Not yet sent, it is disarmed. Sent to the PM, the child is killed
+ * with PROC_EXIT_REASON_DEVICE_GONE: now when the PM has named it, otherwise
+ * when it answers (dm_on_watch_spawn_reply). Submitted to the supervisor, an
+ * accepted unit is retracted when it answers (dm_on_submit_reply). */
+static void dm_cancel_spawn_for(uint32_t generation) {
+    if (!g_dm.rule_spawn_pending || g_dm.active_rule_spawn_generation != generation ||
+        (g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_PCI_MATCH &&
+         g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_ACPI_MATCH)) {
+        return;
+    }
+    if (g_dm.watch_spawn_pending) {
+        if (g_dm.watch_spawn_pid == 0u) {
+            g_dm.watch_spawn_cancelled = 1;
+            return;
+        }
+        dm_stop_orphan_driver(generation, g_dm.watch_spawn_pid, 0);
+        g_dm.watch_spawn_pending = 0;
+        g_dm.watch_spawn_pid = 0;
+        dm_disarm_armed("stopping", "its device was removed while it started");
+        return;
+    }
+    if (g_dm.submit_req_pending) {
+        g_dm.submit_cancelled = 1;
+        return;
+    }
+    dm_disarm_armed("not spawning", "its device was removed");
+}
+
+/* Remove a record (docs/architecture/43-device-lifecycle.md, "Publication and
+ * Removal"): its drivers are queued to stop -- a supervised unit retracted, a
+ * spawned child killed with PROC_EXIT_REASON_DEVICE_GONE -- the record and its
+ * sysfs directory are dropped, and a spawn in flight for it is cancelled.
+ * Its rule bookkeeping leaves with it, so the rules that matched it match the
+ * next generation of its identity afresh. A block device or volume goes as on
+ * its retirement, cancelling the mount rules it armed. The stops are sent
+ * before this returns, as far as the loops have room.
+ * TODO(#719): DEVMGR_EVENT_REMOVE is not published; no one subscribes yet.
+ * TODO(#721): a removed volume's mounts are not force-detached; fs-manager
+ * keeps serving them until their I/O fails. */
+static void dm_remove_record(dm_record_t* record, const char* why) {
+    const uint32_t generation = dm_record_generation(record);
+    char identity[DEVMGR_IDENTITY_MAX];
+    str_copy(identity, sizeof(identity), record->identity);
+    for (dm_driver_t* drv = dm_driver_next(generation, DM_DRIVER_LIVE, 0u); drv;
+         drv = dm_driver_next(generation, DM_DRIVER_LIVE, 0u)) {
+        drv->state = DM_DRIVER_STOP_DUE;
+    }
+    if (record->kind == DEVMGR_RECORD_KIND_BLOCK) {
+        (void)registry_remove_block(identity);
+    } else if (record->kind == DEVMGR_RECORD_KIND_VOLUME) {
+        (void)registry_remove_volume(identity);
+    } else {
+        dm_sysfs_retire(record);
+        dm_record_drop(record);
+    }
+    /* After the drop: cancelling re-drives the rule queue, which would arm a
+     * rule for the record again while it was still live. */
+    dm_cancel_spawn_for(generation);
+    char line[256];
+    (void)snprintf(line,
+                   sizeof(line),
+                   "[device-manager] removed %s (generation %u): %s\n",
+                   identity,
+                   (unsigned)generation,
+                   why);
+    console_write(line);
+    dm_pump_driver_stops();
+}
+
+/* Remove every orphan whose hold has passed, deepest first. */
+static void dm_sweep_due_orphans(void) {
+    const uint32_t now = (uint32_t)wasmos_sched_ticks();
+    for (dm_record_t* record = dm_record_next_due_orphan(now); record;
+         record = dm_record_next_due_orphan(now)) {
+        dm_remove_record(record, "its publisher ended and did not republish it");
+    }
+}
+
+/* WASMOS_IPC_HANGUP on devmgr.inv: a context that sent to it has ended
+ * (arg1). The records it published are orphaned for WASMOS_BLOCK_HOLD_MS: a
+ * publisher restarted within that window republishes and adopts them,
+ * unchanged, and the rest are removed (dm_sweep_due_orphans). Messages on one
+ * endpoint arrive in order, and the hangup is queued when the context ends, so
+ * it precedes any publication of its successor. A context that published
+ * nothing -- a mount query's sender -- orphans nothing. */
+static void dm_on_inventory_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    const uint32_t deadline =
+        (uint32_t)wasmos_sched_ticks() + (WASMOS_BLOCK_HOLD_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    const uint32_t n = dm_records_orphan((uint32_t)msg->arg1, deadline);
+    if (n != 0u) {
+        (void)printf("[device-manager] publisher context %u ended; holding its %u record(s) "
+                     "for %u ms\n",
+                     (unsigned)msg->arg1,
+                     (unsigned)n,
+                     (unsigned)WASMOS_BLOCK_HOLD_MS);
+    }
 }
 
 static void rule_spawn_complete(int32_t ok) {
@@ -3157,6 +3494,15 @@ static void dm_on_submit_reply(void* user, const wasmos_ipc_message_t* msg) {
         (void)wasmos_xfer_buffer_release(g_dm.submit_req_bid);
         g_dm.submit_req_bid = -1;
     }
+    if (g_dm.submit_cancelled) {
+        g_dm.submit_cancelled = 0;
+        if (msg->type == SUPERVISOR_IPC_RESP) {
+            dm_stop_orphan_driver(g_dm.active_rule_spawn_generation, 0u, g_dm.submit_unit);
+        }
+        dm_disarm_armed("retracting", "its device was removed while it was submitted");
+        dm_pump_driver_stops();
+        return;
+    }
     if (msg->type != SUPERVISOR_IPC_RESP) {
         console_write("[device-manager] the supervisor refused ");
         console_write(g_dm.rule_spawn_path);
@@ -3164,6 +3510,7 @@ static void dm_on_submit_reply(void* user, const wasmos_ipc_message_t* msg) {
         rule_spawn_complete(0);
         return;
     }
+    dm_remember_armed_driver(0u, g_dm.submit_unit);
     rule_spawn_complete(1);
 }
 
@@ -3198,6 +3545,21 @@ static const char* dm_armed_rule_restart(char* instance, uint32_t cap) {
     return (restart && restart[0] != '\0') ? restart : 0;
 }
 
+/* The unit name of a spec dm_unit_spec wrote: its first word, which fits
+ * SUPERVISOR_UNIT_NAME_MAX. `out` holds SUPERVISOR_UNIT_NAME_MAX + 1 bytes. */
+static void dm_unit_name_of(const char* spec, char* out) {
+    uint32_t n = 0;
+    while (n < SUPERVISOR_UNIT_NAME_MAX && spec[n] != '\0' && spec[n] != ' ') {
+        out[n] = spec[n];
+        n++;
+    }
+    out[n] = '\0';
+}
+
+/* TODO(#718): a retraction without SUPERVISOR_UNIT_FLAG_DEVICE_GONE is answered
+ * before the instance ends, and the unit keeps its name until then, so a
+ * replug submitted meanwhile is refused EXISTS and goes through the retry
+ * policy instead of starting at once. */
 /* Hands the armed ACPI or PCI rule's driver to the supervisor under the rule's
  * restart policy: the unit is named for the device, and carries the startup
  * args and the grants a direct spawn would -- for a PCI driver including its
@@ -3231,6 +3593,7 @@ static int dm_submit_rule(const char* instance, const char* restart, const char*
     log_spawn_grant(path, &g_dm.active_rule_spawn_caps);
     desc.spec_len = (uint32_t)spec_len;
     desc.caps_len = (uint32_t)caps_len;
+    dm_unit_name_of(desc.spec, g_dm.submit_unit);
     bid = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
     if (bid < 0) {
         return -1;
@@ -3290,6 +3653,9 @@ static void dm_supervisor_init(void) {
  * retry policy applies (rule_spawn_complete). The child's later events no longer
  * match anything and are ignored. */
 static void dm_watch_spawn_finish(int32_t ok) {
+    if (ok) {
+        dm_remember_armed_driver(g_dm.watch_spawn_pid, 0);
+    }
     g_dm.watch_spawn_pending = 0;
     g_dm.watch_spawn_pid = 0;
     rule_spawn_complete(ok);
@@ -3336,6 +3702,16 @@ static void dm_on_watch_spawn_reply(void* user, const wasmos_ipc_message_t* msg)
     if (!g_dm.watch_spawn_pending) {
         return;
     }
+    if (g_dm.watch_spawn_cancelled) {
+        g_dm.watch_spawn_cancelled = 0;
+        g_dm.watch_spawn_pending = 0;
+        if (!refused) {
+            dm_stop_orphan_driver(g_dm.active_rule_spawn_generation, (uint32_t)msg->arg0, 0);
+        }
+        dm_disarm_armed("stopping", "its device was removed while it started");
+        dm_pump_driver_stops();
+        return;
+    }
     if (refused) {
         dm_watch_spawn_finish(0);
         return;
@@ -3362,6 +3738,7 @@ static void dm_on_child_ready(void* user, const wasmos_ipc_message_t* msg) {
  * a driver that must come back is a supervised unit (ENV{RESTART}). */
 static void dm_on_child_exited(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    dm_driver_forget_pid((uint32_t)msg->arg0);
     if (g_dm.watch_spawn_pending && g_dm.watch_spawn_pid != 0u &&
         (uint32_t)msg->arg0 == g_dm.watch_spawn_pid) {
         if (msg->arg1 == 0) {
@@ -3388,6 +3765,8 @@ static void dm_watch_spawn_check_deadline(void) {
     (void)printf("[device-manager] %s (pid %u) never became ready; giving up on the device\n",
                  g_dm.rule_spawn_path,
                  (unsigned)g_dm.watch_spawn_pid);
+    /* It keeps running with the device's grants, so a removal stops it. */
+    dm_remember_armed_driver(g_dm.watch_spawn_pid, 0);
     g_dm.watch_spawn_pending = 0;
     g_dm.watch_spawn_pid = 0;
     rule_spawn_give_up(0);
@@ -3977,12 +4356,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                     g_dm.phase = HW_PHASE_SPAWN;
                     continue;
                 }
-                /* Rule-based driver launches use path+caps spawn when they need
-                 * inventory-derived grants or startup args to target a device. */
+                /* A PCI or ACPI driver is spawned by path with its grants and
+                 * startup args, even a grant naming only its PCI function: that
+                 * form reports the child, which a removal of its device stops. */
                 if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS ||
-                    (((g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ACPI_MATCH) ||
-                      (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH)) &&
-                     g_dm.active_rule_spawn_caps.cap_flags != 0)) {
+                    g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ACPI_MATCH ||
+                    g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH) {
                     char spawn_path[104];
                     char spawn_args[DM_RULE_SPAWN_ARGS_MAX];
                     const char* args = 0;
@@ -4007,8 +4386,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                         g_dm.pci_match_rules[g_dm.active_rule_spawn_index].meta_from_module) {
                         from_initfs = 1;
                     }
+                    /* An absolute rule path names the package itself. */
                     spawn_path[0] = '\0';
-                    str_copy(spawn_path, sizeof(spawn_path), from_initfs ? "/init/" : "/boot/");
+                    if (g_dm.rule_spawn_path[0] != '/') {
+                        str_copy(spawn_path, sizeof(spawn_path), from_initfs ? "/init/" : "/boot/");
+                    }
                     wasmos_sys_str_append(spawn_path, sizeof(spawn_path), g_dm.rule_spawn_path);
                     const dm_record_t* armed = dm_record_get(g_dm.active_rule_spawn_generation);
                     if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH && armed &&
@@ -4129,6 +4511,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             dm_watch_spawn_check_deadline();
             consume_inventory_events_nonblocking();
             drain_reply_endpoint_nonblocking(4);
+            dm_sweep_due_orphans();
+            dm_pump_driver_stops();
             if (next_spawn_target() != HW_SPAWN_NONE) {
                 g_dm.phase = HW_PHASE_SPAWN;
                 continue;
@@ -4152,12 +4536,27 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
              * mount_reply_endpoint, which is owned by g_dm_mount_loop and not in
              * the idle select set, so an indefinite block here would never see
              * it. The timed wait polls poll_mount_request_async instead. */
+            /* A stop still due waits for an intent slot or the supervisor's
+             * bind, both of which arrive as messages, but is retried on the
+             * housekeeping tick as well. An orphan's hold ends with no message
+             * at all, so the wait ends at the earliest hold instead. */
             int32_t settled = g_dm.rules_init_loaded && g_dm.rules_boot_loaded &&
                               g_dm.boot_mount_ready && !g_dm.rules_boot_request_pending &&
                               !g_dm.mount_req_pending && !g_dm.submit_req_pending &&
-                              !g_dm.watch_spawn_pending;
+                              !g_dm.watch_spawn_pending &&
+                              !dm_driver_next(0u, DM_DRIVER_STOP_DUE, 0u);
+            uint32_t hold_end = 0;
+            int32_t holding = dm_records_orphan_deadline(&hold_end);
             if (g_dm_idle_select_id >= 0) {
-                if (settled) {
+                if (settled && holding) {
+                    int32_t left = (int32_t)(hold_end - (uint32_t)wasmos_sched_ticks());
+                    uint32_t ms =
+                        left > 0 ? ((uint32_t)left * 1000u) / WASMOS_SCHED_TICK_HZ + 1u : 1u;
+                    if (!wasmos_sys_wait_parked(
+                            wasmos_ipc_select_wait_timeout(g_dm_idle_select_id, (int32_t)ms))) {
+                        g_dm_idle_select_id = -1;
+                    }
+                } else if (settled) {
                     (void)wasmos_ipc_select_wait(g_dm_idle_select_id);
                 } else {
                     if (!wasmos_sys_wait_parked(wasmos_ipc_select_wait_timeout(

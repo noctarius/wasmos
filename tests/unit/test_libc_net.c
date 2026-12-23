@@ -143,8 +143,9 @@ int32_t wasmos_xfer_buffer_release(int32_t buffer_id) {
 /* An open socket over host-memory rings, as a completed handshake leaves it. */
 typedef struct {
     wasmos_net_tcp_t sock;
-    uint8_t tx_region[WASMOS_RINGBUF_HDR_BYTES + RING_CAP];
-    uint8_t rx_region[WASMOS_RINGBUF_HDR_BYTES + RING_CAP];
+    /* wasmos_ringbuf_hdr_t is aligned(64), and a region starts with one. */
+    _Alignas(64) uint8_t tx_region[WASMOS_RINGBUF_HDR_BYTES + RING_CAP];
+    _Alignas(64) uint8_t rx_region[WASMOS_RINGBUF_HDR_BYTES + RING_CAP];
 } open_socket_t;
 
 static int open_socket_init(open_socket_t* o) {
@@ -181,10 +182,10 @@ static int test_tcp_send_and_recv_name_their_refusals(void) {
     if (open_socket_init(&o) != 0) {
         return __LINE__;
     }
-    if (wasmos_net_tcp_recv(0, buf, 8) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_tcp_recv(&o.sock, buf, 0) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_tcp_send(0, buf, 8) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_tcp_send(&o.sock, buf, -1) != WASMOS_ERR_LIBSYS_BAD_ARGS) {
+    if (wasmos_net_tcp_recv(0, buf, 8) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_tcp_recv(&o.sock, buf, 0) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_tcp_send(0, buf, 8) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_tcp_send(&o.sock, buf, -1) != WASMOS_ERR_NET_INVALID) {
         return __LINE__;
     }
     o.sock.socket_id = -1;
@@ -238,8 +239,8 @@ static int test_packet_recv_names_each_failure(void) {
         WASMOS_ERR_NET_TIMEOUT) {
         return __LINE__;
     }
-    if (wasmos_net_packet_recv(0, frame, 32, 2) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_packet_recv(&o.sock, frame, 0, 2) != WASMOS_ERR_LIBSYS_BAD_ARGS) {
+    if (wasmos_net_packet_recv(0, frame, 32, 2) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_packet_recv(&o.sock, frame, 0, 2) != WASMOS_ERR_NET_INVALID) {
         return __LINE__;
     }
     o.sock.socket_id = -1;
@@ -261,13 +262,24 @@ static int test_packet_send_names_each_failure(void) {
         return __LINE__;
     }
     /* Shorter than an ethernet header. */
-    if (wasmos_net_packet_send(&o.sock, frame, 13) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_packet_send(0, frame, 20) != WASMOS_ERR_LIBSYS_BAD_ARGS) {
+    if (wasmos_net_packet_send(&o.sock, frame, 13) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_packet_send(0, frame, 20) != WASMOS_ERR_NET_INVALID) {
         return __LINE__;
     }
-    /* A frame the TX ring has no room for. */
-    if (wasmos_net_packet_send(&o.sock, frame, (int32_t)sizeof(frame)) !=
-        WASMOS_ERR_NET_QUEUE_FULL) {
+    /* A frame no ring of this capacity can hold, however empty: its record
+     * (4-byte length prefix plus the frame) exceeds the capacity. */
+    if (wasmos_net_packet_send(&o.sock, frame, (int32_t)sizeof(frame)) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_packet_send(&o.sock, frame, (int32_t)RING_CAP - 3) != WASMOS_ERR_NET_INVALID) {
+        return __LINE__;
+    }
+    /* A frame that fits the ring, but not beside the 24-byte record already
+     * queued: room returns once net-stack drains the ring. */
+    if (wasmos_net_packet_send(&o.sock, frame, 40) != WASMOS_ERR_NET_QUEUE_FULL) {
+        return __LINE__;
+    }
+    /* The largest frame the ring holds goes out once the ring is empty. */
+    (void)wasmos_ringbuf_skip(&o.sock.tx, 24u);
+    if (wasmos_net_packet_send(&o.sock, frame, (int32_t)RING_CAP - 4) != (int32_t)RING_CAP - 4) {
         return __LINE__;
     }
     o.sock.socket_id = -1;
@@ -294,7 +306,7 @@ static int test_if_hwaddr_names_each_failure(void) {
     /* A reply of a type the helper does not know, with no code of its own. */
     stubs_reset();
     script_push(NET_IPC_RX_NOTIFY, 7, 0, 0);
-    if (wasmos_net_if_hwaddr(STACK_EP, REPLY_EP, mac, 7) != WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY) {
+    if (wasmos_net_if_hwaddr(STACK_EP, REPLY_EP, mac, 7) != WASMOS_ERR_NET_UNEXPECTED_REPLY) {
         return __LINE__;
     }
     /* The request could not be queued. */
@@ -314,12 +326,12 @@ static int test_if_hwaddr_names_each_failure(void) {
     for (int i = 0; i < 64; ++i) {
         script_push(NET_IPC_RESP, 900 + i, 0, 0);
     }
-    if (wasmos_net_if_hwaddr(STACK_EP, REPLY_EP, mac, 7) != WASMOS_ERR_LIBSYS_NO_REPLY) {
+    if (wasmos_net_if_hwaddr(STACK_EP, REPLY_EP, mac, 7) != WASMOS_ERR_NET_NO_REPLY) {
         return __LINE__;
     }
     stubs_reset();
-    if (wasmos_net_if_hwaddr(-1, REPLY_EP, mac, 7) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_if_hwaddr(STACK_EP, REPLY_EP, 0, 7) != WASMOS_ERR_LIBSYS_BAD_ARGS) {
+    if (wasmos_net_if_hwaddr(-1, REPLY_EP, mac, 7) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_if_hwaddr(STACK_EP, REPLY_EP, 0, 7) != WASMOS_ERR_NET_INVALID) {
         return __LINE__;
     }
     return 0;
@@ -363,9 +375,9 @@ static int test_resolve_names_each_failure(void) {
         return __LINE__;
     }
     stubs_reset();
-    if (wasmos_net_resolve(STACK_EP, REPLY_EP, "", 9, &addr) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_resolve(STACK_EP, REPLY_EP, 0, 9, &addr) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_resolve(STACK_EP, -1, "a", 9, &addr) != WASMOS_ERR_LIBSYS_BAD_ARGS) {
+    if (wasmos_net_resolve(STACK_EP, REPLY_EP, "", 9, &addr) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_resolve(STACK_EP, REPLY_EP, 0, 9, &addr) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_resolve(STACK_EP, -1, "a", 9, &addr) != WASMOS_ERR_NET_INVALID) {
         return __LINE__;
     }
     return 0;
@@ -397,10 +409,9 @@ static int test_blocking_opens_name_their_setup_failure(void) {
     }
     stubs_reset();
     /* A capacity that is not a power of two, and a NULL socket. */
-    if (wasmos_net_packet_open(&s, STACK_EP, REPLY_EP, 100u, 1) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_tcp_connect(&s, STACK_EP, REPLY_EP, 0u, 80, 100u, 1) !=
-            WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_packet_open(0, STACK_EP, REPLY_EP, RING_CAP, 1) != WASMOS_ERR_LIBSYS_BAD_ARGS) {
+    if (wasmos_net_packet_open(&s, STACK_EP, REPLY_EP, 100u, 1) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_tcp_connect(&s, STACK_EP, REPLY_EP, 0u, 80, 100u, 1) != WASMOS_ERR_NET_INVALID ||
+        wasmos_net_packet_open(0, STACK_EP, REPLY_EP, RING_CAP, 1) != WASMOS_ERR_NET_INVALID) {
         return __LINE__;
     }
     return 0;
@@ -430,10 +441,10 @@ static int test_handshake_begin_names_its_setup_failure(void) {
     }
     stubs_reset();
     if (wasmos_net_tcp_connect_begin(&s, STACK_EP, REPLY_EP, 0u, 80, 100u, 1, 0u, 0) !=
-            WASMOS_ERR_LIBSYS_BAD_ARGS ||
+            WASMOS_ERR_NET_INVALID ||
         wasmos_net_tcp_listen_begin(0, STACK_EP, REPLY_EP, 7000, RING_CAP, 1) !=
-            WASMOS_ERR_LIBSYS_BAD_ARGS ||
-        wasmos_net_tcp_advance(0) != WASMOS_ERR_LIBSYS_BAD_ARGS) {
+            WASMOS_ERR_NET_INVALID ||
+        wasmos_net_tcp_advance(0) != WASMOS_ERR_NET_INVALID) {
         return __LINE__;
     }
     return 0;

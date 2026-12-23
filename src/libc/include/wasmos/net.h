@@ -20,26 +20,30 @@
  * returned unchanged -- a WASMOS_ERR_XFER_BUFFER_* from a transfer-buffer call,
  * the transport status of a send or receive, the WASMOS_ERR_NET_* an error
  * reply carries. The helpers' own refusals are:
- *   WASMOS_ERR_LIBSYS_BAD_ARGS          a NULL pointer, a negative endpoint, an
- *                                       empty hostname, a length out of range,
- *                                       or a ring capacity that is not a power
- *                                       of two;
- *   WASMOS_ERR_NET_NOT_READY            the socket is not open (no completed
- *                                       open or handshake), or a handshake
- *                                       reply arrives with none armed;
- *   WASMOS_ERR_LIBSYS_NO_REPLY          the awaited reply did not arrive within
- *                                       the helper's retry budget;
- *   WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY  net-stack answered with something that
- *                                       is neither a response nor an error reply
- *                                       carrying a code;
- *   WASMOS_ERR_NET_QUEUE_FULL           the TX ring has no room for a whole
- *                                       frame (wasmos_net_packet_send);
- *   WASMOS_ERR_NET_TIMEOUT              no frame arrived within the caller's
- *                                       rounds (wasmos_net_packet_recv). */
+ *   WASMOS_ERR_NET_INVALID           a NULL pointer, a negative endpoint, an
+ *                                    empty hostname, a length out of range
+ *                                    (a frame the ring can never hold
+ *                                    included), or a ring capacity that is
+ *                                    not a power of two;
+ *   WASMOS_ERR_NET_NOT_READY         the socket is not open (no completed
+ *                                    open or handshake), or a handshake reply
+ *                                    arrives with none armed;
+ *   WASMOS_ERR_NET_NO_REPLY          the awaited reply did not arrive within
+ *                                    the helper's retry budget;
+ *   WASMOS_ERR_NET_UNEXPECTED_REPLY  net-stack answered with something that
+ *                                    is neither a response nor an error reply
+ *                                    carrying a code;
+ *   WASMOS_ERR_NET_QUEUE_FULL        the TX ring has no room for the frame
+ *                                    until net-stack drains it
+ *                                    (wasmos_net_packet_send; retryable);
+ *   WASMOS_ERR_NET_TIMEOUT           no frame arrived within the caller's
+ *                                    rounds (wasmos_net_packet_recv).
+ * The same refusals made by net-stack carry the same codes: the helpers are
+ * the client half of the net domain. */
 
 /* The status a net-stack reply carries: its arg0 for a NET_IPC_RESP (0, a
  * non-negative datum such as a socket id, or a negative code), the negative
- * packed code of a NET_IPC_ERROR, and WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for
+ * packed code of a NET_IPC_ERROR, and WASMOS_ERR_NET_UNEXPECTED_REPLY for
  * any other message. */
 static inline int32_t wasmos_net__reply_status(const wasmos_ipc_message_t* reply) {
     if (reply->type == NET_IPC_RESP) {
@@ -48,7 +52,7 @@ static inline int32_t wasmos_net__reply_status(const wasmos_ipc_message_t* reply
     if (reply->type == NET_IPC_ERROR && (int32_t)reply->arg0 < 0) {
         return (int32_t)reply->arg0;
     }
-    return WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
+    return WASMOS_ERR_NET_UNEXPECTED_REPLY;
 }
 
 /* Resolve `hostname` to an IPv4 address through net.stack (NET_IPC_RESOLVE).
@@ -59,10 +63,10 @@ static inline int32_t wasmos_net__reply_status(const wasmos_ipc_message_t* reply
  * `request_id` must be unique on `reply_ep`. On success returns 0 and writes the
  * resolved address as a network-order IPv4 word (octet a in the low byte, the
  * form lwIP uses) to *out_addr_no. Otherwise returns a negative code:
- * WASMOS_ERR_LIBSYS_BAD_ARGS for a negative endpoint or a NULL or empty
+ * WASMOS_ERR_NET_INVALID for a negative endpoint or a NULL or empty
  * hostname, the code of the transfer-buffer call that refused the name, the
  * status of wasmos_ipc_call, the code of net-stack's error reply (an unknown
- * name, or WASMOS_ERR_NET_TIMEOUT), or WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY. */
+ * name, or WASMOS_ERR_NET_TIMEOUT), or WASMOS_ERR_NET_UNEXPECTED_REPLY. */
 static inline int32_t wasmos_net_resolve(int32_t stack_ep, int32_t reply_ep, const char* hostname,
                                          int32_t request_id, uint32_t* out_addr_no) {
     wasmos_ipc_message_t reply;
@@ -71,13 +75,13 @@ static inline int32_t wasmos_net_resolve(int32_t stack_ep, int32_t reply_ep, con
     int32_t grant;
     int32_t rc;
     if (stack_ep < 0 || reply_ep < 0 || hostname == 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     while (hostname[len] != '\0') {
         len++;
     }
     if (len <= 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     bid = wasmos_xfer_buffer_acquire(len);
     if (bid < 0) {
@@ -103,7 +107,7 @@ static inline int32_t wasmos_net_resolve(int32_t stack_ep, int32_t reply_ep, con
     }
     rc = wasmos_net__reply_status(&reply);
     if (rc != WASMOS_ERR_NONE) {
-        return rc < 0 ? rc : WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
+        return rc < 0 ? rc : WASMOS_ERR_NET_UNEXPECTED_REPLY;
     }
     if (out_addr_no != 0) {
         *out_addr_no = reply.arg1;
@@ -173,7 +177,7 @@ enum {
  * only re-arms after a receive error: it yields and retries a bounded number of
  * times. Returns 0 on arrival, or, once the retries are exhausted, the negative
  * code the last receive failed with (abi/hostcalls.yaml ipc_recv_messages);
- * WASMOS_ERR_LIBSYS_NO_REPLY stands in for a last receive that reported neither
+ * WASMOS_ERR_NET_NO_REPLY stands in for a last receive that reported neither
  * a message nor a code. */
 static inline int32_t wasmos_net__recv_on(int32_t ep, wasmos_ipc_message_t* out) {
     int32_t rc = 0;
@@ -184,12 +188,12 @@ static inline int32_t wasmos_net__recv_on(int32_t ep, wasmos_ipc_message_t* out)
         }
         (void)wasmos_sched_yield();
     }
-    return rc < 0 ? rc : WASMOS_ERR_LIBSYS_NO_REPLY;
+    return rc < 0 ? rc : WASMOS_ERR_NET_NO_REPLY;
 }
 
 /* Wait for the reply that matches `request_id`, dropping unrelated messages.
  * Returns 0 with the reply in `*out`, the code of a wait that failed
- * (wasmos_net__recv_on), or WASMOS_ERR_LIBSYS_NO_REPLY once 64 other messages
+ * (wasmos_net__recv_on), or WASMOS_ERR_NET_NO_REPLY once 64 other messages
  * have passed without it.
  * TODO(#139): wasmos_net_resolve (through wasmos_ipc_call) and, through this
  * wait, wasmos_net__connect_flags, wasmos_net_if_hwaddr and
@@ -206,7 +210,7 @@ static inline int32_t wasmos_net__recv_reply(int32_t ep, int32_t request_id,
             return 0;
         }
     }
-    return WASMOS_ERR_LIBSYS_NO_REPLY;
+    return WASMOS_ERR_NET_NO_REPLY;
 }
 
 /* wasmos_net__recv_reply, then the status of the reply it received
@@ -221,7 +225,7 @@ static inline int32_t wasmos_net__recv_status(int32_t ep, int32_t request_id,
  * ring headers in place, and borrow them read/write to `stack_ep`. On success
  * s->tx/s->rx are ready to read/write and s->tx_bid/rx_bid/tx_grant/rx_grant own
  * the backing. Returns 0 on success; otherwise the code of the first acquire,
- * map or borrow that refused, or WASMOS_ERR_LIBSYS_BAD_ARGS for a `cap` no ring
+ * map or borrow that refused, or WASMOS_ERR_NET_INVALID for a `cap` no ring
  * can be built with (not a power of two). The caller cleans up: the ids
  * acquired before the failure are left in `s`. */
 static inline int32_t wasmos_net__setup_rings(wasmos_net_tcp_t* s, int32_t stack_ep, uint32_t cap) {
@@ -246,7 +250,7 @@ static inline int32_t wasmos_net__setup_rings(wasmos_net_tcp_t* s, int32_t stack
     }
     if (wasmos_ringbuf_init(&s->tx, (void*)(uintptr_t)tx_off, region, cap) != 0 ||
         wasmos_ringbuf_init(&s->rx, (void*)(uintptr_t)rx_off, region, cap) != 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     s->tx_grant = wasmos_xfer_buffer_borrow(
         stack_ep, s->tx_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
@@ -407,7 +411,7 @@ static inline int32_t wasmos_net__connect_flags(wasmos_net_tcp_t* s, int32_t sta
     int32_t rid;
     int32_t rc;
     if (s == 0 || stack_ep < 0 || reply_ep < 0 || !wasmos_ringbuf_is_pow2(ring_capacity)) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     wasmos_net__reset(s, stack_ep, reply_ep, request_id_base);
 
@@ -460,17 +464,17 @@ static inline int32_t wasmos_net__connect_flags(wasmos_net_tcp_t* s, int32_t sta
     }
     if (rc != WASMOS_ERR_NONE) {
         wasmos_net_tcp_close(s);
-        return rc < 0 ? rc : WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
+        return rc < 0 ? rc : WASMOS_ERR_NET_UNEXPECTED_REPLY;
     }
     return 0;
 }
 
 /* Read the link-layer address of the interface a packet socket transmits on.
- * Writes six bytes in wire order to `out`. Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS
+ * Writes six bytes in wire order to `out`. Returns 0; WASMOS_ERR_NET_INVALID
  * for a negative endpoint or a NULL `out`; the status of a send or receive that
- * failed; WASMOS_ERR_LIBSYS_NO_REPLY; the code of net-stack's error reply
+ * failed; WASMOS_ERR_NET_NO_REPLY; the code of net-stack's error reply
  * (WASMOS_ERR_NET_NOT_READY while no interface is up); or
- * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY.
+ * WASMOS_ERR_NET_UNEXPECTED_REPLY.
  *
  * A packet socket needs this: the caller builds the ethernet header itself, and
  * a frame sent with a made-up source address gets its reply delivered to a
@@ -480,7 +484,7 @@ static inline int32_t wasmos_net_if_hwaddr(int32_t stack_ep, int32_t reply_ep, u
     wasmos_ipc_message_t reply;
     int32_t rc;
     if (stack_ep < 0 || reply_ep < 0 || out == 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     rc = wasmos_ipc_send(stack_ep, reply_ep, NET_IPC_IF_HWADDR, request_id, 0, 0, 0, 0);
     if (rc == 0) {
@@ -518,11 +522,11 @@ static inline int32_t wasmos_net_if_hwaddr(int32_t stack_ep, int32_t reply_ep, u
  *
  * `ring_capacity` is the per-direction region size and MUST be a power of two.
  * Returns 0 on success. On failure the socket is cleaned up and the result is
- * WASMOS_ERR_LIBSYS_BAD_ARGS (a NULL socket, a negative endpoint, a capacity
+ * WASMOS_ERR_NET_INVALID (a NULL socket, a negative endpoint, a capacity
  * that is not a power of two), the code of the transfer-buffer call that
  * refused, the status of a send or receive that failed,
- * WASMOS_ERR_LIBSYS_NO_REPLY, the code of net-stack's error reply, or
- * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY. */
+ * WASMOS_ERR_NET_NO_REPLY, the code of net-stack's error reply, or
+ * WASMOS_ERR_NET_UNEXPECTED_REPLY. */
 static inline int32_t wasmos_net_packet_open(wasmos_net_tcp_t* s, int32_t stack_ep,
                                              int32_t reply_ep, uint32_t ring_capacity,
                                              int32_t request_id_base) {
@@ -533,7 +537,7 @@ static inline int32_t wasmos_net_packet_open(wasmos_net_tcp_t* s, int32_t stack_
     int32_t rid;
     int32_t rc;
     if (s == 0 || stack_ep < 0 || reply_ep < 0 || !wasmos_ringbuf_is_pow2(ring_capacity)) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     wasmos_net__reset(s, stack_ep, reply_ep, request_id_base);
     region = wasmos_ringbuf_bytes_for(ring_capacity);
@@ -576,19 +580,23 @@ static inline int32_t wasmos_net_packet_open(wasmos_net_tcp_t* s, int32_t stack_
     return 0;
 }
 
-/* Transmit one complete ethernet frame, destination MAC first. Returns `len` on
- * success; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL socket or a `len` below the
- * 14-byte ethernet header; WASMOS_ERR_NET_NOT_READY for a socket that is not
- * open; or WASMOS_ERR_NET_QUEUE_FULL when the TX ring has no room for the
- * frame, which is written whole or not at all -- a frame larger than the ring
- * never fits, and one that fits an emptier ring can be sent again once
- * net-stack has drained it. */
+/* Transmit one complete ethernet frame, destination MAC first. A frame is
+ * queued as one record -- a 4-byte length prefix plus the frame -- written
+ * whole or not at all. Returns `len` on success; WASMOS_ERR_NET_INVALID for a
+ * NULL socket, a `len` below the 14-byte ethernet header, or a frame whose
+ * record exceeds the TX ring's capacity and so fits no state of the ring;
+ * WASMOS_ERR_NET_NOT_READY for a socket that is not open; or
+ * WASMOS_ERR_NET_QUEUE_FULL when the ring has no room for the record yet, which
+ * is retryable: room returns as net-stack drains the ring. */
 static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* frame, int32_t len) {
     if (s == 0 || len < 14) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     if (s->socket_id < 0) {
         return WASMOS_ERR_NET_NOT_READY;
+    }
+    if ((uint32_t)len > s->tx.capacity || s->tx.capacity - (uint32_t)len < 4u) {
+        return WASMOS_ERR_NET_INVALID;
     }
     if (wasmos_ringbuf_write_record(&s->tx, frame, (uint32_t)len) < 0) {
         return WASMOS_ERR_NET_QUEUE_FULL;
@@ -607,7 +615,7 @@ static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* fr
 /* Receive one complete ethernet frame into `buf`. Returns its length;
  * WASMOS_ERR_NET_TIMEOUT if no frame arrives before `rounds` doorbells have
  * been waited on; the code of a wait that failed (wasmos_net__recv_on);
- * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL socket or a non-positive `cap`; or
+ * WASMOS_ERR_NET_INVALID for a NULL socket or a non-positive `cap`; or
  * WASMOS_ERR_NET_NOT_READY for a socket that is not open. Each frame is
  * delivered whole; a frame larger than `cap` is skipped rather than truncated,
  * so the caller never sees a partial frame. */
@@ -615,7 +623,7 @@ static inline int32_t wasmos_net_packet_recv(wasmos_net_tcp_t* s, void* buf, int
                                              int32_t rounds) {
     wasmos_ipc_message_t msg;
     if (s == 0 || cap <= 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     if (s->socket_id < 0) {
         return WASMOS_ERR_NET_NOT_READY;
@@ -644,11 +652,11 @@ static inline int32_t wasmos_net_packet_recv(wasmos_net_tcp_t* s, void* buf, int
  * `ring_capacity` is the per-direction data-region size and MUST be a power of
  * two; ~16-64 KiB is typical. `request_id_base` seeds the socket's private id
  * counter on `reply_ep`. Returns 0 connected. On failure the socket is cleaned
- * up and the result is WASMOS_ERR_LIBSYS_BAD_ARGS (a NULL socket, a negative
+ * up and the result is WASMOS_ERR_NET_INVALID (a NULL socket, a negative
  * endpoint, a capacity that is not a power of two), the code of the
  * transfer-buffer call that refused, the status of a send or receive that
- * failed, WASMOS_ERR_LIBSYS_NO_REPLY, the code of net-stack's error reply to
- * the open or the connect, or WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY. TCP connect
+ * failed, WASMOS_ERR_NET_NO_REPLY, the code of net-stack's error reply to
+ * the open or the connect, or WASMOS_ERR_NET_UNEXPECTED_REPLY. TCP connect
  * is asynchronous in the stack, so this blocks on `reply_ep` until the
  * handshake completes. */
 static inline int32_t wasmos_net_tcp_connect(wasmos_net_tcp_t* s, int32_t stack_ep,
@@ -727,7 +735,7 @@ static inline int32_t wasmos_net__hs_send_desc(wasmos_net_tcp_t* s,
 /* Client role, step 1: overlay the data rings and send SOCKET_OPEN, then return
  * immediately. Drive to completion with wasmos_net_tcp_advance. `flags`/`sni`
  * mirror wasmos_net_tls_connect (pass 0/NULL for plain TCP). Returns 0 armed;
- * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL socket, a negative endpoint or a
+ * WASMOS_ERR_NET_INVALID for a NULL socket, a negative endpoint or a
  * capacity that is not a power of two; or the code of the transfer-buffer call
  * or send that refused, which is also latched in `hs_err`. */
 static inline int32_t wasmos_net_tcp_connect_begin(wasmos_net_tcp_t* s, int32_t stack_ep,
@@ -740,7 +748,7 @@ static inline int32_t wasmos_net_tcp_connect_begin(wasmos_net_tcp_t* s, int32_t 
     int32_t desc_grant;
     int32_t rc;
     if (s == 0 || stack_ep < 0 || reply_ep < 0 || !wasmos_ringbuf_is_pow2(ring_capacity)) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     wasmos_net__reset(s, stack_ep, reply_ep, request_id_base);
     s->hs_cap = ring_capacity;
@@ -781,7 +789,7 @@ static inline int32_t wasmos_net_tcp_listen_begin(wasmos_net_tcp_t* s, int32_t s
     int32_t desc_grant;
     int32_t rc;
     if (s == 0 || stack_ep < 0 || reply_ep < 0 || !wasmos_ringbuf_is_pow2(ring_capacity)) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     wasmos_net__reset(s, stack_ep, reply_ep, request_id_base);
     s->hs_cap = ring_capacity;
@@ -836,15 +844,15 @@ static inline int32_t wasmos_net_tcp_listen_begin(wasmos_net_tcp_t* s, int32_t s
  * already in the RX ring), never dropped as if it were a reply. Returns 1 when
  * the socket is connected/accepted (ready to send/recv), 0 while still
  * handshaking (wait for the next doorbell), or a negative code:
- * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL socket, or the code that failed the
+ * WASMOS_ERR_NET_INVALID for a NULL socket, or the code that failed the
  * handshake, which every later call returns again from `hs_err`. That code is
- * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for a step answered by neither a response
+ * WASMOS_ERR_NET_UNEXPECTED_REPLY for a step answered by neither a response
  * nor an error reply carrying a code, and WASMOS_ERR_NET_NOT_READY for a
  * response that arrives while no handshake is armed. */
 static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
     int32_t rc;
     if (s == 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     if (s->hs_state == WASMOS_NET_HS_READY) {
         return 1;
@@ -896,7 +904,7 @@ static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
             break;
         case WASMOS_NET_HS_C_CONNECT:
             if (arg0 != WASMOS_ERR_NONE) {
-                return wasmos_net__hs_fail(s, arg0 < 0 ? arg0 : WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY);
+                return wasmos_net__hs_fail(s, arg0 < 0 ? arg0 : WASMOS_ERR_NET_UNEXPECTED_REPLY);
             }
             s->hs_state = WASMOS_NET_HS_READY;
             return 1;
@@ -996,14 +1004,14 @@ static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
 }
 
 /* Send all `len` bytes, blocking (yield) on ring-full backpressure until they
- * are queued. Returns the count sent (== len), WASMOS_ERR_LIBSYS_BAD_ARGS for a
+ * are queued. Returns the count sent (== len), WASMOS_ERR_NET_INVALID for a
  * NULL socket or a negative `len`, or WASMOS_ERR_NET_NOT_READY for a socket that
  * is not open. */
 static inline int32_t wasmos_net_tcp_send(wasmos_net_tcp_t* s, const void* data, int32_t len) {
     const uint8_t* p = (const uint8_t*)data;
     int32_t done = 0;
     if (s == 0 || len < 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     if (s->socket_id < 0) {
         return WASMOS_ERR_NET_NOT_READY;
@@ -1035,12 +1043,12 @@ static inline int32_t wasmos_net_tcp_send(wasmos_net_tcp_t* s, const void* data,
  * NET_IPC_RX_NOTIFY) when the ring is momentarily empty but the stream is still
  * open; a wait that fails with the ring still empty and the stream still open
  * ends the call with the wait's code (wasmos_net__recv_on).
- * WASMOS_ERR_LIBSYS_BAD_ARGS is a NULL socket or a non-positive `cap`,
+ * WASMOS_ERR_NET_INVALID is a NULL socket or a non-positive `cap`,
  * WASMOS_ERR_NET_NOT_READY a socket that is not open. */
 static inline int32_t wasmos_net_tcp_recv(wasmos_net_tcp_t* s, void* buf, int32_t cap) {
     wasmos_ipc_message_t msg;
     if (s == 0 || cap <= 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        return WASMOS_ERR_NET_INVALID;
     }
     if (s->socket_id < 0) {
         return WASMOS_ERR_NET_NOT_READY;

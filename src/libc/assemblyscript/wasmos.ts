@@ -3,7 +3,6 @@ import {
     WASMOS_ERR_FS_BUFFER,
     WASMOS_ERR_FS_BUSY,
     WASMOS_ERR_FS_NOT_READY,
-    WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
     WASMOS_INVAL,
     WASMOS_NOENT,
 } from "./wasmos_status";
@@ -713,8 +712,8 @@ export class File {
      *   one the filesystem's error reply carried, WASMOS_ERR_FS_NOT_READY, or
      *   WASMOS_ERR_FS_BACKEND_IPC;
      * - a negative count in the filesystem's response, passed on as it is;
-     * - WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for a response that claims more
-     *   bytes than the chunk held.
+     * - WASMOS_ERR_FS_BACKEND_IPC for a response that claims more bytes than
+     *   the chunk held, as for any reply fsRequest cannot accept.
      *
      * Chunked over the transfer buffer: a chunk only partially accepted ends the
      * loop, so a short return is a real short write. A failure after some bytes
@@ -762,7 +761,7 @@ export class File {
                 break;
             }
             if (response.arg0 > chunkLen) {
-                failure = WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
+                failure = WASMOS_ERR_FS_BACKEND_IPC;
                 break;
             }
             done += response.arg0;

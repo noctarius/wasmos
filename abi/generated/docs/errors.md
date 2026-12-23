@@ -188,6 +188,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_NET_NO_MEM` | -0x00050007 | no buffer or pcb could be allocated |
 | `WASMOS_ERR_NET_ADDR_IN_USE` | -0x00050008 | the requested address or port is already bound |
 | `WASMOS_ERR_NET_TIMEOUT` | -0x00050009 | the operation did not complete within its window |
+| `WASMOS_ERR_NET_NO_REPLY` | -0x0005000A | a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget |
+| `WASMOS_ERR_NET_UNEXPECTED_REPLY` | -0x0005000B | net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines |
 
 ### `gfx` (domain 6) — compositor / framebuffer text-console failures
 

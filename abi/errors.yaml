@@ -212,6 +212,9 @@ domains:
       - { name: NO_MEM,       description: "no buffer or pcb could be allocated" }
       - { name: ADDR_IN_USE,  description: "the requested address or port is already bound" }
       - { name: TIMEOUT,      description: "the operation did not complete within its window" }
+      # Appended, never inserted: a code's value is its position.
+      - { name: NO_REPLY,     description: "a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget" }
+      - { name: UNEXPECTED_REPLY, description: "net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines" }
 
   gfx:
     id: 6

@@ -27,7 +27,6 @@ import {
     WASMOS_ERR_FS_BUFFER,
     WASMOS_ERR_FS_BUSY,
     WASMOS_ERR_FS_NOT_FOUND,
-    WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
     WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED,
     WASMOS_ERR_XFER_BUFFER_NO_BACKING,
     WASMOS_ERR_XFER_BUFFER_RANGE,
@@ -213,7 +212,7 @@ function testWriteReturnsTheCodeItFailedWith(): i32 {
     // A response claiming more bytes than the chunk held.
     reset();
     fsReplyArg0(5);
-    if (new File(3).write(data) != WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY) return 809;
+    if (new File(3).write(data) != WASMOS_ERR_FS_BACKEND_IPC) return 809;
     return 0;
 }
 

@@ -227,6 +227,8 @@ enum {
     WASMOS_ERR_NET_NO_MEM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 7), /* no buffer or pcb could be allocated */
     WASMOS_ERR_NET_ADDR_IN_USE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 8), /* the requested address or port is already bound */
     WASMOS_ERR_NET_TIMEOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 9), /* the operation did not complete within its window */
+    WASMOS_ERR_NET_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 10), /* a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget */
+    WASMOS_ERR_NET_UNEXPECTED_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 11), /* net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines */
     WASMOS_ERR_GFX_UNSUPPORTED_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 1), /* unknown or unsupported request type for this framebuffer backend */
     WASMOS_ERR_GFX_NO_RUNTIME_MODES = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 2), /* backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer) */
     WASMOS_ERR_GFX_BAD_MODE_INDEX = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 3), /* mode index is out of range for this backend */
@@ -810,6 +812,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_NET_NO_MEM: return "net.NO_MEM";
     case WASMOS_ERR_NET_ADDR_IN_USE: return "net.ADDR_IN_USE";
     case WASMOS_ERR_NET_TIMEOUT: return "net.TIMEOUT";
+    case WASMOS_ERR_NET_NO_REPLY: return "net.NO_REPLY";
+    case WASMOS_ERR_NET_UNEXPECTED_REPLY: return "net.UNEXPECTED_REPLY";
     case WASMOS_ERR_GFX_UNSUPPORTED_REQUEST: return "gfx.UNSUPPORTED_REQUEST";
     case WASMOS_ERR_GFX_NO_RUNTIME_MODES: return "gfx.NO_RUNTIME_MODES";
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "gfx.BAD_MODE_INDEX";
@@ -1307,6 +1311,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_NET_NO_MEM: return "no buffer or pcb could be allocated";
     case WASMOS_ERR_NET_ADDR_IN_USE: return "the requested address or port is already bound";
     case WASMOS_ERR_NET_TIMEOUT: return "the operation did not complete within its window";
+    case WASMOS_ERR_NET_NO_REPLY: return "a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget";
+    case WASMOS_ERR_NET_UNEXPECTED_REPLY: return "net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines";
     case WASMOS_ERR_GFX_UNSUPPORTED_REQUEST: return "unknown or unsupported request type for this framebuffer backend";
     case WASMOS_ERR_GFX_NO_RUNTIME_MODES: return "backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer)";
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "mode index is out of range for this backend";

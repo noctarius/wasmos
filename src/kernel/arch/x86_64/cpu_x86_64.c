@@ -970,12 +970,13 @@ void cpu_set_kernel_stack(uint64_t rsp0) {
     cpu_local()->arch.tss.rsp0 = rsp0;
 }
 
-/* Re-point GDTR/IDTR, the TSS descriptor, the TSS stack tops and the GS base at
- * the higher-half aliases of the same objects, so no descriptor table or
+/* Re-point GDTR/IDTR, the TSS descriptor and the TSS stack tops at the
+ * higher-half aliases of the same objects, so no descriptor table or
  * interrupt stack is reached through a lower-half address once the kernel runs
  * from its linked addresses.  BSP only, and only meaningful while the addresses
  * still are lower-half: x86_kernel_data_addr() leaves higher-half input
- * unchanged, so a second call is a no-op. */
+ * unchanged, so a second call is a no-op.  The GS base needs no relocation:
+ * _start_high loads it with g_cpus' linked higher-half address. */
 void cpu_relocate_tables_high(void) {
     cpu_local_t* cpu = cpu_local();
     descriptor_ptr_t gdtr;
@@ -990,12 +991,6 @@ void cpu_relocate_tables_high(void) {
     gdtr.base = x86_kernel_data_addr(addr_cast(uint64_t, &cpu->arch.gdt[0]));
     idtr.limit = (uint16_t)(sizeof(g_idt) - 1);
     idtr.base = x86_kernel_data_addr(addr_cast(uint64_t, &g_idt[0]));
-
-    /* Relocate the GS base MSR to the high-half address of g_cpus[0]. */
-    uint64_t bsp_high = x86_kernel_data_addr(addr_cast(uint64_t, cpu));
-    cpu_local_t* bsp_high_ptr = ptr_cast(cpu_local_t, bsp_high);
-    bsp_high_ptr->self = bsp_high_ptr;
-    x86_write_msr(IA32_GS_BASE_MSR, bsp_high);
 
     __asm__ volatile("lgdt %0" : : "m"(gdtr) : "memory");
     __asm__ volatile("lidt %0" : : "m"(idtr) : "memory");

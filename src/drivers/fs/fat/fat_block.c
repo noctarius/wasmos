@@ -28,6 +28,7 @@ void fat_block_configure(fat_block_t* blk, int32_t block_endpoint, int32_t reply
     blk->follow_bid = -1;
     blk->lookup_bid = -1;
     blk->follow_err = 0;
+    blk->gone_err = WASMOS_ERR_BLOCK_DEV_GONE;
     blk->bound = 0u;
     blk->req_borrow = -1;
     blk->target = target;
@@ -170,6 +171,8 @@ static int32_t fat_block_submit(fat_block_t* blk) {
     return 0;
 }
 
+static fat_op_ctx_t* fat_block_server_gone(fat_block_t* blk);
+
 /* Send the held request to the server just bound. A direct read names a grant
  * of the client's buffer, and the ended instance's grant ended with it, so the
  * buffer is reborrowed to the successor first, and the op keeps the new grant
@@ -201,6 +204,15 @@ static fat_op_ctx_t* fat_block_resend(fat_block_t* blk) {
     blk->held = 0u;
     rc = fat_block_submit(blk);
     if (rc != 0) {
+        /* An instance that ended since it was bound takes nothing; the request
+         * goes back on hold for the provider named next. Anything else that
+         * stops the send is this layer's own failure. */
+        if (blk->follow_endpoint >= 0 &&
+            wasmos_ipc_peer_await(blk->reply_endpoint, blk->block_endpoint) == WASMOS_NOENT) {
+            blk->held = 1u;
+            (void)fat_block_server_gone(blk);
+            return 0;
+        }
         return fat_block_fail_current(blk, rc);
     }
     return 0;
@@ -247,6 +259,7 @@ static int fat_block_rebind(fat_block_t* blk, int32_t endpoint) {
     blk->block_endpoint = endpoint;
     blk->bound = 1u;
     blk->gone = 0u;
+    blk->gone_err = WASMOS_ERR_BLOCK_DEV_GONE;
     blk->hold_logged = 0u;
     return 0;
 }
@@ -274,34 +287,56 @@ int fat_block_setup(fat_block_t* blk) {
     return 0;
 }
 
-/* No server can be learned of: the disk is taken to be gone, and a request
- * held for one fails with `err`. Returns its op, or NULL when nothing was
- * held. */
+/* No server can be learned of: the disk is taken to be gone for the reason
+ * `err`, which every request fails with until a server is bound -- the one
+ * held now, whose op is returned, and each one begun later
+ * (fat_block_server_ready). NULL when nothing was held. */
 static fat_op_ctx_t* fat_block_unresolvable(fat_block_t* blk, int32_t err) {
     blk->gone = 1u;
+    blk->gone_err = err;
     return blk->held ? fat_block_fail_current(blk, err) : 0;
 }
 
-/* An instance serves the disk at `provider`, an endpoint the layer is not
- * bound to: what the previous instance left unanswered is held, the layer
- * moves, and what is held is sent. Returns the op of a request that could not
- * be sent, or NULL.
+/* The provider just named cannot be used and the layer has never had a
+ * server. With a subscription its successor's ADD is still to come and the
+ * layer goes on waiting for it, untimed. Without one nothing announces
+ * another provider, so the disk is unfindable for the reason the subscription
+ * was refused. Returns the op of a request that failed, or NULL. */
+static fat_op_ctx_t* fat_block_no_first_server(fat_block_t* blk) {
+    if (blk->bound || blk->block_endpoint >= 0 || blk->follow_err == 0) {
+        return 0;
+    }
+    return fat_block_unresolvable(blk, blk->follow_err);
+}
+
+/* An instance is named as serving the disk at `provider`, an endpoint the
+ * layer is not bound to: what the previous instance left unanswered is held,
+ * the layer moves, and what is held is sent. Returns the op of a request that
+ * failed, or NULL.
  *
- * A first server that cannot be lent the request buffer leaves nothing to
- * wait for -- no outage is being timed -- so what is held fails at once. For a
- * successor the hold window stays open and closes it (fat_block_expire). */
+ * The naming may be stale -- an enumeration or an ADD read after the instance
+ * it names has ended, whose REMOVE and whose successor's ADD are still queued.
+ * wasmos_ipc_peer_await refuses an endpoint with no live owner with NOENT, as
+ * in fat_block_server_ready, and such a provider is not bound: nothing is
+ * lent or sent to an endpoint id anyone may own next. The same holds for an
+ * instance that ends between that check and the send, or that cannot be lent
+ * the request buffer. What is held stays held for the provider named next: a
+ * layer that had a server keeps the hold window of its outage
+ * (fat_block_expire), and one that never had one waits untimed
+ * (fat_block_no_first_server). */
 static fat_op_ctx_t* fat_block_bind(fat_block_t* blk, int32_t provider) {
-    fat_op_ctx_t* failed = fat_block_server_gone(blk);
-    if (fat_block_rebind(blk, provider) != 0) {
-        if (!failed && !blk->bound) {
-            failed = fat_block_unresolvable(blk, WASMOS_ERR_FS_BUFFER);
-        }
+    fat_op_ctx_t* failed;
+    if (wasmos_ipc_peer_await(blk->reply_endpoint, provider) == WASMOS_NOENT) {
+        return fat_block_no_first_server(blk);
+    }
+    failed = fat_block_server_gone(blk);
+    if (failed) {
         return failed;
     }
-    if (!failed) {
-        failed = fat_block_resend(blk);
+    if (fat_block_rebind(blk, provider) != 0) {
+        return fat_block_no_first_server(blk);
     }
-    return failed;
+    return fat_block_resend(blk);
 }
 
 /* The request ids of the two requests sent from the follow endpoint. Class
@@ -382,8 +417,10 @@ static fat_op_ctx_t* fat_block_on_follow(fat_block_t* blk, const wasmos_ipc_mess
 
 /* 0 when a live instance serves the disk; FAT_BLOCK_HOLD when none does but
  * the layer follows its server and either no instance has registered yet or
- * the hold window is open; otherwise WASMOS_ERR_BLOCK_DEV_GONE, which also
- * marks the disk gone once the window has closed.
+ * the hold window is open; otherwise the code the disk is gone with:
+ * WASMOS_ERR_BLOCK_DEV_GONE, which also marks the disk gone once the window
+ * has closed, or the process manager's code when no server can be learned of
+ * (fat_block_unresolvable).
  *
  * The await registered here also makes the server's end reach reply_endpoint
  * if it never answers. Its refusal with NOENT says the endpoint has no live
@@ -405,7 +442,10 @@ static int32_t fat_block_server_ready(fat_block_t* blk) {
     if (blk->block_endpoint >= 0) {
         return 0;
     }
-    if (blk->follow_endpoint < 0 || blk->gone) {
+    if (blk->gone) {
+        return blk->gone_err;
+    }
+    if (blk->follow_endpoint < 0) {
         return WASMOS_ERR_BLOCK_DEV_GONE;
     }
     if (!blk->bound) {
@@ -413,6 +453,7 @@ static int32_t fat_block_server_ready(fat_block_t* blk) {
     }
     if (fat_block_window_closed(blk)) {
         blk->gone = 1u;
+        blk->gone_err = WASMOS_ERR_BLOCK_DEV_GONE;
         return WASMOS_ERR_BLOCK_DEV_GONE;
     }
     return FAT_BLOCK_HOLD;
@@ -747,7 +788,7 @@ static int32_t fat_block_identify_take(fat_block_t* blk, const wasmos_ipc_messag
          * than that has a tail it cannot reach. Refused rather than silently
          * truncated: a filesystem mounted over part of itself corrupts the
          * rest of it on the first allocation past the boundary.
-         * TODO: fat_block_start's `lba` parameter is what caps this; the
+         * TODO(#793): fat_block_start's `lba` parameter is what caps this; the
          * request descriptor already carries 64 bits, so widening the layer
          * is what lifts the 2 TiB ceiling. */
         (void)printf("[fat] volume extends beyond the addressable range\n");

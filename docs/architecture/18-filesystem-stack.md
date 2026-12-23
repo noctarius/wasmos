@@ -557,9 +557,11 @@ naming the disk's instance binds it; a request begun before then is held with
 no deadline, since a filesystem may be started before its disk's driver. The
 subscription is sent first, so no registration falls between the two
 ([36](36-partition-manager-and-block-identity.md), "Discovery: subscribe, then
-enumerate"). A disk that can never be found -- the subscription refused and the
-disk not enumerated, or the enumeration refused -- fails the waiting request
-with the process manager's code.
+enumerate"). A provider named after it has ended -- its REMOVE and its
+successor's ADD still queued -- is not bound, and the request waits for the one
+named next. A disk that can never be found -- the enumeration refused, or the
+subscription refused and no live server enumerated -- fails the waiting request
+and every later one with the process manager's code.
 
 Once the volume is mounted the driver enumerates the `volume` class and sends
 `SVC_IPC_REGISTER_DESC_REQ`, both from its control endpoint, where the answers

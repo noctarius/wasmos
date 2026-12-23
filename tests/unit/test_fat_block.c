@@ -990,8 +990,9 @@ static void test_a_disk_that_can_never_be_found_fails_the_waiting_request(void) 
     expect(g_op.err == WASMOS_ERR_PROC_PM_NOT_AUTHORIZED, "...with the process manager's code");
     expect(!buffer_live(bid) && fat_block_idle(&g_blk), "nothing is left outstanding");
     g_op.err = 0;
-    expect(fat_need_sector(&g_blk, 5u) == FAT_R_ERR && g_op.err == WASMOS_ERR_BLOCK_DEV_GONE,
-           "and a later request fails at once");
+    expect(fat_need_sector(&g_blk, 5u) == FAT_R_ERR &&
+               g_op.err == WASMOS_ERR_PROC_PM_NOT_AUTHORIZED,
+           "and a later request fails at once, for the same reason");
 
     unbound_fixture();
     expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY begun then waits");
@@ -1008,6 +1009,148 @@ static void test_a_disk_that_can_never_be_found_fails_the_waiting_request(void) 
            "a refused enumeration fails the request");
     expect(g_op.err == WASMOS_ERR_PROC_PM_CALLER_FSBUF, "...with the process manager's code");
     expect(live_buffers() == 1, "only the request buffer is kept");
+}
+
+/* Regression: #673 -- the process manager's refusal reached a request only
+ * when one was already waiting. Processed first, it left the layer reporting
+ * WASMOS_ERR_BLOCK_DEV_GONE, so which code a failed mount logged depended on
+ * whether the refusal or the request came first. */
+static void test_a_refusal_before_any_request_fails_the_next_one_with_its_code(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 1;
+
+    unbound_fixture();
+    g_provider_count = 0;
+    queue(FOLLOW_EP,
+          SVC_IPC_ERROR,
+          (int32_t)g_sent[0].request_id,
+          PROC_EP,
+          SVC_IPC_SUBSCRIBE_CLASS_REQ,
+          WASMOS_ERR_PROC_PM_NOT_AUTHORIZED,
+          0);
+    queue(FOLLOW_EP, SVC_IPC_LOOKUP_CLASS_RESP, (int32_t)g_sent[1].request_id, PROC_EP, 0, 0, 0);
+    expect(fat_block_event(&g_blk, &ok) == 0, "a refused subscription fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == 0, "nor does the enumeration, with nothing waiting");
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_ERR, "an IDENTIFY begun then fails at once");
+    expect(g_op.err == WASMOS_ERR_PROC_PM_NOT_AUTHORIZED, "...with the process manager's code");
+    expect(live_buffers() == 1 && g_sent_count == 2, "nothing is sent and nothing is kept");
+
+    unbound_fixture();
+    queue(FOLLOW_EP, SVC_IPC_SUBSCRIBE_CLASS_RESP, (int32_t)g_sent[0].request_id, PROC_EP, 0, 0, 0);
+    queue(FOLLOW_EP,
+          SVC_IPC_ERROR,
+          (int32_t)g_sent[1].request_id,
+          PROC_EP,
+          SVC_IPC_LOOKUP_CLASS_REQ,
+          WASMOS_ERR_PROC_PM_CALLER_FSBUF,
+          0);
+    expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == 0, "nor does a refused enumeration, yet");
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_ERR, "an IDENTIFY begun then fails at once");
+    expect(g_op.err == WASMOS_ERR_PROC_PM_CALLER_FSBUF, "...with the process manager's code");
+
+    /* The refusals still queued when the request begins are read by it. */
+    unbound_fixture();
+    queue(FOLLOW_EP, SVC_IPC_SUBSCRIBE_CLASS_RESP, (int32_t)g_sent[0].request_id, PROC_EP, 0, 0, 0);
+    queue(FOLLOW_EP,
+          SVC_IPC_ERROR,
+          (int32_t)g_sent[1].request_id,
+          PROC_EP,
+          SVC_IPC_LOOKUP_CLASS_REQ,
+          WASMOS_ERR_PROC_PM_CALLER_FSBUF,
+          0);
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_ERR, "so does one that reads the refusal");
+    expect(g_op.err == WASMOS_ERR_PROC_PM_CALLER_FSBUF, "...with the same code");
+}
+
+/* Regression: #673 -- an enumeration can name a provider that has ended since:
+ * its REMOVE and its successor's ADD are still to come. Binding to it lent the
+ * request buffer to nobody and failed bring-up for good. */
+static void test_an_enumerated_server_that_has_ended_is_not_bound(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 0;
+    unbound_fixture();
+    g_live_server = -1;
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY begun then waits");
+    pm_answers_follow();
+    expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == 0, "nor does an enumeration naming an ended server");
+    expect(g_sent_count == 2 && g_grant_count == 0, "which is sent and lent nothing");
+    expect(!fat_block_idle(&g_blk) && !fat_block_holding(&g_blk), "the IDENTIFY waits on, untimed");
+    queue(FOLLOW_EP,
+          SVC_IPC_CLASS_EVENT,
+          0,
+          PROC_EP,
+          SVC_CLASS_EVENT_REMOVE,
+          (int32_t)TARGET,
+          SERVER_EP);
+    successor_registers();
+    expect(fat_block_event(&g_blk, &ok) == 0, "its REMOVE fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == 0, "nor does the successor's ADD");
+    expect(g_sent_count == 3 && g_sent[2].type == BLOCK_IPC_IDENTIFY_REQ &&
+               (int32_t)g_sent[2].destination == SUCCESSOR_EP,
+           "and the IDENTIFY is sent to the successor");
+    queue(REPLY_EP,
+          BLOCK_IPC_IDENTIFY_RESP,
+          (int32_t)g_sent[2].request_id,
+          SUCCESSOR_EP,
+          0,
+          (int32_t)sizeof(desc),
+          0);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 1, "whose reply completes the op");
+}
+
+/* The same for a bound layer: an ADD naming an endpoint that has ended since
+ * leaves the request held, its window running, for the provider after it. */
+static void test_an_announced_successor_that_has_ended_is_not_bound(void) {
+    int ok = 0;
+    following_fixture();
+    expect(fat_need_sector(&g_blk, 5u) == FAT_R_WAIT, "a read is submitted");
+    server_ends(1);
+    expect(fat_block_complete(&g_blk, &ok) == 0, "the hangup holds it");
+    expect(fat_block_event(&g_blk, &ok) == 0, "the REMOVE behind it fails nothing");
+    queue(FOLLOW_EP,
+          SVC_IPC_CLASS_EVENT,
+          0,
+          PROC_EP,
+          SVC_CLASS_EVENT_ADD,
+          (int32_t)TARGET,
+          SUCCESSOR_EP);
+    expect(fat_block_event(&g_blk, &ok) == 0, "an ADD naming an ended instance fails nothing");
+    expect(g_sent_count == 1 && fat_block_holding(&g_blk), "the read stays held, unsent");
+    g_live_server = SUCCESSOR_EP + 1;
+    queue(FOLLOW_EP,
+          SVC_IPC_CLASS_EVENT,
+          0,
+          PROC_EP,
+          SVC_CLASS_EVENT_ADD,
+          (int32_t)TARGET,
+          SUCCESSOR_EP + 1);
+    expect(fat_block_event(&g_blk, &ok) == 0, "the next instance's ADD fails nothing");
+    expect(g_sent_count == 2 && (int32_t)g_sent[1].destination == SUCCESSOR_EP + 1,
+           "and the read is resent to it");
+}
+
+/* With no subscription there is no ADD to wait for, so an enumerated server
+ * that has ended leaves the disk unfindable. */
+static void test_an_ended_first_server_with_no_subscription_fails_the_request(void) {
+    wasmos_block_descriptor_t desc;
+    int ok = 1;
+    unbound_fixture();
+    g_live_server = -1;
+    expect(fat_block_identify(&g_blk, &desc) == FAT_R_WAIT, "an IDENTIFY begun then waits");
+    queue(FOLLOW_EP,
+          SVC_IPC_ERROR,
+          (int32_t)g_sent[0].request_id,
+          PROC_EP,
+          SVC_IPC_SUBSCRIBE_CLASS_REQ,
+          WASMOS_ERR_PROC_PM_NOT_AUTHORIZED,
+          0);
+    queue(FOLLOW_EP, SVC_IPC_LOOKUP_CLASS_RESP, (int32_t)g_sent[1].request_id, PROC_EP, 1, 0, 0);
+    expect(fat_block_event(&g_blk, &ok) == 0, "a refused subscription alone fails nothing");
+    expect(fat_block_event(&g_blk, &ok) == &g_op && ok == 0,
+           "an enumeration naming an ended server then fails the request");
+    expect(g_op.err == WASMOS_ERR_PROC_PM_NOT_AUTHORIZED, "...with the process manager's code");
 }
 
 int main(void) {
@@ -1036,6 +1179,10 @@ int main(void) {
     test_a_server_that_registers_after_the_enumeration_is_bound_by_its_add();
     test_an_enumeration_naming_the_bound_server_sends_nothing_twice();
     test_a_disk_that_can_never_be_found_fails_the_waiting_request();
+    test_a_refusal_before_any_request_fails_the_next_one_with_its_code();
+    test_an_enumerated_server_that_has_ended_is_not_bound();
+    test_an_announced_successor_that_has_ended_is_not_bound();
+    test_an_ended_first_server_with_no_subscription_fails_the_request();
     printf("test_fat_block: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

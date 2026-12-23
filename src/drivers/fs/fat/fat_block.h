@@ -106,9 +106,13 @@ typedef struct {
     wasmos_block_request_t cur_req;
     uint8_t held;        /* cur_req waits for a server; nothing is on the wire */
     uint8_t hold_logged; /* the hold of this outage has been reported */
-    /* The hold window of the current outage closed with no server back: the
-     * disk is taken to be gone until a server registers. */
+    /* The hold window of the current outage closed with no server back, or
+     * no server can be learned of: the disk is taken to be gone until a server
+     * is bound, and every request fails with gone_err. */
     uint8_t gone;
+    /* Why: WASMOS_ERR_BLOCK_DEV_GONE for a server that did not come back, the
+     * process manager's code when its refusal left no way to find one. */
+    int32_t gone_err;
     uint32_t hold_deadline;   /* sched tick the window closes at, while no server runs */
     uint32_t wait_lba;        /* lba of the outstanding request */
     int32_t wait_resp_type;   /* expected BLOCK_IPC_*_RESP */
@@ -176,10 +180,16 @@ int32_t fat_block_follow(fat_block_t* blk, int32_t proc_endpoint, int32_t follow
 /* Consume one message from the follow endpoint. The enumeration's answer, or
  * an ADD, naming the disk on an endpoint the layer is not bound to moves the
  * layer there and sends what is held; a REMOVE of the server holds a request
- * it never answered. Returns the op to fail, with *out_ok = 0 and its err set,
- * only when what was held could not be sent, or when no server can be learned
- * of at all (the subscription refused and the disk not enumerated, or the
- * enumeration refused); NULL otherwise, including when nothing was queued. */
+ * it never answered. A provider named after it has ended is not bound, and
+ * what is held waits for the one named next.
+ *
+ * Returns the op to fail, with *out_ok = 0 and its err set, only when what was
+ * held could not be sent, or when no server can be learned of at all: the
+ * enumeration refused, or the subscription refused and the enumeration naming
+ * no live server. The disk is then gone with the process manager's code, which
+ * the held request and every later one fail with, whichever of the refusal
+ * and the request comes first. NULL otherwise, including when nothing was
+ * queued. */
 fat_op_ctx_t* fat_block_event(fat_block_t* blk, int* out_ok);
 
 /* 1 while a request is held for a server that ended. The caller then bounds
@@ -299,7 +309,9 @@ int32_t fat_class_provider(int32_t buffer_id, int32_t count, uint32_t instance);
  * and a refused registration reports the code in arg0
  * (process_manager_services.c, pm_service_register_refuse); a request type is
  * positive and a code negative, which is what tells the layouts apart.
- * WASMOS_ERR_FS_BACKEND_IPC for a message that carries no code. */
+ * WASMOS_ERR_FS_BACKEND_IPC for a message that carries no code.
+ * TODO(#795): SVC_IPC_ERROR has no single argument layout, so the code is
+ * found by its sign; with one layout this reads one argument. */
 int32_t fat_svc_error_code(const wasmos_ipc_message_t* m);
 
 #endif /* FS_FAT_FAT_BLOCK_H */

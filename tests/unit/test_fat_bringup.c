@@ -124,6 +124,14 @@ static wasmos_block_descriptor_t g_descriptor;
 static int32_t g_identify_error;
 /* The volume manager publishes this driver's volume under the `volume` class. */
 static int g_volume_published = 1;
+/* An endpoint the `block` enumeration names although its owner has ended: the
+ * registry's record of an instance whose REMOVE is still to come. -1 for none. */
+static int32_t g_stale_provider = -1;
+/* The live server's ADD reaches the driver ahead of the enumeration's answer. */
+static int g_announce_before_enumeration;
+/* Enumerations asked for, by class. */
+static int g_block_enumerations;
+static int g_volume_enumerations;
 
 /* The disk: sector 0 and nothing else. */
 static uint8_t g_boot_sector[FAT_SECTOR_SIZE];
@@ -224,12 +232,28 @@ static void pm_serve(const wasmos_ipc_message_t* req) {
             break;
         }
         if (strcmp((const char*)b->bytes, "block") == 0) {
-            if (g_live_server >= 0 && g_server_registered) {
+            g_block_enumerations++;
+            if (g_stale_provider >= 0) {
+                entry.instance = wasmos_block_fingerprint(k_device_id);
+                entry.endpoint = (uint32_t)g_stale_provider;
+                count = 1;
+            } else if (g_live_server >= 0 && g_server_registered) {
                 entry.instance = wasmos_block_fingerprint(k_device_id);
                 entry.endpoint = (uint32_t)g_live_server;
                 count = 1;
+                if (g_announce_before_enumeration && g_follow_endpoint >= 0) {
+                    deliver(g_follow_endpoint,
+                            SVC_IPC_CLASS_EVENT,
+                            0,
+                            PROC_EP,
+                            SVC_CLASS_EVENT_ADD,
+                            (int32_t)entry.instance,
+                            g_live_server,
+                            0);
+                }
             }
         } else if (strcmp((const char*)b->bytes, "volume") == 0) {
+            g_volume_enumerations++;
             if (g_volume_published) {
                 entry.instance = wasmos_block_fingerprint("volume:block:test:0");
                 entry.endpoint = VOLMGR_EP;
@@ -345,7 +369,8 @@ static void server_ends(void) {
     for (int i = 0; i < g_ep_count; ++i) {
         int sent_to = 0;
         for (int s = 0; s < g_sent_count; ++s) {
-            if (g_sent[s].destination == ended && g_sent[s].source == DRIVER_EP_BASE + i) {
+            if ((int32_t)g_sent[s].destination == ended &&
+                (int32_t)g_sent[s].source == DRIVER_EP_BASE + i) {
                 sent_to = 1;
             }
         }
@@ -459,10 +484,22 @@ int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
     return awaited == PROC_EP || awaited == g_live_server ? 0 : WASMOS_NOENT;
 }
 
+/* 1 when `endpoint` has a live owner. The block server's endpoints are the
+ * only ones whose owner ends. */
+static int peer_alive(int32_t endpoint) {
+    if (endpoint == SERVER_EP || endpoint == SUCCESSOR_EP) {
+        return endpoint == g_live_server;
+    }
+    return 1;
+}
+
 int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t arg0,
                         int32_t arg1, int32_t arg2, int32_t arg3) {
     wasmos_ipc_message_t m;
     endpoint_t* from = ep_of(src);
+    if (!peer_alive(dest)) {
+        return WASMOS_NOENT;
+    }
     memset(&m, 0, sizeof(m));
     m.type = type;
     m.request_id = request_id;
@@ -621,6 +658,9 @@ int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t fl
     if (!buffer_of(buffer_id) || grantee < 0) {
         return WASMOS_INVAL;
     }
+    if (!peer_alive(grantee)) {
+        return WASMOS_NOENT;
+    }
     for (int i = 0; i < GRANT_MAX; ++i) {
         /* One active borrow per object per borrower. */
         if (g_grants[i].live && g_grants[i].buffer == buffer_id && g_grants[i].grantee == grantee) {
@@ -700,7 +740,7 @@ static uint8_t* host_pointer(int32_t guest) {
 
 int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t offset) {
     (void)phys;
-    if (len < 0 || offset < 0 || (size_t)(offset + len) > sizeof(g_block_buffer)) {
+    if (len < 0 || offset < 0 || (size_t)offset + (size_t)len > sizeof(g_block_buffer)) {
         return WASMOS_INVAL;
     }
     memcpy(host_pointer(dst), g_block_buffer + offset, (size_t)len);
@@ -844,7 +884,7 @@ static void test_bring_up_waits_for_no_answer_on_one_endpoint(void) {
     reg = sent_index(SVC_IPC_REGISTER_DESC_REQ, 0);
     expect(identify >= 0 && read > identify, "the device is identified before it is read");
     expect(reg > read, "and the volume is read before it is advertised");
-    expect(g_sent[identify].destination == SERVER_EP &&
+    expect((int32_t)g_sent[identify].destination == SERVER_EP &&
                (uint32_t)g_sent[identify].arg0 == wasmos_block_fingerprint(k_device_id),
            "IDENTIFY names the disk by its class instance");
     expect(live_driver_buffers() == 1, "only the block request buffer outlives bring-up");
@@ -878,8 +918,9 @@ static void test_a_server_that_ends_during_identify_is_followed(void) {
            "the driver ends up waiting in its loop");
     first = sent_index(BLOCK_IPC_IDENTIFY_REQ, 0);
     second = sent_index(BLOCK_IPC_IDENTIFY_REQ, first + 1);
-    expect(first >= 0 && g_sent[first].destination == SERVER_EP, "IDENTIFY goes to the server");
-    expect(second > first && g_sent[second].destination == SUCCESSOR_EP,
+    expect(first >= 0 && (int32_t)g_sent[first].destination == SERVER_EP,
+           "IDENTIFY goes to the server");
+    expect(second > first && (int32_t)g_sent[second].destination == SUCCESSOR_EP,
            "...and again to its successor");
     expect(second > first && g_sent[second].request_id != g_sent[first].request_id,
            "...under a new request id");
@@ -901,9 +942,9 @@ static void test_a_server_that_ends_during_the_mount_read_is_followed(void) {
            "the driver ends up waiting in its loop");
     first = sent_index(BLOCK_IPC_READ_REQ, 0);
     second = sent_index(BLOCK_IPC_READ_REQ, first + 1);
-    expect(first >= 0 && g_sent[first].destination == SERVER_EP,
+    expect(first >= 0 && (int32_t)g_sent[first].destination == SERVER_EP,
            "the boot sector is asked of the server");
-    expect(second > first && g_sent[second].destination == SUCCESSOR_EP,
+    expect(second > first && (int32_t)g_sent[second].destination == SUCCESSOR_EP,
            "...and again of its successor");
     expect(sent_count_of(BLOCK_IPC_IDENTIFY_REQ) == 1, "the device is not identified again");
     expect_brought_up();
@@ -927,9 +968,81 @@ static void test_a_server_that_registers_later_is_waited_for_not_polled(void) {
            "the driver ends up waiting in its loop");
     expect_brought_up();
     expect(g_yields == 0, "the server's registration is not polled for");
-    expect(sent_count_of(SVC_IPC_LOOKUP_CLASS_REQ) <= 2,
+    expect(g_block_enumerations == 1 && g_volume_enumerations == 1 &&
+               sent_count_of(SVC_IPC_LOOKUP_CLASS_REQ) == 2,
            "the block class is enumerated once, the volume class once");
     expect(g_sync_wait_count == 0, "and no answer is waited for on one endpoint");
+}
+
+/* A driver that registers between the subscription and the enumeration is
+ * named twice, by its ADD and by the enumeration's answer. The second naming
+ * changes nothing. */
+static void test_a_server_named_by_its_add_and_the_enumeration_is_bound_once(void) {
+    fixture();
+    g_announce_before_enumeration = 1;
+    expect(run_driver(script_pull) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(sent_count_of(BLOCK_IPC_IDENTIFY_REQ) == 1, "the device is identified once");
+    expect(sent_count_of(BLOCK_IPC_READ_REQ) == 1, "and its boot sector read once");
+    expect(live_driver_buffers() == 1, "only the request buffer is kept");
+}
+
+static int script_successor_then_pull(int step) {
+    if (step == 0) {
+        g_stale_provider = -1;
+        server_registers(SUCCESSOR_EP);
+        return 1;
+    }
+    return script_pull(step - 1);
+}
+
+/* Regression: #673 -- the enumeration can name an instance that has ended
+ * since, with its successor's registration still to come. Binding to it
+ * failed bring-up for good, though the subscription was there to announce the
+ * successor. */
+static void test_an_enumerated_server_that_has_ended_is_waited_past(void) {
+    int identify;
+    fixture();
+    g_live_server = -1;
+    g_stale_provider = SERVER_EP;
+    expect(run_driver(script_successor_then_pull) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    identify = sent_index(BLOCK_IPC_IDENTIFY_REQ, 0);
+    expect(identify >= 0 && (int32_t)g_sent[identify].destination == SUCCESSOR_EP,
+           "IDENTIFY is asked of the instance that registers");
+    expect(sent_count_of(BLOCK_IPC_IDENTIFY_REQ) == 1, "...and of nothing before it");
+    expect_brought_up();
+    expect(g_yields == 0 && g_sync_wait_count == 0, "with nothing polled or waited for");
+}
+
+static int script_early_pull(int step) {
+    if (step == 0) {
+        /* The service endpoint, the first the driver creates. */
+        g_eps[0].known = 1;
+        g_buffers[FSMGR_BUFFER].live = 1;
+        g_buffers[FSMGR_BUFFER].owner = FSMGR_EP;
+        deliver(DRIVER_EP_BASE, FSMGR_IPC_BACKEND_INFO_REQ, 77, FSMGR_EP, FSMGR_BUFFER, 0, 0, 0);
+        return 1;
+    }
+    return 0;
+}
+
+/* Regression: #673 -- an identity pull that reached the driver before its
+ * volume was advertised was consumed and never answered. It is refused: the
+ * driver has no identified volume to describe, and the sender is not recorded
+ * as the mount's owner. */
+static void test_an_identity_pull_before_the_volume_is_advertised_is_refused(void) {
+    int refusal;
+    fixture();
+    g_hold_identify = 1;
+    expect(run_driver(script_early_pull) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    refusal = sent_index(FS_IPC_ERROR, 0);
+    expect(refusal >= 0 && (int32_t)g_sent[refusal].destination == FSMGR_EP &&
+               g_sent[refusal].request_id == 77,
+           "the pull is answered");
+    expect(refusal >= 0 && g_sent[refusal].arg0 == WASMOS_ERR_FS_NOT_READY, "...as not ready");
+    expect(sent_index(FSMGR_IPC_BACKEND_INFO_RESP, 0) < 0, "no identity is reported");
+    expect(!g_registered && !g_ready_notified, "and nothing is advertised");
 }
 
 /* The driver advertises only a volume it has identified: a refused IDENTIFY
@@ -981,7 +1094,7 @@ static void test_the_volume_is_claimed_before_the_driver_is_ready(void) {
     fixture();
     expect(run_driver(script_pull) == EXIT_IDLE, "the driver ends up waiting in its loop");
     claim = sent_index(VOLUME_IPC_CLAIM_REQ, 0);
-    expect(claim >= 0 && g_sent[claim].destination == VOLMGR_EP,
+    expect(claim >= 0 && (int32_t)g_sent[claim].destination == VOLMGR_EP,
            "the claim goes to the volume's provider");
     expect(claim >= 0 &&
                (uint32_t)g_sent[claim].arg0 == wasmos_block_fingerprint("volume:block:test:0") &&
@@ -1040,6 +1153,9 @@ int main(void) {
     RUN_CASE(test_a_server_that_ends_during_identify_is_followed);
     RUN_CASE(test_a_server_that_ends_during_the_mount_read_is_followed);
     RUN_CASE(test_a_server_that_registers_later_is_waited_for_not_polled);
+    RUN_CASE(test_a_server_named_by_its_add_and_the_enumeration_is_bound_once);
+    RUN_CASE(test_an_enumerated_server_that_has_ended_is_waited_past);
+    RUN_CASE(test_an_identity_pull_before_the_volume_is_advertised_is_refused);
     RUN_CASE(test_a_refused_identify_reads_and_advertises_nothing);
     RUN_CASE(test_an_unknown_descriptor_version_reads_and_advertises_nothing);
     RUN_CASE(test_a_volume_beyond_the_addressable_range_is_refused);

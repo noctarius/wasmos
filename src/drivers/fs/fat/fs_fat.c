@@ -9,8 +9,11 @@
  * The driver waits in exactly one place, the reactor's select_wait, and for no
  * answer anywhere else: bring-up is the first op the reactor drives (IDENTIFY,
  * then the mount), and every request it makes of the process manager is sent
- * and answered on the control endpoint (docs/architecture/09-process-and-ipc.md,
- * "Synchronous request/response IPC").
+ * and its answer taken in that loop -- the `block` class subscription and
+ * enumeration on the block layer's follow endpoint (fat_block_follow), the
+ * `volume` class enumeration and the registration on the control endpoint
+ * (docs/architecture/09-process-and-ipc.md, "Synchronous request/response
+ * IPC").
  *
  * The intricate FAT logic lives in fat_geom/fat_name/fat_alloc/fat_dir/fat_file;
  * this file is only the transport + scheduling glue. */
@@ -975,14 +978,24 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             }
             type = m.type;
             if (type == FSMGR_IPC_BACKEND_INFO_REQ) {
-                /* Answered only once the volume is advertised: nobody was
-                 * told of this endpoint before then, and a pull names the
-                 * mount's owner (fat_report_backend_info). */
-                if (g_advertised) {
-                    fat_report_backend_info(m.source, m.request_id, m.arg0);
-                    g_pulled = 1;
-                    fat_report_ready();
+                /* A pull names the mount's owner (fat_report_backend_info),
+                 * and nobody was told of this endpoint before the volume was
+                 * advertised. One that arrives earlier is refused: there is
+                 * no identified volume to describe, and its sender is not
+                 * taken for the owner. */
+                if (!g_advertised) {
+                    (void)fat_send_reply(m.source,
+                                         FS_IPC_ERROR,
+                                         (uint32_t)m.request_id,
+                                         WASMOS_ERR_FS_NOT_READY,
+                                         0,
+                                         0,
+                                         0);
+                    continue;
                 }
+                fat_report_backend_info(m.source, m.request_id, m.arg0);
+                g_pulled = 1;
+                fat_report_ready();
                 continue;
             }
             if (type == WASMOS_IPC_SHUTDOWN_REQ) {

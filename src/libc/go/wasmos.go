@@ -112,11 +112,18 @@ func ipcCreateEndpoint() int32
 //go:wasmimport wasmos ipc_send
 func ipcSend(destinationEndpoint int32, sourceEndpoint int32, msgType int32, requestID int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) int32
 
+// The host writes the messages and keeps no reference to out, so it does not
+// escape: a caller's receive buffer stays on its stack, off a heap that never
+// frees (heap.go). TinyGo refuses a struct pointer in a wasmimport signature;
+// unsafe.Pointer is the linear-memory offset.
+//
 //go:wasmimport wasmos ipc_recv_messages
-func ipcRecvMessages(endpoint int32, out uint32, len int32) int32
+//go:noescape
+func ipcRecvMessages(endpoint int32, out unsafe.Pointer, len int32) int32
 
 //go:wasmimport wasmos ipc_try_recv_messages
-func ipcTryRecvMessages(endpoint int32, out uint32, len int32) int32
+//go:noescape
+func ipcTryRecvMessages(endpoint int32, out unsafe.Pointer, len int32) int32
 
 //go:wasmimport wasmos ipc_peer_await
 func ipcPeerAwait(waiter int32, awaited int32) int32
@@ -411,9 +418,9 @@ func (ipcAPI) Call(server int32, msgType int32, arg0 int32, arg1 int32, arg2 int
 // Recv blocks until a message arrives on endpoint (for servers).
 // It parks the process indefinitely: no timeout, no interruption. Every message
 // queued on endpoint is returned, replies and requests alike, so a server that
-// also issues requests must demultiplex on RequestID itself. ErrHostCallFailed
-// on an invalid endpoint or a receive error. The message arrives whole, in one
-// host call (ipc_recv_messages).
+// also issues requests must demultiplex on RequestID itself. The message
+// arrives whole, in one host call; a refused receive returns the code
+// ipc_recv_messages reports, as RecvBatch does.
 func (ipcAPI) Recv(endpoint int32) (IPCReply, Error) {
 	var msg [1]IPCReply
 	if _, err := ipc.RecvBatch(endpoint, msg[:]); err != ErrOK {
@@ -423,8 +430,8 @@ func (ipcAPI) Recv(endpoint int32) (IPCReply, Error) {
 }
 
 // TryRecv takes the next message queued on endpoint without blocking. ok is
-// false when the queue is empty; ErrHostCallFailed on an invalid endpoint or a
-// receive error.
+// false when the queue is empty; a refused receive returns its code, as
+// TryRecvBatch does.
 func (ipcAPI) TryRecv(endpoint int32) (msg IPCReply, ok bool, err Error) {
 	var one [1]IPCReply
 	n, err := ipc.TryRecvBatch(endpoint, one[:])
@@ -437,30 +444,36 @@ func (ipcAPI) TryRecv(endpoint int32) (msg IPCReply, ok bool, err Error) {
 // RecvBatch blocks until a message is queued on endpoint, then takes up to
 // len(out) queued messages into out in queue order, without waiting for more
 // than the first, in one host call. It returns how many it wrote, at least 1.
-// ErrInvalidArgument for an empty out; ErrHostCallFailed on an invalid
-// endpoint or a receive error.
+// ErrInvalidArgument for an empty out, refused before the host call. A refused
+// receive returns the packed code ipc_recv_messages reports, unchanged
+// (abi/hostcalls.yaml): WASMOS_NOENT for an endpoint that does not exist,
+// WASMOS_DENIED for one the caller does not own, and so on. ErrBadResponse if
+// the host reports zero messages, which its contract rules out.
 func (ipcAPI) RecvBatch(endpoint int32, out []IPCReply) (int, Error) {
 	size := ipcBatchBytes(out)
 	if size == 0 {
 		return 0, ErrInvalidArgument
 	}
-	n := ipcRecvMessages(endpoint, uint32(uintptr(unsafe.Pointer(&out[0]))), size)
-	if n <= 0 {
-		return 0, ErrHostCallFailed
+	n := ipcRecvMessages(endpoint, unsafe.Pointer(&out[0]), size)
+	if n < 0 {
+		return 0, Error(n)
+	}
+	if n == 0 {
+		return 0, ErrBadResponse
 	}
 	return int(n), ErrOK
 }
 
 // TryRecvBatch is RecvBatch without blocking: it returns 0 when nothing is
-// queued on endpoint.
+// queued on endpoint, and the same error codes otherwise.
 func (ipcAPI) TryRecvBatch(endpoint int32, out []IPCReply) (int, Error) {
 	size := ipcBatchBytes(out)
 	if size == 0 {
 		return 0, ErrInvalidArgument
 	}
-	n := ipcTryRecvMessages(endpoint, uint32(uintptr(unsafe.Pointer(&out[0]))), size)
+	n := ipcTryRecvMessages(endpoint, unsafe.Pointer(&out[0]), size)
 	if n < 0 {
-		return 0, ErrHostCallFailed
+		return 0, Error(n)
 	}
 	return int(n), ErrOK
 }

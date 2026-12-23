@@ -692,10 +692,41 @@ func testTryRecvAndEmptyBatch() int32 {
 	if ipcReceives() != 0 {
 		return 1174
 	}
-	// An empty queue fails a blocking receive in the fake (WASMOS_NOENT).
-	if _, err := ipc.Recv(ep); err != ErrHostCallFailed {
+	// An empty queue fails a blocking receive in the fake with WASMOS_NOENT,
+	// which reaches the caller as that code.
+	if _, err := ipc.Recv(ep); err != Error(wasmosNoEnt) {
 		return 1175
 	}
+	return 0
+}
+
+// The heap never frees (heap.go), so a receive that allocates leaks for the
+// life of the process. Receiving -- directly, in a batch, and inside a Call
+// -- allocates nothing.
+//
+// Regression: PR #757 review -- converting the buffer's address to an integer
+// for the host call made it escape, so every Recv and TryRecv took 32 bytes of
+// heap that were never returned.
+func testReceiveDoesNotAllocate() int32 {
+	const ep = 42
+	before := heapMallocs
+	for i := int32(0); i < 4; i++ {
+		ipcEnqueue(ep, 600+i*10)
+		if msg, err := ipc.Recv(ep); err != ErrOK || !checkWords(msg, 600+i*10) {
+			return 1180
+		}
+		ipcEnqueue(ep, 700)
+		if _, ok, err := ipc.TryRecv(ep); !ok || err != ErrOK {
+			return 1181
+		}
+		if _, err := ipc.Call(5, 0x10, i, 0, 0, 0); err != ErrOK {
+			return 1182
+		}
+	}
+	if heapMallocs != before {
+		return 1183
+	}
+	_ = ipcCallStats()
 	return 0
 }
 
@@ -738,6 +769,9 @@ func runTests() int32 {
 		return rc
 	}
 	if rc := testTryRecvAndEmptyBatch(); rc != 0 {
+		return rc
+	}
+	if rc := testReceiveDoesNotAllocate(); rc != 0 {
 		return rc
 	}
 	return testCallbackRegistryReclaim()

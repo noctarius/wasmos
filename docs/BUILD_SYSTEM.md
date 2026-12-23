@@ -94,6 +94,7 @@ directory keeps the toolchain it was configured with.
 | a QEMU offering `virtio-gpu-gl-pci` (virgl) | `run-qemu-3d` only | `--qemu-gl=`, `--qemu-gl-aarch64=` |
 | `git`, a C++ compiler + `make`; SDL2 for the display | `run-bochs*` (fetches and builds Bochs `WASMOS_BOCHS_COMMIT` into `.cache/bochs` on first use) | `--set WASMOS_BOCHS_COMMIT=`, `WASMOS_BOCHS_REPO=`; `sdl2-config` on `PATH` |
 | `clang-format`, `clang-tidy`, `llvm-config`, `black`, `ruff`, `gofmt`, `go`, `rustfmt` | quality gates | `CLANG_FORMAT` pins the formatter |
+| `ccache` | optional: launcher of the C/C++ compile edges ([Compiler Cache](#compiler-cache)) | `--ccache=`, `--no-ccache` |
 
 AppleClang is rejected. On macOS: `brew install llvm lld qemu ninja` and
 `python3 -m pip install kconfiglib fonttools`. OVMF candidates are searched in the common
@@ -114,6 +115,65 @@ The release is pinned in Kconfig (`WASMOS_QEMU_GL_REPOSITORY`,
 `WASMOS_QEMU_GL_RELEASE`, `WASMOS_QEMU_GL_SHA256`, menu "Emulation (QEMU)"); the
 fetched archive is kept only when its SHA-256 matches, each release unpacks into
 its own directory, and the build never replaces the QEMU the test targets use.
+
+### Compiler Cache
+
+When `ccache` is on `PATH`, `configure` records it and the build runs every
+C/C++ compile through it; `configure` prints the ccache and the cache directory
+it uses. Without one, the build is the same as before: `build.ninja` carries no
+launcher at all. `--no-ccache` turns it off for a build directory and
+`--ccache=<path>` names a specific one (recorded as an absolute path); like the
+tool paths, the choice stays with the directory
+(`buildgen-overrides.json`). `--ccache=auto` forgets it: the directory goes
+back to the ccache on `PATH`, or to none when there is none. A build directory
+configured before ccache was installed picks it up at its next `./configure`.
+The ring-3 shadow trees (`run-qemu-ring3-test` and its siblings) are configured
+with their parent's choice, `--no-ccache` included.
+
+| Compiles | Through ccache |
+|----------|----------------|
+| `cc` rule edges: kernel, loader, native modules, probes, SDK archives (`wasm32`), host tools (`warp_aot`), the host objects of unit tests built with `compile()` | yes: `$launcher` in the rule (`toolchains.compiler_launcher`) |
+| guest C/C++ objects (`wasmos_rules.guest`) | yes: the edge sets `WASMOS_CC_LAUNCHER`, which `wasmos-clang -c` runs its compiler through |
+| unit tests compiled and linked by one multi-source command (`tests/unit/BUILD.py`), every link, Zig/Rust/Go/AssemblyScript, WARP AOT | no: ccache caches single-source `-c` compiles only |
+
+The cache is `<checkout>/.cache/ccache` (gitignored), where `<checkout>` is the
+main working tree: every build directory and every linked git worktree of one
+checkout share it. Its size limit is ccache's own (5 GiB by default);
+`CCACHE_DIR=.cache/ccache ccache -M 2G` changes it and
+`CCACHE_DIR=.cache/ccache ccache -s` prints the statistics. `CCACHE_DISABLE=1
+ninja ...` bypasses the cache for one build.
+
+The settings are part of each compile command (`toolchains.ccache_environment`),
+so they do not depend on the shell or on the user's ccache configuration:
+
+| Setting | Why |
+|---------|-----|
+| `CCACHE_DIR=<checkout>/.cache/ccache` | one cache per checkout |
+| `CCACHE_BASEDIR=<source tree>` | paths under the source tree, which the build passes absolute (`-I`, `-include`, `--sysroot`, the source itself), reach the compiler relative to the build directory, so build directories at the same depth below their source tree (`out/<name>`) share results, across worktrees too. Tool directories outside the tree (`-B`, the clang resource directory) stay absolute and are the same for every tree on one machine |
+| `CCACHE_NOHASHDIR=1` | the build directory is not part of the key of an object compiled with `-g` (kernel, loader); those profiles add `-ffile-compilation-dir=.` under ccache, so the object does not record it either |
+| `CCACHE_DEPEND=1` | an object's inputs are the files in the compiler's depfile (`-MD`, on every compile edge). A file read by `#embed` is listed there and nowhere in preprocessor output: without depend mode ccache serves the object built from the embed's previous content (`tests/test_buildgen_ccache.py`) |
+
+Depfiles come out of the cache with the same relative paths, so they are valid
+in the build directory that receives them, and ninja's header dependencies stay
+exact.
+
+A build through ccache records no absolute source-tree or build-directory
+path, which is what lets an object move between build directories and
+worktrees. It differs from a build without ccache in two ways: `__FILE__`
+expands to a path relative to the build directory
+(`../../libs/lwip/src/core/tcp.c`), and DWARF carries the same relative file
+names with `DW_AT_comp_dir` `.` (`-ffile-compilation-dir=.` in the `-g`
+profiles, `toolchains.profiles`). Debug information therefore resolves from the
+build directory that holds the object: run `gdb`, `llvm-addr2line` and
+`scripts/decode_kernel_panic.py` there, or give the debugger the directory
+(`directory out/<name>` in gdb). Code generation is not affected.
+
+`compile_commands.json` never contains the launcher: `lint`, clangd and CLion
+replay the real compiler.
+
+A compile whose flags name the build directory in an option ccache does not
+treat as a path (`--embed-dir=`, used by the workbench) hits only within its own
+build directory.
 
 ---
 
@@ -274,7 +334,8 @@ part only when the other is on.
   `None` and builds nothing.
 - `pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None,
   ext="wap")` — pack and sign an image, as `.wap` or `.wlp`; under WARP, a wasm module whose manifest
-  says `aot = true` is compiled by `warp_aot` and bundled with its `.warpbin`.
+  says `aot = true` is compiled by `warp_aot` (through the AOT cache, Section 8)
+  and bundled with its `.warpbin`.
 - `native(b, name, objs, entry, manifest=None, image_base=None, elf=None)` and
   `zig_object(b, out, root, includes, modules, implicit=(), root_deps=None)` — native ring-3
   modules: static ELF, packed without AOT. A Zig module's C declarations come
@@ -321,6 +382,29 @@ mbedTLS).
 
 **Host tools**: `make_wasmos_app` (the packer), `mkfs_wfs` (WFS formatter,
 built from the driver's own layout sources), `warp_aot` (WARP trees only).
+
+**AOT cache** (`scripts/warp_aot_cached.py`): every AOT edge runs `warp_aot`
+through a content-addressed cache in `<repo>/.cache/warp_aot` (gitignored,
+outside every build directory), so a deleted or new build directory copies the
+`.warpbin` and `.warpbin.abi` of each unchanged module instead of compiling it.
+The key is the SHA-256 of the module's bytes, the `warp_aot` flags
+(`--link-set-member`) and the `warp_aot` binary, which carries the target
+architecture, the code generator and the host-call table; a change to any of
+them is a miss, and nothing ever needs clearing by hand. The edge keeps its
+inputs (the image, the tool, the wrapper), so incremental builds are unchanged.
+Entries are written by temporary file and rename, so parallel jobs, build
+directories and worktrees may share one directory. Rust and TinyGo modules
+differ between build directories (above), so theirs hit only from a build
+directory at the same path.
+
+| Variable | Effect |
+|----------|--------|
+| `WASMOS_AOT_CACHE_DIR` | the cache directory; set empty, the cache is off and `warp_aot` always runs |
+| `WASMOS_AOT_CACHE_MAX_AGE_DAYS` | entries unused for this many days are deleted, at most once a day (default 30; `0` keeps everything) |
+| `WASMOS_AOT_CACHE_VERBOSE` | `1` prints `hit` or `miss` per AOT edge |
+
+The variables are read when the edge runs, from the environment `ninja` is
+started in. `rm -rf .cache/warp_aot` is always safe.
 
 **System image** (`scripts/system/BUILD.py`): `initfs.img` and
 `initfs_config.bin` from `scripts/initfs.<arch>.toml` and the bootstrap rules

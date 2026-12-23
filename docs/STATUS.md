@@ -1389,7 +1389,10 @@ linked feature documents for rationale and rollout plans.
   WARP AOT payloads, initfs, the ESP, the WFS/GPT fixtures, the host tools and
   the SDK, with per-object compiles and compiler depfiles; writes
   `compile_commands.json`; and defines every run, test and quality target
-  (`docs/BUILD_SYSTEM.md`). The build directory defaults to `out/default`;
+  (`docs/BUILD_SYSTEM.md`). A `ccache` on `PATH` launches the C/C++ compile
+  edges (`--no-ccache` turns it off), with one cache per checkout in
+  `.cache/ccache` shared by its build directories and worktrees; CI restores
+  that directory per job. The build directory defaults to `out/default`;
   configure links `<srcdir>/compile_commands.json` to the first configured
   directory (`--ide-link` re-points, `--no-ide-link` skips; the ring-3 shadow
   trees skip), and `.run/` carries shared CLion run configurations against
@@ -1846,8 +1849,9 @@ linked feature documents for rationale and rollout plans.
   Their ids were deleted rather than reserved, and the whole host-call id space
   renumbered densely. That shifts every later ring-3 syscall number and AOT
   rebind position, which is safe here only because there are no out-of-tree
-  guests: everything is rebuilt from source and `.cache/warp_aot` is cleared in
-  the same change. The IDL header now states that rule instead of the previous
+  guests: everything is rebuilt from source, and the AOT cache follows on its
+  own, since the `warp_aot` binary that embeds the table is part of every
+  `.cache/warp_aot` key. The IDL header now states that rule instead of the previous
   append-only one.
 - The native driver API (`wasmos_native_driver.h`, ABI 13) had the same defect on
   its own surface and was converted with it: `io_in8`/`io_in16` report the value
@@ -2791,8 +2795,8 @@ linked feature documents for rationale and rollout plans.
   no `messages.1` (the async FS client has no rename).
 - WARP notes for the vt: its ring and blit overlays need `INITIAL_MEMORY` /
   `heap_pages` tuned so each window lands in declared linear memory below the
-  2 MiB low-guard, and `--initial/max-memory` changes are content-cached under
-  `.cache/warp_aot`.
+  2 MiB low-guard. A `--initial/max-memory` change changes the module's bytes
+  and so its `.cache/warp_aot` key (`scripts/warp_aot_cached.py`).
 
 ## Drivers and Hardware
 

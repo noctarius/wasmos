@@ -207,6 +207,8 @@ export const WASMOS_ERR_NET_QUEUE_FULL: i32 = -0x00050006; // send/receive queue
 export const WASMOS_ERR_NET_NO_MEM: i32 = -0x00050007; // no buffer or pcb could be allocated
 export const WASMOS_ERR_NET_ADDR_IN_USE: i32 = -0x00050008; // the requested address or port is already bound
 export const WASMOS_ERR_NET_TIMEOUT: i32 = -0x00050009; // the operation did not complete within its window
+export const WASMOS_ERR_NET_NO_REPLY: i32 = -0x0005000A; // a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget
+export const WASMOS_ERR_NET_UNEXPECTED_REPLY: i32 = -0x0005000B; // net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines
 export const WASMOS_ERR_GFX_UNSUPPORTED_REQUEST: i32 = -0x00060001; // unknown or unsupported request type for this framebuffer backend
 export const WASMOS_ERR_GFX_NO_RUNTIME_MODES: i32 = -0x00060002; // backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer)
 export const WASMOS_ERR_GFX_BAD_MODE_INDEX: i32 = -0x00060003; // mode index is out of range for this backend
@@ -784,6 +786,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_NET_NO_MEM: return "no buffer or pcb could be allocated";
     case WASMOS_ERR_NET_ADDR_IN_USE: return "the requested address or port is already bound";
     case WASMOS_ERR_NET_TIMEOUT: return "the operation did not complete within its window";
+    case WASMOS_ERR_NET_NO_REPLY: return "a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget";
+    case WASMOS_ERR_NET_UNEXPECTED_REPLY: return "net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines";
     case WASMOS_ERR_GFX_UNSUPPORTED_REQUEST: return "unknown or unsupported request type for this framebuffer backend";
     case WASMOS_ERR_GFX_NO_RUNTIME_MODES: return "backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer)";
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "mode index is out of range for this backend";

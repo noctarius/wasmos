@@ -218,6 +218,8 @@ const (
 	WASMOS_ERR_NET_NO_MEM int32 = -0x00050007 // no buffer or pcb could be allocated
 	WASMOS_ERR_NET_ADDR_IN_USE int32 = -0x00050008 // the requested address or port is already bound
 	WASMOS_ERR_NET_TIMEOUT int32 = -0x00050009 // the operation did not complete within its window
+	WASMOS_ERR_NET_NO_REPLY int32 = -0x0005000A // a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget
+	WASMOS_ERR_NET_UNEXPECTED_REPLY int32 = -0x0005000B // net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines
 	WASMOS_ERR_GFX_UNSUPPORTED_REQUEST int32 = -0x00060001 // unknown or unsupported request type for this framebuffer backend
 	WASMOS_ERR_GFX_NO_RUNTIME_MODES int32 = -0x00060002 // backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer)
 	WASMOS_ERR_GFX_BAD_MODE_INDEX int32 = -0x00060003 // mode index is out of range for this backend
@@ -1002,6 +1004,10 @@ func WasmosStrerror(c int32) string {
 		return "the requested address or port is already bound"
 	case WASMOS_ERR_NET_TIMEOUT:
 		return "the operation did not complete within its window"
+	case WASMOS_ERR_NET_NO_REPLY:
+		return "a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget"
+	case WASMOS_ERR_NET_UNEXPECTED_REPLY:
+		return "net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines"
 	case WASMOS_ERR_GFX_UNSUPPORTED_REQUEST:
 		return "unknown or unsupported request type for this framebuffer backend"
 	case WASMOS_ERR_GFX_NO_RUNTIME_MODES:

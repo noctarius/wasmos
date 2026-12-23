@@ -137,11 +137,14 @@ application, and library (`.wlp`) is packed into this format by `make_wasmos_app
 
 #### Format Version
 
-The parser in `wasmos_app.c` accepts exactly one version, `WASMOS_APP_VERSION`
-(currently **14**), with exactly one `header_size`. Every package is repacked from
-source on each build, so an older container is rejected, never reinterpreted:
-v10 reuses v9's header size and changes what one count means, which only the
-version tells apart. Out-of-tree packages have to be repacked after a bump.
+The packer writes `WASMOS_APP_VERSION` (currently **15**). The parser in
+`wasmos_app.c` accepts the versions from `WASMOS_APP_VERSION_MIN` (**14**) to
+`WASMOS_APP_VERSION`, each bound to exactly one `header_size`. Versions 14 and
+15 share one header; a version 14 compiled record has no kind and is read as an
+AOT binary. A container older than the minimum is rejected, never
+reinterpreted: v10 reuses v9's header size and changes what one count means,
+which only the version tells apart. Out-of-tree packages have to be repacked
+after a bump that raises the minimum.
 
 | Version      | Change                                                                  |
 |--------------|-------------------------------------------------------------------------|
@@ -150,7 +153,8 @@ version tells apart. Out-of-tree packages have to be repacked after a bump.
 | 11           | `signature_size`: an optional Ed25519 signature ends the package        |
 | 12           | AOT table: `compiled_count` binaries, each tagged with its ELF machine  |
 | 13           | Each AOT record names the host-call table it was compiled against       |
-| 14 (current) | Asset table (app manifest, icons) after the mem hints; `WANTS_GUI` flag |
+| 14           | Asset table (app manifest, icons) after the mem hints; `WANTS_GUI` flag |
+| 15 (current) | Compiled records carry a kind: AOT binary or native payload             |
 
 #### Header Layout
 
@@ -166,7 +170,7 @@ typedef struct __attribute__((packed)) {
     uint32_t dep_count;         /* up to WASMOS_APP_MAX_DEPS (16) */
     uint32_t cap_count;         /* up to WASMOS_APP_MAX_CAP_REQUESTS (8) */
     uint32_t mem_hint_count;    /* the packer writes 2: stack + heap */
-    uint32_t compiled_count;    /* WARP AOT binaries, up to WASMOS_APP_MAX_COMPILED (4) */
+    uint32_t compiled_count;    /* compiled records, up to WASMOS_APP_MAX_COMPILED (4) */
     char     subsystem_tag[8];  /* ASCII, NUL-padded runtime tag */
     uint32_t region_count;      /* up to WASMOS_APP_MAX_REGIONS (4) */
     uint32_t signature_size;    /* 0 (unsigned), else the signature record's length */
@@ -196,8 +200,8 @@ The parser walks the blob in this fixed order, same as the packer writes it:
 [mem_hint_count × wasmos_mem_hint_t]
 [asset_count × (wasmos_app_asset_record_t + name bytes + data bytes)]
 [raw WASM or ELF bytes]
-[compiled_count × {u16 e_machine, u16 reserved, u32 size, u32 hostcall_abi}]
-[the compiled_count WARP AOT binaries, in table order]
+[compiled_count × {u16 e_machine, u16 kind, u32 size, u32 hostcall_abi}]
+[the compiled_count binaries (AOT binaries, native payloads), in table order]
 [Ed25519 signature if signature_size > 0]
 ```
 
@@ -245,6 +249,30 @@ is not the kernel's runs from its bytecode instead (`WASMOS_APP_AOT_STALE_ABI`;
 the WARP driver logs `AOT binary compiled against another host-call table,
 compiling <name> at load`), so adding, removing or re-signaturing a host call
 costs an out-of-tree package its AOT start-up speed, never correctness.
+
+#### Native Payloads
+
+A library package (`.wlp`) may carry a native payload per architecture: a
+compiled record of kind `WASMOS_APP_COMPILED_KIND_NATIVE` whose bytes are an
+ELF64 `ET_DYN` image of the record's `e_machine`, and whose `hostcall_abi` is
+`WASMOS_NLIB_ABI_VERSION` (`wasmos_native_lib.h`) rather than a host-call table
+tag. The package's wasm module is the payload's facade
+([Dynamic Libraries](41-dynamic-libraries.md), "Native-Backed Libraries").
+`wasmos_app_parse` refuses a native record outside a library package or in a
+package without a wasm module; it refuses, for every record, a zero machine,
+size or ABI and a second record of the same kind and machine. The packer takes
+a payload as `--native <arch>=<elf>` and validates it with the kernel's own
+image parser (`native_lib_parse`, `src/kernel/native_lib.c`) before packing it.
+
+A payload is native code, so it passes the gate an AOT binary passes:
+`wasmos_app_native_select` returns it only from a package signed by a trusted
+key, and only the record tagged `ARCH_ELF_MACHINE` built against this kernel's
+`WASMOS_NLIB_ABI_VERSION`; otherwise it answers why (`ABSENT`, `UNTRUSTED`,
+`OTHER_ARCH`, `STALE_ABI`). Unlike an AOT binary, a payload has no bytecode to
+fall back to: a library whose facade imports from `wasmos:native` and has no
+selectable payload is refused at admission (`dylink.NATIVE_ABSENT`), and a
+payload that selects but does not validate as an image is refused with
+`dylink.NATIVE_IMAGE`.
 
 #### Host-Call Imports
 

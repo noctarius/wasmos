@@ -191,6 +191,7 @@ def pack(
     if aot and warp_aot:
         tools = warp_aot["tools"]
         member = _manifest_needs_libraries(manifest)
+        cached = b.root / "scripts/warp_aot_cached.py"
         if aot == "all":
             arches = sorted(tools)
         elif aot == "foreign":
@@ -199,16 +200,22 @@ def pack(
             arches = [warp_aot["tree"]]
         for arch in arches:
             warpbin = f"{name}.{arch}.warpbin"
+            # warp_aot runs through the content-addressed cache
+            # (scripts/warp_aot_cached.py, docs/BUILD_SYSTEM.md Section 8): the
+            # edge's inputs are unchanged, and a clean build directory copies
+            # the outputs of an unchanged module instead of compiling it.
             b.command(
                 [warpbin, f"{warpbin}.abi"],
                 [
+                    b.tools["python"],
+                    cached,
                     _run(tools[arch]),
                     *(["--link-set-member"] if member else []),
                     image,
                     warpbin,
                 ],
                 inputs=[image],
-                implicit=[tools[arch]],
+                implicit=[tools[arch], cached],
                 description=f"AOT {warpbin}",
             )
             argv += ["--compiled", f"{arch}={warpbin}"]
@@ -306,12 +313,20 @@ def guest(
         cflags = [f"-DWASMOS_TRACE={b.cfg.flag('WASMOS_TRACE')}", *flags]
         if shared or pie:
             cflags.append("-fPIC")
+        # The driver runs its compiler through $WASMOS_CC_LAUNCHER, set
+        # beside the launcher's own environment (`env NAME=VALUE ...`).
+        compile_head = head
+        if b.launcher:
+            *settings, ccache = b.launcher
+            compile_head = [*settings, f"WASMOS_CC_LAUNCHER={ccache}", *head]
         objs = []
         for src in sources:
             obj = b.obj_path(src, subdir=f"obj/guest/{name}")
             b.command(
                 [obj],
-                head + cflags + ["-MD", "-MF", f"{obj}.d", "-c", src, "-o", obj],
+                compile_head
+                + cflags
+                + ["-MD", "-MF", f"{obj}.d", "-c", src, "-o", obj],
                 inputs=[src],
                 implicit=[*sdk["deps"], *embeds],
                 depfile=f"{obj}.d",

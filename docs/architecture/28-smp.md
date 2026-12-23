@@ -390,10 +390,7 @@ the CPU's idle thread.
 
 A CPU whose own queue is empty steals: `cpu_sched_try_steal()` try-locks the other
 CPUs' queues and takes the highest-priority thread that is not an idle thread, is
-not inside a sticky hold, and may run on the stealing CPU under its affinity. A
-thread whose last run ended in a yield is `sched_sticky`, and stays on its home
-CPU for `SCHED_STICKY_HOLD_TICKS` after it was queued; after that it is stolen
-like any other, so a thread queued behind one that holds its CPU still runs.
+not marked `sched_sticky`, and may run on the stealing CPU under its affinity.
 [29-threadable-scheduler.md](29-threadable-scheduler.md) describes placement and
 wakeup.
 

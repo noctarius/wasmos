@@ -98,15 +98,6 @@ void sched_wake_thread(thread_t* t) {
     }
 }
 void process_frame_violation_kill_point(void) {}
-/* No reschedule is ever pending: the calls here return without the exit
- * preemption point yielding (test_syscall_ipc covers that point). */
-int process_should_resched(void) {
-    return 0;
-}
-void process_clear_resched(void) {}
-int preempt_is_enabled(void) {
-    return 1;
-}
 void process_yield(process_run_result_t result) {
     (void)result;
 }

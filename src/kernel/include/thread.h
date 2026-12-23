@@ -144,11 +144,9 @@ typedef struct thread {
     uint64_t ctx_canary_post;
     /* Scheduler priority and CPU placement. */
     uint8_t sched_prio;          /* SCHED_PRIO_* */
-    uint8_t sched_sticky;        /* 1 if its last run ended in a yield;
-                                  * work stealing leaves it on its home CPU for
-                                  * SCHED_STICKY_HOLD_TICKS after it was queued,
-                                  * so idle CPUs do not thrash re-running a
-                                  * poller. Cleared on dispatch. */
+    uint8_t sched_sticky;        /* 1 if last run was a voluntary yield (poller);
+                                  * work-stealing skips it so idle CPUs do not
+                                  * thrash re-running it. Cleared on dispatch. */
     uint32_t cpu_affinity;       /* allowed CPU bitmask; ~0u = any */
     uint32_t last_cpu;           /* CPU where thread last ran */
     uint64_t sched_timeout_tick; /* deadline tick for a timed wait; 0 = none */
@@ -238,10 +236,6 @@ typedef struct thread {
      * over an empty list -- a bit cpu_sched_highest_prio then selects forever.
      * Valid only while on_rq is 1. */
     uint8_t rq_prio;
-    /* timer_ticks() when this thread was linked into rq, recorded at enqueue
-     * under the queue lock; work stealing measures a sticky thread's hold from
-     * it. Valid only while on_rq is 1. */
-    uint64_t rq_enqueue_tick;
     /* Intrusive linkage for scheduler lists. */
     list_head_t sched_node; /* linkage in cpu_sched_t.ready_list */
     list_head_t event_node; /* linkage in sched_event_t.wait_list */

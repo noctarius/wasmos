@@ -6,7 +6,6 @@
 #include "string.h"
 #include "arch/arch_cpu.h"
 #include "cpu_local.h"
-#include "timer.h"
 
 /*
  * sched_thread.c — per-CPU O(1) priority scheduler.
@@ -533,8 +532,6 @@ void cpu_sched_enqueue_from(cpu_sched_t* cs, thread_t* t, uintptr_t caller) {
         return;
     }
     t->rq_prio = prio;
-    /* Read by a stealer under this queue's lock (cpu_sched_steal_pick). */
-    t->rq_enqueue_tick = timer_ticks();
     __atomic_store_n(&t->rq, cs, __ATOMIC_RELEASE); /* see cpu_sched_unlink_locked */
     list_head_add_tail(&cs->ready_list[prio], &t->sched_node);
     cs->thread_count[prio]++;
@@ -1185,7 +1182,6 @@ void sched_spawn_thread(struct thread* t) {
  * home CPU rather than be re-run by every idle CPU).  Caller holds cs->lock.
  * Unlike cpu_sched_pick_next this does not touch the anti-starvation globals. */
 static thread_t* cpu_sched_steal_pick(cpu_sched_t* cs, uint32_t to_cpu) {
-    const uint64_t now = timer_ticks();
     for (int prio = 0; prio < SCHED_PRIO_MAX; prio++) {
         if (!(cs->ready_bitmap & (1u << prio))) {
             continue;
@@ -1199,13 +1195,7 @@ static thread_t* cpu_sched_steal_pick(cpu_sched_t* cs, uint32_t to_cpu) {
                 cpu_sched_unlink_locked(cs, t, SCHED_UNLINK_STALE_SWEEP);
                 continue;
             }
-            if (t == cs->idle) {
-                continue;
-            }
-            /* A sticky thread stays on its home CPU for SCHED_STICKY_HOLD_TICKS
-             * after it was queued, then is taken like any other: by then that
-             * CPU is held by another thread, and an idle CPU here can run it. */
-            if (t->sched_sticky && now - t->rq_enqueue_tick < SCHED_STICKY_HOLD_TICKS) {
+            if (t == cs->idle || t->sched_sticky) {
                 continue;
             }
             /* Stealing moves the thread to another CPU, so it must be one the

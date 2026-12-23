@@ -275,7 +275,7 @@ typedef struct thread {
     uint64_t ctx_canary_pre;          /* == PROCESS_CTX_CANARY_VALUE */
     uint64_t ctx_canary_post;         /* == PROCESS_CTX_CANARY_VALUE */
     uint8_t  sched_prio;              /* 0 (highest) – 6 (idle) */
-    uint8_t  sched_sticky;            /* last run ended in a yield */
+    uint8_t  sched_sticky;            /* last run was a voluntary yield */
     uint32_t cpu_affinity;            /* allowed CPU bitmask; ~0u = any */
     uint32_t last_cpu;
     uint64_t sched_timeout_tick;      /* deadline of a timed wait; 0 = none */

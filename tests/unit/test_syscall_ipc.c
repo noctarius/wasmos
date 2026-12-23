@@ -158,21 +158,6 @@ void process_yield(process_run_result_t result) {
     }
 }
 
-/* The calling CPU's reschedule request and preemption depth, as the kernel
- * keeps them per CPU (process_should_resched, preempt_is_enabled). A case sets
- * them; nothing else in the fixture moves them. */
-static int g_need_resched;
-static uint32_t g_preempt_depth;
-int process_should_resched(void) {
-    return g_need_resched;
-}
-void process_clear_resched(void) {
-    g_need_resched = 0;
-}
-int preempt_is_enabled(void) {
-    return g_preempt_depth == 0u;
-}
-
 /* Pids [g_live_lo, g_live_hi) also resolve, all to g_procs[1]: the concurrency
  * cases run several processes at once, and the slot table needs each of them
  * to be alive only for as long as a case says so. Read atomically because those
@@ -329,8 +314,6 @@ static void reset(void) {
     g_now = 10;
     g_yield_calls = 0;
     g_yield_hook = 0;
-    g_need_resched = 0;
-    g_preempt_depth = 0;
     g_seen_src = 0;
     g_seen_reqid = 0;
     g_seen_type = 0;
@@ -763,40 +746,6 @@ static void test_exit_reason_stages_an_accepted_reason_and_returns_a_refused_one
           "a reason with bits above 32 is refused before it is judged");
 }
 
-/* Regression: #764 -- a ring-3 thread whose quantum ran out while it was inside
- * a host call kept the CPU until a timer tick happened to land in its user
- * code: process_preempt_from_irq declines a ring-0 frame, and nothing acted on
- * the pending reschedule on the way back to ring 3. The vt, transmitting a
- * console flood through serial_owner_write with preemption disabled, spent
- * nearly all its time in host calls and held its CPU for the whole flood while
- * the process manager waited on that CPU's run queue. The contract pinned: a
- * system call returning to user mode with a reschedule pending, at preemption
- * depth 0, yields once and consumes the request; with none pending, or with
- * preemption disabled, it returns without yielding. */
-static void test_a_pending_reschedule_is_taken_on_the_way_back_to_ring_3(void) {
-    reset();
-    syscall_frame_t f = make_user_syscall(WASMOS_SYSCALL_NOP);
-    (void)syscall_dispatch(&f);
-    CHECK(g_yield_calls == 0, "with no reschedule pending the call returns without yielding");
-
-    reset();
-    g_need_resched = 1;
-    f = make_user_syscall(WASMOS_SYSCALL_NOP);
-    uint64_t rc = syscall_dispatch(&f);
-    CHECK(rc == 0, "the call itself still completes");
-    CHECK(g_yield_calls == 1 && g_last_yield == PROCESS_RUN_YIELDED,
-          "a pending reschedule is taken as one yield before returning to ring 3");
-    CHECK(g_need_resched == 0, "and the request is consumed");
-
-    reset();
-    g_need_resched = 1;
-    g_preempt_depth = 1;
-    f = make_user_syscall(WASMOS_SYSCALL_NOP);
-    (void)syscall_dispatch(&f);
-    CHECK(g_yield_calls == 0, "with preemption disabled the call does not yield");
-    CHECK(g_need_resched == 1, "and the request stays pending");
-}
-
 static void test_an_unknown_destination_is_refused(void) {
     reset();
     syscall_frame_t f = make_call(0x7FFFFFFFu, 1u, 1u, 0, 0, 0);
@@ -1108,8 +1057,6 @@ int main(void) {
          test_processes_claiming_slots_at_once_each_get_their_own},
         {"K21 EXIT_REASON stages an accepted reason and returns a refused one",
          test_exit_reason_stages_an_accepted_reason_and_returns_a_refused_one},
-        {"K22 a pending reschedule is taken on the way back to ring 3",
-         test_a_pending_reschedule_is_taken_on_the_way_back_to_ring_3},
     };
 
     ipc_init();

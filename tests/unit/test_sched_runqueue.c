@@ -45,12 +45,6 @@ _Thread_local cpu_local_t* g_host_cpu_local;
 #define POOL_MAX 32
 static thread_t g_pool[POOL_MAX];
 
-/* The tick clock (timer.h): moves only where a case assigns g_now. */
-static uint64_t g_now;
-uint64_t timer_ticks(void) {
-    return g_now;
-}
-
 static int g_failures;
 static int g_checks;
 
@@ -254,7 +248,6 @@ static void harness_reset(void) {
     log_reset();
     sched_debug_reset(); /* tripwire counters AND the placement round-robin cursors */
     g_resched_requests = 0;
-    g_now = 1000;
     act_as(0);
 }
 
@@ -641,36 +634,6 @@ static void test_steal_skips_sticky_and_idle(void) {
     CHECK(cpu_sched_try_steal(0) == NULL, "a sticky poller stays on its home CPU");
     CHECK(poller->on_rq == 1, "and remains queued there");
     check_invariants("sticky preserved");
-}
-
-/* Regression: #764 -- a sticky thread was never stealable, however long it
- * waited. Every YIELDED run marks its thread sticky: the process manager's every
- * dispatch, a timer preemption, the preemption point at a system call's return.
- * When its home CPU was held by one thread -- the vt, inside a long serial
- * transmit with preemption disabled -- the process manager stayed READY on that
- * CPU's queue for the whole console flood while the other CPUs idled, and the
- * shell's next exec and a driver restart waited with it. The contract pinned
- * (28-smp.md, "Ready queue"): sticky keeps a thread on its home CPU only for
- * SCHED_STICKY_HOLD_TICKS; a sticky thread that has waited that long is stolen
- * like any other. */
-static void test_a_sticky_thread_left_waiting_is_stolen(void) {
-    harness_reset();
-    thread_t* yielder = mk_thread(0, SCHED_PRIO_WASM, THREAD_STATE_READY);
-    yielder->sched_sticky = 1;
-    act_as(1);
-    cpu_sched_enqueue(&g_cpus[1].sched, yielder);
-
-    act_as(0);
-    CHECK(cpu_sched_try_steal(0) == NULL, "a sticky thread just queued stays on its home CPU");
-
-    g_now += SCHED_STICKY_HOLD_TICKS - 1u;
-    CHECK(cpu_sched_try_steal(0) == NULL, "and stays there for its whole hold");
-
-    g_now += 1u;
-    CHECK(cpu_sched_try_steal(0) == yielder,
-          "once it has waited out the hold, an idle CPU steals it");
-    CHECK(yielder->on_rq == 0, "and it is off its home queue");
-    check_invariants("sticky thread stolen after its hold");
 }
 
 /* --------------------------------------------------------- cpu_affinity */
@@ -2818,7 +2781,6 @@ int main(void) {
         {"reject: NULL inputs", test_null_inputs_are_safe},
         {"steal takes work", test_steal_takes_work_and_respects_exclusions},
         {"steal skips sticky", test_steal_skips_sticky_and_idle},
-        {"a sticky thread left waiting is stolen", test_a_sticky_thread_left_waiting_is_stolen},
         {"affinity governs placement", test_affinity_governs_placement},
         {"affinity redirects a forbidden enqueue", test_affinity_redirects_a_forbidden_enqueue},
         {"affinity blocks a steal", test_affinity_blocks_a_steal},

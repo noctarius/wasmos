@@ -42,12 +42,6 @@
  * mask, which admits only entries with started != 0. */
 cpu_local_t g_cpus[WASMOS_MAX_CPUS];
 uint32_t g_cpu_count = 4;
-
-/* The tick clock (timer.h). It never advances here, so a sticky thread is always
- * inside its hold: the steal races below are about the queue locks, not aging. */
-uint64_t timer_ticks(void) {
-    return 0;
-}
 _Thread_local cpu_local_t* g_host_cpu_local;
 
 /* CPU count is a build parameter so the gate can run the same races at several

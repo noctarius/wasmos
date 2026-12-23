@@ -39,12 +39,6 @@ enum {
  * fairness under sustained load. */
 #define SCHED_ANTISTARVATION_STREAK 4
 
-/* Ticks a sticky thread (thread_t.sched_sticky) is kept on its home CPU's queue
- * before work stealing may take it. Its home CPU normally runs it within one
- * pick, so an idle CPU does not thrash on a poll loop; one that has waited this
- * long is behind a thread holding that CPU, and waits no longer. */
-#define SCHED_STICKY_HOLD_TICKS 2u
-
 #define SCHED_PRIO_MAX 7  /* number of priority levels */
 #define SCHED_PRIO_BITS 7 /* bitmask width; one bit per level */
 

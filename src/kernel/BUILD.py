@@ -26,6 +26,7 @@ ARCH = {
             "arch/x86_64/platform_x86_64.c",
             "arch/x86_64/pci_cfg_x86_64.c",
             "arch/x86_64/timer_x86_64.c",
+            "arch/x86_64/user_enter_x86_64.c",
             "tlb_shootdown.c",
         ],
         # Compiled with the WARP glue, only when WARP is the runtime. The SJLJ
@@ -71,6 +72,7 @@ ARCH = {
             "arch/aarch64/smp_aarch64.c",
             "arch/aarch64/serror_aarch64.c",
             "arch/aarch64/ring3_probes_aarch64.S",
+            "arch/aarch64/user_enter_aarch64.c",
         ],
         "warp": ["arch/aarch64/warp_ring3_aarch64.c"],
         # The non-local jump (arch/warp_jmp.h) both runtimes' checkpoints use,

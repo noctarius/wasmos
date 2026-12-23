@@ -27,6 +27,7 @@
 #include "futex.h"
 #include "arch/arch_context.h"
 #include "arch/arch_cpu.h"
+#include "arch/user_enter.h"
 #include "cpu_local.h"
 #include "frame_violation.h"
 #include "wasmos_status.h"
@@ -960,6 +961,7 @@ static void process_reset_slot(process_t* proc) {
     proc->reap_requested = 0;
     proc->from_image = 0;
     proc->frame_violation = 0;
+    proc->user_mode = 0;
     proc->needs_runtime_lock = 0;
     proc->ready = 0;
     proc->require_explicit_ready = 0;
@@ -2076,6 +2078,7 @@ int process_thread_spawn_user_internal(uint32_t owner_pid, const char* name, uin
         thread_reap(tid);
         return WASMOS_ERR_KERNEL_NO_CALLER;
     }
+    process_note_user_mode(owner_pid);
     arch_context_set_user_entry(&thread->ctx, entry_rip, user_stack_top);
     arch_context_set_kernel_sp(&thread->ctx, thread->kstack_top - (STACK_REDZONE_BYTES + 8u));
     thread->ctx.root_table = user_root;
@@ -2125,6 +2128,7 @@ int process_set_user_entry(uint32_t pid, uint64_t rip, uint64_t user_rsp) {
         return -1;
     }
     arch_context_set_user_entry(&proc->ctx, rip, user_rsp);
+    process_note_user_mode(pid);
 
     thread_t* main_thread = process_main_thread(proc);
     if (main_thread) {
@@ -2133,6 +2137,56 @@ int process_set_user_entry(uint32_t pid, uint64_t rip, uint64_t user_rsp) {
     }
 
     return 0;
+}
+
+/* Contract on the declaration in process.h. */
+int32_t process_enter_user(uint64_t pc, uint64_t sp, uint64_t arg0) {
+    process_t* proc = cpu_local()->current_process;
+    thread_t* thread = cpu_local()->current_thread;
+    if (!proc || !thread || thread->owner_pid != proc->pid) {
+        return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    if (pc == 0 || sp == 0) {
+        return WASMOS_INVAL;
+    }
+    /* The strip below unmaps the low slot from the root this thread runs on;
+     * its kernel stack must lie above it, as for process_set_user_entry. */
+    uintptr_t kstack_top = thread->kstack_top ? thread->kstack_top : proc->stack_top;
+    if (kstack_top < KERNEL_SHARED_VA_MIN || proc->stack_base < KERNEL_SHARED_VA_MIN) {
+        return WASMOS_ERR_PROCESS_ADDRESS_SPACE;
+    }
+    uint64_t root = mm_context_root_table(proc->context_id);
+    if (root == 0 || paging_strip_low_slot_in_root(root) != 0 ||
+        paging_verify_user_root_no_low_slot(root, 1) != 0) {
+        return WASMOS_ERR_PROCESS_ADDRESS_SPACE;
+    }
+#if defined(WASMOS_ENABLE_PREEMPT_GUARD)
+    /* Nothing after this point returns to the code that raised the depth. */
+    while (preempt_disable_depth() > 0) {
+        preempt_enable();
+    }
+#endif
+    /* The thread's root is recorded before it is made current, and a
+     * dispatch installs the thread's entry stack on whichever CPU runs it, so
+     * a preemption between here and the entry resumes it consistently on any
+     * CPU. arch_user_enter masks interrupts for the transition itself. */
+    const uint64_t previous_root = thread->ctx.root_table;
+    thread->ctx.root_table = root;
+    if (paging_get_current_root_table() != root && paging_switch_root(root) != 0) {
+        thread->ctx.root_table = previous_root;
+        return WASMOS_ERR_PROCESS_ADDRESS_SPACE;
+    }
+    process_note_user_mode(proc->pid);
+    cpu_set_kernel_stack(process_thread_entry_sp(proc, thread));
+    arch_user_enter(pc, sp, arg0);
+}
+
+/* Contract on the declaration in process.h. */
+void process_note_user_mode(uint32_t pid) {
+    process_t* proc = process_find_by_pid(pid);
+    if (proc) {
+        __atomic_store_n(&proc->user_mode, 1u, __ATOMIC_RELAXED);
+    }
 }
 
 /* Slot for `pid`, or 0 for pid 0 and for a pid with no live slot.  Lock-free on
@@ -3837,6 +3891,7 @@ static void process_fill_stats(process_t* proc, process_stats_t* out_stats) {
 
     thread_t* mt = thread_get(proc->main_tid);
     out_stats->last_cpu = mt ? mt->last_cpu : 0;
+    out_stats->user_mode = __atomic_load_n(&proc->user_mode, __ATOMIC_RELAXED);
 }
 
 /* Full `ps` row for the `index`-th enumerable process: 0 with every out

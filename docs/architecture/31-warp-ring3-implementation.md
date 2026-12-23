@@ -302,8 +302,11 @@ calling thread:
 4. `warp_r3_entry_sp` and `cpu_set_kernel_stack` place the CPU's kernel entry stack
    below this frame, so a trap out of ring 3 cannot overwrite the frames that made
    the call. The scheduler republishes it when the thread resumes on another CPU.
-5. `arch_warp_r3_enter` enters user mode (`iretq` or `ERET`) at the entry stub with
-   interrupts enabled. The wrapper's four arguments are the serialized arguments,
+5. `arch_warp_r3_enter` enters user mode at the entry stub with interrupts
+   enabled, through `arch_user_enter_regs` (`src/kernel/include/arch/user_enter.h`:
+   `iretq` or `ERET`), the transition the ring-3 native loader shares.
+   `warp_r3_call_export` has marked the process user mode
+   (`/sys/proc/<pid>/ring`). The wrapper's four arguments are the serialized arguments,
    the `linMem` VA, the trap-code slot, and the result slot. Every other register
    the guest could read is cleared on x86_64.
 6. `WARP_RETURN` clears `warp_r3_active` and jumps to the checkpoint. The kernel
@@ -434,6 +437,7 @@ The implementation is complete; the files are:
 | `src/kernel/include/warp_ring3.h`              | VA layout, call-frame offsets, host-call number range |
 | `src/kernel/include/arch/warp_ring3_arch.h` (and `arch/<arch>/`) | the architecture contract, stub size, argument access |
 | `src/kernel/arch/<arch>/warp_ring3_<arch>.c`   | stub machine code and `arch_warp_r3_enter` |
+| `src/kernel/arch/<arch>/user_enter_<arch>.c`   | `arch_user_enter_regs`, the transition into user mode |
 | `src/kernel/warp/ring3_trampolines.c`          | `warp_r3_setup` / `warp_r3_teardown` |
 | `src/kernel/warp/mem_utils_kernel.cpp`         | JIT and linear-memory allocation, publication into the user root |
 | `src/kernel/warp/shim.cpp`                     | per-pid runtime heaps, linear-memory slots |

@@ -131,7 +131,7 @@ static int test_put_entry_refuses_what_does_not_fit(void) {
 /* Each attribute has a file name, and nothing outside the enum does. */
 static int test_attribute_names(void) {
     static const char* const service[] = {"pid", "endpoint", "classes"};
-    static const char* const proc[] = {"name", "state", "runtime", "memory", "ipc"};
+    static const char* const proc[] = {"name", "state", "runtime", "memory", "ipc", "ring"};
     for (uint32_t i = 1; i < PMSYS_SERVICE_ATTR_COUNT; ++i) {
         if (!pmsys_service_attr_name(i) || strcmp(pmsys_service_attr_name(i), service[i - 1]) != 0)
             return __LINE__;

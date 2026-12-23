@@ -78,7 +78,8 @@ class NativeRing3Test(unittest.TestCase):
             cls.session.close()
 
     def _run(self, cmd: str, timeout_s: int = 60) -> bytes:
-        """Send `cmd` and return what it printed before the next prompt."""
+        """Send `cmd` and return what it printed before the next prompt's line
+        (the prompt is `<cwd> wamos> `)."""
         start = self.session.send_command(cmd, timeout_s=timeout_s)
         if not self.session.expect_from(start, PROMPT, timeout_s=timeout_s):
             self.fail(
@@ -86,7 +87,8 @@ class NativeRing3Test(unittest.TestCase):
                 f"--- kernel log ---\n{self.session.syslog_tail(8192)}\n"
             )
         out = bytes(self.session.buf[start:])
-        return out[: out.index(PROMPT)].replace(b"\r\n", b"\n")
+        out = out[: out.index(PROMPT)]
+        return out[: out.rfind(b"\n") + 1].replace(b"\r\n", b"\n")
 
     def _status(self) -> int:
         """The exit status of the last foreground command, as $? holds it."""
@@ -129,7 +131,9 @@ class NativeRing3Test(unittest.TestCase):
             self.assertEqual(status, -11, f"{mode}: exit status\n{out!r}")
         self.assertIn(b"still-alive", self._run("echo still-alive"))
         out, status = self._probe("api")
-        self.assertIn(b"[r3probe] api done", out, f"the probe did not run again\n{out!r}")
+        self.assertIn(
+            b"[r3probe] api done", out, f"the probe did not run again\n{out!r}"
+        )
         self.assertEqual(status, 0)
 
     def test_b_the_api_table_reaches_every_call_family(self):

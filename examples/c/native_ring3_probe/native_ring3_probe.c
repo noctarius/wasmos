@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 #include "wasmos_native_driver.h"
+#include "wasmos_status.h"
 
 #define PROBE_KERNEL_ADDRESS 0xFFFFFFFF80000000ull
 /* In the user slot (docs/architecture/11, "Virtual Address Layout") and in no
@@ -234,40 +235,48 @@ static void probe_api(const wasmos_spawn_info_t* si) {
     g_api->vm_unmap((void*)(uintptr_t)vm, vm_bytes);
     probe_ok("vm_map");
 
-    /* A transfer buffer, lent to this process's own endpoint and mapped a
-     * second time through that borrow: both views are the same bytes. */
+    /* A transfer buffer the probe owns. Lending it reaches the owner calls:
+     * to the process manager, a borrow it can revoke; to the probe's own
+     * endpoint, the refusal the transfer-buffer contract gives an owner
+     * (docs/architecture/12-dma-transfers.md). The grantee calls reach the
+     * kernel too and refuse a borrow this process does not hold. */
     uint32_t buffer_id = 0u;
-    volatile uint8_t* own = (volatile uint8_t*)g_api->xfer_buffer_acquire(
-        ND_BUFFER_KIND_XFER, PROBE_PAGE, &buffer_id);
+    volatile uint8_t* own =
+        (volatile uint8_t*)g_api->xfer_buffer_acquire(ND_BUFFER_KIND_XFER, PROBE_PAGE, &buffer_id);
     if (!own || buffer_id == 0u) {
         probe_fail("xfer_acquire", (int64_t)buffer_id);
     }
     own[0] = 0x5Au;
     own[PROBE_PAGE - 1u] = 0xA5u;
+    if (own[0] != 0x5Au || own[PROBE_PAGE - 1u] != 0xA5u) {
+        probe_fail("xfer_acquire", own[0]);
+    }
     probe_ok("xfer_acquire");
-    rc = g_api->xfer_buffer_borrow(ep, buffer_id, ND_BUFFER_BORROW_READ);
+    rc = g_api->xfer_buffer_borrow(si->proc_endpoint, buffer_id, ND_BUFFER_BORROW_READ);
     if (rc <= 0) {
         probe_fail("xfer_borrow", rc);
     }
     const uint32_t borrow_id = (uint32_t)rc;
-    rc = g_api->xfer_buffer_lent_borrow(buffer_id, ep, ND_BUFFER_BORROW_READ);
-    if (rc != (int)borrow_id) {
+    rc = g_api->xfer_buffer_unborrow(borrow_id);
+    if (rc != 0) {
         probe_fail("xfer_borrow", rc);
     }
-    volatile const uint8_t* view = (volatile const uint8_t*)g_api->xfer_buffer_map_borrowed(
-        ND_BUFFER_KIND_XFER, buffer_id, borrow_id);
-    if (!view || view[0] != 0x5Au || view[PROBE_PAGE - 1u] != 0xA5u) {
-        probe_fail("xfer_borrow", view ? (int64_t)view[0] : -1);
+    rc = g_api->xfer_buffer_borrow(ep, buffer_id, ND_BUFFER_BORROW_READ);
+    if (rc != WASMOS_ERR_XFER_BUFFER_SELF_BORROW) {
+        probe_fail("xfer_borrow", rc);
     }
-    if (g_api->xfer_buffer_borrowed_size(borrow_id) < PROBE_PAGE) {
+    rc = g_api->xfer_buffer_lent_borrow(buffer_id, ep, ND_BUFFER_BORROW_READ);
+    if (rc >= 0) {
+        probe_fail("xfer_borrow", rc);
+    }
+    if (g_api->xfer_buffer_map_borrowed(ND_BUFFER_KIND_XFER, buffer_id, borrow_id) != 0) {
+        probe_fail("xfer_borrow", 0);
+    }
+    if (g_api->xfer_buffer_borrowed_size(borrow_id) != 0u) {
         probe_fail("xfer_borrow", (int64_t)g_api->xfer_buffer_borrowed_size(borrow_id));
     }
     rc = g_api->xfer_buffer_unmap_borrowed(borrow_id);
-    if (rc != 0) {
-        probe_fail("xfer_borrow", rc);
-    }
-    rc = g_api->xfer_buffer_unborrow(borrow_id);
-    if (rc != 0) {
+    if (rc >= 0) {
         probe_fail("xfer_borrow", rc);
     }
     probe_ok("xfer_borrow");

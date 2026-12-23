@@ -1,8 +1,9 @@
 ## Ring3 Isolation and Kernel/User Separation
 
 > **Documentation status: Mixed reference and proposal.** Everything here ships
-> except "Native Service Isolation (planned)" and "Deferred Hardening", which
-> describe work that is not built.
+> except "Deferred Hardening", which describes work that is not built, and the
+> move of the existing native services to ring 3 that "Native Service
+> Isolation" names as open.
 
 This document describes the x86_64 privilege separation model, memory isolation
 enforcement, syscall interface, user-origin fault containment, capability system,
@@ -45,6 +46,8 @@ kernel and all other processes continue.
 | `0x0000000000000000–0x0000007FFFFFFFFF`                             | none   | Below user range; pml4[0] stripped in user roots |
 | `0x0000008000000000–0x000000FFFFFFFFFF` (`USER_VA_MIN` up to, excluding, `USER_VA_MAX`) | user | pml4[1] (`USER_PML4_INDEX=1`)          |
 | `0x0000008100000000+` (`MM_USER_STACK_BASE`)                        | user   | User stack allocation base                       |
+| `0x0000008700000000–0x00000087FFFFFFFF` (`MM_USER_NATIVE_STACK_BASE`) | user | Ring-3 native image main-thread stacks; the window's first page is never given out |
+| `0x0000008800000000–0x00000088FFFFFFFF` (`MM_USER_IMAGE_BASE`)      | user   | Ring-3 native image segments, at their link addresses |
 | pml4[256–509]                                                       | kernel | Linear-memory slot window, supervisor-only       |
 | pml4[510]                                                           | kernel | Physmap, supervisor-only                         |
 | `0xFFFFFFFF80000000+` (`KERNEL_HIGHER_HALF_BASE`)                   | kernel | pml4[511], kernel text/data/heap                 |
@@ -52,6 +55,7 @@ kernel and all other processes continue.
 Sources: `src/kernel/arch/x86_64/paging.c` (`USER_PML4_INDEX=1`),
 `src/kernel/arch/x86_64/cpu_x86_64.c` (`USER_VA_MIN/MAX`),
 `src/kernel/memory.c` (`MM_USER_STACK_BASE`),
+`src/kernel/include/memory.h` (`MM_USER_NATIVE_STACK_BASE`, `MM_USER_IMAGE_BASE`),
 `src/kernel/include/paging.h` (`KERNEL_HIGHER_HALF_BASE`).
 
 ---
@@ -108,9 +112,27 @@ Ring3 code runs at CPL=3 with an address space that has pml4[0]=0, pml4[1]=user
 mappings, and the kernel entries of the table above (accessible only from CPL=0
 since kernel page tables do not carry `PT_FLAG_USER`).
 
+A thread already running in the kernel leaves for user mode one way through
+`process_enter_user(pc, sp, arg0)` (`src/kernel/process.c`): it strips and
+verifies the low slot of the process's context root as steps 2 and 3 above do,
+drains the preempt-guard depth to 0, records that root as the thread's and makes
+it current, marks the process user mode, installs the thread's entry stack, and
+calls `arch_user_enter` (`src/kernel/include/arch/user_enter.h`). That function,
+shared by every kernel whatever its WASM runtime, is the single transition into
+CPL 3 / EL0 with a given register set: x86_64 builds an `iretq` frame
+(`USER_CS_SELECTOR`, `USER_DS_SELECTOR`, RFLAGS 0x202) with every other general
+and vector register zeroed; aarch64 sets `SP_EL0`, `ELR_EL1` and `SPSR_EL1 = 0`
+and `eret`s. WARP's ring-3 call (`arch_warp_r3_enter`) leaves through
+`arch_user_enter_regs` as well, with the return trampoline in the link slot.
+
+Every path above sets `process_t.user_mode`, which `/sys/proc/<pid>/ring`
+reports ([Sysfs](40-sysfs.md)): `process_set_user_entry`,
+`process_thread_spawn_user_internal`, `process_enter_user` and
+`warp_r3_call_export`. The bit is never cleared while the process lives.
+
 #### Which Workloads Reach Ring 3
 
-Ring 3 is not a global mode; it is entered per workload, by one of three paths.
+Ring 3 is not a global mode; it is entered per workload, by one of four paths.
 Everything else executes at CPL=0.
 
 | workload | ring | entry path |
@@ -118,8 +140,9 @@ Everything else executes at CPL=0.
 | WARP guest code | 3 | `warp_r3_call_export` (`src/kernel/warp_driver.cpp`) → `arch_warp_r3_enter` → `WARP_R3_ENTRY_TRAMPOLINE`; host calls re-enter the kernel via `int 0x80` (x86_64) or `svc #0` (aarch64) with number `WARP_HC_SYSCALL_BASE` (0x100) + ordinal |
 | native ring-3 probes | 3 | `process_set_user_entry` (`src/kernel/process.c`), called only from `kernel_ring3_smoke_runtime.c` and `kernel_ring3_probe_runtime.c` |
 | native ring-3 threads | 3 | `process_thread_spawn_user_internal` (`src/kernel/process.c`), called only from the `THREAD_CREATE` case in `syscall.c` |
+| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
 | **the wasm3 interpreter** — the only runtime component executing at CPL=0 | **0** | `process_trampoline` → `entry_fn(...)` (`src/kernel/process.c`) — no ring transition occurs |
-| native `.wap` services (gfx-compositor, font-service, net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | see *Native Service Isolation (planned)* |
+| untagged native `.wap` services (gfx-compositor, font-service, net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
 
 `src/kernel/wasm3/` contains no ring-3 code. The interpreter loop executing a guest is
 ordinary kernel code on the process's kernel thread.
@@ -607,51 +630,66 @@ mixed stress, containment liveness, and watchdog checks
 
 ---
 
-### Native Service Isolation (planned)
+### Native Service Isolation
 
-Native services already exist as a first-class model: a native ELF (C or Zig),
-linked against `libsys_native` (`src/libsys/native/` — the native service
-runtime: IPC send/recv/loop, request/reply matching, endpoint-name resolution)
-plus the kernel libc, packed into a `.wap` with `native = true` in its
-`linker.metadata`, and loaded by the process-manager alongside WASM services.
-`gfx_compositor`, `font_service`, and `net_stack` ship this way today, as do the
-native GPU drivers (`framebuffer`, `bochs`, `ramfb`). So the service runtime,
-the packer path, and the loader are all present — a native service is NOT
+Native services are a first-class model: a native ELF (C or Zig), linked
+against `libsys_native` (`src/libsys/native/` — the native service runtime:
+IPC send/recv/loop, request/reply matching, endpoint-name resolution) plus the
+kernel libc, packed into a `.wap` with `native = true` in its
+`linker.metadata`, and loaded by the process manager alongside WASM services.
+`gfx_compositor`, `font_service` and `net_stack` ship this way, as do the
+native GPU drivers (`framebuffer`, `bochs`, `ramfb`). A native service is not
 compiled into the kernel image.
 
-The gap is *isolation*: native `.wap` services currently execute in **ring-0**.
-They are separate processes with their own entry and heap, but they are not
-memory-separated from the kernel, so a bug in a native service is a kernel
-compromise. There is therefore no *native + isolated* option yet — which is a
-poor trade for untrusted-input services such as the embedded lwIP `net-stack`
-(see [Networking](22-networking-virtio-net-and-stack.md)), whose correct home is
-ring-3.
+The package header's `native_abi` decides where it runs
+(`wasmos_app_native_privilege`, `src/kernel/wasmos_app.c`;
+[Runtime and Packaging](13-runtime-and-packaging.md), "Native Payloads"):
 
-Closing it means running the existing native-service model through the ring-3
-execution path rather than adding a new one:
+- **`WASMOS_NATIVE_SYSCALL_ABI_TAG` — ring 3.** The image is built with
+  `native(..., ring3=True)` (`scripts/buildgen/wasmos_rules.py`): it is
+  linked at `MM_USER_IMAGE_BASE` with the libsys_native start file
+  (`src/libsys/native/native_start.c`) as its ELF entry. At start,
+  `native_driver_load_ring3` (`src/kernel/native_driver.c`) refuses an image
+  that is not `ET_EXEC` for this machine, a segment outside the image window, a
+  segment both writable and executable, and two segments that share a page;
+  it gives each `PT_LOAD` segment zeroed frames of its own, fills them through
+  the physmap, and records them at the link address as a user region
+  (`mm_user_region_place_at`) whose permissions are the segment's `p_flags`.
+  The main-thread stack is an anonymous region of the `.wap` stack hint (64 KiB
+  without one) in the `MM_USER_NATIVE_STACK_BASE` window, with an unmapped page
+  below it. Nothing is mapped until first touch. The native subsystem's entry
+  call then enters `_wasmos_native_start` in user mode (`process_enter_user`)
+  and does not return. The start file fills a `wasmos_driver_api_t` in the
+  image's own data from the system-call wrappers (`wasmos/syscall_native.h`),
+  calls the manifest's entry with it, maps an entry return of -2 to
+  `WASMOS_ERR_DRIVER_ABI_MISMATCH`, and ends the process with the EXIT system
+  call. So the service's code is unchanged, and every call it makes is a system
+  call ([Native System Calls](#native-system-calls)) the kernel checks against
+  the calling process, whatever context id the caller names. A fault ends the
+  process `FAULTED` with status -11
+  ([User-Origin Fault Containment](#user-origin-fault-containment)), and the
+  reap (`process_reap_teardown`) releases the instance, the borrows, the
+  context's regions and frames, and the heap accounting.
+- **0 — ring 0.** `native_driver_start` loads the image at its own link
+  addresses and calls its entry on the process's kernel thread with a
+  kernel-built table. Such a service is a separate process with its own entry
+  and heap, but it is not memory-separated from the kernel, so a bug in it is a
+  kernel compromise. TODO(#175): every native service and driver still builds
+  untagged; each moves to ring 3 in its own phase, and the ring-0 loader goes
+  when the last one has.
+- **Any other value** is refused with `WASMOS_ERR_DRIVER_ABI_MISMATCH`: the
+  image was built against a system-call table this kernel does not have.
 
-- **Ring-3 native execution.** Load the native-service ELF into a ring-3 process
-  (own address space + heap) instead of ring-0. The `INT 0x80` syscall path (see
-  [Syscall Interface](#syscall-interface)) already carries native ring-3
-  process/thread/IPC primitives and backs the ring-3 native threading smoke
-  tests, so the CPU-side plumbing exists.
-- **Route `libsys_native` through the syscall ABI.** The kernel side exists:
-  every entry of the native driver API is a system call
-  ([Native System Calls](#native-system-calls)) behind the capability checks a
-  WASM service gets. What remains is the user-space side: a
-  `wasmos_driver_api_t` whose entries are the libc wrappers
-  (`wasmos/syscall_native.h`), handed to the service in place of the kernel's
-  table.
-
-This is shared across every native service (`gfx_compositor`, `font_service`,
-`net_stack`), not net-stack-specific. Tracked in #175.
+The test probe `examples/c/native_ring3_probe` (`tests/test_native_ring3.py`)
+exercises the ring-3 path: every call family of the table, a forged context
+id, fault containment, and the release of a process's memory at exit.
 
 ### Deferred Hardening
 
 The following are intentionally left out of current scope:
 
-- Native service isolation (run native `.wap` services in ring-3 instead of
-  ring-0) — see "Native Service Isolation (planned)" above and #175
+- Moving the existing native services and drivers to ring 3 — see
+  "Native Service Isolation" above and #175
 
 - Process-local exception handling for the vectors ring 3 can still panic the
   kernel with, and a fault policy beyond -11 termination

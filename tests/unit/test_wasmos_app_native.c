@@ -4,7 +4,9 @@
  * to that architecture's AOT binary, and wasmos_app_native_select() hands a
  * kernel the payload of its own architecture and wasmos_native_lib.h version
  * when the package's signature is trusted. A version 14 package, whose
- * records have no kind, parses as before.
+ * records have no kind, parses as before. A version 16 header carries
+ * native_abi, which wasmos_app_native_privilege() turns into the loader that
+ * runs a native package.
  *
  * wasmos_app.c is compiled in for real with the subsystem registry under it
  * (stubs_app_runtime.c). Blobs are built byte by byte in the packer's section
@@ -12,6 +14,7 @@
 
 #include "wasmos_app.h"
 #include "../../abi/generated/c/wasmos_hostcall_ids.h"
+#include "../../abi/generated/c/wasmos_syscall_ids.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -43,12 +46,25 @@ static uint32_t put(uint32_t off, const void* bytes, uint32_t len) {
 /* Build a package of format `version` named "t" with the 4-byte payload
  * "\0asm" and `n` compiled records: a library (no entry) when `library`, else
  * an app with entry "m" and a stack and a heap hint. Returns the blob length. */
+/* The header's native_abi in the next build() of version 16 or later, and the
+ * header_size build() writes when not 0 (else the version's own). */
+static uint32_t g_native_abi;
+static uint16_t g_header_size;
+
 static uint32_t build(uint16_t version, int library, const test_record_t* recs, uint32_t n) {
     wasmos_app_header_t hdr;
     memset(&hdr, 0, sizeof(hdr));
     memcpy(hdr.magic, "WASMOSAP", 8);
     hdr.version = version;
-    hdr.header_size = (uint16_t)sizeof(hdr);
+    uint32_t header_len = wasmos_app_header_size(version);
+    if (header_len == 0u) {
+        header_len = (uint32_t)sizeof(hdr);
+    }
+    if (g_header_size != 0u) {
+        header_len = g_header_size;
+    }
+    hdr.header_size = (uint16_t)header_len;
+    hdr.native_abi = g_native_abi;
     hdr.flags = library ? WASMOS_APP_FLAG_LIBRARY : WASMOS_APP_FLAG_APP;
     hdr.name_len = 1;
     hdr.entry_len = library ? 0u : 1u;
@@ -57,7 +73,7 @@ static uint32_t build(uint16_t version, int library, const test_record_t* recs, 
     hdr.compiled_count = n;
     memcpy(hdr.subsystem_tag, "WASM", 4);
 
-    uint32_t off = put(0, &hdr, sizeof(hdr));
+    uint32_t off = put(0, &hdr, header_len);
     off = put(off, "t", 1);
     if (!library) {
         uint32_t hints[6] = {WASMOS_APP_MEM_HINT_STACK, 3u, 0u, WASMOS_APP_MEM_HINT_HEAP, 5u, 0u};
@@ -318,6 +334,57 @@ static int test_versions_outside_the_supported_range_are_refused(void) {
     return 0;
 }
 
+/* The header carries native_abi from version 16 on, and each version is bound
+ * to its own header length. */
+static int test_native_abi_is_read_from_a_version_16_header(void) {
+    wasmos_app_desc_t desc;
+    g_native_abi = WASMOS_NATIVE_SYSCALL_ABI_TAG;
+    uint32_t len = build(WASMOS_APP_VERSION, 0, 0, 0);
+    int rc = wasmos_app_parse(g_blob, len, &desc);
+    g_native_abi = 0u;
+    if (rc != 0 || desc.native_abi != WASMOS_NATIVE_SYSCALL_ABI_TAG) {
+        return __LINE__;
+    }
+    /* A version 15 header ends before native_abi: what follows it is the
+     * name, never read as a tag. */
+    g_native_abi = WASMOS_NATIVE_SYSCALL_ABI_TAG;
+    len = build(15u, 0, 0, 0);
+    rc = wasmos_app_parse(g_blob, len, &desc);
+    g_native_abi = 0u;
+    if (rc != 0 || desc.native_abi != 0u) {
+        return __LINE__;
+    }
+    /* A header length that is not its version's own is refused both ways. */
+    g_header_size = (uint16_t)wasmos_app_header_size(15u);
+    len = build(WASMOS_APP_VERSION, 0, 0, 0);
+    rc = wasmos_app_parse(g_blob, len, &desc);
+    g_header_size = 0u;
+    if (rc == 0) {
+        return __LINE__;
+    }
+    g_header_size = (uint16_t)sizeof(wasmos_app_header_t);
+    len = build(15u, 0, 0, 0);
+    rc = wasmos_app_parse(g_blob, len, &desc);
+    g_header_size = 0u;
+    if (rc == 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* The tag picks the loader: none runs in ring 0, this kernel's system-call
+ * table runs in ring 3, any other is refused as an ABI mismatch. */
+static int test_native_abi_selects_the_loader(void) {
+    if (wasmos_app_native_privilege(0u) != WASMOS_APP_NATIVE_RING0 ||
+        wasmos_app_native_privilege(WASMOS_NATIVE_SYSCALL_ABI_TAG) != WASMOS_APP_NATIVE_RING3 ||
+        wasmos_app_native_privilege(WASMOS_NATIVE_SYSCALL_ABI_TAG ^ 1u) !=
+            WASMOS_ERR_DRIVER_ABI_MISMATCH ||
+        wasmos_app_native_privilege(WASMOS_HOSTCALL_ABI_TAG) != WASMOS_ERR_DRIVER_ABI_MISMATCH) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_signed_library_gives_each_architecture_its_payload),
@@ -328,6 +395,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_unknown_kind_or_an_untagged_payload_is_refused),
         WASMOS_TEST_CASE(test_a_version_14_package_has_aot_records_only),
         WASMOS_TEST_CASE(test_versions_outside_the_supported_range_are_refused),
+        WASMOS_TEST_CASE(test_native_abi_is_read_from_a_version_16_header),
+        WASMOS_TEST_CASE(test_native_abi_selects_the_loader),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {

@@ -38,6 +38,7 @@
 #include "process.h"
 #include "ipc.h"
 #include "cpu_local.h"
+#include "arch/user_enter.h"
 #include "stubs_process_platform.h"
 
 /* process.c and its neighbours each define this locally; there is no header to
@@ -163,6 +164,22 @@ int mm_context_region_at(mm_context_t* ctx, uint32_t index, mem_region_t* out_re
 uint64_t mm_context_root_table(uint32_t id) {
     (void)id;
     return FAKE_ROOT_TABLE;
+}
+
+/* Only the user entry switches roots, and nothing here walks a table. */
+int paging_switch_root(uint64_t root_table) {
+    (void)root_table;
+    return 0;
+}
+
+/* No host test enters user mode: reaching it is a test error. */
+void arch_user_enter(uint64_t pc, uint64_t sp, uint64_t arg0) {
+    fprintf(stderr,
+            "stub arch_user_enter(%llx, %llx, %llx) reached\n",
+            (unsigned long long)pc,
+            (unsigned long long)sp,
+            (unsigned long long)arg0);
+    abort();
 }
 
 uint64_t g_stub_kernel_stack;

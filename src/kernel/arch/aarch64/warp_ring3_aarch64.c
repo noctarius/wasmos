@@ -1,5 +1,5 @@
 /* warp_ring3_aarch64.c - aarch64 machine code for WARP's ring-3 trampolines and
- * the ERET into a JIT wrapper. The contract is in arch/warp_ring3_arch.h; the
+ * the entry into a JIT wrapper. The contract is in arch/warp_ring3_arch.h; the
  * model is docs/architecture/31-warp-ring3-implementation.md.
  *
  * Instructions are little-endian 32-bit words, written through the kernel alias
@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "arch/user_enter.h"
 #include "arch/warp_ring3_arch.h"
 #include "syscall.h"
 #include "warp_ring3.h"
@@ -149,93 +150,12 @@ void arch_warp_r3_write_native_stub(uint8_t* dst, uint64_t target_va, uint64_t l
     put_u64(dst + 24, target_va);
 }
 
-_Static_assert(offsetof(arch_warp_r3_call_t, entry_va) == 0, "entry_va offset");
-_Static_assert(offsetof(arch_warp_r3_call_t, return_va) == 8, "return_va offset");
-_Static_assert(offsetof(arch_warp_r3_call_t, stack_top_va) == 16, "stack_top_va offset");
-_Static_assert(offsetof(arch_warp_r3_call_t, args) == 32, "args offset");
-
-/* SPSR 0 is EL0t with D, A, I and F clear: the guest runs with interrupts
- * enabled. The return address goes in x30, so nothing is written to the ring-3
- * stack. Every load comes from `call` through x9, so no argument register is
- * needed for anything but its argument. Every register the guest does not
- * receive -- x4..x29, v0..v31, FPCR and FPSR -- is cleared before the ERET, so
- * no kernel value (a stack or heap address, a callee-saved value) reaches EL0;
- * FP/SIMD is enabled at EL1 (entry.S), so the vector registers are writable
- * here. */
+/* The return address goes in x30 (arch_user_entry_t.link), so nothing is
+ * written to the ring-3 stack. */
 void arch_warp_r3_enter(const arch_warp_r3_call_t* call) {
-    register const arch_warp_r3_call_t* c __asm__("x9") = call;
-    __asm__ volatile("msr daifset, #0xf\n\t"
-                     "ldr x10, [x9, #16]\n\t"
-                     "msr sp_el0, x10\n\t"
-                     "ldr x10, [x9, #0]\n\t"
-                     "msr elr_el1, x10\n\t"
-                     "msr spsr_el1, xzr\n\t"
-                     "ldr x30, [x9, #8]\n\t"
-                     "ldp x0, x1, [x9, #32]\n\t"
-                     "ldp x2, x3, [x9, #48]\n\t"
-                     "mov x4, xzr\n\t"
-                     "mov x5, xzr\n\t"
-                     "mov x6, xzr\n\t"
-                     "mov x7, xzr\n\t"
-                     "mov x8, xzr\n\t"
-                     "mov x11, xzr\n\t"
-                     "mov x12, xzr\n\t"
-                     "mov x13, xzr\n\t"
-                     "mov x14, xzr\n\t"
-                     "mov x15, xzr\n\t"
-                     "mov x16, xzr\n\t"
-                     "mov x17, xzr\n\t"
-                     "mov x18, xzr\n\t"
-                     "mov x19, xzr\n\t"
-                     "mov x20, xzr\n\t"
-                     "mov x21, xzr\n\t"
-                     "mov x22, xzr\n\t"
-                     "mov x23, xzr\n\t"
-                     "mov x24, xzr\n\t"
-                     "mov x25, xzr\n\t"
-                     "mov x26, xzr\n\t"
-                     "mov x27, xzr\n\t"
-                     "mov x28, xzr\n\t"
-                     "mov x29, xzr\n\t"
-                     "movi v0.2d, #0\n\t"
-                     "movi v1.2d, #0\n\t"
-                     "movi v2.2d, #0\n\t"
-                     "movi v3.2d, #0\n\t"
-                     "movi v4.2d, #0\n\t"
-                     "movi v5.2d, #0\n\t"
-                     "movi v6.2d, #0\n\t"
-                     "movi v7.2d, #0\n\t"
-                     "movi v8.2d, #0\n\t"
-                     "movi v9.2d, #0\n\t"
-                     "movi v10.2d, #0\n\t"
-                     "movi v11.2d, #0\n\t"
-                     "movi v12.2d, #0\n\t"
-                     "movi v13.2d, #0\n\t"
-                     "movi v14.2d, #0\n\t"
-                     "movi v15.2d, #0\n\t"
-                     "movi v16.2d, #0\n\t"
-                     "movi v17.2d, #0\n\t"
-                     "movi v18.2d, #0\n\t"
-                     "movi v19.2d, #0\n\t"
-                     "movi v20.2d, #0\n\t"
-                     "movi v21.2d, #0\n\t"
-                     "movi v22.2d, #0\n\t"
-                     "movi v23.2d, #0\n\t"
-                     "movi v24.2d, #0\n\t"
-                     "movi v25.2d, #0\n\t"
-                     "movi v26.2d, #0\n\t"
-                     "movi v27.2d, #0\n\t"
-                     "movi v28.2d, #0\n\t"
-                     "movi v29.2d, #0\n\t"
-                     "movi v30.2d, #0\n\t"
-                     "movi v31.2d, #0\n\t"
-                     "msr fpcr, xzr\n\t"
-                     "msr fpsr, xzr\n\t"
-                     "mov x9, xzr\n\t"
-                     "mov x10, xzr\n\t"
-                     "eret"
-                     :
-                     : "r"(c)
-                     : "memory");
-    __builtin_unreachable();
+    arch_user_entry_t entry = {call->entry_va,
+                               call->return_va,
+                               call->stack_top_va,
+                               {call->args[0], call->args[1], call->args[2], call->args[3]}};
+    arch_user_enter_regs(&entry);
 }

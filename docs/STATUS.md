@@ -1483,8 +1483,17 @@ linked feature documents for rationale and rollout plans.
   read-only inside a writable region is refused for a write, and device memory
   is refused (`kernel.USER_PAGE_UNAVAILABLE`). Host-tested against the real
   frame allocator in `tests/unit/test_mm_user_access.c`, including a sibling
-  unmap during the access. The native loader's `copy_into_root` still switches
-  roots (`TODO(#175)` in `native_driver.c`).
+  unmap during the access. The ring-0 native loader's `copy_into_root` still
+  switches roots (`TODO(#175)` in `native_driver.c`).
+- Native images run in ring 3 (#175 phase P1b): a `.wap` v16 header's
+  `native_abi` equal to `WASMOS_NATIVE_SYSCALL_ABI_TAG` sends a native package
+  through `native_driver_load_ring3` (segments as user regions at
+  `MM_USER_IMAGE_BASE`, W^X, a stack with a guard page) and
+  `process_enter_user`; the libsys_native start file builds the driver API
+  table from the system-call wrappers. Built with `native(..., ring3=True)`.
+  Only the test probe (`examples/r3probe.wap`, `tests/test_native_ring3.py`)
+  is built this way; every service and driver still runs in ring 0.
+  `/sys/proc/<pid>/ring` reports a process's level (#669).
 - Boot cost baseline for the #175 migration, measured 2026-12-23 at
   `3b3334bfe6` (kernel's first line to the CLI prompt, `-smp 4`, 512 MiB, the
   `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG

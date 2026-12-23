@@ -100,11 +100,11 @@ int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_inf
     memcpy(&hdr, head, sizeof(hdr));
     if (memcmp(hdr.magic, WASMOS_APP_MAGIC, WASMOS_APP_MAGIC_LEN) != 0 ||
         hdr.version < WASMOS_APP_VERSION_MIN || hdr.version > WASMOS_APP_VERSION ||
-        hdr.header_size != sizeof(hdr) || hdr.asset_count > WASMOS_APP_MAX_ASSETS ||
-        hdr.asset_size > WASMOS_APP_MAX_ASSET_BYTES ||
+        hdr.header_size != wasmos_app_header_size(hdr.version) ||
+        hdr.asset_count > WASMOS_APP_MAX_ASSETS || hdr.asset_size > WASMOS_APP_MAX_ASSET_BYTES ||
         (hdr.asset_count == 0u) != (hdr.asset_size == 0u) ||
         (hdr.asset_count == 0u && hdr.asset_offset != 0u) ||
-        (hdr.asset_count != 0u && hdr.asset_offset < sizeof(hdr)) ||
+        (hdr.asset_count != 0u && hdr.asset_offset < hdr.header_size) ||
         hdr.asset_size > UINT32_MAX - hdr.asset_offset) {
         return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }

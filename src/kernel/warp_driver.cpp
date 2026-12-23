@@ -544,6 +544,7 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
      * CPU, so WARP_RETURN must longjmp to this thread's checkpoint regardless of
      * which CPU it fires on. */
     thread_t* t = cpu_local()->current_thread;
+    process_note_user_mode(t->owner_pid);
     /* Capture the calling process's root table (each ring-3 WARP process has its
      * own; it is not the global kernel root) so WARP_RETURN can restore it. */
     t->warp_r3_old_cr3 = paging_get_current_root_table();

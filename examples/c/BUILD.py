@@ -7,6 +7,7 @@ from wasmos_rules import (
     install,
     kernel_blob,
     library_stub,
+    NATIVE_RING3_CFLAGS,
     native,
     native_payload,
     pack,
@@ -425,8 +426,8 @@ def _simple(
 
 
 def _native_ring3_probe(b):
-    # A native service with nothing but its wasmos_driver_api_t to work with
-    # (tests/test_native_ring3.py).
+    # A ring-3 native service with nothing but the wasmos_driver_api_t the
+    # libsys_native start file builds to work with (tests/test_native_ring3.py).
     objs = b.toolchain("native").compile(
         [b.src("native_ring3_probe/native_ring3_probe.c")],
         flags=[
@@ -434,13 +435,13 @@ def _native_ring3_probe(b):
             "-fno-builtin",
             "-fno-stack-protector",
             "-fno-delete-null-pointer-checks",
-            "-fno-pic",
-            "-fno-pie",
+            *NATIVE_RING3_CFLAGS,
             "-O2",
             "-Wall",
             "-Wextra",
             "-Werror",
             f"-I{b.root / 'src/drivers/include'}",
+            f"-I{b.root / 'abi/generated/c'}",
         ],
         subdir="obj/native_ring3_probe",
     )
@@ -450,6 +451,7 @@ def _native_ring3_probe(b):
         objs,
         entry="initialize",
         manifest=b.src("native_ring3_probe/linker.metadata"),
+        ring3=True,
     )
     install(b, "examples/r3probe.wap", wap)
 

@@ -709,6 +709,45 @@ int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t
 }
 
 /* Contract on the declaration in memory.h. */
+int32_t mm_user_region_place_at(uint32_t context_id, uint64_t base, uint64_t pages,
+                                uint64_t phys_base, uint32_t flags, mem_region_type_t type) {
+    if (context_id == 0 || base == 0 || pages == 0 || phys_base == 0 ||
+        ((base | phys_base) & (PAGE_SIZE - 1ULL)) != 0 || pages > (~0ULL - base) / PAGE_SIZE ||
+        (flags & (MEM_REGION_FLAG_ANON | MEM_REGION_FLAG_PHYS_EXTERNAL)) != 0 ||
+        !mm_region_flags_valid(flags)) {
+        return WASMOS_INVAL;
+    }
+    mm_context_t* ctx = mm_context_get(context_id);
+    if (!ctx || ctx->root_table == 0) {
+        return WASMOS_INVAL;
+    }
+    const uint64_t end = base + pages * PAGE_SIZE;
+    int32_t rc = 0;
+    ksync_spinlock_lock(&ctx->regions_lock);
+    list_iter_t it;
+    mem_region_t* region = (mem_region_t*)list_first(&ctx->regions, &it);
+    while (region) {
+        uint64_t region_end = mm_page_align_up(region->base + region->size);
+        if (region->size != 0 && region->base < end && region_end > base) {
+            rc = WASMOS_ERR_KERNEL_NO_WINDOW;
+            break;
+        }
+        region = (mem_region_t*)list_next(&it);
+    }
+    if (rc == 0) {
+        mem_region_t* added = mm_context_add_region_slot(ctx, base, pages * PAGE_SIZE, flags, type);
+        if (!added) {
+            rc = WASMOS_NOMEM;
+        } else {
+            added->phys_base = phys_base;
+            added->backing_pages = pages;
+        }
+    }
+    ksync_spinlock_unlock(&ctx->regions_lock);
+    return rc;
+}
+
+/* Contract on the declaration in memory.h. */
 int32_t mm_user_region_reserve(uint32_t context_id, uint64_t window_base, uint64_t window_size,
                                uint64_t pages, uint32_t flags, mem_region_type_t type,
                                uint64_t* out_base) {

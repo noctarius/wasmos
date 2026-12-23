@@ -10,6 +10,7 @@
  * returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 
 #include "wasmos_app.h"
+#include "wasmos_syscall_ids.h"
 #include "wasmos_status.h"
 
 #include <stdint.h>
@@ -34,6 +35,9 @@ static uint32_t put(uint32_t off, const void* bytes, uint32_t len) {
 /* An unsigned package "t" with entry "m" for subsystem `tag` (at most
  * WASMOS_APP_SUBSYSTEM_TAG_LEN bytes), the payload "\0asm", and one capability request named `cap`
  * when it is not NULL. Returns the blob length. */
+/* The header's native_abi in the next build(). */
+static uint32_t g_native_abi;
+
 static uint32_t build(uint32_t flags, const char* tag, const char* cap) {
     wasmos_app_header_t hdr;
     memset(&hdr, 0, sizeof(hdr));
@@ -45,6 +49,7 @@ static uint32_t build(uint32_t flags, const char* tag, const char* cap) {
     hdr.entry_len = 1;
     hdr.wasm_size = 4;
     hdr.cap_count = cap ? 1u : 0u;
+    hdr.native_abi = g_native_abi;
     memcpy(hdr.subsystem_tag, tag, strlen(tag));
 
     uint32_t off = put(0, &hdr, sizeof(hdr));
@@ -169,6 +174,49 @@ static int test_a_native_entry_status_is_the_entry_result(void) {
     return rc == 0 && status == WASMOS_ERR_DRIVER_DEVICE_INIT ? 0 : __LINE__;
 }
 
+/* A native image tagged with this kernel's system-call table is only loaded
+ * by the start (native_driver_load_ring3); its entry call enters it in user
+ * mode (native_driver_enter_ring3, whose host stub refuses with NO_CALLER)
+ * instead of replaying a status the start recorded. */
+static int test_a_ring3_native_image_is_entered_by_the_entry_call(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    g_native_abi = WASMOS_NATIVE_SYSCALL_ABI_TAG;
+    uint32_t len = build(NATIVE_DRIVER, "NATIVE", 0);
+    g_native_abi = 0u;
+    if (wasmos_app_parse(g_blob, len, &desc) != 0) {
+        return __LINE__;
+    }
+    stubs_app_native_start_rc = 0;
+    stubs_app_native_entry_status = WASMOS_ERR_DRIVER_DEVICE_INIT;
+    int rc = start(&desc, WASMOS_APP_TRUST_UNSIGNED, &app);
+    stubs_app_native_start_rc = WASMOS_ERR_APP_START_NATIVE_LOAD;
+    if (rc != 0 || !app.active) {
+        return __LINE__;
+    }
+    int32_t status = 7;
+    rc = wasmos_app_call_entry(&app, &status);
+    wasmos_app_stop(&app);
+    return rc == WASMOS_ERR_KERNEL_NO_CALLER && status == 0 ? 0 : __LINE__;
+}
+
+/* A native image built against a system-call table this kernel does not have
+ * is refused before anything is loaded. */
+static int test_a_native_image_of_another_syscall_table_is_refused(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    g_native_abi = WASMOS_NATIVE_SYSCALL_ABI_TAG ^ 0x10u;
+    uint32_t len = build(NATIVE_DRIVER, "NATIVE", 0);
+    g_native_abi = 0u;
+    if (wasmos_app_parse(g_blob, len, &desc) != 0) {
+        return __LINE__;
+    }
+    stubs_app_native_start_rc = 0;
+    int rc = start(&desc, WASMOS_APP_TRUST_UNSIGNED, &app);
+    stubs_app_native_start_rc = WASMOS_ERR_APP_START_NATIVE_LOAD;
+    return rc == WASMOS_ERR_DRIVER_ABI_MISMATCH && !app.active ? 0 : __LINE__;
+}
+
 /* An entry call on an instance that is not running reaches no guest code and
  * names why (app_entry.NOT_STARTED), never a bare -1: the process manager makes
  * it the exit status. */
@@ -197,6 +245,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_capability_that_cannot_be_granted_is_named),
         WASMOS_TEST_CASE(test_a_native_image_that_cannot_run_is_named),
         WASMOS_TEST_CASE(test_a_native_entry_status_is_the_entry_result),
+        WASMOS_TEST_CASE(test_a_ring3_native_image_is_entered_by_the_entry_call),
+        WASMOS_TEST_CASE(test_a_native_image_of_another_syscall_table_is_refused),
         WASMOS_TEST_CASE(test_an_entry_call_on_a_stopped_instance_is_named),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));

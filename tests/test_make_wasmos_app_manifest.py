@@ -63,8 +63,9 @@ ICON = (
 
 # wasmos_app_header_t: magic, version, header_size, flags, name_len, entry_len,
 # wasm_size, dep_count, cap_count, mem_hint_count, compiled_count, subsystem_tag,
-# region_count, signature_size, asset_count, asset_offset, asset_size.
-HEADER = "<8sHHIIIIIIII8sIIIII"
+# region_count, signature_size, asset_count, asset_offset, asset_size,
+# native_abi.
+HEADER = "<8sHHIIIIIIII8sIIIIII"
 FLAG_WANTS_GUI = 1 << 7
 FORMAT_CBOR = 1
 FORMAT_SVG = 2
@@ -83,7 +84,7 @@ def header(wap: bytes) -> dict:
     names = (
         "magic version header_size flags name_len entry_len wasm_size dep_count "
         "cap_count mem_hint_count compiled_count tag region_count signature_size "
-        "asset_count asset_offset asset_size"
+        "asset_count asset_offset asset_size native_abi"
     ).split()
     return dict(zip(names, fields))
 

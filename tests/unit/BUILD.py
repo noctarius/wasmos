@@ -1508,7 +1508,12 @@ def build(b):
     if stub_arch:
         b.index(stub_test, [clang, *stub_flags])
         objs = b.toolchain("host").compile(
-            [stub_test, R(f"src/kernel/arch/{stub_arch}/warp_ring3_{stub_arch}.c")],
+            [
+                stub_test,
+                R(f"src/kernel/arch/{stub_arch}/warp_ring3_{stub_arch}.c"),
+                # arch_user_enter_regs, which the entry calls and the test never reaches.
+                R(f"src/kernel/arch/{stub_arch}/user_enter_{stub_arch}.c"),
+            ],
             cflags=stub_flags,
             subdir="obj/warp_r3_call_stub",
         )

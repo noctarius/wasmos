@@ -93,7 +93,11 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
  * transient slot shortage alike. Callers may still test the result against zero.
  *
  * A BUSY reply is retried here rather than reported, because it says nothing
- * about the request -- see LIBC_FS_BUSY_RETRY_LIMIT. */
+ * about the request -- see LIBC_FS_BUSY_RETRY_LIMIT.
+ *
+ * TODO(#673): a synchronous request/reply. Every libc file call blocks here
+ * until fs-manager answers and receives nothing else meanwhile; a component that
+ * fs-manager waits on cannot use these calls without closing a deadlock loop. */
 static int libc_fs_exchange(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
                             wasmos_ipc_message_t* out_reply) {
     int32_t fs_endpoint = libc_fs_endpoint();

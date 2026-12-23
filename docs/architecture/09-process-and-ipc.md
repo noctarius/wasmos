@@ -1227,7 +1227,7 @@ cause response stealing.
 ### Synchronous request/response IPC — deadlock hazard (futures bridge implemented; migration pending)
 
 The prevailing service pattern issues a request and then **blocks** on a reply
-(`wasmos_ipc_send` + `wasmos_ipc_select_one`, or `wasmos_ipc_call`). When two
+(`wasmos_ipc_send` + `wasmos_ipc_recv_message`, or `wasmos_ipc_call`). When two
 services each block on the other, they deadlock. This is a structural hazard,
 not an incidental bug:
 
@@ -1283,9 +1283,10 @@ request.
    the context's select sets first, as `ipc_select_destroy` would (watchers
    removed, waiters aborted, id and quota freed), then its endpoints.
 
-7. **No busy-polling in services.** Services must use `wasmos_ipc_select_one`
-   (blocking single-endpoint) or `wasmos_ipc_select_wait` (blocking multi-endpoint)
-   rather than polling `wasmos_ipc_drain` in a spin loop.  The scheduler does
+7. **No busy-polling in services.** Services must use `wasmos_ipc_recv_message`
+   (blocking single-endpoint) or `wasmos_ipc_select_wait` /
+   `wasmos_ipc_select_wait_recv` (blocking multi-endpoint) rather than polling
+   `wasmos_ipc_try_recv_message` in a spin loop.  The scheduler does
    not yield on spin loops; only blocking waits release the CPU.
 
 8. **Poll-hub registration is exclusive.** Once `ep->poll_struct` is created

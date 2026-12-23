@@ -244,9 +244,9 @@ static int setup_queue(void) {
  * sharer/ack/deadline machinery in the kernel. A message-signalled vector is
  * nobody else's. Returns 0 when MSI-X is live.
  *
- * TODO: both pci-bus requests below are synchronous wasmos_ipc_call round
+ * TODO(#139): both pci-bus requests below are synchronous wasmos_ipc_call round
  * trips, which AGENTS.md no longer allows for new code; they predate that rule
- * and move to a future together with the driver's bring-up (#139). */
+ * and move to a future together with the driver's bring-up. */
 static int rng_setup_msix(void) {
     if (g_pci_endpoint < 0) {
         return -1;

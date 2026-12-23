@@ -728,9 +728,9 @@ static void net_handle_msi(int32_t entry) {
  * Must run after feature negotiation and before queue setup, which binds each
  * queue to its entry. Returns 0 when MSI-X is live.
  *
- * TODO: the pci-bus requests here are synchronous wasmos_ipc_call round trips,
- * which AGENTS.md no longer allows for new code; they predate that rule and move
- * to a future together with the driver's bring-up (#139). */
+ * TODO(#139): the pci-bus requests here are synchronous wasmos_ipc_call round
+ * trips, which AGENTS.md no longer allows for new code; they predate that rule
+ * and move to a future together with the driver's bring-up. */
 static int net_setup_msix(void) {
     if (g_pci_endpoint < 0) {
         return -1;

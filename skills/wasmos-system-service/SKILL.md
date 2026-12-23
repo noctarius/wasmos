@@ -81,11 +81,11 @@ WASM helpers in `src/libc/include/wasmos/ipc.h`:
   (`src/libsys/wasm/include/wasmos/libsys.h:435`) — a synchronous (`start`) parent
   blocks until this arrives.
 - Request/reply: `wasmos_ipc_call(dest, src, type, req_id, a0..a3, &reply)`
-  (`ipc.h:93`, blocking); one-way `wasmos_ipc_send`; receive a whole message
+  (`ipc.h`, blocking); one-way `wasmos_ipc_send`; receive a whole message
   in one host call with `wasmos_ipc_recv_message(ep, &msg)` (blocking) or
   `wasmos_ipc_try_recv_message` / `wasmos_ipc_try_recv_batch` (not blocking).
-  `wasmos_ipc_select_one` + `wasmos_ipc_last_field` take a host call per field;
-  new code does not use them.
+  `wasmos_ipc_select_one` + `wasmos_ipc_last_field` take one host call for the
+  receive and one more per field; new code does not use them.
 - Discovery (client side) does NOT retry internally — either loop with
   `wasmos_sched_yield` (`sysinit/init.c:286`) or, better, subscribe to the
   `SVC_IPC_CLASS_EVENT` push (`net_stack.c:159`).

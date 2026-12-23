@@ -194,8 +194,10 @@ const wasmos = {
    * peer the test scripted (plantOnWait) sends, single-threaded here, as the
    * thing the wait unblocks on. Then the receive from `endpoint` alone. A
    * block that delivered nothing anywhere reads as a timeout to a timed wait
-   * and as a spurious wake (0) to an untimed one, which the real call allows
-   * after a wake whose message another receiver took. */
+   * and as 0 to an untimed one. The real untimed call never returns with
+   * nothing ready -- it goes on waiting -- so that 0 is this harness's way to
+   * end a wait nothing will ever satisfy, not a kernel outcome; a guest that
+   * treats it as "nothing of mine" still ends its poll. */
   ipc_select_wait_recv: (selectId, endpoint, out, len, timeoutMs) => {
     const set = selects.get(selectId);
     if (!set) return WASMOS_INVAL;

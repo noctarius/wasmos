@@ -1128,6 +1128,31 @@ function testAWakeForAnotherLoopEndpointIsTaken(): i32 {
     return 0;
 }
 
+// ---------------------------------------------------------------- case 25
+
+/** The park receives from the loop endpoint whose turn it is, not always from
+ * the receiver: with both endpoints busy, one-message polls alternate between
+ * them, each in one receive host call, so a busy receiver cannot starve an
+ * added endpoint. */
+function testTheParkTakesTurns(): i32 {
+    const loop = freshLoop();
+    if (loop.addEndpoint(SECOND_EP) != 0) return 2501;
+    const typed = new Recorder();
+    loop.register(TYPE_NOTIFY, typed);
+    for (let i = 0; i < 2; ++i) {
+        plant(SELF, TYPE_NOTIFY, 0, PEER, 10 + i, 0, 0, 0);
+        plant(SECOND_EP, TYPE_NOTIFY, 0, PEER, 20 + i, 0, 0, 0);
+    }
+    for (let i = 0; i < 4; ++i) {
+        const before = recvCount();
+        if (loop.poll(1) != 1) return 2502;
+        if (recvCount() - before != 1) return 2503;
+        const expected = i % 2 == 0 ? SELF : SECOND_EP;
+        if (typed.lastDestination != expected) return 2504;
+    }
+    return 0;
+}
+
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
      * its neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1156,6 +1181,7 @@ export function runTests(): i32 {
         testAnAddedEndpointIsTakenFrom,
         testAMessageArrivesWholeInOneHostCall,
         testAWakeForAnotherLoopEndpointIsTaken,
+        testTheParkTakesTurns,
     ];
     return runShuffled(cases);
 }

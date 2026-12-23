@@ -6,7 +6,7 @@
  * external linking, so AS cannot compile those in and needs a port.
  *
  * Why a loop rather than ipc.call in wasmos.ts: that primitive sends and then
- * loops on ipc_recv until the matching request id turns up, SILENTLY DISCARDING
+ * receives until the matching request id turns up, SILENTLY DISCARDING
  * every other message that arrives meanwhile. For a driver that is data loss --
  * a client request landing during a registration handshake is dropped, and the
  * client waits for a reply that never comes. A loop demultiplexes instead:

@@ -2,6 +2,8 @@ import {
     WASMOS_ERR_FS_BACKEND_IPC,
     WASMOS_ERR_FS_BUSY,
     WASMOS_ERR_FS_NOT_READY,
+    WASMOS_INVAL,
+    WASMOS_NOENT,
 } from "./wasmos_status";
 
 const FS_IPC_OPEN_REQ: i32 = 0x400;
@@ -309,6 +311,8 @@ export class Mutex {
      * owner holds it. Returns 0 once held, or the negative code that ended the
      * retry loop. A yield-spin, not a sleep.
      */
+    // TODO(#673): the bare -1 after the loop is unreachable, but it is the
+    // shape a named code replaces.
     lock(): i32 {
         while (true) {
             const rc = this.tryLock();
@@ -705,6 +709,9 @@ export class File {
      * went out reports those bytes rather than the error, so a return below
      * `buffer.length` does not distinguish a short write from a failed one.
      */
+    // TODO(#673): write and seek return a bare -1 for every failure (no
+    // transfer buffer, a refused grant, an FS error reply), so a caller cannot
+    // tell them apart; fsLastError() names only the FS reply cases.
     write(buffer: Uint8Array): i32 {
         const bufferLimit = xfer_buffer_size();
         if (bufferLimit <= 0) {
@@ -771,11 +778,9 @@ export class File {
  * until a message arrives; a component that must keep serving its own endpoint
  * while a request is outstanding uses the EventLoop in eventloop.ts instead.
  */
-/* abi/opcodes.yaml system band, abi/errors.yaml transport axis: spelled out
- * because the AS libc stage holds no generated opcode or status file. */
+/* abi/opcodes.yaml system band: spelled out because the AS libc stage holds no
+ * generated opcode file. */
 const WASMOS_IPC_HANGUP: i32 = 0xff03;
-const WASMOS_NOENT: i32 = -4;
-const WASMOS_INVAL: i32 = -1;
 
 export namespace ipc {
     let lastCallPeerGone: bool = false;
@@ -787,7 +792,8 @@ export namespace ipc {
     }
 
     /**
-     * 0 when the last recv() or tryRecv() received or found its queue empty;
+     * 0 when the last receive -- by recv(), tryRecv() or a call() that got as
+     * far as waiting for its reply -- received or found its queue empty;
      * otherwise the packed code the kernel refused it with, unchanged
      * (abi/hostcalls.yaml ipc_recv_messages): WASMOS_NOENT for an endpoint that
      * does not exist, WASMOS_DENIED for one the caller does not own, and so on.

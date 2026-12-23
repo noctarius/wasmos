@@ -34,6 +34,7 @@
 #include "physmap.h"
 #include "physmem.h"
 #include "sync/spinlock.h"
+#include "arch/aarch64/paging_leaf.h"
 #include <stdint.h>
 
 /* Serialises every change to the page tables. The kernel half of every root
@@ -52,24 +53,6 @@ static uint32_t g_bbm_seq;
 #define PAGE_SIZE_4K 0x1000ULL
 #define LEVEL1_BLOCK (1ULL << 30)
 #define LEVEL2_BLOCK (1ULL << 21)
-
-#define DESC_VALID (1ULL << 0)
-/* Bit 1: table (levels 0-2) or page (level 3); clear means a block. */
-#define DESC_TABLE (1ULL << 1)
-#define DESC_PAGE (1ULL << 1)
-#define DESC_ATTR_DEVICE (0ULL << 2)
-#define DESC_ATTR_NORMAL (1ULL << 2)
-#define DESC_ATTR_MASK (7ULL << 2)
-#define DESC_AP_EL0 (1ULL << 6)    /* AP[1]: EL0 may access */
-#define DESC_AP_RDONLY (1ULL << 7) /* AP[2]: read-only at every level */
-#define DESC_SH_INNER (3ULL << 8)
-#define DESC_AF (1ULL << 10)
-#define DESC_NG (1ULL << 11)
-#define DESC_PXN (1ULL << 53)
-#define DESC_UXN (1ULL << 54)
-#define DESC_OA_MASK 0x0000FFFFFFFFF000ULL
-/* Lower (bits 11:2) and upper (bits 63:50) attributes of a block or page. */
-#define DESC_LEAF_ATTRS 0xFFFC000000000FFCULL
 
 #define ROOT_ASID_SHIFT 48
 #define ASID_COUNT 256u
@@ -950,6 +933,42 @@ uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
 
 uint64_t paging_virt_to_phys(uint64_t virt) {
     return paging_virt_to_phys_in_root(0, virt);
+}
+
+paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t virt,
+                                                 uint32_t needed_flags, uint64_t* out_frame) {
+    if (!root_table || !out_frame || !virt_is_lower(virt) || l0_index(virt) != USER_L0_INDEX) {
+        return PAGING_PIN_DENIED;
+    }
+    paging_pin_result_t result = PAGING_PIN_UNMAPPED;
+    ksync_spinlock_lock(&g_paging_lock);
+    /* The user slot holds 4 KiB pages only (paging_map_4k_in_root), so a block
+     * on the way down is not a user mapping; under the lock no leaf is in the
+     * invalid half of a break-before-make remap. */
+    uint64_t entry = table_ptr(root_table)[l0_index(virt)];
+    uint64_t leaf = 0;
+    if (entry_is_table(entry)) {
+        entry = table_ptr(entry_phys(entry))[l1_index(virt)];
+        if (entry_is_table(entry)) {
+            entry = table_ptr(entry_phys(entry))[l2_index(virt)];
+            if (entry_is_table(entry)) {
+                leaf = table_ptr(entry_phys(entry))[l3_index(virt)];
+            }
+        }
+    }
+    uint64_t frame = 0;
+    result = paging_aarch64_user_leaf_access(leaf, needed_flags, &frame);
+    if (result == PAGING_PIN_OK) {
+        /* One allocator critical section decides and counts; a frame it will
+         * not count (device memory, firmware RAM, a full count) is refused. */
+        if (pfa_try_pin_page(frame)) {
+            *out_frame = frame;
+        } else {
+            result = PAGING_PIN_NOT_RAM;
+        }
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return result;
 }
 
 int paging_verify_user_root(uint64_t root_table, int log_failures) {

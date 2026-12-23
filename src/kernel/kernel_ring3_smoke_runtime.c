@@ -176,7 +176,7 @@ int kernel_ring3_spawn_smoke_process(uint32_t parent_pid, uint32_t* out_pid) {
         ring3_code_patched[offset + 3] = (uint8_t)((value >> 24) & 0xFFu);
     }
 
-    if (mm_copy_to_user(proc->context_id, linear.base, ring3_code_patched, code_size) != 0) {
+    if (mm_user_write(proc->context_id, linear.base, ring3_code_patched, code_size) != 0) {
         return -1;
     }
     /* Make the copied code visible to instruction fetch (a no-op on x86_64). */

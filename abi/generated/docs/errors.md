@@ -75,7 +75,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_CAPS_APPLY` | -0x0002000B | capability profile application failed after spawn |
 | `WASMOS_ERR_PROC_PM_BAD_CAPS` | -0x0002000C | capability payload or compact cap fields were invalid |
 | `WASMOS_ERR_PROC_PM_BAD_USER_PTR` | -0x0002000D | supplied user pointer could not be resolved safely |
-| `WASMOS_ERR_PROC_PM_USER_COPY` | -0x0002000E | mm_copy_from_user failed for PM input payload |
+| `WASMOS_ERR_PROC_PM_USER_COPY` | -0x0002000E | reading the PM input payload from the caller's memory failed |
 | `WASMOS_ERR_PROC_PM_META_LOOKUP` | -0x0002000F | module metadata lookup failed |
 | `WASMOS_ERR_PROC_PM_META_NOT_DRIVER` | -0x00020010 | requested module metadata was not for a driver |
 | `WASMOS_ERR_PROC_PM_META_BAD_SOURCE` | -0x00020011 | unsupported module metadata source selector |
@@ -402,6 +402,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL` | -0x00130019 | a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h) |
 | `WASMOS_ERR_KERNEL_NO_RING3_CALL` | -0x0013001A | the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete |
 | `WASMOS_ERR_KERNEL_NOT_PARENT` | -0x0013001B | the process named in a wait is not a child of the caller; only its parent may wait for it |
+| `WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE` | -0x0013001C | a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory |
 
 ### `block` (domain 20) — Block-style device access -- the per-process bounce buffer today, and the block backends that share its shape. Distinct from dma: a DMA mapping describes a device's view of memory, while these describe a block transfer's staging buffer and the slice being moved through it.
 

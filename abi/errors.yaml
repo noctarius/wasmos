@@ -91,7 +91,7 @@ domains:
       - { name: CAPS_APPLY,      description: "capability profile application failed after spawn" }
       - { name: BAD_CAPS,        description: "capability payload or compact cap fields were invalid" }
       - { name: BAD_USER_PTR,    description: "supplied user pointer could not be resolved safely" }
-      - { name: USER_COPY,       description: "mm_copy_from_user failed for PM input payload" }
+      - { name: USER_COPY,       description: "reading the PM input payload from the caller's memory failed" }
       - { name: META_LOOKUP,     description: "module metadata lookup failed" }
       - { name: META_NOT_DRIVER, description: "requested module metadata was not for a driver" }
       - { name: META_BAD_SOURCE, description: "unsupported module metadata source selector" }
@@ -442,6 +442,7 @@ domains:
       - { name: UNKNOWN_SYSCALL, description: "a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h)" }
       - { name: NO_RING3_CALL,   description: "the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete" }
       - { name: NOT_PARENT,      description: "the process named in a wait is not a child of the caller; only its parent may wait for it" }
+      - { name: USER_PAGE_UNAVAILABLE, description: "a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory" }
 
   block:
     id: 20

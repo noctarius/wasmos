@@ -1224,6 +1224,12 @@ static int elf_validate(const uint8_t* data, uint32_t size) {
     return 0;
 }
 
+/* TODO(#175): copy_into_root and zero_into_root reach an image's segments by
+ * switching to its root and writing through a 256-byte bounce buffer. The
+ * segments are mapped without MEM_REGION_FLAG_USER and without a region record
+ * (load_segments), so mm_user_access (memory.h) refuses them; once the ring-3
+ * loader records them as user regions, both write through the physmap and the
+ * root switch goes. */
 static int copy_into_root(uint64_t root_table, uint64_t dst_virt, const void* src, uint64_t size) {
     if (root_table == 0 || dst_virt == 0 || !src || size == 0) {
         return -1;

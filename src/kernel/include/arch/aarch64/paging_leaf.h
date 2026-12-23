@@ -1,0 +1,57 @@
+#ifndef WASMOS_ARCH_AARCH64_PAGING_LEAF_H
+#define WASMOS_ARCH_AARCH64_PAGING_LEAF_H
+
+/* AArch64 stage-1 translation descriptor bits, 4 KiB granule (Arm ARM
+ * D8.3), and the decision a level-3 descriptor gives a kernel access to user
+ * memory. Used by arch/aarch64/paging.c; free of hardware access, so the host
+ * unit tests exercise the decision on real descriptor encodings. */
+
+#include <stdint.h>
+
+#include "memory.h"
+#include "paging.h"
+
+#define DESC_VALID (1ULL << 0)
+/* Bit 1: table (levels 0-2) or page (level 3). Clear, it means a block at
+ * levels 1-2 and a reserved, invalid encoding at level 3. */
+#define DESC_TABLE (1ULL << 1)
+#define DESC_PAGE (1ULL << 1)
+#define DESC_ATTR_DEVICE (0ULL << 2)
+#define DESC_ATTR_NORMAL (1ULL << 2)
+#define DESC_ATTR_MASK (7ULL << 2)
+#define DESC_AP_EL0 (1ULL << 6)    /* AP[1]: EL0 may access */
+#define DESC_AP_RDONLY (1ULL << 7) /* AP[2]: read-only at every level */
+#define DESC_SH_INNER (3ULL << 8)
+#define DESC_AF (1ULL << 10)
+#define DESC_NG (1ULL << 11)
+#define DESC_PXN (1ULL << 53)
+#define DESC_UXN (1ULL << 54)
+#define DESC_OA_MASK 0x0000FFFFFFFFF000ULL
+/* Lower (bits 11:2) and upper (bits 63:50) attributes of a block or page. */
+#define DESC_LEAF_ATTRS 0xFFFC000000000FFCULL
+
+/* What the level-3 descriptor `desc` of a user-slot page allows an access
+ * needing `needed_flags` (MEM_REGION_FLAG_*):
+ *   PAGING_PIN_UNMAPPED  the descriptor is not a page descriptor (bits 1:0 are
+ *                        not 0b11): invalid, or the reserved 0b01 encoding;
+ *   PAGING_PIN_DENIED    EL0 has no access (AP[1] clear), or the access writes
+ *                        and the page is read-only (AP[2] set);
+ *   PAGING_PIN_OK        EL0 may make the access; *out_frame is the frame the
+ *                        descriptor names.
+ * The descriptor decides alone because the user slot's table descriptors set
+ * no hierarchical APTable restriction. Execute permission (UXN/PXN) is not an
+ * access the kernel makes and is not consulted. */
+static inline paging_pin_result_t
+paging_aarch64_user_leaf_access(uint64_t desc, uint32_t needed_flags, uint64_t* out_frame) {
+    if ((desc & (DESC_VALID | DESC_PAGE)) != (DESC_VALID | DESC_PAGE)) {
+        return PAGING_PIN_UNMAPPED;
+    }
+    if (!(desc & DESC_AP_EL0) ||
+        ((needed_flags & MEM_REGION_FLAG_WRITE) && (desc & DESC_AP_RDONLY))) {
+        return PAGING_PIN_DENIED;
+    }
+    *out_frame = desc & DESC_OA_MASK;
+    return PAGING_PIN_OK;
+}
+
+#endif

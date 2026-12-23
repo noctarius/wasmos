@@ -217,19 +217,97 @@ int mm_context_bind_wasm_linear_scattered(uint32_t context_id, uint64_t slot_va_
  * model; it is dual-mapped with the linmem slot's kernel alias. */
 uint64_t mm_user_wasm_linear_base(void);
 
-/* Safe user-memory copy helpers — validate the user VA range before touching it.
- * `user_src`/`user_dst` are virtual addresses in context_id's address space; `dst`/`src`
- * are kernel pointers.  Each verifies the range against the context's regions and wires
- * any not-yet-mapped page, then copies in 256-byte chunks through a stack bounce buffer,
- * flipping CR3 to the user root and back for each chunk while running on a per-CPU
- * copy stack (kernel stacks are not mapped under a user root).  Return 0 on success and
- * -1 on a zero/NULL argument, an unknown context, or a range the regions do not permit;
- * nothing is copied in those cases, but a failure partway through a multi-chunk copy
- * leaves the earlier chunks written.  Both kpanic if the kernel root cannot be restored
- * after a chunk, since returning would fault on every kernel address.  Not safe from an
- * interrupt handler: the CR3 flip is not re-entrant. */
-int mm_copy_from_user(uint32_t context_id, void* dst, uint64_t user_src, uint64_t size);
-int mm_copy_to_user(uint32_t context_id, uint64_t user_dst, const void* src, uint64_t size);
+/* Kernel access to user memory.
+ *
+ * Every root maps all RAM at KERNEL_PHYSMAP_BASE (physmap.h), so the kernel
+ * reaches a user page through the frame behind it and never dereferences a user
+ * virtual address: no root switch, no bounce buffer, and no dependence on which
+ * address space the CPU runs on.  mm_user_access is the one validated path from
+ * a (context_id, user range) to kernel pointers; mm_user_read and mm_user_write
+ * are overlap-safe copies over it.
+ *
+ * mm_user_access validates [user_addr, user_addr + size) and calls fn once per
+ * page of it, in ascending order:
+ *   fn(arg, piece, offset, len)
+ * `piece` is a kernel pointer to `len` bytes of one frame (the physmap alias),
+ * holding the bytes at user_addr + offset; the pieces cover the range exactly.
+ * User pages are not physically contiguous, so a piece never crosses a page.
+ * fn returns 0 to continue; any other value stops the walk and is returned.
+ *
+ * Checks, in order:
+ *   - context_id names a context other than the kernel's (0); user_addr, size
+ *     and fn are non-zero; the range does not wrap; needed_flags is
+ *     MEM_REGION_FLAG_READ, MEM_REGION_FLAG_WRITE or both.
+ *   - The whole range lies in regions of that context carrying
+ *     MEM_REGION_FLAG_USER, READ and needed_flags (as mm_user_range_permitted).
+ *     A range refused here reaches no callback.
+ *   - Per page: a page with no translation is demand-mapped from its region's
+ *     backing; the leaf entry itself must grant the access to user mode, so a
+ *     page mapped read-only inside a writable region (a read-only transfer-buffer
+ *     window) is refused for WRITE; the frame must take a reference
+ *     (pfa_try_pin_page).
+ *
+ * Frames the accessor does not reach.  The kernel touches a frame only while it
+ * holds a reference on it, so a page whose frame cannot take one is refused
+ * with WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE even though the process itself
+ * reads and writes it freely:
+ *   - frames the frame allocator does not track or never handed out: device
+ *     memory and firmware RAM.  In a guest these are the windows made by
+ *     wasmos_framebuffer_map, by wasmos_xfer_buffer_map of a
+ *     BUFFER_KIND_FRAMEBUFFER buffer, and by wasmos_phys_map (firmware ACPI
+ *     tables).  A host call given a pointer into such a window fails; a guest
+ *     moves the bytes through its own memory instead.
+ *   - a frame already holding the maximum number of references (254), and a
+ *     quarantined frame.
+ * The refusal is an error to the caller and never a frame violation.
+ *
+ * Ownership and lifetime: the accessor holds one reference on the frame
+ * (paging_pin_user_page_in_root) from before fn sees `piece` until fn returns.
+ * A thread of the process that unmaps and frees the page meanwhile leaves the
+ * frame allocated until then, so fn never touches a freed frame; what it reads
+ * or writes after such an unmap is no longer visible to the process.  `piece`
+ * is dead once fn returns and must not be kept.  The bytes stay writable by
+ * other threads of the process throughout: a value the kernel checks and then
+ * uses is first copied out (mm_user_read) and used from the copy.
+ *
+ * Locking: fn runs with no mm lock held.  The accessor takes the context's
+ * regions_lock and, beneath it, the page-table and frame-allocator locks, for
+ * the validation of each page only.  It never blocks and is not for interrupt
+ * handlers.  Any context may be named, not only the current one; the caller
+ * guarantees the context is not destroyed during the call, as for
+ * mm_context_get.
+ *
+ * Returns 0 when every page was visited and fn returned 0 each time, else:
+ *   WASMOS_ERR_KERNEL_BAD_POINTER            a refused argument, context or
+ *                                            range, or a leaf entry that denies
+ *                                            the access;
+ *   WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE  a permitted page with no frame to
+ *                                            hold: a region without backing, a
+ *                                            page unmapped while the access ran,
+ *                                            or a frame the accessor does not
+ *                                            reach (above);
+ *   fn's own non-zero value.
+ * The two codes are packed (abi/errors.yaml, domain kernel) and may cross a
+ * subsystem boundary unchanged.  A failure after the first page leaves the
+ * earlier pages visited, so a write may be partial. */
+typedef int32_t (*mm_user_access_fn)(void* arg, void* piece, uint64_t offset, uint64_t len);
+int32_t mm_user_access(uint32_t context_id, uint64_t user_addr, uint64_t size,
+                       uint32_t needed_flags, mm_user_access_fn fn, void* arg);
+
+/* Copy `size` bytes from user_src in context_id into the kernel buffer `dst`
+ * (mm_user_access with MEM_REGION_FLAG_READ).  This is how a request descriptor
+ * is snapshotted before the kernel validates it and acts on it.  `dst` may
+ * overlap the frames behind the user range (a physmap pointer into a buffer the
+ * caller also has mapped): each page is copied as by memmove.  Returns 0, or
+ * mm_user_access's code; WASMOS_ERR_KERNEL_BAD_POINTER for a NULL dst.  On
+ * failure `dst` may hold the bytes of the pages before the failing one. */
+int32_t mm_user_read(uint32_t context_id, void* dst, uint64_t user_src, uint64_t size);
+
+/* Copy `size` bytes from the kernel buffer `src` to user_dst in context_id
+ * (mm_user_access with MEM_REGION_FLAG_WRITE).  `src` may overlap the frames
+ * behind the user range, as for mm_user_read.  Returns 0, or mm_user_access's
+ * code; WASMOS_ERR_KERNEL_BAD_POINTER for a NULL src. */
+int32_t mm_user_write(uint32_t context_id, uint64_t user_dst, const void* src, uint64_t size);
 
 /* Returns 0 when [user_addr, user_addr+size) is covered by regions of context_id that
  * carry MEM_REGION_FLAG_USER and at least needed_flags, and -1 otherwise — including for

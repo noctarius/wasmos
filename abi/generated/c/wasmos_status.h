@@ -129,7 +129,7 @@ enum {
     WASMOS_ERR_PROC_PM_CAPS_APPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 11), /* capability profile application failed after spawn */
     WASMOS_ERR_PROC_PM_BAD_CAPS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 12), /* capability payload or compact cap fields were invalid */
     WASMOS_ERR_PROC_PM_BAD_USER_PTR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 13), /* supplied user pointer could not be resolved safely */
-    WASMOS_ERR_PROC_PM_USER_COPY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 14), /* mm_copy_from_user failed for PM input payload */
+    WASMOS_ERR_PROC_PM_USER_COPY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 14), /* reading the PM input payload from the caller's memory failed */
     WASMOS_ERR_PROC_PM_META_LOOKUP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 15), /* module metadata lookup failed */
     WASMOS_ERR_PROC_PM_META_NOT_DRIVER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 16), /* requested module metadata was not for a driver */
     WASMOS_ERR_PROC_PM_META_BAD_SOURCE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 17), /* unsupported module metadata source selector */
@@ -375,6 +375,7 @@ enum {
     WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 25), /* a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h) */
     WASMOS_ERR_KERNEL_NO_RING3_CALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 26), /* the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete */
     WASMOS_ERR_KERNEL_NOT_PARENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 27), /* the process named in a wait is not a child of the caller; only its parent may wait for it */
+    WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 28), /* a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory */
     WASMOS_ERR_BLOCK_NO_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 1), /* no per-process block slot is available */
     WASMOS_ERR_BLOCK_NO_BACKING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 2), /* no physical backing could be obtained for the buffer */
     WASMOS_ERR_BLOCK_ABOVE_4G = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 3), /* the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address */
@@ -957,6 +958,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL: return "kernel.UNKNOWN_SYSCALL";
     case WASMOS_ERR_KERNEL_NO_RING3_CALL: return "kernel.NO_RING3_CALL";
     case WASMOS_ERR_KERNEL_NOT_PARENT: return "kernel.NOT_PARENT";
+    case WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE: return "kernel.USER_PAGE_UNAVAILABLE";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "block.NO_SLOT";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "block.NO_BACKING";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "block.ABOVE_4G";
@@ -1207,7 +1209,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_CAPS_APPLY: return "capability profile application failed after spawn";
     case WASMOS_ERR_PROC_PM_BAD_CAPS: return "capability payload or compact cap fields were invalid";
     case WASMOS_ERR_PROC_PM_BAD_USER_PTR: return "supplied user pointer could not be resolved safely";
-    case WASMOS_ERR_PROC_PM_USER_COPY: return "mm_copy_from_user failed for PM input payload";
+    case WASMOS_ERR_PROC_PM_USER_COPY: return "reading the PM input payload from the caller's memory failed";
     case WASMOS_ERR_PROC_PM_META_LOOKUP: return "module metadata lookup failed";
     case WASMOS_ERR_PROC_PM_META_NOT_DRIVER: return "requested module metadata was not for a driver";
     case WASMOS_ERR_PROC_PM_META_BAD_SOURCE: return "unsupported module metadata source selector";
@@ -1453,6 +1455,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL: return "a ring-3 system call carried a number that names no system call (src/kernel/include/syscall.h)";
     case WASMOS_ERR_KERNEL_NO_RING3_CALL: return "the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete";
     case WASMOS_ERR_KERNEL_NOT_PARENT: return "the process named in a wait is not a child of the caller; only its parent may wait for it";
+    case WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE: return "a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";

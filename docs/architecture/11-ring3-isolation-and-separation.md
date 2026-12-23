@@ -11,7 +11,7 @@ unprivileged level on both architectures: on aarch64 it is EL0, entered and left
 through `ERET` and the exception vectors, with the user root in TTBR0 and the
 kernel half in the shared TTBR1; syscalls are `svc #0` (number in `x8`), and
 native ring-3 images link with `arch/aarch64/ring3_native.ld`. User-root
-verification, user-pointer copies and capabilities are arch-neutral, and
+verification, kernel access to user memory and capabilities are arch-neutral, and
 `run-qemu-ring3-threading-test` passes on both architectures
 ([38-aarch64-platform.md](38-aarch64-platform.md)). Fault containment matches
 x86_64's: every synchronous exception taken from EL0 that is neither an SVC nor

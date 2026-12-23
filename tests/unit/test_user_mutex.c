@@ -7,9 +7,9 @@
  *
  * What that leaves uncovered is everything wrapped around them in
  * src/kernel/user_mutex.c: the context/address validation, the 4-byte alignment
- * check, the global spinlock, and the two mm_copy_{from,to}_user round trips that
- * carry the state to and from the guest. There is no blocking behaviour to model
- * here -- the primitive is non-blocking by construction, a contended try-lock
+ * check and the global spinlock; the mm_user_read / mm_user_write round trip that
+ * carries the state to and from the guest is covered by test_mm_user_access.c. There is no blocking
+ * behaviour to model here -- the primitive is non-blocking by construction, a contended try-lock
  * reports USER_MUTEX_BUSY and it is the caller's job to retry or park on a futex.
  *
  * Return convention of both helpers: USER_MUTEX_OK (0) on success,

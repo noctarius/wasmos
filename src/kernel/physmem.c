@@ -1052,6 +1052,21 @@ void pfa_pin_pages(uint64_t base, uint64_t pages) {
     pfa_violation_report(&violation);
 }
 
+/* physmem.h. The count is read and raised under one hold of g_pfa_lock, so no
+ * free and no other pin lands between the decision and the reference. */
+int pfa_try_pin_page(uint64_t phys) {
+    uint64_t idx = phys >> 12;
+    int pinned = 0;
+    ksync_spinlock_lock(&g_pfa_lock);
+    if (idx != 0u && idx < g_tracked_pages && g_refcount[idx] != 0u &&
+        g_refcount[idx] < PFA_REF_MAX) {
+        g_refcount[idx]++;
+        pinned = 1;
+    }
+    ksync_spinlock_unlock(&g_pfa_lock);
+    return pinned;
+}
+
 void pfa_poison_enable(void) {
     __atomic_store_n(&g_poison_live, 1u, __ATOMIC_RELEASE);
 }

@@ -425,6 +425,87 @@ static void s_a_frame_written_after_free_is_quarantined(void) {
     reset();
 }
 
+/* pfa_try_pin_page: every refusal leaves the count, the quarantine and the
+ * serving process alone. g_culprit is a process throughout, so a violation
+ * would show as a kill request (and as a panic were it the kernel). */
+static void s_a_try_pin_takes_a_reference_on_a_held_frame(void) {
+    uint64_t baseline = reset_poisoned();
+    g_culprit = 7;
+    uint64_t frame = pfa_alloc_pages(1);
+    CHECK(pfa_try_pin_page(frame) == 1, "a held frame takes a reference");
+    CHECK(pfa_try_pin_page(frame + 0x123) == 1, "any address inside the frame names it");
+    pfa_free_pages(frame, 1);
+    pfa_free_pages(frame, 1);
+    CHECK(pfa_page_in_use(frame) == 1, "the frame outlives its owner's free");
+    pfa_free_pages(frame, 1);
+    CHECK(pfa_page_in_use(frame) == 0, "and is freed by the last reference");
+    CHECK(pfa_free_bytes() == baseline, "nothing is lost");
+    CHECK(g_kill_requests == 0, "nobody is killed");
+    reset();
+}
+
+static void s_a_try_pin_of_a_free_frame_is_refused_without_a_violation(void) {
+    uint64_t baseline = reset_poisoned();
+    g_culprit = 7;
+    uint64_t frame = pfa_alloc_pages(1);
+    pfa_free_pages(frame, 1);
+    CHECK(pfa_try_pin_page(frame) == 0, "a free frame is refused");
+    CHECK(pfa_try_pin_page(0) == 0, "frame 0 is refused");
+    CHECK(g_kill_requests == 0, "nobody is killed");
+    CHECK(pfa_quarantined_pages() == 0, "nothing is quarantined");
+    CHECK(pfa_page_in_use(frame) == 0, "the frame is still free");
+    CHECK(pfa_free_bytes() == baseline, "and still in the free pool");
+    CHECK(pfa_alloc_pages(1) == frame, "from which it is handed out again");
+    reset();
+}
+
+static void s_a_try_pin_of_a_saturated_frame_is_refused_without_a_violation(void) {
+    uint64_t baseline = reset_poisoned();
+    g_culprit = 7;
+    uint64_t frame = pfa_alloc_pages(1);
+    for (int i = 0; i < 252; ++i) {
+        pfa_pin_pages(frame, 1);
+    }
+    CHECK(pfa_try_pin_page(frame) == 1, "the 254th reference is taken");
+    CHECK(pfa_try_pin_page(frame) == 0, "a 255th is refused");
+    CHECK(g_kill_requests == 0, "nobody is killed");
+    CHECK(pfa_quarantined_pages() == 0, "the frame is not quarantined");
+    for (int i = 0; i < 253; ++i) {
+        pfa_free_pages(frame, 1);
+    }
+    CHECK(pfa_page_in_use(frame) == 1, "253 frees leave the last of 254 references");
+    pfa_free_pages(frame, 1);
+    CHECK(pfa_free_bytes() == baseline, "which frees the frame");
+    CHECK(g_kill_requests == 0, "and no free was a double free");
+    reset();
+}
+
+static void s_a_try_pin_of_a_quarantined_frame_is_refused(void) {
+    uint64_t baseline = reset_poisoned();
+    g_culprit = 7;
+    uint64_t frame = pfa_alloc_pages(1);
+    pfa_free_pages(frame, 1);
+    ((uint8_t*)physmem_test_phys_ptr(frame))[0x10] = 0x5a;
+    uint64_t next = pfa_alloc_pages(1);
+    CHECK(pfa_quarantined_pages() == 1, "the written frame is quarantined");
+    CHECK(pfa_try_pin_page(frame) == 0, "a quarantined frame is refused");
+    CHECK(pfa_quarantined_pages() == 1, "and stays quarantined");
+    CHECK(g_kill_requests == 0, "nobody is killed");
+    pfa_free_pages(next, 1);
+    CHECK(pfa_free_bytes() == baseline - PAGE, "only the quarantined frame is gone");
+    reset();
+}
+
+static void s_a_try_pin_of_an_untracked_frame_is_refused(void) {
+    (void)reset_poisoned();
+    g_culprit = 7;
+    /* Far above the fake machine's RAM: device memory to the allocator. */
+    CHECK(pfa_try_pin_page(0xFEE00000ull) == 0, "a frame above the tracked range is refused");
+    CHECK(pfa_try_pin_page(1ull << 46) == 0, "however far above");
+    CHECK(g_kill_requests == 0, "nobody is killed");
+    reset();
+}
+
 static void s_a_run_skips_a_frame_written_after_free(void) {
     uint64_t baseline = reset_poisoned();
     uint64_t run = pfa_alloc_pages(4);
@@ -579,6 +660,13 @@ static const wasmos_test_void_case_t k_cases[] = {
     {"an_untouched_freed_frame_is_handed_out_again",
      s_an_untouched_freed_frame_is_handed_out_again},
     {"a_frame_written_after_free_is_quarantined", s_a_frame_written_after_free_is_quarantined},
+    {"a_try_pin_takes_a_reference_on_a_held_frame", s_a_try_pin_takes_a_reference_on_a_held_frame},
+    {"a_try_pin_of_a_free_frame_is_refused_without_a_violation",
+     s_a_try_pin_of_a_free_frame_is_refused_without_a_violation},
+    {"a_try_pin_of_a_saturated_frame_is_refused_without_a_violation",
+     s_a_try_pin_of_a_saturated_frame_is_refused_without_a_violation},
+    {"a_try_pin_of_a_quarantined_frame_is_refused", s_a_try_pin_of_a_quarantined_frame_is_refused},
+    {"a_try_pin_of_an_untracked_frame_is_refused", s_a_try_pin_of_an_untracked_frame_is_refused},
     {"a_run_skips_a_frame_written_after_free", s_a_run_skips_a_frame_written_after_free},
     {"frames_freed_before_poisoning_are_not_checked",
      s_frames_freed_before_poisoning_are_not_checked},

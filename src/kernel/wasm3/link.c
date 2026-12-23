@@ -167,6 +167,10 @@ static int wasm_arg_u32_nonneg(int32_t raw, uint32_t* out) {
     return 0;
 }
 
+/* mm_user_write / mm_user_read (memory.h) for a host call's guest range, with a
+ * zero length a no-op success.  Internal helpers: 0 on success, -1 for a NULL
+ * kernel pointer or a refused or failed access; the host call maps the -1 onto
+ * its own packed code. */
 static int wasm_copy_to_user_bytes(uint32_t context_id, uint64_t user_dst, const void* src,
                                    uint32_t len) {
     if (!src) {
@@ -175,7 +179,7 @@ static int wasm_copy_to_user_bytes(uint32_t context_id, uint64_t user_dst, const
     if (len == 0) {
         return 0;
     }
-    if (mm_copy_to_user(context_id, user_dst, src, (uint64_t)len) != 0) {
+    if (mm_user_write(context_id, user_dst, src, (uint64_t)len) != 0) {
         return -1;
     }
     return 0;
@@ -189,10 +193,28 @@ static int wasm_copy_from_user_bytes(uint32_t context_id, uint64_t user_src, voi
     if (len == 0) {
         return 0;
     }
-    if (mm_copy_from_user(context_id, dst, user_src, (uint64_t)len) != 0) {
+    if (mm_user_read(context_id, dst, user_src, (uint64_t)len) != 0) {
         return -1;
     }
     return 0;
+}
+
+/* Write `name`, truncated to out_cap - 1 bytes and NUL-terminated, to user_dst
+ * in context_id; a NULL name writes the empty string.  out_cap is at least 1.
+ * Internal helper: 0 on success, -1 when the write is refused or fails. */
+static int wasm_copy_name_to_user(uint32_t context_id, uint64_t user_dst, uint32_t out_cap,
+                                  const char* name) {
+    uint32_t len = 0;
+    if (name) {
+        while (name[len] && len + 1U < out_cap) {
+            len++;
+        }
+    }
+    const char nul = '\0';
+    if (len != 0 && wasm_copy_to_user_bytes(context_id, user_dst, name, len) != 0) {
+        return -1;
+    }
+    return mm_user_write(context_id, user_dst + (uint64_t)len, &nul, 1) != 0 ? -1 : 0;
 }
 
 static int boot_module_name_at(uint32_t index, char* out, uint32_t out_len,
@@ -772,8 +794,8 @@ static int wasm_user_va_from_offset(uint32_t context_id, uint32_t offset, uint32
 /* Same translation as wasm_user_va_from_offset, but starting from the host pointer
  * m3ApiGetArgMem produced: host_ptr is recovered as an offset relative to mem_base (the
  * interpreter's linear-memory base, m3_GetMemory) and re-resolved to a user VA.  This is what
- * makes a guest pointer safe to hand to mm_copy_*: the offset is bounded against mem_size
- * here and against the region and its permissions by the caller.  Returns 0 and stores the
+ * makes a guest pointer safe to hand to mm_user_read / mm_user_write: the offset is bounded against
+ * mem_size here and against the region and its permissions by the caller.  Returns 0 and stores the
  * VA, or -1 on a null/short argument or a range leaving linear memory. */
 static int wasm_user_va_from_host_ptr(uint32_t context_id, const uint8_t* mem_base,
                                       uint64_t mem_size, const void* host_ptr, uint32_t span,
@@ -1201,8 +1223,7 @@ m3ApiRawFunction(wasmos_block_buffer_copy) {
 /* Copy `len` bytes from the caller's linear memory at `ptr` into the block buffer whose
  * physical base is `phys`, starting at `offset`.  Mirror of wasmos_block_buffer_copy: same
  * `phys` validation and same trap-on-out-of-range behaviour for `ptr`, except that `ptr` is
- * read (MEM_REGION_FLAG_READ) and the payload moves through a 256-byte stack bounce buffer in
- * <= 256-byte chunks.  Returns 0 on success, else WASMOS_ERR_BLOCK_NO_SLOT,
+ * read (MEM_REGION_FLAG_READ).  Returns 0 on success, else WASMOS_ERR_BLOCK_NO_SLOT,
  * WASMOS_ERR_BLOCK_RANGE, WASMOS_ERR_KERNEL_BAD_POINTER, WASMOS_ERR_KERNEL_NO_CALLER, or
  * WASMOS_ERR_KERNEL_COPY_FAILED. */
 m3ApiRawFunction(wasmos_block_buffer_write) {
@@ -1235,24 +1256,7 @@ m3ApiRawFunction(wasmos_block_buffer_write) {
         m3ApiReturn(WASMOS_ERR_BLOCK_NO_SLOT);
     }
     uint8_t* dst = ptr_cast(uint8_t, ((uint32_t)phys + (uint32_t)offset));
-    uint32_t copied = 0;
-    uint8_t bounce[256];
-    int copy_rc = 0;
-    while (copied < (uint32_t)len) {
-        uint32_t chunk = (uint32_t)len - copied;
-        if (chunk > (uint32_t)sizeof(bounce)) {
-            chunk = (uint32_t)sizeof(bounce);
-        }
-        if (wasm_copy_from_user_bytes(
-                proc->context_id, ptr_user + (uint64_t)copied, bounce, chunk) != 0) {
-            copy_rc = -1;
-            break;
-        }
-        for (uint32_t i = 0; i < chunk; ++i) {
-            dst[copied + i] = bounce[i];
-        }
-        copied += chunk;
-    }
+    int copy_rc = wasm_copy_from_user_bytes(proc->context_id, ptr_user, dst, (uint32_t)len);
     wasm_block_unpin((uint64_t)(uint32_t)phys);
     if (copy_rc != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
@@ -1814,9 +1818,8 @@ m3ApiRawFunction(wasmos_xfer_buffer_read) {
 
 /* Copy `len` bytes from the caller's linear memory at `ptr` into transfer buffer `buffer_id`
  * starting at `offset`.  Mirror of wasmos_xfer_buffer_read: the caller must own or hold a
- * WRITE borrow, `ptr` is read rather than written, and the payload moves through a 256-byte
- * stack bounce buffer in <= 256-byte chunks.  Same zero/negative `len` and `offset` handling
- * and the same WASMOS_ERR_XFER_BUFFER_* codes. */
+ * WRITE borrow, and `ptr` is read rather than written.  Same zero/negative `len` and `offset`
+ * handling and the same WASMOS_ERR_XFER_BUFFER_* codes. */
 m3ApiRawFunction(wasmos_xfer_buffer_write) {
     m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, buffer_id) m3ApiGetArgMem(const uint8_t*, ptr)
         m3ApiGetArg(int32_t, len) m3ApiGetArg(int32_t, offset) uint32_t context_id = 0;
@@ -1869,21 +1872,9 @@ m3ApiRawFunction(wasmos_xfer_buffer_write) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NOT_FOUND);
     }
     uint8_t* dst = ptr_cast(uint8_t, phys_to_virt(phys));
-    uint32_t copied = 0;
-    uint8_t bounce[256];
-    while (copied < (uint32_t)len) {
-        uint32_t chunk = (uint32_t)len - copied;
-        if (chunk > (uint32_t)sizeof(bounce)) {
-            chunk = (uint32_t)sizeof(bounce);
-        }
-        if (wasm_copy_from_user_bytes(
-                proc->context_id, ptr_user + (uint64_t)copied, bounce, chunk) != 0) {
-            m3ApiReturn(WASMOS_ERR_XFER_BUFFER_RANGE);
-        }
-        for (uint32_t i = 0; i < chunk; ++i) {
-            dst[(uint32_t)offset + copied + i] = bounce[i];
-        }
-        copied += chunk;
+    if (wasm_copy_from_user_bytes(
+            proc->context_id, ptr_user, dst + (uint32_t)offset, (uint32_t)len) != 0) {
+        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_RANGE);
     }
     m3ApiReturn(WASMOS_ERR_NONE);
 }
@@ -1893,7 +1884,8 @@ m3ApiRawFunction(wasmos_early_log_size) {
 }
 
 /* Copy `len` bytes of the kernel early-log buffer starting at byte `offset` into the caller's
- * linear memory at `ptr`, moving through a 256-byte stack bounce buffer.  The window is
+ * linear memory at `ptr`, in 256-byte pieces through a stack buffer (serial_early_log_copy
+ * fills a kernel buffer).  The window is
  * refused, never clamped: WASMOS_INVAL when `len`/`offset` is negative or
  * [offset, offset+len) leaves the log.  A zero `len` is a no-op success.  `ptr` is a wasm32
  * linear-memory offset; a range outside linear memory TRAPS the module via m3ApiCheckMem.
@@ -1938,8 +1930,8 @@ m3ApiRawFunction(wasmos_early_log_copy) {
             chunk = (uint32_t)sizeof(bounce);
         }
         serial_early_log_copy(bounce, start + copied, chunk);
-        if (mm_copy_to_user(
-                proc->context_id, ptr_user + (uint64_t)copied, bounce, (uint64_t)chunk) != 0) {
+        if (mm_user_write(proc->context_id, ptr_user + (uint64_t)copied, bounce, (uint64_t)chunk) !=
+            0) {
             m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
         }
         copied += chunk;
@@ -1987,7 +1979,7 @@ m3ApiRawFunction(wasmos_kmsg_read) {
         m3ApiReturn(WASMOS_ERR_KERNEL_BAD_POINTER);
     }
     uint64_t start = 0;
-    if (mm_copy_from_user(proc->context_id, &start, seq_user, sizeof(start)) != 0) {
+    if (mm_user_read(proc->context_id, &start, seq_user, sizeof(start)) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     uint32_t count = (uint32_t)len;
@@ -2004,8 +1996,7 @@ m3ApiRawFunction(wasmos_kmsg_read) {
         if (copied && at != start + copied) {
             break;
         }
-        if (n > 0 &&
-            mm_copy_to_user(proc->context_id, ptr_user + copied, bounce, (uint64_t)n) != 0) {
+        if (n > 0 && mm_user_write(proc->context_id, ptr_user + copied, bounce, (uint64_t)n) != 0) {
             m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
         }
         copied += (uint32_t)n;
@@ -2013,7 +2004,7 @@ m3ApiRawFunction(wasmos_kmsg_read) {
             break;
         }
     } while (copied < count);
-    if (mm_copy_to_user(proc->context_id, seq_user, &start, sizeof(start)) != 0) {
+    if (mm_user_write(proc->context_id, seq_user, &start, sizeof(start)) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     m3ApiReturn((int32_t)copied);
@@ -2141,8 +2132,7 @@ m3ApiRawFunction(wasmos_env_get) {
         m3ApiReturn(WASMOS_ERR_ENV_TOO_LONG);
     }
     char local_name[KENV_KEY_MAX];
-    if (mm_copy_from_user(proc->context_id, local_name, name_user, (uint64_t)(uint32_t)name_len) !=
-        0) {
+    if (mm_user_read(proc->context_id, local_name, name_user, (uint64_t)(uint32_t)name_len) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     local_name[(uint32_t)name_len] = '\0';
@@ -2200,8 +2190,7 @@ m3ApiRawFunction(wasmos_env_set) {
         m3ApiReturn(WASMOS_ERR_KERNEL_BAD_POINTER);
     }
     char local_name[KENV_KEY_MAX];
-    if (mm_copy_from_user(proc->context_id, local_name, name_user, (uint64_t)(uint32_t)name_len) !=
-        0) {
+    if (mm_user_read(proc->context_id, local_name, name_user, (uint64_t)(uint32_t)name_len) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     local_name[name_len] = '\0';
@@ -2220,8 +2209,7 @@ m3ApiRawFunction(wasmos_env_set) {
                 0) {
             m3ApiReturn(WASMOS_ERR_KERNEL_BAD_POINTER);
         }
-        if (mm_copy_from_user(proc->context_id, local_val, val_user, (uint64_t)(uint32_t)val_len) !=
-            0) {
+        if (mm_user_read(proc->context_id, local_val, val_user, (uint64_t)(uint32_t)val_len) != 0) {
             m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
         }
         local_val[val_len] = '\0';
@@ -2257,8 +2245,7 @@ m3ApiRawFunction(wasmos_env_unset) {
         m3ApiReturn(0);
     }
     char local_name[KENV_KEY_MAX];
-    if (mm_copy_from_user(proc->context_id, local_name, name_user, (uint64_t)(uint32_t)name_len) !=
-        0) {
+    if (mm_user_read(proc->context_id, local_name, name_user, (uint64_t)(uint32_t)name_len) != 0) {
         m3ApiReturn(0);
     }
     local_name[name_len] = '\0';
@@ -2693,7 +2680,7 @@ m3ApiRawFunction(wasmos_framebuffer_info) {
             proc->context_id, out_user, (uint64_t)(uint32_t)len, MEM_REGION_FLAG_WRITE) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_BAD_POINTER);
     }
-    if (mm_copy_to_user(proc->context_id, out_user, &info, sizeof(info)) != 0) {
+    if (mm_user_write(proc->context_id, out_user, &info, sizeof(info)) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     m3ApiReturn(0);
@@ -3566,8 +3553,7 @@ m3ApiRawFunction(wasmos_initfs_find_path) {
     }
 
     char local_path[112];
-    if (mm_copy_from_user(proc->context_id, local_path, path_user, (uint64_t)(uint32_t)path_len) !=
-        0) {
+    if (mm_user_read(proc->context_id, local_path, path_user, (uint64_t)(uint32_t)path_len) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     local_path[path_len] = '\0';
@@ -3810,7 +3796,7 @@ m3ApiRawFunction(wasmos_sync_user_read) {
             proc->context_id, ptr_user, (uint64_t)(uint32_t)len, MEM_REGION_FLAG_READ) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_BAD_POINTER);
     }
-    if (mm_copy_from_user(proc->context_id, ptr, ptr_user, (uint64_t)(uint32_t)len) != 0) {
+    if (mm_user_read(proc->context_id, ptr, ptr_user, (uint64_t)(uint32_t)len) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     m3ApiReturn(0);
@@ -4093,37 +4079,7 @@ m3ApiRawFunction(wasmos_proc_info) {
     if (process_info_at((uint32_t)index, &pid, &name) != 0) {
         m3ApiReturn(WASMOS_NOENT); /* no process at that index */
     }
-    uint32_t out_cap = (uint32_t)buf_len;
-    uint32_t copied = 0;
-    char bounce[256];
-    if (name) {
-        while (name[copied] && copied + 1U < out_cap) {
-            copied++;
-        }
-    }
-    uint32_t out_len = copied + 1U; /* NUL-terminated */
-    for (uint32_t i = 0; i < copied; ++i) {
-        bounce[i % sizeof(bounce)] = name[i];
-        if ((i % sizeof(bounce)) == (sizeof(bounce) - 1U)) {
-            uint32_t chunk_base = i + 1U - (uint32_t)sizeof(bounce);
-            if (mm_copy_to_user(proc->context_id,
-                                buf_user + (uint64_t)chunk_base,
-                                bounce,
-                                (uint64_t)sizeof(bounce)) != 0) {
-                m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
-            }
-        }
-    }
-    uint32_t tail = copied % (uint32_t)sizeof(bounce);
-    if (tail > 0) {
-        if (mm_copy_to_user(
-                proc->context_id, buf_user + (uint64_t)(copied - tail), bounce, (uint64_t)tail) !=
-            0) {
-            m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
-        }
-    }
-    bounce[0] = '\0';
-    if (mm_copy_to_user(proc->context_id, buf_user + (uint64_t)(out_len - 1U), bounce, 1) != 0) {
+    if (wasm_copy_name_to_user(proc->context_id, buf_user, (uint32_t)buf_len, name) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     m3ApiReturn((int32_t)pid);
@@ -4172,41 +4128,11 @@ m3ApiRawFunction(wasmos_proc_info_ex) {
     if (process_info_at_ex((uint32_t)index, &pid, &parent_pid, &name) != 0) {
         m3ApiReturn(WASMOS_NOENT); /* no process at that index */
     }
-    if (mm_copy_to_user(proc->context_id, parent_user, &parent_pid, sizeof(parent_pid)) != 0) {
+    if (mm_user_write(proc->context_id, parent_user, &parent_pid, sizeof(parent_pid)) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
 
-    uint32_t out_cap = (uint32_t)buf_len;
-    uint32_t copied = 0;
-    char bounce[256];
-    if (name) {
-        while (name[copied] && copied + 1U < out_cap) {
-            copied++;
-        }
-    }
-    uint32_t out_len = copied + 1U; /* NUL-terminated */
-    for (uint32_t i = 0; i < copied; ++i) {
-        bounce[i % sizeof(bounce)] = name[i];
-        if ((i % sizeof(bounce)) == (sizeof(bounce) - 1U)) {
-            uint32_t chunk_base = i + 1U - (uint32_t)sizeof(bounce);
-            if (mm_copy_to_user(proc->context_id,
-                                buf_user + (uint64_t)chunk_base,
-                                bounce,
-                                (uint64_t)sizeof(bounce)) != 0) {
-                m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
-            }
-        }
-    }
-    uint32_t tail = copied % (uint32_t)sizeof(bounce);
-    if (tail > 0) {
-        if (mm_copy_to_user(
-                proc->context_id, buf_user + (uint64_t)(copied - tail), bounce, (uint64_t)tail) !=
-            0) {
-            m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
-        }
-    }
-    bounce[0] = '\0';
-    if (mm_copy_to_user(proc->context_id, buf_user + (uint64_t)(out_len - 1U), bounce, 1) != 0) {
+    if (wasm_copy_name_to_user(proc->context_id, buf_user, (uint32_t)buf_len, name) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     m3ApiReturn((int32_t)pid);
@@ -4300,42 +4226,12 @@ m3ApiRawFunction(wasmos_proc_info_stats) {
     for (uint32_t i = 0; i < sizeof(out_stats.runtime_tag); ++i) {
         out_stats.runtime_tag[i] = stats.runtime_tag[i];
     }
-    if (mm_copy_to_user(proc->context_id, parent_user, &parent_pid, sizeof(parent_pid)) != 0 ||
-        mm_copy_to_user(proc->context_id, stats_user, &out_stats, sizeof(out_stats)) != 0) {
+    if (mm_user_write(proc->context_id, parent_user, &parent_pid, sizeof(parent_pid)) != 0 ||
+        mm_user_write(proc->context_id, stats_user, &out_stats, sizeof(out_stats)) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
 
-    uint32_t out_cap = (uint32_t)buf_len;
-    uint32_t copied = 0;
-    char bounce[256];
-    if (name) {
-        while (name[copied] && copied + 1U < out_cap) {
-            copied++;
-        }
-    }
-    uint32_t out_len = copied + 1U;
-    for (uint32_t i = 0; i < copied; ++i) {
-        bounce[i % sizeof(bounce)] = name[i];
-        if ((i % sizeof(bounce)) == (sizeof(bounce) - 1U)) {
-            uint32_t chunk_base = i + 1U - (uint32_t)sizeof(bounce);
-            if (mm_copy_to_user(proc->context_id,
-                                buf_user + (uint64_t)chunk_base,
-                                bounce,
-                                (uint64_t)sizeof(bounce)) != 0) {
-                m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
-            }
-        }
-    }
-    uint32_t tail = copied % (uint32_t)sizeof(bounce);
-    if (tail > 0) {
-        if (mm_copy_to_user(
-                proc->context_id, buf_user + (uint64_t)(copied - tail), bounce, (uint64_t)tail) !=
-            0) {
-            m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
-        }
-    }
-    bounce[0] = '\0';
-    if (mm_copy_to_user(proc->context_id, buf_user + (uint64_t)(out_len - 1U), bounce, 1) != 0) {
+    if (wasm_copy_name_to_user(proc->context_id, buf_user, (uint32_t)buf_len, name) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     m3ApiReturn((int32_t)pid);

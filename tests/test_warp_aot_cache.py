@@ -292,10 +292,36 @@ class WarpAotCacheTest(unittest.TestCase):
 
     def test_the_default_directory_is_the_checkouts_cache(self) -> None:
         self.assertEqual(
-            warp_aot_cached.cache_dir_from_env({}), ROOT / ".cache" / "warp_aot"
+            warp_aot_cached.cache_dir_from_env({}),
+            warp_aot_cached.default_cache_dir(ROOT),
         )
         self.assertIsNone(
             warp_aot_cached.cache_dir_from_env({"WASMOS_AOT_CACHE_DIR": ""})
+        )
+
+    def _checkout_with_worktree(self):
+        """A main tree with a real .git directory and a linked worktree whose
+        .git file names a gitdir whose commondir leads back to it."""
+        main = self.tmp / "main"
+        gitdir = main / ".git" / "worktrees" / "wt"
+        gitdir.mkdir(parents=True)
+        (gitdir / "commondir").write_text("../..\n")
+        linked = main / ".claude" / "worktrees" / "wt"
+        linked.mkdir(parents=True)
+        (linked / ".git").write_text(f"gitdir: {gitdir}\n")
+        return main, linked
+
+    def test_a_linked_worktree_shares_the_main_trees_cache(self) -> None:
+        main, linked = self._checkout_with_worktree()
+        expected = main.resolve() / ".cache" / "warp_aot"
+        self.assertEqual(warp_aot_cached.default_cache_dir(linked), expected)
+        self.assertEqual(warp_aot_cached.default_cache_dir(main).resolve(), expected)
+
+    def test_a_tree_without_a_worktree_link_keeps_its_own_cache(self) -> None:
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        self.assertEqual(
+            warp_aot_cached.default_cache_dir(plain), plain / ".cache" / "warp_aot"
         )
 
 

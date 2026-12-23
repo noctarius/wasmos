@@ -384,8 +384,9 @@ mbedTLS).
 built from the driver's own layout sources), `warp_aot` (WARP trees only).
 
 **AOT cache** (`scripts/warp_aot_cached.py`): every AOT edge runs `warp_aot`
-through a content-addressed cache in `<repo>/.cache/warp_aot` (gitignored,
-outside every build directory), so a deleted or new build directory copies the
+through a content-addressed cache in `.cache/warp_aot` of the checkout's main
+working tree (gitignored, outside every build directory, and shared by every
+linked worktree, like the compiler cache), so a deleted or new build directory copies the
 `.warpbin` and `.warpbin.abi` of each unchanged module instead of compiling it.
 The key is the SHA-256 of the module's bytes, the `warp_aot` flags
 (`--link-set-member`) and the `warp_aot` binary, which carries the target

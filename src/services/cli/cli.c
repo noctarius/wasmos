@@ -1322,7 +1322,7 @@ static void cli_on_spawn_reply(void* user, const wasmos_ipc_message_t* reply) {
      * process manager's rule for the two built-in subsystems
      * (wasmos_app_requires_explicit_ready, gates_ready_for_services), and the
      * reply carries the package's flags (arg1), not the rule's verdict.
-     * TODO: the watched spawn's reply does not say whether the child's
+     * TODO(#791): the watched spawn's reply does not say whether the child's
      * subsystem gates READY, so a service of a subsystem that does not is
      * waited for until it sends READY anyway or exits; a START or FOREGROUND
      * spawn of one that does neither never ends. */

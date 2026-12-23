@@ -11,9 +11,9 @@
 #include "memory.h"
 #include "cpu_local.h"
 #include "tlb_shootdown.h"
+#include "arch/x86_64/paging_leaf.h"
 #if WASMOS_SMP
 #include "arch/x86_64/lapic.h"
-#include "arch/x86_64/paging_leaf.h"
 #endif
 #include <stdint.h>
 

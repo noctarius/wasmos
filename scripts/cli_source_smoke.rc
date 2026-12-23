@@ -1,0 +1,4 @@
+# Fixture of tests/test_cli.py: an export a `source` hands to the shell and a
+# `script` keeps to itself.
+export CLI_RC_RAN=yes
+echo [cli-rc] sourced

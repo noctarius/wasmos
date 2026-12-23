@@ -390,12 +390,19 @@ reply or event runs, so the shell waits for nothing inside a hook:
 | Callback      | Maps to                                            | Continues at |
 |---------------|----------------------------------------------------|--------------|
 | `on_start`    | watched spawn (`cli_spawn_line`, `CLI_SPAWN_START`) | a service's or driver's READY (or its exit); the spawn reply for an app |
-| `on_spawn`    | watched spawn (`CLI_SPAWN_DETACHED`)               | the spawn reply |
-| `on_exec`     | watched spawn (`CLI_SPAWN_FOREGROUND`)             | the child's exit, whose status is `${?}` |
+| `on_spawn`    | watched spawn (`CLI_SPAWN_START`)                  | as `on_start` |
+| `on_exec`     | watched spawn (`CLI_SPAWN_WAIT_EXIT`)              | the child's exit, whose status is `${?}`; a service's or driver's READY does not end it |
 | `on_wait_svc` | `wasmos_sys_svc_watch_start`                       | the name's binding, or `CLI_WAIT_SVC_MS` |
 | `on_echo`     | `console_write` + newline                          | — |
 | `on_echo_ex`  | `console_write` + optional newline                 | — |
 | `on_export`   | no-op (exports handled by script state)            | — |
+
+A script's `exec` differs from a line typed at the prompt: typed, a service or
+driver returns the prompt at its READY with `$? = 0`; in a script, `exec` waits
+for the exit of whatever it started. Whether a child owes a READY is read from
+its package flags in the spawn reply (service or driver), which is the process
+manager's rule for the built-in subsystems; the reply does not carry the
+subsystem's own verdict (`TODO` at `cli_on_spawn_reply`).
 
 A `start`, `spawn` or `wait-svc` that fails does not fail the script. A script
 that ends prints `script ok` / `source ok`; one that cannot be opened or fails

@@ -1269,13 +1269,15 @@ static void cli_command_done(void) {
 typedef enum {
     CLI_SPAWN_DETACHED = 0, /* the process manager's reply */
     CLI_SPAWN_START,        /* a service's or driver's READY; the reply for an app */
-    CLI_SPAWN_FOREGROUND,   /* the child's exit; a service's or driver's READY */
+    CLI_SPAWN_FOREGROUND,   /* an app's exit; a service's or driver's READY */
+    CLI_SPAWN_WAIT_EXIT,    /* the child's exit, whatever its kind */
 } cli_spawn_mode_t;
 
 /* Runs once when the spawn in flight ends. `code` is 0, or the packed code the
  * spawn failed with: the process manager's refusal, or the code of the shell's
- * own step that failed. `status` is a FOREGROUND child's exit status, and 0 for
- * a service or driver that became ready and for every other mode. */
+ * own step that failed. `status` is the exit status of a child whose exit ended
+ * a FOREGROUND or WAIT_EXIT spawn, and 0 for a service or driver that became
+ * ready and for every other mode. */
 typedef void (*cli_spawn_done_fn)(int32_t code, int32_t status);
 
 /* The child event a spawn waits for after its reply. */
@@ -1316,6 +1318,14 @@ static void cli_on_spawn_reply(void* user, const wasmos_ipc_message_t* reply) {
                          0);
         return;
     }
+    /* A service or driver is taken to owe an explicit READY. That is the
+     * process manager's rule for the two built-in subsystems
+     * (wasmos_app_requires_explicit_ready, gates_ready_for_services), and the
+     * reply carries the package's flags (arg1), not the rule's verdict.
+     * TODO: the watched spawn's reply does not say whether the child's
+     * subsystem gates READY, so a service of a subsystem that does not is
+     * waited for until it sends READY anyway or exits; a START or FOREGROUND
+     * spawn of one that does neither never ends. */
     const int gates_ready =
         (reply->arg1 & (WASMOS_SPAWN_FLAG_SERVICE | WASMOS_SPAWN_FLAG_DRIVER)) != 0u;
     if (g_spawn.mode == CLI_SPAWN_DETACHED || (g_spawn.mode == CLI_SPAWN_START && !gates_ready)) {
@@ -1323,11 +1333,16 @@ static void cli_on_spawn_reply(void* user, const wasmos_ipc_message_t* reply) {
         return;
     }
     g_spawn.pid = (int32_t)reply->arg0;
-    g_spawn.awaiting = gates_ready ? CLI_CHILD_READY : CLI_CHILD_EXIT;
+    g_spawn.awaiting =
+        (gates_ready && g_spawn.mode != CLI_SPAWN_WAIT_EXIT) ? CLI_CHILD_READY : CLI_CHILD_EXIT;
 }
 
 /* PROC_IPC_CHILD_READY (arg0 = pid). One for a child nobody waits for -- a
- * detached spawn, an app that announces itself -- is dropped. */
+ * detached spawn, an app that announces itself -- and one for a child whose
+ * exit is awaited is dropped.
+ * TODO(#790): a spawn whose reply never arrives has no deadline, and its
+ * child's events are dropped because no pid is known, so the shell stays in
+ * that command for good. */
 static void cli_on_child_ready(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if (g_spawn.awaiting == CLI_CHILD_READY && (int32_t)msg->arg0 == g_spawn.pid) {
@@ -1337,11 +1352,13 @@ static void cli_on_child_ready(void* user, const wasmos_ipc_message_t* msg) {
 
 /* PROC_IPC_CHILD_EXITED (arg0 = pid, arg1 = exit status). It ends a wait for
  * the child's READY too: a service that exits before it is ready has ended, and
- * its status is the foreground command's. */
+ * its status is the foreground command's.
+ * TODO(#790): the exit of a child whose spawn reply never arrived is dropped
+ * (no pid is known), so that spawn never ends; see cli_on_child_ready. */
 static void cli_on_child_exited(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if (g_spawn.awaiting != CLI_CHILD_NONE && (int32_t)msg->arg0 == g_spawn.pid) {
-        cli_spawn_finish(0, g_spawn.mode == CLI_SPAWN_FOREGROUND ? (int32_t)msg->arg1 : 0);
+        cli_spawn_finish(0, g_spawn.mode == CLI_SPAWN_START ? 0 : (int32_t)msg->arg1);
     }
 }
 
@@ -1349,7 +1366,8 @@ static void cli_on_child_exited(void* user, const wasmos_ipc_message_t* msg) {
  * (`args_len` bytes, each argument with its NUL). Returns 0 once the request is
  * in flight -- `done` then runs exactly once, from the loop -- or the packed
  * code of the step that failed, with nothing in flight and `done` not run:
- * WASMOS_AGAIN while another spawn is in flight, WASMOS_ERR_FS_PATH_TOO_LONG or
+ * WASMOS_AGAIN while another spawn is in flight, WASMOS_ERR_PROC_SPAWN_BAD_PATH
+ * for an empty path, WASMOS_ERR_FS_PATH_TOO_LONG or
  * WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG for a path or list a watched spawn does not
  * take, else the transfer buffer's or the send's own code. */
 static int32_t cli_spawn_send(const char* path, const char* args, uint32_t args_len,
@@ -1364,7 +1382,10 @@ static int32_t cli_spawn_send(const char* path, const char* args, uint32_t args_
     if (g_spawn.done) {
         return WASMOS_AGAIN;
     }
-    if (path_len == 0u || path_len > SPAWN_WATCH_PATH_MAX) {
+    if (path_len == 0u) {
+        return WASMOS_ERR_PROC_SPAWN_BAD_PATH;
+    }
+    if (path_len > SPAWN_WATCH_PATH_MAX) {
         return WASMOS_ERR_FS_PATH_TOO_LONG;
     }
     if (args_len > SPAWN_WATCH_ARGS_MAX) {
@@ -1546,8 +1567,9 @@ static void cli_script_spawn_done(int32_t code, int32_t status) {
     wasmos_script_runner_complete(&g_runner, 0, 0);
 }
 
-/* An `exec` ended: ${?} is the child's exit status, or the packed code its
- * spawn failed with. */
+/* An `exec` ended: ${?} is the child's exit status -- a service's or driver's
+ * too, whose READY does not end an `exec` -- or the packed code its spawn
+ * failed with. */
 static void cli_script_exec_done(int32_t code, int32_t status) {
     wasmos_script_runner_complete(&g_runner, 0, code != 0 ? code : status);
 }
@@ -1561,10 +1583,11 @@ static int cli_script_on_start(void* user, const char* path) {
                : 0;
 }
 
-/* Script `spawn`: continue once the process manager accepted the spawn. */
+/* Script `spawn`: as `start` -- continue at a service's or driver's READY, and
+ * once the process manager accepted the spawn of an app. */
 static int cli_script_on_spawn(void* user, const char* path) {
     (void)user;
-    return cli_spawn_line(path, CLI_SPAWN_DETACHED, cli_script_spawn_done, 0) == 0
+    return cli_spawn_line(path, CLI_SPAWN_START, cli_script_spawn_done, 0) == 0
                ? WASMOS_SCRIPT_HOOK_PENDING
                : 0;
 }
@@ -1592,7 +1615,7 @@ static int cli_script_on_exec(void* user, const char* path, const char* args,
         }
     }
     input[pos] = '\0';
-    rc = cli_spawn_line(input, CLI_SPAWN_FOREGROUND, cli_script_exec_done, 0);
+    rc = cli_spawn_line(input, CLI_SPAWN_WAIT_EXIT, cli_script_exec_done, 0);
     if (rc == 0) {
         return WASMOS_SCRIPT_HOOK_PENDING;
     }

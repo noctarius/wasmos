@@ -13,7 +13,7 @@ differ by host:
 | Command    | sysinit | CLI | `wamos-script` |
 |------------|---------|-----|----------------|
 | `start`    | waits for the child's ready notification, at most 30 s; a failure fails the script | continues at a service's or driver's READY (or its exit), at the spawn reply for an app; a failure is ignored | spawns only; a failure is ignored |
-| `spawn`    | continues once the process manager accepted the spawn; resends while it answers busy | continues once the process manager accepted the spawn; a failure is ignored | spawns |
+| `spawn`    | continues once the process manager accepted the spawn; resends while it answers busy | as `start`: continues at a service's or driver's READY (or its exit), at the spawn reply for an app; a failure is ignored | spawns |
 | `wait-svc` | waits at most 30 s, then logs and continues | waits at most 5 s, then continues | up to 256 lookups, then continues |
 | `service`  | submits the unit to the supervisor | ignored | ignored |
 | `export`   | also written to sysinit's kernel environment | script state; `source` copies it back to the shell | script state only |
@@ -101,7 +101,8 @@ service cli@tty1 /boot/system/services/cli.wap restart=always class=required tty
 ### `exec <path> [args]`
 
 Spawn the app at `<path>`, pass optional whitespace-separated `args`, and
-**block until the process exits**.  The exit code is stored in `${?}`.  When the
+**block until the process exits** (a service or driver included: its READY does
+not end an `exec`).  The exit code is stored in `${?}`.  When the
 process cannot be spawned, `${?}` is the packed code of the failure in the CLI
 (`abi/errors.yaml`; `fs.NOT_FOUND` for a command that does not exist) and `-1`
 in `wamos-script`; the script continues either way.

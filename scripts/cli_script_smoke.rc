@@ -1,12 +1,17 @@
-# Fixture of tests/test_cli.py: every script command the CLI's `script` and
-# `source` run through its event loop. `exec lsipc` lists the shell's own
-# endpoints while the shell waits for it.
+# Fixture of tests/test_cli.py: the script commands the CLI's `script` and
+# `source` complete from its event loop. svc_exit.wap is a service that prints
+# "svc_exit: ready" at its READY and "svc_exit: ending" before it exits 7.
 echo [cli-rc] begin
 exec lsipc
 echo [cli-rc] lsipc status=${?}
 exec cli_rc_no_such_command
 echo [cli-rc] missing status=${?}
-spawn date
+spawn /boot/examples/svc_exit.wap
+echo [cli-rc] spawned
+exec /boot/examples/svc_exit.wap
+echo [cli-rc] service status=${?}
+echo [cli-rc] wait absent
+wait-svc cli.rc.absent
+echo [cli-rc] wait over
 wait-svc fs.vfs
-export CLI_RC_RAN=yes
-echo [cli-rc] end
+echo [cli-rc] wait bound

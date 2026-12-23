@@ -49,6 +49,7 @@ SIMPLE = [
     "surface_attach",
     "surface_revoke",
     "sv_probe",
+    "svc_exit",
     "sysfs_probe",
     "wfs_write_smoke",
     "window_resize_churn",

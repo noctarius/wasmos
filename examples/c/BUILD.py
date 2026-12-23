@@ -7,6 +7,7 @@ from wasmos_rules import (
     install,
     kernel_blob,
     library_stub,
+    native,
     native_payload,
     pack,
 )
@@ -381,6 +382,8 @@ def build(b):
         _dlopen_probe(c)
     with b.component(switch("native_probe")) as c:
         _native_probe(c)
+    with b.component(switch("native_ring3_probe")) as c:
+        _native_ring3_probe(c)
     with b.component(switch("dylink_c")) as c:
         # A fixed-layout main module that takes libsys.wlp and libc.wlp in
         # place of libsys.a and libc.a (docs/architecture/41-dynamic-libraries.md,
@@ -419,6 +422,36 @@ def _simple(
         pie=pie,
     )
     install(b, f"{folder}/{name}.wap", wap)
+
+
+def _native_ring3_probe(b):
+    # A native service with nothing but its wasmos_driver_api_t to work with
+    # (tests/test_native_ring3.py).
+    objs = b.toolchain("native").compile(
+        [b.src("native_ring3_probe/native_ring3_probe.c")],
+        flags=[
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-stack-protector",
+            "-fno-delete-null-pointer-checks",
+            "-fno-pic",
+            "-fno-pie",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{b.root / 'src/drivers/include'}",
+        ],
+        subdir="obj/native_ring3_probe",
+    )
+    wap = native(
+        b,
+        "native_ring3_probe",
+        objs,
+        entry="initialize",
+        manifest=b.src("native_ring3_probe/linker.metadata"),
+    )
+    install(b, "examples/r3probe.wap", wap)
 
 
 def _dylink_probe(b):

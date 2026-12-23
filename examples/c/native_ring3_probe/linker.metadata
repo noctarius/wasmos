@@ -1,0 +1,18 @@
+version = 1
+
+# A test-only native service for the ring-3 native path (#175): its argument
+# selects an API walk, a fault, an unreleased mapping or a wait
+# (native_ring3_probe.c, tests/test_native_ring3.py).
+[package]
+name = "r3probe"
+entry = "initialize"
+kind = "service"
+native = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

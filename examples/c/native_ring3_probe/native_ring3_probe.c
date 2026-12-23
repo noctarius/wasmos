@@ -1,0 +1,362 @@
+/* native_ring3_probe.c - a test-only native service for the ring-3 native path
+ * (#175; docs/architecture/11-ring3-isolation-and-separation.md, "Native
+ * Service Isolation"). It uses nothing but the wasmos_driver_api_t its
+ * `initialize` is handed, which in a ring-3 image is the table the libsys_native
+ * start file builds from the system-call wrappers (native_start.c).
+ *
+ * The first argument selects what it does (tests/test_native_ring3.py):
+ *   api            walks the API through the table: the startup record,
+ *                  endpoints, send and receive, a select set, a blocking wait,
+ *                  anonymous memory, a transfer buffer lent to itself, a peer
+ *                  await, and calls naming another process's context id. One
+ *                  "[r3probe] <step> ok" line per step, then
+ *                  "[r3probe] api done", exit status 0. The first step that
+ *                  fails prints "[r3probe] <step> FAILED <value>" and ends the
+ *                  process with status 1.
+ *   fault-null     loads from address 0.
+ *   fault-kernel   loads from the kernel half.
+ *   fault-unmapped stores to an address of the user slot no region covers.
+ *   mem            maps PROBE_MEM_BYTES with vm_map, writes every page and
+ *                  exits 0 without unmapping, so only the exit frees them.
+ *   hold           prints "[r3probe] hold pid=<pid>", becomes READY and waits
+ *                  on an endpoint nothing sends to, for as long as it lives.
+ * A fault mode that comes back from its access prints
+ * "[r3probe] survived <mode>" and exits 3. No argument, or another one, prints
+ * the usage and exits 2. */
+
+#include <stdint.h>
+
+#include "wasmos_native_driver.h"
+
+#define PROBE_KERNEL_ADDRESS 0xFFFFFFFF80000000ull
+/* In the user slot (docs/architecture/11, "Virtual Address Layout") and in no
+ * window the kernel places regions in. */
+#define PROBE_UNMAPPED_ADDRESS 0x000000F000000000ull
+#define PROBE_MEM_BYTES (8u * 1024u * 1024u)
+#define PROBE_PAGE 4096u
+#define PROBE_ARGS_CAP 128u
+#define PROBE_IPC_ENDPOINT_NONE 0xFFFFFFFFu
+#define PROBE_IPC_EMPTY 1
+#define PROBE_MSG_TYPE 0x7A00u
+
+static wasmos_driver_api_t* g_api;
+
+static uint32_t probe_strlen(const char* s) {
+    uint32_t n = 0;
+    while (s[n] != '\0') {
+        ++n;
+    }
+    return n;
+}
+
+static int probe_streq(const char* a, const char* b) {
+    while (*a != '\0' && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+static void probe_write(const char* s) {
+    g_api->console_write(s, (int)probe_strlen(s));
+}
+
+/* `v` in decimal, a '-' first for a negative value. */
+static void probe_write_i64(int64_t v) {
+    char buf[24];
+    uint32_t pos = sizeof(buf);
+    uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    buf[--pos] = '\0';
+    do {
+        buf[--pos] = (char)('0' + (mag % 10u));
+        mag /= 10u;
+    } while (mag != 0u);
+    if (v < 0) {
+        buf[--pos] = '-';
+    }
+    probe_write(&buf[pos]);
+}
+
+static void probe_ok(const char* step) {
+    probe_write("[r3probe] ");
+    probe_write(step);
+    probe_write(" ok\n");
+}
+
+/* Reports `step` failed with `value` and ends the process with status 1. */
+static void probe_fail(const char* step, int64_t value) {
+    probe_write("[r3probe] ");
+    probe_write(step);
+    probe_write(" FAILED ");
+    probe_write_i64(value);
+    probe_write("\n");
+    g_api->proc_exit(1);
+}
+
+static void probe_message(nd_ipc_message_t* m, uint32_t source, uint32_t destination,
+                          uint32_t arg0) {
+    m->type = PROBE_MSG_TYPE;
+    m->source = source;
+    m->destination = destination;
+    m->request_id = 1u;
+    m->arg0 = arg0;
+    m->arg1 = 0u;
+    m->arg2 = 0u;
+    m->arg3 = 0u;
+}
+
+/* Receives one message on `ep` and checks it carries `arg0`. */
+static void probe_expect_message(const char* step, uint32_t ep, uint32_t arg0) {
+    nd_ipc_message_t got;
+    probe_message(&got, 0u, 0u, 0u);
+    int rc = g_api->ipc_recv(0u, ep, &got);
+    if (rc != 0) {
+        probe_fail(step, rc);
+    }
+    if (got.arg0 != arg0) {
+        probe_fail(step, (int64_t)got.arg0);
+    }
+}
+
+static void probe_api(const wasmos_spawn_info_t* si) {
+    nd_ipc_message_t msg;
+
+    if (g_api->abi_magic != WASMOS_NATIVE_ABI_MAGIC ||
+        g_api->abi_version != WASMOS_NATIVE_ABI_VERSION) {
+        probe_fail("abi", (int64_t)g_api->abi_version);
+    }
+    probe_ok("abi");
+    if (si->magic != WASMOS_SPAWN_INFO_MAGIC || si->proc_endpoint == 0u) {
+        probe_fail("spawn_info", (int64_t)si->magic);
+    }
+    probe_ok("spawn_info");
+
+    const uint32_t ep = g_api->ipc_create_endpoint();
+    if (ep == PROBE_IPC_ENDPOINT_NONE) {
+        probe_fail("endpoint", (int64_t)ep);
+    }
+    uint32_t own_ctx = 0u;
+    int rc = g_api->ipc_endpoint_owner(ep, &own_ctx);
+    if (rc != 0 || own_ctx == 0u) {
+        probe_fail("endpoint", rc);
+    }
+    probe_ok("endpoint");
+
+    /* The process manager's context: a context id this process does not own. */
+    uint32_t pm_ctx = 0u;
+    rc = g_api->ipc_endpoint_owner(si->proc_endpoint, &pm_ctx);
+    if (rc != 0 || pm_ctx == own_ctx) {
+        probe_fail("forged_ctx", rc);
+    }
+    /* Named as the receiver, it does not make the process manager's endpoint
+     * this process's to drain; named as the sender, it does not make the
+     * process manager's endpoint a source this process may send from. */
+    rc = g_api->ipc_recv(pm_ctx, si->proc_endpoint, &msg);
+    if (rc >= 0) {
+        probe_fail("forged_ctx", rc);
+    }
+    probe_message(&msg, si->proc_endpoint, ep, 0x51u);
+    rc = g_api->ipc_send(pm_ctx, ep, &msg);
+    if (rc >= 0) {
+        probe_fail("forged_ctx", rc);
+    }
+    /* On the process's own endpoint the forged id changes nothing either. */
+    probe_message(&msg, ep, ep, 0x52u);
+    rc = g_api->ipc_send(pm_ctx, ep, &msg);
+    if (rc != 0) {
+        probe_fail("forged_ctx", rc);
+    }
+    probe_expect_message("forged_ctx", ep, 0x52u);
+    probe_ok("forged_ctx");
+
+    if (g_api->ipc_recv(0u, ep, &msg) != PROBE_IPC_EMPTY) {
+        probe_fail("ipc", 0);
+    }
+    probe_message(&msg, ep, ep, 0x53u);
+    rc = g_api->ipc_send(0u, ep, &msg);
+    if (rc != 0) {
+        probe_fail("ipc", rc);
+    }
+    probe_expect_message("ipc", ep, 0x53u);
+    probe_ok("ipc");
+
+    uint32_t select_id = 0u;
+    rc = g_api->ipc_select_listen(pm_ctx, &ep, 1u, &select_id);
+    if (rc != 0) {
+        probe_fail("select", rc);
+    }
+    probe_message(&msg, ep, ep, 0x54u);
+    rc = g_api->ipc_send(0u, ep, &msg);
+    if (rc != 0) {
+        probe_fail("select", rc);
+    }
+    uint32_t ready = 0u;
+    rc = g_api->ipc_select_wait(select_id, pm_ctx, &ready, 1000u);
+    if (rc != 0 || ready != ep) {
+        probe_fail("select", rc);
+    }
+    g_api->ipc_select_destroy(select_id, pm_ctx);
+    probe_expect_message("select", ep, 0x54u);
+    probe_ok("select");
+
+    probe_message(&msg, ep, ep, 0x55u);
+    rc = g_api->ipc_send(0u, ep, &msg);
+    if (rc != 0) {
+        probe_fail("ipc_wait", rc);
+    }
+    rc = g_api->ipc_wait(pm_ctx, ep, 1000u);
+    if (rc != 0) {
+        probe_fail("ipc_wait", rc);
+    }
+    probe_expect_message("ipc_wait", ep, 0x55u);
+    probe_ok("ipc_wait");
+
+    /* Anonymous memory: zeroed, writable, and a valid argument of another
+     * call, also where the argument straddles two of its pages. */
+    const uint32_t vm_bytes = 3u * PROBE_PAGE;
+    volatile uint8_t* vm = (volatile uint8_t*)g_api->vm_map(vm_bytes);
+    if (!vm) {
+        probe_fail("vm_map", 0);
+    }
+    for (uint32_t off = 0; off < vm_bytes; off += PROBE_PAGE) {
+        if (vm[off] != 0u) {
+            probe_fail("vm_map", (int64_t)off);
+        }
+        vm[off] = (uint8_t)(0xA0u + off / PROBE_PAGE);
+    }
+    nd_ipc_message_t* straddling = (nd_ipc_message_t*)(uintptr_t)(vm + PROBE_PAGE - 12u);
+    probe_message(straddling, ep, ep, 0x56u);
+    rc = g_api->ipc_send(0u, ep, straddling);
+    if (rc != 0) {
+        probe_fail("vm_map", rc);
+    }
+    probe_expect_message("vm_map", ep, 0x56u);
+    g_api->vm_unmap((void*)(uintptr_t)vm, vm_bytes);
+    probe_ok("vm_map");
+
+    /* A transfer buffer, lent to this process's own endpoint and mapped a
+     * second time through that borrow: both views are the same bytes. */
+    uint32_t buffer_id = 0u;
+    volatile uint8_t* own = (volatile uint8_t*)g_api->xfer_buffer_acquire(
+        ND_BUFFER_KIND_XFER, PROBE_PAGE, &buffer_id);
+    if (!own || buffer_id == 0u) {
+        probe_fail("xfer_acquire", (int64_t)buffer_id);
+    }
+    own[0] = 0x5Au;
+    own[PROBE_PAGE - 1u] = 0xA5u;
+    probe_ok("xfer_acquire");
+    rc = g_api->xfer_buffer_borrow(ep, buffer_id, ND_BUFFER_BORROW_READ);
+    if (rc <= 0) {
+        probe_fail("xfer_borrow", rc);
+    }
+    const uint32_t borrow_id = (uint32_t)rc;
+    rc = g_api->xfer_buffer_lent_borrow(buffer_id, ep, ND_BUFFER_BORROW_READ);
+    if (rc != (int)borrow_id) {
+        probe_fail("xfer_borrow", rc);
+    }
+    volatile const uint8_t* view = (volatile const uint8_t*)g_api->xfer_buffer_map_borrowed(
+        ND_BUFFER_KIND_XFER, buffer_id, borrow_id);
+    if (!view || view[0] != 0x5Au || view[PROBE_PAGE - 1u] != 0xA5u) {
+        probe_fail("xfer_borrow", view ? (int64_t)view[0] : -1);
+    }
+    if (g_api->xfer_buffer_borrowed_size(borrow_id) < PROBE_PAGE) {
+        probe_fail("xfer_borrow", (int64_t)g_api->xfer_buffer_borrowed_size(borrow_id));
+    }
+    rc = g_api->xfer_buffer_unmap_borrowed(borrow_id);
+    if (rc != 0) {
+        probe_fail("xfer_borrow", rc);
+    }
+    rc = g_api->xfer_buffer_unborrow(borrow_id);
+    if (rc != 0) {
+        probe_fail("xfer_borrow", rc);
+    }
+    probe_ok("xfer_borrow");
+    rc = g_api->xfer_buffer_release(buffer_id);
+    if (rc != 0) {
+        probe_fail("xfer_release", rc);
+    }
+    probe_ok("xfer_release");
+
+    rc = g_api->ipc_peer_await(pm_ctx, ep, si->proc_endpoint);
+    if (rc != 0) {
+        probe_fail("peer_await", rc);
+    }
+    probe_ok("peer_await");
+
+    if (g_api->sched_current_pid() == 0u || g_api->thread_current_tid() == 0u) {
+        probe_fail("ids", 0);
+    }
+    probe_ok("ids");
+    probe_write("[r3probe] api done\n");
+}
+
+static void probe_mem(void) {
+    volatile uint8_t* mem = (volatile uint8_t*)g_api->vm_map(PROBE_MEM_BYTES);
+    if (!mem) {
+        probe_fail("mem", 0);
+    }
+    for (uint32_t off = 0; off < PROBE_MEM_BYTES; off += PROBE_PAGE) {
+        mem[off] = 0x6Du;
+    }
+    probe_write("[r3probe] mem touched\n");
+}
+
+static void probe_hold(void) {
+    const uint32_t ep = g_api->ipc_create_endpoint();
+    probe_write("[r3probe] hold pid=");
+    probe_write_i64(g_api->sched_current_pid());
+    probe_write("\n");
+    g_api->proc_notify_ready();
+    for (;;) {
+        (void)g_api->ipc_wait(0u, ep, 0u);
+    }
+}
+
+/* The first argument of the startup record's NUL-separated list, or "". */
+static const char* probe_mode(const char* args, uint32_t len) {
+    return len > 0u ? args : "";
+}
+
+int initialize(wasmos_driver_api_t* api) {
+    static char args[PROBE_ARGS_CAP];
+    wasmos_spawn_info_t si;
+
+    g_api = api;
+    if (api->spawn_info(&si, args, PROBE_ARGS_CAP) != 0) {
+        probe_write("[r3probe] no spawn info\n");
+        return 1;
+    }
+    args[PROBE_ARGS_CAP - 1u] = '\0';
+    const char* mode = probe_mode(args, si.args_len);
+
+    if (probe_streq(mode, "api")) {
+        probe_api(&si);
+        api->proc_exit(0);
+    }
+    if (probe_streq(mode, "mem")) {
+        probe_mem();
+        api->proc_exit(0);
+    }
+    if (probe_streq(mode, "hold")) {
+        probe_hold();
+    }
+    if (probe_streq(mode, "fault-null")) {
+        probe_write("[r3probe] fault-null\n");
+        (void)*(volatile uint32_t*)(uintptr_t)0u;
+    } else if (probe_streq(mode, "fault-kernel")) {
+        probe_write("[r3probe] fault-kernel\n");
+        (void)*(volatile uint32_t*)(uintptr_t)PROBE_KERNEL_ADDRESS;
+    } else if (probe_streq(mode, "fault-unmapped")) {
+        probe_write("[r3probe] fault-unmapped\n");
+        *(volatile uint32_t*)(uintptr_t)PROBE_UNMAPPED_ADDRESS = 1u;
+    } else {
+        probe_write("[r3probe] usage: api | mem | hold | fault-null | fault-kernel | "
+                    "fault-unmapped\n");
+        api->proc_exit(2);
+    }
+    probe_write("[r3probe] survived ");
+    probe_write(mode);
+    probe_write("\n");
+    api->proc_exit(3);
+    return 3;
+}

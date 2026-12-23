@@ -1,0 +1,3 @@
+config WASMOS_PROBE_NATIVE_RING3_PROBE
+    bool "native_ring3_probe (a native service run in ring 3)"
+    default y

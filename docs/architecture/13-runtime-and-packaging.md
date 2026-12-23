@@ -1,8 +1,9 @@
 ## Runtime Hosting and WASMOS-APP Format
 
 > **Documentation status: Mixed reference and proposal.** Package loading,
-> wasm3/WARP hosting, AOT loading, and broker primitives are implemented;
-> remaining broker and runtime expansion is future work.
+> wasm3/WARP hosting, AOT loading, library packages, and the broker path for
+> executable formats are implemented. "Target Subsystem Delegation Model" is a
+> proposal, as is any broker plan kind other than `WAP_PATH`.
 
 This document describes how WASMOS loads, instantiates, and runs code: the
 WASM runtime integration (wasm3 or WARP), the WASMOS-APP binary container
@@ -32,14 +33,15 @@ validated on WARP.
 ### wasm3 Runtime Integration
 
 The kernel hosts wasm3 directly in
-`src/kernel/wasm_driver.c` and `src/kernel/wasm3_shim.c`. There is no shared
+`src/kernel/wasm_driver.c` and `src/kernel/wasm3/` (`shim.c`: the heap; `link*.c`:
+the host calls; `trap.c`: the fault checkpoint). There is no shared
 runtime state between processes; every process that runs WASM gets its own
 `IM3Environment`, `IM3Runtime`, and `IM3Module`.
 
 #### Heap Model
 
 The wasm3 heap allocator is a chunked bump allocator defined in
-`wasm3_shim.c`. Key constants:
+`wasm3/shim.c`. Key constants:
 
 | Constant                   | Value    | Meaning                                   |
 |----------------------------|----------|-------------------------------------------|
@@ -58,24 +60,38 @@ typedef struct {
     size_t max_size;                /* 2 GB ceiling */
     size_t committed_size;          /* sum of allocated chunks */
     uint32_t chunk_count;
+    uint32_t linmem_slot;           /* reserved-VA slot of the linear memory */
+    uint64_t linmem_va_base;
+    uint64_t linmem_block;          /* the M3MemoryHeader's address */
+    uint64_t linmem_committed_pages;
+    uint64_t linmem_max_pages;
     wasm3_heap_chunk_t chunks[WASM3_HEAP_MAX_CHUNKS];
 } wasm3_heap_slot_t;
 ```
+
+Linear memory does not come from the chunks: it lives in a reserved-VA slot and
+grows by committing tail pages, so its base never moves
+([Memory Management](06-memory-management.md)).
 
 The allocator grows by appending chunks. Each new allocation advances the
 tail chunk offset; once the chunk is exhausted a new physical-memory chunk is
 appended. Freeing and in-place `realloc` are only optimized for tail
 allocations — non-tail frees are silently accepted but the memory is not
-reclaimed until the whole runtime is torn down at process exit.
+reclaimed until the whole runtime is torn down at process exit. A tail chunk that
+becomes empty goes back to the frame allocator at once, except the first.
 
 #### Preemption Guard
 
-All wasm3 entry points (`wasm_driver_start`, `wasm_driver_call`,
-`wasm_driver_call_entry`, and the VM-thread entry) enter the runtime lock before
-touching runtime state. wasm3 is not thread-safe or re-entrant; the lock
-serializes runtime execution across CPUs. Preemption guards remain paired in
-the same call frame where required by the entry path (or are handled by
-`wasm_driver_leave_runtime`).
+Every wasm3 entry point (`wasm_driver_start`, `wasm_driver_stop`,
+`wasm_driver_call`, `wasm_driver_call_entry`, `wasm_driver_call_unlocked`)
+brackets its `m3_*` calls with `wasm3_runtime_enter(pid)` and
+`wasm3_runtime_leave(previous_pid)`, which disable preemption and bind this CPU's
+heap to the process, then undo both.
+
+There is no global runtime lock: one held across `m3_Call` would deadlock when a
+WASM process blocks on another. Shared tables have their own locks
+(`g_wasm3_heap_lock`). Entry into one driver is serialised by its `driver->lock`;
+`wasm_driver_call_unlocked` skips it for a caller already inside that driver.
 
 #### PID Binding
 
@@ -88,38 +104,36 @@ runtime under the driver's PID.
 
 #### VM Thread Support
 
-For drivers and services that need to spawn additional WASM execution contexts,
-`wasm_driver_spawn_vm_thread()` allocates a `wasm_driver_thread_slot_t` from a
-fixed table of 64 slots (`WASM_DRIVER_THREAD_SLOTS=64`) and spawns a kernel
-worker thread. Each VM thread creates a fresh `IM3Environment`/`IM3Runtime`/
-`IM3Module` stack, links the WASMOS host imports, and calls the requested
-export with up to 4 `uint32_t` arguments. The slot is freed when the thread
-exits.
+A WASM guest has one thread under either backend; there is no host call that
+creates another. Concurrency inside a guest is cooperative
+([Coroutines, Futures, and Promises](32-coroutines-futures-promises.md)).
 
 #### Startup Sequence
 
 `wasm_driver_start()` follows this order:
 
-1. `wasm3_heap_configure()` — registers the PID/heap slot with size hints from
-   the WASMOS-APP manifest (`stack_pages_hint * 4096`, `heap_pages_hint * 4096`;
-   64 KB default when hints are zero).
-2. `preempt_disable()` + `wasm3_heap_bind_pid()`.
-3. `m3_NewEnvironment()` → `m3_NewRuntime(env, stack_size, NULL)` → `m3_ParseModule()` → `m3_LoadModule()`.
+1. `wasm3_heap_configure()` — registers the PID/heap slot with the manifest's heap
+   size (`heap_pages_hint * 4096`, 64 KB when the hint is zero) as the preferred
+   chunk size, raised to the 128 KB minimum.
+2. `wasm3_runtime_enter()` — disable preemption and bind the heap.
+3. `m3_NewEnvironment()` → `m3_NewRuntime(env, stack_size, NULL)` →
+   `m3_ParseModule()` → `m3_LoadModule()`. The load runs on the owner's page
+   tables, because linear memory lives in the owner's user address window.
 4. `wasm3_link_wasmos(module)` and `wasm3_link_env(module)` — bind all WASMOS
    host imports and WASI-compatible env imports.
 5. `ipc_endpoint_create()` — allocate the driver's IPC endpoint.
-6. Mark driver active, register in `g_wasm_driver_registry`.
-7. `preempt_enable()`.
+6. Mark the driver active and call `wasm3_runtime_leave()`.
 
-On teardown, `wasm_driver_stop()` calls `m3_FreeRuntime()`, `m3_FreeEnvironment()`,
-unregisters from the registry, and resets the driver struct.
+On teardown, `wasm_driver_stop()` calls `m3_FreeRuntime()` and
+`m3_FreeEnvironment()` and resets the driver struct. It does not destroy the IPC
+endpoint.
 
 ---
 
 ### WASMOS-APP Container Format
 
-The WASMOS-APP file (`.wap`) is the deployment unit. Every driver, service, and
-application is packed into this format by `make_wasmos_app`.
+The WASMOS-APP file (`.wap`) is the deployment unit. Every driver, service,
+application, and library (`.wlp`) is packed into this format by `make_wasmos_app`.
 
 #### Format Version
 
@@ -150,8 +164,8 @@ typedef struct __attribute__((packed)) {
     uint32_t entry_len;
     uint32_t wasm_size;         /* raw payload size in bytes */
     uint32_t dep_count;         /* up to WASMOS_APP_MAX_DEPS (16) */
-    uint32_t cap_count;         /* up to 8 */
-    uint32_t mem_hint_count;    /* always 2: stack + heap */
+    uint32_t cap_count;         /* up to WASMOS_APP_MAX_CAP_REQUESTS (8) */
+    uint32_t mem_hint_count;    /* the packer writes 2: stack + heap */
     uint32_t compiled_count;    /* WARP AOT binaries, up to WASMOS_APP_MAX_COMPILED (4) */
     char     subsystem_tag[8];  /* ASCII, NUL-padded runtime tag */
     uint32_t region_count;      /* up to WASMOS_APP_MAX_REGIONS (4) */
@@ -298,6 +312,11 @@ accepts a salt of any length.
 | `WASMOS_APP_FLAG_STORAGE_BOOTSTRAP` | `1 << 5` | Must be initfs-resident; cannot be overridden by runtime rules |
 | `WASMOS_APP_FLAG_WANTS_TTY`         | `1 << 6` | Wants a controlling TTY; PM fills `spawn_info.tty`             |
 | `WASMOS_APP_FLAG_WANTS_GUI`         | `1 << 7` | Draws through the compositor; has no use for a terminal        |
+| `WASMOS_APP_FLAG_LIBRARY`           | `1 << 8` | Library package (`.wlp`): loaded into a link set, never spawned |
+
+`DRIVER`, `SERVICE`, `APP`, and `LIBRARY` are the package kind, and exactly one is
+set. A library has an empty entry, no capabilities and no regions, and sets none of
+the flags `1 << 3` to `1 << 7` ([Dynamic Libraries](41-dynamic-libraries.md)).
 
 `WASMOS_APP_FLAG_NATIVE` without `DRIVER` or `SERVICE` is a parse error.
 `WANTS_TTY` and `WANTS_GUI` are independent requests of the spawner; both may
@@ -376,6 +395,22 @@ manager runs in ring 0, and a manifest may come from an unsigned package. It
 hands a running process's assets on verbatim (`PROC_IPC_APP_ASSET`, doc 09,
 "Package Assets"), and the reader decodes them.
 
+#### Capability and Region Records
+
+```c
+typedef struct __attribute__((packed)) {
+    uint32_t name_len;
+    uint32_t flags;      /* only dma.buffer reads it: a budget in 4 KiB pages */
+} wasmos_cap_request_t;  /* followed by name_len name bytes */
+
+typedef struct {
+    uint8_t  kind;       /* WASMOS_APP_REGION_IO or WASMOS_APP_REGION_BAR */
+    uint8_t  bar_index;  /* BAR only: 0..5 */
+    uint16_t first;      /* IO only: inclusive port range, first <= last */
+    uint16_t last;
+} wasmos_app_region_t;
+```
+
 #### Dependency Records
 
 ```c
@@ -400,13 +435,14 @@ provides and needs a class (a partition driver over disks) has no self-edge.
 
 #### Memory Hints
 
-Two fixed hint records are always written (kind=STACK, kind=HEAP):
+The packer always writes two hint records (kind=STACK, kind=HEAP). The parser skips
+the other defined kinds, `LINEAR` (0), `IPC` (3), and `DEVICE` (4):
 
 ```c
 typedef struct __attribute__((packed)) {
     uint32_t kind;        /* WASMOS_APP_MEM_HINT_STACK=1, _HEAP=2 */
     uint32_t min_pages;   /* 4096 bytes per page */
-    uint32_t max_pages;   /* reserved; parsed but not enforced */
+    uint32_t max_pages;   /* written as 0 and not read */
 } wasmos_mem_hint_t;
 ```
 
@@ -415,20 +451,37 @@ The kernel converts page counts to byte sizes: `pages * 4096`. A zero
 
 #### Startup Contract (spawn-info)
 
-Startup values are **no longer** passed through entry-arg registers. At spawn
+Startup values are not passed as entry arguments. At spawn
 time the process manager builds one `wasmos_spawn_info_t`
 (`src/drivers/include/wasmos_spawn_info.h`) — a versioned header followed by the
-argv blob — into a child-owned transfer buffer and records its `buffer_id` on
+argument list — into a child-owned transfer buffer and records its `buffer_id` on
 the process. The child retrieves it by execution model:
 
 - **WASM** processes call the `wasmos_spawn_info_buffer()` hostcall to get the
   `buffer_id` (0 if none), then read the header + args with `xfer_buffer_read`.
-- **Native** drivers/services call `api->spawn_info(&hdr, args_buf, args_cap)`
-  (native ABI v7), which fills the header and copies the args directly.
+- **Native** drivers/services call `api->spawn_info(&hdr, args_buf, args_cap)`,
+  which fills the header and copies the args directly.
 
-The header carries `proc_endpoint`, `tty`, `module_count`, `module_index`, and
-the argv offset/length; it is versioned (`magic`/`version`/`header_size`) so new
-fields append without breaking older binaries. Service endpoints are **not**
+```c
+#define WASMOS_SPAWN_INFO_MAGIC   0x57535049u
+#define WASMOS_SPAWN_INFO_VERSION 1u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t header_size;    /* cursor to the argument list */
+    uint32_t proc_endpoint;  /* process-manager endpoint */
+    uint32_t tty;            /* controlling TTY, 0 if none */
+    uint32_t module_count;   /* boot modules */
+    uint32_t module_index;   /* this module's boot index, 0 if N/A */
+    uint32_t args_off;
+    uint32_t args_len;       /* every argument's NUL included */
+} wasmos_spawn_info_t;
+```
+
+Each argument is followed by a NUL, exactly as the spawner sent it, so an argument
+may hold spaces. New fields are appended, and a reader uses `header_size` rather
+than `sizeof` to find the arguments. Service endpoints are **not**
 carried here — a child resolves them with `svc_lookup` (e.g. `fs-fat` looks up
 `"block"`). TTY allocation is requested with the `wants_tty` manifest key
 (`WASMOS_APP_FLAG_WANTS_TTY`), which makes PM allocate a TTY and fill
@@ -436,7 +489,8 @@ carried here — a child resolves them with `svc_lookup` (e.g. `fs-fat` looks up
 
 The libc shims expose the header through `wasmos_startup_proc_endpoint()`,
 `wasmos_startup_tty()`, `wasmos_startup_module_count()`,
-`wasmos_startup_module_index()`, and `wasmos_startup_args()` (C; equivalent
+`wasmos_startup_module_index()`, `wasmos_startup_args()`, and
+`wasmos_startup_argv()` (C; equivalent
 `startup.*` accessors in Zig/AssemblyScript). `wasmos_startup_arg(0)` remains as
 a compatibility alias for `proc.endpoint`.
 
@@ -446,10 +500,11 @@ a compatibility alias for `proc.endpoint`.
 name `capability_kind_from_name` knows (`io.port`, `irq.route`, `mmio.map`,
 `dma.buffer`, `system.control`, `subsystem.register`, `svc.class`,
 `console.owner`, `spawn.grant`, `svc.control`, `pci.config`, `rtc.efi`,
-`inventory.device`, `inventory.storage`), plus `ipc.basic`.
+`inventory.device`, `inventory.storage`, `keyring.register`, `keyring.admin`,
+`fs.inspect`, `acpi.opregion`, `apps.install`, `sysfs.register`), plus `ipc.basic`.
 
-Any other name is a pack error. Capability correctness is enforced at build
-time, not discovered at runtime.
+Any other name is a pack error. The kernel refuses an unknown name as well, since a
+package may come from another packer.
 
 ---
 
@@ -460,7 +515,8 @@ The tool in `scripts/make_wasmos_app.c` has two invocation modes:
 **Manifest mode (preferred):**
 ```
 make_wasmos_app --manifest <path> --in <module.wasm|elf> --out <module.wap>
-                [--compiled <arch>=<module.warpbin>]... [--sign <seed.hex>]
+                [--compiled <arch>=<module.warpbin>]...
+                [--sign <seed.hex> | --sign-rsa <key.pem>] [--hostcall-abi <tag>]
 ```
 
 Each `--compiled` binary needs the `.abi` sidecar `warp_aot` writes beside it
@@ -484,12 +540,13 @@ version = 1
 [package]
 name     = "ata"
 entry    = "initialize"
-kind     = "driver"        # "driver" | "service" | "app"
+kind     = "driver"        # "driver" | "service" | "app" | "library"
 subsystem = "WASM"         # optional; defaults to WASM or NATIVE
 native   = false           # true for ELF native payloads
 storage_bootstrap = true   # sets FLAG_STORAGE_BOOTSTRAP
 wants_tty = false          # sets FLAG_WANTS_TTY
 wants_gui = false          # sets FLAG_WANTS_GUI
+aot      = true            # read by the build: true, or "all" ("AOT Binaries")
 
 [resources]
 stack_pages = 16
@@ -499,6 +556,9 @@ heap_pages  = 16
 needs    = ["devmgr.inv"]  # hard: shutdown order, restart cascade, cycle check
 wants    = []              # soft: used when present
 provides = ["class:block"] # what this package registers
+
+[link]                     # optional; read by the SDK drivers, not the packer
+initial_memory = 65536     # link-time sizes in bytes (docs/toolchain.md)
 
 [[capabilities]]           # zero or more; each is a separate table
 name  = "io.port"
@@ -578,11 +638,15 @@ package ABI. Current in-tree tags:
 - `WASM` — generic alias resolved to the kernel's built-in WASM backend
 - `WASM3` — require the wasm3 backend
 - `WARP` — require the WARP backend
-- `WARP+JIT` — accepted as an alias for `WARP`
+- `WARP+JIT` — accepted as an alias for `WARP` on a WARP build
 - `NATIVE` — native ELF payload
 
-**Legacy positional mode:** still accepted for backward compatibility but not
-used by the build system.
+**Positional mode:** accepted for callers without a manifest; the build system does
+not use it. It writes no AOT binary, regions, or dependencies.
+
+**Other modes:** `--check-deps`, `--set-needed` (writes `[libraries] needed` into a
+module), `--svg2tvg`, `--print-app-manifest`, `--pubkey-c`, `--pubkey-pem`,
+`--genkey-rsa`, and `--rsa-pubkey-pem`.
 
 **Build targets:**
 - `ninja -C out/<dir> make_wasmos_app` builds the packer (root `BUILD.py`)
@@ -607,8 +671,8 @@ wasmos_main() -> i32
 ```
 
 Each language shim exports `wasmos_main` and translates it into the language's
-native call convention. The export takes **no parameters**: the entry-arg
-convention is retired, and the process manager calls every entry with an
+native call convention. The export takes **no parameters**: the process
+manager calls every entry with an
 argument count of zero (`pm_app_entry` in
 `src/kernel/process_manager_spawn.c`). The arity is binding, not cosmetic —
 wasm3 validates a call against the declared signature and refuses a mismatch
@@ -620,10 +684,10 @@ values from the spawn-info buffer via the `wasmos_startup_*()` accessors (see
 
 | Language                                          | Export mechanism                              | Native entry called  |
 |---------------------------------------------------|-----------------------------------------------|----------------------|
-| C (`libc/src/startup.c`)                          | `WASMOS_WASM_EXPORT int32_t wasmos_main(void)` | `main(0, argv)`      |
-| Rust (`libc/rust/wasmos.rs`)                      | `pub extern "C" fn wasmos_main()`             | `crate::main(&[])`   |
-| Go (`libc/go/wasmos.go`)                          | `//export wasmos_main` + `func wasmos_main()` | `Main(emptyArgs)`    |
-| Zig (`libc/zig/wasmos.zig`)                       | `pub export fn wasmos_main() callconv(.c)`    | `root.main()`        |
+| C (`libc/src/startup.c`)                          | `WASMOS_WASM_EXPORT int32_t wasmos_main(void)` | `main(argc, argv)`   |
+| Rust (`libc/rust/wasmos.rs`)                      | `pub extern "C" fn wasmos_main()`             | `crate::main(&args)` |
+| Go (`libc/go/wasmos.go`)                          | `//export wasmos_main` + `func wasmos_main()` | `Main(args)`         |
+| Zig (`libc/zig/wasmos.zig`)                       | `pub fn wasmos_main() callconv(.c)`, `@export` | `root.main()`        |
 | AssemblyScript (`libc/assemblyscript/runtime.ts`) | `export function wasmos_main()`               | `runMain(main, ...)` |
 
 The `wasmos_startup_*()` accessors read from the process's spawn-info buffer
@@ -643,13 +707,12 @@ initialize() -> i32
 Native ELF drivers use the ELF `e_entry` address pointing at:
 
 ```c
-int initialize(wasmos_driver_api_t *api, int module_count, int arg2, int arg3);
+int initialize(wasmos_driver_api_t *api, int arg1, int arg2, int arg3);
 ```
 
 The `wasmos_driver_api_t` pointer is set to the kernel's native driver
 function table; it is the only way native code reaches kernel internals. The
-trailing int arguments are always passed as zero (the entry-arg convention is
-retired) — native drivers read their startup values via `api->spawn_info()`.
+trailing int arguments are always zero; native drivers read their startup values via `api->spawn_info()`.
 
 ---
 
@@ -658,61 +721,58 @@ retired) — native drivers read their startup values via `api->spawn_info()`.
 When the process manager receives a spawn request for a WASMOS-APP blob, the
 sequence is:
 
+Admission, before a process exists:
+
 1. `wasmos_app_parse(blob, blob_size, &desc)` — validate and parse the container.
-2. `wasmos_app_resolve_subsystem(&desc, &info)` maps the package tag onto a
-   registered subsystem handler. The lookup is keyed directly by the 8-byte
-   subsystem tag and returns a uniform result shape: handler kind
-   (`BUILTIN`/future `BROKER`), resolved runtime tag, startup gating flags,
-   and either an in-kernel ops table or the future external broker identity.
-   Legacy packages without a tag are routed through compatibility aliases
-   first. The current kernel populates that registry explicitly during early
-   boot through `wasmos_app_init_subsystems()` +
-   `wasmos_subsystem_register(...)`, using the shared uint32-keyed hashmap as a
-   hash index and re-checking full tags inside each collision bucket.
-3. The policy hook set by `wasmos_app_set_policy_hooks()` grants declared
-   capabilities (a callback into the process manager).
-4. `wasmos_app_start(&instance, &desc, owner_context_id, init_argv, init_argc)`:
-   - Uses the resolved subsystem handler returned by `wasmos_app_resolve_subsystem()`.
-   - Calls `g_capability_granter` for each capability in `desc.caps`.
-   - Translates memory hints to byte sizes (`pages * 4096`, 64 KB floor).
+2. `wasmos_app_admit(&desc, &trust)` — decide the package's trust level and refuse a
+   signed package that no trusted key verifies.
+3. The declared capabilities are checked against the package's trust level and what
+   the requester holds (`capability_manifest_name_check`).
+4. `wasmos_app_check_imports(&desc)` — refuse an unknown host-call import; a link set
+   is checked with `wasmos_app_check_link_set`.
+5. `wasmos_app_resolve_subsystem(&desc, &info)` maps the package tag onto a
+   registered handler and checks that the `NATIVE` flag matches the handler's
+   payload kind. The result carries the handler kind (`BUILTIN` or `BROKER`), the
+   resolved runtime tag, the gating flags, and either an in-kernel ops table or the
+   broker's name and endpoint. The registry is a hashmap keyed by the FNV-1a hash of
+   the tag; each bucket holds the entries that share a hash and compares full tags. The kernel registers `NATIVE`, `WASM`, and its own runtime's tag
+   at boot (`wasmos_app_init_subsystems`). The process is then created parked.
+
+In the child, before its first instruction (`pm_app_entry`):
+
+6. The process manager builds the spawn-info buffer.
+7. `wasmos_app_start(&instance, &desc, owner_context_id, requester_cap_mask, trust,
+   init_argv, init_argc, libs, lib_count)`:
+   - Calls `g_capability_granter`, installed by `wasmos_app_set_policy_hooks()`,
+     for each capability in `desc.caps`.
+   - Resolves the subsystem again and selects the AOT binary
+     (`wasmos_app_aot_select`), for the module and for each library.
+   - Translates memory hints to byte sizes (`pages * 4096`, 64 KB when zero).
    - Dispatches through the subsystem's `start` handler.
-5. `wasmos_app_call_entry(&instance)` — dispatches through the subsystem's
-   `call_entry` handler using the common instance-owned entry metadata.
-6. `wasmos_app_stop(&instance)` dispatches through the subsystem's `stop`
+8. `wasmos_app_call_entry(&instance, &status)` — dispatches through the subsystem's
+   `call_entry` handler. The value the entry returns is the process's exit status.
+9. `wasmos_app_stop(&instance)` dispatches through the subsystem's `stop`
    handler.
 
 For WASM-backed built-in subsystems, the `start` handler calls
 `wasm_driver_start()` and the entry handler calls `wasm_driver_call_unlocked()`.
-For the native built-in subsystem, `start` calls `native_driver_start()` and
-caches the result so the common entry path can still run through the same
-`call_entry` contract. In the current kernel this registry is still built-in
-and in-kernel; broker-backed registrations can now be represented in the
-registry/result model, but `wasmos_app_start()` still rejects them until the
-first IPC-routed subsystem broker lands.
-Lookup no longer self-populates built-ins on first use; subsystem resolution is
-read-only after boot-time registration succeeds.
+For the native built-in subsystem, `start` calls `native_driver_start()`, which runs
+the entry, and `call_entry` returns the cached result. `wasmos_app_start()` refuses a
+`.wap` whose tag resolves to a broker (`app_start.NO_SUBSYSTEM`); brokers serve
+executable formats instead (below).
 
-Parse errors, failed endpoint resolution, and failed capability grants all
-abort before any runtime state is created.
+Parse errors, admission refusals, and failed capability grants all abort before any
+runtime state is created.
 
 #### Executable Format Handlers
 
-The subsystem registry now has a second registration surface alongside the
-8-byte `.wap` subsystem-tag lookup: **broker-owned executable format
-handlers**.
-
-This is the intended path for additional executable formats that should remain
-outside the kernel's built-in `.wap` container logic:
-
-- `.jar` files owned by a JVM subsystem
-- `.lua` files owned by a Lua subsystem
-- shebang (`#!`) text files owned by a generic scripting subsystem
-
-The current kernel keeps `.wap` as the only built-in executable package format.
-Additional formats are represented as registry entries that attach a matcher
+The subsystem registry has a second registration surface beside the 8-byte `.wap`
+subsystem-tag lookup: **broker-owned executable format handlers**. `.wap` is the only
+executable format the kernel knows. Any other format (a `#!` script; a `.jar` or
+`.lua` file, were there a broker for one) is a registry entry that attaches a matcher
 tree to a broker-backed subsystem registration.
 
-Each handler currently records:
+Each handler records:
 
 - handler name
 - owning subsystem tag
@@ -720,6 +780,7 @@ Each handler currently records:
 - explicit priority
 - `max_probe_bytes` budget for initial-byte probing
 - a small matcher-node tree
+- the registering context, which owns the entry
 
 The matcher tree is intentionally cheap and PM-friendly:
 
@@ -732,7 +793,7 @@ The matcher tree is intentionally cheap and PM-friendly:
 
 The registry validates matcher trees up front:
 
-- bounded node count (`WASMOS_EXEC_MATCH_MAX_NODES`)
+- bounded node count (`WASMOS_EXEC_MATCH_MAX_NODES`, 16)
 - acyclic structure
 - valid child indexes
 - non-empty leaf values
@@ -746,75 +807,76 @@ deterministically:
 2. if priorities tie, lexicographically smaller handler name wins
 3. if still tied, lexicographically smaller subsystem tag wins
 
-PM-facing classification now exists as a separate helper:
+The process manager classifies a file it reads through one helper:
 
 - valid `.wap` headers are recognized first as the built-in executable format
 - only non-`.wap` inputs fall through to broker-owned handler matching
 - the helper exposes a single probe-byte budget that covers both `.wap`
   recognition and broker matchers
 
-PM now has the first broker handoff contract as well:
+For a broker-owned format PM asks the broker for a spawn plan:
 
-- PM writes a `wasmos_broker_spawn_plan_request_t` into the tail of its loaded
-  xfer buffer
-- the guest blob stays at offset 0 in that same caller-owned xfer buffer
-- PM currently lends that buffer to the broker read-only and sends
-  `PROC_BROKER_IPC_SPAWN_PLAN_REQ`
-- the broker currently replies with `PROC_BROKER_IPC_SPAWN_PLAN_RESP` pointing
-  at a `wasmos_broker_spawn_plan_response_t` inside the broker's own xfer
-  buffer
-- PM borrows the broker buffer read-only, validates the returned plan against
-  the matched handler identity, and only accepts a built-in `.wap` host-path
-  plan kind for the current contract shape
-- for that accepted plan kind, PM then reloads the returned host path through
-  the ordinary path-spawn `.wap` flow and uses the broker-supplied host
-  argument list (`host_args`, each argument NUL-terminated) as the host
-  workload's arguments, replacing the guest's
+- PM owns one transfer buffer. The guest blob is at offset 0, a
+  `wasmos_broker_spawn_plan_request_t` follows it, and the strings the request names
+  (handler name, path, arguments) follow that.
+- PM lends the buffer to the broker with one READ and WRITE borrow and sends
+  `PROC_BROKER_IPC_SPAWN_PLAN_REQ` (0x223) with `arg0` = request offset, `arg1` =
+  size of the request and its strings, `arg2` = buffer id.
+- The broker writes a `wasmos_broker_spawn_plan_response_t` into the same buffer and
+  replies `PROC_BROKER_IPC_SPAWN_PLAN_RESP` (0x2A3) with `arg0` = its offset and
+  `arg1` = its size, or `PROC_BROKER_IPC_SPAWN_PLAN_ERROR` (0x2E3).
+- PM validates the plan against the handler it matched, revokes the borrow, and
+  accepts one plan kind, `WASMOS_BROKER_PLAN_KIND_WAP_PATH`.
+- PM reads the returned host path through the ordinary path spawn. The plan's host
+  argument list (each argument NUL-terminated) replaces the guest's arguments.
 
-Architecturally, broker delegation should be understood in generic transfer-
-buffer terms:
+```c
+typedef struct __attribute__((packed)) {
+    uint32_t version;              /* WASMOS_BROKER_SPAWN_PLAN_VERSION (1) */
+    uint32_t spawn_flags;
+    uint32_t blob_offset;          /* 0 */
+    uint32_t blob_size;
+    uint32_t path_offset, path_len;
+    uint32_t args_offset, args_len;
+    uint32_t handler_name_offset, handler_name_len;
+    char     request_tag[9], runtime_tag[9], broker_name[9];
+} wasmos_broker_spawn_plan_request_t;
 
-- request payloads are caller-owned transfer buffers lent to the broker with
-  the required read access
-- reply plans are transfer buffers lent to the broker with the required write
-  access
-- these are logically distinct borrows, even if an implementation chooses to
-  optimize or stage them differently
+typedef struct __attribute__((packed)) {
+    uint32_t version;
+    uint32_t plan_kind;            /* NONE = 0, WAP_PATH = 1 */
+    uint32_t plan_flags;
+    uint32_t host_path_offset, host_path_len;
+    uint32_t host_args_offset, host_args_len;
+    char     request_tag[9], runtime_tag[9];
+} wasmos_broker_spawn_plan_response_t;
+```
 
-The current PM/broker implementation still carries a narrower single-active-
-borrow assumption in parts of the kernel path. That is an implementation
-constraint under active correction, not the intended broker contract.
+Offsets are relative to the buffer, and string lengths exclude a NUL. PM waits
+synchronously for the broker's reply (TODO in `pm_path_job_start_broker`).
 
-This is still a bounded delegation step. PM now classifies executable inputs,
-validates a broker-owned spawn plan, and can execute the returned `.wap`
-host-path plan through the existing built-in spawn machinery. More complex plan
-kinds still remain future work.
-
-The first real broker is `src/services/wasmos_script_broker`: it registers the
+The one broker in the tree is `src/services/wasmos_script_broker`: it registers the
 `WSCRIPT` subsystem plus a `PREFIX("#!")` executable handler and derives its
 spawn plan from the guest file's `#!<interpreter>` line (data-driven, not a
 hardcoded path). For the `wamos-script` interpreter it returns a `WAP_PATH` plan
 that launches `src/services/wasmos_script` — a standalone executor that drives
 the shared `wasmos_script` `.rc` engine (`src/libc/src/script.c`, the same one
-the CLI embeds) over IPC — with the guest script path as argv. This replaces the
-earlier hardcoded broker smoke fixture.
+the CLI embeds) over IPC — with the guest script path as argv.
 
-Broker/handler registration is now capability-gated and owner-scoped:
+Broker and handler registration is capability-gated and owner-scoped:
 
 - `PROC_IPC_SUBSYSTEM_REGISTER_BROKER` and `PROC_IPC_EXEC_HANDLER_REGISTER`
   require the registering context to hold `CAP_SUBSYSTEM_REGISTER`
   (`subsystem.register` in the manifest); otherwise PM returns
-  `PROC_PM_ERR_NOT_AUTHORIZED`.
+  `WASMOS_ERR_PROC_PM_NOT_AUTHORIZED`.
 - The registry records each entry's owner context and enforces per-owner and
-  global caps on brokers and handlers.
+  global caps: 8 brokers (4 per owner) and 16 handlers (8 per owner).
 - `wasmos_subsystem_registry_drop_owner()` runs from `process_reap`, so a broker
   that exits leaves no stale endpoint or matcher behind.
 
-Runtime status: on wasm3 the delegated script runs end to end; on WARP ring-3 the
-executor's first xfer-buffer read of the delegated argv is not yet coherent with
-the module's user-VA view (see `docs/STATUS.md`).
-
 #### Target Subsystem Delegation Model
+
+This section is a proposal.
 
 The long-term direction is to make `NATIVE` the only kernel-built-in
 user-space execution path. All other runtimes (`WASM3`, `WARP`, `JVM`, `LUA`,
@@ -868,11 +930,12 @@ The bootstrap filesystem namespace used by the process manager and device manage
 |-----------------------------|--------------------------------------------------|
 | `/`                         | Virtual root (no backing store)                  |
 | `/boot`                     | `fs-fat` (active FAT partition endpoint)         |
-| `/user`                     | Reserved for secondary FAT backend               |
+| `/user`                     | FAT volume a device-manager rule selects by uuid |
 | `/init/devmgr/rules`        | Device-manager rule root (initfs bootstrap)      |
 | `/boot/system/devmgr/rules` | Device-manager rule root (runtime override, FAT) |
 
-`fs-init` (`fs.init` endpoint) handles initfs listing. `fs-manager` routes
+`fs-init` serves the initfs: it registers the service name `initfs.rules` and the
+class `fs.backend`. `fs-manager` routes
 virtual-path requests to the appropriate backend endpoint. Bootstrap storage
 drivers (`ata`, `fs-fat`) are always backed by initfs rules and cannot be
 overridden by runtime FAT rules.
@@ -886,26 +949,27 @@ overridden by runtime FAT rules.
    resources.
 
 2. **Capability names validated at pack time.** `make_wasmos_app` rejects
-   unknown capability names. The kernel never sees a capability name it does
-   not recognize.
+   unknown capability names, and the kernel refuses a package that declares one.
 
 3. **No shared runtime state.** Runtime instances are process-local. There is
-   no global environment or cross-process module sharing regardless of backend.
+   no global environment or cross-process module sharing regardless of backend. The
+   modules of one process's link set share one linear memory and table.
 
-4. **Preemption guarded around runtime calls.** Timer IRQs cannot interrupt
-   wasm3 interpreter or WARP JIT state transitions.
+4. **Preemption guarded around wasm3 calls.** The heap binding is per CPU, so a
+   thread inside wasm3 is not preempted. WARP guest code in ring 3 is preemptible,
+   and WARP keeps its state per process or thread instead.
 
-5. **Native payloads require privilege.** `FLAG_NATIVE` without `FLAG_DRIVER`
-   or `FLAG_SERVICE` is a parse error; the container is rejected before spawn.
+5. **Native payloads require privilege.** `WASMOS_APP_FLAG_NATIVE` without
+   `WASMOS_APP_FLAG_DRIVER` or `WASMOS_APP_FLAG_SERVICE` is a parse error; the container is rejected before spawn.
 
 ---
 
 ### WARP JIT Runtime Integration
 
 WARP (WebAssembly Resource-Efficient Processor, Apache-2.0 / BMW AG) is a
-single-pass x86_64 JIT compiler that compiles WASM bytecode to native machine
-code before first execution.  It is enabled with `-DWASMOS_WASM_RUNTIME_WARP=ON`
-and lives in `libs/warp/` (git subtree).
+single-pass compiler for x86_64 and aarch64 that compiles WASM bytecode to native
+machine code before first execution.  It is enabled with
+`WASMOS_WASM_RUNTIME_WARP=y` (Kconfig) and lives in `libs/warp/` (git subtree).
 
 #### Kernel porting layer
 
@@ -915,10 +979,12 @@ layer in `src/kernel/warp/`:
 | File                   | Purpose                                                                                                          |
 |------------------------|------------------------------------------------------------------------------------------------------------------|
 | `compat/`              | nearly 30 freestanding C++14 standard-library headers (type_traits, tuple, array, mutex, atomic, exception, …)         |
-| `cxx_abi.cpp`          | Exception ABI: `__cxa_throw` longjmps to a per-thread `__builtin_setjmp` checkpoint — no Dwarf/SJLJ unwinder needed |
-| `link.cpp`             | ~50 `wasmos.*` V1 host-call wrappers (IPC, xfer buffers, block DMA, initfs, I/O ports, ACPI, scheduler, …)       |
+| `cxx_abi.cpp`          | Exception ABI: `__cxa_throw` longjmps to a per-thread `warp_setjmp` checkpoint — no Dwarf/SJLJ unwinder needed |
+| `link.cpp`             | Host-call wrappers and the symbol table; `link_ipc.cpp`, `link_dma.cpp`, and `link_rtc.cpp` hold the IPC, DMA, and clock wrappers |
+| `ring3_trampolines.c`  | The ring-3 stubs ([WARP Ring3 Implementation](31-warp-ring3-implementation.md))                                   |
+| `exception_checkpoint.c`, `cxa_guard.h` | The per-thread checkpoint and the function-local static guards                                   |
 | `shim.cpp`             | Two-tier kernel allocator (slab ≤ 112 bytes, page allocator for larger blocks), `operator new/delete`            |
-| `mem_utils_kernel.cpp` | `vb::MemUtils` + `ExecutableMemory` backed by `pfa_alloc_pages` — no `<iostream>` or pthreads                    |
+| `mem_utils_kernel.cpp` | `vb::MemUtils` + `ExecutableMemory` backed by the physical frame allocator — no `<iostream>` or pthreads                    |
 | `linker_stubs.cpp`     | `malloc`, `free`, `memchr`, wasm3 symbol stubs, RTTI vtables; no other POSIX function is defined                 |
 
 `src/kernel/warp_driver.cpp` implements the full `wasm_driver_t` API using
@@ -927,7 +993,7 @@ layer in `src/kernel/warp/`:
 #### Exception boundary
 
 WARP throws C++ exceptions internally.  These are contained within the
-`warp_driver` layer via a `__builtin_setjmp` checkpoint
+`warp_driver` layer via a `warp_setjmp` checkpoint
 (`include/warp_exception.h`). The checkpoint belongs to the calling thread, not
 the CPU: a ring-0 WARP call can block in a host call and resume on another CPU,
 and must land on its own checkpoint when WARP throws.
@@ -935,14 +1001,14 @@ and must land on its own checkpoint when WARP throws.
 ```c
 warp_exception_checkpoint_t *ckpt = warp_exception_get_checkpoint();
 ckpt->active = 1;
-if (__builtin_setjmp(ckpt->jbuf)) {
+if (warp_setjmp(ckpt->jbuf)) {
     /* WARP threw — log and return error */
 }
 /* WARP API call */
 ckpt->active = 0;
 ```
 
-`__cxa_throw` checks `ckpt->active` and calls `__builtin_longjmp` if set.  No
+`__cxa_throw` checks `ckpt->active` and calls `warp_longjmp` if set; without an armed checkpoint it panics.  No
 exception ever propagates into C kernel code.
 
 #### Concurrency
@@ -959,10 +1025,12 @@ audited for shared mutable state (`FIXME(smp-warp)` at `warp_runtime_enter`).
 
 #### Memory model
 
-WARP's global allocator is backed by the two-tier slab + page-allocator.  JIT
-output pages are allocated below 512 MB (the kernel's higher-half identity
-mapping window) so they are accessible at `phys | 0xFFFFFFFF80000000` and are
-already mapped RWX by the initial page tables.
+WARP's global allocator is backed by the two-tier slab + page-allocator.  JIT output
+pages are allocated from 256 MB of physical memory upward (`WARP_JIT_PHYS_MIN`), and
+their kernel physmap alias is made executable (`mm_physmap_set_exec`) until they are
+freed. The kernel alias stays writable and executable for that time (TODO in
+`mem_utils_kernel.cpp`). A guest runs in ring 3 against its own mappings of the code
+and linear memory ([WARP Ring3 Implementation](31-warp-ring3-implementation.md)).
 
 #### Host-call convention
 
@@ -970,10 +1038,8 @@ Host functions follow WARP's V1 import convention — `ReturnType fn(Args..., vo
 
 #### Known gaps
 
-- `wasmos.console_read` is implemented (`warp_console_read`), but the WARP input
-  path is polling-only: there is no ring doorbell, so a reader must poll the
-  serial-backed source (see `docs/STATUS.md`).
-- A few refinement TODOs remain in `src/kernel/warp/link.cpp` (SMP sync, overlay
-  auto-map growth, PAT attrs, `irq.configure` split); host-call coverage itself
-  is broad.
-- Multi-threaded WASM (`wasm_driver_spawn_vm_thread`) is not yet functional under WARP.
+- `wasmos.console_read` polls the serial source and returns without waiting, under
+  both backends.
+- Refinement TODOs remain in `src/kernel/warp/link.cpp` (window contents on place,
+  write-combining framebuffer mappings, a separate `irq.configure` capability).
+- A guest cannot create threads.

@@ -1,9 +1,9 @@
 ## Device Manager and Bus Enumeration
 
-> **Documentation status: Implemented reference with deferred lifecycle work.**
-> Device removal, record generations, record events and the record listing
-> are proposed in [Device Lifecycle](43-device-lifecycle.md) (#250); the
-> device manager answers their requests with
+> **Documentation status: Implemented reference.** The state machine, rule
+> engine, scanners, and publication protocol describe the source. Device
+> removal, record generations, record events and the record listing are proposed
+> in [Device Lifecycle](43-device-lifecycle.md) (#250); the device manager answers their requests with
 > `WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY` until then.
 
 This document describes the device manager service: its startup phase state
@@ -53,7 +53,7 @@ typedef enum {
     HW_SPAWN_FAT,
     HW_SPAWN_FS_INIT,
     HW_SPAWN_FS_MANAGER,
-} hw_spawn_t;
+} hw_spawn_target_t;
 ```
 
 Relevant timeout and poll constants:
@@ -64,11 +64,31 @@ Relevant timeout and poll constants:
 #define DM_SPAWN_SYNC_POLL_MAX 0x7FFFFFFF
 ```
 
-The manager begins in `HW_PHASE_INIT`, reads rules from the filesystem, spawns
-always-on drivers in `HW_PHASE_SPAWN`, waits for their ready signals in
-`HW_PHASE_WAIT`, then transitions to `HW_PHASE_WAIT_INVENTORY` (PCI scan in
-progress) and `HW_PHASE_WAIT_ACPI_INVENTORY` (ACPI scan in progress) before
-settling in `HW_PHASE_IDLE`.
+The manager begins in `HW_PHASE_INIT`, where `initialize` creates its endpoints
+and event loops, registers `devmgr.inv` and `devmgr.query`, sends
+`PROC_IPC_NOTIFY_READY`, and then loads the rule files and looks up the
+bootstrap modules. READY precedes rule loading and enumeration: it says the
+endpoints are live and is not a milestone.
+
+In `HW_PHASE_SPAWN` each pass drains the inventory endpoint and takes one
+target from `next_spawn_target()`, in this order:
+
+1. `HW_SPAWN_PCI_BUS`: spawned synchronously; its inventory is consumed in the
+   same pass (`consume_pci_inventory`).
+2. `HW_SPAWN_ACPI_BUS`: spawned synchronously, but its records arrive later
+   through the inventory drain. A failed spawn is logged and startup goes on.
+3. `HW_SPAWN_RULE_PATH`: the next queued rule. Queued always-spawn rules come
+   first, then PCI, ACPI, and block rules, one rule in flight at a time.
+4. `HW_SPAWN_FAT`: only while `need_fat` is set, which nothing does today;
+   FAT volumes are started by rules.
+
+With no target left the phase is `HW_PHASE_IDLE`; an arriving device or a
+loaded rule file that queues a rule returns it to `HW_PHASE_SPAWN`.
+`HW_PHASE_FAILED` is entered when the reply endpoint or its handlers cannot be
+set up, the startup arguments are invalid, or pci-bus cannot be spawned.
+
+`HW_PHASE_WAIT`, `HW_PHASE_WAIT_INVENTORY`, `HW_PHASE_WAIT_ACPI_INVENTORY`,
+`HW_SPAWN_FS_INIT` and `HW_SPAWN_FS_MANAGER` are declared and never entered.
 
 ---
 
@@ -82,8 +102,8 @@ settling in `HW_PHASE_IDLE`.
 |------------------------------|-------|---------------------------------------|
 | `RULE_SPAWN_KIND_NONE`       | 0     | Unused slot                           |
 | `RULE_SPAWN_KIND_ALWAYS`     | 1     | `SUBSYSTEM=="boot"` — always spawn    |
-| `RULE_SPAWN_KIND_BLOCK_FS`   | 2     | `SUBSYSTEM=="block"` + unit + mount   |
-| `RULE_SPAWN_KIND_PCI_MATCH`  | 3     | `SUBSYSTEM=="pci"` + class attributes |
+| `RULE_SPAWN_KIND_BLOCK_FS`   | 2     | `SUBSYSTEM=="block"`, `"partition"` or `"volume"` + its matchers and mount |
+| `RULE_SPAWN_KIND_PCI_MATCH`  | 3     | `SUBSYSTEM=="pci"` + class, ID or location attributes |
 | `RULE_SPAWN_KIND_ACPI_MATCH` | 4     | `SUBSYSTEM=="acpi"` + class/subclass, optional `ATTR{io}` (I/O base), `ATTR{hid}` (ACPI `_HID`) and `ATTR{console}` (`1`: the firmware's console device) |
 
 Capacity per rule type:
@@ -91,8 +111,8 @@ Capacity per rule type:
 ```c
 #define ALWAYS_SPAWN_RULE_CAP 8
 #define BLOCK_FS_RULE_CAP     8
-#define PCI_MATCH_RULE_CAP    8
-#define ACPI_MATCH_RULE_CAP   8
+#define PCI_MATCH_RULE_CAP    32
+#define ACPI_MATCH_RULE_CAP   32
 ```
 
 Wildcard sentinel for numeric fields:
@@ -104,7 +124,9 @@ Wildcard sentinel for numeric fields:
 
 #### Rule File Locations
 
-Rules are loaded at two path roots (tried in order):
+Rules are loaded from two path roots: the initfs root during startup, and the
+boot root once `/boot` is mounted. The second load replaces every rule table,
+so a bootstrap rule applies only until the boot rules are in:
 
 ```c
 #define DEVMGR_RULES_INIT_ROOT "/init/devmgr/rules"
@@ -112,26 +134,31 @@ Rules are loaded at two path roots (tried in order):
 #define DEVMGR_RULE_FILE       "default.rules"
 ```
 
-Text buffer capacity for the combined rule file:
+Text buffer capacity, per rule file:
 
 ```c
-#define DEVMGR_RULE_TEXT_CAP 4096
+#define DEVMGR_RULE_TEXT_CAP 16384
 ```
 
 #### Rule Syntax
 
-Each line is a comma-separated list of `key==value` tokens, optionally
-quoted. `#` begins a line comment.
+Each line is a comma-separated list of `KEY=="value"` matches, `KEY="value"`
+assignments and `KEY+="value"` actions. `#` begins a line comment. A `boot`,
+`block`, `partition` or `volume` rule names exactly one target: `RUN+=`, a
+module the device manager spawns, or `ENV{FSTYPE}`, a filesystem type it asks
+fs-manager to mount at the `ENV{MOUNT}` the rule must then carry. A `pci` or
+`acpi` rule names `RUN+=`. The full key list is in
+[Drivers and Services](15-drivers-and-services.md), "Rule Syntax".
 
-Example from `scripts/system/devmgr/rules/default.<arch>.rules` (excerpt):
+Example from `scripts/system/devmgr/rules/default.x86_64.rules` (excerpt):
 
 ```
-SUBSYSTEM=="block", ATTR{unit}=="1", ENV{MOUNT}="/user", RUN+="system/drivers/fs_fat.wap"
+SUBSYSTEM=="volume", ATTR{uuid}=="49d6938d", ENV{MOUNT}="/user", ENV{FSTYPE}="fat"
 SUBSYSTEM=="pci",   ATTR{class}=="0x03", ATTR{subclass}=="0x00", ATTR{prog_if}=="0x00", RUN+="system/drivers/fbpci.wap"
 SUBSYSTEM=="acpi",  ATTR{class}=="0x07", ATTR{subclass}=="0x00", ATTR{io}=="0x3F8", RUN+="system/drivers/uart16550.wap"
-SUBSYSTEM=="acpi",  ATTR{class}=="0x09", ATTR{subclass}=="0x00", RUN+="system/drivers/keyboard.wap"
-SUBSYSTEM=="acpi",  ATTR{class}=="0x09", ATTR{subclass}=="0x02", RUN+="system/drivers/mouse.wap"
-SUBSYSTEM=="acpi",  ATTR{class}=="0x08", ATTR{subclass}=="0x03", RUN+="system/drivers/rtc.wap"
+SUBSYSTEM=="acpi",  ATTR{class}=="0x09", ATTR{subclass}=="0x00", ENV{RESTART}="on-failure", RUN+="system/drivers/keyboard.wap"
+SUBSYSTEM=="acpi",  ATTR{class}=="0x09", ATTR{subclass}=="0x02", ENV{RESTART}="on-failure", RUN+="system/drivers/mouse.wap"
+SUBSYSTEM=="acpi",  ATTR{class}=="0x08", ATTR{subclass}=="0x03", ENV{RESTART}="on-failure", RUN+="system/drivers/rtc.wap"
 SUBSYSTEM=="pci",   ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1003", RUN+="system/drivers/virtio_serial.wap"
 ```
 
@@ -146,10 +173,15 @@ or decimal (`parse_u8_dec`) depending on the field.
 
 The PCI bus service performs a full BDF (Bus:Device:Function) scan:
 
-- 256 buses × 32 devices × 8 functions = 65 536 probes.
-- Reads vendor ID, device ID, class byte, subclass byte, BAR0, and IRQ from
-  PCI config space.
+- 256 buses × 32 devices × 8 functions, at most 65 536 probes. A slot whose
+  function 0 is absent or not multifunction has no further function probed.
+- Reads vendor and device ID, class, subclass and prog_if, the interrupt pin and
+  line, all six BARs with their sizes, and the MSI and MSI-X capability offsets.
 - Skips entries with `vendor == 0xFFFF` (no device).
+- Publishes at most 64 functions (`PCI_MAX_PUBLISHED_DEVICES`) and logs when
+  the table is full.
+- Configures the interrupt line of a function that has an interrupt pin as
+  level-triggered, active-low.
 
 Each discovered function is published to the device manager's inventory
 endpoint as a `wasmos_pci_device_desc_t` (`DEVMGR_PUBLISH_DEVICE_DESC`,
@@ -204,6 +236,8 @@ for, which is how a driver's request would otherwise vanish during a lookup.
 | `PCI_IPC_MSI_UNBIND`  | 0xd02 | `arg0 = (bdf << 8) \| entry` |
 | `PCI_IPC_BUS_MASTER_REQ` | 0xd03 | `arg0 = bdf` → bus mastering on, for a driver that takes no MSI |
 | `PCI_IPC_INTX_ENABLE_REQ` | 0xd04 | `arg0 = bdf` → bus mastering on and `INTX_DISABLE` cleared, for a driver on its INTx fallback |
+| `PCI_IPC_RESP`        | 0xd80 | success; `arg0`/`arg1` as above, `arg0 = entry` for BIND and UNBIND, 0 otherwise |
+| `PCI_IPC_ERROR`       | 0xdff | `arg0 = 0`, `arg1` = packed `WASMOS_ERR_MSI_*` code |
 
 `MSI_BIND` walks the capability list (`0x11` MSI-X, preferred; `0x05` MSI),
 writes the address/data pair the caller obtained from `wasmos_msi_alloc` into the
@@ -345,6 +379,13 @@ A recognised `_HID` or `_CID` maps onto the PCI class a rule matches:
 | PNP0B00  | CMOS RTC                  | 0x08  | 0x03     | 0x00    |
 | PNP0C04  | FPU/coprocessor           | 0x0B  | 0x80     | 0x00    |
 | PNP0C02  | Motherboard resources     | 0x08  | 0x80     | 0x00    |
+| QEMU0002 | QEMU fw_cfg               | 0x08  | 0x80     | 0x01    |
+
+acpi-bus also publishes one device from its board table: `PL031`, the Arm RTC
+(class 0x08, subclass 0x03, prog_if 0x00, MMIO 0x09010000 length 0x1000, INTID
+34), when the DSDT carries QEMU's OEM ID and a GTDT is present. The default I/O
+window is that of PNP0F03 and PNP0F13: 0x60, 8 ports. A recognized device with
+no window at all is not published, and at most 32 devices are.
 
 
 #### Publication
@@ -398,23 +439,33 @@ driver (`dm_acpi_device_driven`).
 | Opcode                        | Value | Direction            | Meaning                      |
 |-------------------------------|-------|----------------------|------------------------------|
 | `DEVMGR_PCI_SCAN_DONE`        | 0x901 | pci_bus → devmgr     | PCI scan complete            |
+| `DEVMGR_QUERY_MOUNT_REQ`      | 0x902 | any → devmgr.query   | Query one mount record       |
 | `DEVMGR_PUBLISH_BLOCK_DEVICE` | 0x903 | driver → devmgr      | Register a block device      |
 | `DEVMGR_ACPI_SCAN_DONE`       | 0x905 | acpi_bus → devmgr    | ACPI/AML scan complete       |
 | `DEVMGR_PUBLISH_DEVICE_DESC`  | 0x906 | pci_bus → devmgr     | One PCI function (descriptor) |
+| `DEVMGR_PUBLISH_VOLUME`       | 0x907 | volume-manager → devmgr | Register a volume         |
+| `DEVMGR_UNPUBLISH_BLOCK_DEVICE` | 0x908 | publisher → devmgr | Retire a block device by canonical id |
+| `DEVMGR_UNPUBLISH_VOLUME`     | 0x909 | publisher → devmgr   | Retire a volume by canonical id |
 | `DEVMGR_PUBLISH_ACPI_DEVICE_DESC` | 0x90A | acpi_bus → devmgr | One ACPI device (descriptor) |
 | `DEVMGR_UNPUBLISH_DEVICE_DESC` | 0x90B | publisher → devmgr | Remove one record (proposed, doc 43) |
 | `DEVMGR_SUBSCRIBE_REQ` / `DEVMGR_UNSUBSCRIBE_REQ` | 0x90C / 0x90D | any → devmgr.query | Record events (proposed, doc 43) |
 | `DEVMGR_LIST_RECORDS_REQ` | 0x90E | any → devmgr.query | List the live records (proposed, doc 43) |
+| `DEVMGR_MOUNT_INFO`           | 0x980 | devmgr → requester   | Mount record found           |
+| `DEVMGR_QUERY_DONE`           | 0x981 | devmgr → requester   | No mount record at that index |
+| `DEVMGR_UNPUBLISH_RESP`       | 0x982 | devmgr → requester   | Retirement answer: `arg0` = 0 or a packed code |
 | `DEVMGR_EVENT_NOTIFY` | 0x983 | devmgr → subscriber | One record event (proposed, doc 43) |
+| `DEVMGR_IPC_RESP`             | 0x984 | devmgr → requester   | Answer to 0x90C-0x90E (proposed, doc 43) |
+| `DEVMGR_IPC_ERROR`            | 0x9FF | devmgr → requester   | Refusal of 0x90C-0x90E: `arg0` = packed code |
 
-`0x900` (`DEVMGR_PUBLISH_DEVICE`, the packed four-word form) is retired.
+Retired values: `0x900` (`DEVMGR_PUBLISH_DEVICE`, the packed four-word form) and
+`0x904` (`DEVMGR_QUERY_BLOCK_MOUNT_REQ`).
 
 ---
 
 ### Event Loop Architecture
 
 The device manager maintains independent event loops, each on its own IPC
-endpoint, among them:
+endpoint:
 
 | Loop variable          | Endpoint purpose                                         |
 |------------------------|----------------------------------------------------------|
@@ -422,6 +473,9 @@ endpoint, among them:
 | `g_dm_inventory_loop`  | Inventory endpoint — device records from bus scanners    |
 | `g_dm_query_loop`      | Query endpoint — device info requests                    |
 | `g_dm_rules_loop`      | Rules endpoint — file reads from the filesystem manager  |
+| `g_dm_mount_loop`      | Mount endpoint — answers to the mount requests sent to fs-manager |
+| `g_dm_sv_loop`         | Supervisor endpoint — name watch on `supervisor` and submission answers |
+| `g_dm_spawn_loop`      | Spawn endpoint — replies and child events of watched driver spawns |
 | `g_sysfs_loop`         | sysfs owner endpoint — renders of `/sys/devices` (`device_manager_sysfs.c`) |
 
 Each loop polls its own endpoint and dispatches to its own handler set. This
@@ -443,23 +497,25 @@ it is published and unregisters a block device or volume when it is retired.
 
 ### Structural Invariants
 
-1. **Bus scanners run after always-spawn drivers are up.** The device manager
-   waits for always-spawn ready signals before transitioning to
-   `HW_PHASE_WAIT_INVENTORY`, ensuring the filesystem is available for
-   rule-based driver spawning.
+1. **Bus scanners run before the rules that need them.** pci-bus and acpi-bus
+   are spawned from their boot modules ahead of every rule spawn. The PCI
+   inventory is consumed before the first rule runs; ACPI records are matched
+   as they arrive.
 
-2. **ACPI scan uses ISA bus sentinel (0xFF).** All ACPI-discovered devices
-   carry `bus=0xFF` in arg2 so the device manager rule matcher can
-   distinguish them from PCI devices.
+2. **An ACPI device is recorded with the bus sentinel 0xFF.** The device
+   manager sets `bus = 0xFF` in the record it makes of an ACPI descriptor, so
+   the rule matcher tells ACPI devices from PCI devices.
 
 3. **Rule matching uses `MATCH_ANY_U8 / MATCH_ANY_U16` wildcards.** A rule
    that omits `vendor` or `device` matches any value via the wildcard
    sentinel rather than an explicit wildcard string.
 
-4. **Block devices trigger mount routing.** When a
-   `DEVMGR_PUBLISH_BLOCK_DEVICE` arrives, the device manager checks the
-   block-fs rule list and, if a matching rule exists, spawns the appropriate
-   filesystem driver with the declared mount point.
+4. **Block devices and volumes trigger mount routing.** When a
+   `DEVMGR_PUBLISH_BLOCK_DEVICE` or `DEVMGR_PUBLISH_VOLUME` arrives, the device
+   manager checks the block rule table. A matching rule with `ENV{FSTYPE}`
+   becomes a mount request to fs-manager, which starts and owns the filesystem
+   driver; one with `RUN+=` (the bootstrap rule for `/boot`) spawns the
+   filesystem driver directly with the declared mount point.
 
 5. **The inventory endpoint is separate from the command endpoint.** Bus
    scanners use `"devmgr.inv"` (not `"devmgr"`), so high-volume inventory
@@ -482,7 +538,7 @@ it is published and unregisters a block device or volume when it is retired.
 
 7. **A spawned driver's first outcome decides the rule for that device.**
    READY retires the rule for the device. An exit with a failure status before
-   READY is a failed spawn and is retried, up to a limit, after which the device
+   READY is a failed spawn and is retried, up to 8 times, after which the device
    is given up on ("gave up on <path>"). An exit with status 0 before READY
    means the driver looked and found nothing to drive -- the ramfb driver on a
    machine with fw_cfg but no ramfb -- so the device is retired at once

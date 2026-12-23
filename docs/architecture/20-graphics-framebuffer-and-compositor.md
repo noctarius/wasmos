@@ -1,6 +1,8 @@
 ## Graphics, Framebuffer, and Compositor
 
-> **Documentation status: Implemented reference with deferred toolkit cleanup.**
+> **Documentation status: Implemented reference.** Everything described here is
+> implemented, except the items marked "not yet dispatched" or "Not modelled
+> yet" and those an open issue is cited for.
 
 This document describes the implemented graphics stack: component topology,
 IPC opcode contracts, compositor internals, font service, and the libui toolkit.
@@ -15,7 +17,7 @@ app (WASM) ──GFX IPC (0x200–0x2FF)──► gfx-compositor (native Zig)
                                  FBTEXT IPC (0x600–0x6FF)
                                             │
                                     framebuffer driver
-                         (framebuffer_pci, framebuffer_ramfb or framebuffer)
+                                   (fbpci, fbramfb or framebuffer)
                                             │
                                     kernel native driver ABI
                                     (wasmos_driver_api_t)
@@ -75,8 +77,8 @@ These opcodes are used by the VT service and the compositor to control the
 framebuffer text/graphics plane. Every framebuffer driver variant runs the same
 server (`src/drivers/gpu/framebuffer/fbtext_server.c`) and differs only in how it
 reprograms its adapter, if it can: `framebuffer` (UEFI GOP, x86_64 and any
-firmware framebuffer) cannot, `framebuffer_pci` (x86_64 Bochs/QEMU VBE, bound to
-the PCI VGA function) writes the BGA ports, and `framebuffer_ramfb` (aarch64,
+firmware framebuffer) cannot, `fbpci` (`src/drivers/gpu/bochs`, x86_64 Bochs/QEMU VBE, bound to
+the PCI VGA function) writes the BGA ports, and `fbramfb` (`src/drivers/gpu/ramfb`, aarch64,
 QEMU ramfb, bound to the fw_cfg device QEMU0002) rewrites the fw_cfg file
 `etc/ramfb` through fw_cfg DMA.
 
@@ -88,15 +90,16 @@ QEMU ramfb, bound to the fw_cfg device QEMU0002) rewrites the fw_cfg file
 | `FBTEXT_IPC_CURSOR_SET_REQ`     | 0x601 | arg0=col arg1=row                                 |
 | `FBTEXT_IPC_SCROLL_REQ`         | 0x602 | arg0=n_rows                                       |
 | `FBTEXT_IPC_CLEAR_REQ`          | 0x603 | (no args)                                         |
-| `FBTEXT_IPC_CONSOLE_MODE_REQ`   | 0x604 | arg0: 0=ring off, 1=ring on                       |
+| `FBTEXT_IPC_CONSOLE_MODE_REQ`   | 0x604 | retired; answered `GFX.UNSUPPORTED_REQUEST`       |
 | `FBTEXT_IPC_GEOMETRY_REQ`       | 0x605 | reply: arg0=cols arg1=rows                        |
 | `FBTEXT_IPC_GFX_OVERLAY_REQ`    | 0x606 | arg0: 0=unlock, 1=lock                            |
-| `FBTEXT_IPC_QUERY_CAPS_REQ`     | 0x607 | reply: arg0=FBTEXT_CAP_* bitmask                  |
+| `FBTEXT_IPC_QUERY_CAPS_REQ`     | 0x607 | reply: arg0=FBTEXT_CAP_* bitmask arg1=mode count  |
 | `FBTEXT_IPC_QUERY_MODES_REQ`    | 0x608 | req: arg0=index; reply: arg0=w arg1=h arg2=stride |
 | `FBTEXT_IPC_SET_RESOLUTION_REQ` | 0x609 | req: arg0=w arg1=h                                |
 | `FBTEXT_IPC_BLIT_ATTACH_REQ`    | 0x60A | arg0=buffer_id arg1=borrow_id arg2=cols arg3=rows |
 | `FBTEXT_IPC_BLIT_GRID_REQ`      | 0x60B | arg0=cols arg1=rows (from the attached buffer)    |
 | `FBTEXT_IPC_GEOMETRY_CHANGED`   | 0x60C | notify to the blit client: arg0=cols arg1=rows    |
+| `FBTEXT_IPC_PRESENTER_REQ`      | 0x60D | no args; the sender must be bound to `display`    |
 | `FBTEXT_IPC_RESP`               | 0x680 | success reply                                     |
 | `FBTEXT_IPC_ERROR`              | 0x6FF | error reply                                       |
 
@@ -176,7 +179,7 @@ so a declining driver never touches the pixels of the driver that owns them.
 
 #### Driver Variant Differences
 
-| Opcode         | `framebuffer_pci`, `framebuffer_ramfb`, or any variant with a presenter | `framebuffer` (UEFI), no presenter |
+| Opcode         | `fbpci`, `fbramfb`, or any variant with a presenter | `framebuffer` (UEFI), no presenter |
 |----------------|-------------------------------------------------------|----------------------|
 | QUERY_CAPS     | `FBTEXT_CAP_SET_RESOLUTION \| FBTEXT_CAP_QUERY_MODES` | 0 (no caps)          |
 | QUERY_MODES    | returns mode list                                     | `FBTEXT_IPC_ERROR`   |
@@ -186,7 +189,8 @@ so a declining driver never touches the pixels of the driver that owns them.
 
 A runtime mode reuses the firmware framebuffer's memory: the kernel maps the
 physical range the bootloader captured and nothing enlarges it, so the modes a
-driver offers are the server's fixed list filtered to those whose framebuffer
+driver offers are the server's fixed list (`g_modes`: 640x480, 800x600, 1024x768,
+1152x864, 1280x720, 1280x800, 1280x1024, 1366x768, 1440x900, 1600x900) filtered to those whose framebuffer
 (width x height x 4 bytes, stride = width) fits it. The range is the GOP's
 `FrameBufferSize`, which may exceed the boot mode (edk2's ramfb allocates for
 1024x768); on a blit-only GOP the loader allocates the range itself and sizes it
@@ -212,10 +216,10 @@ writer and the scanout agree on the geometry. The driver also sends
 
 #### GFX Overlay Lock
 
-`FBTEXT_IPC_GFX_OVERLAY_REQ` sets `g_gfx_overlay_lock` on both drivers.
-While locked, `CELL_WRITE`, `CURSOR_SET`, `SCROLL`, and `CLEAR` requests
-are silently dropped. The compositor locks the overlay **once**, at startup,
-when the first window appears (`active_presented_window_count() > 0`,
+`FBTEXT_IPC_GFX_OVERLAY_REQ` sets `g_gfx_overlay_lock` in the shared
+server (`fbtext_server.c`). While locked, `CELL_WRITE`, `CURSOR_SET`, `SCROLL`,
+`CLEAR` and `BLIT_GRID` requests change nothing. The compositor locks the overlay **once**, at startup,
+when the first window presents (`active_presented_window_count() > 0`,
 `sync_console_mode_for_windows` → `try_switch_to_gfx_tty`). After that the VT
 owns the handoff: it drives `g_overlay_locked` from `VT_IPC_VIS_NOTIFY`
 (locked while vt-0 is visible, released when a text slot is shown). The
@@ -244,7 +248,7 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_EVENTS_PENDING`       | 0x021C | server→client notify, no arguments: the receiving endpoint has events queued; sent once until the endpoint has fetched its queue empty ("Event Delivery") | — |
 | `GFX_IPC_FETCH_EVENTS`          | 0x021D | arg0=buffer_id arg1=byte offset arg2=byte size; the CLIENT owns the transfer buffer and lends it WRITE; the compositor writes `gfx_event_record_t` records of the caller's queue, oldest first | arg1=records written arg2=records still queued |
 | `GFX_IPC_GET_WINDOW_POSITION`  | 0x021E | arg0=window_id (the caller's; another process's is refused `GFX.PERMISSION`) | arg1=x arg2=y: the screen position of the content's top-left pixel, the origin of the window's pointer coordinates |
-| `GFX_IPC_SET_DISPLAY_MODE`      | 0x0208 | arg0=width arg1=height                                                                         | arg1=width arg2=height                                |
+| `GFX_IPC_SET_DISPLAY_MODE`      | 0x0208 | arg0=width arg1=height                                                                         | arg1=width arg2=height arg3=stride (pixels)           |
 | `GFX_IPC_LIST_WINDOWS`          | 0x0209 | arg0=index (0-based)                                                                           | arg1=window_id(0=end) arg2=owner_endpoint arg3=total  |
 | `GFX_IPC_FOCUS_WINDOW`          | 0x020A | arg0=window_id                                                                                 | —                                                     |
 | `GFX_IPC_SET_WINDOW_FLAGS`      | 0x020B | arg0=window_id arg1=flags (GFX_WINDOW_FLAG_*)                                                   | —                                                     |
@@ -261,8 +265,8 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_SPACE_CREATE`          | 0x0219 | — (system.control); appends an empty plain space | arg1=new space position arg2=space count |
 | `GFX_IPC_SPACE_REMOVE`          | 0x021A | arg0=position of a plain space (system.control) | arg1=active space position arg2=space count |
 | `GFX_IPC_SPACE_SWITCH`          | 0x021B | arg0=position (system.control) | arg1=active space position arg2=space count |
-| `GFX_IPC_RESP`                  | 0x0280 | success reply; arg0=WASMOS_ERR_GFX_*                                                               | —                                                     |
-| `GFX_IPC_ERROR`                 | 0x02FF | error reply                                                                                    | —                                                     |
+| `GFX_IPC_RESP`                  | 0x0280 | every reply; arg0=WASMOS_ERR_NONE or a negative WASMOS_ERR_GFX_*                                | —                                                     |
+| `GFX_IPC_ERROR`                 | 0x02FF | reserved; the compositor reports failures in `GFX_IPC_RESP`                                    | —                                                     |
 
 #### Status Codes
 
@@ -273,6 +277,15 @@ WASMOS_ERR_GFX_PERMISSION  // window/buffer not owned by caller
 WASMOS_ERR_GFX_UNSUPPORTED // operation not available
 WASMOS_ERR_GFX_BUSY        // resource in use; retryable
 WASMOS_ERR_GFX_IO          // device or buffer-mapping failure
+// Set by the client library, not by the compositor:
+WASMOS_ERR_GFX_NO_REPLY    // the request was not delivered or not answered
+// Answered by the FBTEXT server (0x600-0x6FF):
+WASMOS_ERR_GFX_UNSUPPORTED_REQUEST // unknown FBTEXT request
+WASMOS_ERR_GFX_NO_RUNTIME_MODES    // no backend and no presenter to set modes
+WASMOS_ERR_GFX_BAD_MODE_INDEX      // QUERY_MODES index out of range
+WASMOS_ERR_GFX_MODE_TOO_LARGE      // mode does not fit the framebuffer mapping
+WASMOS_ERR_GFX_MODE_SET_FAILED     // unknown mode, or the adapter refused it
+WASMOS_ERR_GFX_MODE_SET_BUSY       // a mode change is already in progress
 // Values are generated from the gfx domain in abi/errors.yaml.
 ```
 
@@ -299,10 +312,10 @@ fit, oldest first, as `gfx_event_record_t` (`gfx_ipc.h`, 16 bytes):
 
 ```c
 typedef struct {
-    uint32_t window_id;  /* the window the event is for */
-    uint32_t event_type; /* GFX_EVENT_* */
-    uint32_t arg1;       /* first payload word ("Event Types") */
-    uint32_t arg2;       /* second payload word */
+    int32_t window_id;  /* the window the event is for */
+    int32_t event_type; /* GFX_EVENT_* */
+    int32_t arg1;       /* first payload word ("Event Types") */
+    int32_t arg2;       /* second payload word */
 } gfx_event_record_t;
 ```
 
@@ -668,7 +681,7 @@ policy; the workbench is an app like any other.
   Selecting an entry starts the package with the launcher's `args`, and
   closes the whole menu. A process may start a package only with capabilities
   it holds itself, so the workbench holds the shell's (`svc.control`,
-  `keyring.admin`, `fs.inspect`, `system.control`) to start the terminal
+  `keyring.admin`, `apps.install`, `fs.inspect`, `system.control`) to start the terminal
   (doc 10).
 - **Launching for someone else** (#557). Holding the shell's capabilities,
   the workbench would lend them to any process that asked it to start a
@@ -730,7 +743,8 @@ buffer, `arg1` offset, `arg2` size; `xfer_buffer_lent_by` proves the lender.
 | `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name; or with `flags` `WASMOS_WORKBENCH_LAUNCH_PATH`, a package's absolute path and an argument list at `args_off`/`args_len` | deferred until the package started -- after the user's answer when one is asked (above): `RESP` `arg1` pid, or `ERROR` `CANCELLED` (declined), `BAD_PACKAGE`, or the process manager's code |
 
 Both answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a
-scan has succeeded; LAUNCH also `UNKNOWN_APP`.
+scan has succeeded; LAUNCH also `UNKNOWN_APP`, and `BUSY` when a question for
+the same requester is waiting or one of its launches was declined in the last 5 s.
 
 **Documents.** The catalog also holds every extension the search path's app
 manifests claim (`documents`, doc 13), whether or not the package has
@@ -807,6 +821,7 @@ WASMOS_ERR_FONT_PERMISSION
 WASMOS_ERR_FONT_UNSUPPORTED
 WASMOS_ERR_FONT_IO
 WASMOS_ERR_FONT_BUSY
+WASMOS_ERR_FONT_NO_MEMORY
 // Values are generated from the font domain in abi/errors.yaml.
 ```
 
@@ -815,7 +830,8 @@ WASMOS_ERR_FONT_BUSY
 ### Native Driver API (`wasmos_driver_api_t`)
 
 Defined in `src/drivers/include/wasmos_native_driver.h`. Both graphics
-services are native ELF drivers and receive the full API table:
+services are native ELF drivers and receive the full API table. The parts they
+use most, abridged:
 
 ```c
 typedef struct {
@@ -824,7 +840,7 @@ typedef struct {
     uint32_t framebuffer_width;
     uint32_t framebuffer_height;
     uint32_t framebuffer_stride;       // pixels per row
-    uint32_t framebuffer_gop_pixel_format;  // from UEFI GOP; 0=BGRA
+    uint32_t framebuffer_gop_pixel_format;  // UEFI GOP enum; 0=RGBX, 1=BGRX
 } nd_framebuffer_info_t;
 
 // xfer-buffer object model (native driver side)
@@ -879,8 +895,11 @@ GFX_MAX_WINDOWS    : usize = 32
 GFX_MAX_BUFFERS    : usize = 64
 GFX_MAX_DAMAGE_RECTS : u32 = 256
 GFX_EVENTS_PER_CLIENT : usize = 64
+GFX_EVENTS_RENOTIFY_TICKS : u32 = WASMOS_SCHED_TICK_HZ  // 1 s
 GFX_MAX_GLYPH_CACHE: usize = 64
 GFX_MAX_GLYPH_BYTES: usize = 4096
+GFX_MAX_TITLE_LABEL: usize = 24  // title characters drawn in the chrome
+GFX_WINDOW_TITLE_MAX: usize = 47
 GFX_WINDOW_MIN_DIM : u32 = 1
 GFX_WINDOW_MAX_DIM : u32 = 8192
 
@@ -890,6 +909,9 @@ CHROME_TITLE_H     : i32 = 24   // title bar height in pixels
 CHROME_CLOSE_SZ    : i32 = 14   // close button size
 CHROME_CLOSE_PAD   : i32 = 6    // close button inset from the right edge
 CHROME_MAX_SZ      : i32 = 14   // maximize button size
+CHROME_MAX_PAD     : i32 = 3
+CHROME_BTN_GAP     : i32 = 4
+CHROME_MAX_HIT_W   : i32 = 30
 CHROME_RESIZE_HANDLE_SZ : i32 = 12
 CHROME_TITLE_FONT_PX    : u32 = 14
 CURSOR_W : i32 = 9
@@ -909,20 +931,26 @@ const window_slot_t = struct {
     generation: u32,         // incremented on resize; invalidates buffer bindings
     current_buffer_id: u32,  // buffer presented via PRESENT_WINDOW
     is_maximized: bool,
-    restore_x/y/w/h,         // pre-maximize geometry
+    restore_x: i32, restore_y: i32, restore_w: u32, restore_h: u32, // pre-maximize
     flags: u32,              // GFX_WINDOW_FLAG_* bitmask (set via SET_WINDOW_FLAGS)
+    title: [48]u8, title_len: u8,
+    parent_window_id: u32,   // the window this one is transient for, 0 for none
+    transient_grantee: u32,  // endpoint allowed to be transient for this one
+    space: u32,              // position of the window's space
+    fs_restore_x: i32, fs_restore_y: i32, fs_restore_w: u32, fs_restore_h: u32, // pre-fullscreen
 };
 
 const buffer_slot_t = struct {
     in_use: bool,
     owner_endpoint: u32,
-    buffer_id: u32,          // opaque random 32-bit ID
-    borrow_id: u32,          // the client's borrow of the surface it lent
+    buffer_id: u32,          // the client's transfer-buffer ID
     width: u32, height: u32,
     stride_bytes: u32,       // width * 4 (BGRA32)
     state: buffer_state_t,   // .allocated or .acquired
     bound_window_id: u32,
     bound_window_generation: u32,
+    mapped_pixels: ?[*]const u32, // mapped once at ATTACH, until the slot is freed
+    borrow_id: u32,          // the client's borrow of the surface it lent
 };
 
 // event_queue.zig: one Queue(GFX_EVENTS_PER_CLIENT) per owner endpoint,
@@ -959,39 +987,55 @@ presenter's answers and hangups keep handlers of their own.
 
 `initialize()` performs these steps in order:
 
-1. Validate `abi_magic`/`abi_version` against `WASMOS_NATIVE_ABI_MAGIC` / version 12.
-2. Create `g_gfx_endpoint`, initialize `NativeEventLoop`, register IPC handlers.
-3. `svc_register("gfx", 1)` — publish endpoint name.
-4. `lookup_fb_endpoint()` via proc IPC; if found:
-   - `lookup_vt_endpoint()`, `subscribe_mouse()`. The compositor does **not**
-     subscribe to the keyboard driver: keys arrive from the VT as
-     `VT_IPC_KEY_FORWARD` once it registers as the vt-0 key sink.
-   - Probe geometry (`FBTEXT_IPC_GEOMETRY_REQ`) and capabilities (`FBTEXT_IPC_QUERY_CAPS_REQ`).
-   - Emit `[test] gfx compositor handshake ok`.
+1. Validate `abi_magic`/`abi_version` against `WASMOS_NATIVE_ABI_MAGIC` /
+   `WASMOS_NATIVE_ABI_VERSION`; read the process-manager endpoint from the spawn info.
+2. Create `g_gfx_endpoint`, initialize `NativeEventLoop`, register IPC handlers,
+   initialize the service-watch set.
+3. `register_gfx_name()` — send the `gfx` registration as an intent. Its reply
+   (`on_register_reply`) signals `proc_notify_ready()`; a refusal ends the process.
+4. Start name watches on `fb`, `vt`, `mouse`, `font` and `display`. No peer is
+   waited for: each is used from its bind on, in any order (below).
 5. `refresh_framebuffer_mapping()` — query `framebuffer_info`, acquire
    `ND_BUFFER_KIND_FRAMEBUFFER` via `xfer_buffer_acquire()` into `g_fb_pixels`,
-   retaining `g_fb_buffer_id` for release/re-acquire on mode change.
+   retaining `g_fb_buffer_id` for release/re-acquire on mode change. The mapping
+   comes from the kernel, not from the `fb` driver; without one the compositor
+   serves requests but draws nothing.
 6. `ensure_backbuffer_capacity(fb_stride * fb_height * 4)` — acquire an owned
    xfer buffer of `ND_BUFFER_KIND_XFER` for the private backbuffer at
-   `g_backbuffer_pixels` (variable-size, released and re-acquired on resize).
+   `g_backbuffer_pixels` (released and re-acquired when a larger one is needed).
 7. Initialize pointer to screen center.
-8. `proc_notify_ready()`, enter event loop.
+8. Enter the event loop.
+
+What each watch does when its name binds, again after a restarted peer binds:
+
+| Peer      | On bind |
+|-----------|---------|
+| `fb`      | `on_fb_bound`: send `FBTEXT_IPC_GEOMETRY_REQ`, then `QUERY_CAPS_REQ` (logs `[test] gfx compositor handshake ok`), then one `QUERY_MODES_REQ` per mode (at most 256), each from the previous answer; if vt-0 is visible, lock the overlay again and repaint |
+| `vt`      | `on_vt_bound`: once slot 0 has been claimed, claim it again. The compositor does **not** subscribe to the keyboard driver: keys arrive as `VT_IPC_KEY_FORWARD`, accepted only from the vt |
+| `mouse`   | `on_mouse_bound`: `MOUSE_IPC_SUBSCRIBE_REQ` |
+| `font`    | `on_font_bound`: recorded, and applied by the loop between dispatches (`apply_font_peer_change`) |
+| `display` | `on_display_bound`: lend the presenter a descriptor buffer READ and report the whole screen |
+
+A peer's `WASMOS_IPC_HANGUP` drops its endpoint, cancels its request in flight and
+re-arms its watch (`handle_peer_hangup`).
 
 #### Event Loop
 
 ```
 while true:
     handled = eventLoopPoll(&ipc_loop, 32)
-    if handled > 0:
-        every 256 delivered events:
-            refresh_input_subscriptions_runtime()
+    apply_font_peer_change()
+    notify_pending_events()              // GFX_IPC_EVENTS_PENDING to owners with events
+    if a system-modal window is up and its owner is gone:
+        cleanup_orphaned_state()
     if handled == 0:
         ensure_font_title_ready_lazy()   // lazy font open for chrome titles
         prime_title_glyph_step()         // pre-rasterize one title character
         flush_repaint_if_pending()       // flush dirty rect or full repaint
-        every 64 idles:
+        notify_pending_events()
+        every 64 idle passes:
             cleanup_orphaned_state()     // reap windows/buffers with dead endpoints
-        sched_yield()
+        ipc_wait(g_gfx_endpoint, 100 ms)
     else:
         flush_repaint_if_pending()
 ```
@@ -1006,15 +1050,20 @@ Two functions accumulate damage before composition:
 `flush_repaint_if_pending()`:
 - If `g_dirty_full`: call `compose_full()` (= `compose_region` over full screen).
 - Else: call `compose_region(g_dirty_rect)`.
-- Clears `g_dirty_pending`, `g_dirty_full`, `g_dirty_rect`.
+- Clears `g_dirty_pending`, `g_dirty_full`, `g_dirty_rect` before composing, so a
+  repaint requested while composing is kept for the next flush.
 
 #### Composition Pipeline (`compose_region`)
+
+Nothing is composed while `g_overlay_locked` is false (a text slot is visible).
+While a system-modal window is up, steps 1-4 are replaced by copying the frozen
+backdrop and painting that window.
 
 ```
 1. fill_rect(region, 0x101820)               // dark-blue desktop background
 2. collect all in_use windows → order[]
-3. insertion sort order[] by z (ascending)   // lowest z drawn first
-4. for each window in z order:
+3. sort order[] by (z, window_id) ascending  // lowest drawn first
+4. for each shown window in that order ("Spaces"):
    - clip window rect to compose region
    - a chromed, unmaximized window: blit.saveCorners (what lies under its
      four corner boxes)
@@ -1026,12 +1075,12 @@ Two functions accumulate damage before composition:
      border color along the arc and the window inside it, by coverage
    - draw_window_title_text (after the corners: its font requests poll the
      event loop, where a display mode change can replace the backbuffer)
-5. if g_overlay_locked:
-   - draw_cursor_overlay(region)             // 9×14 pixel arrow cursor
+5. draw_cursor_overlay(region)               // 9×14 pixel arrow cursor
 6. blit completed backbuffer[region] → g_fb_pixels[region]  // scanout write
+7. display_report(region)                    // flush, where a presenter is bound
 ```
 
-The final step is a row-by-row copy from `g_backbuffer_pixels` into the
+Step 6 is a row-by-row copy (one block for full-width regions) from `g_backbuffer_pixels` into the
 borrowed scanout surface, clipped to the compose region. Only the dirty
 region is written to the scanout buffer on each compose cycle.
 
@@ -1040,11 +1089,15 @@ region is written to the scanout buffer on each compose cycle.
 `handle_present_window` enforces:
 1. `window_id` and `buffer_id` non-zero, both owned by caller.
 2. Buffer dimensions ≥ window content dimensions.
-3. Buffer not already acquired by a different window.
+3. Buffer attached for this window at its current `generation`, and not already
+   another window's current buffer (`GFX.BUSY`); a `NO_CONTENT` window is
+   refused `GFX.UNSUPPORTED`.
 4. Damage rects: if `damage_count == 0` or the offset is out of range or any rect
    is invalid/out-of-bounds → `request_repaint_full()`.
 5. Valid damage rects are translated to screen space and enqueued via
-   `request_repaint_rect()`.
+   `request_repaint_rect()`. The damage list must lie within stride x height bytes
+   of the surface; libui places it past the pixels, so its damaged presents are
+   full repaints (#560).
 6. Sets `buffer.state = .acquired` and returns the buffer it replaces as the
    window's current one to `.allocated`, so a client can present a pair of
    surfaces in turn; emits `[test] gfx damage present path ok` on first valid
@@ -1056,8 +1109,9 @@ region is written to the scanout buffer on each compose cycle.
    `FBTEXT_CAP_SET_RESOLUTION` is absent.
 2. Send `FBTEXT_IPC_SET_RESOLUTION_REQ` with requested width/height.
 3. On success: re-call `refresh_framebuffer_mapping()`, rebuild backbuffer
-   at new size, clamp pointer and window positions into new bounds,
-   emit `[gfx] fb mode <W>x<H>`, call `request_repaint_full()`.
+   for the new size, call `request_repaint_full()`. `refresh_framebuffer_mapping()`
+   clamps the pointer into the new bounds, refits fullscreen and maximized
+   windows and keeps the others on screen.
 
 ---
 
@@ -1089,7 +1143,8 @@ const font_handle_t = struct {
 };
 ```
 
-Limits: one font slot per `BUILTIN_FONTS` entry and `RASTER_SCRATCH_BYTES = 4096`.
+Limits: one font slot per `BUILTIN_FONTS` entry, and `RASTER_SCRATCH_BYTES = 4096`:
+a run containing a glyph whose bitmap is larger is refused `WASMOS_ERR_FONT_IO`.
 The handle table has no fixed size: it lives on the service's native heap and
 doubles when every slot is taken.
 
@@ -1129,10 +1184,6 @@ doubles when every slot is taken.
 - Returns `ascent`/`descent`/`line_gap` as signed `i32` scaled to `px_size`.
 - Scaling: `(design_value * px_size) / units_per_em`.
 
-**RASTER_GLYPH** (`arg0=handle_id`, `arg1=codepoint`):
-- Calls `stbtt_GetCodepointBitmapBox` + `stbtt_MakeCodepointBitmap`.
-  `arg3=pack(x0,y0)`.
-
 **MEASURE_GLYPH** (`arg0=buffer_id`, `arg1=offset`, `arg2=size`, `arg3=borrow_id`):
 - Reads the descriptor and its UTF-8 run out of the CALLER's buffer, lent READ,
   and calls the stb measure APIs.
@@ -1152,8 +1203,8 @@ doubles when every slot is taken.
 
 ### libui Toolkit (`src/libui/include/wasmos/libui.h`)
 
-Immediate-mode component tree for WASM apps. Components are laid out by
-`ui_render_component` on every dirty frame.
+Retained component tree for WASM apps. The tree is laid out and rendered on
+every dirty frame.
 
 #### Component Types
 
@@ -1182,9 +1233,9 @@ typedef enum {
 
 ```c
 typedef struct ui_context {
-    // GFX endpoint, window handle, compositor buffer
-    // font state (handle, metrics, lent text/mask buffers)
-    // event queue and dirty flag
+    /* abridged: endpoints, window id, the surface pair, font state, the event
+     * loop and pump, text cache, faces, focus and pointer state, dirty flag */
+    int32_t next_component_id;
     ui_component_t *components;
     int32_t component_count;
     int32_t component_capacity;
@@ -1522,14 +1573,15 @@ section covers the terminal as a gfx client.
 
 ### Security Invariants
 
-All window and buffer operations check `owner_endpoint == msg.source`
-before mutation. First violation per session logs a one-shot marker and
-returns `WASMOS_ERR_GFX_PERMISSION`:
+Window and buffer operations reserved to the owner check `same_owner` before
+mutation: the request's source endpoint must belong to the process that owns
+`owner_endpoint`. A violation returns `WASMOS_ERR_GFX_PERMISSION`; the markers
+below are logged once per compositor run:
 
 | Scenario                                     | Marker                               |
 |----------------------------------------------|--------------------------------------|
 | Non-owner destroys/resizes/presents a window | `[test] gfx window owner deny ok`    |
-| Non-owner releases a buffer                  | `[test] gfx buffer owner deny ok`    |
+| Non-owner presents a buffer                  | `[test] gfx buffer owner deny ok`    |
 | Successful handshake with framebuffer        | `[test] gfx compositor handshake ok` |
 | First valid damage-rect present              | `[test] gfx damage present path ok`  |
 
@@ -1566,16 +1618,17 @@ before resize is rejected after the resize increments `generation`.
    slot is shown.
 
 5. **Font handles are owner-scoped.** Every `OPEN_FONT` records
-   `owner_endpoint`; `GET_METRICS`, `RASTER_GLYPH`, and related calls
+   `owner_endpoint`; `GET_METRICS`, `MEASURE_GLYPH` and `RASTER_GLYPH_INTO`
    reject requests from non-owner endpoints with `WASMOS_ERR_FONT_PERMISSION`.
 
-6. **Runtime input recovery survives event floods.** Every 256 delivered IPC
-   events, `refresh_input_subscriptions_runtime()` re-checks keyboard/mouse
-   subscriptions so continuous client polling cannot starve late-service
-   input recovery.
+6. **Runtime input recovery survives event floods.** The vt and mouse endpoints
+   follow service-name watches answered on the event loop, so a late or restarted
+   service is subscribed to again on its bind, not at idle housekeeping, and
+   continuous client traffic cannot starve it.
 
-7. **Orphan cleanup remains idle-triggered.** Every 64 idle ticks,
+7. **Orphan cleanup remains idle-triggered.** Every 64 idle passes (and at once for
+   the owner of a system-modal window),
    `cleanup_orphaned_state()` checks whether window and buffer owner endpoints
    are still alive (`endpoint_alive`) and reclaims slots for dead owners.
    This handles app crashes without explicit
-   `DESTROY_WINDOW`/`RELEASE_SHARED_BUFFER`.
+   `DESTROY_WINDOW`/`DETACH_SURFACE`.

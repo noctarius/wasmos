@@ -27,8 +27,8 @@ The kernel does exactly five things and no more:
    optional SMP support. Provides deterministic priority/FIFO dispatch with
    ring-3-safe preemption trampolines.
 2. **Memory management** — physical frame allocation, per-process page tables,
-   higher-half kernel alias, user-pointer copy with permission checks, shared-
-   memory primitives.
+   higher-half kernel alias, user-pointer copy with permission checks, and
+   transfer buffers that one process lends another.
 3. **IPC transport** — fixed-layout message passing with bounded queues, endpoint
    ownership, and borrow-buffer bulk transfer. The kernel routes messages; it
    does not interpret them.
@@ -49,7 +49,7 @@ policy, network protocol state — lives in user space.
 
 **Services and apps are WASM programs.** WASM provides a portable, sandboxed
 execution environment that can be compiled from multiple languages (C, Zig, Go,
-Rust, AssemblyScript). The kernel hosts WASM execution via `wasm3` and exposes
+Rust, AssemblyScript). The kernel hosts WASM execution via WARP (primary) or `wasm3` (compatibility tier) and exposes
 kernel primitives as hostcalls rather than syscalls where WASM can call them
 directly. WASM isolation means a driver or service crash cannot corrupt kernel
 state without a kernel bug.
@@ -57,7 +57,7 @@ state without a kernel bug.
 **Native ELF drivers are the escape hatch.** When a component genuinely needs
 direct hardware register access, DMA, or capabilities that WASM cannot express
 efficiently, it can be packaged as a native ELF payload inside the WASMOS-APP
-format with `FLAG_NATIVE`. Native drivers run through a kernel function-table
+format with `WASMOS_APP_FLAG_NATIVE`. Native drivers run through a kernel function-table
 ABI and are subject to the same capability grants as WASM services. Native is
 not the default; it is the exception.
 
@@ -149,11 +149,12 @@ The following are explicitly outside the scope of WASMOS:
   compile; they are not a complete POSIX implementation. System call numbers,
   signal semantics, and POSIX process model details are not faithfully reproduced.
 - **High-performance networking or storage.** The first networking stack is
-  correctness-first (copy path, no TSO/GRO/LRO offload). The ATA driver uses
-  PIO. These choices are intentional: correctness and auditability come before
+  correctness-first (copy path, no TSO/GRO/LRO offload). The ATA driver writes
+  with PIO and uses DMA for reads only. These choices are intentional: correctness and auditability come before
   throughput optimization.
 - **Advanced SMP features.** SMP bring-up and scheduling are implemented behind
-  `WASMOS_SMP`; CPU hotplug, NUMA policy, and TLB shootdown remain deferred.
+  `WASMOS_SMP`, including cross-CPU TLB shootdown; CPU hotplug and NUMA policy
+  remain deferred.
 - **Full IOMMU.** DMA capability windows provide a capability-level policy fence;
   hardware IOMMU (VT-d/AMD-Vi) is a future hardening step, not a current
   requirement.

@@ -1,11 +1,14 @@
 ## CLI and User Space
 
-> **Documentation status: Implemented reference.**
+> **Documentation status: Implemented reference.** Everything described here is
+> implemented.
 
 This document describes the WASMOS interactive shell: its phase state machine,
 command set, environment model, IPC sequences for process execution, VT
 integration, keyboard input handling, and the script runner. The CLI is
-implemented in `src/services/cli/cli.c` and `src/services/cli/cli_types.h`.
+implemented in `src/services/cli/`: `cli.c`, its constants in `cli_types.h`,
+lexical path joining in `cli_path.c` and listing order in `cli_ls_order.c`. The
+app registry, which the shell's `pkg` tool talks to, is described here too.
 
 ---
 
@@ -19,8 +22,10 @@ declares:
 | Name         | `cli`                                   |
 | Entry export | `initialize`                            |
 | Kind         | `service`                               |
-| Capabilities | `system.control`                        |
+| Capabilities | `system.control` (`halt`, `reboot`); `svc.control`, `keyring.admin`, `apps.install` and `fs.inspect`, held so that `svc`, `trust`, `pkg` and `lsof` start from the shell (doc 10, "Signed Packages") |
 | `wants_tty`  | `true` (PM allocates a controlling TTY) |
+| `[deps]`     | needs `fs.vfs`; wants `vt`, `devmgr.query` |
+| Memory       | `stack_pages` 16, `heap_pages` 16; `[link]` `stack_size` 8192, `initial_memory` = `max_memory` = 131072 |
 
 The `initialize` entry takes no arguments: the entry-argument mechanism is
 retired, nothing in the container carries one, and the declared signature must
@@ -48,19 +53,29 @@ phase state machine.
 
 ### Constants
 
-All sizing constants live in `cli_types.h`:
+Sizing constants, from `cli_types.h` unless noted:
 
 | Constant               | Value | Meaning                                      |
 |------------------------|-------|----------------------------------------------|
 | `CLI_HISTORY_MAX`      | 8     | History ring size (entries)                  |
 | `CLI_ENV_NAME_MAX`     | 24    | Maximum env var name length including NUL    |
 | `CLI_ENV_VALUE_MAX`    | 96    | Maximum env var value length including NUL   |
-| `CLI_VT_SEND_RETRIES`  | 16384 | Spin retries for VT write/switch sends       |
-| `CLI_REQ_SEND_RETRIES` | 8192  | Spin retries for FS/proc request sends       |
-| `CLI_VT_RESP_RETRIES`  | 4096  | Poll retries waiting for a VT response       |
+| `CLI_PATH_MAX`         | 1024  | Working-directory path including NUL (fs-manager's `FSMGR_PATH_MAX`) |
+| `CLI_VT_SEND_RETRIES`  | 16384 | Yield-and-retry rounds for the writer registration send |
+| `CLI_REQ_SEND_RETRIES` | 8192  | Yield-and-retry rounds for FS/proc request sends |
+| `CLI_VT_RESP_RETRIES`  | 4096  | Rounds waiting for a VT response, each parked up to `CLI_VT_WAIT_MS` |
+| `CLI_VT_WAIT_MS` (`cli.c`)     | 20    | Longest single park for a VT reply, ms |
+| `CLI_IDLE_WAIT_MS` (`cli.c`)   | 1000  | Idle park backstop, ms                 |
+| `CLI_PEER_AWAIT_MS` (`cli.c`)  | 30000 | How long bring-up waits for each peer, ms |
+| `CLI_PEER_WAIT_MS` (`cli.c`)   | 100   | Park bound while awaiting peers, ms    |
+| `CLI_ARG_LIST_MAX` (`cli.c`)   | 352   | A command line as an argument list, bytes |
+| `CLI_LS_POOL_BYTES`, `CLI_LS_MAX_ENTRIES` (`cli.c`) | 4096, 192 | Largest listing `ls` sorts |
 
-The line buffer is a fixed 128-byte array (`g_line[128]`). The current working
-directory is a fixed 64-byte string (`g_cwd[64]`), initialized to `"/"`.
+The line buffer is a fixed 128-byte array (`g_line[128]`); a line that reaches
+127 characters is discarded. The working directory is held twice, each
+`CLI_PATH_MAX` bytes and initialized to `"/"`: `g_cwd` as the user walked it,
+symbolic links unresolved, and `g_cwd_phys` as fs-manager resolved it. A resolved
+program path holds at most 95 characters.
 
 ---
 
@@ -70,24 +85,33 @@ The main loop dispatches on a single `cli_phase_t` variable:
 
 ```
 CLI_PHASE_INIT (0)
-  │  resolve endpoints, register VT writer, set default env
+  │  set default env, create endpoints, send PROC_IPC_NOTIFY_READY,
+  │  start awaiting fs.vfs, devmgr.query and vt by name
   ▼
-CLI_PHASE_PROMPT (1)
-  │  if foreground: emit "<cwd> wamos> " prompt
+CLI_PHASE_AWAIT_PEERS (1)
+  │  until each peer registered or CLI_PEER_AWAIT_MS passed
+  │  then: register as VT writer, set raw input mode, print the banner
   ▼
-CLI_PHASE_READ (2)
+CLI_PHASE_PROMPT (2)
+  │  emit "<cwd> wamos> " prompt
+  ▼
+CLI_PHASE_READ (3)
   │  read one character per iteration; assemble line
   │  on \r/\n: invoke cli_handle_line()
   │    → returns 0 (synchronous command) → back to PROMPT
   │    → returns 1 (async IPC command) → advance to WAIT_IPC
   ▼
-CLI_PHASE_WAIT_IPC (3)
-  │  select/idle-wait (wasmos_ipc_select_wait_timeout) on reply endpoint
+CLI_PHASE_WAIT_IPC (4)
+  │  blocking receive (wasmos_ipc_recv_message) on the reply endpoint
   │  on a listing chunk that is not the last: ask for the next, stay in WAIT_IPC
   │  on final response: clear pending state, back to PROMPT
   ▼
-CLI_PHASE_FAILED (4) — stall loop, no recovery
+CLI_PHASE_FAILED (5) — stall loop, no recovery
 ```
+
+A peer that does not register in time stays unresolved (-1): commands that need
+it fail. READY is sent before any peer is awaited, because the spawner waiting
+for it may be what starts that peer.
 
 The `PENDING_*` enum tracks which async operation is in flight during
 `WAIT_IPC`:
@@ -96,10 +120,11 @@ The `PENDING_*` enum tracks which async operation is in flight during
 |--------------------|--------------------------------|------------------------------------|
 | `PENDING_NONE`     | —                              | —                                  |
 | `PENDING_LIST`     | `ls`                           | listing chunks → print entries     |
-| `PENDING_CD`       | `cd`                           | FS_IPC_RESP → update `g_cwd`       |
+| `PENDING_CD`       | `cd`                           | FS_IPC_RESP → update `g_cwd`, `g_cwd_phys` |
 | `PENDING_EXEC`     | exec fallthrough               | PROC_IPC_RESP → pid → PENDING_WAIT |
 | `PENDING_WAIT`     | foreground process wait        | PROC_IPC_RESP → exit code → `$?`   |
 | `PENDING_SPAWN`    | `spawn`                        | PROC_IPC_RESP → back to PROMPT     |
+| `PENDING_LS_LINK`  | a symbolic link while `ls` prints | FS_IPC_RESP → print its target, go on printing |
 
 ---
 
@@ -112,19 +137,23 @@ The CLI maintains a singly-linked list of `cli_env_var_t` nodes rooted at
 typedef struct cli_env_var {
     char             name[CLI_ENV_NAME_MAX];   /* 24 bytes */
     char             value[CLI_ENV_VALUE_MAX];  /* 96 bytes */
-    int              is_export;
+    uint8_t          is_export;
     struct cli_env_var *next;
 } cli_env_var_t;
 ```
 
-Variables are stored by value; no hash table, no fixed capacity. Lookup and
-update walk the list linearly.
+Variables are stored by value; no hash table, no fixed count. Lookup and
+update walk the list linearly. A local and an exported variable of one name are
+separate entries, and lookup prefers the local one. A name or value that does not
+fit is refused, except that a value given to `set` or `export` is cut to 95
+characters.
 
 **Default environment** initialized at startup:
 
 | Name   | Value                                                                      | Exported |
 |--------|----------------------------------------------------------------------------|----------|
 | `PATH` | `/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:/boot/system/utils` | yes      |
+| `PWD`  | `/`; follows `g_cwd` after each `cd`, unset when the path exceeds 95 characters | yes      |
 | `?`    | `0`                                                                        | no       |
 
 #### Variable Commands
@@ -133,7 +162,7 @@ update walk the list linearly.
 |--------------------------|-----------------------------------------------------------------|
 | `set VAR=<value>`        | Write or update a local (non-exported) variable                 |
 | `export VAR=<value>`     | Write or update an exported variable                            |
-| `export VAR=`            | Delete variable (empty value removes the entry)                 |
+| `export VAR=`, `set VAR=` | Delete the exported or local variable (empty value removes the entry) |
 | `echo ${VAR}`            | Expand variable in output (two-pass: pre-expand then tokenize)  |
 
 `is_export=1` marks variables that child script scopes inherit.
@@ -145,8 +174,11 @@ update walk the list linearly.
 - Set to `"0"` when a service or driver starts successfully (PM has sent
   `NOTIFY_READY` before the spawn reply arrives).
 - Set to the decimal exit code string when a foreground application exits.
-- Set to `"-1"` when spawn fails.
-- Not modified by `spawn` (detached background invocations).
+- Set to `"-1"` when the PM accepted the spawn but the wait for the process could
+  not be requested.
+- Not modified by a command that could not be resolved, by a spawn the PM refused
+  (which prints `exec failed: <reason>`), or by `spawn` (detached background
+  invocations).
 
 ---
 
@@ -161,15 +193,14 @@ order; the first match wins.
 | Command     | Implementation               | Notes                                                   |
 |-------------|------------------------------|---------------------------------------------------------|
 | `help`      | inline `console_write`       | Lists all commands on one line                          |
-| `mount`     | `FSMGR_IPC_QUERY_MOUNTS_REQ` | Receives mount table as a text blob via the xfer buffer |
-| `kmaps`     | `wasmos_kmap_dump()`         | Dumps active kernel memory mappings                     |
+| `kmaps`     | `wasmos_kmap_dump()`         | Dumps active kernel memory mappings to the kernel log   |
 | `kmaps all` | `wasmos_kmap_dump_all()`     | Includes all process address spaces                     |
+| `pwd [-L\|-P]` | inline                    | Prints `g_cwd`; `-P` prints `g_cwd_phys`                |
 
-`ps` and `cat` are **not** CLI built-ins (they have no dispatch in `cli.c` and
-do not appear in `help`). They are standalone user-space tools installed in the
-ESP at `system/utils/{ps,cat}.wap` and spawned by path — e.g.
-`spawn /boot/system/utils/ps`, or simply `ps` since `/boot/system/utils` is on
-the default `PATH`. Their behavior is documented below.
+Everything else is a program. The standalone tools (`src/utils/`: `ps`, `cat`,
+`mount`, `lsipc`, `lsof`, `pkg`, `svc`, and others) are installed in the ESP at
+`system/utils/<name>.wap` and run by name, since `/boot/system/utils` is on the
+default `PATH`. The behavior of some is documented below.
 
 #### `ps` Output Format (standalone `ps` tool)
 
@@ -273,18 +304,21 @@ another process's files need, and the console shell holds it to start `lsof`.
 
 #### Directory Navigation
 
-`cd <path>` stages the target in a transfer buffer, grants the FS manager
+`cd <path>` and `cd -L <path>` join the path lexically onto `g_cwd`
+(`cli_path_join`), so `..` returns through a symbolic link the way it came;
+`cd -P <path>` sends the path as typed. The CLI stages the target in a transfer
+buffer, grants the FS manager
 `READ|WRITE` over it, and sends one `FS_IPC_CHDIR_REQ` (`arg0` = length,
 `arg2` = buffer id, `arg3` = the grant) → `PENDING_CD`. One request serves every
 path: depth and component length are bounded by the buffer, not by what fits in
 the four argument words.
 
-The CLI does not normalize the path itself. The FS manager owns the working
-directory, resolves the target against it, and writes the resulting canonical
-path back into the same buffer with its length in `arg1`; the CLI adopts that
-verbatim into `g_cwd`. A prompt therefore cannot claim a directory the FS layer
-disagrees with, and `..`, redundant slashes and a refused `cd` all resolve in
-exactly one place.
+The FS manager owns the physical working directory. It resolves the target, links
+included, and writes the resulting path back into the same buffer with its length
+in `arg1`; the CLI keeps that in `g_cwd_phys` and commits the joined path (for
+`cd -P`, the physical one) to `g_cwd` only then, so a refused `cd` changes
+nothing. An answer it cannot read puts the shell at `/` (doc 18, "Symbolic
+Links").
 
 #### File Listing and Reading
 
@@ -292,20 +326,24 @@ exactly one place.
 `FS_IPC_READDIR_REQ` (0x410), entering `PENDING_LIST`. Each answer says how many
 bytes of the listing are in the buffer and the cursor of the next chunk; the CLI
 collects them, asks for the next chunk until the cursor is 0, and then prints
-the entries sorted (doc 18, READDIR).
+the entries sorted, case-insensitively (doc 18, READDIR). A symbolic link prints
+as `name@ -> target`, its target asked for with `FS_IPC_READLINK_REQ` through the
+same buffer. A directory larger than the sort buffer prints in on-disk order
+after a note that says so. `ls` takes no argument.
 
-`cat <path>` is the standalone `cat` tool (ESP `system/utils/cat.wap`, spawned
-by path or via `PATH`), not a CLI built-in. It uses libc `fopen`/`fread`, which
-routes through the `fs.vfs` endpoint. Output is written to the console via
-`console_write`. No streaming IPC is involved; the file is read synchronously.
+`cat <path>` is a standalone tool, not a CLI built-in. It reads through libc,
+which routes through the `fs.vfs` endpoint.
 
 #### TTY Switching
 
 `tty <0-3>` calls `cli_switch_tty(tty, 1, &err)`, which sends
 `VT_IPC_SWITCH_TTY` with the target TTY number and waits up to
-`CLI_VT_RESP_RETRIES` polls for a `VT_IPC_RESP`. On success,
-`g_last_seen_active_tty` is updated. Switching to TTY 0 prints
+`CLI_VT_RESP_RETRIES` rounds for a `VT_IPC_RESP`. Switching to TTY 0 prints
 `"switched to tty0 (system console)"`.
+
+`tty -s <1-3>` calls `cli_bind_serial_tty`, which sends `VT_IPC_BIND_SERIAL_REQ`:
+the serial console moves to that slot and the visible slot does not change (doc
+19). The vt refuses slot 0.
 
 #### Scripting
 
@@ -345,6 +383,7 @@ propagate to scripts.
 #### System Commands
 
 `halt` calls `wasmos_system_halt()`. `reboot` calls `wasmos_system_reboot()`.
+`exit` ends the shell on a pseudo slot only (see "On a Pseudo Slot").
 
 ---
 
@@ -361,8 +400,11 @@ The CLI resolves executable paths through `cli_resolve_exec_path()`:
 4. If the name is an absolute path (`/`-prefixed), use it directly.
 5. If the name contains no `/`, search `PATH` directories in order:
    - Split `PATH` on `:`.
-   - For each segment, try `fopen(<segment>/<name>)`. First success wins.
+   - For each segment, try `open(<segment>/<name>)`. First success wins.
    - If `PATH` exhausted, try `<cwd>/<name>`.
+   - If nothing was found, print `no such command found: <cmd>` when every probe
+     answered `fs.NOT_FOUND`, else `could not look up <cmd>: <domain>/<code>`
+     with the first other failure.
 6. If the name contains `/` but is not absolute, combine with `g_cwd`.
 
 The rest of the list is the process's arguments. The line becomes the list
@@ -380,7 +422,8 @@ Any command that is not a built-in falls through to foreground execution:
 2. cli_resolve_exec_path() on the command
 3. Write resolved path to the xfer buffer at offset 0 (path_len bytes)
 4. Write the rest of the list at offset path_len+1 (args_len bytes)
-5. Send PROC_IPC_SPAWN_PATH(path_len=arg1, args_len=arg2)
+5. Send PROC_IPC_SPAWN_PATH(arg0=flags (0),
+   arg1=(buffer_id << 12) | path_len, arg2=args_len)
 6. Wait for PROC_IPC_RESP → get spawned pid (arg0) + spawn_flags (arg1)
    The caller-owned xfer buffer stays live until this matching PM reply arrives;
    PM reads it later by ownership rather than consuming it at send time.
@@ -392,7 +435,8 @@ Any command that is not a built-in falls through to foreground execution:
 ```
 
 The CLI blocks in `WAIT_IPC` during step 6 and again during step 7. A line
-with an open quote runs nothing and says so.
+with an open quote, or one too long for the argument list, runs nothing and says
+so.
 
 #### Background Execution (`spawn`)
 
@@ -554,7 +598,8 @@ is push-driven:
 
 1. The CLI drains the VT queue with `cli_vt_read_char` (`VT_IPC_READ_REQ` on its
    registered TTY), one character per loop iteration until the queue is empty.
-   There is no poll-count loop and no `vt_read_backoff`.
+   It reads whether or not its slot is visible: the vt queues serial bytes on the
+   serial-bound slot and keys on the visible one, so no gate is needed.
 2. If a transient VT read error occurs (`rc < 0`) it is treated as "no char" and
    retried on the next wake (the endpoints are not torn down, and no serial
    `wasmos_console_read()` fallback is used). The exception is a read the vt
@@ -571,13 +616,14 @@ is push-driven:
 |----------------|----------------------------------------------|
 | `\r` or `\n`   | Submit line; store to history; dispatch      |
 | `\b` or 0x7F   | Backspace: erase last character              |
-| ESC `[` `A`    | Up arrow (VT only): navigate history older   |
-| ESC `[` `B`    | Down arrow (VT only): navigate history newer |
+| ESC `[` `A`    | Up arrow: navigate history older             |
+| ESC `[` `B`    | Down arrow: navigate history newer           |
 | Any other char | Append to `g_line`, echo to console          |
 
 Escape sequences are parsed by a 3-state machine (`g_esc_state` 0/1/2): raw
 byte (0) → saw ESC (1) → saw `[` (2) → consume final letter and reset to 0.
-Escape sequence handling only applies to VT input, not serial.
+The CLI sets its slot to `VT_INPUT_MODE_RAW`, so it does the echo and line editing
+itself, for keyboard and serial input alike.
 
 History navigation saves the current in-progress line to a scratch buffer on
 the first up-arrow press and restores it on return-to-present (down to index 0).
@@ -585,29 +631,16 @@ Duplicate consecutive entries are suppressed.
 
 #### Console Output
 
-`console_write(s)` routes output to one of two paths:
+`console_write(s)` has one path: libc `putsn`, which calls
+`wasmos_console_write`. The kernel publishes the bytes to the console ring under
+the shell's controlling slot, and the vt renders them on that slot and, while the
+slot is serial-bound, sends them to COM1 (doc 19, "Output Sinks"). The shell
+prints whether or not its slot is visible. It sends no `VT_IPC_WRITE_REQ`, and a
+program it starts inherits the slot and writes the same way.
 
-- **VT path** (if VT endpoint is connected and CLI is foreground):
-  `VT_IPC_WRITE_REQ` messages, 4 bytes per message packed into `arg0..arg3`,
-  sent to the VT service with up to `CLI_VT_SEND_RETRIES=16384` spin retries.
-- **Serial path**: `putsn(s, len)` always called in addition to VT (both paths
-  run simultaneously when VT is active).
-
-The prompt string is assembled atomically in an 80-byte buffer (`"<cwd> wamos>
-"`) and emitted as a single `console_write` to prevent serial-log interleaving
-from splitting it across rows.
-
-#### Foreground Detection
-
-`cli_is_foreground()` queries `VT_IPC_GET_ACTIVE_TTY` and compares the result
-to `g_home_tty`. A backoff counter (`g_fg_query_backoff`) reduces VT round
-trips: 31 cycles when foreground, 3 cycles when background. A special case
-prevents CLI on TTY 1 from treating TTY 0 as background during compositor
-graphics transitions (the compositor may temporarily own TTY 0).
-
-The PROMPT phase only emits the prompt when foreground. The READ phase only
-reads input when foreground. When background, the CLI yields each cycle without
-consuming characters.
+The prompt is assembled in an 80-byte buffer (`"<cwd> wamos> "`, the directory cut
+to 71 characters) and emitted as a single `console_write`, so that no other output
+lands inside it.
 
 #### On a Pseudo Slot
 
@@ -626,32 +659,40 @@ discipline and echo serve it unchanged. Two things differ:
   `VT_IPC_READ_REQ` fails with `vt.BAD_TTY_ID` and the CLI exits (see "Input
   Sources"). Processes it started keep running; their output is dropped.
 
+When the vt itself ends, its `WASMOS_IPC_HANGUP` makes any shell exit with
+`WASMOS_PEER_GONE`; the supervisor restarts `cli@tty1`, which awaits the vt's
+successor.
+
 ---
 
 ### VT Registration
 
-During `CLI_PHASE_INIT`, the CLI sends `VT_IPC_REGISTER_WRITER` with its
-`g_home_tty` number. This registers the CLI as the writer for that TTY slot in
-the VT service. The response includes the current switch generation counter
-(`g_vt_switch_generation`), which the CLI includes in subsequent
-`VT_IPC_WRITE_REQ` messages so the VT service can discard stale writes from a
-previous TTY occupant.
+At the end of `CLI_PHASE_AWAIT_PEERS`, the CLI sends `VT_IPC_REGISTER_WRITER` with
+its `g_home_tty` number and then `VT_IPC_SET_MODE_REQ` with `VT_INPUT_MODE_RAW`.
+The registration makes the CLI the slot's writer, which the vt requires for the
+mode request and uses to know that the slot has a shell. It carries no output.
+
+The `vt` name can still point at a dead vt's endpoint; the registration then fails
+with `WASMOS_NOENT`, and the CLI waits for the successor's binding
+(`wasmos_sys_svc_watch_forget`). When the registration or the mode request fails
+otherwise, the CLI continues without the vt: it prints, but receives no input.
 
 ---
 
 ### IPC Endpoints Used
 
-The CLI connects to three services during initialization:
+The CLI connects to these services during bring-up:
 
 | Endpoint name | Stored in          | Used for                              |
 |---------------|--------------------|---------------------------------------|
-| `proc.pm`     | `g_proc_endpoint`  | Spawn, wait, svc lookup               |
-| `fs.vfs`      | `g_fs_endpoint`    | List, chdir, mount query              |
-| `vt`          | `g_vt_endpoint`    | Write, read, switch TTY, register     |
+| — (spawn-info) | `g_proc_endpoint` | Spawn, wait, ready, svc lookup and watches |
+| `fs.vfs`      | `g_fs_endpoint`    | List, read link, chdir                |
+| `vt`          | `g_vt_endpoint`    | Read, switch TTY, bind serial, register, input mode |
+| `devmgr.query` | `g_devmgr_endpoint` | Resolved only; no command uses it   |
 
 The CLI also allocates its own reply endpoint (`g_reply_endpoint`) for
 receiving responses, and a VT client endpoint (`g_vt_client_endpoint`) for
-VT interactions.
+VT interactions and pushes, drained by one libsys event loop (`g_loop`).
 
 ---
 
@@ -661,14 +702,12 @@ VT interactions.
    `g_pending_req` ID. This keeps the state machine simple and makes
    test sequences deterministic.
 
-2. **Stale response = fatal.** If `resp_req != g_pending_req` on a final
-   response (non-stream), the CLI calls `cli_fail_and_stall()`. FS stream
-   messages with mismatched IDs are handled by re-entering the stream loop
-   (the FS service sends them in order with the same `req_id`).
+2. **Stale response = fatal.** If `resp_req != g_pending_req` on a response in
+   `WAIT_IPC`, the CLI calls `cli_fail_and_stall()`.
 
-3. **Serial always receives output.** `console_write` calls `putsn`
-   unconditionally so the QEMU serial monitor always shows CLI output
-   regardless of VT state.
+3. **Output goes to the controlling slot.** The shell and the programs it starts
+   write only through the kernel console call; whether the text reaches the
+   screen, serial, or both is decided by the vt's two selectors, never by the CLI.
 
 4. **The line is split once.** `cli_split_command` makes `g_line` an argument
    list in a separate buffer; the command is its first argument and the rest

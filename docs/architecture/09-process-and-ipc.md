@@ -16,23 +16,26 @@ The authoritative sources are `src/kernel/ipc.c`, `src/kernel/syscall.c`,
 
 ### Process Lifecycle
 
-Processes move through four states.  Threads within a process have a parallel
-state machine (see `07-scheduling-and-preemption.md`).
+Threads within a process have a parallel state machine (see
+`07-scheduling-and-preemption.md`).
 
 ```
-UNUSED ──spawn──► ALIVE
-                    │
-                    ├──► ZOMBIE ──reap──► UNUSED
-                    │
-                    └──► REAPING (transitional; slots still valid)
+UNUSED ‖ DEAD ──spawn──► NEW ──► READY ⇄ RUNNING ⇄ BLOCKED
+                                   │  (NEW and any live state)
+                                   ▼
+                                ZOMBIE ──► REAPING ──► DEAD (slot reusable)
 ```
 
-| `process_state_t`        | Meaning                                         |
-|--------------------------|-------------------------------------------------|
-| `PROCESS_STATE_UNUSED`   | Slot free                                       |
-| `PROCESS_STATE_ALIVE`    | One or more live threads                        |
-| `PROCESS_STATE_REAPING`  | Reap in progress; table entry still valid       |
-| `PROCESS_STATE_ZOMBIE`   | All threads exited; awaiting reap               |
+| `process_state_t`        | Value | Meaning                                                      |
+|--------------------------|-------|--------------------------------------------------------------|
+| `PROCESS_STATE_UNUSED`   | 0     | Slot never used                                              |
+| `PROCESS_STATE_READY`    | 1     | Live and runnable (`PROCESS_STATE_ALIVE` is an alias)        |
+| `PROCESS_STATE_RUNNING`  | 2     | Live; a thread is on a CPU                                   |
+| `PROCESS_STATE_BLOCKED`  | 3     | Live; waiting                                                |
+| `PROCESS_STATE_ZOMBIE`   | 4     | Ended; awaiting reap                                         |
+| `PROCESS_STATE_REAPING`  | 6     | Reap in progress; table entry still valid                    |
+| `PROCESS_STATE_NEW`      | 7     | Slot claimed; being built                                    |
+| `PROCESS_STATE_DEAD`     | 8     | Reaped; slot free for the next spawn                         |
 
 A process becomes zombie when its last thread exits, when `process_kill` is
 called, or when a `WASMOS_SYSCALL_EXIT` syscall fires.  Zombie processes are
@@ -99,7 +102,7 @@ gate) on x86_64 and `svc #0` from EL0 on aarch64. Both reach
 | `RAX`  | `x8` in, `x0` out | Syscall ID (see `wasmos_syscall_id_t`); primary return value on completion |
 | `RDI`  | `x0`    | arg0                                                                        |
 | `RSI`  | `x1`    | arg1                                                                        |
-| `RDX`  | `x2`; `x1` out | arg2 / secondary return (`IPC_CALL` reply `arg0` on success)         |
+| `RDX`  | `x2`; `x1` out | arg2 / secondary return (`IPC_CALL` reply `arg0`, `THREAD_JOIN` exit status) |
 | `RCX`  | `x3`    | arg3                                                                        |
 | `R8`   | `x4`    | arg4                                                                        |
 | `R9`   | `x5`    | arg5                                                                        |
@@ -121,23 +124,36 @@ All 32-bit-field syscall arguments are validated as 32-bit-clean.
 | 8  | `THREAD_YIELD`  | —                                                         | 0                                    |
 | 9  | `THREAD_EXIT`   | `RDI=exit_status (i32)`                                   | does not return                      |
 | 10 | `THREAD_CREATE` | `RDI=entry_rip, RSI=user_stack_top`                       | `tid` or -1                          |
-| 11 | `THREAD_JOIN`   | `RDI=target_tid`                                          | target exit status or -1             |
+| 11 | `THREAD_JOIN`   | `RDI=target_tid`                                          | `RAX=0`, `RDX=exit status`; or a negative packed code |
 | 12 | `THREAD_DETACH` | `RDI=target_tid`                                          | 0 or -1                              |
 | 13 | `NOTIFY_READY`  | —                                                         | 0                                    |
+| 14 | `MUTEX_TRY_LOCK` | `RDI=user_mutex_ptr`                                     | 0 acquired, 1 busy, -1 invalid       |
+| 15 | `MUTEX_UNLOCK`  | `RDI=user_mutex_ptr`                                      | 0 or -1                              |
+| 16 | `WARP_RETURN`   | internal to the WARP ring-3 runtime                       | —                                    |
+| 17 | `WARP_MEMORY_HELPER` | internal to the WARP ring-3 runtime                  | —                                    |
+| 18 | `EXIT_REASON`   | `RDI=exit_status (i32), RSI=PROC_EXIT_REASON_*`           | does not return, or a negative code when refused |
 
-`WAIT` and `THREAD_JOIN` use `sched_event_wait` internally for blocking;
-they are woken by `sched_event_wake_all` when the target exits or is killed.
+A WARP guest's host calls are system calls too, numbered from
+`WARP_HC_SYSCALL_BASE` ([WARP Ring 3](31-warp-ring3-implementation.md)).
 
-`IPC_CALL` is a synchronous request/reply primitive.  It allocates a per-process
+`WAIT` and `THREAD_JOIN` park the caller with `process_set_blocked`, yield
+`PROCESS_RUN_BLOCKED` and test again after each wake; the target's exit wakes
+them through `process_wake_waiters` and `process_wake_thread_joiner`.
+
+`IPC_CALL` is a synchronous request/reply primitive.  It uses a per-process
 source endpoint, sends to the destination, then calls
-`ipc_recv_blocking_for(source_endpoint)` with request_id matching.
+`ipc_recv_blocking_for(source_endpoint)`. A reply whose `request_id` differs is
+kept in the slot's pending ring; a matching one is accepted only from the
+expected endpoint and owner context, and dropped otherwise. A send that fails
+returns its `ipc_result_t`, and no peer await is registered (see
+[Peer Hangup](#peer-hangup)).
 
 ---
 
 ### IPC Transport Layer
 
-The kernel IPC layer (`src/kernel/ipc.c`) provides two endpoint types and five
-operations.
+The kernel IPC layer (`src/kernel/ipc.c`) provides two endpoint types and the
+send, receive, notify, wait and select operations on them.
 
 #### Endpoint Types
 
@@ -156,15 +172,24 @@ typedef struct {
     idtable_header_t    header;       /* id, owner_context_id, in_use */
     ipc_endpoint_type_t type;
     ksync_spinlock_t    lock;
-    ipc_message_t       queue[IPC_QUEUE_DEPTH];
+    ipc_message_t       queue[IPC_QUEUE_SLOTS]; /* IPC_QUEUE_DEPTH + 1 */
     uint32_t            head, tail, count;
     uint32_t            notify_count;
+    uint32_t            refused_count;           /* sends refused, and the last one's */
+    uint32_t            last_refused_type;       /*   type, request id and source */
+    uint32_t            last_refused_request_id;
+    uint32_t            last_refused_source;
     sched_event_t       event;        /* wait_list of blocked receivers */
     poll_struct_t      *poll_struct;  /* push-model poll hub (lazy-allocated) */
+    ipc_owed_t         *contacts;     /* hangups owed to the destinations of its sends */
+    uint32_t            contact_count;
+    uint32_t            contacts_overflowed;     /* a contact record could not be allocated */
+    ipc_owed_t         *pending_head; /* owed messages waiting for a free slot */
+    ipc_owed_t         *pending_tail;
 } ipc_endpoint_t;
 ```
 
-`waiter_tid` is removed.  `id`, `in_use` and the owner live in
+`id`, `in_use` and the owner live in
 `idtable_header_t`, which must be the first member.  The `event` field holds an
 embedded `sched_event_t`
 whose `wait_list` can hold multiple blocked receiver threads.  `poll_struct`
@@ -188,7 +213,9 @@ still-running thread back into READY on another CPU.  Pinned by test W1
 
 **`ipc_recv_blocking_for(ctx, ep, out)`** — true blocking.  On `IPC_EMPTY`
 calls `sched_event_wait(&ep->event, 0)` to park the thread.  Returns when a
-sender wakes the thread.  Used by all WASM blocking receive host functions.
+sender wakes the thread; a wake that finds the queue empty returns `IPC_EMPTY`,
+and an endpoint destroyed during the wait returns `IPC_ERR_PEER_GONE`.  Used by
+all WASM blocking receive host functions and by `IPC_CALL`.
 
 #### Send and Wake
 
@@ -198,8 +225,8 @@ readiness notification to any registered select sets.
 
 `ipc_notify_from` pushes the same readiness notification.  A select set may
 watch a notification endpoint — `ipc_select_add` accepts any endpoint that
-resolves — so without it the set parked forever while notifications piled up
-behind it.  It raises no direct wake, because nothing can block on a
+resolves — and without the push the set would stay parked while notifications
+piled up behind it.  It raises no direct wake, because nothing can block on a
 notification endpoint: both blocking waits require a MESSAGE endpoint, and
 `ipc_wait_for` polls.  Both are held under `ep->lock`, so the notify cannot race
 `ipc_endpoints_release_owner` freeing the hub.
@@ -208,7 +235,8 @@ notification endpoint: both blocking waits require a MESSAGE endpoint, and
 
 A hangup is one case of an **owed kernel message** (`ipc_owed_t`): a message
 whose record is allocated when the obligation arises, so delivering it needs no
-memory and no queue space. The watched-spawn events above are the other.
+memory and no queue space. The [watched-spawn](#watched-spawn) events are the
+other.
 
 When a process is reaped, `ipc_endpoints_release_owner` sends
 `WASMOS_IPC_HANGUP` to every endpoint that process's endpoints had sent to:
@@ -225,9 +253,9 @@ The contract a receiver relies on:
 - **Only the kernel sends it.** `ipc_send_from` refuses the type from a guest
   context with `IPC_ERR_PERM`.
 - **It is never refused or lost to a full queue.** Each hangup's record is
-  allocated when it becomes owed (`ipc_hangup_t`), so delivery needs no memory.
+  allocated when it becomes owed (`ipc_owed_t`), so delivery needs no memory.
   The ring holds `IPC_QUEUE_SLOTS = IPC_QUEUE_DEPTH + 1` messages and the slot
-  past the ordinary depth is filled only by hangups; further hangups wait on the
+  past the ordinary depth is filled only by owed messages; further ones wait on the
   endpoint's pending list and move into the ring as receives free slots.
 - **It arrives after everything queued before it**, so a client's last requests
   are served before its state is released.
@@ -243,13 +271,13 @@ the reap reports that on the serial console.
 
 A server that ends before it ever sends to a client owes the client nothing by
 that rule, so a caller about to wait for an answer registers an **await**:
-`ipc_peer_await(waiter, awaited)` (host call of the same name) records that the
+`ipc_peer_await(caller_context, waiter, awaited)` (host call `ipc_peer_await`) records that the
 end of whoever owns `awaited` now is owed to `waiter`, as a hangup naming
 `awaited` in `arg0`. It is one record per waiter, replaced by the next
 registration and dropped with either side, so registering before every call
-accumulates nothing; an `awaited` with no live owner is refused with
+accumulates nothing. An `awaited` with no live owner is refused with
 `IPC_ERR_NOENT`, since its answer cannot come. The synchronous calls of every
-runtime register one before they send.
+guest runtime register one before they send; the `IPC_CALL` system call does not.
 
 #### IPC Result Codes
 
@@ -264,6 +292,7 @@ Each code names one failure, and the values are the generated transport axis
 | `IPC_ERR_PERM`        | -2    | `WASMOS_DENIED`      | Caller does not own the endpoint or select set it named  |
 | `IPC_ERR_FULL`        | -3    | `WASMOS_FULL`        | Resource exhausted: queue, table, or watch slots         |
 | `IPC_ERR_NOENT`       | -4    | `WASMOS_NOENT`       | No such endpoint or select set                           |
+| `IPC_ERR_TIMEOUT`     | -5    | `WASMOS_TIMEOUT`     | A bounded wait reached its deadline                      |
 | `IPC_ERR_UNSUPPORTED` | -7    | `WASMOS_UNSUPPORTED` | Wrong endpoint type for the operation                    |
 | `IPC_ERR_PEER_GONE`   | -8    | `WASMOS_PEER_GONE`   | Endpoint destroyed while the caller waited on it         |
 
@@ -300,14 +329,14 @@ typedef struct {
 
 ---
 
-### Vring Bulk Transport (planned)
+### Vring Bulk Transport (core and device backend implemented)
 
 The FIFO message queue above copies a fixed-size `ipc_message_t` and is the
 right tool for small **control** messages. It is a poor fit for **bulk or
 streaming** payloads (network packets, disk blocks, audio frames, compositor
 damage) where copying bytes through a bounded 32-deep queue is the bottleneck.
 
-For those, the planned transport is a **virtqueue-style ring (vring)**: a shared
+For those, the transport is a **virtqueue-style ring (vring)**: a shared
 ring of descriptors that reference buffers in a shared pool, so producer and
 consumer pass *ownership of buffers* rather than copying data. This is a
 **complement** to message IPC, not a replacement — control stays on message
@@ -351,7 +380,8 @@ The transport-neutral vring core is implemented as a header-only libsys library,
 used-ring consumption with consumer-side bounds validation, all as pure logic
 over a caller-provided region and a `notify` callback — no device/PCI/IPC
 knowledge. It is covered by `tests/unit/test_vring.c` (host unit test). The PCI
-backend is implemented by `virtio-net` for its RX/TX queues. The service
+backend is in the virtio drivers (`virtio-net`, `virtio-gpu`, `virtio-input`,
+`virtio-rng`, `virtio-serial`), which lay out their queues with it. The service
 backend remains future work and requires proven grant/revoke teardown. See
 [Networking](22-networking-virtio-net-and-stack.md).
 
@@ -362,8 +392,8 @@ backend remains future work and requires proven grant/revoke teardown. See
 Source: `src/kernel/include/poll.h`, `src/kernel/poll.c`
 
 The poll hub attaches a `poll_struct_t` to each IPC endpoint and pushes
-readiness notifications directly to registered select sets — eliminating the
-legacy O(N) scan-on-send.
+readiness notifications directly to registered select sets, so a send does not
+scan the select table.
 
 ```c
 typedef struct poll_watcher {
@@ -376,6 +406,8 @@ typedef struct {
     poll_watcher_t *watchers[POLL_EV_MAX];  /* per event type: EV_IN, EV_OUT, EV_CLOSE, EV_KERNEL */
 } poll_struct_t;
 ```
+
+IPC raises only `POLL_EV_IN`; the other three event types have no source.
 
 `poll_notify(ps, ev, ep_id)` walks `ps->watchers[ev]` and calls
 `ipc_select_signal(sel, ep_id)` on each registered select set — O(watchers per
@@ -397,30 +429,34 @@ endpoints simultaneously.
 typedef struct ipc_select {
     idtable_header_t header;     /* id, owner_context_id, in_use */
     sched_event_t    event;      /* supports N waiters */
-    uint32_t         ready_ep;   /* endpoint that signalled first */
+    uint32_t         ready_ep;   /* wake hint: an endpoint that signalled */
     uint32_t         ep_ids[IPC_SELECT_EPS_MAX];
     uint32_t         ep_count;
+    uint32_t         scan_cursor; /* where the next scan starts */
 } ipc_select_t;
 ```
 
-There is no per-set `spinlock_t`.  `ready_ep` is protected by `event.lock`, so
+There is no per-set `ksync_spinlock_t`.  `ready_ep` is protected by `event.lock`, so
 that a signal cannot slip between `ipc_select_wait`'s "check `ready_ep`" and its
 "add to `wait_list`" — a second lock made that window reachable.  `id`,
-`in_use` and the owner moved into `idtable_header_t` when the table became an
-[object table](35-kernel-object-tables.md); the set's id is no longer its array
+`in_use` and the owner live in `idtable_header_t` (an
+[object table](35-kernel-object-tables.md)); the set's id is not its array
 index.
 
 **Kernel API:**
 
 | Function                              | Description                                              |
 |---------------------------------------|----------------------------------------------------------|
-| `ipc_select_create()`                 | Allocate a select set; returns select_id                 |
-| `ipc_select_add(sel_id, ep_id)`       | Register endpoint; lazily creates `ep->poll_struct`      |
-| `ipc_select_wait(sel_id, out_ep_id)`  | Block until any registered endpoint has a message        |
-| `ipc_select_destroy(sel_id)`          | Unregister from all endpoint `poll_struct` lists; free   |
-| `ipc_select_signal(sel, ep_id)`       | Called by `poll_notify`; wakes waiter, sets `ready_ep`   |
+| `ipc_select_create(owner_ctx, out_id)`                     | Allocate a select set                              |
+| `ipc_select_add(sel_id, ep_id, owner_ctx)`                 | Register endpoint; lazily creates `ep->poll_struct` |
+| `ipc_select_wait(sel_id, owner_ctx, out_ep_id, timeout_ms)` | Block until a registered endpoint has a message; `IPC_EMPTY` on timeout |
+| `ipc_select_listen(owner_ctx, eps, count, out_id)`         | Create a set and add `count` endpoints             |
+| `ipc_select_recv(sel_id, owner_ctx, out_ep, out_msg, timeout_ms)` | Wait, then receive from the ready endpoint  |
+| `ipc_select_destroy(sel_id, owner_ctx)`                    | Unregister from all endpoint `poll_struct` lists; free |
+| `ipc_select_signal(sel, ep_id)`                            | Called by `poll_notify`; wakes waiter, sets `ready_ep` |
 
-`ipc_select_wait` calls `sched_event_wait(&sel->event, 0)`.  When a sender
+`ipc_select_wait` calls `sched_event_wait(&sel->event, timeout_ms)`; 0 waits
+without a deadline.  When a sender
 fires `poll_notify`, `ipc_select_signal` calls `sched_event_wake_one(&sel->event)`.
 
 A set is level-triggered: `ipc_select_wait` reports an endpoint only when a
@@ -440,6 +476,8 @@ extern int32_t wasmos_ipc_select_add(int32_t select_id, int32_t endpoint_id)
     WASMOS_WASM_IMPORT("wasmos", "ipc_select_add");
 extern int32_t wasmos_ipc_select_wait(int32_t select_id)
     WASMOS_WASM_IMPORT("wasmos", "ipc_select_wait");
+extern int32_t wasmos_ipc_select_wait_timeout(int32_t select_id, int32_t timeout_ms)
+    WASMOS_WASM_IMPORT("wasmos", "ipc_select_wait_timeout");
 extern int32_t wasmos_ipc_select_destroy(int32_t select_id)
     WASMOS_WASM_IMPORT("wasmos", "ipc_select_destroy");
 extern int32_t wasmos_ipc_select_wait_recv(int32_t select_id, int32_t endpoint,
@@ -459,14 +497,14 @@ event loop parks with it.
 
 ```c
 extern int32_t wasmos_ipc_select_one(int32_t endpoint)
-    WASMOS_WASM_IMPORT("wasmos", "ipc_select_one");   /* replaces ipc_recv */
+    WASMOS_WASM_IMPORT("wasmos", "ipc_select_one");   /* alias: ipc_recv */
 ```
 
 **Non-blocking drain (returns 0 on empty):**
 
 ```c
 extern int32_t wasmos_ipc_drain(int32_t endpoint)
-    WASMOS_WASM_IMPORT("wasmos", "ipc_drain");        /* replaces ipc_try_recv */
+    WASMOS_WASM_IMPORT("wasmos", "ipc_drain");        /* alias: ipc_try_recv */
 ```
 
 `wasmos_ipc_select_one` blocks the calling WASM thread via
@@ -537,31 +575,50 @@ primitives.  The kernel-side hash table has 16 buckets keyed by physical
 address:
 
 ```c
-#define FUTEX_TABLE_SIZE 16
-static struct { spinlock_t lock; list_head_t head; } g_futex_table[FUTEX_TABLE_SIZE];
+#define FUTEX_TABLE_BITS 4
+#define FUTEX_TABLE_SIZE (1u << FUTEX_TABLE_BITS)
+
+typedef struct futex {
+    uintptr_t     paddr;  /* physical address of the futex word */
+    sched_event_t event;
+    struct futex *next;
+} futex_t;
+
+static struct {
+    ksync_spinlock_t lock;
+    futex_t         *head;
+} g_futex_table[FUTEX_TABLE_SIZE];
 ```
 
+An entry is allocated on the first wait on its address and kept for the life of
+the system.
+
 **`futex_wait(uaddr, expected, timeout_ms, context_id)`**:
-1. Translate `uaddr` → physical address via `mm_uva_to_paddr`.
+1. Translate `uaddr`, a linear-memory offset, to a physical address
+   (`futex_uaddr_to_paddr`: bounds check against the context's
+   `MEM_REGION_WASM_LINEAR` region, then its `phys_base` + offset).
 2. Find or allocate a `futex_t` in the hash bucket.
-3. If `*kaddr != expected`: return immediately (caller retries).
+3. If `*kaddr != expected`: return `0` immediately (caller re-checks).
 4. `sched_event_wait(&ft->event, timeout_ms)` — parks the thread.
-5. On wakeup: return `0` (ok) or `-ETIMEDOUT`.
+5. On wakeup: return `0`, or `IPC_ERR_TIMEOUT` past the deadline.
+
+An address that does not translate is `IPC_ERR_INVALID`; an entry that cannot be
+allocated is `IPC_ERR_FULL`.
 
 **`futex_wake(uaddr, count, context_id)`**:
-- Calls `sched_event_wake_one(&ft->event, ...)` up to `count` times.
+- Calls `sched_event_wake_one(&ft->event, ...)` up to `count` times and returns
+  how many threads it woke.
 
 **WASM host functions:**
 
 ```c
-extern int32_t wasmos_futex_wait(int32_t addr, int32_t expected, int32_t timeout_ms)
+extern int32_t wasmos_futex_wait(int32_t addr, int32_t val, int32_t timeout_ms)
     WASMOS_WASM_IMPORT("wasmos", "futex_wait");
 extern int32_t wasmos_futex_wake(int32_t addr, int32_t count)
     WASMOS_WASM_IMPORT("wasmos", "futex_wake");
 ```
 
-`addr` is a WASM linear-memory offset; the host function translates via
-`mm_uva_to_paddr(proc->context_id, wasm_linear_base + addr)`.
+`addr` is a WASM linear-memory offset, passed through to the kernel functions.
 
 These two primitives allow WASM to implement any synchronization object
 (mutex, semaphore, condvar) without kernel-side abstractions for each.
@@ -570,21 +627,38 @@ These two primitives allow WASM to implement any synchronization object
 
 ### IPC Opcode Space
 
-Opcodes are allocated in contiguous ranges.
+Opcodes are allocated in contiguous ranges per subsystem. Values are scoped to
+the endpoint that receives them, so two subsystems may share a range.
 
 | Range         | Subsystem                                                       |
 |---------------|-----------------------------------------------------------------|
 | `0x100–0x1FF` | chardev                                                         |
-| `0x200–0x2FF` | proc / process manager (spawn, wait, kill, service, DMA borrow) |
+| `0x200–0x2FF` | proc / process manager (spawn, wait, kill, service registry, spawn broker, DMA borrow); gfx on its own endpoint |
 | `0x300–0x3FF` | block device                                                    |
 | `0x400–0x4FF` | filesystem                                                      |
+| `0x500–0x5FF` | serial                                                          |
 | `0x600–0x6FF` | fbtext (framebuffer text)                                       |
 | `0x700–0x7FF` | VT (virtual terminal)                                           |
-| `0x800–0x8FF` | input / RTC / virtio-serial                                     |
+| `0x800–0x8FF` | keyboard, mouse, RTC, virtio-serial                             |
 | `0x900–0x9FF` | device-manager                                                  |
-| `0xA00–0xBFF` | networking (virtio-net driver + net-stack service)              |
+| `0xA00–0xAFF` | network driver (`NETDRV_IPC_*`); font service on its own endpoint |
+| `0xB00–0xBFF` | net-stack service                                               |
+| `0xC00–0xCFF` | hardware RNG                                                    |
+| `0xD00–0xDFF` | PCI bus                                                         |
+| `0xE00–0xEFF` | volume manager                                                  |
+| `0xF00–0xFFF` | partition manager                                               |
+| `0x1000–0x10FF` | supervisor                                                    |
+| `0x1100–0x11FF` | display                                                       |
+| `0x1200–0x12FF` | keyring                                                       |
+| `0x1300–0x15FF` | audio, PCM, MIDI (one `0x100` block each)                     |
+| `0x1600–0x16FF` | file chooser                                                  |
+| `0x1700–0x17FF` | workbench                                                     |
+| `0x1800–0x18FF` | application registry                                          |
+| `0x1900–0x19FF` | sysfs                                                         |
+| `0xFF00–0xFFFF` | system: IRQ/MSI events, shutdown, hangup, health              |
 
-All opcodes are defined in `src/drivers/include/wasmos_driver_abi.h`.
+The opcodes are defined in `abi/opcodes.yaml`; the generated C enums reach
+drivers and services through `src/drivers/include/wasmos_driver_abi.h`.
 
 ---
 
@@ -600,40 +674,62 @@ The process manager (PM) runs as a kernel-native C++ service.
 | `PROC_IPC_WAIT`                 | `0x201` | request      | Wait for child exit (status + reason) |
 | `PROC_IPC_KILL`                 | `0x202` | request      | Kill child                            |
 | `PROC_IPC_STATUS`               | `0x203` | request      | Query process state (incl. READY)     |
+| `PROC_IPC_SPAWN_NAME`           | `0x204` | request      | Defined; the PM has no handler        |
+| `PROC_IPC_MODULE_META_PATH`     | `0x207` | request      | Describe a boot module by path        |
+| `PROC_IPC_SPAWN_CAPS_V2`        | `0x208` | request      | Spawn by index with a capability descriptor |
 | `PROC_IPC_SPAWN_PATH`           | `0x209` | request      | Spawn by filesystem path              |
+| `PROC_IPC_SPAWN_SYNC`           | `0x20B` | request      | Spawn by index; wait for NOTIFY_READY |
 | `PROC_IPC_SPAWN_PATH_SYNC`      | `0x20E` | request      | SPAWN_PATH; wait for NOTIFY_READY     |
+| `PROC_IPC_SUBSYSTEM_REGISTER_BROKER` | `0x210` | request | Register a spawn broker for a tag     |
+| `PROC_IPC_EXEC_HANDLER_REGISTER` | `0x211` | request     | Register an executable-format handler |
+| `PROC_IPC_MODULE_META_DESC`     | `0x212` | request      | Describe a boot module by index       |
 | `PROC_IPC_SPAWN_WATCHED`        | `0x213` | request      | Spawn by path; spawner watches child  |
 | `PROC_IPC_CHILD_READY`          | `0x214` | notification | Watched child latched READY (kernel)  |
 | `PROC_IPC_CHILD_EXITED`         | `0x215` | notification | Watched child ended (kernel)          |
 | `PROC_IPC_MODULE_META_FILE`     | `0x216` | request      | Describe the driver package at a path |
 | `PROC_IPC_APP_ASSET`            | `0x217` | request      | An asset of a running process's package |
 | `PROC_IPC_APP_VERIFY`           | `0x218` | request      | How far the kernel trusts the package at a path |
-| `PROC_IPC_NOTIFY_READY`         | `0x20C` | notification | Child signals it is ready             |
+| `PROC_IPC_NOTIFY_READY`         | `0x20C` | request      | Child signals it is ready; acked with RESP |
 | `PROC_IPC_DMA_MAP_BORROW_REQ`   | `0x230` | request      | Map a borrow handle for DMA           |
 | `PROC_IPC_DMA_SYNC_BORROW_REQ`  | `0x231` | request      | Sync a mapped borrow handle           |
 | `PROC_IPC_DMA_UNMAP_BORROW_REQ` | `0x232` | request      | Unmap a borrow handle                 |
 | `SVC_IPC_REGISTER_REQ`          | `0x220` | request      | Register a named service endpoint     |
 | `SVC_IPC_LOOKUP_REQ`            | `0x221` | request      | Look up a named service endpoint      |
+| `SVC_IPC_REGISTER_DESC_REQ`     | `0x222` | request      | Register by descriptor (name, flags, class) |
+| `SVC_IPC_LOOKUP_CLASS_REQ`      | `0x223` | request      | Enumerate a class's providers         |
+| `SVC_IPC_SUBSCRIBE_CLASS_REQ`   | `0x224` | request      | Watch a class for add/remove          |
+| `SVC_IPC_UNREGISTER_CLASS_REQ`  | `0x225` | request      | Retire the sender's class registration |
 | `SVC_IPC_SUBSCRIBE_NAME_REQ`    | `0x226` | request      | Watch one service name for binds      |
 | `SVC_IPC_UNSUBSCRIBE_NAME_REQ`  | `0x227` | request      | Drop a name watch                     |
 | `SVC_IPC_UNSUBSCRIBE_CLASS_REQ` | `0x228` | request      | Drop a class subscription             |
+| `SVC_IPC_CLASS_EVENT`           | `0x2A4` | notification | A class provider appeared or went     |
 | `SVC_IPC_NAME_EVENT`            | `0x2A9` | notification | A watched name was bound              |
 | `PROC_IPC_RESP`                 | `0x280` | response     | Success response                      |
 | `PROC_IPC_ERROR`                | `0x2FF` | response     | General PM error                      |
+
+The table omits the per-request success replies of the registry
+(`SVC_IPC_*_RESP`, `0x2A0–0x2A8`), `SVC_IPC_ERROR` (`0x2AF`), the DMA replies
+(`0x2B0`, `0x2BF`) and the broker's `PROC_BROKER_IPC_SPAWN_PLAN_REQ`/`_RESP`/
+`_ERROR` (`0x223`/`0x2A3`/`0x2E3`), which the PM sends to a broker endpoint. The
+`PROC_IPC_DMA_*` requests are defined but have no handler in the PM; a driver
+maps a borrow with the `dma_map_borrow`, `dma_sync_borrow` and
+`dma_unmap_borrow` host calls.
 
 #### Spawn Variants
 
 **Async spawn** (`PROC_IPC_SPAWN_PATH` for regular apps): the PM loads and
 spawns the app, then immediately responds with `PROC_IPC_RESP, arg0=child_pid,
-arg1=app_flags`.  The CLI sends `PROC_IPC_WAIT` for regular apps; for apps with
-`FLAG_SERVICE` or `FLAG_DRIVER`, the PM internally defers the response until
-`PROC_IPC_NOTIFY_READY` is received from the child (`pm_poll_sync_spawn` polls
-`child->ready`), then responds with the service flag set so the CLI shows the
-prompt without waiting for process exit.
+arg1=app_flags`.  The CLI sends `PROC_IPC_WAIT` for regular apps; for a package
+that requires an explicit READY (`wasmos_app_requires_explicit_ready`: a service or
+driver whose subsystem gates readiness), and without `PROC_SPAWN_PATH_FLAG_DETACH`, the PM defers the
+response until the child is ready (`pm_handle_notify_ready`, or
+`pm_poll_sync_spawn` finding `child->ready` set).
 
 `wasmos_proc_notify_ready()` is a direct kernel hostcall that sets
 `proc->ready = 1` without sending an IPC.  `wasmos_sys_notify_ready()` (libsys)
-sends an IPC to PM's `proc` endpoint.
+sends `PROC_IPC_NOTIFY_READY` to the PM's `proc` endpoint and waits for the ack;
+with `PROC_READY_FLAG_LIVENESS` in `arg1`, `arg0` names the endpoint liveness
+probes go to.
 
 #### Deferred Path Reads
 
@@ -673,8 +769,8 @@ arrives.
   dropped without spawning or replying.
 - **Completion is per request kind** (`pm_spawn_path_complete`,
   `pm_spawn_path_sync_complete`, `pm_spawn_watched_complete`,
-  `pm_module_meta_file_complete`) and answers with the codes the request has
-  always used. A failure is answered with `PROC_IPC_ERROR`, `arg0` = the request
+  `pm_module_meta_file_complete`, `pm_app_verify_complete`) and answers with the
+  request's own codes. A failure is answered with `PROC_IPC_ERROR`, `arg0` = the request
   type and `arg1` = the packed code, exactly as the run loop answers a handler
   that fails before any read.
 - **A `#!` script reads twice.** The script is classified, the broker's spawn
@@ -774,7 +870,8 @@ The watch exists from the child's first instant: both events are reserved
 still parked, and the reply is sent before the child is unparked, so on any one
 endpoint the reply precedes every event of the child. No reservation, no child.
 
-- `PROC_IPC_CHILD_READY` (`arg0=pid`) is posted by the first READY latch
+- `PROC_IPC_CHILD_READY` (`arg0=pid arg1=liveness endpoint`, or
+  `IPC_ENDPOINT_NONE`) is posted by the first READY latch
   (`process_notify_ready`), at most once, and not for a child already exiting.
   A receiver ignores one for a pid it has already seen exit.
 - `PROC_IPC_CHILD_EXITED` (`arg0=pid arg1=status arg2=reason`) is posted from
@@ -783,7 +880,7 @@ endpoint the reply precedes every event of the child. No reservation, no child.
 
 Both come from the PM's `proc` endpoint, only the kernel can send them
 (`ipc_send_from` refuses either type from a guest), and both are delivered with
-the hangup guarantee below: an owed message is never refused by a full queue
+the [hangup](#peer-hangup) guarantee: an owed message is never refused by a full queue
 and arrives behind everything queued before it. One reserved for an endpoint
 that is gone, or whose id now belongs to another context, is dropped.
 
@@ -847,9 +944,11 @@ unverified or altered before anyone starts it (doc 10, "Signed Packages").
 
 #### Service Registry
 
-The PM maintains a flat list of named services.  Names are capped at 16
-characters.  `SVC_IPC_REGISTER_REQ` / `SVC_IPC_LOOKUP_REQ` (opcodes
-`0x220`/`0x221`) register and resolve service endpoint IDs.
+The PM maintains a flat list of named services.  A name holds at most
+`WASMOS_SVC_NAME_MAX = 36` bytes including its NUL.  `SVC_IPC_REGISTER_DESC_REQ`
+registers from a `svc_register_desc_t` in a transfer buffer; `SVC_IPC_REGISTER_REQ`
+and `SVC_IPC_LOOKUP_REQ` (`0x220`/`0x221`) carry the name packed in the four
+argument words, so they reach names of up to 16 characters only.
 
 ##### Name Watches: await a dependency, never poll for it
 
@@ -880,27 +979,35 @@ dependency is awaited, a service registers and sends READY as soon as its own
 endpoint is live, and the order in which services start is not a correctness
 property: a request that needs a missing peer gets a deferred reply.
 
-##### Class-Based Discovery (planned)
+##### Class-Based Discovery
+
+Source: `src/kernel/service_class_registry.c`
 
 Direct lookup by a concrete provider name (e.g. `virtio.net`) couples clients to
 a specific driver and cannot express *"any interface of this kind"* or *"which
-of several"*.  The registry is therefore generalized so a provider registers
-under an optional **virtual class** plus an **instance** index, alongside its
-concrete name:
+of several"*.  A provider therefore registers under an optional **virtual
+class** plus an **instance** index, alongside its concrete name, in one
+`SVC_IPC_REGISTER_DESC_REQ`:
 
-```
-svc_register(name, class, instance, flags)          // class/instance optional
-svc_lookup(name)              -> endpoint            // unchanged
-svc_lookup_class(class)       -> [ {instance, endpoint, pid} ]   // enumerate all
-svc_subscribe_class(class, endpoint)                 // notify on add/remove/die
-```
+| Operation (`wasmos/ipc.h`)     | Opcode                         | Effect                                                    |
+|--------------------------------|--------------------------------|-----------------------------------------------------------|
+| `wasmos_svc_register_class`    | `SVC_IPC_REGISTER_DESC_REQ`    | Bind name and `(class, instance)` to an endpoint          |
+| `wasmos_svc_lookup_class`      | `SVC_IPC_LOOKUP_CLASS_REQ`     | Enumerate `{instance, endpoint, pid}` in instance order   |
+| `wasmos_svc_subscribe_class`   | `SVC_IPC_SUBSCRIBE_CLASS_REQ`  | Receive `SVC_IPC_CLASS_EVENT` for a class                 |
+| —                              | `SVC_IPC_UNREGISTER_CLASS_REQ` | Retire a registration; its owner only                     |
+| —                              | `SVC_IPC_UNSUBSCRIBE_CLASS_REQ` | Drop a subscription                                      |
 
-Multiple providers may share one class — `virtio-net` registers `class="net.ifc"
-instance=0`; a second NIC (or an `e1000` driver) is just `instance=1`, with no
+A class name holds at most `WASMOS_SVC_CLASS_MAX = 16` bytes including its NUL.
+A `(class, instance)` held by another owner is refused with
+`WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN`; a second registration by the same owner
+updates the endpoint without an event.
+
+Multiple providers may share one class — `virtio-net` registers `class="net.ifc"`
+with its instance index; another NIC driver takes another instance, with no
 client change.  Consumers resolve the class, not the driver.
 
 This lives in the PM/kernel — a `(class, instance) → endpoint + metadata` table
-beside the existing name table — for three reasons that rule out a standalone
+beside the name table — for three reasons that rule out a standalone
 lookup *service*:
 
 - **Bootstrap.** A separate registry would itself need a well-known endpoint to
@@ -909,11 +1016,12 @@ lookup *service*:
   lookups hand out dead endpoints.  The PM already owns process lifecycle and
   the exit hook, so it purges entries (and fires remove-notifications) for free.
 - **Anti-spoof.** "Who may register under class `net.ifc`?" must be
-  capability-gated, or any app could impersonate an interface — and the kernel
-  already enforces capabilities on IPC.
+  capability-gated, or any app could impersonate an interface; claiming a class
+  requires `svc.class` (`CAP_SVC_CLASS_REGISTER`).
 
-The registry emits only **existence** events (a provider registered / unregistered
-/ died under a class) to class subscribers.  **Domain** events — link up/down,
+The registry emits only **existence** events to class subscribers:
+`SVC_CLASS_EVENT_ADD` for a new provider, `SVC_CLASS_EVENT_REMOVE` for one
+retired or dead.  **Domain** events — link up/down,
 media change — are provider-specific and travel over the provider's own protocol
 (e.g. a `NETDRV_IPC_LINK_NOTIFY` from the NIC driver), not the registry.
 
@@ -926,13 +1034,12 @@ small primitive rather than a framework in the kernel.
 
 #### Startup (spawn-info)
 
-The legacy per-app entry-arg binding mechanism has been retired (the four entry
-args are always zero). The child now retrieves all startup values from its
+The four entry args are always zero. The child retrieves all startup values from its
 **spawn-info buffer** — a child-owned xfer buffer holding a versioned
 `wasmos_spawn_info_t` header (`proc_endpoint`, `tty`, `module_count`,
 `module_index`, argument list). WASM apps read it via the `spawn_info_buffer`
 hostcall (`wasmos_startup_proc_endpoint()` / `_tty()` / `_module_count()` /
-`_arg()` accessors); native drivers/services via `api->spawn_info(&hdr, buf, cap)`.
+`_module_index()` / `_args()` / `_argv()` accessors); native drivers/services via `api->spawn_info(&hdr, buf, cap)`.
 Service endpoints are resolved dynamically via `svc_lookup()` rather than bound
 statically at spawn. See [Runtime and Packaging](13-runtime-and-packaging.md).
 
@@ -999,8 +1106,9 @@ bulk transfers.
 
 **Borrow constraint:**
 
-The registry allows at most one active borrow **per object** (to keep borrow
-lifecycle sequencing clean), but a borrower may hold multiple simultaneous
+A borrower holds at most one active borrow **per object**
+(`WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED` otherwise), but the object may be lent
+to several borrowers at once, and a borrower may hold multiple simultaneous
 borrows to *distinct* objects. A relay reading from one buffer and writing to
 another simply holds two independent borrows (`borrow_id`s). `buffer_id` and
 `borrow_id` are stateless integer handles passed on the IPC wire.
@@ -1023,11 +1131,11 @@ known limitation to remove, not as the architectural rule.
 
 **DMA Buffer Borrow** — three-phase lifecycle:
 
-| Opcode                          | Operation                                  |
-|---------------------------------|--------------------------------------------|
-| `PROC_IPC_DMA_MAP_BORROW_REQ`   | Map borrow for DMA; returns device address |
-| `PROC_IPC_DMA_SYNC_BORROW_REQ`  | Sync CPU/device coherency                  |
-| `PROC_IPC_DMA_UNMAP_BORROW_REQ` | Unmap and release DMA mapping              |
+| Host call          | Operation                                  |
+|--------------------|--------------------------------------------|
+| `dma_map_borrow`   | Map borrow for DMA; returns device address |
+| `dma_sync_borrow`  | Sync CPU/device coherency                  |
+| `dma_unmap_borrow` | Unmap and release DMA mapping              |
 
 ---
 
@@ -1046,6 +1154,13 @@ typedef struct {
     void *default_user;
     wasmos_sys_intent_t  intents[WASMOS_SYS_INTENT_MAX];   // 16 slots
     wasmos_sys_handler_t handlers[WASMOS_SYS_HANDLER_MAX];  // 16 slots
+    int32_t poll_timeout_ms;     /* 0 = park until a message arrives */
+    void (*on_timeout)(void *user);
+    void *timeout_user;
+    int32_t intent_destination[WASMOS_SYS_INTENT_MAX]; /* parallel to intents */
+    int32_t extra_endpoints[WASMOS_SYS_LOOP_EXTRA_ENDPOINTS]; // 7 slots
+    int32_t extra_count;
+    int32_t take_cursor;         /* round-robin start of the next take */
 } wasmos_sys_event_loop_t;
 ```
 
@@ -1077,12 +1192,12 @@ incoming `msg_type`.
 2. The rest of the budget takes only messages already queued
    (`ipc_try_recv_messages`), from the loop's endpoints in turn. A loop without
    a select set takes only this path and never parks.
-3. Check intents by `request_id` and source first (reply correlation).
-4. If no intent matches, check handlers by `msg_type`.
-5. If no handler matches, call the default handler.
+3. A `WASMOS_IPC_HEALTH_REQ` probe is answered by the loop itself.
+4. Check intents by `request_id` and source first (reply correlation).
+5. If no intent matches, check handlers by `msg_type`.
+6. If no handler matches, call the default handler.
 
-This gives replies priority over unsolicited traffic.  `wasmos_ipc_select_wait`
-replaces the legacy `wasmos_ipc_yield()` spin loop.
+This gives replies priority over unsolicited traffic.
 
 #### Usage Pattern
 

@@ -69,8 +69,8 @@ transferable, not reborrowable).
 - **Owning a transfer buffer is fd-like; DMA is privileged.** Any real process
   may `acquire`/`borrow`/`reborrow`/`release`/`unborrow` a transfer buffer (moving
   IPC payloads is ordinary). **DMA** — mapping a buffer for a device — is the only
-  privileged step and is gated by `CAP_DMA_BUFFER` (`require_dma_capability` in
-  the shim). Because only a capability-holding driver can `dma_map`, DMA lives
+  privileged step and is gated by `CAP_DMA_BUFFER` (`dma_capability_allows` in
+  `src/kernel/hostcall_dma.c`). Because only a capability-holding driver can `dma_map`, DMA lives
   **only in drivers**, never in the app or the fs-manager.
 - **DMA window ≠ buffer lifecycle.** A DMA mapping is a *transient, operational*
   attachment scoped to a single device access: the driver maps it right before
@@ -78,6 +78,9 @@ transferable, not reborrowable).
   handling of one request. It is the mapper's concern, not the owner's/lender's.
   A borrow **cannot be unborrowed while its DMA is still mapped** — the mapper
   unmaps first.
+- **No placement guarantee.** An object's frames come from `pfa_alloc_pages` with no
+  physical ceiling. A buffer that lands outside the mapper's approved windows
+  fails the map with `RANGE`, and one above `0x7FFFFFFF` with `ADDR_TOO_LARGE`.
 - **Least privilege / deny by default (DMA).** Each DMA grant is bounded by
   direction flags, a maximum byte count, and an approved physical-address window
   list; no DMA without `CAP_DMA_BUFFER` and a matching window.
@@ -98,7 +101,8 @@ transferable, not reborrowable).
 
 ### Stateless id-based ABI (wasm imports, `wasmos` module)
 
-Declared in `src/libc/include/wasmos/api.h`. All return `>= 0` on success
+Declared in `abi/generated/c/wasmos_imports.h` (generated from
+`abi/hostcalls.yaml`), which `src/libc/include/wasmos/api.h` includes. All return `>= 0` on success
 (buffer_id / borrow_id / device address / 0) and a negative PACKED error code on
 failure — `WASMOS_ERR_XFER_BUFFER_*` from `abi/errors.yaml`. Ids are issued from
 1, so zero is never a valid buffer or borrow id. `xfer_buffer_map` may report a
@@ -336,7 +340,12 @@ WASMOS_DMA_SYNC_TO_DEVICE   = 1
 WASMOS_DMA_SYNC_FROM_DEVICE = 2
 WASMOS_DMA_SYNC_BIDIR       = 3
 
-/* IPC opcodes (PROC namespace, 0x230–0x2BF) */
+/* cache_policy of region_alloc; only WB is accepted */
+WASMOS_REGION_CACHE_WB = 0
+WASMOS_REGION_CACHE_WC = 1
+
+/* IPC opcodes (PROC namespace, 0x230–0x2BF). Declared in abi/opcodes.yaml only:
+ * nothing sends or handles them, and drivers use the host calls below. */
 PROC_IPC_DMA_MAP_BORROW_REQ   = 0x230
 PROC_IPC_DMA_SYNC_BORROW_REQ  = 0x231
 PROC_IPC_DMA_UNMAP_BORROW_REQ = 0x232
@@ -352,22 +361,26 @@ WASMOS_BUFFER_GRANT_READ  = 0x1
 WASMOS_BUFFER_GRANT_WRITE = 0x2
 ```
 
-Architectural buffer-kind constants:
+Kernel constants (`src/kernel/include/xfer_buffer.h`,
+`src/kernel/xfer_buffer/xfer_buffer.c`, `process_manager_internal.h`):
 
 ```c
-TRANSFER_BUFFER_KIND    = 1u
-FRAMEBUFFER_BUFFER_KIND = 2u
+BUFFER_KIND_TRANSFER    = 1u
+BUFFER_KIND_FRAMEBUFFER = 2u
 BUFFER_BORROW_READ      = 0x1u
 BUFFER_BORROW_WRITE     = 0x2u
-PM_FS_BUFFER_SIZE       = 2 MiB (2u * 1024u * 1024u)
+XFER_TRANSFER_CAPACITY  = 2 MiB    // what xfer_buffer_size() reports
+XFER_TRANSFER_MAX_SIZE  = 16 MiB   // largest single object
+PM_XFER_BUFFER_SIZE     = 2 MiB    // the process manager's own buffer
 ```
 
-Limits, defined in `src/kernel/include/process_manager_internal.h` and
-`src/kernel/include/capability.h`:
+Limits, defined in `src/kernel/include/process_manager_internal.h`,
+`src/kernel/include/capability.h`, and `src/kernel/include/hostcall_dma.h`:
 
 ```c
 PM_DMA_WINDOW_LIMIT         = 16u   // per spawn profile
-CAPABILITY_DMA_WINDOW_LIMIT = 16   // per capability context
+CAPABILITY_DMA_WINDOW_LIMIT = 16u   // per capability context
+DMA_REGION_MAX_PAGES        = 1024u // per region_alloc call (4 MiB)
 ```
 
 ---
@@ -426,6 +439,7 @@ typedef struct {
     uint32_t dma_max_bytes;
     uint32_t dma_window_count;
     wasmos_dma_window_t dma_windows[PM_DMA_WINDOW_LIMIT];
+    uint16_t pci_function;           // bdf, valid with DEVMGR_CAP_PCI_FUNCTION
 } pm_spawn_caps_t;
 ```
 
@@ -438,14 +452,47 @@ independent handles keyed by stateless ids. The relevant descriptors
 (`src/kernel/include/xfer_buffer.h`) are:
 
 ```c
-typedef struct { ... } xfer_buffer_t;             // kind, buffer_id, size_bytes
-typedef struct { ... } xfer_buffer_owner_t;       // owner_context_id + buffer
-typedef struct { ... } xfer_buffer_borrow_t;      // lender, borrower, flags, borrow_id
-typedef struct { ... } xfer_buffer_dma_mapping_t; // offset, length, direction, dev addr, active
+typedef struct {
+    uint32_t kind;
+    uint32_t buffer_id;
+    uint32_t size_bytes;
+} xfer_buffer_t;
+
+typedef struct {
+    xfer_buffer_t buffer;
+    uint32_t owner_context_id;
+} xfer_buffer_owner_t;
+
+typedef struct {
+    xfer_buffer_t buffer;
+    uint32_t lender_context_id;
+    uint32_t borrower_context_id;
+    uint32_t flags;                  // BUFFER_BORROW_*
+    uint32_t borrow_id;
+} xfer_buffer_borrow_t;
+
+typedef struct {
+    xfer_buffer_t buffer;
+    uint32_t owner_context_id;
+    uint32_t borrow_id;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t direction_flags;        // WASMOS_DMA_DIR_*
+    uint64_t device_addr;
+    uint8_t attached_via_borrow;
+    uint8_t active;
+} xfer_buffer_dma_mapping_t;
+
+typedef struct {                     // xfer_buffer_cpu_pin's answer
+    uint64_t phys_base;
+    uint32_t size_bytes;
+    uint32_t rights;
+    uint32_t owner_epoch;
+} xfer_buffer_cpu_window_t;
 ```
 
 Each object is owned by one context (identified by `buffer_id`); borrow edges
-form a directed acyclic graph (a borrower may `reborrow` downstream). DMA state
+form a tree rooted at the owner (a borrower may `reborrow` downstream). DMA state
 lives on an `xfer_buffer_dma_mapping_t` attached to an owner or a borrow, not on
 a context slot.
 
@@ -460,11 +507,13 @@ Defined in `src/kernel/include/capability.h` and
 // within capability_context_state_t
 uint32_t dma_direction_flags;
 uint32_t dma_max_bytes;
+uint64_t dma_pinned_bytes;
 uint32_t dma_window_count;
 wasmos_dma_window_t dma_windows[CAPABILITY_DMA_WINDOW_LIMIT];
 ```
 
-Three capability checks are performed at every DMA map call:
+Three capability checks are performed at every DMA map call. Each also needs a
+configured spawn profile:
 
 | Check     | Function                                                 | Logic                                                                      |
 |-----------|----------------------------------------------------------|----------------------------------------------------------------------------|
@@ -476,11 +525,16 @@ The capability kind `CAP_DMA_BUFFER = 3` must be present in the calling
 context's capability flags (`capability_has`). Any missing capability
 returns `WASMOS_ERR_DMA_DENY`.
 
+`dma_max_bytes` also bounds the total of a driver's own regions:
+`capability_dma_charge` adds each `region_alloc` to `dma_pinned_bytes` and
+refuses one that would pass the limit. Borrow mappings are not charged.
+
 ---
 
 ### Hostcall API
 
-Declared in `src/libc/include/wasmos/api.h`. All three functions are Wasm
+Declared in `abi/generated/c/wasmos_imports.h`, which
+`src/libc/include/wasmos/api.h` includes. All three functions are Wasm
 imports under the `"wasmos"` module namespace.
 
 The decision is implemented once, in `src/kernel/hostcall_dma.c`
@@ -501,7 +555,7 @@ from the current process and never accepted as an argument.
 #### `wasmos_dma_map_borrow`
 
 ```c
-// api.h declaration — id-based: the MAPPER names its own borrow by borrow_id.
+// generated declaration — id-based: the MAPPER names its own borrow by borrow_id.
 extern int32_t wasmos_dma_map_borrow(
     int32_t borrow_id,
     int32_t offset,
@@ -527,7 +581,7 @@ Validation sequence (in order):
    rights: the lender does not know what the borrower's manifest declared. The
    direction ⊆ borrow-rights half is enforced by `xfer_buffer_dma_map_borrow` in
    step 6.
-5. `length <= dma_max_bytes` → `WASMOS_ERR_DMA_RANGE`.
+5. `length <= dma_max_bytes` → `WASMOS_ERR_DMA_RANGE`, also when the limit is 0.
 6. `xfer_buffer_dma_map_borrow` (range validation + phys computation) →
    `WASMOS_ERR_DMA_DENY` on failure.
 7. `capability_dma_range_allowed(ctx, device_addr, length)` → `WASMOS_ERR_DMA_RANGE`.
@@ -549,7 +603,9 @@ extern int32_t wasmos_dma_sync_borrow(
 ```
 
 Valid `sync_op` values: `WASMOS_DMA_SYNC_TO_DEVICE`, `FROM_DEVICE`,
-`BIDIR`. Returns `WASMOS_ERR_NONE` or an error code.
+`BIDIR`. Returns `WASMOS_ERR_NONE`, `WASMOS_ERR_DMA_INVALID` for a bad argument, or
+`WASMOS_ERR_DMA_DENY` for a missing capability, a borrow the caller does not hold,
+an inactive mapping, or a range outside it.
 
 The kernel calls `xfer_buffer_dma_sync`. Cache
 maintenance is a no-op (x86_64, and aarch64 on QEMU `virt`, whose PCIe DMA is
@@ -563,7 +619,8 @@ extern int32_t wasmos_dma_unmap_borrow(int32_t borrow_id)
     WASMOS_WASM_IMPORT("wasmos", "dma_unmap_borrow");  // wasm3 sig: "i(i)"
 ```
 
-Returns `WASMOS_ERR_NONE` or an error code. Clears all DMA metadata on the
+Returns `WASMOS_ERR_NONE`, `WASMOS_ERR_DMA_INVALID` for a bad `borrow_id`, or
+`WASMOS_ERR_DMA_DENY` for the same reasons as sync. Clears all DMA metadata on the
 borrow's mapping without releasing the borrow itself.
 
 ---
@@ -577,9 +634,13 @@ spinlock (`g_xfer_lock`).
 #### `xfer_buffer_dma_map_owned` / `xfer_buffer_dma_map_borrow`
 
 ```c
-int xfer_buffer_dma_map_owned(const xfer_buffer_owner_t *owner,  ...,
+int xfer_buffer_dma_map_owned(const xfer_buffer_owner_t *owner,
+                              uint32_t offset, uint32_t length,
+                              uint32_t direction_flags,
                               xfer_buffer_dma_mapping_t *out_mapping);
-int xfer_buffer_dma_map_borrow(const xfer_buffer_borrow_t *borrow, ...,
+int xfer_buffer_dma_map_borrow(const xfer_buffer_borrow_t *borrow,
+                               uint32_t offset, uint32_t length,
+                               uint32_t direction_flags,
                                xfer_buffer_dma_mapping_t *out_mapping);
 ```
 
@@ -601,8 +662,14 @@ explicit cache flush required).
 
 Clears the DMA metadata on the mapping. It does not release the borrow or
 object; those are released via `xfer_buffer_unborrow` / `xfer_buffer_release`.
-Releasing an object or unborrowing a handle with a still-active mapping
-cascade-revokes the mapping.
+What an active mapping does to teardown depends on where it sits:
+
+- `unborrow` of a borrow whose own mapping is active is refused
+  (`WASMOS_ERR_XFER_BUFFER_DMA_MAPPED`).
+- `unborrow` of a borrow further upstream clears the mappings of the reborrows it
+  revokes.
+- `release` is refused (`WASMOS_ERR_XFER_BUFFER_DMA_MAPPED`) while the owner's own
+  mapping is active, and clears every mapping attached to a borrow.
 
 ---
 
@@ -620,12 +687,12 @@ BORROWED ──[wasmos_dma_map_borrow]──► DMA_MAPPED
   │                                       │
   │   DMA_MAPPED ──[wasmos_dma_unmap_borrow]──► BORROWED
   │
-BORROWED ──[owner xfer_buffer_release / mapper xfer_buffer_unborrow]──► gone
+BORROWED ──[owner xfer_buffer_release / grantor xfer_buffer_unborrow]──► gone
 ```
 
 Constraints:
-- Releasing an object or unborrowing a handle with an active mapping
-  cascade-revokes the mapping (see the DMA layer above).
+- Unborrowing a borrow whose own mapping is active is refused; a release or an
+  upstream unborrow clears the mapping (see the DMA layer above).
 - On process exit, `xfer_buffer_drop_context` force-revokes all of the
   context's mappings, borrows, and owned objects.
 - A new spawn receives fresh registry state with no residual mappings
@@ -647,7 +714,10 @@ This is implemented as the `region_alloc` hostcall in both runtimes
 in the native driver API (`src/kernel/native_driver.c`). All three take their
 frames from `dma_region_reserve` (`src/kernel/hostcall_dma.c`), which owns the
 gate -- frames below 2 GiB, `CAP_DMA_BUFFER`, an approved window, the page
-budget -- and differ only in how they map the frames. WARP performs a real
+budget -- and differ only in how they map the frames. Its refusals are
+`INVALID` (no pages, more than `DMA_REGION_MAX_PAGES`, or a `cache_policy` other
+than write-back), `DENY` (no capability), `UNAVAILABLE` (no frames), and `RANGE`
+(outside the window or over budget). WARP performs a real
 linear-memory page remap onto the allocated physical run; wasm3 allocates the
 same low-physical run, maps it into the process's linear-memory VA window, and
 reclaims those driver-owned regions on process reap. In both cases the
@@ -655,17 +725,17 @@ allocation is gated by `CAP_DMA_BUFFER` plus the caller's approved DMA window.
 The remaining design context below is retained as rationale.
 
 Such memory cannot come from the driver's WASM linear memory: linmem pages are
-not guaranteed physically contiguous, the WARP linmem base is not page-aligned,
-and it can relocate on growth. It must instead be a **kernel-reserved physical
-region**. The building blocks already exist and only need composing into one
-hostcall:
+not guaranteed physically contiguous, and the WARP linmem base is not
+page-aligned. It must instead be a **kernel-reserved physical
+region**. The building blocks:
 
 - `pfa_alloc_pages_below(pages, limit)` (`src/kernel/physmem.c`) — returns a
   **contiguous, page-aligned** physical run below a ceiling (use the low-2GB
   limit so the legacy virtqueue PFN register and the signed-32-bit
   `device_addr` contract hold).
-- `pfa_pin_pages(base, pages)` (`src/kernel/memory.c`) — pins the run so it is
-  never reused or relocated.
+- `pfa_pin_pages(base, pages)` (`src/kernel/physmem.c`) — adds a reference to the
+  run. `dma_region_reserve` does not pin; the WARP mapping takes its own reference
+  when it is placed, and wasm3 relies on the allocation's.
 - `wasmos_phys_map(phys_lo, phys_hi, size)` (`src/kernel/wasm3/link.c`,
   `src/kernel/warp/link.cpp`) — maps firmware ACPI table memory into the
   caller's linear memory at an offset the kernel picks in the pinned arena;
@@ -685,7 +755,7 @@ int32_t wasmos_region_alloc(int32_t pages, int32_t cache_policy, uint64_t *out_p
 The mapping is a real page remap (via the same pinned-base linmem window
 machinery as the overlay mapper, factored into `warp_linmem_place_phys`), so the
 driver's writes land in the exact physical pages the device DMAs from — not a
-copy. The backing run is `pfa_alloc_pages_below(pages, 2 GiB)` + `pfa_pin_pages`,
+copy. The backing run is `pfa_alloc_pages_below(pages, 2 GiB)`,
 and `capability_dma_range_allowed` is enforced on the allocation just like on
 borrow mappings.
 
@@ -748,11 +818,11 @@ reads: direct DMA into client buffer` (first zero-copy read).
 ### Structural Invariants
 
 1. **CAP_DMA_BUFFER is the gate.** `wasmos_dma_map_borrow` checks this
-   capability before any other state. A driver spawned without it always
+   capability right after the arguments, before any borrow state. A driver spawned without it always
    gets `WASMOS_ERR_DMA_DENY` regardless of borrow state.
 
-2. **One mapping per slot at a time.** `xfer_buffer_dma_map`
-   rejects a second map call while `dma_mapped` is set. The driver must
+2. **One mapping per borrow at a time.** `xfer_buffer_dma_map_borrow`
+   rejects a second map call while the borrow's mapping is active. The driver must
    call `dma_unmap_borrow` before re-mapping the same borrow.
 
 3. **Window check is at map time, not sync time.** The physical address
@@ -773,6 +843,6 @@ reads: direct DMA into client buffer` (first zero-copy read).
    Writes are PIO.
 
 6. **No framebuffer DMA integration.** The framebuffer buffer kind
-   (`FRAMEBUFFER_BUFFER_KIND = 2`) has PM-layer DMA map/unmap support
-   wired through the same transfer-buffer slot path, but no driver
-   currently calls the DMA hostcalls for framebuffer transfers.
+   (`BUFFER_KIND_FRAMEBUFFER = 2`) can be mapped through
+   `xfer_buffer_dma_map_owned`, but no driver calls the DMA hostcalls for
+   framebuffer transfers.

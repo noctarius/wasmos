@@ -1,14 +1,17 @@
 ## Partition Manager and Block Device Identity
 
 > **Documentation status: Mixed reference and proposal.** §1 (block identity) and
-> §2 (the partition manager) are implemented and are the current baseline. §3
-> (mount policy from the partition) is a design proposal: partitions are
-> published as block devices, but nothing mounts a filesystem on one yet.
+> §2 (the partition manager) are implemented. Filesystems do mount on partitions,
+> but the shipped mount policy matches the VOLUME a partition holds
+> ([Volume Manager](37-volume-manager.md)) rather than the partition itself: the
+> partition matchers of §3 are implemented and no shipped rule uses them. A
+> partition label that supplies its own mount path, and the gaps under Open
+> Items, are not implemented.
 
-**Sources this proposal changes**: `src/services/device_manager/device_manager.c`,
+**Sources**: `src/drivers/block/partition/`, `src/services/device_manager/device_manager.c`,
 `src/services/device_manager/device_manager_rules.c`, `src/drivers/block/ata/ata.c`,
 `src/drivers/block/virtio_blk/virtio_blk.zig`, `src/drivers/fs/fat/`,
-`src/utils/blkinfo/blkinfo.c`, `abi/opcodes.yaml`, `abi/constants.yaml`,
+`src/utils/blkinfo/blkinfo.c`, `src/utils/partprobe/partprobe.c`, `abi/opcodes.yaml`, `abi/constants.yaml`,
 `abi/errors.yaml`, `scripts/initfs.<arch>.toml`, the devmgr rule files.
 
 **Related**: `architecture/16-device-manager-and-bus-enumeration.md` (rule
@@ -20,25 +23,23 @@ engine, block registry, spawn state machine),
 
 ### Why
 
-Three decisions that belong to the disk are currently written into rule files,
-and one of them is written into a filesystem driver.
+This section records the problem the design answers.
 
-A block rule today names four things at once:
+Three decisions that belong to the disk were written into rule files, and one of
+them into a filesystem driver. A block rule named four things at once:
 
 ```
 SUBSYSTEM=="block", DRIVER=="ata", ATTR{unit}=="0", ENV{MOUNT}="/boot", RUN+="system/drivers/fs_fat.wap"
 ```
 
 which disk, which filesystem driver, where it mounts — and, by omission, which
-*region* of the disk. The region is decided somewhere else entirely:
-`fat_try_parse_mbr` in `src/drivers/fs/fat/fat_geom.c` reads LBA 0, and if it is
-not a BPB, locates *the first FAT partition* and mounts that. A second
-filesystem would need its own copy of that logic, and "the first FAT partition"
-is not necessarily the partition the rule meant.
+*region* of the disk. The region was decided by the FAT driver, which parsed the
+MBR itself and mounted *the first FAT partition*. A second filesystem would have
+needed its own copy of that logic, and "the first FAT partition" is not
+necessarily the partition the rule meant.
 
-That probe is live on every boot: QEMU's vvfat (`-drive
-format=raw,file=fat:rw:${BUILD_DIR}/esp`) presents a classic MBR, not a raw FAT
-volume and not a GPT:
+QEMU's vvfat (`-drive format=raw,file=fat:rw:${BUILD_DIR}/esp`) presents a
+classic MBR, not a raw FAT volume and not a GPT:
 
 ```
 offset 0x1B8:  fa fd 1a be          MBR disk signature 0xBE1AFDFA
@@ -57,24 +58,23 @@ The image is built from `userfs/` at build time, so files still travel from the
 host into the volume; what is lost is live read-write directory sharing, which
 nothing depended on.
 
-The rule file must therefore keep working for MBR volumes while a disk that
-carries a real GPT describes its own mounts.
+Mount policy must therefore work for MBR and GPT disks alike.
 
 ---
 
 ### Model
 
-Three pieces, each independently landable.
+Three pieces.
 
-1. **Block identity becomes a descriptor.** A block device is described by a
+1. **Block identity is a descriptor.** A block device is described by a
    struct delivered over a transfer buffer, not by fields packed into IPC
    arguments and a class-instance integer.
 2. **A partition manager service** parses partition tables and publishes each
    partition as a block device in its own right, proxying block I/O with an LBA
    offset and a bounds clamp. A cache flush is proxied too, with no offset: it
    commits the whole disk's cache, which covers the partition.
-3. **Mount policy reads the descriptor.** Rules match partition attributes;
-   a GPT partition supplies its own mount path.
+3. **Mount policy reads a descriptor.** Rules match partition attributes, or, as
+   every shipped rule does, the attributes of the volume on the partition.
 
 ---
 
@@ -82,40 +82,43 @@ Three pieces, each independently landable.
 
 #### The problem with the packed instance
 
-The `block` service class instance is documented as `(backend << 8) | unit`
-(`abi/constants.yaml`). Addressing a partition needs a third field, and the next
-attribute after that needs a fourth. `DEVMGR_PUBLISH_BLOCK_DEVICE` has the same
+Before the descriptor, the `block` service class instance was
+`(backend << 8) | unit`. Addressing a partition needs a third field, and the next
+attribute after that needs a fourth. `DEVMGR_PUBLISH_BLOCK_DEVICE` had the same
 shape: unit, present and active bits, and backend spread across four `int32`
-arguments, with `sector_count` occupying one of them — which caps a reportable
-disk at 2 TiB.
-
-The rule matcher inherits that ceiling. `device_manager_rules.c` parses
-`ATTR{unit}` as a `u8` and class/subclass as `u8` hex with `MATCH_ANY_U8` /
-`MATCH_ANY_U16` sentinels, because the matcher's vocabulary cannot exceed what
-the publish encoding carries.
+arguments, with `sector_count` occupying one of them — which capped a reportable
+disk at 2 TiB. The rule matcher inherited that ceiling, because its vocabulary
+cannot exceed what the publish encoding carries.
 
 #### The descriptor
 
 ```c
-typedef struct {
-    uint32_t version;
+typedef struct __attribute__((packed)) {
+    uint32_t version;          /* BLOCK_DESCRIPTOR_VERSION (1)              */
     uint32_t backend;          /* BLOCK_BACKEND_*                          */
     uint32_t unit;
     uint32_t partition;        /* 0 = whole disk, else partition-table slot */
     uint32_t scheme;           /* PARTITION_SCHEME_NONE / _MBR / _GPT       */
-    uint32_t fs_type;          /* FS_TYPE_*, from the superblock probe      */
+    uint32_t fs_type;          /* FS_TYPE_UNKNOWN from every publisher      */
     uint32_t sector_bytes;
-    uint32_t flags;            /* present, active_service, read_only        */
+    uint32_t flags;            /* BLOCK_DESCRIPTOR_FLAG_*                   */
     uint64_t lba_start;        /* absolute, on the underlying disk          */
     uint64_t lba_count;
     uint8_t  type_guid[16];    /* GPT partition type; zero under MBR        */
     uint8_t  part_guid[16];    /* PARTUUID; zero under MBR                  */
     uint8_t  mbr_type;         /* MBR type byte; zero under GPT             */
     uint8_t  reserved[7];      /* pads the fixed head to 88 bytes           */
-    char     label[144];       /* PARTLABEL, UTF-8 from UTF-16LE            */
-    char     canonical_id[64]; /* block:ata:0, block:virtio-blk:40          */
-} wasmos_block_descriptor_t;
+    char     label[144];       /* BLOCK_DESCRIPTOR_LABEL_MAX; PARTLABEL     */
+    char     canonical_id[64]; /* BLOCK_DESCRIPTOR_ID_MAX; block:ata:0      */
+} wasmos_block_descriptor_t;   /* 296 bytes */
 ```
+
+`backend` is `BLOCK_BACKEND_UNKNOWN` (0), `_ATA` (1) or `_VIRTIO_BLK` (2);
+`scheme` is `PARTITION_SCHEME_NONE` (0), `_MBR` (1) or `_GPT` (2); `flags` holds
+`BLOCK_DESCRIPTOR_FLAG_PRESENT` (0x1), `_ACTIVE_SERVICE` (0x2) and `_READ_ONLY`
+(0x4). A reader drops a descriptor whose `version` it does not know. The
+filesystem type of a partition is on its volume descriptor
+([Volume Manager](37-volume-manager.md) §9).
 
 The padding is load-bearing. The C declaration is `packed` and the Zig mirror in
 `src/libc/zig/driver.zig` is a plain `extern struct`; the two describe the same
@@ -129,10 +132,26 @@ Both sides assert the size and the individual offsets at compile time, and
 in a transfer buffer, not a set of IPC arguments — the "no 64-bit value crosses
 a boundary" rule constrains message arguments, which this is not.
 
-This does **not** lift the transfer limit: `BLOCK_IPC_READ_REQ` arg1 is still a
-32-bit LBA, so the I/O path keeps its 2 TiB addressing ceiling (ATA is on
-`lba28` and stops at 128 GiB regardless). A `TODO` at the opcode records that;
-widening it is a separate change.
+Transfers carry a 64-bit LBA too. `BLOCK_IPC_READ_REQ` and `BLOCK_IPC_WRITE_REQ`
+name a `wasmos_block_request_t` in a buffer the client owns (`arg0` = buffer id,
+`arg1` = byte offset, `arg2` = size):
+
+```c
+typedef struct __attribute__((packed)) {
+    uint32_t version;       /* BLOCK_REQUEST_VERSION (1)                     */
+    uint32_t target;        /* the device's class instance; 0 = the only one */
+    uint64_t lba;
+    uint32_t sector_count;
+    uint32_t dst_kind;      /* BLOCK_DST_BLOCK_BUFFER (0) / _XFER_BUFFER (1) */
+    uint32_t dst_phys;      /* block-buffer destination                      */
+    int32_t  dst_buffer_id; /* transfer-buffer destination: the object       */
+    int32_t  dst_borrow_id; /* transfer-buffer destination: the grant        */
+    uint32_t dst_offset;
+} wasmos_block_request_t;   /* 40 bytes */
+```
+
+What a backend can address is its own limit: ATA uses 28-bit commands and refuses
+an LBA above 0x0FFFFFFF (128 GiB), and virtio-blk handles requests as 32-bit LBAs.
 
 #### Identity and the class instance
 
@@ -157,7 +176,7 @@ and 1. Separating them needs the bus address in the id, which needs the driver t
 be told its own — today an either/or with its declared I/O windows (see the
 spawn-argument `TODO` in `device_manager.c`).
 
-The class instance becomes an **opaque 32-bit fingerprint** of that string,
+The class instance is an **opaque 32-bit fingerprint** of that string,
 carrying no decodable meaning:
 
 - FNV-1a 32 over the canonical id, not SHA-256. The fingerprint is an index key,
@@ -181,21 +200,20 @@ For rule matching, strongest to weakest:
 | 1    | `partuuid`           | GPT             | reordering, re-cabling, relabel |
 | 2    | `partlabel`          | GPT             | reordering, re-cabling          |
 | 3    | `<disksig>-nn`       | MBR             | reordering                      |
-| 4    | positional `ata0p1`  | all             | nothing but a stable topology   |
+| 4    | positional `block:ata:0p1` | all             | nothing but a stable topology   |
 
-Rank 3 is degenerate under vvfat, which hardcodes the disk signature
-`0xBE1AFDFA` for every directory it serves — so a second vvfat disk would report
-`be1afdfa-01` exactly as the first does. On a vvfat disk rank 4 is the only
-identity that distinguishes anything, which is why `/boot` is still named
-positionally. It is reported regardless, because it is meaningful on a physical
-MBR disk.
+Rank 3 is not implemented: no descriptor carries the MBR disk signature, so no
+rule can match it. It would be degenerate under vvfat, which hardcodes the
+signature `0xBE1AFDFA` for every directory it serves, so that a second vvfat disk
+would report `be1afdfa-01` exactly as the first does.
 
-`/user` reaches rank 2: its GPT carries the label `user`, and its rule names
-that and nothing else.
+No shipped rule uses this ladder. `/boot` is selected by the partition the
+firmware booted from (`ATTR{boot}=="1"`), and `/user` and the WFS volumes by the
+identity of the filesystem on them, both on `SUBSYSTEM=="volume"`.
 
-#### Wire changes
+#### Wire protocol
 
-- `BLOCK_IPC_IDENTIFY_REQ` gains `arg1 = buffer_id`: the descriptor is written
+- `BLOCK_IPC_IDENTIFY_REQ` takes `arg1 = buffer_id`: the descriptor is written
   into a buffer the **caller** acquired, lent to the backend with WRITE, and
   releases afterwards. `IDENTIFY_RESP` reports only `arg1 = bytes written`.
   This is the ownership model of `12-dma-transfers.md` — the client holds a
@@ -205,8 +223,8 @@ that and nothing else.
   server when a client has finished reading. It also means the descriptor is
   written fresh per call rather than read out of a snapshot the backend must
   never rewrite while lent.
-- `BLOCK_IPC_IDENTIFY_REQ` arg0 became the device's **class instance** rather
-  than a unit. This followed from making the instance opaque: several instances
+- `BLOCK_IPC_IDENTIFY_REQ` arg0 is the device's **class instance** rather
+  than a unit, which follows from the instance being opaque: several instances
   may share one endpoint (an ATA controller registers one per drive), and the
   instance is the only name a client that found the provider by class actually
   holds. The backend computed those fingerprints itself and maps one back to its
@@ -229,24 +247,24 @@ that and nothing else.
   ("re-granting per chunk would hit `ALREADY_BORROWED`"). `09-process-and-ipc.md`
   additionally notes that the one-borrow-per-context restriction is a known
   limitation to remove, not the architectural rule.
-- `DEVMGR_QUERY_BLOCK_MOUNT_REQ` survives for now, still keyed on unit alone and
-  still matching `0xFF` wildcards. It is retired in §3, when the mount name moves
-  into the startup arguments and removes the `IDENTIFY` + query round-trip pair
-  in `fs_fat.c`.
+- The mount path reaches the filesystem driver as `mount=`, beside `id=`. There
+  is no opcode to ask the device manager where a device mounts.
 
 ---
 
 ### 2. The Partition Manager — implemented
 
-A single system-wide service, written in Zig, spawned once by a rule that names
+A single system-wide service, written in Zig, spawned once by a bootstrap
+rule in the initfs (`scripts/initfs/devmgr/rules/default.<arch>.rules`) that names
 no disk:
 
 ```
-SUBSYSTEM=="block", RUN+="system/drivers/partition_manager.wap"
+SUBSYSTEM=="boot", RUN+="system/drivers/partition_manager.wap"
 ```
 
 It subscribes to the `block` service class, and for each disk that appears:
-reads the table, and either publishes partitions or gets out of the way.
+reads the table, and either publishes partitions or gets out of the way. It
+tracks up to 4 disks and publishes up to 16 partitions across them.
 
 #### Discovery: subscribe, then enumerate
 
@@ -256,7 +274,7 @@ already waiting when the loop starts, where subscribing afterwards would lose it
 silently. The two overlapping costs nothing: an arrival naming an instance
 already in the disk table is dropped.
 
-Enumerating alone was a live defect, not a theoretical one. It answers "which
+Enumerating alone is not enough. It answers "which
 disks exist now", and a driver that registers later is then invisible for the
 rest of the boot, table and all. virtio-blk is exactly that driver: it negotiates
 a PCI device, claims an MSI-X vector and sets up a virtqueue before publishing,
@@ -353,8 +371,11 @@ the record's removal (#721).
 #### Rescanning a table
 
 `PARTITION_IPC_RESCAN_REQ` re-reads one disk's table and reconciles the
-partitions published for it against what the table now says. `partprobe` sends
-it; `fdisk` will send the same request once its write has landed. Without it a
+partitions published for it against what the table now says. `partprobe
+<disk-id>` sends it; no utility in the tree writes a partition table. arg0 is the
+disk's `block` class instance, and the reply (`PARTITION_IPC_RESP`) carries the
+partitions on the disk in arg1 and the ones it could not reconcile in arg2.
+Without it a
 table rewritten from inside the guest leaves every partition device exactly as
 it was at boot, because a disk's table is read once, when the disk arrives under
 the `block` class.
@@ -369,7 +390,8 @@ live devices and a filesystem may be mounted on one, so:
 - A partition whose extent MOVED keeps its identity. Its canonical id is built
   from the disk and the table slot, neither of which a resize moves, so its
   class instance — a fingerprint of that id — is still correct; only the
-  descriptor is restated, and only the device manager holds a copy of that.
+  descriptor is restated. Once it is, the volume manager is asked to re-probe the
+  device (`VOLUME_IPC_RESCAN_REQ`), since what is on it may differ.
 - A partition the table no longer holds is RETIRED.
 
 A move and a retirement run through the SAME state machine, because they share
@@ -429,7 +451,7 @@ meanwhile, and the process manager reads the executables it spawns through a
 filesystem that may be mounted on a partition this driver serves.
 
 Every reply is matched on its SENDER as well as its request id. A request id is
-a sequential number another process can guess, and a forged `VOLUME_IPC_ERROR`
+a sequential number another process can guess, and a forged mount listing
 would otherwise walk a partition straight past the check that protects a live
 mount. This is the same distinction the IPC layer draws and does not close for
 you: it authenticates an endpoint's OWNER, never its AUTHORITY.
@@ -501,22 +523,23 @@ Per disk, in order:
 
 1. **GPT** — LBA 1 begins `EFI PART`, the header CRC32 validates over
    `header_size` bytes with the CRC field zeroed, and the entry-array CRC32
-   validates over `num_entries × entry_size` bytes. On primary-header failure,
-   retry at `alternate_lba` (the backup header at the last LBA) before giving
-   up; GPT's redundancy is the reason to prefer it and skipping it wastes that.
+   validates over `num_entries × entry_size` bytes. An entry is 128 to 512
+   bytes and a table holds at most 512 of them. The backup header at
+   `alternate_lba` is not tried when the primary fails (Open Items).
 2. **MBR** — LBA 0 ends `0x55AA`. Four 16-byte entries at 0x1BE, slots 1–4, type
    byte 0 meaning empty. A `0xEE` protective entry means the disk claims GPT: if
    step 1 already failed, refuse the disk rather than treating the protective
    entry as a real partition. Extended partitions (`0x05`/`0x0F`) are not
-   followed; that is a logged `TODO`, not a silent skip.
+   followed: the container is published as one partition and the logical
+   partitions inside it are not.
 3. **No table** — publish nothing. The raw disk's own class instance already
-   exists and the existing rule path still reaches it. This is what makes
+   exists and the volume manager publishes a volume for it. This is what makes
    partition tables optional and keeps a raw-superblock disk working untouched.
 
 The entry array can reach 128 × 128 bytes = 32 sectors, which does not fit the
 8 KiB block buffer. CRC32 accumulates across chunks, so the array is streamed:
 the CRC is computed over the whole array while only the first
-`PARTMGR_MAX_PARTITIONS` usable entries are retained. Validation is never
+`MAX_PARTITIONS` (32, `partition_table.zig`) usable entries are retained. Validation is never
 narrowed to the part that happened to fit.
 
 Partitions are numbered by **table slot, not discovery order**. A GPT entry
@@ -531,24 +554,18 @@ not become a second flag day.
 
 #### Filesystem probe
 
-After locating a partition, the manager reads its first sector and matches a
-declarative table — offset, magic bytes, resulting `fs_type` — so adding WFS
-later is a row rather than new logic:
+The partition manager recognises no filesystem and publishes
+`fs_type = FS_TYPE_UNKNOWN`. The volume manager reads each partition device's
+prefix and publishes what it finds as a volume
+([Volume Manager](37-volume-manager.md) §3).
 
-| `fs_type`         | Test                                                        |
-|-------------------|-------------------------------------------------------------|
-| `FS_TYPE_FAT`     | `0x55AA` at 510, jump-boot `0xEB`/`0xE9`, plausible BPB      |
-| `FS_TYPE_WFS`     | WFS superblock magic at offset 0 (when the driver lands)      |
-| `FS_TYPE_UNKNOWN` | no match                                                     |
-
-The type GUID is reported alongside rather than instead: the pair is what
-carries meaning. The ESP GUID `C12A7328-…` implies FAT, but Microsoft Basic Data
-`EBD0A0A2-…` — what a plain FAT partition usually carries — implies nothing, so
-neither signal alone is sufficient and a rule may require both.
+The type GUID is no substitute for that. The ESP GUID `C12A7328-…` implies FAT,
+but Microsoft Basic Data `EBD0A0A2-…` — what a plain FAT partition usually
+carries — implies nothing.
 
 #### Proxy behaviour
 
-For each partition endpoint the manager serves the full block contract:
+For each partition the manager serves the full block contract:
 
 - `BLOCK_IPC_IDENTIFY_REQ` — answered from its own descriptor. Not forwarded;
   the reported capacity is the *partition's*, not the disk's.
@@ -574,13 +591,18 @@ For each partition endpoint the manager serves the full block contract:
   kind and never needed a grant.
 
   Either way the proxy costs one IPC round trip, not a copy.
-- **Bounds clamp** — any request whose `[lba, lba + count)` leaves
-  `[0, lba_count)` is refused with a packed error. This is the containment the
-  design exists for: a filesystem driver reaches its partition and nothing else.
+- `BLOCK_IPC_FLUSH_REQ` — forwarded to the disk with no address, naming the disk
+  as its target.
+- **Bounds clamp** — a request that starts at or past `lba_count`, or moves no
+  sectors, is refused with `WASMOS_ERR_BLOCK_DEV_BAD_REQUEST`. One that starts
+  inside the partition and runs past its end is shortened to the end, and the
+  reply reports the sectors moved. No request reaches a sector outside
+  `[lba_start, lba_start + lba_count)`. This is the containment the design exists
+  for: a filesystem driver reaches its partition and nothing else.
 
-In-flight requests live in a fixed-size table (`inflight.zig`) mapping
+In-flight requests live in a fixed table of 8 entries (`inflight.zig`) mapping
 `(upstream endpoint, upstream request id)` to the downstream request id. A full
-table is answered with a packed busy error, never dropped — a dropped reply
+table is answered with `WASMOS_ERR_BLOCK_DEV_NOT_READY`, never dropped — a dropped reply
 strands a peer that has no timeout.
 
 Each table entry also owns a fixed descriptor slot in the downstream request
@@ -623,20 +645,21 @@ the band block providers run in.
 
 `src/libc/zig/driver.zig` already covers `ipc_create_endpoint`, the select set,
 transfer-buffer acquire/read/write/borrow/release, and `registerService` with a
-class and instance. Three additions are needed, all ports of existing
-header-only C in `src/libc/include/wasmos/ipc.h`:
+class and instance. The partition manager relies on three further wrappers, ports
+of the C forms in `src/libc/include/wasmos/ipc.h`:
 
 - `lookupClass` — `SVC_IPC_LOOKUP_CLASS_REQ`, class name in, entry array out
   over a transfer buffer.
 - `subscribeClass` — `SVC_IPC_SUBSCRIBE_CLASS_REQ`, so a disk appearing later
   is picked up without polling.
-- `reborrow` / `unborrow` wrappers over the generated externs, which exist in
-  `abi/generated/zig/wasmos_imports.zig` but have no ergonomic form.
+- `bufferReborrow` / `bufferUnborrow`, over the generated externs in
+  `abi/generated/zig/wasmos_imports.zig`.
 
 Build wiring follows `src/drivers/block/virtio_blk/BUILD.py`: `guest(..., lang="zig")`
 (`scripts/buildgen/wasmos_rules.py`) with the coroutine runtime, `service_async_entry_wasm.c` and the generated ABI
-staged flat. The manifest needs `svc.class` (to claim `block` instances) and no
-hardware capabilities at all — the manager touches no device, only IPC.
+staged flat. The manifest holds `ipc.basic`, `svc.class` (to claim `block`
+instances) and `inventory.storage` (to publish and retire partitions in the
+device manager's inventory), and no hardware capabilities at all — the manager touches no device, only IPC.
 
 It is an INITFS payload, spawned from the bootstrap rules by relative path
 (`RUN+="system/drivers/partition_manager.wap"`), and it is not staged on the ESP
@@ -661,20 +684,30 @@ configuration builds without one.
 
 ### 3. Mount Policy
 
+The shipped rules mount volumes, not partitions
+([Volume Manager](37-volume-manager.md) §4). The partition matchers below are
+implemented in `device_manager_rules.c` (`SUBSYSTEM=="partition"`), and a rule may
+use them where the partition itself, not the filesystem on it, is what identifies
+the storage.
+
 Rules match descriptor fields, so a matchable attribute is a struct field plus a
 parser row rather than an ABI change:
 
 ```
-SUBSYSTEM=="partition", ATTR{partlabel}=="user",                        RUN+="system/drivers/fs_fat.wap"
-SUBSYSTEM=="partition", ATTR{partuuid}=="a1b2…",   ENV{MOUNT}="/data",  RUN+="system/drivers/fs_fat.wap"
-SUBSYSTEM=="partition", ATTR{type}=="C12A7328-…", ATTR{fstype}=="fat", ENV{MOUNT}="/boot", RUN+="system/drivers/fs_fat.wap"
-SUBSYSTEM=="partition", ATTR{name}=="ata0p1",      ENV{MOUNT}="/boot",  RUN+="system/drivers/fs_fat.wap"
+SUBSYSTEM=="partition", ATTR{partlabel}=="user",  ENV{MOUNT}="/user", ENV{FSTYPE}="fat"
+SUBSYSTEM=="partition", ATTR{partuuid}=="a1b2…",  ENV{MOUNT}="/data", ENV{FSTYPE}="fat"
+SUBSYSTEM=="partition", ATTR{type}=="C12A7328-…", ENV{MOUNT}="/esp",  ENV{FSTYPE}="fat"
+SUBSYSTEM=="partition", ATTR{name}=="block:ata:0p1", ENV{MOUNT}="/esp", ENV{FSTYPE}="fat"
 ```
 
-A GPT partition whose label is a path supplies its own mount point, and
-`ENV{MOUNT}` is the fallback for tables that carry no label — which is every MBR
-table. `ATTR{scheme}=="none"` makes "this disk has no table" an explicitly
-matchable state instead of a fallback branch in code.
+`DRIVER`, `ATTR{unit}` and `ATTR{scheme}` narrow a partition rule as well.
+`ATTR{fstype}` is accepted but matches only `unknown`, because no block publisher
+sets the field. A `SUBSYSTEM=="block"` rule matches whole disks only, and the
+parser refuses one that carries a partition matcher.
+
+Proposed: a GPT partition whose label is a path supplies its own mount point,
+with `ENV{MOUNT}` as the fallback for tables that carry no label — which is every
+MBR table.
 
 Three details fixed at design time because they are silent-failure shaped:
 
@@ -684,31 +717,28 @@ Three details fixed at design time because they are silent-failure shaped:
   *parser* converts canonical text into the same layout at load time. Matching is
   then a 16-byte `memcmp`. Getting this wrong yields rules that parse cleanly
   and never match.
-- **Operators.** Exact compare and `!=` only. No globbing: labels and UUIDs are
+- **Operators.** Exact compare (`==`) only. No globbing: labels and UUIDs are
   exact things, an omitted attribute already means "don't care", and a pattern
   engine is easy to add later and hard to remove.
-- **Capacity.** `DEVMGR_RULE_TEXT_CAP` is 4096 with per-kind caps of 8. A GUID
-  is 36 characters, so lines roughly double and the per-rule struct grows from a
-  handful of bytes to over 100. Both caps are raised deliberately, because the
-  failure mode is a silently truncated rule file.
+- **Capacity.** `DEVMGR_RULE_TEXT_CAP` is 16384 bytes, with 8 block, partition
+  and volume rules together (`BLOCK_FS_RULE_CAP`), 8 boot rules, 32 PCI rules and
+  32 ACPI rules. The mount path of a block, partition or volume rule is at most 15
+  characters.
 
-The filesystem driver receives `driver=`, `unit=`, `mount=` and its window in
-startup arguments and mounts at its partition's LBA 0. `fat_try_parse_mbr` and
-the MBR branch of the FAT mount coroutine are deleted.
+The filesystem driver receives `id=` and `mount=` in its startup arguments and
+mounts at its partition's LBA 0. It parses no partition table.
 
 ---
 
 ### Implementation Phases
 
-Each phase lands on its own and only the third changes boot behaviour.
+The phases record how the design was built.
 
 #### Phase 1 — Descriptor and opaque instance (done)
 
-No partitions involved; behaviour-neutral. The descriptor, the fingerprint, the
-`partition_scheme` / `fs_type` / `block_descriptor` constant groups and the
-`block_dev` descriptor error codes are in place, and both block backends publish
-and serve descriptors. `DEVMGR_QUERY_BLOCK_MOUNT_REQ` was NOT retired here: the
-mount name still travels that way until §3 moves it into the startup arguments.
+The descriptor, the fingerprint, the `partition_scheme` / `fs_type` /
+`block_descriptor` constant groups and the `block_dev` descriptor error codes;
+both block backends publish and serve descriptors. No partitions involved.
 
 Two things the plan did not anticipate, both recorded above: `IDENTIFY_REQ` arg0
 had to become the class instance rather than a unit, and a descriptor borrow is
@@ -716,43 +746,24 @@ per-context rather than per-endpoint.
 
 #### Phase 2 — The partition manager (done)
 
-- `src/drivers/block/partition/` — Zig service, `linker.metadata`,
-  `BUILD.py`; staged on the ESP and spawned by absolute path from the boot
-  rules (see above for why not initfs).
-- Pure Zig table parser: GPT with CRC32 and backup fallback, MBR, UTF-16LE →
-  UTF-8, mixed-endian GUID handling.
-- Filesystem probe table.
-- Endpoint fan-out, proxy with offset, clamp and reborrow.
+- `src/drivers/block/partition/` — Zig driver, `linker.metadata`, `BUILD.py`; an
+  initfs payload spawned from the bootstrap rules.
+- Pure Zig table parser: GPT with CRC32, MBR, UTF-16LE → UTF-8, raw mixed-endian
+  GUIDs.
+- Proxy with offset, clamp and reborrow, on one endpoint.
 - `driver.zig`: `lookupClass`, `subscribeClass`, reborrow/unborrow wrappers.
-- Spawn rule added; no partition rule matches yet, so nothing mounts differently.
 
-**Done when** partitions appear in `blkinfo` and the device-manager log on a GPT
-disk, and every existing mount is unchanged.
+#### Phase 3 — Mount policy (done, on volumes)
 
-#### Phase 3 — Mount policy
-
-- `device_manager_rules.c`: `SUBSYSTEM=="partition"`, string attributes, GUID
-  text parsing, raised caps.
-- `device_manager.c`: partition rules drive the filesystem spawn; mount name and
-  window passed as startup arguments.
-- `fs_fat`: take the mount point and the device's kind from spawn rather than
-  looking, drop the mount-name query round trip.
-- `/user` converted from vvfat to a real GPT image built by
-  `scripts/make_gpt_image.py`, so a genuine GPT is on the boot path rather than
-  only in a test fixture.
-- `/user`'s rule rewritten to `SUBSYSTEM=="partition", ATTR{partlabel}=="user"`.
-
-**Done when** a GPT partition mounts at the path its label names, with no rule
-naming a disk.
-
-**Landed.** `/boot` keeps a whole-disk rule, and with it the one caller of
-`fat_try_parse_mbr`: the partition manager is spawned from the BOOT rules, which
-cannot load until `/boot` is mounted, so `/boot` cannot be mounted from a
-partition the partition manager published. Closing that circle means moving the
-partition manager into initfs. Half of that is done: it subscribes to the `block`
-class and probes disks that register after it starts (§2, "Discovery"), which it
-had to before it could run anywhere but last. The move itself is still open, and
-its cost is Zig on the critical build path. Tracked in Open Items.
+- `device_manager_rules.c`: `SUBSYSTEM=="partition"` and `=="volume"`, string
+  attributes, GUID text parsing.
+- `device_manager.c`: a matching rule drives the mount, with the device id and the
+  mount path passed as startup arguments.
+- `/user` is a GPT image built by `scripts/make_gpt_image.py`, so a GPT is on the
+  boot path rather than only in a test fixture.
+- `/boot` mounts from the volume the firmware booted, which the partition and
+  volume managers can publish because both run from the initfs
+  ([Volume Manager](37-volume-manager.md) §10).
 
 ---
 
@@ -762,17 +773,16 @@ Per `skills/wasmos-regression-test` and `skills/wasmos-integration-test`.
 
 **Host unit** (`tests/unit/`, registered in the unit-test target):
 
-- GPT: valid header; bad header CRC; bad entry-array CRC; backup-header
-  fallback; `header_size` outside `[92, sector_size]`; zero-type entries
+- GPT: valid header; bad header CRC; bad entry-array CRC; `header_size` outside `[92, sector_size]`; zero-type entries
   skipped; slot gaps preserved; entry count above the cap still CRC-validated
   over the full array.
-- MBR: valid table; missing `0x55AA`; protective `0xEE` with and without a valid
-  GPT; empty slots.
+- MBR: valid table; missing `0x55AA`; protective `0xEE`; empty slots; the active
+  flag.
 - GUID text ↔ mixed-endian bytes round trip; UTF-16LE label → UTF-8.
-- Filesystem probe table against real and near-miss boot sectors.
 - FNV-1a fingerprint stability and cross-language agreement.
-- Rule parsing: string attributes, GUID normalisation, `!=`, cap overflow.
-- Descriptor encode/decode round trip.
+- Rule parsing (`test_device_manager_block_rules.c`): string attributes, GUID
+  normalisation, refused combinations.
+- Descriptor size and field offsets (`test_block_descriptor.c`).
 - The rescan diff (`reconcile.zig`): a slot whose extent moved or grew is an
   UPDATE and not a keep; two slots that swapped extents are both updates, which
   a diff comparing extents without slots would call no change at all; a slot
@@ -788,13 +798,12 @@ way the virtio-blk build already is.
 **Integration** (`tests/`, each file assigned to exactly one battery in
 `tests/batteries.json`):
 
-- A hand-built GPT image attached as virtio-blk — written in Python as
-  `test_virtio_blk.py` already builds its fixture, no external tooling — assert
-  partitions published with the right ranges, labels and PARTUUIDs, and a
-  filesystem spawned against the right window.
-- The MBR path: `/boot` still mounts through the partition manager.
-- The no-table path: a raw-superblock disk still mounts by the existing rule.
-- Bounds clamp: a request past the partition end is refused, not passed through.
+- A GPT image attached as virtio-blk, which registers after the partition manager
+  is up (`test_partition_manager_disk_arrival.py`): its partitions are published,
+  and a mount on one survives a restart of its disk driver.
+- Volumes on MBR and GPT partitions and on a disk with no table, `/boot` from the
+  volume the firmware named, and no mount rule naming a disk
+  (`test_volume_manager.py`).
 - The rescan (`test_partition_rescan.py`): a table destroyed under a live mount
   is refused and the partition stays in the inventory; unmounting and rescanning
   again retires it from BOTH the inventory and the `block` class; a rescan of a
@@ -806,18 +815,19 @@ way the virtio-blk build already is.
 
 ### Open Items
 
-- The 32-bit LBA in the block transfer opcodes caps addressing at 2 TiB. The
-  descriptor reports capacity honestly; the I/O path does not yet reach it.
+- The backup GPT header is not read. A disk whose primary header or entry array is
+  damaged publishes no partitions, although its second copy may be intact.
+- ATA reaches 128 GiB (28-bit commands) and virtio-blk 32-bit LBAs, whatever
+  capacity the descriptor reports.
+- The MBR disk signature is not carried in the descriptor (identity rank 3).
+- A partition label does not supply a mount path (§3).
+- No integration test covers the bounds clamp.
 - Extended MBR partitions are not followed.
 - 4Kn sector sizes are not supported; `sector_bytes` exists so consumers do not
   need changing when they are.
 - Whether the ESP itself should stop being vvfat. It would remove MBR support
   entirely, at the cost of the instant-rebuild ergonomics that `fat:rw:` gives
   across every QEMU target.
-- The partition manager still runs from the BOOT rules, not from initfs, which
-  is what keeps `/boot` on a whole-disk rule and `fat_try_parse_mbr` alive.
-  Probing late arrivals — the prerequisite — is done; the move itself is not,
-  and it puts Zig on the critical build path.
 - A retirement whose reply never arrives strands its `Retire` slot and the
   rescan waiting on it, because the slot is released only by a reply and this
   driver has no timer to expire one on. The partition can then never be retired,
@@ -825,10 +835,6 @@ way the virtio-blk build already is.
 - A disk whose driver is gone for good keeps its partitions published, failing
   every transfer, rather than being retired.
 - A late probe blocks the process for its duration, because a probe is
-  synchronous and forwarding is not. Bounded (one IDENTIFY plus at most 34
-  sector reads), but a disk arriving under load pauses transfers on the disks
+  synchronous and forwarding is not. Bounded (one IDENTIFY plus 34
+  sector reads for the conventional 128-entry GPT), but a disk arriving under load pauses transfers on the disks
   already published. Driving the probe over the loop's `IpcFuture` removes it.
-- Two partitions of one disk register the same `fs.backend` class instance,
-  because `FSMGR_BACKEND_INSTANCE` packs `(kind, unit)` and a partition reports
-  its disk's unit. No shipped configuration mounts two volumes from one disk, so
-  it is latent; the block fingerprint is the identity that would fix it.

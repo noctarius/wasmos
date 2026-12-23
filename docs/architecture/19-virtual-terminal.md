@@ -1,21 +1,17 @@
 ## Virtual Terminal Service — I/O Multiplexer
 
-> **Documentation status: Mixed reference and proposal.** The escape parser,
-> line discipline, cell/TTY state, framebuffer cell IPC, and TTY switching are
-> implemented reference. The multiplexer model (slot roles, two selectors,
-> keyboard-through-VT single decoder, serial-over-IRQ into the VT, push-based
-> input notifications, per-slot output routing, and the vt owning serial
-> output) is a redesign landing in phases;
-> each redesign section is tagged **Shipped** or **Proposed (phase N)**, and the
-> Rollout section tracks status.
+> **Documentation status: Implemented reference.** Every phase of the
+> multiplexer model is implemented; the phase tags name the step each part
+> belongs to, and the Rollout section lists them. What is not built is listed
+> under *Deferred*.
 
 This document describes the `vt` WASM service as the system's single
 input/output multiplexer: the framebuffer driver's text-cell IPC, keyboard and
 serial input routing, multi-slot switching, escape-sequence parsing, and the
 line discipline. Implementation lives in `src/services/vt/vt_main.c`,
-`src/services/vt/vt_types.h`, the framebuffer drivers
-(`src/drivers/gpu/bochs/framebuffer_pci_native.c`,
-`src/drivers/gpu/framebuffer/framebuffer_native.c`), the UART drivers
+`src/services/vt/vt_types.h`, the FBTEXT server every framebuffer driver runs
+(`src/drivers/gpu/framebuffer/fbtext_server.c`; variants in doc 20), the UART
+drivers
 (`src/drivers/tty/serial/serial_core.ts` with the `uart16550` and `pl011` backends), the CLI (`src/services/cli/cli.c`), and the
 compositor (`src/services/gfx_compositor/gfx_compositor.zig`). See also
 `17-console-io-and-character-device.md` (console hostcalls),
@@ -60,7 +56,8 @@ Slots live in a growable table (`src/services/vt/vt_slots.h`, an `idtable_t`,
 doc 35) and are named by number, which is the table id minus one. The
 `VT_FIXED_SLOTS` (4) fixed slots vt-0..vt-3 are allocated first at init and
 exist for the vt's lifetime. Each slot's cell grid comes from the vt's libc
-heap, sized for the maximum geometry.
+heap, sized for the maximum geometry (`VT_SLOT_CELLS`, 160 x 64 cells of 8
+bytes: 80 KiB).
 
 **vt-1 is an ordinary text slot that also shows the kernel log.** Its stream is
 the output of its own processes (its shell and what that shell runs) merged with
@@ -92,11 +89,10 @@ wire.
 
 The compositor requests the visible slot switch to `vt-0` **once**, when the
 first UI app appears (`try_switch_to_gfx_tty` → `VT_IPC_SWITCH_TTY 0`), and then
-never auto-switches again: switching is user-driven from there (`Ctrl+Shift+Fn`
+never auto-switches again, except to claim slot 0 from a restarted vt: switching is user-driven from there (`Ctrl+Shift+Fn`
 or `tty N`). Binding the serial console elsewhere leaves the screen alone, and
-vice versa. Note that binding serial to a slot with no reader on it — no CLI has
-been spawned there — leaves that serial line with nothing to answer it until one
-is; lazy per-slot CLI spawn is what makes the selector useful in practice.
+vice versa. Binding serial to a slot without a shell spawns one there (*Lazy CLI
+Spawn*), so the line always gets something to answer it.
 
 **Framebuffer ownership (phase 5, Shipped).** The compositor owns the framebuffer
 only while `vt-0` is the visible slot: it draws to it exclusively when visible
@@ -119,7 +115,7 @@ serial-bound slot.
 ### Component topology
 
 ```
-keyboard driver ─KBD_IPC_KEY_NOTIFY─▶ vt ◀─VT_IPC_SERIAL_INPUT_REQ─ serial driver (IRQ4)
+keyboard driver ─KBD_IPC_KEY_NOTIFY─▶ vt ◀─VT_IPC_SERIAL_INPUT_REQ─ serial driver (IRQ)
                                        │  single scancode decoder
                                        │  slot mux · escape parser · line discipline
         ┌──────────────┬───────────────┼───────────────┬──────────────────┐
@@ -152,16 +148,25 @@ Source: `src/services/vt/linker.metadata`
 | `entry`                  | `initialize`        |
 | `native`                 | `false` (WASM)      |
 | `stack_pages`            | 16 (64 KB)          |
-| `heap_pages`             | 16 (64 KB)          |
+| `heap_pages`             | 256 (1 MB)          |
+| `[link] initial_memory`  | 1572864 (1.5 MiB)   |
+| `[link] max_memory`      | 4194304 (4 MiB)     |
 | `[deps] wants`           | `fb`, `kbd`, `sin`, `fs.vfs` |
 | `[deps] provides`        | `vt`                |
-| Capability               | `ipc.basic`         |
+| Capabilities             | `ipc.basic`; `console.owner` (the console ring, COM1); `sysfs.register` (`/dev/tty`); `system.control`, `svc.control`, `keyring.admin`, `apps.install`, `fs.inspect` (held only to start the shell, which holds them, doc 10 "Signed Packages") |
+
+The vt follows its four peers with service-name watches (`wasmos_sys_svc_watch_t`)
+instead of looking them up once: each is used from the moment it registers, a
+peer's `WASMOS_IPC_HANGUP` drops it, and a restarted one is bound again. All
+traffic runs through one libsys event loop on `g_vt_ep`.
 
 ---
 
 ### TTY State
 
-Source: `src/services/vt/vt_types.h`
+Source: `src/services/vt/vt_types.h`. `vt_cell_t` is 8 bytes and
+layout-identical to `fbtext_blit_cell_t` and `vt_pty_cell_t` (static asserts in
+`vt_main.c`).
 
 ```c
 typedef enum { ESC_NORMAL = 0, ESC_ESC, ESC_CSI } esc_state_t;
@@ -175,6 +180,8 @@ typedef struct {
 } vt_cell_t;
 
 typedef struct {
+    uint32_t    slot;        /* number of the slot that holds this tty */
+    uint16_t    cols, rows;  /* text geometry; the grid's row stride is cols */
     uint16_t    cursor_row, cursor_col;
     uint16_t    cursor_saved_row, cursor_saved_col;
     uint8_t     fg, bg, attr;
@@ -193,8 +200,31 @@ typedef struct {
     uint8_t     csi_count;
     uint16_t    csi_current;
     uint8_t     csi_have_current, csi_private;
-    vt_cell_t  *cells;  /* heap-allocated grid; rows × cols entries */
+    vt_cell_t  *cells;  /* heap-allocated grid; VT_SLOT_CELLS entries, rows × cols used */
+    struct vt_history *history; /* scrolled-off lines; NULL for the fixed slots */
 } vt_tty_t;
+```
+
+`vt_slot_t` (`src/services/vt/vt_slots.h`) is the table element:
+
+```c
+typedef struct {
+    idtable_header_t header;   /* first member; header.id == number + 1 */
+    uint32_t number;
+    vt_slot_kind_t kind;       /* VT_SLOT_GUI 0, VT_SLOT_TEXT 1, VT_SLOT_PSEUDO 2 */
+    vt_tty_t tty;
+    vt_outmux_t outmux;        /* output merge, vt_outmux.h */
+    int32_t reader_ep;         /* -1 = none; for vt-0 the compositor's key/visibility sink */
+    int32_t writer_ep;         /* VT_IPC_REGISTER_WRITER, -1 = none */
+    uint8_t cli_spawned;       /* the vt has asked for a shell on this slot */
+    /* Pseudo slots only: */
+    int32_t pty_grid_buffer;   /* the master's grid buffer, -1 = none attached */
+    int32_t pty_master_ep;     /* endpoint that attached it; receives VT_PTY_DIRTY */
+    uint32_t pty_header_size;  /* offset of the first cell in the buffer */
+    uint32_t pty_generation;   /* generation of the last fetch, 0 before the first */
+    uint8_t pty_dirty_sent;    /* a VT_PTY_DIRTY is outstanding */
+    vt_history_t history;      /* tty.history points here */
+} vt_slot_t;
 ```
 
 #### Constants
@@ -210,7 +240,12 @@ typedef struct {
 | `VT_FB_SWITCH_CTRL_RETRIES` | 8192  | IPC retry limit for switch control ops     |
 | `VT_FB_SWITCH_CELL_RETRIES` | 4096  | IPC retry limit for switch cell replay     |
 | `VT_IPC_REPLY_RETRIES`      | 1024  | IPC retry limit for client replies         |
-| `VT_GEOMETRY_QUERY_RETRIES` | 2048  | Retries for geometry query to FB           |
+| `VT_PTY_HISTORY_LINES`      | 500   | Scrolled-off lines a pseudo slot keeps     |
+| `VT_PTY_PER_OWNER_MAX`      | 8     | Pseudo slots one master holds at once      |
+| `VT_PTY_INPUT_MAX`          | 256   | Bytes one `VT_PTY_INPUT_REQ` feeds at most |
+| `VT_OUTMUX_LINE_MAX`        | 256   | Columns of an open line the merge can repaint; also the log-line buffer |
+| `VT_KLOG_RING_CAPACITY`     | 16384 | Data bytes of the console ring             |
+| `VT_KLOG_CONSUMED_REPORT_BYTES` | 4096 | Drained bytes between two `wasmos_console_ring_consumed` calls |
 
 #### Global State
 
@@ -219,14 +254,18 @@ typedef struct {
 | `g_vt_ep`             | -1   | VT's own IPC endpoint                             |
 | `g_fb_ep`             | -1   | Framebuffer driver endpoint                       |
 | `g_kbd_ep`            | -1   | Keyboard driver endpoint                          |
+| `g_serial_in_ep`      | -1   | Serial driver endpoint (service name `sin`)       |
+| `g_fs_ep`             | -1   | Filesystem endpoint, for the keymap file          |
 | `g_active_tty`        | 1    | Visible slot index (`VT_KLOG_TTY`, the system console) |
 | `g_serial_tty`        | 1    | Serial-bound slot index (`VT_IPC_BIND_SERIAL_REQ`) |
-| `g_slots`             | —    | Slot table (`vt_slots_t`); each `vt_slot_t` holds the tty, its output merge, `reader_ep` (push target), `writer_ep` and `cli_spawned` |
+| `g_slots`             | —    | Slot table (`vt_slots_t`, an `idtable_t` of `vt_slot_t`) |
 | `g_switch_generation` | 1    | Monotonic counter, incremented on each switch     |
 | `g_switch_barrier`    | 0    | Set to 1 during an in-progress switch             |
 | `g_ctrl_down`         | 0    | Ctrl modifier state                               |
 | `g_shift_down`        | 0    | Shift modifier state                              |
-| `g_altgr_down`        | 0    | AltGr modifier state (shipped)                    |
+| `g_altgr_down`        | 0    | AltGr modifier state                              |
+| `g_render_defer`      | 0    | Set while a console-ring drain batches output; the closing blit repaints |
+| `g_klog_ring_ready`   | 0    | Set once the console ring is registered; serial output starts then |
 | `g_vt_cols`           | 80   | Active column count (updated from FB geometry)    |
 | `g_vt_rows`           | 25   | Active row count (updated from FB geometry)       |
 
@@ -236,9 +275,11 @@ typedef struct {
 
 `vt` is the only caller of the framebuffer driver's text-cell endpoint. The
 framebuffer driver is a **pure blit surface**: it renders the cells `vt` sends and
-nothing else. Both drivers (GOP and PCI) once drained the kernel console ring
-themselves; that drain is retired, so the only text they paint on their own is the
-kernel-log (kmsg) replay at startup, before `vt` exists.
+nothing else, except the kernel-log (kmsg) replay at its own startup: the last
+screenful of the log's newest 4096 bytes, before it registers. A second client
+uses the control opcodes only: the compositor (overlay lock, capabilities and
+modes, doc 20), and the display presenter announces itself with
+`FBTEXT_IPC_PRESENTER_REQ`.
 
 | Opcode                          | Value | Arguments                                            |
 |---------------------------------|-------|------------------------------------------------------|
@@ -246,28 +287,31 @@ kernel-log (kmsg) replay at startup, before `vt` exists.
 | `FBTEXT_IPC_CURSOR_SET_REQ`     | 0x601 | arg0=col, arg1=row                                   |
 | `FBTEXT_IPC_SCROLL_REQ`         | 0x602 | arg0=n (rows to scroll up)                           |
 | `FBTEXT_IPC_CLEAR_REQ`          | 0x603 | (no args; clears full screen)                        |
-| `FBTEXT_IPC_CONSOLE_MODE_REQ`   | 0x604 | arg0=0 (disable ring drain) / 1 (enable)             |
+| `FBTEXT_IPC_CONSOLE_MODE_REQ`   | 0x604 | *Retired*; value reserved                            |
 | `FBTEXT_IPC_GEOMETRY_REQ`       | 0x605 | Request; response: arg0=cols, arg1=rows              |
 | `FBTEXT_IPC_GFX_OVERLAY_REQ`    | 0x606 | arg0=0 (unlock) / 1 (lock)                           |
-| `FBTEXT_IPC_QUERY_CAPS_REQ`     | 0x607 | Request; response: arg0=FBTEXT_CAP_* bitmask         |
+| `FBTEXT_IPC_QUERY_CAPS_REQ`     | 0x607 | Request; response: arg0=FBTEXT_CAP_* bitmask, arg1=mode count |
 | `FBTEXT_IPC_QUERY_MODES_REQ`    | 0x608 | arg0=index; response: arg0=w, arg1=h, arg2=stride    |
 | `FBTEXT_IPC_SET_RESOLUTION_REQ` | 0x609 | arg0=width, arg1=height                              |
 | `FBTEXT_IPC_BLIT_ATTACH_REQ`    | 0x60A | arg0=buffer_id, arg1=borrow_id, arg2=cols, arg3=rows |
 | `FBTEXT_IPC_BLIT_GRID_REQ`      | 0x60B | arg0=cols, arg1=rows (repaint the attached grid)     |
 | `FBTEXT_IPC_GEOMETRY_CHANGED`   | 0x60C | Notify: arg0=cols, arg1=rows after a mode set        |
+| `FBTEXT_IPC_PRESENTER_REQ`      | 0x60D | Display presenter → driver: report damage to me (doc 20) |
 | `FBTEXT_IPC_RESP`               | 0x680 | Acknowledgment from framebuffer                      |
 | `FBTEXT_IPC_ERROR`              | 0x6FF | Error from framebuffer                               |
 
 **Bulk grid blit (phase 5).** `vt` shares a cell-grid xfer-buffer
 (`fbtext_blit_cell_t[]`, layout-identical to the driver's `fbtext_cell_t` and
-`vt`'s `vt_cell_t`) with the framebuffer driver: `BLIT_ATTACH` (once, at init)
-grants the driver READ access to the buffer to map; `BLIT_GRID` (per repaint)
-tells the driver to render `cols*rows` cells from it in one shot. This replaces
-the per-cell `CELL_WRITE` loop on the full-screen replay path — that loop issued
-one IPC per cell (thousands per switch), which overflowed the driver's IPC queue
-and, under SMP, starved the driver so a tty switch spun `vt_fb_send_switch`'s
-retry for ~80 s. `CELL_WRITE` remains for incremental single-cell updates. A per-
-cell path is kept as a fallback when the blit buffer cannot be allocated.
+`vt`'s `vt_cell_t`) with the framebuffer driver: `BLIT_ATTACH` (once per
+framebuffer driver the vt binds) hands the driver the buffer lent with READ to map; `BLIT_GRID` (per repaint)
+tells the driver to render `cols*rows` cells from it in one shot. A per-cell
+`CELL_WRITE` loop on the full-screen replay path issues one IPC per cell
+(thousands per switch), which overflows the driver's IPC queue and, under SMP,
+starves the driver, so that a tty switch spends tens of seconds in
+`vt_fb_send_switch`'s retry. `CELL_WRITE` serves incremental single-cell updates
+and the fallback when the blit buffer cannot be allocated. Console-ring drains
+use the blit too: rendering is deferred for the whole drain and the visible slot
+is repainted once at its end.
 
 **Geometry.** `vt` asks for the text geometry (`GEOMETRY_REQ`) when a
 framebuffer driver binds, and the driver pushes `GEOMETRY_CHANGED` to the
@@ -282,10 +326,10 @@ sized for `VT_BLIT_MAX_CELLS` and is not re-attached on a change.
 
 Cell color packing: `arg3 = (fg & 0x0F) << 8 | (bg & 0x0F)`.
 
-`FBTEXT_IPC_CONSOLE_MODE_REQ` is **retired**: with no ring drain there is no
-console mode to toggle, and `vt` no longer sends it around switches. The opcode
-value stays reserved in `abi/opcodes.yaml`. `FBTEXT_IPC_GFX_OVERLAY_REQ` still
-gates whether the compositor or the VT owns the framebuffer.
+`FBTEXT_IPC_CONSOLE_MODE_REQ` is **retired**: the drivers drain no console ring,
+so there is no console mode to toggle. The opcode value stays reserved in
+`abi/opcodes.yaml`. `FBTEXT_IPC_GFX_OVERLAY_REQ` gates whether the compositor or
+the VT owns the framebuffer.
 
 ---
 
@@ -296,10 +340,10 @@ gates whether the compositor or the VT owns the framebuffer.
 | `VT_IPC_WRITE_REQ`        | 0x700  | *Retired.* Output arrives through the console ring; value reserved |
 | `VT_IPC_READ_REQ`         | 0x701  | Drain next input byte; arg0=slot index                 |
 | `VT_IPC_SET_ATTR_REQ`     | 0x702  | Set fg/bg/attr; arg0=fg, arg1=bg, arg2=attr            |
-| `VT_IPC_SWITCH_TTY`       | 0x703  | Switch visible slot; arg0=slot index                   |
+| `VT_IPC_SWITCH_TTY`       | 0x703  | Switch visible slot; arg0=slot index. RESP arg0=switch_generation, arg1=active slot |
 | `VT_IPC_GET_ACTIVE_TTY`   | 0x704  | Query; reply: arg0=switch_generation, arg1=active_tty  |
-| `VT_IPC_REGISTER_WRITER`  | 0x705  | Register caller as writer; arg0=slot index             |
-| `VT_IPC_SET_MODE_REQ`     | 0x706  | Set input mode bits; arg0=mode flags                   |
+| `VT_IPC_REGISTER_WRITER`  | 0x705  | Register caller as writer; arg0=slot index. RESP arg0=switch_generation, arg1=slot |
+| `VT_IPC_SET_MODE_REQ`     | 0x706  | Set input mode bits; arg0=mode flags. RESP arg0=mode, arg1=slot |
 | `VT_IPC_SERIAL_INPUT_REQ` | 0x707  | *(phase 1)* serial driver → vt: RX bytes for bound slot |
 | `VT_IPC_BIND_SERIAL_REQ`  | 0x708  | Bind serial to slot; arg0=slot (≥1). RESP arg0=bound slot |
 | `VT_IPC_RESP`             | 0x780  | Success response                                       |
@@ -307,36 +351,49 @@ gates whether the compositor or the VT owns the framebuffer.
 | `VT_IPC_KEY_FORWARD`      | 0x782  | *(phase 3)* vt → compositor: key event for vt-0        |
 | `VT_IPC_VIS_NOTIFY`       | 0x783  | *(phase 5)* vt → compositor: arg0=1 if vt-0 is now visible, else 0 |
 | `VT_IPC_KLOG_NOTIFY`      | 0x784  | *(phase 5)* kernel → vt: records pending in the console ring |
-| `VT_IPC_ERROR`            | 0x7FF  | Error response                                          |
+| `VT_IPC_ERROR`            | 0x7FF  | Error response; arg0=packed vt-domain code (`abi/errors.yaml`) |
+
+`VT_PTY_OPEN_REQ`..`VT_PTY_CLOSE_REQ` (0x709–0x70D) and `VT_PTY_DIRTY` (0x785)
+are the pseudo-slot master protocol; see *Pseudo Slots*.
+
+`VT_IPC_SET_ATTR_REQ` and `VT_IPC_SET_MODE_REQ` carry no slot: they apply to the
+slot whose reader or writer the sender is, and any other sender is refused with
+`vt.NO_TTY_FOR_SOURCE`. An unknown request is answered `vt.UNSUPPORTED_REQUEST`.
 
 #### VT_IPC_READ_REQ Response
 
 - `VT_IPC_RESP`, arg0=0, arg1=byte: byte available
 - `VT_IPC_RESP`, arg0=1, arg1=0: queue empty
 
+A failure is `VT_IPC_ERROR`: `vt.BAD_TTY_ID` for a slot that does not exist,
+`vt.READER_BUSY` when another endpoint is the slot's reader, `vt.PTY_NOT_CTTY`
+on a pseudo slot the caller is not controlled by.
+
 The first client to read from a slot claims its reader role
-(the slot's `reader_ep`). Under the redesign readers are notified via
-`VT_IPC_INPUT_NOTIFY` when input arrives and drain with `VT_IPC_READ_REQ`
-(no polling).
+(the slot's `reader_ep`). Readers are notified via `VT_IPC_INPUT_NOTIFY` when
+input arrives and drain with `VT_IPC_READ_REQ` (no polling).
 
-#### VT_IPC_SERIAL_INPUT_REQ *(Proposed — phase 1)*
+#### VT_IPC_SERIAL_INPUT_REQ *(Shipped — phase 1)*
 
-The serial driver forwards COM1 RX bytes to `vt`, packed one
-byte per argument word with the count in `arg0[27:24]`. `vt` feeds them into the **serial-bound slot** (`g_serial_tty`,
+The vt subscribes to the serial driver (`SERIAL_IPC_SUBSCRIBE_REQ`), which then
+forwards COM1 RX bytes to `vt`, packed one byte per argument word (`arg0[7:0]`
+to `arg3[7:0]`) with the count (1–4) in `arg0[27:24]`. `vt` feeds them into the **serial-bound slot** (`g_serial_tty`,
 default 1) through the same line discipline as keyboard input.
 
-#### VT_IPC_INPUT_NOTIFY *(Proposed — phase 2)*
+#### VT_IPC_INPUT_NOTIFY *(Shipped — phase 2)*
 
-Fire-and-forget push from `vt` to the slot's `reader_ep` when a byte is enqueued
-for that slot. The reader (a CLI) blocks on its VT endpoint and drains via
-`VT_IPC_READ_REQ` on receipt. Replaces the CLI's poll of `VT_IPC_READ_REQ`.
+Fire-and-forget push from `vt` to the slot's `reader_ep`, `arg0` = slot, sent
+when the slot's input queue goes from empty to non-empty. The reader (a CLI)
+blocks on its VT endpoint and drains via `VT_IPC_READ_REQ` until the queue is
+empty.
 
-#### VT_IPC_KEY_FORWARD *(Proposed — phase 3)*
+#### VT_IPC_KEY_FORWARD *(Shipped — phase 3)*
 
-When `vt-0` is the active slot, `vt` forwards a decoded key event (keysym +
-modifier bitmask + up/down + extended) to the compositor instead of injecting
-bytes into a text slot. The compositor no longer subscribes to the keyboard
-driver directly.
+When `vt-0` is the active slot, `vt` forwards each key event to the compositor
+instead of injecting bytes into a text slot: `arg0` = decoded character (0 if
+none), `arg1` = raw scancode, `arg2` = flags (bit 0 down, bit 1 extended, bit 2
+shift, bit 3 ctrl, bit 4 AltGr). The compositor does not subscribe to the
+keyboard driver.
 
 #### Input Mode Flags
 
@@ -350,7 +407,7 @@ driver directly.
 
 ### Input Routing
 
-#### Keyboard → VT → active slot *(single decoder; phase 3)*
+#### Keyboard → VT → active slot *(Shipped — phase 3)*
 
 The VT is the sole scancode decoder. `KBD_IPC_KEY_NOTIFY` (fire-and-forget) is
 decoded once into a canonical key event using a 3-layer keymap
@@ -361,13 +418,10 @@ the extended flag. The key event is then projected per active slot:
 - **vt-x (text):** run through the line discipline into bytes / escape sequences,
   then the reader is push-notified.
 
-**Shipped today:** both the VT and the compositor subscribe to the keyboard
-driver and each decode scancodes independently (two keymaps that can drift). The
-CLI voluntarily stops pulling VT input when it is background (`cli_is_foreground`)
-to avoid double-consume. Phase 3 removes the compositor's subscription/keymap and
-the `cli_is_foreground` read gate.
+Every shell reads its own slot's queue, so a background shell needs no gate: no
+key reaches it while its slot is not visible.
 
-#### Serial → VT → serial-bound slot *(phase 1/2)*
+#### Serial → VT → serial-bound slot *(Shipped — phases 1 and 2)*
 
 The UART driver (`src/drivers/tty/serial/serial_core.ts` with its `uart16550`
 or `pl011` backend) enables the RX interrupt, routes its line to its endpoint
@@ -376,13 +430,10 @@ or `pl011` backend) enables the RX interrupt, routes its line to its endpoint
 waits in its event loop, and on each `WASMOS_IPC_IRQ_EVENT_TYPE (0xFF00)` reads the ready RX
 bytes, forwards them to `vt` as `VT_IPC_SERIAL_INPUT_REQ`, and acks its line
 (`irq_ack`).
-The kernel keeps COM1 **TX** for klog/panic but stops consuming COM1 RX for CLI
-input.
-
-**Shipped today:** COM1 RX is consumed by the kernel `console_read` syscall
-(`serial_read_char` → remote serial driver if registered, else direct
-`com1_serial_read_char`), which the CLI polls. Phases 1–2 move serial input onto
-the IRQ→VT path and make the CLI event-driven.
+When the route cannot be set up the driver polls the UART instead. The kernel
+keeps COM1 **TX** for early boot and panic and never consumes COM1 RX: bytes
+typed before the driver starts wait in the UART for it, and the driver answers
+the kernel's `SERIAL_DRIVER_READ_REQ` (`wasmos_console_read`, doc 17) as empty.
 
 ---
 
@@ -429,8 +480,7 @@ the IRQ→VT path and make the CLI event-driven.
   the VT transmits the serial-bound slot's stream through `serial_owner_write`, a
   host call only the ring's registrant may make, which reaches neither the ring
   nor the kernel log. What the kernel transmits directly is limited to: output
-  before the ring is registered (early boot), KERNEL LOG a full ring cannot take
-  (reordered ahead of what the VT has yet to drain, never lost), and the
+  before the ring is registered (early boot) or after the VT released it, and the
   unlocked panic/NMI path below.
 - **One writer of COM1 (Shipped):** once the vt has registered its console
   ring, it is the only writer of COM1: nothing the kernel or a process writes
@@ -495,7 +545,8 @@ the IRQ→VT path and make the CLI event-driven.
   repainted, and the log line starts below it instead.
 - **Panic bypass:** panic/fault output writes COM1 directly (`serial_printf_unlocked`
   and the other unlocked writers never use the console ring) and paints the
-  framebuffer directly (`src/kernel/framebuffer.c`, `panic_render_screen`),
+  framebuffer directly (`framebuffer_panic_write`, `src/kernel/framebuffer.c`;
+  on x86_64 `panic_render_screen`, `arch/x86_64/cpu_x86_64.c`),
   bypassing the ring and the VT — the kernel may be in an illegal state, and the
   VT may be what failed.
 
@@ -509,8 +560,8 @@ the IRQ→VT path and make the CLI event-driven.
 | `KBD_IPC_SUBSCRIBE_RESP` | 0x880 | keyboard → vt        | Acknowledgment                           |
 | `KBD_IPC_KEY_NOTIFY`     | 0x801 | keyboard → vt        | arg0=scancode, arg1=keyup, arg2=extended |
 
-`KBD_IPC_KEY_NOTIFY` is fire-and-forget (`request_id = 0`). After phase 3 the VT
-is the sole subscriber.
+`KBD_IPC_KEY_NOTIFY` is fire-and-forget (`request_id = 0`). The VT is the sole
+subscriber; the driver has room for four.
 
 ---
 
@@ -527,7 +578,7 @@ In `ESC_CSI`:
 - `?` sets `csi_private = 1`
 - `'0'–'9'` accumulates `csi_current` (decimal)
 - `';'` pushes `csi_current` into `csi_params[csi_count++]` (max 8 params)
-- Final byte (`0x40–0x7E`) pushes last param, dispatches to
+- Final byte (`0x40–0x7E`) pushes the last param if any was given, dispatches to
   `vt_apply_private_csi` or `vt_apply_csi`, then resets to `ESC_NORMAL`
 
 #### Implemented CSI Sequences (non-private)
@@ -579,7 +630,7 @@ Multiple SGR params in a single `m` sequence are processed left to right.
 |-----------|------------------------------------------------------------|
 | `\r`      | cursor_col = 0                                             |
 | `\n`      | cursor_col = 0; scroll or cursor_row++                     |
-| `\b`      | cursor_col--; store space at old position; re-render       |
+| `\b`      | cursor_col-- (not below 0); store space at the new position; re-render |
 | `\t`      | advance to next multiple of 8 (recursive space expansion)  |
 | other     | store in cell; advance cursor; wrap and scroll at edge     |
 
@@ -588,8 +639,10 @@ Multiple SGR params in a single `m` sequence are processed left to right.
 kernel log and so lands on vt-1. Nothing writes text to vt-0 in practice; it is
 the GUI slot.
 
-Scroll: `vt_scroll_up` copies rows 1..N-1 down over rows 0..N-2, clears the last
-row, and sends `FBTEXT_IPC_SCROLL_REQ(n=1)` to the framebuffer driver.
+Scroll: `vt_scroll_up` pushes the top row into a pseudo slot's history, copies
+rows 1..N-1 up over rows 0..N-2, blanks the last row in the current colors, and,
+when the slot is rendering live, sends `FBTEXT_IPC_SCROLL_REQ(n=1)` to the
+framebuffer driver.
 
 ---
 
@@ -597,39 +650,43 @@ row, and sends `FBTEXT_IPC_SCROLL_REQ(n=1)` to the framebuffer driver.
 
 `vt_switch_tty(slot_index)` in `vt_main.c`:
 
-1. If `g_fb_ep < 0` (framebuffer unavailable): logical switch only — increment
-   `g_switch_generation`, update `g_active_tty`, return 0.
+1. Refuse a slot that does not exist (`vt.BAD_TTY_ID`) or a pseudo slot
+   (`vt.SWITCH_SLOT_PSEUDO`). Return 0 when the slot is already visible.
 2. Set `g_switch_barrier = 1`.
-3. If previous slot was a console slot: send `FBTEXT_IPC_CONSOLE_MODE_REQ(0)`.
-   On failure: clear barrier, return `VT_SWITCH_ERR_MODE_OFF`.
-4. Send `FBTEXT_IPC_CLEAR_REQ`. On failure: restore console mode, clear barrier,
-   return `VT_SWITCH_ERR_CLEAR`.
-5. `vt_replay_tty(slot_index, reliable=1)`: repaint the target slot. When the
+3. If `g_fb_ep < 0` (framebuffer unavailable): logical switch only — increment
+   `g_switch_generation`, update `g_active_tty`, clear the barrier, return 0.
+4. When leaving vt-0 for a text slot: send the compositor `VT_IPC_VIS_NOTIFY 0`,
+   then unlock the gfx overlay (`FBTEXT_IPC_GFX_OVERLAY_REQ 0`). This comes before
+   the repaint, since the framebuffer driver drops cell operations while the
+   overlay is locked.
+5. Send `FBTEXT_IPC_CLEAR_REQ`. On failure: clear the barrier, return
+   `vt.SWITCH_CLEAR`.
+6. `vt_replay_tty(slot_index, reliable=1)`: repaint the target slot. When the
    shared blit buffer is available (the common case) this copies the slot's grid
    into it and sends a single `FBTEXT_IPC_BLIT_GRID_REQ` — no per-cell IPC. The
    fallback path replays cells row by row (skipping blanks that already match the
-   cleared framebuffer), yielding between rows. On failure: restore console mode,
-   clear barrier, return `VT_SWITCH_ERR_REPLAY`.
-
-   When leaving vt-0 for a text slot the gfx overlay is unlocked *before* this
-   repaint, so the framebuffer driver actually renders the cells (it drops cell
-   ops while the overlay is locked).
-6. Console-mode re-enable / overlay handshake for the target slot. On failure:
-   return `VT_SWITCH_ERR_MODE_ON`.
+   cleared framebuffer), yielding between rows. Cells the driver's queue refuses
+   are tolerated. On failure (a slot without a grid): clear the barrier, return
+   `vt.SWITCH_REPLAY`.
 7. Increment `g_switch_generation`. Set `g_active_tty = slot_index`.
 8. Emit `VT_TRACE_SWITCH`. Clear `g_switch_barrier`.
-9. Switching to vt-0 locks the gfx overlay (`FBTEXT_IPC_GFX_OVERLAY_REQ 1`);
-   switching away unlocks it.
+9. Switching to vt-0 locks the gfx overlay (`FBTEXT_IPC_GFX_OVERLAY_REQ 1`) and
+   sends the compositor `VT_IPC_VIS_NOTIFY 1`.
+
+`VT_IPC_SWITCH_TTY` then spawns a shell on a text slot that has none (*Lazy CLI
+Spawn*); a hotkey switch does not.
 
 #### Switch Error Codes
 
-| Code                        | Value | Meaning                                     |
-|-----------------------------|-------|---------------------------------------------|
-| `VT_SWITCH_ERR_INVALID_TTY` | -1    | no slot with that number                    |
-| `VT_SWITCH_ERR_MODE_OFF`    | -11   | CONSOLE_MODE_REQ(0) failed on fb endpoint   |
-| `VT_SWITCH_ERR_CLEAR`       | -12   | CLEAR_REQ failed on fb endpoint             |
-| `VT_SWITCH_ERR_REPLAY`      | -13   | Cell replay returned error                  |
-| `VT_SWITCH_ERR_MODE_ON`     | -14   | CONSOLE_MODE_REQ(1) failed on fb endpoint   |
+Packed codes of the `vt` domain (`abi/errors.yaml`, `WASMOS_ERR_VT_*`):
+
+| Code                 | Meaning                                                |
+|----------------------|--------------------------------------------------------|
+| `BAD_TTY_ID`         | no slot with that number                               |
+| `SWITCH_SLOT_PSEUDO` | a pseudo slot is rendered by its master                |
+| `SWITCH_CLEAR`       | `CLEAR_REQ` could not be sent to the framebuffer       |
+| `SWITCH_REPLAY`      | the slot has no grid to replay                         |
+| `SWITCH_MODE_OFF`, `SWITCH_MODE_ON` | deprecated with the console mode; never returned |
 
 ---
 
@@ -644,19 +701,26 @@ keeping CLI recovery robust when a prior process exits without an explicit
 unregister.
 
 **Reader** (`VT_IPC_READ_REQ`): the first client to read from a slot claims its
-reader role (the slot's `reader_ep`). Under the redesign the reader is
-push-notified (`VT_IPC_INPUT_NOTIFY`) and blocks between notifications.
+reader role (the slot's `reader_ep`) and any other is refused with
+`vt.READER_BUSY`. The reader is push-notified (`VT_IPC_INPUT_NOTIFY`) and blocks
+between notifications.
 
 ---
 
-### Lazy CLI Spawn *(Proposed — phase 5)*
+### Lazy CLI Spawn *(Shipped — phase 5)*
 
-Text slots spawn their CLI on demand: on the first switch to an empty text slot,
-`vt` asks the process manager (via `PROC_IPC_SPAWN_PATH`) to spawn `cli.wap`
-**pinned to that slot** (a new spawn flag forces `si->tty = N` rather than the
-`pm_alloc_cli_tty()` round-robin at `src/kernel/process_manager_spawn.c`). The
-CLI reads its slot from the spawn-info contract (`wasmos_startup_tty()`). sysinit
-no longer eagerly starts the single CLI.
+Text slots get their CLI on demand (`vt_spawn_cli_for_slot`): on a
+`VT_IPC_SWITCH_TTY` or `VT_IPC_BIND_SERIAL_REQ` that names a text slot with no
+registered writer and no earlier spawn (`vt_slot_wants_lazy_cli`), `vt` asks the
+process manager (`PROC_IPC_SPAWN_PATH`, detached) to spawn
+`/boot/system/services/cli.wap` **pinned to that slot** with
+`PROC_SPAWN_PATH_TTY(slot)`, instead of the round-robin of `pm_alloc_cli_tty()`
+(`src/kernel/process_manager_spawn.c`). The CLI reads its slot from the spawn-info
+contract (`wasmos_startup_tty()`). One spawn is in flight at a time; a request
+that arrives meanwhile is retried by the next switch to its slot.
+
+The console slot's shell is the supervised unit `cli@tty1`, submitted last by
+`sysinit.rc` with `tty=1` and `restart=always`.
 
 ---
 
@@ -665,9 +729,11 @@ no longer eagerly starts the single CLI.
 **Shipped (phase 3):** the VT is the single system keyboard decoder. It uses a
 3-layer keymap (`g_km_plain` / `g_km_shift` / `g_km_altgr`, each `[58]`, PS/2
 Set-1 indices 0–57) plus Ctrl/Shift/AltGr modifier tracking, produced as a
-canonical key event. The built-in default is US QWERTY; `vt_load_keymap()`
-replaces it at init with a layout parsed from a `.kmap` file under
-`system/keymaps/` (falling back to the built-in on any failure). CapsLock is not
+canonical key event. The built-in default is US QWERTY. Once `fs.vfs` registers,
+`vt_keymap_read_start()` reads the layout file the build selected
+(`VT_KEYMAP_PATH`, from the Kconfig "Keyboard layout" choice; at most 4096 bytes)
+from `/boot/system/keymaps/` with `FS_IPC_READ_PATH_REQ`, and `vt_parse_keymap()`
+replaces the built-in with it; any failure keeps the built-in. CapsLock is not
 tracked; AltGr is (`g_altgr_down`).
 
 #### Modifier Tracking
@@ -690,7 +756,7 @@ carries the same state for apps that only need chords.
 | Condition            | Scancodes          | Action               |
 |----------------------|--------------------|----------------------|
 | Ctrl+Shift held      | 0x3B–0x3E (F1–F4)  | Switch to vt-0–vt-3  |
-| Active slot is text  | 0x3C–0x3E (F2–F4)  | Switch to vt-1–vt-3  |
+| vt-0 is active       | 0x3C–0x3E (F2–F4)  | Switch to vt-1–vt-3  |
 
 #### Extended Key Mapping (raw mode)
 
@@ -708,12 +774,12 @@ carries the same state for apps that only need chords.
 | 0x53     | Delete    | `ESC [ 3 ~`                      |
 
 In canonical mode, Up/Down arrows instead invoke history navigation
-(`Ctrl+P` / `Ctrl+N` semantics) rather than emitting escape sequences.
+(`Ctrl+P` / `Ctrl+N` semantics) rather than emitting escape sequences, and the
+other extended keys are ignored.
 
 For `vt-0` the canonical key event (including extended keys) is forwarded to the
-compositor via `VT_IPC_KEY_FORWARD`; the enriched `GFX_EVENT_KEY` carries the
-keysym + modifiers + up/down, so GUI apps get arrow/function keys (previously they
-arrived as code 0, forcing games onto WASD).
+compositor via `VT_IPC_KEY_FORWARD`; `GFX_EVENT_KEY` carries the character, the
+scancode, the modifiers and up/down, so GUI apps get arrow and function keys.
 
 The compositor packs both halves into one `GFX_EVENT_KEY` code — low byte the
 decoded character (0 for keys without one), high byte the raw scancode — so the
@@ -756,7 +822,8 @@ processes each byte before it enters the input queue:
 | printable       | Append to `input_line` (max 127 bytes); echo if set  |
 
 History ring: 8 entries × 128 bytes per slot. `input_history_head` advances on
-each commit. Navigation index -1 means the live (uncommitted) line. Duplicate
+each commit. Navigation index -1 means the live (uncommitted) line; navigating
+back to it leaves an empty line, not the text typed before. Duplicate
 suppression: if the newest history entry matches the current line, it is not
 re-stored.
 
@@ -782,15 +849,17 @@ the select set of the vt's loop, which drains it after every poll.
 
 ### Trace Events
 
-`vt_trace_mark(event, arg0, arg1)` emits a kernel trace via `wasmos_debug_mark`.
+`vt_trace_mark(event, arg0, arg1)` emits a kernel trace via `wasmos_debug_mark`,
+in a `WASMOS_TRACE` build only. The tag is
+`event << 24 | (arg0 & 0xFFF) << 12 | (arg1 & 0xFFF)`.
 
 | Event                      | Value | Meaning                                             |
 |----------------------------|-------|-----------------------------------------------------|
 | `VT_TRACE_SWITCH`          | 0xA1  | Slot switch completed; arg0=new_slot, arg1=generation |
 | `VT_TRACE_WRITER_OK`       | 0xA2  | Writer registered; arg0=slot, arg1=ep               |
 | `VT_TRACE_WRITER_CONFLICT` | 0xA3  | Writer conflict resolved; arg0=slot, arg1=ep        |
-| `VT_TRACE_DROP_UNOWNED`    | 0xA4  | Write dropped: source not a registered writer       |
-| `VT_TRACE_DROP_STALE`      | 0xA5  | Write dropped: stale switch generation              |
+
+0xA4 and 0xA5 marked dropped `VT_IPC_WRITE_REQ` chunks and stay unused.
 
 ---
 
@@ -930,8 +999,10 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   the master owns the grid buffer and lends it to the vt with READ and WRITE
   access (doc 12, "The object / owner / borrow model"). This is the reverse of
   `FBTEXT_IPC_BLIT_ATTACH`, where the vt is the client. The buffer begins with a
-  header (`cols`, `rows`, cursor position and visibility, a generation counter)
-  followed by `cols * rows` cells laid out like `vt_cell_t`. Because the
+  28-byte `vt_pty_grid_header_t` (`magic` 0x59545056 "VPTY", `version` 1,
+  `header_size`, `cols`, `rows`, `cursor_col`, `cursor_row`, `flags` with bit 0 =
+  cursor visible, `generation`) followed, at `header_size`, by `cols * rows`
+  8-byte `vt_pty_cell_t` cells laid out like `vt_cell_t`. Because the
   geometry is in the buffer, `VT_PTY_ATTACH` carries only the slot and the
   buffer id. At attach the vt reads the header, checks it (`PTY_BAD_GRID` for a
   wrong magic or version, a short `header_size`, or a geometry of 0 or past
@@ -1018,12 +1089,12 @@ notification is deferred until one needs it (#425).
    compositor; serial cannot bind to vt-0.
 3. **Serial is bound to exactly one slot** (`g_serial_tty`, default 1), and that
    slot's output — and nothing else — goes to serial even when it is not
-   visible. The vt is the only writer of COM1 once its console ring is
-   registered, apart from the kernel's direct fallbacks (early boot, a full
-   ring, panic). *(phase 5)*
+   visible. The vt is the only writer of COM1 while its console ring is
+   registered, apart from the kernel's unlocked output (panic, NMI, stall
+   diagnostics). *(phase 5)*
 4. **Panic bypasses the VT.** Panic/fault output writes COM1 and the framebuffer
    directly, unlocked, because the kernel may be in an illegal state.
-5. **Framebuffer text-cell endpoint is private to `vt`.** Everything else prints
+5. **The framebuffer's text-cell operations are private to `vt`.** Everything else prints
    with `wasmos_console_write`, which reaches the vt through the console ring.
 6. **g_switch_barrier serializes switches**, and the generation counter numbers
    them for `VT_IPC_GET_ACTIVE_TTY`/`VT_IPC_SWITCH_TTY` replies.
@@ -1051,8 +1122,12 @@ notification is deferred until one needs it (#425).
 | 5e    | Per-process controlling slot; all console output through the slot-tagged console ring; vt owns COM1 (`serial_owner_write`); line merge; `VT_IPC_WRITE_REQ` and vt-1's log-mirror rules retired | Shipped  |
 | 6     | Pseudo slots: growable slot table, slot kinds, per-slot geometry, 32-bit `ctty`, `VT_PTY_*` master protocol, per-slot history, graphical terminal | Shipped  |
 
-Keymap layouts are data files under `system/keymaps/` (`us-qwerty.kmap`,
-`de-nodeadkeys.kmap`), loaded by the VT at init (built-in US fallback).  The VT
-holds the only scancode decoder in the system; no other component carries a
-keymap.  Runtime layout switching and extracting a dedicated `keymapd` service
-remain future work.
+Keymap layouts are data files (`us-qwerty.kmap`, `de-nodeadkeys.kmap` in
+`scripts/system/keymaps/`, installed under `/boot/system/keymaps/`).  The VT holds
+the only scancode decoder in the system; no other component carries a keymap.
+
+### Deferred
+
+- Telling a slot's reader its geometry when it changes (#425).
+- A remote-shell master on pseudo slots (#436).
+- Switching the keyboard layout at run time, and a dedicated `keymapd` service.

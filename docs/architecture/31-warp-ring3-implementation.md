@@ -1,8 +1,8 @@
 # WARP Ring 3 Execution
 
 > **Documentation status: Implemented reference with deferred runtime work.**
-> The ring-3 execution path is active; unresolved hostcall coverage, runtime
-> concurrency, and TLB-shootdown work remain explicitly deferred.
+> The ring-3 execution path is the only WARP execution model for exported
+> functions, on x86_64 and aarch64. Open items are listed in §13.5.
 
 This document is the engineering reference for WARP JIT execution in ring 3.
 WARP runs on x86_64 and aarch64
@@ -13,11 +13,13 @@ read alongside it.
 
 ## Current Implementation Status
 
-The core ring-3 execution path described here is now active for in-tree WARP
-services, drivers, and utilities:
+Every WARP service, driver, and utility runs through this path:
 
-- WARP exports execute from per-module user mappings with dedicated user CR3,
-  ring-3 stack pages, and user-visible JIT/linear-memory aliases.
+- WARP exports execute from per-module user mappings with a dedicated user
+  page-table root, ring-3 stack pages, and user-visible JIT/linear-memory
+  aliases. A module's WASM start function still runs in ring 0, through the
+  executable physmap alias of its JIT code, with the user root loaded so its
+  host-call pointers resolve (`warp_driver_start_module`).
 - Hostcalls and export returns use ring-3 trampoline pages that raise a
   syscall back into the kernel (`int 0x80` on x86_64, `svc #0` with the number
   in `x8` on aarch64, where the entry is an `ERET` with the return trampoline
@@ -34,12 +36,14 @@ services, drivers, and utilities:
   after WARP extends the backing allocation.
 
 Current validation baseline is tracked in `docs/STATUS.md`. This document
-remains the stable design/spec reference for the ring-3 model and its
-constraints.
+remains the stable reference for the ring-3 model and its constraints.
 
 ---
 
 ## 1  Historical Root-Cause Analysis
+
+This section records the bugs that motivated ring-3 execution. Its addresses and
+call paths are those of the ring-0 design it replaced.
 
 Before the ring-3 execution path, WARP ran entirely in ring 0 with the shared
 kernel page table. Physical frames from
@@ -69,37 +73,41 @@ path became viable. It occurred because:
    calls `std::memset(..., 0, delta)` over that range — zeroing the JIT code.
 5. The next execution of the JIT code hits the zeroed page → `#UD`.
 
-**With ring 3**, each WARP process has its own CR3.  JIT code is mapped at a
-user VA (e.g. `0x0000008000000000`) and linear memory at a different user VA
-(e.g. `0x0000008010000000`).  They never share canonical VA space with anything
-else.  `commitVirtualMemory` writes are always confined to the linear memory
-region of one process; no other process's JIT code is affected.
+**With ring 3**, each WARP process has its own page-table root. JIT code is mapped
+at `0x0000008000000000` and linear memory at `0x000000A000000000`. The guest
+reaches neither the kernel aliases nor another process's memory.
 
 ---
 
 ## 2  Design Overview
 
 ```
-Ring 0  (compilation, unchanged):
-  WasmModule::initFromBytecode → writes JIT x86 code to physically-backed pages
-  Physical pages are dual-mapped:
-    kHalfBase alias  — kernel RW, used while writing JIT code and for hostcalls
-    user-space VA    — CPL=3 R-X, used during execution
+Ring 0  (load, wasm_driver_start):
+  AOT: WasmModule::initFromCompiledBinary(package's native binary)
+  JIT: WasmModule::compile, then initFromCompiledBinary on the result
+  warp_r3_setup            → user root, trampoline pages, ring-3 stack
+  warp_mem_ring3_map_jit   → JIT frames at WARP_R3_JIT_BASE, R-X user
+  warp_mem_ring3_map_linmem → linear-memory frames at WARP_R3_LINMEM_BASE, RW- user
 
-Ring 3  (execution, new):
-  process_set_user_entry() → JIT entry trampoline at user VA
-  JIT code runs at CPL=3
-  Hostcall → INT 0x80 → kernel dispatches warp_* C function → IRET to ring 3
-  Export return → INT 0x80 WASMOS_SYSCALL_WARP_RETURN → kernel records result
-  Fault → x86_user_exception_handler → process_set_exit_status(-11) → killed
+Ring 0  (first call, warp_driver_ensure_started):
+  WASM start function, republish linear memory, warp_r3_patch_basedata
+
+Ring 3  (warp_r3_call_export):
+  arch_warp_r3_enter → entry stub → JIT wrapper at user VA
+  Host call   → stub N → syscall 0x100 + N → warp_ring3_dispatch → back to ring 3
+  Memory grow → memory-helper stub → syscall 17 → warp_r3_memory_helper
+  Return      → return stub → syscall 16 → warp_longjmp to warp_r3_call_export
+  Fault       → the architecture's user-exception handler → process exits (-11)
 ```
 
-WARP source (`libs/warp`) is modified only by the sanctioned guest-atomics
-patch: decoding the threads proposal's atomic loads, stores and fence, and on
-aarch64 the alignment trap and the `DMB ISH` barriers that make them
-sequentially consistent (`executeAtomicBarrierAfterLoad` /
-`executeAtomicBarrierBeforeStore`). Everything else is in the kernel wrapper
-layer.
+The syscall instruction is `int 0x80` on x86_64 and `svc #0` on aarch64.
+
+`libs/warp` carries only the patches listed in `libs/SANCTIONED_PATCHES.md`: the
+threads-proposal atomics (on aarch64 with the alignment trap and the `DMB ISH`
+barriers that make them sequentially consistent), saturating float-to-int
+conversions, and `dylink.0` linking
+([Dynamic Libraries](41-dynamic-libraries.md)). Everything else is in the kernel
+wrapper layer.
 
 ---
 
@@ -110,48 +118,65 @@ layer.
 The user VA space is `[USER_VA_MIN, USER_VA_MAX)` = `[0x0000008000000000,
 0x000000FFFFFFFFFF]` (pml4[1]).
 
-The layout defines four sub-regions (all offsets from `USER_VA_MIN`):
+The regions, as offsets from `USER_VA_MIN`:
 
-| Offset from USER_VA_MIN | Size    | Content                    | Flags         |
-|-------------------------|---------|----------------------------|---------------|
-| `+0x0000_0000_0000`     | 512 MB  | JIT executable code        | R-X user      |
-| `+0x0020_0000_0000`     | 4 GB    | WASM linear memory         | RW- user      |
-| `+0x00A0_0000_0000`     | 4 KB    | Hostcall trampoline page   | R-X user      |
-| `+0x00A0_0000_1000`     | 4 KB    | Return trampoline page     | R-X user      |
+| Constant                       | Offset          | VA              | Size    | Content | Flags |
+|--------------------------------|-----------------|-----------------|---------|---------|-------|
+| `WARP_R3_JIT_BASE`             | `+0x0`          | `0x8000000000`  | up to 512 MiB | JIT or AOT code | R-X user |
+| `WARP_R3_LINMEM_BASE`          | `+0x2000000000` | `0xA000000000`  | up to 2 GiB | basedata and WASM linear memory | RW- user |
+| `WARP_R3_HC_TRAMPOLINE`        | `+0x2080000000` | `0xA080000000`  | 4 KiB   | host-call stubs | R-X user |
+| `WARP_R3_RET_TRAMPOLINE`       | `+0x2080001000` | `0xA080001000`  | 4 KiB   | return, memory-helper, and entry stubs | R-X user |
+| `WARP_R3_STACK_BASE`           | `+0x2080002000` | `0xA080002000`  | 256 KiB | ring-3 stack and call frame | RW- user |
+| `WARP_R3_STUBS_BASE`           | `+0x3000000000` | `0xB000000000`  | up to 32 GiB | cross-instance call stubs of a link set | R-X user |
+| `WARP_R3_TABLE_BASE`           | `+0x3800000000` | `0xB800000000`  | up to 32 GiB | shared funcref table of a link set | R-- user |
+| `WARP_R3_MEMBER_BASE`          | `+0x4000000000` | `0xC000000000`  | 32 × 8 GiB | member windows of link-set libraries | per part |
 
-> The linear-memory window is the **full WASM32 4 GiB reservation** and is
-> demand-committed with a non-relocating backing (see
+The constants are in `src/kernel/include/warp_ring3.h`. Member window *k*
+(1..`WARP_R3_MEMBER_MAX` = 32) starts at `MEMBER_BASE + (k - 1) *
+WARP_R3_MEMBER_STRIDE` (8 GiB) with the library's JIT code at its base and its
+linear-memory window at `+WARP_R3_MEMBER_LINMEM_OFFSET` (4 GiB). The last three
+rows are used by `dylink.0` link sets only
+([Dynamic Libraries](41-dynamic-libraries.md#warp-one-instance-per-module)).
+
+> The linear-memory window is demand-committed over a non-relocating backing, a
+> 2 GiB slot (see
 > [§15 Linear Memory: Reserve-and-Commit](#15--linear-memory-reserve-and-commit-no-relocation)).
-> The top of this window is further reserved as a general pinned-VA arena for
-> transfer-buffer overlays, network rings, and any mapping needing a stable VA.
+> WARP's per-instance basedata precedes the linear-memory base inside the window.
 
-Define constants in `src/kernel/include/warp_ring3.h` (new file):
+The bottom of the ring-3 stack is the call frame, which `warp_r3_call_export`
+fills through the kernel alias (offsets from `WARP_R3_STACK_BASE`):
 
-```c
-#define WARP_R3_JIT_BASE      (USER_VA_MIN + 0x0000000000000ULL) /* 0x8000000000 */
-#define WARP_R3_LINMEM_BASE   (USER_VA_MIN + 0x2000000000000ULL) /* 0xa000000000 */
-#define WARP_R3_HC_TRAMPOLINE (USER_VA_MIN + 0xa000000000000ULL) /* trampoline page */
-#define WARP_R3_RET_TRAMPOLINE (WARP_R3_HC_TRAMPOLINE + 0x1000)
-```
+| Offset | Constant                       | Content |
+|--------|--------------------------------|---------|
+| `+0`   | -                              | proxy: user VA of the main module's basedata start (§7) |
+| `+8`   | `WARP_R3_FRAME_SER_ARGS`       | up to four serialized `u64` arguments |
+| `+40`  | `WARP_R3_FRAME_TRAP_CODE`      | trap code, 0 = none |
+| `+48`  | `WARP_R3_FRAME_RESULTS`        | one result slot |
+| `+56`  | `WARP_R3_FRAME_ENTRY_TARGET`   | JIT wrapper VA the entry stub jumps to |
+| `+64`  | `WARP_R3_FRAME_ENTRY_SP`       | user stack pointer recorded by the entry stub |
+| `+128` | `WARP_R3_FRAME_MEMBER_PROXIES` | proxies of link-set libraries, 8 bytes each |
 
 ### 3.2  Kernel dual-map
 
-Physical pages for JIT code and linear memory are also accessible via the
-kernel physmap (`phys_to_virt(phys)`) for use during compilation and from
-hostcall C functions.  The dual mapping is maintained throughout the lifetime
-of the WasmModule.  A JIT allocation's physmap alias is executable
-(`mm_physmap_set_exec`): start functions and JIT wrappers run in ring 0
-through it.
+The kernel reaches the same frames through its own aliases for as long as the
+WasmModule lives: JIT code through the physmap (`phys_to_virt(phys)`), linear
+memory through its slot in the kernel's linear-memory window (§15), or through
+the physmap while it is still in its initial contiguous block. A JIT allocation's
+physmap alias is read/write/execute (`mm_physmap_set_exec`), because start
+functions run in ring 0 through it; W^X is not enforced on that alias.
 
 ### 3.3  Physical zone allocation
 
-No change to zone partitioning from the current state:
-- Buffer backing: `pfa_alloc_pages_below(WASMOS_BUFFER_PHYS_LIMIT = 64 MB)`
-- JIT code + linear mem: `pfa_alloc_pages_above(WASMOS_BUFFER_PHYS_LIMIT)`
+Physical floors keep the allocations apart:
+- Transfer-buffer backing: `pfa_alloc_pages_below(WASMOS_BUFFER_PHYS_LIMIT)`
+  (64 MiB)
+- Linear memory: `pfa_alloc_pages_above(WASMOS_BUFFER_PHYS_LIMIT)`
+- JIT code, trampoline pages, and ring-3 stacks:
+  `pfa_alloc_pages_above(WARP_JIT_PHYS_MIN)` (256 MiB)
 
-The aliasing bug is eliminated by per-process address spaces, not by further
-physical zone sub-division.  (Zone sub-division was the workaround; ring 3 is
-the real fix.)
+The separate JIT floor keeps a linear-memory zero-fill through the physmap off JIT
+pages. Isolation between processes comes from the per-process address spaces, not
+from the zones.
 
 ---
 
@@ -159,103 +184,93 @@ the real fix.)
 
 ### 4.1  Stub layout
 
-One 4 KB page holds up to 512 stubs of 8 bytes each.  Each stub:
+One 4 KiB page holds `WARP_HC_MAX` (256) stubs of `WARP_R3_HC_STUB_BYTES` each.
+Stub *N* raises syscall `WARP_HC_SYSCALL_BASE` (`0x100`) + *N* with the argument
+registers untouched:
 
 ```asm
-; Stub for hostcall ID N  (8 bytes)
-    mov  eax, N          ; B8 NN NN NN NN  (5 bytes)
-    int  0x80            ; CD 80           (2 bytes)
-    ret                  ; C3              (1 byte)
+; x86_64, 8 bytes                       ; aarch64, 16 bytes
+    mov  eax, 0x100 + N                     movz x8, #(0x100 + N)
+    int  0x80                               svc  #0
+    ret                                     ret
+                                            brk  #0
 ```
 
-The kernel generates these stubs into a kernel-writable scratch page, then
-maps the physical page at `WARP_R3_HC_TRAMPOLINE` with R-X + user flags.
+`warp_r3_setup` (`src/kernel/warp/ring3_trampolines.c`) writes the stubs through
+the page's physmap alias with `arch_warp_r3_write_hc_stub` and maps the page at
+`WARP_R3_HC_TRAMPOLINE` R-X for the user.
 
-`WARP_HC_MAX = 256` bounds both the stubs in the page and the numbers the
-dispatch accepts; the page holds 256 stubs of the widest architecture's 16
+`WARP_HC_MAX` bounds both the stubs in the page and the numbers the
+dispatch accepts; the page holds exactly 256 stubs of aarch64's 16
 bytes. `HC_COUNT`, the number of host calls in `abi/hostcalls.yaml`, must not
 exceed it: `warp_ring3.h` asserts it at build time, because a host call
 without a stub jumps into the zeroed rest of the page. Each entry in
-`warp_wasmos_symbols_ring3[]` has `ptr = WARP_R3_HC_TRAMPOLINE + N *
+`warp_wasmos_symbols_ring3()` has `ptr = WARP_R3_HC_TRAMPOLINE + N *
 WARP_R3_HC_STUB_BYTES` for the Nth hostcall.
 
 ### 4.2  Return trampoline
 
-A separate 4 KB page at `WARP_R3_RET_TRAMPOLINE` contains:
+The page at `WARP_R3_RET_TRAMPOLINE` holds three stubs
+(`arch_warp_r3_write_return_page`):
+
+| Offset  | Constant                       | Stub |
+|---------|--------------------------------|------|
+| `+0x00` | `WARP_R3_RET_TRAMPOLINE`       | raises `WASMOS_SYSCALL_WARP_RETURN` with the wrapper's return register as argument 0; never returns |
+| `+0x10` | `WARP_R3_MEMHELPER_TRAMPOLINE` | raises `WASMOS_SYSCALL_WARP_MEMORY_HELPER` with the argument registers untouched and returns its result |
+| `+0x20` | `WARP_R3_ENTRY_TRAMPOLINE`     | records the user stack pointer in the call frame and jumps to the wrapper stored there |
+
+The return stub on x86_64:
 
 ```asm
-warp_r3_ret_trampoline:
-    ; RAX = i32 return value from the export function
-    ; push RAX, then syscall WARP_RETURN
-    push rax
-    mov  eax, WASMOS_SYSCALL_WARP_RETURN   ; e.g. 16
-    pop  rdi                                ; return value in RDI
+    push rax                              ; the wrapper's return value
+    mov  eax, WASMOS_SYSCALL_WARP_RETURN  ; 16
+    pop  rdi
     int  0x80
-    ; kernel does not return here — process ends or is rescheduled
     ud2
 ```
 
-The return trampoline is the `user_rsp` target: the JIT entry point is
-called with `CALL` semantics so the return address on the ring-3 stack is
-`warp_r3_ret_trampoline`.  When the export function returns, the CPU pops
-the trampoline address, executes it, and the kernel's WARP_RETURN syscall
-handler captures the result.
+On aarch64 the return value is already in `x0`, syscall argument 0, so the stub is
+`movz x8, #16; svc #0; brk #0`. The wrapper is entered as if called: its return
+address, the top stack slot on x86_64 and `x30` on aarch64, is the return stub.
 
 ---
 
 ## 5  New Syscalls
 
-> **Superseded sketch.** The shipped mechanism differs from the syscall numbers below: syscalls 14/15 are `MUTEX_TRY_LOCK`/`MUTEX_UNLOCK`, WARP uses `WASMOS_SYSCALL_WARP_RETURN=16` and `WASMOS_SYSCALL_WARP_MEMORY_HELPER=17`, and ring-3 hostcalls dispatch via `int 0x80` with `RAX = 0x100 + hc_id` → `warp_ring3_dispatch()` (see §0 and `src/kernel/syscall.c` / `src/kernel/warp/link.cpp`), not a dedicated `WARP_HOSTCALL` syscall.
+Two syscalls belong to WARP (`src/kernel/include/syscall.h`), and one number range
+is reserved for host calls:
 
-Add to `src/kernel/include/syscall.h`:
+| Number | Name | Arguments | Result |
+|--------|------|-----------|--------|
+| 16 | `WASMOS_SYSCALL_WARP_RETURN`        | 0: the wrapper's return register | none; the kernel resumes `warp_r3_call_export` |
+| 17 | `WASMOS_SYSCALL_WARP_MEMORY_HELPER` | 0: least linear-memory length wanted, 1: basedata length, 2: the guest's `linMem` VA | user VA of the basedata start, 0 on refusal, or `~0` |
+| `0x100`..`0x1FF` | host call `number - 0x100` | the call's own arguments | the call's 32-bit result |
 
-```c
-#define WASMOS_SYSCALL_WARP_HOSTCALL  14   /* RDI=hc_id, RSI=arg0, RDX=arg1, R10=arg2, R8=arg3 */
-#define WASMOS_SYSCALL_WARP_RETURN    15   /* RDI=i32 return value */
-#define WASMOS_SYSCALL_WARP_LINMEM_BASE 16 /* → RAX = ring3 linmem base VA (for linMem register) */
-```
-
-Handler in `src/kernel/syscall.c`:
-
-```c
-case WASMOS_SYSCALL_WARP_HOSTCALL: {
-    uint32_t hc_id = (uint32_t)frame->rdi;
-    // Dispatch table: warp_ring3_hostcall_dispatch[hc_id]
-    // Arguments from RSI, RDX, R10, R8 (see warp_r3_hostcall_arg layout)
-    // Return value → frame->rax
-    frame->rax = warp_ring3_dispatch_hostcall(hc_id, frame);
-    break;
-}
-case WASMOS_SYSCALL_WARP_RETURN: {
-    // Record RDI as the export return value in the per-process warp state
-    process_t *proc = process_get(process_current_pid());
-    proc->warp_r3_return_value = (int32_t)frame->rdi;
-    proc->warp_r3_done = 1;
-    process_yield(PROCESS_RUN_YIELDED);  // yield; caller thread will unblock
-    break;
-}
-```
+`syscall_dispatch_call` (`src/kernel/syscall.c`) intercepts all three before its
+ordinary switch, in WARP builds only. A `WARP_RETURN` outside a ring-3 call
+(`thread_t.warp_r3_active` clear) answers -1.
 
 ### 5.1  Hostcall argument passing
 
-The JIT code calls `trampoline_N(args...)`.  WARP's calling convention for
-hostcalls passes arguments left-to-right.  The trampoline does `int 0x80`
-with `RDI=hc_id` **and the actual hostcall arguments in RSI, RDX, R10, R8**
-(matching x86-64 SysV with the 4th arg in R10 instead of RCX to avoid
-conflict with SYSCALL instruction).
+The JIT calls a stub with the architecture's native calling convention, and the
+stub leaves the argument registers alone. `arch_warp_r3_hostcall_arg(frame, i)`
+(`src/kernel/include/arch/<arch>/warp_ring3_arch.h`) knows where argument *i* is:
 
-The syscall frame provides:
-```
-frame->rdi = hostcall_id
-frame->rsi = arg0  (uint32_t)
-frame->rdx = arg1  (uint32_t)
-frame->r10 = arg2  (uint32_t)
-frame->r8  = arg3  (uint32_t, optional)
-```
+| | x86_64 | aarch64 |
+|---|---|---|
+| Register arguments (`WARP_R3_HC_REG_ARGS`) | 6: `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` | 8: `x0`..`x7` |
+| First stack argument (`WARP_R3_HC_STACK_ARGS_AT`) | user `rsp + 8`, above the return address | user `sp + 0` |
 
-The existing hostcall C functions (`warp_ipc_send`, `warp_xfer_buffer_map`,
-etc.) take `(arg0, arg1, ..., void *ctx_)`.  The `ctx_` pointer comes from
-the per-process `warp_ctx_for_pid(pid)`.
+Stack arguments take 8 bytes each. The stack pointer is the guest's to set, so the
+dispatch first checks that every slot the widest call could read lies in the
+ring-3 stack (`arch_warp_r3_hostcall_stack_ok`,
+`WASMOS_RING3_HOSTCALL_MAX_ARGS`) and answers `WASMOS_ERR_KERNEL_BAD_POINTER`
+otherwise.
+
+The host-call C functions (`warp_ipc_send`, `warp_xfer_buffer_map`, etc.) take
+`(arg0, arg1, ..., void *ctx_)`. The JIT passes the context pointer as the last
+argument from its basedata; `warp_call_ctx` turns it into the caller's
+`WarpCallContext` in the wrapper.
 
 ---
 
@@ -263,227 +278,181 @@ the per-process `warp_ctx_for_pid(pid)`.
 
 ### 6.1  Calling an export function
 
-In `warp_driver_call_entry` (currently calls `mod->callExportedFunctionWithName`):
+`wasm_driver_call_entry`, `wasm_driver_call`, and `wasm_driver_call_unlocked`
+(`src/kernel/warp_driver.cpp`) all reach `warp_r3_call_export`, which runs on the
+calling thread:
 
-```c
-// New ring-3 entry path:
-int warp_r3_call_export(wasm_driver_t *driver, const char *name,
-                        uint32_t argc, const uint32_t *argv)
-{
-    process_t *proc = process_find_by_context(driver->owner_context_id);
-    proc->warp_r3_done = 0;
-    proc->warp_r3_return_value = 0;
+1. `warp_r3_resolve_export` looks the export up in WARP's runtime and rebases the
+   wrapper's address into the user JIT window. An address outside the compiled
+   binary is refused. Failure is `WASMOS_ERR_APP_ENTRY_NO_EXPORT`.
+2. The call frame (§3.1) gets the arguments (at most four `i32`), a zeroed trap
+   code and result, and the wrapper's VA as entry target.
+3. The thread saves its current page-table root in `warp_r3_old_cr3`, switches to
+   the driver's user root, sets `warp_r3_active`, and takes a checkpoint in
+   `warp_r3_jbuf` (`warp_setjmp`).
+4. `warp_r3_entry_sp` and `cpu_set_kernel_stack` place the CPU's kernel entry stack
+   below this frame, so a trap out of ring 3 cannot overwrite the frames that made
+   the call. The scheduler republishes it when the thread resumes on another CPU.
+5. `arch_warp_r3_enter` enters user mode (`iretq` or `ERET`) at the entry stub with
+   interrupts enabled. The wrapper's four arguments are the serialized arguments,
+   the `linMem` VA, the trap-code slot, and the result slot. Every other register
+   the guest could read is cleared on x86_64.
+6. `WARP_RETURN` clears `warp_r3_active` and jumps to the checkpoint. The kernel
+   restores the root first, then the interrupt state the call began in, then reads
+   the trap code and the result through the stack's kernel alias.
 
-    // Compute ring-3 JIT function address from name
-    uint64_t ring3_rip = warp_r3_resolve_export(driver->warp_module, name);
-    if (!ring3_rip) return -1;
-
-    // Push args + return trampoline address onto ring-3 stack
-    // then set up IRET frame to enter ring 3 at ring3_rip
-    warp_r3_setup_call_frame(proc, ring3_rip, argc, argv);
-
-    // Set ring-3 entry point and unpark (or directly IRET if same thread)
-    process_set_user_entry_rip_rsp(proc->pid,
-                                   ring3_rip,
-                                   proc->warp_r3_stack_top);
-    process_unpark_pid(proc->pid);
-
-    // Block current (kernel) thread until WASMOS_SYSCALL_WARP_RETURN fires
-    while (!proc->warp_r3_done) {
-        process_block_on_ipc(PROCESS_BLOCK_IPC);  // or a dedicated wait reason
-    }
-
-    return proc->warp_r3_return_value;
-}
-```
+The state is on the thread, not on `cpu_local`, because the guest can block in a
+host call and resume on another CPU. The driver lock and the per-CPU runtime
+binding are dropped before the entry
+(`warp_driver_ring3_call_policy_resolve`), so neither is held while a guest runs.
+`wasm_driver_call_unlocked` also drains the preempt guard, since ring-3 code must
+be preemptible.
 
 ### 6.2  Alternately: helper thread model
 
-Simpler alternative — no new process; use a dedicated kernel helper thread
-that enters ring 3 on behalf of the WASM module:
-
-1. Spawn helper thread with `process_spawn_kernel_thread(warp_r3_helper, arg)`
-2. The helper thread sets up the IRET frame and enters ring 3
-3. When WASMOS_SYSCALL_WARP_RETURN fires, the kernel signals the caller
-4. This avoids per-process state for the WARP_RETURN mechanism
-
-The helper-thread model reuses the existing `wasm_driver_t` without needing
-per-process field additions.
+Rejected alternative: a dedicated kernel helper thread entering ring 3 on behalf
+of the module, with the caller blocked on it. The implemented form needs no second
+thread, because the checkpoint lets the calling thread resume where it entered.
 
 ### 6.3  Fault handling
 
-Ring 3 faults in JIT code go to `x86_user_exception_handler(vector, frame)`,
-which calls `process_set_exit_status(proc, -11)` then
-`process_yield(PROCESS_RUN_EXITED)`.  The WARP module is cleaned up on
-process exit.  The kernel thread that called `warp_r3_call_export` unblocks
-and sees the process as dead → returns `-1` (export call failed).
+A CPU exception in ring 3 goes to the architecture's user-exception handler
+(`x86_user_exception_handler` in `cpu_x86_64.c`; the lower-EL synchronous path in
+`cpu_aarch64.c`). A fault it cannot resolve ends the process with status -11 and
+`PROC_EXIT_REASON_FAULTED`; the ring-3 call never returns, and the module is torn
+down when the process is reaped.
 
-This replaces the current C++ exception / longjmp mechanism.  The only
-recoverable traps are explicitly handled (for example,
-`STACKFENCEBREACHED`); everything else terminates the process.
+A WASM trap (bounds check, `unreachable`, stack fence) is not a CPU exception. The
+JIT writes its code to the frame's trap slot and returns through the return stub;
+`warp_r3_call_export` logs `[warp] trap in <export>: ...` and returns
+`WASMOS_ERR_APP_ENTRY_TRAPPED`. The C++ exception checkpoint
+(`warp_exception.h`) covers only WARP code running in ring 0: compilation, module
+setup, the start function, and export lookup.
 
 ---
 
 ## 7  linMem Register Initialization
 
-WARP's JIT loads `linMem` at function entry from basedata:
+The wrapper takes `linMem` as its second argument: `WARP_R3_LINMEM_BASE` plus the
+in-page offset of the kernel-side base, which is not page-aligned. After a host
+call or a grow the JIT reloads it through a double-indirect pointer in the
+basedata (`LINEAR_MEMORY_BOUNDS_CHECKS=1`), and WARP fills that field with kernel
+addresses.
 
-```
-; prologue generated by x86_64_backend.cpp
-mov  linMem, [basedata - Basedata::FromEnd::linMemBase]
-```
+`warp_r3_patch_basedata` therefore rewrites the basedata once, after the start
+function has run:
 
-For ring 3, `linMem` must hold the **ring-3 VA** of the WASM linear memory
-base, not the kernel higher-half alias.  The basedata (part of the memory
-manager's allocation) must be accessible from ring 3 as well.
+- `jobMemoryDataPtrPtr` points at the **proxy**, a slot at the bottom of the ring-3
+  stack that holds the user VA of the basedata start; the JIT adds the basedata
+  length to get `linMem`;
+- `memoryHelperPtr` points at `WARP_R3_MEMHELPER_TRAMPOLINE`;
+- `stackFence` is a real fence inside the ring-3 stack: 64 bytes above its base for
+  a single module, `WARP_R3_LINK_SET_FENCE` (4096) for a link set, whose proxies
+  lie below it; `nativeStackFence` is 4 KiB above that;
+- `customCtxOffset` and `runtimePtrOffset` hold the call context and the runtime;
+- the table, module-start, and link-status addresses are translated from the kernel
+  JIT alias to the user JIT window.
 
-Approach: dual-map the basedata page(s) at a user VA.  After calling
-`WasmModule::setupRuntime()`, patch the `linMemBase` field in the basedata
-to point to `WARP_R3_LINMEM_BASE + offset_within_allocation`.
-
-The kernel still accesses linear memory via the kHalfBase alias; only the
-linMemBase field in basedata (read by JIT prologues) uses the ring-3 VA.
+A grow through the memory helper rewrites the proxy with the new basedata start.
+The kernel itself keeps using its own alias of the same frames.
 
 ---
 
 ## 8  Symbol Table for Ring 3
 
-New function in `src/kernel/warp/link.cpp`:
+`warp_wasmos_symbols_ring3()` (`src/kernel/warp/link.cpp`) expands the generated
+`WASMOS_SYMBOLS` table (`abi/generated/c/wasmos_symbols_warp.inc`) once. Each
+entry is a `vb::NativeSymbol` of `Linkage::DYNAMIC` whose `ptr` is the user VA of
+its host-call stub.
 
-```cpp
-vb::Span<vb::NativeSymbol const>
-warp_wasmos_symbols_ring3(void)
-{
-    // Same ordering as WASMOS_SYMBOLS(DYNAMIC_LINK) but ptr = trampoline VA
-    static vb::NativeSymbol syms[] = {
-        { vb::NativeSymbol::Linkage::DYNAMIC, "wasmos", "ipc_create_endpoint",
-          vb::function_traits<...>::getSignature(),
-          (void*)(WARP_R3_HC_TRAMPOLINE + HC_IPC_CREATE_ENDPOINT * 8) },
-        // ... one entry per hostcall ...
-    };
-    return { syms, sizeof(syms)/sizeof(syms[0]) };
-}
-```
-
-Passed to `initFromBytecode(bc, warp_wasmos_symbols_ring3(), true)` for ring-3
-modules.  `DYNAMIC_LINK` is required (same as AOT) so the linker emits a
-relocation table rather than baking kernel addresses into JIT CALL instructions.
+Both load paths use this table. DYNAMIC linkage is required: a STATIC entry would
+bake a kernel function pointer into the code, which ring 3 cannot call and which
+`initFromCompiledBinary`, the last step of every load, rejects.
 
 ---
 
 ## 9  Hostcall Dispatch Table
 
-A new file `src/kernel/warp/ring3_dispatch.c` contains the dispatch table:
+`warp_ring3_dispatch(hc_id, frame)` (`src/kernel/warp/link.cpp`) calls
+`warp_ring3_dispatch_table`, a `switch` over the `HC_*` ids generated from
+`abi/hostcalls.yaml` into `abi/generated/c/wasmos_ring3_dispatch.inc`. Each case
+reads its arguments through `arch_warp_r3_hostcall_arg` and calls the `warp_*`
+function. A call that writes guest memory is refused with
+`WASMOS_ERR_KERNEL_BAD_POINTER` when a range it would write overlaps a read-only
+window (`warp_guest_out_writable`). An id without a case answers
+`WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL`.
 
-```c
-typedef int32_t (*warp_r3_hc_fn_t)(const syscall_frame_t *frame, void *ctx);
+A host call's id is its position in `abi/hostcalls.yaml`, so the stub offset, the
+symbol table, and the dispatch agree by construction
+([ABI IDL and Error Model](34-abi-idl-and-error-model.md)).
 
-static int32_t r3_dispatch_ipc_send(const syscall_frame_t *f, void *ctx) {
-    return (int32_t)warp_ipc_send(f->rsi, f->rdx, f->r10, f->r8, 0, 0, 0, 0, ctx);
-}
-// ... one per hostcall ...
-
-static const warp_r3_hc_fn_t warp_r3_dispatch[WARP_HC_MAX] = {
-    [HC_IPC_CREATE_ENDPOINT] = r3_dispatch_ipc_create_endpoint,
-    [HC_IPC_SEND]            = r3_dispatch_ipc_send,
-    // ...
-};
-
-int32_t warp_ring3_dispatch_hostcall(uint32_t hc_id, const syscall_frame_t *f)
-{
-    if (hc_id >= WARP_HC_MAX || !warp_r3_dispatch[hc_id]) return -1;
-    void *ctx = warp_ctx_for_pid(process_current_pid());
-    return warp_r3_dispatch[hc_id](f, ctx);
-}
-```
-
-Hostcall IDs are assigned as `enum warp_hostcall_id` in `warp_ring3.h` and
-match the stub offsets in the trampoline page.
+---
 
 ---
 
 ## 10  Process State Additions
 
-Add to `process_t` (or a parallel per-PID ring-3 state struct):
+The ring-3 state is split between the driver and the calling thread.
+
+Per driver, in `wasm_driver_t` (`src/kernel/include/wasm_driver.h`):
 
 ```c
-typedef struct {
-    uint64_t  ring3_jit_base;    /* user VA where JIT code starts */
-    uint64_t  ring3_linmem_base; /* user VA where WASM linear memory starts */
-    uint64_t  ring3_stack_top;   /* user VA of stack top for ring-3 execution */
-    int32_t   return_value;      /* captured by WASMOS_SYSCALL_WARP_RETURN */
-    uint8_t   done;              /* set by WASMOS_SYSCALL_WARP_RETURN handler */
-} warp_ring3_state_t;
+uint64_t r3_user_root;   /* per-module user CR3 for ring-3 execution */
+uint64_t r3_stack_phys;  /* per-module ring-3 stack physical base */
+uint64_t r3_linmem_base; /* per-module user VA for WARP linMem register */
 ```
 
-Alternatively, store in `wasm_driver_t` alongside `wasm_module`.
+Per thread, in `thread_t` (`src/kernel/include/thread.h`):
+
+```c
+uint64_t warp_r3_old_cr3;    /* root to restore when the ring-3 call returns */
+uint8_t warp_r3_active;      /* 1 while a ring-3 call is in progress */
+warp_jmp_buf_t warp_r3_jbuf; /* checkpoint for WARP_RETURN */
+uintptr_t warp_r3_entry_sp;  /* kernel stack pointer at the ring-3 entry, 0 outside a call */
+```
+
+`process_t` carries none of it. The driver's root is separate from the process's
+own memory-context root.
 
 ---
 
 ## 11  Implementation Phases and File Checklist
 
-### Phase 1 — Per-process CR3 + dual-mapped allocations
+The implementation is complete; the files are:
 
-**New files:**
-- `src/kernel/include/warp_ring3.h` — constants, state struct, prototypes
-- `src/kernel/warp/ring3_dispatch.c` — hostcall dispatch table
-- `src/kernel/warp/ring3_trampolines.c` — trampoline page generation
+| File | Content |
+|------|---------|
+| `src/kernel/include/warp_ring3.h`              | VA layout, call-frame offsets, host-call number range |
+| `src/kernel/include/arch/warp_ring3_arch.h` (and `arch/<arch>/`) | the architecture contract, stub size, argument access |
+| `src/kernel/arch/<arch>/warp_ring3_<arch>.c`   | stub machine code and `arch_warp_r3_enter` |
+| `src/kernel/warp/ring3_trampolines.c`          | `warp_r3_setup` / `warp_r3_teardown` |
+| `src/kernel/warp/mem_utils_kernel.cpp`         | JIT and linear-memory allocation, publication into the user root |
+| `src/kernel/warp/shim.cpp`                     | per-pid runtime heaps, linear-memory slots |
+| `src/kernel/warp/link.cpp`                     | host-call bodies, symbol table, dispatch |
+| `src/kernel/warp_driver.cpp`                   | module load, basedata patching, the ring-3 call, the memory helper, link sets |
+| `src/kernel/syscall.c`                         | the WARP syscalls |
 
-**Modified files:**
-- `src/kernel/warp/mem_utils_kernel.cpp`:
-  - `mapRXMemory`: allocate physical, dual-map at kernel alias AND user VA
-    (`paging_map_4k` into the current process's `mm_context_t`)
-  - `allocVirtualMemory`: same dual-map treatment for linear memory
-  - `commitVirtualMemory`: keep but narrow to only remap pages that are
-    currently non-canonically mapped (check PTE, skip if already canonical
-    and within linear memory physical range)
-- `src/kernel/warp/shim.cpp`:
-  - `warp_kmalloc` large path: dual-map if the allocation is for this module
-- `src/kernel/warp_driver.cpp`:
-  - `wasm_driver_start`: create dedicated `mm_context_t` for the module;
-    pass ring-3 symbol table; patch basedata linMemBase
-
-### Phase 2 — Syscall additions
-
-**Modified files:**
-- `src/kernel/include/syscall.h`: add `WASMOS_SYSCALL_WARP_HOSTCALL`, `_WARP_RETURN`, `_WARP_LINMEM_BASE`
-- `src/kernel/syscall.c`: add dispatch cases
-
-### Phase 3 — Ring-3 execution
-
-**Modified files:**
-- `src/kernel/warp_driver.cpp`:
-  - Replace `mod->callExportedFunctionWithName` with `warp_r3_call_export`
-  - Set `k_stack_fence` per-process to ring-3 stack base
-  - Remove C++ exception checkpoint (ring-3 faults kill the process cleanly)
-- `src/kernel/warp/link.cpp`:
-  - Add `warp_wasmos_symbols_ring3()`
-
-### Phase 4 — Testing
-
-- Add `[warp-r3] start`, `[warp-r3] ready` logs analogous to the calculator
-- Existing halt test already checks `[calculator] ready` — this becomes the
-  ring-3 WARP regression gate
-- Add `run-qemu-warp-r3-test` target once initial ring-3 boot is stable
+Every integration battery boots WARP and so exercises this path; the halt test
+requires `[calculator] ready` (`scripts/qemu_halt_test.py`).
 
 ---
 
 ## 12  Key Invariants to Preserve
 
-1. **WARP source is never modified.** All bridging is in the kernel wrapper.
-2. **AOT modules use the same ring-3 path.** `initFromCompiledBinary` still
-   runs in ring 0; only execution moves to ring 3.
-3. **Hostcall C functions are unchanged.** The dispatch table calls them with
-   the same arguments; only the calling convention (syscall frame) differs.
-4. **`warp_ctx_for_pid` still works.** The hostcall context is retrieved
-   by PID from the same table; ring 3 execution does not change the PID.
-5. **No low-zone changes.** Buffer backing stays in [0,64 MB); the ring-3 isolation
-   makes the partition fix from the earlier session technically redundant but
-   harmless to keep.
-6. **`commitVirtualMemory` is a no-op or only touches truly new pages.**
-   With per-process address spaces, the memset only affects one process's
-   linear memory — but if JIT code is dual-mapped in the SAME process's
-   user space at a non-overlapping user VA, there is no conflict.
+1. **WARP source is never modified** beyond `libs/SANCTIONED_PATCHES.md`. All
+   other bridging is in the kernel wrapper.
+2. **AOT modules use the same ring-3 path.** `initFromCompiledBinary` runs in
+   ring 0; exports execute in ring 3.
+3. **Host-call C functions are independent of the entry path.** The dispatch
+   decodes the syscall frame and calls them with plain arguments.
+4. **The host-call context is per pid.** Ring-3 execution does not change the pid.
+5. **No low-zone changes.** Transfer-buffer backing stays in [0, 64 MiB), linear
+   memory above it, and JIT code above 256 MiB.
+6. **Linear memory never relocates once it is in its slot** (§15), and JIT code and
+   linear memory never share a user or kernel alias range.
+7. **Nothing blocks between arming `warp_r3_active` and entering ring 3.** The user
+   root is already loaded, and a context switch there would lose the root the call
+   must restore.
 
 ---
 
@@ -491,83 +460,69 @@ Alternatively, store in `wasm_driver_t` alongside `wasm_module`.
 
 ### 13.1  linMem base patching
 
-WARP's `syncBasedataStart` writes an updated `linMem` value after each
-`reallocAlignedMemory`. It writes the kernel alias. The ring-3 path requires it to instead
-write the ring-3 alias.  This requires intercepting `syncBasedataStart` or
-patching the basedata field after every reallocation.
-
-Approach: override `commitVirtualMemory` to also patch the basedata field:
-
-```cpp
-void commitVirtualMemory(void *ptr, size_t size) {
-    // existing canonical remap...
-    // then update ring-3 linMem base in basedata
-    uint64_t r3_base = kernel_to_ring3_linmem(ptr);
-    write_basedata_linmem_base(ctx->module, r3_base);
-}
-```
+WARP's `syncBasedataStart` writes kernel addresses. The ring-3 view does not read
+that field: `jobMemoryDataPtrPtr` leads to the proxy slot (§7), which only the
+kernel wrapper writes, so WARP's own update cannot break it.
 
 ### 13.2  Trampoline VA in DYNAMIC_LINK symbol table
 
-WARP's DYNAMIC_LINK symbol resolution (used by `initFromBytecode` for the
-ring-3 path) stores `NativeSymbol::ptr` in the link-data section.  The JIT
-code at function call time reads this pointer and does a CALL.  If the ptr is
-a ring-3 VA (trampoline), the CALL from ring-3 JIT code works.  If the ptr is
-a kernel VA (the current setup), the CALL from ring-3 faults immediately.
-
-This is why ring-3 execution **requires** `warp_wasmos_symbols_ring3()` with
-trampoline VAs as `ptr` values.
+WARP stores `NativeSymbol::ptr` in the link-data section, and JIT code reads it and
+calls it. A kernel address there would fault at the first host call from ring 3;
+this is why `warp_wasmos_symbols_ring3()` carries stub VAs (§8).
 
 ### 13.3  Stack fence
 
 `k_stack_fence = 0xFFFF800000000000` lies below every kernel stack under both
 backends' comparisons: x86_64 compares the stack pointer against it signed,
-aarch64 unsigned, so a fence must be below kernel stacks in both orders.
-For ring 3, the fence must be `ring3_stack_base` (below which RSP must not
-drop).  This requires passing the fence per-process:
-
-```cpp
-const uint8_t *fence = (const uint8_t *)proc->warp_r3_stack_base;
-mod->callExportedFunctionWithName<1>(fence, name, ...);
-```
+aarch64 unsigned, so a fence must be below kernel stacks in both orders. It
+disables the check for the ring-0 start function. Ring-3 code runs against the
+fence `warp_r3_patch_basedata` writes, inside the user stack.
 
 ### 13.4  `mm_copy_to_user` in hostcalls
 
-Some hostcalls copy data to/from the WASM process using kernel pointers.
-With ring 3, those accesses still work via the kHalfBase alias of the
-physical pages — no change needed as long as the dual-map is maintained.
-`mm_copy_to_user` is required only when the `kHalfBase` alias is removed.
+Host calls read and write guest memory through the kernel alias, resolved and
+bounds-checked by `warp_mem`. `mm_copy_to_user` is not involved while that alias
+exists.
+
+### 13.5  Open items
+
+- W^X: the kernel alias of JIT code stays writable and executable
+  (`mem_utils_kernel.cpp`).
+- The entry stub's stack-pointer capture is a bring-up aid with a
+  `TODO(smp-tlb)` for a cleaner path (`ring3_trampolines.c`).
+- The bare -1 answers of `syscall_dispatch_call`, a stray `WARP_RETURN` among them,
+  need packed codes (#727).
+- libs/warp has not been audited for mutable state shared between modules beyond
+  its file-scope statics (`FIXME(smp-warp)`, `src/kernel/warp/shim.cpp`).
 
 ---
 
 ## 14  Relation to Existing Ring-3 Infrastructure
 
-The existing ring-3 model (doc `11-ring3-isolation-and-separation.md`) already
-provides:
+The ring-3 model of `11-ring3-isolation-and-separation.md` provides:
 
-- `mm_context_create()` / `mm_context_destroy()` — per-process PML4
-- `paging_map_4k_in_root(root, va, pa, flags)` — mapping into a specific CR3
-- `process_set_user_entry(pid, rip, rsp)` — ring-3 entry
-- `x86_user_exception_handler` — ring-3 fault → terminate
-- `INT 0x80` syscall ABI — proven by ring-3 smoke tests
-- `MEM_REGION_FLAG_USER` flag checks — user-VA enforcement
+- `paging_create_address_space()` / `paging_destroy_address_space()`: a user root
+  that shares the kernel half
+- `paging_map_4k_in_root(root, va, pa, flags)`: mapping into a specific root
+- the user-exception handler: ring-3 fault, process ends
+- the syscall entry (`int 0x80` / `svc #0`)
+- `MEM_REGION_FLAG_USER` checks
 
-The WARP ring-3 work adds a new **execution model** (JIT code at user VA,
-hostcalls via INT 0x80) on top of this already-proven infrastructure.  The
-first milestone (per-process CR3 with dual-mapped JIT) can be tested using
-the existing halt test (`[calculator] ready` gate) without touching the
-syscall layer at all.
+WARP adds an execution model on top: JIT code at a user VA, host calls through
+numbered stubs, and a return through a syscall instead of a process exit. Native
+ring-3 processes enter through `process_set_user_entry` instead; WARP does not use
+it.
 
 ---
 
 ## 15  Linear Memory: Reserve-and-Commit (no relocation)
 
-**Status: implemented (both runtimes).** This reworks how WARP linear memory is
-backed. It landed via the Stage-3b user-VA switch: both runtimes execute from a
-per-app reserved-VA slot committed on demand (WARP arms/moves the slot as
-described below; wasm3 floors `InitMemory`'s `maxPages` to the slot). It is the
-prerequisite for the cross-process shared-memory ring transport (see
-[Networking → Socket Data Plane](22-networking-virtio-net-and-stack.md#socket-data-plane--shared-memory-ring-transport-planned-canonical)).
+**Status: implemented (both runtimes).** Both runtimes keep a module's linear
+memory in a per-app 2 GiB slot of kernel VA, reserved once and committed on demand
+(`src/kernel/linmem_slots.c`). WARP moves the block into the slot as described
+below; wasm3 floors `InitMemory`'s `maxPages` to the slot. Persistent shared
+mappings such as the network ring transport depend on it
+([Networking → Socket Data Plane](22-networking-virtio-net-and-stack.md#socket-data-plane--shared-memory-ring-transport-implemented-canonical)).
 
 **Implementation (WARP).** WARP backs a module's linear memory with a
 non-relocating, base-pinned per-app VA slot: `warp_linmem_move` /
@@ -589,8 +544,8 @@ of the block's kernel alias and its unmap clears them, so a later grow would cop
 the block through the hole. wasm3 reserves its slot at load and refuses the module
 the same way (`[wasm3] linear memory of context N has no slot ...`). The pool is
 shared by both runtimes (`src/kernel/linmem_slots.c`). Its slots are 2 GiB strides
-of a window spanning the kernel half's top-level entries below 511 (65280 of them,
-`vm_layout.h`); its state is made in chunks as slots are first held and never
+of a window spanning the kernel half's top-level entries 256 to 509, below the
+physmap's entry 510 (65024 slots, `WARP_LINMEM_*` in `vm_layout.h`); its state is made in chunks as slots are first held and never
 freed, and the lowest free slot is handed out first, so the VA and page tables in
 use follow the number of processes running at once. Allocation failure is the
 only refusal: memory to back the slots runs out long before the window. On
@@ -600,9 +555,7 @@ a page-table walk or a kernel page fault meets it missing
 (`paging_sync_linmem_window`). `sysinfo` prints the pool's use through the
 `linmem_slots` host call, and the boot option `linmem.slots=N` lowers its limit
 (how `tests/test_linmem_slots.py` runs it out). Driver-owned pinned DMA regions use `warp_region_alloc`
-(`src/kernel/warp/link.cpp`) — this is what virtio-net's virtqueues and RX/TX
-pools run on, and Phase-1b RX/TX is proven on the wire. The relocation bug class
-described below is therefore closed on WARP.
+(`src/kernel/warp/link.cpp`); virtio-net's virtqueues and RX/TX pools run on it.
 
 **The ring-3 view follows every grow.** A ring-3 guest reaches linear memory
 through its own user mapping at `WARP_R3_LINMEM_BASE`, which covers the pages
@@ -634,24 +587,21 @@ either a full republish, one cross-CPU TLB shootdown per committed page.
 
 ### 15.1  The problem it removes
 
-Today WARP grows linear memory by **reallocating and copying** the backing
-block (`reallocAlignedMemory` beyond its usable slack), after which the ring-3
-mapper remaps the user window to the new physical pages. That relocation is the
-root of an entire bug class: any party holding a physical address (or a mapping)
+WARP on its own grows linear memory by **reallocating and copying** the backing
+block. That relocation is the root of an entire bug class: any party holding a physical address (or a mapping)
 into linear memory — a peer that shares a region, the JIT code dual-mapped in
 the same higher-half window (§1 aliasing class 3) — is silently left pointing at
 the *old* pages after a grow. Memory barriers do not help; it is a
 wrong-physical-page problem, not a stale-cache problem.
 
 Relocation is a property of the backing allocator, not a hardware requirement.
-The fix — now implemented on WARP (see the status note above) — is to make the
-backing **non-relocating**.
+The slot makes the backing **non-relocating**.
 
 ### 15.2  The model
 
-Reserve the **full WASM32 4 GiB** linear-memory VA window per module up front
-(VA only — no physical pages committed until touched), then **demand-commit**
-pages as the module grows, exactly like the generic `mm_context` demand-mapping
+Reserve a **2 GiB** VA slot per module (`WARP_LINMEM_VA_STRIDE`; VA only — no
+physical pages committed until needed), then **commit on demand**
+as the module grows, like the generic `mm_context` demand-mapping
 model ([Memory Management → Demand Mapping](06-memory-management.md#demand-mapping-and-page-fault-handling)).
 `memory.grow` becomes "commit N more pages at the current tail" — it allocates
 physical frames and maps them at the already-reserved higher offsets. The
@@ -666,37 +616,41 @@ module's lifetime**:
 
 ### 15.3  Pinned-VA arena sub-range
 
-The **top** of the 4 GiB window is reserved as a general **pinned-VA arena**.
-Every mapping that must hold a stable VA for its lifetime lands here: all buffer
-objects (framebuffer, compositor backbuffer, font data, GFX surfaces), the
-per-socket network rings, and any future pinned mapping. Its
-PTEs are established once (at map time) and owned solely by the transfer-buffer
-mapper; the linear-memory grow path is not permitted to touch them, and the app
-heap only ever commits from the **bottom** of the window upward. This is what
-makes any persistent shared mapping safe: the overlay never moves and has a
-single PTE owner, so the app and its native peer always reference the same
-physical pages. In a dylink.0 link set the library instances' windows alias the
-main slot's frames; placing or detaching an arena mapping re-points them too
-([Dynamic Libraries → WARP: One Instance per Module](41-dynamic-libraries.md#warp-one-instance-per-module)). The one real constraint driving this design is that a WASM app
-can only dereference addresses inside its own linear memory, so the arena must
-live *within* the 4 GiB offset space (native peers have a normal address space
+Mappings that must hold a stable VA for their lifetime (transfer-buffer overlays,
+block-buffer windows, DMA regions, network rings) are placed **above the module's
+formal memory size**, which the mapper then raises over them, or in a free part of
+the process's **window arena**, the ranges earlier placements raised the size over
+(`linmem_window_arena.h`). There is no fixed arena range at the top of the slot.
+`memory.grow` returns only pages above the formal size, so the guest's allocator is
+never handed a window. A window's PTEs are established at map time and owned solely
+by the mapper, `warp_linmem_place_phys` on WARP and `wasm_linmem_place_overlay` on
+wasm3; the grow path does not touch them.
+
+This is what makes a persistent shared mapping safe: the overlay never moves and
+has a single PTE owner, so the app and its peer reference the same physical pages.
+In a dylink.0 link set the library instances' windows alias the
+main slot's frames; placing or detaching a window re-points them too
+([Dynamic Libraries → WARP: One Instance per Module](41-dynamic-libraries.md#warp-one-instance-per-module)).
+The constraint behind the design is that a WASM app
+can only dereference addresses inside its own linear memory, so windows must
+live inside it (native peers have a normal address space
 and are unconstrained). See
 [Memory Management → Pinned VA Arena](06-memory-management.md#pinned-va-arena-buffer-overlays-rings-and-any-stable-mapping).
 
 ### 15.4  Accounting impact (ps)
 
-Reserving 4 GiB of VA decouples **reserved** from **resident**: `process_stats_t`
-must report *committed* pages, not the reserved window size, or `ps` shows 4 GiB
-per WARP process. See
+Reserved VA is not resident memory: `process_stats_t.linmem_bytes` reports the
+linear memory the runtime has *committed* for the process
+(`wasm_runtime_mem_usage`), not the slot size, and `mem_total_bytes` adds kernel
+stacks and the runtime's other allocations. See
 [Memory Management → Open Design Decisions (RSS)](06-memory-management.md#open-design-decisions).
 
 ### 15.5  wasm3 parity
 
 The same invariant holds on wasm3, whose linear-memory ownership was unified in
-the same Stage-3b pass — the dual host/user views collapsed and the
-`wasm_copy_*_sync_views` helpers were removed (both views now resolve to the
-same physical backing); see
-[Memory Management → WASM Linear Memory: Unified Ownership](06-memory-management.md#wasm-linear-memory-unified-ownership-planned).
+the same slots: the host and user views resolve to the
+same physical backing. See
+[Memory Management → WASM Linear Memory: Unified Ownership](06-memory-management.md#wasm-linear-memory-unified-ownership-implemented).
 The pinned-VA arena contract is runtime-neutral even though the backing mechanics
 differ, and the mapping path is exercised on **both** backends (the `fs_open` /
 `fs_write` smokes map the block-buffer overlay zero-copy on wasm3 and WARP).

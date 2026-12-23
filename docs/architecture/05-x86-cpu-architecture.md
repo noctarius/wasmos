@@ -1,12 +1,16 @@
 ## x86_64 CPU Architecture
 
-> **Documentation status: Implemented reference with deferred hardware work.**
+> **Documentation status: Implemented reference.** The CPU setup, the three
+> interrupt-controller modes, MSI delivery, and exception handling described here
+> ship.
 
 This document describes the low-level x86_64 CPU setup: the GDT, IDT, and TSS
 structures; the interrupt controller and IRQ routing model; exception handling
 and page fault classification; and the syscall gate.
 
-All code lives in `src/kernel/arch/x86_64/`.
+The code lives in `src/kernel/arch/x86_64/`. IRQ line sharing
+(`src/kernel/irq_sharing.c`), the MSI vector table (`src/kernel/msi_vectors.c`),
+and the MMIO write helper (`src/kernel/mmio.c`) are architecture-neutral.
 
 ---
 
@@ -26,7 +30,8 @@ All code lives in `src/kernel/arch/x86_64/`.
 #define KERNEL_TSS_SELECTOR 0x28  /* two slots: TSS low + TSS high */
 ```
 
-The static GDT has 7 entries (indices 0–6):
+The GDT has 7 entries (indices 0–6). Each CPU owns a copy (`cpu->arch.gdt`) made
+from `k_gdt_template`, with its own TSS descriptor:
 
 | Index | Selector | Value                | Meaning                                       |
 |-------|----------|----------------------|-----------------------------------------------|
@@ -36,10 +41,11 @@ The static GDT has 7 entries (indices 0–6):
 | 3     | `0x18`   | `0x00AFFA000000FFFF` | User CS — long mode, DPL 3                    |
 | 4     | `0x20`   | `0x00AFF2000000FFFF` | User DS — writable data, DPL 3                |
 | 5     | `0x28`   | Computed             | TSS low (64-bit system descriptor, type 0x89) |
-| 6     | `0x2C`   | Computed             | TSS high (upper 32 bits of TSS base)          |
+| 6     | —        | Computed             | TSS high (upper 32 bits of TSS base); second half of the `0x28` descriptor, never a selector |
 
 `gdt_install()` loads GDTR, performs a far-return (`lretq`) to reload CS to
 `0x08`, reloads DS/ES/SS to `0x10`, then loads the TSS selector via `ltr`.
+FS and GS are not reloaded, because GS base holds the per-CPU pointer.
 
 #### TSS
 
@@ -61,15 +67,17 @@ typedef struct __attribute__((packed)) {
 Constants:
 - `IRQ0_IST_INDEX = 1` — timer uses IST slot 1
 - `CPU_IST_STACK_SIZE = 16384` — 16 KiB for IST1 and rsp0 stacks
-- `g_irq0_ist_canary = 0xCAFEBABEDEADC0DE` — stack underflow sentinel written to IST1 base
+- `g_irq0_ist_canary = 0xCAFEBABEDEADC0DE` — stack overflow sentinel written to the base of the BSP's IST1 stack
 
 `tss_init()` fills `g_irq0_ist_stack` with `0xCC` bytes, writes the canary at
-the base, then sets `g_tss.rsp0` and `g_tss.ist1` to the top of their
-respective stacks. `iopb` is set to `sizeof(g_tss)` to deny I/O permission
+the base, then sets `rsp0` and `ist1` of the BSP's TSS (`cpu->arch.tss`) to the
+top of their respective stacks. An AP's TSS is filled by `x86_cpu_prepare_ap()`;
+AP stacks carry no canary. `iopb` is set to `sizeof(tss_t)` to deny I/O permission
 bitmap access to user mode.
 
-`cpu_set_kernel_stack(rsp0)` updates `g_tss.rsp0` at context-switch time
-to point to the per-process kernel stack.
+`cpu_set_kernel_stack(rsp0)` updates the calling CPU's `arch.tss.rsp0` at
+context-switch time to point to the thread's kernel stack. A zero argument is
+ignored.
 
 #### IDT
 
@@ -83,11 +91,13 @@ to point to the per-process kernel stack.
 
 `idt_install()` zeros all 256 entries, then installs:
 - Vectors 0–31: exception stubs from `x86_exception_stub_table[]` using
-  `IDT_TYPE_INTERRUPT_GATE` (DPL 0, kernel-only).
+  `IDT_TYPE_INTERRUPT_GATE` (DPL 0, kernel-only). Vector 2 uses `isr_nmi`
+  (*NMI*, below).
 - Vectors 32–47 (`IRQ_VECTOR_BASE` to `IRQ_VECTOR_BASE + IRQ_COUNT - 1`):
   IRQ stubs from `x86_irq_stub_table[]` using `IDT_TYPE_INTERRUPT_GATE`.
   Vector 32 (IRQ0, timer) uses `idt_set_gate_ist(..., IRQ0_IST_INDEX)` to
   run on the dedicated IST1 stack.
+- Vectors 48–63 (MSI) and 255 (LAPIC spurious), in the two LAPIC modes only.
 - Vector `0x80` (128): `isr_syscall_128` with `IDT_TYPE_INTERRUPT_GATE_USER`
   (DPL 3, callable from ring 3 via `int 0x80`).
 
@@ -95,7 +105,8 @@ to point to the per-process kernel stack.
 
 `cpu_relocate_tables_high()` is called after the kernel remaps to the
 higher-half window. It adjusts all physical pointers in the GDT (TSS base),
-TSS (rsp0, ist1), and reloads GDTR/IDTR/TR with the high-alias addresses.
+TSS (rsp0, ist1), the per-CPU self pointer, and `IA32_GS_BASE`, and reloads
+GDTR/IDTR/TR with the high-alias addresses.
 
 ---
 
@@ -111,17 +122,16 @@ compile-time define, configured through the Kconfig `choice`
 | Mode                | `WASMOS_IRQ_MODE` | Controller                 | Timer source         | Ext. device IRQs |
 |---------------------|-------------------|----------------------------|----------------------|------------------|
 | `WASMOS_IRQ_PIC`    | 0                 | Legacy 8259 PIC + PIT ch.0 | PIT channel 0        | via 8259         |
-| `WASMOS_IRQ_LAPIC`  | 1                 | LAPIC (no ext. IRQs)       | LAPIC periodic timer | **none**         |
+| `WASMOS_IRQ_LAPIC`  | 1                 | LAPIC + 8259 virtual wire  | LAPIC periodic timer | via 8259 (LINT0) |
 | `WASMOS_IRQ_IOAPIC` | 2                 | LAPIC + I/O APIC           | LAPIC periodic timer | via IOAPIC       |
 
 All three modes share the same IDT vectors (32–47 for IRQs, 0x80 for syscall)
 and the same IPC-based IRQ routing table. The default is `WASMOS_IRQ_IOAPIC`.
 
-**LAPIC-only mode limitation**: the 8259 PIC is fully masked and there is no
-I/O APIC, so external device IRQs (keyboard IRQ 1, mouse IRQ 12, etc.) have
-no delivery path to the CPU. `irq_register` returns `-1` for any
-`irq_line != 0` in this mode so that drivers fall back to polling rather than
-blocking forever on `ipc_recv`.
+In LAPIC mode the 8259 stays active and delivers device IRQs 1–15 to the CPU
+through the LAPIC's LINT0 pin, configured as ExtINT; only IRQ 0 moves to the
+LAPIC timer. Both modes that use the 8259 keep its mask bytes unlocked, so SMP
+requires IOAPIC mode.
 
 ```c
 #define IRQ_VECTOR_BASE 32
@@ -134,29 +144,30 @@ An interrupt reaches its driver as `WASMOS_IPC_IRQ_EVENT_TYPE` (0xFF00,
 #### Two-Phase Interrupt Init
 
 - **Phase 1** — `irq_init()` (called from `cpu_init` inside `kmain`):
-  clears the IRQ route table. In PIC mode, also remaps PIC1 to base vector 32,
-  PIC2 to base 40, and masks all IRQs.
+  clears the IRQ line table and the MSI vector table. In PIC and LAPIC modes it
+  also remaps PIC1 to base vector 32 and PIC2 to base 40, keeping the line masks
+  the firmware left.
 
 - **Phase 2** — `irq_late_init(boot_info)` (called from `kmain` after
-  `timer_init()`, which runs after `mm_init()`): dispatches to
-  `irq_late_init(boot_info)`. In IOAPIC mode, this calls `ioapic_init()`,
-  which needs both `paging_map_4k()` (requires mm/paging up) and
+  `timer_init()`, which runs after `mm_init()`): in IOAPIC mode, calls
+  `ioapic_init()`, which needs both `paging_map_4k()` (requires mm/paging up) and
   `boot_info->rsdp` for MADT discovery. In PIC and LAPIC modes this is a no-op.
 
 The LAPIC timer is initialized inside `timer_init()` (phase 1.5) rather than in
 either init phase: it calls `lapic_init(hz)`, which maps the LAPIC MMIO page,
-enables the LAPIC, disables the 8259, and starts the periodic timer.
+enables the LAPIC, sets up LINT0 (LAPIC mode) or masks the 8259 (IOAPIC mode),
+and starts the periodic timer.
 
 #### PIC Mode (WASMOS_IRQ_MODE == 0)
 
 `irq_init()` remaps the 8259:
 1. PIC1 to base vector 32, PIC2 to base 40.
 2. Sets cascade (0x04/0x02) and 8086 mode.
-3. Restores saved IMR masks — all lines masked until `irq_unmask()` is called.
+3. Restores the IMR masks read before the remap; `irq_unmask()` opens a line.
 
 PIC EOI: `irq_send_eoi()` sends `PIC_EOI (0x20)` to `PIC1_CMD`, and also to
 `PIC2_CMD` for IRQs ≥ 8. EOI is sent by the kernel after dispatching the IRQ
-message to the owning endpoint, but **only after masking the line** to prevent
+message to the sharers' endpoints, but **only after masking the line** to prevent
 level-triggered re-fire before the driver reads the device register.
 
 #### LAPIC Mode (WASMOS_IRQ_MODE == 1)
@@ -168,7 +179,9 @@ level-triggered re-fire before the driver reads the device register.
    PFA-unreachable) with cache-disable flags (`PT_FLAG_PCD`).
 3. Enables the LAPIC via the SVR register (bit 8) and sets the spurious vector
    to `0xFF` (255).
-4. Masks all 8259 PIC lines (`outb(0x21, 0xFF); outb(0xA1, 0xFF)`).
+4. Programs LVT_LINT0 as ExtINT, unmasked (`0x700`), so the 8259's vectors reach
+   the CPU. In IOAPIC mode this step masks all 8259 lines instead
+   (`pic_disable()`).
 5. Calibrates LAPIC ticks-per-ms using PIT channel 2 in one-shot mode (10 ms
    reference window), then programs the LVT_TIMER in periodic mode at the
    requested `hz`, targeting vector 32 (IRQ_VECTOR_BASE).
@@ -177,18 +190,21 @@ The spurious vector 0xFF is installed in the IDT as `isr_lapic_spurious`, which
 performs only `iretq` (per Intel SDM Vol 3A §10.9 — no EOI for spurious vectors).
 
 LAPIC EOI: `irq_send_eoi()` calls `lapic_eoi()` (writes 0 to LAPIC EOI register
-at offset `0x0B0`). This is issued from the kernel, not deferred to the driver.
-External device IRQs are not routed in LAPIC-only mode (no I/O APIC).
+at offset `0x0B0`) for the timer. A device IRQ of LAPIC mode sets no LAPIC
+in-service bit, because it arrives as ExtINT, and is ended with the PIC EOI. Both
+are issued from the kernel, not deferred to the driver.
 
 #### IOAPIC Mode (WASMOS_IRQ_MODE == 2)
 
-Builds on LAPIC mode (LAPIC timer and EOI are identical). `ioapic_init(boot_info)`
+Builds on LAPIC mode (the timer is identical); every interrupt is ended with
+`lapic_eoi()`. `ioapic_init(boot_info)`
 (called from `irq_late_init`):
 
 1. **MADT discovery**: reads `boot_info->rsdp + 24` for the XSDT physical
    address; walks XSDT entries looking for the `"APIC"` signature; extracts:
    - type-1 entry: I/O APIC physical base (default `0xFEC00000`)
    - type-2 entries: ISA IRQ source overrides → GSI map (`g_gsi_map[isa_irq] = gsi`)
+   - under `WASMOS_SMP`, type-0 entries: the CPUs ([28-smp.md](28-smp.md))
 
 2. **MMIO mapping**: maps the I/O APIC MMIO page at kernel VA `0xFFFFFFFF800FF000`
    (one page above the LAPIC) using `paging_map_4k()` with cache-disable flags.
@@ -210,8 +226,12 @@ Builds on LAPIC mode (LAPIC timer and EOI are identical). `ioapic_init(boot_info
    the RTE re-delivers immediately if the line is still HIGH, correctly draining
    queued bytes.
 
-Drivers unmask their IRQ line via the existing `irq_register()` → `irq_unmask()`
-→ `irq_unmask()` → `ioapic_unmask_irq()` path, which clears bit 16 of the
+`irq_configure()` changes one line's trigger and polarity through
+`ioapic_configure_irq()`; `pci-bus` uses it to set PCI INTx lines to
+level-triggered, active-low. `g_ioapic_lock` serializes the IOREGSEL/IOWIN pair.
+
+Drivers unmask their IRQ line via the `irq_register()` → `irq_unmask()` →
+`ioapic_unmask_irq()` path, which clears bit 16 of the
 RTE's low word. Re-masking after dispatch (`irq_mask()` → `ioapic_mask_irq()`)
 prevents re-fire before the driver reads the device register; the driver
 re-enables via `irq_ack()`.
@@ -237,18 +257,25 @@ typedef struct {
 } irq_sharer_t;
 
 typedef struct {
+    uint64_t ack_deadline;   /* tick by which acks must land; 0 = none */
+    uint64_t budget_tick;
+    uint32_t budget_used;
     irq_sharer_t sharers[IRQ_SHARERS_MAX];
     uint8_t  sharer_count;
     uint8_t  pending_acks;   /* unmask when this reaches 0 */
     uint8_t  throttled;      /* dispatch budget for this tick is spent */
     uint8_t  throttle_logged;
-    uint64_t ack_deadline;   /* tick by which acks must land */
-    uint64_t budget_tick;
-    uint32_t budget_used;
 } irq_line_t;
+
+#define IRQ_SHARERS_MAX              4
+#define IRQ_ACK_DEADLINE_TICKS       50
+#define IRQ_DISPATCH_BUDGET_PER_TICK 64
 
 static irq_line_t g_irq_lines[IRQ_COUNT];
 ```
+
+The types and constants are in `src/kernel/include/irq_sharing.h`.
+`g_irq_lines_lock` guards the table.
 
 `irq_register(context_id, irq_line, endpoint)`:
 - Validates policy via `policy_authorize(POLICY_ACTION_IRQ_ROUTE, irq_line)`.
@@ -256,8 +283,10 @@ static irq_line_t g_irq_lines[IRQ_COUNT];
 - Re-registration by the same context updates its endpoint in place; a different
   context is **added** as a sharer. It never replaces an existing sharer —
   replacing silently stole the line and stopped the first driver's interrupts.
-- Returns `-1` when the line already holds `IRQ_SHARERS_MAX` handlers.
-- Unmasks only when no ack is outstanding, so a late registration cannot reopen a
+- Returns `WASMOS_ERR_IRQ_BAD_LINE`, `WASMOS_ERR_IRQ_BAD_ENDPOINT`,
+  `WASMOS_ERR_IRQ_NOT_AUTHORIZED`, or, when the line already holds
+  `IRQ_SHARERS_MAX` handlers, `WASMOS_ERR_IRQ_LINE_FULL`.
+- Unmasks only when no ack is outstanding and the line is not throttled, so a late registration cannot reopen a
   line an earlier sharer has not finished with.
 
 `irq_ack(context_id, irq_line)`:
@@ -267,6 +296,8 @@ static irq_line_t g_irq_lines[IRQ_COUNT];
   sharers that have not looked yet.
 - Acking with nothing outstanding is a successful no-op: drivers may ack
   defensively, and a deadline expiry may already have cleared it.
+- Returns `WASMOS_ERR_IRQ_BAD_LINE` or `WASMOS_ERR_IRQ_NOT_A_SHARER` on failure;
+  `irq_unregister` returns the same two.
 
 `irq_unregister(context_id, irq_line)`:
 - Drops that sharer and forgives any ack it owed, so a departing driver cannot
@@ -282,8 +313,8 @@ the line masked permanently.
 
 `x86_irq_handler(vector)` runs in interrupt context from the ISR stub:
 1. Computes `irq_line = vector - IRQ_VECTOR_BASE`.
-2. In PIC mode: checks for spurious IRQ (reads ISR from PIC1/PIC2; discards if
-   the corresponding ISR bit is clear).
+2. In PIC and LAPIC modes: checks lines 7 and 15 for a spurious IRQ (reads ISR
+   from PIC1/PIC2; discards if the corresponding ISR bit is clear).
 3. For IRQ0 (timer), calls `timer_handle_irq()`.
 4. If the line has sharers and `irq_line != 0`, masks it. The line stays masked
    until every sharer has acked.
@@ -297,11 +328,15 @@ the line masked permanently.
    ack per successful send. A send that fails (full endpoint queue) is not
    counted, so an unreachable sharer cannot strand the line; if no send
    succeeded the line is reopened immediately.
-7. Stamps `ack_deadline`. The IRQ0 path runs `irq_tick_scan()`, which
-   force-completes acks past their deadline and releases throttled lines, so one
+7. Stamps `ack_deadline`. The IRQ0 path runs `irq_sharing_tick()` once per
+   global tick, which force-completes acks past their deadline and releases throttled lines, so one
    wedged driver cannot disable a shared device for its co-sharers.
-8. Calls `irq_send_eoi(irq_line)`: PIC EOI in mode 0, `lapic_eoi()` in modes 1
-   and 2.
+8. Calls `irq_send_eoi(irq_line)`: PIC EOI in mode 0 and for device lines in
+   mode 1, `lapic_eoi()` in mode 2 and for IRQ0 in mode 1.
+
+The event carries the line in `request_id` and `arg0`, and its source is
+`IPC_ENDPOINT_NONE`. After the EOI, `x86_timer_irq_handler` calls
+`process_preempt_from_irq()`, which may rewrite the interrupted frame.
 
 ---
 
@@ -332,7 +367,10 @@ An MSI reaches its driver as `WASMOS_IPC_MSI_EVENT_TYPE` (0xFF01,
 Vectors 48–63 have ISR stubs (`x86_msi_stub_table`, `DECL_MSI` in `cpu_isr.S`)
 and IDT gates installed alongside the IRQ ones, but only when a LAPIC exists to
 receive the message write. In `WASMOS_IRQ_PIC` mode `msi_alloc` returns
-`WASMOS_ERR_MSI_UNSUPPORTED` rather than handing out an undeliverable vector.
+`WASMOS_ERR_MSI_UNSUPPORTED` rather than handing out an undeliverable vector. Its
+other failures are `WASMOS_ERR_MSI_BAD_ENDPOINT` and
+`WASMOS_ERR_MSI_NO_VECTORS`; `msi_free` returns `WASMOS_ERR_MSI_BAD_VECTOR` or
+`WASMOS_ERR_MSI_NOT_OWNER`.
 
 #### Ownership Split
 
@@ -373,7 +411,7 @@ is a scheduling decision the system does not make yet.
 #### Dispatch
 
 `x86_msi_handler(vector)` looks the vector up, sends `WASMOS_IPC_MSI_EVENT_TYPE` with
-`arg0` = the table entry index, and calls `lapic_eoi()`. That is the whole
+`arg0` = the table entry index (`vector - MSI_VECTOR_BASE`), and calls `lapic_eoi()`. That is the whole
 handler: no mask, no ack, no deadline, no dispatch budget. A vector that fires
 while unallocated is dropped rather than delivered to a recycled endpoint id;
 `msi_release_context()` runs at process teardown next to `irq_release_context()`.
@@ -382,11 +420,12 @@ while unallocated is dropped rather than delivered to a recycled endpoint id;
 
 An MSI-X table lives in a device BAR, so binding an entry is a memory write.
 `wasmos_phys_map` maps only firmware ACPI table memory, never a device
-register, so `mmio_write32` (`mmio.c`) exists for that one job. It is gated by the `mmio.map` capability
-**and** refuses any address overlapping usable RAM
+register, so the `mmio_write32` host call (`mmio_write32_phys` in `mmio.c`)
+exists for that one job. It is gated by the `mmio.map` capability **and** refuses
+a zero or misaligned address and any address overlapping usable RAM
 (`pfa_range_overlaps_ram()`, backed by a copy of the firmware memory map kept
 separately from the allocator's free list). The page is mapped uncached at a
-reserved scratch VA for the duration of the write. The result is an MMIO poke,
+reserved scratch VA (`0xFFFFFFFF800FD000`) for the duration of the write. The result is an MMIO poke,
 not an arbitrary physical-memory write.
 
 ---
@@ -399,14 +438,21 @@ not an arbitrary physical-memory write.
 
 `x86_page_fault_handler(error_code, frame)`:
 1. Reads CR2 (faulting address).
-2. Calls `memory_service_handle_fault_ipc(context_id, cr2, error_code)` to
-   attempt demand-paging resolution.
-3. If unhandled and the fault came from user mode (CS bits [1:0] == 3),
+2. For a not-present supervisor fault in the linear-memory window, copies the
+   missing kernel-root entry into the current root
+   (`paging_sync_linmem_window`) and retries.
+3. Retries a fault on a stale linear-memory slot page, and lets the wasm3 runtime
+   turn a kernel write into its read-only window into a trap
+   (`wasm3_trap_fault`).
+4. Calls `memory_service_handle_fault_ipc(context_id, cr2, access)`, with the
+   error code translated to `MM_FAULT_*` bits, to attempt demand-paging
+   resolution.
+5. If unhandled and the fault came from user mode (CS bits [1:0] == 3),
    classifies the reason:
 
 ```c
 typedef enum {
-    PF_REASON_UNMAPPED,        // page not present
+    PF_REASON_UNMAPPED = 0,    // page not present
     PF_REASON_WRITE_VIOLATION, // present but write on read-only
     PF_REASON_EXEC_VIOLATION,  // present but NX violation
     PF_REASON_USER_TO_KERNEL,  // user CR2 address outside [USER_VA_MIN, USER_VA_MAX)
@@ -419,8 +465,11 @@ typedef enum {
 #define USER_VA_MAX 0x0000010000000000ULL
 ```
 
-On unhandled user fault: logs `[fault] user-pf pid=N reason=X err=... cr2=...`,
-emits any ring3 test markers, calls `process_set_exit_status(proc, -11)`, then
+The tests run in the order user-to-kernel, unmapped, exec, write, protection.
+
+On unhandled user fault: logs `[fault] user-pf pid=N reason=X err=... cr2=... rip=...`,
+emits any ring3 test markers, calls
+`process_set_exit(proc, -11, PROC_EXIT_REASON_FAULTED)`, then
 `process_yield(PROCESS_RUN_EXITED)`.
 
 #### User Exception Handler
@@ -453,7 +502,15 @@ ring3 test markers, sets exit status -11, and yields.
 5. Calls `panic_render_screen()` which writes a structured panic screen to the
    framebuffer (vector, registers, CR2/CR3, pid, process name, stack range,
    kernel text range, framebuffer info if available).
-6. `cli` + `hlt` loop — system halted.
+6. Calls `kpanic("cpu_exception", ...)`, which stops the other CPUs with an NMI
+   and halts.
+
+#### NMI
+
+`isr_nmi` calls `x86_nmi_handler`. It first services a pending TLB shootdown
+request for this CPU ([28-smp.md](28-smp.md), *MM/TLB Safety Contract*); any other
+NMI is the panic stop request and goes to `kpanic_nmi`, which captures the
+interrupted state and halts the CPU.
 
 ---
 
@@ -464,8 +521,10 @@ making it callable from ring-3 userspace via `int 0x80`. The handler
 `isr_syscall_128` in `cpu_isr.S` saves the register frame and calls the
 kernel syscall dispatcher in `syscall.c`.
 
-WASM processes do not use the syscall gate directly. The gate is used by
-native ring-3 ELF processes (see `ring3_native.ld`).
+The gate serves the native ring-3 ELF probes (see `ring3_native.ld`) and, on WARP,
+WASM guests: compiled guest code runs in ring 3 and each host-call stub is
+`mov eax, nr; int 0x80; ret` (`arch/x86_64/warp_ring3_arch.h`). wasm3 guests are
+interpreted in ring 0 and do not use the gate.
 
 ---
 
@@ -479,29 +538,33 @@ which is used by the paging layer to mark non-executable regions.
 
 ### Initialization Sequence
 
-Called from `kmain()` after early serial and memory setup:
+`cpu_init()` is called from `kmain()` after early serial and framebuffer setup and
+before `mm_init()`:
 
 ```
 cpu_init()                              ← phase 1
   ├─ x86_write_msr(IA32_EFER, NXE enabled)
+  ├─ x86_cpu_enable_kernel_simd() ← CR0/CR4/MXCSR
   ├─ tss_init()    ← fill IST stacks, write canary, install TSS in GDT
   ├─ gdt_install() ← lgdt, far-lretq to reload CS, ltr TSS
   ├─ idt_install() ← install exception stubs 0–31, lidt
   ├─ install IRQ stubs 32–47 (IRQ0 on IST1)
   ├─ install syscall gate at vector 0x80 (DPL 3)
-  ├─ [WASMOS_IRQ_MODE >= 1] install isr_lapic_spurious at vector 255
-  └─ irq_init() → irq_init()
-       ├─ clear g_irq_routes[]
-       └─ [mode 0] PIC remap + mask all lines
+  ├─ [WASMOS_IRQ_MODE >= 1] install MSI stubs 48–63 and isr_lapic_spurious at 255
+  ├─ IA32_GS_BASE ← &g_cpus[0]
+  └─ irq_init()
+       ├─ clear g_irq_lines[]
+       ├─ [mode 0/1] PIC remap, firmware masks kept
+       └─ msi_init()
 
 mm_init() + further kernel init ...         ← paging/physmem ready
 
-timer_init(250)                             ← phase 1.5
+timer_init(WASMOS_SCHED_TICK_HZ = 250)      ← phase 1.5
   ├─ [mode 0] PIT channel 0 → sq-wave 250 Hz, irq_unmask(0)
   └─ [mode >= 1] lapic_init(250)
        ├─ lapic_map()       ← paging_map_4k at 0xFFFFFFFF800FE000
        ├─ lapic_enable()    ← SVR write, MSR global enable
-       ├─ pic_disable()     ← outb(0x21/0xA1, 0xFF)
+       ├─ [mode 1] LVT_LINT0 = ExtINT; [mode 2] pic_disable()
        └─ lapic_timer_set_hz(250) ← calibrate via PIT ch.2, program LVT_TIMER
 
 irq_late_init(boot_info)                    ← phase 2
@@ -537,13 +600,14 @@ shadow), `arch_halt_forever()` (`cli; hlt` loop) and `arch_cpu_relax()`
 
 3. **EOI semantics depend on mode.** In PIC mode (`WASMOS_IRQ_MODE == 0`), EOI
    is sent by the kernel from the interrupt handler (after masking the line and
-   dispatching the IPC message). In LAPIC and IOAPIC modes, `lapic_eoi()` is
-   sent by the kernel at the end of `x86_irq_handler`; no separate driver EOI
-   is required. Non-timer IRQ lines are masked at dispatch time to prevent
+   dispatching the IPC message). In IOAPIC mode, `lapic_eoi()` is sent by the
+   kernel at the end of `x86_irq_handler`. LAPIC mode uses `lapic_eoi()` for the
+   timer and the PIC EOI for device lines. No separate driver EOI is required. Non-timer IRQ lines are masked at dispatch time to prevent
    re-fire; the driver re-enables via `irq_ack()` → `irq_unmask()`.
 
 4. **IST1 canary.** `g_irq0_ist_canary` is written at the bottom of the IST1
-   stack. Overflow is detected in `x86_irq_handler` before dispatching.
+   stack. The `isr_irq_0` stub (`cpu_isr.S`) checks it and panics through
+   `x86_irq_ist_corrupt` on an overflow. It covers the BSP's stack only.
 
 5. **GDT TSS entry is a 16-byte system descriptor.** Entries 5 and 6 together
    form one TSS descriptor (the 64-bit system descriptor format). `ltr 0x28`

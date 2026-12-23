@@ -1,6 +1,7 @@
 ## Environment Scopes and Inheritance
 
-> **Documentation status: Implemented reference with one deferred diagnostic.**
+> **Documentation status: Implemented reference.** One diagnostic is deferred:
+> an `if` left open at end of file is not reported (Structural Invariants, 6).
 
 This document describes the implemented environment model: the CLI variable
 store, the script engine state object, scope creation and propagation rules,
@@ -17,7 +18,7 @@ The system has three separate, loosely coupled env layers:
 |------------------------------|---------------------|-----------------------------------|----------------------------|
 | CLI variable list (`g_env`)  | `cli.c`             | heap-allocated singly-linked list | CLI session only           |
 | Script state tables          | `libc/src/script.c` | `wasmos_script_state_t`           | per script run             |
-| Kernel kenv store (`g_kenv`) | `wasm3/link.c`      | flat static array                 | global, all WASM processes |
+| Kernel kenv store (`g_kenv`) | `src/kernel/kenv.c` | flat static array                 | global: kernel and guests  |
 
 These layers are bridged explicitly at CLI–script transitions and when
 sysinit runs `export` commands. They are not automatically synchronized.
@@ -84,17 +85,22 @@ cli_env_set("PATH", "/boot/apps:/boot/examples:/boot/system/services:"
 cli_env_set("?", "0", 0);
 ```
 
-`PATH` is exported; `?` (last exit code) is local.
+`PATH` is exported; `?` (last exit code) is local. The CLI also exports `PWD`
+whenever the working directory changes, and removes it when the path does not fit
+a value.
 
 #### PATH Resolution
 
-`cli_resolve_path_from_pathvar(prog, resolved, resolved_len)`:
+`cli_resolve_path_from_pathvar(prog, resolved, resolved_len, out_reason)`:
 - Reads `PATH` via `cli_env_get("PATH")`.
 - Iterates colon-separated segments, builds `<segment>/<prog>` (max 96-char candidate).
-- Tests existence with `fopen(candidate, "r")`.
-- Returns the first matching path or -1 if not found.
+- Probes each with `open(candidate, O_RDONLY)`.
+- Returns 0 with the first match in `resolved`, or -1 with `*out_reason` set: 0
+  when every candidate is absent, else the first packed error that was not
+  `WASMOS_ERR_FS_NOT_FOUND`.
 
-Used when a command name contains no `/`.
+Used when a command name contains no `/`. When `PATH` has no match,
+`cli_resolve_exec_path` tries the working directory.
 
 ---
 
@@ -109,8 +115,8 @@ typedef struct {
     wasmos_script_env_node_t *locals;          // local variable table
     wasmos_script_env_node_t *exports;         // exported variable table
     int32_t                   last_exit_code;  // set by exec; read as ${?}
-    int32_t                   exec_depth;      // currently executing nesting depth
-    int32_t                   total_depth;     // total if/endif nesting depth seen
+    int32_t                   exec_depth;      // open `if` blocks whose branch is taken
+    int32_t                   total_depth;     // open `if` blocks, taken or skipped
     uint8_t                   seen_else[WASMOS_SCRIPT_IF_DEPTH]; // 64
 } wasmos_script_state_t;
 ```
@@ -161,9 +167,18 @@ built export list is disposed and `child->exports` is left null.
 
 ### Script Commands and Scope Semantics
 
-`wasmos_script_run(state, ops, path)` opens the file, reads lines one at a
-time, strips leading/trailing whitespace, skips blank lines and `#` comments,
-and dispatches each line via `script_exec_line`.
+A `wasmos_script_runner_t` opens the file, reads lines one at a time, strips
+leading/trailing whitespace, skips blank lines and `#` comments, and dispatches
+each line via `script_exec_line`. `wasmos_script_runner_step` returns
+`WASMOS_SCRIPT_STEP_DONE` (0), `_PENDING` (1), `_MORE` (2) or `_ERROR` (-1). A
+hook that cannot finish at once returns `WASMOS_SCRIPT_HOOK_PENDING`, and the
+owner resumes the script with `wasmos_script_runner_complete`, so an event-driven
+service never blocks in a hook. `wasmos_script_run(state, ops, path)` is the
+synchronous wrapper the CLI uses.
+
+A `script` or `source` file is a frame on the runner's stack, at most
+`WASMOS_SCRIPT_NEST_MAX` (8) deep. A nested file that cannot be opened, or that
+exceeds the depth, sets `last_exit_code` to -1 and fails the whole script.
 
 Lines are only executed when `exec_depth == total_depth`
 (i.e. the current conditional branch is taken). `if`/`else`/`endif` adjust
@@ -176,17 +191,22 @@ these counters without caring about the executing flag.
 | `set VAR=value`      | Write to `state->locals`                                                                                                             |
 | `export VAR=value`   | Write to `state->exports`; call `ops->on_export`                                                                                     |
 | `set VAR=`           | Delete from `state->locals`                                                                                                          |
-| `export VAR=`        | Delete from `state->exports`                                                                                                         |
-| `echo <text>`        | Expand `${}` and flags; call `ops->on_echo_ex`                                                                                       |
+| `export VAR=`        | Delete from `state->exports`; call `ops->on_export` with an empty value                                                              |
+| `echo <text>`        | Expand `${}` and flags; call `ops->on_echo_ex`, or `ops->on_echo` when that is null                                                  |
 | `start <path>`       | Call `ops->on_start` (spawn + wait for ready)                                                                                        |
 | `spawn <path>`       | Call `ops->on_spawn` (fire-and-forget)                                                                                               |
 | `exec <path> [args]` | Call `ops->on_exec`; store exit code in `state->last_exit_code`                                                                      |
 | `wait-svc <name>`    | Call `ops->on_wait_svc`                                                                                                              |
-| `script <file>`      | Create child via `wasmos_script_state_init_child`; run recursively; propagate child's `last_exit_code` back to parent; dispose child |
-| `source <file>`      | Call `wasmos_script_run(state, ops, file)` — same state, no child                                                                    |
+| `service <unit> …`   | Call `ops->on_service` with the unit specification; ignored when null (the CLI provides none)                                        |
+| `script <file>`      | Create child via `wasmos_script_state_init_child`; run it in a nested frame; propagate child's `last_exit_code` back to parent; dispose child |
+| `source <file>`      | Run the file in a nested frame with the same state, no child                                                                         |
 | `. <file>`           | Same as `source`                                                                                                                     |
 
-All path and value arguments are subject to `${}` expansion before use.
+All path and value arguments are subject to `${}` expansion before use. A failed
+`start` fails the script; the results of `spawn`, `wait-svc` and `exec` do not.
+An assignment whose name is 33 characters or longer is ignored, a value is
+truncated to 128 characters, and one pair of surrounding double quotes is
+stripped.
 
 #### Conditional Execution
 
@@ -205,7 +225,7 @@ Conditions supported by `script_eval_condition`:
 
 | Form         | Test                                                   |
 |--------------|--------------------------------------------------------|
-| `-f <path>`  | `fopen` succeeds (file exists)                         |
+| `-f <path>`  | `stat` succeeds and mode is not a directory            |
 | `-d <path>`  | `stat` succeeds and mode is `S_IFDIR`                  |
 | `LHS == RHS` | numeric equality if both parse as int64; else `strcmp` |
 | `LHS != RHS` | numeric or string inequality                           |
@@ -217,8 +237,8 @@ Conditions supported by `script_eval_condition`:
 
 LHS and RHS are both subject to `${}` expansion.
 
-Unclosed `if` blocks at end-of-file are tolerated (warn path exists in
-source but is currently a no-op).
+An `if` left open at end of file is not reported, and its depth is not reset
+(Structural Invariants, 6).
 
 #### `echo` Expansion
 
@@ -255,14 +275,15 @@ Clears `g_env`, then rebuilds it from the script state:
 - All entries in `state->exports` → `cli_env_set(name, value, 1)`.
 - All entries in `state->locals` → `cli_env_set(name, value, 0)`.
 
-Called only in source mode after `wasmos_script_run` returns.
+Called only in source mode, after `wasmos_script_run` succeeds. A script that
+fails leaves `g_env` as it was.
 
 #### `cli_run_script(path, source_mode)`
 
 ```
 cli_scope_to_script(&g_cli_script_state, source_mode)
-wasmos_script_run(&g_cli_script_state, &ops, path)
-if source_mode:
+rc = wasmos_script_run(&g_cli_script_state, &ops, path)
+if rc == 0 and source_mode:
     cli_scope_from_script(&g_cli_script_state)
 ```
 
@@ -291,7 +312,7 @@ state's `exports` table. It does not modify `g_env` and does not call
 | CLI `script <file>`    | exported vars only → `state.exports`; locals omitted | No (source_mode=0, no callback)       |
 | CLI `source <file>`    | all vars → state (exports + locals)                  | Yes (cli_scope_from_script after run) |
 | Script `script <file>` | `state.exports` deep-cloned into child               | Only `last_exit_code` propagates back |
-| Script `source <file>` | same state object passed to recursive run            | All mutations persist in place        |
+| Script `source <file>` | same state object used by the nested frame           | All mutations persist in place        |
 | CLI `spawn <cmd>`      | not transmitted (no env-passing mechanism)           | No                                    |
 
 The CLI does not pass `g_env` to spawned processes via any IPC mechanism.
@@ -302,8 +323,11 @@ store directly if they call `wasmos_env_get`.
 
 ### Kernel kenv Store
 
-Implemented in `src/kernel/wasm3/link.c`. This is a flat, global,
-process-agnostic key-value store accessible via WASM hostcalls.
+Implemented in `src/kernel/kenv.c` (`src/kernel/include/kenv.h`), with the
+hostcall wrappers in `src/kernel/wasm3/link.c` and `src/kernel/warp/link.cpp`.
+This is a flat, global, process-agnostic key-value store protected by the
+spinlock `g_kenv_lock`. The kernel uses it directly through `kenv_get`,
+`kenv_set`, `kenv_unset`, `kenv_count`, `kenv_reset` and `kenv_load_cmdline`.
 
 #### `kenv_entry_t`
 
@@ -321,40 +345,45 @@ Constants: `KENV_MAX_ENTRIES = 64`, `KENV_KEY_MAX = 33`, `KENV_VAL_MAX = 129`.
 
 #### Hostcalls
 
-| Function                                                 | Wasm3 sig   | Behavior                                                |
-|----------------------------------------------------------|-------------|---------------------------------------------------------|
-| `wasmos_env_get(name, name_len, buf, buf_len) → int32`   | `"i(*i*i)"` | Returns bytes written or -1; null-terminates buf        |
-| `wasmos_env_set(name, name_len, value, val_len) → int32` | `"i(*i*i)"` | val_len=0 clears value to empty string; returns 0 or -1 |
-| `wasmos_env_unset(name, name_len) → int32`               | `"i(*i)"`   | Marks entry `in_use = 0`; always returns 0              |
+| Function                                               | Wasm3 sig   | Success                                                      |
+|--------------------------------------------------------|-------------|--------------------------------------------------------------|
+| `wasmos_env_get(name, name_len, buf, buf_len) → int32` | `"i(*i*i)"` | Bytes written, without the NUL it adds; truncated to `buf_len` |
+| `wasmos_env_set(name, name_len, val, val_len) → int32` | `"i(*i*i)"` | 0; `val_len` 0 stores an empty string                        |
+| `wasmos_env_unset(name, name_len) → int32`             | `"i(*i)"`   | 0, whether or not the key existed                            |
 
-Declared in `src/libc/include/wasmos/api.h`:
+Failures are packed negative codes: `WASMOS_INVAL` for a bad length,
+`WASMOS_ERR_ENV_TOO_LONG` for a name or value over the limits,
+`WASMOS_ERR_ENV_NOT_FOUND` from `env_get`, `WASMOS_ERR_ENV_TABLE_FULL` from
+`env_set`, and `WASMOS_ERR_KERNEL_BAD_POINTER` for a buffer outside the caller's
+memory. `abi/hostcalls.yaml` specifies that `env_unset` always returns 0.
 
-```c
-extern int32_t wasmos_env_get(const char *name, int32_t name_len,
-                              char *buf, int32_t buf_len)
-    WASMOS_WASM_IMPORT("wasmos", "env_get");
-extern int32_t wasmos_env_set(const char *name, int32_t name_len,
-                              const char *value, int32_t val_len)
-    WASMOS_WASM_IMPORT("wasmos", "env_set");
-extern int32_t wasmos_env_unset(const char *name, int32_t name_len)
-    WASMOS_WASM_IMPORT("wasmos", "env_unset");
-```
+The guest declarations are generated from `abi/hostcalls.yaml` into
+`abi/generated/c/wasmos_imports.h`.
 
-All three hostcalls validate pointer bounds against the calling process's
-user memory range via `mm_user_range_permitted` before accessing memory.
+The wasm3 wrappers validate pointers against the caller's user memory with
+`mm_user_range_permitted`; the WARP wrappers check them against its linear
+memory.
 
 #### kenv Semantics
 
 The kenv table is a flat global: all WASM processes read and write the same
 table. There is no per-process namespace, no scoping, and no inheritance.
-`wasmos_env_get` fails with -1 if the key is not found.
 
-The table is first written during sysinit: the sysinit script engine calls
-`wasmos_env_set` from its `on_export` handler whenever `export VAR=value`
-appears in `sysinit.rc`. This is the primary mechanism for publishing
-system-wide values (e.g. paths, service flags) to all processes.
+The table has three writers in boot order:
 
-Published this way today: `APP_PATH`, the `:`-separated directories the
+1. The kernel loads `\kernel.cmdline` from the ESP (`kenv_load_cmdline`); an
+   option without `=` gets the value `1`. The kernel reads its own settings, such
+   as `linmem.slots`, `log.serial` and the `debug.*` switches, back from here.
+2. The kernel publishes `boot.partition`, the LBA range the firmware booted from,
+   as `<start>:<count>` in hexadecimal. device-manager reads it to find the
+   `/boot` volume ([Volume Manager](37-volume-manager.md)).
+3. Sysinit calls `wasmos_env_set` from its `on_export` handler whenever
+   `export VAR=value` appears in `sysinit.rc`.
+
+Guests read the store with `wasmos_env_get` or libc `getenv`, which returns a
+pointer to one static buffer.
+
+Published by sysinit: `APP_PATH`, the `:`-separated directories the
 workbench's Applications menu searches for installed apps (doc 20,
 "Workbench").
 
@@ -362,48 +391,43 @@ workbench's Applications menu searches for installed apps (doc 20,
 
 ### Sysinit Script Engine
 
-Sysinit (`src/services/sysinit/init.c`) uses the same `wasmos_script_run`
-machinery with a single flat `g_script_state` (no parent state). The script
+Sysinit (`src/services/sysinit/init.c`) drives a `wasmos_script_runner_t`
+(`g_runner`) from its event loop, with a single flat `g_script_state` (no parent
+state). The script
 path is `SYSINIT_SCRIPT_PATH = "/boot/system/sysinit.rc"`.
 
-The live `sysinit.rc`:
+The script is `scripts/system/sysinit.rc`; most lines hand a supervised unit to
+the supervisor with `service`. An abridged excerpt:
 
 ```sh
-# sysinit.rc -- boot-time service startup script
-# Processed by sysinit using the wasmos script engine.
-
 echo "Starting system services..."
 
-spawn /boot/examples/chardevc.wap
+service vt /boot/system/services/vt.wap class=required
+service keyring /boot/system/services/keyring.wap class=required
+wait-svc keyring
 
-start /boot/system/services/vt.wap
-
-if -f /boot/system/services/fontsvc.wap then
-    start /boot/system/services/fontsvc.wap
+exec /boot/system/utils/mkdir.wap -p /var/log /tmp
+if -f /boot/system/drivers/fs_sysfs.wap then
+    exec /boot/system/utils/ln.wap -s /sys/devices/char /dev
 endif
 
-spawn /boot/system/services/gfxcomp.wap
+service gfxcomp /boot/system/services/gfxcomp.wap class=required
 wait-svc gfx
 
+export APP_PATH=/boot/apps:/boot/examples:/boot/system/utils
+
 if -f /boot/system/services/workbench.wap then
-    spawn /boot/system/services/workbench.wap
+    service workbench /boot/system/services/workbench.wap restart=always
 endif
 
-if -f /boot/apps/gfx_smoke.wap then
-    spawn /boot/apps/gfx_smoke.wap
-endif
-
-if -f /boot/apps/calculator.wap then
-    spawn /boot/apps/calculator.wap
-endif
-
-start /boot/system/services/cli.wap
+service cli@tty1 /boot/system/services/cli.wap restart=always class=required tty=1
 ```
 
 The sysinit `on_export` handler:
 ```c
-int sysinit_on_export(void *user, const char *name, const char *value) {
-    return wasmos_env_set(name, strlen(name), value, strlen(value));
+static int sysinit_on_export(void *user, const char *name, const char *value) {
+    /* abridged: lengths computed from name and value */
+    return wasmos_env_set(name, name_len, value, val_len);
 }
 ```
 
@@ -421,8 +445,8 @@ store and are immediately visible to all WASM processes.
 | Kernel kenv                         | 33       | 129       | 64 entries fixed    |
 
 CLI names and values are more constrained than script/kenv. A name or value
-that fits in a script variable may be silently truncated or rejected when
-converted to a CLI variable via `cli_scope_from_script`.
+that fits in a script variable but not in a CLI variable is dropped when
+`cli_scope_from_script` converts it, because `cli_env_set` refuses it.
 
 ---
 
@@ -432,16 +456,16 @@ converted to a CLI variable via `cli_scope_from_script`.
    CLI's `on_export` is a no-op. Script exports reach `g_env` only in source
    mode via `cli_scope_from_script`, or not at all in script mode.
 
-2. **kenv is process-global.** Any WASM process can overwrite any kenv entry.
+2. **kenv is process-global.** Any process can overwrite any kenv entry.
    There is no per-process namespace or ownership check on `env_set`.
 
 3. **PATH is CLI-local.** The default PATH is set in `g_env` at CLI startup
    and is used only by `cli_resolve_path_from_pathvar`. It is not exported
    to spawned processes and is not stored in kenv.
 
-4. **`?` tracks exit code at script level, not CLI level.** The script engine
+4. **`?` is kept separately by the script engine and the CLI.** The script engine
    updates `state->last_exit_code` after each `exec` command. The CLI
-   separately maintains `?` as a local `cli_env_var_t`. These are not
+   maintains `?` as a local `cli_env_var_t`, set after each program it runs. These are not
    automatically synchronized when crossing script boundaries.
 
 5. **Scope independence after child creation.** After
@@ -449,7 +473,8 @@ converted to a CLI variable via `cli_scope_from_script`.
    copy. Mutations to child exports do not affect the parent's exports and
    vice versa.
 
-6. **Unclosed if blocks are silently tolerated.** `wasmos_script_run` detects
-   `total_depth > 0` at EOF but takes no error action beyond a no-op comment
-   in the source.
+6. **Unclosed if blocks are silently tolerated.** `wasmos_script_runner_step`
+   neither reports nor resets `total_depth > 0` at end of file. A `source`d file
+   shares its state with its parent, so the open depth carries over into the
+   lines that follow it.
    TODO: emit a diagnostic on unclosed if blocks for script debugging.

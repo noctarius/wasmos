@@ -1,6 +1,7 @@
 ## Repository Map and Validation
 
-> **Documentation status: Implemented reference.**
+> **Documentation status: Implemented reference.** Everything described here is
+> implemented. The directory and file lists are abridged where they say so.
 
 This document describes the repository layout, build configuration, artifact
 locations, and the validation targets used to gate changes.
@@ -12,39 +13,53 @@ locations, and the validation targets used to gate changes.
 ```
 wasmos/
 ├── src/
-│   ├── boot/               UEFI bootloader (single .c file + BUILD.py)
-│   ├── kernel/             Kernel: scheduler, IPC, memory, wasm3 hosting
+│   ├── boot/               UEFI bootloader (boot.c, its headers, BUILD.py)
+│   ├── kernel/             Kernel: scheduler, IPC, memory, process manager
+│   │   ├── warp/           WARP hosting: host calls, ring-3 trampolines, compat headers
+│   │   ├── wasm3/          wasm3 hosting: host calls, traps
+│   │   ├── xfer_buffer/    Transfer buffers
+│   │   ├── crypto/         The kernel's mbedTLS configuration (RSA package signatures)
 │   │   ├── arch/x86_64/    CPU init, ISR stubs, context-switch, IRQ, syscall
 │   │   ├── arch/aarch64/   EL1 entry, vectors, paging, GICv3/ITS + GICv2/v2m, timer, ECAM, PSCI
-│   │   └── include/        All kernel headers (IPC, process, paging, wasm3, etc.)
+│   │   └── include/        Kernel headers (IPC, process, paging, etc.)
 │   ├── drivers/            Device drivers, grouped by the class they provide
 │   │   │                   (a virtio driver sits with its class; installed
 │   │   │                   names, system/drivers/*.wap, do not follow the tree)
 │   │   ├── block/          ata, virtio_blk, partition (GPT partitions as block devices)
 │   │   ├── char/           chardev, virtio_rng (hrng class), virtio_serial (kernel-log port)
-│   │   ├── fs/             fat, wfs, tmpfs, init (initfs) filesystem drivers
+│   │   ├── fs/             fat, wfs, tmpfs, sysfs, init (initfs) filesystem drivers
 │   │   ├── gpu/            framebuffer (FBTEXT server + UEFI GOP driver), bochs (VBE),
 │   │   │                   ramfb (aarch64), virtio_gpu (display presenter)
 │   │   ├── input/          keyboard, mouse (PS/2), virtio_input
 │   │   ├── net/            virtio_net
 │   │   ├── rtc/            core (shared rtc protocol), cmos, pl031, efi
+│   │   ├── sound/          ac97, virtio_snd (pcm_server.zig: shared pcm protocol)
 │   │   ├── tty/            serial (shared UART core), uart16550, pl011
 │   │   └── include/        Shared driver ABI headers
 │   │       ├── wasmos_driver_abi.h   IPC opcode enums for all driver/service types
 │   │       └── wasmos_native_driver.h Native ELF driver API
-│   ├── services/           WASM user-space services
+│   ├── services/           User-space services (WASM unless marked native ELF)
 │   │   ├── acpi_bus/       ACPI bus enumerator service
+│   │   ├── appreg/         App registry
+│   │   ├── audio/          Audio mixer service
 │   │   ├── cli/            Interactive shell service
 │   │   ├── device_manager/ Device manager + rule engine
+│   │   ├── filechooser/    File open/save dialog service
 │   │   ├── font_service/   Font rasterization service (native ELF)
 │   │   ├── fs_manager/     VFS routing and mount manager
 │   │   ├── gfx_compositor/ Graphics compositor (native ELF)
+│   │   ├── keyring/        Trusted package-signing keys
+│   │   ├── logger/         Kernel log to /var/log/messages
+│   │   ├── midi/           General MIDI playback service
 │   │   ├── net_stack/      lwIP network stack service (native ELF)
 │   │   ├── pci_bus/        PCI bus enumerator service
+│   │   ├── supervisor/     Spawns, watches and restarts service units
 │   │   ├── sysinit/        System initializer (reads sysinit.rc)
+│   │   ├── volume_manager/ Mounts volumes
 │   │   ├── vt/             Virtual terminal service
-│   │   ├── wasmos_script/  Script runner service
-│   │   └── wasmos_script_broker/ Script broker service
+│   │   ├── wasmos_script/  Host program for `#!wamos-script` files
+│   │   ├── wasmos_script_broker/ Maps a `#!` file to its host program
+│   │   └── workbench/      Desktop shell
 │   ├── libc/               User-space libc surface and language shims
 │   │   ├── src/            C implementation (startup, stdio, stdlib, etc.)
 │   │   ├── include/        Standard C headers + wasmos/api.h (WASM imports)
@@ -53,49 +68,69 @@ wasmos/
 │   │   ├── zig/            Zig shim (wasmos.zig)
 │   │   └── assemblyscript/ AssemblyScript shim (runtime.ts, wasmos.ts)
 │   ├── libsys/             Higher-level system library
-│   │   ├── wasm/           WASM-side libsys (IPC helpers, script runner)
-│   │   │   └── include/wasmos/  libsys.h, libsys_string.h, sha256.h, rtc_ipc.h
+│   │   ├── wasm/           WASM-side libsys (IPC helpers, event loop, coroutines)
+│   │   │   └── include/wasmos/  libsys.h and the per-service client headers
 │   │   └── native/         Native (Zig) libsys for native ELF components
-│   ├── utils/              Small standalone utilities
-│   │   ├── cat/            Concatenate/print files
-│   │   ├── curl/           HTTP client
-│   │   ├── date/           Date/time command
-│   │   ├── explorer/       File explorer
-│   │   ├── host/           DNS lookup tool
-│   │   ├── ip/             Network interface/config tool
-│   │   ├── ps/             Process listing
-│   │   ├── sched_info/     Scheduler info tool
-│   │   └── sysinfo/        System info tool
+│   ├── libui/              Window and widget library for apps
+│   ├── libvg/              Vector-graphics library
+│   ├── libcbor/            TinyCBOR as a guest library, with its reader and writer
+│   ├── libaudiocodec/      Audio file decoding
+│   ├── shared/             Code shared by the kernel, services and host tools
+│   │                       (lists, id table, container allocation)
+│   ├── utils/              Tools installed in /boot/system/utils
+│   │   ├── cat, ln, mkdir, date, curl, svc, pkg, trust, apps
+│   │   ├── ps, dmesg, lsipc, lsof, sched_info, sysinfo
+│   │   ├── blkinfo, volinfo, partprobe, mount, umount, mkfs_wfs, fsck_wfs
+│   │   ├── ip, host        Network configuration, DNS lookup
+│   │   ├── play, player    Audio playback, command line and graphical
+│   │   └── explorer, terminal  Graphical file manager and terminal
 │   └── tools/              Host build tools
+│       ├── mkfs_wfs/       WFS formatter for the disk images
 │       └── warp_aot/       WARP ahead-of-time compiler
-├── examples/               Language example applications
-│   ├── c/                  C hello-world
-│   ├── rust/               Rust hello-world
-│   ├── go/                 Go hello-world
-│   ├── zig/                Zig hello-world
-│   └── assemblyscript/     AssemblyScript hello-world
-├── libs/                   Third-party dependencies (do not modify)
+├── abi/                    IDL for host calls, opcodes, errors and constants, and the
+│                           generated bindings (abi/generated/)
+├── examples/               Example applications and test probes
+│   ├── c/                  hello, doom, and one directory per test probe
+│   ├── rust/               hello, tetris
+│   ├── go/                 hello
+│   ├── zig/                hello, calculator
+│   └── assemblyscript/     hello, minesweeper
+├── libs/                   Third-party dependencies (do not modify, except the
+│                           patches in SANCTIONED_PATCHES.md; list abridged)
 │   ├── wasm3/              wasm3 interpreter (git subtree)
 │   ├── warp/               WARP single-pass JIT runtime (git subtree)
 │   ├── stb/                stb_truetype for font rendering
 │   ├── lwip/               lwIP TCP/IP stack
 │   ├── mbedtls/            mbedTLS (TLS 1.2 client)
+│   ├── uacpi/              ACPI/AML interpreter (acpi-bus)
+│   ├── monocypher/         Ed25519
+│   ├── tinycbor/, nanosvg/ App manifest CBOR, SVG icons
+│   ├── dr_libs/, tinysoundfont/, nuked-opl3/  Audio decoding and synthesis
+│   ├── openlibm/           libm
+│   ├── doomgeneric/, chocolate-doom/  The doom example
 │   └── minilua/            Minimal Lua interpreter
-├── scripts/                Build tooling and test scripts
+├── scripts/                Build tooling and test scripts (abridged)
+│   ├── buildgen/           Ninja generator core and toolchain profiles
+│   ├── sdk/                The SDK's compiler drivers
+│   ├── gen_abi_*.py        Generators for abi/generated/
 │   ├── make_wasmos_app.c   WASMOS-APP packer tool source
 │   ├── make_initfs.py      Initfs image builder
 │   ├── initfs.<arch>.toml  Initfs manifest per architecture (bootstrap modules)
 │   ├── initfs/             Initfs data files (device-manager rules)
-│   ├── system/             Runtime ESP data (rules, fonts, sysinit.rc)
+│   ├── system/             Runtime ESP data (rules, keymaps, sysinit.rc)
 │   ├── startup.nsh         UEFI shell startup script
 │   ├── qemu_test_framework.py  Shared QEMU session framework
 │   ├── qemu_halt_test.py       Boot+halt smoke test
 │   ├── qemu_ring3_halt_test.py Ring3 isolation marker test
 │   ├── qemu_ring3_fault_storm_test.py Fault-storm liveness test
 │   ├── qemu_ui_test.py         UI+serial smoke test
-│   └── run_unittest_suite.py   unittest discovery runner
-├── tests/                  Integration and regression tests
-│   ├── unit/               Host-compiled C unit tests
+│   ├── qemu_bringup_test.py    Boot until a kernel marker
+│   ├── qemu_sched_stress_test.py SMP scheduler stress test
+│   ├── run_bochs.sh            Boot under Bochs
+│   └── run_unittest_suite.py   unittest runner, whole suite or one battery
+├── tests/                  Integration and regression tests (abridged)
+│   ├── batteries.json      Partition of the suite into CI batteries
+│   ├── unit/               Host-compiled unit tests
 │   │   ├── test_list.c     Chunked/linked list data structure tests
 │   │   ├── test_device_manager_rules.c  Rule parser correctness tests
 │   │   └── test_fs_manager_path.c       Path normalization tests
@@ -114,17 +149,18 @@ wasmos/
 │   ├── test_irq_route_capability.py  IRQ capability enforcement test
 │   ├── test_vt_cli_lockup.py   VT + CLI deadlock regression test
 │   └── test_make_wasmos_app_capabilities.py  Packer capability validation
-├── userfs/                 Content exposed to QEMU as secondary FAT drive
+├── userfs/                 Content of user.img, mounted at /user
 ├── docs/                   Architecture documentation
 │   ├── ARCHITECTURE.md     Index and entry point
 │   ├── STATUS.md           Implementation snapshot
 │   ├── TASKS.md            Former task list, mapped to issue numbers
-│   └── architecture/       Per-topic doc files (01–33)
+│   └── architecture/       Per-topic doc files
+├── skills/                 Task playbooks for contributors and agents
+├── tools/                  clang-tidy plugin, AssemblyScript coroutine transform
 ├── Kconfig                 Build configuration symbols (resolved by kconfiglib)
 ├── configs/                Defconfigs that seed a build directory's .config
 ├── configure               Build entry point (seeds .config, generates build.ninja)
-├── BUILD.py                Top-level Ninja manifest; components carry their own BUILD.py
-└── scripts/buildgen/       Ninja generator core and toolchain profiles
+└── BUILD.py                Top-level Ninja manifest; components carry their own BUILD.py
 ```
 
 ---
@@ -133,29 +169,30 @@ wasmos/
 
 | Tool         | Required | Notes                                                               |
 |--------------|----------|---------------------------------------------------------------------|
-| LLVM clang   | yes      | `clang` / `clang++`; AppleClang is rejected at configure            |
+| LLVM clang   | yes      | `clang` / `clang++`, 19 or newer; AppleClang is rejected at configure |
 | LLVM lld     | yes      | `ld.lld` for kernel; `lld-link` for UEFI PE/COFF                    |
-| llvm-objcopy | yes      | PE/COFF conversion for UEFI bootloader                              |
-| Python 3     | yes      | Build scripts and all test runners                                  |
-| tinygo       | optional | Required for Go example; skipped if missing                         |
-| rustc        | optional | Required for Rust example; requires `wasm32-unknown-unknown` target |
-| zig          | optional | Required for Zig example; skipped if missing                        |
-| asc          | optional | AssemblyScript compiler; install via `npm i -g assemblyscript`      |
+| llvm-objcopy, llvm-nm, llvm-ar | yes | Kernel blobs, kallsyms, archives                       |
+| Python 3     | yes      | Build scripts and all test runners; with `kconfiglib` and `fonttools` |
+| zig          | yes      | 0.17.x; the compositor, the font service, several drivers and utilities |
+| asc          | yes      | AssemblyScript compiler (`date`, `sched_info`); from `npm install` in the tree or `npm i -g assemblyscript` |
+| tinygo       | optional | Go examples; skipped if missing                                     |
+| rustc        | optional | Rust examples; requires the `wasm32-unknown-unknown` target; skipped if missing |
 
 `./configure` locates clang with hints in `/opt/homebrew/opt/llvm/bin`,
 `/usr/local/opt/llvm/bin`, etc. (`scripts/buildgen/toolchains.py`) and stores
 the resolved paths in `out/<dir>/buildgen-tools.json`. Override:
 `./configure out/<dir> --clang=/path/to/llvm/bin/clang`. AppleClang fails at
-configure with a fatal error. The build itself needs `ninja` 1.10+ and a Python
-with `kconfiglib`.
+configure with a fatal error. The build itself needs `ninja` 1.10+.
+`docs/BUILD_SYSTEM.md` §3 lists every tool.
 
 #### Build Target Triples
 
 | Component        | Target triple            | Notes                                         |
 |------------------|--------------------------|-----------------------------------------------|
-| UEFI bootloader  | `x86_64-unknown-uefi`    | PE/COFF, `-fshort-wchar -mno-red-zone`        |
-| Kernel + drivers | `x86_64-elf`             | Freestanding, `-mcmodel=kernel -mno-red-zone` |
-| WASM modules     | `wasm32`                 | `-Oz -matomics -nostdlib`                     |
+| UEFI bootloader  | `x86_64-unknown-uefi` / `aarch64-unknown-windows` | PE/COFF             |
+| Kernel           | `x86_64-elf` / `aarch64-elf` | Freestanding; x86_64 `-mcmodel=kernel -mno-red-zone`, aarch64 `-mcmodel=small` |
+| Native ring-3 modules | `x86_64-elf` / `aarch64-elf` | `-mcmodel=small`                     |
+| WASM modules     | `wasm32-unknown-unknown` | `-Oz -matomics -nostdlib`                     |
 | Rust examples    | `wasm32-unknown-unknown` | via rustc                                     |
 | Zig examples     | `wasm32-freestanding`    | via zig build-exe, `-mcpu generic+atomics`    |
 | Go examples      | `wasm` (GOOS)            | via tinygo                                    |
@@ -164,7 +201,7 @@ with `kconfiglib`.
 
 ### Primary Build Targets
 
-The build is Kconfig + Ninja (`docs/BUILD_SYSTEM.md` §12). Every artifact,
+The build is Kconfig + Ninja (`docs/BUILD_SYSTEM.md`). Every artifact,
 including the ESP tree and the disk images, lands in the build directory:
 
 ```
@@ -189,53 +226,43 @@ defconfig; `--set SYMBOL=VALUE` overrides single symbols.
 
 ### Build Artifact Layout
 
-After a full build, `out/<dir>/esp/` is the QEMU FAT partition image
-(staged by `scripts/stage_esp.py` from the plan `scripts/system/BUILD.py`
+After a full build, `out/<dir>/esp/` is the directory QEMU serves as the boot
+FAT disk (staged by `scripts/stage_esp.py` from the plan `scripts/system/BUILD.py`
 writes):
 
 ```
 out/<dir>/esp/
 ├── EFI/BOOT/BOOTX64.EFI   (BOOTAA64.EFI on aarch64)
 ├── kernel.elf
+├── kernel.cmdline
 ├── startup.nsh
-├── initfs.img             (embedded by bootloader; not read by EFI shell)
-├── apps/
-│   ├── sysinit.wap
-│   ├── cli.wap
-│   ├── vt.wap
-│   ├── chardevc.wap
-│   ├── hello_c.wap        (if C examples enabled)
-│   ├── hello_rust.wap     (if Rust enabled)
-│   ├── hello_go.wap       (if Go/TinyGo enabled)
-│   ├── hello_zig.wap      (if Zig enabled)
-│   └── hello_as.wap       (if AssemblyScript enabled)
-├── system/
-│   ├── services/
-│   │   ├── device_manager.wap
-│   │   ├── pci_bus.wap
-│   │   ├── acpi_bus.wap
-│   │   ├── fs_manager.wap
-│   │   ├── sysinit.wap
-│   │   ├── cli.wap
-│   │   ├── vt.wap
-│   │   ├── gfxcomp.wap
-│   │   └── fontsvc.wap
-│   ├── drivers/
-│   │   ├── ata.wap
-│   │   └── fs_fat.wap
-│   ├── fonts/
-│   │   ├── roboto.ttf
-│   │   ├── roboto_mono.ttf
-│   │   └── roboto_serif.ttf
-│   ├── devices/           (runtime device state, populated at boot)
-│   └── devmgr/rules/default.rules  (copied from scripts/system/)
-└── [smoke apps and test binaries as configured]
+├── initfs.img             (read by the bootloader)
+├── apps/                  (calculator, doom, hello_<lang>, cli, vt, sysinit, ...)
+├── examples/              (test probes and fixtures)
+└── system/
+    ├── sysinit.rc
+    ├── services/          (sysinit, vt, cli, gfxcomp, fontsvc, keyring, logger, ...)
+    ├── drivers/           (hardware drivers)
+    ├── utils/             (command-line and graphical tools)
+    ├── lib/               (.wlp libraries)
+    ├── keys/              (trusted public keys)
+    ├── sounds/            (SoundFont and samples)
+    ├── fonts/             (roboto.ttf, roboto_mono.ttf, roboto_serif.ttf, icons.ttf)
+    ├── keymaps/
+    ├── net/               (interfaces, certificates/ca-certs.pem)
+    ├── devices/           (created empty)
+    └── devmgr/rules/default.rules
 ```
+
+The tree depends on the configuration; `out/<dir>/esp-plan.json` lists it
+exactly. `default.rules` is `scripts/system/devmgr/rules/default.<arch>.rules`
+without the rules of switched-off drivers, plus the Kconfig-selected ones.
 
 `out/<dir>/user.img` is a GPT disk image built from the repo `userfs/`
 directory by `scripts/make_gpt_image.py`, exposed to the VM as the `/user`
-mount point. `out/<dir>/wfs.img` and `out/<dir>/wfs_virtio.img` are WFS volumes
-populated from `scripts/wfs/` by `mkfs_wfs`. Interactive `run-qemu*` sessions
+mount point. `out/<dir>/wfs.img` (a bare volume) and `out/<dir>/wfs_virtio.img`
+(the same content inside a GPT partition) are WFS volumes populated from
+`scripts/wfs/` by `mkfs_wfs`, and `games.img` holds the doom game data. Interactive `run-qemu*` sessions
 boot copies under `out/<dir>/run/`, so the fixtures the tests expect stay
 unmodified.
 
@@ -243,8 +270,10 @@ unmodified.
 
 ### Initfs Contents
 
-`out/<dir>/initfs.img` is a flat binary embedded in kernel ELF as a data section.
-Its manifest is `scripts/initfs.<arch>.toml`:
+`out/<dir>/initfs.img` is a flat binary on the ESP: the bootloader reads
+`\initfs.img` and hands it to the kernel in the boot info. Its manifest is
+`scripts/initfs.<arch>.toml`; the two architectures differ only in the boot disk's
+driver:
 
 | Path in initfs                       | Bootstrap? | Module name       |
 |--------------------------------------|------------|-------------------|
@@ -252,19 +281,36 @@ Its manifest is `scripts/initfs.<arch>.toml`:
 | `apps/init_smoke.wap`                | yes        | init_smoke        |
 | `apps/native_call_min.wap`           | yes        | native-call-min   |
 | `apps/native_call_smoke.wap`         | yes        | native-call-smoke |
-| `system/services/pci_bus.wap`        | yes        | pci_bus           |
-| `system/services/acpi_bus.wap`       | yes        | acpi_bus          |
-| `system/drivers/ata.wap`             | yes        | ata               |
-| `system/drivers/fs_fat.wap`          | yes        | fs_fat            |
+| `apps/wamos_script.wap`              | yes        | wamos-script      |
+| `system/services/wamos_script_broker.wap` | yes   | script-broker     |
+| `apps/hello.rc`                      | yes        | script fixture    |
+| `apps/surface_attach.wap`            | no         | surface-attach    |
+| `apps/net_smoke.wap`                 | no         | net-smoke         |
+| `apps/net_udp_echo.wap`              | no         | net-udp-echo      |
+| `system/services/pci_bus.wap`        | yes        | pci-bus           |
+| `system/services/acpi_bus.wap`       | yes        | acpi-bus          |
+| `system/drivers/ata.wap` (x86_64), `virtio_blk.wap` (aarch64) | yes | ata, virtio-blk |
+| `system/drivers/chardev_server.wap`  | yes        | chardev-server    |
+| `system/drivers/fs_fat.wap`          | yes        | fs-fat            |
 | `system/drivers/fs_init.wap`         | yes        | fs-init           |
-| `system/drivers/fbpci.wap`           | yes        | framebuffer_pci   |
+| `system/drivers/fs_tmpfs.wap`        | yes        | fs-tmpfs          |
+| `system/drivers/fbpci.wap`           | yes        | fbpci             |
+| `system/drivers/partition_manager.wap` | yes      | partition-manager |
+| `system/services/supervisor.wap`     | yes        | supervisor        |
 | `system/services/fs_manager.wap`     | yes        | fs-manager        |
 | `system/services/device_manager.wap` | yes        | device-manager    |
-| `devmgr/rules/default.rules`         | data       | initfs rule file  |
+| `system/services/volume_manager.wap` | yes        | volume-manager    |
+| `system/services/net_stack.wap`      | yes        | net-stack         |
+| `devmgr/rules/default.rules`         | no         | initfs rule file, from `scripts/initfs/devmgr/rules/default.<arch>.rules` |
 
-Bootstrap modules (`flags = ["bootstrap"]`) are loaded by the bootloader into
-the boot-info module table and are accessible before the FAT filesystem mounts.
-Non-bootstrap modules are available via initfs listing after `fs-init` starts.
+`native_call_min`, `native_call_smoke` and `init_smoke` are left out when
+`WASMOS_BOOT_SELFTESTS` is off.
+
+The bootloader puts every entry of kind `wasmos_app` into the boot-info module
+table, from which modules can be started before any filesystem is mounted. All
+entries are readable as files once `fs-init` has started. The bootstrap flag
+(`WASMOS_INITFS_ENTRY_FLAG_BOOTSTRAP`) is stored in the image, and nothing in the
+tree reads it.
 
 ---
 
@@ -276,8 +322,9 @@ Non-bootstrap modules are available via initfs listing after `fs-init` starts.
 ninja -C out/<dir> run-qemu-test
 ```
 
-Runs `scripts/qemu_halt_test.py`: boots QEMU, waits for the `wamos>` prompt,
-sends `halt`. Passes when the prompt appears within 120 seconds
+Runs `scripts/qemu_halt_test.py`: boots QEMU, checks an early kernel line and the
+desktop and net-stack startup lines, waits for the `wamos>` prompt, sends `halt`
+and requires QEMU to power off. The boot budget is 120 seconds
 (`WASMOS_QEMU_TEST_TIMEOUT` raises the budget for slow TCG hosts).
 
 #### Full CLI Integration Suite
@@ -288,8 +335,9 @@ ninja -C out/<dir> run-qemu-cli-test
 
 Brings `out/<dir>/esp` and the disk images up to date, sets `WASMOS_QEMU_ISOLATE_ESP=1`, then
 runs `scripts/run_unittest_suite.py --start-dir tests`. This discovers and
-runs all `test_*.py` files in `tests/` as Python `unittest` cases, each
-driving a `QemuSession` against the fresh ESP copy.
+runs all `test_*.py` files in `tests/` as Python `unittest` cases, most
+driving a `QemuSession` against a fresh ESP copy. `WASMOS_TEST_BATTERY=<name>`
+limits the run to one battery of `tests/batteries.json`.
 
 #### Host Kernel Unit Tests
 
@@ -314,7 +362,9 @@ The full suite is much larger, covering `test_hashmap`,
 `test_kernel_sync_primitives`, `test_warp_driver_ring3_call_policy`, and the
 native/WASM coroutine and IPC-future suites.
 
-Built with `clang -std=c11 -Wall -Wextra -Werror`. No QEMU required.
+C suites are built with `clang -std=c11 -Wall -Wextra -Werror`; some are
+ThreadSanitizer or AddressSanitizer builds, and the Zig, Rust, Go and
+AssemblyScript suites run with their own tools. No QEMU required.
 
 #### Ring3 Isolation Gate
 
@@ -324,10 +374,10 @@ ninja -C out/<dir> strict-ring3
 
 Runs `run-qemu-test` followed by `run-qemu-ring3-test`. The ring3 test
 configures a wasm3 tree at `out/<dir>/ring3` (`configure --reseed` from
-`configs/wasmos_defconfig` with `--set WASMOS_RING3_SMOKE=y` and
-`--set WASMOS_PM_TEST_HOOKS=y`) and runs its marker check there. The ring3 test asserts ~30 serial markers covering ABI correctness,
-syscall enforcement, IPC ownership, fault isolation, and shared-memory
-permission checks. See `25-diagnostics-status.md` for the full marker list.
+`configs/wasmos_defconfig` with `--set WASMOS_RING3_SMOKE=y`,
+`--set WASMOS_PM_TEST_HOOKS=y` and the parent tree's architecture) and runs its
+marker check there. The ring3 test asserts serial markers covering ABI
+correctness, syscall enforcement, IPC permissions and fault isolation. See `25-diagnostics-status.md` for the full marker list.
 
 #### Fault Storm Liveness
 

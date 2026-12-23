@@ -52,9 +52,10 @@ uses.
 The loader is the same `src/boot/boot.c` as on x86_64
 ([04-boot-and-handoff.md](04-boot-and-handoff.md)). Two aarch64 differences
 matter after it: the firmware's GOP on a virtio GPU is blit-only, so the loader
-allocates the scanout itself, and the loader calls `SetVirtualAddressMap` with
-every UEFI runtime region at its kernel direct-map address, which is what lets
-the kernel call the firmware's clock later (`boot_info` version 7).
+allocates the scanout itself, and a loader built with `WASMOS_RTC_EFI` calls
+`SetVirtualAddressMap` with every UEFI runtime region at its kernel direct-map
+address, which is what lets the kernel call the firmware's clock later
+(`efi_runtime_services` in `boot_info`).
 
 `entry.S` drops from EL2 to EL1 when entered at EL2, builds the direct map,
 enables the MMU and calls `kmain`. The kernel runs at EL1 and user space at
@@ -163,7 +164,7 @@ Group 1 SGI.
 
 An `irq_line` in `irq.h` is the GIC INTID on aarch64; routing goes through the
 same arch-neutral sharing layer as on x86_64, with a slot table in
-`irq_aarch64.c`. The PL011 routes its SPI, and a PCI driver on its INTx
+`irq_aarch64.c` (`IRQ_SPI_SLOTS` = 16, slot 0 unused, so 15 SPIs at once). The PL011 routes its SPI, and a PCI driver on its INTx
 fallback routes the SPI its pin raises. Firmware leaves a function's Interrupt
 Line register unknown (0xFF), so the configuration-space read routes the pin
 the way x86 firmware does before boot: swizzled through the bridges above the
@@ -184,7 +185,7 @@ layer's: `irq_register` and `irq_configure` refuse them as lines, and dispatch
 hands them to the vector table before the line table. Either way `msi_alloc`
 keeps its ABI across architectures and GICs; a caller that drives no function
 gets `msi.NO_FUNCTION`. The
-virtio drivers that take interrupts -- block, net, rng, input, gpu -- bind
+virtio drivers that take interrupts -- block, net, rng, input, gpu, snd -- bind
 MSI-X. The kernel-log console (`char/virtio_serial`) takes none: it disables its
 queue's interrupts, selects `VIRTIO_MSI_NO_VECTOR` and reclaims transmit
 buffers by polling the used ring.
@@ -267,14 +268,17 @@ CMOS, 16550 and bochs rules are x86_64's alone.
 
 | Device | Identity | Driver (`src/drivers/`) |
 |---|---|---|
-| PL011 UART | ACPI `ARMH0011`, 0x09000000, GSIV 33, SPCR console | `tty/pl011` (as `sin`) |
+| PL011 UART | ACPI `ARMH0011`, 0x09000000, INTID 33, SPCR console | `tty/pl011` (as `sin`) |
 | PL031 RTC | board table, 0x09010000 | `rtc/pl031` (Kconfig default) |
 | UEFI clock | runtime services | `rtc/efi` (`WASMOS_RTC_EFI`) |
 | fw_cfg | ACPI `QEMU0002` | `gpu/ramfb` (declines without `etc/ramfb`) |
 | virtio-gpu | PCI `1AF4:1050` | `gpu/virtio_gpu` + `gpu/framebuffer` |
 | virtio-input | PCI `1AF4:1052` at slots 0x1c, 0x1d | `input/virtio_input` |
-| virtio-blk | PCI `1AF4:1001` | `block/virtio_blk` (boot disk) |
-| virtio-net, -rng, -console | PCI | `net/virtio_net`, `char/virtio_rng`, `char/virtio_serial` |
+| virtio-blk | PCI `1AF4:1001`, `1AF4:1042` | `block/virtio_blk` (boot disk) |
+| virtio-net | PCI class 0x02, vendor `1AF4` | `net/virtio_net` |
+| virtio-rng | PCI `1AF4:1005`, `1AF4:1044` | `char/virtio_rng` |
+| virtio-console | PCI `1AF4:1003`, `1AF4:1043` | `char/virtio_serial` |
+| virtio-snd | PCI `1AF4:1059` | `sound/virtio_snd` |
 
 ### Console and Kernel Log
 

@@ -1,8 +1,11 @@
 # Completion Ports
 
 > **Documentation status: Design proposal.** Completion queues are not
-> implemented. This document specifies a kernel-owned completion transport that
-> feeds the proposed user-space coroutine, future, and promise runtime.
+> implemented, and every `cq_*` name and `IPC_MESSAGE_TYPE_CQ_OPERATION` is
+> proposed. This document specifies a kernel-owned completion transport that would
+> feed the user-space coroutine, future, and promise runtime, which exists
+> ([Coroutines, Futures, and Promises](32-coroutines-futures-promises.md), sections 50
+> and 51).
 
 ## Purpose and Scope
 
@@ -101,10 +104,11 @@ the next doorbell.  This is the lost-wakeup protocol; callers do not arm,
 disarm, or test the CQ themselves.
 
 For use in an IPC select set, notification endpoints must publish readiness to
-select watchers just as message endpoints do.  The current `ipc_notify_from()`
-increments and wakes direct waiters but does not yet call `poll_notify()`; CQ
-implementation must add that readiness publication before this example is
-usable with `ipc_select_wait()`.
+select watchers just as message endpoints do.  `ipc_notify_from()` does so: it
+increments the notification count and calls `poll_notify()`, so a select set may
+watch a CQ's notification endpoint.  The kernel's `ipc_wait()` does not block; it
+returns `IPC_EMPTY` when no notification is pending.  No host call exposes it to WASM
+guests, so a CQ implementation must add one for the example below.
 
 ### Client/application-level use
 
@@ -131,8 +135,9 @@ if (cq_async_submit(&submission, &token) != 0) {
 }
 
 for (;;) {
-    if (ipc_select_wait(selector) != 0) {
-        continue; /* timeout/spurious wake/error policy belongs to the runtime */
+    /* returns the ready endpoint ID, or a negative error */
+    if (ipc_select_wait(selector) != (int32_t)completion_notification) {
+        continue; /* error policy belongs to the runtime */
     }
 
     (void)ipc_wait(completion_notification); /* consume the payload-free doorbell */

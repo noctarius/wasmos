@@ -1,12 +1,30 @@
 # WASMOS Filesystem (WFS) — Feature Design Document
 
-> **Documentation status: format specification.** This document defines the
-> on-disk format and the procedures over it. It is not an implementation
-> snapshot: what the driver in `src/drivers/fs/wfs` implements today, and which
-> of the phases in [§23](#23-minimal-implementation-order) are complete, is
-> recorded in [Current Status](STATUS.md). WFS is a third backend beside
-> `fs_fat` and `fs_init` under the `fs_manager` router
+> **Documentation status: Implemented reference.** This document is the format
+> specification: the on-disk format and the procedures over it. The structures
+> and constants are `src/drivers/fs/wfs/wfs_format.h`, shared by the driver
+> (`src/drivers/fs/wfs`), the host formatter (`src/tools/mkfs_wfs`) and
+> `fsck.wfs` (`src/utils/fsck_wfs`). The driver implements the four phases of
+> [§23](#23-minimal-implementation-order), within the limits listed below;
+> §26 is not implemented. Progress is recorded in [Current Status](STATUS.md).
+> WFS is one of the backends under the `fs_manager` router
 > ([Filesystem Stack](architecture/18-filesystem-stack.md)).
+
+The driver implements a subset of what the format permits:
+
+- **One transaction at a time.** Each transaction is retired before the next
+  begins, so the log holds at most one and `first_block` is always 1; a journal
+  superblock naming another block makes the volume read-only. A transaction
+  has at most 24 targets (`WFS_TXN_MAX_TARGETS`), 24 revoked blocks
+  (`WFS_TXN_MAX_REVOKES`) and one descriptor; replay refuses a longer one.
+- **Backup scan.** It tries groups 1, 3, 5 and 7 (`WFS_SUPER_SCAN_GROUPS`) at
+  the three block sizes. A volume mounted from a backup is read-only, and its
+  journal is replayed whatever `state` the backup carries.
+- **`WFS_STATE_ERROR`.** The driver replays the journal of a `WFS_STATE_DIRTY`
+  volume. One in state `WFS_STATE_ERROR` mounts read-only without a replay.
+- **An unusable journal, or a replay that fails,** leaves the volume mounted
+  read-only. A failed replay also records `WFS_STATE_ERROR`, unless the
+  superblock came from a backup.
 
 # 1. Design Goals
 
@@ -74,6 +92,20 @@ The rule is what makes the checksums well defined. A checksum specified over a
 whole structure otherwise covers compiler-inserted holes whose contents no
 writer sets, and the same image then checksums differently depending on which
 tool wrote it.
+
+---
+
+## Magic Numbers and Limits
+
+| Constant                | Value        | Where                                     |
+|-------------------------|--------------|-------------------------------------------|
+| `WFS_MAGIC`             | `0x31534657` | superblock `magic` ("WFS1")               |
+| `WFS_VERSION`           | 1            | superblock `version`                      |
+| `WFS_JOURNAL_MAGIC`     | `0x4A534657` | journal superblock and blocks ("WFSJ")    |
+| `WFS_EXTENT_NODE_MAGIC` | `0x5458`     | extent tree node ("XT")                   |
+| `WFS_DIR_TAIL_TYPE`     | `0xFF`       | type byte of a directory block's tail     |
+| `WFS_EXTENT_MAX_DEPTH`  | 5            | bound on an extent tree's `depth`         |
+| `WFS_NAME_MAX`          | 255          | longest name in a directory record, bytes |
 
 ---
 
@@ -198,10 +230,12 @@ primary against its backups.
 `state` records whether the volume was unmounted cleanly:
 
 ```
-WFS_STATE_CLEAN  unmounted cleanly; the journal holds nothing to replay
-WFS_STATE_DIRTY  mounted for writing, or crashed while mounted
-WFS_STATE_ERROR  an inconsistency was detected; mount read-only and run fsck
+WFS_STATE_CLEAN  1  unmounted cleanly; the journal holds nothing to replay
+WFS_STATE_DIRTY  2  mounted for writing, or crashed while mounted
+WFS_STATE_ERROR  3  an inconsistency was detected; mount read-only and run fsck
 ```
+
+Zero is not a valid state.
 
 A driver sets `state` to `WFS_STATE_DIRTY` before its first write and back to
 `WFS_STATE_CLEAN` on unmount. Mount replays the journal only when `state` is
@@ -265,11 +299,11 @@ Feature flags allow forward compatibility.
 
 Flags:
 
-| Flag                     | Type      | Meaning                              |
-|--------------------------|-----------|--------------------------------------|
-| `FEATURE_EXTENTS`        | INCOMPAT  | data is extent-mapped                |
-| `FEATURE_JOURNAL`        | INCOMPAT  | the journal region is present        |
-| `FEATURE_INLINE_DATA`    | INCOMPAT  | objects may carry data in the record |
+| Flag                               | Bit | Type     | Meaning                              |
+|------------------------------------|----:|----------|--------------------------------------|
+| `WFS_FEATURE_INCOMPAT_EXTENTS`     |   0 | INCOMPAT | data is extent-mapped                |
+| `WFS_FEATURE_INCOMPAT_JOURNAL`     |   1 | INCOMPAT | the journal region is present        |
+| `WFS_FEATURE_INCOMPAT_INLINE_DATA` |   2 | INCOMPAT | objects may carry data in the record |
 
 Mount rules:
 
@@ -344,6 +378,10 @@ division. The 28 reserved bytes hold the growth room the feature-flag model
 needs: extended attributes, a data-checksum root, and a snapshot id all want a
 field here, and each would otherwise force an incompatible format break.
 
+`type` is `WFS_TYPE_FILE` 1, `WFS_TYPE_DIR` 2, `WFS_TYPE_SYMLINK` 3,
+`WFS_TYPE_DEVICE` 4 or `WFS_TYPE_SPECIAL` 5. The one `flags` bit is
+`WFS_OBJ_INLINE_DATA` (bit 0).
+
 `mode` holds permission bits only. The object kind stays in `type`, so a reader
 validates the kind without masking a packed value.
 
@@ -369,11 +407,11 @@ array hold the object's data directly. `extent_count` and `extent_tree_block`
 are then 0 and `size` may not exceed 144.
 
 This is the form a symlink with a path of 144 bytes or fewer takes, and the
-form small files take when `FEATURE_INLINE_DATA` is enabled. Neither costs a
+form small files take when `WFS_FEATURE_INCOMPAT_INLINE_DATA` is enabled. Neither costs a
 data block or an extent.
 
 A reader that does not understand `WFS_OBJ_INLINE_DATA` would read the data as
-extents, so `FEATURE_INLINE_DATA` is an `INCOMPAT` flag.
+extents, so `WFS_FEATURE_INCOMPAT_INLINE_DATA` is an `INCOMPAT` flag.
 
 ---
 
@@ -608,6 +646,8 @@ struct wfs_group_desc {
 };
 ```
 
+`WFS_GROUP_HAS_SUPER_BACKUP` is bit 0 of `flags`.
+
 The descriptor is 64 bytes, so 64, 128, or 256 fit a block exactly.
 
 A group is the unit of locality. Confining an object and its data to one group
@@ -670,8 +710,12 @@ addresses the structure:
 ```
 seed  = crc32c(0xFFFFFFFF, uuid, 16)
 seed  = crc32c(seed, &location, 8)      /* little-endian uint64 */
-value = crc32c(seed, structure_image)
+value = crc32c(seed, structure_image) ^ 0xFFFFFFFF
 ```
+
+`crc32c(state, bytes)` folds bytes into a running value of the reflected
+polynomial `0x82F63B78` and does not finalize it; the XOR is applied once, to
+the stored value.
 
 `location` is the identifier that addresses the structure:
 
@@ -697,9 +741,9 @@ as native. Seeded, both fail.
 
 ## Cost
 
-wasm has no CRC instruction, so CRC32C is a software table — a slicing-by-8
-table is 8 KiB — and there is no CRC32C in this repository today. Under the
-wasm3 interpreter that cost is paid per byte. Journaling doubles it, because
+wasm has no CRC instruction, so CRC32C is a software table: the driver folds one
+byte at a time through a 256-entry, 1 KiB table (`wfs_crc32c.c`). Under the
+wasm3 interpreter that cost is interpreted. Journaling doubles it, because
 every metadata block is checksummed once as a journal image and once in place.
 
 The scope is deliberately metadata only. Data checksums are a feature flag
@@ -778,6 +822,9 @@ DESCRIPTOR  names the destination of each block image that follows it
 COMMIT      makes the transaction replayable
 REVOKE      bars older images of the listed blocks from replay
 ```
+
+`WFS_JOURNAL_DESCRIPTOR` is 1, `WFS_JOURNAL_COMMIT` 2 and `WFS_JOURNAL_REVOKE`
+3. `WFS_JOURNAL_TARGET_LAST` is bit 0 of a target's `flags`.
 
 There is no ABORT type. A transaction is replayable if and only if a valid
 COMMIT block carries its sequence; a crash cannot be relied on to record its
@@ -1082,27 +1129,28 @@ walker most of all — exhausts that budget twice as fast as a `u32` one.
 A 64-bit value cannot cross into or out of a wasm module as a scalar:
 
 * **Host calls are i32-only.** The generator in `scripts/gen_abi_hostcalls.py`
-  emits nothing but `i32` params and an `i32` or `void` return. The single
-  64-bit value in the whole host-call surface, `wasmos_region_alloc`'s
-  `out_phys`, crosses as a *pointer to* a `uint64_t`.
+  emits nothing but `i32` params and an `i32` or `void` return. A 64-bit result,
+  such as `wasmos_region_alloc`'s `out_phys`, crosses as a *pointer to* a
+  `uint64_t`.
 * **IPC carries four 32-bit arguments.** A 64-bit value must be split, as the
   RTC opcodes already split one across `time_packed_lo` / `time_packed_hi`.
-  The block opcodes have no room left to do so: `BLOCK_IPC_READ_ZC_REQ` already
-  spends all four arguments.
-* **The block layer is 32-bit LBA end to end**, which at 512-byte sectors caps
-  addressing at 2 TiB.
+  The block opcodes carry a `wasmos_block_request_t` in a transfer buffer
+  instead, whose `lba` is a `uint64_t`.
+* **The disk drivers address less than the protocol.** `ata` refuses an LBA
+  above `0x0FFFFFFF` (LBA28, 128 GiB at 512-byte sectors) and `virtio-blk` one
+  above `0xFFFFFFFF` (2 TiB).
 * **The filesystem ABI caps offsets at `int32`.** `lseek` refuses anything
-  beyond `INT32_MAX` and `stat` carries size as `int32_t`, so file offsets above
+  beyond `INT32_MAX` and a `stat` reply carries size as an `int32_t`, so file offsets above
   2 GiB are unobservable from an application no matter what the object record
   holds.
 
 ## The rule
 
 **Block numbers are carried as `uint32_t` inside the driver. Byte counts that
-can exceed 4 GiB are carried as `uint64_t` and never crossed a boundary.**
+can exceed 4 GiB are carried as `uint64_t` and never cross a scalar boundary.**
 
 Block numbers are blocks, not bytes: a `uint32_t` block number reaches 16 TiB
-at a 4096-byte block size, past the 2 TiB the block layer can address anyway.
+at a 4096-byte block size, past what either disk driver addresses.
 So the driver truncates on read and mount refuses a volume it cannot address:
 
 ```

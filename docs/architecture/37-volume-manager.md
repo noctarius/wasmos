@@ -1,17 +1,17 @@
 ## Volume Manager
 
-> **Documentation status: Reference.** Every section is implemented and is the
-> current baseline: the recognisers, the `volume` class and its descriptor, the
-> suppression rule, exclusivity, and mount policy on volumes all run on every
-> boot — `/wfs` and `/vwfs` both mount from `SUBSYSTEM=="volume"` on fstype and
-> uuid, naming no disk, unit, backend, partition or transport, and `fs_wfs`
-> claims the volume it mounts while `fsck.wfs` refuses a claimed one.
+> **Documentation status: Implemented reference.** The recognisers, the `volume`
+> class and its descriptor, the suppression rule, the claim, and mount policy on
+> volumes are implemented: `/boot`, `/user`, `/wfs`, `/vwfs` and `/games` mount
+> from `SUBSYSTEM=="volume"` rules that name no disk, unit, backend, partition or
+> transport. Retiring a volume (§6) and volumes that span partitions (§11) are not
+> implemented.
 
-**Sources this proposal changes**: `src/drivers/block/partition/`,
-`src/services/device_manager/device_manager_rules.c`, `src/drivers/fs/fat/`,
-`abi/constants.yaml`, `abi/opcodes.yaml`, the devmgr rule files.
-
-(Planned new components: a WFS filesystem driver and fsck/mkfs utilities; their exact paths are part of the implementation work.)
+**Sources**: `src/services/volume_manager/`, `src/drivers/block/partition/`,
+`src/services/device_manager/device_manager.c` and `device_manager_rules.c`,
+`src/drivers/fs/fat/`, `src/drivers/fs/wfs/`, `src/utils/fsck_wfs/`,
+`src/utils/mkfs_wfs/`, `src/utils/volinfo/`, `abi/constants.yaml`,
+`abi/opcodes.yaml`, the devmgr rule files.
 
 **Related**: `architecture/36-partition-manager-and-block-identity.md` (block
 descriptors, the partition manager), `architecture/18-filesystem-stack.md`
@@ -33,7 +33,8 @@ therefore cannot be what mount policy matches on without that policy naming
 disks and units, which is what it is trying to stop doing.
 
 The volume manager owns the gap. It consumes the `block` class and publishes a
-`volume` class whose instances carry what a mount decision actually needs:
+`volume` class whose instances carry what a mount decision actually needs (§8 has
+the struct):
 
 ```
 volume {
@@ -90,7 +91,18 @@ That split is what both reference systems use, from opposite directions:
 We follow Linux's shape, because a library needs no process to be resident and
 our filesystem drivers are not.
 
-Recogniser order is precedence and must be explicit. Specific formats come
+A recogniser is a function in `src/services/volume_manager/`, given the first
+4096 bytes of the device (`PREFIX_BYTES`):
+
+| Format | File                 | Test                                                                     | Label                | UUID                      |
+|--------|----------------------|--------------------------------------------------------------------------|----------------------|---------------------------|
+| WFS    | `recognise_wfs.zig`  | magic `0x31534657` and version 1 in the superblock at byte 1024          | none                 | superblock `uuid`, 16 bytes |
+| FAT    | `recognise_fat.zig`  | `0x55AA` at 510, jump `EB xx 90` or `E9`, plausible BPB geometry and media byte | boot-sector label, pad spaces trimmed | volume serial, 4 bytes |
+
+Anything else is `FS_TYPE_UNKNOWN`.
+
+Recogniser order is precedence and must be explicit: the `CHAIN` table in
+`recognise.zig` tries WFS, then FAT. Specific formats come
 before permissive ones — exFAT before FAT, as HelenOS's `fstab[]` orders them —
 because a permissive recogniser that runs first claims volumes it should not.
 
@@ -99,16 +111,20 @@ because a permissive recogniser that runs first claims volumes it should not.
 With volumes published, a rule names what a volume IS rather than where it sits:
 
 ```
-SUBSYSTEM=="volume", ATTR{fstype}=="wfs",  ENV{MOUNT}="/wfs"
-SUBSYSTEM=="volume", ATTR{label}=="user",  ENV{MOUNT}="/user"
+SUBSYSTEM=="volume", ATTR{fstype}=="wfs",     ENV{MOUNT}="/wfs",  ENV{FSTYPE}="wfs"
+SUBSYSTEM=="volume", ATTR{uuid}=="49d6938d",  ENV{MOUNT}="/user", ENV{FSTYPE}="fat"
 ```
 
-**Implemented.** The first of those is the live `/wfs` rule, qualified by uuid as
-§4.1 describes. It replaced `SUBSYSTEM=="block", DRIVER=="ata", ATTR{unit}=="2"`,
-which is the shape this layer exists to retire — and the WFS volume is precisely
-the case nothing else reaches, since it has no partition table for a
-`SUBSYSTEM=="partition"` rule to match. `/vwfs` followed, replacing
-`DRIVER=="virtio-blk", ATTR{unit}=="48"`.
+The first is the live `/wfs` rule without the uuid §4.1 adds, and the second is
+the live `/user` rule. `ENV{FSTYPE}` has the device manager ask `fs_manager` to
+mount that type; only the `/boot` rule names a driver with `RUN+=`
+(doc 18, "Establishing a Mount"). The WFS volume has no partition table, so no
+`SUBSYSTEM=="partition"` rule could match it.
+
+A volume rule may match `ATTR{fstype}`, `ATTR{uuid}`, `ATTR{label}`, `ATTR{boot}`
+and `ATTR{name}` (the volume's canonical id). A rule that uses a partition
+matcher on a volume, or `ATTR{label}`, `ATTR{uuid}` or `ATTR{boot}` on a disk or
+partition, is refused at load.
 
 ### 4.1 Identity: `ATTR{uuid}`
 
@@ -117,14 +133,15 @@ of one format therefore make the rule's target depend on which was recognised
 first. `ATTR{uuid}` is what removes that: it is the volume's own identity, and it
 travels with the volume across disks and transports.
 
-Both live WFS rules are written this way, differing only in identity:
+The live WFS rules are written this way, differing only in identity and path:
 
 ```
-SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7465-4573-742d-766f6c756d65", ENV{MOUNT}="/wfs"
-SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7669-7274-696f-2d766f6c3031", ENV{MOUNT}="/vwfs"
+SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7465-4573-742d-766f6c756d65", ENV{MOUNT}="/wfs", ENV{FSTYPE}="wfs"
+SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7669-7274-696f-2d766f6c3031", ENV{MOUNT}="/vwfs", ENV{FSTYPE}="wfs"
+SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-6761-6d65-732d-766f6c756d65", ENV{MOUNT}="/games", ENV{FSTYPE}="wfs"
 ```
 
-Nothing in the second says virtio. That pair is what shows a transport is not part
+Nothing in the `/vwfs` rule says virtio. The first two are what show a transport is not part
 of a volume's identity: swap the two images between controllers and each still
 mounts at its own path.
 
@@ -180,27 +197,24 @@ meaningful, and by the first byte where it is not — `has_label` exists,
 `has_partlabel` does not need to.
 
 The filesystem driver is told about the BACKING BLOCK DEVICE, not the volume: a
-driver mounts a block device, and the volume is what selected which one. All
-three facts it receives — canonical id, backend and unit — come from the backing
-record. Passing the volume's own zeroed unit instead let `fs_wfs` mount and then
-fail to register, because `fs.backend` packs `(kind, unit)`.
+driver mounts a block device, and the volume is what selected which one. It
+receives that device's canonical id as `id=` and the path as `mount=`.
 
-Neither names a disk, a unit, a backend or a table slot. Moving the image to
+No volume rule names a disk, a unit, a backend or a table slot. Moving the image to
 another controller, or putting it in a partition, does not change the rule. This
-is the end state `architecture/36-partition-manager-and-block-identity.md` §3
-was reaching for; it stops short because matching on the partition still
-requires the volume to BE a partition.
+is what matching on the partition
+(`architecture/36-partition-manager-and-block-identity.md` §3) cannot give, since
+it requires the volume to BE a partition.
 
 ## 5. Exclusivity
 
 The volume manager is the natural owner of "this volume is in use", because it
-is the one component that knows both the volume and who mounted it. Two things
-need it and neither has it today:
+is the one component that knows both the volume and who mounted it. Two tools
+need it:
 
 - `fsck.wfs` must refuse a mounted volume. Checking one a filesystem is writing
-  reports damage that is only a race. The block layer used to refuse a second
-  client per unit, which made this true by accident; that arbitration was
-  removed, correctly, because a request now names its own target.
+  reports damage that is only a race. The block layer does not arbitrate between
+  clients, because a request names its own target.
 - `mkfs.wfs` must refuse one for the same reason, more sharply.
 
 `claimed` on the volume, set when a filesystem service mounts it, is the flag
@@ -212,7 +226,7 @@ sends `VOLUME_IPC_CLAIM_REQ` the moment the mount completes — not once it is
 ready, because a WFS mount replays a journal and that window is exactly when a
 check would see a race — and releases at the start of shutdown, before the clean
 mark is written, since a claim that outlives its holder makes the volume
-permanently unrecheckable. The claim is fire-and-forget: blocking a mount on an
+permanently uncheckable. The claim is fire-and-forget: blocking a mount on an
 advisory record would let it stall a boot.
 
 `fs_fat` did not claim for a long time, and the omission was invisible because
@@ -229,6 +243,9 @@ holding `id=block:ata:2` and a tool given `block:ata:2` reach the same
 fingerprint independently, and no message carries a second spelling that could
 disagree with the publisher.
 
+The wire form is `VOLUME_IPC_CLAIM_REQ`: arg0 the volume's class instance, arg1
+1 to claim and 0 to release, answered with `VOLUME_IPC_RESP`.
+
 `fsck.wfs` distinguishes three answers, not two: claimed, not claimed, and
 **cannot tell** — no volume manager running, or no volume covering that device.
 The third is refused rather than waved through, because a check that proceeded
@@ -236,8 +253,9 @@ because it could not find an owner is exactly as dangerous as one that ignored
 the owner it found. `--force` overrides any of them and says so in its output,
 since findings taken past a live claim may be races rather than damage.
 
-`mkfs.wfs` is a guest utility now and consults the same flag before its first
-write, which is the sharper half of the requirement: a check reporting damage is
+`mkfs.wfs` consults the same flag before its first
+write. It accepts a device with no volume, which is its ordinary input, and
+refuses only when the volume is claimed or no volume manager answers. This is the sharper half of the requirement: a check reporting damage is
 recoverable, a format is not.
 
 The partition manager was briefly a third consumer, asking a different question
@@ -274,13 +292,10 @@ not where the I/O is.
 The volume manager SUBSCRIBES to the `block` class; it does not enumerate it.
 
 The distinction is not stylistic, and the partition manager is the worked
-example: it enumerated the `block` class exactly once at bring-up, so a disk
-whose driver registered afterwards was never probed and its partitions never
-appeared. A GPT-partitioned virtio-blk disk reproduced it on the shipped
-configuration, because virtio-blk finishes negotiating its PCI device well after
-the partition manager reports ready. That is fixed —
-`architecture/36-partition-manager-and-block-identity.md` §2, "Discovery" — and
-the volume manager copies its shape rather than reinventing one:
+example (`architecture/36-partition-manager-and-block-identity.md` §2,
+"Discovery"): a component that enumerated the class once at bring-up would never
+probe a disk whose driver registers afterwards, and virtio-blk registers well
+after both managers report ready. The volume manager has the same shape:
 
 - Subscribe FIRST, enumerate second, so nothing falls between the two, and drop
   an arrival naming something already known.
@@ -294,6 +309,13 @@ What arrives on that subscription is whole disks AND partitions, in one stream,
 because the partition manager publishes each partition INTO the `block` class.
 A subscriber must expect both. It does not, however, risk consuming its own
 output: volumes are published to a different class.
+
+A volume is a record of what a device holds, so it outlives the driver serving
+the device: a REMOVE only forgets the buffer grants that ended with the driver.
+`VOLUME_IPC_RESCAN_REQ` (arg0 = the DEVICE's `block` instance) re-probes a device
+and updates its volume in place, keeping its class instance and its claim;
+`mkfs.wfs` and the partition manager send it. No path retires a volume, so a
+device that gains a partition table keeps advertising the volume it had.
 
 ### The whole-disk volume that should not exist
 
@@ -353,63 +375,98 @@ the same obligations as any other.
 - Grants are per PROCESS, not per endpoint or per device. An ATA controller
   serving two drives answers both on one endpoint, so one grant covers them and a
   second attempt is refused as `ALREADY_BORROWED`. Deduplicate by endpoint before
-  lending, as `grantBackend` does — and keep the set for the life of the process,
-  because a disk arriving later may be served by a backend already lent to.
+  lending, as `grantBackend` does, keep the set while the backend lives, because a
+  disk arriving later may be served by a backend already lent to, and forget a
+  backend that ends, because its successor is a new endpoint.
 - A partition device is addressed from ITS OWN LBA 0. The partition manager
   rebases every forwarded transfer onto the window, so a descriptor's `lba_start`
   says where the volume SITS and is never an address a client sends. A recogniser
   reading `lba_start` reads past the superblock it was looking for.
 
-The bounded prefix should be one figure stated once, not per recogniser: it sizes
+The bounded prefix is one figure stated once (`PREFIX_BYTES`, 4096), not per recogniser: it sizes
 the buffer, and a recogniser that wants more than the volume manager read cannot
 have it without changing that figure deliberately.
 
 ### Where the library lives
 
-`src/drivers/block/partition/partition_table.zig` is the precedent and the
-shape to copy: a pure module with no `std`, no host calls and no globals, taking
+The recognisers sit beside the service in `src/services/volume_manager/` and have
+the shape of `src/drivers/block/partition/partition_table.zig`: a pure module with no `std`, no host calls and no globals, taking
 bytes and returning a verdict, with `test` blocks run under `zig test` in the
-unit-test target. Purity is what makes exhaustive host testing possible — the
-partition parser has 27 cases against synthetic tables — and a recogniser is the
-same kind of function.
+unit-test target (`tests/unit/test_fs_recognise.zig`). Purity is what makes
+exhaustive host testing possible.
 
 One file per format, mirroring `libblkid`'s `superblocks/`. Precedence is a
-single ordered table in the volume manager, not a property each recogniser
+single ordered table in `recognise.zig`, not a property each recogniser
 asserts about itself, so the order is readable in one place.
 
 ## 8. The `volume` class and its descriptor
 
-The `volume` sketch in §1 is a set of fields; what crosses IPC must be a defined
-struct in a client-owned transfer buffer, per `skills/wasmos-shared-primitives`.
-The conventions are already set by `wasmos_block_descriptor_t`
-(`src/drivers/include/wasmos_driver_abi.h`): packed, `version` first and
-validated by every reader, layout pinned by `_Static_assert` in C and comptime
-asserts in the Zig mirror, and delivered as `arg0 = buffer_id`,
-`arg1 = byte_offset`, `arg2 = size`.
+What crosses IPC is a packed struct in a client-owned transfer buffer, on the
+conventions of `wasmos_block_descriptor_t`: `version` first and validated by
+every reader, layout pinned by `_Static_assert` in C
+(`src/drivers/include/wasmos_driver_abi.h`) and comptime asserts in the Zig
+mirror.
 
-The class instance must be **derived, not allocated**: an FNV-1a fingerprint of
+```c
+typedef struct __attribute__((packed)) {
+    uint32_t version;          /* VOLUME_DESCRIPTOR_VERSION (1)               */
+    uint32_t fs_type;          /* FS_TYPE_*, from a recogniser                */
+    uint32_t backing_instance; /* the `block` class instance underneath       */
+    uint32_t flags;            /* VOLUME_DESCRIPTOR_FLAG_*                    */
+    uint64_t lba_start;        /* offset within the backing device; always 0  */
+    uint64_t lba_count;        /* sectors                                     */
+    uint32_t sector_bytes;
+    uint32_t uuid_len;         /* bytes of `uuid` the format defines          */
+    uint8_t  uuid[16];         /* VOLUME_DESCRIPTOR_UUID_MAX, zero-padded     */
+    char     label[64];        /* VOLUME_DESCRIPTOR_LABEL_MAX                 */
+    char     canonical_id[64]; /* VOLUME_DESCRIPTOR_ID_MAX; volume:block:ata:0p1 */
+} wasmos_volume_descriptor_t;  /* 184 bytes */
+```
+
+| Flag (`VOLUME_DESCRIPTOR_FLAG_*`) | Value | Meaning                                              |
+|-----------------------------------|-------|------------------------------------------------------|
+| `PRESENT`                         | 0x01  | the volume exists and can be mounted                 |
+| `HAS_LABEL`                       | 0x02  | the format carries a label, possibly empty           |
+| `HAS_UUID`                        | 0x04  | the format carries a volume id                       |
+| `BOOT`                            | 0x08  | this system booted from it; set by the device manager |
+| `CLAIMED`                         | 0x10  | a filesystem service mounted it (§5)                 |
+| `READ_ONLY`                       | 0x20  | the backing device refuses writes                    |
+
+`BOOT` is set in the device manager's inventory record only, so
+`VOLUME_IPC_IDENTIFY_REQ` does not report it.
+
+| Opcode                    | Value | Arguments                                                          |
+|---------------------------|-------|--------------------------------------------------------------------|
+| `VOLUME_IPC_IDENTIFY_REQ` | 0xE00 | arg0 = volume instance, arg1 = the caller's buffer                 |
+| `VOLUME_IPC_CLAIM_REQ`    | 0xE01 | arg0 = volume instance, arg1 = 1 claim / 0 release                 |
+| `VOLUME_IPC_RESCAN_REQ`   | 0xE02 | arg0 = `block` instance of the device                              |
+| `VOLUME_IPC_IDENTIFY_RESP`| 0xE80 | arg1 = bytes written into the buffer                               |
+| `VOLUME_IPC_RESP`         | 0xE81 | arg0 = 0; for a rescan, arg1 = 1 when a volume is present          |
+| `VOLUME_IPC_ERROR`        | 0xEFF | arg0 = packed error code                                           |
+
+`DEVMGR_PUBLISH_VOLUME` (0x907) announces the same struct to the device manager as
+arg0 = buffer id, arg1 = byte offset, arg2 = size. The service holds up to 16
+volumes.
+
+The class instance is **derived, not allocated**: an FNV-1a fingerprint of
 a canonical volume id, exactly as the `block` instance is a fingerprint of
-`block:ata:0p1`. A counter would renumber volumes between boots, which is the
-property the whole change exists to remove.
+`block:ata:0p1`. A counter would renumber volumes between boots.
 
-A publish needs a BORROW and one slot per volume at its own offset. The partition
-manager shipped without either and every publish was refused at the read while
-class registration still succeeded — so `blkinfo` listed partitions, reads
-worked, and the failure looked cosmetic while every partition rule addressed an
-empty registry.
+A publish needs a BORROW and one slot per volume at its own offset. Without the
+borrow the device manager's read is refused while class registration still
+succeeds, so the volume is listed and every rule addresses an empty registry.
 
 ## 9. What this displaces
 
 `wasmos_block_descriptor_t.fs_type` is set to `FS_TYPE_UNKNOWN` by all three
-publishers and by nothing else, while `ATTR{fstype}` in the rule engine matches
-against it. The matcher is live, the field is not.
+publishers. `ATTR{fstype}` on a block or partition rule compares against it, so
+it matches nothing but `unknown`; on a volume rule it matches the volume's
+`fs_type`.
 
-That is a reporting surface waiting for a recogniser, and it is also a field in
-the wrong struct: `fs_type` on a BLOCK device says a disk driver probed a
-superblock, which none does and none should. Once volumes carry it, the block
-descriptor's copy should be retired rather than left as a field that is
-permanently one value — a field nothing sets is one a later reader will trust.
-`ATTR{fstype}` then means what it says, on the subsystem that can answer it.
+The field is in the wrong struct: `fs_type` on a BLOCK device says a disk driver
+probed a superblock, which none does and none should. Deferred: retiring the
+block descriptor's copy, since a field nothing sets is one a later reader will
+trust.
 
 ## 10. Constraints inherited from the block layer
 
@@ -423,10 +480,12 @@ node of its own device path into `boot_info`; the kernel publishes the LBA range
 as the `boot.partition` kernel-environment variable, and the device manager marks
 the volume whose backing partition covers it.
 
-`fat_try_parse_mbr` is gone with the whole-disk mount that needed it: the
-partition manager is the only partition-table reader in the system.
+`fs_fat` parses no partition table. `partition_table.zig` is the only parser in
+the system, used by the partition manager to publish partitions and by this
+service to detect that a table is there (§6).
 
-Getting here took two fixes one layer down, both found because `/boot` mounts
+Recorded because both constrain the block layer: getting here took two fixes one
+layer down, both found because `/boot` mounts
 LATER from a volume than it did from a disk rule, and both pre-existing:
 
 - The partition proxy forwarded a client's `dst_borrow_id` to the disk backend. A
@@ -440,23 +499,19 @@ LATER from a volume than it did from a disk rule, and both pre-existing:
   manager for the rest of the boot. Both now block on something that wakes them,
   with a deadline where no wake is guaranteed.
 
-**Two volumes on one disk collide on `fs.backend`.**
-`FSMGR_BACKEND_INSTANCE(kind, unit)` packs `(kind, unit)`, and a partition
-reports its disk's unit, so the second filesystem to register is refused. It is
-latent today because no shipped configuration mounts two volumes from one disk;
-a volume manager whose whole purpose is to multiply mountable things makes it
-routine. The block fingerprint is the identity that fixes it, and this is the
-last packed class instance left.
+**Two volumes on one disk do not collide on `fs.backend`.** A filesystem driver
+derives its class instance from its mount path, which is unique, rather than from
+the unit, which every partition of a disk shares (doc 18, "Who Mounts What").
 
 ## 11. Boundaries
 
 The volume manager does NOT mount. It publishes volumes; the device manager's
-rules choose what mounts on them, and the filesystem drivers do the mounting.
+rules choose what mounts on them, `fs_manager` places the mount, and the
+filesystem drivers do the mounting.
 Keeping the decision in the rule engine is what leaves mount policy in one place
 rather than splitting it between a rule file and a service.
 
 Spanning several partitions into one volume — the striped and mirrored sets a
-Windows dynamic disk carries — is deliberately out of scope for the first
-version. The abstraction admits it later; nothing in the tree needs it now, and
+Windows dynamic disk carries — is out of scope. The abstraction admits it later; nothing in the tree needs it now, and
 a volume that maps one window of one device is what makes the raw-disk and
 partition cases uniform.

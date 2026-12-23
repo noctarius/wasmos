@@ -1,9 +1,10 @@
 # WASMOS Toolchain and SDK
 
-> **Documentation status: reference for Stage 1, proposal beyond it.** The staged
-> SDK, its sysroot, the `wasmos-clang` driver and the packaging step are
-> implemented and covered by tests. compiler-rt, C++ and a native
-> `wasm32-unknown-wasmos` LLVM triple are not.
+> **Documentation status: Mixed reference and proposal.** Stage 1 is the
+> implemented reference: the staged SDK, its sysroot, the language drivers,
+> freestanding C++, shared libraries and the packaging step. Stage 2 is a proposal:
+> a native `wasm32-unknown-wasmos` LLVM triple. compiler-rt and a C++ standard
+> library do not exist.
 
 The WASMOS SDK is the in-tree toolchain repackaged so that a developer outside
 this repository can build a WASMOS application without knowing a target triple, a
@@ -52,9 +53,9 @@ an *export by name*:
 | driver / service | `initialize`       | the component itself; no crt is linked             |
 | async service    | `async_initialize` | `src/libsys/wasm/service_async_entry_wasm.c`       |
 
-The signature is `(i32, i32, i32, i32) -> i32` and all four arguments are always
-zero. `crt1.o` calls `main()` and then `wasmos_proc_exit()` with its return value,
-so an application never writes either.
+The signature is `() -> i32`: the entry takes no parameters. `crt1.o` calls
+`main()` and passes its return value to `exit()`, which flushes the buffered
+streams and ends the process, so an application never writes either.
 
 **Startup values** are not in registers. They live in a spawn-info transfer
 buffer: `wasmos_spawn_info_buffer()` returns a `buffer_id` whose contents are read
@@ -98,11 +99,14 @@ to `main` and aligning the indices is tracked in #208.
 **Imports** are declared, never inferred. Every host call is an import of module
 `wasmos` declared through `WASMOS_WASM_IMPORT` in `wasmos/api.h`, generated from
 the IDL. The linker runs *without* `--allow-undefined`, so a symbol that is
-neither defined nor a declared import is a link error rather than a silent import
-that traps at the call site.
+neither defined nor a declared import is a link error. The exception is a module
+that loads or is a shared library: it links with
+`--unresolved-symbols=import-dynamic`, and the loader resolves or refuses the
+symbol (*Shared system libraries* below).
 
-**Exports** are exactly `memory` and the entry symbol; `--strip-all` removes the
-rest.
+**Exports** of a statically linked C module are exactly `memory` and the entry
+symbol; `--strip-all` removes the rest. The Rust and Go drivers and modules that
+use shared libraries export more, described with each below.
 
 **Predefined macro.** `__wasmos__` is defined to 1. `__unix__`, `__linux__` and the
 POSIX feature macros are not: WASMOS satisfies none of those contracts.
@@ -120,17 +124,21 @@ out/<dir>/wasmos-sdk/
 ├── libexec/wasmos/ make_wasmos_app, wasm_inspect.py, wasm_stack_check.py,
 │                   as_coroutine_transform.mjs
 ├── sysroot/
-│   ├── include/    libc headers, sys/, and wasmos/ (libc + libsys + libui),
-│   │               with the generated ABI headers under wasmos/abi/, and
-│   │               monocypher.h + monocypher-ed25519.h
+│   ├── include/    libc headers, sys/, and wasmos/ (libc + libsys + libui
+│   │               + libcbor + libvg), with the generated ABI headers under
+│   │               wasmos/abi/; the driver headers; and the monocypher,
+│   │               TinyCBOR, nanosvg and TinyVG headers
 │   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libsys.a, libui.a,
-│                   libmonocypher.a; libc.wlp, libsys.wlp, libui.wlp; and pic/
+│                   libcbor.a, libvg.a, libtinycbor.a, libnanosvg.a,
+│                   libtinyvg.a, libmonocypher.a; libc.wlp, libsys.wlp,
+│                   libui.wlp, libcbor.wlp, libvg.wlp; and pic/
 │                   (position-independent crt1.o, libm.a, libtinycbor.a,
 │                   libnanosvg.a, libtinyvg.a, libmonocypher.a)
 ├── share/
 │   ├── cmake/WASMOS/  WASMOSToolchain.cmake, Platform/WASMOS.cmake
-│   └── wasmos/        default-manifest.toml, zig/*.zig, assemblyscript/*.ts,
-│                       rust/*.rs, go/*.go + go/c/*.c
+│   └── wasmos/        default-manifest.toml, zig/*.zig + zig/compat/*.h,
+│                       assemblyscript/*.ts + assemblyscript/library/*.ts,
+│                       rust/*.rs, go/*.go + go/library/*.go + go/c/*.c
 └── wasmos-sdk.conf  resolved tool paths and version, sourced by the wrappers
 ```
 
@@ -155,7 +163,7 @@ driver that breaks on Linux fails that job rather than going unnoticed.
 
 ### Why the sysroot rewrites headers on install
 
-Six public headers include the generated ABI headers by a repo-relative path
+Several public headers include the generated ABI headers by a repo-relative path
 (`../../../../abi/generated/c/…`), at three different depths. That is deliberate
 in-tree: the generated files live outside `src/` to stay out of format and lint
 scope, so no `-Iabi/generated/c` has to be threaded through every compile that
@@ -222,7 +230,8 @@ conveniences:
   a size guard* below for what that check does and does not mean.
 - **The runtime shims are staged, not passed.** Zig resolves
   `@import("wasmos.zig")` beside the importing file, so the driver copies the app
-  and `share/wasmos/zig/{wasmos,coroutine,wasmos_io,wasmos_status}.zig` into one directory and
+  and `share/wasmos/zig/{wasmos,coroutine,wasmos_io,wasmos_status,libcbor,libvg}.zig`
+  into one directory and
   compiles there. That is why the shims live under `share/` rather than in the sysroot:
   they are source compiled with the app, not headers or archives.
 
@@ -344,7 +353,7 @@ rather than by flags, and that file cannot be shipped ready-made:
   sysroot.
 
 TinyGo also builds a **package**, not a file, and in GOPATH mode a bare directory
-name is read as an import path — so the app and the two Go runtime files are staged
+name is read as an import path — so the app and the Go runtime files (`share/wasmos/go/*.go`) are staged
 into one directory and built as `./dir` from its parent.
 
 `wasm-opt` must be resolvable: TinyGo drives Binaryen itself. The driver passes it
@@ -356,7 +365,9 @@ math runtime). They are inert.
 ## The layout check is a size guard, not a safety property
 
 `scripts/wasm_stack_check.py` runs after every Zig and Rust build and fails on a
-module whose stack pointer or data end exceeds a 32 KiB budget. What it actually
+module whose stack pointer is not the driver's stack size (8 KiB) or whose data ends
+above a 32 KiB budget, to which a fixed-layout main module's `library_region` is
+added. What it actually
 verifies is that the small shadow stack took effect: a module that reverted to its
 toolchain's 1 MB default trips it, and such a module must declare 2 MiB of linear
 memory instead of one page.
@@ -384,7 +395,7 @@ The driver passes, and a developer does not:
 | Concern | Default |
 |---|---|
 | Entry | `--no-entry` plus `--export=<manifest entry>` |
-| Undefined symbols | an error; `--allow-undefined` is **not** passed |
+| Undefined symbols | an error; `--allow-undefined` is **not** passed (shared-library links: `--unresolved-symbols=import-dynamic`) |
 | Stack | `-z stack-size=` from the manifest's `[link]` |
 | Initial / max memory | from `[link]`; equal unless the app declares growth |
 | Symbols | `--strip-all` |
@@ -416,14 +427,16 @@ lives in one place, `scripts/sdk/wasmos-clang`.
 | Library | Contents |
 |---|---|
 | `crt1.o` | the `wasmos_main` export and the bridge to `main()` |
-| `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math`, `unistd`, `spawn_info`, `ipc_managed`, `script` |
-| `libsys.a` | coroutines, IPC futures, the service runtime |
+| `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math` (openlibm), `unistd`, `args`, `dlfcn`, `spawn_info`, `ipc_managed`, `script` |
+| `libsys.a` | coroutines, IPC futures, the service runtime, service-class watches, the sysfs owner helper, the app-manifest reader |
 | `libui.a` | the widget toolkit (`wasmos/libui.h`); not linked by default, an app that includes `libui.h` adds `-lui` |
+| `libcbor.a`, `libvg.a` | CBOR (`wasmos/libcbor.h`, on TinyCBOR) and vector images (`wasmos/libvg.h`, on nanosvg and TinyVG); not linked by default |
+| `libtinycbor.a`, `libnanosvg.a`, `libtinyvg.a` | the third-party cores on their own, for a module that calls them directly; not linked by default |
 | `libmonocypher.a` | [Monocypher](../libs/monocypher) 4.0.3: Ed25519, X25519, BLAKE2b, ChaCha20-Poly1305, Argon2, SHA-512; not linked by default, an app adds `-lmonocypher` (`examples/c/crypto_smoke`). C and C++ only: the Rust, Zig and TinyGo drivers do not pass library arguments to the link, and AssemblyScript has no link step |
 
 ### Shared system libraries (`-pie`)
 
-`libc.wlp`, `libsys.wlp` and `libui.wlp` are the same libraries built as
+`libc.wlp`, `libsys.wlp`, `libui.wlp`, `libcbor.wlp` and `libvg.wlp` are the same libraries built as
 `dylink.0` library packages ([Dynamic Libraries](architecture/41-dynamic-libraries.md));
 they are staged on the ESP under `system/lib`. Linking statically stays the
 default. A C or C++ program opts into the shared libraries by compiling with
@@ -526,8 +539,8 @@ system's seed (`WASMOS_SIGNING_KEY`, or the build directory's
 ## Manifest
 
 The manifest is the `.wap` container's input and the driver's configuration. The
-grammar is the TOML subset `scripts/make_wasmos_app.c` accepts. `[link]` is read
-by `wasmos-clang` and ignored by the packer:
+grammar is the TOML subset `scripts/make_wasmos_app.c` accepts. The link-time sizes
+in `[link]` are read by the SDK drivers and ignored by the packer:
 
 ```toml
 version = 1
@@ -535,17 +548,21 @@ version = 1
 [package]
 name = "hello"
 entry = "wasmos_main"
-kind = "app"            # "app" | "driver" | "service"
+kind = "app"            # "app" | "driver" | "service" | "library"
 native = false
 
 [resources]              # kernel runtime hints, in 4 KiB pages
 stack_pages = 16
 heap_pages = 16
 
-[link]                   # link-time sizes in bytes, read by wasmos-clang
+[link]                   # link-time sizes in bytes, read by the drivers
 stack_size = 4096
 initial_memory = 65536
 max_memory = 65536
+# library_region = 393216  # room for shared libraries in a fixed-layout main module
+
+# [libraries]            # shared libraries a fixed-layout main module loads
+# needed = ["libc.wlp"]
 
 [deps]                   # optional: peers by service name or "class:<name>"
 wants = ["fs.vfs"]       # also needs / provides; data only, never gates start
@@ -569,8 +586,9 @@ manifest asks for is what the module declares — the failure it exists for is a
 module that links fine and is sized wrong, which does not surface at the link step
 but later, inside a host call whose window did not fit.
 
-All four toolchains read `[link]` — C, Zig, AssemblyScript and Rust — so an app is
-sized in one file whatever it is written in. The section is in **bytes** in every
+C, Zig, AssemblyScript and Rust take their memory sizes from `[link]`, so an app is
+sized in one file in any of them. `wasmos-tinygo` reads only `library_region`; TinyGo
+sizes the module's memory itself. The section is in **bytes** in every
 language; `asc` wants pages, and the conversion happens in one place
 (`scripts/sdk/wasmos-asc`), where a value that is not a whole number of 64 KiB
 pages is an error rather than a silent round. Each driver keeps its own defaults for
@@ -581,9 +599,9 @@ With no `--wasmos-manifest=`, the driver falls back to
 `share/wasmos/default-manifest.toml` and substitutes the output basename for the
 package name, leaving the substituted copy beside the output as
 `<name>.manifest.toml` — so what was packed is inspectable rather than implied. Those defaults describe a one-page application and are only right
-for trivial programs: an application that maps shared memory, a framebuffer, or
-socket rings must reserve linear memory up front, because those windows are placed
-above a 2 MiB floor and above live data. Every non-trivial app therefore ships its
+for trivial programs: a transfer buffer, a framebuffer, or a socket ring mapped into
+the module is placed above its current memory size and raises that size, so
+`max_memory` has to leave room for every window the application maps. Every non-trivial app therefore ships its
 own manifest.
 
 Names destined for the ESP must survive FAT 8.3, which is why the SDK's own smoke
@@ -721,16 +739,15 @@ try to run what it builds.
   failure for a missing source file or a stub that never got linked. Find which
   object defines `X` and add it to the link, rather than reaching for
   `--allow-undefined`.
-- **The module loads but traps at a call** — an import the runtime does not
-  provide. `wasmos-inspect` the module and compare its import list against
+- **The spawn is refused with `proc_spawn.UNKNOWN_HOSTCALL`** — the module imports a
+  function the runtime does not provide; the kernel logs the import by name.
+  `wasmos-inspect` the module and compare its import list against
   `abi/generated/docs/hostcalls.md`.
-- **Host calls fail silently at runtime** — a pointer above the process's user-VA
-  mirror region (16 pages, 64 KiB; `src/kernel/memory.c`). Check where the module
-  places its globals: a large shadow stack pushes them out of range. This is why
-  Zig apps build with `--stack 8192` and are verified by
-  `scripts/wasm_stack_check.py`.
-- **A WARP AOT payload does not load** after a host-call change — rebuild
-  `warp_aot_tool` and clear `.cache/warp_aot`.
+- **A mapping host call returns `WASMOS_ERR_LINMEM_NO_WINDOW`** — the window does not
+  fit below the module's `[link] max_memory`.
+- **A package runs its JIT path instead of its AOT binary** — the binary was packed
+  under another host-call ABI tag. Repack the application; an in-tree package is
+  rebuilt by `ninja`.
 
 ## Inspecting generated WebAssembly
 

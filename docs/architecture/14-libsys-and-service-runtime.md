@@ -1,24 +1,29 @@
 ## libsys and IPC Service Runtime
 
-> **Documentation status: Implemented reference with future async-runtime
-> extensions.**
+> **Documentation status: Implemented reference.** Everything described here is
+> implemented. The coroutine and future layer, which libsys also carries, is
+> described in
+> [Coroutines, Futures, and Promises](32-coroutines-futures-promises.md).
 
 This document describes the WASM-side service runtime library (`libsys`): the
 event loop, intent tracking, message handler registration, and utility
-functions used by WASM drivers and services.
+functions used by WASM drivers and services, and its native counterpart.
 
 **Sources**: `src/libsys/wasm/include/wasmos/libsys.h`,
-`src/libsys/wasm/include/wasmos/libsys_string.h`,
+`src/libsys/wasm/include/wasmos/libsys_string.h`, `src/libsys/wasm/*.c`,
+`src/libsys/native/include/wasmos/libsys_native.h` and
 `src/libsys/native/zig/libsys.zig` (native variant)
 
 ---
 
 ### Purpose
 
-`libsys.h` is a header-only library (all functions are `static inline`). It
-provides a structured event loop on top of the raw `wasmos_ipc_send` /
-`wasmos_ipc_recv` / `wasmos_ipc_try_recv` hostcalls. All WASM services that
-handle more than one IPC opcode use it.
+`libsys` provides a structured event loop on top of the raw IPC host calls. The
+event loop, the blocking helpers, and the string helpers are `static inline`
+functions in the headers. The parts that need state or coroutines (IPC futures,
+async filesystem operations, name watches, sysfs owners, the package-manifest
+reader) are compiled into `libsys.a`, and into the shared library `libsys.wlp` for a
+`-pie` main module ([Dynamic Libraries](41-dynamic-libraries.md)).
 
 It also exposes a small process-local reentrant mutex helper
 (`wasmos_mutex_t` / `wasmos_sys_mutex_t`) for threaded services and drivers.
@@ -33,15 +38,33 @@ atomics.
 ```c
 #define WASMOS_SYS_INTENT_MAX  16
 #define WASMOS_SYS_HANDLER_MAX 16
+#define WASMOS_SYS_LOOP_EXTRA_ENDPOINTS 7
+
+typedef struct {
+    int32_t in_use;
+    int32_t request_id;
+    void (*on_resolve)(void *user, const wasmos_ipc_message_t *msg);
+    void *user;
+} wasmos_sys_intent_t;
+
+typedef struct {
+    int32_t in_use;
+    int32_t msg_type;
+    void (*on_message)(void *user, const wasmos_ipc_message_t *msg);
+    void *user;
+} wasmos_sys_handler_t;
 
 typedef struct {
     int32_t receiver_endpoint;
+    int32_t select_id;                                      // select set the poll parks on, -1 without one
     int32_t next_request_id;
     void (*default_on_message)(void *user, const wasmos_ipc_message_t *msg);
     void *default_user;
     wasmos_sys_intent_t  intents [WASMOS_SYS_INTENT_MAX];   // pending send callbacks
     wasmos_sys_handler_t handlers[WASMOS_SYS_HANDLER_MAX];  // persistent type callbacks
-    /* ... poll timeout fields ... */
+    int32_t poll_timeout_ms;                                // 0 = park until a message arrives
+    void (*on_timeout)(void *user);                         // runs when a park delivered nothing
+    void *timeout_user;
     int32_t intent_destination[WASMOS_SYS_INTENT_MAX];      // where each intent's request went
     int32_t extra_endpoints[WASMOS_SYS_LOOP_EXTRA_ENDPOINTS]; // add_endpoint, up to 7
     int32_t extra_count;
@@ -53,7 +76,9 @@ typedef struct {
 
 `wasmos_sys_event_loop_init(loop, receiver_endpoint, request_id_base)`:
 - Sets `loop->receiver_endpoint` and `loop->next_request_id`.
-- Zeroes all intent and handler slots.
+- Creates the loop's select set and adds the receiver endpoint to it. When that
+  fails, `select_id` stays -1 and `poll` degrades to a non-blocking drain.
+- Clears all intent and handler slots, the added endpoints, and the timeout.
 
 #### Several Endpoints
 
@@ -108,28 +133,38 @@ its answer (#554).
 
 `wasmos_sys_intent_send_with_request_id(...)`:
 - Same as above but uses a caller-supplied `request_id`.
-- Fails if a pending intent with that ID already exists.
+- The id must be positive (`WASMOS_ERR_LIBSYS_BAD_ARGS`) and not already pending
+  (`WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID`).
+
+`wasmos_sys_intent_cancel(loop, request_id)`:
+- Drops the local tracking. The request is not recalled: a late reply matches no
+  intent and goes to the type handler or the default handler.
 
 #### Polling
 
 `wasmos_sys_event_loop_poll(loop, budget)`:
-- Calls `wasmos_ipc_try_recv` (non-blocking) up to `budget` times.
+- **Parks** on the loop's select set for the first message
+  (`wasmos_ipc_select_wait_recv`), returning at once when one of the loop's
+  endpoints already has one. A positive `poll_timeout_ms` bounds the park.
+- When the park delivers nothing (the window elapsed, or the wake was for an
+  endpoint the caller added to the set itself), runs `on_timeout` and returns 0.
+- Takes the rest of the budget only from what is already queued, without parking.
 - For each received message:
-  0. A `WASMOS_IPC_HEALTH_REQ` liveness probe is answered with
+  1. A `WASMOS_IPC_HEALTH_REQ` liveness probe is answered with
      `WASMOS_IPC_HEALTH_RESP` (same `request_id`, from the endpoint probed) and
      goes no further. The native loop and the AssemblyScript `EventLoop` do the
      same, so the answer means "this loop is turning" for every service on
      one; a supervisor probes the endpoint a unit names in its READY
      (`PROC_READY_FLAG_LIVENESS`).
-  1. Checks the intent table: if `msg.request_id` matches a pending intent and
+  2. Checks the intent table: if `msg.request_id` matches a pending intent and
      `msg.source` is the endpoint that intent's request was sent to, fires the
      one-shot callback and removes the entry.
-  2. Otherwise checks the handler table by `msg.type`.
-  3. Falls through to the default handler if no type match.
+  3. Otherwise checks the handler table by `msg.type`.
+  4. Falls through to the default handler if no type match.
 - Returns the number of messages processed.
 
-`budget = 0` is treated as `budget = 1` (always processes at least one
-message if available).
+`budget = 0` is treated as `budget = 1`. Without a select set the whole poll is a
+non-blocking drain, and a bare `while (1) poll()` spins.
 
 `wasmos_sys_event_loop_drain(loop, budget)` delivers the same way but only what
 is already queued, and never parks. It is for a caller that owns its own outer
@@ -142,19 +177,35 @@ loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
 ### Blocking Helpers
 
 `wasmos_sys_ipc_recv_matching(reply_endpoint, request_id, *out_reply)`:
-- Loops on `wasmos_ipc_recv` (blocking), discarding messages whose
-  `request_id` does not match.
-- Returns 0 when the matching reply arrives, `WASMOS_ERR_LIBSYS_RECEIVE_FAILED`
-  on a receive error.
-- Used for synchronous one-shot requests where out-of-order replies must be
-  filtered out without losing them.
+- Loops on a blocking receive and **consumes and discards** every message whose
+  `request_id` does not match. It belongs on a private reply endpoint, never on a
+  service endpoint, where it would drop incoming requests.
+- Returns 0 when the matching reply arrives, or the receive's own negative code.
+- It does not check the sender, so an id must be unique per reply endpoint.
+
+`wasmos_sys_ipc_await_reply(endpoint, request_id, out, on_other, user, who, retries)`:
+- The same wait, but `on_other` gets first refusal on every other message, and a
+  message it does not take is reported as an `[ipc-discard]` line: the first
+  `WASMOS_IPC_DISCARD_REPORT_MAX` (8) in full, then every 64th.
+- Returns `WASMOS_ERR_LIBSYS_NO_REPLY` once `retries` other messages have passed
+  without the reply; `retries <= 0` waits forever.
+
+`wasmos_sys_fs_read_path(...)` reads a whole file through fs-manager with one
+blocking request. A file longer than `out_text_len - 1` is truncated, and the
+truncated length is returned.
 
 ---
 
 ### Service Lifecycle Utilities
 
 `wasmos_sys_notify_ready(proc_endpoint, source_endpoint)`:
-- Sends `PROC_IPC_NOTIFY_READY (0x20C)` to the process manager.
+- Sends `PROC_IPC_NOTIFY_READY (0x20C)` to the process manager and blocks until it
+  is acknowledged. The ack arrives on a private endpoint created on first use, so
+  `source_endpoint` is unused.
+- `wasmos_sys_notify_ready_nowait(proc_endpoint)` does not wait. It is for a
+  long-lived service that the process manager's own reads depend on, such as a
+  filesystem backend: waiting there can close a cycle. A one-shot service that
+  exits after READY needs the waiting form.
 - READY means the service's endpoint is live and accepts requests. It is sent
   as early as that is true, before any dependency is resolved; it is never a
   milestone of the system or of the service's peers. A supervisor waits for it
@@ -162,6 +213,7 @@ loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
 
 `wasmos_sys_svc_watch_*` and `wasmos_sys_svc_await_start` -- name watches
 ([Process Model and IPC](09-process-and-ipc.md), "Name Watches"):
+- A watched name is at most 16 characters (the packed `SVC_IPC_LOOKUP_REQ`).
 - A watch set binds to one event loop and installs its `SVC_IPC_NAME_EVENT`
   handler there; each watch follows one name, subscribing first and looking up
   second, and reports every bind to a different endpoint through `on_bind`.
@@ -176,9 +228,9 @@ loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
 - The native C runtime (`svc_watch_native.c`) and `libsys.zig`
   (`svcWatch*`, `svcAwaitStart`) carry the same contract.
 
-`wasmos_sys_svc_lookup_retry(proc_endpoint, src_endpoint, name, request_id, retries)`:
-- Sends `SVC_IPC_LOOKUP_REQ (0x221)` for the named service, retrying up to
-  `retries` times with `sched_yield()` between attempts;
+`wasmos_sys_svc_lookup_retry(proc_endpoint, reply_endpoint, name, request_id_base, attempts)`:
+- Sends `SVC_IPC_LOOKUP_REQ (0x221)` for the named service, up to
+  `attempts` times (at least once) with `sched_yield()` between attempts;
   `WASMOS_ERR_LIBSYS_NOT_REGISTERED` when none answers.
 - Superseded by name watches for new code: its bound is a yield count, so how
   long it waits depends on CPU speed, and a provider that registers late or
@@ -189,20 +241,24 @@ loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
 ### String and Encoding Utilities
 
 `wasmos_sys_ipc_pack_name16(name, out_args[4])`:
-- Packs up to 15 characters of a null-terminated string into four `int32_t`
-  values (4 bytes per word, little-endian byte order within each word).
+- Packs up to 16 characters of a null-terminated string into four `int32_t`
+  values (4 bytes per word, little-endian byte order within each word). A longer
+  name is truncated; a 16-character name carries no terminator.
 - Used to encode service names in IPC messages where the name fits in four
   argument fields.
 
 `wasmos_sys_ipc_unpack_name16(arg0, arg1, arg2, arg3, out, out_len)`:
 - Reverses the above packing.
 
-`wasmos_sys_trim_left(s)`, `wasmos_sys_trim_right(s)`:
-- In-place / pointer-advance whitespace trimming.
-- Used by the rule parser and config readers.
-
-`wasmos_sys_strcpy(dst, dst_cap, src)`:
-- Null-terminated bounded string copy.
+`libsys_string.h` holds NULL-tolerant string helpers:
+- `wasmos_sys_strlen`, `wasmos_sys_strcmp`, `wasmos_sys_strcasecmp`,
+  `wasmos_sys_streq`: a NULL operand counts as the empty string.
+- `wasmos_sys_str_append(dst, dst_len, src)`: bounded append.
+- `wasmos_sys_is_space`, `_is_alpha`, `_is_digit`, `_is_alnum`, `_to_lower`,
+  `_to_upper`, `_to_lower_ascii`: classification and case on a `char`.
+- `wasmos_sys_trim_left`, `wasmos_sys_trim_right`, `wasmos_sys_trim`:
+  pointer-advance, in-place, and combined whitespace trimming. The rule parser
+  and config readers use them.
 
 `wasmos_sha256_hex16_prefix(in, out[17])`:
 - Computes a 16-character hex prefix of the SHA-256 of a string.
@@ -221,25 +277,34 @@ device_manager:
   g_dm_inventory_loop ← inventory endpoint (device records from bus scanners)
   g_dm_query_loop     ← query endpoint (device info requests)
   g_dm_rules_loop     ← rules endpoint (file reads from fs manager)
+  g_dm_mount_loop     ← mount replies
+  g_dm_sv_loop        ← supervisor events
+  g_dm_spawn_loop     ← replies and events of the drivers it spawns
 ```
 
-Each loop polls its own endpoint and dispatches to its own set of handlers.
-Multiple loops allow the device manager to interleave rule loading with device
-arrival events without blocking either path.
+Each loop has its own endpoint, handlers, and request-id base. A service with
+several loops owns the outer wait and drains each loop after waking; a service
+whose endpoints can share one set of handlers adds them to a single loop instead
+(Several Endpoints).
 
 ---
 
 ### Native Variant
 
-`src/libsys/native/zig/libsys.zig` provides equivalent functionality for
-native ELF services (compositor, font service). It wraps the native driver
-API (`wasmos_driver_api_t`) rather than raw WASM imports, but exposes the
-same event loop, intent, and handler patterns.
+The native C runtime (`src/libsys/native/*.c`, `libsys_native.h`) provides the same
+event loop, intents, handlers, IPC futures, and name watches for native ELF
+services (compositor, font service, network stack). It works on the native driver
+API (`wasmos_driver_api_t`) rather than WASM imports.
+`src/libsys/native/zig/libsys.zig` binds it for Zig.
 
-The Zig native event loop exposes:
-- `eventRegister` — registers a handler for a message type
-- `eventPoll` / `eventLoop` — drives the polling/blocking loop
-- `svcLookupEndpointRetry` — lookup with retry, using the native IPC send path
+The native loop differs in one respect: `wasmos_sys_native_event_loop_t` has no
+select set and no timeout, and its poll never parks. A native service sleeps in the
+driver API's `ipc_wait` instead.
+
+The Zig binding's event-loop functions are `eventLoopInit`, `eventRegister`,
+`eventSetDefault`, `intentSend`, `intentSendWithRequestId`, `intentCancel`, and
+`eventLoopPoll`; `svcLookupRetry` and `svcLookupEndpointRetry` look a service up
+with retry.
 
 ---
 
@@ -259,8 +324,9 @@ The caller obtains and retains an `hrng` endpoint, supplies a request-state
 object and output storage, and runs the existing event loop until the completion
 callback receives a status after a successful start. Helpers never issue
 synchronous request/reply waits.
-Provider status codes (`INVALID`, `NOT_READY`, `IO_ERROR`, or `TIMEOUT`) are
-preserved; malformed replies use the libsys `PROTOCOL` status.
+Statuses are the packed `hrng` domain. A provider's code (`INVALID`, `NOT_READY`,
+`IO_ERROR`, or `TIMEOUT`) is preserved; a malformed reply is
+`WASMOS_ERR_HRNG_PROTOCOL`.
 
 ---
 
@@ -276,8 +342,7 @@ wasmos_sys_event_set_default(&g_loop, handle_unknown, NULL);
 wasmos_sys_notify_ready(proc_endpoint, g_ep);
 
 for (;;) {
-    wasmos_ipc_recv(g_ep);    // block until message
-    wasmos_sys_event_loop_poll(&g_loop, 64);  // drain and dispatch
+    wasmos_sys_event_loop_poll(&g_loop, 64);  // park, then drain and dispatch
 }
 ```
 
@@ -301,14 +366,14 @@ wasmos_sys_intent_send(&g_loop, dest, src,
    the same message type, both will dispatch to the same handler. Filter by
    `msg.source` inside the handler if needed.
 
-3. **`poll(budget)` is non-blocking.** It uses `ipc_try_recv`. For blocking
-   behavior, call `ipc_recv` first (as in the usage pattern above) to ensure
-   the loop wakes only when a message is available.
+3. **`poll(budget)` parks; `drain(budget)` does not.** A loop over `poll` sleeps
+   until a message arrives. A preceding `ipc_recv` is wrong: it takes the message
+   the loop would have dispatched.
 
 4. **No more than 16 in-flight intents per loop.** Services that issue many
    concurrent requests must either use multiple loops or complete outstanding
    intents before issuing new ones.
 
 5. **`wasmos_sys_notify_ready` must be called exactly once.** The process
-   manager's `start` command blocks until notified. Double-calling is harmless
-   but sends an extra IPC message.
+   manager holds the reply to a service or driver spawn until it is notified.
+   Double-calling is harmless but costs an extra round trip.

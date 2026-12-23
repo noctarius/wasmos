@@ -1,6 +1,7 @@
 ## Python QEMU Test Framework
 
-> **Documentation status: Implemented reference.**
+> **Documentation status: Implemented reference.** Everything described here is
+> implemented.
 
 This document describes the Python test automation framework used for
 integration testing in WASMOS.  All test scripts and the shared library live
@@ -11,8 +12,8 @@ in `scripts/`.  Integration test cases live in `tests/`.
 ### Overview
 
 The framework drives a real QEMU virtual machine, observes its serial output,
-and optionally controls its keyboard and mouse via the QEMU Machine Protocol
-(QMP).  All test assertions are based on runtime behaviour — serial output
+and optionally controls its keyboard, mouse, display and NIC link via the QEMU
+Machine Protocol (QMP).  All test assertions are based on runtime behaviour — serial output
 markers, exit codes, or state transitions — not on source text.
 
 Three components make up the framework:
@@ -21,31 +22,52 @@ Three components make up the framework:
 |---------------|----------------------------------|---------------------------------------------------|
 | `QemuConfig`  | `scripts/qemu_test_framework.py` | Describes a QEMU session (firmware, ESP, monitor) |
 | `QemuSession` | `scripts/qemu_test_framework.py` | Launches QEMU, exposes serial I/O and expect API  |
-| `QemuMonitor` | `scripts/qemu_test_framework.py` | QMP client for keyboard/mouse injection           |
+| `QemuMonitor` | `scripts/qemu_test_framework.py` | QMP client: input injection, screenshots, HMP     |
 
 ---
 
 ### QemuConfig
 
 `QemuConfig` is a Python dataclass that fully describes a QEMU session.
+`build_qemu_cmd(cfg)` turns it into the command line.
 
 ```python
 @dataclass
 class QemuConfig:
     ovmf_code:       str           # UEFI code firmware (required)
-    ovmf_vars:       str           # UEFI variable store (optional)
+    ovmf_vars:       str           # UEFI variable store ("" = none)
     esp_dir:         str           # EFI System Partition directory
-    userfs_dir:      str  = ""     # Optional secondary FAT drive
+    userfs_image:    str  = ""     # GPT disk image mounted at /user
+    wfs_image:       str  = ""     # Raw WFS volume on the third disk
+    wfs_virtio_image: str = ""     # Second WFS volume; attached by the test that wants it
+    wfs_snapshot:    bool = True   # Throwaway overlay over wfs_image
+    userfs_snapshot: bool = True   # Throwaway overlay over userfs_image
     nographic:       bool = True   # Headless mode (-nographic)
     display:         str  = ""     # Display backend (gtk, sdl, cocoa, …)
+    syslog_path:     str  = ""     # Kernel-log capture file ("" = one per session)
+    klog_port:       str  = ""     # "virtio" (default) or "com2" (x86_64 only)
+    arch:            str  = ""     # Guest architecture ("" = WASMOS_ARCH)
+    qemu_binary:     str  = ""     # "" = WASMOS_QEMU, else qemu-system-<arch>
     isolate_esp:     bool = False  # Copy ESP to a temp dir before launch
+    kernel_options:  tuple = ()    # Appended to \kernel.cmdline; implies isolation
+    esp_prepare:     Callable = None  # Called on the ESP copy; implies isolation
     enable_monitor:  bool = False  # Auto-create a QMP socket
     monitor_socket:  str  = ""     # Explicit QMP socket path
+    smp_count:       int  = 1      # -smp
+    memory:          str  = ""     # -m; "" = WASMOS_QEMU_MEMORY, else 512M
+    nic_model:       str  = "virtio-net-pci"  # "none" = no NIC
+    netdev:          str  = "user,id=net0"
+    rng_device:      str  = "virtio-rng-pci"  # "" = no entropy source
+    display_devices: tuple = None  # Replaces the architecture's display device
+    extra_args:      tuple = ()    # Verbatim QEMU arguments
 ```
+
+The machine, display and input devices of an architecture come from its `ARCHES`
+entry in `scripts/buildgen/toolchains.py`.
 
 #### Environment overrides
 
-`default_config(build_dir="build")` builds the configuration from environment
+`default_config(build_dir="out/default")` builds the configuration from environment
 variables. Every `run-qemu*` Ninja target (`scripts/system/BUILD.py`) exports
 the paths its build directory resolved, so a test run through a target boots
 that tree's artifacts:
@@ -59,16 +81,32 @@ that tree's artifacts:
 | `WASMOS_USERFS_IMAGE`      | `userfs_image`   | Default: `user.img` beside the ESP        |
 | `WASMOS_WFS_IMAGE`         | `wfs_image`      | Default: `<build_dir>/wfs.img`            |
 | `WASMOS_WFS_VIRTIO_IMAGE`  | `wfs_virtio_image` | Default: `<build_dir>/wfs_virtio.img`   |
-| `WASMOS_QEMU_SMP_COUNT`    | `smp_count`      | `4` for an SMP kernel, else `1`           |
+| `WASMOS_GAMES_IMAGE`       | (tests)          | `games.img`, empty when not built         |
+| `WASMOS_ARCH`, `WASMOS_QEMU` | `arch`, `qemu_binary` | The tree's architecture and QEMU    |
+| `WASMOS_QEMU_MEMORY`       | `memory`         | `WASMOS_QEMU_MEMORY_MB`; `512M` when unset |
+| `WASMOS_QEMU_SMP_COUNT`    | `smp_count`      | `WASMOS_QEMU_SMP_CPUS` for an SMP kernel, else `1` |
 | `WASMOS_QEMU_ISOLATE_ESP`  | `isolate_esp`    | Set to `1` to enable per-test ESP copies  |
-| `WASMOS_QEMU_MONITOR`      | `enable_monitor` | Set to `1` to enable the QMP socket       |
+| `WASMOS_QEMU_MONITOR`      | `enable_monitor` | On by default; `0` disables the QMP socket |
 | `WASMOS_QEMU_MONITOR_SOCK` | `monitor_socket` | Explicit socket path (implies monitor on) |
+| `WASMOS_QEMU_KLOG_PORT`    | `klog_port`      | `virtio` or `com2`                        |
+| `WASMOS_QEMU_NIC_MODEL`, `WASMOS_QEMU_NETDEV` | `nic_model`, `netdev` | NIC device and backend |
+
+Read by the harness itself rather than into the configuration:
+
+| Variable | Effect |
+|----------|--------|
+| `WASMOS_QEMU_ACCEL` | `-accel` value; unset, KVM or HVF is picked for a host-native guest, else TCG |
+| `WASMOS_QEMU_SYSLOG_DIR` | Where per-session kernel-log captures go (default: the temp directory) |
+| `WASMOS_QEMU_STALL_DUMP`, `WASMOS_QEMU_STALL_DUMP_MAX` | `0` disables the stall dump; at most this many per session (2) |
+| `WASMOS_TEST_TIMEOUT_SCALE` | Multiplies every wait's budget |
 
 #### ESP isolation
 
 When `isolate_esp=True`, `QemuSession.start()` copies the ESP directory into a
-fresh temporary directory before launch.  This prevents one test's filesystem
-writes from affecting the next.  The copy is cleaned up via `atexit`.  The
+fresh temporary directory before launch; `kernel_options` and `esp_prepare`
+imply the copy, since they modify it.  This prevents one test's filesystem
+writes from affecting the next.  The copy is removed by `close()`, or via
+`atexit`.  The
 `run-qemu-cli-test` Ninja target sets `WASMOS_QEMU_ISOLATE_ESP=1` so every
 unittest in `tests/` gets an isolated view.
 
@@ -76,10 +114,14 @@ unittest in `tests/` gets an isolated view.
 
 ### QemuSession
 
-`QemuSession` wraps a `subprocess.Popen` for `qemu-system-x86_64` and
+`QemuSession(cfg, timeout_s=120, echo=True, force_stop_on_timeout=True,
+panic_is_fatal=True)` wraps a `subprocess.Popen` for the architecture's QEMU and
 accumulates its stdout into a grow-only byte buffer (`self.buf`).  QEMU is
 launched with `-serial mon:stdio` so serial output and the embedded HMP
-monitor share the same pipe.
+monitor share the same pipe.  The kernel log goes to its own port and is
+captured into `session.syslog_path`.  With `klog_port="virtio"` that capture ends
+with the virtio_serial driver, so a test that reads panic or late shutdown output
+sets `"com2"`, which the kernel writes itself.
 
 #### Lifecycle
 
@@ -103,18 +145,38 @@ instance.
 
 | Method                                  | Returns | Description                                                |
 |-----------------------------------------|---------|------------------------------------------------------------|
-| `send(line)`                            | —       | Write a line to QEMU's stdin (serial input)                |
+| `send(line)`                            | —       | Write `line` and `\r\n` to QEMU's stdin (serial input)     |
+| `require_prompt(...)`                   | —       | Wait for the first prompt; failure names what boot reached |
+| `send_command(cmd, timeout_s)`          | `int`   | Type a command; returns the offset where its output starts |
+| `expect_echo(start, cmd, timeout_s)`    | `int` or `None` | Offset past the CLI's echo of `cmd`                |
 | `expect(needle, timeout_s)`             | `bool`  | Wait until `needle` appears anywhere in `buf`              |
 | `expect_from(start, needle, timeout_s)` | `bool`  | Like `expect`, but only searches `buf[start:]`             |
+| `await_output(needle, timeout_s, count)` | `bool` | Wait until all output holds `needle` `count` times         |
+| `await_boot_complete(timeout_s)`        | `str`   | Wait for the supervisor's boot milestone; `""` or why not  |
+| `settle(probe_s=3, timeout_s=30)`       | `bool`  | Send empty lines until the CLI answers one promptly        |
 | `mark()`                                | `int`   | Return `len(buf)` — a cursor for later `expect_from` calls |
-| `tail(max_bytes)`                       | `str`   | Last N bytes of output for failure diagnostics             |
+| `tail(max_bytes=2048)`                  | `str`   | Last N bytes of output for failure diagnostics             |
+| `syslog_tail(max_bytes)`, `syslog_wait_count(needle, count, timeout_s)` | `str` | Read the captured kernel log |
+| `halt(timeout_s=30)`, `wait_for_exit(timeout_s=5)` | reason or `None`, `bool` | Power the guest off; wait for QEMU to exit |
+| `boot_diagnosis()`                      | `str`   | How far boot got, and any panic, in a sentence             |
 | `force_stop()`                          | —       | Send `Ctrl-A x` to kill QEMU immediately                   |
 
 `needle` may be `bytes`, `str`, or a compiled `re.Pattern[bytes]`.
 
-`timeout_s` defaults to `session.timeout_s` (set in constructor).  When a
-deadline is missed and `force_stop_on_timeout=True` (the default), `force_stop`
-is called automatically before returning `False`.
+`timeout_s` defaults to `session.timeout_s` (set in constructor).  When `expect`
+misses its deadline it dumps the stall state, and with
+`force_stop_on_timeout=True` (the default) calls `force_stop` before returning
+`False`.  `expect_from`, `expect_echo`, `send_command` and `await_output` never
+stop the VM.  The first `expect` that matches the CLI prompt also runs
+`settle()`, because the prompt appears while services are still starting.
+
+The stall dump prints what every vCPU executes, symbolised against the tree's
+kernel, and injects an NMI that makes the guest print its thread table (doc 25,
+"Stopping the Other CPUs and the Thread Table").
+
+Output reading raises `GuestPanicked` once a complete panic dump has arrived
+(unless `panic_is_fatal=False`) and `GuestRestarted` when the firmware banner
+reappears after a prompt.
 
 #### Expect and mark pattern
 
@@ -123,14 +185,16 @@ Use `mark()` + `expect_from()` to assert ordering of serial events:
 ```python
 session.expect(b"[kernel] kmain")
 
-before_cmd = session.mark()
-session.send("ps")
-assert session.expect_from(before_cmd, b"pid=", timeout_s=10)
-assert session.expect_from(before_cmd, b"wamos> ", timeout_s=10)
+before = session.mark()
+trigger_event()
+assert session.expect_from(before, b"[net-stack] link", timeout_s=10)
 ```
 
-This is safer than a plain `expect` after a `send` because `expect` would
-also match an earlier occurrence of the needle that was already in the buffer.
+This is safer than a plain `expect` because `expect` would also match an earlier
+occurrence of the needle that was already in the buffer.  For a CLI command use
+`send_command()` and search from the offset it returns: a mark taken before
+sending also covers the echo, so a needle that occurs in the command text matches
+before the command has run.
 
 ---
 
@@ -184,7 +248,7 @@ pause between keystrokes (default 0).
 |-----------------------------------------------------|-------------------------------------------------------------------------|
 | `mouse_move_rel(dx, dy)`                            | Move relative to current position (pixels)                              |
 | `mouse_move_abs(x, y, screen_w=1024, screen_h=768)` | Move to absolute screen coordinates, converted to QEMU's 0–0x7FFF range |
-| `mouse_button_down(button)`                         | Press and hold a button (`"left"`, `"middle"`, `"right"`)               |
+| `mouse_button_down(button)`                         | Press and hold a button (`"left"`, `"middle"`, `"right"`, wheel)        |
 | `mouse_button_up(button)`                           | Release a button                                                        |
 | `click(button)`                                     | Press then release                                                      |
 | `double_click(button, delay_s=0.05)`                | Two clicks with an inter-click pause                                    |
@@ -200,10 +264,10 @@ pause between keystrokes (default 0).
 #### Link control
 
 `QemuSession.set_link(up: bool, nic: str = "nic0")` forces the emulated NIC
-link up or down via the QEMU monitor (requires `enable_monitor=True`). QEMU
+link up or down via the QEMU monitor (requires the monitor). QEMU
 flips the virtio-net `VIRTIO_NET_S_LINK_UP` config-status bit, which the driver
 forwards to net-stack as `NETDRV_IPC_LINK_NOTIFY`. Used by
-`test_net_stack_link_notify_e2e`.
+`tests/test_net_stack_link_notify_e2e.py`.
 
 #### HMP passthrough and raw execute
 
@@ -269,7 +333,15 @@ framebuffer) for screenshots to contain meaningful content.
 
 Integration tests live in `tests/test_*.py` and use Python's `unittest`
 framework with `setUpClass`/`tearDownClass` to share one QEMU session across
-all methods in a test case.
+all methods in a test case.  Every file under `tests/` is listed in exactly one
+battery of `tests/batteries.json`; `scripts/run_unittest_suite.py
+--verify-batteries` enforces it.
+
+A test whose subject may be absent declares it with a decorator:
+`requires_package("<esp path>", ...)`, `requires_option("WASMOS_...")` or
+`requires_arch(..., reason=...)`.  `flaky(issue)` marks a test
+with a known intermittent failure: it still fails, and the CI report files the
+failure as a warning on that issue.
 
 ```python
 import unittest
@@ -283,17 +355,16 @@ class TestCliPs(unittest.TestCase):
         cfg = default_config()
         cls.session = QemuSession(cfg, timeout_s=120, echo=True)
         cls.session.start()
-        assert cls.session.expect(b"wamos> "), "boot timed out"
+        cls.session.require_prompt()
 
     @classmethod
     def tearDownClass(cls):
         cls.session.close()
 
     def test_ps_lists_processes(self):
-        m = self.session.mark()
-        self.session.send("ps")
-        self.assertTrue(self.session.expect_from(m, b"pid=", timeout_s=10))
-        self.assertTrue(self.session.expect_from(m, b"wamos> ", timeout_s=10))
+        out = self.session.send_command("ps")
+        self.assertTrue(self.session.expect_from(out, b"ppid", timeout_s=10))
+        self.assertTrue(self.session.expect_from(out, b"wamos> ", timeout_s=10))
 ```
 
 #### Test with keyboard/mouse injection
@@ -308,7 +379,7 @@ class TestKeyboardInput(unittest.TestCase):
         cfg.display = "gtk"
         cls.session = QemuSession(cfg, timeout_s=120)
         cls.session.start()
-        assert cls.session.expect(b"wamos> ")
+        cls.session.require_prompt()
 
     @classmethod
     def tearDownClass(cls):
@@ -327,17 +398,19 @@ class TestKeyboardInput(unittest.TestCase):
 | Script                                   | Purpose                                                    |
 |------------------------------------------|------------------------------------------------------------|
 | `scripts/qemu_halt_test.py`              | Boot + halt smoke gate (pre-commit)                        |
+| `scripts/qemu_bringup_test.py`           | Boot until a kernel marker, for a port that has no CLI yet |
+| `scripts/qemu_sched_stress_test.py`      | SMP scheduler stress marker                                |
 | `scripts/qemu_ring3_halt_test.py`        | Ring3 isolation + syscall marker assertions                |
 | `scripts/qemu_ring3_fault_storm_test.py` | Scheduler liveness under repeated fault load               |
 | `scripts/qemu_ui_test.py`                | UI + serial boot smoke with display backend auto-detection |
-| `scripts/run_unittest_suite.py`          | `unittest` discovery runner for `tests/`                   |
+| `scripts/run_unittest_suite.py`          | `unittest` runner for `tests/`, whole or one battery       |
 
 ---
 
 ### Constraints
 
 **No parallel QEMU runs.**  All integration targets of a build directory share
-`out/<dir>/esp` (a mutable FAT image).  Running two QEMU tests concurrently causes `Error deleting` races
+`out/<dir>/esp` (a directory QEMU serves as a writable FAT disk).  Running two QEMU tests concurrently causes `Error deleting` races
 and boot-config corruption.  Always run one target at a time.
 
 **Tests assert runtime behaviour only.**  Serial output markers, exit codes,

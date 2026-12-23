@@ -1,12 +1,11 @@
 # Kernel Object Tables
 
-Status: implemented (`src/shared/idtable.{h,c}`, `src/kernel/ktable.c`); both
-IPC tables and the supervisor's unit table use `idtable`, the process and thread
-tables `ktable`.
+> **Documentation status: Implemented reference.** Everything described here
+> ships: `idtable` (`src/shared/idtable.{h,c}`), `ktable`
+> (`src/kernel/ktable.c`), and every row of the adopters table.
 
 A recurring shape in the kernel: a table of objects that user space refers to by
-an opaque id. Endpoints, select sets, futexes, shared-memory regions and
-completion ports are all this. The shape is small enough to look like it does not
+an opaque id. Endpoints, select sets, and native-driver borrows are all this. The shape is small enough to look like it does not
 need a component, which is why it was written out longhand twice before this
 document existed — and each hand-written copy got a different subset of it right.
 
@@ -45,16 +44,37 @@ typedef struct {
 } my_object_t;
 ```
 
-`idtable_alloc` / `idtable_get` / `idtable_free` / `idtable_count_for_owner` /
+The header and the table (`src/shared/idtable.h`):
+
+```c
+typedef struct {
+    uint32_t id;               /* 0 while the slot is free */
+    uint32_t owner_context_id;
+    uint8_t in_use;
+} idtable_header_t;
+
+typedef struct {
+    list_t store;              /* LIST_IMPL_ARRAY_CHUNK */
+    uint32_t next_id;
+    uint8_t id_wrapped;
+    uint32_t per_owner_max;    /* 0 = unbounded */
+    uint32_t elem_size;
+} idtable_t;
+```
+
+`idtable_init(table, elem_size, chunk_capacity, per_owner_max)` and
+`idtable_destroy` set a table up and tear it down. `idtable_alloc` / `idtable_get` / `idtable_free` / `idtable_count_for_owner` /
 `idtable_release_owner`, and the walk `idtable_first` / `idtable_next`, are the
-whole surface. A walk is in the store's order, not allocation order, and it
+rest of the surface. A walk is in the store's order, not allocation order, and it
 survives `idtable_free` of any element, the one it just returned included: the
 store is always the array-chunk list, whose removal clears a slot without
 moving or freeing memory, so the walk returns every other live element exactly
 once and never a freed one (`list.h`, ITERATOR INVALIDATION). A `per_owner_max` of zero means
 unbounded, so a table with no starvation concern does not have to invent a
 number. Failures are the generated transport axis (`WASMOS_FULL`, `WASMOS_NOENT`,
-`WASMOS_INVAL`), never a bare `-1`.
+`WASMOS_INVAL`, `WASMOS_NOMEM`), never a bare `-1`: `idtable_alloc` returns
+`WASMOS_FULL` both at the owner's quota and when the store cannot grow. The
+reserved ids are 0 and `IDTABLE_ID_NONE` (`0xFFFFFFFF`).
 
 ## One component, kernel and guest
 
@@ -100,11 +120,12 @@ needs no id allocator.
 `ktable_t` (`src/kernel/include/ktable.h`) is that table:
 
 - **Chunks never move and are never freed.** Elements live in chunks of a fixed
-  count, each one `kmem_alloc`. An element's address and its index are stable
+  count, each one `kmem_alloc`. The element size is rounded up to
+  `KTABLE_ELEM_ALIGN` (64 bytes) and the chunk is aligned to it. An element's address and its index are stable
   for the life of the kernel.
 - **Growth publishes, readers acquire.** A directory of chunk pointers maps an
   index to its chunk. `ktable_grow` initialises every element of a new chunk
-  (`init_elem`) before it publishes the chunk with a release store, so a reader
+  (`init_elem`, when the table has one) before it publishes the chunk with a release store, so a reader
   never sees an uninitialised element. A full directory is replaced by a larger
   copy; the old one is kept, because a reader may still be walking it, and the
   directories kept sum to less than the live one.
@@ -123,9 +144,11 @@ properties and uses a chunked `list_t` (`LIST_IMPL_ARRAY_CHUNK`) under its lock.
 
 | Table                     | State                                                                                                                               |
 |---------------------------|-------------------------------------------------------------------------------------------------------------------------------------|
-| IPC endpoints (`ipc.c`)   | Adopted. The hard case: a per-object lock, a lock ORDER that matters, and teardown work of its own — all of which stayed in `ipc.c` where they belong. |
-| IPC select sets (`ipc.c`) | Adopted, and no longer a fixed array. Ids stopped being array indices, which removed a latent bug: a destroyed slot could be reissued to another context while a waiter still held it. |
+| IPC endpoints (`ipc.c`)   | Adopted. The hard case: a per-object lock, a lock ORDER that matters, and teardown work of its own — all of which stayed in `ipc.c` where they belong. Chunks of 16, 64 per context (`IPC_ENDPOINT_PER_CONTEXT_MAX`). |
+| IPC select sets (`ipc.c`) | Adopted, and no longer a fixed array. Ids stopped being array indices, which removed a latent bug: a destroyed slot could be reissued to another context while a waiter still held it. Chunks of 32, 8 per context (`IPC_SELECT_PER_CONTEXT_MAX`). |
 | Supervisor units (`src/services/supervisor`) | Adopted, in a guest. It replaced a 32-slot array that a boot already filled to 23. No owner and no per-owner quota (both 0): a unit outlives its submitter. A retracted unit is released at once, inside walks too (a cascade, a retracted tree), which the walk guarantee above allows. Listings sort the held units by id once, so `svc list` stays O(n log n). |
+| Native-driver borrows (`native_driver.c`, `g_nd_borrows`) | Adopted. Chunks of 16, 64 per owner. |
+| vt slots (`src/services/vt/vt_slots.c`) | Adopted, in a guest. Chunks of 4, no per-owner quota. A slot's id is its number plus 1. |
 | Process and thread tables (`process.c`, `thread.c`) | `ktable_t`, above: no fixed size, lock-free readers. Chunks of 32 processes and 64 threads. |
 | Futex table (`futex.c`)   | Entries live for the system's lifetime; obligations 2–5 do not apply as written.                                                    |
 

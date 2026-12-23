@@ -1,7 +1,8 @@
 ## Ring3 Isolation and Kernel/User Separation
 
-> **Documentation status: Implemented reference with deferred native-service
-> isolation and boundary hardening.**
+> **Documentation status: Mixed reference and proposal.** Everything here ships
+> except "Native Service Isolation (planned)" and "Deferred Hardening", which
+> describe work that is not built.
 
 This document describes the x86_64 privilege separation model, memory isolation
 enforcement, syscall interface, user-origin fault containment, capability system,
@@ -30,7 +31,7 @@ native payload) that:
 - crashes or hangs the kernel
 - reads/writes/executes kernel memory
 - spoofs privileged IPC or control-plane operations
-- abuses shared-memory paths for cross-process access
+- abuses transfer-buffer grants for cross-process access
 
 The target property is containment: the offending process is terminated; the
 kernel and all other processes continue.
@@ -42,8 +43,10 @@ kernel and all other processes continue.
 | Range                                                               | Owner  | Notes                                            |
 |---------------------------------------------------------------------|--------|--------------------------------------------------|
 | `0x0000000000000000–0x0000007FFFFFFFFF`                             | none   | Below user range; pml4[0] stripped in user roots |
-| `0x0000008000000000–0x000000FFFFFFFFFF` (`USER_VA_MIN–USER_VA_MAX`) | user   | pml4[1] (`USER_PML4_INDEX=1`)                    |
+| `0x0000008000000000–0x000000FFFFFFFFFF` (`USER_VA_MIN` up to, excluding, `USER_VA_MAX`) | user | pml4[1] (`USER_PML4_INDEX=1`)          |
 | `0x0000008100000000+` (`MM_USER_STACK_BASE`)                        | user   | User stack allocation base                       |
+| pml4[256–509]                                                       | kernel | Linear-memory slot window, supervisor-only       |
+| pml4[510]                                                           | kernel | Physmap, supervisor-only                         |
 | `0xFFFFFFFF80000000+` (`KERNEL_HIGHER_HALF_BASE`)                   | kernel | pml4[511], kernel text/data/heap                 |
 
 Sources: `src/kernel/arch/x86_64/paging.c` (`USER_PML4_INDEX=1`),
@@ -57,7 +60,8 @@ Sources: `src/kernel/arch/x86_64/paging.c` (`USER_PML4_INDEX=1`),
 
 Source: `src/kernel/arch/x86_64/cpu_x86_64.c`
 
-The GDT has 7 entries:
+Each CPU has its own GDT and TSS (`cpu->arch.gdt`, `cpu->arch.tss`), built from
+`k_gdt_template`. The GDT has 7 entries:
 
 | Index | Selector | Use                     |
 |-------|----------|-------------------------|
@@ -73,11 +77,14 @@ as DS/SS. `(cs & 0x3u) == 0x3u` is the kernel's user-mode origin check.
 
 #### TSS and Interrupt Stacks
 
-- `g_bsp_rsp0_stack`: 16 KiB (`CPU_IST_STACK_SIZE = 16384u`) — RSP0 for general
-  privilege-level changes at interrupt/trap entry
+- `g_bsp_rsp0_stack`: 16 KiB (`CPU_IST_STACK_SIZE = 16384u`) — the BSP's RSP0 for
+  general privilege-level changes at interrupt/trap entry. APs use
+  `g_ap_rsp0_stacks` (`smp.c`)
 - `g_irq0_ist_stack`: 16 KiB, pre-filled with `0xCC`, guarded by canary at
-  bottom — IST1 for timer and critical interrupt vectors
-- `cpu_set_kernel_stack(rsp0)` updates `g_tss.rsp0` on context switch
+  bottom — the BSP's IST1, used only by the timer (IRQ 0) gate. APs use
+  `g_ap_ist_stacks` (`smp.c`), which carry no canary
+- `cpu_set_kernel_stack(rsp0)` updates the running CPU's TSS `rsp0` on context
+  switch
 
 ---
 
@@ -85,18 +92,21 @@ as DS/SS. `(cs & 0x3u) == 0x3u` is the kernel's user-mode origin check.
 
 `process_set_user_entry(pid, rip, user_rsp)` in `src/kernel/process.c`:
 
-1. `paging_strip_low_slot_in_root(user_root)` — removes the identity-map slot
-   (pml4[0]) from the process's page-table root
-2. `paging_verify_user_root_no_low_slot(user_root, 1)` — verifies the strip
+1. Refuses a zero `rip` or `user_rsp`, and a process whose kernel stack lies
+   below `KERNEL_SHARED_VA_MIN`
+2. `paging_strip_low_slot_in_root(user_root)` — removes the low slot (pml4[0])
+   from the process's page-table root
+3. `paging_verify_user_root_no_low_slot(user_root, 1)` — verifies the strip
    succeeded and no unexpected kernel mappings are present in the user root
-3. Sets: `ctx.cs = USER_CS_SELECTOR` (0x1B), `ctx.ss = USER_DS_SELECTOR` (0x23),
-   `ctx.rflags = 0x200` (IF=1, all else clear), `ctx.user_rsp = user_rsp`
-4. Copies `ctx` to the main thread; the thread's `root_table` is set to the
+4. `arch_context_set_user_entry` sets `rip`, `cs = USER_CS_SELECTOR` (0x1B),
+   `ss = USER_DS_SELECTOR` (0x23), `rflags = 0x200` (IF=1, all else clear), and
+   `user_rsp`
+5. Copies `ctx` to the main thread; the thread's `root_table` is set to the
    process's verified user root
 
 Ring3 code runs at CPL=3 with an address space that has pml4[0]=0, pml4[1]=user
-mappings, and pml4[511]=kernel (accessible only from CPL=0 since kernel page
-tables do not carry `PT_FLAG_USER`).
+mappings, and the kernel entries of the table above (accessible only from CPL=0
+since kernel page tables do not carry `PT_FLAG_USER`).
 
 #### Which Workloads Reach Ring 3
 
@@ -105,14 +115,13 @@ Everything else executes at CPL=0.
 
 | workload | ring | entry path |
 |---|---|---|
-| WARP guest code | 3 | `r3_do_iretq` → `WARP_R3_ENTRY_TRAMPOLINE` (`src/kernel/warp_driver.cpp:348`, `:476`); host calls re-enter the kernel via `int 0x80` |
-| native ring-3 probes | 3 | `process_set_user_entry` (`src/kernel/process.c:1563`), called only from `kernel_ring3_smoke_runtime.c:299` and `kernel_ring3_probe_runtime.c:110`/`:186`/`:256` |
-| native ring-3 threads | 3 | `process_thread_spawn_user_internal` (`src/kernel/process.c:1518`), called only from `syscall.c:493` |
-| **the wasm3 interpreter** — the only runtime component executing at CPL=0 | **0** | `process_trampoline` → `entry_fn(...)` (`src/kernel/process.c:549`, `:570`) — no ring transition occurs |
-| native `.wap` services (gfx-compositor, font-service, net-stack) | 0 | see *Native Service Isolation (planned)* |
+| WARP guest code | 3 | `warp_r3_call_export` (`src/kernel/warp_driver.cpp`) → `arch_warp_r3_enter` → `WARP_R3_ENTRY_TRAMPOLINE`; host calls re-enter the kernel via `int 0x80` (x86_64) or `svc #0` (aarch64) with number `WARP_HC_SYSCALL_BASE` (0x100) + ordinal |
+| native ring-3 probes | 3 | `process_set_user_entry` (`src/kernel/process.c`), called only from `kernel_ring3_smoke_runtime.c` and `kernel_ring3_probe_runtime.c` |
+| native ring-3 threads | 3 | `process_thread_spawn_user_internal` (`src/kernel/process.c`), called only from the `THREAD_CREATE` case in `syscall.c` |
+| **the wasm3 interpreter** — the only runtime component executing at CPL=0 | **0** | `process_trampoline` → `entry_fn(...)` (`src/kernel/process.c`) — no ring transition occurs |
+| native `.wap` services (gfx-compositor, font-service, net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | see *Native Service Isolation (planned)* |
 
-`src/kernel/wasm3/` contains no ring-3 code: the string `ring` does not appear
-in `shim.c` outside the word "string". The interpreter loop executing a guest is
+`src/kernel/wasm3/` contains no ring-3 code. The interpreter loop executing a guest is
 ordinary kernel code on the process's kernel thread.
 
 A GUEST MODULE HAS NO CPL OF ITS OWN. It is bytecode, never native instructions,
@@ -127,16 +136,16 @@ Two consequences follow, and both are load-bearing:
 
 - **A wasm3 guest is never timer-preempted**, because the frame the timer
   interrupts belongs to the interpreter and is kernel-mode. `process_preempt_from_irq`
-  returns 0 for a kernel-mode frame (`if (from_kernel) return 0;`,
-  `src/kernel/process.c:2299`) — before it consults `preempt_is_enabled()`. A
+  (`src/kernel/process.c`) returns 0 for a frame whose origin is
+  `ARCH_IRQ_FRAME_KERNEL`, whatever `preempt_is_enabled()` answers. A
   guest loop that makes no host call therefore holds its CPU until it returns.
   The `preempt_disable()` in `wasm3_runtime_enter` (`src/kernel/wasm3/shim.c`)
   is not what makes it non-preemptible; the privilege level is.
 - **A WARP guest is preempted normally**, because it is interrupted at CPL=3.
 
 The wasm3 subsystem additionally holds a per-process `runtime_lock` across the
-whole timeslice (`src/kernel/process.c:562`; `needs_runtime_lock = 1` in
-`src/kernel/wasmos_app.c:267`), serialising re-entry into one runtime.
+whole timeslice (`process_trampoline` in `src/kernel/process.c`; set by
+`needs_runtime_lock` in `src/kernel/wasmos_app.c`), serialising re-entry into one runtime.
 
 #### A WARP Guest Runs Against the Active Root, Not the Context Root
 
@@ -166,8 +175,10 @@ CR3 of whichever CPU is running it, which the caller cannot observe.
 #### Low-Slot Policy
 
 `IDENTITY_PD_COUNT = 0` in `src/kernel/arch/x86_64/paging.c`. New user roots are created
-with pml4[0]=0 unconditionally. The kernel root retains a bootstrap low slot for
-the initial CR3 handoff but this is stripped before any process goes to ring3.
+with pml4[0]=0. Process spawn then gives a context root a private deep copy of the
+kernel root's low slot (`paging_clone_low_slot_in_root`), and
+`process_set_user_entry` strips that copy before the process goes to ring3. The
+kernel root itself keeps its bootstrap low slot.
 
 ---
 
@@ -197,6 +208,8 @@ Source: `src/kernel/include/memory.h`
 | `MEM_REGION_FLAG_WRITE` | 1<<1  | Writable                           |
 | `MEM_REGION_FLAG_EXEC`  | 1<<2  | Executable                         |
 | `MEM_REGION_FLAG_USER`  | 1<<3  | Must be in user VA range (pml4[1]) |
+| `MEM_REGION_FLAG_DEVICE` | 1<<4 | Device memory                      |
+| `MEM_REGION_FLAG_PHYS_EXTERNAL` | 1<<31 | Backing frames are not the context's to free |
 
 ---
 
@@ -205,8 +218,9 @@ Source: `src/kernel/include/memory.h`
 Source: `src/kernel/include/syscall.h`, `src/kernel/syscall.c`
 
 On x86_64 syscalls use `INT 0x80` (vector `X86_VECTOR_SYSCALL = 0x80`). RAX
-holds the syscall number; arguments are in RDI, RSI, RDX (following the x86-64
-SysV ABI convention for the first three arguments). Return value in RAX. On
+holds the syscall number; up to six arguments are in RDI, RSI, RDX, RCX, R8, R9
+(the x86-64 SysV order, `arch_syscall_arg`). The return value is in RAX, and a
+second result, where a call has one, in RDX. On
 aarch64 they use `svc #0` with the number in `x8`, arguments in `x0..x5` and
 results in `x0`/`x1` ([09-process-and-ipc.md](09-process-and-ipc.md)).
 
@@ -216,32 +230,37 @@ results in `x0`/`x1` ([09-process-and-ipc.md](09-process-and-ipc.md)).
 | 1      | `WASMOS_SYSCALL_GETPID`        | → RAX = current PID                              |
 | 2      | `WASMOS_SYSCALL_EXIT`          | RDI = i32 exit_status                            |
 | 3      | `WASMOS_SYSCALL_YIELD`         | —                                                |
-| 4      | `WASMOS_SYSCALL_WAIT`          | —                                                |
-| 5      | `WASMOS_SYSCALL_IPC_NOTIFY`    | RDI = endpoint, RSI = msg_type, RDX/R8/R9 = args |
-| 6      | `WASMOS_SYSCALL_IPC_CALL`      | RDI = endpoint, RSI = request_id, RDX = msg_type |
+| 4      | `WASMOS_SYSCALL_WAIT`          | RDI = child pid → RAX = exit status, or -1       |
+| 5      | `WASMOS_SYSCALL_IPC_NOTIFY`    | RDI = endpoint                                   |
+| 6      | `WASMOS_SYSCALL_IPC_CALL`      | RDI = endpoint, RSI = msg_type, RDX/RCX/R8/R9 = message args → RDX = reply arg0 |
 | 7      | `WASMOS_SYSCALL_GETTID`        | → RAX = current TID                              |
 | 8      | `WASMOS_SYSCALL_THREAD_YIELD`  | —                                                |
 | 9      | `WASMOS_SYSCALL_THREAD_EXIT`   | RDI = i32 exit_status                            |
-| 10     | `WASMOS_SYSCALL_THREAD_CREATE` | RDI = entry_rip, RSI = user_stack_top            |
-| 11     | `WASMOS_SYSCALL_THREAD_JOIN`   | RDI = tid                                        |
+| 10     | `WASMOS_SYSCALL_THREAD_CREATE` | RDI = entry_rip, RSI = user_stack_top → RAX = tid |
+| 11     | `WASMOS_SYSCALL_THREAD_JOIN`   | RDI = tid → RDX = exit status                    |
 | 12     | `WASMOS_SYSCALL_THREAD_DETACH` | RDI = tid                                        |
 | 13     | `WASMOS_SYSCALL_NOTIFY_READY`  | —                                                |
-| 14     | `WASMOS_SYSCALL_MUTEX_TRY_LOCK`| RDI = mutex handle                              |
-| 15     | `WASMOS_SYSCALL_MUTEX_UNLOCK`  | RDI = mutex handle                              |
+| 14     | `WASMOS_SYSCALL_MUTEX_TRY_LOCK`| RDI = user mutex pointer → 0 taken, 1 busy, -1 error |
+| 15     | `WASMOS_SYSCALL_MUTEX_UNLOCK`  | RDI = user mutex pointer                         |
 | 16     | `WASMOS_SYSCALL_WARP_RETURN`   | ring-3 WARP return trampoline                    |
 | 17     | `WASMOS_SYSCALL_WARP_MEMORY_HELPER` | ring-3 WARP memory helper trampoline        |
+| 18     | `WASMOS_SYSCALL_EXIT_REASON`   | RDI = i32 exit_status, RSI = reason (exited or device gone) |
+| 0x100–0x1FF | WARP host calls           | `WARP_HC_SYSCALL_BASE` + host-call ordinal       |
 
 #### Argument Validation
 
 - `syscall_arg_u32(raw, out)`: rejects if `raw >> 32 != 0` (no implicit truncation)
 - `syscall_arg_i32(raw, out)`: rejects if `raw != sign_extended(int32_t(raw))`
-- Applies to `WASMOS_SYSCALL_EXIT` and `WASMOS_SYSCALL_THREAD_EXIT`
+- `syscall_arg_i32` covers the exit status of `EXIT`, `EXIT_REASON`, and
+  `THREAD_EXIT`; `syscall_arg_u32` covers endpoints, tids, pids, and the
+  `IPC_CALL` fields
 
 #### IPC Call Pending Queue
 
 Per-process pending-reply queue: `SYSCALL_IPC_PENDING_DEPTH = 8` entries.
 Out-of-order replies are retained until `syscall_ipc_pending_take_request`
-matches them by `request_id`. On queue overflow the oldest entry is dropped.
+matches them by `request_id`. The kernel issues the request ids; user code never
+supplies one. On queue overflow the oldest entry is dropped.
 
 Reply authentication (`syscall_ipc_reply_authentic`): validates that
 `resp.source == expected_source_endpoint` and that `ipc_endpoint_owner(resp.source)`
@@ -253,11 +272,14 @@ equals `expected_owner_context`. Mismatched source or owner → reply rejected.
 
 Source: `src/kernel/arch/x86_64/cpu_x86_64.c`
 
-`x86_user_exception_handler(vector, frame)` is called for all exceptions when
-`(cs & 0x3u) == 0x3u` (CPL=3 at fault time).
+`x86_user_exception_handler(vector, frame)` contains the vectors below when
+`(cs & 0x3u) == 0x3u` (CPL=3 at fault time); `#PF` goes through
+`x86_page_fault_handler`. Any other exception vector raised from ring 3 (`#BR`,
+`#NP`, `#MF`, `#XM`, and the rest) is not contained and panics the kernel (see
+[Deferred Hardening](#deferred-hardening)).
 
-**Termination policy**: `process_set_exit_status(proc, -11)` then
-`process_yield(PROCESS_RUN_EXITED)`. The faulting process is terminated; other
+**Termination policy**: `process_set_exit(proc, -11, PROC_EXIT_REASON_FAULTED)`
+then `process_yield(PROCESS_RUN_EXITED)`. The faulting process is terminated; other
 processes continue unaffected.
 
 Covered exception vectors:
@@ -266,14 +288,14 @@ Covered exception vectors:
 |------------|---------------------|---------------------------------------|
 | `#DE` (0)  | Divide error        | terminate with reason marker          |
 | `#DB` (1)  | Debug               | terminate with reason marker          |
-| `#BP` (3)  | Breakpoint          | terminate                             |
-| `#OF` (4)  | Overflow            | mapped to vector 13 in current probes |
+| `#BP` (3)  | Breakpoint          | the gate has DPL 0, so a ring-3 `int3` arrives as `#GP` and terminates |
+| `#OF` (4)  | Overflow            | terminate (the probe observes vector 13) |
 | `#UD` (6)  | Invalid opcode      | terminate with reason marker          |
-| `#NM` (6)  | FPU not available   | terminate (probe: mapped to #UD)      |
+| `#NM` (7)  | FPU not available   | terminate (the probe observes `#UD`)  |
 | `#GP` (13) | General protection  | terminate with reason marker          |
-| `#SS` (13) | Stack-segment fault | terminate (probe: mapped to #GP)      |
+| `#SS` (12) | Stack-segment fault | terminate (the probe also accepts `#GP` and a user-to-kernel `#PF`) |
 | `#PF` (14) | Page fault          | classified by `pf_classify_reason`    |
-| `#AC` (17) | Alignment check     | terminate (probe: mapped to #UD)      |
+| `#AC` (17) | Alignment check     | terminate (the probe observes `#UD`)  |
 
 #### Page Fault Classification
 
@@ -296,29 +318,21 @@ user-space attempt to access a kernel address produces `USER_TO_KERNEL`.
 
 Source: `src/kernel/include/capability.h`, `src/kernel/capability.c`
 
-Seven capability kinds, stored as a bitmask per context:
+Twenty capability kinds (`capability_kind_t`), stored as a bitmask per context.
+[10-capability-and-policy.md](10-capability-and-policy.md) lists every kind, its
+manifest name, and what it grants.
 
-| Kind                     | Enum value | Bit | Grants                                    |
-|--------------------------|------------|-----|-------------------------------------------|
-| `CAP_IO_PORT`            | 0          | 0   | IN/OUT port access within declared range  |
-| `CAP_IRQ_ROUTE`          | 1          | 1   | IRQ routing to a process                  |
-| `CAP_MMIO_MAP`           | 2          | 2   | MMIO physical-memory mapping              |
-| `CAP_DMA_BUFFER`         | 3          | 3   | DMA buffer allocation within window       |
-| `CAP_SYSTEM_CONTROL`     | 4          | 4   | Kernel control-plane access               |
-| `CAP_SUBSYSTEM_REGISTER` | 5          | 5   | Register broker subsystems + exec-format handlers |
-| `CAP_SVC_CLASS_REGISTER` | 6          | 6   | Register a service under a virtual class  |
+`CAP_ALL_MASK` has the low 20 bits set (`0xFFFFF`). The kernel context
+(`context_id=0`) is initialized with `CAP_ALL_MASK`. User processes start with no
+capabilities.
 
-`CAP_ALL_MASK = (1<<7) - 1 = 0x7F`. The kernel context (`context_id=0`) is
-initialized with `CAP_ALL_MASK`. User processes start with no capabilities.
-
-Capabilities are granted by name at spawn time via `capability_grant_name`.
-The allowlist is the nine strings in `make_wasmos_app` (`ipc.basic`, `io.port`,
-`irq.route`, `mmio.map`, `dma.buffer`, `system.control`, `subsystem.register`,
-`svc.class`, `console.owner`). Packed apps carrying unknown names are rejected at pack time
-before the kernel ever sees them.
+Capabilities are granted by name at spawn time via `capability_grant_name`. The
+allowlist in `make_wasmos_app` is `ipc.basic` plus the 20 kind names. Packed apps
+carrying unknown names are rejected at pack time, and the kernel refuses them
+again at spawn admission (`capability_manifest_name_check`).
 
 DMA capability additionally carries a spawn profile: `CAPABILITY_DMA_WINDOW_LIMIT=16`
-physical address windows, direction flags, and a `dma_max_bytes` ceiling.
+physical address windows, direction flags, and a `dma_max_bytes` budget.
 
 ---
 
@@ -326,12 +340,14 @@ physical address windows, direction flags, and a `dma_max_bytes` ceiling.
 
 Source: `src/kernel/syscall.c`
 
-- **Endpoint ownership**: `syscall_ipc_call_kernel_endpoint_allowed` controls
-  which kernel endpoints a ring3 process may send to via `WASMOS_SYSCALL_IPC_CALL`.
-  The default deny list covers process-manager and system-control endpoints.
-- **Request correlation**: every `IPC_CALL` carries a `request_id`; the kernel
-  side matches replies by this ID and by source-endpoint owner. Stale or future
-  IDs that do not match a live pending slot are dropped.
+- **Endpoint ownership**: `syscall_ipc_call_kernel_endpoint_allowed` decides
+  which kernel-owned endpoints a ring3 process may call via
+  `WASMOS_SYSCALL_IPC_CALL`. It refuses every one with `IPC_ERR_PERM`; the only
+  exception is the ring-3 test echo endpoint of a test build.
+- **Request correlation**: every `IPC_CALL` carries a kernel-issued `request_id`;
+  the kernel side matches replies by this ID and by source-endpoint owner. A reply
+  to another issued ID is kept in the pending queue; one to an ID not issued yet
+  is refused.
 - **Source spoof prevention**: `syscall_ipc_reply_authentic` rejects replies
   where `resp.source` is either `IPC_ENDPOINT_NONE`, mismatched from the
   expected endpoint, or owned by a different context than expected.
@@ -340,24 +356,22 @@ Source: `src/kernel/syscall.c`
 
 ---
 
-### Shared Memory Isolation
+### Transfer-Buffer Isolation
 
-Source: `src/kernel/include/memory.h`, `src/kernel/memory.c`
+Source: `src/kernel/include/xfer_buffer.h`, `src/kernel/xfer_buffer/xfer_buffer.c`
 
-Shared regions are `owner_context_id`-bound at creation. Access requires:
-- owner context, or
-- kernel supervisor (context_id=0), or
-- an explicit grant via `mm_shared_grant`
+Processes share memory only through transfer buffers. Each buffer object is owned
+by one context. Access requires:
+- owning the object, or
+- a borrow of it that carries the requested right (`BUFFER_BORROW_READ`,
+  `BUFFER_BORROW_WRITE`)
 
-`mm_shared_grant(owner_context_id, id, target_context_id)` and
-`mm_shared_revoke(owner_context_id, id, target_context_id)` enforce ownership
-at grant/revoke time. `mm_shared_retain/release` maintain a reference count.
-
-Misuse checks (tested in `kernel_ring3_smoke_runtime.c`):
-- forged IDs from the wrong context
-- wrong-owner operations
-- stale revoke / double-revoke
-- retain/release balance
+Only the owner lends an object out, only the grantor of a borrow drops it, and a
+reborrow carries a subset of the rights it derives from. A mapped window
+(`xfer_buffer_cpu_pin`) holds references on its frames, and the revoke hook
+detaches it when the borrow is dropped, the object is released, its ownership
+moves, or its owner dies. The object model is in
+[12-dma-transfers.md](12-dma-transfers.md).
 
 ---
 
@@ -368,7 +382,7 @@ Misuse checks (tested in `kernel_ring3_smoke_runtime.c`):
 `run-qemu-ring3-test` configures a wasm3 test tree at `out/<dir>/ring3`
 (`WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y`) and runs
 `scripts/qemu_ring3_halt_test.py` against it; `ninja -C out/<dir> strict-ring3`
-runs `run-qemu-test` and then `run-qemu-ring3-test` (`scripts/system/BUILD.py`). Expected passing markers (in serial output):
+runs `run-qemu-test` and then `run-qemu-ring3-test` (`scripts/system/BUILD.py`). Markers in the serial output (x86_64 set):
 
 **Syscall / basic isolation:**
 - `[test] ring3 syscall ok`
@@ -385,14 +399,20 @@ runs `run-qemu-test` and then `run-qemu-ring3-test` (`scripts/system/BUILD.py`).
 - `[test] ring3 ipc call deny ok`
 - `[test] ring3 ipc call perm deny ok`
 - `[test] ring3 ipc call control deny ok`
-- `[test] ring3 ipc call control endpoint deny ok`
+- `[test] ring3 ipc call control endpoint deny ok` (emitted, not required by the script)
 - `[test] ring3 ipc call correlate ok`
 - `[test] ring3 ipc call err rdx zero ok`
 - `[test] ring3 ipc call source auth ok`
-- `[test] ring3 ipc call stale id deny ok`
-- `[test] ring3 ipc call out-of-order retain ok`
-- `[test] ring3 ipc call spoof invalid source deny ok`
-- `[test] ring3 ipc owner+sender stress ok`
+- `[test] ring3 ipc call stale id deny ok` (emitted, not required by the script)
+- `[test] ring3 ipc call out-of-order retain ok` (emitted, not required by the script)
+- `[test] ring3 ipc call spoof invalid source deny ok` (emitted, not required by the script)
+- `[test] ring3 ipc owner+sender stress ok` (emitted, not required by the script)
+
+**Process-manager ownership:**
+- `[test] pm wait reply owner deny ok`
+- `[test] pm kill owner deny ok`
+- `[test] pm status owner deny ok`
+- `[test] pm spawn owner deny ok`
 
 **Fault containment:**
 - `[test] ring3 fault isolate ok`
@@ -406,19 +426,26 @@ runs `run-qemu-test` and then `run-qemu-ring3-test` (`scripts/system/BUILD.py`).
 - `[test] ring3 fault nm reason ok`
 - `[test] ring3 fault ss reason ok`
 - `[test] ring3 fault ac reason ok`
+- `[test] ring3 fault exit status ok`, and `[test] ring3 fault <class> exit
+  status ok` for `write`, `exec`, `ud`, `gp`, `de`, `db`, `of`, `nm`, `ss`, and
+  `ac`
 
-**Shared memory:**
+On aarch64 the classes are `write`, `exec`, `ud`, `gp`, `bp`, and `ac`, and
+`[test] ring3 fault bp reason ok` is required as well.
 
-**Threading:**
+**Threading** (`scripts/qemu_ring3_halt_test.py --require-threading`, which
+`run-qemu-ring3-threading-test` passes):
+- `[test] ring3 thread start record ok`
+- `[test] threading wait kill wake ok`
 - `[test] ring3 thread create syscall ok`
 - `[test] ring3 thread yield syscall ok`
 - `[test] ring3 thread exit syscall ok`
 - `[test] ring3 thread join syscall ok`
 - `[test] ring3 thread join self deny ok`
-- `[test] ring3 thread join helper ok`
+- `[test] ring3 thread join helper ok` (emitted, not required by the script)
 - `[test] ring3 thread detach syscall ok`
 - `[test] ring3 thread detach invalid deny ok`
-- `[test] ring3 thread detach helper ok`
+- `[test] ring3 thread detach helper ok` (emitted, not required by the script)
 - `[test] ring3 thread detach join deny ok`
 
 **Liveness / stress:**
@@ -428,11 +455,17 @@ runs `run-qemu-test` and then `run-qemu-ring3-test` (`scripts/system/BUILD.py`).
 
 #### `run-qemu-ring3-fault-storm-test`
 
-Runs `scripts/qemu_ring3_fault_storm_test.py` (up to 3 retries). Expected:
+Runs `scripts/qemu_ring3_fault_storm_test.py` (up to 3 attempts). Expected:
+- `[kernel] kmain`
+- `[test] ring3 fault bp exit status ok`
+- `[test] ring3 containment liveness ok`
+- `[test] ring3 mixed stress ok`
+- at least two each of the `ring3 fault ud reason` and `ring3 fault gp reason` markers
 - `[test] ring3 watchdog clean ok`
 - `[test] sched progress ok`
 
-Forbidden: `[watchdog] trap frame invalid cs=`
+Forbidden: `[watchdog] trap frame invalid cs=`, and the failure markers of the
+mixed stress, containment liveness, and watchdog checks
 
 ---
 
@@ -440,27 +473,28 @@ Forbidden: `[watchdog] trap frame invalid cs=`
 
 1. **pml4[0] is zero in all user roots.** `IDENTITY_PD_COUNT=0` is compile-time
    constant. `process_set_user_entry` strips and verifies before first ring3
-   entry. A kernel bootstrap low slot exists but is never inherited by user roots.
+   entry. The kernel root's bootstrap low slot is only ever deep-copied into a
+   process root, never shared with one, and the copy is what the strip removes.
 
 2. **`PT_FLAG_USER` is required for user-slot mappings.** The page-map path
    rejects user-slot addresses without the flag and kernel-slot addresses with it.
    No silent compatibility bridging.
 
 3. **Fault termination status is always -11.** All covered user-origin exception
-   vectors call `process_set_exit_status(proc, -11)`. The status is deterministic
+   vectors call `process_set_exit(proc, -11, PROC_EXIT_REASON_FAULTED)`. The status is deterministic
    and distinguishable from normal process exits.
 
 4. **Capabilities are granted fail-closed at pack time.** `make_wasmos_app`
-   rejects unknown capability names. The kernel never receives an unrecognized
-   capability name from a WASMOS-APP container.
+   rejects unknown capability names, and the kernel refuses to spawn a container
+   that carries one.
 
 5. **IPC reply authentication checks both source endpoint and owner context.**
    A process that can forge the source endpoint ID but not the owner context
    still fails `syscall_ipc_reply_authentic`.
 
-6. **Shared-memory grants are owner-only.** `mm_shared_grant` and
-   `mm_shared_revoke` verify `owner_context_id` matches the region's recorded
-   owner. Foreign context IDs are rejected unconditionally.
+6. **Transfer-buffer grants follow ownership.** Only the owner of an object can
+   lend it out, only the grantor of a borrow can drop it, and a reborrow never
+   widens the rights it derives from.
 
 ---
 
@@ -471,7 +505,8 @@ linked against `libsys_native` (`src/libsys/native/` — the native service
 runtime: IPC send/recv/loop, request/reply matching, endpoint-name resolution)
 plus the kernel libc, packed into a `.wap` with `native = true` in its
 `linker.metadata`, and loaded by the process-manager alongside WASM services.
-`gfx_compositor` and `font_service` ship this way today. So the service runtime,
+`gfx_compositor`, `font_service`, and `net_stack` ship this way today, as do the
+native GPU drivers (`framebuffer`, `bochs`, `ramfb`). So the service runtime,
 the packer path, and the loader are all present — a native service is NOT
 compiled into the kernel image and does NOT need a new syscall surface.
 
@@ -497,8 +532,7 @@ execution path rather than adding a new one:
   capability checks — no privilege a WASM service would not also get.
 
 This is shared across every native service (`gfx_compositor`, `font_service`,
-and the planned `net-stack`), not net-stack-specific. Tracked in
-#175.
+`net_stack`), not net-stack-specific. Tracked in #175.
 
 ### Deferred Hardening
 
@@ -507,10 +541,9 @@ The following are intentionally left out of current scope:
 - Native service isolation (run native `.wap` services in ring-3 instead of
   ring-0) — see "Native Service Isolation (planned)" above and #175
 
-- Full hostcall split-view/coherence-bridge cleanup (tracked with
-  `TODO` comments in `wasm3_link.c`)
-- Process-local exception handling (non-kernel fault policy beyond -11
-  termination — `TODO(ring3-phase5)` in `cpu_x86_64.c`)
-- Bootstrap low slot removal from kernel root
-  (`TODO(ring3-phase3)` in `paging.c`)
+- Process-local exception handling for the vectors ring 3 can still panic the
+  kernel with, and a fault policy beyond -11 termination
+  (`TODO(ring3-phase5)` in `cpu_x86_64.c`)
+- Bootstrap low slot removal from kernel root (`TODO` in `paging_init`,
+  `paging.c`)
 - Expanded adversarial IPC coverage beyond current probes

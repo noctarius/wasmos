@@ -1,11 +1,12 @@
 ## Virtual Input Testing via Virtio-Serial
 
-> **Documentation status: Design proposal.** Existing keyboard and mouse
-> behavior is reference material; the virtio-serial driver is the kernel-log
-> port, and a host-to-guest input channel over it is unimplemented.
+> **Documentation status: Mixed reference and proposal.** The driver,
+> keyboard, mouse, and input subscription sections describe the source.
+> "Virtual Input Injection Design" is a proposal: no host-to-guest input channel
+> over virtio-serial exists.
 
 This document describes what the virtio-serial driver is today, the keyboard and
-mouse driver IPC contracts, the compositor's input subscription model, and the
+mouse driver IPC contracts, the compositor's and vt's input subscription model, and the
 design for the not-yet-implemented virtual input injection layer that would sit
 on top of those contracts.
 
@@ -20,7 +21,8 @@ on top of those contracts.
 | PS/2 keyboard driver (IRQ-driven + polling)      | Implemented     | `src/drivers/input/keyboard/keyboard.ts`               |
 | PS/2 mouse driver (IRQ-driven + polling)         | Implemented     | `src/drivers/input/mouse/mouse.ts`                     |
 | virtio-input keyboard + mouse driver (aarch64)   | Implemented     | `src/drivers/input/virtio_input/virtio_input.c`        |
-| Compositor keyboard + mouse subscription         | Implemented     | `src/services/gfx_compositor/gfx_compositor.zig` |
+| Compositor mouse subscription                    | Implemented     | `src/services/gfx_compositor/gfx_compositor.zig` |
+| vt keyboard subscription                         | Implemented     | `src/services/vt/vt_main.c`                      |
 | Python QEMU test framework                       | Implemented     | `scripts/qemu_test_framework.py`                 |
 | Virtio-serial MULTIPORT, receive path, protocol  | **Not started** | —                                                |
 | Virt-input service (protocol parser + injection) | **Not started** | —                                                |
@@ -52,7 +54,7 @@ port 0.
 
 **Source**: `src/drivers/input/keyboard/keyboard.ts` (AssemblyScript/WASM)
 
-Registered service name: `"kbd"` (encoded as the literal bytes `0x64 0x62 0x6B 0x00`).
+Registered service name: `"kbd"` (packed as `arg0 = 0x0064626B`).
 
 #### Hardware Interface
 
@@ -69,8 +71,9 @@ byte; left for the mouse driver). Otherwise returns the byte from port 0x60.
 
 #### Subscriber Model
 
-Up to four subscriber endpoints are tracked in `g_subs0..g_subs3` (hard
-limit; `-1` = empty slot). Duplicate registrations are silently ignored.
+Up to four subscriber endpoints (`MAX_SUBSCRIBERS`) are tracked in
+`g_subscribers` (`-1` = empty slot). A duplicate registration is answered with
+success and takes no second slot; a fifth subscriber is refused.
 
 | Opcode  | Constant                 | Meaning                                     |
 |---------|--------------------------|---------------------------------------------|
@@ -88,15 +91,14 @@ limit; `-1` = empty slot). Duplicate registrations are silently ignored.
 
 #### IRQ and Polling Modes
 
-The driver first attempts `irq_route_ipc(KBD_IRQ, g_kbd_ep)`. If that
-succeeds, it runs an IRQ-driven event loop: `ipc_recv` blocks until either a
-client request or an `0xFF00` IRQ event arrives. After reading the scan code
-the driver calls `irq_ack(KBD_IRQ)` — this must happen after reading the OBF
-to prevent level-triggered re-fire.
+The driver is one coroutine (`initialize`) on the guest libc's `EventLoop`. It
+attempts `irq_route_ipc(KBD_IRQ, g_kbd_ep)`; if that succeeds, the loop parks
+until a client request or an `0xFF00` IRQ event arrives. After reading the scan
+code the driver calls `irq_ack(KBD_IRQ)` — this must happen after reading the
+OBF to prevent level-triggered re-fire.
 
-If IRQ routing fails, the driver falls back to a polling loop that interleaves
-`drainIpc()` (non-blocking `ipc_try_recv`) with `readScancode()` / `io_wait`
-/ `sched_yield` calls.
+If IRQ routing fails, the loop's idle hook drains the controller every
+`POLL_INTERVAL_MS` (10 ms).
 
 Extended key state (`0xE0` prefix) is tracked in `g_extended_pending` which
 is reset to 0 after each complete scancode dispatch.
@@ -129,15 +131,19 @@ Registered service name: `"mouse"` (split across two IPC args:
 2. Send `0xA8` to controller command port — enable AUX port.
 3. Read CCB via `0x20` command; set bit 1 (AUX interrupt enable) via `0x60`
    write. This is required for IRQ 12 to fire.
-4. Send mouse command `0xF6` (set defaults) + `0xF4` (enable streaming).
-   Both ACK reads use a 4096-iteration timeout (`readAuxAck(4096)`).
+4. Send mouse command `0xF6` (set defaults).
+5. IntelliMouse handshake: set the sample rate to 200, 100, 80, then read the
+   device ID with `0xF2`. ID 3 means a wheel and 4-byte packets.
+6. Set the sample rate to 100 and send `0xF4` (enable streaming).
+
+Each ACK read has a 4096-iteration timeout (`readAuxAck(4096)`).
 
 The initialization is fail-open: a slow or virtual controller may delay ACKs.
-Failure logs `[mouse] init failed` but does not abort the driver.
+A missing ACK is ignored and does not abort the driver.
 
 #### Subscriber Model
 
-Identical structure to the keyboard driver (four static slots).
+Identical structure to the keyboard driver (four slots in `g_subscribers`).
 
 | Opcode  | Constant                   | Meaning                     |
 |---------|----------------------------|-----------------------------|
@@ -151,19 +157,25 @@ Identical structure to the keyboard driver (four static slots).
 |--------|----------------------------------------------------------------|
 | `arg0` | `dx` — signed 8-bit X delta                                    |
 | `arg1` | `dy` — signed 8-bit Y delta (negated: PS/2 Y-axis is inverted) |
-| `arg2` | `buttons` — bits [2:0]: left, right, middle                    |
+| `arg2` | `buttons` — bits [2:0]: middle, right, left                    |
+| `arg3` | `wheel` — signed 8-bit notches, positive away from the user    |
 
 #### Packet Assembly
 
-The driver assembles 3-byte PS/2 packets across IRQs using `g_packet_state`
-(0/1/2) and `g_packet0`/`g_packet1` as staging bytes.
+The driver assembles PS/2 packets of `g_packet_size` bytes (3, or 4 with a
+wheel) across IRQs, using `g_packet_state` and
+`g_packet0`/`g_packet1`/`g_packet2` as staging bytes.
 
 `handleAuxByte(byte)`:
-- State 0: sync — byte must have bit 3 set, otherwise packet is discarded.
-- State 1: store `g_packet1`, advance to state 2.
-- State 2: complete packet. If overflow bits in byte 0 [7:6] are set, drop.
-  Otherwise extract `dx` (sign-extended byte 1), `dy` (negated sign-extended
-  byte 2), `buttons` (byte 0 bits [2:0]).
+- State 0: sync — byte must have bit 3 set, otherwise it is discarded.
+- States 1 and 2 (and 3 for a 4-byte packet) collect the rest.
+- Complete packet: if overflow bits in byte 0 [7:6] are set, drop. Otherwise
+  `dx` and `dy` are 9-bit values, the movement byte with its sign bit from byte 0
+  (`0x10` for X, `0x20` for Y; `ps2_packet.ts`), `dy` negated; `buttons` is byte 0
+  bits [2:0]; the wheel is byte 3 negated.
+
+A movement larger than 127 per axis is sent as several notifications. All but the
+last repeat the previous buttons and carry no wheel.
 
 `readAuxByte()` returns -1 if OBF is clear, -2 if OBF is set but AUX flag is
 clear (byte belongs to keyboard driver).
@@ -174,36 +186,39 @@ clear (byte belongs to keyboard driver).
 
 **Source**: `src/services/gfx_compositor/gfx_compositor.zig`
 
-The compositor subscribes to both input drivers during initialization and
-maintains subscriptions dynamically across driver restarts.
+The compositor subscribes to the mouse driver. It does not subscribe to the
+keyboard: the vt (`src/services/vt/vt_main.c`) is the only subscriber of `kbd`,
+decodes the scancodes, and forwards the keys of slot 0 to the compositor.
 
 #### Lookup and Subscribe
 
-```
-lookup_kbd_endpoint()   → svcLookupEndpointRetry("kbd",  ...)
-lookup_mouse_endpoint() → svcLookupEndpointRetry("mouse", ...)
-subscribe_keyboard()    → KBD_IPC_SUBSCRIBE_REQ to g_kbd_endpoint
-subscribe_mouse()       → MOUSE_IPC_SUBSCRIBE_REQ to g_mouse_endpoint
-```
+Both use a name watch, so the subscription follows a restarted driver:
 
-State variables: `g_kbd_endpoint`, `g_mouse_endpoint`, `g_kbd_subscribed`,
-`g_mouse_subscribed`. All four are checked each heartbeat tick: if an endpoint
-is no longer alive, the subscription state is reset and the driver is
-re-looked-up and re-subscribed automatically.
+| Client | Watch | On binding | Sent |
+|---|---|---|---|
+| gfx-compositor | `g_watch_mouse` (`"mouse"`) | `on_mouse_bound` | `MOUSE_IPC_SUBSCRIBE_REQ`, answered in `on_mouse_subscribed` |
+| vt | `g_watch_kbd` (`"kbd"`) | `vt_on_kbd_bound` | `KBD_IPC_SUBSCRIBE_REQ` |
+
+When the driver ends, the client sees its hangup, forgets the endpoint, and
+subscribes again at the next binding.
 
 #### Event Handlers
 
-`KBD_IPC_KEY_NOTIFY` is dispatched to the focused window via the IPC event
-loop registered in `eventRegister(&g_ipc_loop, KBD_IPC_KEY_NOTIFY, ...)`.
+`KBD_IPC_KEY_NOTIFY` is handled by the vt (`vt_handle_key_notify`). A key for
+slot 0 goes to the compositor as `VT_IPC_KEY_FORWARD`, which the compositor
+accepts only from the process that holds `vt` and dispatches to the focused
+window.
 
 `MOUSE_IPC_MOVE_NOTIFY` is handled by `handle_mouse_notify()`:
+- Ignores a message whose sender is not the process holding `mouse`.
 - Extracts `dx` and `dy` as `i8` (truncated from `arg0`/`arg1`).
 - Calls `pointer_update_position(dx, dy)` — clamps pointer to screen bounds.
 - If overlay is locked (gfx mode active), requests repaint of old and new
   cursor positions.
 - Calls `handle_mouse_resize`, `handle_mouse_drag`, and
   `handle_mouse_press_transition` for window chrome interaction.
-- Calls `maybe_emit_pointer_event` to forward events to the focused window.
+- Calls `maybe_emit_pointer_event` and `maybe_emit_pointer_gestures` to forward
+  events to windows, and `maybe_emit_wheel` for `arg3`.
 - Updates `g_pointer_buttons` from `arg2 & 0x7`.
 
 ---
@@ -233,16 +248,18 @@ sockets are preferred for local test orchestration.
 
 #### Injection IPC Contracts
 
-A virt-input service would inject events by subscribing to neither driver
-directly, but by **sending synthetic notify messages** on behalf of the
-keyboard and mouse drivers. This requires the virt-input service to hold
-subscriber registrations with the compositor and emit:
+A virt-input service would inject events by **sending synthetic notify
+messages** in place of the keyboard and mouse drivers:
 
-- `KBD_IPC_KEY_NOTIFY` (0x801): inject keyboard scan codes.
-- `MOUSE_IPC_MOVE_NOTIFY` (0x811): inject pointer deltas and button states.
+- `KBD_IPC_KEY_NOTIFY` (0x801) to the vt: inject keyboard scan codes.
+- `MOUSE_IPC_MOVE_NOTIFY` (0x811) to the compositor: inject pointer deltas and
+  button states.
 
-These messages traverse the same compositor code paths as hardware events —
-there is no bypass.
+These messages traverse the same code paths as hardware events — there is no
+bypass. The compositor accepts pointer notifications only from the process that
+holds the service name `mouse`, so the service has to be that provider, or the
+compositor needs a way to authorize a second source. The design does not settle
+which.
 
 For keyboard injection, the virt-input service must synthesize PS/2 Set 1
 scan codes (7-bit value, `extended` flag for 0xE0-prefixed codes). For mouse
@@ -306,8 +323,7 @@ production boots.
 
 The virt-input service itself needs no I/O-port capability. It communicates
 entirely over IPC with the virtio-serial driver (once the data plane exists)
-and with the compositor (via subscriber registration + synthetic notify
-messages).
+and with the vt and the compositor (via synthetic notify messages).
 
 #### Python Test Framework Integration
 
@@ -347,14 +363,14 @@ expected state transitions in serial output.
    service) needs the multiport receive path described above first.
 
 2. **Injected input uses the same IPC path as hardware input.** A virt-input
-   service sends `KBD_IPC_KEY_NOTIFY` and `MOUSE_IPC_MOVE_NOTIFY` messages to
-   the compositor's endpoint — the same messages the hardware drivers emit.
+   service sends `KBD_IPC_KEY_NOTIFY` to the vt and `MOUSE_IPC_MOVE_NOTIFY` to
+   the compositor — the same messages the hardware drivers emit.
    There is no compositor bypass for injection.
 
 3. **Subscriber slots are limited.** Both keyboard and mouse drivers cap
-   subscribers at 4 (`g_subs0..g_subs3`). A virt-input service that registers
-   as a subscriber consumes one slot. If the compositor and VT already
-   subscribe, capacity may be exhausted.
+   subscribers at 4 (`MAX_SUBSCRIBERS`). The vt holds one slot of the keyboard
+   driver and the compositor one of the mouse driver. A virt-input service that
+   registers as a subscriber consumes one more.
 
 4. **Mouse delta is 8-bit signed per packet.** Large absolute movements must
    be split across multiple `MOUSE_IPC_MOVE_NOTIFY` messages. `MOVE_ABS`

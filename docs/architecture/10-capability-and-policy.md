@@ -1,6 +1,7 @@
 ## Capability and Policy System
 
-> **Documentation status: Implemented reference with deferred IOMMU work.**
+> **Documentation status: Implemented reference.** Everything here ships, except
+> the tie of `pci.config` writes to function ownership, marked TODO(#489) below.
 
 This document describes the kernel capability model: the capability kinds,
 per-context storage, the spawn profile and who may request one, capability
@@ -39,7 +40,7 @@ typedef enum {
     CAP_IO_PORT           = 0,   // mask bit 0: access x86 I/O ports
     CAP_IRQ_ROUTE         = 1,   // mask bit 1: route hardware IRQ lines to an endpoint
     CAP_MMIO_MAP          = 2,   // mask bit 2: map MMIO physical regions
-    CAP_DMA_BUFFER        = 3,   // mask bit 3: use PM DMA buffer hostcalls
+    CAP_DMA_BUFFER        = 3,   // mask bit 3: map borrows for DMA, allocate DMA regions
     CAP_SYSTEM_CONTROL    = 4,   // mask bit 4: system halt, reboot, power-off
     CAP_SUBSYSTEM_REGISTER= 5,   // mask bit 5: register broker subsystems + exec-format handlers
     CAP_SVC_CLASS_REGISTER= 6,   // mask bit 6: register a service under a virtual class
@@ -106,8 +107,8 @@ acpi-bus, whose AML evaluation reads and writes PCI_Config operation regions
 ([Device Manager](16-device-manager-and-bus-enumeration.md)).
 Without it, a process may still READ the config space of the one function it
 owns -- the one its spawn profile names, until its reap retires it -- which is
-how a virtio-modern driver finds its register blocks; writing stays
-pci-bus-only (`pci_config_guest_read`, `src/kernel/pci_config.c`).
+how a virtio-modern driver finds its register blocks; writing needs
+`pci.config` (`pci_config_guest_read`, `src/kernel/pci_config.c`).
 `CAP_RTC_EFI` gates the `rtc_efi_get` / `rtc_efi_set` host calls, which run
 the firmware's GetTime and SetTime (`src/kernel/efi_rtc.c`); only the rtc_efi
 driver declares it. It is its own kind, not `system.control`, so the clock
@@ -166,11 +167,19 @@ typedef struct {
     uint32_t irq_count;
     uint32_t irqs[WASMOS_IRQ_GRANT_LIMIT]; // interrupt identifiers the context may route
     uint32_t dma_direction_flags;      // WASMOS_DMA_DIR_* bitmask
-    uint32_t dma_max_bytes;
+    uint32_t dma_max_bytes;            // largest single mapping, and region budget
+    uint64_t dma_pinned_bytes;         // region bytes charged against dma_max_bytes
     uint32_t dma_window_count;
     wasmos_dma_window_t dma_windows[CAPABILITY_DMA_WINDOW_LIMIT];
     uint32_t mask;                     // active capability bits
 } capability_context_state_t;
+
+typedef struct {
+    uint32_t kind;   // WASMOS_REGION_GRANT_*
+    uint32_t length; // ports (IO) or bytes (MMIO), never 0
+    uint64_t base;   // first port (IO) or physical address (MMIO)
+    uint64_t kva;    // MMIO: kernel VA of `base`; IO: 0
+} capability_region_t;
 ```
 
 These records are stored in `g_cap_ctx`, a list backed by the array-chunk
@@ -178,7 +187,9 @@ allocator (`LIST_IMPL_ARRAY_CHUNK`, initial capacity 16). `capability_init()`
 pre-allocates the kernel context record (id 0) with `mask = CAP_ALL_MASK`.
 
 Lookup is a linear scan; context IDs are assigned once at spawn and are
-stable for the lifetime of the process.
+stable for the lifetime of the process. `g_cap_lock` guards the records; readers
+work on a copy (`capability_snapshot`). `capability_release_context` drops a
+record when its process is reaped.
 
 ---
 
@@ -188,6 +199,9 @@ stable for the lifetime of the process.
 - Called from the process manager during spawn, after reading the app manifest.
 - Maps the name string to a mask bit.
 - ORs the bit into `ctx->mask` and sets `ctx->configured = 1`.
+- For `dma.buffer`, `flags` is the budget in 4 KiB pages. If no window is declared
+  yet, the grant opens one window, [0, 2 GiB), in both directions. Other names
+  ignore `flags`.
 - Fails (returns -1) for unknown capability names.
 
 `capability_set_spawn_profile(context_id, cap_flags, region_count, regions, irq_count, irqs, dma_direction_flags, dma_max_bytes, dma_window_count, dma_windows)`:
@@ -205,8 +219,11 @@ stable for the lifetime of the process.
 - `regions` are the register windows, in region-index order (see Register
   Windows below). Each needs the bit of its kind: bit 0 (`io.port`) for an I/O
   window, bit 1 (`mmio.map`) for a memory-mapped one.
-- `cap_flags` bit 2: enable IRQ mask restriction.
-- `cap_flags` bit 3: enable DMA direction/range restriction.
+- `cap_flags` bit 2: the profile carries an interrupt list.
+- `cap_flags` bit 3: the profile carries DMA directions, budget, and windows. With
+  the bit clear, the manifest's DMA grant stays as it is.
+- `cap_flags` bit 4: the profile names a PCI function (see Device Quiesce); the
+  process manager handles it, not this call.
 - If DMA is enabled, `dma_window_count` must be `> 0` and `≤
   CAPABILITY_DMA_WINDOW_LIMIT`; the window array is copied in full.
 - Over-declared or malformed input is refused whole, never truncated.
@@ -268,7 +285,8 @@ DMA windows over arbitrary physical memory. So who may request one is checked:
   `spawn.grant` (`WASMOS_ERR_SUPERVISOR_GRANT_NOT_AUTHORIZED`): the supervisor
   spawns the unit under its own name, so it relays grants only from a submitter
   the process manager would accept them from directly. Holders of
-  `svc.control`: sysinit, device-manager and the `svc` utility.
+  `svc.control`: the shell, the vt, the terminal, the workbench, sysinit,
+  device-manager, fs-manager, and the `svc` and `apps` utilities.
 
 A user-space server learns what a sender holds with the
 `ipc_endpoint_has_cap(endpoint, cap)` host call, asked about the request's
@@ -446,8 +464,7 @@ device-manager and the supervisor hold
 manifests declare. Submitting to the supervisor needs `svc.control`, which
 makes every `svc.control` holder able to have any signed package started with
 its declared capabilities; `svc.control` is therefore the console user's
-authority, and only the shell, the vt, the terminal, the workbench, sysinit,
-device-manager and `svc` hold it.
+authority, and only the holders listed under "Requester Checks" hold it.
 
 ---
 
@@ -509,7 +526,8 @@ mask bit is set, 0 otherwise.
 
 `capability_io_port_allowed(context_id, port)` — returns 1 if the port lies
 inside one of the spawn profile's I/O windows. Returns 0 if no profile is
-configured (permissive in that case, since presence is checked separately).
+configured; `policy_authorize` then does not consult it, since presence alone
+carries the access.
 
 `capability_region_resolve(context_id, region, offset, width, out)` — see
 Register Windows above.
@@ -522,15 +540,18 @@ architecture's: its `irq_register` refuses one it does not route.
 configured and `CAP_MMIO_MAP` bit is set.
 
 `capability_dma_direction_allowed(context_id, direction_flags)` — returns 1
-if `cap_flags` bit 3 was set during spawn profile configuration and the
-requested flags are a subset of `ctx->dma_direction_flags`.
+if a spawn profile is configured, `CAP_DMA_BUFFER` is held, and the requested
+flags are a subset of `ctx->dma_direction_flags`.
 
 `capability_dma_range_allowed(context_id, base, length)` — returns 1 if the
 range `[base, base+length)` is fully contained within any one of the
-registered DMA windows.
+registered DMA windows. It needs a profile and `CAP_DMA_BUFFER` too, and a range
+spanning two adjacent windows is refused.
 
-`capability_dma_max_bytes(context_id)` — returns the maximum DMA transfer
-size allowed, or 0 if no profile.
+`capability_dma_max_bytes(context_id)` — returns the context's DMA byte limit, or
+0 without a profile or `CAP_DMA_BUFFER`; 0 permits nothing. It bounds each borrow
+mapping, and it is the total budget for driver-owned regions, which
+`capability_dma_charge` and `capability_dma_refund` account.
 
 ---
 
@@ -538,8 +559,11 @@ size allowed, or 0 if no profile.
 
 **Source**: `src/kernel/policy.c`
 
-`policy_authorize(context_id, action, arg0)` is the single entry point called
-by hostcall handlers before performing privileged operations:
+`policy_authorize(context_id, action, arg0)` answers whether a privileged
+operation is allowed, without side effects. Port host calls use
+`policy_authorize_io(context_id, port, width)`, which also covers the width of the
+access. `policy_require` is the enforcing form: a denial is logged and kills the
+caller; only `SYSTEM_CONTROL` uses it.
 
 ```c
 typedef enum {
@@ -547,14 +571,14 @@ typedef enum {
     POLICY_ACTION_MMIO_MAP,       // arg0 unused
     POLICY_ACTION_DMA_BUFFER,     // arg0 unused
     POLICY_ACTION_IRQ_CONTROL,    // arg0 unused (capability presence only)
-    POLICY_ACTION_SYSTEM_CONTROL, // arg0 unused
     POLICY_ACTION_IRQ_ROUTE,      // arg0 = irq_line
+    POLICY_ACTION_SYSTEM_CONTROL, // arg0 unused
 } policy_action_t;
 ```
 
 | Action           | Check sequence                                                                           |
 |------------------|------------------------------------------------------------------------------------------|
-| `IO_PORT`        | 1. `capability_has(CAP_IO_PORT)` 2. If spawn profile: `capability_io_port_allowed(port)` |
+| `IO_PORT`        | 1. `capability_has(CAP_IO_PORT)` 2. If spawn profile: `capability_io_port_allowed(port)` 3. Otherwise, or on refusal: `capability_acpi_opregion_port_allowed(port)` |
 | `MMIO_MAP`       | 1. `capability_has(CAP_MMIO_MAP)` 2. If spawn profile: `capability_mmio_allowed()`       |
 | `DMA_BUFFER`     | `capability_has(CAP_DMA_BUFFER)` only                                                    |
 | `IRQ_CONTROL`    | `capability_has(CAP_IRQ_ROUTE)` only                                                     |
@@ -583,22 +607,27 @@ A process whose name is not in the whitelist and has no spawn profile cannot
 route any IRQ line, even if it holds `CAP_IRQ_ROUTE`. This is an explicit
 default-deny policy for user-space IRQ routing.
 
-The kernel context bypasses all policy checks (`context_id == IPC_CONTEXT_KERNEL`
-short-circuits to return 1).
+The kernel context bypasses this per-line check (`context_id ==
+IPC_CONTEXT_KERNEL` short-circuits to return 1); it passes the presence checks
+because it holds every capability bit.
 
 ---
 
 ### Enforcement Points
 
-| Hostcall                               | Check                                               |
-|----------------------------------------|-----------------------------------------------------|
-| `wasmos_io_in8/out8` (I/O port access) | `POLICY_ACTION_IO_PORT` with port number            |
-| `wasmos_io_out32/in32`                 | `POLICY_ACTION_IO_PORT`                             |
-| `wasmos_mmio_map`                      | `POLICY_ACTION_MMIO_MAP`                            |
-| `wasmos_dma_map_borrow`                | `POLICY_ACTION_DMA_BUFFER` + direction/range checks |
-| `wasmos_irq_route_ipc`                 | `POLICY_ACTION_IRQ_ROUTE` with IRQ line             |
-| `wasmos_irq_ack`                       | Verifies `owner_context_id` in route table          |
-| `wasmos_proc_exit` / halt              | `POLICY_ACTION_SYSTEM_CONTROL`                      |
+| Hostcall                                                  | Check                                                              |
+|-----------------------------------------------------------|--------------------------------------------------------------------|
+| `io_in8/16/32`, `io_out8/16/32`, `io_wait` (port 0x80)     | `policy_authorize_io` with port and width                          |
+| `io_region_in*`, `io_region_out*`                         | `capability_region_resolve`                                        |
+| `phys_map`, `framebuffer_map`, `mmio_write32`             | `POLICY_ACTION_MMIO_MAP`                                           |
+| `region_alloc`                                            | `POLICY_ACTION_DMA_BUFFER` + window and budget checks              |
+| `dma_map_borrow`                                          | `POLICY_ACTION_DMA_BUFFER` + direction, size, and window checks    |
+| `dma_sync_borrow`, `dma_unmap_borrow`                     | `POLICY_ACTION_DMA_BUFFER`                                         |
+| `irq_route_ipc`                                           | `POLICY_ACTION_IRQ_CONTROL`, then `POLICY_ACTION_IRQ_ROUTE` with the line in the architecture's `irq_register` |
+| `irq_configure`, `irq_unroute`, `msi_alloc`, `msi_free`   | `POLICY_ACTION_IRQ_CONTROL`                                        |
+| `irq_ack`                                                 | Verifies `owner_context_id` in route table                         |
+| `system_halt`, `system_reboot`                            | `POLICY_ACTION_SYSTEM_CONTROL` via `policy_require`                |
+| `pci_config_*`, `rtc_efi_*`, `keyring_*`, `klog_register_ring` | `capability_has` with the kind named under Capability Kinds   |
 
 ---
 
@@ -608,7 +637,8 @@ short-circuits to return 1).
    at init and bypasses the IRQ policy table.
 
 2. **Spawn profile is optional but binding once set.** Without a profile,
-   only capability presence is checked (permissive). Once set, the profile
+   only capability presence is checked for I/O ports and MMIO (permissive); a DMA
+   mapping is refused, and an IRQ line needs the name whitelist. Once set, the profile
    enforces strict per-operation limits that cannot be widened by the process.
 
 3. **IRQ routing requires two passes.** `CAP_IRQ_ROUTE` grants the right to
@@ -617,7 +647,7 @@ short-circuits to return 1).
 
 4. **DMA capability is presence-only at the policy layer.** Fine-grained
    DMA direction, range, and size constraints are enforced by the DMA hostcall
-   layer itself (`xfer_buffer_dma_map`) using capability queries,
+   layer itself (`src/kernel/hostcall_dma.c`) using capability queries,
    not by `policy_authorize`.
 
 5. **All capability state lives in the kernel.** WASM processes cannot read

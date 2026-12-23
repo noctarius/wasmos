@@ -1,9 +1,10 @@
 ## Device Lifecycle: Arrival, Removal and Hotplug
 
-> **Documentation status: Proposal.** The ABI below is declared in `abi/` and
+> **Documentation status: Design proposal.** The ABI below is declared in `abi/` and
 > served by none of the services yet, except the exit reason
-> `PROC_EXIT_REASON_DEVICE_GONE`, which the process manager and the
-> `proc_exit_reason` host call record. The work is tracked by #250 and the
+> `PROC_EXIT_REASON_DEVICE_GONE`, which the process manager records and
+> `proc_exit_reason` reports, and the ACPI namespace path in the device
+> descriptor. "What Exists" describes the source. The work is tracked by #250 and the
 > issues named in "Implementation Order".
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (exit status and reason,
@@ -397,7 +398,7 @@ until Phase 2 (#718).
 1. Design and ABI (this document), with what the ABI cannot be declared
    without: the `proc_exit_reason` host call, the native `EXIT_REASON`
    syscall, the `PROC_IPC_KILL` reason, the ACPI namespace path in the
-   descriptor, and the device manager and supervisor refusing the rest. #716
+   descriptor, and the device manager and supervisor refusing the rest. Done in #716.
 2. Device-manager record lifecycle: the growable record table, generations,
    `DEVMGR_UNPUBLISH_DEVICE_DESC`, the publisher-death sweep, rule re-arming,
    records keyed by the ACPI namespace path acpi-bus already sends (descriptor

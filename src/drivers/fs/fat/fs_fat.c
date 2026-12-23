@@ -118,9 +118,10 @@ static fat_op_ctx_t* g_active = 0;
  * degenerate into a spin. */
 static _Noreturn void fat_stall(void) {
     int32_t ep = wasmos_ipc_create_endpoint();
+    wasmos_ipc_message_t ignored;
     for (;;) {
         if (ep >= 0) {
-            (void)wasmos_ipc_select_one(ep);
+            (void)wasmos_ipc_recv_message(ep, &ignored);
         }
     }
 }

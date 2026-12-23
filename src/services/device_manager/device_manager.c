@@ -224,7 +224,7 @@ static int dm_ipc_call(int32_t destination_endpoint, int32_t source_endpoint, in
             return -1;
         }
         if (ready_ep == source_endpoint) {
-            int32_t recv_rc = wasmos_ipc_drain(source_endpoint);
+            int32_t recv_rc = wasmos_ipc_try_recv_message(source_endpoint, &msg);
             if (recv_rc < 0) {
                 return -1;
             }
@@ -234,7 +234,6 @@ static int dm_ipc_call(int32_t destination_endpoint, int32_t source_endpoint, in
                 }
                 continue;
             }
-            wasmos_ipc_message_read_last(&msg);
             if (msg.request_id != request_id) {
                 empty_polls = 0;
                 continue;
@@ -3656,11 +3655,10 @@ static void handle_query_endpoint_nonblocking(void) {
         if (g_dm.query_endpoint < 0) {
             return;
         }
-        if (wasmos_ipc_drain(g_dm.query_endpoint) <= 0) {
+        if (wasmos_ipc_try_recv_message(g_dm.query_endpoint, &msg) <= 0) {
             return;
         }
-        wasmos_ipc_message_read_last(&msg);
-        /* This drain must stay nonblocking (wasmos_ipc_drain, not the libsys
+        /* This drain must stay nonblocking (a try-receive, not the libsys
          * event-loop poll, which blocks on an empty select set): device-manager
          * still has to make forward progress on pending spawn targets between
          * queries. */
@@ -3674,10 +3672,9 @@ static void consume_inventory_events_nonblocking(void) {
         if (g_dm.inventory_endpoint < 0) {
             return;
         }
-        if (wasmos_ipc_drain(g_dm.inventory_endpoint) <= 0) {
+        if (wasmos_ipc_try_recv_message(g_dm.inventory_endpoint, &msg) <= 0) {
             return;
         }
-        wasmos_ipc_message_read_last(&msg);
         dm_handle_inventory_message(0, &msg);
     }
 }
@@ -3691,10 +3688,9 @@ static void drain_reply_endpoint_nonblocking(int32_t budget) {
         if (g_dm.reply_endpoint < 0) {
             return;
         }
-        if (wasmos_ipc_drain(g_dm.reply_endpoint) <= 0) {
+        if (wasmos_ipc_try_recv_message(g_dm.reply_endpoint, &msg) <= 0) {
             return;
         }
-        wasmos_ipc_message_read_last(&msg);
         dm_handle_ipc_default(0, &msg);
     }
 }

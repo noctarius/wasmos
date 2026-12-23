@@ -350,9 +350,11 @@ static void rng_service_irq(void) {
     if (!g_irq_routed && !g_dev.msix_enabled) {
         return;
     }
-    /* Drain the interrupt endpoint: several events may have been queued. */
-    while (wasmos_ipc_drain(g_irq_endpoint) > 0) {
-        /* The payload names only the source; the work is the same. */
+    /* Drain the interrupt endpoint: several events may have been queued, and
+     * the payload names only the source, so the work is the same. A short
+     * batch means the queue is empty. */
+    wasmos_ipc_message_t events[8];
+    while (wasmos_ipc_try_recv_batch(g_irq_endpoint, events, 8) == 8) {
     }
     if (g_dev.msix_enabled) {
         /* Nothing to de-assert and nothing to ack: the vector is edge-triggered
@@ -590,9 +592,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
          * dispatched line masked until EVERY sharer acks, so deferring this ack
          * stalls the other driver's interrupts as well. */
         rng_service_irq();
-        while (wasmos_ipc_drain(g_endpoint) > 0) {
-            wasmos_ipc_message_t msg;
-            wasmos_ipc_message_read_last(&msg);
+        wasmos_ipc_message_t msg;
+        while (wasmos_ipc_try_recv_message(g_endpoint, &msg) > 0) {
             if (msg.source < 0) {
                 continue; /* stray notification / IRQ echo */
             }

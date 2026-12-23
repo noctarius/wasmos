@@ -124,10 +124,9 @@ static int libc_fs_exchange(int32_t type, int32_t arg0, int32_t arg1, int32_t ar
         }
 
         for (;;) {
-            if (wasmos_ipc_select_one(reply_endpoint) < 0) {
+            if (wasmos_ipc_recv_message(reply_endpoint, &reply) < 0) {
                 return WASMOS_ERR_FS_BACKEND_IPC;
             }
-            wasmos_ipc_message_read_last(&reply);
             /* A reply carrying another request's id is a leftover from a call
              * that already returned; drop it and keep waiting for ours. */
             if (reply.request_id != request_id) {

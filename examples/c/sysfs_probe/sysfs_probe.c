@@ -532,10 +532,9 @@ int main(void) {
 
     for (;;) {
         wasmos_ipc_message_t msg;
-        if (wasmos_ipc_select_one(g_ep) < 0) {
+        if (wasmos_ipc_recv_message(g_ep, &msg) < 0) {
             continue;
         }
-        wasmos_ipc_message_read_last(&msg);
         switch (msg.type) {
         case SYSFS_RENDER_REQ:
         case SYSFS_LIST_REQ:

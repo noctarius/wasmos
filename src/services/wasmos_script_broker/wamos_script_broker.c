@@ -208,10 +208,9 @@ int32_t initialize(void) {
         uint32_t args_offset = 0u;
         uint32_t args_len = 0u;
 
-        if (wasmos_ipc_select_one(broker_endpoint) < 0) {
+        if (wasmos_ipc_recv_message(broker_endpoint, &msg) < 0) {
             continue;
         }
-        wasmos_ipc_message_read_last(&msg);
         if (msg.type != PROC_BROKER_IPC_SPAWN_PLAN_REQ) {
             continue;
         }

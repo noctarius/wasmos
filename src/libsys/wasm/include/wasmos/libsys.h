@@ -1100,9 +1100,10 @@ static inline void wasmos_sys_ipc_unpack_name16(uint32_t arg0, uint32_t arg1, ui
  * burns the CPU instead of parking. */
 static inline void wasmos_sys_ipc_recv_loop(void) {
     int32_t endpoint = wasmos_ipc_create_endpoint();
+    wasmos_ipc_message_t ignored;
     for (;;) {
         if (endpoint >= 0) {
-            (void)wasmos_ipc_select_one(endpoint);
+            (void)wasmos_ipc_recv_message(endpoint, &ignored);
         }
     }
 }
@@ -1305,7 +1306,7 @@ typedef int32_t (*wasmos_sys_ipc_other_fn)(const wasmos_ipc_message_t* message, 
 #endif
 
 /* Report one consumed-but-unwanted message.  Split out of the await loop below
- * so a caller that polls with wasmos_ipc_drain instead of blocking -- several do,
+ * so a caller that polls with a try-receive instead of blocking -- several do,
  * deliberately, at init before their event pump exists -- can report the same
  * loss without changing its wait into a blocking one. */
 static inline void wasmos_sys_ipc_report_discard(const char* who, int32_t endpoint,

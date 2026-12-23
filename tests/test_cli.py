@@ -14,6 +14,16 @@ from qemu_test_framework import QemuSession, default_config, guest_arch, require
 
 PS_HEADER = b"linmem(bytes) kstack(bytes) kmem(bytes)  mem(bytes) cpu(ticks) name"
 
+# One `lsipc` endpoint line: id, owner pid, owner name, kind, queued, blocked
+# receivers, select watch, refused sends, peer count.
+LSIPC_LINE = re.compile(
+    rb"^(\d+)\s+(\d+)\s+(\S+)\s+(msg|note)\s+(\d+)\s+(\d+)\s+(yes|no)\s+(\d+)\s+(\d+)\s*$",
+    re.M,
+)
+# WASMOS_ERR_FS_NOT_FOUND: domain fs (4), code 5 (abi/errors.yaml), packed.
+FS_NOT_FOUND = -((4 << 16) | 5)
+CLI_SCRIPT = "/boot/examples/cli_script_smoke.rc"
+
 
 class CliIntegrationTests(unittest.TestCase):
     @classmethod
@@ -294,6 +304,83 @@ class CliIntegrationTests(unittest.TestCase):
             self.session.expect_from(start, b"wamos> ", timeout_s=20),
             self.session.tail(),
         )
+
+    def _run(self, cmd: str, done: bytes = b"", timeout_s: int = 40) -> bytes:
+        """Run `cmd` and return its output up to the next prompt; `done` must
+        appear in it first."""
+        start = self.session.send_command(cmd, timeout_s=timeout_s)
+        if done and not self.session.expect_from(start, done, timeout_s=timeout_s):
+            self.fail(
+                f"'{cmd}' did not print {done!r}.\n--- tail ---\n{self.session.tail()}\n"
+            )
+        if not self.session.expect_from(start, b"wamos> ", timeout_s=timeout_s):
+            self.fail(
+                f"no prompt after '{cmd}'.\n--- tail ---\n{self.session.tail()}\n"
+            )
+        return bytes(self.session.buf[start:])
+
+    def _assert_no_shell_blocked_in_a_receive(self, listing: bytes) -> None:
+        shells = [line for line in LSIPC_LINE.findall(listing) if line[2] == b"cli"]
+        self.assertTrue(
+            shells, f"no endpoint of a shell is listed.\n{listing[-3000:]!r}"
+        )
+        blocked = [line for line in shells if int(line[5]) != 0]
+        self.assertEqual(
+            blocked,
+            [],
+            "a shell waits for its child in its event loop, parked on the loop's "
+            "select set; a thread blocked in a receive on one endpoint serves "
+            f"nothing else.\n{listing[-3000:]!r}",
+        )
+
+    def test_the_shell_serves_its_loop_while_a_foreground_child_runs(self):
+        """Regression: #673
+
+        `lsipc` runs as the shell's foreground child and lists the shell's own
+        endpoints: none has a blocked receiver, because the shell awaits the
+        child's exit as an event on its loop instead of blocking on the process
+        manager's reply.
+        """
+        self._assert_no_shell_blocked_in_a_receive(self._run("lsipc"))
+
+    def test_script_commands_run_through_the_shell_loop(self):
+        """Regression: #673
+
+        `script` runs each command of the fixture and returns to the prompt.
+        While its `exec lsipc` child runs the shell is not blocked in a receive,
+        and an `exec` that cannot start reports a named code, not a bare -1.
+        """
+        out = self._run(f"script {CLI_SCRIPT}", done=b"script ok")
+        self.assertIn(b"[cli-rc] begin", out)
+        self._assert_no_shell_blocked_in_a_receive(out)
+        self.assertIn(b"[cli-rc] lsipc status=0", out, f"{out[-3000:]!r}")
+        self.assertIn(
+            f"[cli-rc] missing status={FS_NOT_FOUND}".encode(), out, f"{out[-3000:]!r}"
+        )
+        self.assertIn(b"[cli-rc] end", out)
+        # `script` runs on a child scope: its export does not reach the shell.
+        out = self._run("echo ran=${CLI_RC_RAN}.")
+        self.assertIn(b"ran=.", out)
+
+    def test_source_keeps_the_scripts_exports(self):
+        """`source` runs the fixture on the shell's own scope, through the same
+        loop-driven runner, and its export is the shell's afterwards.
+        """
+        out = self._run(f"source {CLI_SCRIPT}", done=b"source ok")
+        self.assertIn(b"[cli-rc] end", out)
+        out = self._run("echo ran=${CLI_RC_RAN}.")
+        self.assertIn(b"ran=yes.", out)
+        self._run("export CLI_RC_RAN=")
+
+    def test_foreground_exit_status_reaches_the_shell(self):
+        """The prompt returns only after the foreground child has ended, and $?
+        is the status the child's exit event carried.
+        """
+        out = self._run("lsipc 999999")
+        self.assertIn(b"lsipc: no process 999999", out)
+        self.assertIn(b"status=1.", self._run("echo status=${?}."))
+        self._run("lsipc")
+        self.assertIn(b"status=0.", self._run("echo status=${?}."))
 
     # Runs init_smoke, an initfs probe that WASMOS_BOOT_SELFTESTS leaves out.
     @requires_option("WASMOS_BOOT_SELFTESTS")

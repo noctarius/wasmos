@@ -16,3 +16,5 @@ def build(b):
     )
     install(b, "system/services/cli.wap", wap)
     install(b, "apps/cli.wap", wap)
+    # Read by tests/test_cli.py through the shell's `script` and `source`.
+    install(b, "examples/cli_script_smoke.rc", b.root / "scripts/cli_script_smoke.rc")

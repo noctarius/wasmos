@@ -1,0 +1,12 @@
+# Fixture of tests/test_cli.py: every script command the CLI's `script` and
+# `source` run through its event loop. `exec lsipc` lists the shell's own
+# endpoints while the shell waits for it.
+echo [cli-rc] begin
+exec lsipc
+echo [cli-rc] lsipc status=${?}
+exec cli_rc_no_such_command
+echo [cli-rc] missing status=${?}
+spawn date
+wait-svc fs.vfs
+export CLI_RC_RAN=yes
+echo [cli-rc] end

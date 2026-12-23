@@ -165,8 +165,11 @@ non-empty list, removes the head entry, clears the bitmap bit if the list
 empties.  Terminal threads found on the queue are dropped.  Returns the CPU's idle
 thread when nothing is runnable; the dispatcher then calls `cpu_sched_try_steal`,
 which takes remote queue locks with a trylock and skips idle threads, threads whose
-last run ended in a voluntary yield (`sched_sticky`), and threads whose affinity
-excludes the calling CPU.
+affinity excludes the calling CPU, and threads whose last run ended in a yield
+(`sched_sticky`) for `SCHED_STICKY_HOLD_TICKS` after they were queued
+(`rq_enqueue_tick`). The hold keeps a poller on its home CPU, which normally runs
+it within one pick; a sticky thread that has waited longer is behind a thread
+holding that CPU, and is stolen like any other.
 
 **Placement**: a spawned thread goes to the least-loaded allowed CPU
 (`sched_spawn_thread`).  A woken thread goes to the waking CPU's queue; the
@@ -275,7 +278,7 @@ lists the whole struct.
 | `sched_prio`          | `uint8_t`               | Priority 0–6 (lower = higher priority)                |
 | `cpu_affinity`        | `uint32_t`              | Allowed CPU bitmask; `~0u` except AP idle threads     |
 | `last_cpu`            | `uint32_t`              | CPU where thread last ran                             |
-| `sched_sticky`        | `uint8_t`               | Last run was a voluntary yield; not stolen            |
+| `sched_sticky`        | `uint8_t`               | Last run ended in a yield; not stolen during its hold |
 | `sched_timeout_tick`  | `uint64_t`              | Deadline of a timed wait; 0 = none                    |
 | `on_rq`, `rq`, `rq_prio` | `uint8_t`, `cpu_sched_t *`, `uint8_t` | Queue membership claim, owning queue, and band |
 | `enqueue_owed`        | `uint8_t`               | Enqueue left for the CPU that still holds the thread  |
@@ -540,6 +543,19 @@ decrements `ticks_remaining`, sets `need_resched = 1` at zero.
 Because a kernel-origin frame is refused, ring-0 code runs until it yields or
 blocks.  That includes a wasm3 guest, which executes in the ring-0 interpreter; WARP
 guest code in ring 3 and native ring-3 code are preemptible.
+
+`in_scheduler` is set while the scheduler itself runs and cleared when it hands
+the CPU to a thread: by `process_trampoline` on a thread's first entry, and by
+the dispatcher immediately before it switches into a saved context (one left by
+`process_yield` or by a preemption). While it is set, `process_tick` charges no
+one and preemption is refused.
+
+**System-call return.** A ring-3 thread inside a host call or system call is in
+ring 0, so a tick there is refused even when its quantum has run out. On the way
+back to user mode, `syscall_dispatch` takes a reschedule already pending at
+preemption depth 0 as one `PROCESS_RUN_YIELDED` yield, and returns the call's
+result when the thread is dispatched again. A thread that spends nearly all its
+time in host calls is therefore bounded by its quantum like any other.
 
 **Step 4** — Context capture into `current_thread->ctx`.
 

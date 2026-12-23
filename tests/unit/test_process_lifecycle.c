@@ -2540,13 +2540,9 @@ static void r3_entry_hook(process_context_t* in) {
     frame.user_ss = X86_SEL_USER_DS;
     frame.user_rsp = 0x7ff000u;
 #endif
-    /* The thread is executing: on target process_trampoline / the resumed
-     * context left the scheduler, which is what the preemption gate asks. */
-    uint8_t in_scheduler = cpu_local()->in_scheduler;
-    cpu_local()->in_scheduler = 0;
     process_set_need_resched();
     g_r3_preempted = process_preempt_from_irq(&frame);
-    cpu_local()->in_scheduler = in_scheduler;
+    process_clear_resched();
 #if defined(WASMOS_ARCH_AARCH64)
     g_r3_preempt_sp = frame.sp;
 #else
@@ -2633,6 +2629,98 @@ static void s_a_ring3_resume_and_preemption_use_the_entry_stack(void) {
 #ifdef WASMOS_WASM_RUNTIME_WARP
     thread->warp_r3_entry_sp = 0;
 #endif
+    drop_transition_target(pid);
+}
+
+/* What the switch hook saw while the dispatched thread ran out its quantum. */
+static uint32_t g_quantum_pid;
+static uint32_t g_quantum_hits;
+static uint64_t g_quantum_ticks_charged;
+static int g_quantum_resched;
+static int g_quantum_preempted;
+
+/* The resumed thread runs and the timer keeps ticking: as many ticks as its
+ * quantum holds, then one taken from its user code. Nothing here touches the
+ * CPU's scheduler flags -- the hook sees them exactly as dispatch left them. */
+static void quantum_hook(process_context_t* in) {
+    (void)in;
+    if (cpu_local()->current_pid != g_quantum_pid) {
+        return;
+    }
+    g_quantum_hits++;
+    thread_t* self = cpu_local()->current_thread;
+    uint64_t before = self ? self->ticks_total : 0u;
+    process_clear_resched();
+    for (uint32_t i = 0; i < 4096u && !process_should_resched(); ++i) {
+        process_tick();
+    }
+    g_quantum_ticks_charged = self ? self->ticks_total - before : 0u;
+    g_quantum_resched = process_should_resched();
+
+    irq_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+#if defined(WASMOS_ARCH_AARCH64)
+    frame.spsr = AARCH64_SPSR_EL0T;
+    frame.elr = 0x401000u;
+    frame.sp = 0x7ff000u;
+#else
+    frame.cs = X86_SEL_USER_CS;
+    frame.rip = 0x401000u;
+    frame.user_ss = X86_SEL_USER_DS;
+    frame.user_rsp = 0x7ff000u;
+#endif
+    g_quantum_preempted = process_preempt_from_irq(&frame);
+    process_clear_resched();
+}
+
+/* Regression: #764 -- a thread resumed into a saved context ran with the CPU's
+ * in_scheduler flag still set from the dispatch. Only process_trampoline, a
+ * thread's first entry, cleared it, so once a WARP guest had blocked in a host
+ * call and been resumed (and once a ring-3 thread had been preempted and
+ * resumed), process_tick charged it nothing and process_preempt_from_irq
+ * refused it: its quantum never ran out. Under a console flood the vt kept its
+ * CPU for the whole flood, and the process manager, queued on that CPU, did not
+ * run -- the shell's next exec and the supervisor's driver restart waited for
+ * the flood to end (test_serial_takeover_tx). The contract pinned
+ * (07-scheduling-and-preemption.md, "Preemption Path"): a dispatched thread is
+ * charged every tick, its quantum ends in a reschedule request, and a tick from
+ * its user code then preempts it. */
+static void s_a_resumed_thread_runs_out_its_quantum(void) {
+    uint32_t pid = 0;
+
+    be_cpu(0);
+    CHECK(process_spawn("quantum-target", idle_main, 0, &pid) == 0, "spawned a target");
+    process_t* proc = process_get(pid);
+    thread_t* thread = proc ? thread_get(proc->main_tid) : 0;
+    CHECK(thread != 0, "the target has a main thread");
+    if (!thread) {
+        return;
+    }
+    /* A context saved in user mode: what a preempted ring-3 thread resumes. */
+    arch_context_set_user_entry(&thread->ctx, 0x401000u, 0x7ff000u);
+
+    g_quantum_pid = pid;
+    g_quantum_hits = 0;
+    g_quantum_ticks_charged = 0;
+    g_quantum_resched = 0;
+    g_quantum_preempted = 0;
+    g_stub_switch_hook = quantum_hook;
+    for (uint32_t i = 0; i < 64u * NCPU && g_quantum_hits == 0; ++i) {
+        be_cpu(i % NCPU);
+        (void)process_schedule_once();
+    }
+    be_cpu(0);
+    g_stub_switch_hook = 0;
+
+    CHECK(g_quantum_hits > 0, "the target was dispatched");
+    if (!g_quantum_resched) {
+        printf("  ... ticks charged to the running thread: %llu\n",
+               (unsigned long long)g_quantum_ticks_charged);
+    }
+    CHECK(g_quantum_ticks_charged > 0, "the timer charged ticks to the running thread");
+    CHECK(g_quantum_resched, "the thread's quantum ran out and requested a reschedule");
+    CHECK(g_quantum_preempted == 1, "a tick from its user code then preempted it");
+
     drop_transition_target(pid);
 }
 
@@ -2811,6 +2899,7 @@ int main(void) {
     s_a_failed_spawn_names_the_step_it_failed_at();
     s_the_tables_grow_past_their_first_chunks();
     s_a_ring3_resume_and_preemption_use_the_entry_stack();
+    s_a_resumed_thread_runs_out_its_quantum();
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();
     s_stats_report_what_the_runtime_holds_for_the_process();

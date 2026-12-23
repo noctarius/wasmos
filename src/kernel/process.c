@@ -3074,6 +3074,14 @@ static int process_schedule_once_impl(void) {
             (void)warp_sync_linmem_for_pid(proc->pid, run_ctx->root_table);
         }
 #endif
+        /* The scheduler's own work ends here: from this switch on, the CPU runs
+         * the thread, which process_tick charges and process_preempt_from_irq
+         * may preempt ("Preemption Path", 07-scheduling-and-preemption.md). A
+         * context saved by process_yield or by a preemption resumes without
+         * passing process_trampoline, so this is the only place that clears the
+         * flag for it. A tick landing before the switch takes over sees a
+         * ring-0 frame and is declined; in_context_switch covers the switch. */
+        cpu_local()->in_scheduler = 0;
         context_switch_high(&cpu_local()->sched_ctx, run_ctx);
     }
     /* Diagnostics, but written from every CPU: plain ++ on a shared counter is a

@@ -1133,9 +1133,24 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
 
 /* The ring-3 system-call entry on both architectures: serves the call
  * (syscall_dispatch_call), then is the kill point for a frame violation the
- * call raised (frame_violation.h), so the process never runs again after it. */
+ * call raised (frame_violation.h), so the process never runs again after it.
+ *
+ * On the way back to user mode it is also a preemption point. The timer
+ * preempts only a tick taken from user code (process_preempt_from_irq declines
+ * a ring-0 frame), so a thread spending nearly all its time inside host calls
+ * -- the vt transmitting a console flood with preemption disabled -- would
+ * otherwise keep its CPU long after its quantum ran out, and a thread queued
+ * behind it on that CPU would not run. A reschedule already pending at
+ * preemption depth 0 is taken here as one yield; the call's result is already
+ * in hand and is returned when the thread is dispatched again, as a blocking
+ * call's is ("Preemption Path", 07-scheduling-and-preemption.md). */
 uint64_t syscall_dispatch(syscall_frame_t* frame) {
     uint64_t result = syscall_dispatch_call(frame);
     process_frame_violation_kill_point();
+    if (frame && arch_syscall_from_user(frame) && preempt_is_enabled() &&
+        process_should_resched()) {
+        process_clear_resched();
+        process_yield(PROCESS_RUN_YIELDED);
+    }
     return result;
 }

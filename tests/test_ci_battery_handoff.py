@@ -59,6 +59,43 @@ class ParseCommand(unittest.TestCase):
             handoff.parse_command("cd /r && A=1 B=2", "/r")
 
 
+class MissingPaths(unittest.TestCase):
+    """`run` refuses a tree that lacks what the battery reads, rather than
+    letting configuration checks read every option as off."""
+
+    def test_absent_stored_path_and_tree_file_are_reported(self):
+        with tempfile.TemporaryDirectory() as root:
+            build = os.path.join(root, "out", "build")
+            os.makedirs(os.path.join(build, "esp"))
+            open(os.path.join(build, ".config"), "w").close()
+            spec = {
+                "env": {
+                    "WASMOS_ESP": {"path": "out/build/esp"},
+                    "WASMOS_KERNEL": {"path": "out/build/kernel.elf"},
+                    "WASMOS_GAMES_IMAGE": "",
+                },
+                "argv": ["python3"],
+            }
+            self.assertEqual(
+                sorted(handoff.missing_paths(spec, root, build)),
+                sorted(
+                    [
+                        os.path.join(build, "kernel.elf"),
+                        os.path.join(build, "esp-plan.json"),
+                    ]
+                ),
+            )
+
+    def test_run_refuses_an_incomplete_tree(self):
+        with tempfile.TemporaryDirectory() as build:
+            with open(os.path.join(build, handoff.ENV_FILE), "w") as f:
+                json.dump({"env": {}, "argv": ["python3", "-c", "pass"]}, f)
+            rc = subprocess.call(
+                [sys.executable, SCRIPT, "run", build], stderr=subprocess.DEVNULL
+            )
+            self.assertEqual(rc, 2)
+
+
 class TargetInputs(unittest.TestCase):
     def test_inputs_of_every_kind_and_not_the_rule(self):
         query = (
@@ -96,6 +133,8 @@ class Run(unittest.TestCase):
             }
             with open(os.path.join(build, handoff.ENV_FILE), "w") as f:
                 json.dump(spec, f)
+            for name in handoff.TREE_FILES:
+                open(os.path.join(build, name), "w").close()
             rc = subprocess.call(
                 [sys.executable, SCRIPT, "run", build],
                 env=dict(os.environ, **(extra_env or {})),
@@ -107,9 +146,9 @@ class Run(unittest.TestCase):
         os.makedirs(os.path.join(ROOT, "out"), exist_ok=True)
 
     def test_paths_resolve_against_this_checkout(self):
-        rc, seen = self.run_spec({"WASMOS_ESP": {"path": "out/build/esp"}})
+        rc, seen = self.run_spec({"WASMOS_ESP": {"path": "tests"}})
         self.assertEqual(rc, 0)
-        self.assertEqual(seen["WASMOS_ESP"], os.path.join(ROOT, "out/build/esp"))
+        self.assertEqual(seen["WASMOS_ESP"], os.path.join(ROOT, "tests"))
         self.assertEqual(os.path.realpath(seen["CWD"]), os.path.realpath(ROOT))
         self.assertEqual(seen["WASMOS_TEST_PREBUILT"], "1")
 

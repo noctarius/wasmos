@@ -99,7 +99,7 @@ Read by the harness itself rather than into the configuration:
 | `WASMOS_QEMU_SYSLOG_DIR` | Where per-session kernel-log captures go (default: the temp directory) |
 | `WASMOS_QEMU_STALL_DUMP`, `WASMOS_QEMU_STALL_DUMP_MAX` | `0` disables the stall dump; at most this many per session (2) |
 | `WASMOS_TEST_TIMEOUT_SCALE` | Multiplies every wait's budget |
-| `WASMOS_TEST_PREBUILT` | `1` when the tree was built on another host (`scripts/ci_battery_handoff.py`); a test that needs the build toolchain skips |
+| `WASMOS_TEST_PREBUILT` | `1` when the tree was built on another host (`scripts/ci_battery_handoff.py`); a test that needs the build toolchain skips, and a missing build output fails instead of skipping |
 
 #### ESP isolation
 
@@ -340,7 +340,11 @@ battery of `tests/batteries.json`; `scripts/run_unittest_suite.py
 
 A test whose subject may be absent declares it with a decorator:
 `requires_package("<esp path>", ...)`, `requires_option("WASMOS_...")` or
-`requires_arch(..., reason=...)`.  `flaky(issue)` marks a test
+`requires_arch(..., reason=...)`.  A test that needs a build output -- a staged
+file, an image, the SDK -- declares it with `requires_build_output(path, ...,
+reason=...)`, or `skip_unless_built(...)` inside the test: it skips when the
+output is absent, and fails on a prebuilt tree, where an absent output is an
+incomplete hand-over rather than an unbuilt target.  `flaky(issue)` marks a test
 with a known intermittent failure: it still fails, and the CI report files the
 failure as a warning on that issue.
 

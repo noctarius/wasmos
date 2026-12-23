@@ -30,15 +30,23 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import (
+    QemuSession,
+    build_config_enabled,
+    default_config,
+    requires_build_output,
+)
 
 
 def requires_rsa_test_key(test):
     """Skip a case the build has no RSA test key for (WASMOS_TEST_SIGNING_KEYS
-    off): it installs /boot/system/keys/rsa-test.pem only when that is on."""
-    esp = default_config().esp_dir
-    have = os.path.exists(os.path.join(esp, "system", "keys", "rsa-test.pem"))
-    return unittest.skipUnless(have, "WASMOS_TEST_SIGNING_KEYS is off")(test)
+    off): it installs /boot/system/keys/rsa-test.pem only when that is on. A
+    tree configured with it and missing the key lacks a build output
+    (requires_build_output)."""
+    if not build_config_enabled("WASMOS_TEST_SIGNING_KEYS"):
+        return unittest.skip("WASMOS_TEST_SIGNING_KEYS is off")(test)
+    key = os.path.join(default_config().esp_dir, "system", "keys", "rsa-test.pem")
+    return requires_build_output(key, reason="the RSA test key is not staged")(test)
 
 
 STARTED = b"[priv-probe] started"

@@ -344,10 +344,11 @@ limits the run to one battery of `tests/batteries.json`.
 build toolchain: `save` stores the target's command and environment in
 `<dir>/run-env.json` with repository paths relative, `run` replays it in
 another checkout, where a non-empty variable of the running host (its
-firmware, its emulator) wins. CI uses it for the cells `self_hosted` lists in
-`tests/batteries.json`: a hosted runner builds the tree, a self-hosted arm64
-runner (Raspberry Pi 4) runs the battery under KVM on a GICv2 guest, and a
-pull request from a fork runs it on a hosted runner under TCG instead.
+firmware, its emulator) wins, and refuses a tree that lacks a stored path,
+`.config` or `esp-plan.json`. CI builds each runtime's tree once and runs every
+QEMU battery from it this way; the cells `self_hosted` lists in
+`tests/batteries.json` run on a self-hosted arm64 runner (Raspberry Pi 4) under
+KVM on a GICv2 guest, except for a pull request from a fork.
 
 #### Host Kernel Unit Tests
 

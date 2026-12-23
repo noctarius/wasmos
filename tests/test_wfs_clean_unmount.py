@@ -58,7 +58,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, skip_unless_built
 
 
 def _scratch_image(prefix: str) -> tuple[str, str]:
@@ -69,8 +69,7 @@ def _scratch_image(prefix: str) -> tuple[str, str]:
     become the fixture every other suite reads.
     """
     cfg = default_config()
-    if not cfg.wfs_image or not os.path.exists(cfg.wfs_image):
-        raise unittest.SkipTest(f"no WFS image at {cfg.wfs_image!r}")
+    skip_unless_built(cfg.wfs_image, reason="no WFS image")
     tmp = tempfile.mkdtemp(prefix=prefix)
     path = os.path.join(tmp, "wfs.img")
     shutil.copy(cfg.wfs_image, path)

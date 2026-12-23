@@ -12,6 +12,7 @@ from scripts.qemu_test_framework import (
     default_config,
     default_kernel_path,
     requires_package,
+    skip_unless_built,
 )
 
 _PORT = 5581
@@ -172,8 +173,9 @@ class NetStackHttpsE2ETest(unittest.TestCase):
         cls.thread.start()
 
         cfg = default_config()
-        if not os.path.isdir(cfg.esp_dir):
-            raise unittest.SkipTest("ESP dir missing; build the project first")
+        skip_unless_built(
+            cfg.esp_dir, reason="ESP dir missing; build the project first"
+        )
         # Install the test CA into the ESP trust store so net-stack trusts it.
         ca_dst_dir = os.path.join(cfg.esp_dir, "system", "net", "certificates")
         os.makedirs(ca_dst_dir, exist_ok=True)

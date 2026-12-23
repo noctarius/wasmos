@@ -35,7 +35,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_package
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_package,
+    skip_unless_built,
+)
 
 PROMPT = b"wamos> "
 LINE = re.compile(
@@ -65,8 +70,7 @@ class PkgInstallTest(unittest.TestCase):
         if os.path.exists(allow):
             os.remove(allow)
         source = default_config().userfs_image
-        if not source or not os.path.exists(source):
-            raise unittest.SkipTest("no /user image to copy")
+        skip_unless_built(source, reason="no /user image to copy")
         cls.user = os.path.join(cls.root, "user.img")
         shutil.copyfile(source, cls.user)
         cls.session = cls.boot()

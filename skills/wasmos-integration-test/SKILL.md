@@ -62,14 +62,21 @@ has one; `--host-matrix` feeds CI's kernel unit-test job with the hosts that
 have a runner. aarch64-darwin has none (macOS runners are scarce and slow) and
 is tested locally.
 
+CI builds each runtime's tree once (`prebuilt-tree` in `ci.yml`) and every
+battery job runs from it through `scripts/ci_battery_handoff.py` with
+`WASMOS_TEST_PREBUILT=1`, without a toolchain. A test that needs the build
+toolchain at run time skips there and runs in a job that has one instead
+(`test_ring3_smoke_target`, in the `defconfig` job). A test that needs a build
+output uses `requires_build_output` / `skip_unless_built`, never a bare
+`skipUnless(os.path.isfile(...))`: on a prebuilt tree a missing output then
+FAILS instead of silently dropping the test. Skips for a configuration
+(`requires_option`, `requires_package`) or the environment (no display, an
+accelerator without GICv2) stay skips.
+
 A fourth list, `self_hosted`, names the (battery, runtime) cells that run on
-the self-hosted arm64 runners (Raspberry Pi 4) under KVM with a GICv2 guest:
-the aarch64 cells whose TCG run took 25 minutes or more. A hosted runner builds
-the tree (`prebuilt-tree` in `ci.yml`), and the battery runs from it through
-`scripts/ci_battery_handoff.py` with `WASMOS_TEST_PREBUILT=1` (a test that
-needs the build toolchain at run time skips on it and runs in the build job
-instead, as `test_ring3_smoke_target` does). A fork's pull request runs those
-cells on a hosted runner under TCG. `--verify-batteries` refuses an entry that
+the self-hosted arm64 runners (Raspberry Pi 4) under KVM with a GICv2 guest;
+it is empty until those runners serve KVM (#747). A fork's pull request runs
+those cells on a hosted runner. `--verify-batteries` refuses an entry that
 names no aarch64 cell.
 
 Add a battery, a runtime, an architecture or a host there and the runners appear;

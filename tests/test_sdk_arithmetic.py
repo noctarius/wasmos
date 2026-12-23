@@ -26,7 +26,10 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from scripts.qemu_test_framework import default_build_dir  # noqa: E402
+from scripts.qemu_test_framework import (  # noqa: E402
+    default_build_dir,
+    requires_build_output,
+)
 
 BUILD_DIR = os.environ.get(
     "WASMOS_BUILD_DIR", default_build_dir(os.path.join(ROOT, "out", "default"))
@@ -73,9 +76,9 @@ int main(void) { return (int)((a / b) * b); }
 """
 
 
-@unittest.skipUnless(
-    os.access(WASMOS_CLANG, os.X_OK),
-    "SDK not staged (ninja -C <build-dir> wasmos-sdk)",
+@requires_build_output(
+    WASMOS_CLANG,
+    reason="SDK not staged (ninja -C <build-dir> wasmos-sdk)",
 )
 class SdkArithmeticTest(unittest.TestCase):
     def _compile(self, source: str, name: str) -> subprocess.CompletedProcess:

@@ -45,7 +45,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, build_config_enabled, default_config
 
 PROMPT = b"wamos> "
 HELLO_OK = b"Hello from C"
@@ -198,9 +198,10 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         # Regression: PR #104 review -- adding a key the keyring already held
         # wrote a second file for it, which a later remove-key left behind, so
         # the key came back at the next boot.
-        keys, _allowed = self._listing()
-        if "rsa-test.pem" not in keys:
+        if not build_config_enabled("WASMOS_TEST_SIGNING_KEYS"):
             self.skipTest("WASMOS_TEST_SIGNING_KEYS is off")
+        keys, _allowed = self._listing()
+        self.assertIn("rsa-test.pem", keys, "the staged RSA test key is not listed")
         self._run("trust add-key /boot/system/keys/rsa-test.pem", b"is trusted")
         second = f"/boot/system/keys/{keys['rsa-test.pem'][:8]}.pem"
         log = self._run(f"cat {second}", PROMPT)

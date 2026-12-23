@@ -15,7 +15,9 @@ host. This script carries the target's command across instead.
                      run_targets) and its argv, each path under the repository
                      root stored relative to it
     run BUILD_DIR    run that command from the repository root of this
-                     checkout, with the stored paths resolved against it
+                     checkout, with the stored paths resolved against it;
+                     refused (status 2) when a stored path or a tree file the
+                     harness reads (.config, esp-plan.json) is missing
 
 A variable set non-empty in the environment of `run` overrides the stored one:
 the running host names its own firmware (WASMOS_OVMF_CODE) and emulator
@@ -117,9 +119,30 @@ def save(build_dir):
     return 0
 
 
+# Files of the build directory the harness reads besides the target's own
+# paths (scripts/qemu_test_framework.py: build_config_enabled,
+# switched_off_packages). Without them every configuration check reads "off"
+# and every package "present", and tests skip or fail for the wrong reason.
+TREE_FILES = (".config", "esp-plan.json")
+
+
+def missing_paths(spec, root, build_dir):
+    """The paths a battery needs from the handed-over tree that do not exist:
+    every root-relative path in the stored environment, plus TREE_FILES."""
+    wanted = [_resolve(v, root) for v in spec["env"].values() if isinstance(v, dict)]
+    wanted += [os.path.join(build_dir, f) for f in TREE_FILES]
+    return [p for p in wanted if not os.path.exists(p)]
+
+
 def run(build_dir):
     with open(os.path.join(build_dir, ENV_FILE), "r", encoding="utf-8") as f:
         spec = json.load(f)
+    missing = missing_paths(spec, REPO_ROOT, build_dir)
+    if missing:
+        print(
+            "ci_battery_handoff: the tree lacks " + ", ".join(missing), file=sys.stderr
+        )
+        return 2
     env = dict(os.environ)
     for name, value in spec["env"].items():
         if not env.get(name):

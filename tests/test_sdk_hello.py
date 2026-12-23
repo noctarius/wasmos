@@ -33,6 +33,7 @@ from qemu_test_framework import (
     QemuSession,
     default_build_dir,
     default_config,
+    requires_build_output,
     requires_package,
 )
 
@@ -50,9 +51,9 @@ SDK_GO_WAP = os.path.join(BUILD_DIR, "esp", "apps", "sdkgo.wap")
 
 
 @requires_package("apps/sdkhello.wap")
-@unittest.skipUnless(
-    os.path.isfile(SDK_HELLO_WAP),
-    "SDK smoke app not staged on the ESP (needs llvm-ar and the wasmos-sdk target)",
+@requires_build_output(
+    SDK_HELLO_WAP,
+    reason="SDK smoke app not staged on the ESP (needs llvm-ar and the wasmos-sdk target)",
 )
 class SdkHelloTest(unittest.TestCase):
     """One boot, one case per driver. The non-C cases skip on their own when their
@@ -125,9 +126,9 @@ class SdkHelloTest(unittest.TestCase):
             ],
         )
 
-    @unittest.skipUnless(
-        os.path.isfile(SDK_ZIG_WAP),
-        "SDK Zig smoke app not staged (needs zig and the wasmos-sdk target)",
+    @requires_build_output(
+        SDK_ZIG_WAP,
+        reason="SDK Zig smoke app not staged (needs zig and the wasmos-sdk target)",
     )
     def test_exec_sdk_zig_hello(self):
         """wasmos-zig hides more than the C driver, and none of it is visible in
@@ -139,9 +140,9 @@ class SdkHelloTest(unittest.TestCase):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("sdkzig", [b"Hello WASMOS from Zig via the SDK!"])
 
-    @unittest.skipUnless(
-        os.path.isfile(SDK_AS_WAP),
-        "SDK AssemblyScript smoke app not staged (needs asc and the wasmos-sdk target)",
+    @requires_build_output(
+        SDK_AS_WAP,
+        reason="SDK AssemblyScript smoke app not staged (needs asc and the wasmos-sdk target)",
     )
     def test_exec_sdk_assemblyscript_hello(self):
         """asc has no include path and resolves imports relative to the entry, so
@@ -152,9 +153,9 @@ class SdkHelloTest(unittest.TestCase):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("sdkas", [b"Hello WASMOS from AssemblyScript via the SDK!"])
 
-    @unittest.skipUnless(
-        os.path.isfile(SDK_RUST_WAP),
-        "SDK Rust smoke app not staged (needs rustc and the wasmos-sdk target)",
+    @requires_build_output(
+        SDK_RUST_WAP,
+        reason="SDK Rust smoke app not staged (needs rustc and the wasmos-sdk target)",
     )
     def test_exec_sdk_rust_hello(self):
         """rustc defaults to a 1 MB shadow stack with --stack-first, which puts the
@@ -166,9 +167,9 @@ class SdkHelloTest(unittest.TestCase):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("sdkrust", [b"Hello WASMOS from Rust via the SDK!"])
 
-    @unittest.skipUnless(
-        os.path.isfile(SDK_GO_WAP),
-        "SDK Go smoke app not staged (needs tinygo, wasm-opt and the wasmos-sdk target)",
+    @requires_build_output(
+        SDK_GO_WAP,
+        reason="SDK Go smoke app not staged (needs tinygo, wasm-opt and the wasmos-sdk target)",
     )
     def test_exec_sdk_go_hello(self):
         """TinyGo is configured by a target FILE whose extra-files are resolved

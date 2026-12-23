@@ -1334,18 +1334,20 @@ linked feature documents for rationale and rollout plans.
   (`hosts` in `tests/batteries.json`). CI runs the kernel unit tests on both
   Linux hosts (aarch64-darwin is tested locally; macOS runners are scarce)
   and builds and bring-up boots the aarch64 tree on aarch64-linux; QEMU batteries run on
-  x86_64-linux (KVM) and aarch64-linux (TCG on GitHub's arm64 runners). The
-  aarch64 cells `self_hosted` lists in `tests/batteries.json` -- those whose
-  TCG run took 25 minutes or more: boot-and-init and filesystem under WARP and
-  wasm3, graphics-and-vt and scheduler-and-ipc under WARP -- run instead under
-  KVM on the two self-hosted Raspberry Pi 4 runners, as a GICv2 guest
-  (`WASMOS_QEMU_GIC_VERSION=2`, Debian's AAVMF, timeout scale 2): a hosted
-  runner builds the tree and `scripts/ci_battery_handoff.py` runs the battery
-  from it, the runner carrying QEMU and Python only. A pull request from a fork
-  runs those cells on a hosted runner under TCG. `test_ring3_smoke_target`
-  needs the toolchain and runs in the build job instead. The harness
-  accelerates a host-native guest (KVM, or HVF for aarch64 on macOS) and runs a
-  foreign one under TCG.
+  x86_64-linux (KVM) and aarch64-linux (TCG on GitHub's arm64 runners). Each
+  runtime's tree is built once per CI run (`prebuilt-tree`) and every battery
+  job runs from it through `scripts/ci_battery_handoff.py`, installing only
+  QEMU and its firmware (and LLVM for language-runtimes, whose SDK tests
+  compile); on such a tree (`WASMOS_TEST_PREBUILT=1`) a test whose build
+  output is missing fails instead of skipping (`requires_build_output`,
+  `skip_unless_built`). `test_ring3_smoke_target` builds a shadow tree and runs
+  in the `defconfig` job instead. A cell `self_hosted` lists in
+  `tests/batteries.json` runs under KVM on the self-hosted Raspberry Pi 4
+  runners as a GICv2 guest (`WASMOS_QEMU_GIC_VERSION=2`, Debian's AAVMF,
+  timeout scale 2), except for a fork's pull request; the list is empty until
+  those runners serve KVM (#747). Under KVM on a Pi the six longest aarch64
+  cells pass and take 8-19 minutes each. The harness accelerates a host-native
+  guest (KVM, or HVF for aarch64 on macOS) and runs a foreign one under TCG.
 - Kconfig's top-level menus follow the system: Target, Kernel (with the boot
   command line, which generates `\kernel.cmdline`), Drivers (the RTC choice and
   a switch per optional driver, which drops its build, its boot rules and its

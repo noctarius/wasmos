@@ -564,6 +564,67 @@ def requires_package(*dests: str, on: tuple = ()):
     )
 
 
+def prebuilt_tree() -> bool:
+    """Whether the tree under test was built on another host and handed over
+    (WASMOS_TEST_PREBUILT=1, set by scripts/ci_battery_handoff.py run)."""
+    return os.environ.get("WASMOS_TEST_PREBUILT") == "1"
+
+
+def _build_output_absent(paths: tuple, reason: str) -> Optional[str]:
+    """The message for build outputs among `paths` that do not exist, or None
+    when all do. An empty path counts as absent."""
+    missing = [p for p in paths if not p or not os.path.exists(p)]
+    if not missing:
+        return None
+    return f"{reason} (missing: {', '.join(repr(p) for p in missing)})"
+
+
+def skip_unless_built(*paths: str, reason: str) -> None:
+    """Raise unittest.SkipTest when a build output a test needs -- a staged
+    file, an image, the SDK -- does not exist: the developer has not built it.
+    On a prebuilt tree the build ran elsewhere and everything it produced was
+    handed over, so an absent output is an incomplete hand-over and the test
+    FAILS instead of dropping out of the run unnoticed. For use inside a test or
+    setUpClass; requires_build_output is the decorator form."""
+    message = _build_output_absent(paths, reason)
+    if message is None:
+        return
+    if prebuilt_tree():
+        raise AssertionError(f"prebuilt tree is missing a build output: {message}")
+    raise unittest.SkipTest(message)
+
+
+def requires_build_output(*paths: str, reason: str):
+    """Decorate a test or test class that needs build outputs `paths`: skipped
+    when they are absent, failed on a prebuilt tree (skip_unless_built). A
+    subject a configuration leaves out uses requires_option or
+    requires_package instead, which skip on any tree."""
+    message = _build_output_absent(paths, reason)
+    if message is None:
+        return lambda target: target
+    if not prebuilt_tree():
+        return unittest.skip(message)
+    failure = f"prebuilt tree is missing a build output: {message}"
+
+    def fail(target):
+        if isinstance(target, type):
+
+            def set_up_class(cls):
+                raise AssertionError(failure)
+
+            target.setUpClass = classmethod(set_up_class)
+            return target
+
+        def failed(*_args, **_kwargs):
+            raise AssertionError(failure)
+
+        failed.__name__ = target.__name__
+        failed.__doc__ = target.__doc__
+        return failed
+
+    return fail
+
+
 # The demo apps sysinit starts on the desktop when they are installed
 # (WASMOS_APP_CALCULATOR, WASMOS_APP_GFX_SMOKE), and what each prints once its
 # windows are open: calculator's line, and gfx_smoke's last one.

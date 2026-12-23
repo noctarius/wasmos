@@ -167,8 +167,9 @@ dm_driver_t* dm_driver_next(uint32_t generation, uint32_t state, uint32_t after)
 /* Forget a driver entry. */
 void dm_driver_forget(dm_driver_t* drv);
 
-/* Forget the LIVE entry of a process that ended by itself: nothing is left for
- * a removal to stop, and its pid may be handed out again. */
+/* Forget the entry of a process that ended by itself, LIVE or with its stop
+ * still due: nothing is left to stop, and its pid may be handed out again. An
+ * entry whose kill is out stays until that answer arrives. */
 void dm_driver_forget_pid(uint32_t pid);
 
 #endif

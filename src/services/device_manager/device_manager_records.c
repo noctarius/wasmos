@@ -275,7 +275,7 @@ void dm_driver_forget_pid(uint32_t pid) {
         return;
     }
     for (dm_driver_t* drv = idtable_first(&g_drivers, &it); drv; drv = idtable_next(&it)) {
-        if (drv->pid == pid && drv->state == DM_DRIVER_LIVE) {
+        if (drv->pid == pid && drv->state != DM_DRIVER_STOP_SENT) {
             (void)idtable_free(&g_drivers, drv->header.id);
             return;
         }

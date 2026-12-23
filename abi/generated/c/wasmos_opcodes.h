@@ -1062,7 +1062,9 @@ enum {
      * device manager stops the drivers it spawned for the record with
      * PROC_EXIT_REASON_DEVICE_GONE, cancels a spawn in flight, re-arms the
      * record's rules, drops the record and sends DEVMGR_EVENT_REMOVE; the
-     * answer follows the drop, before the drivers have ended.
+     * answer follows the drop, before the drivers have ended. Until #718 a
+     * supervised driver is retracted without
+     * SUPERVISOR_UNIT_FLAG_DEVICE_GONE, and until #719 no event is sent.
      */
     DEVMGR_UNPUBLISH_DEVICE_DESC = 0x90B,
     /* Subscribe a notify endpoint to device-record events; open to every

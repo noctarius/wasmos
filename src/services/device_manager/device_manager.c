@@ -3130,14 +3130,29 @@ static void dm_on_stop_reply(void* user, const wasmos_ipc_message_t* msg) {
     dm_driver_forget(drv);
 }
 
-/* Send the stop of one driver due to stop. Returns 0 when it was sent or
- * cannot be, so the entry is done with here, or WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL
- * when the loop has no intent free: the entry stays due and the pump resumes
- * once an answer frees one. A unit is not retracted while the supervisor is
- * unbound either; it stays due until the watch binds it. */
+/* 1 when `loop` has more than one intent slot free. A stop never takes a
+ * loop's last slot: that one is the armed rule's, whose spawn or submission
+ * would otherwise fail and burn a retry while a removal's stops drain. */
+static int dm_loop_has_spare_intent(const wasmos_sys_event_loop_t* loop) {
+    int32_t free_slots = 0;
+    for (int32_t k = 0; k < WASMOS_SYS_INTENT_MAX; ++k) {
+        free_slots += loop->intents[k].in_use ? 0 : 1;
+    }
+    return free_slots > 1;
+}
+
+/* Send the stop of one driver due to stop. Returns 0 when it was sent, or
+ * refused for good (logged, and the entry forgotten), and
+ * WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL when it is to be retried: its loop has no
+ * spare intent slot, the peer's queue or memory is momentarily full, or, for a
+ * unit, the supervisor is not bound yet. The entry then stays due and the pump
+ * sends it on a later turn. */
 static int32_t dm_send_stop(dm_driver_t* drv) {
     void* user = (void*)(uintptr_t)drv->header.id;
     int32_t rc;
+    if (!dm_loop_has_spare_intent(drv->unit[0] == '\0' ? &g_dm_spawn_loop : &g_dm_sv_loop)) {
+        return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
+    }
     if (drv->unit[0] == '\0') {
         rc = wasmos_sys_intent_send(&g_dm_spawn_loop,
                                     g_dm.proc_endpoint,
@@ -3164,7 +3179,7 @@ static int32_t dm_send_stop(dm_driver_t* drv) {
         memcpy(desc.name, drv->unit, desc.name_len + 1u);
         bid = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
         if (bid < 0) {
-            rc = bid;
+            rc = WASMOS_NOMEM;
         } else if (wasmos_xfer_buffer_borrow(
                        g_dm.supervisor_endpoint, bid, WASMOS_BUFFER_GRANT_READ) < 0) {
             (void)wasmos_xfer_buffer_release(bid);
@@ -3188,8 +3203,8 @@ static int32_t dm_send_stop(dm_driver_t* drv) {
             }
         }
     }
-    if (rc == WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL) {
-        return rc;
+    if (rc == WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL || rc == WASMOS_FULL || rc == WASMOS_NOMEM) {
+        return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
     }
     if (rc != 0) {
         (void)printf("[device-manager] cannot stop the driver of a removed device (%s): %d\n",
@@ -3542,6 +3557,10 @@ static void dm_unit_name_of(const char* spec, char* out) {
     out[n] = '\0';
 }
 
+/* TODO(#718): a retraction without SUPERVISOR_UNIT_FLAG_DEVICE_GONE is answered
+ * before the instance ends, and the unit keeps its name until then, so a
+ * replug submitted meanwhile is refused EXISTS and goes through the retry
+ * policy instead of starting at once. */
 /* Hands the armed ACPI or PCI rule's driver to the supervisor under the rule's
  * restart policy: the unit is named for the device, and carries the startup
  * args and the grants a direct spawn would -- for a PCI driver including its
@@ -3747,6 +3766,8 @@ static void dm_watch_spawn_check_deadline(void) {
     (void)printf("[device-manager] %s (pid %u) never became ready; giving up on the device\n",
                  g_dm.rule_spawn_path,
                  (unsigned)g_dm.watch_spawn_pid);
+    /* It keeps running with the device's grants, so a removal stops it. */
+    dm_remember_armed_driver(g_dm.watch_spawn_pid, 0);
     g_dm.watch_spawn_pending = 0;
     g_dm.watch_spawn_pid = 0;
     rule_spawn_give_up(0);
@@ -4369,8 +4390,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                         g_dm.pci_match_rules[g_dm.active_rule_spawn_index].meta_from_module) {
                         from_initfs = 1;
                     }
+                    /* An absolute rule path names the package itself. */
                     spawn_path[0] = '\0';
-                    str_copy(spawn_path, sizeof(spawn_path), from_initfs ? "/init/" : "/boot/");
+                    if (g_dm.rule_spawn_path[0] != '/') {
+                        str_copy(spawn_path, sizeof(spawn_path), from_initfs ? "/init/" : "/boot/");
+                    }
                     wasmos_sys_str_append(spawn_path, sizeof(spawn_path), g_dm.rule_spawn_path);
                     const dm_record_t* armed = dm_record_get(g_dm.active_rule_spawn_generation);
                     if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH && armed &&

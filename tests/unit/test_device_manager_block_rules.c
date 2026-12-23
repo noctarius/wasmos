@@ -1543,6 +1543,60 @@ static void a_dead_publishers_records_are_held_then_removed(void) {
           "when the successor ends too, the record goes and its driver is stopped");
 }
 
+/* A driver given up at its READY deadline is still running with the device's
+ * grants, so a removal of the device stops it like any other. */
+static void a_driver_given_up_at_its_deadline_is_stopped_by_a_removal(void) {
+    removal_reset();
+    add_pci_device_and_rule();
+    queue_block_fs_rule_spawns();
+    g_dm.watch_spawn_pending = 1;
+    g_dm.watch_spawn_pid = 71u;
+    g_dm.watch_spawn_deadline = g_test_ticks;
+    dm_watch_spawn_check_deadline();
+    check(!g_dm.rule_spawn_pending && out_has("never became ready"),
+          "the rule is given up at the deadline");
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:04.0", 0u) == 0, "the removal is accepted");
+    const test_sent_t* kill = sent_of(PROC_IPC_KILL, 0u);
+    check(kill && kill->arg0 == 71 && kill->arg2 == PROC_EXIT_REASON_DEVICE_GONE,
+          "and the still-running driver is killed DEVICE_GONE");
+}
+
+/* Occupy all but `free_slots` of a loop's intent slots. */
+static void occupy_intents(wasmos_sys_event_loop_t* loop, int32_t free_slots) {
+    for (int32_t k = 0; k < WASMOS_SYS_INTENT_MAX; ++k) {
+        loop->intents[k].in_use = k < WASMOS_SYS_INTENT_MAX - free_slots;
+        loop->intents[k].request_id = loop->intents[k].in_use ? 900 + k : 0;
+    }
+}
+
+/* Stops leave the spawn loop one intent slot, so a driver armed while a
+ * removal's stops are queued can still be spawned; a queued stop goes out
+ * once answers free slots, unless its child ended by itself meanwhile, whose
+ * pid may then belong to another child. */
+static void queued_stops_leave_a_slot_and_follow_their_child(void) {
+    removal_reset();
+    add_device_record(DEVMGR_RECORD_KIND_PCI, "pci:00:08.0");
+    add_device_record(DEVMGR_RECORD_KIND_PCI, "pci:00:09.0");
+    dm_record_t* a = dm_record_find(DEVMGR_RECORD_KIND_PCI, "pci:00:08.0");
+    dm_record_t* b = dm_record_find(DEVMGR_RECORD_KIND_PCI, "pci:00:09.0");
+    check(dm_driver_add(dm_record_generation(a), 81u, 0) == WASMOS_OK &&
+              dm_driver_add(dm_record_generation(b), 82u, 0) == WASMOS_OK,
+          "two drivers are remembered");
+    occupy_intents(&g_dm_spawn_loop, 1);
+    check(unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:08.0", 0u) == 0 &&
+              unpublish(DEVMGR_RECORD_KIND_PCI, "pci:00:09.0", 0u) == 0,
+          "both devices are removed");
+    check(!sent_of(PROC_IPC_KILL, 0u), "no stop takes the spawn loop's last free slot");
+
+    wasmos_ipc_message_t exited = {.type = PROC_IPC_CHILD_EXITED, .arg0 = 82, .arg1 = 0};
+    dm_on_child_exited(0, &exited);
+    occupy_intents(&g_dm_spawn_loop, 4);
+    dm_pump_driver_stops();
+    const test_sent_t* kill = sent_of(PROC_IPC_KILL, 0u);
+    check(kill && kill->arg0 == 81, "a queued stop goes out once slots are free");
+    check(!sent_of(PROC_IPC_KILL, 1u), "and none for a child that ended by itself meanwhile");
+}
+
 int main(void) {
     a_pci_rule_waits_for_its_drivers_metadata();
     a_supervised_rule_waits_for_the_supervisor();
@@ -1553,6 +1607,8 @@ int main(void) {
     a_removal_is_refused_unless_it_names_the_live_record_of_its_sender();
     a_device_removed_during_its_spawn_does_not_keep_the_driver();
     a_dead_publishers_records_are_held_then_removed();
+    a_driver_given_up_at_its_deadline_is_stopped_by_a_removal();
+    queued_stops_leave_a_slot_and_follow_their_child();
     a_spawn_armed_for_a_departed_device_is_disarmed();
     a_pci_rule_does_not_match_an_acpi_device();
     publish_after_rules_reports_the_match();

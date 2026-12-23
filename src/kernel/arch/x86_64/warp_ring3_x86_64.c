@@ -155,6 +155,24 @@ void arch_warp_r3_write_call_stub(uint8_t* dst, uint64_t wrapper_va, uint64_t li
     *p++ = 0x0B;
 }
 
+/* SysV: ctx is rdx.
+ *   movabs rdx, linmem ; movabs rax, target ; jmp rax ; ud2 */
+void arch_warp_r3_write_native_stub(uint8_t* dst, uint64_t target_va, uint64_t linmem_va) {
+    uint8_t* p = dst;
+    *p++ = 0x48; /* movabs rdx, imm64 */
+    *p++ = 0xBA;
+    put_u64(p, linmem_va);
+    p += 8;
+    *p++ = 0x48; /* movabs rax, imm64 */
+    *p++ = 0xB8;
+    put_u64(p, target_va);
+    p += 8;
+    *p++ = 0xFF; /* jmp rax */
+    *p++ = 0xE0;
+    *p++ = 0x0F; /* ud2 */
+    *p++ = 0x0B;
+}
+
 /* The return address is the top stack slot, as a call would leave it, so the
  * wrapper's ret pops call->return_va. The four argument registers are loaded
  * from memory operands so the compiler cannot allocate the iretq frame values

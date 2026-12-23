@@ -20,9 +20,10 @@
  * module bytes, the name, the export name and the argument array must outlive the driver
  * instance.  stack_size and heap_size are in BYTES. */
 /* One library of a dylink.0 link set (docs/architecture/41-dynamic-libraries.md):
- * its soname, its module bytes and the AOT entry chosen for the library's own
- * trust (WASMOS_APP_AOT_*). The pointers are borrowed and must outlive the
- * driver. */
+ * its soname, its module bytes, the AOT entry chosen for the library's own
+ * trust (WASMOS_APP_AOT_*) and, for a native-backed library, the native
+ * payload chosen the same way (WASMOS_APP_NATIVE_*). The pointers are borrowed
+ * and must outlive the driver. */
 typedef struct {
     const uint8_t* soname;
     uint32_t soname_len;
@@ -31,6 +32,9 @@ typedef struct {
     const uint8_t* compiled_bytes;
     uint32_t compiled_size;
     uint32_t compiled_status;
+    const uint8_t* native_bytes; /* NULL unless native_status is SELECTED */
+    uint32_t native_size;
+    uint32_t native_status;
 } wasm_driver_library_t;
 
 typedef struct {

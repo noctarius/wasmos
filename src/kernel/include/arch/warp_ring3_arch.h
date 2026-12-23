@@ -97,6 +97,17 @@ typedef struct {
 void arch_warp_r3_write_call_stub(uint8_t* dst, uint64_t wrapper_va, uint64_t linmem_va,
                                   uint64_t trap_slot_va, uint64_t return_va);
 
+/* Write the stub through which a native-backed library's facade instance calls
+ * one function of its native payload (docs/architecture/41-dynamic-
+ * libraries.md; wasmos_native_lib.h), at `dst`, at most
+ * WARP_R3_CALL_STUB_BYTES. The facade binds it as a WARP V2 import,
+ * f(params, results, ctx) with the native calling convention. The stub
+ * replaces ctx, the third argument, with `linmem_va`, the facade instance's
+ * linear-memory base, and jumps to `target_va`, which returns to the caller
+ * itself. Only the third argument register and one caller-saved scratch
+ * register are written; the stack is untouched. */
+void arch_warp_r3_write_native_stub(uint8_t* dst, uint64_t target_va, uint64_t linmem_va);
+
 /* Leave the kernel for user mode at call->entry_va, with interrupts enabled,
  * call->args in the first four argument registers, and the stack pointer and
  * return address arranged so that the wrapper's return lands on

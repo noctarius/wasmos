@@ -99,8 +99,9 @@ int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_inf
     }
     memcpy(&hdr, head, sizeof(hdr));
     if (memcmp(hdr.magic, WASMOS_APP_MAGIC, WASMOS_APP_MAGIC_LEN) != 0 ||
-        hdr.version != WASMOS_APP_VERSION || hdr.header_size != sizeof(hdr) ||
-        hdr.asset_count > WASMOS_APP_MAX_ASSETS || hdr.asset_size > WASMOS_APP_MAX_ASSET_BYTES ||
+        hdr.version < WASMOS_APP_VERSION_MIN || hdr.version > WASMOS_APP_VERSION ||
+        hdr.header_size != sizeof(hdr) || hdr.asset_count > WASMOS_APP_MAX_ASSETS ||
+        hdr.asset_size > WASMOS_APP_MAX_ASSET_BYTES ||
         (hdr.asset_count == 0u) != (hdr.asset_size == 0u) ||
         (hdr.asset_count == 0u && hdr.asset_offset != 0u) ||
         (hdr.asset_count != 0u && hdr.asset_offset < sizeof(hdr)) ||

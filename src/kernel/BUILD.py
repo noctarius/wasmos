@@ -174,6 +174,8 @@ CORE = [
     "wasmos_app.c",
     "wasm_imports.c",
     "dylink.c",
+    "native_lib.c",
+    "native_lib_map.c",
     "wasmos_app_meta.c",
     "native_driver.c",
     "serial.c",

@@ -33,6 +33,7 @@ extern "C" {
 #include "dylink.h"
 #include "hostcall_dl.h"
 #include "memory.h"
+#include "native_lib_map.h"
 #include "physmap.h"
 #include "physmem.h"
 #include "wasmos_status.h"
@@ -700,6 +701,17 @@ namespace {
  * Packages": the default a library's manifest does not override). */
 constexpr uint32_t kLibraryStackBytes = 64u * 1024u;
 
+static_assert(__builtin_strcmp(DYLINK_NATIVE_MODULE, WASMOS_NLIB_IMPORT_MODULE) == 0,
+              "dylink.h and wasmos_native_lib.h name one native import module");
+static_assert(WASMOS_NLIB_MAX_FIBERS * (WASMOS_NLIB_MAX_FIBER_STACK + 4096ull) <=
+                  WARP_R3_FIBER_STRIDE,
+              "a library's fiber stacks fit its part of the fiber region");
+static_assert(WARP_R3_FIBER_MEMBER_BASE(WARP_R3_MEMBER_MAX + 1u) <= WARP_R3_STUBS_BASE &&
+                  WARP_R3_FIBER_BASE >= WARP_R3_STACK_TOP,
+              "the fiber region lies between the ring-3 stack and the call stubs");
+static_assert(WARP_R3_MEMBER_NATIVE_OFFSET + WASMOS_NLIB_MAX_IMAGE <= WARP_R3_MEMBER_LINMEM_OFFSET,
+              "a native payload ends below its member's linear-memory window");
+
 /* One module of a link set: its instance, where ring 3 sees it, and the symbols
  * its imports were compiled against. `names` holds the NUL-terminated import
  * names and signatures the symbols point at. */
@@ -732,6 +744,14 @@ struct WarpLinkMember {
     uint64_t package_phys;
     uint64_t package_pages;
     char soname[65];
+    /* A native-backed library (wasmos_native_lib.h): its native payload's
+     * image, loaded for WARP_R3_MEMBER_NATIVE_BASE(k), the facade's view of
+     * it, and the frames of its fiber stacks, one run of fiber_pages pages.
+     * native.phys is 0 for every other member. */
+    native_lib_mapping_t native;
+    native_lib_bridge_t bridge;
+    uint64_t fiber_phys;
+    uint64_t fiber_pages;
 };
 
 /* Pages the kernel maps into a link set's ring-3 root one after the other from
@@ -743,12 +763,15 @@ struct WarpLinkPages {
     uint32_t cap;
 };
 
-/* One cross-instance call stub (arch_warp_r3_write_call_stub): the export
- * `name` of member `target`, called through the stub at
- * WARP_R3_STUBS_BASE + index * WARP_R3_CALL_STUB_BYTES. */
+/* One call stub, at WARP_R3_STUBS_BASE + index * WARP_R3_CALL_STUB_BYTES. With
+ * native_fn 0, a cross-instance stub (arch_warp_r3_write_call_stub): the
+ * export `name` of member `target`. Otherwise a native stub
+ * (arch_warp_r3_write_native_stub): the function at user address native_fn of
+ * member `target`'s native payload, which that member's own facade calls. */
 struct WarpLinkStub {
     uint32_t target;
     const char* name;
+    uint64_t native_fn;
 };
 
 /* A GOT.func entry's table slot: export `name` (function `index`) of member
@@ -1013,6 +1036,51 @@ int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, uint32_t memory_pages, u
         if (b.kind == DYLINK_BIND_HOST) {
             continue;
         }
+        if (b.kind == DYLINK_BIND_NATIVE) {
+            /* A function of the member's own native payload: bound, like a
+             * cross-instance call, as a V2 import to a stub, which an AOT
+             * binary leaves late-bound as it does any import the host-call
+             * table does not name (warp_aot --link-set-member). */
+            dylink_str_t type;
+            const char* module = warp_link_keep(m, imp.module.bytes, imp.module.len);
+            const char* name = warp_link_keep(m, imp.name.bytes, imp.name.len);
+            const char* sig = dylink_type_signature(&m.module, imp.type_index, &type)
+                                  ? warp_link_signature(m, type)
+                                  : nullptr;
+            uint64_t stub_va = WARP_R3_STUBS_BASE +
+                               static_cast<uint64_t>(ls->stub_count) * WARP_R3_CALL_STUB_BYTES;
+            uint64_t fn = 0;
+            if (m.native.phys == 0u) {
+                return WASMOS_ERR_DL_NATIVE_ABSENT;
+            }
+            if (!module || !name || !sig) {
+                return WASMOS_ERR_DL_SIGNATURE;
+            }
+            if (stub_va + WARP_R3_CALL_STUB_BYTES > WARP_R3_STUBS_LIMIT) {
+                return WASMOS_ERR_DL_LAYOUT;
+            }
+            rc = native_lib_find_export(&m.bridge,
+                                        native_lib_bytes(&m.native),
+                                        m.native.base,
+                                        name,
+                                        imp.name.len,
+                                        sig,
+                                        static_cast<uint32_t>(__builtin_strlen(sig)),
+                                        &fn);
+            if (rc != 0) {
+                return rc;
+            }
+            ls->stubs[ls->stub_count] = {index, name, fn};
+            ls->stub_count++;
+            vb::NativeSymbol& sym = m.functions[m.function_count++];
+            sym.linkage = vb::NativeSymbol::Linkage::DYNAMIC;
+            sym.moduleName = module;
+            sym.symbol = name;
+            sym.signature = sig;
+            sym.ptr = reinterpret_cast<void const*>(stub_va);
+            sym.importVersion = vb::NativeSymbol::ImportFnVersion::V2;
+            continue;
+        }
         if (b.kind == DYLINK_BIND_VALUE && imp.kind == DYLINK_KIND_FUNC) {
             m.aot_unusable = true; /* an unresolved weak function: unlinked, so calling it traps */
             continue;
@@ -1066,8 +1134,7 @@ int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, uint32_t memory_pages, u
             if (stub_va + WARP_R3_CALL_STUB_BYTES > WARP_R3_STUBS_LIMIT) {
                 return WASMOS_ERR_DL_LAYOUT;
             }
-            ls->stubs[ls->stub_count].target = b.member;
-            ls->stubs[ls->stub_count].name = name;
+            ls->stubs[ls->stub_count] = {b.member, name, 0u};
             ls->stub_count++;
             vb::NativeSymbol& sym = m.functions[m.function_count++];
             sym.linkage = vb::NativeSymbol::Linkage::DYNAMIC;
@@ -1089,6 +1156,83 @@ int32_t warp_link_bind(WarpLinkSet* ls, uint32_t index, uint32_t memory_pages, u
         m.functions[m.function_count++] = host[i];
     }
     return 0;
+}
+
+/* Frees the frames of member `m`'s native payload and fiber stacks. The
+ * link set's root no longer runs: it is being destroyed, or the member never
+ * was mapped. */
+void warp_link_native_release(WarpLinkMember& m) {
+    native_lib_release(&m.native);
+    if (m.fiber_phys != 0u) {
+        pfa_free_pages(m.fiber_phys, m.fiber_pages);
+    }
+    m.fiber_phys = 0;
+    m.fiber_pages = 0;
+}
+
+/* Loads the native payload `bytes` (`size` bytes; nullptr for a library that
+ * has none this kernel runs) of library member `k` for its place in the
+ * member window, WARP_R3_MEMBER_NATIVE_BASE(k), and reads its descriptor
+ * (wasmos_native_lib.h). Nothing is mapped. Returns 0 or a WASMOS_ERR_DL_*
+ * code with nothing kept. */
+int32_t warp_link_native_place(WarpLinkMember& m, uint32_t k, const uint8_t* bytes, uint32_t size) {
+    if (!bytes || size == 0u) {
+        return 0;
+    }
+    int32_t rc =
+        native_lib_place(bytes, size, ARCH_ELF_MACHINE, WARP_R3_MEMBER_NATIVE_BASE(k), &m.native);
+    if (rc == 0) {
+        rc = native_lib_bridge(
+            &m.native.image, native_lib_bytes(&m.native), m.native.base, &m.bridge);
+    }
+    if (rc == 0 && native_lib_fiber_region(&m.bridge) > WARP_R3_FIBER_STRIDE) {
+        rc = WASMOS_ERR_DL_LAYOUT;
+    }
+    if (rc != 0) {
+        native_lib_release(&m.native);
+    }
+    return rc;
+}
+
+/* Maps member `k`'s native payload and its fiber stacks into `user_root`:
+ * the image with its segments' permissions at WARP_R3_MEMBER_NATIVE_BASE(k),
+ * and bridge.fiber_count stacks, zeroed, RW-, from
+ * WARP_R3_FIBER_MEMBER_BASE(k), each above a page left unmapped; the
+ * descriptor learns where (wasmos_nlib_descriptor_t.fiber_base). A member
+ * without a payload maps nothing. `jit_size` is the member's compiled code,
+ * which lies below the payload in the member window. Returns 0 or
+ * WASMOS_ERR_DL_LAYOUT. */
+int32_t warp_link_native_map(WarpLinkMember& m, uint32_t k, uint64_t user_root, uint64_t jit_size) {
+    if (m.native.phys == 0u) {
+        return 0;
+    }
+    if (jit_size > WARP_R3_MEMBER_NATIVE_OFFSET) {
+        return WASMOS_ERR_DL_LAYOUT;
+    }
+    const uint64_t stack_pages = m.bridge.fiber_stack_bytes / 4096u;
+    m.fiber_pages = stack_pages * m.bridge.fiber_count;
+    m.fiber_phys = pfa_alloc_pages_above(m.fiber_pages, WARP_JIT_PHYS_MIN);
+    if (m.fiber_phys == 0u) {
+        m.fiber_pages = 0;
+        return WASMOS_ERR_DL_LAYOUT;
+    }
+    __builtin_memset(phys_to_virt(m.fiber_phys), 0, m.fiber_pages * 4096u);
+    const uint64_t base = WARP_R3_FIBER_MEMBER_BASE(k);
+    for (uint64_t f = 0; f < m.bridge.fiber_count; ++f) {
+        for (uint64_t p = 0; p < stack_pages; ++p) {
+            uint64_t va = base + f * (m.bridge.fiber_stack_bytes + 4096u) + 4096u + p * 4096u;
+            uint64_t phys = m.fiber_phys + (f * stack_pages + p) * 4096u;
+            if (paging_map_4k_in_root(user_root,
+                                      va,
+                                      phys,
+                                      MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
+                                          MEM_REGION_FLAG_USER) != 0) {
+                return WASMOS_ERR_DL_LAYOUT;
+            }
+        }
+    }
+    native_lib_set_fiber_base(&m.bridge, native_lib_bytes(&m.native), base);
+    return native_lib_map(&m.native, user_root);
 }
 
 /* Releases a link set: the library instances in reverse load order (each frees
@@ -1118,6 +1262,7 @@ void warp_link_set_free(WarpLinkSet* ls) {
         if (m.package_phys != 0u) {
             pfa_free_pages(m.package_phys, m.package_pages);
         }
+        warp_link_native_release(m);
     }
     for (uint32_t g = 0; g < ls->got_count; ++g) {
         delete[] ls->got[g].owned;
@@ -1295,6 +1440,14 @@ WarpLinkSet* warp_link_set_load(const wasm_driver_manifest_t* manifest, uint32_t
         if (i > 0) {
             ls->plan[i].soname.bytes = manifest->libraries[i - 1u].soname;
             ls->plan[i].soname.len = manifest->libraries[i - 1u].soname_len;
+            rc = warp_link_native_place(m,
+                                        i,
+                                        manifest->libraries[i - 1u].native_bytes,
+                                        manifest->libraries[i - 1u].native_size);
+            if (rc != 0) {
+                warp_link_log(manifest, i, "native payload", rc);
+                break;
+            }
         }
         dylink_iter_t it;
         dylink_import_t imp;
@@ -1682,13 +1835,19 @@ int32_t warp_link_stubs_write(WarpLinkSet* ls, uint32_t from, uint64_t user_root
     }
     for (uint32_t s = from; s < ls->stub_count; ++s) {
         WarpLinkMember& target = ls->members[ls->stubs[s].target];
+        uint8_t* code =
+            warp_link_pages_at(ls->stub_pages, static_cast<uint64_t>(s) * WARP_R3_CALL_STUB_BYTES);
+        if (ls->stubs[s].native_fn != 0u) {
+            arch_warp_r3_write_native_stub(
+                code, ls->stubs[s].native_fn, target.at.linmem_user_base);
+            paging_sync_instruction_cache(code, WARP_R3_CALL_STUB_BYTES);
+            continue;
+        }
         uint64_t wrapper =
             warp_r3_resolve_export(target.mod, ls->stubs[s].name, target.at.jit_user_base);
         if (wrapper == 0) {
             return WASMOS_ERR_DL_UNRESOLVED;
         }
-        uint8_t* code =
-            warp_link_pages_at(ls->stub_pages, static_cast<uint64_t>(s) * WARP_R3_CALL_STUB_BYTES);
         arch_warp_r3_write_call_stub(code,
                                      wrapper,
                                      target.at.linmem_user_base,
@@ -1720,6 +1879,11 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
         if (warp_mem_ring3_map_jit_at(user_root, jit.data(), jit.size(), m.at.jit_user_base) != 0) {
             warp_link_log(manifest, i, "ring-3 mapping", WASMOS_ERR_DL_LAYOUT);
             return WASMOS_ERR_DL_LAYOUT;
+        }
+        int32_t native_rc = warp_link_native_map(m, i, user_root, jit.size());
+        if (native_rc != 0) {
+            warp_link_log(manifest, i, "native payload mapping", native_rc);
+            return native_rc;
         }
     }
 
@@ -1948,6 +2112,7 @@ void warp_link_drop_member(WarpLinkSet* ls, uint32_t k) {
     delete[] m.functions;
     delete[] m.names;
     delete[] m.sig_ids;
+    warp_link_native_release(m);
     m = WarpLinkMember();
     ls->plan[k] = dylink_member_t();
 }
@@ -2050,6 +2215,14 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
     dylink_member_t& plan = ls->plan[k];
     plan.module = &m.module;
     plan.stack_size = warp_link_imports_stack(m.module) ? kLibraryStackBytes : 0u;
+    const uint8_t* native = nullptr;
+    uint32_t native_size = 0;
+    (void)wasmos_app_native_select(&desc, trust, ARCH_ELF_MACHINE, &native, &native_size);
+    rc = warp_link_native_place(m, k, native, native_size);
+    if (rc != 0) {
+        warp_link_drop_member(ls, k);
+        return rc;
+    }
     /* The library's own role; the members already loaded passed theirs. */
     dylink_member_t pair[2] = {ls->plan[0], plan};
     rc = dylink_check_roles(pair, 2u);
@@ -2139,6 +2312,9 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
     rc = warp_mem_ring3_map_jit_at(user_root, jit.data(), jit.size(), m.at.jit_user_base) != 0
              ? WASMOS_ERR_DL_LAYOUT
              : 0;
+    if (rc == 0) {
+        rc = warp_link_native_map(m, k, user_root, jit.size());
+    }
     if (rc == 0 && warp_driver_start_module(m.mod, user_root) != 0) {
         rc = WASMOS_ERR_DL_INSTANTIATE;
     }

@@ -323,6 +323,7 @@
         "test_make_wasmos_app_capabilities.py",
         "test_make_wasmos_app_manifest.py",
         "test_manifest_aot.py",
+        "test_warp_aot_cache.py",
         "test_qemu_gl.py",
         "test_audio_segments.py",
         "test_ci_test_report.py",

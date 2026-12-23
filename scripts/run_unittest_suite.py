@@ -11,13 +11,15 @@ Modes:
     --list-batteries       print the battery names, one per line
     --matrix               print the CI matrix as JSON: one cell per QEMU
                            battery PER (ARCH, RUNTIME) whose tier runs it, one
-                           per host battery
+                           per host battery; a QEMU cell carries self_hosted,
+                           true when tests/batteries.json lists it there
     --host-matrix          print the CI build/test hosts as JSON: one cell per
                            host that has a CI runner (hosts without one are
                            tested locally only)
     --verify-batteries     fail unless every discovered file is in exactly one
                            battery, every listed file exists, and every
-                           runtime names a known tier and an existing defconfig
+                           runtime names a known tier and an existing defconfig,
+                           and every self_hosted entry names an aarch64 cell
 
 --verify-batteries is the guard that makes named batteries safe. A numeric
 i-of-N shard covers every file by construction; a named battery does not, so a
@@ -80,6 +82,53 @@ def load_arches(manifest=None):
     ]
 
 
+def load_self_hosted(manifest):
+    """The QEMU cells that run on the self-hosted KVM runners, each as
+    {"battery": NAME, "runtime": DEFCONFIG}; none when the manifest has no
+    self_hosted list."""
+    return manifest.get("self_hosted", [])
+
+
+# The architecture of the self-hosted runners' KVM: a cell of any other
+# architecture would run there under TCG, slower than on a hosted runner.
+SELF_HOSTED_ARCH = "aarch64"
+
+
+def verify_self_hosted(manifest):
+    """Problems with the self_hosted list: an entry that is not exactly
+    {battery, runtime}, names no cell of the matrix, names a cell of an
+    architecture the self-hosted runners cannot accelerate, or repeats one."""
+    problems = []
+    cells = {
+        (c["battery"], c["runtime"]): c["arch"]
+        for c in matrix_cells(dict(manifest, self_hosted=[]))
+        if c.get("runtime")
+    }
+    seen = set()
+    for entry in load_self_hosted(manifest):
+        if not isinstance(entry, dict) or set(entry) != {"battery", "runtime"}:
+            problems.append(
+                f"self_hosted entry {entry!r} is not exactly {{battery, runtime}}"
+            )
+            continue
+        key = (entry["battery"], entry["runtime"])
+        if key in seen:
+            problems.append(f"self_hosted lists {key[0]} ({key[1]}) twice")
+        seen.add(key)
+        arch = cells.get(key)
+        if arch is None:
+            problems.append(
+                f"self_hosted lists {key[0]} ({key[1]}), which is no QEMU cell "
+                "of the matrix"
+            )
+        elif arch != SELF_HOSTED_ARCH:
+            problems.append(
+                f"self_hosted lists {key[0]} ({key[1]}), an {arch} cell; the "
+                f"self-hosted runners accelerate {SELF_HOSTED_ARCH} only"
+            )
+    return problems
+
+
 def matrix_cells(manifest):
     """The CI matrix: one cell per QEMU battery per (arch, runtime) whose tier
     runs it, one per host battery.
@@ -88,6 +137,9 @@ def matrix_cells(manifest):
     does a QEMU battery of a manifest without runtimes.
     """
     arches = load_arches(manifest)
+    self_hosted = {
+        (c.get("battery"), c.get("runtime")) for c in load_self_hosted(manifest)
+    }
     cells = []
     for b in manifest["batteries"]:
         if not b["needs_qemu"] or not any(a["runtimes"] for a in arches):
@@ -103,6 +155,7 @@ def matrix_cells(manifest):
                         "needs_qemu": True,
                         "arch": a["name"],
                         "runtime": r["defconfig"],
+                        "self_hosted": (b["name"], r["defconfig"]) in self_hosted,
                     }
                 )
     return cells
@@ -190,6 +243,7 @@ def verify(start_dir):
     batteries = manifest["batteries"]
     listed = {}
     problems = verify_axes(manifest, os.path.join(REPO_ROOT, "configs"))
+    problems += verify_self_hosted(manifest)
     for b in batteries:
         for f in b["files"]:
             if f in listed:

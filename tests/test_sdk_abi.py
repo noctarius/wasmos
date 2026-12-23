@@ -22,7 +22,7 @@ for path in (ROOT, SCRIPTS):
         sys.path.insert(0, path)
 
 import wasm_inspect
-from scripts.qemu_test_framework import default_build_dir
+from scripts.qemu_test_framework import default_build_dir, requires_build_output
 
 # The tree the suite was started from (WASMOS_KERNEL, set by every run target),
 # not a fixed directory: a stale sibling tree holds packages of an older
@@ -90,9 +90,9 @@ def module_imports(path: str) -> list[str]:
     return [f"{module}.{name}" for module, name, _kind in wasm["imports"]]
 
 
-@unittest.skipUnless(
-    os.path.isfile(SDK_HELLO_WAP),
-    "SDK smoke app not built (ninja -C <build-dir> sdkhello.wap)",
+@requires_build_output(
+    SDK_HELLO_WAP,
+    reason="SDK smoke app not built (ninja -C <build-dir> sdkhello.wap)",
 )
 class SdkAbiTest(unittest.TestCase):
     def test_imports_are_declared_hostcalls(self):

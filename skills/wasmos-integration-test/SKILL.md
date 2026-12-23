@@ -62,6 +62,23 @@ has one; `--host-matrix` feeds CI's kernel unit-test job with the hosts that
 have a runner. aarch64-darwin has none (macOS runners are scarce and slow) and
 is tested locally.
 
+CI builds each runtime's tree once (`prebuilt-tree` in `ci.yml`) and every
+battery job runs from it through `scripts/ci_battery_handoff.py` with
+`WASMOS_TEST_PREBUILT=1`, without a toolchain. A test that needs the build
+toolchain at run time skips there and runs in a job that has one instead
+(`test_ring3_smoke_target`, in the `defconfig` job). A test that needs a build
+output uses `requires_build_output` / `skip_unless_built`, never a bare
+`skipUnless(os.path.isfile(...))`: on a prebuilt tree a missing output then
+FAILS instead of silently dropping the test. Skips for a configuration
+(`requires_option`, `requires_package`) or the environment (no display, an
+accelerator without GICv2) stay skips.
+
+A fourth list, `self_hosted`, names the (battery, runtime) cells that run on
+the self-hosted arm64 runners (Raspberry Pi 4) under KVM with a GICv2 guest;
+it is empty until those runners serve KVM (#747). A fork's pull request runs
+those cells on a hosted runner. `--verify-batteries` refuses an entry that
+names no aarch64 cell.
+
 Add a battery, a runtime, an architecture or a host there and the runners appear;
 nothing else needs editing. The harness boots the architecture the tree was
 configured for (`WASMOS_ARCH`, set by the run targets); `QemuConfig.arch`
@@ -151,7 +168,8 @@ Points that repeatedly matter:
   gfx demos or a vt never goes quiet, so waiting for silence there burns the whole
   budget and makes every battery minutes slower.
 - **Do not raise a timeout to fix a CI-only failure.** `WASMOS_TEST_TIMEOUT_SCALE`
-  multiplies every deadline and CI sets it to 3, so a slow runner is already
+  multiplies every deadline and CI sets it to 3 under TCG (2 for the KVM
+  cells on the self-hosted runners), so a slow runner is already
   accounted for. A test that still times out is telling you something.
 - **Boot once per class** (`setUpClass`), not per test. A boot is seconds.
 - **`force_stop()` then `close()`** in teardown, or a stray QEMU outlives the run.

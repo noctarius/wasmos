@@ -27,7 +27,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_build_output
 
 # The upstream file scripts/fetch_fonts.py caches while building the fonts.
 LARGE_FONT = os.path.join(
@@ -37,9 +37,7 @@ LARGE_FONT = os.path.join(
 BUILTIN_FACES = 4
 
 
-@unittest.skipUnless(
-    os.path.isfile(LARGE_FONT), "the build's font cache is not present"
-)
+@requires_build_output(LARGE_FONT, reason="the build's font cache is not present")
 class FontServiceLargeFontTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

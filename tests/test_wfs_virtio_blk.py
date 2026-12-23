@@ -51,6 +51,7 @@ from qemu_test_framework import (
     QemuSession,
     default_config,
     requires_package,
+    skip_unless_built,
     storage_layout,
 )
 
@@ -119,15 +120,11 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cfg = default_config()
-        if not cfg.wfs_image or not os.path.exists(cfg.wfs_image):
-            raise unittest.SkipTest(
-                f"no WFS image at {cfg.wfs_image!r}; build the wfs_image target"
-            )
-        if not cfg.wfs_virtio_image or not os.path.exists(cfg.wfs_virtio_image):
-            raise unittest.SkipTest(
-                f"no virtio WFS image at {cfg.wfs_virtio_image!r}; "
-                "build the wfs_virtio_image target"
-            )
+        skip_unless_built(
+            cfg.wfs_image,
+            cfg.wfs_virtio_image,
+            reason="no WFS images; build the wfs_image and wfs_virtio_image targets",
+        )
         cls.session = QemuSession(
             _config_with_wfs_over_virtio(cfg.wfs_virtio_image), timeout_s=180, echo=True
         )

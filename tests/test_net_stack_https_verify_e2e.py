@@ -12,6 +12,7 @@ from scripts.qemu_test_framework import (
     default_config,
     default_kernel_path,
     requires_package,
+    skip_unless_built,
 )
 
 # Positive server: cert signed by the bundled test CA, SAN IP:10.0.2.2.
@@ -207,8 +208,9 @@ class NetStackHttpsVerifyE2ETest(unittest.TestCase):
             raise unittest.SkipTest("could not generate test PKI: %r" % exc)
 
         cfg = default_config()
-        if not os.path.isdir(cfg.esp_dir):
-            raise unittest.SkipTest("ESP dir missing; build the project first")
+        skip_unless_built(
+            cfg.esp_dir, reason="ESP dir missing; build the project first"
+        )
 
         # Overwrite the ESP trust store with our test CA so net-stack trusts the
         # positive server and rejects the rogue one.

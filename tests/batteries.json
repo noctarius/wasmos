@@ -40,7 +40,30 @@
     "kernel headers natively, so an arm64 host exercises paths an x86_64 host",
     "never does. A host without one (aarch64-darwin: macOS runners are scarce",
     "and slow) is supported and tested locally only. The QEMU harness picks the",
-    "accelerator from the host (KVM, HVF, TCG for a foreign guest)."
+    "accelerator from the host (KVM, HVF, TCG for a foreign guest).",
+    "",
+    "self_hosted lists the QEMU cells (battery, runtime) that run under KVM on",
+    "the self-hosted arm64 runners (Raspberry Pi 4, GICv2) instead of under TCG",
+    "on a GitHub-hosted arm64 runner. Every cell runs from a tree a hosted",
+    "runner built (prebuilt-tree in .github/workflows/ci.yml), so only the",
+    "runner of its battery changes. The workflow routes a fork's pull request to",
+    "a hosted runner for these cells, but that is no security boundary: a fork's",
+    "pull request runs its own copy of the workflow and of this file. The",
+    "boundary is the repository setting requiring approval before any outside",
+    "contributor's workflow runs, plus a runner group restricted to this",
+    "repository; both must be in place before this list is non-empty. A",
+    "language-runtimes cell also needs the absolute tool paths the build",
+    "recorded in its SDK (wasmos-sdk.conf: LLVM's clang) on the self-hosted",
+    "runner. The list runs longest",
+    "first, the order the jobs are queued in, so the runners take the long ones",
+    "first and pack the rest behind them. --verify-batteries refuses an entry",
+    "that names no aarch64 cell of the matrix.",
+    "The list is empty while the runners are offline and their user cannot",
+    "open /dev/kvm (#747). Once they serve KVM it takes the aarch64 cells whose",
+    "TCG run is 25 minutes or more, longest first (minutes under KVM on the Pi):",
+    "graphics-and-vt/aarch64_warp_smp (19), filesystem/aarch64_warp_smp (17),",
+    "boot-and-init/aarch64_warp_smp (17), filesystem/aarch64_wasm3_smp (12),",
+    "boot-and-init/aarch64_wasm3_smp (12), scheduler-and-ipc/aarch64_warp_smp (8)."
   ],
   "hosts": [
     {
@@ -84,6 +107,7 @@
       ]
     }
   ],
+  "self_hosted": [],
   "batteries": [
     {
       "name": "boot-and-init",
@@ -302,6 +326,8 @@
         "test_audio_segments.py",
         "test_ci_test_report.py",
         "test_battery_matrix.py",
+        "test_ci_battery_handoff.py",
+        "test_requires_build_output.py",
         "test_gen_abi_opcodes.py"
       ]
     }

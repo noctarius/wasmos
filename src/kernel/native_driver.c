@@ -113,7 +113,7 @@ static nd_heap_entry_t* nd_heap_find_locked(uint32_t pid) {
  * console staging buffer in the kernel image window: serial's
  * kernel-alias handling must never mistake a driver stack address for a
  * physical kernel pointer. */
-static char g_nd_console_buffer[128];
+static char g_nd_console_buffer[NATIVE_CONSOLE_CHUNK_MAX + 1u];
 static ksync_spinlock_t g_nd_console_lock = {0};
 
 /* Records `bytes` for `pid`. Dropped silently when no entry can be had (no
@@ -181,33 +181,61 @@ void native_driver_heap_release(uint32_t pid) {
  * API implementations
  * ---------------------------------------------------------------------- */
 
+/* Writes len <= NATIVE_CONSOLE_CHUNK_MAX bytes to text slot `tty` through
+ * g_nd_console_buffer; the caller holds g_nd_console_lock. */
+static void nd_console_write_chunk_locked(uint32_t tty, const char* bytes, uint32_t len) {
+    memcpy(g_nd_console_buffer, bytes, len);
+    g_nd_console_buffer[len] = '\0';
+    console_write_tty(tty, g_nd_console_buffer);
+}
+
+/* Contract on the declaration in native_driver.h. */
+void native_console_write_chunk(uint32_t tty, const char* bytes, uint32_t len) {
+    if (!bytes || len == 0u) {
+        return;
+    }
+    if (len > NATIVE_CONSOLE_CHUNK_MAX) {
+        len = NATIVE_CONSOLE_CHUNK_MAX;
+    }
+    ksync_spinlock_lock_noirq(&g_nd_console_lock);
+    nd_console_write_chunk_locked(tty, bytes, len);
+    ksync_spinlock_unlock_noirq(&g_nd_console_lock);
+}
+
+/* The ring-0 table entry holds g_nd_console_lock across the whole write, so
+ * the bytes of one call reach the console contiguously whatever their count:
+ * `ptr` is kernel-reachable memory and no access to it can fault or block. */
 static int nd_console_write(const char* ptr, int len) {
     if (!ptr || len <= 0) {
         return WASMOS_INVAL;
     }
-    int remaining = len;
+    uint32_t remaining = (uint32_t)len;
     uint32_t tty = process_current_ctty();
     ksync_spinlock_lock_noirq(&g_nd_console_lock);
-    while (remaining > 0) {
-        int chunk = remaining > (int)(sizeof(g_nd_console_buffer) - 1)
-                        ? (int)(sizeof(g_nd_console_buffer) - 1)
-                        : remaining;
-        memcpy(g_nd_console_buffer, ptr + (len - remaining), (uint32_t)chunk);
-        g_nd_console_buffer[chunk] = '\0';
-        console_write_tty(tty, g_nd_console_buffer);
+    while (remaining > 0u) {
+        uint32_t chunk =
+            remaining > NATIVE_CONSOLE_CHUNK_MAX ? NATIVE_CONSOLE_CHUNK_MAX : remaining;
+        nd_console_write_chunk_locked(tty, ptr + ((uint32_t)len - remaining), chunk);
         remaining -= chunk;
     }
     ksync_spinlock_unlock_noirq(&g_nd_console_lock);
     return 0;
 }
 
-/* TODO(#583): the native API hooks nd_console_read, nd_framebuffer_info,
- * nd_borrows_ensure_ready, nd_map_pages, nd_xfer_buffer_unmap_borrowed,
- * nd_xfer_buffer_borrow, nd_xfer_buffer_unborrow, nd_xfer_buffer_release,
- * nd_mutex_try_lock, nd_mutex_unlock, nd_console_register_fb and nd_spawn_info
- * answer native modules with a bare -1: a caller cannot tell one failure from
- * another, so none can be reported or handled by cause. Packed abi/errors.yaml
- * codes need a WASMOS_NATIVE_ABI_VERSION bump and every native caller updated. */
+/* The nd_* functions are the entries of the ring-0 wasmos_driver_api_t table
+ * (wasmos_native_driver.h). Each resolves the calling process and calls the
+ * native_* core that the ring-3 system call of the same name also calls
+ * (syscall_native.c); the cores take the caller's context explicitly and answer
+ * packed abi/errors.yaml codes.
+ *
+ * TODO(#583): the table entries nd_console_read, nd_framebuffer_info,
+ * nd_xfer_buffer_acquire, nd_xfer_buffer_map_borrowed,
+ * nd_xfer_buffer_unmap_borrowed, nd_xfer_buffer_borrow, nd_xfer_buffer_unborrow,
+ * nd_xfer_buffer_release, nd_mutex_try_lock, nd_mutex_unlock,
+ * nd_console_register_fb and nd_spawn_info answer native modules with a bare -1
+ * or NULL, the contract of native ABI 19, in place of the core's code: a
+ * caller cannot tell one failure from another. Passing the code through needs a
+ * WASMOS_NATIVE_ABI_VERSION bump and every native caller updated. */
 static int nd_console_read(char* ptr, int len) {
     if (!ptr || len <= 0) {
         return -1;
@@ -312,13 +340,21 @@ static int nd_borrows_ensure_ready(void) {
     return 0;
 }
 
-/* Call with g_nd_borrow_lock held. */
-static nd_borrow_slot_t* nd_borrow_alloc(uint32_t driver_ctx) {
+/* A fresh slot for driver_ctx, or NULL with *out_status set: WASMOS_NOMEM when
+ * the table cannot be created, else idtable_alloc's status (WASMOS_FULL at the
+ * per-owner quota or when the store cannot grow). Call with g_nd_borrow_lock
+ * held. */
+static nd_borrow_slot_t* nd_borrow_alloc(uint32_t driver_ctx, int32_t* out_status) {
     int status = 0;
     if (nd_borrows_ensure_ready() != 0) {
+        *out_status = WASMOS_NOMEM;
         return (nd_borrow_slot_t*)0;
     }
-    return (nd_borrow_slot_t*)idtable_alloc(&g_nd_borrows, driver_ctx, &status);
+    nd_borrow_slot_t* slot = (nd_borrow_slot_t*)idtable_alloc(&g_nd_borrows, driver_ctx, &status);
+    if (!slot) {
+        *out_status = status != 0 ? (int32_t)status : WASMOS_FULL;
+    }
+    return slot;
 }
 
 /* Call with g_nd_borrow_lock held. */
@@ -402,6 +438,40 @@ static void nd_unmap_pages(mm_context_t* ctx, uint64_t virt, uint64_t pages) {
     }
 }
 
+/* Map a transfer-buffer window: `pages` pages at `virt` onto the frames at
+ * phys_base, and record them as a user region of the context so that
+ * mm_user_access (memory.h) accepts a pointer into the window as a system-call
+ * argument. The region has no backing of its own: the pages are mapped here
+ * and by nd_borrow_detach_locked only, so a page of the window that is not
+ * mapped is never demand-mapped. Returns 0, WASMOS_NOMEM when the region
+ * cannot be recorded, or WASMOS_ERR_KERNEL_MAP_FAILED. */
+static int32_t nd_window_map(mm_context_t* ctx, uint64_t virt, uint64_t phys_base, uint64_t pages,
+                             uint32_t borrow_flags) {
+    uint32_t region_flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_USER;
+    if (borrow_flags & BUFFER_BORROW_WRITE) {
+        region_flags |= MEM_REGION_FLAG_WRITE;
+    }
+    if (mm_context_add_region(ctx, virt, pages * PAGE_SIZE, region_flags, MEM_REGION_DEVICE) != 0) {
+        return WASMOS_NOMEM;
+    }
+    if (nd_map_pages(ctx, virt, phys_base, pages, borrow_flags) != 0) {
+        (void)mm_user_region_remove(ctx->id, virt, pages * PAGE_SIZE);
+        return WASMOS_ERR_KERNEL_MAP_FAILED;
+    }
+    return 0;
+}
+
+/* Unmap a window nd_window_map made and drop its region record. */
+static void nd_window_unmap(uint32_t context_id, uint64_t virt, uint64_t pages) {
+    if (mm_user_region_remove(context_id, virt, pages * PAGE_SIZE) == 0) {
+        return;
+    }
+    mm_context_t* ctx = mm_context_get(context_id);
+    if (ctx && ctx->root_table != 0u) {
+        nd_unmap_pages(ctx, virt, pages);
+    }
+}
+
 /* Owner-push transfer-buffer object API for native drivers, mirroring
  * the WASM xfer_buffer_* hostcalls. Native drivers access buffer bytes through a
  * mapping, so acquire maps the owned object into the driver's address space and
@@ -409,68 +479,64 @@ static void nd_unmap_pages(mm_context_t* ctx, uint64_t virt, uint64_t pages) {
  * without mapping; release unmaps + destroys (cascade-revoking borrows). The
  * per-driver slot table tracks the owned+mapped objects. */
 
-/* Acquire an owned object of `kind`, map it R/W, return the mapped pointer and
- * (via out_buffer_id) the object's buffer_id for the IPC wire. NULL on failure. */
-static void* nd_xfer_buffer_acquire(uint32_t kind, uint32_t size, uint32_t* out_buffer_id) {
-    if (out_buffer_id) {
-        *out_buffer_id = 0;
-    }
-    if (size == 0u) {
-        return (void*)0;
+/* Contract on the declaration in native_driver.h. */
+int32_t native_xfer_buffer_acquire(uint32_t driver_ctx, uint32_t kind, uint32_t size,
+                                   uint64_t* out_virt, uint32_t* out_buffer_id) {
+    int32_t status = 0;
+    if (!out_virt || !out_buffer_id || size == 0u) {
+        return WASMOS_INVAL;
     }
     if (kind != BUFFER_KIND_TRANSFER && kind != BUFFER_KIND_FRAMEBUFFER) {
-        return (void*)0;
+        return WASMOS_ERR_XFER_BUFFER_INVALID_KIND;
     }
-
-    process_t* proc = process_get(process_current_pid());
-    if (!proc || proc->context_id == 0) {
-        return (void*)0;
+    if (driver_ctx == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     }
-    mm_context_t* ctx = mm_context_get(proc->context_id);
+    mm_context_t* ctx = mm_context_get(driver_ctx);
     if (!ctx || ctx->root_table == 0) {
-        return (void*)0;
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     }
-    uint32_t driver_ctx = proc->context_id;
 
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
-    nd_borrow_slot_t* slot = nd_borrow_alloc(driver_ctx);
+    nd_borrow_slot_t* slot = nd_borrow_alloc(driver_ctx, &status);
     if (!slot) {
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
-        return (void*)0;
+        return status;
     }
     uint64_t virt = nd_borrow_pick_virt(driver_ctx, slot);
     if (virt == 0u) {
         nd_borrow_slot_clear(slot);
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
-        return (void*)0;
+        return WASMOS_ERR_KERNEL_NO_WINDOW;
     }
     slot->driver_ctx = driver_ctx;
     slot->virt = virt;
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
 
     xfer_buffer_owner_t owner = {0};
-    if (xfer_buffer_acquire(kind, driver_ctx, size, &owner) != WASMOS_ERR_NONE) {
-        ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
-        nd_borrow_slot_clear(slot);
-        ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
-        return (void*)0;
+    status = xfer_buffer_acquire(kind, driver_ctx, size, &owner);
+    uint64_t phys_base = 0u;
+    uint64_t pages = 0u;
+    if (status == WASMOS_ERR_NONE) {
+        phys_base = xfer_buffer_object_phys(&owner.buffer);
+        if (phys_base == 0u) {
+            (void)xfer_buffer_release_owned(&owner);
+            status = WASMOS_ERR_XFER_BUFFER_NO_BACKING;
+        }
     }
-    uint64_t phys_base = xfer_buffer_object_phys(&owner.buffer);
-    if (phys_base == 0u) {
-        (void)xfer_buffer_release_owned(&owner);
-        ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
-        nd_borrow_slot_clear(slot);
-        ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
-        return (void*)0;
+    if (status == WASMOS_ERR_NONE) {
+        pages = ((uint64_t)owner.buffer.size_bytes + PAGE_SIZE - 1u) / PAGE_SIZE;
+        status =
+            nd_window_map(ctx, virt, phys_base, pages, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE);
+        if (status != 0) {
+            (void)xfer_buffer_release_owned(&owner);
+        }
     }
-
-    uint64_t pages = ((uint64_t)owner.buffer.size_bytes + PAGE_SIZE - 1u) / PAGE_SIZE;
-    if (nd_map_pages(ctx, virt, phys_base, pages, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE) != 0) {
-        (void)xfer_buffer_release_owned(&owner);
+    if (status != WASMOS_ERR_NONE) {
         ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
         nd_borrow_slot_clear(slot);
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
-        return (void*)0;
+        return status;
     }
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
 
@@ -483,8 +549,44 @@ static void* nd_xfer_buffer_acquire(uint32_t kind, uint32_t size, uint32_t* out_
     slot->virt = virt;
     slot->pages = pages;
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+    *out_buffer_id = owner.buffer.buffer_id;
+    *out_virt = virt;
+    return 0;
+}
+
+/* Contract on the declaration in native_driver.h. */
+int native_xfer_buffer_owns_mapped_kind(uint32_t driver_ctx, uint32_t kind) {
+    int found = 0;
+    ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
+    if (g_nd_borrows_ready) {
+        list_iter_t it;
+        const nd_borrow_slot_t* e = (const nd_borrow_slot_t*)list_first(&g_nd_borrows.store, &it);
+        while (e) {
+            if (e->header.in_use && e->driver_ctx == driver_ctx && e->owner_local &&
+                e->kind == kind && e->key_buffer_id != 0u) {
+                found = 1;
+                break;
+            }
+            e = (const nd_borrow_slot_t*)list_next(&it);
+        }
+    }
+    ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+    return found;
+}
+
+/* wasmos_driver_api_t.xfer_buffer_acquire: NULL on any refusal (TODO(#583)). */
+static void* nd_xfer_buffer_acquire(uint32_t kind, uint32_t size, uint32_t* out_buffer_id) {
+    process_t* proc = process_get(process_current_pid());
+    uint64_t virt = 0u;
+    uint32_t buffer_id = 0u;
     if (out_buffer_id) {
-        *out_buffer_id = owner.buffer.buffer_id;
+        *out_buffer_id = 0;
+    }
+    if (!proc || native_xfer_buffer_acquire(proc->context_id, kind, size, &virt, &buffer_id) != 0) {
+        return (void*)0;
+    }
+    if (out_buffer_id) {
+        *out_buffer_id = buffer_id;
     }
     return ptr_cast(void, virt);
 }
@@ -545,27 +647,39 @@ static uint64_t nd_zero_page(void) {
  * never reaches frames the allocator may hand out again. A revoke that lands
  * while this call is mapping is caught by the re-check after the slot is
  * recorded. */
-static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint32_t borrow_id) {
-    process_t* proc = process_get(process_current_pid());
+int32_t native_xfer_buffer_map_borrowed(uint32_t driver_ctx, uint32_t kind, uint32_t buffer_id,
+                                        uint32_t borrow_id, uint64_t* out_virt) {
     xfer_buffer_borrow_t borrow = {0};
     xfer_buffer_cpu_window_t win = {0};
     mm_context_t* ctx;
     nd_borrow_slot_t* slot;
     uint64_t pages;
     uint64_t virt;
+    int32_t status = 0;
 
-    if (kind != BUFFER_KIND_TRANSFER || buffer_id == 0u || borrow_id == 0u || !proc ||
-        proc->context_id == 0u) {
-        return (void*)0;
+    if (!out_virt || buffer_id == 0u || borrow_id == 0u) {
+        return WASMOS_INVAL;
     }
-    ctx = mm_context_get(proc->context_id);
-    if (!ctx || ctx->root_table == 0u ||
-        xfer_buffer_get_borrowed(borrow_id, proc->context_id, &borrow, 0) != WASMOS_ERR_NONE ||
-        borrow.buffer.kind != kind || borrow.buffer.buffer_id != buffer_id) {
-        return (void*)0;
+    if (kind != BUFFER_KIND_TRANSFER) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_KIND;
     }
-    if (xfer_buffer_cpu_pin(buffer_id, borrow_id, proc->context_id, &win) != WASMOS_ERR_NONE) {
-        return (void*)0;
+    if (driver_ctx == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    ctx = mm_context_get(driver_ctx);
+    if (!ctx || ctx->root_table == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    status = xfer_buffer_get_borrowed(borrow_id, driver_ctx, &borrow, 0);
+    if (status != WASMOS_ERR_NONE) {
+        return status;
+    }
+    if (borrow.buffer.kind != kind || borrow.buffer.buffer_id != buffer_id) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    }
+    status = xfer_buffer_cpu_pin(buffer_id, borrow_id, driver_ctx, &win);
+    if (status != WASMOS_ERR_NONE) {
+        return status;
     }
     pages = ((uint64_t)win.size_bytes + PAGE_SIZE - 1u) / PAGE_SIZE;
     /* What a revoke will map in place of the object, secured now: a revoke must
@@ -575,47 +689,48 @@ static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint
         reserve = nd_alloc_zeroed(pages);
         if (reserve == 0u) {
             pfa_free_pages(win.phys_base, pages);
-            return (void*)0;
+            return WASMOS_NOMEM;
         }
     } else if (nd_zero_page() == 0u) {
         pfa_free_pages(win.phys_base, pages);
-        return (void*)0;
+        return WASMOS_NOMEM;
     }
 
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
     /* One mapping per borrow: unmap_borrowed names its mapping by borrow id,
      * so a second mapping of the same borrow would let a short-lived one
      * (a title read) unmap a long-lived one (a surface) under its user. */
-    if (nd_borrow_find(proc->context_id, borrow_id, 0u, 0)) {
+    if (nd_borrow_find(driver_ctx, borrow_id, 0u, 0)) {
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
         nd_borrow_release_frames(win.phys_base, reserve, pages);
-        return (void*)0;
+        return WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED;
     }
-    slot = nd_borrow_alloc(proc->context_id);
+    slot = nd_borrow_alloc(driver_ctx, &status);
     if (!slot) {
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
         nd_borrow_release_frames(win.phys_base, reserve, pages);
-        return (void*)0;
+        return status;
     }
-    virt = nd_borrow_pick_virt(proc->context_id, slot);
+    virt = nd_borrow_pick_virt(driver_ctx, slot);
     if (virt == 0u) {
         nd_borrow_slot_clear(slot);
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
         nd_borrow_release_frames(win.phys_base, reserve, pages);
-        return (void*)0;
+        return WASMOS_ERR_KERNEL_NO_WINDOW;
     }
     /* Published before the mapping so a concurrent allocation for this context
      * cannot pick the same window. */
-    slot->driver_ctx = proc->context_id;
+    slot->driver_ctx = driver_ctx;
     slot->virt = virt;
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
 
-    if (nd_map_pages(ctx, virt, win.phys_base, pages, win.rights) != 0) {
+    status = nd_window_map(ctx, virt, win.phys_base, pages, win.rights);
+    if (status != 0) {
         ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
         nd_borrow_slot_clear(slot);
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
         nd_borrow_release_frames(win.phys_base, reserve, pages);
-        return (void*)0;
+        return status;
     }
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
     slot->kind = kind;
@@ -631,6 +746,19 @@ static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint
     /* A revoke that ran while the slot was being filled found nothing to
      * detach; it is recorded now, so the re-check detaches it if needed. */
     native_driver_xfer_windows_revoked(buffer_id);
+    *out_virt = virt;
+    return 0;
+}
+
+/* wasmos_driver_api_t.xfer_buffer_map_borrowed: NULL on any refusal
+ * (TODO(#583)). */
+static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint32_t borrow_id) {
+    process_t* proc = process_get(process_current_pid());
+    uint64_t virt = 0u;
+    if (!proc ||
+        native_xfer_buffer_map_borrowed(proc->context_id, kind, buffer_id, borrow_id, &virt) != 0) {
+        return (void*)0;
+    }
     return ptr_cast(void, virt);
 }
 
@@ -717,18 +845,15 @@ void native_driver_xfer_windows_revoked(uint32_t buffer_id) {
     }
 }
 
-/* The size in bytes of the object behind this context's mapping of
- * `borrow_id` -- including one whose borrow ended and now reads zeros -- or 0
- * once it is unmapped or was never made. */
-static uint32_t nd_xfer_buffer_borrowed_size(uint32_t borrow_id) {
-    process_t* proc = process_get(process_current_pid());
+/* Contract on the declaration in native_driver.h. */
+uint32_t native_xfer_buffer_borrowed_size(uint32_t driver_ctx, uint32_t borrow_id) {
     nd_borrow_slot_t* slot;
     uint32_t size = 0u;
-    if (!proc || proc->context_id == 0u || borrow_id == 0u) {
+    if (driver_ctx == 0u || borrow_id == 0u) {
         return 0u;
     }
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
-    slot = nd_borrow_find(proc->context_id, borrow_id, 0u, 0);
+    slot = nd_borrow_find(driver_ctx, borrow_id, 0u, 0);
     if (slot && slot->virt != 0u) {
         size = slot->size_bytes;
     }
@@ -736,18 +861,22 @@ static uint32_t nd_xfer_buffer_borrowed_size(uint32_t borrow_id) {
     return size;
 }
 
-static int nd_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
+static uint32_t nd_xfer_buffer_borrowed_size(uint32_t borrow_id) {
     process_t* proc = process_get(process_current_pid());
+    return proc ? native_xfer_buffer_borrowed_size(proc->context_id, borrow_id) : 0u;
+}
+
+/* Contract on the declaration in native_driver.h. */
+int32_t native_xfer_buffer_unmap_borrowed(uint32_t driver_ctx, uint32_t borrow_id) {
     nd_borrow_slot_t* slot = (nd_borrow_slot_t*)0;
-    mm_context_t* ctx;
-    if (!proc || proc->context_id == 0u || borrow_id == 0u) {
-        return -1;
+    if (driver_ctx == 0u || borrow_id == 0u) {
+        return WASMOS_INVAL;
     }
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
-    slot = nd_borrow_find(proc->context_id, borrow_id, 0u, 0);
+    slot = nd_borrow_find(driver_ctx, borrow_id, 0u, 0);
     if (!slot) {
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
-        return -1;
+        return WASMOS_ERR_XFER_BUFFER_NOT_MAPPED;
     }
     const uint64_t virt = slot->virt;
     const uint64_t pages = slot->pages;
@@ -756,64 +885,90 @@ static int nd_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
     nd_borrow_slot_clear(slot);
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
 
-    ctx = mm_context_get(proc->context_id);
-    if (ctx && ctx->root_table != 0u) {
-        nd_unmap_pages(ctx, virt, pages);
-    }
+    nd_window_unmap(driver_ctx, virt, pages);
     nd_borrow_release_frames(pinned_phys, reserve_phys, pages);
     return 0;
 }
 
-/* Owner-push grant: the calling driver owns `buffer_id`; grant the context that
- * owns `grantee_endpoint` the given `flags` rights. Returns the grantee's
- * borrow_id (>0) to ship on the wire, or -1. Transfer-kind only. */
-static int nd_xfer_buffer_borrow(uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags) {
+static int nd_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
     process_t* proc = process_get(process_current_pid());
-    if (!proc || proc->context_id == 0) {
+    if (!proc) {
         return -1;
     }
-    if (flags == 0u || (flags & ~(uint32_t)(BUFFER_BORROW_READ | BUFFER_BORROW_WRITE)) != 0u) {
-        return -1;
-    }
+    return native_xfer_buffer_unmap_borrowed(proc->context_id, borrow_id) == 0 ? 0 : -1;
+}
 
+/* Contract on the declaration in native_driver.h. */
+int32_t native_xfer_buffer_borrow(uint32_t driver_ctx, uint32_t grantee_endpoint,
+                                  uint32_t buffer_id, uint32_t flags, uint32_t* out_borrow_id) {
+    if (!out_borrow_id || flags == 0u ||
+        (flags & ~(uint32_t)(BUFFER_BORROW_READ | BUFFER_BORROW_WRITE)) != 0u) {
+        return WASMOS_INVAL;
+    }
+    if (driver_ctx == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
     uint32_t grantee_ctx = 0;
     if (ipc_endpoint_owner(grantee_endpoint, &grantee_ctx) != IPC_OK || grantee_ctx == 0) {
-        return -1;
+        return WASMOS_NOENT;
     }
 
     xfer_buffer_t key = {BUFFER_KIND_TRANSFER, buffer_id, 0u};
     xfer_buffer_owner_t owner = {0};
-    if (xfer_buffer_get_owned(&key, proc->context_id, &owner) != WASMOS_ERR_NONE) {
-        return -1;
+    int32_t status = xfer_buffer_get_owned(&key, driver_ctx, &owner);
+    if (status != WASMOS_ERR_NONE) {
+        return status;
     }
     xfer_buffer_borrow_t borrow = {0};
-    if (xfer_buffer_borrow(&owner, grantee_ctx, flags, &borrow) != WASMOS_ERR_NONE) {
-        return -1;
+    status = xfer_buffer_borrow(&owner, grantee_ctx, flags, &borrow);
+    if (status != WASMOS_ERR_NONE) {
+        return status;
     }
-    return (int)borrow.borrow_id;
+    *out_borrow_id = borrow.borrow_id;
+    return 0;
 }
 
-/* The grantor revokes a borrow it created (cascades downstream). */
+/* wasmos_driver_api_t.xfer_buffer_borrow: the borrow id (> 0) or -1
+ * (TODO(#583)). */
+static int nd_xfer_buffer_borrow(uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags) {
+    process_t* proc = process_get(process_current_pid());
+    uint32_t borrow_id = 0u;
+    if (!proc || native_xfer_buffer_borrow(
+                     proc->context_id, grantee_endpoint, buffer_id, flags, &borrow_id) != 0) {
+        return -1;
+    }
+    return (int)borrow_id;
+}
+
+/* Contract on the declaration in native_driver.h. */
+int32_t native_xfer_buffer_unborrow(uint32_t driver_ctx, uint32_t borrow_id) {
+    if (driver_ctx == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    xfer_buffer_borrow_t borrow = {0};
+    int32_t status = xfer_buffer_get_lent(borrow_id, driver_ctx, &borrow);
+    if (status != WASMOS_ERR_NONE) {
+        return status;
+    }
+    return xfer_buffer_unborrow(&borrow);
+}
+
 static int nd_xfer_buffer_unborrow(uint32_t borrow_id) {
     process_t* proc = process_get(process_current_pid());
-    if (!proc || proc->context_id == 0) {
+    if (!proc) {
         return -1;
     }
-    xfer_buffer_borrow_t borrow = {0};
-    if (xfer_buffer_get_lent(borrow_id, proc->context_id, &borrow) != WASMOS_ERR_NONE) {
-        return -1;
-    }
-    return xfer_buffer_unborrow(&borrow) == WASMOS_ERR_NONE ? 0 : -1;
+    return native_xfer_buffer_unborrow(proc->context_id, borrow_id) == WASMOS_ERR_NONE ? 0 : -1;
 }
 
-/* The owner destroys `buffer_id`: unmap it and release the object (which
- * cascade-revokes every borrow of it). */
-static int nd_xfer_buffer_release(uint32_t buffer_id) {
-    process_t* proc = process_get(process_current_pid());
-    if (!proc || proc->context_id == 0) {
-        return -1;
+/* Contract on the declaration in native_driver.h. */
+int32_t native_xfer_buffer_release(uint32_t driver_ctx, uint32_t buffer_id) {
+    if (driver_ctx == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     }
-    uint32_t driver_ctx = proc->context_id;
+    if (buffer_id == 0u) {
+        return WASMOS_INVAL;
+    }
 
     /* Scoped to owner-local slots: map_borrowed records the peer's buffer_id
      * under the same key, and releasing through a borrowed slot would hand
@@ -822,7 +977,7 @@ static int nd_xfer_buffer_release(uint32_t buffer_id) {
     nd_borrow_slot_t* slot = nd_borrow_find(driver_ctx, 0u, buffer_id, 1);
     if (!slot) {
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
-        return -1;
+        return WASMOS_ERR_XFER_BUFFER_NOT_MAPPED;
     }
     const uint64_t virt = slot->virt;
     const uint64_t pages = slot->pages;
@@ -830,12 +985,17 @@ static int nd_xfer_buffer_release(uint32_t buffer_id) {
     nd_borrow_slot_clear(slot);
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
 
-    mm_context_t* ctx = mm_context_get(driver_ctx);
-    if (ctx && ctx->root_table != 0) {
-        nd_unmap_pages(ctx, virt, pages);
-    }
+    nd_window_unmap(driver_ctx, virt, pages);
     xfer_buffer_owner_t releasing = owner;
-    return xfer_buffer_release_owned(&releasing) == WASMOS_ERR_NONE ? 0 : -1;
+    return xfer_buffer_release_owned(&releasing);
+}
+
+static int nd_xfer_buffer_release(uint32_t buffer_id) {
+    process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        return -1;
+    }
+    return native_xfer_buffer_release(proc->context_id, buffer_id) == WASMOS_ERR_NONE ? 0 : -1;
 }
 
 /* A dying native service takes its borrow mappings with it. Without this the
@@ -899,77 +1059,119 @@ static int nd_framebuffer_pixel(uint32_t x, uint32_t y, uint32_t color) {
     return framebuffer_put_pixel(x, y, color);
 }
 
-/* WASMOS_ERR_NONE when the caller may touch every byte of a `width`-byte access
- * at `port`, otherwise the code naming which check refused it. The two failures
- * are distinct -- there being no
- * current process is not a policy decision -- and the wasm shims separate them,
- * so this side does too. */
-static wasmos_error_code_t nd_io_check(uint16_t port, uint32_t width) {
-    process_t* proc = process_get(process_current_pid());
-    if (!proc) {
-        return WASMOS_ERR_KERNEL_NO_CALLER;
+/* Contract on the declaration in native_driver.h. */
+int32_t native_io_port_read(uint32_t context_id, uint32_t port, uint32_t width, uint32_t* out) {
+    if (!out || (width != 1u && width != 2u)) {
+        return WASMOS_INVAL;
     }
-    if (policy_authorize_io(proc->context_id, port, width) != 0) {
+    if (port > 0xFFFFu) {
+        return WASMOS_ERR_IO_BAD_PORT;
+    }
+    if (policy_authorize_io(context_id, (uint16_t)port, width) != 0) {
         return WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
-    return WASMOS_ERR_NONE;
+    if (width == 1u) {
+        uint8_t value = 0;
+        if (arch_port_in8((uint16_t)port, &value) != 0) {
+            return WASMOS_ERR_IO_NO_PORT_SPACE;
+        }
+        *out = value;
+    } else {
+        uint16_t value = 0;
+        if (arch_port_in16((uint16_t)port, &value) != 0) {
+            return WASMOS_ERR_IO_NO_PORT_SPACE;
+        }
+        *out = value;
+    }
+    return 0;
+}
+
+/* Contract on the declaration in native_driver.h. */
+int32_t native_io_port_write(uint32_t context_id, uint32_t port, uint32_t width, uint32_t value) {
+    if ((width != 1u && width != 2u) || value > (width == 1u ? 0xFFu : 0xFFFFu)) {
+        return WASMOS_INVAL;
+    }
+    if (port > 0xFFFFu) {
+        return WASMOS_ERR_IO_BAD_PORT;
+    }
+    if (policy_authorize_io(context_id, (uint16_t)port, width) != 0) {
+        return WASMOS_ERR_IO_NOT_AUTHORIZED;
+    }
+    int rc = width == 1u ? arch_port_out8((uint16_t)port, (uint8_t)value)
+                         : arch_port_out16((uint16_t)port, (uint16_t)value);
+    return rc == 0 ? 0 : WASMOS_ERR_IO_NO_PORT_SPACE;
 }
 
 /* The value goes to `out` and the outcome to the return: 0xFF and 0xFFFF are
  * what an absent device reads back, so a refused read that returned them would
- * be indistinguishable from missing hardware. */
+ * be indistinguishable from missing hardware. There being no current process
+ * is not a policy decision and has its own code. */
 static int nd_io_in8(uint16_t port, uint8_t* out) {
-    if (!out) {
-        return WASMOS_ERR_KERNEL_BAD_POINTER;
-    }
-    wasmos_error_code_t rc = nd_io_check(port, 1u);
-    if (rc != WASMOS_ERR_NONE) {
-        return rc;
-    }
-    return arch_port_in8(port, out) == 0 ? 0 : WASMOS_ERR_IO_NO_PORT_SPACE;
-}
-
-static int nd_io_in16(uint16_t port, uint16_t* out) {
-    if (!out) {
-        return WASMOS_ERR_KERNEL_BAD_POINTER;
-    }
-    wasmos_error_code_t rc = nd_io_check(port, 2u);
-    if (rc != WASMOS_ERR_NONE) {
-        return rc;
-    }
-    return arch_port_in16(port, out) == 0 ? 0 : WASMOS_ERR_IO_NO_PORT_SPACE;
-}
-
-static int nd_io_out8(uint16_t port, uint8_t val) {
-    wasmos_error_code_t rc = nd_io_check(port, 1u);
-    if (rc != WASMOS_ERR_NONE) {
-        return rc;
-    }
-    return arch_port_out8(port, val) == 0 ? 0 : WASMOS_ERR_IO_NO_PORT_SPACE;
-}
-
-static int nd_io_out16(uint16_t port, uint16_t val) {
-    wasmos_error_code_t rc = nd_io_check(port, 2u);
-    if (rc != WASMOS_ERR_NONE) {
-        return rc;
-    }
-    return arch_port_out16(port, val) == 0 ? 0 : WASMOS_ERR_IO_NO_PORT_SPACE;
-}
-
-/* The registered framebuffer driver is the process owning the framebuffer
- * control endpoint process-manager recorded; only it may change the geometry. */
-static int nd_framebuffer_set_geometry(uint32_t width, uint32_t height, uint32_t stride) {
     process_t* proc = process_get(process_current_pid());
-    uint32_t owner = 0;
+    uint32_t value = 0;
+    if (!out) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
     if (!proc) {
         return WASMOS_ERR_KERNEL_NO_CALLER;
     }
+    int32_t rc = native_io_port_read(proc->context_id, port, 1u, &value);
+    if (rc == 0) {
+        *out = (uint8_t)value;
+    }
+    return rc;
+}
+
+static int nd_io_in16(uint16_t port, uint16_t* out) {
+    process_t* proc = process_get(process_current_pid());
+    uint32_t value = 0;
+    if (!out) {
+        return WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    if (!proc) {
+        return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    int32_t rc = native_io_port_read(proc->context_id, port, 2u, &value);
+    if (rc == 0) {
+        *out = (uint16_t)value;
+    }
+    return rc;
+}
+
+static int nd_io_out8(uint16_t port, uint8_t val) {
+    process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    return native_io_port_write(proc->context_id, port, 1u, val);
+}
+
+static int nd_io_out16(uint16_t port, uint16_t val) {
+    process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    return native_io_port_write(proc->context_id, port, 2u, val);
+}
+
+/* Contract on the declaration in native_driver.h. */
+int32_t native_framebuffer_set_geometry(uint32_t context_id, uint32_t width, uint32_t height,
+                                        uint32_t stride) {
+    uint32_t owner = 0;
     uint32_t ep = process_manager_framebuffer_endpoint();
     if (ep == IPC_ENDPOINT_NONE || ipc_endpoint_owner(ep, &owner) != IPC_OK ||
-        owner != proc->context_id) {
+        owner != context_id) {
         return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
     }
     return framebuffer_set_geometry(width, height, stride);
+}
+
+static int nd_framebuffer_set_geometry(uint32_t width, uint32_t height, uint32_t stride) {
+    process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    return native_framebuffer_set_geometry(proc->context_id, width, height, stride);
 }
 
 /* Register windows (wasmos_native_driver.h): the access itself is io_region's,
@@ -1126,10 +1328,8 @@ static void nd_vm_unmap(void* addr, uint32_t size) {
 static int nd_ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id) {
     return ipc_endpoint_owner(endpoint, out_owner_context_id);
 }
-/* Answers as the ipc_endpoint_has_cap host call does (src/kernel/warp/link_ipc.cpp):
- * INVAL for a negative endpoint or an unknown capability, NOENT for an endpoint
- * with no live owner -- a kernel-owned one included, which is not "holds all". */
-static int nd_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
+/* Contract on the declaration in native_driver.h. */
+int32_t native_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
     uint32_t owner = 0;
     if ((int32_t)endpoint < 0 || cap >= CAPABILITY_KIND_COUNT) {
         return WASMOS_INVAL;
@@ -1139,24 +1339,45 @@ static int nd_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
     }
     return capability_has(owner, (capability_kind_t)cap) ? 1 : 0;
 }
-/* Answers as the xfer_buffer_lent_borrow host call does
- * (xfer_buffer_check_lent), with the lender named by an endpoint, the form a
- * server holds for a request's source: the borrow id, or NOENT for an endpoint
- * with no live owner, a kernel-owned one included. */
-static int nd_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_endpoint,
-                                      uint32_t flags) {
-    process_t* proc = process_get(process_current_pid());
+
+static int nd_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
+    return native_ipc_endpoint_has_cap(endpoint, cap);
+}
+
+/* Contract on the declaration in native_driver.h. */
+int32_t native_xfer_buffer_lent_borrow(uint32_t context_id, uint32_t buffer_id,
+                                       uint32_t lender_endpoint, uint32_t flags,
+                                       uint32_t* out_borrow_id) {
     uint32_t lender = 0;
-    uint32_t borrow_id = 0;
-    if (!proc || proc->context_id == 0u) {
+    if (!out_borrow_id) {
+        return WASMOS_INVAL;
+    }
+    if (context_id == 0u) {
         return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     }
     if (ipc_endpoint_owner(lender_endpoint, &lender) != IPC_OK || lender == 0u) {
         return WASMOS_NOENT;
     }
-    int rc = xfer_buffer_check_lent(buffer_id, proc->context_id, lender, flags, &borrow_id);
+    return xfer_buffer_check_lent(buffer_id, context_id, lender, flags, out_borrow_id);
+}
+
+/* wasmos_driver_api_t.xfer_buffer_lent_borrow: the borrow id or the core's
+ * code. */
+static int nd_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_endpoint,
+                                      uint32_t flags) {
+    process_t* proc = process_get(process_current_pid());
+    uint32_t borrow_id = 0;
+    if (!proc) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    int32_t rc = native_xfer_buffer_lent_borrow(
+        proc->context_id, buffer_id, lender_endpoint, flags, &borrow_id);
     return rc != WASMOS_ERR_NONE ? rc : (int)borrow_id;
 }
+
+/* TODO(#762): the table entry records the endpoint for any ring-0 caller. The
+ * ring-3 call (sys_native_console_register_fb) requires the `mmio.map`
+ * capability, ownership of the endpoint and a mapped FRAMEBUFFER object. */
 static int nd_console_register_fb(uint32_t context_id, uint32_t endpoint) {
     (void)context_id;
     if (endpoint == IPC_ENDPOINT_NONE) {
@@ -1382,46 +1603,72 @@ fail:
     return -1;
 }
 
-/* Startup contract getter. Resolves the calling driver's child-owned spawn-info
- * buffer, validates it, copies the header into *out and the argument list
- * (each argument NUL-terminated) into args_buf. Only whole arguments are
- * copied: one args_cap would cut is left out, and the rest of args_buf is
- * zeroed. out->args_len stays the list's full length. Mirrors the WASM
- * wasmos_spawn_info_buffer() hostcall. */
-static int nd_spawn_info(wasmos_spawn_info_t* out, char* args_buf, uint32_t args_cap) {
-    process_t* proc = process_get(process_current_pid());
+/* Contract on the declaration in native_driver.h. */
+int32_t native_spawn_info_view(uint32_t context_id, uint32_t spawn_info_buffer_id,
+                               uint32_t args_cap, native_spawn_info_view_t* out) {
     xfer_buffer_t key;
     xfer_buffer_owner_t owner;
-    uint64_t phys = 0;
-    const uint8_t* kva = 0;
-    const wasmos_spawn_info_t* si = 0;
 
-    if (!out || !proc || proc->context_id == 0 || proc->spawn_info_buffer_id == 0) {
-        return -1;
+    if (!out) {
+        return WASMOS_INVAL;
+    }
+    if (context_id == 0u || spawn_info_buffer_id == 0u) {
+        return WASMOS_NOENT;
     }
     key.kind = BUFFER_KIND_TRANSFER;
-    key.buffer_id = proc->spawn_info_buffer_id;
+    key.buffer_id = spawn_info_buffer_id;
     key.size_bytes = 0;
-    if (xfer_buffer_get_owned(&key, proc->context_id, &owner) != WASMOS_ERR_NONE) {
-        return -1;
+    if (xfer_buffer_get_owned(&key, context_id, &owner) != WASMOS_ERR_NONE) {
+        return WASMOS_NOENT;
     }
-    phys = xfer_buffer_object_phys(&owner.buffer);
+    const uint64_t phys = xfer_buffer_object_phys(&owner.buffer);
     if (phys == 0u) {
+        return WASMOS_NOENT;
+    }
+    const uint8_t* kva = ptr_cast(uint8_t, phys_to_virt(phys));
+    if (owner.buffer.size_bytes < sizeof(wasmos_spawn_info_t)) {
+        return WASMOS_ERR_KERNEL_BAD_SPAWN_INFO;
+    }
+    /* The process owns the buffer and can write it, so the record is copied
+     * once and every later use reads the copy. */
+    memcpy(&out->header, kva, sizeof(out->header));
+    if (out->header.magic != WASMOS_SPAWN_INFO_MAGIC) {
+        return WASMOS_ERR_KERNEL_BAD_SPAWN_INFO;
+    }
+    out->args = (const uint8_t*)0;
+    out->args_whole_len = 0u;
+    if (args_cap == 0u) {
+        return 0;
+    }
+    if (out->header.args_off > owner.buffer.size_bytes ||
+        out->header.args_len > owner.buffer.size_bytes - out->header.args_off) {
+        return WASMOS_ERR_KERNEL_BAD_SPAWN_INFO;
+    }
+    uint32_t n = out->header.args_len < args_cap ? out->header.args_len : args_cap;
+    while (n > 0u && kva[out->header.args_off + n - 1u] != 0u) {
+        --n;
+    }
+    out->args = kva + out->header.args_off;
+    out->args_whole_len = n;
+    return 0;
+}
+
+/* wasmos_driver_api_t.spawn_info: 0, or -1 on any refusal (TODO(#583)). */
+static int nd_spawn_info(wasmos_spawn_info_t* out, char* args_buf, uint32_t args_cap) {
+    process_t* proc = process_get(process_current_pid());
+    native_spawn_info_view_t view;
+
+    if (!out || !proc) {
         return -1;
     }
-    kva = ptr_cast(uint8_t, phys_to_virt(phys));
-    si = (const wasmos_spawn_info_t*)kva;
-    if (si->magic != WASMOS_SPAWN_INFO_MAGIC) {
+    if (native_spawn_info_view(
+            proc->context_id, proc->spawn_info_buffer_id, args_buf ? args_cap : 0u, &view) != 0) {
         return -1;
     }
-    *out = *si;
+    *out = view.header;
     if (args_buf && args_cap > 0u) {
-        uint32_t n = si->args_len < args_cap ? si->args_len : args_cap;
-        while (n > 0u && kva[si->args_off + n - 1u] != 0u) {
-            --n;
-        }
         for (uint32_t i = 0; i < args_cap; ++i) {
-            args_buf[i] = i < n ? (char)kva[si->args_off + i] : '\0';
+            args_buf[i] = i < view.args_whole_len ? (char)view.args[i] : '\0';
         }
     }
     return 0;

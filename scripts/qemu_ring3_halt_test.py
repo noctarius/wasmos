@@ -62,6 +62,7 @@ def main():
         b"native-call-smoke: ipc-call ok",
         b"[test] ring3 native abi ok",
         b"[test] ring3 native gettid ok",
+        b"[test] ring3 native api syscalls ok",
         b"[test] ring3 thread exit syscall ok",
         b"[test] ring3 thread create syscall ok",
         b"[test] ring3 thread join syscall ok",

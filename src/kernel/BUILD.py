@@ -114,6 +114,7 @@ CORE = [
     "policy.c",
     "slab.c",
     "syscall.c",
+    "syscall_native.c",
     "libc.c",
     "klog.c",
     "kmem.c",

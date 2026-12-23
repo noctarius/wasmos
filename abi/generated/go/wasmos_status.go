@@ -341,6 +341,8 @@ const (
 	WASMOS_ERR_XFER_BUFFER_NO_ACCESS int32 = -0x000B0019 // the object exists but the context is neither its owner nor a borrower
 	WASMOS_ERR_XFER_BUFFER_NOT_LENDER int32 = -0x000B001A // the context's borrow on the object was granted by another context than the one named
 	WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS int32 = -0x000B001B // the context's borrow on the object lacks an access right the operation needs
+	WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED int32 = -0x000B001C // the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id
+	WASMOS_ERR_XFER_BUFFER_NOT_MAPPED int32 = -0x000B001D // the context holds no mapping of that borrow, or owns no mapped object with that buffer id
 	WASMOS_ERR_KERNEL_NO_CALLER int32 = -0x00130001 // the calling process or its memory context could not be resolved
 	WASMOS_ERR_KERNEL_BAD_POINTER int32 = -0x00130002 // the guest range is unmapped, or not permitted for this access
 	WASMOS_ERR_KERNEL_COPY_FAILED int32 = -0x00130003 // the copy to or from guest memory failed
@@ -369,6 +371,7 @@ const (
 	WASMOS_ERR_KERNEL_NO_RING3_CALL int32 = -0x0013001A // the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete
 	WASMOS_ERR_KERNEL_NOT_PARENT int32 = -0x0013001B // the process named in a wait is not a child of the caller; only its parent may wait for it
 	WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE int32 = -0x0013001C // a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory
+	WASMOS_ERR_KERNEL_BAD_SPAWN_INFO int32 = -0x0013001D // the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
 	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -1247,6 +1250,10 @@ func WasmosStrerror(c int32) string {
 		return "the context's borrow on the object was granted by another context than the one named"
 	case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS:
 		return "the context's borrow on the object lacks an access right the operation needs"
+	case WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED:
+		return "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id"
+	case WASMOS_ERR_XFER_BUFFER_NOT_MAPPED:
+		return "the context holds no mapping of that borrow, or owns no mapped object with that buffer id"
 	case WASMOS_ERR_KERNEL_NO_CALLER:
 		return "the calling process or its memory context could not be resolved"
 	case WASMOS_ERR_KERNEL_BAD_POINTER:
@@ -1303,6 +1310,8 @@ func WasmosStrerror(c int32) string {
 		return "the process named in a wait is not a child of the caller; only its parent may wait for it"
 	case WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE:
 		return "a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory"
+	case WASMOS_ERR_KERNEL_BAD_SPAWN_INFO:
+		return "the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out"
 	case WASMOS_ERR_BLOCK_NO_SLOT:
 		return "no per-process block slot is available"
 	case WASMOS_ERR_BLOCK_NO_BACKING:

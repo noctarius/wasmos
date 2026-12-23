@@ -5,7 +5,7 @@
  * register (and, with DLAB set, the low divisor byte), +1 the Interrupt Enable
  * Register (high divisor byte under DLAB), +2 the FIFO control register, +3 the
  * line control register holding DLAB, +4 modem control, +5 the Line Status
- * Register. Only the three used repeatedly are named; the rest appear as bare
+ * Register. Only those used more than once are named; the rest appear as bare
  * offsets in init(), where the write order matters more than the names. In the
  * line status register bit 0 (0x01) is "receive data available" and bit 5
  * (0x20) is "transmit holding register empty". */
@@ -16,7 +16,13 @@ import {REGION, runSerial, Uart} from "./serial_core";
 import {CONSOLE_PORT} from "./serial_name";
 
 const REG_IER: i32 = 1;
+const REG_LCR: i32 = 3;
 const REG_STATUS: i32 = 5;
+
+/* Line control as the kernel leaves COM1, and COM2 when present, at boot
+ * (platform_x86_64.c, at 115200 baud): 8 data bits, no parity, one stop bit,
+ * DLAB clear. */
+const LCR_8N1: i32 = 0x03;
 
 /* COM1's IRQ; its base is CONSOLE_PORT. */
 const CONSOLE_IRQ: i32 = 4;
@@ -37,20 +43,34 @@ class Uart16550 extends Uart {
         return this.base == CONSOLE_PORT;
     }
 
+    /* The console UART is shared while this runs: the kernel transmits on it
+     * from any CPU, under no lock this driver takes -- all console output until
+     * the vt registers its console ring, the vt's serial-bound slot after that
+     * (serial_owner_write), and panic and stall reports at any time
+     * (src/kernel/serial.c). So init() changes nothing a concurrent byte passes
+     * through:
+     *  - DLAB (LCR bit 7) is set only on a port whose line control is not
+     *    already 8N1. While DLAB is set, offset 0 is the divisor latch, so a
+     *    byte another writer sends then sets the divisor and is never
+     *    transmitted (16550 datasheet, register summary). A port already at
+     *    8N1 was set up before -- COM1 and COM2 by the kernel at 115200, any
+     *    other by the firmware -- and keeps its divisor.
+     *  - FCR is written with neither reset bit: bit 2 would discard what the
+     *    transmit FIFO holds, bit 1 what the receive FIFO holds (it may hold
+     *    keys typed before the driver started). On a port whose FIFO is
+     *    already on (COM1, COM2) the write changes nothing else. On any other
+     *    port it turns the FIFO on, and a 16550 clears both FIFOs whenever FCR
+     *    bit 0 changes; no other writer uses such a port, and the serial core
+     *    drains its receive side before init() (runSerial). */
     init(): void {
         io_region_out8(REGION, REG_IER, 0x00); /* disable interrupts during setup */
-        io_region_out8(REGION, 3, 0x80); /* DLAB on */
-        io_region_out8(REGION, 0, 0x01); /* divisor low (115200) */
-        io_region_out8(REGION, 1, 0x00); /* divisor high */
-        io_region_out8(REGION, 3, 0x03); /* 8N1, DLAB off */
-        /* FIFO enable, TX clear, 14-byte threshold. The receive FIFO is NOT
-         * cleared: it may hold what was typed before the driver started. That
-         * holds only where the FIFO is already on -- COM1, and COM2 when present,
-         * which the kernel sets up at boot (platform_x86_64.c). On any other port
-         * this write turns the FIFO on, and a 16550 clears both FIFOs whenever
-         * FCR bit 0 changes; the serial core drains the port before init() for
-         * that case (runSerial). */
-        io_region_out8(REGION, 2, 0xc5);
+        if (io.regionIn8(REGION, REG_LCR) != LCR_8N1) {
+            io_region_out8(REGION, REG_LCR, 0x80); /* DLAB on */
+            io_region_out8(REGION, 0, 0x01); /* divisor low (115200) */
+            io_region_out8(REGION, 1, 0x00); /* divisor high */
+            io_region_out8(REGION, REG_LCR, LCR_8N1); /* DLAB off */
+        }
+        io_region_out8(REGION, 2, 0xc1); /* FIFO enable, 14-byte threshold, no reset */
         io_region_out8(REGION, 4, 0x0b); /* DTR|RTS|OUT2 (OUT2 gates IRQ to the PIC) */
         io_region_out8(REGION, REG_IER, 0x01); /* enable "received data available" interrupt */
     }

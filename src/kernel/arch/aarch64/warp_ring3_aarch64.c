@@ -156,6 +156,7 @@ void arch_warp_r3_enter(const arch_warp_r3_call_t* call) {
     arch_user_entry_t entry = {call->entry_va,
                                call->return_va,
                                call->stack_top_va,
-                               {call->args[0], call->args[1], call->args[2], call->args[3]}};
+                               {call->args[0], call->args[1], call->args[2], call->args[3]},
+                               call->kernel_entry_sp};
     arch_user_enter_regs(&entry);
 }

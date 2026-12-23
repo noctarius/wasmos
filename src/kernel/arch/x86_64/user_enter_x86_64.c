@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "arch/user_enter.h"
+#include "cpu.h"
 
 /* The user code and stack selectors process.c installs for ring 3. */
 #define USER_ENTER_CS 0x1Bu
@@ -18,6 +19,10 @@
  * xmm0..xmm15 -- is cleared, so no kernel value (a stack or heap address, a
  * callee-saved value) reaches ring 3. */
 void arch_user_enter_regs(const arch_user_entry_t* entry) {
+    __asm__ volatile("cli" ::: "memory");
+    if (entry->kernel_sp != 0u) {
+        cpu_set_kernel_stack(entry->kernel_sp);
+    }
     uint64_t rsp = entry->sp;
     uint64_t rip = entry->pc;
     uint64_t rflags = USER_ENTER_RFLAGS;
@@ -81,7 +86,7 @@ void arch_user_enter_regs(const arch_user_entry_t* entry) {
     __builtin_unreachable();
 }
 
-void arch_user_enter(uint64_t pc, uint64_t sp, uint64_t arg0) {
-    arch_user_entry_t entry = {pc, 0u, sp, {arg0, 0u, 0u, 0u}};
+void arch_user_enter(uint64_t pc, uint64_t sp, uint64_t arg0, uint64_t kernel_sp) {
+    arch_user_entry_t entry = {pc, 0u, sp, {arg0, 0u, 0u, 0u}, kernel_sp};
     arch_user_enter_regs(&entry);
 }

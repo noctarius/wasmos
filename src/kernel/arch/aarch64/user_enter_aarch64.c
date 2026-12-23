@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "arch/user_enter.h"
+#include "cpu.h"
 
 _Static_assert(offsetof(arch_user_entry_t, pc) == 0, "pc offset");
 _Static_assert(offsetof(arch_user_entry_t, link) == 8, "link offset");
@@ -19,6 +20,10 @@ _Static_assert(offsetof(arch_user_entry_t, args) == 24, "args offset");
  * callee-saved value) reaches EL0; FP/SIMD is enabled at EL1 (entry.S), so the
  * vector registers are writable here. */
 void arch_user_enter_regs(const arch_user_entry_t* entry) {
+    __asm__ volatile("msr daifset, #0xf" ::: "memory");
+    if (entry->kernel_sp != 0u) {
+        cpu_set_kernel_stack(entry->kernel_sp);
+    }
     register const arch_user_entry_t* c __asm__("x9") = entry;
     __asm__ volatile("msr daifset, #0xf\n\t"
                      "ldr x10, [x9, #16]\n\t"
@@ -96,7 +101,7 @@ void arch_user_enter_regs(const arch_user_entry_t* entry) {
     __builtin_unreachable();
 }
 
-void arch_user_enter(uint64_t pc, uint64_t sp, uint64_t arg0) {
-    arch_user_entry_t entry = {pc, 0u, sp, {arg0, 0u, 0u, 0u}};
+void arch_user_enter(uint64_t pc, uint64_t sp, uint64_t arg0, uint64_t kernel_sp) {
+    arch_user_entry_t entry = {pc, 0u, sp, {arg0, 0u, 0u, 0u}, kernel_sp};
     arch_user_enter_regs(&entry);
 }

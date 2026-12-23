@@ -2166,10 +2166,10 @@ int32_t process_enter_user(uint64_t pc, uint64_t sp, uint64_t arg0) {
         preempt_enable();
     }
 #endif
-    /* The thread's root is recorded before it is made current, and a
-     * dispatch installs the thread's entry stack on whichever CPU runs it, so
-     * a preemption between here and the entry resumes it consistently on any
-     * CPU. arch_user_enter masks interrupts for the transition itself. */
+    /* The thread's root is recorded before it is made current, so a
+     * preemption between here and the entry resumes it on its own root on
+     * any CPU. arch_user_enter installs the entry stack only once interrupts
+     * are masked, on the CPU that then enters user mode. */
     const uint64_t previous_root = thread->ctx.root_table;
     thread->ctx.root_table = root;
     if (paging_get_current_root_table() != root && paging_switch_root(root) != 0) {
@@ -2177,8 +2177,7 @@ int32_t process_enter_user(uint64_t pc, uint64_t sp, uint64_t arg0) {
         return WASMOS_ERR_PROCESS_ADDRESS_SPACE;
     }
     process_note_user_mode(proc->pid);
-    cpu_set_kernel_stack(process_thread_entry_sp(proc, thread));
-    arch_user_enter(pc, sp, arg0);
+    arch_user_enter(pc, sp, arg0, process_thread_entry_sp(proc, thread));
 }
 
 /* Contract on the declaration in process.h. */
@@ -2540,7 +2539,10 @@ int process_kill(uint32_t pid, int32_t exit_status) {
     return process_kill_for(cpu_local()->current_pid, pid, exit_status, PROC_EXIT_REASON_KILLED);
 }
 
-int process_exit_reason_self_ok(uint32_t reason) {
+int process_exit_reason_self_ok(const process_t* proc, uint32_t reason) {
+    if (reason == PROC_EXIT_REASON_START_FAILED) {
+        return proc && !proc->ready;
+    }
     return reason == PROC_EXIT_REASON_EXITED || reason == PROC_EXIT_REASON_DEVICE_GONE;
 }
 

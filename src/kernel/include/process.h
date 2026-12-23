@@ -490,11 +490,13 @@ int process_kill(uint32_t pid, int32_t exit_status);
  * not kill itself, nor the current process be killed through this. `reason`
  * is one process_exit_reason_kill_ok accepts; any other is refused (-1). */
 int process_kill_for(uint32_t requester_pid, uint32_t pid, int32_t exit_status, uint32_t reason);
-/* 1 when a process ending itself may record `reason` (PROC_EXIT_REASON_EXITED,
- * PROC_EXIT_REASON_DEVICE_GONE), else 0. TRAPPED, FAULTED, KILLED and
- * START_FAILED are recorded only by whoever caused them
- * (docs/architecture/43-device-lifecycle.md). */
-int process_exit_reason_self_ok(uint32_t reason);
+/* 1 when process `proc`, ending itself, may record `reason`, else 0:
+ * PROC_EXIT_REASON_EXITED and PROC_EXIT_REASON_DEVICE_GONE always, and
+ * PROC_EXIT_REASON_START_FAILED while it has not announced readiness -- an
+ * entry that refuses to start (a native image's refusal of its API version)
+ * never started. TRAPPED, FAULTED and KILLED are recorded only by whoever
+ * caused them (docs/architecture/43-device-lifecycle.md). */
+int process_exit_reason_self_ok(const process_t* proc, uint32_t reason);
 /* 1 when a parent killing its child may record `reason`
  * (PROC_EXIT_REASON_KILLED, PROC_EXIT_REASON_DEVICE_GONE), else 0. */
 int process_exit_reason_kill_ok(uint32_t reason);

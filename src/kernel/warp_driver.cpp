@@ -585,10 +585,11 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
     }
 
     /* Ring-3 exceptions enter below this frame, on every CPU the call runs on
-     * (thread_t.warp_r3_entry_sp); this CPU's entry stack is set here, the
+     * (thread_t.warp_r3_entry_sp): the entry installs it on the CPU that
+     * enters ring 3, with interrupts masked (arch_user_enter_regs), and the
      * dispatch sets it on any CPU the thread resumes on. */
     t->warp_r3_entry_sp = arch_read_sp();
-    cpu_set_kernel_stack(static_cast<uint64_t>(t->warp_r3_entry_sp - 16u));
+    call.kernel_entry_sp = static_cast<uint64_t>(t->warp_r3_entry_sp - 16u);
 
     /* Enter the debug entry trampoline, which captures the user stack pointer
      * and jumps to the real JIT wrapper stored in entryTarget. Never returns

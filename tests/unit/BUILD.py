@@ -212,6 +212,8 @@ TESTS = [
     # and under ASan, which checks that no malformed image is read past its end.
     (CC, 'test_native_lib', [*C11, "-I" + R('tests/unit'), "-I" + R('src/drivers/include'), '-iquote', R('src/kernel/include'), R('tests/unit/test_native_lib.c'), R('src/kernel/native_lib.c')]),
     (RUN, 'test_native_lib', []),
+    (CC, 'test_native_image', [*C11, "-I" + R('tests/unit'), '-iquote', R('src/kernel/include'), R('tests/unit/test_native_image.c'), R('src/kernel/native_image.c')]),
+    (RUN, 'test_native_image', []),
     (SAN, 'test_native_lib_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), "-I" + R('src/drivers/include'), '-iquote', R('src/kernel/include'), R('tests/unit/test_native_lib.c'), R('src/kernel/native_lib.c')]),
     (RUN, 'test_native_lib_asan', []),
     (CC, 'test_wasmos_app_start', [R('tests/unit/test_wasmos_app_start.c'), *WASMOS_APP_PARSER]),

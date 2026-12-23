@@ -17,11 +17,14 @@ extern "C" {
  * start in their reset state. The offsets are the aarch64 entry's
  * (user_enter_aarch64.c), checked there. */
 typedef struct {
-    uint64_t pc;      /* user VA execution starts at */
-    uint64_t link;    /* aarch64: x30 at entry; x86_64: unused, the return
-                       * address is on the stack where the caller put it */
-    uint64_t sp;      /* user stack pointer at entry */
-    uint64_t args[4]; /* the first four integer argument registers */
+    uint64_t pc;        /* user VA execution starts at */
+    uint64_t link;      /* aarch64: x30 at entry; x86_64: unused, the return
+                         * address is on the stack where the caller put it */
+    uint64_t sp;        /* user stack pointer at entry */
+    uint64_t args[4];   /* the first four integer argument registers */
+    uint64_t kernel_sp; /* the stack a trap from user mode enters on, installed
+                         * on this CPU (cpu_set_kernel_stack) with interrupts
+                         * masked; 0 leaves the installed one */
 } arch_user_entry_t;
 
 /* Leave the kernel for user mode with `entry`'s registers and interrupts
@@ -30,15 +33,21 @@ typedef struct {
  * through a syscall, an exception or an interrupt, each of which enters on the
  * stack cpu_set_kernel_stack last installed on this CPU.
  *
- * The caller has made the root table that maps entry->pc and entry->sp current,
- * and installed the kernel entry stack; nothing it leaves on its own stack
- * below that entry stack is used again. */
+ * Interrupts are masked first, and only then is entry->kernel_sp installed,
+ * so the CPU it is installed on is the CPU that enters user mode: a
+ * preemption between reading the current CPU and writing its slot cannot put
+ * this thread's stack into another CPU's.
+ *
+ * The caller has made the root table that maps entry->pc and entry->sp
+ * current; nothing it leaves on its own stack below the entry stack is used
+ * again. */
 __attribute__((noreturn)) void arch_user_enter_regs(const arch_user_entry_t* entry);
 
 /* arch_user_enter_regs with `arg0` in the first argument register and no
  * other argument, for an entry point that takes one: the ring-3 native start
- * file's _wasmos_native_start. */
-__attribute__((noreturn)) void arch_user_enter(uint64_t pc, uint64_t sp, uint64_t arg0);
+ * file's _wasmos_native_start. `kernel_sp` is entry->kernel_sp. */
+__attribute__((noreturn)) void arch_user_enter(uint64_t pc, uint64_t sp, uint64_t arg0,
+                                               uint64_t kernel_sp);
 
 #ifdef __cplusplus
 }

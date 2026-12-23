@@ -77,6 +77,9 @@ typedef struct {
     uint64_t stack_top_va;     /* user VA one past the top of the ring-3 stack */
     uint8_t* stack_top_kernel; /* kernel alias of stack_top_va */
     uint64_t args[4];          /* the wrapper's first four integer arguments */
+    uint64_t kernel_entry_sp;  /* the stack a trap from ring 3 enters on, installed on
+                                * the entering CPU with interrupts masked
+                                * (arch_user_enter_regs) */
 } arch_warp_r3_call_t;
 
 /* The bytes one cross-instance call stub takes (arch_warp_r3_write_call_stub). */

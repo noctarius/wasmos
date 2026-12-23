@@ -176,7 +176,8 @@ static int test_a_native_entry_status_is_the_entry_result(void) {
 
 /* A native image tagged with this kernel's system-call table is only loaded
  * by the start (native_driver_load_ring3); its entry call enters it in user
- * mode (native_driver_enter_ring3, whose host stub refuses with NO_CALLER)
+ * mode (native_driver_enter_ring3, whose host stub refuses with the
+ * app_entry code START_FUNCTION)
  * instead of replaying a status the start recorded. */
 static int test_a_ring3_native_image_is_entered_by_the_entry_call(void) {
     wasmos_app_desc_t desc;
@@ -197,7 +198,7 @@ static int test_a_ring3_native_image_is_entered_by_the_entry_call(void) {
     int32_t status = 7;
     rc = wasmos_app_call_entry(&app, &status);
     wasmos_app_stop(&app);
-    return rc == WASMOS_ERR_KERNEL_NO_CALLER && status == 0 ? 0 : __LINE__;
+    return rc == WASMOS_ERR_APP_ENTRY_START_FUNCTION && status == 0 ? 0 : __LINE__;
 }
 
 /* A native image built against a system-call table this kernel does not have

@@ -116,7 +116,8 @@ static inline int64_t wasmos_sys_mutex_unlock(uint64_t mutex_addr) {
 }
 
 /* Ends the calling process with `status` and `reason`,
- * PROC_EXIT_REASON_EXITED or PROC_EXIT_REASON_DEVICE_GONE
+ * PROC_EXIT_REASON_EXITED, PROC_EXIT_REASON_DEVICE_GONE, or
+ * PROC_EXIT_REASON_START_FAILED before the process announced readiness
  * (docs/architecture/43-device-lifecycle.md), and does not return then.
  * Returns WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other reason without
  * exiting, WASMOS_INVAL for an argument slot of the wrong width, or

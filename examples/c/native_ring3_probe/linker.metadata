@@ -10,7 +10,7 @@ kind = "service"
 native = true
 
 [resources]
-stack_pages = 16
+stack_pages = 256
 heap_pages = 16
 
 [[capabilities]]

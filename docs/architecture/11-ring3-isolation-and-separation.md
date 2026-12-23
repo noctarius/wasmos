@@ -649,21 +649,30 @@ The package header's `native_abi` decides where it runs
   `native(..., ring3=True)` (`scripts/buildgen/wasmos_rules.py`): it is
   linked at `MM_USER_IMAGE_BASE` with the libsys_native start file
   (`src/libsys/native/native_start.c`) as its ELF entry. At start,
-  `native_driver_load_ring3` (`src/kernel/native_driver.c`) refuses an image
-  that is not `ET_EXEC` for this machine, a segment outside the image window, a
-  segment both writable and executable, and two segments that share a page;
-  it gives each `PT_LOAD` segment zeroed frames of its own, fills them through
-  the physmap, and records them at the link address as a user region
-  (`mm_user_region_place_at`) whose permissions are the segment's `p_flags`.
+  `native_driver_load_ring3` (`src/kernel/native_driver.c`) has the image
+  checked by `native_image_check_ring3` (`src/kernel/native_image.c`), which
+  refuses an image that is not `ET_EXEC` for this machine, a program-header
+  table outside the file, a segment outside the file or the image window or
+  with more file than memory bytes, a segment both writable and executable,
+  two segments that share a page, a `PT_GNU_RELRO` range outside a writable
+  segment, and an entry point outside every executable segment. It gives each
+  run of pages `native_image_plan_ring3` names zeroed frames of its own, fills
+  them through the physmap, and records them at the link address as a user
+  region (`mm_user_region_place_at`) whose read, write and execute permissions
+  are the segment's `PF_R`, `PF_W` and `PF_X`; the whole pages of a
+  `PT_GNU_RELRO` range are a run of their own without write.
   The main-thread stack is an anonymous region of the `.wap` stack hint (64 KiB
   without one) in the `MM_USER_NATIVE_STACK_BASE` window, with an unmapped page
   below it. Nothing is mapped until first touch. The native subsystem's entry
   call then enters `_wasmos_native_start` in user mode (`process_enter_user`)
   and does not return. The start file fills a `wasmos_driver_api_t` in the
   image's own data from the system-call wrappers (`wasmos/syscall_native.h`),
-  calls the manifest's entry with it, maps an entry return of -2 to
-  `WASMOS_ERR_DRIVER_ABI_MISMATCH`, and ends the process with the EXIT system
-  call. So the service's code is unchanged, and every call it makes is a system
+  calls the manifest's entry with it, and ends the process with the EXIT
+  system call; an entry return of -2 ends it `START_FAILED` with
+  `WASMOS_ERR_DRIVER_ABI_MISMATCH` (EXIT_REASON), as a refused ring-0 start
+  does. An entry that cannot be entered returns
+  `WASMOS_ERR_APP_ENTRY_START_FUNCTION` from the entry call, the process
+  ending `START_FAILED`. So the service's code is unchanged, and every call it makes is a system
   call ([Native System Calls](#native-system-calls)) the kernel checks against
   the calling process, whatever context id the caller names. A fault ends the
   process `FAULTED` with status -11

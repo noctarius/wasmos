@@ -36,32 +36,34 @@ typedef struct {
 
 /* Load the ELF image elf_data/elf_size, built for ring 3
  * (docs/architecture/13-runtime-and-packaging.md, "Native Payloads"), into
- * context_id's address space without entering it; process_enter_user enters
- * it at out->entry_pc on out->stack_top.
+ * context_id's address space without entering it; native_driver_enter_ring3
+ * enters it at out->entry_pc on out->stack_top.
  *
- * Each PT_LOAD segment gets zeroed frames of its own, filled with its file
- * bytes through the physmap and recorded at its link address as a user region
- * (MEM_REGION_CODE, MEM_REGION_FLAG_USER plus the read, write and execute
- * permissions p_flags names) that owns the frames, so mm_context_destroy frees
- * them. Nothing is mapped: each page arrives at first touch. The main-thread
- * stack is an anonymous region of stack_bytes (rounded up to whole pages; 0
- * means 64 KiB) from MM_USER_NATIVE_STACK_BASE's window, with an unmapped page
- * below it. elf_data is only read during the call.
+ * The image first passes native_image_check_ring3 (native_image.h) for this
+ * machine and the window [MM_USER_IMAGE_BASE, MM_USER_IMAGE_BASE +
+ * MM_USER_IMAGE_SIZE). Each run of pages native_image_plan_ring3 names gets
+ * zeroed frames of its own, filled with its file bytes through the physmap and
+ * recorded at its link address as a user region (MEM_REGION_CODE,
+ * MEM_REGION_FLAG_USER plus the read, write and execute permissions its
+ * p_flags name, write dropped for RELRO pages) that owns the frames, so
+ * mm_context_destroy frees them. Nothing is mapped: each page arrives at first
+ * touch. The main-thread stack is an anonymous region of stack_bytes (rounded
+ * up to whole pages; 0 means 64 KiB) from MM_USER_NATIVE_STACK_BASE's window,
+ * with an unmapped page below it. elf_data is only read during the call.
  *
  * Returns 0, or WASMOS_ERR_APP_START_NATIVE_LOAD -- logged with its reason --
- * for an ELF that is not an executable (ET_EXEC) of this machine, a segment
- * outside [MM_USER_IMAGE_BASE, MM_USER_IMAGE_BASE + MM_USER_IMAGE_SIZE), a
- * segment both writable and executable, two segments that share a page, an
- * entry point outside every executable segment, or no memory for a segment or
- * the stack. On a failure the regions already recorded stay with the context,
- * which the failed start's reap destroys. */
+ * for an image the check refuses, or no memory for a run or the stack. On a
+ * failure the regions already recorded stay with the context, which the
+ * failed start's reap destroys. */
 int32_t native_driver_load_ring3(uint32_t context_id, const uint8_t* elf_data, uint32_t elf_size,
                                  const char* name, uint32_t stack_bytes, native_ring3_image_t* out);
 
 /* Enter the image native_driver_load_ring3 loaded into the calling process,
  * in user mode at entry_pc on stack_top (process_enter_user, process.h). Does
- * not return; the process ends through the EXIT system call or a fault. Returns
- * only when the entry is refused, with process_enter_user's code. */
+ * not return; the process ends through the EXIT system call or a fault.
+ * Returns only when the entry is refused: WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+ * the app_entry code wasmos_app_call_entry promises, with process_enter_user's
+ * reason logged. */
 int32_t native_driver_enter_ring3(uint64_t entry_pc, uint64_t stack_top);
 
 /* Return the number of heap bytes committed by the native driver in pid. */

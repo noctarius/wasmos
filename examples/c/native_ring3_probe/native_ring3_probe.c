@@ -18,6 +18,10 @@
  *   fault-unmapped stores to an address of the user slot no region covers.
  *   mem            maps PROBE_MEM_BYTES with vm_map, writes every page and
  *                  exits 0 without unmapping, so only the exit frees them.
+ *                  It also writes every page of PROBE_BALLAST_BYTES of .bss
+ *                  and PROBE_STACK_TOUCH_BYTES of its stack, so the image's
+ *                  and the stack's frames are as many as a leak of either
+ *                  shows in sysinfo's whole-MB free count.
  *   hold           prints "[r3probe] hold pid=<pid>", becomes READY and waits
  *                  on an endpoint nothing sends to, for as long as it lives.
  * A fault mode that comes back from its access prints
@@ -34,6 +38,9 @@
  * window the kernel places regions in. */
 #define PROBE_UNMAPPED_ADDRESS 0x000000F000000000ull
 #define PROBE_MEM_BYTES (8u * 1024u * 1024u)
+/* 1 MiB of .bss, and 768 KiB of the 1 MiB stack linker.metadata asks for. */
+#define PROBE_BALLAST_BYTES (1024u * 1024u)
+#define PROBE_STACK_TOUCH_BYTES (768u * 1024u)
 #define PROBE_PAGE 4096u
 #define PROBE_ARGS_CAP 128u
 #define PROBE_IPC_ENDPOINT_NONE 0xFFFFFFFFu
@@ -299,7 +306,22 @@ static void probe_api(const wasmos_spawn_info_t* si) {
     probe_write("[r3probe] api done\n");
 }
 
+static uint8_t g_ballast[PROBE_BALLAST_BYTES];
+
+/* Writes every page of a PROBE_STACK_TOUCH_BYTES local array, so that much of
+ * the stack has frames. */
+static __attribute__((noinline)) void probe_touch_stack(void) {
+    volatile uint8_t deep[PROBE_STACK_TOUCH_BYTES];
+    for (uint32_t off = PROBE_STACK_TOUCH_BYTES; off >= PROBE_PAGE; off -= PROBE_PAGE) {
+        deep[off - 1u] = 0x53u;
+    }
+}
+
 static void probe_mem(void) {
+    for (uint32_t off = 0; off < PROBE_BALLAST_BYTES; off += PROBE_PAGE) {
+        ((volatile uint8_t*)g_ballast)[off] = 0x42u;
+    }
+    probe_touch_stack();
     volatile uint8_t* mem = (volatile uint8_t*)g_api->vm_map(PROBE_MEM_BYTES);
     if (!mem) {
         probe_fail("mem", 0);

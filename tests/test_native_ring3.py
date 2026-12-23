@@ -51,9 +51,12 @@ STATUS = re.compile(rb"status=(-?\d+)\.")
 FREE_LINE = re.compile(rb"free:\s+(\d+) (B|KB|MB|GB)")
 UNIT_BYTES = {b"B": 1, b"KB": 1 << 10, b"MB": 1 << 20, b"GB": 1 << 30}
 HOLD = re.compile(rb"\[r3probe\] hold pid=(\d+)")
-# The probe's `mem` mode maps and touches 8 MiB and exits without unmapping;
-# MEM_RUNS of them keep 64 MiB when the exit does not free them. The slack
-# absorbs sysinfo's whole-MB truncation and what the session keeps meanwhile.
+# The probe's `mem` mode maps and touches 8 MiB and exits without unmapping,
+# from an image with 1 MiB of .bss on a stack it touches 768 KiB of. MEM_RUNS
+# of them keep 64 MiB when the exit does not free the mapping, 8 MiB when it
+# does not free the image, and 6 MiB when it does not free the stack; each is
+# above the slack, which absorbs sysinfo's whole-MB truncation and what the
+# session keeps meanwhile.
 MEM_RUNS = 8
 MEM_SLACK_BYTES = 4 << 20
 
@@ -150,7 +153,8 @@ class NativeRing3Test(unittest.TestCase):
         self.assertEqual(status, 0)
 
     def test_c_mapped_memory_is_freed_at_exit(self):
-        """vm_map pages are the process's: its exit gives them back."""
+        """vm_map pages, the image's frames and the stack's are the
+        process's: its exit gives them back."""
         before = self._free_bytes()
         for run in range(MEM_RUNS):
             out, status = self._probe("mem")

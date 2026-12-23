@@ -47,7 +47,7 @@ int32_t native_driver_load_ring3(uint32_t context_id, const uint8_t* elf_data, u
 int32_t native_driver_enter_ring3(uint64_t entry_pc, uint64_t stack_top) {
     (void)entry_pc;
     (void)stack_top;
-    return WASMOS_ERR_KERNEL_NO_CALLER;
+    return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
 }
 
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,

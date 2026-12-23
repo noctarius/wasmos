@@ -208,7 +208,8 @@ static uint32_t g_reason_asked;
 static process_t* g_set_exit_proc;
 static int32_t g_set_exit_status;
 static uint32_t g_set_exit_reason;
-int process_exit_reason_self_ok(uint32_t reason) {
+int process_exit_reason_self_ok(const process_t* proc, uint32_t reason) {
+    (void)proc;
     g_reason_asked = reason;
     return g_reason_ok;
 }

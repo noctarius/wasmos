@@ -181,6 +181,7 @@ CORE = [
     "native_lib_map.c",
     "wasmos_app_meta.c",
     "native_driver.c",
+    "native_image.c",
     "serial.c",
     "framebuffer.c",
     "efi_rtc.c",

@@ -1,6 +1,7 @@
 /* native_start.c - the start file of a native image that runs in ring 3
  * (docs/architecture/13-runtime-and-packaging.md, "Native Payloads";
- * docs/architecture/11-memory-management.md, "Native Service Isolation").
+ * docs/architecture/11-ring3-isolation-and-separation.md, "Native Service
+ * Isolation").
  *
  * The kernel enters such an image in user mode at _wasmos_native_start
  * (native_start_<arch>.S), which calls wasmos_native_start_main on the stack
@@ -21,6 +22,7 @@
 #include <stdint.h>
 #include "wasmos_native_driver.h"
 #include "wasmos_status.h"
+#include "wasmos_constants.h"
 #include "wasmos/syscall_native.h"
 
 /* IPC_ENDPOINT_NONE (src/kernel/include/ipc.h): the endpoint id no endpoint
@@ -355,12 +357,16 @@ static wasmos_driver_api_t g_native_api = {
 };
 
 /* Runs the entry and ends the process with its result, as the ring-0 loader
- * reports it: -2, the entry's refusal of the table's ABI version, becomes
- * WASMOS_ERR_DRIVER_ABI_MISMATCH. An entry that ends the process itself
- * (proc_exit) never comes back here. */
+ * reports it: -2, the entry's refusal of the table's ABI version, ends the
+ * process WASMOS_ERR_DRIVER_ABI_MISMATCH with PROC_EXIT_REASON_START_FAILED --
+ * it never started -- as the ring-0 loader's failed start does. The kernel
+ * accepts that reason only before the process announced readiness
+ * (process_exit_reason_self_ok); after it, the end is an ordinary exit. An
+ * entry that ends the process itself (proc_exit) never comes back here. */
 void wasmos_native_start_main(void) {
     int rc = wasmos_native_entry(&g_native_api);
     if (rc == -2) {
+        (void)wasmos_sys_exit_reason(WASMOS_ERR_DRIVER_ABI_MISMATCH, PROC_EXIT_REASON_START_FAILED);
         rc = WASMOS_ERR_DRIVER_ABI_MISMATCH;
     }
     wasmos_sys_exit(rc);

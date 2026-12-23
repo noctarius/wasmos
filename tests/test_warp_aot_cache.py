@@ -325,5 +325,25 @@ class WarpAotCacheTest(unittest.TestCase):
         )
 
 
+class WarpAotCacheImportTest(unittest.TestCase):
+    """Regression: #799. The wrapper imports in a process that has already
+    imported scripts/buildgen/buildgen.py as `buildgen`, the state the
+    host-tools battery leaves after its buildgen suites."""
+
+    def test_imports_after_buildgen_module(self) -> None:
+        code = (
+            "import sys\n"
+            f"sys.path[:0] = [{str(ROOT / 'scripts')!r}, {str(ROOT / 'scripts' / 'buildgen')!r}]\n"
+            "import buildgen\n"
+            "import warp_aot_cached\n"
+            "print(warp_aot_cached.checkout_root.__name__)\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "checkout_root")
+
+
 if __name__ == "__main__":
     unittest.main()

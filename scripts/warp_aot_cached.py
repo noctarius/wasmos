@@ -52,8 +52,11 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from buildgen.toolchains import checkout_root  # noqa: E402
+# toolchains is imported as a top-level module from scripts/buildgen, the form
+# buildgen.py and qemu_test_framework.py use: once buildgen.py is imported as
+# `buildgen`, that name is a module and `buildgen.toolchains` no longer resolves.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "buildgen"))
+from toolchains import checkout_root  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MAX_AGE_DAYS = 30

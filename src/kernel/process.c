@@ -2603,7 +2603,7 @@ uint32_t process_frame_violation_culprit(void) {
     /* The scheduler clears current_process and current_thread before its own
      * work and sets them just before a dispatch, so they name a process only
      * while its code, or the kernel serving it, runs. in_scheduler is no
-     * signal: a thread resumed from process_yield runs with it still set. */
+     * signal: a kernel worker runs with it still set. */
     if (!proc || !thread || cpu->in_context_switch || cpu->irq_handler_depth != 0u ||
         cpu->kernel_teardown_depth != 0u) {
         return 0;

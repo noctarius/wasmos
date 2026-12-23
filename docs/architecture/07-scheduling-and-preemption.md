@@ -550,11 +550,13 @@ Because a kernel-origin frame is refused, ring-0 code runs until it yields or
 blocks.  That includes a wasm3 guest, which executes in the ring-0 interpreter; WARP
 guest code in ring 3 and native ring-3 code are preemptible.
 
-`in_scheduler` is set while the scheduler itself runs and cleared when it hands
-the CPU to a thread: by `process_trampoline` on a thread's first entry, and by
-the dispatcher immediately before it switches into a saved context (one left by
-`process_yield` or by a preemption). While it is set, `process_tick` charges no
-one and preemption is refused.
+`in_scheduler` is set by the dispatcher once a thread's run has ended, and by
+`process_trampoline`'s hand-back. The dispatcher clears it immediately before
+`context_switch_high` into a non-worker thread, whether that context is fresh
+(entering `process_trampoline`) or saved (left by `process_yield` or by a
+preemption). While it is set, `process_tick` charges no one and preemption is
+refused. A kernel worker is called on its stack without that clear, so it runs
+with the flag set: it is never charged ticks and never preempted.
 
 **Step 4** — Context capture into `current_thread->ctx`.
 

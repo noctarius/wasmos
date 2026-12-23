@@ -42,7 +42,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build python3-pip curl xz-utils
+            ninja-build python3-pip curl xz-utils ccache
           python3 -m pip install --user kconfiglib
 
       - name: Install LLVM ${{ env.LLVM_VERSION }}
@@ -77,11 +77,43 @@ jobs:
           npm install
           echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
 
+      # configure runs the C/C++ compiles through ccache, with its cache in
+      # .cache/ccache (docs/BUILD_SYSTEM.md, "Compiler Cache"). A saved key is
+      # never overwritten, so every commit saves its own and restores the
+      # newest one of this host.
+      - name: Cache compiled objects (ccache)
+        uses: actions/cache@v4
+        with:
+          path: .cache/ccache
+          key: ccache-unit-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: |
+            ccache-unit-${{ matrix.name }}-
+
+      # The cache holds about 20 MiB per configuration; the limit bounds what
+      # a restore chain accumulates. Statistics restart so the figures printed
+      # after the build are this run's.
+      - name: Limit the compiler cache
+        run: |
+          export CCACHE_DIR="$PWD/.cache/ccache"
+          ccache -M 200M
+          ccache -z
+
       - name: Configure
         run: ./configure out/unit
 
       - name: Run kernel unit tests
         run: ninja -C out/unit run-kernel-unit-tests
+
+      # The host-tools battery runs this file without ccache and with Ubuntu's
+      # clang 18, where its #embed case skips; this job has both tools.
+      - name: Compiler cache tests (ccache, #embed)
+        env:
+          WASMOS_REQUIRE_CCACHE_TEST: "1"
+        run: python3 -m unittest -v tests.test_buildgen_ccache
+
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() }}
+        run: CCACHE_DIR="$PWD/.cache/ccache" ccache -s
 
   defconfig:
     name: ${{ matrix.config }} (build + boot)
@@ -131,7 +163,7 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build python3-pip curl xz-utils $emu
+            ninja-build python3-pip curl xz-utils ccache $emu
           # fonttools generates the fonts the ESP installs (scripts/fetch_fonts.py).
           python3 -m pip install --user kconfiglib "fonttools==4.60.1"
 
@@ -212,6 +244,32 @@ jobs:
           zig version; rustc --version; tinygo version || true
           asc --version || true
 
+      # configure runs the C/C++ compiles through ccache, with its cache in
+      # .cache/ccache (docs/BUILD_SYSTEM.md, "Compiler Cache"). A saved key is
+      # never overwritten, so every commit saves its own and restores the
+      # newest one: of this configuration, else of the prebuilt-tree job's
+      # build of it (the same objects, in a build directory at the same
+      # depth), else of any configuration of the architecture (the guest
+      # objects are common to them).
+      - name: Cache compiled objects (ccache)
+        uses: actions/cache@v4
+        with:
+          path: .cache/ccache
+          key: ccache-defconfig-${{ matrix.config }}-${{ github.sha }}
+          restore-keys: |
+            ccache-defconfig-${{ matrix.config }}-
+            ccache-tree-${{ matrix.config }}-
+            ccache-defconfig-${{ env.ARCH }}_
+
+      # The cache holds about 20 MiB per configuration; the limit bounds what
+      # a restore chain accumulates. Statistics restart so the figures printed
+      # after the build are this run's.
+      - name: Limit the compiler cache
+        run: |
+          export CCACHE_DIR="$PWD/.cache/ccache"
+          ccache -M 200M
+          ccache -z
+
       - name: Cache WARP AOT outputs
         # The content-addressed cache scripts/warp_aot_cached.py keeps in
         # .cache/warp_aot. An entry is keyed by its inputs, so any restored
@@ -245,6 +303,10 @@ jobs:
       # WASMOS_QEMU_TEST_TIMEOUT (job env) sets the halt test's budget.
       - name: Build + boot test (${{ matrix.config }})
         run: ninja -C "out/${{ matrix.config }}" run-qemu-test
+
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() }}
+        run: CCACHE_DIR="$PWD/.cache/ccache" ccache -s
 
       # boot-and-init's one toolchain-bound test: it configures and builds a
       # ring-3 shadow tree beside this one, so the battery jobs, which run from
@@ -433,7 +495,7 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build python3-pip curl xz-utils $emu
+            ninja-build python3-pip curl xz-utils ccache $emu
           # fonttools generates the fonts the ESP installs (scripts/fetch_fonts.py).
           python3 -m pip install --user kconfiglib "fonttools==4.60.1"
 
@@ -497,6 +559,27 @@ jobs:
           cp "$vars" "$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
           chmod u+w "$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
 
+      # As in the defconfig job, whose build of the same configuration is the
+      # second choice to restore.
+      - name: Cache compiled objects (ccache)
+        uses: actions/cache@v4
+        with:
+          path: .cache/ccache
+          key: ccache-tree-${{ matrix.runtime }}-${{ github.sha }}
+          restore-keys: |
+            ccache-tree-${{ matrix.runtime }}-
+            ccache-defconfig-${{ matrix.runtime }}-
+            ccache-tree-${{ matrix.arch }}_
+
+      # The cache holds about 20 MiB per configuration; the limit bounds what
+      # a restore chain accumulates. Statistics restart so the figures printed
+      # after the build are this run's.
+      - name: Limit the compiler cache
+        run: |
+          export CCACHE_DIR="$PWD/.cache/ccache"
+          ccache -M 200M
+          ccache -z
+
       - name: Cache WARP AOT outputs
         # The content-addressed cache scripts/warp_aot_cached.py keeps in
         # .cache/warp_aot. An entry is keyed by its inputs, so any restored
@@ -545,6 +628,10 @@ jobs:
           fi
           ninja -C out/build "${inputs[@]}"
           python3 scripts/ci_battery_handoff.py save out/build
+
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() }}
+        run: CCACHE_DIR="$PWD/.cache/ccache" ccache -s
 
       # What a battery reads from the build, packed as one tar so that file
       # modes survive (the SDK's drivers are executables):

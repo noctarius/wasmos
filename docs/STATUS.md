@@ -1389,7 +1389,10 @@ linked feature documents for rationale and rollout plans.
   WARP AOT payloads, initfs, the ESP, the WFS/GPT fixtures, the host tools and
   the SDK, with per-object compiles and compiler depfiles; writes
   `compile_commands.json`; and defines every run, test and quality target
-  (`docs/BUILD_SYSTEM.md`). The build directory defaults to `out/default`;
+  (`docs/BUILD_SYSTEM.md`). A `ccache` on `PATH` launches the C/C++ compile
+  edges (`--no-ccache` turns it off), with one cache per checkout in
+  `.cache/ccache` shared by its build directories and worktrees; CI restores
+  that directory per job. The build directory defaults to `out/default`;
   configure links `<srcdir>/compile_commands.json` to the first configured
   directory (`--ide-link` re-points, `--no-ide-link` skips; the ring-3 shadow
   trees skip), and `.run/` carries shared CLion run configurations against

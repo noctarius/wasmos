@@ -242,6 +242,94 @@ def check_zig_version(zig: str) -> None:
         )
 
 
+def checkout_root(srcdir: Path) -> Path:
+    """The main working tree of the checkout `srcdir` belongs to: `srcdir`
+    itself, or, for a linked git worktree, the tree that holds the repository
+    (`.git` there is a file naming a directory whose `commondir` leads to it)."""
+    dotgit = srcdir / ".git"
+    try:
+        text = dotgit.read_text().strip() if dotgit.is_file() else ""
+        if text.startswith("gitdir:"):
+            gitdir = (srcdir / text[len("gitdir:") :].strip()).resolve()
+            common = (gitdir / (gitdir / "commondir").read_text().strip()).resolve()
+            if common.name == ".git":
+                return common.parent
+    except OSError:
+        pass
+    return srcdir
+
+
+def ccache_choice(value: str) -> str | None:
+    """The form a `--ccache` argument is recorded in: None for "auto" (no
+    record: the ccache on PATH, when there is one), "none" for `--no-ccache`,
+    else the absolute path of the named executable. A bare name is looked up
+    on PATH, anything else is taken relative to the working directory; the
+    compile edges run in the build directory, so the record is absolute."""
+    if value == "auto":
+        return None
+    if value == "none":
+        return value
+    path = shutil.which(os.path.abspath(value) if os.sep in value else value)
+    if not path:
+        raise SystemExit(f"buildgen: --ccache {value}: not an executable")
+    return os.path.abspath(path)
+
+
+def find_ccache(overrides: dict[str, str]) -> str:
+    """The ccache the compile edges are launched through, as an absolute
+    path, or "" for none: the recorded choice (ccache_choice), else the one
+    on PATH."""
+    choice = overrides.get("ccache", "")
+    if choice == "none":
+        return ""
+    if choice:
+        return ccache_choice(choice)
+    path = shutil.which("ccache")
+    return os.path.abspath(path) if path else ""
+
+
+def ccache_environment(srcdir: Path) -> list[str]:
+    """The NAME=VALUE settings every cached compile runs under. They are part
+    of the command, so a build directory behaves the same from any shell.
+
+    CCACHE_DIR: one cache per checkout, <main worktree>/.cache/ccache, shared
+    by its build directories and linked worktrees. ccache reads that
+    directory's ccache.conf (the size limit `ccache -M` writes) and not the
+    user's own.
+
+    CCACHE_BASEDIR: paths under the source tree are passed to the compiler
+    relative to the build directory, so two build directories at the same
+    depth -- in one worktree or in two -- compile the same command line and
+    share results. Paths the compiler records (__FILE__, DWARF file names)
+    are then relative as well.
+
+    CCACHE_NOHASHDIR: the build directory is not part of the key of an object
+    with debug information (-g: kernel and loader). Those profiles compile
+    with -ffile-compilation-dir=. under ccache (profiles()), so the object
+    does not name the build directory that compiled it.
+
+    CCACHE_DEPEND: the key's inputs are the files the compiler's own depfile
+    lists (every compile edge passes -MD), not the ones named in preprocessor
+    output. A file read by #embed appears only in the depfile; without depend
+    mode ccache (4.13) returns the object built from its previous content.
+    """
+    return [
+        f"CCACHE_DIR={checkout_root(srcdir) / '.cache/ccache'}",
+        f"CCACHE_BASEDIR={srcdir}",
+        "CCACHE_NOHASHDIR=1",
+        "CCACHE_DEPEND=1",
+    ]
+
+
+def compiler_launcher(srcdir: Path, tools: dict) -> list[str]:
+    """The argv prefix of a C/C++ compile edge: empty without ccache, else
+    `env <settings> <ccache>`. compile_commands.json never carries it."""
+    ccache = tools.get("ccache")
+    if not ccache:
+        return []
+    return ["env", *ccache_environment(srcdir), ccache]
+
+
 def discover(overrides: dict[str, str], srcdir: Path) -> dict[str, str]:
     """Resolve every external tool once, at configure time. The result is
     stored in the build directory, so regeneration never re-probes PATH and a
@@ -287,6 +375,7 @@ def discover(overrides: dict[str, str], srcdir: Path) -> dict[str, str]:
         or _find("wasm-ld", [bindir] + LLD_HINTS + LLVM_HINTS, required=False)
         or ""
     )
+    tools["ccache"] = find_ccache(overrides)
     tools["clang-resource-dir"] = subprocess.run(
         [tools["clangxx"], "-print-resource-dir"], capture_output=True, text=True
     ).stdout.strip()
@@ -401,6 +490,14 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         "-Wno-error=c23-extensions",
         "-g",
     ]
+    if tools.get("ccache"):
+        # A cached object is reused in other build directories and worktrees
+        # (ccache_environment), so its compilation directory (DW_AT_comp_dir, and the
+        # command line CodeView records for the loader) is "." rather than the
+        # directory that compiled it first; with the relative file names
+        # CCACHE_BASEDIR produces, debug information resolves from whichever
+        # build directory holds the object.
+        common.append("-ffile-compilation-dir=.")
     trace = f"-DWASMOS_TRACE={cfg.flag('WASMOS_TRACE')}"
 
     # UEFI loader: PE/COFF via lld-link, compiled and linked in one step.

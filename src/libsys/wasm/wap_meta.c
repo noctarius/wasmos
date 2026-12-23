@@ -21,6 +21,32 @@ _Static_assert(WASMOS_CBOR_MAX_DEPTH + 1u == 9u,
 
 /* ---- header and assets ------------------------------------------------------------ */
 
+/* The header length of the package whose first `len` bytes are `head`: the
+ * length its version is bound to (wasmos_app_header_size), or 0 when `len`
+ * does not reach the version field or the version is not one this reader
+ * accepts. */
+static uint32_t wap_header_len(const uint8_t* head, uint32_t len) {
+    uint16_t version = 0;
+    if (!head || len < WASMOS_APP_MAGIC_LEN + sizeof(version)) {
+        return 0u;
+    }
+    memcpy(&version, head + WASMOS_APP_MAGIC_LEN, sizeof(version));
+    return wasmos_app_header_size(version);
+}
+
+/* Copies the header in the first `len` bytes of `head` into *hdr, the fields
+ * past an older version's header zeroed. Returns 0, or -1 when `len` is
+ * shorter than the header its version names (or no version is readable). */
+static int wap_copy_header(const uint8_t* head, uint32_t len, wasmos_app_header_t* hdr) {
+    const uint32_t header_len = wap_header_len(head, len);
+    if (header_len == 0u || len < header_len) {
+        return -1;
+    }
+    memset(hdr, 0, sizeof(*hdr));
+    memcpy(hdr, head, header_len);
+    return 0;
+}
+
 int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mask,
                             uint32_t* needed) {
     wasmos_wap_info_t info;
@@ -28,9 +54,12 @@ int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mas
     if (!out_mask) {
         return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
-    if (head && len < sizeof(hdr)) {
+    /* A header of the version's own length, or the longest one when the
+     * version is not there yet or is unknown (which the read refuses). */
+    const uint32_t header_len = wap_header_len(head, len);
+    if (head && len < (header_len != 0u ? header_len : (uint32_t)sizeof(hdr))) {
         if (needed) {
-            *needed = sizeof(hdr);
+            *needed = header_len != 0u ? header_len : (uint32_t)sizeof(hdr);
         }
         return WASMOS_ERR_PACKAGE_SHORT;
     }
@@ -38,7 +67,7 @@ int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mas
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
-    memcpy(&hdr, head, sizeof(hdr));
+    (void)wap_copy_header(head, len, &hdr);
     if (hdr.dep_count > WASMOS_APP_MAX_DEPS || hdr.cap_count > WASMOS_APP_MAX_CAP_RECORDS ||
         hdr.name_len > WASMOS_APP_MAX_HEAD_NAME || hdr.entry_len > WASMOS_APP_MAX_HEAD_NAME) {
         return WASMOS_ERR_PACKAGE_BAD_CAPS;
@@ -46,7 +75,7 @@ int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mas
     /* Walk to the records' end, asking for more bytes whenever the next fixed
      * part or name is not there yet. Every count and length is bounded above,
      * so the offset cannot wrap. */
-    uint32_t at = sizeof(hdr) + hdr.name_len + hdr.entry_len;
+    uint32_t at = hdr.header_size + hdr.name_len + hdr.entry_len;
     uint32_t mask = 0u;
     for (uint32_t i = 0; i < hdr.dep_count; ++i) {
         wasmos_app_dep_record_t dep;
@@ -94,10 +123,9 @@ short_read:
 
 int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_info_t* out) {
     wasmos_app_header_t hdr;
-    if (!head || !out || len < sizeof(hdr)) {
+    if (!head || !out || wap_copy_header(head, len, &hdr) != 0) {
         return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
-    memcpy(&hdr, head, sizeof(hdr));
     if (memcmp(hdr.magic, WASMOS_APP_MAGIC, WASMOS_APP_MAGIC_LEN) != 0 ||
         hdr.version < WASMOS_APP_VERSION_MIN || hdr.version > WASMOS_APP_VERSION ||
         hdr.header_size != wasmos_app_header_size(hdr.version) ||

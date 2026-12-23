@@ -130,7 +130,7 @@ class AppManifestTest(unittest.TestCase):
         )
         return result, (out.read_bytes() if result.returncode == 0 else None)
 
-    def pack(self, text: str):
+    def pack(self, text: str, extra=()):
         out = self.td / "out.wap"
         result = subprocess.run(
             [
@@ -141,6 +141,7 @@ class AppManifestTest(unittest.TestCase):
                 str(self.wasm),
                 "--out",
                 str(out),
+                *extra,
             ],
             capture_output=True,
             text=True,
@@ -162,12 +163,22 @@ class AppManifestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(out.read_bytes().hex(), GOLDEN_MANIFEST.hex())
 
+    def test_a_system_call_table_tags_only_a_native_package(self):
+        """--native-abi names the system-call table of a native image; a wasm
+        package has none, so the packer refuses it rather than write a tag the
+        kernel would read as a ring-3 image."""
+        result, wap = self.pack(GOLDEN_TOML, ("--native-abi", "ring3"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not native", result.stderr)
+        self.assertIsNone(wap)
+
     def test_assets_sit_where_the_header_says(self):
         result, wap = self.pack(GOLDEN_TOML)
         self.assertEqual(result.returncode, 0, result.stderr)
         hdr = header(wap)
-        self.assertEqual(hdr["version"], 15)
+        self.assertEqual(hdr["version"], 16)
         self.assertEqual(hdr["header_size"], struct.calcsize(HEADER))
+        self.assertEqual(hdr["native_abi"], 0)
         self.assertTrue(hdr["flags"] & FLAG_WANTS_GUI)
         # Header, name, entry, no deps/caps/regions, two 12-byte mem hints.
         self.assertEqual(

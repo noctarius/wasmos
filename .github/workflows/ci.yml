@@ -151,6 +151,15 @@ jobs:
           path: .cache/ca-certs
           key: ca-certs-${{ hashFiles('scripts/fetch_ca_certs.py') }}
 
+      - name: Cache fetched SoundFont
+        # The pinned General MIDI SoundFont scripts/fetch_soundfont.py
+        # downloads (about 30 MB for the default); the key changes whenever a
+        # pin does.
+        uses: actions/cache@v4
+        with:
+          path: .cache/soundfonts
+          key: soundfonts-${{ hashFiles('scripts/fetch_soundfont.py') }}
+
       - name: Install LLVM ${{ env.LLVM_VERSION }}
         # Ubuntu's default clang 18 mis-handles the x86_64-unknown-uefi target
         # (bootloader codegen: "backend data layout 'e-m:w-...' does not match
@@ -426,6 +435,15 @@ jobs:
         with:
           path: .cache/ca-certs
           key: ca-certs-${{ hashFiles('scripts/fetch_ca_certs.py') }}
+
+      - name: Cache fetched SoundFont
+        # The pinned General MIDI SoundFont scripts/fetch_soundfont.py
+        # downloads (about 30 MB for the default); the key changes whenever a
+        # pin does.
+        uses: actions/cache@v4
+        with:
+          path: .cache/soundfonts
+          key: soundfonts-${{ hashFiles('scripts/fetch_soundfont.py') }}
 
       - name: Install LLVM ${{ env.LLVM_VERSION }}
         run: |

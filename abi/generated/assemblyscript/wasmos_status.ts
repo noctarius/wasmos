@@ -62,6 +62,8 @@ export const WASMOS_ERR_DOMAIN_DL: u16 = 40;
 export const WASMOS_ERR_DOMAIN_APP_START: u16 = 41;
 export const WASMOS_ERR_DOMAIN_LIBSYS: u16 = 42;
 export const WASMOS_ERR_DOMAIN_APP_ENTRY: u16 = 43;
+export const WASMOS_ERR_DOMAIN_CBOR: u16 = 44;
+export const WASMOS_ERR_DOMAIN_VG: u16 = 45;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -140,6 +142,7 @@ export const WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC: i32 = -0x0002002C; // the wasmo
 export const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002D; // the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager
 export const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002E; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
 export const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x0002002F; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
+export const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
 export const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 export const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 export const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -369,6 +372,10 @@ export const WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY: i32 = -0x000A0002; // unknown 
 export const WASMOS_ERR_DEVMGR_NO_SUCH_RECORD: i32 = -0x000A0003; // the canonical id named for retirement is not in the inventory. A retire that silently accepted an unknown id would let a caller retiring twice read the second as having retired something
 export const WASMOS_ERR_DEVMGR_BAD_RECORD_ID: i32 = -0x000A0004; // the id named for retirement was empty, unterminated, or longer than the inventory's id field
 export const WASMOS_ERR_DEVMGR_NOT_PUBLISHER: i32 = -0x000A0005; // the sender does not hold the inventory capability for this kind of record (inventory.device for PCI and ACPI devices, inventory.storage for block devices and volumes)
+export const WASMOS_ERR_DEVMGR_DEVICE_GONE: i32 = -0x000A0006; // the device record the request names was removed: its hardware is gone, and work addressed to it fails rather than waiting (docs/architecture/43-device-lifecycle.md)
+export const WASMOS_ERR_DEVMGR_STALE_GENERATION: i32 = -0x000A0007; // the request names a generation that is not the live record's for that identity; it is refused, never applied to the record that now holds the identity
+export const WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR: i32 = -0x000A0008; // the request descriptor is short, of an unknown version, or names a subsystem or flag this device manager does not know
+export const WASMOS_ERR_DEVMGR_IDENTITY_TAKEN: i32 = -0x000A0009; // the identity of a published record is already held by a live record of another publisher, so the publication is refused
 export const WASMOS_ERR_VIRTIO_BLK_NOT_READY: i32 = -0x00180001; // no virtio-blk device was probed, or bring-up did not complete
 export const WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST: i32 = -0x00180002; // the request's lba, sector count, or buffer argument is unusable
 export const WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST: i32 = -0x00180003; // unknown or unsupported block opcode
@@ -531,6 +538,20 @@ export const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module ex
 export const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
 export const WASMOS_ERR_APP_ENTRY_TRAPPED: i32 = -0x002B0004; // the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap
 export const WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS: i32 = -0x002B0005; // the call passes more than four arguments; an entry takes at most four i32 arguments
+export const WASMOS_ERR_CBOR_MALFORMED: i32 = -0x002C0001; // the buffer is not well-formed CBOR: an item runs past the buffer, a head is invalid, a container does not close, or bytes follow the last item
+export const WASMOS_ERR_CBOR_TYPE: i32 = -0x002C0002; // the current item is not of the type the call reads, or not an array or map where one is entered
+export const WASMOS_ERR_CBOR_END: i32 = -0x002C0003; // no item is left at the reader's position: the end of the array or map it is in, or past the top-level item
+export const WASMOS_ERR_CBOR_RANGE: i32 = -0x002C0004; // the integer does not fit the type it is read as
+export const WASMOS_ERR_CBOR_NO_SPACE: i32 = -0x002C0005; // the caller's buffer is shorter than the string it is to receive
+export const WASMOS_ERR_CBOR_NO_KEY: i32 = -0x002C0006; // the map has no entry under that text key
+export const WASMOS_ERR_CBOR_NOT_IN_CONTAINER: i32 = -0x002C0007; // a leave or an end with no array or map open
+export const WASMOS_ERR_CBOR_TOO_DEEP: i32 = -0x002C0008; // arrays and maps nest deeper than the library's limit, WASMOS_CBOR_MAX_DEPTH (8)
+export const WASMOS_ERR_CBOR_UNSUPPORTED: i32 = -0x002C0009; // a floating-point value: libcbor is built without floating point
+export const WASMOS_ERR_CBOR_UNKNOWN_LENGTH: i32 = -0x002C000A; // the array, map or string has an indefinite length, which the call cannot report
+export const WASMOS_ERR_CBOR_COUNT: i32 = -0x002C000B; // a definite-length array or map was ended with another number of items than it was begun with
+export const WASMOS_ERR_VG_SVG_INVALID: i32 = -0x002D0001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
+export const WASMOS_ERR_VG_TVG_INVALID: i32 = -0x002D0002; // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
+export const WASMOS_ERR_VG_SIZE: i32 = -0x002D0003; // a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -600,6 +621,8 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_APP_START: return "app_start";
     case WASMOS_ERR_DOMAIN_LIBSYS: return "libsys";
     case WASMOS_ERR_DOMAIN_APP_ENTRY: return "app_entry";
+    case WASMOS_ERR_DOMAIN_CBOR: return "cbor";
+    case WASMOS_ERR_DOMAIN_VG: return "vg";
     default: return "unknown";
   }
 }
@@ -682,6 +705,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_PM_VERIFY_READ: return "the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager";
     case WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: return "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse";
     case WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: return "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR";
+    case WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: return "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";
@@ -911,6 +935,10 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_DEVMGR_NO_SUCH_RECORD: return "the canonical id named for retirement is not in the inventory. A retire that silently accepted an unknown id would let a caller retiring twice read the second as having retired something";
     case WASMOS_ERR_DEVMGR_BAD_RECORD_ID: return "the id named for retirement was empty, unterminated, or longer than the inventory's id field";
     case WASMOS_ERR_DEVMGR_NOT_PUBLISHER: return "the sender does not hold the inventory capability for this kind of record (inventory.device for PCI and ACPI devices, inventory.storage for block devices and volumes)";
+    case WASMOS_ERR_DEVMGR_DEVICE_GONE: return "the device record the request names was removed: its hardware is gone, and work addressed to it fails rather than waiting (docs/architecture/43-device-lifecycle.md)";
+    case WASMOS_ERR_DEVMGR_STALE_GENERATION: return "the request names a generation that is not the live record's for that identity; it is refused, never applied to the record that now holds the identity";
+    case WASMOS_ERR_DEVMGR_BAD_DESCRIPTOR: return "the request descriptor is short, of an unknown version, or names a subsystem or flag this device manager does not know";
+    case WASMOS_ERR_DEVMGR_IDENTITY_TAKEN: return "the identity of a published record is already held by a live record of another publisher, so the publication is refused";
     case WASMOS_ERR_VIRTIO_BLK_NOT_READY: return "no virtio-blk device was probed, or bring-up did not complete";
     case WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST: return "the request's lba, sector count, or buffer argument is unusable";
     case WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST: return "unknown or unsupported block opcode";
@@ -1073,6 +1101,20 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_APP_ENTRY_START_FUNCTION: return "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module";
     case WASMOS_ERR_APP_ENTRY_TRAPPED: return "the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap";
     case WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS: return "the call passes more than four arguments; an entry takes at most four i32 arguments";
+    case WASMOS_ERR_CBOR_MALFORMED: return "the buffer is not well-formed CBOR: an item runs past the buffer, a head is invalid, a container does not close, or bytes follow the last item";
+    case WASMOS_ERR_CBOR_TYPE: return "the current item is not of the type the call reads, or not an array or map where one is entered";
+    case WASMOS_ERR_CBOR_END: return "no item is left at the reader's position: the end of the array or map it is in, or past the top-level item";
+    case WASMOS_ERR_CBOR_RANGE: return "the integer does not fit the type it is read as";
+    case WASMOS_ERR_CBOR_NO_SPACE: return "the caller's buffer is shorter than the string it is to receive";
+    case WASMOS_ERR_CBOR_NO_KEY: return "the map has no entry under that text key";
+    case WASMOS_ERR_CBOR_NOT_IN_CONTAINER: return "a leave or an end with no array or map open";
+    case WASMOS_ERR_CBOR_TOO_DEEP: return "arrays and maps nest deeper than the library's limit, WASMOS_CBOR_MAX_DEPTH (8)";
+    case WASMOS_ERR_CBOR_UNSUPPORTED: return "a floating-point value: libcbor is built without floating point";
+    case WASMOS_ERR_CBOR_UNKNOWN_LENGTH: return "the array, map or string has an indefinite length, which the call cannot report";
+    case WASMOS_ERR_CBOR_COUNT: return "a definite-length array or map was ended with another number of items than it was begun with";
+    case WASMOS_ERR_VG_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
+    case WASMOS_ERR_VG_TVG_INVALID: return "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing";
+    case WASMOS_ERR_VG_SIZE: return "a raster edge is 0 or larger than WASMOS_VG_MAX_PX, or the row stride is shorter than a row";
     default: return "unknown error";
   }
 }

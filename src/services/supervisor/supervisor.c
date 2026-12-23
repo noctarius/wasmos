@@ -776,13 +776,20 @@ static void sv_on_boot_submitted(void* user, const wasmos_ipc_message_t* msg) {
 
 /* Reads the wasmos_supervisor_unit_desc_t a request about one unit lent READ
  * (arg0=buffer_id arg1=offset arg2=size). Returns 0, or
- * WASMOS_ERR_SUPERVISOR_BAD_DESC. */
+ * WASMOS_ERR_SUPERVISOR_BAD_DESC, also for a descriptor carrying a flag. */
 static int32_t sv_read_unit_desc(const wasmos_ipc_message_t* msg,
                                  wasmos_supervisor_unit_desc_t* desc) {
     if (msg->arg2 < (int32_t)sizeof(*desc) || msg->arg1 < 0 ||
         wasmos_xfer_buffer_read(msg->arg0, desc, (int32_t)sizeof(*desc), msg->arg1) != 0 ||
         desc->version != SUPERVISOR_UNIT_DESC_VERSION ||
         desc->name_len > SUPERVISOR_UNIT_NAME_MAX || desc->name[desc->name_len] != '\0') {
+        return WASMOS_ERR_SUPERVISOR_BAD_DESC;
+    }
+    /* TODO(#718): SUPERVISOR_UNIT_FLAG_DEVICE_GONE on a retraction is refused
+     * here, so a device's removal cannot yet record PROC_EXIT_REASON_DEVICE_GONE
+     * for its unit nor wait for the instance to end
+     * (docs/architecture/43-device-lifecycle.md). */
+    if (desc->flags != 0u) {
         return WASMOS_ERR_SUPERVISOR_BAD_DESC;
     }
     return 0;

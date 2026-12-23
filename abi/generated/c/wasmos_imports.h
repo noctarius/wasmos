@@ -1264,6 +1264,15 @@ extern int32_t wasmos_dl_load(int32_t buffer_id, int32_t size, wasmos_dl_load_t*
  * cannot grow.
  */
 extern int32_t wasmos_dl_sym(int32_t handle, const char* name, int32_t name_len, uint32_t* out) WASMOS_WASM_IMPORT("wasmos", "dl_sym");
+/* Terminate the calling process with exit status `code` and exit reason
+ * `reason`: PROC_EXIT_REASON_EXITED (what proc_exit records) or
+ * PROC_EXIT_REASON_DEVICE_GONE, for a driver whose device is gone
+ * (docs/architecture/43-device-lifecycle.md). Does
+ * not return then. Returns WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other
+ * reason, which only whoever caused it records, and
+ * WASMOS_ERR_KERNEL_NO_CALLER when the caller cannot be resolved.
+ */
+extern int32_t wasmos_proc_exit_reason(int32_t code, int32_t reason) WASMOS_WASM_IMPORT("wasmos", "proc_exit_reason");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */

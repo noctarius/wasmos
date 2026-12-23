@@ -116,10 +116,11 @@ int32_t tnet_poll(void* buf, int32_t cap) {
     if (!g_ready) {
         return -1;
     }
-    /* WARP-safe non-blocking drain: ipc_drain never blocks (ipc_select_one does).
-     * The doorbells carry no payload; the data is already in the RX ring. */
-    while (wasmos_ipc_drain(g_sock.reply_ep) > 0) {
-        /* no-op: consume the wakeup */
+    /* The doorbells carry no payload; the data is already in the RX ring. A
+     * non-blocking batch receive consumes up to eight per host call. */
+    wasmos_ipc_message_t doorbells[8];
+    while (wasmos_ipc_try_recv_batch(g_sock.reply_ep, doorbells, 8) == 8) {
+        /* a full batch can leave more doorbells queued */
     }
     uint32_t n = wasmos_ringbuf_read(&g_sock.rx, buf, (uint32_t)cap);
     if (n == 0u && (wasmos_ringbuf_flags(&g_sock.rx) & WASMOS_RINGBUF_FLAG_PEER_CLOSED) &&

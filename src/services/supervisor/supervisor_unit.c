@@ -896,6 +896,9 @@ sv_boot_t sv_boot_check(sv_table_t* table, uint32_t* count, const sv_unit_t** fa
 }
 
 int sv_exit_is_failure(int32_t status, uint32_t reason) {
+    /* TODO(#718): an end with PROC_EXIT_REASON_DEVICE_GONE is final and no
+     * failure (docs/architecture/43-device-lifecycle.md); judged a failure here,
+     * an on-failure or always unit whose device left is restarted. */
     return !(reason == PROC_EXIT_REASON_EXITED && status == 0);
 }
 
@@ -956,6 +959,8 @@ const char* sv_reason_name(uint32_t reason) {
         return "killed";
     case PROC_EXIT_REASON_START_FAILED:
         return "start failed";
+    case PROC_EXIT_REASON_DEVICE_GONE:
+        return "device gone";
     default:
         return "unknown";
     }

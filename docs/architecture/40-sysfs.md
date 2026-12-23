@@ -374,8 +374,9 @@ appears on either side.
   idempotent: a name the same owner already holds at the same place is
   accepted, so an ADD that arrives while an owner is mid-update does no harm.
 - **Hotplug.** device-manager registers a device when its record is published
-  and unregisters it when the record is retired; the generation in the token
-  turns a render for the old device into "node gone".
+  and unregisters it when the record is retired or removed; the record's
+  generation in the token turns a render for the old device into "node gone"
+  ([Device Lifecycle](43-device-lifecycle.md), "sysfs").
 
 ---
 

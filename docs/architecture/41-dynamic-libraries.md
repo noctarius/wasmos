@@ -8,8 +8,9 @@
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
 > unless they opt in, and Explorer does under WARP. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
-> WARP. Not implemented: `pkg install` of a library into `/user/lib`, and step
-> 9.
+> WARP. Step 9 has `libcbor.wlp` and `libvg.wlp` with bindings in every
+> language. Not implemented: `pkg install` of a library into `/user/lib`, and
+> `libtls.wlp`.
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
 container, the runtimes, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
@@ -53,7 +54,9 @@ architecture like any package, so a consumer pays no JIT cost for it.
   `libc.wlp`, `libsys.wlp` and `libui.wlp`; a program in any language loads
   them instead of linking a private copy or a per-language substitute (an
   allocator or string functions of its own). Static linking remains
-  supported for any program.
+  supported for any program. CBOR (TinyCBOR) and vector images (nanosvg and
+  the TinyVG decoder) ship the same way, as `libcbor.wlp` and `libvg.wlp`;
+  `libsys.wlp` needs `libcbor.wlp` rather than carrying its own TinyCBOR.
 - **Not for bootstrap packages.** `STORAGE_BOOTSTRAP` packages, fs-manager and
   everything in the storage chain that fs-manager depends on are statically
   linked: the process manager reads libraries through fs-manager.
@@ -291,6 +294,17 @@ it. A consumer that is not C or C++, or a C or C++ program linked without
 Calls from the main module into a library and callbacks from a library into
 the main module go through the shared table like any cross-module call.
 
+A library a program in any language loads has a flat C API of handles,
+scalars and `(pointer, length)` buffers, which every language binds without a
+shim, and the SDK ships the binding beside the C header. `libcbor.wlp`
+(`wasmos/libcbor.h`) and `libvg.wlp` (`wasmos/libvg.h`) are bound as
+`libcbor.zig` / `libvg.zig`, the `wasmos::libcbor` / `wasmos::libvg` Rust
+modules, and Go and AssemblyScript files the drivers stage only for a module
+that names libraries (`src/libc/go/library`, `src/libc/assemblyscript/library`).
+A library region holds each library's data and its 64 KiB shadow stack:
+`libc.wlp`, `libsys.wlp`, `libcbor.wlp` and `libvg.wlp` together take about
+308 KiB, and the `dylink_*` examples reserve 384 KiB.
+
 ### Loading at Spawn
 
 The process manager collects the link set before the child exists. After it
@@ -514,5 +528,5 @@ both. A library with no initialised data has no start function.
    calls (every libc call crosses a module boundary); `memcpy` and `memset`
    compile to `memory.copy` and `memory.fill` and stay in the caller.
 8. `dlopen`: the `dl_*` host calls and the libc functions.
-9. A library beyond the system libraries (mbedTLS as `libtls.wlp`);
-   consumers in each language.
+9. Libraries beyond libc, libsys and libui, with consumers in each language:
+   `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`.

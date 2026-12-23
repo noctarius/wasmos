@@ -21,6 +21,11 @@
 #include "wasm3_trap.h"
 
 void aarch64_irq(irq_frame_t* frame);
+/* SPSR_EL1.I: IRQs were masked in the interrupted context (ARM ARM C5.2.18). */
+#define SPSR_I (1u << 7)
+/* Handles interrupt `intid`, which the FIQ path acknowledged, as an IRQ:
+ * dispatched and ended by the IRQ path's code (irq_aarch64.c). */
+void aarch64_irq_from_fiq(irq_frame_t* frame, uint32_t intid);
 
 /* g_cpus[0] is the boot CPU. Only one CPU runs until PSCI CPU_ON bring-up
  * exists. */
@@ -33,10 +38,10 @@ uint32_t g_cpu_count = 1;
  * answers HVC. */
 uint32_t aarch64_boot_el;
 
-/* Point TPIDR_EL1 at the boot CPU's slot, so cpu_local() resolves on an SMP
- * build, and set up the interrupt layer's bookkeeping (irq_init); the GIC
- * itself comes up in irq_late_init, once the ACPI MADT can be read. entry.S
- * installed the exception vectors before kmain. */
+/* Fill in the boot CPU's slot and set up the interrupt layer's bookkeeping
+ * (irq_init); the GIC itself comes up in irq_late_init, once the ACPI MADT can
+ * be read. entry.S installed the exception vectors and pointed TPIDR_EL1 at
+ * this slot before kmain. */
 void cpu_init(void) {
     cpu_local_t* bsp = &g_cpus[0];
     uint64_t mpidr;
@@ -45,7 +50,6 @@ void cpu_init(void) {
     bsp->cpu_id = 0;
     bsp->started = 1;
     bsp->arch.mpidr = mpidr & 0xFF00FFFFFFULL;
-    __asm__ volatile("msr tpidr_el1, %0" ::"r"(bsp) : "memory");
     irq_init();
 }
 
@@ -135,18 +139,31 @@ int cpu_random_fill(uint8_t* buf, uint64_t len) {
     return 0;
 }
 
-/* The only FIQ is kpanic's stop request (gic_send_stop_others): capture the
- * interrupted state and halt. Ended first, since a panicking capture does not
- * return. Anything else Group 0 is ended and ignored. */
+/* An FIQ is kpanic's stop request (gic_send_stop_others): capture the
+ * interrupted state and halt, the interrupt ended first, since a panicking
+ * capture does not return. A GICv2 with both groups enabled acknowledges
+ * either group here (GICC_CTLR.AckCtl): the IRQ path can take the stop SGI
+ * first, and the FIQ it latched then acknowledges a pending Group 1 interrupt
+ * instead. That one is not lost: it goes to the IRQ dispatch where the
+ * interrupted context had IRQs unmasked, and is made pending again for the IRQ
+ * path where it had them masked (SPSR_EL1.I), since IRQ handlers take locks
+ * that context may hold. With nothing pending the acknowledge reads a special
+ * INTID. */
 static void aarch64_fiq(irq_frame_t* frame) {
     uint32_t intid = gic_fiq_ack();
     if (intid >= GIC_INTID_SPECIAL_FIRST) {
         return;
     }
-    gic_fiq_eoi(intid);
-    if (intid == GIC_SGI_STOP) {
-        kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+    if (intid != GIC_SGI_STOP) {
+        if (frame->spsr & SPSR_I) {
+            gic_fiq_repend(intid);
+        } else {
+            aarch64_irq_from_fiq(frame, intid);
+        }
+        return;
     }
+    gic_fiq_eoi(intid);
+    kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
 }
 
 /* ESR_EL1 exception classes and abort fields (ARM ARM D17.2.37). */
@@ -322,10 +339,12 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
         aarch64_fiq(frame);
         return;
     }
-    /* Taking the exception masked FIQs along with everything else. Only the
-     * stop request is an FIQ and it never returns, so unmasking here is safe
-     * at any depth -- and it is what lets the stop reach a CPU spinning inside
-     * a handler, a syscall or the kernel code they call. */
+    /* Taking the exception masked FIQs along with everything else. An FIQ is
+     * the stop request, which never returns, or a Group 1 interrupt that runs
+     * IRQ code only where the interrupted context had IRQs unmasked
+     * (aarch64_fiq), so unmasking here is safe at any depth -- and it is what
+     * lets the stop reach a CPU spinning inside a handler, a syscall or the
+     * kernel code they call. */
     if (kind == VECTOR_EL1_SYNC || kind == VECTOR_EL0_SYNC || kind == VECTOR_EL1_IRQ ||
         kind == VECTOR_EL0_IRQ) {
         __asm__ volatile("msr daifclr, #1" ::: "memory");

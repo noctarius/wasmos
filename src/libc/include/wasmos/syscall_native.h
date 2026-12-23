@@ -30,7 +30,9 @@ typedef enum {
     WASMOS_SYSCALL_THREAD_DETACH = 12,
     WASMOS_SYSCALL_NOTIFY_READY = 13,
     WASMOS_SYSCALL_MUTEX_TRY_LOCK = 14,
-    WASMOS_SYSCALL_MUTEX_UNLOCK = 15
+    WASMOS_SYSCALL_MUTEX_UNLOCK = 15,
+    /* 16 and 17 are the kernel's own ring-3 WARP trampolines. */
+    WASMOS_SYSCALL_EXIT_REASON = 18
 } wasmos_syscall_id_t;
 
 /* Raw two-register return of a syscall that reports a secondary value: `r0`
@@ -170,6 +172,17 @@ static inline void wasmos_sys_exit(int32_t status) {
     for (;;) {
         (void)wasmos_syscall1(WASMOS_SYSCALL_EXIT, (uint32_t)status);
     }
+}
+
+/* Ends the process with `status` and `reason`, PROC_EXIT_REASON_EXITED or
+ * PROC_EXIT_REASON_DEVICE_GONE (docs/architecture/43-device-lifecycle.md);
+ * does not return then. Returns the kernel's refusal -- the packed
+ * WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other reason -- without exiting,
+ * since a refused reason is the caller's mistake, not a reason to end. */
+static inline int64_t wasmos_sys_exit_reason(int32_t status, uint32_t reason) {
+    wasmos_sysret2_t r = wasmos_syscall6_ret2(
+        WASMOS_SYSCALL_EXIT_REASON, (uint64_t)(int64_t)status, reason, 0, 0, 0, 0);
+    return r.r0;
 }
 
 static inline void wasmos_sys_thread_exit(int32_t status) {

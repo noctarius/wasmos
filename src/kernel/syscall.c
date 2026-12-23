@@ -575,6 +575,24 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         process_yield(PROCESS_RUN_EXITED);
         return 0;
     }
+    case WASMOS_SYSCALL_EXIT_REASON: {
+        process_t* proc = process_get(process_current_pid());
+        int32_t exit_status = 0;
+        uint32_t reason = 0;
+        if (!proc) {
+            return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+        }
+        if (syscall_arg_i32(arch_syscall_arg(frame, 0), &exit_status) != 0 ||
+            syscall_arg_u32(arch_syscall_arg(frame, 1), &reason) != 0) {
+            return (uint64_t)(int64_t)WASMOS_INVAL;
+        }
+        if (!process_exit_reason_self_ok(reason)) {
+            return (uint64_t)(int64_t)WASMOS_ERR_PROC_PM_BAD_EXIT_REASON;
+        }
+        process_set_exit(proc, exit_status, reason);
+        process_yield(PROCESS_RUN_EXITED);
+        return 0;
+    }
     case WASMOS_SYSCALL_YIELD:
         if (!g_ring3_yield_logged) {
             process_t* proc = process_get(process_current_pid());

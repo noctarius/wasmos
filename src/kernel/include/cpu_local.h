@@ -16,8 +16,10 @@
  * g_cpus[0] is the BSP; g_cpus[1..g_cpu_count-1] are APs (when WASMOS_SMP).
  * cpu_local() returns a pointer to the calling CPU's slot. On a non-SMP build
  * it always returns &g_cpus[0]; on an SMP build it reads the architecture's
- * per-CPU register (arch_cpu_local_self()), which resolves to the self-pointer
- * written during per-CPU init.
+ * per-CPU register (arch_cpu_local_self()). On x86_64 that is the self-pointer
+ * at %gs:0, valid once per-CPU init has loaded the GS base. On aarch64
+ * TPIDR_EL1 holds the slot's address directly: entry.S's _start_high loads it
+ * for the BSP before kmain, smp_ap_c_entry for each AP.
  *
  * sched_ctx is stored here; process_preempt_trampoline uses the C helper
  * cpu_local_sched_ctx() to obtain its address without needing an asm offset.

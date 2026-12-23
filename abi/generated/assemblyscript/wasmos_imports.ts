@@ -1267,3 +1267,12 @@ export declare function dl_load(a0: i32, a1: i32, a2: i32): i32;
 // cannot grow.
 @external("wasmos", "dl_sym")
 export declare function dl_sym(a0: i32, a1: i32, a2: i32, a3: i32): i32;
+// Terminate the calling process with exit status `code` and exit reason
+// `reason`: PROC_EXIT_REASON_EXITED (what proc_exit records) or
+// PROC_EXIT_REASON_DEVICE_GONE, for a driver whose device is gone
+// (docs/architecture/43-device-lifecycle.md). Does
+// not return then. Returns WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other
+// reason, which only whoever caused it records, and
+// WASMOS_ERR_KERNEL_NO_CALLER when the caller cannot be resolved.
+@external("wasmos", "proc_exit_reason")
+export declare function proc_exit_reason(a0: i32, a1: i32): i32;

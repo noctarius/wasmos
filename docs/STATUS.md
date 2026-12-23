@@ -413,6 +413,19 @@ linked feature documents for rationale and rollout plans.
 
 ### Process Lifecycle
 
+- A process may end with `PROC_EXIT_REASON_DEVICE_GONE` (#716, doc 43): by
+  itself through the `proc_exit_reason` host call or the native `EXIT_REASON`
+  syscall (18), which accept only `EXITED` and `DEVICE_GONE` and return
+  `proc_pm.BAD_EXIT_REASON` otherwise, or killed for it by its parent through
+  `PROC_IPC_KILL` `arg2`. The supervisor and `svc` name it "device gone" but
+  still judge it a failure (#718). The rest of the device-lifecycle ABI is
+  declared and refused: `DEVMGR_UNPUBLISH_DEVICE_DESC` and the record
+  subscribe/list requests answer `devmgr.UNSUPPORTED_QUERY` (#717, #719), the
+  supervisor refuses `SUPERVISOR_UNIT_FLAG_DEVICE_GONE` with `BAD_DESC`
+  (#718). acpi-bus publishes each device's namespace path (ACPI descriptor
+  v2). Pinned by `test_process_lifecycle` (kill reason, self-exit reasons),
+  `test_acpi_enum` (the path) and `tests/test_supervisor.py` (a unit ending
+  device gone; a refused self-recorded trap).
 - A refused spawn says which step refused it (#617, #333). The kernel's
   process creation returns a `process`-domain code per step (`TABLE_FULL`,
   `THREAD_TABLE_FULL`, `ADDRESS_SPACE`, `NAME_TOO_LONG`, `MAIN_THREAD`,
@@ -1234,6 +1247,20 @@ linked feature documents for rationale and rollout plans.
   runs) and runs in CI's `defconfig` job on the arm64 runner. A panic stops
   the other CPUs with a Group 0 SGI taken as an FIQ, so a CPU spinning with IRQs
   masked is captured as on x86_64 (`test_kpanic_stop`).
+- The aarch64 GIC is a GICv3 or a GICv2 behind one interface
+  (`gic_aarch64.h`): the front end picks the backend at boot from the MADT's
+  GICD version, else `GICD_PIDR2.ArchRev`, so one image boots QEMU `virt` with
+  `gic-version=3` or `gic-version=2` (`WASMOS_QEMU_GIC_VERSION=2` in the
+  harness). On a GICv2 the CPU interface is the memory-mapped `GICC`, SGIs go
+  through `GICD_SGIR` and SPIs target the boot CPU through `GICD_ITARGETSR`;
+  at most eight CPUs start. MSI and MSI-X go through the GICv2m frame the
+  MADT names (an SPI per vector, written to `MSI_SETSPI_NS`), so the virtio
+  drivers bind MSI-X there as on the ITS. The panic stop is a Group 0 FIQ there
+  too (`GICC_CTLR.FIQEn`) when the kernel owns the interrupt groups, which
+  `test_kpanic_stop` passes on under TCG with four CPUs. CI's
+  `aarch64_warp_smp` job boots `run-qemu-test` on a GICv2, and
+  `test_aarch64_firmware_discovery.Gicv2Test` covers the backend choice, SMP
+  and MSI-X there (skipped under HVF, which has no GICv2).
 - The aarch64 clock is a Kconfig choice (`WASMOS_RTC_*`, "Real-time clock
   (aarch64)"); both serve the `rtc` protocol through the shared core
   (`src/drivers/rtc/core/rtc_core.ts`), as the x86_64 CMOS driver now does. The
@@ -1420,6 +1447,15 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- CBOR and vector images are system libraries (#698, doc 41):
+  `libcbor.wlp` (`wasmos/libcbor.h`, a handle-based reader and writer over
+  TinyCBOR, error domain `cbor`) and `libvg.wlp` (`wasmos/libvg.h`, SVG and
+  TinyVG parsing and RGBA rasterizing, error domain `vg`), bound for C, Zig,
+  Rust, Go and AssemblyScript. `libsys.wlp` needs `libcbor.wlp`; libui's
+  vector icons draw through libvg; wasm3 and static programs link
+  `libcbor.a` and `libvg.a`. Each `dylink_*` example round-trips a CBOR map
+  and rasterizes an SVG (`tests/test_dylink_probe.py`);
+  `tests/unit/test_libcbor.c` and `test_libvg.c` cover the header contracts.
 - A running WARP program loads libraries with `dlopen` (#713, doc 41,
   "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
   running link set, and libc's `dlfcn.h` reads the package, answers the

@@ -2,8 +2,10 @@
  * Implements irq_init / irq_late_init of irq.h and the IRQ half of the
  * exception path.
  *
- * MSIs arrive as LPIs through the ITS (msi_aarch64.c). Line interrupts are
- * GIC SPIs, and the irq_line of irq.h is the SPI's INTID (32..1019). The SPIs
+ * MSIs arrive as LPIs through the ITS on a GICv3, and as SPIs of the GICv2m
+ * frame on a GICv2 (msi_aarch64.c); those SPIs are the MSI layer's, never an
+ * irq_line. Line interrupts are GIC SPIs, and the irq_line of irq.h is the
+ * SPI's INTID (32..1019). The SPIs
  * a driver holds occupy slots of a small table, and the slot index is the line
  * the arch-neutral sharing layer (irq_sharing.h) keys its bookkeeping on; the
  * ops below translate it back to the INTID for the distributor and for the
@@ -11,6 +13,7 @@
 #include "acpi_aarch64.h"
 #include "arch/arch_context.h"
 #include "gic_aarch64.h"
+#include "gicv2m_aarch64.h"
 #include "its_aarch64.h"
 #include "ipc.h"
 #include "irq.h"
@@ -41,6 +44,8 @@ void aarch64_timer_rearm(void);
 int aarch64_timer_is_tick(uint32_t intid);
 void aarch64_msi_late_init(void);
 void aarch64_msi_dispatch(uint32_t intid);
+int aarch64_msi_dispatch_spi(uint32_t intid);
+int aarch64_msi_owns_spi(uint32_t intid);
 
 void aarch64_psci_set_conduit(int hvc);
 void aarch64_platform_report(void);
@@ -57,17 +62,18 @@ void irq_init(void) {
 }
 
 /* Read the platform from the firmware's ACPI tables and bring the interrupt
- * controller up: the GIC distributor and ITS from the MADT (each CPU's
- * redistributor is looked up in it by gic_cpu_init), the PSCI conduit from the
- * FADT, then the GIC, the boot CPU's tick PPI (timer_init has already started
- * the timer) and the ITS, whose tables need the frame allocator. A MADT that
+ * controller up: the GIC, the ITS and the GICv2m MSI frame from the MADT (each
+ * CPU's GICv3 redistributor is looked up in it by gic_cpu_init), the PSCI
+ * conduit from the FADT, then the GIC, the boot CPU's tick PPI (timer_init has
+ * already started the timer) and the MSI controller -- the ITS, whose tables
+ * need the frame allocator, or the GICv2m frame. A MADT that
  * names no GIC leaves QEMU virt's addresses; a distributor outside the direct
  * map's device GiB cannot be reached at all. */
 void irq_late_init(const boot_info_t* boot_info) {
     acpi_init(boot_info);
     acpi_gic_t gic;
     if (acpi_madt_gic(&gic) == 0) {
-        if (gic_set_platform(gic.gicd, acpi_madt()) != 0) {
+        if (gic_set_platform(&gic, acpi_madt()) != 0) {
             klog_printf("[irq] MADT GIC distributor %016llx outside the direct map\n",
                         (unsigned long long)gic.gicd);
             kpanic("aarch64_gic_unreachable", gic.gicd, 0);
@@ -76,11 +82,19 @@ void irq_late_init(const boot_info_t* boot_info) {
             klog_printf("[irq] MADT ITS %016llx outside the direct map: MSIs unavailable\n",
                         (unsigned long long)gic.its);
         }
-        klog_printf("[irq] MADT gicd=%016llx gicr ranges=%u gicc redistributors=%u its=%016llx\n",
+        if (gicv2m_set_frame(gic.msi_frame, gic.msi_spi_base, gic.msi_spi_count) != 0) {
+            klog_printf("[irq] MADT MSI frame %016llx outside the direct map: MSIs unavailable\n",
+                        (unsigned long long)gic.msi_frame);
+        }
+        klog_printf("[irq] MADT gicd=%016llx version=%u gicc=%016llx gicr ranges=%u"
+                    " gicc redistributors=%u its=%016llx msi frame=%016llx\n",
                     (unsigned long long)gic.gicd,
+                    (unsigned int)gic.gic_version,
+                    (unsigned long long)gic.gicc,
                     (unsigned int)gic.gicr_ranges,
                     (unsigned int)gic.gicc_redistributors,
-                    (unsigned long long)gic.its);
+                    (unsigned long long)gic.its,
+                    (unsigned long long)gic.msi_frame);
     } else {
         klog_write("[irq] no MADT GIC: using QEMU virt's addresses\n");
     }
@@ -157,11 +171,11 @@ static const irq_sharing_ops_t g_spi_ops = {
 /* Route SPI `irq_line` to `endpoint`. The first route to an SPI claims a slot
  * and programs the distributor (level-sensitive, routed to the boot CPU) before
  * the sharing layer enables it. Returns 0 or a packed WASMOS_ERR_IRQ_* code:
- * BAD_LINE for an INTID that is not an implemented SPI, BAD_ENDPOINT,
- * NOT_AUTHORIZED, and LINE_FULL when the line has no free sharer or no slot is
+ * BAD_LINE for an INTID that is not an implemented SPI or is a GICv2m MSI's,
+ * BAD_ENDPOINT, NOT_AUTHORIZED, and LINE_FULL when the line has no free sharer or no slot is
  * free for a new SPI. */
 int irq_register(uint32_t context_id, uint32_t irq_line, uint32_t endpoint) {
-    if (!gic_spi_valid(irq_line)) {
+    if (!gic_spi_valid(irq_line) || aarch64_msi_owns_spi(irq_line)) {
         return WASMOS_ERR_IRQ_BAD_LINE;
     }
     if (endpoint == IPC_ENDPOINT_NONE) {
@@ -238,10 +252,11 @@ void irq_release_context(uint32_t context_id) {
  * an SPI is active-high or rising-edge at the distributor and an inverted
  * wire is the platform's concern, so it is ignored. The SPI is disabled
  * across the change (GICv3 12.9.9 leaves a trigger change on an enabled SPI
- * UNPREDICTABLE) and re-enabled when it was enabled. Returns 0 or
- * WASMOS_ERR_IRQ_BAD_LINE. */
+ * UNPREDICTABLE) and re-enabled when it was enabled. Returns 0, or
+ * WASMOS_ERR_IRQ_BAD_LINE for an INTID that is not an implemented SPI or is a
+ * GICv2m MSI's. */
 int irq_configure(uint32_t irq_line, uint32_t flags) {
-    if (!gic_spi_valid(irq_line)) {
+    if (!gic_spi_valid(irq_line) || aarch64_msi_owns_spi(irq_line)) {
         return WASMOS_ERR_IRQ_BAD_LINE;
     }
     ksync_spinlock_lock(&g_spi_lock);
@@ -255,12 +270,11 @@ int irq_configure(uint32_t irq_line, uint32_t flags) {
     return 0;
 }
 
-/* Called from aarch64_exception for an IRQ from EL1 or EL0. The tick rearms
- * the timer, runs the scheduler accounting, ends the interrupt and then lets
- * the scheduler preempt the interrupted thread through the frame, in the
+/* Handles the acknowledged interrupt `intid`, ended through gic_eoi. The tick
+ * rearms the timer, runs the scheduler accounting, ends the interrupt and then
+ * lets the scheduler preempt the interrupted thread through the frame, in the
  * order the x86_64 IRQ 0 path uses. */
-static void aarch64_irq_dispatch(irq_frame_t* frame) {
-    uint32_t intid = gic_ack();
+static void aarch64_irq_dispatch(irq_frame_t* frame, uint32_t intid) {
     /* 1020-1023 are the special INTIDs (spurious, among others) and carry no
      * interrupt to end; LPIs start above them, at GIC_LPI_BASE. */
     if (intid >= 1020u && intid < GIC_LPI_BASE) {
@@ -277,6 +291,11 @@ static void aarch64_irq_dispatch(irq_frame_t* frame) {
          * does not return. */
         gic_eoi(intid);
         kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        return;
+    }
+    if (aarch64_msi_dispatch_spi(intid)) {
+        /* A GICv2m MSI: edge-triggered, so ended at once. */
+        gic_eoi(intid);
         return;
     }
     if (aarch64_timer_is_tick(intid)) {
@@ -311,8 +330,17 @@ static void aarch64_irq_dispatch(irq_frame_t* frame) {
     gic_eoi(intid);
 }
 
+/* Called from aarch64_exception for an IRQ from EL1 or EL0. */
 void aarch64_irq(irq_frame_t* frame) {
     cpu_local_irq_handler_enter();
-    aarch64_irq_dispatch(frame);
+    aarch64_irq_dispatch(frame, gic_ack());
+    cpu_local_irq_handler_leave();
+}
+
+void aarch64_irq_from_fiq(irq_frame_t* frame, uint32_t intid) {
+    cpu_local_irq_handler_enter();
+    uint32_t saved = gic_irq_adopt_fiq();
+    aarch64_irq_dispatch(frame, intid);
+    gic_irq_restore(saved);
     cpu_local_irq_handler_leave();
 }

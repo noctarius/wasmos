@@ -24,14 +24,6 @@ const FS_IPC_ERROR: i32 = 0x4FF;
 /// FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself.
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
-const IPC_FIELD_TYPE: i32 = 0;
-const IPC_FIELD_REQUEST_ID: i32 = 1;
-const IPC_FIELD_ARG0: i32 = 2;
-const IPC_FIELD_ARG1: i32 = 3;
-const IPC_FIELD_SOURCE: i32 = 4;
-const IPC_FIELD_DESTINATION: i32 = 5;
-const IPC_FIELD_ARG2: i32 = 6;
-const IPC_FIELD_ARG3: i32 = 7;
 /// WASMOS_IPC_HANGUP (abi/opcodes.yaml) and WASMOS_NOENT (abi/errors.yaml).
 const WASMOS_IPC_HANGUP: i32 = 0xFF03;
 const WASMOS_NOENT: i32 = -4;
@@ -80,8 +72,10 @@ extern "wasmos" fn ipc_send(
     arg2: i32,
     arg3: i32,
 ) callconv(.c) i32;
-extern "wasmos" fn ipc_select_one(endpoint: i32) callconv(.c) i32;
-extern "wasmos" fn ipc_last_field(field: i32) callconv(.c) i32;
+// `out` is a linear-memory offset on wasm32; declaring it a pointer lets the
+// host unit tests stub the call with a native address.
+extern "wasmos" fn ipc_recv_messages(endpoint: i32, out: [*]ipc.Reply, len: i32) callconv(.c) i32;
+extern "wasmos" fn ipc_try_recv_messages(endpoint: i32, out: [*]ipc.Reply, len: i32) callconv(.c) i32;
 extern "wasmos" fn ipc_peer_await(waiter: i32, awaited: i32) callconv(.c) i32;
 extern "wasmos" fn fs_endpoint() callconv(.c) i32;
 extern "wasmos" fn xfer_buffer_size() callconv(.c) i32;
@@ -402,23 +396,16 @@ fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!st
         }
         // A reply carrying another request's id is a leftover from a call that
         // already returned; it is dropped and the wait goes on.
+        var answer: ipc.Reply = undefined;
         while (true) {
-            if (ipc_select_one(reply_endpoint) < 0) {
-                return Error.HostCallFailed;
-            }
-            if (ipc_last_field(IPC_FIELD_REQUEST_ID) == request_id) break;
+            answer = ipc.recv(reply_endpoint) catch return Error.HostCallFailed;
+            if (answer.request_id == request_id) break;
         }
-        const reply_type = ipc_last_field(IPC_FIELD_TYPE);
-        const code = ipc_last_field(IPC_FIELD_ARG0);
-        if (reply_type == FS_IPC_RESP) {
-            return .{
-                .arg0 = code,
-                .arg1 = ipc_last_field(IPC_FIELD_ARG1),
-                .arg2 = ipc_last_field(IPC_FIELD_ARG2),
-                .arg3 = ipc_last_field(IPC_FIELD_ARG3),
-            };
+        const code = answer.arg0;
+        if (answer.type == FS_IPC_RESP) {
+            return .{ .arg0 = code, .arg1 = answer.arg1, .arg2 = answer.arg2, .arg3 = answer.arg3 };
         }
-        if (reply_type != FS_IPC_ERROR) {
+        if (answer.type != FS_IPC_ERROR) {
             return Error.BadResponse;
         }
         // BUSY says nothing about the request: fs-manager had no record free.
@@ -507,18 +494,23 @@ pub const stdlib = struct {
 /// until a message arrives; a component that must keep serving its own endpoint
 /// while a request is outstanding uses coroutine.EventLoop instead.
 pub const ipc = struct {
-    /// A received message, copied out of the caller's last-received slot. The
-    /// four argument words are protocol-defined; `source` is the endpoint to
-    /// address a reply to, `destination` the endpoint it arrived on.
-    pub const Reply = struct {
-        type: i32,
-        request_id: i32,
-        source: i32,
-        destination: i32,
-        arg0: i32,
-        arg1: i32,
-        arg2: i32,
-        arg3: i32,
+    /// A received message in the layout ipc_recv_messages writes
+    /// (wasmos_ipc_message_t, abi/hostcalls.yaml): 32 bytes, field for field.
+    /// The four argument words are protocol-defined; `source` is the endpoint
+    /// to address a reply to, `destination` the endpoint it arrived on.
+    pub const Reply = extern struct {
+        type: i32 = 0,
+        request_id: i32 = 0,
+        arg0: i32 = 0,
+        arg1: i32 = 0,
+        arg2: i32 = 0,
+        arg3: i32 = 0,
+        source: i32 = 0,
+        destination: i32 = 0,
+
+        comptime {
+            if (@sizeOf(Reply) != 32) @compileError("ipc.Reply must match wasmos_ipc_message_t");
+        }
     };
 
     /// Create a new message endpoint (for servers setting up their receive endpoint).
@@ -551,52 +543,62 @@ pub const ipc = struct {
             return Error.HostCallFailed;
         }
         while (true) {
-            if (ipc_select_one(reply_endpoint) < 0) {
-                return Error.HostCallFailed;
-            }
-            if (ipc_last_field(IPC_FIELD_TYPE) == WASMOS_IPC_HANGUP and
-                ipc_last_field(IPC_FIELD_ARG0) == server)
-            {
+            const message = try recv(reply_endpoint);
+            if (message.type == WASMOS_IPC_HANGUP and message.arg0 == server) {
                 return Error.PeerGone;
             }
-            if (ipc_last_field(IPC_FIELD_REQUEST_ID) == request_id and
-                ipc_last_field(IPC_FIELD_SOURCE) == server)
-            {
-                break;
+            if (message.request_id == request_id and message.source == server) {
+                return message;
             }
         }
-        return Reply{
-            .type = ipc_last_field(IPC_FIELD_TYPE),
-            .request_id = ipc_last_field(IPC_FIELD_REQUEST_ID),
-            .source = ipc_last_field(IPC_FIELD_SOURCE),
-            .destination = ipc_last_field(IPC_FIELD_DESTINATION),
-            .arg0 = ipc_last_field(IPC_FIELD_ARG0),
-            .arg1 = ipc_last_field(IPC_FIELD_ARG1),
-            .arg2 = ipc_last_field(IPC_FIELD_ARG2),
-            .arg3 = ipc_last_field(IPC_FIELD_ARG3),
-        };
     }
 
     /// Block until a message arrives on endpoint (for servers).
     /// Parks the process indefinitely: there is no timeout and no way to
     /// interrupt the wait. Every message queued on `endpoint` is returned,
     /// replies and requests alike, so a server that also issues requests must
-    /// demultiplex on request_id itself. HostCallFailed on an invalid endpoint
-    /// or a receive error.
+    /// demultiplex on request_id itself. One ipc_recv_messages host call.
+    /// HostCallFailed on an invalid endpoint or a receive error.
     pub fn recv(endpoint: i32) Error!Reply {
-        if (ipc_select_one(endpoint) < 0) {
-            return Error.HostCallFailed;
-        }
-        return Reply{
-            .type = ipc_last_field(IPC_FIELD_TYPE),
-            .request_id = ipc_last_field(IPC_FIELD_REQUEST_ID),
-            .source = ipc_last_field(IPC_FIELD_SOURCE),
-            .destination = ipc_last_field(IPC_FIELD_DESTINATION),
-            .arg0 = ipc_last_field(IPC_FIELD_ARG0),
-            .arg1 = ipc_last_field(IPC_FIELD_ARG1),
-            .arg2 = ipc_last_field(IPC_FIELD_ARG2),
-            .arg3 = ipc_last_field(IPC_FIELD_ARG3),
-        };
+        var message: Reply = .{};
+        _ = try recvBatch(endpoint, (&message)[0..1]);
+        return message;
+    }
+
+    /// Non-blocking recv: the next message queued on endpoint, or null when
+    /// none is queued. One ipc_try_recv_messages host call. HostCallFailed on
+    /// an invalid endpoint or a receive error.
+    pub fn tryRecv(endpoint: i32) Error!?Reply {
+        var message: Reply = .{};
+        const n = try tryRecvBatch(endpoint, (&message)[0..1]);
+        return if (n == 0) null else message;
+    }
+
+    /// Receive up to out.len messages queued on endpoint into out, in queue
+    /// order, blocking only until the first arrives: one ipc_recv_messages host
+    /// call. Returns how many were written (at least 1). A server drains a busy
+    /// endpoint with tryRecvBatch until it returns fewer than out.len.
+    /// InvalidArgument for an empty `out` or one whose byte size does not fit
+    /// an i32; HostCallFailed on an invalid endpoint or a receive error.
+    pub fn recvBatch(endpoint: i32, out: []Reply) Error!usize {
+        const len = try batchBytes(out);
+        const n = ipc_recv_messages(endpoint, out.ptr, len);
+        if (n <= 0) return Error.HostCallFailed;
+        return @intCast(n);
+    }
+
+    /// Non-blocking recvBatch: returns the count written, 0 when none was
+    /// queued. One ipc_try_recv_messages host call; the errors of recvBatch.
+    pub fn tryRecvBatch(endpoint: i32, out: []Reply) Error!usize {
+        const len = try batchBytes(out);
+        const n = ipc_try_recv_messages(endpoint, out.ptr, len);
+        if (n < 0) return Error.HostCallFailed;
+        return @intCast(n);
+    }
+
+    fn batchBytes(out: []Reply) Error!i32 {
+        if (out.len == 0 or out.len > std.math.maxInt(i32) / @sizeOf(Reply)) return Error.InvalidArgument;
+        return @intCast(out.len * @sizeOf(Reply));
     }
 
     /// Send a reply from a server back to the caller's private reply endpoint.

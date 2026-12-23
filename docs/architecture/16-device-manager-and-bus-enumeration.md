@@ -1,6 +1,10 @@
 ## Device Manager and Bus Enumeration
 
 > **Documentation status: Implemented reference with deferred lifecycle work.**
+> Device removal, record generations, record events and the record listing
+> are proposed in [Device Lifecycle](43-device-lifecycle.md) (#250); the
+> device manager answers their requests with
+> `WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY` until then.
 
 This document describes the device manager service: its startup phase state
 machine, rule engine, PCI bus scanner, ACPI bus scanner, and IPC protocol for
@@ -183,8 +187,8 @@ while a freshly loaded rule set's metadata is still stale: armed earlier, its
 driver would be spawned without the windows it declared. A driver that cannot
 be described is spawned without declared windows, with the legacy BAR0-derived
 I/O window. The address/data pair a driver carries is the architecture's: a
-LAPIC message on x86_64, the GICv3 ITS doorbell with the slot as EventID on
-aarch64 ([38-aarch64-platform.md](38-aarch64-platform.md)); pci-bus programs it
+LAPIC message on x86_64, the GICv3 ITS doorbell with the slot as EventID, or
+a GICv2m frame's MSI_SETSPI_NS with the slot's SPI, on aarch64 ([38-aarch64-platform.md](38-aarch64-platform.md)); pci-bus programs it
 the same way. An MSI binding whose owner has died belongs to no one: the
 kernel disabled the function's MSI and MSI-X at the owner's reap, and the next
 driver to bind the function takes the binding over.
@@ -366,6 +370,12 @@ now runs alongside live storage drivers, a SystemIO region over a port one of
 them holds is refused by the `acpi.opregion` deny-list, and the method that
 reads it fails ([Capability and Policy](10-capability-and-policy.md)).
 
+The descriptor (version 2) also carries the device's absolute namespace path,
+or `board:<HID>@<MMIO base>` for a board device, which has no namespace node:
+the identity its record will be keyed by ([Device
+Lifecycle](43-device-lifecycle.md)). acpi-bus does not publish a device whose
+path is unknown or does not fit.
+
 Device-manager records an ACPI device with `bus = 0xFF`, its windows in
 `bars[]` and its first I/O window's base in `io_port_base` (what `ATTR{io}`
 matches). An ACPI-matched driver is granted those windows as region grants in
@@ -392,6 +402,10 @@ driver (`dm_acpi_device_driven`).
 | `DEVMGR_ACPI_SCAN_DONE`       | 0x905 | acpi_bus → devmgr    | ACPI/AML scan complete       |
 | `DEVMGR_PUBLISH_DEVICE_DESC`  | 0x906 | pci_bus → devmgr     | One PCI function (descriptor) |
 | `DEVMGR_PUBLISH_ACPI_DEVICE_DESC` | 0x90A | acpi_bus → devmgr | One ACPI device (descriptor) |
+| `DEVMGR_UNPUBLISH_DEVICE_DESC` | 0x90B | publisher → devmgr | Remove one record (proposed, doc 43) |
+| `DEVMGR_SUBSCRIBE_REQ` / `DEVMGR_UNSUBSCRIBE_REQ` | 0x90C / 0x90D | any → devmgr.query | Record events (proposed, doc 43) |
+| `DEVMGR_LIST_RECORDS_REQ` | 0x90E | any → devmgr.query | List the live records (proposed, doc 43) |
+| `DEVMGR_EVENT_NOTIFY` | 0x983 | devmgr → subscriber | One record event (proposed, doc 43) |
 
 `0x900` (`DEVMGR_PUBLISH_DEVICE`, the packed four-word form) is retired.
 

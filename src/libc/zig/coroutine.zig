@@ -253,9 +253,8 @@ pub const FutureGroup = extern struct {
     }
 };
 
-/// One IPC message in the layout the C event loop uses (wasmos_ipc_message_t).
-/// Field order differs from ipc.Reply in wasmos.zig: source and destination come
-/// last here.
+/// One IPC message in the layout the C event loop uses (wasmos_ipc_message_t),
+/// the layout of ipc.Reply in wasmos.zig.
 pub const IpcMessage = extern struct {
     type: i32,
     request_id: i32,

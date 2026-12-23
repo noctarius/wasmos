@@ -31,9 +31,10 @@ def build(b):
         # #embed searches --embed-dir, never -I; clang compiling with -MD embeds
         # a file it cannot find as an empty array instead of failing.
         flags=[f"--embed-dir={b.out / 'workbench'}"],
-        # Package manifests are CBOR (libsys wap_meta over TinyCBOR); app icons
-        # are TinyVG or SVG, drawn through wasmos/libui_svg.h.
-        libs=["-lui", "-ltinycbor", "-ltinyvg", "-lnanosvg"],
+        # Package manifests are CBOR (libsys wap_meta over libcbor's TinyCBOR);
+        # app icons are TinyVG or SVG, drawn through wasmos/libui_svg.h over
+        # libvg.
+        libs=["-lui", "-lcbor", "-lvg"],
         embeds=icons,
     )
     install(b, "system/services/workbench.wap", wap)

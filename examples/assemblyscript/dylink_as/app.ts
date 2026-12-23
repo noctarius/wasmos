@@ -14,8 +14,29 @@
 // transfer-buffer mapping (xfer_buffer_map): the blocks it allocates after the
 // mapping, until one lies above it, never overlap it, and the mapped bytes stay
 // as written ("map ok"). Regression: #686.
+//
+// It takes CBOR and vector images from libcbor.wlp and libvg.wlp as well,
+// through the SDK's bindings: a map written with libcbor's writer reads back
+// by key, and an 8x4 SVG rectangle measures 8 x 4 and rasterizes opaque red.
 
 import {std} from "./wasmos";
+import {
+    cborReaderEnter,
+    cborReaderFind,
+    cborReaderFree,
+    cborReaderGetText,
+    cborReaderGetUint,
+    cborReaderLeave,
+    cborReaderNew,
+    cborWriterBeginMap,
+    cborWriterData,
+    cborWriterEnd,
+    cborWriterFree,
+    cborWriterNew,
+    cborWriterPutText,
+    cborWriterPutUint,
+} from "./libcbor";
+import {vgFree, vgParseSvg, vgRasterize, vgSize} from "./libvg";
 
 // libsys.wlp's coroutine runtime (src/libsys/wasm/include/wasmos/coroutine_wasm.h).
 @external("env", "wasmos_wasm_runtime_init")
@@ -147,6 +168,59 @@ function runtimeSkipsMapping(): bool {
     return clean && above;
 }
 
+// The C values the libraries read and write, laid out for wasm32.
+const keyN = memory.data<u8>([0x6e]);
+const keyS = memory.data<u8>([0x73]);
+const valueHi = memory.data<u8>([0x68, 0x69]);
+const handle = memory.data(4, 4);
+const handle2 = memory.data(4, 4);
+const dataPtr = memory.data(4, 4);
+const length = memory.data(4, 4);
+const number = memory.data(8, 8);
+const text = memory.data(8, 4);
+const size = memory.data(8, 4);
+const rgba = memory.data(8 * 4 * 4, 4);
+
+// Writes {"n": 42, "s": "hi"} and reads both values back by key into `number`
+// and `text` (its length in `length`); returns the first failing call's code.
+function cborRoundTrip(): i32 {
+    let rc = cborWriterNew(handle);
+    const writer = load<usize>(handle);
+    if (rc == 0) rc = cborWriterBeginMap(writer, 2);
+    if (rc == 0) rc = cborWriterPutText(writer, keyN, 1);
+    if (rc == 0) rc = cborWriterPutUint(writer, 42);
+    if (rc == 0) rc = cborWriterPutText(writer, keyS, 1);
+    if (rc == 0) rc = cborWriterPutText(writer, valueHi, 2);
+    if (rc == 0) rc = cborWriterEnd(writer);
+    if (rc == 0) rc = cborWriterData(writer, dataPtr, length);
+    if (rc == 0) rc = cborReaderNew(load<usize>(dataPtr), load<u32>(length), handle2);
+    const reader = rc == 0 ? load<usize>(handle2) : 0;
+    if (rc == 0) rc = cborReaderEnter(reader);
+    if (rc == 0) rc = cborReaderFind(reader, keyS, 1);
+    if (rc == 0) rc = cborReaderGetText(reader, text, 8, length);
+    if (rc == 0) rc = cborReaderFind(reader, keyN, 1);
+    if (rc == 0) rc = cborReaderGetUint(reader, number);
+    if (rc == 0) rc = cborReaderLeave(reader);
+    cborReaderFree(reader);
+    cborWriterFree(writer);
+    return rc;
+}
+
+// Parses an 8 x 4 opaque red SVG rectangle into `size` (two f32) and
+// rasterizes it at 8 x 4 into `rgba`; returns the first failing call's code.
+function vgRectangle(): i32 {
+    const svg = String.UTF8.encode(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4'>" +
+            "<rect width='8' height='4' fill='#ff0000'/></svg>",
+    );
+    let rc = vgParseSvg(changetype<usize>(svg), <u32>svg.byteLength, handle);
+    const image = rc == 0 ? load<usize>(handle) : 0;
+    if (rc == 0) rc = vgSize(image, size, size + 4);
+    if (rc == 0) rc = vgRasterize(image, 8, 4, rgba, 8 * 4);
+    vgFree(image);
+    return rc;
+}
+
 export function main(args: Array<string>): i32 {
     runtimeInit(runtime);
     const done = asyncStart(runtime, task, countToThree.index, steps);
@@ -172,6 +246,28 @@ export function main(args: Array<string>): i32 {
             heapState +
             " map " +
             (runtimeSkipsMapping() ? "ok" : "clobbered"),
+    );
+    const cborRc = cborRoundTrip();
+    const textLen = cborRc == 0 ? <i32>load<u32>(length) : 0;
+    const vgRc = vgRectangle();
+    const px: usize = (8 + 2) * 4;
+    std.println(
+        "dylink_as: cbor " +
+            cborRc.toString() +
+            " " +
+            load<u64>(number).toString() +
+            " " +
+            String.UTF8.decodeUnsafe(text, textLen) +
+            " vg " +
+            vgRc.toString() +
+            " " +
+            (<i32>load<f32>(size)).toString() +
+            " " +
+            (<i32>load<f32>(size + 4)).toString() +
+            " " +
+            load<u8>(rgba + px).toString() +
+            " " +
+            load<u8>(rgba + px + 3).toString(),
     );
     return 0;
 }

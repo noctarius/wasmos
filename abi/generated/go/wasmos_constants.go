@@ -443,6 +443,55 @@ const PROC_EXIT_REASON_KILLED int32 = 4
 // app_start code), or its entry could not be called (an app_entry code:
 // no entry export, or a start function that could not run).
 const PROC_EXIT_REASON_START_FAILED int32 = 5
+// The device the process drove is gone: it ended itself with
+// proc_exit_reason (or the native exit-with-reason syscall), or its
+// parent killed it with this reason in PROC_IPC_KILL arg2 because the
+// device's record was removed. Neither a failure nor a clean stop: no
+// restart policy restarts it (docs/architecture/43-device-lifecycle.md).
+const PROC_EXIT_REASON_DEVICE_GONE int32 = 6
+
+// devmgr_record_kind (flag bits)
+// The subsystem of a device record (docs/architecture/43-device-lifecycle.md),
+// as wasmos_devmgr_unpublish_desc_t.kind, wasmos_devmgr_record_entry_t.kind
+// and DEVMGR_EVENT_NOTIFY arg1 name it. One bit each, so a subscription and a
+// listing name a set of them as a mask.
+// A PCI function (identity pci:BB:DD.F).
+const DEVMGR_RECORD_KIND_PCI int32 = 0x1
+// An ACPI namespace device (identity acpi:<absolute namespace path>).
+const DEVMGR_RECORD_KIND_ACPI int32 = 0x2
+// A block device (identity: its canonical_id).
+const DEVMGR_RECORD_KIND_BLOCK int32 = 0x4
+// A volume (identity: its canonical_id).
+const DEVMGR_RECORD_KIND_VOLUME int32 = 0x8
+// A record of the debug.hotplug test provider (identity debug:<slot>).
+const DEVMGR_RECORD_KIND_DEBUG int32 = 0x10
+
+// devmgr_event
+// Kinds of DEVMGR_EVENT_NOTIFY, in arg0.
+// A record was accepted: a new device, or a new generation of an identity.
+const DEVMGR_EVENT_ADD int32 = 1
+// A record was removed: its device is gone.
+const DEVMGR_EVENT_REMOVE int32 = 2
+
+// devmgr_record_desc
+// Versions and sizes of the device-record requests
+// (docs/architecture/43-device-lifecycle.md): wasmos_devmgr_unpublish_desc_t,
+// wasmos_devmgr_subscribe_desc_t, wasmos_devmgr_list_desc_t and
+// wasmos_devmgr_record_entry_t, declared in
+// src/drivers/include/wasmos_driver_abi.h.
+//
+// A reader MUST reject a descriptor whose version it does not know.
+// Current wasmos_devmgr_unpublish_desc_t layout.
+const DEVMGR_UNPUBLISH_DESC_VERSION int32 = 1
+// Current wasmos_devmgr_subscribe_desc_t layout.
+const DEVMGR_SUBSCRIBE_DESC_VERSION int32 = 1
+// Current wasmos_devmgr_list_desc_t and wasmos_devmgr_record_entry_t layout.
+const DEVMGR_LIST_DESC_VERSION int32 = 1
+// Bytes reserved for a record's identity, NUL included. An ACPI
+// namespace path is the longest form; a publisher that cannot fit an
+// identity fails the publication rather than truncating it, because a
+// truncated identity names a different place.
+const DEVMGR_IDENTITY_MAX int32 = 128
 
 // sched_clock
 // The rate of the scheduler tick that the sched_ticks host call counts. The
@@ -549,12 +598,22 @@ const SUPERVISOR_UNIT_NAME_MAX int32 = 35
 
 // supervisor_unit_desc
 // Version of wasmos_supervisor_unit_desc_t, the record that names one unit
-// in a request about it (SUPERVISOR_IPC_KILL_REQ, SUPERVISOR_IPC_RETRACT_REQ), declared in
+// in a request about it (SUPERVISOR_IPC_KILL_REQ, SUPERVISOR_IPC_RETRACT_REQ,
+// SUPERVISOR_IPC_STOP_REQ, SUPERVISOR_IPC_START_REQ), declared in
 // src/drivers/include/wasmos_driver_abi.h.
 //
 // A reader MUST reject a descriptor whose version it does not know.
-// Current wasmos_supervisor_unit_desc_t layout.
-const SUPERVISOR_UNIT_DESC_VERSION int32 = 1
+// Current wasmos_supervisor_unit_desc_t layout (2: flags).
+const SUPERVISOR_UNIT_DESC_VERSION int32 = 2
+
+// supervisor_unit_flags (flag bits)
+// Flags of wasmos_supervisor_unit_desc_t.flags. A request carrying a flag
+// the supervisor does not serve is refused WASMOS_ERR_SUPERVISOR_BAD_DESC.
+// SUPERVISOR_IPC_RETRACT_REQ only: the unit's device is gone
+// (docs/architecture/43-device-lifecycle.md). The instance is killed
+// with PROC_EXIT_REASON_DEVICE_GONE and the answer is deferred until it
+// has ended, so the unit's name is free when the answer arrives.
+const SUPERVISOR_UNIT_FLAG_DEVICE_GONE int32 = 0x1
 
 // supervisor_list_desc
 // Version and size of the SUPERVISOR_IPC_LIST_REQ exchange: a

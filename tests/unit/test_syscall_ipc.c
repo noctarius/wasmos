@@ -64,6 +64,7 @@ static thread_t g_threads[POOL_MAX];
 static uint32_t g_current_tid = 1;
 static uint64_t g_now;
 static int g_yield_calls;
+static process_run_result_t g_last_yield;
 static void (*g_yield_hook)(void);
 
 /* Two processes: the caller and the peer service. */
@@ -135,7 +136,7 @@ void process_frame_violation_kill_point(void) {}
  * service -- fires at most once per install, before the caller is unlinked from
  * the wait list, so call_with re-arms it for every call. */
 void process_yield(process_run_result_t result) {
-    (void)result;
+    g_last_yield = result;
     g_yield_calls++;
     thread_t* self = thread_get(g_current_tid);
     if (g_yield_hook) {
@@ -197,6 +198,24 @@ void process_notify_ready(process_t* p) {
 void process_set_exit_status(process_t* p, int32_t status) {
     (void)p;
     (void)status;
+}
+
+/* EXIT_REASON's collaborators. The reason predicate is process.c's; here it
+ * answers g_reason_ok, so a case decides whether the kernel accepts the reason
+ * and observes only what syscall.c does with that answer. */
+static int g_reason_ok;
+static uint32_t g_reason_asked;
+static process_t* g_set_exit_proc;
+static int32_t g_set_exit_status;
+static uint32_t g_set_exit_reason;
+int process_exit_reason_self_ok(uint32_t reason) {
+    g_reason_asked = reason;
+    return g_reason_ok;
+}
+void process_set_exit(process_t* p, int32_t status, uint32_t reason) {
+    g_set_exit_proc = p;
+    g_set_exit_status = status;
+    g_set_exit_reason = reason;
 }
 /* The uniform -1 below is not a contract any of these entry points has: the real
  * process_thread_* and process_wait return 0 for done, a packed WASMOS_ERR_*
@@ -688,6 +707,44 @@ static void test_arguments_must_be_32_bit_clean(void) {
     CHECK(g_yield_calls == 0, "none of the rejected calls blocked");
 }
 
+/* EXIT_REASON stages the caller's status and reason and yields EXITED when
+ * the kernel accepts the reason; a refused reason is returned to the caller as
+ * proc_pm.BAD_EXIT_REASON with nothing staged and no yield
+ * (docs/architecture/43-device-lifecycle.md). */
+static void test_exit_reason_stages_an_accepted_reason_and_returns_a_refused_one(void) {
+    reset();
+    g_set_exit_proc = 0;
+    g_reason_ok = 0;
+    syscall_frame_t f = make_user_syscall(WASMOS_SYSCALL_EXIT_REASON);
+    set_arg(&f, 0, 9u);
+    set_arg(&f, 1, 99u);
+    uint64_t rc = syscall_dispatch(&f);
+    CHECK(g_reason_asked == 99u, "the kernel is asked about the reason given");
+    CHECK(rc == (uint64_t)(int64_t)WASMOS_ERR_PROC_PM_BAD_EXIT_REASON,
+          "a refused reason comes back as BAD_EXIT_REASON");
+    CHECK(g_set_exit_proc == 0 && g_yield_calls == 0, "and the caller does not end");
+
+    reset();
+    g_reason_ok = 1;
+    f = make_user_syscall(WASMOS_SYSCALL_EXIT_REASON);
+    set_arg(&f, 0, (uint64_t)(int64_t)-7);
+    set_arg(&f, 1, PROC_EXIT_REASON_DEVICE_GONE);
+    (void)syscall_dispatch(&f);
+    CHECK(g_set_exit_proc == &g_procs[0], "an accepted reason is staged on the caller");
+    CHECK(g_set_exit_status == -7 && g_set_exit_reason == PROC_EXIT_REASON_DEVICE_GONE,
+          "with the status and reason it gave");
+    CHECK(g_yield_calls == 1 && g_last_yield == PROCESS_RUN_EXITED, "and it yields EXITED");
+
+    reset();
+    g_set_exit_proc = 0;
+    f = make_user_syscall(WASMOS_SYSCALL_EXIT_REASON);
+    set_arg(&f, 0, 1u);
+    set_arg(&f, 1, 0x100000006ull);
+    rc = syscall_dispatch(&f);
+    CHECK(rc == (uint64_t)(int64_t)WASMOS_INVAL && g_set_exit_proc == 0 && g_yield_calls == 0,
+          "a reason with bits above 32 is refused before it is judged");
+}
+
 static void test_an_unknown_destination_is_refused(void) {
     reset();
     syscall_frame_t f = make_call(0x7FFFFFFFu, 1u, 1u, 0, 0, 0);
@@ -997,6 +1054,8 @@ int main(void) {
          test_threads_sharing_a_pending_ring_lose_no_reply},
         {"K20 processes claiming slots at once each get their own",
          test_processes_claiming_slots_at_once_each_get_their_own},
+        {"K21 EXIT_REASON stages an accepted reason and returns a refused one",
+         test_exit_reason_stages_an_accepted_reason_and_returns_a_refused_one},
     };
 
     ipc_init();

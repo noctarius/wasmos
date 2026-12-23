@@ -127,16 +127,25 @@ The regions, as offsets from `USER_VA_MIN`:
 | `WARP_R3_HC_TRAMPOLINE`        | `+0x2080000000` | `0xA080000000`  | 4 KiB   | host-call stubs | R-X user |
 | `WARP_R3_RET_TRAMPOLINE`       | `+0x2080001000` | `0xA080001000`  | 4 KiB   | return, memory-helper, and entry stubs | R-X user |
 | `WARP_R3_STACK_BASE`           | `+0x2080002000` | `0xA080002000`  | 256 KiB | ring-3 stack and call frame | RW- user |
+| `WARP_R3_FIBER_BASE`           | `+0x2100000000` | `0xA100000000`  | 32 × 32 MiB | fiber stacks of native-backed libraries | RW- user |
 | `WARP_R3_STUBS_BASE`           | `+0x3000000000` | `0xB000000000`  | up to 32 GiB | cross-instance call stubs of a link set | R-X user |
 | `WARP_R3_TABLE_BASE`           | `+0x3800000000` | `0xB800000000`  | up to 32 GiB | shared funcref table of a link set | R-- user |
 | `WARP_R3_MEMBER_BASE`          | `+0x4000000000` | `0xC000000000`  | 32 × 8 GiB | member windows of link-set libraries | per part |
 
 The constants are in `src/kernel/include/warp_ring3.h`. Member window *k*
 (1..`WARP_R3_MEMBER_MAX` = 32) starts at `MEMBER_BASE + (k - 1) *
-WARP_R3_MEMBER_STRIDE` (8 GiB) with the library's JIT code at its base and its
-linear-memory window at `+WARP_R3_MEMBER_LINMEM_OFFSET` (4 GiB). The last three
-rows are used by `dylink.0` link sets only
-([Dynamic Libraries](41-dynamic-libraries.md#warp-one-instance-per-module)).
+WARP_R3_MEMBER_STRIDE` (8 GiB) with the library's JIT code at its base (up to
+2 GiB), the image of a native-backed library's payload at
+`+WARP_R3_MEMBER_NATIVE_OFFSET` (2 GiB; up to `WASMOS_NLIB_MAX_IMAGE`, 1 GiB,
+with its segments' permissions), and its linear-memory window at
+`+WARP_R3_MEMBER_LINMEM_OFFSET` (4 GiB). The fiber region holds library *k*'s
+stacks from `WARP_R3_FIBER_MEMBER_BASE(k)`, `WARP_R3_FIBER_STRIDE` (32 MiB)
+apart: up to `WASMOS_NLIB_MAX_FIBERS` stacks of up to
+`WASMOS_NLIB_MAX_FIBER_STACK` bytes, each below a page that is never mapped.
+The fiber region and the last three rows are used by `dylink.0` link sets only
+([Dynamic Libraries](41-dynamic-libraries.md#warp-one-instance-per-module),
+"Native-Backed Libraries"); the stub region also holds the stubs of
+`wasmos:native` imports (`arch_warp_r3_write_native_stub`).
 
 > The linear-memory window is demand-committed over a non-relocating backing, a
 > 2 GiB slot (see

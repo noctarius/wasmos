@@ -6,9 +6,9 @@
  * coroutine test needs is abort.
  *
  * The `wasmos` import object below is a fake IPC fabric for tests that exercise
- * the event loop: per-endpoint message queues plus a last-received slot, which
- * is exactly the shape the real hostcalls present to a guest. It is inert for
- * tests that never call it.
+ * the event loop: per-endpoint message queues, received whole into guest memory
+ * as the real ipc_recv_messages family does. It is inert for tests that never
+ * call it.
  *
  * The `harness` module is the control surface the AS test drives it through --
  * plant a message, script a peer reply, make the next send fail, count blocking
@@ -31,8 +31,8 @@ const failedOrder = [];
 
 /* endpoint -> queued messages, in arrival order. */
 const queues = new Map();
-/* The caller's last-received message, as ipc_last_field reads it. */
-let last = new Array(8).fill(0);
+/* The guest's linear memory, which the receive host calls write into. */
+let memory = null;
 let nextSelectId = 1;
 const selects = new Map();
 
@@ -42,6 +42,7 @@ const selects = new Map();
 let sendFailFrom = -1;
 let waitCount = 0;
 let sendCount = 0;
+let recvCount = 0;
 let selectBroken = false;
 /* One scripted delivery performed the next time the guest blocks (either wait
  * variant), modelling a peer that replies while the guest is blocked. */
@@ -82,7 +83,15 @@ function fsAnswer(src, requestId) {
   else ok();
 }
 
-const FIELD_ORDER = ["type", "requestId", "arg0", "arg1", "source", "destination", "arg2", "arg3"];
+/* wasmos_ipc_message_t (abi/hostcalls.yaml ipc_recv_messages): eight int32
+ * words in this order, 32 bytes. The fabric writes them by this table, not by
+ * how a binding declares its record, so a binding that reads the words in
+ * another order reads the wrong fields. */
+const WORD_ORDER = ["type", "requestId", "arg0", "arg1", "arg2", "arg3", "source", "destination"];
+const MESSAGE_BYTES = 32;
+const WASMOS_INVAL = -1;
+const WASMOS_NOENT = -4;
+const WASMOS_TIMEOUT = -5;
 
 function queueFor(endpoint) {
   let q = queues.get(endpoint);
@@ -106,20 +115,37 @@ function plant(endpoint, type, requestId, source, arg0, arg1, arg2, arg3) {
   });
 }
 
+/* Move up to len / 32 messages queued on `endpoint` to guest memory at `out`,
+ * in queue order; the count moved, or WASMOS_INVAL for a bad len. */
+function take(endpoint, out, len) {
+  recvCount++;
+  if (len <= 0 || len % MESSAGE_BYTES !== 0) return WASMOS_INVAL;
+  const q = queues.get(endpoint) || [];
+  const words = new Int32Array(memory.buffer);
+  let n = 0;
+  while (n < len / MESSAGE_BYTES && q.length > 0) {
+    const msg = q.shift();
+    WORD_ORDER.forEach((name, i) => {
+      words[((out + n * MESSAGE_BYTES) >> 2) + i] = msg[name];
+    });
+    n++;
+  }
+  return n;
+}
+
 /* The fake fabric, bound as the guest's `wasmos` import module. Return
  * polarities follow abi/hostcalls.yaml: ipc_send is 0 on success and negative on
- * failure; ipc_drain is 1 received / 0 empty / -1 error; ipc_select_add and
- * ipc_select_destroy are 0 on success and -1 on failure; ipc_select_create
- * returns a positive set ID or -1; ipc_select_wait returns the ready endpoint.
+ * failure; ipc_try_recv_messages is the count received, 0 when empty;
+ * ipc_select_add and ipc_select_destroy are 0 on success and -1 on failure;
+ * ipc_select_create returns a positive set ID or -1; ipc_select_wait_recv is
+ * the count received from its endpoint, 0 when the wake found it empty, or
+ * WASMOS_TIMEOUT.
  *
  * Divergences from the real host calls, all in the direction of being more
  * permissive:
- *  - ipc_last_field answers 0 for an out-of-range field and for a slot no
- *    message has been written into, where the real call answers -1 for both. A
- *    guest that distinguishes "field absent" from "field is zero" is not
- *    exercised.
- *  - ipc_drain never returns -1: an unknown endpoint reads as empty rather than
- *    invalid, so the error arm of a drain loop is unreachable.
+ *  - The receives never refuse an endpoint: an unknown one reads as empty
+ *    rather than invalid, so the error arm of a receive is unreachable except
+ *    through ipc_recv_messages on an empty queue (below).
  *  - ipc_select_add accepts any endpoint, including one that was never planted
  *    to or that a real kernel would not let this context watch.
  *  - Endpoints spring into existence on first use; there is no registration
@@ -138,23 +164,19 @@ const wasmos = {
     return 0;
   },
   /* A blocking receive. Nothing else runs while the guest waits here, so an
-     empty queue is an error rather than a block: a guest that keeps waiting
-     fails its case instead of hanging the run. */
-  ipc_recv: (endpoint) => (wasmos.ipc_drain(endpoint) === 1 ? 0 : -1),
+     empty queue is WASMOS_NOENT rather than a block: a guest that keeps
+     waiting fails its case instead of hanging the run. */
+  ipc_recv_messages: (endpoint, out, len) => {
+    const n = take(endpoint, out, len);
+    return n === 0 ? WASMOS_NOENT : n;
+  },
+  ipc_try_recv_messages: take,
   ipc_create_endpoint: () => FS_REPLY_ENDPOINT,
   fs_endpoint: () => FS_ENDPOINT,
   thread_yield: () => {
     fsYields++;
     return 0;
   },
-  ipc_drain: (endpoint) => {
-    const q = queues.get(endpoint);
-    if (!q || q.length === 0) return 0;
-    const msg = q.shift();
-    last = FIELD_ORDER.map((name) => msg[name]);
-    return 1;
-  },
-  ipc_last_field: (field) => (field >= 0 && field < last.length ? last[field] : 0),
   ipc_select_create: () => {
     if (selectBroken) return -1;
     const id = nextSelectId++;
@@ -167,23 +189,28 @@ const wasmos = {
     set.push(endpoint);
     return 0;
   },
-  ipc_select_wait: (selectId) => {
-    waitCount++;
-    /* A real wait returns when a peer sends. Single-threaded here, so the test
-     * scripts that peer's send as the thing the wait unblocks on. The first
-     * endpoint in the set is reported ready either way; the guest re-drains
-     * afterwards, so a wait that delivered nothing reads as a spurious wake. */
-    if (onWait) {
-      const deliver = onWait;
-      onWait = null;
-      deliver();
-    }
+  /* The wait returns at once, without blocking, when an endpoint of the set
+   * already has a message. Otherwise the guest blocks: that is counted, and the
+   * peer the test scripted (plantOnWait) sends, single-threaded here, as the
+   * thing the wait unblocks on. Then the receive from `endpoint` alone. A
+   * block that delivered nothing anywhere reads as a timeout to a timed wait
+   * and as a spurious wake (0) to an untimed one, which the real call allows
+   * after a wake whose message another receiver took. */
+  ipc_select_wait_recv: (selectId, endpoint, out, len, timeoutMs) => {
     const set = selects.get(selectId);
-    return set && set.length > 0 ? set[0] : -1;
-  },
-  ipc_select_wait_timeout: (selectId, timeoutMs) => {
-    timeoutWaits.push(timeoutMs);
-    return wasmos.ipc_select_wait(selectId);
+    if (!set) return WASMOS_INVAL;
+    const ready = () => set.some((ep) => (queues.get(ep) || []).length > 0);
+    if (!ready()) {
+      waitCount++;
+      if (timeoutMs > 0) timeoutWaits.push(timeoutMs);
+      if (onWait) {
+        const deliver = onWait;
+        onWait = null;
+        deliver();
+      }
+      if (!ready()) return timeoutMs > 0 ? WASMOS_TIMEOUT : 0;
+    }
+    return take(endpoint, out, len);
   },
   ipc_select_destroy: (selectId) => {
     selects.delete(selectId);
@@ -213,11 +240,12 @@ const harness = {
     const q = queues.get(endpoint);
     return q ? q.length : 0;
   },
-  /* Read a field of a queued message without consuming it. */
+  /* Read word `field` (wasmos_ipc_message_t order) of a queued message
+     without consuming it. */
   peek: (endpoint, index, field) => {
     const q = queues.get(endpoint);
     if (!q || index >= q.length) return 0;
-    const name = FIELD_ORDER[field];
+    const name = WORD_ORDER[field];
     return name === undefined ? 0 : q[index][name];
   },
   /* Seed for the randomized case order, printed as the guest takes it rather
@@ -233,10 +261,13 @@ const harness = {
   reportOrder: (index) => {
     failedOrder.push(index);
   },
-  /* Blocking waits the guest has performed since the last reset, counting both
-     wait variants: the evidence that it blocked rather than spun. */
+  /* Waits the guest has blocked in since the last reset, bounded ones
+     included: the evidence that it blocked rather than spun. A wait that
+     returned at once because a message was already queued is not counted. */
   waitCount: () => waitCount,
-  /* Of those, how many were the bounded variant, and the timeout the last one
+  /* Receive host calls since the last reset, of every kind. */
+  recvCount: () => recvCount,
+  /* Of the blocking waits, how many were bounded, and the timeout the last one
      asked for in milliseconds -- -1 when there has been none. A guest asking for
      0 ms means "wait forever", so 0 and -1 are different answers. */
   timeoutWaitCount: () => timeoutWaits.length,
@@ -258,7 +289,7 @@ const harness = {
   /* Sends attempted since the last reset, counting the ones made to fail. */
   sendCount: () => sendCount,
   /* Return the fabric to its start state between cases: queues, select sets, the
-     last-received slot, the select-ID counter, every scripted behaviour and
+     select-ID counter, every scripted behaviour and
      every counter. Select-set IDs restart at 1, so an ID a case still holds
      across a reset can collide with a freshly created set.
      NOT reset, deliberately: the seed and the recorded failure order, which
@@ -266,11 +297,11 @@ const harness = {
   reset: () => {
     queues.clear();
     selects.clear();
-    last = new Array(8).fill(0);
     nextSelectId = 1;
     sendFailFrom = -1;
     waitCount = 0;
     sendCount = 0;
+    recvCount = 0;
     onWait = null;
     timeoutWaits = [];
     selectBroken = false;
@@ -290,6 +321,8 @@ const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {
   wasmos,
   harness,
 });
+
+memory = instance.exports.memory;
 
 const rc = instance.exports.runTests();
 if (rc === 0) {

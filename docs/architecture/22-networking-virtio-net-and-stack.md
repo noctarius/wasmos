@@ -712,6 +712,12 @@ Error codes are the `net` domain (ID 5) of `abi/errors.yaml`, packed as
 | 7 | `WASMOS_ERR_NET_NO_MEM` |
 | 8 | `WASMOS_ERR_NET_ADDR_IN_USE` |
 | 9 | `WASMOS_ERR_NET_TIMEOUT` |
+| 10 | `WASMOS_ERR_NET_NO_REPLY` |
+| 11 | `WASMOS_ERR_NET_UNEXPECTED_REPLY` |
+
+Codes 10 and 11 are never sent: the client helpers of `wasmos/net.h` return
+them for a reply that did not arrive or that is neither a response nor an error
+reply. The helpers return every other failure as the code that produced it.
 
 Success is `WASMOS_ERR_NONE` (0).
 

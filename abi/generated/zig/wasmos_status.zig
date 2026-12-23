@@ -207,6 +207,8 @@ pub const WASMOS_ERR_NET_QUEUE_FULL: i32 = -0x00050006; // send/receive queue ha
 pub const WASMOS_ERR_NET_NO_MEM: i32 = -0x00050007; // no buffer or pcb could be allocated
 pub const WASMOS_ERR_NET_ADDR_IN_USE: i32 = -0x00050008; // the requested address or port is already bound
 pub const WASMOS_ERR_NET_TIMEOUT: i32 = -0x00050009; // the operation did not complete within its window
+pub const WASMOS_ERR_NET_NO_REPLY: i32 = -0x0005000A; // a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget
+pub const WASMOS_ERR_NET_UNEXPECTED_REPLY: i32 = -0x0005000B; // net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines
 pub const WASMOS_ERR_GFX_UNSUPPORTED_REQUEST: i32 = -0x00060001; // unknown or unsupported request type for this framebuffer backend
 pub const WASMOS_ERR_GFX_NO_RUNTIME_MODES: i32 = -0x00060002; // backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer)
 pub const WASMOS_ERR_GFX_BAD_MODE_INDEX: i32 = -0x00060003; // mode index is out of range for this backend
@@ -786,6 +788,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_NET_NO_MEM => "net.NO_MEM",
         WASMOS_ERR_NET_ADDR_IN_USE => "net.ADDR_IN_USE",
         WASMOS_ERR_NET_TIMEOUT => "net.TIMEOUT",
+        WASMOS_ERR_NET_NO_REPLY => "net.NO_REPLY",
+        WASMOS_ERR_NET_UNEXPECTED_REPLY => "net.UNEXPECTED_REPLY",
         WASMOS_ERR_GFX_UNSUPPORTED_REQUEST => "gfx.UNSUPPORTED_REQUEST",
         WASMOS_ERR_GFX_NO_RUNTIME_MODES => "gfx.NO_RUNTIME_MODES",
         WASMOS_ERR_GFX_BAD_MODE_INDEX => "gfx.BAD_MODE_INDEX",
@@ -1288,6 +1292,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_NET_NO_MEM => "no buffer or pcb could be allocated",
         WASMOS_ERR_NET_ADDR_IN_USE => "the requested address or port is already bound",
         WASMOS_ERR_NET_TIMEOUT => "the operation did not complete within its window",
+        WASMOS_ERR_NET_NO_REPLY => "a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget",
+        WASMOS_ERR_NET_UNEXPECTED_REPLY => "net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines",
         WASMOS_ERR_GFX_UNSUPPORTED_REQUEST => "unknown or unsupported request type for this framebuffer backend",
         WASMOS_ERR_GFX_NO_RUNTIME_MODES => "backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer)",
         WASMOS_ERR_GFX_BAD_MODE_INDEX => "mode index is out of range for this backend",
@@ -2113,6 +2119,8 @@ pub const NetError = error{
     NetNoMem,
     NetAddrInUse,
     NetTimeout,
+    NetNoReply,
+    NetUnexpectedReply,
 };
 /// The `NetError` a packed `net` code names, or null for any other code.
 pub fn netErrorFromCode(c: i32) ?NetError {
@@ -2126,6 +2134,8 @@ pub fn netErrorFromCode(c: i32) ?NetError {
         WASMOS_ERR_NET_NO_MEM => error.NetNoMem,
         WASMOS_ERR_NET_ADDR_IN_USE => error.NetAddrInUse,
         WASMOS_ERR_NET_TIMEOUT => error.NetTimeout,
+        WASMOS_ERR_NET_NO_REPLY => error.NetNoReply,
+        WASMOS_ERR_NET_UNEXPECTED_REPLY => error.NetUnexpectedReply,
         else => null,
     };
 }
@@ -2141,6 +2151,8 @@ pub fn netErrorCode(e: anyerror) ?i32 {
         error.NetNoMem => WASMOS_ERR_NET_NO_MEM,
         error.NetAddrInUse => WASMOS_ERR_NET_ADDR_IN_USE,
         error.NetTimeout => WASMOS_ERR_NET_TIMEOUT,
+        error.NetNoReply => WASMOS_ERR_NET_NO_REPLY,
+        error.NetUnexpectedReply => WASMOS_ERR_NET_UNEXPECTED_REPLY,
         else => null,
     };
 }

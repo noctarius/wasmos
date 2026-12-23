@@ -12,13 +12,24 @@
  * the code of the last refusal.
  *
  * File.close is the request under test: it needs no transfer buffer.
+ *
+ * Regression: #673 -- File.write and File.seek answered every failure with a
+ * bare -1: no transfer buffer, a refused grant, a failed copy, the
+ * filesystem's error reply and a malformed response all read the same, and -1
+ * decodes as WASMOS_INVAL. Each returns the code of the call or reply that
+ * failed.
  */
 
-import {File, fsLastError, ipc} from "./wasmos";
+import {File, fsLastError, ipc, Mutex} from "./wasmos";
 import {
+    WASMOS_DENIED,
     WASMOS_ERR_FS_BACKEND_IPC,
+    WASMOS_ERR_FS_BUFFER,
     WASMOS_ERR_FS_BUSY,
     WASMOS_ERR_FS_NOT_FOUND,
+    WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED,
+    WASMOS_ERR_XFER_BUFFER_NO_BACKING,
+    WASMOS_ERR_XFER_BUFFER_RANGE,
 } from "./wasmos_status";
 import {runShuffled, TestCase} from "./shuffle";
 
@@ -52,6 +63,21 @@ declare function plant(
 
 
 @external("harness", "recvCount") declare function recvCount(): i32;
+
+
+@external("harness", "fsReplyArg0") declare function fsReplyArg0(value: i32): i32;
+
+
+@external("harness", "xferFail") declare function xferFail(call: i32, rc: i32): i32;
+
+
+@external("harness", "mutexScript") declare function mutexScript(busy: i32, rc: i32): i32;
+
+/* The transfer-buffer calls xferFail scripts (XFER_CALL_* in run_as_test.mjs). */
+const XFER_CALL_SIZE = 0;
+const XFER_CALL_ACQUIRE = 1;
+const XFER_CALL_BORROW = 2;
+const XFER_CALL_WRITE = 3;
 
 /* The fake fs-manager's endpoint (FS_ENDPOINT in run_as_test.mjs). */
 const FS_ENDPOINT = 11;
@@ -133,6 +159,79 @@ function testIpcReceiveTakesAWholeMessage(): i32 {
     return 0;
 }
 
+/** A seek that fails returns the code it failed with, and one that succeeds
+ * the offset the filesystem reports. */
+function testSeekReturnsTheCodeItFailedWith(): i32 {
+    reset();
+    fsReplyArg0(42);
+    if (new File(3).seek(42, 0) != 42) return 701;
+
+    fsMode(FS_MODE_NOT_FOUND);
+    if (new File(3).seek(0, 0) != WASMOS_ERR_FS_NOT_FOUND) return 702;
+
+    reset();
+    failSendsTo(FS_ENDPOINT);
+    if (new File(3).seek(0, 0) != WASMOS_ERR_FS_BACKEND_IPC) return 703;
+    return 0;
+}
+
+/** A write that moved nothing returns the code of the call or reply that
+ * stopped it. */
+function testWriteReturnsTheCodeItFailedWith(): i32 {
+    const data = new Uint8Array(4);
+
+    reset();
+    fsReplyArg0(4);
+    if (new File(3).write(data) != 4) return 801;
+
+    // The transfer-buffer kind reports no capacity, or the call is refused.
+    reset();
+    xferFail(XFER_CALL_SIZE, 0);
+    if (new File(3).write(data) != WASMOS_ERR_FS_BUFFER) return 802;
+    xferFail(XFER_CALL_SIZE, WASMOS_DENIED);
+    if (new File(3).write(data) != WASMOS_DENIED) return 803;
+
+    reset();
+    xferFail(XFER_CALL_ACQUIRE, WASMOS_ERR_XFER_BUFFER_NO_BACKING);
+    if (new File(3).write(data) != WASMOS_ERR_XFER_BUFFER_NO_BACKING) return 804;
+
+    reset();
+    xferFail(XFER_CALL_BORROW, WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED);
+    if (new File(3).write(data) != WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED) return 805;
+
+    reset();
+    xferFail(XFER_CALL_WRITE, WASMOS_ERR_XFER_BUFFER_RANGE);
+    if (new File(3).write(data) != WASMOS_ERR_XFER_BUFFER_RANGE) return 806;
+    if (fsSends() != 0) return 807;
+
+    // The filesystem's error reply.
+    reset();
+    fsMode(FS_MODE_NOT_FOUND);
+    if (new File(3).write(data) != WASMOS_ERR_FS_NOT_FOUND) return 808;
+
+    // A response claiming more bytes than the chunk held.
+    reset();
+    fsReplyArg0(5);
+    if (new File(3).write(data) != WASMOS_ERR_FS_BACKEND_IPC) return 809;
+    return 0;
+}
+
+/** Mutex.lock yields while another thread owns the mutex and returns what the
+ * attempt that ended the wait returned: 0 once held, or the refusal's code. */
+function testMutexLockReturnsTheAttemptThatEndedTheWait(): i32 {
+    const mutex = changetype<Mutex>(memory.data(8));
+    reset();
+    mutexScript(2, 0);
+    if (mutex.lock() != 0) return 901;
+    if (fsYields() != 2) return 902;
+
+    reset();
+    mutexScript(1, WASMOS_DENIED);
+    if (mutex.lock() != WASMOS_DENIED) return 903;
+    if (fsYields() != 1) return 904;
+    return 0;
+}
+
 /** 0 if every case passed, else the failing case's marker. */
 export function runTests(): i32 {
     const cases: StaticArray<TestCase> = [
@@ -142,6 +241,9 @@ export function runTests(): i32 {
         testBusyThatNeverClearsEndsAsBusy,
         testAFailedExchangeReplacesAnEarlierCode,
         testIpcReceiveTakesAWholeMessage,
+        testSeekReturnsTheCodeItFailedWith,
+        testWriteReturnsTheCodeItFailedWith,
+        testMutexLockReturnsTheAttemptThatEndedTheWait,
     ];
     return runShuffled(cases);
 }

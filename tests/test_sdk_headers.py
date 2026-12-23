@@ -2,7 +2,7 @@
 
 The SDK's smoke apps use stdio, fcntl and unistd, and passed while the sysroot was
 missing `wasmos_driver_abi.h` entirely -- a header that `wasmos/ipc.h`,
-`wasmos/proc.h`, `wasmos/net.h` and `wasmos/libsys.h` all include by bare name. So
+`wasmos/net.h` and `wasmos/libsys.h` all include by bare name. So
 the SDK could build hello-world and could not build anything that talks to a
 service, and nothing noticed, because no smoke app included those headers.
 

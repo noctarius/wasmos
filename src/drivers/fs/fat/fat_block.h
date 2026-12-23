@@ -1,6 +1,7 @@
 /* fat_block.h - block-I/O layer for the FAT reactor.
  *
- * fs_fat is a pure block CLIENT: it stages sectors in a dedicated buffer and
+ * fs_fat is a pure block CLIENT: it finds its disk's server, asks it what the
+ * device is (BLOCK_IPC_IDENTIFY_REQ), stages sectors in a dedicated buffer and
  * sends BLOCK_IPC_READ/WRITE requests.  Whether the block server services them
  * via PIO or DMA is its decision and opaque here.  The buffer holds METADATA
  * (FAT-table sectors, directory sectors, the boot sector) and bounces client
@@ -20,6 +21,7 @@
 
 #include <stdint.h>
 #include "fat_types.h"
+#include "wasmos/api.h"
 #include "wasmos_driver_abi.h"
 
 #define FAT_BLOCK_NO_LBA 0xFFFFFFFFu /* loaded_lba sentinel: nothing staged */
@@ -30,11 +32,17 @@ typedef struct {
      * the same `block` instance; the layer follows it (fat_block_follow), so
      * the mount and its open files carry over.
      *
-     * A transfer the ended instance never answered, and one begun before its
+     * The first instance is found the same way: the layer starts with no
+     * server, fat_block_follow enumerates the `block` class, and whichever of
+     * the enumeration and a later registration names the disk binds it. A
+     * request begun before then is HELD, with no deadline, and sent once the
+     * server is known: a filesystem may be started before its disk's driver.
+     *
+     * A request the ended instance never answered, and one begun before its
      * successor registered, is HELD and resent to the successor, so a restart
      * is invisible above this layer. The hold lasts WASMOS_BLOCK_HOLD_MS from
      * the server's end (abi/constants.yaml, block_hold); a server not back by
-     * then is taken to be gone, and every transfer fails with
+     * then is taken to be gone, and every request fails with
      * WASMOS_ERR_BLOCK_DEV_GONE until one is. Holding does not stall the
      * restart: the successor's module is read through fs-manager, which never
      * waits on a backend (docs/architecture/18-filesystem-stack.md, "Deferred
@@ -42,13 +50,25 @@ typedef struct {
      * successor, holds nothing, and fails such a transfer at once. */
     int32_t block_endpoint;
     int32_t reply_endpoint;
-    /* Where `block` class events and the subscription's answer arrive, or -1
-     * when the layer does not follow its server. Kept apart from
-     * reply_endpoint, whose messages are matched by request id. */
+    /* Where `block` class events and the answers to the subscription and the
+     * enumeration arrive, or -1 when the layer does not follow its server.
+     * Kept apart from reply_endpoint, whose messages are matched by request
+     * id. */
     int32_t follow_endpoint;
     /* The class name staged for the subscription, released when it is
      * answered; -1 otherwise. */
     int32_t follow_bid;
+    /* The buffer the enumeration's provider records come back in
+     * (fat_class_enumerate), released when it is answered; -1 otherwise. */
+    int32_t lookup_bid;
+    /* The process manager's refusal of the subscription, 0 when it was not
+     * refused. A layer refused its subscription learns of no later
+     * registration, so an enumeration that does not name the disk either ends
+     * the wait for a server with this code. */
+    int32_t follow_err;
+    /* 1 once a server has been bound. Until then there is no outage to time:
+     * a held request waits for the first registration without a deadline. */
+    uint8_t bound;
     /* The server's grant of req_bid, revoked when the layer rebinds. */
     int32_t req_borrow;
     int32_t buf_phys; /* dedicated block buffer physical handle */
@@ -64,6 +84,17 @@ typedef struct {
      * every request so the server never has to infer it from the sender. */
     uint32_t target;
 
+    /* The outstanding IDENTIFY: the transfer buffer the server writes the
+     * descriptor into, the server's WRITE grant of it, and where the descriptor
+     * is copied once it has been validated. The buffer is acquired when the
+     * request is begun and released when it ends, on every path: the client of
+     * a request owns its buffer and the server is a transient grantee
+     * (docs/architecture/12-dma-transfers.md). -1 / NULL while none is
+     * outstanding. */
+    int32_t ident_bid;
+    int32_t ident_borrow;
+    wasmos_block_descriptor_t* ident_out;
+
     /* Single outstanding request + staged sector (the buffer is a 1-sector
      * cache tagged by loaded_lba). */
     int32_t cur_req_id; /* outstanding block request id, 0 if idle */
@@ -75,9 +106,13 @@ typedef struct {
     wasmos_block_request_t cur_req;
     uint8_t held;        /* cur_req waits for a server; nothing is on the wire */
     uint8_t hold_logged; /* the hold of this outage has been reported */
-    /* The hold window of the current outage closed with no server back: the
-     * disk is taken to be gone until a server registers. */
+    /* The hold window of the current outage closed with no server back, or
+     * no server can be learned of: the disk is taken to be gone until a server
+     * is bound, and every request fails with gone_err. */
     uint8_t gone;
+    /* Why: WASMOS_ERR_BLOCK_DEV_GONE for a server that did not come back, the
+     * process manager's code when its refusal left no way to find one. */
+    int32_t gone_err;
     uint32_t hold_deadline;   /* sched tick the window closes at, while no server runs */
     uint32_t wait_lba;        /* lba of the outstanding request */
     int32_t wait_resp_type;   /* expected BLOCK_IPC_*_RESP */
@@ -87,6 +122,7 @@ typedef struct {
     uint32_t direct_sectors;  /* sectors the server reported for the last direct read */
     uint8_t write_pending;    /* a FAT_CO_WRITE is mid-flight (yield-once flag) */
     uint8_t flush_pending;    /* a FAT_CO_FLUSH is mid-flight (yield-once flag) */
+    uint8_t ident_pending;    /* a fat_block_identify is mid-flight (yield-once flag) */
     uint32_t loaded_lba;      /* lba currently staged, or FAT_BLOCK_NO_LBA */
 
     /* Bytes transferred per request.  Defaults to FAT_SECTOR_SIZE and is raised
@@ -126,24 +162,40 @@ int fat_block_set_sector_bytes(fat_block_t* blk, uint32_t bytes);
  * maintainable.  Not called for a volume whose count arrived unset. */
 void fat_block_set_free_count(fat_block_t* blk, uint32_t count);
 
-/* Acquire the dedicated block-buffer physical handle.  Returns 0, or -1. */
+/* Acquire the dedicated block-buffer physical handle and the request buffer,
+ * and lend the request buffer to the server when the layer was configured with
+ * one. Returns 0, or -1. */
 int fat_block_setup(fat_block_t* blk);
 
-/* Follow the server across a restart: subscribe to the `block` class with
- * events delivered to `follow_endpoint`, which the caller watches and hands to
- * fat_block_event. Not waited for; the answer arrives there too. Returns 0, or
- * a negative packed code when the request could not be sent. */
+/* Find the server and follow it across a restart: subscribe to the `block`
+ * class with events delivered to `follow_endpoint`, then enumerate the class.
+ * The subscription goes first, so a registration between the two is announced
+ * rather than lost (docs/architecture/36-partition-manager-and-block-identity.md,
+ * "Discovery: subscribe, then enumerate"). Neither is waited for: both answers
+ * arrive on `follow_endpoint`, which the caller watches and hands to
+ * fat_block_event. Returns 0, or a negative packed code when a request could
+ * not be staged or sent. */
 int32_t fat_block_follow(fat_block_t* blk, int32_t proc_endpoint, int32_t follow_endpoint);
 
-/* Consume one message from the follow endpoint. A REMOVE of the server holds a
- * transfer it never answered; the ADD of a successor on another endpoint moves
- * the layer there and resends what is held. Returns the op to fail, with
- * *out_ok = 0 and its err set, only when that resend could not be made; NULL
- * otherwise, including when nothing was queued. */
+/* Consume one message from the follow endpoint. The enumeration's answer, or
+ * an ADD, naming the disk on an endpoint the layer is not bound to moves the
+ * layer there and sends what is held; a REMOVE of the server holds a request
+ * it never answered. A provider named after it has ended is not bound, and
+ * what is held waits for the one named next.
+ *
+ * Returns the op to fail, with *out_ok = 0 and its err set, only when what was
+ * held could not be sent, or when no server can be learned of at all: the
+ * enumeration refused, or the subscription refused and the enumeration naming
+ * no live server. The disk is then gone with the process manager's code, which
+ * the held request and every later one fail with, whichever of the refusal
+ * and the request comes first. NULL otherwise, including when nothing was
+ * queued. */
 fat_op_ctx_t* fat_block_event(fat_block_t* blk, int* out_ok);
 
-/* 1 while a transfer is held for a server that is not there. The caller then
- * bounds its wait and calls fat_block_expire when it wakes, whatever woke it. */
+/* 1 while a request is held for a server that ended. The caller then bounds
+ * its wait and calls fat_block_expire when it wakes, whatever woke it. 0 for a
+ * request held for a server that has not registered yet, which waits without
+ * a deadline. */
 int fat_block_holding(const fat_block_t* blk);
 
 /* Close the hold window once WASMOS_BLOCK_HOLD_MS have passed since the server
@@ -172,6 +224,24 @@ void fat_block_set_err(fat_block_t* blk, int32_t err);
  *    FAT_R_DONE on the resume call the coroutine macro makes after completion. */
 fat_r_t fat_need_sector(fat_block_t* blk, uint32_t lba);
 fat_r_t fat_block_write(fat_block_t* blk, uint32_t lba);
+
+/* Ask the server what the device is (BLOCK_IPC_IDENTIFY_REQ, arg0 = the disk's
+ * class instance, arg1 = a buffer this layer owns and lends the server WRITE),
+ * landing the descriptor in *out, which must stay valid until the request
+ * ends. FAT_R_WAIT on submit and FAT_R_DONE on the resume call after
+ * completion, as fat_block_write; held and resent across a server restart
+ * like any request, with the buffer lent to the successor.
+ *
+ * FAT_R_ERR at once, or a failed completion, records on the owner:
+ * the server's own code when it answers BLOCK_IPC_ERROR;
+ * WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED for an answer that is not a whole
+ * descriptor; WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_VERSION for a layout this driver
+ * does not know; WASMOS_ERR_FS_VOLUME_TOO_LARGE for a device longer than the
+ * 32-bit LBA this layer sends can address; WASMOS_ERR_FS_BUFFER when the
+ * descriptor buffer could not be acquired, lent or read; WASMOS_ERR_FS_IO when
+ * the request could not be sent; and WASMOS_ERR_BLOCK_DEV_GONE as
+ * fat_need_sector. *out is written only by a completion that succeeds. */
+fat_r_t fat_block_identify(fat_block_t* blk, wasmos_block_descriptor_t* out);
 
 /* Submit BLOCK_IPC_FLUSH_REQ: the server commits everything already written to
  * durable media. Every earlier write has completed by the time a flush can be
@@ -205,8 +275,43 @@ void fat_block_release(fat_block_t* blk, fat_op_ctx_t* ctx);
 
 /* Drain one reply.  Returns the active op to resume, with *out_ok = 1 on success
  * or 0 on a block error.  Returns NULL for a spurious/unmatched reply.  The
- * kernel's hangup for the server lands here too, and fails a transfer it held
- * as fat_block_event does. */
+ * kernel's hangup for the server lands here too, and holds or fails a request
+ * it never answered as a REMOVE does in fat_block_event. */
 fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok);
+
+/* --- the process manager's registry, as this driver asks it --------------- */
+
+/* Ask the process manager for every provider of `class_name`
+ * (SVC_IPC_LOOKUP_CLASS_REQ, docs/architecture/09-process-and-ipc.md,
+ * "Class-Based Discovery"). The request is sent from `reply_endpoint` under
+ * `request_id` and NOT waited for: its SVC_IPC_LOOKUP_CLASS_RESP, or
+ * SVC_IPC_ERROR, arrives there, and the caller hands the count it carries to
+ * fat_class_provider.
+ *
+ * The class name goes in, and the provider records come back, in a transfer
+ * buffer acquired here, which the caller owns from then on and releases once
+ * the answer has been read. It is a whole transfer buffer, so it holds every
+ * record the process manager writes into one.
+ *
+ * Returns the buffer id, or WASMOS_ERR_FS_BUFFER when the buffer could not be
+ * acquired or written and WASMOS_ERR_FS_IO when the request could not be sent;
+ * nothing is left to release then. */
+int32_t fat_class_enumerate(int32_t proc_endpoint, int32_t reply_endpoint, const char* class_name,
+                            int32_t request_id);
+
+/* The endpoint of the provider registered at `instance`, among the first
+ * `count` records the process manager wrote into `buffer_id` -- `count` being
+ * arg0 of the SVC_IPC_LOOKUP_CLASS_RESP. Returns -1 when none of them is. */
+int32_t fat_class_provider(int32_t buffer_id, int32_t count, uint32_t instance);
+
+/* The packed code a SVC_IPC_ERROR from the process manager carries. Its
+ * dispatcher reports arg0 = the refused request's type and arg1 = the code,
+ * and a refused registration reports the code in arg0
+ * (process_manager_services.c, pm_service_register_refuse); a request type is
+ * positive and a code negative, which is what tells the layouts apart.
+ * WASMOS_ERR_FS_BACKEND_IPC for a message that carries no code.
+ * TODO(#795): SVC_IPC_ERROR has no single argument layout, so the code is
+ * found by its sign; with one layout this reads one argument. */
+int32_t fat_svc_error_code(const wasmos_ipc_message_t* m);
 
 #endif /* FS_FAT_FAT_BLOCK_H */

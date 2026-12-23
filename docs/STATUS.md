@@ -574,9 +574,17 @@ linked feature documents for rationale and rollout plans.
   forget an ended backend's buffer grants (`backends.zig`), so each restart's
   new endpoint is lent them.
 - fs-fat on a whole disk follows its driver the same way (`fat_block.h`):
-  subscribed to `block` before the server lookup, rebinding on the successor's
-  ADD (`tests/test_fat_virtio_blk.py`, three `svc kill`s under a whole-disk
-  FAT mount; `tests/unit/test_fat_block.c` for the in-flight cases).
+  subscribed to `block` before the class enumeration, rebinding on the
+  successor's ADD (`tests/test_fat_virtio_blk.py`, three `svc kill`s under a
+  whole-disk FAT mount; `tests/unit/test_fat_block.c` for the in-flight cases).
+- fs-fat's bring-up holds no synchronous request/reply (#673): IDENTIFY and
+  the mount are the reactor's first op, the `block` and `volume` class
+  enumerations and the `fs.backend` registration are sent and answered in the
+  loop, and a disk driver that has not registered yet is waited for through
+  its class ADD instead of a lookup loop. A server that ends during IDENTIFY
+  or the mount's read is followed like any restart
+  (`tests/unit/test_fat_bringup.c` drives `initialize` against a scripted
+  kernel; `test_fat_block.c` covers `fat_block_identify`).
 - A disk driver's restart is invisible above its block clients. fs-fat,
   fs-wfs and partition-manager HOLD a transfer the ended driver never
   answered, and one asked for while no driver serves the disk, and resend it

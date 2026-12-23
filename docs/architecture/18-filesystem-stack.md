@@ -540,9 +540,47 @@ is an ordinary cluster chain, and `fat_fatent_write` keeps the FSInfo
 free-cluster count in step with every allocation and free. Its block server is found through the `block` class,
 by the instance the `id=` it was spawned with fingerprints to.
 
-It follows that server across a restart (`fat_block.h`). It subscribes to the
-`block` class before looking the server up, so no event falls between the
-two. When the server ends, the kernel sends a hangup and the registry sends a
+**Bring-up is an op of the reactor, and the driver waits for no answer
+outside its `select_wait`.** `initialize` creates the endpoints, reads `id=` and
+`mount=`, sends the `block` class subscription and enumeration
+(`fat_block_follow`), queues the bring-up op and enters the loop. The op is two
+steps: `BLOCK_IPC_IDENTIFY_REQ` (`fat_block_identify`), then the mount
+(`fat_geom_mount_step`). Both go through the block layer like any transfer, so
+each is completed by `fat_block_complete` and held across a server restart.
+The order is the invariant: the descriptor says whether the device is a
+partition before its first sector is read, and nothing is claimed or registered
+until the op has completed, so the driver never advertises a volume it has not
+identified and parsed.
+
+The layer starts without a server. The enumeration's answer, or a later ADD,
+naming the disk's instance binds it; a request begun before then is held with
+no deadline, since a filesystem may be started before its disk's driver. The
+subscription is sent first, so no registration falls between the two
+([36](36-partition-manager-and-block-identity.md), "Discovery: subscribe, then
+enumerate"). A provider named after it has ended -- its REMOVE and its
+successor's ADD still queued -- is not bound, and the request waits for the one
+named next. A disk that can never be found -- the enumeration refused, or the
+subscription refused and no live server enumerated -- fails the waiting request
+and every later one with the process manager's code.
+
+Once the volume is mounted the driver enumerates the `volume` class and sends
+`SVC_IPC_REGISTER_DESC_REQ`, both from its control endpoint, where the answers
+are matched by request id. The enumeration's answer is what the claim
+([37](37-volume-manager.md) §5) is sent on. `PROC_IPC_NOTIFY_READY` goes out
+once the registration is accepted, the claim is settled and `fs_manager` has
+pulled the backend's identity. A request that reaches the service endpoint
+meanwhile queues behind bring-up.
+
+A bring-up failure parks the process and logs the step and its packed code
+(`[fat] identify failed mount=<path> err=<code>`, `[fat] mount failed ...`):
+the block server's own code when it refused the IDENTIFY,
+`WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED` or `_VERSION` for a descriptor the
+driver cannot use, `WASMOS_ERR_FS_VOLUME_TOO_LARGE` for a device beyond a 32-bit
+LBA, `WASMOS_ERR_FS_BUFFER` or `WASMOS_ERR_FS_IO` when the request could not be
+staged or sent.
+
+It follows that server across a restart (`fat_block.h`). When the server ends,
+the kernel sends a hangup and the registry sends a
 REMOVE. When a new instance registers under the same instance, its ADD rebinds
 the layer and lends the new endpoint the request buffer. Before each transfer
 an `ipc_peer_await` refuses an ended server's endpoint, and then the queued
@@ -565,9 +603,9 @@ so the restarted driver's own module is read through it meanwhile.
 
 - Supports `OPEN`, `READ`, `SEEK`, `CLOSE`, `STAT`, `READDIR`, `WRITE`, `MKDIR`,
   `UNLINK`, `RMDIR` and `RENAME`. Every mount is writable, `/boot` included.
-- Registers an `fs.backend` class instance once the FAT boot sector has been read
-  and validated, answers `fs_manager`'s identity pull, and then signals
-  readiness.
+- Registers an `fs.backend` class instance once the device has been identified
+  and the FAT boot sector read and validated, answers `fs_manager`'s identity
+  pull, and then signals readiness.
 
 ---
 

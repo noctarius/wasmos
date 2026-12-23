@@ -130,6 +130,29 @@ class NativeBackedProbeTest(unittest.TestCase):
         self.assertNotIn(b"survived the overflow", self.session.buf[start:])
         self._run_probe()
 
+    def test_g_a_forged_heap_pointer_ends_only_the_process(self):
+        # The library's free list lives in linear memory, where wasm code can
+        # rewrite it. A block outside the facade's linear memory, freed or
+        # reached through a link, ends the process instead of becoming a
+        # write by native code anywhere in the address space.
+        for mode, banner, survived in (
+            (
+                "forge-free",
+                b"native_probe: freeing a forged block",
+                b"survived the forged block",
+            ),
+            (
+                "forge-link",
+                b"native_probe: following a forged link",
+                b"survived the forged link",
+            ),
+        ):
+            start = self.session.send_command(f"native_probe {mode}", timeout_s=60)
+            self._expect(start, banner)
+            self._expect(start, b"wamos> ")
+            self.assertNotIn(survived, self.session.buf[start:], mode)
+            self._run_probe()
+
 
 if __name__ == "__main__":
     unittest.main()

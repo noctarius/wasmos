@@ -7,6 +7,9 @@
  * Without an argument it prints one line per group of checks, each value
  * printed so a wrong one says which. `native_probe trap` traps inside a
  * callback, `native_probe overflow` overruns a fiber's stack: each ends the
+ * process. `native_probe forge-free` frees a pointer the library's heap never
+ * handed out and `native_probe forge-link` rewrites a free block's link to
+ * an address outside linear memory: the heap refuses each by ending the
  * process. `native_probe dlopen` loads libnbprobej.wlp, the same library
  * packed without an AOT binary, while running. */
 #include <dlfcn.h>
@@ -184,6 +187,31 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && strcmp(argv[1], "dlopen") == 0) {
         return check_dlopen();
+    }
+    if (argc > 1 && strcmp(argv[1], "forge-free") == 0) {
+        /* A pointer the library's heap never handed out: its header would lie
+         * below the facade's linear memory. */
+        printf("native_probe: freeing a forged block\n");
+        (void)nb_free((void*)(uintptr_t)8u);
+        printf("native_probe: survived the forged block\n");
+        return 1;
+    }
+    if (argc > 1 && strcmp(argv[1], "forge-link") == 0) {
+        /* A free block's link rewritten to the ring-3 stack wasm code runs on
+         * (WARP_R3_STACK_BASE): the heap must not follow it. */
+        void* a = NULL;
+        void* b = NULL;
+        void* c = NULL;
+        printf("native_probe: following a forged link\n");
+        (void)nb_alloc(64u, &a);
+        (void)nb_alloc(64u, &b);
+        (void)nb_free(a);
+        if (a) {
+            *(volatile uint64_t*)(void*)((uint8_t*)a - 16) = 0xA080002000ull;
+        }
+        (void)nb_alloc(100000u, &c);
+        printf("native_probe: survived the forged link\n");
+        return 1;
     }
     check_calls();
     check_fibers();

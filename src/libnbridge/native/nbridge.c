@@ -192,7 +192,14 @@ uint32_t wasmos_nbridge_offset(const void* ptr) {
 }
 
 /* The heap: free blocks in one list in address order, neighbours merged
- * (K&R, 8.7). A block starts with its header; `size` counts the header. */
+ * (K&R, 8.7). A block starts with its header; `size` counts the header.
+ *
+ * Headers lie in the facade's linear memory, which every wasm module of the
+ * process can write, so the heap trusts none of them: every block it reads a
+ * header of, links to, frees or hands out lies whole inside the linear memory
+ * native code may address (WASMOS_NLIB_LINMEM_LIMIT), or the process ends.
+ * Rewritten headers can then only misplace blocks inside linear memory, which
+ * wasm code can write anyway; they never steer a native write outside it. */
 typedef struct heap_block {
     struct heap_block* next;
     uint64_t size;
@@ -203,14 +210,52 @@ typedef struct heap_block {
 
 static heap_block_t* g_heap_free;
 
+/* Ends the process unless `b` is a block wholly inside the linear memory
+ * native code may address: 16-byte aligned, past offset 0, at least a header
+ * and one aligned unit long. */
+static heap_block_t* heap_checked(heap_block_t* b) {
+    uint64_t at = (uint64_t)((uint8_t*)b - g_linmem);
+    if ((uint8_t*)b < g_linmem + HEAP_ALIGN || (at & (HEAP_ALIGN - 1u)) != 0u ||
+        at > WASMOS_NLIB_LINMEM_LIMIT) {
+        __builtin_trap();
+    }
+    uint64_t size = b->size;
+    if (size < 2u * HEAP_ALIGN || (size & (HEAP_ALIGN - 1u)) != 0u ||
+        size > WASMOS_NLIB_LINMEM_LIMIT - at) {
+        __builtin_trap();
+    }
+    return b;
+}
+
+/* The block after `b` in the free list, checked, or NULL; a link must point
+ * past the end of `b`, so the list cannot loop. */
+static heap_block_t* heap_next(heap_block_t* b) {
+    heap_block_t* n = b->next;
+    if (!n) {
+        return 0;
+    }
+    if (n < b || (uint8_t*)n - (uint8_t*)b < (int64_t)b->size) {
+        __builtin_trap();
+    }
+    return heap_checked(n);
+}
+
 static void heap_insert(heap_block_t* b) {
     heap_block_t** link = &g_heap_free;
     heap_block_t* prev = 0;
-    while (*link && *link < b) {
-        prev = *link;
-        link = &(*link)->next;
+    heap_checked(b);
+    heap_block_t* cur = g_heap_free ? heap_checked(g_heap_free) : 0;
+    while (cur && cur < b) {
+        prev = cur;
+        link = &cur->next;
+        cur = heap_next(cur);
     }
-    b->next = *link;
+    /* A block overlapping a free neighbour is freed twice or forged. */
+    if ((prev && (uint8_t*)prev + prev->size > (uint8_t*)b) ||
+        (cur && (uint8_t*)b + b->size > (uint8_t*)cur)) {
+        __builtin_trap();
+    }
+    b->next = cur;
     *link = b;
     if (b->next && (uint8_t*)b + b->size == (uint8_t*)b->next) {
         b->size += b->next->size;
@@ -224,8 +269,9 @@ static void heap_insert(heap_block_t* b) {
 
 /* First fit; the rest of a larger block stays free when it can hold a block. */
 static void* heap_take(uint64_t need) {
-    for (heap_block_t** link = &g_heap_free; *link; link = &(*link)->next) {
-        heap_block_t* b = *link;
+    heap_block_t** link = &g_heap_free;
+    for (heap_block_t* b = g_heap_free ? heap_checked(g_heap_free) : 0; b;
+         link = &b->next, b = heap_next(b)) {
         if (b->size < need) {
             continue;
         }

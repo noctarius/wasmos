@@ -37,6 +37,11 @@ static void thunk_nb_add(const uint8_t* params, uint8_t* results, void* ctx) {
     *(int32_t*)(void*)results = status;
 }
 
+static uint64_t nlib_len_nb_sort_base(uint64_t count) {
+    (void)count;
+    return (uint64_t)(count * 4u);
+}
+
 static uint64_t body_nb_sort(const uint64_t* a) {
     return (uint64_t)nb_sort((void*)wasmos_nbridge_ptr((uint32_t)a[0]), (uint32_t)a[1], (uint32_t)a[2]);
 }
@@ -49,7 +54,7 @@ static void thunk_nb_sort(const uint8_t* params, uint8_t* results, void* ctx) {
     nlib_args[1] = (uint64_t)count;
     uint32_t cmp = (uint32_t)slot32(params, 2u);
     nlib_args[2] = (uint64_t)cmp;
-    int32_t status = wasmos_nbridge_range_ok(base, (uint64_t)((uint64_t)count * 4u))
+    int32_t status = wasmos_nbridge_range_ok(base, nlib_len_nb_sort_base(count))
                          ? wasmos_nbridge_enter(body_nb_sort, nlib_args, 3u, (uint8_t*)ctx, slot32(params, 3u))
                          : WASMOS_ERR_NLIB_BAD_POINTER;
     *(int32_t*)(void*)results = status;
@@ -81,6 +86,12 @@ static void thunk_nb_deep(const uint8_t* params, uint8_t* results, void* ctx) {
     *(int32_t*)(void*)results = status;
 }
 
+static uint64_t nlib_len_nb_fill_dst(uint64_t len, uint64_t seed) {
+    (void)len;
+    (void)seed;
+    return (uint64_t)(len);
+}
+
 static uint64_t body_nb_fill(const uint64_t* a) {
     return (uint64_t)nb_fill((void*)wasmos_nbridge_ptr((uint32_t)a[0]), (uint32_t)a[1], (uint32_t)a[2]);
 }
@@ -93,7 +104,7 @@ static void thunk_nb_fill(const uint8_t* params, uint8_t* results, void* ctx) {
     nlib_args[1] = (uint64_t)len;
     uint32_t seed = (uint32_t)slot32(params, 2u);
     nlib_args[2] = (uint64_t)seed;
-    int32_t status = wasmos_nbridge_range_ok(dst, (uint64_t)(len))
+    int32_t status = wasmos_nbridge_range_ok(dst, nlib_len_nb_fill_dst(len, seed))
                          ? wasmos_nbridge_enter(body_nb_fill, nlib_args, 3u, (uint8_t*)ctx, slot32(params, 3u))
                          : WASMOS_ERR_NLIB_BAD_POINTER;
     *(int32_t*)(void*)results = status;
@@ -107,7 +118,9 @@ static void thunk_nb_strlen(const uint8_t* params, uint8_t* results, void* ctx) 
     uint64_t nlib_args[1] = {0};
     uint32_t s = (uint32_t)slot32(params, 0u);
     nlib_args[0] = (uint64_t)s;
-    int32_t status = wasmos_nbridge_enter(body_nb_strlen, nlib_args, 1u, (uint8_t*)ctx, slot32(params, 1u));
+    int32_t status = wasmos_nbridge_range_ok(s, 0u)
+                         ? wasmos_nbridge_enter(body_nb_strlen, nlib_args, 1u, (uint8_t*)ctx, slot32(params, 1u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
     *(int32_t*)(void*)results = status;
 }
 
@@ -132,7 +145,9 @@ static void thunk_nb_free(const uint8_t* params, uint8_t* results, void* ctx) {
     uint64_t nlib_args[1] = {0};
     uint32_t p = (uint32_t)slot32(params, 0u);
     nlib_args[0] = (uint64_t)p;
-    int32_t status = wasmos_nbridge_enter(body_nb_free, nlib_args, 1u, (uint8_t*)ctx, slot32(params, 1u));
+    int32_t status = wasmos_nbridge_range_ok(p, 0u)
+                         ? wasmos_nbridge_enter(body_nb_free, nlib_args, 1u, (uint8_t*)ctx, slot32(params, 1u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
     *(int32_t*)(void*)results = status;
 }
 

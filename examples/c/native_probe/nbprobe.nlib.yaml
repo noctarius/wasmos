@@ -23,7 +23,7 @@ functions:
     returns: i64
   - name: nb_sort
     params:
-      - {name: base, type: ptr, len: "(uint64_t)count * 4u"}
+      - {name: base, type: ptr, len: "count * 4u"}
       - {name: count, type: u32}
       - {name: cmp, type: funcref}
     returns: u32

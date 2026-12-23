@@ -52,10 +52,19 @@ __attribute__((visibility("default"))) int32_t nb_add(int32_t a, int64_t b, int6
     return status;
 }
 
+static uint64_t nlib_len_nb_sort_base(uint64_t count) {
+    (void)count;
+    return (uint64_t)(count * 4u);
+}
+
 __attribute__((visibility("default"))) int32_t nb_sort(void* base, uint32_t count, wasmos_nlib_funcref_t cmp, uint32_t* result) {
     wasmos_nlib_reply_t reply;
     wasmos_nlib_touch(&reply, sizeof(reply));
-    wasmos_nlib_touch(base, (uint32_t)((uint64_t)count * 4u));
+    uint64_t base_len = nlib_len_nb_sort_base(count);
+    if (base_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(base, (uint32_t)base_len);
     int32_t status = wasmos_nlib_drive(nbprobe_import_nb_sort(base, count, cmp, &reply),
                                        &reply, nbprobe_dispatch);
     if (status == WASMOS_NLIB_DONE && result) {
@@ -86,10 +95,20 @@ __attribute__((visibility("default"))) int32_t nb_deep(uint32_t bytes, uint64_t*
     return status;
 }
 
+static uint64_t nlib_len_nb_fill_dst(uint64_t len, uint64_t seed) {
+    (void)len;
+    (void)seed;
+    return (uint64_t)(len);
+}
+
 __attribute__((visibility("default"))) int32_t nb_fill(void* dst, uint32_t len, uint32_t seed, uint32_t* result) {
     wasmos_nlib_reply_t reply;
     wasmos_nlib_touch(&reply, sizeof(reply));
-    wasmos_nlib_touch(dst, (uint32_t)(len));
+    uint64_t dst_len = nlib_len_nb_fill_dst(len, seed);
+    if (dst_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(dst, (uint32_t)dst_len);
     int32_t status = wasmos_nlib_drive(nbprobe_import_nb_fill(dst, len, seed, &reply),
                                        &reply, nbprobe_dispatch);
     if (status == WASMOS_NLIB_DONE && result) {

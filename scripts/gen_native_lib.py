@@ -23,7 +23,9 @@ The interface file is YAML:
 
 Parameter types: i32, u32, i64, u64; ptr, an address in the caller's linear
 memory (`len`, a C expression over the integer parameters, is the number of
-bytes the native code may address there; `const: true` makes it const); str, a
+bytes the native code may address there, evaluated with every integer
+parameter widened to 64 bits so a product of two cannot wrap; `const: true`
+makes it const); str, a
 NUL-terminated const char*; funcref, a wasm function pointer the native code
 hands back through a callback.
 
@@ -243,6 +245,37 @@ def gen_facade_h(lib):
     return "".join(out)
 
 
+def len_fn_name(fn, p):
+    return f"nlib_len_{fn.name}_{p.name}"
+
+
+def gen_len_fns(fn):
+    """For each ptr parameter with a len: a function evaluating it over the
+    integer parameters widened to 64 bits (signed ones sign-extended, so a
+    negative length is a huge one and fails every range check)."""
+    out = []
+    ints = [q for q in fn.params if q.type in INT_TYPES]
+    for p in fn.params:
+        if p.type != "ptr" or p.len is None:
+            continue
+        decl = [
+            f"{'int64_t' if q.type in ('i32', 'i64') else 'uint64_t'} {q.name}"
+            for q in ints
+        ]
+        out.append(
+            f"static uint64_t {len_fn_name(fn, p)}({', '.join(decl) or 'void'}) {{\n"
+        )
+        for q in ints:
+            out.append(f"    (void){q.name};\n")
+        out.append(f"    return (uint64_t)({p.len});\n}}\n\n")
+    return "".join(out)
+
+
+def len_call(fn, p):
+    ints = [q.name for q in fn.params if q.type in INT_TYPES]
+    return f"{len_fn_name(fn, p)}({', '.join(ints)})"
+
+
 def gen_facade_c(lib, header):
     out = [lib.banner()]
     out.append(
@@ -284,12 +317,19 @@ def gen_facade_c(lib, header):
         "    }\n}\n\n"
     )
     for fn in lib.functions:
+        out.append(gen_len_fns(fn))
         out.append(f'__attribute__((visibility("default"))) {facade_proto(fn)} {{\n')
         out.append("    wasmos_nlib_reply_t reply;\n")
         out.append("    wasmos_nlib_touch(&reply, sizeof(reply));\n")
         for p in fn.params:
             if p.type == "ptr" and p.len is not None:
-                out.append(f"    wasmos_nlib_touch({p.name}, (uint32_t)({p.len}));\n")
+                out.append(
+                    f"    uint64_t {p.name}_len = {len_call(fn, p)};\n"
+                    f"    if ({p.name}_len > WASMOS_NLIB_LINMEM_LIMIT) {{\n"
+                    "        return WASMOS_ERR_NLIB_BAD_POINTER;\n"
+                    "    }\n"
+                    f"    wasmos_nlib_touch({p.name}, (uint32_t){p.name}_len);\n"
+                )
             elif p.type == "str":
                 out.append(
                     f"    if ({p.name}) {{\n"
@@ -373,6 +413,7 @@ def gen_native_c(lib, header):
             out.append(f"    return ({ret_ctype(cb.ret)}){call};\n")
         out.append("}\n\n")
     for fn in lib.functions:
+        out.append(gen_len_fns(fn))
         args = []
         for i, p in enumerate(fn.params):
             if p.type in INT_TYPES:
@@ -406,7 +447,13 @@ def gen_native_c(lib, header):
             out.append(f"    {ctype} {p.name} = ({ctype}){slot}(params, {i}u);\n")
             out.append(f"    nlib_args[{i}] = (uint64_t){p.name};\n")
             if p.type == "ptr" and p.len is not None:
-                checks.append(f"wasmos_nbridge_range_ok({p.name}, (uint64_t)({p.len}))")
+                checks.append(f"wasmos_nbridge_range_ok({p.name}, {len_call(fn, p)})")
+            elif p.type in ("ptr", "str"):
+                # No extent to check: the start lies in the linear memory
+                # native code may address, past which the member window is
+                # unmapped (warp_ring3.h), so a read or write that runs on
+                # faults instead of reaching another mapping.
+                checks.append(f"wasmos_nbridge_range_ok({p.name}, 0u)")
         enter = (
             f"wasmos_nbridge_enter(body_{fn.name}, nlib_args, {n}u, (uint8_t*)ctx, "
             f"slot32(params, {n}u))"

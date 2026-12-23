@@ -739,6 +739,36 @@ static uint64_t process_thread_entry_sp(const process_t* proc, const thread_t* t
     return (uint64_t)(top - 16u);
 }
 
+/* Ends a run of the current thread's entry function and switches this CPU back
+ * to its scheduler context; returns when the scheduler next dispatches the
+ * thread.
+ *
+ * The CPU goes back at preemption depth 0. The depth is per CPU and the
+ * scheduler resumes saved contexts without passing this trampoline, so a level
+ * still raised here -- one the entry left, or one held across the switch --
+ * would be inherited by every thread resumed on the CPU until this thread next
+ * came through: process_preempt_from_irq refuses such a thread even in user
+ * mode ("Preemption Path", 07-scheduling-and-preemption.md). The window up to
+ * the switch needs no level of its own: with in_scheduler set, a tick neither
+ * charges nor preempts. */
+static void process_trampoline_hand_back(void) {
+    cpu_local()->in_scheduler = 1;
+    while (preempt_disable_depth() > 0) {
+        preempt_enable();
+    }
+    process_context_t* ctx =
+        process_sched_ctx_for_thread(cpu_local()->current_process, cpu_local()->current_thread);
+    if (!ctx) {
+        cpu_local()->last_run_result = PROCESS_RUN_IDLE;
+        return;
+    }
+    context_switch_high(ctx, &cpu_local()->sched_ctx);
+    if (g_ctx_watch_hits != g_ctx_watch_logged) {
+        g_ctx_watch_logged = g_ctx_watch_hits;
+        process_log_ctx_watch_if_changed();
+    }
+}
+
 static void process_trampoline(void) {
     for (;;) {
         cpu_local()->in_scheduler = 0;
@@ -815,21 +845,15 @@ static void process_trampoline(void) {
                     entry_fn(cpu_local()->current_process, cpu_local()->current_process->arg);
             }
         }
-        cpu_local()->in_scheduler = 1;
-        critical_section_enter();
-        process_context_t* ctx =
-            process_sched_ctx_for_thread(cpu_local()->current_process, cpu_local()->current_thread);
-        if (!ctx) {
-            cpu_local()->last_run_result = PROCESS_RUN_IDLE;
-            continue;
-        }
-        context_switch_high(ctx, &cpu_local()->sched_ctx);
-        if (g_ctx_watch_hits != g_ctx_watch_logged) {
-            g_ctx_watch_logged = g_ctx_watch_hits;
-            process_log_ctx_watch_if_changed();
-        }
+        process_trampoline_hand_back();
     }
 }
+
+#ifdef WASMOS_PROCESS_TEST_SEAMS
+void process_test_trampoline_hand_back(void) {
+    process_trampoline_hand_back();
+}
+#endif
 
 extern void process_preempt_trampoline(void);
 

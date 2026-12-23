@@ -509,8 +509,17 @@ All non-worker threads start execution at `process_trampoline`:
 1. Check the process stack's canaries at base, mid, and top.  `kpanic` on corruption.
 2. `preempt_enable()` until `preempt_disable_depth() == 0`, then enable interrupts.
 3. Call `entry(process, arg)`, under `runtime_lock` when `needs_runtime_lock` is set.
-4. `context_switch_high(ctx, &sched_ctx)` to hand back to the scheduler.  When the
-   thread is dispatched again, the loop restarts at step 1.
+4. Hand back to the scheduler (`process_trampoline_hand_back`): set `in_scheduler`,
+   `preempt_enable()` until `preempt_disable_depth() == 0`, then
+   `context_switch_high(ctx, &sched_ctx)`.  When the thread is dispatched again,
+   the loop restarts at step 1.
+
+The CPU goes back to the scheduler at preemption depth 0.  The depth is per CPU,
+and the dispatcher resumes saved contexts without passing the trampoline, so a
+level held across the switch would be inherited by every thread resumed on that
+CPU, and preemption would refuse them even in user mode.  The window between the
+entry's return and the switch needs no level of its own: with `in_scheduler`
+set, a tick neither charges nor preempts.
 
 ---
 

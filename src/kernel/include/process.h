@@ -678,6 +678,11 @@ void process_note_user_mode(uint32_t pid);
 int process_test_set_ready(process_t* proc, struct thread* thread);
 int process_test_set_running(process_t* proc, struct thread* thread);
 
+/* Host-test entry to process_trampoline's hand-back: what runs once the
+ * current thread's entry function has returned, up to and including the
+ * switch to this CPU's scheduler context. */
+void process_test_trampoline_hand_back(void);
+
 /* Called by process_wait after its "already a zombie?" test and before it parks
  * the caller, with the pid being waited for. NULL (the default) calls nothing.
  * A target that ends inside this window is the interleaving the wait/wake

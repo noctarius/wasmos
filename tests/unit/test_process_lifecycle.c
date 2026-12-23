@@ -2724,6 +2724,88 @@ static void s_a_resumed_thread_runs_out_its_quantum(void) {
     drop_transition_target(pid);
 }
 
+/* The CPU's preemption depth at the moment the trampoline's hand-back switched
+ * to the scheduler context. */
+static uint32_t g_handback_depth;
+static uint32_t g_handback_switches;
+
+static void handback_hook(process_context_t* in) {
+    (void)in;
+    g_handback_switches++;
+    g_handback_depth = preempt_disable_depth();
+}
+
+/* Regression: #764 -- process_trampoline entered a critical section after a
+ * native entry function returned and switched to the scheduler inside it. The
+ * section was left only when that same thread next came back through the
+ * trampoline, so the scheduler resumed every other thread on the CPU at depth
+ * 1: process_preempt_from_irq refused it even in user code, and the tick
+ * watchdog reported the vt as a resched stall while it ran ring-3 code. The
+ * process manager and init return through the trampoline on every run, so the
+ * vt, resumed after them, kept its CPU through a whole console flood. The
+ * contract pinned (07-scheduling-and-preemption.md, "Preemption Path"): a
+ * thread's run hands its CPU back at depth 0, whatever the entry left raised,
+ * and the thread resumed next is preemptible from its user code. */
+static void s_the_trampoline_hands_its_cpu_back_preemptible(void) {
+    uint32_t native_pid = 0;
+    uint32_t resumed_pid = 0;
+
+    be_cpu(0);
+    CHECK(process_spawn("handback-native", idle_main, 0, &native_pid) == 0,
+          "spawned a native process");
+    CHECK(process_spawn("handback-resumed", idle_main, 0, &resumed_pid) == 0,
+          "spawned the thread resumed after it");
+    process_t* native = process_get(native_pid);
+    process_t* resumed = process_get(resumed_pid);
+    thread_t* native_thread = native ? thread_get(native->main_tid) : 0;
+    thread_t* resumed_thread = resumed ? thread_get(resumed->main_tid) : 0;
+    CHECK(native_thread != 0 && resumed_thread != 0, "both have a main thread");
+    if (!native_thread || !resumed_thread) {
+        return;
+    }
+    arch_context_set_user_entry(&resumed_thread->ctx, 0x401000u, 0x7ff000u);
+    /* Both on this CPU's queue: the depth under test is this CPU's, and
+     * sched_spawn_thread placed each thread on the least-loaded CPU. */
+    cpu_sched_remove_thread(native_thread);
+    cpu_sched_remove_thread(resumed_thread);
+    cpu_sched_enqueue(&g_cpus[0].sched, resumed_thread);
+
+    /* The native entry returned with a level of its own still raised. */
+    cpu_local()->current_process = native;
+    cpu_local()->current_thread = native_thread;
+    cpu_local()->current_pid = native_pid;
+    preempt_disable();
+    g_handback_switches = 0;
+    g_handback_depth = 0xFFFFFFFFu;
+    g_stub_switch_hook = handback_hook;
+    process_test_trampoline_hand_back();
+    g_stub_switch_hook = 0;
+    cpu_local()->current_process = 0;
+    cpu_local()->current_thread = 0;
+    cpu_local()->current_pid = 0;
+
+    CHECK(g_handback_switches == 1u, "the hand-back switched to the scheduler");
+    CHECK(g_handback_depth == 0u, "and did so at preemption depth 0");
+
+    /* The scheduler resumes the other thread on this CPU next. */
+    g_quantum_pid = resumed_pid;
+    g_quantum_hits = 0;
+    g_quantum_preempted = 0;
+    g_stub_switch_hook = quantum_hook;
+    for (uint32_t i = 0; i < 64u && g_quantum_hits == 0; ++i) {
+        (void)process_schedule_once();
+    }
+    g_stub_switch_hook = 0;
+    CHECK(g_quantum_hits > 0, "the resumed thread was dispatched on the same CPU");
+    CHECK(g_quantum_preempted == 1, "and a tick from its user code preempted it");
+
+    while (preempt_disable_depth() > 0) {
+        preempt_enable();
+    }
+    drop_transition_target(resumed_pid);
+    drop_transition_target(native_pid);
+}
+
 /* Regression: 2026-11-30-app-not-torn-down-on-exit -- an app's runtime instance
  * was torn down only when its entry function returned to pm_app_entry. Every app
  * ends through proc_exit, which never returns there, and the process manager's
@@ -2900,6 +2982,7 @@ int main(void) {
     s_the_tables_grow_past_their_first_chunks();
     s_a_ring3_resume_and_preemption_use_the_entry_stack();
     s_a_resumed_thread_runs_out_its_quantum();
+    s_the_trampoline_hands_its_cpu_back_preemptible();
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();
     s_stats_report_what_the_runtime_holds_for_the_process();

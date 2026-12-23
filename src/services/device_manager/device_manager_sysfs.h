@@ -8,15 +8,14 @@
 
 #include <stdint.h>
 
-#include "device_manager_types.h"
+#include "device_manager_records.h"
 
-/* Create the owner endpoint and start finding sysfs. `dm` is the record
- * tables renders read; it must outlive the service. The endpoint joins every
- * select set in `select_ids` (count of them, -1 entries skipped), so each of
- * those waits wakes for a render. A failure leaves /sys/devices empty and is
- * logged; device-manager runs on without it. */
-void dm_sysfs_init(const device_manager_state_t* dm, int32_t proc_endpoint,
-                   const int32_t* select_ids, uint32_t count);
+/* Create the owner endpoint and start finding sysfs. Renders read the record
+ * table (device_manager_records.h). The endpoint joins every select set in
+ * `select_ids` (count of them, -1 entries skipped), so each of those waits
+ * wakes for a render. A failure leaves /sys/devices empty and is logged;
+ * device-manager runs on without it. */
+void dm_sysfs_init(int32_t proc_endpoint, const int32_t* select_ids, uint32_t count);
 
 /* The owner endpoint, -1 before init or after a failed one. */
 int32_t dm_sysfs_endpoint(void);
@@ -25,16 +24,21 @@ int32_t dm_sysfs_endpoint(void);
  * class events. Never blocks. */
 void dm_sysfs_poll(void);
 
-/* A record was published (or republished) in its table: register its node.
- * Idempotent for a record already registered. */
-void dm_sysfs_publish_device(uint32_t slot);
-void dm_sysfs_publish_block(uint32_t slot);
-void dm_sysfs_publish_volume(uint32_t slot);
+/* A record was published (or republished): register its node. Idempotent for
+ * a record already registered. */
+void dm_sysfs_publish(const dm_record_t* record);
 
-/* A block or volume record is about to be retired: unregister its node, and
- * end the generation of its slot so a render already on its way for it answers
- * "node gone". Call before the record is cleared. */
-void dm_sysfs_retire_block(uint32_t slot);
-void dm_sysfs_retire_volume(uint32_t slot);
+/* A record is about to be dropped: unregister its node. A render already on
+ * its way for it answers "node gone", since its token names a generation no
+ * live record holds. Call before dm_record_drop. */
+void dm_sysfs_retire(const dm_record_t* record);
+
+/* The token of a record's attribute `attr` (0: its directory). */
+uint64_t dm_sysfs_token(const dm_record_t* record, uint32_t attr);
+
+/* Render the node `token` names into `out` (cap bytes): the value's length, or
+ * WASMOS_ERR_SYSFS_NODE_GONE when it names no live record's attribute, or
+ * WASMOS_ERR_SYSFS_BAD_REQUEST when the value does not fit. */
+int32_t dm_sysfs_render(uint64_t token, char* out, uint32_t cap);
 
 #endif

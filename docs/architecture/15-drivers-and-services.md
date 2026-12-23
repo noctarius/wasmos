@@ -581,22 +581,26 @@ up to 8 times; on exhaustion the spawn is abandoned.
 **NOTIFY_READY condition:** sent exactly once, when the endpoints and their
 handlers are set up and before any rule is loaded or any device enumerated.
 
-**In-memory device registries** (`device_manager_types.h`):
+**Device records:** every PCI function, ACPI device, block device and volume
+the inventory holds is one record in a growable table
+(`device_manager_records.h`, an `idtable_t` with no record cap), named by
+`(identity, generation)` ([Device Lifecycle](43-device-lifecycle.md),
+"Device Records"): the identity is `pci:BB:DD.F`, `acpi:<namespace path>`, or
+the block or volume `canonical_id`; the generation is the table's id for one
+arrival, kept across republication and never handed out again. A record holds
+its publisher's context, its payload, and the rule bookkeeping for it -- which
+PCI and ACPI rules spawned a driver for it and which gave up on it, one bit
+per rule index. Rule walks visit the records in publication (generation)
+order.
 
-```c
-pci_device_record_t   registry[DEVICE_REGISTRY_CAP=64];      /* PCI and ACPI devices */
-block_device_record_t block_registry[BLOCK_REGISTRY_CAP=16];
-volume_record_t       volume_registry[VOLUME_REGISTRY_CAP=16];
-```
-
-The `pci_device_record_t` carries: bus/device/function, class/subclass/prog_if,
-vendor_id/device_id, io_port_base, mmio_hint, irq_pin, irq_hint, the `_HID` and
-flags of an ACPI device, six BARs, and the MSI and MSI-X capability offsets.
-
-The `block_device_record_t` carries the published `wasmos_block_descriptor_t`
-(canonical id, unit, sector count, partition and filesystem identity) and
-hash_id (16-char hex prefix of SHA-256 of the canonical id). The
-`volume_record_t` carries the published volume descriptor.
+- The PCI and ACPI payload (`pci_device_record_t`) carries bus/device/function,
+  class/subclass/prog_if, vendor_id/device_id, io_port_base, mmio_hint, irq_pin,
+  irq_hint, the `_HID` and flags of an ACPI device, six BARs, and the MSI and
+  MSI-X capability offsets.
+- The block payload (`block_device_record_t`) carries the published
+  `wasmos_block_descriptor_t` (canonical id, unit, sector count, partition and
+  filesystem identity) and hash_id (16-char hex prefix of SHA-256 of the
+  canonical id); the volume payload carries its `wasmos_volume_descriptor_t`.
 
 Device-manager IPC opcodes:
 

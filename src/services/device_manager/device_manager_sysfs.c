@@ -3,6 +3,8 @@
  * docs/architecture/40-sysfs.md. */
 #include "device_manager_sysfs.h"
 
+#include "device_manager_records.h"
+
 #include "stdio.h"
 #include "string.h"
 #include "wasmos/api.h"
@@ -12,15 +14,14 @@
 /* A token names a node by what it shows, never by where it sits in sysfs:
  *
  *   bits 56..63  group: GROUP_DIR (the four fixed directories), GROUP_DEVICE
- *                (registry: PCI functions and ACPI devices), GROUP_BLOCK,
- *                GROUP_VOLUME
- *   bits 24..47  the slot's generation (block and volume; 0 otherwise)
- *   bits  8..23  the record's slot in its table
+ *                (PCI functions and ACPI devices), GROUP_BLOCK, GROUP_VOLUME
+ *   bits  8..39  the record's generation (device_manager_records.h); the
+ *                directory number for GROUP_DIR
  *   bits  0..7   the attribute; 0 is the record's directory
  *
- * A retired block or volume slot starts a new generation, so a token of the
- * record that left it renders "node gone" rather than the record that
- * reuses it. */
+ * A generation is never reused, so a token of a record that was dropped
+ * renders "node gone", never the record that took its identity (doc 43,
+ * "sysfs"). */
 #define GROUP_DIR 1u
 #define GROUP_DEVICE 2u
 #define GROUP_BLOCK 3u
@@ -31,9 +32,12 @@
 #define DIR_BLOCK 3u
 #define DIR_VOLUME 4u
 
-static uint64_t make_token(uint32_t group, uint32_t gen, uint32_t slot, uint32_t attr) {
-    return ((uint64_t)group << 56) | ((uint64_t)(gen & 0xFFFFFFu) << 24) |
-           ((uint64_t)(slot & 0xFFFFu) << 8) | (uint64_t)(attr & 0xFFu);
+static uint64_t make_token(uint32_t group, uint32_t gen, uint32_t attr) {
+    return ((uint64_t)group << 56) | ((uint64_t)gen << 8) | (uint64_t)(attr & 0xFFu);
+}
+
+static uint64_t dir_token(uint32_t dir) {
+    return make_token(GROUP_DIR, dir, 0);
 }
 
 /* Attributes, numbered from 1 within each group (40-sysfs.md, "Layout"). */
@@ -49,12 +53,9 @@ enum { VOLUME_SIZE = 1, VOLUME_FSTYPE, VOLUME_LABEL, VOLUME_UUID };
 static const char* const k_volume_attrs[] = {0, "size", "fstype", "label", "uuid"};
 #define ATTR_COUNT(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])) - 1u)
 
-static const device_manager_state_t* g_sysfs_dm;
 static int32_t g_sysfs_endpoint = -1;
 static wasmos_sys_event_loop_t g_sysfs_loop;
 static wasmos_sys_sysfs_owner_t g_sysfs_owner;
-static uint32_t g_block_gen[BLOCK_REGISTRY_CAP];
-static uint32_t g_volume_gen[VOLUME_REGISTRY_CAP];
 
 static void sysfs_log(const char* text) {
     (void)wasmos_console_write(addr_cast(int32_t, text), (int32_t)strlen(text));
@@ -81,91 +82,83 @@ static int name_usable(const char* name) {
     return strchr(name, '/') == 0;
 }
 
-static int is_acpi(const pci_device_record_t* rec) {
-    return rec->bus == 0xFFu;
-}
-
-/* An ACPI device's name: its _HID and its ordinal among the devices of that
- * _HID, in the order acpi-bus published them ("PNP0501.0"). */
-static void acpi_name(uint32_t slot, char* out, uint32_t cap) {
-    const pci_device_record_t* rec = &g_sysfs_dm->registry[slot];
-    uint32_t ordinal = 0;
-    for (uint32_t i = 0; i < slot; ++i) {
-        const pci_device_record_t* other = &g_sysfs_dm->registry[i];
-        if (is_acpi(other) && strcmp(other->hid, rec->hid) == 0) {
-            ordinal++;
-        }
+/* The token group a record's nodes are in. */
+static uint32_t group_of(const dm_record_t* record) {
+    switch (record->kind) {
+    case DEVMGR_RECORD_KIND_PCI:
+    case DEVMGR_RECORD_KIND_ACPI:
+        return GROUP_DEVICE;
+    case DEVMGR_RECORD_KIND_BLOCK:
+        return GROUP_BLOCK;
+    case DEVMGR_RECORD_KIND_VOLUME:
+        return GROUP_VOLUME;
+    default:
+        return 0;
     }
-    (void)snprintf(out, cap, "%s.%u", rec->hid[0] ? rec->hid : "acpi", (unsigned)ordinal);
 }
 
 /* Register one record's directory under `dir` and its attributes in it. */
-static void add_record(uint64_t dir, uint32_t group, uint32_t gen, uint32_t slot, const char* name,
-                       const char* const* attrs, uint32_t attr_count) {
-    uint64_t self = make_token(group, gen, slot, 0);
+static void add_node(uint64_t dir, uint32_t group, uint32_t gen, const char* name,
+                     const char* const* attrs, uint32_t attr_count) {
+    uint64_t self = make_token(group, gen, 0);
     if (!name_usable(name) ||
         wasmos_sys_sysfs_owner_add(&g_sysfs_owner, dir, self, SYSFS_NODE_DIR, name, 0) != 0) {
         return;
     }
     for (uint32_t a = 1; a <= attr_count; ++a) {
         (void)wasmos_sys_sysfs_owner_add(
-            &g_sysfs_owner, self, make_token(group, gen, slot, a), SYSFS_NODE_LEAF, attrs[a], 0);
+            &g_sysfs_owner, self, make_token(group, gen, a), SYSFS_NODE_LEAF, attrs[a], 0);
     }
 }
 
-static void add_device(uint32_t slot) {
-    const pci_device_record_t* rec = &g_sysfs_dm->registry[slot];
+/* A record's directory, named as doc 40 "Stable names" says: a PCI function by
+ * `SSSS:BB:DD.F`, an ACPI device by `<HID>.<ordinal>` (dm_record_t.acpi_ordinal),
+ * a block device or volume by its canonical id. */
+static void add_record(const dm_record_t* record) {
+    const uint32_t gen = dm_record_generation(record);
     char name[WASMOS_ACPI_HID_MAX + 16];
-    if (is_acpi(rec)) {
-        acpi_name(slot, name, sizeof(name));
-        add_record(make_token(GROUP_DIR, 0, 0, DIR_ACPI),
-                   GROUP_DEVICE,
-                   0,
-                   slot,
-                   name,
-                   k_acpi_attrs,
-                   ATTR_COUNT(k_acpi_attrs));
+    switch (record->kind) {
+    case DEVMGR_RECORD_KIND_ACPI: {
+        const pci_device_record_t* rec = &record->u.dev;
+        (void)snprintf(name,
+                       sizeof(name),
+                       "%s.%u",
+                       rec->hid[0] ? rec->hid : "acpi",
+                       (unsigned)record->acpi_ordinal);
+        add_node(
+            dir_token(DIR_ACPI), GROUP_DEVICE, gen, name, k_acpi_attrs, ATTR_COUNT(k_acpi_attrs));
         return;
     }
-    /* Segment 0: pci-bus enumerates the one segment its ECAM window covers. */
-    (void)snprintf(name,
-                   sizeof(name),
-                   "0000:%02x:%02x.%u",
-                   (unsigned)rec->bus,
-                   (unsigned)rec->device,
-                   (unsigned)rec->function);
-    add_record(make_token(GROUP_DIR, 0, 0, DIR_PCI),
-               GROUP_DEVICE,
-               0,
-               slot,
-               name,
-               k_pci_attrs,
-               ATTR_COUNT(k_pci_attrs));
-}
-
-static void add_block(uint32_t slot) {
-    const block_device_record_t* rec = &g_sysfs_dm->block_registry[slot];
-    if (rec->in_use) {
-        add_record(make_token(GROUP_DIR, 0, 0, DIR_BLOCK),
-                   GROUP_BLOCK,
-                   g_block_gen[slot],
-                   slot,
-                   rec->desc.canonical_id,
-                   k_block_attrs,
-                   ATTR_COUNT(k_block_attrs));
+    case DEVMGR_RECORD_KIND_PCI: {
+        const pci_device_record_t* rec = &record->u.dev;
+        /* Segment 0: pci-bus enumerates the one segment its ECAM window covers. */
+        (void)snprintf(name,
+                       sizeof(name),
+                       "0000:%02x:%02x.%u",
+                       (unsigned)rec->bus,
+                       (unsigned)rec->device,
+                       (unsigned)rec->function);
+        add_node(dir_token(DIR_PCI), GROUP_DEVICE, gen, name, k_pci_attrs, ATTR_COUNT(k_pci_attrs));
+        return;
     }
-}
-
-static void add_volume(uint32_t slot) {
-    const volume_record_t* rec = &g_sysfs_dm->volume_registry[slot];
-    if (rec->in_use) {
-        add_record(make_token(GROUP_DIR, 0, 0, DIR_VOLUME),
-                   GROUP_VOLUME,
-                   g_volume_gen[slot],
-                   slot,
-                   rec->desc.canonical_id,
-                   k_volume_attrs,
-                   ATTR_COUNT(k_volume_attrs));
+    case DEVMGR_RECORD_KIND_BLOCK:
+        add_node(dir_token(DIR_BLOCK),
+                 GROUP_BLOCK,
+                 gen,
+                 record->u.block.desc.canonical_id,
+                 k_block_attrs,
+                 ATTR_COUNT(k_block_attrs));
+        return;
+    case DEVMGR_RECORD_KIND_VOLUME:
+        add_node(dir_token(DIR_VOLUME),
+                 GROUP_VOLUME,
+                 gen,
+                 record->u.volume.desc.canonical_id,
+                 k_volume_attrs,
+                 ATTR_COUNT(k_volume_attrs));
+        return;
+    default:
+        return;
     }
 }
 
@@ -173,21 +166,18 @@ static void add_volume(uint32_t slot) {
 static void on_replay(void* user, wasmos_sys_sysfs_owner_t* owner) {
     (void)user;
     (void)wasmos_sys_sysfs_owner_add(
-        owner, 0, make_token(GROUP_DIR, 0, 0, DIR_PCI), SYSFS_NODE_DIR, "devices/pci", 0);
+        owner, 0, dir_token(DIR_PCI), SYSFS_NODE_DIR, "devices/pci", 0);
     (void)wasmos_sys_sysfs_owner_add(
-        owner, 0, make_token(GROUP_DIR, 0, 0, DIR_ACPI), SYSFS_NODE_DIR, "devices/acpi", 0);
+        owner, 0, dir_token(DIR_ACPI), SYSFS_NODE_DIR, "devices/acpi", 0);
     (void)wasmos_sys_sysfs_owner_add(
-        owner, 0, make_token(GROUP_DIR, 0, 0, DIR_BLOCK), SYSFS_NODE_DIR, "devices/block", 0);
+        owner, 0, dir_token(DIR_BLOCK), SYSFS_NODE_DIR, "devices/block", 0);
     (void)wasmos_sys_sysfs_owner_add(
-        owner, 0, make_token(GROUP_DIR, 0, 0, DIR_VOLUME), SYSFS_NODE_DIR, "devices/volume", 0);
-    for (uint32_t i = 0; i < g_sysfs_dm->registry_count; ++i) {
-        add_device(i);
-    }
-    for (uint32_t i = 0; i < g_sysfs_dm->block_registry_count; ++i) {
-        add_block(i);
-    }
-    for (uint32_t i = 0; i < g_sysfs_dm->volume_registry_count; ++i) {
-        add_volume(i);
+        owner, 0, dir_token(DIR_VOLUME), SYSFS_NODE_DIR, "devices/volume", 0);
+    const uint32_t kinds = DEVMGR_RECORD_KIND_PCI | DEVMGR_RECORD_KIND_ACPI |
+                           DEVMGR_RECORD_KIND_BLOCK | DEVMGR_RECORD_KIND_VOLUME;
+    for (dm_record_t* record = dm_record_next(kinds, 0u); record;
+         record = dm_record_next(kinds, dm_record_generation(record))) {
+        add_record(record);
     }
 }
 
@@ -235,9 +225,9 @@ static int32_t render_irq(uint32_t irq, char* out, uint32_t cap) {
                                    : snprintf(out, cap, "%u\n", (unsigned)irq);
 }
 
-static int32_t render_device(uint32_t slot, uint32_t attr, char* out, uint32_t cap) {
-    const pci_device_record_t* rec = &g_sysfs_dm->registry[slot];
-    if (is_acpi(rec)) {
+static int32_t render_device(const dm_record_t* record, uint32_t attr, char* out, uint32_t cap) {
+    const pci_device_record_t* rec = &record->u.dev;
+    if (record->kind == DEVMGR_RECORD_KIND_ACPI) {
         switch (attr) {
         case ACPI_HID:
             return snprintf(out, cap, "%s\n", rec->hid);
@@ -329,32 +319,36 @@ static int32_t clamp_render(int32_t n, uint32_t cap) {
     return (uint32_t)n < cap ? n : WASMOS_ERR_SYSFS_BAD_REQUEST;
 }
 
-static int32_t on_render(void* user, uint64_t token, char* out, uint32_t cap) {
+int32_t dm_sysfs_render(uint64_t token, char* out, uint32_t cap) {
     uint32_t group = (uint32_t)(token >> 56);
-    uint32_t gen = (uint32_t)(token >> 24) & 0xFFFFFFu;
-    uint32_t slot = (uint32_t)(token >> 8) & 0xFFFFu;
+    uint32_t gen = (uint32_t)(token >> 8);
     uint32_t attr = (uint32_t)token & 0xFFu;
-    (void)user;
-    if (attr == 0u) {
+    const dm_record_t* record = dm_record_get(gen);
+    if (attr == 0u || !record || group_of(record) != group) {
         return WASMOS_ERR_SYSFS_NODE_GONE;
     }
-    if (group == GROUP_DEVICE && slot < g_sysfs_dm->registry_count) {
-        return clamp_render(render_device(slot, attr, out, cap), cap);
+    switch (group) {
+    case GROUP_DEVICE:
+        return clamp_render(render_device(record, attr, out, cap), cap);
+    case GROUP_BLOCK:
+        return clamp_render(render_block(&record->u.block, attr, out, cap), cap);
+    case GROUP_VOLUME:
+        return clamp_render(render_volume(&record->u.volume, attr, out, cap), cap);
+    default:
+        return WASMOS_ERR_SYSFS_NODE_GONE;
     }
-    if (group == GROUP_BLOCK && slot < g_sysfs_dm->block_registry_count &&
-        g_sysfs_dm->block_registry[slot].in_use && gen == (g_block_gen[slot] & 0xFFFFFFu)) {
-        return clamp_render(render_block(&g_sysfs_dm->block_registry[slot], attr, out, cap), cap);
-    }
-    if (group == GROUP_VOLUME && slot < g_sysfs_dm->volume_registry_count &&
-        g_sysfs_dm->volume_registry[slot].in_use && gen == (g_volume_gen[slot] & 0xFFFFFFu)) {
-        return clamp_render(render_volume(&g_sysfs_dm->volume_registry[slot], attr, out, cap), cap);
-    }
-    return WASMOS_ERR_SYSFS_NODE_GONE;
 }
 
-void dm_sysfs_init(const device_manager_state_t* dm, int32_t proc_endpoint,
-                   const int32_t* select_ids, uint32_t count) {
-    g_sysfs_dm = dm;
+uint64_t dm_sysfs_token(const dm_record_t* record, uint32_t attr) {
+    return make_token(group_of(record), dm_record_generation(record), attr);
+}
+
+static int32_t on_render(void* user, uint64_t token, char* out, uint32_t cap) {
+    (void)user;
+    return dm_sysfs_render(token, out, cap);
+}
+
+void dm_sysfs_init(int32_t proc_endpoint, const int32_t* select_ids, uint32_t count) {
     g_sysfs_endpoint = wasmos_ipc_create_endpoint();
     if (g_sysfs_endpoint < 0) {
         sysfs_log("[device-manager] sysfs endpoint create failed\n");
@@ -390,47 +384,16 @@ void dm_sysfs_poll(void) {
     }
 }
 
-void dm_sysfs_publish_device(uint32_t slot) {
-    if (g_sysfs_endpoint >= 0 && slot < g_sysfs_dm->registry_count) {
-        add_device(slot);
+void dm_sysfs_publish(const dm_record_t* record) {
+    if (g_sysfs_endpoint >= 0 && record) {
+        add_record(record);
         wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
     }
 }
 
-void dm_sysfs_publish_block(uint32_t slot) {
-    if (g_sysfs_endpoint >= 0 && slot < g_sysfs_dm->block_registry_count) {
-        add_block(slot);
+void dm_sysfs_retire(const dm_record_t* record) {
+    if (g_sysfs_endpoint >= 0 && record && group_of(record) != 0u) {
+        (void)wasmos_sys_sysfs_owner_unregister(&g_sysfs_owner, dm_sysfs_token(record, 0));
         wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
     }
-}
-
-void dm_sysfs_publish_volume(uint32_t slot) {
-    if (g_sysfs_endpoint >= 0 && slot < g_sysfs_dm->volume_registry_count) {
-        add_volume(slot);
-        wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
-    }
-}
-
-void dm_sysfs_retire_block(uint32_t slot) {
-    if (slot >= BLOCK_REGISTRY_CAP) {
-        return;
-    }
-    if (g_sysfs_endpoint >= 0) {
-        (void)wasmos_sys_sysfs_owner_unregister(
-            &g_sysfs_owner, make_token(GROUP_BLOCK, g_block_gen[slot], slot, 0));
-        wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
-    }
-    g_block_gen[slot]++;
-}
-
-void dm_sysfs_retire_volume(uint32_t slot) {
-    if (slot >= VOLUME_REGISTRY_CAP) {
-        return;
-    }
-    if (g_sysfs_endpoint >= 0) {
-        (void)wasmos_sys_sysfs_owner_unregister(
-            &g_sysfs_owner, make_token(GROUP_VOLUME, g_volume_gen[slot], slot, 0));
-        wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
-    }
-    g_volume_gen[slot]++;
 }

@@ -6,16 +6,6 @@
 #include <stdint.h>
 #include "wasmos_driver_abi.h" /* wasmos_pci_bar_t, wasmos_block_descriptor_t */
 
-/* PCI/ACPI functions the registry can hold.  64 is not arbitrary: the
- * per-rule spawned_device_mask below is a uint64_t whose bit i marks registry
- * index i as already spawned, so raising this past 64 needs a wider mask.
- * Publishes past the cap are dropped. */
-#define DEVICE_REGISTRY_CAP 64
-/* Block devices (ATA/AHCI units) the registry can hold. */
-#define BLOCK_REGISTRY_CAP 16
-/* Volumes the inventory holds. At most one per block device, and usually fewer:
- * a partitioned disk publishes none. */
-#define VOLUME_REGISTRY_CAP 16
 /* Value a rule field carries when the corresponding ATTR{} was absent from the
  * rule line, meaning "match any device".  A device that genuinely reports 0xFF /
  * 0xFFFF in that field is therefore indistinguishable from the wildcard and
@@ -111,11 +101,10 @@ typedef struct {
 /* irq_hint of a device record that names no interrupt. */
 #define DM_IRQ_HINT_NONE 0xFFFFFFFFu
 
-/* One entry in the device registry, populated from pci-bus and acpi-bus
- * descriptors. bus 0xFF marks an ACPI device: its register windows are in
- * bars[] in the order the firmware lists them, io_port_base is its first I/O
- * window, and hid/acpi_flags (WASMOS_ACPI_DEVICE_*) carry what acpi-bus
- * reported. */
+/* The payload of a PCI or ACPI device record (device_manager_records.h),
+ * populated from pci-bus and acpi-bus descriptors. bus 0xFF marks an ACPI device: its register
+ * windows are in bars[] in the order the firmware lists them, io_port_base is its first I/O window,
+ * and hid/acpi_flags (WASMOS_ACPI_DEVICE_*) carry what acpi-bus reported. */
 typedef struct {
     uint8_t bus;
     uint8_t device;
@@ -142,7 +131,7 @@ typedef struct {
     uint16_t msix_cap_offset;
 } pci_device_record_t;
 
-/* One entry in the block-device registry.
+/* The payload of a block-device record (device_manager_records.h).
  *
  * The device is identified by `desc.canonical_id`, which its PUBLISHER assigns:
  * a backend knows where its disks are and this service does not. Synthesizing an
@@ -159,7 +148,6 @@ typedef struct {
  * is the publisher's opinion at publish time, and a mount that happens later
  * cannot go back and change it. */
 typedef struct {
-    uint8_t in_use;
     /* FIXME: never set. Nothing in this service assigns it a non-zero value --
      * rule_spawn_complete marks the RULE spawned, not the record -- so it reads
      * as "no filesystem" for every device, mounted or not. Setting it on mount
@@ -181,10 +169,9 @@ typedef struct {
  * SUBSYSTEM=="block" is asking what storage exists.
  *
  * The descriptor names its backing device by class instance. Resolving that to a
- * canonical id is done against block_registry, where the backend that assigned
- * the id already put it -- see devmgr_backing_id_for_volume. */
+ * canonical id is done against the block records, where the backend that
+ * assigned the id already put it -- see devmgr_backing_id_for_volume. */
 typedef struct {
-    uint8_t in_use;
     uint8_t active_service; /* FIXME: never set; see block_device_record_t */
     wasmos_volume_descriptor_t desc;
 } volume_record_t;
@@ -333,7 +320,8 @@ typedef struct {
 } block_fs_rule_t;
 
 /* Rule: spawn a driver when a PCI device matching class/vendor/device is found.
- * spawned_device_mask is a bitmask of registry[] indices already spawned.
+ * Which devices it spawned for, or gave up on, is kept on each device's record
+ * (dm_record_t.pci_rules_*), by this rule's index.
  *
  * `meta` caches what the driver this rule names declares about itself, fetched
  * when the PCI inventory is consumed: synchronously by module index for a boot
@@ -355,11 +343,6 @@ typedef struct {
     uint8_t prog_if;
     uint16_t vendor_id;
     uint16_t device_id;
-    uint64_t spawned_device_mask; /* registry entry index bits already spawned */
-    /* Registry entry index bits whose driver never came up within its retries.
-     * Skipped like a spawned device, so one driver that cannot start does not
-     * hold the single spawn slot for every rule behind it. */
-    uint64_t given_up_device_mask;
     char spawn_path[96];
     uint8_t meta_valid;
     uint8_t meta_from_module;
@@ -369,7 +352,8 @@ typedef struct {
     char restart[12];
 } pci_match_rule_t;
 
-/* Rule: spawn a driver when an ACPI/ISA device with matching class is found. */
+/* Rule: spawn a driver when an ACPI/ISA device with matching class is found.
+ * Its per-device bookkeeping is on the records (dm_record_t.acpi_rules_*). */
 typedef struct {
     uint8_t active;
     uint8_t class_code;            /* 0xFF = match any */
@@ -379,8 +363,6 @@ typedef struct {
     /* ATTR{console}: 1 = the device the firmware names as console, 0 = any
      * other, MATCH_ANY_U8 = either. */
     uint8_t console;
-    uint64_t spawned_device_mask;  /* registry entry index bits already spawned */
-    uint64_t given_up_device_mask; /* as on pci_match_rule_t */
     char spawn_path[96];
     /* The driver's module descriptor, fetched as on pci_match_rule_t but only
      * through the deferred PROC_IPC_MODULE_META_FILE request. Only its DMA
@@ -421,15 +403,9 @@ typedef struct {
     int32_t fat_index;
     int32_t fs_init_index;
     int32_t fs_manager_index;
-    pci_device_record_t registry[DEVICE_REGISTRY_CAP];
-    uint32_t registry_count;
-    block_device_record_t block_registry[BLOCK_REGISTRY_CAP];
-    uint32_t block_registry_count;
-    volume_record_t volume_registry[VOLUME_REGISTRY_CAP];
-    uint32_t volume_registry_count;
     spawn_caps_t active_rule_spawn_caps;
     /* The PCI function the storage-bootstrap driver was matched to. Kept because
-     * the block registry names its units by that address and the mount-info
+     * the block records name their units by that address and the mount-info
      * replies report it; the driver's own grants come from the rule spawn like
      * every other driver's. */
     uint8_t selected_storage_has_record;
@@ -485,13 +461,15 @@ typedef struct {
      * (PROC_IPC_CHILD_READY), retried when the child exits first, and given up
      * when watch_spawn_deadline passes with neither. */
     uint8_t watch_spawn_pending;
-    int32_t watch_spawn_bid;                /* owner-push buffer lent READ|WRITE to the PM */
-    uint32_t watch_spawn_pid;               /* the child, once the PM has answered; 0 before */
-    uint32_t watch_spawn_deadline;          /* sched_ticks by which the child must be READY */
-    int32_t spawn_endpoint;                 /* receives the spawn reply and the child's events */
-    uint8_t active_rule_spawn_kind;         /* which rule kind is driving the spawn */
-    int32_t active_rule_spawn_index;        /* index into the corresponding rule array */
-    int32_t active_rule_spawn_device_index; /* device registry index for pci/acpi */
+    int32_t watch_spawn_bid;         /* owner-push buffer lent READ|WRITE to the PM */
+    uint32_t watch_spawn_pid;        /* the child, once the PM has answered; 0 before */
+    uint32_t watch_spawn_deadline;   /* sched_ticks by which the child must be READY */
+    int32_t spawn_endpoint;          /* receives the spawn reply and the child's events */
+    uint8_t active_rule_spawn_kind;  /* which rule kind is driving the spawn */
+    int32_t active_rule_spawn_index; /* index into the corresponding rule array */
+    /* The generation of the device record a PCI or ACPI rule was armed for, 0
+     * otherwise. A record dropped meanwhile is found by no lookup. */
+    uint32_t active_rule_spawn_generation;
     always_spawn_rule_t always_spawn_rules[ALWAYS_SPAWN_RULE_CAP];
     uint32_t always_spawn_rule_count;
     block_fs_rule_t block_fs_rules[BLOCK_FS_RULE_CAP];

@@ -903,8 +903,6 @@ static int parse_pci_match_rule_line(const char* line, pci_match_rule_t* out_rul
     out_rule->prog_if = prog_if;
     out_rule->vendor_id = vendor_id;
     out_rule->device_id = device_id;
-    out_rule->spawned_device_mask = 0;
-    out_rule->given_up_device_mask = 0;
     str_copy(out_rule->spawn_path, sizeof(out_rule->spawn_path), path);
     str_copy(out_rule->restart, sizeof(out_rule->restart), restart);
     return 0;
@@ -918,8 +916,6 @@ uint32_t dm_rules_load_pci_match(device_manager_state_t* state, const char* text
     }
     for (uint32_t i = 0; i < PCI_MATCH_RULE_CAP; ++i) {
         state->pci_match_rules[i].active = 0;
-        state->pci_match_rules[i].spawned_device_mask = 0;
-        state->pci_match_rules[i].given_up_device_mask = 0;
         /* The cached module descriptor belongs to the rule that occupied this
          * slot, not to the slot. Loading a rule set rebinds every slot, so the
          * cache must be dropped or the next rule inherits the previous rule's
@@ -1044,8 +1040,6 @@ static int parse_acpi_match_rule_line(const char* line, acpi_match_rule_t* out_r
     out_rule->io_base = io_base;
     str_copy(out_rule->hid, sizeof(out_rule->hid), hid);
     out_rule->console = console;
-    out_rule->spawned_device_mask = 0;
-    out_rule->given_up_device_mask = 0;
     str_copy(out_rule->spawn_path, sizeof(out_rule->spawn_path), path);
     str_copy(out_rule->restart, sizeof(out_rule->restart), restart);
     return 0;
@@ -1062,8 +1056,6 @@ uint32_t dm_rules_load_acpi_match(device_manager_state_t* state, const char* tex
         state->acpi_match_rules[i].subclass = MATCH_ANY_U8;
         state->acpi_match_rules[i].console = MATCH_ANY_U8;
         state->acpi_match_rules[i].io_base = 0;
-        state->acpi_match_rules[i].spawned_device_mask = 0;
-        state->acpi_match_rules[i].given_up_device_mask = 0;
     }
     for (int32_t i = 0;;) {
         int32_t line_start = i;
@@ -1113,18 +1105,6 @@ int dm_acpi_rule_matches(const acpi_match_rule_t* rule, const pci_device_record_
         return 0;
     }
     return 1;
-}
-
-int dm_acpi_device_driven(const device_manager_state_t* state, uint32_t device_index) {
-    if (!state || device_index >= 64u) {
-        return 0;
-    }
-    for (uint32_t i = 0; i < state->acpi_match_rule_count; ++i) {
-        if (((state->acpi_match_rules[i].spawned_device_mask >> device_index) & 1u) != 0u) {
-            return 1;
-        }
-    }
-    return 0;
 }
 
 uint32_t dm_rules_text_usable(char* text, int32_t read_len, uint32_t cap, int* truncated) {

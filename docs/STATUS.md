@@ -426,6 +426,17 @@ linked feature documents for rationale and rollout plans.
   v2). Pinned by `test_process_lifecycle` (kill reason, self-exit reasons),
   `test_acpi_enum` (the path) and `tests/test_supervisor.py` (a unit ending
   device gone; a refused self-recorded trap).
+- device-manager holds every PCI, ACPI, block and volume record in one
+  growable table keyed by `(identity, generation)` (#717, doc 43 "Device
+  Records"; no `DEVICE_REGISTRY_CAP`/`BLOCK_`/`VOLUME_REGISTRY_CAP`). An ACPI
+  record's identity is `acpi:` and its namespace path; a republication keeps
+  the generation, a retirement ends it. Rule bookkeeping (spawned, given up)
+  is per record, and sysfs `devices/` tokens carry the generation, so a token
+  of a retired record renders "node gone". Each record notes its publisher,
+  but a republication by another publisher still takes the record over: the
+  publisher check, `DEVMGR_UNPUBLISH_DEVICE_DESC` and the publisher-death
+  sweep remain #717. Pinned by `test_device_manager_records` and
+  `test_device_manager_block_rules`.
 - A refused spawn says which step refused it (#617, #333). The kernel's
   process creation returns a `process`-domain code per step (`TABLE_FULL`,
   `THREAD_TABLE_FULL`, `ADDRESS_SPACE`, `NAME_TOO_LONG`, `MAIN_THREAD`,

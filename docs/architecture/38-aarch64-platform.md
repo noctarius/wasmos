@@ -64,7 +64,9 @@ EL0: an `SVC` from EL0 enters `syscall_dispatch` (number in `x8`, result in
 (`cpu_set_kernel_stack`, the counterpart of x86_64's `TSS.rsp0`). The vectors
 (`vectors.S`) save the FP/SIMD state as well as the general registers, since
 kernel code -- wasm3's float opcodes -- uses FP/SIMD registers, and every
-context resumes through `ERET` (`context_switch.S`). Loaders of native code sync
+context resumes through `ERET` (`context_switch.S`); an EL0 context resumes
+with the whole FP/SIMD register file its preemption recorded
+([Threading and Lifecycle](08-threading-and-lifecycle.md), "FP/SIMD state"). Loaders of native code sync
 the instruction cache before running it. The native ring-3 syscall ABI is the
 shared `wasmos/syscall_native.h` with a per-arch trap stub (`svc #0`): the number
 in `x8`, arguments in `x0`..`x5`, results in `x0` and `x1`. `x1` is thus both

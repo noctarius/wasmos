@@ -160,6 +160,7 @@
         "test_linmem_host_write.py",
         "test_phys_map.py",
         "test_chardev_preempt.py",
+        "test_fp_preempt.py",
         "test_ipc_wakeup.py",
         "test_sched_sleep.py",
         "test_lsipc.py",

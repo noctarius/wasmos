@@ -1485,6 +1485,16 @@ linked feature documents for rationale and rollout plans.
   an Apple Silicon host; aarch64 wasm3 under TCG takes 54-57 s on the Pi 4 with
   no SVCs; x86_64 on KVM takes 5.4-5.8 s (WARP) and 1.0-1.9 s (wasm3). The
   user-memory accessor changed none of these beyond run-to-run variation.
+- Ring-3 FP/SIMD state survives preemption on both architectures (#769, doc
+  08, "FP/SIMD state"): the preemption path copies the trap frame's FP area
+  into `ctx.fp_state` and the context switch loads it before resuming user
+  mode. x86_64's timer stub saves a ring-3 thread's x87/SSE state into its
+  context on entry; aarch64's vectors already saved q0-q31/FPSR/FPCR.
+  `tests/test_fp_preempt.py` runs three f64-heavy WARP guests on one CPU.
+  The other x86_64 entries do not preserve XMM0-XMM15 (`int 0x80` is
+  caller-saved, and the native wrappers declare them clobbered). Restoring
+  the state at those exits wedges the SMP boot in a TLB-shootdown wait with
+  every CPU NMI-blocked (#796).
 - Cross-CPU TLB invalidation: `paging_invalidate_range_all` returns once every
   CPU has dropped the range -- an NMI request/acknowledgement on x86_64
   (`tlb_shootdown.c`, host-tested in `test_tlb_shootdown`), broadcast
@@ -1526,9 +1536,8 @@ linked feature documents for rationale and rollout plans.
   exhaustion, the native stack and heap, AOT and load-time compilation,
   `dlopen`, and a trap and a stack overflow ending only the process, on
   x86_64 and aarch64. Not built: `libtls.wlp`, facades in the other languages,
-  payloads for an architecture other than the tree's, and preserving
-  floating-point state across preemption, without which a payload is compiled
-  for the general-purpose registers only.
+  and payloads for an architecture other than the tree's. Payloads are still
+  compiled for the general-purpose registers only.
 - A guest receives a whole IPC message in one host call (#671):
   `ipc_recv_messages` / `ipc_try_recv_messages` write up to `len / 32`
   messages into a `wasmos_ipc_message_t` array, and `ipc_last_message` copies

@@ -57,6 +57,15 @@ static inline __attribute__((always_inline)) uint64_t arch_read_flags(void) {
 /* RFLAGS.IF: a fresh context starts with interrupts enabled. */
 #define X86_RFLAGS_IF 0x200u
 
+/* Size of an FXSAVE64 image (Intel SDM Vol. 1, Table 10-2), the byte offsets
+ * of its FCW and MXCSR fields, and their reset values: every x87 and SIMD
+ * floating-point exception masked, round to nearest, 64-bit x87 precision. */
+#define X86_FXSAVE_SIZE 512u
+#define X86_FXSAVE_FCW_OFFSET 0u
+#define X86_FXSAVE_MXCSR_OFFSET 24u
+#define X86_FCW_DEFAULT 0x037Fu
+#define X86_MXCSR_DEFAULT 0x1F80u
+
 /* Saved execution state of one thread, written and read by context_switch /
  * context_switch_to in arch/x86_64/context_switch.S. The assembly addresses
  * every field by hard-coded byte displacement, which is why the asserts below
@@ -66,7 +75,21 @@ static inline __attribute__((always_inline)) uint64_t arch_read_flags(void) {
  * matters only when cs says ring 3, in which case the resume goes through iretq
  * rather than the ret fast path. `root_table` is the physical CR3 value loaded
  * for this context; 0 means "not yet resolved" and the dispatcher fills it in
- * from the owning mm context. */
+ * from the owning mm context.
+ *
+ * `fp_state` is the x87/SSE register file of a context that resumes in ring 3,
+ * as an FXSAVE64 image (Intel SDM Vol. 1, 10.5.1; 16-byte aligned, as FXRSTOR
+ * requires). The timer stub saves the thread's state here on every entry from
+ * ring 3 (cpu_isr.S USER_FP_SAVE; the CPU finds the image through
+ * cpu_set_user_fp_area). A ring-3 context is resumed only after a preemption
+ * out of ring 3 (that save) or as a thread's first entry
+ * (arch_context_set_user_entry writes the reset state); the user
+ * snapshot a syscall entry records (syscall.c) is replaced by the voluntary
+ * switch of any call that blocks. context_switch.S FXRSTORs it before the
+ * iretq into ring 3, because ring-3 code may hold any xmm/x87 register live
+ * at the point of the interrupt. A ring-0 context is saved only by a voluntary
+ * switch, a call, after which the SysV ABI makes every vector register dead,
+ * so it carries none. */
 typedef struct {
     uint64_t r15;
     uint64_t r14;
@@ -90,6 +113,7 @@ typedef struct {
     uint64_t ss;
     uint64_t user_rsp;
     uint64_t root_table;
+    _Alignas(16) uint8_t fp_state[X86_FXSAVE_SIZE];
 } process_context_t;
 
 _Static_assert(offsetof(process_context_t, r15) == 0, "process_context_t r15 offset mismatch");
@@ -104,6 +128,8 @@ _Static_assert(offsetof(process_context_t, user_rsp) == 160,
                "process_context_t user_rsp offset mismatch");
 _Static_assert(offsetof(process_context_t, root_table) == 168,
                "process_context_t root_table offset mismatch");
+_Static_assert(offsetof(process_context_t, fp_state) == 176,
+               "process_context_t fp_state offset mismatch");
 
 /* The register block an interrupt stub builds on the kernel stack: the GPRs it
  * pushed, followed by the five words the CPU itself pushed (rip, cs, rflags,
@@ -170,11 +196,18 @@ static inline void arch_context_init_kernel_entry(process_context_t* ctx, uint64
  * (arch_context_set_kernel_sp). */
 static inline void arch_context_set_user_entry(process_context_t* ctx, uint64_t pc,
                                                uint64_t user_sp) {
+    uint16_t fcw = X86_FCW_DEFAULT;
+    uint32_t mxcsr = X86_MXCSR_DEFAULT;
     ctx->rip = pc;
     ctx->cs = X86_SEL_USER_CS;
     ctx->ss = X86_SEL_USER_DS;
     ctx->user_rsp = user_sp;
     ctx->rflags = X86_RFLAGS_IF;
+    /* The x87/SSE state after FNINIT with MXCSR at its reset value: every
+     * register empty or zero, every exception masked. */
+    __builtin_memset(ctx->fp_state, 0, sizeof(ctx->fp_state));
+    __builtin_memcpy(ctx->fp_state + X86_FXSAVE_FCW_OFFSET, &fcw, sizeof(fcw));
+    __builtin_memcpy(ctx->fp_state + X86_FXSAVE_MXCSR_OFFSET, &mxcsr, sizeof(mxcsr));
 }
 
 static inline void arch_context_set_kernel_sp(process_context_t* ctx, uint64_t sp) {
@@ -320,10 +353,22 @@ static inline void arch_context_save_irq_frame(process_context_t* ctx, const irq
     ctx->rflags = frame->rflags;
 }
 
+/* Records the x87/SSE state of the context `frame` interrupted into `ctx`;
+ * paired with arch_context_save_irq_frame when a thread is preempted out of
+ * ring 3. On x86_64 the timer stub has already stored it there: a ring-3 entry
+ * saves into the dispatched thread's fp_state (cpu_isr.S USER_FP_SAVE,
+ * cpu_set_user_fp_area), and `ctx` is that thread's context, so nothing is
+ * left to copy. */
+static inline void arch_context_save_irq_fp(process_context_t* ctx, const irq_frame_t* frame) {
+    (void)ctx;
+    (void)frame;
+}
+
 /* Rewrite `frame` so the interrupt returns into kernel mode at `pc` on stack
  * `sp`. A frame entered from ring 3 carries a five-word privilege-return frame
  * (rip, cs, rflags, rsp, ss); all of it is rewritten, because iretq would
  * otherwise restore the stale user SS:RSP and fault. */
+
 static inline void arch_irq_frame_redirect_kernel(irq_frame_t* frame, uint64_t pc, uint64_t sp) {
     frame->cs = X86_SEL_KERNEL_CS;
     frame->rip = pc;

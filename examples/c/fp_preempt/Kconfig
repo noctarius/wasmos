@@ -1,0 +1,3 @@
+config WASMOS_PROBE_FP_PREEMPT
+    bool "fp_preempt"
+    default y

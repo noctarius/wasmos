@@ -22,6 +22,8 @@
  *   - the kernel entry stack: g_stub_kernel_stack holds the last value passed to
  *     cpu_set_kernel_stack (the stack a trap from user mode lands on: TSS.rsp0 /
  *     the aarch64 entry sp).
+ *   - the user FP/SIMD save area: g_stub_user_fp_area holds the last value
+ *     passed to cpu_set_user_fp_area.
  *   - the switch hook: while g_stub_switch_hook is set, the inert context_switch
  *     calls it with the context it was asked to resume, from inside the
  *     dispatch -- current_process / current_thread name the dispatched thread
@@ -61,6 +63,7 @@ extern uint32_t g_stub_mm_destroyed;
 extern uint32_t g_stub_culprit_at_destroy;
 
 extern uint64_t g_stub_kernel_stack;
+extern uint8_t* g_stub_user_fp_area;
 extern void (*g_stub_switch_hook)(process_context_t* in);
 extern uint32_t g_stub_released_apps;
 extern uint32_t g_stub_last_released_app_pid;

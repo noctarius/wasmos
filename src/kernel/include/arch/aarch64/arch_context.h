@@ -51,12 +51,28 @@ static inline __attribute__((always_inline)) uint64_t arch_read_flags(void) {
  * context starts with. FIQ is kpanic's stop request (gic_aarch64.c). */
 #define AARCH64_SPSR_DAIF_SERR_DBG 0x300u
 
+/* Size of the FP/SIMD register file as an exception entry stores it above
+ * irq_frame_t (vectors.S): q0..q31 (512 bytes), then FPSR and FPCR. */
+#define AARCH64_FP_STATE_SIZE 528u
+
 /* Saved state of a thread. `sp` is the kernel stack pointer (SP_EL1) to resume
  * on; `user_sp` is SP_EL0. `root_table` is the physical address of the
  * thread's TTBR0 table and is the one field neutral code uses directly.
  * `fp_callee` holds d8..d15, which AAPCS64 makes callee-saved (5.1.2), so a
- * voluntary context_switch must carry them like x19..x29. arch/aarch64/
- * context_switch.S indexes every field by the offsets asserted below. */
+ * voluntary context_switch must carry them like x19..x29.
+ *
+ * `fp_state` is the whole FP/SIMD register file of a context that resumes in
+ * user mode (EL0t), in the exception frame's FP-area layout. A user context
+ * is resumed only after a preemption out of EL0 (arch_context_save_irq_fp
+ * fills it from the interrupt's frame) or as a thread's first entry
+ * (arch_context_set_user_entry clears it); the user snapshot a syscall entry
+ * records (syscall.c) is replaced by the voluntary switch of any call that
+ * blocks. restore_context loads all of fp_state before the ERET, because EL0
+ * code may hold any FP/SIMD register live at the point of the interrupt. A
+ * kernel (EL1h) context is saved only by a voluntary switch, a call, so
+ * fp_callee is all of its FP state that has to survive.
+ * arch/aarch64/context_switch.S indexes every field by the offsets asserted
+ * below. */
 typedef struct {
     uint64_t x[31];
     uint64_t sp;
@@ -65,6 +81,7 @@ typedef struct {
     uint64_t user_sp;
     uint64_t root_table;
     uint64_t fp_callee[8];
+    _Alignas(16) uint8_t fp_state[AARCH64_FP_STATE_SIZE];
 } process_context_t;
 
 /* context_switch.S. Records x19..x30, d8..d15, sp, DAIF, SP_EL0 and TTBR0 into
@@ -84,6 +101,8 @@ _Static_assert(offsetof(process_context_t, root_table) == 280,
                "process_context_t root_table offset mismatch");
 _Static_assert(offsetof(process_context_t, fp_callee) == 288,
                "process_context_t fp_callee offset mismatch");
+_Static_assert(offsetof(process_context_t, fp_state) == 352,
+               "process_context_t fp_state offset mismatch");
 
 /* Frame an exception entry builds on the kernel stack. `sp` is the interrupted
  * context's stack pointer: SP_EL0 for an EL0 frame, SP_EL1 as it was before
@@ -97,6 +116,12 @@ typedef struct {
 
 _Static_assert(sizeof(irq_frame_t) == 272, "irq_frame_t size mismatch");
 
+/* The FP/SIMD state every exception entry stores directly above its
+ * irq_frame_t (vectors.S), as it was when the exception was taken. */
+static inline const uint8_t* arch_irq_frame_fp_area(const irq_frame_t* frame) {
+    return (const uint8_t*)(frame + 1);
+}
+
 static inline void arch_context_clear(process_context_t* ctx) {
     __builtin_memset(ctx, 0, sizeof(*ctx));
 }
@@ -109,11 +134,14 @@ static inline void arch_context_init_kernel_entry(process_context_t* ctx, uint64
     ctx->pstate = AARCH64_SPSR_EL1H | AARCH64_SPSR_DAIF_SERR_DBG;
 }
 
+/* A user context starts with every FP/SIMD register zero and FPCR = 0
+ * (round to nearest, no trapped exceptions, flush-to-zero off). */
 static inline void arch_context_set_user_entry(process_context_t* ctx, uint64_t pc,
                                                uint64_t user_sp) {
     ctx->pc = pc;
     ctx->user_sp = user_sp;
     ctx->pstate = AARCH64_SPSR_EL0T;
+    __builtin_memset(ctx->fp_state, 0, sizeof(ctx->fp_state));
 }
 
 static inline void arch_context_set_kernel_sp(process_context_t* ctx, uint64_t sp) {
@@ -181,6 +209,13 @@ static inline void arch_context_save_irq_frame(process_context_t* ctx, const irq
     ctx->user_sp = frame->sp;
     ctx->pc = frame->elr;
     ctx->pstate = frame->spsr;
+}
+
+/* Records the FP/SIMD state of the context `frame` interrupted into `ctx`;
+ * paired with arch_context_save_irq_frame when a thread is preempted out of
+ * user mode. */
+static inline void arch_context_save_irq_fp(process_context_t* ctx, const irq_frame_t* frame) {
+    __builtin_memcpy(ctx->fp_state, arch_irq_frame_fp_area(frame), sizeof(ctx->fp_state));
 }
 
 static inline void arch_irq_frame_redirect_kernel(irq_frame_t* frame, uint64_t pc, uint64_t sp) {

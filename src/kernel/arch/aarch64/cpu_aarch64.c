@@ -73,6 +73,10 @@ void cpu_set_kernel_stack(uint64_t rsp0) {
     }
 }
 
+void cpu_set_user_fp_area(uint8_t* fp_state) {
+    (void)fp_state;
+}
+
 void arch_irq_frame_log(const irq_frame_t* frame) {
     klog_printf("[irq] frame elr=%016llx spsr=%016llx sp=%016llx x0=%016llx x30=%016llx\n",
                 (unsigned long long)frame->elr,

@@ -82,11 +82,58 @@ typedef struct {
     uint64_t ss;        /* offset 152 */
     uint64_t user_rsp;  /* offset 160 — saved user RSP for ring3 return */
     uint64_t root_table;/* offset 168 — physical PML4 base for this thread */
+    _Alignas(16) uint8_t fp_state[512]; /* offset 176 — FXSAVE64 image, ring-3 resume */
 } process_context_t;
 ```
 
 Offsets are verified by `_Static_assert` at compile time.  On aarch64 the struct holds
-`x[31]`, `sp`, `pc`, `pstate`, `user_sp`, `root_table`, and `fp_callee[8]` (d8–d15).
+`x[31]`, `sp`, `pc`, `pstate`, `user_sp`, `root_table`, `fp_callee[8]` (d8–d15), and
+`fp_state` (q0–q31, FPSR, FPCR; offset 352).
+
+#### FP/SIMD state
+
+Source: `src/kernel/include/arch/<arch>/arch_context.h`,
+`src/kernel/arch/<arch>/context_switch.S`, `src/kernel/arch/x86_64/cpu_isr.S`,
+`src/kernel/arch/aarch64/vectors.S`; regression test `tests/test_fp_preempt.py`
+(#769).
+
+The kernel is compiled with the FP/SIMD registers available (SSE on x86_64,
+FP/AdvSIMD on aarch64), so kernel C entered from an interrupt can overwrite
+the FP/SIMD registers of the code it interrupted. A thread preempted out of
+user mode resumes with exactly the FP/SIMD state it was interrupted in:
+
+- aarch64: every exception vector, SVC included, stores q0–q31, FPSR and FPCR
+  in an area directly above `irq_frame_t` and loads them back on the way out.
+  The preemption path copies that area into `ctx.fp_state`
+  (`arch_context_save_irq_fp`), because the IRQ returns into
+  `process_preempt_trampoline` and leaves the frame behind.
+- x86_64: the timer stub (`isr_irq_0`), on an entry from ring 3, FXSAVE64s
+  the thread's x87/SSE state straight into its `ctx.fp_state` and FXRSTOR64s it
+  on a return to ring 3 (`USER_FP_SAVE` / `USER_FP_RESTORE`). The stub finds
+  the image through `cpu_local_t.arch.user_fp_state`, which the scheduler
+  points at the dispatched thread's context on every dispatch
+  (`cpu_set_user_fp_area`). CR4.OSXSAVE is clear, so AVX state does not exist
+  and FXSAVE covers the whole x87/SSE state.
+
+`context_switch.S` loads all of `fp_state` immediately before resuming any
+user-mode context (FXRSTOR64 before the `iretq`; q0–q31/FPSR/FPCR before the
+`ERET`). A new user context starts from the reset state
+(`arch_context_set_user_entry`): x87 FCW `0x37F` and MXCSR `0x1F80` on
+x86_64, all registers and FPCR zero on aarch64. A kernel-mode context is only
+ever saved by a voluntary switch, which is a call, so it carries only what the
+calling convention makes callee-saved (nothing vector on x86_64, d8–d15 on
+aarch64). Switching is eager; lazy switching through CR0.TS or CPACR_EL1 traps
+is not implemented.
+
+The other x86_64 entries (`int 0x80`, device IRQ, MSI, NMI, `#PF`) save no
+vector state. A syscall follows the SysV call convention for vector
+registers: XMM0–XMM15 are not preserved, and the native wrappers
+(`wasmos/syscall_x86_64.h`) declare them clobbered. FCW and MXCSR survive
+every entry because the kernel never writes them. An interrupt that does not
+preempt can therefore still overwrite the XMM registers of the ring-3 code it
+interrupts wherever its handler's C uses SSE. Restoring the state at those
+exits wedges the SMP boot in a TLB-shootdown wait with every CPU NMI-blocked
+(#796).
 
 `irq_frame_t` is the register frame built by the timer ISR stub on top of the
 hardware-pushed words.  The preemption
@@ -417,7 +464,9 @@ Source: `context_switch.S`, `src/kernel/process.c`
 
 The steps are x86_64's (`arch/x86_64/context_switch.S`); aarch64's
 `context_switch.S` saves and restores the general registers and the
-callee-saved FP registers (`d8`-`d15`) and resumes every context through `ERET`. The syscall handler copies the full trap
+callee-saved FP registers (`d8`-`d15`) and resumes every context through `ERET`.
+Resuming a user-mode context also loads its whole FP/SIMD register file
+(`fp_state`, "FP/SIMD state" above) on both architectures. The syscall handler copies the full trap
 frame into `current_thread->ctx` before any blocking path so resumed threads
 continue at the correct post-syscall instruction.
 

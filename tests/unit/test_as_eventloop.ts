@@ -8,24 +8,26 @@
  * dropped every message that was not the reply it was waiting for.
  *
  * The host harness (tests/unit/as/run_as_test.mjs) provides a fake IPC fabric:
- * per-endpoint queues plus a last-received slot. The `harness` imports below
- * are its control surface, so each case scripts the peer behaviour it needs.
+ * per-endpoint queues, received whole into guest memory as wasmos_ipc_message_t
+ * words. The `harness` imports below are its control surface, so each case
+ * scripts the peer behaviour it needs.
  *
- * MODELLING NOTE (blocking). On the target, ipc_select_wait parks the process
- * until a peer sends. Node is single-threaded and the fabric cannot suspend, so
- * the harness performs one scripted delivery -- whatever plantOnWait() armed --
- * at the moment the guest blocks, which is precisely where a real peer's send
- * would land, and then reports the set's first endpoint ready. A wait that
- * delivered nothing therefore reads to the loop as a spurious wake, which is
- * what the real hostcall allows anyway: the loop re-drains and gives up when
- * the queue is still empty. Since the park itself is unobservable here,
- * "blocked rather than spun" is asserted through the harness counters
- * (waitCount, timeoutWaitCount, lastTimeoutMs) instead of through timing.
+ * MODELLING NOTE (blocking). On the target, ipc_select_wait_recv parks the
+ * process until a peer sends, or returns at once when a message is already
+ * queued. Node is single-threaded and the fabric cannot suspend, so when the
+ * guest would block the harness performs one scripted delivery -- whatever
+ * plantOnWait() armed -- which is precisely where a real peer's send would
+ * land. A block that delivered nothing reads to the loop as a spurious wake
+ * (untimed) or a timeout (timed), which the real host call allows anyway: the
+ * loop takes from its endpoints in turn and gives up when they are still empty.
+ * Since the park itself is unobservable here, "blocked rather than spun" is
+ * asserted through the harness counters (waitCount, timeoutWaitCount,
+ * lastTimeoutMs) instead of through timing.
  *
  * Harness imports. All bind to the `harness` module of run_as_test.mjs and are
  * test-only: no kernel host call corresponds to any of them. They script the
- * `wasmos` fabric that the loop itself imports (ipc_send, ipc_drain,
- * ipc_last_field, ipc_select_*):
+ * `wasmos` fabric that the loop itself imports (ipc_send,
+ * ipc_try_recv_messages, ipc_select_*):
  *   plant             enqueue a message on an endpoint's queue, as a peer's
  *                     ipc_send would.
  *   plantOnWait       arm ONE delivery, performed the next time the guest
@@ -38,20 +40,21 @@
  *   pending           queue depth of an endpoint. A guest cannot ask the kernel
  *                     this; it exists so a case can assert what was left
  *                     unconsumed.
- *   peek              read one field of a queued message without consuming it,
- *                     `field` numbered as ipc_last_field numbers it (0=type,
- *                     1=requestId, 2=arg0, 3=arg1, 4=source, 5=destination,
- *                     6=arg2, 7=arg3).
- *   waitCount         ipc_select_wait calls so far, timed waits included.
- *   timeoutWaitCount  ipc_select_wait_timeout calls so far.
+ *   peek              read one word of a queued message without consuming it,
+ *                     `field` numbered in wasmos_ipc_message_t order (0=type,
+ *                     1=requestId, 2..5=arg0..arg3, 6=source, 7=destination).
+ *   waitCount         waits the guest blocked in so far, timed ones included;
+ *                     a park that found a message queued does not block.
+ *   recvCount         receive host calls so far, of every kind.
+ *   timeoutWaitCount  of those blocking waits, the bounded ones.
  *   lastTimeoutMs     timeout of the most recent timed wait, -1 if there was
  *                     none.
  *   breakSelect       make ipc_select_create fail, so a loop comes up with no
  *                     select set and cannot park; the kernel reaches that state
  *                     when the select table is exhausted.
  *   sendCount         ipc_send calls so far, failed ones included.
- *   reset             clear the whole fabric: every queue and select set, the
- *                     last-received slot, all counters, the armed delivery and
+ *   reset             clear the whole fabric: every queue and select set, all
+ *                     counters, the armed delivery and
  *                     both failure switches.
  *
  * Each case returns 0 or a distinct marker; runTests() returns the first
@@ -128,6 +131,9 @@ declare function peek(endpoint: i32, index: i32, field: i32): i32;
 
 
 @external("harness", "sendCount") declare function sendCount(): i32;
+
+
+@external("harness", "recvCount") declare function recvCount(): i32;
 
 
 @external("harness", "reset") declare function reset(): i32;
@@ -985,7 +991,7 @@ function testHealthProbeIsAnswered(): i32 {
     if (pending(PEER) != 2) return 1804;
     if (peek(PEER, 1, 0) != 0xff85) return 1805;
     if (peek(PEER, 1, 1) != requestId) return 1806;
-    if (peek(PEER, 1, 4) != SELF) return 1807;
+    if (peek(PEER, 1, 6) != SELF) return 1807;
 
     /* The intent the probe's request id matched is still pending. */
     plant(SELF, TYPE_RESP, requestId, PEER, 5, 0, 0, 0);
@@ -1070,7 +1076,80 @@ function testAnAddedEndpointIsTakenFrom(): i32 {
     /* A probe of the added endpoint is answered from it. */
     plant(SECOND_EP, 0xff05, 77, PEER, 0, 0, 0, 0);
     if (loop.poll(1) != 1) return 2206;
-    if (pending(PEER) != 1 || peek(PEER, 0, 4) != SECOND_EP) return 2207;
+    if (pending(PEER) != 1 || peek(PEER, 0, 6) != SECOND_EP) return 2207;
+    return 0;
+}
+
+// ---------------------------------------------------------------- case 23
+
+/** Every word of wasmos_ipc_message_t lands in the IpcMessage field of the same
+ * name, and each message costs one receive host call: queued, arriving during
+ * the park, or taken later in the same poll. */
+function testAMessageArrivesWholeInOneHostCall(): i32 {
+    const loop = freshLoop();
+    plant(SELF, TYPE_OTHER, 7, PEER, 51, 52, 53, 54);
+    const queued = loop.receive(0);
+    if (queued === null) return 2301;
+    if (queued.type != TYPE_OTHER || queued.requestId != 7) return 2302;
+    if (queued.arg0 != 51 || queued.arg1 != 52 || queued.arg2 != 53 || queued.arg3 != 54)
+        return 2303;
+    if (queued.source != PEER || queued.destination != SELF) return 2304;
+    /* Already queued: the park returned at once with it. */
+    if (recvCount() != 1 || waitCount() != 0) return 2305;
+
+    plantOnWait(SELF, TYPE_OTHER, 8, PEER, 61, 62, 63, 64);
+    const parked = loop.receive(0);
+    if (parked === null || parked.requestId != 8 || parked.arg3 != 64) return 2306;
+    if (recvCount() != 2 || waitCount() != 1) return 2307;
+
+    const fallback = new Recorder();
+    loop.setDefault(fallback);
+    for (let i = 0; i < 3; ++i) plant(SELF, TYPE_OTHER, 0, PEER, 70 + i, 0, 0, 0);
+    if (loop.poll(3) != 3) return 2308;
+    if (fallback.lastArg0 != 72) return 2309;
+    if (recvCount() != 5) return 2310;
+    return 0;
+}
+
+// ---------------------------------------------------------------- case 24
+
+/** A park wakes for any endpoint of the set but receives from the one whose
+ * turn it is; when that one is empty the loop takes from the others in turn. */
+function testAWakeForAnotherLoopEndpointIsTaken(): i32 {
+    const loop = freshLoop();
+    if (loop.addEndpoint(SECOND_EP) != 0) return 2401;
+    plantOnWait(SECOND_EP, TYPE_OTHER, 0, PEER, 81, 0, 0, 0);
+    const msg = loop.receive(0);
+    if (msg === null || msg.arg0 != 81 || msg.destination != SECOND_EP) return 2402;
+    if (waitCount() != 1) return 2403;
+    /* A timed park that finds nothing gives up without a second wait. */
+    if (loop.receive(5) !== null) return 2404;
+    if (timeoutWaitCount() != 1 || lastTimeoutMs() != 5) return 2405;
+    return 0;
+}
+
+// ---------------------------------------------------------------- case 25
+
+/** The park receives from the loop endpoint whose turn it is, not always from
+ * the receiver: with both endpoints busy, one-message polls alternate between
+ * them, each in one receive host call, so a busy receiver cannot starve an
+ * added endpoint. */
+function testTheParkTakesTurns(): i32 {
+    const loop = freshLoop();
+    if (loop.addEndpoint(SECOND_EP) != 0) return 2501;
+    const typed = new Recorder();
+    loop.register(TYPE_NOTIFY, typed);
+    for (let i = 0; i < 2; ++i) {
+        plant(SELF, TYPE_NOTIFY, 0, PEER, 10 + i, 0, 0, 0);
+        plant(SECOND_EP, TYPE_NOTIFY, 0, PEER, 20 + i, 0, 0, 0);
+    }
+    for (let i = 0; i < 4; ++i) {
+        const before = recvCount();
+        if (loop.poll(1) != 1) return 2502;
+        if (recvCount() - before != 1) return 2503;
+        const expected = i % 2 == 0 ? SELF : SECOND_EP;
+        if (typed.lastDestination != expected) return 2504;
+    }
     return 0;
 }
 
@@ -1100,6 +1179,9 @@ export function runTests(): i32 {
         testAnotherPeersIdIsNotTheReply,
         testAStrandedCoroutineIsAFailure,
         testAnAddedEndpointIsTakenFrom,
+        testAMessageArrivesWholeInOneHostCall,
+        testAWakeForAnotherLoopEndpointIsTaken,
+        testTheParkTakesTurns,
     ];
     return runShuffled(cases);
 }

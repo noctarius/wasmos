@@ -6,15 +6,15 @@
  * external linking, so AS cannot compile those in and needs a port.
  *
  * Why a loop rather than ipc.call in wasmos.ts: that primitive sends and then
- * loops on ipc_recv until the matching request id turns up, SILENTLY DISCARDING
+ * receives until the matching request id turns up, SILENTLY DISCARDING
  * every other message that arrives meanwhile. For a driver that is data loss --
  * a client request landing during a registration handshake is dropped, and the
  * client waits for a reply that never comes. A loop demultiplexes instead:
  * replies settle the future that asked for them, everything else reaches a
  * handler, and anything unclaimed is held for receive().
  *
- * Blocking. poll() blocks in ipc_select_wait when there is nothing to do, which
- * is a scheduler block, not a spin. It never calls sched_yield in a loop.
+ * Blocking. poll() parks in ipc_select_wait_recv when there is nothing to do,
+ * which is a scheduler block, not a spin. It never calls sched_yield in a loop.
  *
  * Ownership, as in coroutine.ts: the runtime (`--runtime minimal`) never
  * collects, so nothing here allocates per message or per request. Callers own
@@ -22,14 +22,12 @@
  */
 
 import {
-    ipc_drain,
-    ipc_last_field,
     ipc_select_add,
     ipc_select_create,
     ipc_select_destroy,
-    ipc_select_wait,
-    ipc_select_wait_timeout,
+    ipc_select_wait_recv,
     ipc_send,
+    ipc_try_recv_messages,
 } from "./wasmos_imports";
 import {Box, Coroutine, Future, FutureState, Promise, Runtime, Task} from "./coroutine";
 import {
@@ -42,6 +40,7 @@ import {
     WASMOS_FULL,
     WASMOS_INVAL,
     WASMOS_NOENT,
+    WASMOS_TIMEOUT,
 } from "./wasmos_status";
 
 /* abi/opcodes.yaml, system band. Spelled out because the AS libc stage holds
@@ -49,14 +48,13 @@ import {
 const WASMOS_IPC_HEALTH_REQ: i32 = 0xff05;
 const WASMOS_IPC_HEALTH_RESP: i32 = 0xff85;
 
-const IPC_FIELD_TYPE: i32 = 0;
-const IPC_FIELD_REQUEST_ID: i32 = 1;
-const IPC_FIELD_ARG0: i32 = 2;
-const IPC_FIELD_ARG1: i32 = 3;
-const IPC_FIELD_SOURCE: i32 = 4;
-const IPC_FIELD_DESTINATION: i32 = 5;
-const IPC_FIELD_ARG2: i32 = 6;
-const IPC_FIELD_ARG3: i32 = 7;
+/* One wasmos_ipc_message_t (abi/hostcalls.yaml ipc_recv_messages): eight i32
+ * words, type, request_id, arg0..arg3, source, destination. Every receive
+ * writes the whole message into RECV_SCRATCH in one host call; readFrom copies
+ * it into the loop's record. The scratch is static, so receiving allocates
+ * nothing. */
+const IPC_MESSAGE_BYTES: i32 = 32;
+const RECV_SCRATCH: usize = memory.data(IPC_MESSAGE_BYTES, 4);
 
 /** Matches WASMOS_SYS_INTENT_MAX / WASMOS_SYS_HANDLER_MAX in libsys.h. */
 export const INTENT_MAX: i32 = 16;
@@ -79,16 +77,16 @@ export class IpcMessage {
     arg2: i32 = 0;
     arg3: i32 = 0;
 
-    /** Fill from the caller's last-received slot. */
-    readLast(): void {
-        this.type = ipc_last_field(IPC_FIELD_TYPE);
-        this.requestId = ipc_last_field(IPC_FIELD_REQUEST_ID);
-        this.source = ipc_last_field(IPC_FIELD_SOURCE);
-        this.destination = ipc_last_field(IPC_FIELD_DESTINATION);
-        this.arg0 = ipc_last_field(IPC_FIELD_ARG0);
-        this.arg1 = ipc_last_field(IPC_FIELD_ARG1);
-        this.arg2 = ipc_last_field(IPC_FIELD_ARG2);
-        this.arg3 = ipc_last_field(IPC_FIELD_ARG3);
+    /** Fill from a wasmos_ipc_message_t at `ptr`. */
+    readFrom(ptr: usize): void {
+        this.type = load<i32>(ptr, 0);
+        this.requestId = load<i32>(ptr, 4);
+        this.arg0 = load<i32>(ptr, 8);
+        this.arg1 = load<i32>(ptr, 12);
+        this.arg2 = load<i32>(ptr, 16);
+        this.arg3 = load<i32>(ptr, 20);
+        this.source = load<i32>(ptr, 24);
+        this.destination = load<i32>(ptr, 28);
     }
 
     /** Field-by-field copy, so a record can outlive the loop's reused one. */
@@ -156,7 +154,7 @@ function bridgeStatus(status: i32): i32 {
  * messages nothing claimed. Bind it with init, drive it with poll or receive.
  */
 export class EventLoop {
-    /** Endpoint every message is drained from; -1 until init binds one. */
+    /** Endpoint every message is received from; -1 until init binds one. */
     receiverEndpoint: i32 = -1;
     /** Select set watching receiverEndpoint, so poll can block; -1 if unavailable. */
     selectId: i32 = -1;
@@ -412,20 +410,59 @@ export class EventLoop {
         return 0;
     }
 
+    /* The loop endpoint at `slot`: 0 is the receiver, the rest the extras in
+     * the order addEndpoint took them. */
+    private endpointAt(slot: i32): i32 {
+        return slot == 0 ? this.receiverEndpoint : unchecked(this.extraEndpoints[slot - 1]);
+    }
+
     /* Read the next queued message from one of the loop's endpoints into the
-     * loop's record, starting after the endpoint the previous take used. */
+     * loop's record, one host call per endpoint tried, starting after the
+     * endpoint the previous take used. An endpoint whose receive is refused
+     * (one destroyed after it joined the loop) is passed over. */
     private take(): bool {
         const count = 1 + this.extraCount;
         for (let k = 0; k < count; ++k) {
             const slot = (this.takeCursor + k) % count;
-            const endpoint =
-                slot == 0 ? this.receiverEndpoint : unchecked(this.extraEndpoints[slot - 1]);
-            if (endpoint < 0 || ipc_drain(endpoint) <= 0) continue;
-            this.message.readLast();
+            const endpoint = this.endpointAt(slot);
+            if (
+                endpoint < 0 ||
+                ipc_try_recv_messages(endpoint, <i32>RECV_SCRATCH, IPC_MESSAGE_BYTES) <= 0
+            ) {
+                continue;
+            }
+            this.message.readFrom(RECV_SCRATCH);
             this.takeCursor = (slot + 1) % count;
             return true;
         }
         return false;
+    }
+
+    /* Park on the loop's select set and receive from the endpoint whose turn it
+     * is, in one host call whether the message was already queued or arrives
+     * during the park (ipc_select_wait_recv), as the C loop's
+     * wasmos_sys_event_loop_park does. `timeoutMs` 0 parks without a bound.
+     * Any outcome but a message or a timeout -- a wake for another endpoint of
+     * the set, a failed wait, a refused receive -- takes from the loop's
+     * endpoints in turn. False when that finds nothing of the loop's, as for a
+     * wake for an endpoint the caller added to the set itself, whose message
+     * stays queued for the caller. */
+    private park(timeoutMs: i32): bool {
+        const count = 1 + this.extraCount;
+        const slot = this.takeCursor % count;
+        const rc = ipc_select_wait_recv(
+            this.selectId,
+            this.endpointAt(slot),
+            <i32>RECV_SCRATCH,
+            IPC_MESSAGE_BYTES,
+            timeoutMs > 0 ? timeoutMs : 0,
+        );
+        if (rc > 0) {
+            this.message.readFrom(RECV_SCRATCH);
+            this.takeCursor = (slot + 1) % count;
+            return true;
+        }
+        return rc != WASMOS_TIMEOUT && this.take();
     }
 
     private dispatch(msg: IpcMessage): void {
@@ -503,8 +540,12 @@ export class EventLoop {
     }
 
     /**
-     * Dispatch up to `budget` messages and return how many were handled. With
-     * nothing pending it blocks once in ipc_select_wait rather than spinning.
+     * Dispatch up to `budget` messages and return how many were handled. The
+     * first message comes from a park on the loop's select set, which returns at
+     * once when one of the loop's endpoints already has a message, so a caller
+     * that loops on poll() sleeps rather than spins; the rest of the budget
+     * takes only what is already queued. Without a select set poll takes only
+     * what is queued and never parks.
      *
      * NOT re-entrant, which is the one place this diverges from the C loop: C
      * reads each message into a stack local, AS has one loop-owned record so a
@@ -534,17 +575,10 @@ export class EventLoop {
              * go stays in the kernel endpoint queue, which is backpressure; the
              * alternative is dropping it. */
             if (this.deferredCount >= DEFERRED_MAX) break;
-            /* TODO(#671): park through ipc_select_wait_recv as the C loop does;
-             * until then a parked message costs a drain probe, the wait and a
-             * second drain, plus a host call per field (readLast). */
-            if (!this.take()) {
-                if (i != 0 || this.selectId <= 0) break;
-                if (timeoutMs > 0) {
-                    ipc_select_wait_timeout(this.selectId, timeoutMs);
-                } else {
-                    ipc_select_wait(this.selectId);
-                }
-                if (!this.take()) break;
+            if (i == 0 && this.selectId > 0) {
+                if (!this.park(timeoutMs)) break;
+            } else if (!this.take()) {
+                break;
             }
             handled++;
             this.dispatch(msg);

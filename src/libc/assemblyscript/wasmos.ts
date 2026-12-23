@@ -2,6 +2,8 @@ import {
     WASMOS_ERR_FS_BACKEND_IPC,
     WASMOS_ERR_FS_BUSY,
     WASMOS_ERR_FS_NOT_READY,
+    WASMOS_INVAL,
+    WASMOS_NOENT,
 } from "./wasmos_status";
 
 const FS_IPC_OPEN_REQ: i32 = 0x400;
@@ -21,14 +23,27 @@ const FS_IPC_ERROR: i32 = 0x4ff;
 /** FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself. */
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
-const IPC_FIELD_TYPE: i32 = 0;
-const IPC_FIELD_REQUEST_ID: i32 = 1;
-const IPC_FIELD_ARG0: i32 = 2;
-const IPC_FIELD_ARG1: i32 = 3;
-const IPC_FIELD_SOURCE: i32 = 4;
-const IPC_FIELD_DESTINATION: i32 = 5;
-const IPC_FIELD_ARG2: i32 = 6;
-const IPC_FIELD_ARG3: i32 = 7;
+/*
+ * One wasmos_ipc_message_t (abi/hostcalls.yaml ipc_recv_messages): eight i32
+ * words, type, request_id, arg0..arg3, source, destination. A receive writes
+ * the whole message into IPC_RECV_SCRATCH in one host call and the fields are
+ * loaded from there; the scratch is static, so receiving allocates nothing.
+ */
+const IPC_MESSAGE_BYTES: i32 = 32;
+const IPC_MSG_TYPE: usize = 0;
+const IPC_MSG_REQUEST_ID: usize = 4;
+const IPC_MSG_ARG0: usize = 8;
+const IPC_MSG_ARG1: usize = 12;
+const IPC_MSG_ARG2: usize = 16;
+const IPC_MSG_ARG3: usize = 20;
+const IPC_MSG_SOURCE: usize = 24;
+const IPC_MSG_DESTINATION: usize = 28;
+const IPC_RECV_SCRATCH: usize = memory.data(IPC_MESSAGE_BYTES, 4);
+
+/* Word `offset` of the message the last receive wrote. */
+function ipcScratch(offset: usize): i32 {
+    return load<i32>(IPC_RECV_SCRATCH + offset);
+}
 
 /*
  * SEEK_SET / SEEK_CUR / SEEK_END are the whence values for File.seek: the new
@@ -88,14 +103,16 @@ declare function ipc_send(
 ): i32;
 
 
-@external("wasmos", "ipc_recv") declare function ipc_recv(endpoint: i32): i32;
+@external("wasmos", "ipc_recv_messages")
+declare function ipc_recv_messages(endpoint: i32, out: usize, len: i32): i32;
+
+
+@external("wasmos", "ipc_try_recv_messages")
+declare function ipc_try_recv_messages(endpoint: i32, out: usize, len: i32): i32;
 
 
 @external("wasmos", "ipc_peer_await")
 declare function ipc_peer_await(waiter: i32, awaited: i32): i32;
-
-
-@external("wasmos", "ipc_last_field") declare function ipc_last_field(field: i32): i32;
 
 
 @external("wasmos", "fs_endpoint") declare function fs_endpoint(): i32;
@@ -294,6 +311,8 @@ export class Mutex {
      * owner holds it. Returns 0 once held, or the negative code that ended the
      * retry loop. A yield-spin, not a sleep.
      */
+    // TODO(#673): the bare -1 after the loop is unreachable, but it is the
+    // shape a named code replaces.
     lock(): i32 {
         while (true) {
             const rc = this.tryLock();
@@ -450,21 +469,21 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
         // A reply carrying another request's id is a leftover from a call that
         // already returned; it is dropped and the wait goes on.
         do {
-            if (ipc_recv(replyEndpoint) < 0) {
+            if (ipc_recv_messages(replyEndpoint, IPC_RECV_SCRATCH, IPC_MESSAGE_BYTES) <= 0) {
                 g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
                 return null;
             }
-        } while (ipc_last_field(IPC_FIELD_REQUEST_ID) != requestId);
+        } while (ipcScratch(IPC_MSG_REQUEST_ID) != requestId);
 
-        const replyType = ipc_last_field(IPC_FIELD_TYPE);
-        const code = ipc_last_field(IPC_FIELD_ARG0);
+        const replyType = ipcScratch(IPC_MSG_TYPE);
+        const code = ipcScratch(IPC_MSG_ARG0);
         if (replyType == FS_IPC_RESP) {
             g_fsLastError = 0;
             return new FsResponse(
                 code,
-                ipc_last_field(IPC_FIELD_ARG1),
-                ipc_last_field(IPC_FIELD_ARG2),
-                ipc_last_field(IPC_FIELD_ARG3),
+                ipcScratch(IPC_MSG_ARG1),
+                ipcScratch(IPC_MSG_ARG2),
+                ipcScratch(IPC_MSG_ARG3),
             );
         }
         if (replyType != FS_IPC_ERROR || code >= 0) {
@@ -690,6 +709,9 @@ export class File {
      * went out reports those bytes rather than the error, so a return below
      * `buffer.length` does not distinguish a short write from a failed one.
      */
+    // TODO(#673): write and seek return a bare -1 for every failure (no
+    // transfer buffer, a refused grant, an FS error reply), so a caller cannot
+    // tell them apart; fsLastError() names only the FS reply cases.
     write(buffer: Uint8Array): i32 {
         const bufferLimit = xfer_buffer_size();
         if (bufferLimit <= 0) {
@@ -756,17 +778,28 @@ export class File {
  * until a message arrives; a component that must keep serving its own endpoint
  * while a request is outstanding uses the EventLoop in eventloop.ts instead.
  */
-/* abi/opcodes.yaml system band, abi/errors.yaml transport axis: spelled out
- * because the AS libc stage holds no generated opcode or status file. */
+/* abi/opcodes.yaml system band: spelled out because the AS libc stage holds no
+ * generated opcode file. */
 const WASMOS_IPC_HANGUP: i32 = 0xff03;
-const WASMOS_NOENT: i32 = -4;
 
 export namespace ipc {
     let lastCallPeerGone: bool = false;
+    let lastRecvError: i32 = 0;
 
     /** True when the last call() ended because its server was gone. */
     export function peerGone(): bool {
         return lastCallPeerGone;
+    }
+
+    /**
+     * 0 when the last receive -- by recv(), tryRecv() or a call() that got as
+     * far as waiting for its reply -- received or found its queue empty;
+     * otherwise the packed code the kernel refused it with, unchanged
+     * (abi/hostcalls.yaml ipc_recv_messages): WASMOS_NOENT for an endpoint that
+     * does not exist, WASMOS_DENIED for one the caller does not own, and so on.
+     */
+    export function recvError(): i32 {
+        return lastRecvError;
     }
 
     /**
@@ -785,6 +818,31 @@ export namespace ipc {
             public arg2: i32 = 0,
             public arg3: i32 = 0,
         ) {}
+    }
+
+    /* The message the last receive wrote, as a Reply. */
+    function scratchReply(): Reply {
+        return new Reply(
+            ipcScratch(IPC_MSG_TYPE),
+            ipcScratch(IPC_MSG_REQUEST_ID),
+            ipcScratch(IPC_MSG_SOURCE),
+            ipcScratch(IPC_MSG_DESTINATION),
+            ipcScratch(IPC_MSG_ARG0),
+            ipcScratch(IPC_MSG_ARG1),
+            ipcScratch(IPC_MSG_ARG2),
+            ipcScratch(IPC_MSG_ARG3),
+        );
+    }
+
+    /* Receive one message into the scratch, blocking or not, in one host call.
+     * True when one arrived; false with lastRecvError 0 for an empty queue, or
+     * the refusal's code. */
+    function receive(endpoint: i32, block: bool): bool {
+        const n = block
+            ? ipc_recv_messages(endpoint, IPC_RECV_SCRATCH, IPC_MESSAGE_BYTES)
+            : ipc_try_recv_messages(endpoint, IPC_RECV_SCRATCH, IPC_MESSAGE_BYTES);
+        lastRecvError = n < 0 ? n : 0;
+        return n > 0;
     }
 
     // Create a new message endpoint (for servers setting up their receive endpoint).
@@ -821,33 +879,24 @@ export namespace ipc {
             return null;
         }
         while (true) {
-            if (ipc_recv(replyEndpoint) < 0) {
+            if (!receive(replyEndpoint, true)) {
                 return null;
             }
             if (
-                ipc_last_field(IPC_FIELD_TYPE) == WASMOS_IPC_HANGUP &&
-                ipc_last_field(IPC_FIELD_ARG0) == server
+                ipcScratch(IPC_MSG_TYPE) == WASMOS_IPC_HANGUP &&
+                ipcScratch(IPC_MSG_ARG0) == server
             ) {
                 lastCallPeerGone = true;
                 return null;
             }
-            // TODO: also require IPC_FIELD_SOURCE == server, as wasmos_ipc_call
+            // TODO: also require the source to be server, as wasmos_ipc_call
             // and the Go, Rust and Zig bindings do; without it a message
             // carrying this request id from another endpoint is accepted as
             // the reply.
-            if (ipc_last_field(IPC_FIELD_REQUEST_ID) != requestId) {
+            if (ipcScratch(IPC_MSG_REQUEST_ID) != requestId) {
                 continue;
             }
-            return new Reply(
-                ipc_last_field(IPC_FIELD_TYPE),
-                ipc_last_field(IPC_FIELD_REQUEST_ID),
-                ipc_last_field(IPC_FIELD_SOURCE),
-                ipc_last_field(IPC_FIELD_DESTINATION),
-                ipc_last_field(IPC_FIELD_ARG0),
-                ipc_last_field(IPC_FIELD_ARG1),
-                ipc_last_field(IPC_FIELD_ARG2),
-                ipc_last_field(IPC_FIELD_ARG3),
-            );
+            return scratchReply();
         }
     }
 
@@ -855,24 +904,25 @@ export namespace ipc {
     // Parks the process indefinitely: no timeout, no interruption. Every message
     // queued on the endpoint is returned, replies and requests alike, so a
     // server that also issues requests must demultiplex on requestId itself.
-    // Null for a negative endpoint or a receive error.
+    // Null for a negative endpoint or a receive error, whose code recvError()
+    // reports. The message arrives whole, in one host call.
     export function recv(endpoint: i32): Reply | null {
         if (endpoint < 0) {
+            lastRecvError = WASMOS_INVAL;
             return null;
         }
-        if (ipc_recv(endpoint) < 0) {
+        return receive(endpoint, true) ? scratchReply() : null;
+    }
+
+    // Take the next message queued on endpoint without blocking. Null when the
+    // queue is empty (recvError() 0) or the receive was refused (recvError()
+    // the code).
+    export function tryRecv(endpoint: i32): Reply | null {
+        if (endpoint < 0) {
+            lastRecvError = WASMOS_INVAL;
             return null;
         }
-        return new Reply(
-            ipc_last_field(IPC_FIELD_TYPE),
-            ipc_last_field(IPC_FIELD_REQUEST_ID),
-            ipc_last_field(IPC_FIELD_SOURCE),
-            ipc_last_field(IPC_FIELD_DESTINATION),
-            ipc_last_field(IPC_FIELD_ARG0),
-            ipc_last_field(IPC_FIELD_ARG1),
-            ipc_last_field(IPC_FIELD_ARG2),
-            ipc_last_field(IPC_FIELD_ARG3),
-        );
+        return receive(endpoint, false) ? scratchReply() : null;
     }
 
     // Send a reply from a server back to the caller's private reply endpoint.

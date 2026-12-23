@@ -1489,9 +1489,10 @@ linked feature documents for rationale and rollout plans.
   `WASMOS_ERR_LIBSYS_RECEIVE_FAILED` is retired. Measured on one aarch64 WARP
   boot under TCG: 827k system calls before, 452k after, `ipc_last_field` 380k →
   2.3k. Polling dominates what is left (`ipc_try_recv_messages` 116k, mostly
-  empty). The Zig, Rust, Go and AssemblyScript libraries still read fields one
-  call at a time; their callers follow in the rest of the #671 stack, and the
-  sync exchanges and bare `-1`s left in the touched files are #673.
+  empty). The Zig (#737), Rust (#748), Go (#757) and AssemblyScript (#758)
+  libraries receive whole messages too, and the AssemblyScript event loop parks
+  through `ipc_select_wait_recv` as the C loop does; the sync exchanges and bare
+  `-1`s left in the touched files are #673.
 - fs-manager takes from the endpoint its select-set wait names, in batches of
   eight, and reads the clock once per turn, so a wake costs one receive and one
   `sched_ticks` (HVF boot: its `ipc_try_recv_messages` calls 60k → 13k). The

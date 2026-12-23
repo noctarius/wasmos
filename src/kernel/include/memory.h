@@ -135,6 +135,52 @@ int mm_context_add_region(mm_context_t* ctx, uint64_t base, uint64_t size, uint3
 int mm_context_alloc_region(mm_context_t* ctx, uint64_t pages, uint32_t flags,
                             mem_region_type_t type);
 
+/* Address windows of a native ring-3 process (docs/architecture/11, "Native
+ * System Calls"), inside the user slot and clear of the fixed per-type bases
+ * (linear memory, stack, heap, IPC, device).  mm_user_region_place carves page
+ * runs out of them: anonymous memory (the vm_map call) from the heap window, a
+ * driver-owned DMA region (dma_region_alloc) from the DMA window. */
+#define MM_USER_NATIVE_HEAP_BASE 0x0000008500000000ULL
+#define MM_USER_NATIVE_HEAP_SIZE 0x0000000100000000ULL
+#define MM_USER_NATIVE_DMA_BASE 0x0000008600000000ULL
+#define MM_USER_NATIVE_DMA_SIZE 0x0000000100000000ULL
+
+/* Place `pages` 4 KiB pages backed by the contiguous frames at phys_base in
+ * context_id, at the lowest address of [window_base, window_base + window_size)
+ * where they fit with one unmapped page between them and the next region, and
+ * record them as a region of `type` with `flags` (MEM_REGION_FLAG_USER
+ * included by the caller).  Nothing is mapped: the pages arrive through
+ * mm_handle_page_fault on first touch, and mm_user_access reaches them.
+ *
+ * Ownership: with `owned` non-zero the region owns the frames, so
+ * mm_user_region_remove and mm_context_destroy free them and the caller must
+ * not; with `owned` zero the region is MEM_REGION_FLAG_PHYS_EXTERNAL and the
+ * frames stay the caller's, to free after the region is removed or the context
+ * destroyed.  On failure nothing is recorded and the frames are the caller's
+ * either way.
+ *
+ * Returns 0 with the region's base in *out_base, else:
+ *   WASMOS_INVAL                  context 0 or unknown, no pages, no frames, a
+ *                                 NULL out_base, a window that is not
+ *                                 page-aligned, or a W^X-violating flag set;
+ *   WASMOS_ERR_KERNEL_NO_WINDOW   no gap of that size is left in the window;
+ *   WASMOS_NOMEM                  the region record could not be allocated. */
+int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                             uint64_t pages, uint64_t phys_base, int owned, uint32_t flags,
+                             mem_region_type_t type, uint64_t* out_base);
+
+/* Remove the user region of context_id that starts at `base` and spans `size`
+ * bytes (rounded up to whole pages): unmap its pages on every CPU, drop the
+ * record, and free the frames when the region owns them.  A frame the kernel
+ * holds through mm_user_access at that moment stays allocated until that access
+ * ends.  The pair must name a whole region exactly; a part of one, or a range
+ * covering two, is refused.
+ *
+ * Returns 0, WASMOS_INVAL for context 0, an unknown context, a zero base or
+ * size, or WASMOS_NOENT when no region of the context carrying
+ * MEM_REGION_FLAG_USER has that base and size. */
+int32_t mm_user_region_remove(uint32_t context_id, uint64_t base, uint64_t size);
+
 /* Copy the first region of the given type in ctx into *out_region.  Returns 0 when one
  * was found, -1 on a NULL argument or no match.  The copy is a snapshot: later growth or
  * rebinding of the region is not reflected in it. */

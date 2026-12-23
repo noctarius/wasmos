@@ -517,6 +517,125 @@ int mm_context_alloc_region(mm_context_t* ctx, uint64_t pages, uint32_t flags,
     return 0;
 }
 
+/* The lowest page-aligned address in [window_base, window_end) where `bytes`
+ * plus one trailing guard page overlap no region of ctx, or 0.  The caller
+ * holds ctx->regions_lock. */
+static uint64_t mm_window_find_gap_locked(mm_context_t* ctx, uint64_t window_base,
+                                          uint64_t window_end, uint64_t bytes) {
+    uint64_t candidate = window_base;
+    for (;;) {
+        uint64_t need_end = candidate + bytes + PAGE_SIZE;
+        if (need_end < candidate || candidate + bytes > window_end) {
+            return 0;
+        }
+        list_iter_t it;
+        mem_region_t* region = (mem_region_t*)list_first(&ctx->regions, &it);
+        uint64_t next = 0;
+        while (region) {
+            uint64_t region_end = mm_page_align_up(region->base + region->size);
+            if (region->size != 0 && region->base < need_end && region_end > candidate) {
+                /* Past this region and its own guard page. */
+                next = region_end + PAGE_SIZE;
+                break;
+            }
+            region = (mem_region_t*)list_next(&it);
+        }
+        if (next == 0) {
+            return candidate;
+        }
+        if (next <= candidate) {
+            return 0;
+        }
+        candidate = next;
+    }
+}
+
+/* Contract on the declaration in memory.h. */
+int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                             uint64_t pages, uint64_t phys_base, int owned, uint32_t flags,
+                             mem_region_type_t type, uint64_t* out_base) {
+    if (context_id == 0 || pages == 0 || phys_base == 0 || !out_base || window_base == 0 ||
+        (window_base & (PAGE_SIZE - 1ULL)) != 0 || (window_size & (PAGE_SIZE - 1ULL)) != 0 ||
+        (phys_base & (PAGE_SIZE - 1ULL)) != 0 || window_base + window_size < window_base ||
+        pages > window_size / PAGE_SIZE || !mm_region_flags_valid(flags)) {
+        return WASMOS_INVAL;
+    }
+    mm_context_t* ctx = mm_context_get(context_id);
+    if (!ctx || ctx->root_table == 0) {
+        return WASMOS_INVAL;
+    }
+    int32_t rc = 0;
+    ksync_spinlock_lock(&ctx->regions_lock);
+    uint64_t base =
+        mm_window_find_gap_locked(ctx, window_base, window_base + window_size, pages * PAGE_SIZE);
+    if (base == 0) {
+        rc = WASMOS_ERR_KERNEL_NO_WINDOW;
+    } else {
+        mem_region_t* added =
+            mm_context_add_region_slot(ctx,
+                                       base,
+                                       pages * PAGE_SIZE,
+                                       owned ? flags : (flags | MEM_REGION_FLAG_PHYS_EXTERNAL),
+                                       type);
+        if (!added) {
+            rc = WASMOS_NOMEM;
+        } else {
+            added->phys_base = phys_base;
+            added->backing_pages = owned ? pages : 0;
+            *out_base = base;
+        }
+    }
+    ksync_spinlock_unlock(&ctx->regions_lock);
+    return rc;
+}
+
+/* Contract on the declaration in memory.h. */
+int32_t mm_user_region_remove(uint32_t context_id, uint64_t base, uint64_t size) {
+    if (context_id == 0 || base == 0 || size == 0) {
+        return WASMOS_INVAL;
+    }
+    mm_context_t* ctx = mm_context_get(context_id);
+    if (!ctx) {
+        return WASMOS_INVAL;
+    }
+    const uint64_t bytes = mm_page_align_up(size);
+    uint64_t free_phys = 0;
+    uint64_t free_pages = 0;
+    int32_t rc = WASMOS_NOENT;
+    ksync_spinlock_lock(&ctx->regions_lock);
+    list_iter_t it;
+    mem_region_t* region = (mem_region_t*)list_first(&ctx->regions, &it);
+    while (region) {
+        if (region->base == base && mm_page_align_up(region->size) == bytes &&
+            (region->flags & MEM_REGION_FLAG_USER)) {
+            break;
+        }
+        region = (mem_region_t*)list_next(&it);
+    }
+    if (region) {
+        /* Unmapped while the record still exists and the lock is held, so no
+         * fault can map a page of the region back in behind the unmap. */
+        if (ctx->root_table != 0) {
+            for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
+                (void)paging_unmap_4k_in_root(ctx->root_table, base + off);
+            }
+        }
+        if (region->phys_base != 0 && region->backing_pages != 0 &&
+            !(region->flags & MEM_REGION_FLAG_PHYS_EXTERNAL)) {
+            free_phys = region->phys_base;
+            free_pages = region->backing_pages;
+        }
+        (void)list_remove(&ctx->regions, region);
+        ctx->region_count--;
+        rc = 0;
+    }
+    ksync_spinlock_unlock(&ctx->regions_lock);
+    if (free_pages != 0) {
+        pfa_free_pages(free_phys, free_pages);
+    }
+    return rc;
+}
+
 /* Repoints a context's WASM_LINEAR region at a different, physically CONTIGUOUS
  * backing — the runtime's own linear-memory allocation — leaving the region's
  * user VA unchanged.  mm_context_bind_wasm_linear_scattered is the counterpart

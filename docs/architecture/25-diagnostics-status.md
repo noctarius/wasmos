@@ -601,6 +601,7 @@ order:
 native-call-smoke: ipc-call ok
 [test] ring3 native abi ok
 [test] ring3 native gettid ok
+[test] ring3 native api syscalls ok
 [test] ring3 thread exit syscall ok
 [test] ring3 thread create syscall ok
 [test] ring3 thread join syscall ok

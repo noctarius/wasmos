@@ -348,6 +348,8 @@ enum {
     WASMOS_ERR_XFER_BUFFER_NO_ACCESS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 25), /* the object exists but the context is neither its owner nor a borrower */
     WASMOS_ERR_XFER_BUFFER_NOT_LENDER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 26), /* the context's borrow on the object was granted by another context than the one named */
     WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 27), /* the context's borrow on the object lacks an access right the operation needs */
+    WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 28), /* the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id */
+    WASMOS_ERR_XFER_BUFFER_NOT_MAPPED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 29), /* the context holds no mapping of that borrow, or owns no mapped object with that buffer id */
     WASMOS_ERR_KERNEL_NO_CALLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 1), /* the calling process or its memory context could not be resolved */
     WASMOS_ERR_KERNEL_BAD_POINTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 2), /* the guest range is unmapped, or not permitted for this access */
     WASMOS_ERR_KERNEL_COPY_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 3), /* the copy to or from guest memory failed */
@@ -376,6 +378,7 @@ enum {
     WASMOS_ERR_KERNEL_NO_RING3_CALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 26), /* the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete */
     WASMOS_ERR_KERNEL_NOT_PARENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 27), /* the process named in a wait is not a child of the caller; only its parent may wait for it */
     WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 28), /* a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory */
+    WASMOS_ERR_KERNEL_BAD_SPAWN_INFO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 29), /* the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out */
     WASMOS_ERR_BLOCK_NO_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 1), /* no per-process block slot is available */
     WASMOS_ERR_BLOCK_NO_BACKING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 2), /* no physical backing could be obtained for the buffer */
     WASMOS_ERR_BLOCK_ABOVE_4G = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 3), /* the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address */
@@ -931,6 +934,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_XFER_BUFFER_NO_ACCESS: return "xfer_buffer.NO_ACCESS";
     case WASMOS_ERR_XFER_BUFFER_NOT_LENDER: return "xfer_buffer.NOT_LENDER";
     case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: return "xfer_buffer.INSUFFICIENT_RIGHTS";
+    case WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: return "xfer_buffer.ALREADY_MAPPED";
+    case WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: return "xfer_buffer.NOT_MAPPED";
     case WASMOS_ERR_KERNEL_NO_CALLER: return "kernel.NO_CALLER";
     case WASMOS_ERR_KERNEL_BAD_POINTER: return "kernel.BAD_POINTER";
     case WASMOS_ERR_KERNEL_COPY_FAILED: return "kernel.COPY_FAILED";
@@ -959,6 +964,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_NO_RING3_CALL: return "kernel.NO_RING3_CALL";
     case WASMOS_ERR_KERNEL_NOT_PARENT: return "kernel.NOT_PARENT";
     case WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE: return "kernel.USER_PAGE_UNAVAILABLE";
+    case WASMOS_ERR_KERNEL_BAD_SPAWN_INFO: return "kernel.BAD_SPAWN_INFO";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "block.NO_SLOT";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "block.NO_BACKING";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "block.ABOVE_4G";
@@ -1428,6 +1434,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_XFER_BUFFER_NO_ACCESS: return "the object exists but the context is neither its owner nor a borrower";
     case WASMOS_ERR_XFER_BUFFER_NOT_LENDER: return "the context's borrow on the object was granted by another context than the one named";
     case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: return "the context's borrow on the object lacks an access right the operation needs";
+    case WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: return "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id";
+    case WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: return "the context holds no mapping of that borrow, or owns no mapped object with that buffer id";
     case WASMOS_ERR_KERNEL_NO_CALLER: return "the calling process or its memory context could not be resolved";
     case WASMOS_ERR_KERNEL_BAD_POINTER: return "the guest range is unmapped, or not permitted for this access";
     case WASMOS_ERR_KERNEL_COPY_FAILED: return "the copy to or from guest memory failed";
@@ -1456,6 +1464,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_NO_RING3_CALL: return "the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete";
     case WASMOS_ERR_KERNEL_NOT_PARENT: return "the process named in a wait is not a child of the caller; only its parent may wait for it";
     case WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE: return "a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory";
+    case WASMOS_ERR_KERNEL_BAD_SPAWN_INFO: return "the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";

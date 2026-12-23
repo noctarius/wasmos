@@ -16,7 +16,10 @@
  *     allocated, unpoisoned, until the access is over, and is freed then;
  *   - a page mapped read-only inside a writable region is not written;
  *   - device memory is refused, not dereferenced;
- *   - no root switch is ever made.
+ *   - no root switch is ever made;
+ *   - a region placed in a window (mm_user_region_place) is reached like any
+ *     other, and is gone, unmapped and its owned frames freed, once removed
+ *     (mm_user_region_remove).
  *
  * memory.c, physmem.c and user_mutex.c are linked in whole. The frame allocator
  * is the real one, poisoning included (WASMOS_PHYSMEM_TEST_SEAMS), over a fake
@@ -878,6 +881,98 @@ static void s_concurrent_unmaps_never_leave_a_write_in_a_freed_frame(void) {
     CHECK(pfa_free_bytes() == free_before, "and every frame is accounted for");
 }
 
+/* mm_user_region_place / mm_user_region_remove (memory.h): the anonymous
+ * memory and DMA regions of a native ring-3 process. */
+static void s_a_placed_region_is_reached_and_removed(void) {
+    const uint64_t window = MM_USER_NATIVE_HEAP_BASE;
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
+    const uint64_t free_before = pfa_free_bytes();
+    uint64_t first = 0;
+    uint64_t second = 0;
+    uint64_t base = 0;
+
+    uint64_t frames = pfa_alloc_pages(3);
+    CHECK(frames != 0, "three contiguous frames");
+    CHECK(mm_user_region_place(
+              CTX_A, window, 16 * PAGE, 3, frames, 1, rw, MEM_REGION_HEAP, &first) == 0 &&
+              first == window,
+          "the first region lands at the window's base");
+    const char text[4] = {'w', 'x', 'y', 'z'};
+    char back[4] = {0};
+    CHECK(mm_user_write(CTX_A, first + 2 * PAGE - 2, text, 4) == 0, "a write across two pages");
+    CHECK(mm_user_read(CTX_A, back, first + 2 * PAGE - 2, 4) == 0 && memcmp(back, text, 4) == 0,
+          "reads back through the demand-mapped pages");
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, first + PAGE) == frames + PAGE,
+          "a page is backed by the frame at its offset");
+    CHECK(mm_user_read(CTX_B, back, first, 4) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "another context does not reach it");
+
+    uint64_t more = pfa_alloc_pages(2);
+    CHECK(mm_user_region_place(
+              CTX_A, window, 16 * PAGE, 2, more, 0, rw, MEM_REGION_DEVICE, &second) == 0 &&
+              second == window + 4 * PAGE,
+          "the next region leaves one unmapped page after the first");
+    CHECK(mm_user_read(CTX_A, back, first + 3 * PAGE, 1) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "the page between them belongs to no region");
+
+    /* A window with room for one more page but not for two. */
+    uint64_t spare = pfa_alloc_pages(2);
+    CHECK(mm_user_region_place(CTX_A, window, 8 * PAGE, 2, spare, 1, rw, MEM_REGION_HEAP, &base) ==
+              WASMOS_ERR_KERNEL_NO_WINDOW,
+          "a window with no gap of that size is NO_WINDOW");
+    CHECK(mm_user_region_place(0, window, 16 * PAGE, 2, spare, 1, rw, MEM_REGION_HEAP, &base) ==
+              WASMOS_INVAL,
+          "the kernel's context is refused");
+    CHECK(mm_user_region_place(CTX_A, window, 16 * PAGE, 0, spare, 1, rw, MEM_REGION_HEAP, &base) ==
+              WASMOS_INVAL,
+          "no pages is refused");
+    CHECK(mm_user_region_place(CTX_A,
+                               window,
+                               16 * PAGE,
+                               2,
+                               spare,
+                               1,
+                               rw | MEM_REGION_FLAG_EXEC,
+                               MEM_REGION_HEAP,
+                               &base) == WASMOS_INVAL,
+          "a writable and executable region is refused");
+    CHECK(pfa_page_in_use(spare), "a refused placement leaves the frames with the caller");
+    pfa_free_pages(spare, 2);
+
+    CHECK(mm_user_region_remove(CTX_A, first, 2 * PAGE) == WASMOS_NOENT,
+          "a part of a region is not removed");
+    CHECK(mm_user_region_remove(CTX_A, first + PAGE, 2 * PAGE) == WASMOS_NOENT,
+          "an address inside a region is not a region");
+    CHECK(mm_user_region_remove(CTX_B, first, 3 * PAGE) == WASMOS_NOENT,
+          "another context's region is not removed");
+    CHECK(mm_user_region_remove(CTX_A, g_a_heap.base + PAGE, PAGE) == WASMOS_NOENT,
+          "nor a page of a fixed region");
+    CHECK(mm_user_read(CTX_A, back, first + 2 * PAGE - 2, 4) == 0 && memcmp(back, text, 4) == 0,
+          "the refused removals changed nothing");
+
+    CHECK(mm_user_region_remove(CTX_A, first, 3 * PAGE - 1) == 0,
+          "the whole region is removed, its size rounded up to pages");
+    CHECK(mm_user_read(CTX_A, back, first, 1) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "it is no longer a permitted range");
+    CHECK(paging_virt_to_phys_in_root(g_a->root_table, first + PAGE) == 0,
+          "its pages are unmapped");
+    CHECK(!pfa_page_in_use(frames) && !pfa_page_in_use(frames + 2 * PAGE),
+          "the frames of an owned region are freed");
+
+    CHECK(mm_user_write(CTX_A, second, text, 4) == 0, "the second region is untouched");
+    CHECK(mm_user_region_remove(CTX_A, second, 2 * PAGE) == 0, "it is removed");
+    CHECK(pfa_page_in_use(more), "the frames of a region that does not own them stay allocated");
+    pfa_free_pages(more, 2);
+    CHECK(pfa_free_bytes() == free_before, "and every frame is accounted for");
+
+    uint64_t again = pfa_alloc_pages(1);
+    CHECK(mm_user_region_place(CTX_A, window, 16 * PAGE, 1, again, 1, rw, MEM_REGION_HEAP, &base) ==
+                  0 &&
+              base == window,
+          "a removed region's addresses are placed again");
+    CHECK(mm_user_region_remove(CTX_A, base, PAGE) == 0, "and removed");
+}
+
 static void s_a_user_mutex_state_straddling_two_pages_round_trips(void) {
     /* user_mutex.c reads the state, changes it and writes it back through the
      * accessor; a 4-byte-aligned state can sit across a page boundary. */
@@ -948,6 +1043,7 @@ int main(void) {
     s_a_sibling_unmap_during_the_access_does_not_free_the_held_frame();
     s_concurrent_unmaps_never_leave_a_write_in_a_freed_frame();
     s_a_user_mutex_state_straddling_two_pages_round_trips();
+    s_a_placed_region_is_reached_and_removed();
 
     CHECK(atomic_load(&g_root_switches) == 0, "no access switched the root table");
     printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);

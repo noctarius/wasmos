@@ -402,6 +402,8 @@ domains:
       - { name: NO_ACCESS,              description: "the object exists but the context is neither its owner nor a borrower" }
       - { name: NOT_LENDER,             description: "the context's borrow on the object was granted by another context than the one named" }
       - { name: INSUFFICIENT_RIGHTS,    description: "the context's borrow on the object lacks an access right the operation needs" }
+      - { name: ALREADY_MAPPED,         description: "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id" }
+      - { name: NOT_MAPPED,             description: "the context holds no mapping of that borrow, or owns no mapped object with that buffer id" }
 
   kernel:
     id: 19
@@ -443,6 +445,7 @@ domains:
       - { name: NO_RING3_CALL,   description: "the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete" }
       - { name: NOT_PARENT,      description: "the process named in a wait is not a child of the caller; only its parent may wait for it" }
       - { name: USER_PAGE_UNAVAILABLE, description: "a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory" }
+      - { name: BAD_SPAWN_INFO,  description: "the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out" }
 
   block:
     id: 20

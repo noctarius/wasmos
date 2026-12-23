@@ -378,6 +378,24 @@ Each type gets exactly one base address within the canonical user range under
 PML4[1]. `MEM_REGION_CODE` has no base of its own and cannot be allocated this
 way.
 
+Two windows above them hold regions placed at run time for a native ring-3
+process (`memory.h`):
+
+| Symbol                     | Address              | Size  | Holds                                   |
+|----------------------------|----------------------|-------|-----------------------------------------|
+| `MM_USER_NATIVE_HEAP_BASE` | `0x0000008500000000` | 4 GiB | anonymous memory (the `vm_map` call)    |
+| `MM_USER_NATIVE_DMA_BASE`  | `0x0000008600000000` | 4 GiB | driver-owned DMA regions (`dma_region_alloc`) |
+
+`mm_user_region_place(context, window, pages, frames, owned, ...)` records a
+region backed by a contiguous frame run at the lowest gap of a window, with one
+unmapped page between it and the next region; its pages arrive through
+`mm_handle_page_fault`. `mm_user_region_remove(context, base, size)` removes a
+whole region: it unmaps the pages on every CPU while holding the context's
+region lock, drops the record, and frees the frames when the region owns them.
+A frame the kernel holds through `mm_user_access` at that moment stays
+allocated until that access ends. The calls that use them are in
+[11-ring3-isolation-and-separation.md](11-ring3-isolation-and-separation.md#native-system-calls).
+
 #### `mem_region_t`
 
 ```c

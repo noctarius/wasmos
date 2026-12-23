@@ -23,6 +23,626 @@ _Static_assert(WARP_HC_SYSCALL_BASE == 0x100u,
 static int syscall_native_dispatch(syscall_frame_t* frame, uint32_t number,
                                    uint64_t* out_result) {
     switch (number) {
+    case WASMOS_SYSCALL_CONSOLE_WRITE: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t len = 0;
+        if (syscall_arg_u32(raw1, &len) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_console_write(caller, raw0, len);
+        return 1;
+    }
+    case WASMOS_SYSCALL_CONSOLE_READ: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t len = 0;
+        if (syscall_arg_u32(raw1, &len) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        if (len != 0u && mm_user_range_permitted(caller->context_id, raw0, len, MEM_REGION_FLAG_WRITE) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_console_read(caller, raw0, len);
+        return 1;
+    }
+    case WASMOS_SYSCALL_FRAMEBUFFER_INFO: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        if (mm_user_range_permitted(caller->context_id, raw0, 32u, MEM_REGION_FLAG_WRITE) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_framebuffer_info(caller, raw0);
+        return 1;
+    }
+    case WASMOS_SYSCALL_FRAMEBUFFER_PIXEL: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t x = 0;
+        uint32_t y = 0;
+        uint32_t color = 0;
+        if (syscall_arg_u32(raw0, &x) != 0 || syscall_arg_u32(raw1, &y) != 0 || syscall_arg_u32(raw2, &color) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_framebuffer_pixel(caller, x, y, color);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IO_IN8: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        uint64_t result2 = 0;
+        arch_syscall_set_result2(frame, 0);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t port = 0;
+        if (syscall_arg_u32(raw0, &port) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_io_in8(caller, port, &result2);
+        arch_syscall_set_result2(frame, result2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IO_IN16: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        uint64_t result2 = 0;
+        arch_syscall_set_result2(frame, 0);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t port = 0;
+        if (syscall_arg_u32(raw0, &port) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_io_in16(caller, port, &result2);
+        arch_syscall_set_result2(frame, result2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IO_OUT8: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t port = 0;
+        uint32_t value = 0;
+        if (syscall_arg_u32(raw0, &port) != 0 || syscall_arg_u32(raw1, &value) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_io_out8(caller, port, value);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IO_OUT16: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t port = 0;
+        uint32_t value = 0;
+        if (syscall_arg_u32(raw0, &port) != 0 || syscall_arg_u32(raw1, &value) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_io_out16(caller, port, value);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_CREATE_ENDPOINT: {
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_create_endpoint(caller);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_SEND: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t endpoint = 0;
+        if (syscall_arg_u32(raw1, &endpoint) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_send(caller, endpoint, raw2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_RECV: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t endpoint = 0;
+        if (syscall_arg_u32(raw1, &endpoint) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        if (mm_user_range_permitted(caller->context_id, raw2, 32u, MEM_REGION_FLAG_WRITE) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_recv(caller, endpoint, raw2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_SCHED_TICKS: {
+        *out_result = (uint64_t)sys_native_sched_ticks();
+        return 1;
+    }
+    case WASMOS_SYSCALL_EARLY_LOG_SIZE: {
+        *out_result = (uint64_t)sys_native_early_log_size();
+        return 1;
+    }
+    case WASMOS_SYSCALL_EARLY_LOG_COPY: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t offset = 0;
+        uint32_t len = 0;
+        if (syscall_arg_u32(raw1, &offset) != 0 || syscall_arg_u32(raw2, &len) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        if (len != 0u && mm_user_range_permitted(caller->context_id, raw0, len, MEM_REGION_FLAG_WRITE) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_early_log_copy(caller, raw0, offset, len);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_ENDPOINT_OWNER: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        uint64_t result2 = 0;
+        arch_syscall_set_result2(frame, 0);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t endpoint = 0;
+        if (syscall_arg_u32(raw0, &endpoint) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_endpoint_owner(caller, endpoint, &result2);
+        arch_syscall_set_result2(frame, result2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_CONSOLE_REGISTER_FB: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t endpoint = 0;
+        if (syscall_arg_u32(raw1, &endpoint) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_console_register_fb(caller, endpoint);
+        return 1;
+    }
+    case WASMOS_SYSCALL_SPAWN_INFO: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t args_cap = 0;
+        if (syscall_arg_u32(raw2, &args_cap) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        if (mm_user_range_permitted(caller->context_id, raw0, 36u, MEM_REGION_FLAG_WRITE) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+            return 1;
+        }
+        if (args_cap != 0u && mm_user_range_permitted(caller->context_id, raw1, args_cap, MEM_REGION_FLAG_WRITE) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_spawn_info(caller, raw0, raw1, args_cap);
+        return 1;
+    }
+    case WASMOS_SYSCALL_XFER_BUFFER_ACQUIRE: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        uint64_t result2 = 0;
+        arch_syscall_set_result2(frame, 0);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t kind = 0;
+        uint32_t size = 0;
+        if (syscall_arg_u32(raw0, &kind) != 0 || syscall_arg_u32(raw1, &size) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_xfer_buffer_acquire(caller, kind, size, &result2);
+        arch_syscall_set_result2(frame, result2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_XFER_BUFFER_MAP_BORROWED: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t kind = 0;
+        uint32_t buffer_id = 0;
+        uint32_t borrow_id = 0;
+        if (syscall_arg_u32(raw0, &kind) != 0 || syscall_arg_u32(raw1, &buffer_id) != 0 || syscall_arg_u32(raw2, &borrow_id) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_xfer_buffer_map_borrowed(caller, kind, buffer_id, borrow_id);
+        return 1;
+    }
+    case WASMOS_SYSCALL_XFER_BUFFER_UNMAP_BORROWED: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t borrow_id = 0;
+        if (syscall_arg_u32(raw0, &borrow_id) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_xfer_buffer_unmap_borrowed(caller, borrow_id);
+        return 1;
+    }
+    case WASMOS_SYSCALL_XFER_BUFFER_BORROW: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t grantee_endpoint = 0;
+        uint32_t buffer_id = 0;
+        uint32_t flags = 0;
+        if (syscall_arg_u32(raw0, &grantee_endpoint) != 0 || syscall_arg_u32(raw1, &buffer_id) != 0 || syscall_arg_u32(raw2, &flags) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_xfer_buffer_borrow(caller, grantee_endpoint, buffer_id, flags);
+        return 1;
+    }
+    case WASMOS_SYSCALL_XFER_BUFFER_UNBORROW: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t borrow_id = 0;
+        if (syscall_arg_u32(raw0, &borrow_id) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_xfer_buffer_unborrow(caller, borrow_id);
+        return 1;
+    }
+    case WASMOS_SYSCALL_XFER_BUFFER_RELEASE: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t buffer_id = 0;
+        if (syscall_arg_u32(raw0, &buffer_id) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_xfer_buffer_release(caller, buffer_id);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_WAIT: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t endpoint = 0;
+        uint32_t timeout_ms = 0;
+        if (syscall_arg_u32(raw1, &endpoint) != 0 || syscall_arg_u32(raw2, &timeout_ms) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_wait(caller, endpoint, timeout_ms);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_SELECT_LISTEN: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        uint64_t result2 = 0;
+        arch_syscall_set_result2(frame, 0);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t count = 0;
+        if (syscall_arg_u32(raw2, &count) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_select_listen(caller, raw1, count, &result2);
+        arch_syscall_set_result2(frame, result2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_SELECT_WAIT: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        uint64_t result2 = 0;
+        arch_syscall_set_result2(frame, 0);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t select_id = 0;
+        uint32_t timeout_ms = 0;
+        if (syscall_arg_u32(raw0, &select_id) != 0 || syscall_arg_u32(raw2, &timeout_ms) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_select_wait(caller, select_id, timeout_ms, &result2);
+        arch_syscall_set_result2(frame, result2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_SELECT_DESTROY: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t select_id = 0;
+        if (syscall_arg_u32(raw0, &select_id) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_select_destroy(caller, select_id);
+        return 1;
+    }
+    case WASMOS_SYSCALL_VM_MAP: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t size = 0;
+        if (syscall_arg_u32(raw0, &size) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_vm_map(caller, size);
+        return 1;
+    }
+    case WASMOS_SYSCALL_VM_UNMAP: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t size = 0;
+        if (syscall_arg_u32(raw1, &size) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_vm_unmap(caller, raw0, size);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_PEER_AWAIT: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t waiter = 0;
+        uint32_t awaited = 0;
+        if (syscall_arg_u32(raw1, &waiter) != 0 || syscall_arg_u32(raw2, &awaited) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_peer_await(caller, waiter, awaited);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IO_REGION_READ: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        uint64_t result2 = 0;
+        arch_syscall_set_result2(frame, 0);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t region = 0;
+        uint32_t offset = 0;
+        uint32_t width = 0;
+        if (syscall_arg_u32(raw0, &region) != 0 || syscall_arg_u32(raw1, &offset) != 0 || syscall_arg_u32(raw2, &width) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_io_region_read(caller, region, offset, width, &result2);
+        arch_syscall_set_result2(frame, result2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IO_REGION_WRITE: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        const uint64_t raw3 = arch_syscall_arg(frame, 3u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t region = 0;
+        uint32_t offset = 0;
+        uint32_t width = 0;
+        uint32_t value = 0;
+        if (syscall_arg_u32(raw0, &region) != 0 || syscall_arg_u32(raw1, &offset) != 0 || syscall_arg_u32(raw2, &width) != 0 || syscall_arg_u32(raw3, &value) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_io_region_write(caller, region, offset, width, value);
+        return 1;
+    }
+    case WASMOS_SYSCALL_DMA_REGION_ALLOC: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        uint64_t result2 = 0;
+        arch_syscall_set_result2(frame, 0);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t pages = 0;
+        if (syscall_arg_u32(raw0, &pages) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_dma_region_alloc(caller, pages, &result2);
+        arch_syscall_set_result2(frame, result2);
+        return 1;
+    }
+    case WASMOS_SYSCALL_FRAMEBUFFER_SET_GEOMETRY: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint32_t stride = 0;
+        if (syscall_arg_u32(raw0, &width) != 0 || syscall_arg_u32(raw1, &height) != 0 || syscall_arg_u32(raw2, &stride) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_framebuffer_set_geometry(caller, width, height, stride);
+        return 1;
+    }
+    case WASMOS_SYSCALL_XFER_BUFFER_BORROWED_SIZE: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t borrow_id = 0;
+        if (syscall_arg_u32(raw0, &borrow_id) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_xfer_buffer_borrowed_size(caller, borrow_id);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_ENDPOINT_HAS_CAP: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        uint32_t endpoint = 0;
+        uint32_t cap = 0;
+        if (syscall_arg_u32(raw0, &endpoint) != 0 || syscall_arg_u32(raw1, &cap) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_endpoint_has_cap(endpoint, cap);
+        return 1;
+    }
+    case WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW: {
+        const uint64_t raw0 = arch_syscall_arg(frame, 0u);
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t buffer_id = 0;
+        uint32_t lender_endpoint = 0;
+        uint32_t flags = 0;
+        if (syscall_arg_u32(raw0, &buffer_id) != 0 || syscall_arg_u32(raw1, &lender_endpoint) != 0 || syscall_arg_u32(raw2, &flags) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_xfer_buffer_lent_borrow(caller, buffer_id, lender_endpoint, flags);
+        return 1;
+    }
     default:
         (void)frame;
         (void)out_result;

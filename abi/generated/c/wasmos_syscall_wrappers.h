@@ -119,4 +119,354 @@ static inline int64_t wasmos_sys_exit_reason(int32_t status, uint32_t reason) {
     return wasmos_syscall6_ret2(WASMOS_SYSCALL_EXIT_REASON, (uint64_t)(int64_t)status, (uint64_t)reason, 0, 0, 0, 0).r0;
 }
 
+/* Writes `len` bytes at `buf` to the calling process's controlling text
+ * slot, or to the kernel log when it has none. Returns 0, also for `len` 0;
+ * WASMOS_INVAL for a `len` above INT32_MAX; or
+ * WASMOS_ERR_KERNEL_BAD_POINTER / WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE
+ * when the range is not readable in the caller's address space, in which
+ * case a prefix may have been written.
+ */
+static inline int64_t wasmos_sys_console_write(const char* buf, uint32_t len) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_CONSOLE_WRITE, (uint64_t)(uintptr_t)buf, (uint64_t)len, 0, 0, 0, 0).r0;
+}
+
+/* Reads at most `len` pending bytes of the kernel serial console into
+ * `buf` without blocking. Returns the number of bytes stored, 0 when none
+ * is pending; WASMOS_INVAL for `len` 0 or above INT32_MAX; or
+ * WASMOS_ERR_KERNEL_BAD_POINTER. A byte is taken from the console only
+ * once the bytes before it are stored.
+ */
+static inline int64_t wasmos_sys_console_read(char* buf, uint32_t len) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_CONSOLE_READ, (uint64_t)(uintptr_t)buf, (uint64_t)len, 0, 0, 0, 0).r0;
+}
+
+/* Stores the framebuffer record (nd_framebuffer_info_t, 32 bytes: physical
+ * base, size in bytes, width, height, stride in pixels, GOP pixel format)
+ * at `out`. Requires the `mmio.map` capability. Returns 0,
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED, WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT or
+ * WASMOS_ERR_KERNEL_BAD_POINTER.
+ */
+static inline int64_t wasmos_sys_framebuffer_info(void* out) {
+    return wasmos_syscall1(WASMOS_SYSCALL_FRAMEBUFFER_INFO, (uint64_t)(uintptr_t)out);
+}
+
+/* Sets the pixel at (`x`, `y`) of the kernel-mapped framebuffer to `color`
+ * (0x00RRGGBB). Requires the `mmio.map` capability. Returns 0,
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED, WASMOS_INVAL for an off-screen
+ * coordinate, or WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT.
+ */
+static inline int64_t wasmos_sys_framebuffer_pixel(uint32_t x, uint32_t y, uint32_t color) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_FRAMEBUFFER_PIXEL, (uint64_t)x, (uint64_t)y, (uint64_t)color, 0, 0, 0).r0;
+}
+
+/* Reads one byte from I/O port `port`. Returns 0 with the byte in result2,
+ * or WASMOS_ERR_IO_BAD_PORT (`port` above 0xFFFF),
+ * WASMOS_ERR_IO_NOT_AUTHORIZED (the caller lacks `io.port` or the port is
+ * outside its granted ranges) or WASMOS_ERR_IO_NO_PORT_SPACE (the
+ * architecture has no port space), with result2 = 0. The value has its own
+ * register because 0xFF is what an absent device reads back.
+ */
+static inline wasmos_sysret2_t wasmos_sys_io_in8(uint32_t port) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IO_IN8, (uint64_t)port, 0, 0, 0, 0, 0);
+}
+
+/* Reads a 16-bit word from I/O port `port`. Returns 0 with the word in
+ * result2; refusals as io_in8, with both bytes of the access checked.
+ */
+static inline wasmos_sysret2_t wasmos_sys_io_in16(uint32_t port) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IO_IN16, (uint64_t)port, 0, 0, 0, 0, 0);
+}
+
+/* Writes the low byte of `value` to I/O port `port`. Returns 0,
+ * WASMOS_ERR_IO_BAD_PORT, WASMOS_INVAL for a `value` above 0xFF,
+ * WASMOS_ERR_IO_NOT_AUTHORIZED or WASMOS_ERR_IO_NO_PORT_SPACE.
+ */
+static inline int64_t wasmos_sys_io_out8(uint32_t port, uint32_t value) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IO_OUT8, (uint64_t)port, (uint64_t)value, 0, 0, 0, 0).r0;
+}
+
+/* Writes the low 16 bits of `value` to I/O port `port`. Returns 0,
+ * WASMOS_ERR_IO_BAD_PORT, WASMOS_INVAL for a `value` above 0xFFFF,
+ * WASMOS_ERR_IO_NOT_AUTHORIZED or WASMOS_ERR_IO_NO_PORT_SPACE.
+ */
+static inline int64_t wasmos_sys_io_out16(uint32_t port, uint32_t value) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IO_OUT16, (uint64_t)port, (uint64_t)value, 0, 0, 0, 0).r0;
+}
+
+/* Creates a message endpoint owned by the calling process. Returns its id,
+ * or a negative IPC_ERR_* (IPC_ERR_FULL at the per-context quota or when
+ * the table cannot grow).
+ */
+static inline int64_t wasmos_sys_ipc_create_endpoint(void) {
+    return wasmos_syscall0(WASMOS_SYSCALL_IPC_CREATE_ENDPOINT);
+}
+
+/* Enqueues a copy of the 32-byte message (nd_ipc_message_t) at `message`
+ * on `endpoint`, sent by the calling process. Never blocks. Returns 0, or
+ * IPC_ERR_PERM (message.source is not an endpoint of the caller),
+ * IPC_ERR_FULL, IPC_ERR_NOENT, IPC_ERR_UNSUPPORTED (a notification
+ * endpoint) or WASMOS_ERR_KERNEL_BAD_POINTER.
+ */
+static inline int64_t wasmos_sys_ipc_send(uint32_t ctx, uint32_t endpoint, const void* message) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_SEND, (uint64_t)ctx, (uint64_t)endpoint, (uint64_t)(uintptr_t)message, 0, 0, 0).r0;
+}
+
+/* Dequeues one message from `endpoint`, which the calling process owns,
+ * into the 32 bytes at `out_message` without blocking. Returns 0, 1
+ * (IPC_EMPTY, nothing queued), IPC_ERR_PERM (not the owner),
+ * IPC_ERR_NOENT, or WASMOS_ERR_KERNEL_BAD_POINTER. A message is dequeued
+ * only when `out_message` is writable.
+ */
+static inline int64_t wasmos_sys_ipc_recv(uint32_t ctx, uint32_t endpoint, void* out_message) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_RECV, (uint64_t)ctx, (uint64_t)endpoint, (uint64_t)(uintptr_t)out_message, 0, 0, 0).r0;
+}
+
+/* Returns the low 32 bits of the scheduler tick counter. Cannot fail. */
+static inline int64_t wasmos_sys_sched_ticks(void) {
+    return wasmos_syscall0(WASMOS_SYSCALL_SCHED_TICKS);
+}
+
+/* Returns the size in bytes of the pre-service serial log. The log can
+ * still grow.
+ */
+static inline int64_t wasmos_sys_early_log_size(void) {
+    return wasmos_syscall0(WASMOS_SYSCALL_EARLY_LOG_SIZE);
+}
+
+/* Copies exactly `len` bytes of the pre-service serial log starting at
+ * `offset` to `dst`. Returns 0, also for `len` 0; WASMOS_INVAL for a range
+ * past the end of the log (refused, not clamped); or
+ * WASMOS_ERR_KERNEL_BAD_POINTER.
+ */
+static inline int64_t wasmos_sys_early_log_copy(void* dst, uint32_t offset, uint32_t len) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_EARLY_LOG_COPY, (uint64_t)(uintptr_t)dst, (uint64_t)offset, (uint64_t)len, 0, 0, 0).r0;
+}
+
+/* Returns 0 with the context id of the process that owns `endpoint` in
+ * result2 (0 names the kernel), or IPC_ERR_NOENT with result2 = 0.
+ */
+static inline wasmos_sysret2_t wasmos_sys_ipc_endpoint_owner(uint32_t endpoint) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_ENDPOINT_OWNER, (uint64_t)endpoint, 0, 0, 0, 0, 0);
+}
+
+/* Records `endpoint` as the framebuffer console endpoint the process
+ * manager routes console output to. The caller holds the `mmio.map`
+ * capability, owns `endpoint`, and owns a mapped FRAMEBUFFER object
+ * (xfer_buffer_acquire). Returns 0, WASMOS_INVAL for the null endpoint, or
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED.
+ */
+static inline int64_t wasmos_sys_console_register_fb(uint32_t ctx, uint32_t endpoint) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_CONSOLE_REGISTER_FB, (uint64_t)ctx, (uint64_t)endpoint, 0, 0, 0, 0).r0;
+}
+
+/* Stores the calling process's startup record (wasmos_spawn_info_t, 36
+ * bytes, wasmos_spawn_info.h) at `out`, and its argument list, each
+ * argument NUL-terminated, in the `args_cap` bytes at `args`. Only whole
+ * arguments are stored; one that `args_cap` would cut is left out and the
+ * rest of `args` is zeroed. out.args_len is the list's full length.
+ * `args_cap` 0 stores the record only. Returns 0, WASMOS_NOENT (the
+ * process has no startup record), WASMOS_ERR_KERNEL_BAD_SPAWN_INFO, or
+ * WASMOS_ERR_KERNEL_BAD_POINTER.
+ */
+static inline int64_t wasmos_sys_spawn_info(void* out, char* args, uint32_t args_cap) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_SPAWN_INFO, (uint64_t)(uintptr_t)out, (uint64_t)(uintptr_t)args, (uint64_t)args_cap, 0, 0, 0).r0;
+}
+
+/* Acquires a transfer-buffer object of `kind` (BUFFER_KIND_TRANSFER or
+ * BUFFER_KIND_FRAMEBUFFER) and at least `size` bytes, owned by the calling
+ * process, and maps it read-write. Returns the mapping's user address with
+ * the object's buffer id in result2. BUFFER_KIND_FRAMEBUFFER requires the
+ * `mmio.map` capability. Returns WASMOS_INVAL (`size` 0),
+ * WASMOS_ERR_XFER_BUFFER_INVALID_KIND, WASMOS_ERR_KERNEL_NOT_AUTHORIZED,
+ * WASMOS_FULL (the caller's mapping quota), WASMOS_NOMEM,
+ * WASMOS_ERR_KERNEL_NO_WINDOW, WASMOS_ERR_KERNEL_MAP_FAILED or a
+ * transfer-buffer code, with result2 = 0.
+ */
+static inline wasmos_sysret2_t wasmos_sys_xfer_buffer_acquire(uint32_t kind, uint32_t size) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_XFER_BUFFER_ACQUIRE, (uint64_t)kind, (uint64_t)size, 0, 0, 0, 0);
+}
+
+/* Maps the object `buffer_id` that a peer lent the calling process as
+ * borrow `borrow_id`, with the borrow's access rights, and returns the
+ * mapping's user address. `kind` is BUFFER_KIND_TRANSFER. The mapping
+ * lasts until xfer_buffer_unmap_borrowed; once the borrow ends it reads
+ * zeros. A borrow is mapped at most once at a time. Returns WASMOS_INVAL,
+ * WASMOS_ERR_XFER_BUFFER_INVALID_KIND, WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED,
+ * WASMOS_FULL, WASMOS_NOMEM, WASMOS_ERR_KERNEL_NO_WINDOW,
+ * WASMOS_ERR_KERNEL_MAP_FAILED or a transfer-buffer code.
+ */
+static inline int64_t wasmos_sys_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint32_t borrow_id) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_XFER_BUFFER_MAP_BORROWED, (uint64_t)kind, (uint64_t)buffer_id, (uint64_t)borrow_id, 0, 0, 0).r0;
+}
+
+/* Removes the calling process's mapping of borrow `borrow_id`. Returns 0,
+ * WASMOS_INVAL (`borrow_id` 0) or WASMOS_ERR_XFER_BUFFER_NOT_MAPPED.
+ */
+static inline int64_t wasmos_sys_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
+    return wasmos_syscall1(WASMOS_SYSCALL_XFER_BUFFER_UNMAP_BORROWED, (uint64_t)borrow_id);
+}
+
+/* Lends the object `buffer_id`, which the calling process owns, to the
+ * process that owns `grantee_endpoint` with the rights `flags`
+ * (BUFFER_BORROW_READ | BUFFER_BORROW_WRITE). Returns the borrow id (> 0)
+ * to send to the grantee, or WASMOS_INVAL (no or unknown flags),
+ * WASMOS_NOENT (the endpoint has no live owner, a kernel-owned one
+ * included) or a transfer-buffer code.
+ */
+static inline int64_t wasmos_sys_xfer_buffer_borrow(uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_XFER_BUFFER_BORROW, (uint64_t)grantee_endpoint, (uint64_t)buffer_id, (uint64_t)flags, 0, 0, 0).r0;
+}
+
+/* Revokes borrow `borrow_id`, which the calling process granted, and every
+ * borrow derived from it. Returns 0 or a transfer-buffer code.
+ */
+static inline int64_t wasmos_sys_xfer_buffer_unborrow(uint32_t borrow_id) {
+    return wasmos_syscall1(WASMOS_SYSCALL_XFER_BUFFER_UNBORROW, (uint64_t)borrow_id);
+}
+
+/* Unmaps and destroys the object `buffer_id` the calling process acquired,
+ * revoking every borrow of it. Returns 0,
+ * WASMOS_ERR_XFER_BUFFER_NOT_MAPPED (the caller owns no mapped object with
+ * that id) or a transfer-buffer code.
+ */
+static inline int64_t wasmos_sys_xfer_buffer_release(uint32_t buffer_id) {
+    return wasmos_syscall1(WASMOS_SYSCALL_XFER_BUFFER_RELEASE, (uint64_t)buffer_id);
+}
+
+/* Blocks until message endpoint `endpoint`, which the calling process
+ * owns, holds a message or `timeout_ms` elapses (0 waits without limit).
+ * Dequeues nothing. Returns 0 when a message is queued, 1 (IPC_EMPTY) for
+ * a spurious wake, IPC_ERR_TIMEOUT, IPC_ERR_PERM, IPC_ERR_NOENT or
+ * IPC_ERR_PEER_GONE.
+ */
+static inline int64_t wasmos_sys_ipc_wait(uint32_t ctx, uint32_t endpoint, uint32_t timeout_ms) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_WAIT, (uint64_t)ctx, (uint64_t)endpoint, (uint64_t)timeout_ms, 0, 0, 0).r0;
+}
+
+/* Creates a select set owned by the calling process that watches the
+ * `count` endpoint ids (uint32_t each) at `endpoints`; `count` is 1 to 8
+ * (IPC_SELECT_EPS_MAX). All or nothing. Returns 0 with the set's id in
+ * result2, or IPC_ERR_INVALID, IPC_ERR_NOENT, IPC_ERR_PERM, IPC_ERR_FULL
+ * or WASMOS_ERR_KERNEL_BAD_POINTER, with result2 = 0.
+ */
+static inline wasmos_sysret2_t wasmos_sys_ipc_select_listen(uint32_t ctx, const uint32_t* endpoints, uint32_t count) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_SELECT_LISTEN, (uint64_t)ctx, (uint64_t)(uintptr_t)endpoints, (uint64_t)count, 0, 0, 0);
+}
+
+/* Blocks until an endpoint of select set `select_id` is ready or
+ * `timeout_ms` elapses (0 waits without limit). Returns 0 with the ready
+ * endpoint in result2; 1 (IPC_EMPTY) for a timeout, a spurious wake or a
+ * set destroyed underneath the wait; IPC_ERR_PERM (not the set's owner) or
+ * IPC_ERR_NOENT. result2 is 0 unless the return is 0.
+ */
+static inline wasmos_sysret2_t wasmos_sys_ipc_select_wait(uint32_t select_id, uint32_t ctx, uint32_t timeout_ms) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_SELECT_WAIT, (uint64_t)select_id, (uint64_t)ctx, (uint64_t)timeout_ms, 0, 0, 0);
+}
+
+/* Destroys select set `select_id` when the calling process owns it. Returns
+ * 0, also for an unknown set or one the caller does not own, which are
+ * left untouched.
+ */
+static inline int64_t wasmos_sys_ipc_select_destroy(uint32_t select_id, uint32_t ctx) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_SELECT_DESTROY, (uint64_t)select_id, (uint64_t)ctx, 0, 0, 0, 0).r0;
+}
+
+/* Maps `size` bytes, rounded up to whole pages, of zeroed anonymous
+ * read-write memory into the calling process and returns its user address.
+ * The pages are private to the process and freed by vm_unmap or at its
+ * exit. Returns WASMOS_INVAL (`size` 0), WASMOS_NOMEM or
+ * WASMOS_ERR_KERNEL_NO_WINDOW.
+ */
+static inline int64_t wasmos_sys_vm_map(uint32_t size) {
+    return wasmos_syscall1(WASMOS_SYSCALL_VM_MAP, (uint64_t)size);
+}
+
+/* Unmaps and frees a vm_map allocation: `addr` is the address vm_map
+ * returned and `size` the size it was given. Returns 0, WASMOS_INVAL
+ * (`addr` or `size` 0, or an address outside the vm_map window) or
+ * WASMOS_NOENT (no allocation with that address and size).
+ */
+static inline int64_t wasmos_sys_vm_unmap(void* addr, uint32_t size) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_VM_UNMAP, (uint64_t)(uintptr_t)addr, (uint64_t)size, 0, 0, 0, 0).r0;
+}
+
+/* Asks that `waiter`, a message endpoint the calling process owns, receive
+ * WASMOS_IPC_HANGUP when the process that owns `awaited` ends
+ * (ipc_peer_await, src/kernel/include/ipc.h). One await per waiter.
+ * Returns 0, IPC_ERR_NOENT (`awaited` has no live owner), IPC_ERR_PERM,
+ * IPC_ERR_INVALID or IPC_ERR_FULL.
+ */
+static inline int64_t wasmos_sys_ipc_peer_await(uint32_t ctx, uint32_t waiter, uint32_t awaited) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_PEER_AWAIT, (uint64_t)ctx, (uint64_t)waiter, (uint64_t)awaited, 0, 0, 0).r0;
+}
+
+/* Reads `width` bytes (1, 2 or 4) at `offset` of register window `region`
+ * of the calling process's device (io_region.h). Returns 0 with the value
+ * in result2, or WASMOS_ERR_IO_NOT_AUTHORIZED, WASMOS_ERR_IO_BAD_REGION,
+ * WASMOS_ERR_IO_OUT_OF_WINDOW, WASMOS_ERR_IO_MISALIGNED or
+ * WASMOS_ERR_IO_NO_PORT_SPACE, with result2 = 0.
+ */
+static inline wasmos_sysret2_t wasmos_sys_io_region_read(uint32_t region, uint32_t offset, uint32_t width) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IO_REGION_READ, (uint64_t)region, (uint64_t)offset, (uint64_t)width, 0, 0, 0);
+}
+
+/* Writes the low `width` bytes (1, 2 or 4) of `value` at `offset` of
+ * register window `region` of the calling process's device. Returns 0 or
+ * the refusals of io_region_read.
+ */
+static inline int64_t wasmos_sys_io_region_write(uint32_t region, uint32_t offset, uint32_t width, uint32_t value) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IO_REGION_WRITE, (uint64_t)region, (uint64_t)offset, (uint64_t)width, (uint64_t)value, 0, 0).r0;
+}
+
+/* Allocates `pages` contiguous zeroed 4 KiB pages below 2 GiB for a device
+ * to address, owned by the calling process until it exits, and maps them
+ * read-write. Returns the mapping's user address with the physical base in
+ * result2. Requires the `dma.buffer` capability and an approved DMA window.
+ * Returns WASMOS_ERR_DMA_INVALID, WASMOS_ERR_DMA_DENY,
+ * WASMOS_ERR_DMA_UNAVAILABLE, WASMOS_ERR_DMA_RANGE, WASMOS_NOMEM or
+ * WASMOS_ERR_KERNEL_NO_WINDOW, with result2 = 0.
+ */
+static inline wasmos_sysret2_t wasmos_sys_dma_region_alloc(uint32_t pages) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_DMA_REGION_ALLOC, (uint64_t)pages, 0, 0, 0, 0, 0);
+}
+
+/* Records a new geometry for the framebuffer after its driver
+ * reprogrammed the adapter: `width` x `height` pixels, `stride` pixels per
+ * scanline. The caller holds the `mmio.map` capability and owns the
+ * registered framebuffer console endpoint. Returns 0,
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED, WASMOS_INVAL,
+ * WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT or
+ * WASMOS_ERR_FRAMEBUFFER_GEOMETRY_TOO_LARGE.
+ */
+static inline int64_t wasmos_sys_framebuffer_set_geometry(uint32_t width, uint32_t height, uint32_t stride) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_FRAMEBUFFER_SET_GEOMETRY, (uint64_t)width, (uint64_t)height, (uint64_t)stride, 0, 0, 0).r0;
+}
+
+/* Returns the size in bytes of the object behind the calling process's
+ * mapping of borrow `borrow_id`, including one whose borrow ended, or 0
+ * when the caller holds no such mapping.
+ */
+static inline int64_t wasmos_sys_xfer_buffer_borrowed_size(uint32_t borrow_id) {
+    return wasmos_syscall1(WASMOS_SYSCALL_XFER_BUFFER_BORROWED_SIZE, (uint64_t)borrow_id);
+}
+
+/* Returns 1 when the process that owns `endpoint` holds capability `cap`
+ * (a capability_kind_t value) and 0 when it does not; WASMOS_INVAL for an
+ * endpoint above INT32_MAX or an unknown capability; WASMOS_NOENT for an
+ * endpoint with no live owner, a kernel-owned one included.
+ */
+static inline int64_t wasmos_sys_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_ENDPOINT_HAS_CAP, (uint64_t)endpoint, (uint64_t)cap, 0, 0, 0, 0).r0;
+}
+
+/* Returns the id of the borrow through which the process that owns
+ * `lender_endpoint` lent the calling process the object `buffer_id` with
+ * at least the rights `flags`. Returns WASMOS_NOENT for an endpoint with
+ * no live owner, or a transfer-buffer code (NOT_FOUND, NO_ACCESS,
+ * NOT_LENDER, INSUFFICIENT_RIGHTS).
+ */
+static inline int64_t wasmos_sys_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_endpoint, uint32_t flags) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW, (uint64_t)buffer_id, (uint64_t)lender_endpoint, (uint64_t)flags, 0, 0, 0).r0;
+}
+
 #endif /* WASMOS_GENERATED_SYSCALL_WRAPPERS_H */

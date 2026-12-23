@@ -17,5 +17,42 @@
  * 0 or a datum >= 0, or a negative code from abi/errors.yaml. A body with an
  * out_<result2> parameter stores the second result there; the slot is 0 on
  * entry and reaches the caller as stored. */
+int64_t sys_native_console_write(process_t* caller, uint64_t buf, uint32_t len);
+int64_t sys_native_console_read(process_t* caller, uint64_t buf, uint32_t len);
+int64_t sys_native_framebuffer_info(process_t* caller, uint64_t out);
+int64_t sys_native_framebuffer_pixel(process_t* caller, uint32_t x, uint32_t y, uint32_t color);
+int64_t sys_native_io_in8(process_t* caller, uint32_t port, uint64_t* out_value);
+int64_t sys_native_io_in16(process_t* caller, uint32_t port, uint64_t* out_value);
+int64_t sys_native_io_out8(process_t* caller, uint32_t port, uint32_t value);
+int64_t sys_native_io_out16(process_t* caller, uint32_t port, uint32_t value);
+int64_t sys_native_ipc_create_endpoint(process_t* caller);
+int64_t sys_native_ipc_send(process_t* caller, uint32_t endpoint, uint64_t message);
+int64_t sys_native_ipc_recv(process_t* caller, uint32_t endpoint, uint64_t out_message);
+int64_t sys_native_sched_ticks(void);
+int64_t sys_native_early_log_size(void);
+int64_t sys_native_early_log_copy(process_t* caller, uint64_t dst, uint32_t offset, uint32_t len);
+int64_t sys_native_ipc_endpoint_owner(process_t* caller, uint32_t endpoint, uint64_t* out_owner_context_id);
+int64_t sys_native_console_register_fb(process_t* caller, uint32_t endpoint);
+int64_t sys_native_spawn_info(process_t* caller, uint64_t out, uint64_t args, uint32_t args_cap);
+int64_t sys_native_xfer_buffer_acquire(process_t* caller, uint32_t kind, uint32_t size, uint64_t* out_buffer_id);
+int64_t sys_native_xfer_buffer_map_borrowed(process_t* caller, uint32_t kind, uint32_t buffer_id, uint32_t borrow_id);
+int64_t sys_native_xfer_buffer_unmap_borrowed(process_t* caller, uint32_t borrow_id);
+int64_t sys_native_xfer_buffer_borrow(process_t* caller, uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags);
+int64_t sys_native_xfer_buffer_unborrow(process_t* caller, uint32_t borrow_id);
+int64_t sys_native_xfer_buffer_release(process_t* caller, uint32_t buffer_id);
+int64_t sys_native_ipc_wait(process_t* caller, uint32_t endpoint, uint32_t timeout_ms);
+int64_t sys_native_ipc_select_listen(process_t* caller, uint64_t endpoints, uint32_t count, uint64_t* out_select_id);
+int64_t sys_native_ipc_select_wait(process_t* caller, uint32_t select_id, uint32_t timeout_ms, uint64_t* out_ready_endpoint);
+int64_t sys_native_ipc_select_destroy(process_t* caller, uint32_t select_id);
+int64_t sys_native_vm_map(process_t* caller, uint32_t size);
+int64_t sys_native_vm_unmap(process_t* caller, uint64_t addr, uint32_t size);
+int64_t sys_native_ipc_peer_await(process_t* caller, uint32_t waiter, uint32_t awaited);
+int64_t sys_native_io_region_read(process_t* caller, uint32_t region, uint32_t offset, uint32_t width, uint64_t* out_value);
+int64_t sys_native_io_region_write(process_t* caller, uint32_t region, uint32_t offset, uint32_t width, uint32_t value);
+int64_t sys_native_dma_region_alloc(process_t* caller, uint32_t pages, uint64_t* out_phys);
+int64_t sys_native_framebuffer_set_geometry(process_t* caller, uint32_t width, uint32_t height, uint32_t stride);
+int64_t sys_native_xfer_buffer_borrowed_size(process_t* caller, uint32_t borrow_id);
+int64_t sys_native_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap);
+int64_t sys_native_xfer_buffer_lent_borrow(process_t* caller, uint32_t buffer_id, uint32_t lender_endpoint, uint32_t flags);
 
 #endif /* WASMOS_GENERATED_SYSCALL_BODIES_H */

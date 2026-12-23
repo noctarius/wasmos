@@ -224,28 +224,19 @@ second result, where a call has one, in RDX. On
 aarch64 they use `svc #0` with the number in `x8`, arguments in `x0..x5` and
 results in `x0`/`x1` ([09-process-and-ipc.md](09-process-and-ipc.md)).
 
-| Number | Name                           | Arguments                                        |
-|--------|--------------------------------|--------------------------------------------------|
-| 0      | `WASMOS_SYSCALL_NOP`           | —                                                |
-| 1      | `WASMOS_SYSCALL_GETPID`        | → RAX = current PID                              |
-| 2      | `WASMOS_SYSCALL_EXIT`          | RDI = i32 exit_status                            |
-| 3      | `WASMOS_SYSCALL_YIELD`         | —                                                |
-| 4      | `WASMOS_SYSCALL_WAIT`          | RDI = child pid → RDX = child exit status        |
-| 5      | `WASMOS_SYSCALL_IPC_NOTIFY`    | RDI = endpoint                                   |
-| 6      | `WASMOS_SYSCALL_IPC_CALL`      | RDI = endpoint, RSI = msg_type, RDX/RCX/R8/R9 = message args → RDX = reply arg0 |
-| 7      | `WASMOS_SYSCALL_GETTID`        | → RAX = current TID                              |
-| 8      | `WASMOS_SYSCALL_THREAD_YIELD`  | —                                                |
-| 9      | `WASMOS_SYSCALL_THREAD_EXIT`   | RDI = i32 exit_status                            |
-| 10     | `WASMOS_SYSCALL_THREAD_CREATE` | RDI = entry_rip, RSI = user_stack_top → RAX = tid |
-| 11     | `WASMOS_SYSCALL_THREAD_JOIN`   | RDI = tid → RDX = exit status                    |
-| 12     | `WASMOS_SYSCALL_THREAD_DETACH` | RDI = tid                                        |
-| 13     | `WASMOS_SYSCALL_NOTIFY_READY`  | —                                                |
-| 14     | `WASMOS_SYSCALL_MUTEX_TRY_LOCK`| RDI = user mutex pointer → 0 taken, 1 busy, -1 error |
-| 15     | `WASMOS_SYSCALL_MUTEX_UNLOCK`  | RDI = user mutex pointer                         |
-| 16     | `WASMOS_SYSCALL_WARP_RETURN`   | ring-3 WARP return trampoline                    |
-| 17     | `WASMOS_SYSCALL_WARP_MEMORY_HELPER` | ring-3 WARP memory helper trampoline        |
-| 18     | `WASMOS_SYSCALL_EXIT_REASON`   | RDI = i32 exit_status, RSI = reason (exited or device gone) |
-| 0x100–0x1FF | WARP host calls           | `WARP_HC_SYSCALL_BASE` + host-call ordinal       |
+The calls are declared in `abi/syscalls.yaml`, the single definition of their
+numbers, parameters, results and per-call contract
+([34-abi-idl-and-error-model.md](34-abi-idl-and-error-model.md)). The reference
+table generated from it is
+[`abi/generated/docs/syscalls.md`](../../abi/generated/docs/syscalls.md).
+Numbers are explicit, append-only and below `0x100`:
+
+| Numbers     | Calls                                                              |
+|-------------|--------------------------------------------------------------------|
+| 0–15, 18    | process, thread, mutex and IPC primitives (`NOP` … `EXIT_REASON`); hand-written cases in `src/kernel/syscall.c` |
+| 16–17       | `WARP_RETURN`, `WARP_MEMORY_HELPER`: the ring-3 WARP trampolines, WARP kernels only |
+| 19–55       | the native driver API ([Native System Calls](#native-system-calls)); generated dispatch, bodies in `src/kernel/syscall_native.c` |
+| 0x100–0x1FF | WARP host calls: `WARP_HC_SYSCALL_BASE` + host-call ordinal        |
 
 #### Return Values
 
@@ -254,17 +245,25 @@ RAX (x0) is 0 or a non-negative success value (a pid, a tid,
 ([34-abi-idl-and-error-model.md](34-abi-idl-and-error-model.md)),
 sign-extended to 64 bits; a tid is zero-extended, so read as `int64_t` a
 success is never negative. A value that spans the full 32-bit range travels
-in RDX (x1). Only three calls define that register: `THREAD_JOIN` (the joined
-thread's exit status), `WAIT` (the reaped child's exit status) and `IPC_CALL`
-(the reply's `arg0`). Each of the three sets it on success and zeroes it on
-every error path. After any other call its contents are unspecified. The
-per-call contract is in `src/kernel/include/syscall.h`. The refusals common to
-every call:
+in RDX (x1). The calls that define that register declare it as `result2:` in
+`abi/syscalls.yaml`: `THREAD_JOIN` (the joined thread's exit status), `WAIT`
+(the reaped child's exit status), `IPC_CALL` (the reply's `arg0`), and the
+native driver API calls that return a value beside their status (`IO_IN8`,
+`IO_IN16`, `IO_REGION_READ`, `IPC_ENDPOINT_OWNER`, `IPC_SELECT_LISTEN`,
+`IPC_SELECT_WAIT`) or a second value beside an address (`XFER_BUFFER_ACQUIRE`,
+`DMA_REGION_ALLOC`). Each sets it on success and zeroes it on every error path.
+After any other call its contents are unspecified. A mapping address
+(`VM_MAP`, `XFER_BUFFER_ACQUIRE`, `XFER_BUFFER_MAP_BORROWED`,
+`DMA_REGION_ALLOC`) is a user-slot address, below 2^63, so it shares RAX with
+the negative codes. The per-call contract is the entry's `doc:` in
+`abi/syscalls.yaml`. The refusals common to every call:
 
 | Refusal                                       | Code                                 |
 |-----------------------------------------------|--------------------------------------|
 | NULL frame, or the calling process is gone    | `WASMOS_ERR_KERNEL_NO_CALLER`        |
 | an argument that is not 32-bit clean          | `WASMOS_INVAL`                       |
+| an address the calling context may not read or write as the call requires | `WASMOS_ERR_KERNEL_BAD_POINTER` |
+| a permitted page with no RAM frame the kernel can hold | `WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE` |
 | a number no system call carries, or any number with a bit above 31 set | `WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL`  |
 | `WARP_RETURN` with no ring-3 WARP call active | `WASMOS_ERR_KERNEL_NO_RING3_CALL`    |
 | `WARP_MEMORY_HELPER` or a WARP host-call number (0x100–0x1FF) from a thread with no ring-3 WARP call active | `WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL` |
@@ -289,6 +288,76 @@ caller cannot tell those refusals apart (#740).
 - `syscall_arg_i32` covers the exit status of `EXIT`, `EXIT_REASON`, and
   `THREAD_EXIT`; `syscall_arg_u32` covers endpoints, tids, pids, and the
   `IPC_CALL` fields
+- the libc wrappers pass an `i32` argument sign-extended, the only form
+  `syscall_arg_i32` accepts
+- the generated dispatch applies the same two checks to every `u32` and `i32`
+  parameter of `abi/syscalls.yaml`, and `mm_user_range_permitted` to every `out`
+  parameter
+
+#### Native System Calls
+
+Source: `abi/syscalls.yaml`, `src/kernel/syscall_native.c`,
+`src/kernel/native_driver.c`, `src/kernel/include/native_driver.h`
+
+Calls 19–55 are the native driver API as system calls: one call per entry of
+the ring-0 function table `wasmos_driver_api_t`
+(`src/drivers/include/wasmos_native_driver.h`) that calls 0–18 do not already
+serve — console, framebuffer, port and register I/O, IPC endpoints and select
+sets, transfer buffers, anonymous memory, DMA regions, the early log and the
+startup record. The table itself is unchanged and ring-0 native services still
+call through it; no loader starts a native service in ring 3 yet (#175).
+
+Each call is a generated dispatch case and a hand-written body. The case
+(`abi/generated/c/wasmos_syscall_dispatch.inc`) latches the argument registers,
+zeroes the second result register, resolves the calling process, checks every
+32-bit argument and checks that every address the call writes is writable by
+the calling context. The body decodes and validates, then calls the same core
+the table entry and the WASM host call of that name use: the `native_*`
+functions of `native_driver.c` for transfer buffers, port I/O, the framebuffer
+geometry and the startup record; `ipc.c`, `io_region.c`, `dma_region_reserve`
+and `framebuffer.c` directly for the rest.
+
+Guarantees:
+
+- **The caller's context is the calling process's.** The table entries that
+  take a context id (`ipc_send`, `ipc_recv`, `ipc_wait`, `ipc_select_*`,
+  `ipc_peer_await`, `console_register_fb`) keep that argument slot, and the
+  kernel never reads it: the IDL marks it `ignored`. A caller that writes
+  another context's id there acts as itself.
+- **No user address is dereferenced.** A body reaches user memory only through
+  `mm_user_read` and `mm_user_write`
+  ([06-memory-management.md](06-memory-management.md)), which copy between the
+  range and kernel memory, so a value is checked on the copy the kernel uses. An
+  address the call writes is checked before the call consumes anything — a
+  message is not dequeued, a console byte not taken, for a buffer that cannot
+  receive it.
+- **Refusals are packed codes**, the core's own; the IPC calls answer the IPC
+  layer's `IPC_ERR_*` values and `IPC_EMPTY` (1).
+- **The gates are the WASM host calls' gates.** Port I/O asks
+  `policy_authorize_io` for every byte of the access, register windows go
+  through `io_region`, `dma_region_alloc` through `dma_region_reserve`
+  (`dma.buffer`, the approved window, the page budget).
+- **The framebuffer needs `mmio.map`.** `framebuffer_info`, `framebuffer_pixel`,
+  `framebuffer_set_geometry`, `console_register_fb` and acquiring a
+  `BUFFER_KIND_FRAMEBUFFER` object are refused with
+  `WASMOS_ERR_KERNEL_NOT_AUTHORIZED` without it. `console_register_fb` also
+  requires that the caller own the endpoint it registers and a mapped
+  framebuffer object. The ring-0 table entries carry no such gate (#762).
+
+Memory a call maps is recorded as a user region of the calling context, so a
+later call accepts a pointer into it:
+
+| Call                                | Window                                   | Backing |
+|-------------------------------------|------------------------------------------|---------|
+| `xfer_buffer_acquire`, `xfer_buffer_map_borrowed` | device window, `0x84_0000_0000`, 16 MiB per mapping | the object's frames, mapped eagerly; the region owns none |
+| `vm_map`                            | `MM_USER_NATIVE_HEAP_BASE` `0x85_0000_0000`, 4 GiB | zeroed frames the region owns, demand-mapped, freed by `vm_unmap` or at exit |
+| `dma_region_alloc`                  | `MM_USER_NATIVE_DMA_BASE` `0x86_0000_0000`, 4 GiB  | zeroed contiguous frames below 2 GiB the region owns, freed at exit |
+
+`mm_user_region_place` picks the lowest gap in a window and leaves one unmapped
+page between regions; `mm_user_region_remove` unmaps a whole region on every
+CPU and frees the frames it owns. The framebuffer object is device memory:
+mapped for the process, and not reachable as a system-call argument
+(`WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE`).
 
 #### IPC Call Pending Queue
 
@@ -424,6 +493,7 @@ runs `run-qemu-test` and then `run-qemu-ring3-test` (`scripts/system/BUILD.py`).
 - `[test] ring3 yield syscall ok`
 - `[test] ring3 native abi ok`
 - `[test] ring3 native gettid ok`
+- `[test] ring3 native api syscalls ok` (the native driver API calls, self-checked by the probe)
 
 **IPC enforcement:**
 - `[test] ring3 ipc syscall ok`
@@ -543,7 +613,7 @@ plus the kernel libc, packed into a `.wap` with `native = true` in its
 `gfx_compositor`, `font_service`, and `net_stack` ship this way today, as do the
 native GPU drivers (`framebuffer`, `bochs`, `ramfb`). So the service runtime,
 the packer path, and the loader are all present — a native service is NOT
-compiled into the kernel image and does NOT need a new syscall surface.
+compiled into the kernel image.
 
 The gap is *isolation*: native `.wap` services currently execute in **ring-0**.
 They are separate processes with their own entry and heap, but they are not
@@ -561,10 +631,13 @@ execution path rather than adding a new one:
   [Syscall Interface](#syscall-interface)) already carries native ring-3
   process/thread/IPC primitives and backs the ring-3 native threading smoke
   tests, so the CPU-side plumbing exists.
-- **Route `libsys_native` through the syscall ABI.** The service primitives
-  `libsys_native` exposes must be reachable from ring-3 over `INT 0x80` (or a
-  thin syscall shim) rather than by direct kernel calls, reusing the existing
-  capability checks — no privilege a WASM service would not also get.
+- **Route `libsys_native` through the syscall ABI.** The kernel side exists:
+  every entry of the native driver API is a system call
+  ([Native System Calls](#native-system-calls)) behind the capability checks a
+  WASM service gets. What remains is the user-space side: a
+  `wasmos_driver_api_t` whose entries are the libc wrappers
+  (`wasmos/syscall_native.h`), handed to the service in place of the kernel's
+  table.
 
 This is shared across every native service (`gfx_compositor`, `font_service`,
 `net_stack`), not net-stack-specific. Tracked in #175.

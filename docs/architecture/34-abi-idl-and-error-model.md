@@ -41,6 +41,7 @@ generator:
 | `abi/opcodes.yaml`    | `scripts/gen_abi_opcodes.py`    | IPC opcodes: the positive `ipc_message_t.type` values |
 | `abi/constants.yaml`  | `scripts/gen_abi_constants.py`  | Plain values a peer passes or interprets |
 | `abi/errors.yaml`     | `scripts/gen_abi_errors.py`     | The transport status, the domain registry, and the domain codes |
+| `abi/syscalls.yaml`   | `scripts/gen_abi_syscalls.py`   | Native system calls: numbers, parameters, results, documentation |
 
 Output goes to `abi/generated/<lang>/` for C, Rust, Go, Zig, and AssemblyScript
 and to `abi/generated/docs/` for the reference tables. It is checked in, so a
@@ -198,6 +199,51 @@ and nothing in the tree calls the stubs. Bit-level arg packing, the
 transfer-buffer borrow/release ownership contract for payload-carrying opcodes, a
 native runtime flavor, and consumer adoption are open.
 
+### `abi/syscalls.yaml`
+
+Declares the native system calls: what a ring-3 native process raises with
+`int 0x80` or `svc #0`
+([11-ring3-isolation-and-separation.md](11-ring3-isolation-and-separation.md)).
+It is separate from `abi/hostcalls.yaml` because the two ABIs differ in kind: a
+host call names guest memory by wasm32 linear-memory offset and its id is a
+position in the link tables; a system call names memory by 64-bit user address
+and its number is written in the IDL. Its output is C only: the kernel and the
+C libc are the two parties.
+
+An entry has a `name`, an explicit `number`, a `returns` kind (`status`,
+`value`, `noreturn`), an optional `result2` naming the value returned in the
+second result register, a `doc`, and up to six positional `params`:
+
+| Param kind | Meaning | Generated check |
+|------------|---------|-----------------|
+| `scalar`, `handle` | a value; `type` `u32` (default), `i32` or `u64` | `u32`: the slot is zero above bit 31. `i32`: the slot is the sign extension of its low half. Otherwise `WASMOS_INVAL` |
+| `ptr`      | a user address whose extent the body defines | none; the body validates |
+| `buf`      | a user range the call reads, sized by `len:` (a parameter) or `bytes:` (fixed) | none; the body reads it through `mm_user_read` |
+| `out`      | a user range the call writes, sized likewise | writable by the caller's context (`mm_user_range_permitted`), else `WASMOS_ERR_KERNEL_BAD_POINTER`, before the body runs |
+| `ignored`  | a slot the kernel never reads | none |
+
+`dispatch: manual` marks a call whose case is hand-written in
+`src/kernel/syscall.c`; `wrapper: manual` or `none` one whose libc wrapper is
+hand-written or absent; `caller: false` a call that needs no calling process.
+
+`scripts/gen_abi_syscalls.py` generates:
+
+| Output | Content | Consumer |
+|--------|---------|----------|
+| `abi/generated/c/wasmos_syscall_ids.h` | `wasmos_syscall_id_t`, `WASMOS_NATIVE_SYSCALL_ABI_TAG` | `src/kernel/include/syscall.h`, `src/libc/include/wasmos/syscall_native.h` |
+| `abi/generated/c/wasmos_syscall_dispatch.inc` | `syscall_native_dispatch`: one case per `dispatch: generated` call | `src/kernel/syscall.c` |
+| `abi/generated/c/wasmos_syscall_bodies.h` | prototypes of the bodies `sys_native_<name>` | `src/kernel/syscall_native.c` |
+| `abi/generated/c/wasmos_syscall_wrappers.h` | `wasmos_sys_<name>` inline wrappers | `src/libc/include/wasmos/syscall_native.h` |
+| `abi/generated/docs/syscalls.md` | the reference table | documentation |
+
+A body's prototype is generated, so a change to an entry's parameters fails the
+kernel build until the body follows. The generator refuses a number at or above
+`0x100` (the WARP host-call range), a number that is not above the previous
+entry's, more than six parameters, and a `len:` that names no parameter.
+
+**Numbers are append-only.** A number is never reused or changed; retiring a
+call leaves its number unassigned.
+
 ### `abi/errors.yaml`
 
 Declares the error vocabulary (see the error model below): the `transport` axis
@@ -232,6 +278,11 @@ its tag equals its own (`wasmos_app_aot_select`), because an AOT binary rebinds
 its imports by position. A mismatch falls back to compiling the module at load.
 Within one tree the variants cannot disagree: all of them are generated from one
 IDL and the `--check` gate rejects a stale file.
+
+`WASMOS_NATIVE_SYSCALL_ABI_TAG` is the same kind of hash over every native
+system call's number, name, return kind, second result and parameter kinds. No
+loader compares it yet: the kernel and the libc wrappers are built from one
+tree, and a native `.wap` records no tag (#175).
 
 A `static_assert` of a derived version in every variant's translation unit, which
 would also catch a guest built against another tree's bindings, is a proposal.

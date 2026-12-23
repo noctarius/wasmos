@@ -44,7 +44,15 @@ typedef struct {
     int32_t exit_status; /* the reaped child's status; valid only when status == 0 */
 } wasmos_wait_result_t;
 
-#if defined(__x86_64__)
+#if defined(WASMOS_SYSCALL_NATIVE_HOST_TEST)
+/* A host unit test supplies the three trap stubs and routes them to the
+ * kernel's syscall_dispatch, so the wrappers below run against the real
+ * dispatcher (tests/unit/test_syscall_native.c). */
+int64_t wasmos_syscall0(uint64_t id);
+int64_t wasmos_syscall1(uint64_t id, uint64_t arg0);
+wasmos_sysret2_t wasmos_syscall6_ret2(uint64_t id, uint64_t arg0, uint64_t arg1, uint64_t arg2,
+                                      uint64_t arg3, uint64_t arg4, uint64_t arg5);
+#elif defined(__x86_64__)
 #include "wasmos/syscall_x86_64.h"
 #else
 #include "wasmos/syscall_aarch64.h"
@@ -104,16 +112,20 @@ static inline wasmos_ipc_call_result_t wasmos_sys_ipc_call_result(uint32_t endpo
 /* Does not return when the syscall path succeeds. This is userland (ring 3 /
  * EL0): it cannot kpanic (a kernel symbol) or halt (privileged). If the exit
  * syscall ever fails to take effect, just keep re-issuing it so the thread/
- * process never falls through into caller code. */
+ * process never falls through into caller code.
+ *
+ * `status` is passed sign-extended to 64 bits: the kernel accepts an i32
+ * argument only in that form and refuses a zero-extended negative value with
+ * WASMOS_INVAL (abi/syscalls.yaml, `type: i32`). */
 static inline void wasmos_sys_exit(int32_t status) {
     for (;;) {
-        (void)wasmos_syscall1(WASMOS_SYSCALL_EXIT, (uint32_t)status);
+        (void)wasmos_syscall1(WASMOS_SYSCALL_EXIT, (uint64_t)(int64_t)status);
     }
 }
 
 static inline void wasmos_sys_thread_exit(int32_t status) {
     for (;;) {
-        (void)wasmos_syscall1(WASMOS_SYSCALL_THREAD_EXIT, (uint32_t)status);
+        (void)wasmos_syscall1(WASMOS_SYSCALL_THREAD_EXIT, (uint64_t)(int64_t)status);
     }
 }
 

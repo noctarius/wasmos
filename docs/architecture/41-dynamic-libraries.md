@@ -466,11 +466,12 @@ symbol table is its export table. The facade's side of it is one data symbol,
 and a table of the functions it bridges, each with its name and WARP signature
 string. The payload is compiled for the general-purpose registers only
 (`-mgeneral-regs-only`). The kernel preserves the floating-point and vector
-registers of ring-3 code across preemption. Across an x86_64 `int 0x80` they
-follow the SysV call convention, and the syscall wrappers declare them
-clobbered ([Threading and Lifecycle](08-threading-and-lifecycle.md),
-"FP/SIMD state"). The flag is therefore a build choice of the payload, not a
-requirement the kernel imposes. `native_lib.c` validates,
+registers of ring-3 code across preemption, and across an x86_64 `int 0x80`
+they follow the SysV call convention, which the syscall wrappers declare. On
+x86_64 a device interrupt, MSI, NMI or `#PF` that does not preempt still saves
+and restores no vector state (#796;
+[Threading and Lifecycle](08-threading-and-lifecycle.md), "FP/SIMD state"),
+so the flag stays a requirement there until #796 is closed. `native_lib.c` validates,
 lays out and relocates an image and looks its symbols up; it depends on no
 runtime and no address space, and `native_lib_map.c` maps an image into a
 given root at a given base. The packer validates a payload with the same code.

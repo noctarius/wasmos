@@ -128,8 +128,12 @@ is not implemented.
 The other x86_64 entries (`int 0x80`, device IRQ, MSI, NMI, `#PF`) save no
 vector state. A syscall follows the SysV call convention for vector
 registers: XMM0–XMM15 are not preserved, and the native wrappers
-(`wasmos/syscall_x86_64.h`) declare them clobbered. FCW and MXCSR survive
-every entry because the kernel never writes them. An interrupt that does not
+(`wasmos/syscall_x86_64.h`) declare them clobbered. FCW and MXCSR are not
+preserved across a syscall that blocks either: the thread returns through the
+syscall stub, which loads no vector state, so it gets the FCW and MXCSR of
+whichever ring-3 context `context_switch.S` (FXRSTOR64) last restored on that
+CPU. Code that changes the rounding mode or FTZ/DAZ sets it again after a
+syscall. An interrupt that does not
 preempt can therefore still overwrite the XMM registers of the ring-3 code it
 interrupts wherever its handler's C uses SSE. Restoring the state at those
 exits wedges the SMP boot in a TLB-shootdown wait with every CPU NMI-blocked

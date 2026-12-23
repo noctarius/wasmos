@@ -573,8 +573,9 @@ isr_syscall_128:
     # saved register frame and returns the syscall result in RAX. Every
     # general-purpose register but RAX comes back as it was. XMM0-XMM15 follow
     # a SysV call: they are not preserved, and the native wrappers
-    # (wasmos/syscall_x86_64.h) declare them clobbered. FCW and MXCSR survive
-    # because the kernel never writes them.
+    # (wasmos/syscall_x86_64.h) declare them clobbered. FCW and MXCSR are not
+    # preserved across a syscall that blocks: this stub loads no vector state,
+    # so the thread gets those of the ring-3 context last restored on the CPU.
     # TODO(#796): the vector registers of the trapping thread are not restored
     # here, nor by the device IRQ, MSI, NMI and #PF stubs, so kernel C that
     # uses SSE on those paths clobbers them; restoring them at those exits

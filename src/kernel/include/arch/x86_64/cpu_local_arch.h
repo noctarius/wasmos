@@ -15,7 +15,8 @@ struct cpu_local;
  * arrays in cpu_x86_64.c; for APs they are allocated at SMP bring-up time. */
 typedef struct {
     /* The FXSAVE64 image (process_context_t.fp_state, 16-byte aligned) that the
-     * trap stubs save ring-3 x87/SSE state into: the one of the thread last
+     * timer stub (isr_irq_0) saves ring-3 x87/SSE state into on entry from
+     * ring 3 and restores it from on return to ring 3: the one of the thread last
      * dispatched on this CPU (cpu_set_user_fp_area), 0 before the first
      * dispatch. It must stay the first member: cpu_isr.S reads it at
      * %gs:CPU_LOCAL_USER_FP_OFFSET (16). */

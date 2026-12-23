@@ -368,7 +368,6 @@ static inline void arch_context_save_irq_fp(process_context_t* ctx, const irq_fr
  * `sp`. A frame entered from ring 3 carries a five-word privilege-return frame
  * (rip, cs, rflags, rsp, ss); all of it is rewritten, because iretq would
  * otherwise restore the stale user SS:RSP and fault. */
-
 static inline void arch_irq_frame_redirect_kernel(irq_frame_t* frame, uint64_t pc, uint64_t sp) {
     frame->cs = X86_SEL_KERNEL_CS;
     frame->rip = pc;

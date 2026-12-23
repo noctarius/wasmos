@@ -13,6 +13,9 @@ system-call wrappers, and its argument selects what it does.
 - The anonymous memory it maps is given back when it exits.
 - /sys/proc/<pid>/ring reads 3 for it and 0 for a native service the ring-0
   loader still runs (font-service).
+- An entry that refuses the API version (returns -2) ends the process
+  START_FAILED with WASMOS_ERR_DRIVER_ABI_MISMATCH, as a refused ring-0 start
+  does.
 """
 
 import os
@@ -51,6 +54,11 @@ STATUS = re.compile(rb"status=(-?\d+)\.")
 FREE_LINE = re.compile(rb"free:\s+(\d+) (B|KB|MB|GB)")
 UNIT_BYTES = {b"B": 1, b"KB": 1 << 10, b"MB": 1 << 20, b"GB": 1 << 30}
 HOLD = re.compile(rb"\[r3probe\] hold pid=(\d+)")
+# WASMOS_ERR_DRIVER_ABI_MISMATCH: -((WASMOS_ERR_DOMAIN_DRIVER 7 << 16) | 8)
+# (abi/errors.yaml).
+ABI_MISMATCH = -((7 << 16) | 8)
+ABI_UNIT = "r3abi"
+LAST_END = re.compile(rb"last end: ([a-z -]+?) \(status (-?\d+)\)")
 # The probe's `mem` mode maps and touches 8 MiB and exits without unmapping,
 # from an image with 1 MiB of .bss on a stack it touches 768 KiB of. MEM_RUNS
 # of them keep 64 MiB when the exit does not free the mapping, 8 MiB when it
@@ -167,6 +175,23 @@ class NativeRing3Test(unittest.TestCase):
             f"{MEM_RUNS} exited probes kept {(before - after) >> 10} KiB "
             f"(free {before >> 10} KiB before, {after >> 10} KiB after)",
         )
+
+    def test_e_an_abi_refusal_ends_start_failed(self):
+        """The start file ends an entry's -2 START_FAILED with
+        WASMOS_ERR_DRIVER_ABI_MISMATCH; the supervisor reports both."""
+        out, status = self._probe("abi-refuse")
+        self.assertIn(b"[r3probe] abi-refuse", out, f"the probe did not run\n{out!r}")
+        self.assertEqual(status, ABI_MISMATCH, f"exit status\n{out!r}")
+        out = self._run(f"svc submit {ABI_UNIT} {PROBE} restart=never -- abi-refuse")
+        self.assertIn(f"svc: {ABI_UNIT} accepted".encode(), out, f"submit\n{out!r}")
+        match = None
+        for _ in range(30):
+            match = LAST_END.search(self._run(f"svc status {ABI_UNIT}"))
+            if match:
+                break
+        self.assertIsNotNone(match, f"the unit never ended\n{self.session.tail()}")
+        self.assertEqual(match.group(1), b"start failed")
+        self.assertEqual(int(match.group(2)), ABI_MISMATCH)
 
     @requires_package("system/services/fontsvc.wap")
     def test_d_sysfs_reports_the_ring(self):

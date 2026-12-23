@@ -11,6 +11,7 @@ _Static_assert(offsetof(arch_user_entry_t, pc) == 0, "pc offset");
 _Static_assert(offsetof(arch_user_entry_t, link) == 8, "link offset");
 _Static_assert(offsetof(arch_user_entry_t, sp) == 16, "sp offset");
 _Static_assert(offsetof(arch_user_entry_t, args) == 24, "args offset");
+_Static_assert(offsetof(arch_user_entry_t, kernel_sp) == 56, "kernel_sp offset");
 
 /* SPSR 0 is EL0t with D, A, I and F clear: user code runs with interrupts
  * enabled. `link` goes in x30. Every load comes from `entry` through x9, so no
@@ -92,6 +93,15 @@ void arch_user_enter_regs(const arch_user_entry_t* entry) {
                      "movi v31.2d, #0\n\t"
                      "msr fpcr, xzr\n\t"
                      "msr fpsr, xzr\n\t"
+                     /* ERET leaves SP_EL1 where it is, and the first
+                      * exception from EL0 enters on it: move it to the entry
+                      * stack, 16-byte aligned as cpu_set_kernel_stack stores
+                      * it. Nothing on the current stack is used again. */
+                     "ldr x10, [x9, #56]\n\t"
+                     "and x10, x10, #0xfffffffffffffff0\n\t"
+                     "cbz x10, 1f\n\t"
+                     "mov sp, x10\n\t"
+                     "1:\n\t"
                      "mov x9, xzr\n\t"
                      "mov x10, xzr\n\t"
                      "eret"

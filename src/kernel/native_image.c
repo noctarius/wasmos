@@ -123,6 +123,11 @@ int native_image_check_ring3(const uint8_t* elf, uint32_t size, uint16_t machine
         if ((ph->p_flags & NATIVE_IMAGE_PF_W) && (ph->p_flags & NATIVE_IMAGE_PF_X)) {
             return ni_refuse(why, "segment writable and executable");
         }
+        /* Neither page-table format has a present user page that cannot be
+         * read, so a segment without PF_R could not be mapped as it asks. */
+        if ((ph->p_flags & NATIVE_IMAGE_PF_R) == 0) {
+            return ni_refuse(why, "segment not readable");
+        }
         const uint64_t lo = ni_page_down(ph->p_vaddr);
         const uint64_t hi = ni_page_down(ph->p_vaddr + ph->p_memsz - 1u) + NI_PAGE;
         for (uint16_t j = 0; j < i; ++j) {
@@ -146,6 +151,11 @@ int native_image_check_ring3(const uint8_t* elf, uint32_t size, uint16_t machine
         return ni_refuse(why, "no loadable segment");
     }
     if (relro && relro->p_memsz != 0) {
+        /* A RELRO range starts on a page (lld and GNU ld align it), so
+         * dropping write from its pages takes it from no byte before it. */
+        if ((relro->p_vaddr & (NI_PAGE - 1ULL)) != 0) {
+            return ni_refuse(why, "RELRO range not page-aligned");
+        }
         int inside = 0;
         for (uint16_t i = 0; i < hdr->e_phnum; ++i) {
             const ni_phdr_t* ph = ni_phdr(elf, i);
@@ -203,7 +213,7 @@ int native_image_plan_ring3(const uint8_t* elf, uint32_t size,
         uint64_t ro_hi = hi;
         if (relro && relro->p_memsz != 0 && (ph->p_flags & NATIVE_IMAGE_PF_W) &&
             relro->p_vaddr >= ph->p_vaddr && relro->p_vaddr < ph->p_vaddr + ph->p_memsz) {
-            ro_lo = ni_page_down(relro->p_vaddr);
+            ro_lo = relro->p_vaddr;
             ro_hi = ni_page_down(relro->p_vaddr + relro->p_memsz);
             if (ro_hi <= ro_lo) {
                 ro_lo = hi;

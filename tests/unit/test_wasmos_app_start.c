@@ -176,9 +176,11 @@ static int test_a_native_entry_status_is_the_entry_result(void) {
 
 /* A native image tagged with this kernel's system-call table is only loaded
  * by the start (native_driver_load_ring3); its entry call enters it in user
- * mode (native_driver_enter_ring3, whose host stub refuses with the
- * app_entry code START_FUNCTION)
- * instead of replaying a status the start recorded. */
+ * mode (native_driver_enter_ring3) instead of replaying a status the start
+ * recorded, and a refused entry's code is what the entry call returns. The
+ * host stub refuses with app_entry START_FUNCTION; that the real
+ * native_driver_enter_ring3 maps each process_enter_user refusal to it is
+ * test_process_lifecycle's s_a_refused_user_entry_returns_its_reason. */
 static int test_a_ring3_native_image_is_entered_by_the_entry_call(void) {
     wasmos_app_desc_t desc;
     wasmos_app_instance_t app;

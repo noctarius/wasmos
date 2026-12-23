@@ -78,6 +78,7 @@
 #include <time.h>
 
 #include "memory.h"
+#include "native_driver.h"
 #include "physmap.h"
 #include "process.h"
 #include "thread.h"
@@ -1877,11 +1878,15 @@ static void s_a_refused_user_entry_returns_its_reason(void) {
     cpu->current_process = proc;
     cpu->current_thread = 0;
     CHECK(process_enter_user(pc, sp, 0) == WASMOS_ERR_KERNEL_NO_CALLER, "no thread is NO_CALLER");
+    CHECK(native_driver_enter_ring3(pc, sp) == WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+          "the native entry call maps NO_CALLER to app_entry START_FUNCTION");
     cpu->current_thread = other;
     CHECK(process_enter_user(pc, sp, 0) == WASMOS_ERR_KERNEL_NO_CALLER,
           "another process's thread is NO_CALLER");
     cpu->current_thread = thread;
     CHECK(process_enter_user(0, sp, 0) == WASMOS_INVAL, "a zero pc is INVAL");
+    CHECK(native_driver_enter_ring3(0, sp) == WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+          "the native entry call maps INVAL to app_entry START_FUNCTION");
     CHECK(process_enter_user(pc, 0, 0) == WASMOS_INVAL, "a zero sp is INVAL");
 
     /* Host stacks lie below the kernel half. */
@@ -1903,6 +1908,8 @@ static void s_a_refused_user_entry_returns_its_reason(void) {
         *steps[i] = 1;
         CHECK(process_enter_user(pc, sp, 0) == WASMOS_ERR_PROCESS_ADDRESS_SPACE,
               "a failed address-space step is ADDRESS_SPACE");
+        CHECK(native_driver_enter_ring3(pc, sp) == WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+              "which the native entry call maps to app_entry START_FUNCTION");
         *steps[i] = 0;
         CHECK(thread->ctx.root_table == kernel_root, "and leaves the thread's root");
         CHECK(proc->user_mode == 0u, "and the process not in user mode");

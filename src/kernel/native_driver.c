@@ -1706,13 +1706,6 @@ int32_t native_driver_load_ring3(uint32_t context_id, const uint8_t* elf_data, u
 }
 
 /* Contract on the declaration in native_driver.h. */
-int32_t native_driver_enter_ring3(uint64_t entry_pc, uint64_t stack_top) {
-    const int32_t rc = process_enter_user(entry_pc, stack_top, 0u);
-    klog_printf("[native-driver] ring-3 entry refused: %d\n", (int)rc);
-    return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
-}
-
-/* Contract on the declaration in native_driver.h. */
 int32_t native_spawn_info_view(uint32_t context_id, uint32_t spawn_info_buffer_id,
                                uint32_t args_cap, native_spawn_info_view_t* out) {
     xfer_buffer_t key;

@@ -24,14 +24,22 @@ typedef struct {
     uint64_t args[4];   /* the first four integer argument registers */
     uint64_t kernel_sp; /* the stack a trap from user mode enters on, installed
                          * on this CPU (cpu_set_kernel_stack) with interrupts
-                         * masked; 0 leaves the installed one */
+                         * masked; 0 leaves the installed one (see below) */
 } arch_user_entry_t;
 
 /* Leave the kernel for user mode with `entry`'s registers and interrupts
  * enabled (x86_64 RFLAGS 0x202: IF set, DF clear; aarch64 SPSR_EL1 0: EL0t,
  * DAIF clear). Never returns: the thread comes back into the kernel only
- * through a syscall, an exception or an interrupt, each of which enters on the
- * stack cpu_set_kernel_stack last installed on this CPU.
+ * through a syscall, an exception or an interrupt.
+ *
+ * With a non-zero entry->kernel_sp, the first trap from user mode enters on
+ * it: on x86_64 through TSS.rsp0, which this installs; on aarch64 because
+ * SP_EL1 is moved to it before the ERET (an ERET does not move SP_EL1). Later
+ * traps enter on the stack cpu_set_kernel_stack last installed on the CPU,
+ * which the dispatcher sets for the thread on every resume (and
+ * context_switch.S loads into SP_EL1 on aarch64). With kernel_sp 0, the first
+ * trap enters on TSS.rsp0 as installed on x86_64, and on the caller's own
+ * stack, below its frame, on aarch64.
  *
  * Interrupts are masked first, and only then is entry->kernel_sp installed,
  * so the CPU it is installed on is the CPU that enters user mode: a

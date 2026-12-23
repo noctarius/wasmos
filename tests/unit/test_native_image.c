@@ -268,15 +268,92 @@ static int test_relro_pages_lose_write(void) {
     return refused_for("RELRO range outside a writable segment") == 0 ? 0 : __LINE__;
 }
 
-/* A segment without PF_R plans without it: the loader grants read only for
- * PF_R. */
-static int test_read_follows_pf_r(void) {
+/* A loadable segment without PF_R is refused: no page-table format maps a
+ * present user page that cannot be read. */
+static int test_a_segment_without_read_is_refused(void) {
     build();
     phdr(1)->p_flags = NATIVE_IMAGE_PF_X;
-    if (check(NULL) != 0 || plan() != 0 || g_pieces[1].pf_flags != NATIVE_IMAGE_PF_X) {
+    if (refused_for("segment not readable") != 0) {
+        return __LINE__;
+    }
+    build();
+    phdr(0)->p_flags = 0;
+    return refused_for("segment not readable") == 0 ? 0 : __LINE__;
+}
+
+/* Adds a PT_GNU_RELRO header after the three loads, over a data segment of
+ * three pages. */
+static void build_relro(uint64_t va, uint64_t memsz) {
+    build();
+    ehdr()->e_phnum = 4;
+    phdr(2)->p_memsz = 0x3000u;
+    set_phdr(3, PT_GNU_RELRO, NATIVE_IMAGE_PF_R, 2u * PAGE, va, 0x100, memsz);
+}
+
+static int test_a_relro_range_running_past_its_segment_is_refused(void) {
+    build_relro(DATA_VA + PAGE, 0x3000u); /* starts inside, ends a page past */
+    return refused_for("RELRO range outside a writable segment") == 0 ? 0 : __LINE__;
+}
+
+/* An unaligned RELRO end is rounded down: its last partial page keeps W. */
+static int test_an_unaligned_relro_end_leaves_its_last_page_writable(void) {
+    build_relro(DATA_VA, 0x1800u);
+    if (check(NULL) != 0 || plan() != 0 || g_piece_count != 4u) {
+        return __LINE__;
+    }
+    const native_image_piece_t* ro = &g_pieces[2];
+    const native_image_piece_t* rw = &g_pieces[3];
+    if (ro->page_va != DATA_VA || ro->pages != 1u || ro->pf_flags != NATIVE_IMAGE_PF_R ||
+        rw->page_va != DATA_VA + PAGE || rw->pages != 2u ||
+        rw->pf_flags != (NATIVE_IMAGE_PF_R | NATIVE_IMAGE_PF_W)) {
         return __LINE__;
     }
     return 0;
+}
+
+/* A RELRO start inside a page would take write from the bytes before it. */
+static int test_an_unaligned_relro_start_is_refused(void) {
+    build_relro(DATA_VA + 0x10u, 0x1000u);
+    return refused_for("RELRO range not page-aligned") == 0 ? 0 : __LINE__;
+}
+
+static int test_two_relro_ranges_are_refused(void) {
+    build_relro(DATA_VA, 0x1000u);
+    ehdr()->e_phnum = 5;
+    set_phdr(4, PT_GNU_RELRO, NATIVE_IMAGE_PF_R, 2u * PAGE, DATA_VA, 0x100, 0x1000);
+    return refused_for("two RELRO ranges") == 0 ? 0 : __LINE__;
+}
+
+static int test_an_image_without_loadable_segments_is_refused(void) {
+    build();
+    phdr(0)->p_type = 0;
+    phdr(1)->p_type = 0;
+    phdr(2)->p_type = 0;
+    return refused_for("no loadable segment") == 0 ? 0 : __LINE__;
+}
+
+static int test_a_32_bit_elf_is_refused(void) {
+    build();
+    ehdr()->e_ident[4] = 1;
+    return refused_for("not an ELF64 image") == 0 ? 0 : __LINE__;
+}
+
+static int test_a_malformed_program_header_table_is_refused(void) {
+    build();
+    ehdr()->e_phentsize = 32u;
+    if (refused_for("program-header table outside the image") != 0) {
+        return __LINE__;
+    }
+    build();
+    ehdr()->e_phnum = 0;
+    return refused_for("program-header table outside the image") == 0 ? 0 : __LINE__;
+}
+
+/* NATIVE_IMAGE_MAX_PHDRS headers are accepted; the extra ones are PT_NULL. */
+static int test_the_largest_program_header_table_is_accepted(void) {
+    build();
+    ehdr()->e_phnum = NATIVE_IMAGE_MAX_PHDRS;
+    return check(NULL) == 0 ? 0 : __LINE__;
 }
 
 int main(void) {
@@ -292,7 +369,15 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_entry_outside_executable_code_is_refused),
         WASMOS_TEST_CASE(test_a_wrapping_program_header_offset_is_refused),
         WASMOS_TEST_CASE(test_relro_pages_lose_write),
-        WASMOS_TEST_CASE(test_read_follows_pf_r),
+        WASMOS_TEST_CASE(test_a_segment_without_read_is_refused),
+        WASMOS_TEST_CASE(test_a_relro_range_running_past_its_segment_is_refused),
+        WASMOS_TEST_CASE(test_an_unaligned_relro_end_leaves_its_last_page_writable),
+        WASMOS_TEST_CASE(test_an_unaligned_relro_start_is_refused),
+        WASMOS_TEST_CASE(test_two_relro_ranges_are_refused),
+        WASMOS_TEST_CASE(test_an_image_without_loadable_segments_is_refused),
+        WASMOS_TEST_CASE(test_a_32_bit_elf_is_refused),
+        WASMOS_TEST_CASE(test_a_malformed_program_header_table_is_refused),
+        WASMOS_TEST_CASE(test_the_largest_program_header_table_is_accepted),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {

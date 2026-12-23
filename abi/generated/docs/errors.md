@@ -109,7 +109,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_VERIFY_READ` | -0x0002002D | the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager |
 | `WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE` | -0x0002002E | the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse |
 | `WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY` | -0x0002002F | the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR |
-| `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020030 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
+| `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020030 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 

@@ -24,6 +24,10 @@
  *                  shows in sysinfo's whole-MB free count.
  *   hold           prints "[r3probe] hold pid=<pid>", becomes READY and waits
  *                  on an endpoint nothing sends to, for as long as it lives.
+ *   abi-refuse     prints "[r3probe] abi-refuse" and returns -2 from
+ *                  `initialize`, the entry's refusal of the table's ABI
+ *                  version, which the start file turns into a START_FAILED
+ *                  end with WASMOS_ERR_DRIVER_ABI_MISMATCH.
  * A fault mode that comes back from its access prints
  * "[r3probe] survived <mode>" and exits 3. No argument, or another one, prints
  * the usage and exits 2. */
@@ -371,6 +375,10 @@ int initialize(wasmos_driver_api_t* api) {
     if (probe_streq(mode, "hold")) {
         probe_hold();
     }
+    if (probe_streq(mode, "abi-refuse")) {
+        probe_write("[r3probe] abi-refuse\n");
+        return -2;
+    }
     if (probe_streq(mode, "fault-null")) {
         probe_write("[r3probe] fault-null\n");
         (void)*(volatile uint32_t*)(uintptr_t)0u;
@@ -381,8 +389,8 @@ int initialize(wasmos_driver_api_t* api) {
         probe_write("[r3probe] fault-unmapped\n");
         *(volatile uint32_t*)(uintptr_t)PROBE_UNMAPPED_ADDRESS = 1u;
     } else {
-        probe_write("[r3probe] usage: api | mem | hold | fault-null | fault-kernel | "
-                    "fault-unmapped\n");
+        probe_write("[r3probe] usage: api | mem | hold | abi-refuse | fault-null | "
+                    "fault-kernel | fault-unmapped\n");
         api->proc_exit(2);
     }
     probe_write("[r3probe] survived ");

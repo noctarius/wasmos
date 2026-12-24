@@ -309,9 +309,9 @@ driver:
 
 The bootloader puts every entry of kind `wasmos_app` into the boot-info module
 table, from which modules can be started before any filesystem is mounted. All
-entries are readable as files once `fs-init` has started. The bootstrap flag
-(`WASMOS_INITFS_ENTRY_FLAG_BOOTSTRAP`) is stored in the image, and nothing in the
-tree reads it.
+entries are readable as files once `fs-init` has started. The entry `flags`
+field is reserved: `scripts/make_initfs.py` writes it as zero and nothing reads
+it ([04-boot-and-handoff.md](04-boot-and-handoff.md#initfs-format)).
 
 ---
 

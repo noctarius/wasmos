@@ -16,10 +16,6 @@ ENTRY_KIND = {
     "data": 3,
 }
 
-ENTRY_FLAG = {
-    "bootstrap": 1 << 0,
-}
-
 
 def encode_c_string(value: str, width: int) -> bytes:
     raw = value.encode("ascii")
@@ -55,18 +51,13 @@ def build_initfs(
     packed_entries: list[bytes] = []
 
     for entry, payload in entry_payloads:
-        flags = 0
-        for flag_name in entry.get("flags", []):
-            if flag_name not in ENTRY_FLAG:
-                raise ValueError(f"unsupported initfs flag: {flag_name}")
-            flags |= ENTRY_FLAG[flag_name]
         path = entry.get("path")
         if not isinstance(path, str) or not path:
             raise ValueError("initfs path must be a non-empty string")
         packed_entries.append(
             INITFS_ENTRY_STRUCT.pack(
                 ENTRY_KIND[entry["kind"]],
-                flags,
+                0,  # flags: reserved, no bit is defined (boot.h)
                 cursor,
                 len(payload),
                 encode_c_string(path, 96),

@@ -342,7 +342,7 @@ The bootstrap image format is minimal and append-only.
 | Field    | Type       | Meaning                                                     |
 |----------|------------|-------------------------------------------------------------|
 | `type`   | `uint32_t` | see entry types below                                       |
-| `flags`  | `uint32_t` | `WASMOS_INITFS_ENTRY_FLAG_BOOTSTRAP = (1 << 0)`             |
+| `flags`  | `uint32_t` | reserved: no bit is defined; written as zero, never read    |
 | `offset` | `uint32_t` | byte offset of payload from start of blob                   |
 | `size`   | `uint32_t` | payload byte length                                         |
 | `path`   | `char[96]` | NUL-terminated logical path (e.g. `system/drivers/ata.wap`) |

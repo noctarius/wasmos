@@ -66,9 +66,6 @@ typedef enum {
     WASMOS_INITFS_ENTRY_DATA = 3
 } wasmos_initfs_entry_type_t;
 
-/* Marks the entry the boot chain should start from before a filesystem exists. */
-#define WASMOS_INITFS_ENTRY_FLAG_BOOTSTRAP (1u << 0)
-
 /* entry_count entries of entry_size bytes follow immediately after header_size bytes.
  * total_size is the length of the whole image, payload included, and must not exceed the
  * file the bootloader read. */
@@ -82,8 +79,9 @@ typedef struct __attribute__((packed)) {
     uint32_t reserved;
 } wasmos_initfs_header_t;
 
-/* `type` is a wasmos_initfs_entry_type_t and `flags` a mask of
- * WASMOS_INITFS_ENTRY_FLAG_*.  `offset` is a byte offset from the start of the initfs
+/* `type` is a wasmos_initfs_entry_type_t.  `flags` is reserved: no bit is defined, the
+ * packer (scripts/make_initfs.py) writes zero and neither the bootloader nor the kernel
+ * reads it.  `offset` is a byte offset from the start of the initfs
  * image (never into the header or entry table) and `size` the payload length; the two
  * must stay inside total_size.  `path` is the entry's absolute path, NUL-terminated. */
 typedef struct __attribute__((packed)) {

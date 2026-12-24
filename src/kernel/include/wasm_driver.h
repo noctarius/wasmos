@@ -48,7 +48,10 @@ typedef struct {
     const char* entry_export; /* exported function name called as the driver entry point */
     uint32_t stack_size;
     uint32_t heap_size;
-    uint32_t entry_argc; /* meaningful values in entry_argv; at most 4 */
+    /* Meaningful values in entry_argv; at most 4 (see wasm_driver_call_entry
+     * for what each backend does with more). entry_argv must be non-NULL
+     * whenever entry_argc > 0 under WARP; wasm3 reads a NULL one as zeros. */
+    uint32_t entry_argc;
     const uint32_t* entry_argv;
     /* The libraries of the module's link set in load order, library_count of
      * them; NULL and 0 for a module that needs none. The array is borrowed for
@@ -145,7 +148,11 @@ int wasm_driver_endpoint(const wasm_driver_t* driver, uint32_t* out_endpoint);
  * (abi/errors.yaml): NOT_STARTED for an inactive driver, NO_EXPORT for a missing
  * export, START_FUNCTION when the module's start could not run (WARP),
  * TOO_MANY_ARGS when manifest.entry_argc exceeds 4 (wasm3), TRAPPED when the
- * module trapped. */
+ * module trapped.
+ * The backends disagree on an entry_argc above 4: wasm3 refuses the call with
+ * TOO_MANY_ARGS, while WARP does not check it and calls the export with
+ * entry_argv[0..3], silently dropping the rest (call_export_mod and
+ * warp_r3_call_export in warp_driver.cpp). */
 int wasm_driver_call_entry(wasm_driver_t* driver);
 
 /* Call an arbitrary export by name with argc i32 arguments from argv,

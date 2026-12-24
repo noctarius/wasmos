@@ -63,12 +63,13 @@ class VirtioInputDeclinedTest(unittest.TestCase):
             f"the touch device's virtio-input unit never stopped\n"
             f"--- tail ---\n{self.session.tail()}",
         )
-        # A restart follows the supervisor's backoff (250 ms first); a system
-        # that stays quiet for the probe window after the stop has not
-        # restarted the unit.
+        # The supervisor reports each end of a unit once (sv_log_end): as
+        # "stopped", which it never restarts, or as "ended ...; restart". The
+        # console answering a typed probe after the stop shows the guest still
+        # running, with the account of that end in the buffer.
         self.assertTrue(
-            self.session.settle(probe_s=5, timeout_s=60),
-            f"the system never went idle after the decline\n"
+            self.session.settle(timeout_s=60),
+            f"typed keys stopped reaching the shell after the decline\n"
             f"--- tail ---\n{self.session.tail()}",
         )
         buf = bytes(self.session.buf)

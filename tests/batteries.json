@@ -293,6 +293,7 @@
       "files": [
         "test_boot_diagnosis.py",
         "test_cli_echo_match.py",
+        "test_cli_settle_probe.py",
         "test_wasm_inspect.py",
         "test_buildgen_component_switch.py",
         "test_buildgen_ccache.py",

@@ -65,6 +65,7 @@ pub const WASMOS_ERR_DOMAIN_APP_ENTRY: u16 = 43;
 pub const WASMOS_ERR_DOMAIN_CBOR: u16 = 44;
 pub const WASMOS_ERR_DOMAIN_VG: u16 = 45;
 pub const WASMOS_ERR_DOMAIN_NLIB: u16 = 46;
+pub const WASMOS_ERR_DOMAIN_SCRIPT: u16 = 47;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -569,6 +570,13 @@ pub const WASMOS_ERR_NLIB_NO_FIBER: i32 = -0x002E0001; // every fiber of the lib
 pub const WASMOS_ERR_NLIB_BAD_FIBER: i32 = -0x002E0002; // resume names no fiber that is suspended in a callback
 pub const WASMOS_ERR_NLIB_BAD_POINTER: i32 = -0x002E0003; // a pointer argument or the reply record lies outside the linear memory native code may address
 pub const WASMOS_ERR_NLIB_BAD_CALLBACK: i32 = -0x002E0004; // the native code asked for a callback the facade does not have
+pub const WASMOS_ERR_SCRIPT_BAD_ARGS: i32 = -0x002F0001; // a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive
+pub const WASMOS_ERR_SCRIPT_CANNOT_OPEN: i32 = -0x002F0002; // a script file cannot be opened: fopen failed, or the host's on_load refused it
+pub const WASMOS_ERR_SCRIPT_NEST_TOO_DEEP: i32 = -0x002F0003; // script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX
+pub const WASMOS_ERR_SCRIPT_COMMAND_FAILED: i32 = -0x002F0004; // a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded
+pub const WASMOS_ERR_SCRIPT_HOOK_PENDING: i32 = -0x002F0005; // a hook went pending under wasmos_script_run, which has nothing to complete it with
+pub const WASMOS_ERR_SCRIPT_EXPAND: i32 = -0x002F0006; // the text cannot be expanded: an unterminated quote, or a result longer than the output buffer
+pub const WASMOS_ERR_SCRIPT_NOT_LOADING: i32 = -0x002F0007; // the runner is not waiting for a file's text: no load or read of the host's is outstanding
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -645,6 +653,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_CBOR => "cbor",
         WASMOS_ERR_DOMAIN_VG => "vg",
         WASMOS_ERR_DOMAIN_NLIB => "nlib",
+        WASMOS_ERR_DOMAIN_SCRIPT => "script",
         else => "unknown",
     };
 }
@@ -1154,6 +1163,13 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_NLIB_BAD_FIBER => "nlib.BAD_FIBER",
         WASMOS_ERR_NLIB_BAD_POINTER => "nlib.BAD_POINTER",
         WASMOS_ERR_NLIB_BAD_CALLBACK => "nlib.BAD_CALLBACK",
+        WASMOS_ERR_SCRIPT_BAD_ARGS => "script.BAD_ARGS",
+        WASMOS_ERR_SCRIPT_CANNOT_OPEN => "script.CANNOT_OPEN",
+        WASMOS_ERR_SCRIPT_NEST_TOO_DEEP => "script.NEST_TOO_DEEP",
+        WASMOS_ERR_SCRIPT_COMMAND_FAILED => "script.COMMAND_FAILED",
+        WASMOS_ERR_SCRIPT_HOOK_PENDING => "script.HOOK_PENDING",
+        WASMOS_ERR_SCRIPT_EXPAND => "script.EXPAND",
+        WASMOS_ERR_SCRIPT_NOT_LOADING => "script.NOT_LOADING",
         else => "unknown",
     };
 }
@@ -1662,6 +1678,13 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_NLIB_BAD_FIBER => "resume names no fiber that is suspended in a callback",
         WASMOS_ERR_NLIB_BAD_POINTER => "a pointer argument or the reply record lies outside the linear memory native code may address",
         WASMOS_ERR_NLIB_BAD_CALLBACK => "the native code asked for a callback the facade does not have",
+        WASMOS_ERR_SCRIPT_BAD_ARGS => "a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive",
+        WASMOS_ERR_SCRIPT_CANNOT_OPEN => "a script file cannot be opened: fopen failed, or the host's on_load refused it",
+        WASMOS_ERR_SCRIPT_NEST_TOO_DEEP => "script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX",
+        WASMOS_ERR_SCRIPT_COMMAND_FAILED => "a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded",
+        WASMOS_ERR_SCRIPT_HOOK_PENDING => "a hook went pending under wasmos_script_run, which has nothing to complete it with",
+        WASMOS_ERR_SCRIPT_EXPAND => "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer",
+        WASMOS_ERR_SCRIPT_NOT_LOADING => "the runner is not waiting for a file's text: no load or read of the host's is outstanding",
         else => "unknown error",
     };
 }
@@ -3905,8 +3928,45 @@ pub fn nlibErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `script` domain's codes as Zig errors, `Script<Code>`.
+pub const ScriptError = error{
+    ScriptBadArgs,
+    ScriptCannotOpen,
+    ScriptNestTooDeep,
+    ScriptCommandFailed,
+    ScriptHookPending,
+    ScriptExpand,
+    ScriptNotLoading,
+};
+/// The `ScriptError` a packed `script` code names, or null for any other code.
+pub fn scriptErrorFromCode(c: i32) ?ScriptError {
+    return switch (c) {
+        WASMOS_ERR_SCRIPT_BAD_ARGS => error.ScriptBadArgs,
+        WASMOS_ERR_SCRIPT_CANNOT_OPEN => error.ScriptCannotOpen,
+        WASMOS_ERR_SCRIPT_NEST_TOO_DEEP => error.ScriptNestTooDeep,
+        WASMOS_ERR_SCRIPT_COMMAND_FAILED => error.ScriptCommandFailed,
+        WASMOS_ERR_SCRIPT_HOOK_PENDING => error.ScriptHookPending,
+        WASMOS_ERR_SCRIPT_EXPAND => error.ScriptExpand,
+        WASMOS_ERR_SCRIPT_NOT_LOADING => error.ScriptNotLoading,
+        else => null,
+    };
+}
+/// The packed code a `ScriptError` stands for, or null for any other error.
+pub fn scriptErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.ScriptBadArgs => WASMOS_ERR_SCRIPT_BAD_ARGS,
+        error.ScriptCannotOpen => WASMOS_ERR_SCRIPT_CANNOT_OPEN,
+        error.ScriptNestTooDeep => WASMOS_ERR_SCRIPT_NEST_TOO_DEEP,
+        error.ScriptCommandFailed => WASMOS_ERR_SCRIPT_COMMAND_FAILED,
+        error.ScriptHookPending => WASMOS_ERR_SCRIPT_HOOK_PENDING,
+        error.ScriptExpand => WASMOS_ERR_SCRIPT_EXPAND,
+        error.ScriptNotLoading => WASMOS_ERR_SCRIPT_NOT_LOADING,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -3956,6 +4016,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (cborErrorFromCode(c)) |e| return e;
     if (vgErrorFromCode(c)) |e| return e;
     if (nlibErrorFromCode(c)) |e| return e;
+    if (scriptErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -4006,6 +4067,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (cborErrorCode(e)) |c| return c;
     if (vgErrorCode(e)) |c| return c;
     if (nlibErrorCode(e)) |c| return c;
+    if (scriptErrorCode(e)) |c| return c;
     return null;
 }
 

@@ -65,6 +65,7 @@ pub const WASMOS_ERR_DOMAIN_APP_ENTRY: u16 = 43;
 pub const WASMOS_ERR_DOMAIN_CBOR: u16 = 44;
 pub const WASMOS_ERR_DOMAIN_VG: u16 = 45;
 pub const WASMOS_ERR_DOMAIN_NLIB: u16 = 46;
+pub const WASMOS_ERR_DOMAIN_SCRIPT: u16 = 47;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -569,6 +570,13 @@ pub const WASMOS_ERR_NLIB_NO_FIBER: i32 = -0x002E0001; // every fiber of the lib
 pub const WASMOS_ERR_NLIB_BAD_FIBER: i32 = -0x002E0002; // resume names no fiber that is suspended in a callback
 pub const WASMOS_ERR_NLIB_BAD_POINTER: i32 = -0x002E0003; // a pointer argument or the reply record lies outside the linear memory native code may address
 pub const WASMOS_ERR_NLIB_BAD_CALLBACK: i32 = -0x002E0004; // the native code asked for a callback the facade does not have
+pub const WASMOS_ERR_SCRIPT_BAD_ARGS: i32 = -0x002F0001; // a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive
+pub const WASMOS_ERR_SCRIPT_CANNOT_OPEN: i32 = -0x002F0002; // a script file cannot be opened: fopen failed, or the host's on_load refused it
+pub const WASMOS_ERR_SCRIPT_NEST_TOO_DEEP: i32 = -0x002F0003; // script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX
+pub const WASMOS_ERR_SCRIPT_COMMAND_FAILED: i32 = -0x002F0004; // a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded
+pub const WASMOS_ERR_SCRIPT_HOOK_PENDING: i32 = -0x002F0005; // a hook went pending under wasmos_script_run, which has nothing to complete it with
+pub const WASMOS_ERR_SCRIPT_EXPAND: i32 = -0x002F0006; // the text cannot be expanded: an unterminated quote, or a result longer than the output buffer
+pub const WASMOS_ERR_SCRIPT_NOT_LOADING: i32 = -0x002F0007; // the runner is not waiting for a file's text: no load or read of the host's is outstanding
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -648,6 +656,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_CBOR => "cbor",
         WASMOS_ERR_DOMAIN_VG => "vg",
         WASMOS_ERR_DOMAIN_NLIB => "nlib",
+        WASMOS_ERR_DOMAIN_SCRIPT => "script",
         _ => "unknown",
     }
 }
@@ -1156,6 +1165,13 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_NLIB_BAD_FIBER => "resume names no fiber that is suspended in a callback",
         WASMOS_ERR_NLIB_BAD_POINTER => "a pointer argument or the reply record lies outside the linear memory native code may address",
         WASMOS_ERR_NLIB_BAD_CALLBACK => "the native code asked for a callback the facade does not have",
+        WASMOS_ERR_SCRIPT_BAD_ARGS => "a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive",
+        WASMOS_ERR_SCRIPT_CANNOT_OPEN => "a script file cannot be opened: fopen failed, or the host's on_load refused it",
+        WASMOS_ERR_SCRIPT_NEST_TOO_DEEP => "script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX",
+        WASMOS_ERR_SCRIPT_COMMAND_FAILED => "a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded",
+        WASMOS_ERR_SCRIPT_HOOK_PENDING => "a hook went pending under wasmos_script_run, which has nothing to complete it with",
+        WASMOS_ERR_SCRIPT_EXPAND => "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer",
+        WASMOS_ERR_SCRIPT_NOT_LOADING => "the runner is not waiting for a file's text: no load or read of the host's is outstanding",
         _ => "unknown error",
     }
 }

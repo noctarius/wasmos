@@ -73,6 +73,7 @@ const (
 	WASMOS_ERR_DOMAIN_CBOR uint16 = 44
 	WASMOS_ERR_DOMAIN_VG uint16 = 45
 	WASMOS_ERR_DOMAIN_NLIB uint16 = 46
+	WASMOS_ERR_DOMAIN_SCRIPT uint16 = 47
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -580,6 +581,13 @@ const (
 	WASMOS_ERR_NLIB_BAD_FIBER int32 = -0x002E0002 // resume names no fiber that is suspended in a callback
 	WASMOS_ERR_NLIB_BAD_POINTER int32 = -0x002E0003 // a pointer argument or the reply record lies outside the linear memory native code may address
 	WASMOS_ERR_NLIB_BAD_CALLBACK int32 = -0x002E0004 // the native code asked for a callback the facade does not have
+	WASMOS_ERR_SCRIPT_BAD_ARGS int32 = -0x002F0001 // a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive
+	WASMOS_ERR_SCRIPT_CANNOT_OPEN int32 = -0x002F0002 // a script file cannot be opened: fopen failed, or the host's on_load refused it
+	WASMOS_ERR_SCRIPT_NEST_TOO_DEEP int32 = -0x002F0003 // script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX
+	WASMOS_ERR_SCRIPT_COMMAND_FAILED int32 = -0x002F0004 // a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded
+	WASMOS_ERR_SCRIPT_HOOK_PENDING int32 = -0x002F0005 // a hook went pending under wasmos_script_run, which has nothing to complete it with
+	WASMOS_ERR_SCRIPT_EXPAND int32 = -0x002F0006 // the text cannot be expanded: an unterminated quote, or a result longer than the output buffer
+	WASMOS_ERR_SCRIPT_NOT_LOADING int32 = -0x002F0007 // the runner is not waiting for a file's text: no load or read of the host's is outstanding
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -718,6 +726,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "vg"
 	case WASMOS_ERR_DOMAIN_NLIB:
 		return "nlib"
+	case WASMOS_ERR_DOMAIN_SCRIPT:
+		return "script"
 	default:
 		return "unknown"
 	}
@@ -1729,6 +1739,20 @@ func WasmosStrerror(c int32) string {
 		return "a pointer argument or the reply record lies outside the linear memory native code may address"
 	case WASMOS_ERR_NLIB_BAD_CALLBACK:
 		return "the native code asked for a callback the facade does not have"
+	case WASMOS_ERR_SCRIPT_BAD_ARGS:
+		return "a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive"
+	case WASMOS_ERR_SCRIPT_CANNOT_OPEN:
+		return "a script file cannot be opened: fopen failed, or the host's on_load refused it"
+	case WASMOS_ERR_SCRIPT_NEST_TOO_DEEP:
+		return "script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX"
+	case WASMOS_ERR_SCRIPT_COMMAND_FAILED:
+		return "a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded"
+	case WASMOS_ERR_SCRIPT_HOOK_PENDING:
+		return "a hook went pending under wasmos_script_run, which has nothing to complete it with"
+	case WASMOS_ERR_SCRIPT_EXPAND:
+		return "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer"
+	case WASMOS_ERR_SCRIPT_NOT_LOADING:
+		return "the runner is not waiting for a file's text: no load or read of the host's is outstanding"
 	default:
 		return "unknown error"
 	}

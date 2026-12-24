@@ -756,3 +756,15 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_NLIB_BAD_FIBER` | -0x002E0002 | resume names no fiber that is suspended in a callback |
 | `WASMOS_ERR_NLIB_BAD_POINTER` | -0x002E0003 | a pointer argument or the reply record lies outside the linear memory native code may address |
 | `WASMOS_ERR_NLIB_BAD_CALLBACK` | -0x002E0004 | the native code asked for a callback the facade does not have |
+
+### `script` (domain 47) — the .rc script engine of libc (src/libc/src/script.c, wasmos/script.h; docs/SCRIPT_ENGINE.md): why wasmos_script_run, wasmos_script_runner_start, wasmos_script_runner_feed or wasmos_script_echo_expand failed, and the reason a runner records for a script that failed (wasmos_script_runner_t.error). A host's own code, such as a read failure it feeds, is recorded unchanged
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_SCRIPT_BAD_ARGS` | -0x002F0001 | a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive |
+| `WASMOS_ERR_SCRIPT_CANNOT_OPEN` | -0x002F0002 | a script file cannot be opened: fopen failed, or the host's on_load refused it |
+| `WASMOS_ERR_SCRIPT_NEST_TOO_DEEP` | -0x002F0003 | script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX |
+| `WASMOS_ERR_SCRIPT_COMMAND_FAILED` | -0x002F0004 | a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded |
+| `WASMOS_ERR_SCRIPT_HOOK_PENDING` | -0x002F0005 | a hook went pending under wasmos_script_run, which has nothing to complete it with |
+| `WASMOS_ERR_SCRIPT_EXPAND` | -0x002F0006 | the text cannot be expanded: an unterminated quote, or a result longer than the output buffer |
+| `WASMOS_ERR_SCRIPT_NOT_LOADING` | -0x002F0007 | the runner is not waiting for a file's text: no load or read of the host's is outstanding |

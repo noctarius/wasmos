@@ -67,7 +67,6 @@ typedef enum {
     HW_SPAWN_RULE_PATH, /* spawning a rule-driven driver */
     HW_SPAWN_PCI_BUS,
     HW_SPAWN_ACPI_BUS,
-    HW_SPAWN_FAT,
     HW_SPAWN_FS_INIT,
     HW_SPAWN_FS_MANAGER,
 } hw_spawn_target_t;
@@ -393,14 +392,11 @@ typedef struct {
     int32_t module_count;
     uint8_t need_pci_bus;
     uint8_t need_acpi_bus;
-    uint8_t need_fat;
     uint8_t need_fs_init;
     uint8_t need_fs_manager;
-    uint8_t fat_retries;
     uint8_t fs_init_retries;
     int32_t pci_bus_index;
     int32_t acpi_bus_index;
-    int32_t fat_index;
     int32_t fs_init_index;
     int32_t fs_manager_index;
     spawn_caps_t active_rule_spawn_caps;

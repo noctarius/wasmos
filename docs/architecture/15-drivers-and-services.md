@@ -570,13 +570,13 @@ HW_PHASE_INIT → HW_PHASE_SPAWN ⇄ HW_PHASE_IDLE → HW_PHASE_FAILED
 
 In `HW_PHASE_SPAWN`, `next_spawn_target()` returns the next pending target
 from this priority order: `HW_SPAWN_PCI_BUS`, `HW_SPAWN_ACPI_BUS`,
-`HW_SPAWN_RULE_PATH`, `HW_SPAWN_FAT`. When no targets remain, transitions to
+`HW_SPAWN_RULE_PATH`. When no targets remain, transitions to
 `HW_PHASE_IDLE`. `HW_PHASE_FAILED` is entered from `HW_PHASE_INIT` when setup
 fails, and from `HW_PHASE_SPAWN` when pci-bus cannot be spawned; a failed driver
 spawn does not enter it.
 
-**Spawn retry:** rule-path spawns retry up to 8 times; `fs-fat` spawns retry
-up to 8 times; on exhaustion the spawn is abandoned.
+**Spawn retry:** rule-path spawns retry up to 8 times; on exhaustion the spawn
+is abandoned.
 
 **NOTIFY_READY condition:** sent exactly once, when the endpoints and their
 handlers are set up and before any rule is loaded or any device enumerated.

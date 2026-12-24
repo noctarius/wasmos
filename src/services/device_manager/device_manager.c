@@ -34,7 +34,6 @@ static device_manager_state_t g_dm = {
     .request_id = 1,
     .module_count = 0,
     .pci_bus_index = -1,
-    .fat_index = -1,
     .fs_init_index = -1,
     .fs_manager_index = -1,
     .rules_roots_logged = 0,
@@ -2139,7 +2138,6 @@ static void registry_add_block(const wasmos_block_descriptor_t* in, uint32_t pub
 
     if (queue_block_fs_rules_for_record(rec) > 0u) {
         queue_block_fs_rule_spawns();
-        g_dm.need_fat = 0;
     }
 }
 
@@ -3894,12 +3892,6 @@ static hw_spawn_target_t next_spawn_target(void) {
         }
         return HW_SPAWN_RULE_PATH;
     }
-    if (g_dm.need_fat) {
-        return HW_SPAWN_FAT;
-    }
-    if (!g_dm.boot_mount_ready) {
-        return HW_SPAWN_NONE;
-    }
     return HW_SPAWN_NONE;
 }
 
@@ -4076,8 +4068,8 @@ static void drain_reply_endpoint_nonblocking(int32_t budget) {
 
 /* Service entry point.  All four entry args are ignored: the proc endpoint and
  * the initfs module count come from the spawn-info contract and overwrite the
- * corresponding parameters.  The module count decides whether the pci_bus/fat
- * modules are available at all.
+ * corresponding parameters.  The module count bounds the by-name lookup of the
+ * boot modules (pci-bus, acpi-bus).
  * Creates five event-loop endpoints (ipc, inventory, query, rule_reply,
  * mount_reply),
  * registers services "devmgr.inv" and "devmgr.query", loads init rules,
@@ -4210,11 +4202,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         g_dm.acpi_bus_index = module_index_by_name("acpi-bus");
     }
     (void)query_module_meta_by_path(
-        "system/drivers/fs_fat.wap", PROC_MODULE_SOURCE_INITFS, &g_dm.fat_index);
-    if (g_dm.fat_index < 0) {
-        g_dm.fat_index = module_index_by_name("fs-fat");
-    }
-    (void)query_module_meta_by_path(
         "system/drivers/fs_init.wap", PROC_MODULE_SOURCE_INITFS, &g_dm.fs_init_index);
     if (g_dm.fs_init_index < 0) {
         g_dm.fs_init_index = module_index_by_name("fs-init");
@@ -4228,7 +4215,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * Runtime dedup/restart policy is handled by later lifecycle phases. */
     g_dm.need_pci_bus = (g_dm.pci_bus_index >= 0) ? 1 : 0;
     g_dm.need_acpi_bus = (g_dm.acpi_bus_index >= 0) ? 1 : 0;
-    g_dm.need_fat = 0;
     g_dm.need_fs_init = 0;
     g_dm.need_fs_manager = 0;
     g_dm.phase = HW_PHASE_SPAWN;
@@ -4274,7 +4260,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 }
                 /* pci-bus is ready; its inventory is already queued. */
                 g_dm.need_pci_bus = 0;
-                g_dm.need_fat = 0;
                 g_dm.need_fs_init = 0;
                 g_dm.need_fs_manager = 0;
                 consume_pci_inventory();
@@ -4477,20 +4462,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                     rc = hw_spawn_rule_target(g_dm.rule_spawn_path);
                 }
                 rule_spawn_complete(rc == 0);
-                g_dm.pending = HW_SPAWN_NONE;
-                g_dm.phase = HW_PHASE_SPAWN;
-                continue;
-            }
-
-            if (target == HW_SPAWN_FAT) {
-                if (hw_spawn_driver_index(g_dm.fat_index) != 0) {
-                    g_dm.fat_retries++;
-                    if (g_dm.fat_retries > 8) {
-                        g_dm.need_fat = 0;
-                    }
-                } else {
-                    g_dm.need_fat = 0;
-                }
                 g_dm.pending = HW_SPAWN_NONE;
                 g_dm.phase = HW_PHASE_SPAWN;
                 continue;

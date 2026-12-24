@@ -50,7 +50,6 @@ typedef enum {
     HW_SPAWN_RULE_PATH,
     HW_SPAWN_PCI_BUS,
     HW_SPAWN_ACPI_BUS,
-    HW_SPAWN_FAT,
     HW_SPAWN_FS_INIT,
     HW_SPAWN_FS_MANAGER,
 } hw_spawn_target_t;
@@ -79,8 +78,12 @@ target from `next_spawn_target()`, in this order:
    through the inventory drain. A failed spawn is logged and startup goes on.
 3. `HW_SPAWN_RULE_PATH`: the next queued rule. Queued always-spawn rules come
    first, then PCI, ACPI, and block rules, one rule in flight at a time.
-4. `HW_SPAWN_FAT`: only while `need_fat` is set, which nothing does today;
-   FAT volumes are started by rules.
+
+The manager has no FAT-specific target. A FAT volume comes up through a rule:
+the `/boot` volume through an initfs `volume` rule naming
+`RUN+="system/drivers/fs_fat.wap"`, which spawns fs-fat as a block-fs rule
+driver, and any other FAT volume through an `ENV{FSTYPE}="fat"` rule, whose
+mount request fs-manager performs by starting its own fs-fat backend.
 
 With no target left the phase is `HW_PHASE_IDLE`; an arriving device or a
 loaded rule file that queues a rule returns it to `HW_PHASE_SPAWN`.

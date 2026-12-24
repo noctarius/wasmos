@@ -27,6 +27,24 @@ Sanctioned by the user on 2026-12-10. WebAssembly 2.0's `0xFC 0x00..0x07`
 
 wasm3 implements them upstream.
 
+## Reserved-VA linear memory (wasm3)
+
+wasm3 allocates linear memory with a relocating `m3_Realloc` block. WASMOS
+backs it with a reserved-VA, non-relocating slot instead, so the base stays
+pinned for the process lifetime and growth commits tail pages only
+(docs/architecture/31-warp-ring3-implementation.md §15). Sanctioned, in
+`libs/wasm3/source/m3_env.c` only:
+
+- `ResizeMemory` reserving the slot on first use and growing it in place
+  through `wasm3_linmem_reserve` / `wasm3_linmem_grow`
+  (`src/kernel/wasm3/shim.c`) instead of reallocating (d7f644f02c);
+- `InitMemory` setting `memory.maxPages` to 32768 (2 GiB, the slot size) for
+  every module, whatever maximum the module declares (fbb5b0dc81).
+
+The second edit departs from the WebAssembly spec: a module can grow past its
+declared maximum. With no per-process memory limit, each wasm3 module can also
+commit up to 2 GiB. Both consequences are tracked in #937.
+
 ## Dynamic linking of `dylink.0` modules (WARP)
 
 Sanctioned by the user on 2026-12-20, for loadable shared libraries

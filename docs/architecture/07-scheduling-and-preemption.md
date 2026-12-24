@@ -506,8 +506,17 @@ All non-worker threads start execution at `process_trampoline`:
 1. Check the process stack's canaries at base, mid, and top.  `kpanic` on corruption.
 2. `preempt_enable()` until `preempt_disable_depth() == 0`, then enable interrupts.
 3. Call `entry(process, arg)`, under `runtime_lock` when `needs_runtime_lock` is set.
-4. `context_switch_high(ctx, &sched_ctx)` to hand back to the scheduler.  When the
-   thread is dispatched again, the loop restarts at step 1.
+4. Hand back to the scheduler (`process_trampoline_hand_back`): set `in_scheduler`,
+   `preempt_enable()` until `preempt_disable_depth() == 0`, then
+   `context_switch_high(ctx, &sched_ctx)`.  When the thread is dispatched again,
+   the loop restarts at step 1.
+
+The CPU goes back to the scheduler at preemption depth 0.  The depth is per CPU,
+and the dispatcher resumes saved contexts without passing the trampoline, so a
+level held across the switch would be inherited by every thread resumed on that
+CPU, and preemption would refuse them even in user mode.  The window between the
+entry's return and the switch needs no level of its own: with `in_scheduler`
+set, a tick neither charges nor preempts.
 
 ---
 
@@ -540,6 +549,14 @@ decrements `ticks_remaining`, sets `need_resched = 1` at zero.
 Because a kernel-origin frame is refused, ring-0 code runs until it yields or
 blocks.  That includes a wasm3 guest, which executes in the ring-0 interpreter; WARP
 guest code in ring 3 and native ring-3 code are preemptible.
+
+`in_scheduler` is set by the dispatcher once a thread's run has ended, and by
+`process_trampoline`'s hand-back. The dispatcher clears it immediately before
+`context_switch_high` into a non-worker thread, whether that context is fresh
+(entering `process_trampoline`) or saved (left by `process_yield` or by a
+preemption). While it is set, `process_tick` charges no one and preemption is
+refused. A kernel worker is called on its stack without that clear, so it runs
+with the flag set: it is never charged ticks and never preempted.
 
 **Step 4** — Context capture into `current_thread->ctx`.
 

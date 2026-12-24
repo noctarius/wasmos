@@ -2540,13 +2540,9 @@ static void r3_entry_hook(process_context_t* in) {
     frame.user_ss = X86_SEL_USER_DS;
     frame.user_rsp = 0x7ff000u;
 #endif
-    /* The thread is executing: on target process_trampoline / the resumed
-     * context left the scheduler, which is what the preemption gate asks. */
-    uint8_t in_scheduler = cpu_local()->in_scheduler;
-    cpu_local()->in_scheduler = 0;
     process_set_need_resched();
     g_r3_preempted = process_preempt_from_irq(&frame);
-    cpu_local()->in_scheduler = in_scheduler;
+    process_clear_resched();
 #if defined(WASMOS_ARCH_AARCH64)
     g_r3_preempt_sp = frame.sp;
 #else
@@ -2634,6 +2630,180 @@ static void s_a_ring3_resume_and_preemption_use_the_entry_stack(void) {
     thread->warp_r3_entry_sp = 0;
 #endif
     drop_transition_target(pid);
+}
+
+/* What the switch hook saw while the dispatched thread ran out its quantum. */
+static uint32_t g_quantum_pid;
+static uint32_t g_quantum_hits;
+static uint64_t g_quantum_ticks_charged;
+static int g_quantum_resched;
+static int g_quantum_preempted;
+
+/* The resumed thread runs and the timer keeps ticking: as many ticks as its
+ * quantum holds, then one taken from its user code. Nothing here touches the
+ * CPU's scheduler flags -- the hook sees them exactly as dispatch left them. */
+static void quantum_hook(process_context_t* in) {
+    (void)in;
+    if (cpu_local()->current_pid != g_quantum_pid) {
+        return;
+    }
+    g_quantum_hits++;
+    thread_t* self = cpu_local()->current_thread;
+    uint64_t before = self ? self->ticks_total : 0u;
+    process_clear_resched();
+    for (uint32_t i = 0; i < 4096u && !process_should_resched(); ++i) {
+        process_tick();
+    }
+    g_quantum_ticks_charged = self ? self->ticks_total - before : 0u;
+    g_quantum_resched = process_should_resched();
+
+    irq_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+#if defined(WASMOS_ARCH_AARCH64)
+    frame.spsr = AARCH64_SPSR_EL0T;
+    frame.elr = 0x401000u;
+    frame.sp = 0x7ff000u;
+#else
+    frame.cs = X86_SEL_USER_CS;
+    frame.rip = 0x401000u;
+    frame.user_ss = X86_SEL_USER_DS;
+    frame.user_rsp = 0x7ff000u;
+#endif
+    g_quantum_preempted = process_preempt_from_irq(&frame);
+    process_clear_resched();
+}
+
+/* Regression: #764 -- a thread resumed into a saved context ran with the CPU's
+ * in_scheduler flag still set from the dispatch. Only process_trampoline, a
+ * thread's first entry, cleared it, so once a WARP guest had blocked in a host
+ * call and been resumed (and once a ring-3 thread had been preempted and
+ * resumed), process_tick charged it nothing and process_preempt_from_irq
+ * refused it: its quantum never ran out. Under a console flood the vt kept its
+ * CPU for the whole flood, and the process manager, queued on that CPU, did not
+ * run -- the shell's next exec and the supervisor's driver restart waited for
+ * the flood to end (test_serial_takeover_tx). The contract pinned
+ * (07-scheduling-and-preemption.md, "Preemption Path"): a dispatched thread is
+ * charged every tick, its quantum ends in a reschedule request, and a tick from
+ * its user code then preempts it. */
+static void s_a_resumed_thread_runs_out_its_quantum(void) {
+    uint32_t pid = 0;
+
+    be_cpu(0);
+    CHECK(process_spawn("quantum-target", idle_main, 0, &pid) == 0, "spawned a target");
+    process_t* proc = process_get(pid);
+    thread_t* thread = proc ? thread_get(proc->main_tid) : 0;
+    CHECK(thread != 0, "the target has a main thread");
+    if (!thread) {
+        return;
+    }
+    /* A context saved in user mode: what a preempted ring-3 thread resumes. */
+    arch_context_set_user_entry(&thread->ctx, 0x401000u, 0x7ff000u);
+
+    g_quantum_pid = pid;
+    g_quantum_hits = 0;
+    g_quantum_ticks_charged = 0;
+    g_quantum_resched = 0;
+    g_quantum_preempted = 0;
+    g_stub_switch_hook = quantum_hook;
+    for (uint32_t i = 0; i < 64u * NCPU && g_quantum_hits == 0; ++i) {
+        be_cpu(i % NCPU);
+        (void)process_schedule_once();
+    }
+    be_cpu(0);
+    g_stub_switch_hook = 0;
+
+    CHECK(g_quantum_hits > 0, "the target was dispatched");
+    if (!g_quantum_resched) {
+        printf("  ... ticks charged to the running thread: %llu\n",
+               (unsigned long long)g_quantum_ticks_charged);
+    }
+    CHECK(g_quantum_ticks_charged > 0, "the timer charged ticks to the running thread");
+    CHECK(g_quantum_resched, "the thread's quantum ran out and requested a reschedule");
+    CHECK(g_quantum_preempted == 1, "a tick from its user code then preempted it");
+
+    drop_transition_target(pid);
+}
+
+/* The CPU's preemption depth at the moment the trampoline's hand-back switched
+ * to the scheduler context. */
+static uint32_t g_handback_depth;
+static uint32_t g_handback_switches;
+
+static void handback_hook(process_context_t* in) {
+    (void)in;
+    g_handback_switches++;
+    g_handback_depth = preempt_disable_depth();
+}
+
+/* Regression: #764 -- process_trampoline entered a critical section after a
+ * native entry function returned and switched to the scheduler inside it. The
+ * section was left only when that same thread next came back through the
+ * trampoline, so the scheduler resumed every other thread on the CPU at depth
+ * 1: process_preempt_from_irq refused it even in user code, and the tick
+ * watchdog reported the vt as a resched stall while it ran ring-3 code. The
+ * process manager and init return through the trampoline on every run, so the
+ * vt, resumed after them, kept its CPU through a whole console flood. The
+ * contract pinned (07-scheduling-and-preemption.md, "Preemption Path"): a
+ * thread's run hands its CPU back at depth 0, whatever the entry left raised,
+ * and the thread resumed next is preemptible from its user code. */
+static void s_the_trampoline_hands_its_cpu_back_preemptible(void) {
+    uint32_t native_pid = 0;
+    uint32_t resumed_pid = 0;
+
+    be_cpu(0);
+    CHECK(process_spawn("handback-native", idle_main, 0, &native_pid) == 0,
+          "spawned a native process");
+    CHECK(process_spawn("handback-resumed", idle_main, 0, &resumed_pid) == 0,
+          "spawned the thread resumed after it");
+    process_t* native = process_get(native_pid);
+    process_t* resumed = process_get(resumed_pid);
+    thread_t* native_thread = native ? thread_get(native->main_tid) : 0;
+    thread_t* resumed_thread = resumed ? thread_get(resumed->main_tid) : 0;
+    CHECK(native_thread != 0 && resumed_thread != 0, "both have a main thread");
+    if (!native_thread || !resumed_thread) {
+        return;
+    }
+    arch_context_set_user_entry(&resumed_thread->ctx, 0x401000u, 0x7ff000u);
+    /* Both on this CPU's queue: the depth under test is this CPU's, and
+     * sched_spawn_thread placed each thread on the least-loaded CPU. */
+    cpu_sched_remove_thread(native_thread);
+    cpu_sched_remove_thread(resumed_thread);
+    cpu_sched_enqueue(&g_cpus[0].sched, resumed_thread);
+
+    /* The native entry returned with a level of its own still raised. */
+    cpu_local()->current_process = native;
+    cpu_local()->current_thread = native_thread;
+    cpu_local()->current_pid = native_pid;
+    preempt_disable();
+    g_handback_switches = 0;
+    g_handback_depth = 0xFFFFFFFFu;
+    g_stub_switch_hook = handback_hook;
+    process_test_trampoline_hand_back();
+    g_stub_switch_hook = 0;
+    cpu_local()->current_process = 0;
+    cpu_local()->current_thread = 0;
+    cpu_local()->current_pid = 0;
+
+    CHECK(g_handback_switches == 1u, "the hand-back switched to the scheduler");
+    CHECK(g_handback_depth == 0u, "and did so at preemption depth 0");
+
+    /* The scheduler resumes the other thread on this CPU next. */
+    g_quantum_pid = resumed_pid;
+    g_quantum_hits = 0;
+    g_quantum_preempted = 0;
+    g_stub_switch_hook = quantum_hook;
+    for (uint32_t i = 0; i < 64u && g_quantum_hits == 0; ++i) {
+        (void)process_schedule_once();
+    }
+    g_stub_switch_hook = 0;
+    CHECK(g_quantum_hits > 0, "the resumed thread was dispatched on the same CPU");
+    CHECK(g_quantum_preempted == 1, "and a tick from its user code preempted it");
+
+    while (preempt_disable_depth() > 0) {
+        preempt_enable();
+    }
+    drop_transition_target(resumed_pid);
+    drop_transition_target(native_pid);
 }
 
 /* Regression: 2026-11-30-app-not-torn-down-on-exit -- an app's runtime instance
@@ -2811,6 +2981,8 @@ int main(void) {
     s_a_failed_spawn_names_the_step_it_failed_at();
     s_the_tables_grow_past_their_first_chunks();
     s_a_ring3_resume_and_preemption_use_the_entry_stack();
+    s_a_resumed_thread_runs_out_its_quantum();
+    s_the_trampoline_hands_its_cpu_back_preemptible();
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();
     s_stats_report_what_the_runtime_holds_for_the_process();

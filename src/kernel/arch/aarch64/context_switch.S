@@ -3,7 +3,8 @@
  * Every displacement indexes process_context_t
  * (include/arch/aarch64/arch_context.h), whose layout is pinned there by
  * _Static_asserts: x[0..30] at 0, sp 248, pc 256, pstate 264, user_sp 272,
- * root_table 280, fp_callee (d8..d15) 288.
+ * root_table 280, fp_callee (d8..d15) 288, fp_state (q0..q31, FPSR, FPCR)
+ * 352.
  *
  * Contexts are always reached through their higher-half addresses: the
  * aarch64 kernel never runs from the identity map, so nothing here rebases a
@@ -14,7 +15,9 @@
  * restore runs with every exception masked while ELR/SPSR hold the target.
  * An EL0 context resumes with SP_EL1 at this CPU's kernel entry stack
  * (aarch64_kernel_entry_sp, set by cpu_set_kernel_stack), where its next
- * exception lands; its saved `sp` is used only when none is set.
+ * exception lands; its saved `sp` is used only when none is set. An EL0
+ * context resumes with its whole FP/SIMD register file from fp_state, an EL1
+ * context with d8..d15 from fp_callee.
  */
 .set CTX_SP, 248
 .set CTX_PC, 256
@@ -22,6 +25,7 @@
 .set CTX_USER_SP, 272
 .set CTX_ROOT, 280
 .set CTX_FP, 288
+.set CTX_FP_STATE, 352
 /* Offset of cpu_local_t.in_context_switch, reached through TPIDR_EL1;
  * cpu_local.h asserts it. */
 .set CPU_LOCAL_IN_CTX_SW_OFFSET, 13
@@ -77,10 +81,36 @@ restore_context:
     dsb ish
     isb
 1:
+    /* x3 still holds the target's SPSR.M: zero is EL0t. */
+    cbnz x3, 3f
+    add x1, x0, #CTX_FP_STATE
+    ldp q0, q1, [x1, #0]
+    ldp q2, q3, [x1, #32]
+    ldp q4, q5, [x1, #64]
+    ldp q6, q7, [x1, #96]
+    ldp q8, q9, [x1, #128]
+    ldp q10, q11, [x1, #160]
+    ldp q12, q13, [x1, #192]
+    ldp q14, q15, [x1, #224]
+    ldp q16, q17, [x1, #256]
+    ldp q18, q19, [x1, #288]
+    ldp q20, q21, [x1, #320]
+    ldp q22, q23, [x1, #352]
+    ldp q24, q25, [x1, #384]
+    ldp q26, q27, [x1, #416]
+    ldp q28, q29, [x1, #448]
+    ldp q30, q31, [x1, #480]
+    add x1, x1, #512
+    ldp x2, x3, [x1]
+    msr fpsr, x2
+    msr fpcr, x3
+    b 4f
+3:
     ldp d8, d9, [x0, #(CTX_FP + 0)]
     ldp d10, d11, [x0, #(CTX_FP + 16)]
     ldp d12, d13, [x0, #(CTX_FP + 32)]
     ldp d14, d15, [x0, #(CTX_FP + 48)]
+4:
     mrs x1, tpidr_el1
     strb wzr, [x1, #CPU_LOCAL_IN_CTX_SW_OFFSET]
     ldp x2, x3, [x0, #16]

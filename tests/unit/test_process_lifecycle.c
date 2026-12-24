@@ -2513,6 +2513,7 @@ static uint32_t g_r3_hook_pid;
 static uint32_t g_r3_hook_hits;
 static uint64_t g_r3_resume_kernel_sp;
 static uint64_t g_r3_entry_stack;
+static uint8_t* g_r3_fp_area;
 static int g_r3_preempted;
 static uint64_t g_r3_preempt_sp;
 
@@ -2525,6 +2526,7 @@ static void r3_entry_hook(process_context_t* in) {
     g_r3_hook_hits++;
     g_r3_resume_kernel_sp = arch_context_kernel_sp(in);
     g_r3_entry_stack = g_stub_kernel_stack;
+    g_r3_fp_area = g_stub_user_fp_area;
 
     irq_frame_t frame;
     memset(&frame, 0, sizeof(frame));
@@ -2622,6 +2624,11 @@ static void s_a_ring3_resume_and_preemption_use_the_entry_stack(void) {
     }
     CHECK(g_r3_preempt_sp == g_r3_entry_stack,
           "the preemption trampoline runs on the interrupted thread's entry stack");
+    /* Regression: #769 -- the x86_64 timer stub saves a ring-3 thread's x87/SSE
+     * state into the area dispatch names, and the context switch restores the
+     * preempted thread from its own ctx.fp_state: the two must be the same. */
+    CHECK(g_r3_fp_area == thread->ctx.fp_state,
+          "dispatch names the dispatched thread's own FP/SIMD save area");
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
     thread->warp_r3_entry_sp = 0;

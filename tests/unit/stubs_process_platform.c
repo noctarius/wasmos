@@ -194,6 +194,12 @@ void cpu_set_kernel_stack(uint64_t rsp0) {
     g_stub_kernel_stack = rsp0;
 }
 
+uint8_t* g_stub_user_fp_area;
+
+void cpu_set_user_fp_area(uint8_t* fp_state) {
+    g_stub_user_fp_area = fp_state;
+}
+
 #ifdef WASMOS_WASM_RUNTIME_WARP
 /* No ring-3 linear-memory window to publish: nothing here maps anything. */
 int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root) {

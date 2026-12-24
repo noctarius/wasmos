@@ -23,6 +23,7 @@
 #include "string.h"
 #include <stdint.h>
 #include <stdarg.h>
+#include <stddef.h>
 #if WASMOS_IRQ_MODE >= 1
 #include "arch/x86_64/lapic.h"
 #endif
@@ -145,8 +146,6 @@ uint64_t g_irq0_ist_canary = 0xCAFEBABEDEADC0DEULL;
 #define X86_CR4_PGE (1ULL << 7)
 #define X86_CR4_OSFXSR (1ULL << 9)
 #define X86_CR4_OSXMMEXCPT (1ULL << 10)
-
-#define X86_MXCSR_DEFAULT 0x1F80u
 
 /* Page-fault classification used only for diagnostics and for the ring3 fault
  * probes' markers. Derived from the #PF error code plus the faulting address;
@@ -968,6 +967,14 @@ void cpu_set_kernel_stack(uint64_t rsp0) {
         return;
     }
     cpu_local()->arch.tss.rsp0 = rsp0;
+}
+
+/* cpu_isr.S reads arch.user_fp_state at this offset through GS. */
+_Static_assert(offsetof(cpu_local_t, arch.user_fp_state) == 16,
+               "cpu_local_t arch.user_fp_state offset changed; update cpu_isr.S");
+
+void cpu_set_user_fp_area(uint8_t* fp_state) {
+    cpu_local()->arch.user_fp_state = fp_state;
 }
 
 /* Re-point GDTR/IDTR, the TSS descriptor and the TSS stack tops at the

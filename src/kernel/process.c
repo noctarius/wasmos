@@ -2992,6 +2992,7 @@ static int process_schedule_once_impl(void) {
      * overwrite. */
     uint64_t entry_sp = process_thread_entry_sp(proc, thread);
     cpu_set_kernel_stack(entry_sp);
+    cpu_set_user_fp_area(thread->ctx.fp_state);
     if (run_ctx && arch_context_is_user(run_ctx)) {
         arch_context_set_kernel_sp(run_ctx, entry_sp);
     }
@@ -3477,8 +3478,10 @@ void process_clear_resched(void) {
  * executes inside the ring-0 interpreter — runs its timeslice to completion
  * regardless of need_resched, while a WARP guest in ring 3 is preempted.
  *
- * When it does preempt, the full ring-3 register state is snapshotted into the
- * thread's context first, and the whole privilege-return frame is rewritten
+ * When it does preempt, the full ring-3 register state -- general registers
+ * and the FP/SIMD register file the interrupt entry saved
+ * (arch_context_save_irq_fp) -- is snapshotted into the thread's context
+ * first, and the whole privilege-return frame is rewritten
  * (CS/SS/RSP as well as RIP), because a bare RIP/CS rewrite would leave iretq
  * restoring the stale user SS:RSP. */
 int process_preempt_from_irq(irq_frame_t* frame) {
@@ -3529,6 +3532,7 @@ int process_preempt_from_irq(irq_frame_t* frame) {
         return 0;
     }
     arch_context_save_irq_frame(ctx, frame);
+    arch_context_save_irq_fp(ctx, frame);
     ctx->root_table = paging_get_current_root_table();
     process_validate_thread_context(
         cpu_local()->current_process, cpu_local()->current_thread, ctx, "preempt");

@@ -34,6 +34,10 @@
 # frame to return through a ring0 scheduler trampoline.
 #define KERNEL_CS_SELECTOR 0x08
 
+# Offset of cpu_local_t.arch.user_fp_state, read through %gs by USER_FP_SAVE
+# and USER_FP_RESTORE; cpu_x86_64.c asserts it.
+.set CPU_LOCAL_USER_FP_OFFSET, 16
+
 # PUSH_REGS / POP_REGS - save and restore the 15 general-purpose registers in
 # the order the C side expects (rax pushed first so it lands highest, r15 last so
 # it sits at %rsp+0). They must be paired: POP_REGS assumes %rsp is exactly where
@@ -86,6 +90,38 @@
     movq %rax, 8(%rsp)
     call \target
     movq 8(%rsp), %rsp
+.endm
+
+# USER_FP_SAVE / USER_FP_RESTORE - the x87/SSE state of interrupted ring-3
+# code across the timer stub's C handler (isr_irq_0). cs_off is the offset of
+# the CPU-pushed CS from %rsp once PUSH_REGS has run. Only an entry from ring 3
+# (CS.RPL 3) is handled: the state goes to the FXSAVE64 image
+# cpu_local_t.arch.user_fp_state points at, the dispatched thread's
+# process_context_t.fp_state (cpu_set_user_fp_area; 16-byte aligned, as
+# FXSAVE64 requires). An entry from ring 0 saves nothing.
+#
+# USER_FP_RESTORE tests the CS that iretq will use: a frame the handler
+# redirected into the kernel (the preemption rewrite) restores nothing,
+# because the context switch loads fp_state when it resumes the thread in
+# ring 3. Both clobber %rax, which PUSH_REGS has saved.
+.macro USER_FP_SAVE cs_off
+    testb $3, \cs_off(%rsp)
+    jz .Luser_fp_save_done\@
+    movq %gs:CPU_LOCAL_USER_FP_OFFSET, %rax
+    testq %rax, %rax
+    jz .Luser_fp_save_done\@
+    fxsave64 (%rax)
+.Luser_fp_save_done\@:
+.endm
+
+.macro USER_FP_RESTORE cs_off
+    testb $3, \cs_off(%rsp)
+    jz .Luser_fp_restore_done\@
+    movq %gs:CPU_LOCAL_USER_FP_OFFSET, %rax
+    testq %rax, %rax
+    jz .Luser_fp_restore_done\@
+    fxrstor64 (%rax)
+.Luser_fp_restore_done\@:
 .endm
 
 # NMI handler (vector 2), used by kpanic() to stop this CPU and snapshot its
@@ -392,12 +428,18 @@ DECL_EXC 31
 #
 # Either check failing is fatal: the stub reports and halts rather than iretq to
 # an unverified frame.
+#
+# An entry from ring 3 also saves the thread's x87/SSE state into its
+# process_context_t.fp_state before the handler runs, and loads it back on a
+# return to ring 3 (USER_FP_SAVE / USER_FP_RESTORE), so a preempted thread
+# resumes with the state it was interrupted in (doc 08, "FP/SIMD state").
 .global isr_irq_0
 isr_irq_0:
     PUSH_REGS
     movq g_irq0_ist_canary(%rip), %rax
     cmpq %rax, g_irq0_ist_stack(%rip)
     jne 3f
+    USER_FP_SAVE 128
     subq $48, %rsp
     movabs $0xC0FFEE0DD15EA5E, %rax
     movq %rax, (%rsp)
@@ -433,6 +475,7 @@ isr_irq_0:
     cmpq %rax, 184(%rsp)
     jne 1f
     addq $48, %rsp
+    USER_FP_RESTORE 128
     POP_REGS
     iretq
 1:
@@ -527,7 +570,16 @@ isr_lapic_spurious:
 .global isr_syscall_128
 isr_syscall_128:
     # Syscall boundary (int 0x80). The C handler receives a pointer to the
-    # saved register frame and returns the syscall result in RAX.
+    # saved register frame and returns the syscall result in RAX. Every
+    # general-purpose register but RAX comes back as it was. XMM0-XMM15 follow
+    # a SysV call: they are not preserved, and the native wrappers
+    # (wasmos/syscall_x86_64.h) declare them clobbered. FCW and MXCSR are not
+    # preserved across a syscall that blocks: this stub loads no vector state,
+    # so the thread gets those of the ring-3 context last restored on the CPU.
+    # TODO(#796): the vector registers of the trapping thread are not restored
+    # here, nor by the device IRQ, MSI, NMI and #PF stubs, so kernel C that
+    # uses SSE on those paths clobbers them; restoring them at those exits
+    # wedges the SMP boot in a TLB-shootdown wait with every CPU NMI-blocked.
     PUSH_REGS
     mov %rsp, %rdi
     CALL_C_ALIGNED syscall_dispatch

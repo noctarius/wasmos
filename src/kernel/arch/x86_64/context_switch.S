@@ -37,7 +37,14 @@
 # Every displacement below indexes process_context_t (defined in the x86_64
 # arch_context.h under include/arch), which pins the layout with
 # _Static_asserts: r15 at 0 through rax at 112, then rsp 120,
-# rip 128, rflags 136, cs 144, ss 152, user_rsp 160, root_table 168.
+# rip 128, rflags 136, cs 144, ss 152, user_rsp 160, root_table 168,
+# fp_state 176 (a 16-byte-aligned FXSAVE64 image).
+#
+# A ring-3 context is resumed with its x87/SSE state FXRSTORed from fp_state
+# immediately before the iretq; a ring-0 context resumes with whatever vector
+# state the kernel left, which the SysV ABI makes dead across the call that
+# saved it.
+.set CTX_FP_STATE, 176
 
 # context_switch(process_context_t *out, process_context_t *in)
 #
@@ -192,6 +199,7 @@ context_switch:
     movq %rcx, g_ctx_restore_rip(%rip)
     movq %rsp, g_ctx_restore_rsp(%rip)
     movq %rax, g_ctx_restore_rflags(%rip)
+    fxrstor64 CTX_FP_STATE(%rdx)
     movq 56(%rdx), %r8
     movq 40(%rdx), %r10
     movq 32(%rdx), %r11
@@ -309,6 +317,7 @@ context_switch_to:
     movq %rcx, g_ctx_restore_rip(%rip)
     movq %rsp, g_ctx_restore_rsp(%rip)
     movq %rax, g_ctx_restore_rflags(%rip)
+    fxrstor64 CTX_FP_STATE(%rdx)
     movq 56(%rdx), %r8
     movq 40(%rdx), %r10
     movq 32(%rdx), %r11

@@ -24,6 +24,7 @@ SIMPLE = [
     "fs_open_smoke",
     "fs_write_smoke",
     "font_probe",
+    "fp_preempt",
     "gfx_mode",
     "gfx_smoke",
     "hostcall_refused",

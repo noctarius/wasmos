@@ -57,7 +57,9 @@ def build_initfs(
         # The entry flags word is reserved (boot.h): a manifest that names flags
         # expects a meaning no reader implements, so it is refused, not dropped.
         if "flags" in entry:
-            raise ValueError(f"initfs entry {path}: flags are reserved; no flag is defined")
+            raise ValueError(
+                f"initfs entry {path}: flags are reserved; no flag is defined"
+            )
         packed_entries.append(
             INITFS_ENTRY_STRUCT.pack(
                 ENTRY_KIND[entry["kind"]],

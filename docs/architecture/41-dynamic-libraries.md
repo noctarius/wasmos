@@ -579,8 +579,9 @@ through the PSA Crypto API (`native/crypto_native.c`), built from
   draw on it (mbedTLS blinds the scalar multiplication), so where `random_get`
   fails -- an aarch64 host CPU under HVF may have no `RNDR` -- they answer
   `WASMOS_ERR_CRYPTO_NO_ENTROPY`, and hashes, MACs, key derivation, AEAD and
-  signature verification still work (the hrng service is not consulted,
-  #965);
+  signature verification still work. `random_get` is the only entropy
+  source and the library fails closed, with no fallback generator (the hrng
+  service is not a source of `random_get` yet, #649);
 - the payload is `-mgeneral-regs-only` like every payload, so it uses neither
   AES-NI nor the Armv8 cryptographic extension: mbedTLS's table-free C AES and
   bignum code;

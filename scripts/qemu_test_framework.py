@@ -123,6 +123,9 @@ class QemuConfig:
     # WASMOS_QEMU_GIC_VERSION, else the machine's own (gic-version=3 in
     # toolchains.ARCHES). Refused on an architecture without a GIC.
     gic_version: str = ""
+    # QEMU CPU properties appended to the -cpu model, e.g. "rdrand=off" for an
+    # x86_64 CPU without RDRAND. Empty adds none.
+    cpu_props: str = ""
 
     def __post_init__(self) -> None:
         # Fill the optional disks in from the environment when a caller built the
@@ -844,6 +847,8 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
     # A hardware accelerator runs the host CPU model; "max" under TCG enables
     # every feature the emulator implements.
     cpu = "host" if accel in ("kvm", "hvf") and arch.name == "aarch64" else "max"
+    if cfg.cpu_props:
+        cpu += "," + cfg.cpu_props
     cmd = [
         cfg.qemu_binary or f"qemu-system-{arch.name}",
         *qemu_machine_args(arch.qemu_machine, cfg.gic_version),

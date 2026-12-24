@@ -1589,9 +1589,10 @@ linked feature documents for rationale and rollout plans.
   mbedTLS allocates from the bridge heap. Bound for C (`-ltls`), Rust, Go,
   Zig and AssemblyScript. `tests/test_libtls_crypto.py` checks every
   primitive against its published known-answer vectors
-  (examples/c/libtls_probe), and a probe in each other language. Where
+  (examples/c/libtls_probe), a probe in each other language, and the
+  fail-closed path on an x86_64 CPU without RDRAND. Where
   `random_get` fails (aarch64 HVF on a CPU without `RNDR`) key generation and
-  private-key elliptic-curve operations answer `NO_ENTROPY` (#965). Not built: the
+  private-key elliptic-curve operations answer `NO_ENTROPY`, with no fallback generator (#649). Not built: the
   TLS client API (#835); Ed25519, which mbedTLS 3.6 lacks. net-stack keeps
   its static mbedTLS.
 - A guest receives a whole IPC message in one host call (#671):

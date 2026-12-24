@@ -27,6 +27,7 @@ requires the entropy and the answers.
 """
 
 import os
+from dataclasses import replace
 import re
 import sys
 import unittest
@@ -223,6 +224,62 @@ class LibtlsLanguagesTest(unittest.TestCase):
     @unittest.skipUnless(build_config_enabled("WASMOS_PROBE_LIBTLS_AS"), "no libtls_as")
     def test_assemblyscript(self):
         self._runs("libtls_as")
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
+    and build_config_enabled("WASMOS_PROBE_LIBTLS_PROBE"),
+    "the tree does not run link sets or does not build libtls_probe",
+)
+class LibtlsNoEntropyTest(unittest.TestCase):
+    """On a CPU without a random-number instruction random_get answers
+    UNSUPPORTED, and libtls fails closed: every check that draws randomness
+    answers WASMOS_ERR_CRYPTO_NO_ENTROPY, which the probe requires once it
+    reports "entropy unavailable", while the deterministic checks still
+    match their known answers. The CPU is x86_64's "max" model with RDRAND
+    turned off; QEMU's aarch64 "max" has no property that removes RNDR."""
+
+    @classmethod
+    def setUpClass(cls):
+        cfg = default_config()
+        if cfg.arch != "x86_64":
+            raise unittest.SkipTest(
+                "only an x86_64 CPU model drops its RNG instruction"
+            )
+        cls.session = QemuSession(
+            replace(cfg, cpu_props="rdrand=off"), timeout_s=120, echo=True
+        )
+        cls.session.start()
+        cls.session.require_prompt()
+        cls.session.send_command("cd /boot/examples", timeout_s=30)
+
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls, "session", None):
+            cls.session.send("halt")
+            cls.session.close()
+
+    def test_randomness_fails_closed_with_a_named_error(self):
+        start = self.session.send_command("libtls_probe", timeout_s=60)
+        if not self.session.expect_from(start, SUMMARY, timeout_s=90):
+            self.fail(
+                f"libtls_probe printed no summary\n--- tail ---\n{self.session.tail()}\n"
+            )
+        entropy = ENTROPY.search(self.session.buf, start)
+        self.assertIsNotNone(entropy)
+        self.assertEqual(
+            entropy.group(1), b"unavailable", "random_get served without RDRAND"
+        )
+        failed = [
+            f"{n.decode()}: {v.decode()}"
+            for n, v in RESULT.findall(self.session.buf, start)
+            if v != b"ok"
+        ]
+        self.assertEqual(failed, [], "checks failed without entropy")
+        summary = SUMMARY.search(self.session.buf, start)
+        self.assertEqual(
+            (int(summary.group(1)), int(summary.group(2))), (len(CHECKS), 0)
+        )
 
 
 if __name__ == "__main__":

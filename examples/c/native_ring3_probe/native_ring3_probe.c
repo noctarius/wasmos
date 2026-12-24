@@ -412,7 +412,6 @@ static void probe_mem(void) {
     }
     probe_write(PROBE_TAG " mem touched\n");
 }
-#endif
 
 /* The pattern loaded into the vector registers, and what they held after the
  * fault. 16 bytes per register. */
@@ -669,8 +668,9 @@ static void probe_fp(void) {
         probe_fp_check(PROBE_FP_PAGES + call, control);
     }
 #endif
-    probe_write("[r3probe] fp ok\n");
+    probe_write(PROBE_TAG " fp ok\n");
 }
+#endif
 
 static void probe_hold(void) {
     const uint32_t ep = g_api->ipc_create_endpoint();

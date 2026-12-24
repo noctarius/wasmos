@@ -123,7 +123,8 @@ void process_set_exit_status(process_t* p, int32_t status) {
     (void)p;
     (void)status;
 }
-int process_exit_reason_self_ok(uint32_t reason) {
+int process_exit_reason_self_ok(const process_t* proc, uint32_t reason) {
+    (void)proc;
     (void)reason;
     return 1;
 }

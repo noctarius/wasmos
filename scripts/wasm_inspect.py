@@ -5,8 +5,9 @@ import struct
 WASM_MAGIC = b"\0asm"
 WASM_VERSION = 1
 WASMOS_MAGIC = b"WASMOSAP"
-WASMOS_APP_VERSION = 15
-# Version 14 has the same header; its compiled records have no kind.
+WASMOS_APP_VERSION = 16
+# Versions 14 and 15 have the same header, which ends at asset_size; version 16
+# appends native_abi. Version 14's compiled records have no kind.
 WASMOS_APP_VERSION_MIN = 14
 # ELF e_machine values that tag a package's WARP AOT binaries.
 AOT_MACHINES = {62: "x86_64", 183: "aarch64"}
@@ -159,6 +160,9 @@ def parse_wasmos_app(data):
     asset_count, off = read_u32_le(data, off)
     asset_offset, off = read_u32_le(data, off)
     asset_size, off = read_u32_le(data, off)
+    native_abi = 0
+    if version >= 16:
+        native_abi, off = read_u32_le(data, off)
     if (
         not WASMOS_APP_VERSION_MIN <= version <= WASMOS_APP_VERSION
         or header_size != off
@@ -252,6 +256,7 @@ def parse_wasmos_app(data):
         "signature": signature,
         "aot": aot,
         "native": native,
+        "native_abi": native_abi,
         "assets": assets,
     }
 
@@ -579,6 +584,8 @@ def main():
                 f"{arch} ({size} bytes)" for arch, size in app_info["native"]
             )
             print(f"native: {payloads or 'none'}")
+            if app_info["native_abi"]:
+                print(f"system-call table: 0x{app_info['native_abi']:08X} (ring 3)")
             assets = ", ".join(
                 f"{name} ({fmt}, {size} bytes)"
                 for name, fmt, size in app_info["assets"]

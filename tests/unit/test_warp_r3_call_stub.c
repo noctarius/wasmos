@@ -20,6 +20,13 @@
 
 #include "test_shuffle.h"
 
+/* arch_user_enter_regs (linked in, never reached here) installs the entry
+ * stack through this. */
+void cpu_set_kernel_stack(uint64_t rsp0);
+void cpu_set_kernel_stack(uint64_t rsp0) {
+    (void)rsp0;
+}
+
 typedef void (*v2_import_t)(const uint64_t* params, uint64_t* results, void* ctx);
 
 /* What the wrapper saw, and the trap code it reports. */

@@ -29,6 +29,27 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
     return stubs_app_native_start_rc;
 }
 
+int32_t native_driver_load_ring3(uint32_t context_id, const uint8_t* elf_data, uint32_t elf_size,
+                                 const char* name, uint32_t stack_bytes,
+                                 native_ring3_image_t* out) {
+    (void)context_id;
+    (void)elf_data;
+    (void)elf_size;
+    (void)name;
+    (void)stack_bytes;
+    if (stubs_app_native_start_rc == 0 && out) {
+        out->entry_pc = 0x8800001000ull;
+        out->stack_top = 0x8700011000ull;
+    }
+    return stubs_app_native_start_rc;
+}
+
+int32_t native_driver_enter_ring3(uint64_t entry_pc, uint64_t stack_top) {
+    (void)entry_pc;
+    (void)stack_top;
+    return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
+}
+
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                       uint32_t owner_context_id) {
     (void)driver;

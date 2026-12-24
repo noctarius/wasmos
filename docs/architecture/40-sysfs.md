@@ -160,10 +160,12 @@ directories, with each sysfs that appears.
   `blocked`, `zombie` or, before it is first set up to run, `starting`,
   `runtime` its runtime tag as `ps` prints it (`WARP`, `KERNEL`, `NATIVE`,
   ...), `memory` the bytes `ps` reports as its committed
-  memory, and `ipc` the ids of the endpoints it owns, one a line.
-- TODO(#669): `proc/<pid>/ring` is not served. The kernel keeps no record of
-  the privilege level a process runs at; a thread's saved context shows ring 3
-  only while it is preempted in user mode.
+  memory, `ipc` the ids of the endpoints it owns, one a line, and `ring` `3`
+  once any thread of the process has been set up to run in user mode (CPL 3 /
+  EL0) and `0` otherwise: `process_t.user_mode`, which every entry into user
+  mode sets ([Ring 3](11-ring3-isolation-and-separation.md), "User Entry
+  Setup"). A WARP process reads `3` from its first guest call on; a wasm3
+  process and a native service the ring-0 loader runs read `0`.
 
 ---
 

@@ -78,6 +78,8 @@
 #include <time.h>
 
 #include "memory.h"
+#include "native_driver.h"
+#include "physmap.h"
 #include "process.h"
 #include "thread.h"
 #include "sched.h"
@@ -1824,17 +1826,101 @@ static void s_a_kill_records_device_gone_and_refuses_other_reasons(void) {
     drop_transition_target(parent);
 }
 
-/* The reasons a process may record ending itself are exactly EXITED and
- * DEVICE_GONE; the others are recorded only by whoever caused them. */
+/* The reasons a process may record ending itself are EXITED and DEVICE_GONE,
+ * and START_FAILED only before it announced readiness; the others are
+ * recorded only by whoever caused them. */
 static void s_a_self_exit_may_record_exited_or_device_gone_only(void) {
-    CHECK(process_exit_reason_self_ok(PROC_EXIT_REASON_EXITED), "EXITED");
-    CHECK(process_exit_reason_self_ok(PROC_EXIT_REASON_DEVICE_GONE), "DEVICE_GONE");
-    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_NONE), "not NONE");
-    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_TRAPPED), "not TRAPPED");
-    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_FAULTED), "not FAULTED");
-    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_KILLED), "not KILLED");
-    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_START_FAILED), "not START_FAILED");
-    CHECK(!process_exit_reason_self_ok(PROC_EXIT_REASON_DEVICE_GONE + 1u), "not an unknown one");
+    static process_t starting;
+    static process_t ready;
+    starting.ready = 0;
+    ready.ready = 1;
+    CHECK(process_exit_reason_self_ok(&ready, PROC_EXIT_REASON_EXITED), "EXITED");
+    CHECK(process_exit_reason_self_ok(&ready, PROC_EXIT_REASON_DEVICE_GONE), "DEVICE_GONE");
+    CHECK(!process_exit_reason_self_ok(&ready, PROC_EXIT_REASON_NONE), "not NONE");
+    CHECK(!process_exit_reason_self_ok(&ready, PROC_EXIT_REASON_TRAPPED), "not TRAPPED");
+    CHECK(!process_exit_reason_self_ok(&ready, PROC_EXIT_REASON_FAULTED), "not FAULTED");
+    CHECK(!process_exit_reason_self_ok(&ready, PROC_EXIT_REASON_KILLED), "not KILLED");
+    CHECK(!process_exit_reason_self_ok(&ready, PROC_EXIT_REASON_START_FAILED),
+          "not START_FAILED once ready");
+    CHECK(process_exit_reason_self_ok(&starting, PROC_EXIT_REASON_START_FAILED),
+          "START_FAILED before ready");
+    CHECK(!process_exit_reason_self_ok(NULL, PROC_EXIT_REASON_START_FAILED),
+          "not START_FAILED without a process");
+    CHECK(!process_exit_reason_self_ok(&ready, PROC_EXIT_REASON_DEVICE_GONE + 1u),
+          "not an unknown one");
+}
+
+/* process_enter_user refuses, and returns, before anything is entered: with
+ * no calling process or a thread not its own (NO_CALLER), a zero pc or sp
+ * (INVAL), a kernel stack below the shared kernel half, and a root whose low
+ * slot cannot be stripped or verified or that cannot be switched to
+ * (ADDRESS_SPACE). A refused entry leaves the thread's root and the process's
+ * user-mode bit as they were. The stub arch_user_enter aborts, so an entry
+ * that is not refused ends the test. */
+static void s_a_refused_user_entry_returns_its_reason(void) {
+    uint32_t pid = 0;
+    uint32_t other_pid = 0;
+    be_cpu(0);
+    if (process_spawn("enter-user", idle_main, 0, &pid) != 0 ||
+        process_spawn("enter-other", idle_main, 0, &other_pid) != 0) {
+        CHECK(0, "spawned the entering process and another");
+        return;
+    }
+    process_t* proc = process_get(pid);
+    thread_t* thread = thread_get(proc->main_tid);
+    thread_t* other = thread_get(process_get(other_pid)->main_tid);
+    cpu_local_t* cpu = cpu_local();
+    process_t* saved_process = cpu->current_process;
+    thread_t* saved_thread = cpu->current_thread;
+    const uint64_t pc = 0x8800001000ull;
+    const uint64_t sp = 0x8700010000ull;
+
+    cpu->current_process = proc;
+    cpu->current_thread = 0;
+    CHECK(process_enter_user(pc, sp, 0) == WASMOS_ERR_KERNEL_NO_CALLER, "no thread is NO_CALLER");
+    CHECK(native_driver_enter_ring3(pc, sp) == WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+          "the native entry call maps NO_CALLER to app_entry START_FUNCTION");
+    cpu->current_thread = other;
+    CHECK(process_enter_user(pc, sp, 0) == WASMOS_ERR_KERNEL_NO_CALLER,
+          "another process's thread is NO_CALLER");
+    cpu->current_thread = thread;
+    CHECK(process_enter_user(0, sp, 0) == WASMOS_INVAL, "a zero pc is INVAL");
+    CHECK(native_driver_enter_ring3(0, sp) == WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+          "the native entry call maps INVAL to app_entry START_FUNCTION");
+    CHECK(process_enter_user(pc, 0, 0) == WASMOS_INVAL, "a zero sp is INVAL");
+
+    /* Host stacks lie below the kernel half. */
+    CHECK(process_enter_user(pc, sp, 0) == WASMOS_ERR_PROCESS_ADDRESS_SPACE,
+          "a kernel stack below the shared kernel half is ADDRESS_SPACE");
+
+    const uintptr_t saved_kstack_top = thread->kstack_top;
+    const uintptr_t saved_stack_base = proc->stack_base;
+    thread->kstack_top = (uintptr_t)KERNEL_SHARED_VA_MIN + 0x10000u;
+    proc->stack_base = (uintptr_t)KERNEL_SHARED_VA_MIN;
+    /* A root other than the process's, so a refusal that left the
+     * process's root recorded is seen. */
+    const uint64_t saved_root = thread->ctx.root_table;
+    const uint64_t kernel_root = 0x7000u;
+    thread->ctx.root_table = kernel_root;
+    uint32_t* const steps[] = {
+        &g_stub_fail_strip_low_slot, &g_stub_fail_verify_low_slot, &g_stub_fail_switch_root};
+    for (uint32_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        *steps[i] = 1;
+        CHECK(process_enter_user(pc, sp, 0) == WASMOS_ERR_PROCESS_ADDRESS_SPACE,
+              "a failed address-space step is ADDRESS_SPACE");
+        CHECK(native_driver_enter_ring3(pc, sp) == WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+              "which the native entry call maps to app_entry START_FUNCTION");
+        *steps[i] = 0;
+        CHECK(thread->ctx.root_table == kernel_root, "and leaves the thread's root");
+        CHECK(proc->user_mode == 0u, "and the process not in user mode");
+    }
+    thread->ctx.root_table = saved_root;
+    thread->kstack_top = saved_kstack_top;
+    proc->stack_base = saved_stack_base;
+    cpu->current_process = saved_process;
+    cpu->current_thread = saved_thread;
+    drop_transition_target(pid);
+    drop_transition_target(other_pid);
 }
 
 static uint32_t g_wait_window_victim;
@@ -2708,6 +2794,7 @@ int main(void) {
     s_a_kill_on_behalf_is_judged_by_its_requester();
     s_a_kill_records_device_gone_and_refuses_other_reasons();
     s_a_self_exit_may_record_exited_or_device_gone_only();
+    s_a_refused_user_entry_returns_its_reason();
     s_a_child_ending_inside_the_wait_still_wakes_its_parent();
     s_a_reap_on_a_processs_behalf_is_kernel_work();
     s_wait_and_user_thread_spawn_refusals_are_distinct();

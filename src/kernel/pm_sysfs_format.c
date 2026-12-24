@@ -19,6 +19,7 @@ static const char* const k_proc_attr[PMSYS_PROC_ATTR_COUNT] = {
     "runtime",
     "memory",
     "ipc",
+    "ring",
 };
 
 const char* pmsys_service_attr_name(uint32_t attr) {

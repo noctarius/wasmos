@@ -126,6 +126,10 @@ typedef struct {
     const uint8_t* assets;
     uint32_t asset_count;
     uint32_t asset_size;
+    /* The header's native_abi (wasmos_wap_format.h): the system-call table a
+     * native payload was built against, 0 for one the ring-0 native loader
+     * runs and for every package older than version 16. */
+    uint32_t native_abi;
     /* Reserved for future header information.  The .wap format still carries an
      * entry-argument binding section, and the parser still walks it so every
      * following section lands at the right offset, but nothing projects it here:
@@ -133,10 +137,10 @@ typedef struct {
      * inert, since pm_apply_entry_bindings passes zeros and startup values travel
      * in the spawn-info buffer instead.
      *
-     * These four words are kept rather than removed so a later header field can
-     * claim them without disturbing the struct around them.  Zeroed by
+     * These three words are kept rather than removed so a later header field
+     * can claim them without disturbing the struct around them.  Zeroed by
      * wasmos_app_parse; no reader may assume any meaning until one is assigned. */
-    uint32_t reserved[4];
+    uint32_t reserved[3];
 } wasmos_app_desc_t;
 
 /* One library of a link set as a subsystem's start hook receives it
@@ -161,6 +165,9 @@ typedef struct {
     const char* entry_export;
     uint32_t stack_size;
     uint32_t heap_size;
+    /* The package header's native_abi (wasmos_app_desc_t.native_abi); read by
+     * the native subsystem only. */
+    uint32_t native_abi;
     uint32_t entry_argc;
     const uint32_t* entry_argv;
     /* The libraries of the module's link set in load order, library_count of
@@ -170,12 +177,17 @@ typedef struct {
     uint32_t library_count;
 } wasmos_app_start_params_t;
 
-/* Runtime state of a NATIVE package.  A native payload runs its entry point during
+/* Runtime state of a NATIVE package.  A ring-0 payload runs its entry point during
  * start, so entry_rc caches that result and the subsystem's call_entry hook replays it
- * instead of invoking anything. */
+ * instead of invoking anything.  A ring-3 payload (ring3 set) is only loaded during
+ * start; call_entry enters it in user mode at entry_pc on stack_top and does not
+ * return. */
 typedef struct {
     uint8_t started;
+    uint8_t ring3;
     int32_t entry_rc;
+    uint64_t entry_pc;
+    uint64_t stack_top;
 } wasmos_native_instance_t;
 
 /* Runtime state of a started package.  Which arm is live is decided by the resolved
@@ -492,6 +504,20 @@ uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, ui
  * refused with WASMOS_ERR_DL_NATIVE_ABSENT otherwise. */
 uint32_t wasmos_app_native_select(const wasmos_app_desc_t* desc, uint32_t trust, uint16_t machine,
                                   const uint8_t** bytes, uint32_t* size);
+
+/* How a native package's payload is run (wasmos_app_native_privilege). */
+#define WASMOS_APP_NATIVE_RING0 0 /* the ring-0 loader calls it on its process thread */
+#define WASMOS_APP_NATIVE_RING3 1 /* the ring-3 loader enters it in user mode */
+
+/* Which native loader runs `native_abi`, the header field of a NATIVE package
+ * (wasmos_wap_format.h): WASMOS_APP_NATIVE_RING3 for this kernel's
+ * WASMOS_NATIVE_SYSCALL_ABI_TAG, WASMOS_APP_NATIVE_RING0 for 0 -- an image not
+ * yet moved to ring 3 (#175) -- and WASMOS_ERR_DRIVER_ABI_MISMATCH for any
+ * other value: an image built against a system-call table this kernel does
+ * not have, whose calls would mean something else here.
+ * TODO(#175): an untagged image still runs in ring 0; it is refused once
+ * every native image is built for ring 3 (phase P6). */
+int32_t wasmos_app_native_privilege(uint32_t native_abi);
 
 /* Index into info's boot module table of the WASMOS-APP whose embedded app name
  * is the name_len bytes at `name`, or 0xFFFFFFFF when the table holds none (or

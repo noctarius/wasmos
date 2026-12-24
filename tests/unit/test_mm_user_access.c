@@ -1004,6 +1004,53 @@ static void s_a_placed_region_is_reached_and_removed(void) {
     CHECK(mm_user_region_remove(CTX_A, base, PAGE) == 0, "and removed");
 }
 
+/* mm_user_region_place_at, the ring-3 loader's way to record an image
+ * segment at its link address (native_driver_load_ring3): a region lands
+ * exactly where asked and owns its frames; a writable and executable region,
+ * a range that wraps the address space, and a range overlapping a recorded
+ * region are refused with the frames left to the caller. */
+static void s_a_region_placed_at_its_link_address_is_checked(void) {
+    const uint64_t at = MM_USER_IMAGE_BASE;
+    const uint32_t rx = MEM_REGION_FLAG_USER | MEM_REGION_FLAG_READ | MEM_REGION_FLAG_EXEC;
+    const uint32_t rw = MEM_REGION_FLAG_USER | MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    const uint64_t free_before = pfa_free_bytes();
+    char back[4] = {0};
+
+    uint64_t code = pfa_alloc_pages(2);
+    CHECK(code != 0, "two frames");
+    memcpy(ram_ptr(code + PAGE), "code", 4);
+    CHECK(mm_user_region_place_at(CTX_A, at, 2, code, rx, MEM_REGION_CODE) == 0,
+          "a read-execute region is placed at its link address");
+    CHECK(mm_user_read(CTX_A, back, at + PAGE, 4) == 0 && memcmp(back, "code", 4) == 0,
+          "and reads the frame at its offset");
+    CHECK(mm_user_write(CTX_A, at, "x", 1) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "but is not written through");
+
+    uint64_t spare = pfa_alloc_pages(2);
+    CHECK(mm_user_region_place_at(
+              CTX_A, at + 2 * PAGE, 2, spare, rw | MEM_REGION_FLAG_EXEC, MEM_REGION_CODE) ==
+              WASMOS_INVAL,
+          "a writable and executable region is refused");
+    CHECK(mm_user_region_place_at(CTX_A, at + PAGE, 2, spare, rw, MEM_REGION_CODE) ==
+              WASMOS_ERR_KERNEL_NO_WINDOW,
+          "a region overlapping one recorded is refused");
+    CHECK(mm_user_region_place_at(CTX_A, at - PAGE, 2, spare, rw, MEM_REGION_CODE) ==
+              WASMOS_ERR_KERNEL_NO_WINDOW,
+          "so is one reaching into it from below");
+    CHECK(mm_user_region_place_at(CTX_A, ~0ULL - PAGE + 1ULL, 2, spare, rw, MEM_REGION_CODE) ==
+              WASMOS_INVAL,
+          "a range that wraps the address space is refused");
+    CHECK(mm_user_read(CTX_A, back, at + 2 * PAGE, 1) == WASMOS_ERR_KERNEL_BAD_POINTER,
+          "no refused placement left a region behind");
+    CHECK(pfa_page_in_use(spare) && pfa_page_in_use(spare + PAGE),
+          "a refused placement leaves the frames with the caller");
+    pfa_free_pages(spare, 2);
+
+    CHECK(mm_user_region_remove(CTX_A, at, 2 * PAGE) == 0, "the placed region is removed");
+    CHECK(!pfa_page_in_use(code), "and frees the frames it owns");
+    CHECK(pfa_free_bytes() == free_before, "every frame is accounted for");
+}
+
 static void s_a_user_mutex_state_straddling_two_pages_round_trips(void) {
     /* user_mutex.c reads the state, changes it and writes it back through the
      * accessor; a 4-byte-aligned state can sit across a page boundary. */
@@ -1529,6 +1576,7 @@ int main(void) {
     s_concurrent_unmaps_never_leave_a_write_in_a_freed_frame();
     s_a_user_mutex_state_straddling_two_pages_round_trips();
     s_a_placed_region_is_reached_and_removed();
+    s_a_region_placed_at_its_link_address_is_checked();
     s_a_reserved_region_takes_frames_only_when_touched();
     s_freeing_an_anonymous_region_costs_what_was_touched();
     s_two_threads_touching_one_anonymous_page_share_one_frame();

@@ -143,7 +143,7 @@ export const WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC: i32 = -0x0002002C; // the wasmo
 export const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002D; // the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager
 export const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002E; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
 export const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x0002002F; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
-export const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
+export const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
 export const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 export const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 export const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -722,7 +722,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_PM_VERIFY_READ: return "the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager";
     case WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: return "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse";
     case WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: return "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR";
-    case WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: return "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)";
+    case WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: return "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";

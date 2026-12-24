@@ -54,6 +54,11 @@ extern uint32_t g_stub_fail_mm_create;
 extern uint32_t g_stub_fail_clone_low_slot;
 extern uint32_t g_stub_fail_pfa_alloc;
 extern uint32_t g_stub_fail_guard_unmap;
+/* process_enter_user's address-space steps: stripping and verifying the low
+ * slot of the process's root, and switching to that root. */
+extern uint32_t g_stub_fail_strip_low_slot;
+extern uint32_t g_stub_fail_verify_low_slot;
+extern uint32_t g_stub_fail_switch_root;
 extern uint64_t g_stub_pfa_pages_allocated;
 extern uint64_t g_stub_pfa_pages_freed;
 extern uint32_t g_stub_mm_created;

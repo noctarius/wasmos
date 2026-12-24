@@ -137,11 +137,12 @@ application, and library (`.wlp`) is packed into this format by `make_wasmos_app
 
 #### Format Version
 
-The packer writes `WASMOS_APP_VERSION` (currently **15**). The parser in
+The packer writes `WASMOS_APP_VERSION` (currently **16**). The parser in
 `wasmos_app.c` accepts the versions from `WASMOS_APP_VERSION_MIN` (**14**) to
-`WASMOS_APP_VERSION`, each bound to exactly one `header_size`. Versions 14 and
-15 share one header; a version 14 compiled record has no kind and is read as an
-AOT binary. A container older than the minimum is rejected, never
+`WASMOS_APP_VERSION`, each bound to exactly one `header_size`
+(`wasmos_app_header_size`). Versions 14 and 15 share one 72-byte header, which
+ends at `asset_size` and reads `native_abi` as 0; version 16's is 76 bytes. A
+version 14 compiled record has no kind and is read as an AOT binary. A container older than the minimum is rejected, never
 reinterpreted: v10 reuses v9's header size and changes what one count means,
 which only the version tells apart. Out-of-tree packages have to be repacked
 after a bump that raises the minimum.
@@ -154,7 +155,8 @@ after a bump that raises the minimum.
 | 12           | AOT table: `compiled_count` binaries, each tagged with its ELF machine  |
 | 13           | Each AOT record names the host-call table it was compiled against       |
 | 14           | Asset table (app manifest, icons) after the mem hints; `WANTS_GUI` flag |
-| 15 (current) | Compiled records carry a kind: AOT binary or native payload             |
+| 15           | Compiled records carry a kind: AOT binary or native payload             |
+| 16 (current) | `native_abi`: the system-call table a native image was built against    |
 
 #### Header Layout
 
@@ -177,6 +179,8 @@ typedef struct __attribute__((packed)) {
     uint32_t asset_count;       /* up to WASMOS_APP_MAX_ASSETS (32); 0 = no assets */
     uint32_t asset_offset;      /* absolute offset of the asset table, 0 without one */
     uint32_t asset_size;        /* bytes the asset records fill, at most 1 MiB */
+    uint32_t native_abi;        /* v16: WASMOS_NATIVE_SYSCALL_ABI_TAG for a ring-3
+                                 * native image, else 0 */
 } wasmos_app_header_t;
 ```
 
@@ -273,6 +277,26 @@ fall back to: a library whose facade imports from `wasmos:native` and has no
 selectable payload is refused at admission (`dylink.NATIVE_ABSENT`), and a
 payload that selects but does not validate as an image is refused with
 `dylink.NATIVE_IMAGE`.
+
+A NATIVE package (`subsystem_tag` `NATIVE`, its payload an ELF image rather
+than a wasm module) runs where its header's `native_abi` says
+(`wasmos_app_native_privilege`): `WASMOS_NATIVE_SYSCALL_ABI_TAG`
+(`abi/generated/c/wasmos_syscall_ids.h`, a hash of the system-call table of
+`abi/syscalls.yaml`) is an image built for ring 3 against that table, 0 an
+image the ring-0 loader runs, and any other value is refused with
+`WASMOS_ERR_DRIVER_ABI_MISMATCH`. A ring-3 image is a static `ET_EXEC`
+linked at `MM_USER_IMAGE_BASE` (0x88_0000_0000) whose ELF entry is the
+libsys_native start file's `_wasmos_native_start`
+(`src/libsys/native/native_start.c`, `native_start_<arch>.S`); the manifest's
+entry is bound to the start file's `wasmos_native_entry`. The build does all
+of it with `native(..., ring3=True)` (`scripts/buildgen/wasmos_rules.py`),
+which compiles the start file, links it first with
+`-e _wasmos_native_start --defsym=wasmos_native_entry=<entry>
+--image-base=0x8800000000`, and packs with `--native-abi ring3`; the image's
+own objects are compiled with `NATIVE_RING3_CFLAGS` (`-fPIE`: the small code
+model's absolute relocations do not reach above 4 GiB on x86_64). How the
+kernel loads and enters it is
+[Ring 3](11-ring3-isolation-and-separation.md), "Native Service Isolation".
 
 #### Host-Call Imports
 
@@ -545,11 +569,15 @@ The tool in `scripts/make_wasmos_app.c` has two invocation modes:
 make_wasmos_app --manifest <path> --in <module.wasm|elf> --out <module.wap>
                 [--compiled <arch>=<module.warpbin>]...
                 [--sign <seed.hex> | --sign-rsa <key.pem>] [--hostcall-abi <tag>]
+                [--native-abi ring3|<tag>]
 ```
 
 Each `--compiled` binary needs the `.abi` sidecar `warp_aot` writes beside it
 (its host-call table tag, "AOT Binaries" above); `--hostcall-abi <tag>` replaces
 that tag in every record, a test fixture for a stale package.
+`--native-abi` stamps the header's `native_abi` of a native package (refused
+for any other): `ring3` writes `WASMOS_NATIVE_SYSCALL_ABI_TAG`, a number writes
+itself, a test fixture for an image built against another table.
 
 `--sign` signs the package with the Ed25519 key a hex seed file (32 bytes)
 names. The build signs every package it packs with its seed
@@ -738,9 +766,12 @@ Native ELF drivers use the ELF `e_entry` address pointing at:
 int initialize(wasmos_driver_api_t *api, int arg1, int arg2, int arg3);
 ```
 
-The `wasmos_driver_api_t` pointer is set to the kernel's native driver
-function table; it is the only way native code reaches kernel internals. The
-trailing int arguments are always zero; native drivers read their startup values via `api->spawn_info()`.
+For an image the ring-0 loader runs, the `wasmos_driver_api_t` pointer is the
+kernel's native driver function table; for a ring-3 image it is the table the
+start file builds in the image's own data, every entry a system call. Either
+way it is the only way native code reaches the kernel. The trailing int
+arguments are always zero; native drivers read their startup values via
+`api->spawn_info()`.
 
 ---
 

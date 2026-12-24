@@ -157,6 +157,15 @@ int mm_context_alloc_region(mm_context_t* ctx, uint64_t pages, uint32_t flags,
 #define MM_USER_NATIVE_HEAP_SIZE 0x0000000100000000ULL
 #define MM_USER_NATIVE_DMA_BASE 0x0000008600000000ULL
 #define MM_USER_NATIVE_DMA_SIZE 0x0000000100000000ULL
+/* The main-thread stack of a ring-3 native image (native_driver.c) is
+ * reserved from this window one page above its base, so the page below the
+ * stack is never mapped and an overflow faults; a ring-3 native image's
+ * PT_LOAD segments are linked into, and loaded only inside, the image window
+ * (scripts/buildgen/wasmos_rules.py, native(ring3=True)). */
+#define MM_USER_NATIVE_STACK_BASE 0x0000008700000000ULL
+#define MM_USER_NATIVE_STACK_SIZE 0x0000000100000000ULL
+#define MM_USER_IMAGE_BASE 0x0000008800000000ULL
+#define MM_USER_IMAGE_SIZE 0x0000000100000000ULL
 
 /* Place `pages` 4 KiB pages backed by the contiguous frames at phys_base in
  * context_id, at the lowest address of [window_base, window_base + window_size)
@@ -181,6 +190,27 @@ int mm_context_alloc_region(mm_context_t* ctx, uint64_t pages, uint32_t flags,
 int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t window_size,
                              uint64_t pages, uint64_t phys_base, int owned, uint32_t flags,
                              mem_region_type_t type, uint64_t* out_base);
+
+/* Record `pages` 4 KiB pages at exactly [base, base + pages * 4 KiB) in
+ * context_id, backed by the contiguous frames at phys_base, as a region of
+ * `type` with `flags` (MEM_REGION_FLAG_USER included by the caller) that owns
+ * the frames: mm_user_region_remove and mm_context_destroy free them.  Nothing
+ * is mapped; the pages arrive through mm_handle_page_fault on first touch, as
+ * for mm_user_region_place.  No guard page is kept: a region may end where the
+ * next begins.  This is how the ring-3 native loader records each segment of
+ * an image at its link address (native_driver.c).
+ *
+ * Returns 0, else (with nothing recorded and the frames the caller's):
+ *   WASMOS_INVAL                  context 0 or unknown, a zero or unaligned
+ *                                 base or phys_base, no pages, a range that
+ *                                 wraps, MEM_REGION_FLAG_ANON or
+ *                                 MEM_REGION_FLAG_PHYS_EXTERNAL in `flags`, or
+ *                                 a W^X-violating flag set;
+ *   WASMOS_ERR_KERNEL_NO_WINDOW   the range overlaps a page of a region the
+ *                                 context already has;
+ *   WASMOS_NOMEM                  the region record could not be allocated. */
+int32_t mm_user_region_place_at(uint32_t context_id, uint64_t base, uint64_t pages,
+                                uint64_t phys_base, uint32_t flags, mem_region_type_t type);
 
 /* Reserve `pages` 4 KiB pages of anonymous memory in context_id, at the lowest
  * address of [window_base, window_base + window_size) where they fit with one

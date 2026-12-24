@@ -119,13 +119,13 @@ static inline wasmos_ipc_call_result_t wasmos_sys_ipc_call_result(uint32_t endpo
  * `status` is passed sign-extended to 64 bits: the kernel accepts an i32
  * argument only in that form and refuses a zero-extended negative value with
  * WASMOS_INVAL (abi/syscalls.yaml, `type: i32`). */
-static inline void wasmos_sys_exit(int32_t status) {
+__attribute__((noreturn)) static inline void wasmos_sys_exit(int32_t status) {
     for (;;) {
         (void)wasmos_syscall1(WASMOS_SYSCALL_EXIT, (uint64_t)(int64_t)status);
     }
 }
 
-static inline void wasmos_sys_thread_exit(int32_t status) {
+__attribute__((noreturn)) static inline void wasmos_sys_thread_exit(int32_t status) {
     for (;;) {
         (void)wasmos_syscall1(WASMOS_SYSCALL_THREAD_EXIT, (uint64_t)(int64_t)status);
     }

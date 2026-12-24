@@ -35,10 +35,11 @@
 /* The container version a packer writes. A version is bound to an exact
  * header_size, so a blob whose header_size disagrees is rejected rather than
  * reinterpreted. */
-#define WASMOS_APP_VERSION 15u
-/* The oldest version a parser accepts. Versions 14 and 15 share one header;
- * a version 14 package has no record kinds: every compiled record is a WARP
- * AOT binary and the record's kind field is not read. */
+#define WASMOS_APP_VERSION 16u
+/* The oldest version a parser accepts. Versions 14 and 15 share one header,
+ * which ends at asset_size; version 16 appends native_abi. A version 14
+ * package has no record kinds: every compiled record is a WARP AOT binary and
+ * the record's kind field is not read. */
 #define WASMOS_APP_VERSION_MIN 14u
 /* On-wire width of the subsystem tag. */
 #define WASMOS_APP_SUBSYSTEM_TAG_LEN 8u
@@ -180,7 +181,25 @@ typedef struct __attribute__((packed)) {
     uint32_t asset_count;
     uint32_t asset_offset;
     uint32_t asset_size;
+    /* The system-call table a native payload was built against (v16):
+     * WASMOS_NATIVE_SYSCALL_ABI_TAG (abi/generated/c/wasmos_syscall_ids.h) for
+     * an image that runs in ring 3 through the libsys_native start file, 0 for
+     * any other package. A native package with a non-zero value the kernel
+     * does not have is refused (WASMOS_ERR_DRIVER_ABI_MISMATCH); one with 0
+     * is run by the ring-0 native loader (#175). Read as 0 in a v14 or v15
+     * package, which ends before it. */
+    uint32_t native_abi;
 } wasmos_app_header_t;
+
+/* The header_size a package of `version` carries, or 0 for a version no
+ * parser accepts: a version is bound to exactly one header length. */
+static inline uint32_t wasmos_app_header_size(uint32_t version) {
+    if (version < WASMOS_APP_VERSION_MIN || version > WASMOS_APP_VERSION) {
+        return 0u;
+    }
+    return version >= 16u ? (uint32_t)sizeof(wasmos_app_header_t)
+                          : (uint32_t)sizeof(wasmos_app_header_t) - (uint32_t)sizeof(uint32_t);
+}
 
 /* Dependency record, followed by name_len name bytes. */
 typedef struct __attribute__((packed)) {

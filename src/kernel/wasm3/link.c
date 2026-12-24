@@ -3853,8 +3853,8 @@ m3ApiRawFunction(wasmos_proc_exit) {
 }
 
 /* Terminate the calling process with exit status `status` and exit reason `reason`, which
- * must be EXITED or DEVICE_GONE (process_exit_reason_self_ok): recorded, then the process
- * yields as EXITED and control does not come back. Returns
+ * must be one the process may record itself (process_exit_reason_self_ok): recorded, then the
+ * process yields as EXITED and control does not come back. Returns
  * WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other reason and WASMOS_ERR_KERNEL_NO_CALLER
  * when the caller cannot be resolved. */
 m3ApiRawFunction(wasmos_proc_exit_reason) {
@@ -3863,7 +3863,7 @@ m3ApiRawFunction(wasmos_proc_exit_reason) {
     if (!proc) {
         m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
     }
-    if (!process_exit_reason_self_ok(reason)) {
+    if (!process_exit_reason_self_ok(proc, reason)) {
         m3ApiReturn(WASMOS_ERR_PROC_PM_BAD_EXIT_REASON);
     }
     process_set_exit(proc, status, reason);

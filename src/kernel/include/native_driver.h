@@ -1,9 +1,10 @@
-/* native_driver.h - Kernel-side loader for native (ring-0 ELF) driver payloads.
- * Native drivers run privileged code directly in kernel address space and use a
- * thin wasmos_driver_api_t struct (src/drivers/include/wasmos_native_driver.h)
- * for kernel service access instead of WASM host calls.  Only
- * WASMOS_APP_FLAG_NATIVE | WASMOS_APP_FLAG_NEEDS_PRIV payloads are loaded
- * through this path. */
+/* native_driver.h - Kernel-side loaders for native (ELF) driver and service
+ * payloads, and the native API cores they share with the ring-3 system calls.
+ * A package whose header names WASMOS_NATIVE_SYSCALL_ABI_TAG is loaded for
+ * ring 3 (native_driver_load_ring3) and reaches the kernel through system
+ * calls only; an untagged one is run in ring 0 (native_driver_start) on a
+ * kernel-built wasmos_driver_api_t (src/drivers/include/wasmos_native_driver.h)
+ * until every image is moved (#175). wasmos_app_native_privilege decides. */
 #ifndef WASMOS_KERNEL_NATIVE_DRIVER_H
 #define WASMOS_KERNEL_NATIVE_DRIVER_H
 
@@ -26,6 +27,44 @@
 int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t elf_size,
                         const char* name, const uint32_t* init_argv, uint32_t init_argc,
                         int32_t* out_entry_status);
+
+/* Where a ring-3 native image loaded by native_driver_load_ring3 starts. */
+typedef struct {
+    uint64_t entry_pc;  /* the image's ELF entry: the start file's _wasmos_native_start */
+    uint64_t stack_top; /* one past the top of its main-thread stack, 16-byte aligned */
+} native_ring3_image_t;
+
+/* Load the ELF image elf_data/elf_size, built for ring 3
+ * (docs/architecture/13-runtime-and-packaging.md, "Native Payloads"), into
+ * context_id's address space without entering it; native_driver_enter_ring3
+ * enters it at out->entry_pc on out->stack_top.
+ *
+ * The image first passes native_image_check_ring3 (native_image.h) for this
+ * machine and the window [MM_USER_IMAGE_BASE, MM_USER_IMAGE_BASE +
+ * MM_USER_IMAGE_SIZE). Each run of pages native_image_plan_ring3 names gets
+ * zeroed frames of its own, filled with its file bytes through the physmap and
+ * recorded at its link address as a user region (MEM_REGION_CODE,
+ * MEM_REGION_FLAG_USER plus the read, write and execute permissions its
+ * p_flags name, write dropped for RELRO pages) that owns the frames, so
+ * mm_context_destroy frees them. Nothing is mapped: each page arrives at first
+ * touch. The main-thread stack is an anonymous region of stack_bytes (rounded
+ * up to whole pages; 0 means 64 KiB) from MM_USER_NATIVE_STACK_BASE's window,
+ * with an unmapped page below it. elf_data is only read during the call.
+ *
+ * Returns 0, or WASMOS_ERR_APP_START_NATIVE_LOAD -- logged with its reason --
+ * for an image the check refuses, or no memory for a run or the stack. On a
+ * failure the regions already recorded stay with the context, which the
+ * failed start's reap destroys. */
+int32_t native_driver_load_ring3(uint32_t context_id, const uint8_t* elf_data, uint32_t elf_size,
+                                 const char* name, uint32_t stack_bytes, native_ring3_image_t* out);
+
+/* Enter the image native_driver_load_ring3 loaded into the calling process,
+ * in user mode at entry_pc on stack_top (process_enter_user, process.h). Does
+ * not return; the process ends through the EXIT system call or a fault.
+ * Returns only when the entry is refused: WASMOS_ERR_APP_ENTRY_START_FUNCTION,
+ * the app_entry code wasmos_app_call_entry promises, with process_enter_user's
+ * reason logged. */
+int32_t native_driver_enter_ring3(uint64_t entry_pc, uint64_t stack_top);
 
 /* Return the number of heap bytes committed by the native driver in pid. */
 uint64_t native_driver_heap_committed_bytes(uint32_t pid);

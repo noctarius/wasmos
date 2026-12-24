@@ -44,9 +44,13 @@ typedef struct {
 } nd_ipc_message_t;
 
 /*
- * Kernel API function table passed to every native driver's initialize().
- * All pointers resolve to shared higher-half kernel code, valid from any
- * process address space.
+ * API function table passed to every native driver's initialize(). For an
+ * image the ring-0 loader runs, the kernel builds it and every pointer resolves
+ * to shared higher-half kernel code. For a ring-3 image (native_abi
+ * WASMOS_NATIVE_SYSCALL_ABI_TAG) the libsys_native start file
+ * (src/libsys/native/native_start.c) builds it in the image's own data and
+ * every entry is a system call; the pointers it returns are user addresses.
+ * The contracts below hold for both.
  */
 typedef struct wasmos_driver_api {
     /* Console. console_write sends `len` bytes, under a lock, to the caller's
@@ -267,9 +271,9 @@ typedef struct wasmos_driver_api {
     /* Anonymous page mapping for a native service's heap. `vm_map` returns a
      * page-aligned, writable region of at least `size` bytes (rounded up to
      * whole pages) or NULL; `vm_unmap` returns a region from `vm_map` given the
-     * same size. The pointers are kernel higher-half (native services run
-     * supervisor and can touch them directly); never hand them across the IPC
-     * boundary. The native stdlib shim (a slab allocator) layers
+     * same size. The pointers are the calling process's own (kernel
+     * higher-half for a ring-0 image, user addresses for a ring-3 one); never
+     * hand them across the IPC boundary. The native stdlib shim (a slab allocator) layers
      * malloc/free/calloc/realloc on top of these. */
     void* (*vm_map)(uint32_t size);
     void (*vm_unmap)(void* addr, uint32_t size);

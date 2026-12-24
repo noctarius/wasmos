@@ -415,18 +415,21 @@ static uint32_t build_pkg(uint32_t* size, uint32_t* count) {
  * names the two kinds (ipc.basic has no bit), bytes that stop short ask for
  * more, and a name that is no capability is refused. This is what the
  * workbench reads before it starts a package for another process (#557). */
+/* The version build_caps_pkg writes; its header is that version's length. */
+static uint16_t g_caps_version = WASMOS_APP_VERSION;
+
 static uint32_t build_caps_pkg(const char* second_cap) {
     wasmos_app_header_t hdr;
     memset(g_pkg, 0, sizeof(g_pkg));
     memset(&hdr, 0, sizeof(hdr));
     memcpy(hdr.magic, WASMOS_APP_MAGIC, WASMOS_APP_MAGIC_LEN);
-    hdr.version = WASMOS_APP_VERSION;
-    hdr.header_size = (uint16_t)sizeof(hdr);
+    hdr.version = g_caps_version;
+    hdr.header_size = (uint16_t)wasmos_app_header_size(g_caps_version);
     hdr.name_len = 3;
     hdr.entry_len = 4;
     hdr.dep_count = 1;
     hdr.cap_count = 3;
-    uint32_t off = (uint32_t)sizeof(hdr);
+    uint32_t off = hdr.header_size;
     memcpy(&g_pkg[off], "pkgmain", 7);
     off += 7;
     wasmos_app_dep_record_t dep = {WASMOS_APP_DEP_NEEDS, WASMOS_APP_DEP_KIND_NAME, 2};
@@ -442,7 +445,7 @@ static uint32_t build_caps_pkg(const char* second_cap) {
         memcpy(&g_pkg[off], caps[i], cap.name_len);
         off += cap.name_len;
     }
-    memcpy(g_pkg, &hdr, sizeof(hdr));
+    memcpy(g_pkg, &hdr, hdr.header_size);
     return off;
 }
 
@@ -465,6 +468,29 @@ static int test_the_declared_capabilities_read_as_a_mask(void) {
     const uint32_t bogus_end = build_caps_pkg("svc.controls");
     if (wasmos_wap_cap_mask(g_pkg, bogus_end, &mask, &needed) != WASMOS_ERR_PACKAGE_BAD_CAPS) {
         return __LINE__; /* a name that is no capability */
+    }
+    return 0;
+}
+
+/* A version 15 package's header ends 4 bytes before a version 16 one's
+ * (wasmos_app_header_size): its records start at its own header_size, and a
+ * read of just that header is a whole header. */
+static int test_a_version_15_package_reads_from_its_own_header_length(void) {
+    g_caps_version = 15u;
+    const uint32_t end = build_caps_pkg("svc.control");
+    g_caps_version = WASMOS_APP_VERSION;
+    uint32_t mask = 0;
+    uint32_t needed = 0;
+    if (wasmos_wap_cap_mask(g_pkg, end, &mask, &needed) != WASMOS_ERR_NONE ||
+        mask != ((1u << WASMOS_CAP_SVC_CONTROL) | (1u << WASMOS_CAP_DMA_BUFFER))) {
+        return __LINE__;
+    }
+    wasmos_wap_info_t info;
+    if (wasmos_wap_read_header(g_pkg, wasmos_app_header_size(15u), &info) != WASMOS_ERR_NONE) {
+        return __LINE__;
+    }
+    if (wasmos_wap_read_header(g_pkg, wasmos_app_header_size(15u) - 1u, &info) == WASMOS_ERR_NONE) {
+        return __LINE__;
     }
     return 0;
 }
@@ -649,6 +675,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_the_packers_manifest_reads_back),
         WASMOS_TEST_CASE(test_the_header_locates_the_assets),
         WASMOS_TEST_CASE(test_the_declared_capabilities_read_as_a_mask),
+        WASMOS_TEST_CASE(test_a_version_15_package_reads_from_its_own_header_length),
         WASMOS_TEST_CASE(test_assets_are_found_by_name_and_index),
         WASMOS_TEST_CASE(test_broken_asset_framing_is_refused),
         WASMOS_TEST_CASE(test_a_repeated_asset_name_is_refused),

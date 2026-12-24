@@ -210,6 +210,13 @@ typedef struct process {
      * the process with kernel.FRAME_VIOLATION when its thread next leaves the
      * CPU (frame_violation.h); cleared when the slot is reused. */
     uint8_t frame_violation;
+    /* Set by process_note_user_mode when one of the process's threads is first
+     * set up to run at CPL 3 / EL0 -- a ring-3 native image, a WARP guest's
+     * call, a ring-3 probe, a user thread -- and kept until the slot is
+     * reused. 0 for a process that only ever runs kernel code (the wasm3
+     * interpreter, a ring-0 native image, the kernel's own). Reported as
+     * /sys/proc/<pid>/ring (docs/architecture/40-sysfs.md). */
+    uint8_t user_mode;
     char runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1]; /* "KERNEL", "WARP", ... */
     /* Template context filled at spawn and copied into the main thread; also
      * refreshed from the interrupted frame on preemption. The context the
@@ -290,6 +297,7 @@ typedef struct {
      * process costs in committed memory, as far as it is accounted. */
     uint64_t mem_total_bytes;
     uint32_t last_cpu; /* CPU the MAIN thread last ran on; 0 if it is gone */
+    uint8_t user_mode; /* process_t.user_mode */
 } process_stats_t;
 
 /* Memory the linked WASM runtime holds for `pid`, implemented by whichever
@@ -482,11 +490,13 @@ int process_kill(uint32_t pid, int32_t exit_status);
  * not kill itself, nor the current process be killed through this. `reason`
  * is one process_exit_reason_kill_ok accepts; any other is refused (-1). */
 int process_kill_for(uint32_t requester_pid, uint32_t pid, int32_t exit_status, uint32_t reason);
-/* 1 when a process ending itself may record `reason` (PROC_EXIT_REASON_EXITED,
- * PROC_EXIT_REASON_DEVICE_GONE), else 0. TRAPPED, FAULTED, KILLED and
- * START_FAILED are recorded only by whoever caused them
- * (docs/architecture/43-device-lifecycle.md). */
-int process_exit_reason_self_ok(uint32_t reason);
+/* 1 when process `proc`, ending itself, may record `reason`, else 0:
+ * PROC_EXIT_REASON_EXITED and PROC_EXIT_REASON_DEVICE_GONE always, and
+ * PROC_EXIT_REASON_START_FAILED while it has not announced readiness -- an
+ * entry that refuses to start (a native image's refusal of its API version)
+ * never started. TRAPPED, FAULTED and KILLED are recorded only by whoever
+ * caused them (docs/architecture/43-device-lifecycle.md). */
+int process_exit_reason_self_ok(const process_t* proc, uint32_t reason);
 /* 1 when a parent killing its child may record `reason`
  * (PROC_EXIT_REASON_KILLED, PROC_EXIT_REASON_DEVICE_GONE), else 0. */
 int process_exit_reason_kill_ok(uint32_t reason);
@@ -626,6 +636,28 @@ int process_set_main_prio(uint32_t pid, uint8_t prio);
  * stack outside the higher half, or a root table that fails the no-low-slot
  * verification. Only meaningful before the process is first dispatched. */
 int process_set_user_entry(uint32_t pid, uint64_t rip, uint64_t user_rsp);
+/* Leave the kernel for user mode on the CALLING thread, one way, at `pc` with
+ * stack pointer `sp` and `arg0` in the first argument register
+ * (arch_user_enter, arch/user_enter.h). Before it enters: the low slot is
+ * stripped from the process's context root and the root verified, as
+ * process_set_user_entry does; the preempt-guard depth is drained to 0; the
+ * process is marked user mode (process_note_user_mode); the context root is
+ * made current and recorded as the thread's; and a trap from user mode is set
+ * to enter at the thread's entry stack, below which nothing the caller left
+ * is used again. The thread comes back only through a syscall, an exception
+ * or an interrupt; it ends through the EXIT syscall or, on a fault, FAULTED
+ * (-11), and the reap releases everything the process holds.
+ *
+ * Returns only on failure, with nothing changed but the low slot:
+ * WASMOS_ERR_KERNEL_NO_CALLER with no current process or thread, WASMOS_INVAL
+ * for a zero pc or sp, WASMOS_ERR_PROCESS_ADDRESS_SPACE for a kernel stack
+ * below the higher half, a context without a root, or a root that fails the
+ * strip or its verification. */
+int32_t process_enter_user(uint64_t pc, uint64_t sp, uint64_t arg0);
+/* Record that process `pid` runs code at CPL 3 / EL0 (process_t.user_mode).
+ * Idempotent, lock-free, and a no-op for an unknown pid. Called on every path
+ * that sets a thread up to enter user mode, before it does. */
+void process_note_user_mode(uint32_t pid);
 
 #ifdef WASMOS_PROCESS_TEST_SEAMS
 /* Host-test entry to the static lifecycle transitions. Compiled out of the

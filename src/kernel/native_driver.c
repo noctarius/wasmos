@@ -27,6 +27,7 @@
 #include "xfer_buffer.h"
 #include "hostcall_dma.h"
 #include "io_region.h"
+#include "native_image.h"
 #include <string.h>
 #include <stddef.h>
 
@@ -1414,7 +1415,7 @@ static int elf_validate_entry(const uint8_t* data, uint32_t size) {
         if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_X) || ph->p_memsz == 0) {
             continue;
         }
-        if (hdr->e_entry >= ph->p_vaddr && hdr->e_entry < ph->p_vaddr + ph->p_memsz) {
+        if (hdr->e_entry >= ph->p_vaddr && hdr->e_entry - ph->p_vaddr < ph->p_memsz) {
             return 0;
         }
     }
@@ -1442,15 +1443,21 @@ static int elf_validate(const uint8_t* data, uint32_t size) {
     if (hdr->e_phentsize != sizeof(elf64_phdr_t) || hdr->e_phnum == 0) {
         return -1;
     }
+    /* The whole program-header table lies inside the image, checked without
+     * an offset sum that could wrap. */
+    if (hdr->e_phoff > (uint64_t)size ||
+        (uint64_t)hdr->e_phnum * sizeof(elf64_phdr_t) > (uint64_t)size - hdr->e_phoff) {
+        return -1;
+    }
     return 0;
 }
 
-/* TODO(#175): copy_into_root and zero_into_root reach an image's segments by
- * switching to its root and writing through a 256-byte bounce buffer. The
- * segments are mapped without MEM_REGION_FLAG_USER and without a region record
- * (load_segments), so mm_user_access (memory.h) refuses them; once the ring-3
- * loader records them as user regions, both write through the physmap and the
- * root switch goes. */
+/* TODO(#175): copy_into_root and zero_into_root reach a ring-0 image's
+ * segments by switching to its root and writing through a 256-byte bounce
+ * buffer, because load_segments maps them without MEM_REGION_FLAG_USER and
+ * without a region record, so mm_user_access (memory.h) refuses them. The
+ * ring-3 loader (native_driver_load_ring3) writes through the physmap; both
+ * helpers go with the ring-0 path (phase P6). */
 static int copy_into_root(uint64_t root_table, uint64_t dst_virt, const void* src, uint64_t size) {
     if (root_table == 0 || dst_virt == 0 || !src || size == 0) {
         return -1;
@@ -1601,6 +1608,101 @@ fail:
         pfa_free_pages(loaded[j].phys, loaded[j].pages);
     }
     return -1;
+}
+
+/* -------------------------------------------------------------------------
+ * Ring-3 loader
+ * ---------------------------------------------------------------------- */
+
+/* What nd_r3_load_piece needs besides the piece: the image and where its
+ * regions go, and the bytes loaded so far. */
+typedef struct {
+    uint32_t context_id;
+    const uint8_t* elf;
+    uint64_t loaded_bytes;
+} nd_r3_load_t;
+
+/* One run of a ring-3 image's pages (native_image_plan_ring3): zeroed frames,
+ * the run's file bytes copied in through the physmap, recorded at the link
+ * address as a user region that owns the frames, with the run's permissions.
+ * Returns 0, or -1 with the reason logged and the frames freed. */
+static int nd_r3_load_piece(const native_image_piece_t* piece, void* ctx_) {
+    nd_r3_load_t* ctx = (nd_r3_load_t*)ctx_;
+    const uint64_t phys = pfa_alloc_pages(piece->pages);
+    if (phys == 0) {
+        klog_write("[native-driver] no memory for a ring-3 segment\n");
+        return -1;
+    }
+    uint8_t* kva = ptr_cast(uint8_t, phys_to_virt(phys));
+    memset(kva, 0, (size_t)(piece->pages * PAGE_SIZE));
+    if (piece->file_bytes != 0) {
+        memcpy(kva + (piece->file_va - piece->page_va),
+               ctx->elf + piece->file_off,
+               (size_t)piece->file_bytes);
+    }
+    uint32_t flags = MEM_REGION_FLAG_USER;
+    if (piece->pf_flags & NATIVE_IMAGE_PF_R) {
+        flags |= MEM_REGION_FLAG_READ;
+    }
+    if (piece->pf_flags & NATIVE_IMAGE_PF_W) {
+        flags |= MEM_REGION_FLAG_WRITE;
+    }
+    if (piece->pf_flags & NATIVE_IMAGE_PF_X) {
+        flags |= MEM_REGION_FLAG_EXEC;
+        /* The bytes are fetched as instructions through the user mapping of
+         * the same frames. */
+        paging_sync_instruction_cache(kva, piece->pages * PAGE_SIZE);
+    }
+    const int32_t rc = mm_user_region_place_at(
+        ctx->context_id, piece->page_va, piece->pages, phys, flags, MEM_REGION_CODE);
+    if (rc != 0) {
+        pfa_free_pages(phys, piece->pages);
+        klog_write("[native-driver] ring-3 segment could not be recorded\n");
+        return -1;
+    }
+    ctx->loaded_bytes += piece->pages * PAGE_SIZE;
+    return 0;
+}
+
+/* Contract on the declaration in native_driver.h. */
+int32_t native_driver_load_ring3(uint32_t context_id, const uint8_t* elf_data, uint32_t elf_size,
+                                 const char* name, uint32_t stack_bytes,
+                                 native_ring3_image_t* out) {
+    klog_printf("[native-driver] loading %s for ring 3\n", name ? name : "?");
+    uint64_t entry = 0;
+    const char* why = "no image";
+    if (!out || native_image_check_ring3(elf_data,
+                                         elf_size,
+                                         ARCH_ELF_MACHINE,
+                                         MM_USER_IMAGE_BASE,
+                                         MM_USER_IMAGE_SIZE,
+                                         &entry,
+                                         &why) != 0) {
+        klog_printf("[native-driver] %s refused for ring 3: %s\n", name ? name : "?", why);
+        return WASMOS_ERR_APP_START_NATIVE_LOAD;
+    }
+    nd_r3_load_t load = {context_id, elf_data, 0};
+    if (native_image_plan_ring3(elf_data, elf_size, nd_r3_load_piece, &load) != 0) {
+        return WASMOS_ERR_APP_START_NATIVE_LOAD;
+    }
+
+    const uint64_t stack_pages =
+        stack_bytes == 0u ? 16u : ((uint64_t)stack_bytes + PAGE_SIZE - 1ULL) / PAGE_SIZE;
+    uint64_t stack_base = 0;
+    if (mm_user_region_reserve(context_id,
+                               MM_USER_NATIVE_STACK_BASE + PAGE_SIZE,
+                               MM_USER_NATIVE_STACK_SIZE - PAGE_SIZE,
+                               stack_pages,
+                               MEM_REGION_FLAG_USER | MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE,
+                               MEM_REGION_STACK,
+                               &stack_base) != 0) {
+        klog_write("[native-driver] no ring-3 stack\n");
+        return WASMOS_ERR_APP_START_NATIVE_LOAD;
+    }
+    nd_heap_set(process_current_pid(), load.loaded_bytes);
+    out->entry_pc = entry;
+    out->stack_top = stack_base + stack_pages * PAGE_SIZE;
+    return 0;
 }
 
 /* Contract on the declaration in native_driver.h. */

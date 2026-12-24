@@ -38,6 +38,7 @@
 #include "process.h"
 #include "ipc.h"
 #include "cpu_local.h"
+#include "arch/user_enter.h"
 #include "stubs_process_platform.h"
 
 /* process.c and its neighbours each define this locally; there is no header to
@@ -59,8 +60,10 @@ uint64_t paging_get_higher_half_base(void) {
 uint64_t paging_get_root_table(void) {
     return FAKE_ROOT_TABLE;
 }
+/* While g_stub_fail_switch_root is set, no CPU runs on FAKE_ROOT_TABLE, so a
+ * user entry has to switch -- and the switch fails. */
 uint64_t paging_get_current_root_table(void) {
-    return FAKE_ROOT_TABLE;
+    return g_stub_fail_switch_root ? 0u : FAKE_ROOT_TABLE;
 }
 /* The x86_64 identity: a root value here carries no ASID. */
 uint64_t paging_root_frame(uint64_t root_table) {
@@ -81,6 +84,9 @@ uint32_t g_stub_fail_mm_create;
 uint32_t g_stub_fail_clone_low_slot;
 uint32_t g_stub_fail_pfa_alloc;
 uint32_t g_stub_fail_guard_unmap;
+uint32_t g_stub_fail_strip_low_slot;
+uint32_t g_stub_fail_verify_low_slot;
+uint32_t g_stub_fail_switch_root;
 uint64_t g_stub_pfa_pages_allocated;
 uint64_t g_stub_pfa_pages_freed;
 uint32_t g_stub_mm_created;
@@ -93,12 +99,12 @@ int paging_clone_low_slot_in_root(uint64_t root_table) {
 }
 int paging_strip_low_slot_in_root(uint64_t root_table) {
     (void)root_table;
-    return 0;
+    return g_stub_fail_strip_low_slot ? -1 : 0;
 }
 int paging_verify_user_root_no_low_slot(uint64_t root_table, int log_failures) {
     (void)root_table;
     (void)log_failures;
-    return 0;
+    return g_stub_fail_verify_low_slot ? -1 : 0;
 }
 
 /* Frames come from the host heap, page-aligned so the callers' masking and
@@ -163,6 +169,23 @@ int mm_context_region_at(mm_context_t* ctx, uint32_t index, mem_region_t* out_re
 uint64_t mm_context_root_table(uint32_t id) {
     (void)id;
     return FAKE_ROOT_TABLE;
+}
+
+/* Only the user entry switches roots, and nothing here walks a table. */
+int paging_switch_root(uint64_t root_table) {
+    (void)root_table;
+    return g_stub_fail_switch_root ? -1 : 0;
+}
+
+/* No host test enters user mode: reaching it is a test error. */
+void arch_user_enter(uint64_t pc, uint64_t sp, uint64_t arg0, uint64_t kernel_sp) {
+    (void)kernel_sp;
+    fprintf(stderr,
+            "stub arch_user_enter(%llx, %llx, %llx) reached\n",
+            (unsigned long long)pc,
+            (unsigned long long)sp,
+            (unsigned long long)arg0);
+    abort();
 }
 
 uint64_t g_stub_kernel_stack;

@@ -620,7 +620,7 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
             syscall_arg_u32(arch_syscall_arg(frame, 1), &reason) != 0) {
             return (uint64_t)(int64_t)WASMOS_INVAL;
         }
-        if (!process_exit_reason_self_ok(reason)) {
+        if (!process_exit_reason_self_ok(proc, reason)) {
             return (uint64_t)(int64_t)WASMOS_ERR_PROC_PM_BAD_EXIT_REASON;
         }
         process_set_exit(proc, exit_status, reason);

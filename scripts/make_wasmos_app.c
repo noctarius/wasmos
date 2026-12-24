@@ -19,6 +19,9 @@
 #include "make_wasmos_app_manifest.h"
 #include "make_wasmos_app_needed.h"
 #include "native_lib.h"
+/* WASMOS_NATIVE_SYSCALL_ABI_TAG (--native-abi ring3), by path: the packer is
+ * also built with nothing but the flags in .github/workflows/ci.yml. */
+#include "../abi/generated/c/wasmos_syscall_ids.h"
 
 /* ELF e_machine values that tag the WARP AOT binaries. */
 #define EM_X86_64 62u
@@ -1050,6 +1053,12 @@ int main(int argc, char** argv) {
          * binary's .abi sidecar): a test fixture for a package compiled against
          * a table the kernel does not have. 0 when not given. */
         uint32_t hostcall_abi = 0;
+        /* --native-abi stamps the header's native_abi: "ring3" names this
+         * tree's system-call table (WASMOS_NATIVE_SYSCALL_ABI_TAG), the tag of
+         * a native image built against the libsys_native start file; a
+         * number is a test fixture for an image built against a table the
+         * kernel does not have. 0 when not given. */
+        uint32_t native_abi = 0;
         for (int i = 3; i + 1 < argc; i += 2) {
             if (strcmp(argv[i], "--in") == 0) {
                 in_path = argv[i + 1];
@@ -1079,6 +1088,18 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 hostcall_abi = (uint32_t)v;
+            } else if (strcmp(argv[i], "--native-abi") == 0) {
+                char* end = NULL;
+                unsigned long v = strcmp(argv[i + 1], "ring3") == 0
+                                      ? (unsigned long)WASMOS_NATIVE_SYSCALL_ABI_TAG
+                                      : strtoul(argv[i + 1], &end, 0);
+                if ((end && *end != '\0') || v == 0ul || v > 0xFFFFFFFFul) {
+                    fprintf(stderr,
+                            "--native-abi wants ring3 or a non-zero 32-bit value: %s\n",
+                            argv[i + 1]);
+                    return 1;
+                }
+                native_abi = (uint32_t)v;
             } else {
                 fprintf(stderr, "unknown flag '%s'\n", argv[i]);
                 return 1;
@@ -1089,7 +1110,7 @@ int main(int argc, char** argv) {
                     "usage: %s --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled "
                     "<arch>=<in.warpbin>]... [--native <arch>=<in.elf>]... [--sign <seed.hex> | "
                     "--sign-rsa <key.pem>] "
-                    "[--hostcall-abi <tag>]\n",
+                    "[--hostcall-abi <tag>] [--native-abi ring3|<tag>]\n",
                     argv[0]);
             return 1;
         }
@@ -1126,6 +1147,12 @@ int main(int argc, char** argv) {
         }
         if (lm.native)
             flags |= WASMOS_APP_FLAG_NATIVE;
+        if (native_abi != 0u && !lm.native) {
+            fprintf(stderr,
+                    "%s: --native-abi tags a native payload; the package is not native\n",
+                    manifest_path);
+            return 1;
+        }
         if (lm.storage_bootstrap)
             flags |= WASMOS_APP_FLAG_STORAGE_BOOTSTRAP;
         if (lm.wants_tty)
@@ -1251,6 +1278,7 @@ int main(int argc, char** argv) {
         hdr.region_count = lm.region_count;
         hdr.asset_count = assets.count;
         hdr.asset_size = assets.size;
+        hdr.native_abi = native_abi;
         if (assets.count != 0u) {
             /* Where the mem hints end: every section before the asset table. */
             uint32_t at = (uint32_t)sizeof(hdr) + hdr.name_len + hdr.entry_len;

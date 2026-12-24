@@ -416,7 +416,7 @@ not yet completed.
 | `PROC_EXIT_REASON_TRAPPED` | 2 | The guest trapped or aborted inside its runtime. When its entry trapped, the status is the packed app_entry.TRAPPED (abi/errors.yaml). |
 | `PROC_EXIT_REASON_FAULTED` | 3 | A CPU exception in the process's own code ended it. |
 | `PROC_EXIT_REASON_KILLED` | 4 | Another party ended it: its parent (PROC_IPC_KILL), the process manager cleaning up a failed spawn, or the kernel's permission policy. |
-| `PROC_EXIT_REASON_START_FAILED` | 5 | The process never reached its entry: the package did not parse, its start-up state could not be allocated, or its runtime refused it (an app_start code), or its entry could not be called (an app_entry code: no entry export, or a start function that could not run). |
+| `PROC_EXIT_REASON_START_FAILED` | 5 | The process did not start. Recorded by the kernel when it never reached its entry: the package did not parse, its start-up state could not be allocated, or its runtime refused it (an app_start code), or its entry could not be called (an app_entry code: no entry export, or a start function that could not run). Also recorded by a process ending itself (proc_exit_reason, the EXIT_REASON syscall) before it announced readiness, with the status it chose: the ring-3 native start file does so with WASMOS_ERR_DRIVER_ABI_MISMATCH when the entry refuses the API version. |
 | `PROC_EXIT_REASON_DEVICE_GONE` | 6 | The device the process drove is gone: it ended itself with proc_exit_reason (or the native exit-with-reason syscall), or its parent killed it with this reason in PROC_IPC_KILL arg2 because the device's record was removed. Neither a failure nor a clean stop: no restart policy restarts it (docs/architecture/43-device-lifecycle.md). |
 
 ## devmgr_record_kind

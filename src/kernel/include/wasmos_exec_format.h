@@ -8,14 +8,13 @@
 #include "wasmos_wap_format.h"
 #include "subsystem_registry.h"
 
-/* The .wap container version the built-in probe recognises, and the byte length
- * of that version's header: the parser's own, from the shared layout
- * (wasmos_wap_format.h).  A version the parser accepts but the probe did not
- * know would be reported as NOT a WAP, downgrading the classify() in
- * pm_resolve_spawn_target from WAP to NONE and failing broker-delegated spawns
- * with WASMOS_ERR_PROC_SPAWN_BROKER_PLAN rather than rejecting the package. */
+/* The newest .wap container version the built-in probe recognises, the
+ * parser's own; each version's header length comes from the shared layout
+ * (wasmos_app_header_size, wasmos_wap_format.h).  A version the parser accepts but the probe did
+ * not know would be reported as NOT a WAP, downgrading the classify() in pm_resolve_spawn_target
+ * from WAP to NONE and failing broker-delegated spawns with WASMOS_ERR_PROC_SPAWN_BROKER_PLAN
+ * rather than rejecting the package. */
 #define WASMOS_EXEC_APP_VERSION WASMOS_APP_VERSION
-#define WASMOS_EXEC_APP_HEADER_SIZE ((uint32_t)sizeof(wasmos_app_header_t))
 
 typedef enum {
     WASMOS_EXEC_FORMAT_NONE = 0,   /* nothing claimed it; not spawnable */

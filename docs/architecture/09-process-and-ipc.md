@@ -403,16 +403,16 @@ scan the select table.
 ```c
 typedef struct poll_watcher {
     struct ipc_select  *sel;
-    uint32_t            user_data;
     struct poll_watcher *next;
 } poll_watcher_t;
 
 typedef struct {
-    poll_watcher_t *watchers[POLL_EV_MAX];  /* per event type: EV_IN, EV_OUT, EV_CLOSE, EV_KERNEL */
+    poll_watcher_t *watchers[POLL_EV_MAX];  /* per event kind; POLL_EV_IN is the only one */
 } poll_struct_t;
 ```
 
-IPC raises only `POLL_EV_IN`; the other three event types have no source.
+`POLL_EV_IN` (data or a notification ready) is the only event kind; IPC raises it
+on every send and notification.
 
 `poll_notify(ps, ev, ep_id)` walks `ps->watchers[ev]` and calls
 `ipc_select_signal(sel, ep_id)` on each registered select set — O(watchers per

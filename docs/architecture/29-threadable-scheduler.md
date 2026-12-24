@@ -415,19 +415,15 @@ to the select sets registered there instead of scanning the select table.
 ```c
 /* src/kernel/include/poll.h */
 
-#define POLL_EV_MAX 4   /* EV_IN, EV_OUT, EV_CLOSE, EV_KERNEL */
+#define POLL_EV_MAX 1
 
 typedef enum {
-    POLL_EV_IN     = 0,   /* data / message ready to read */
-    POLL_EV_OUT    = 1,   /* space available to send */
-    POLL_EV_CLOSE  = 2,   /* far end closed / endpoint destroyed */
-    POLL_EV_KERNEL = 3,   /* kernel-internal (timer, IRQ, etc.) */
+    POLL_EV_IN = 0,   /* data / message ready to read */
 } poll_ev_t;
 
 typedef struct poll_watcher {
     struct ipc_select  *sel;         /* select set watching this event */
-    uint32_t            user_data;   /* caller-supplied opaque value */
-    struct poll_watcher *next;       /* linked list per event type */
+    struct poll_watcher *next;       /* linked list per event kind */
 } poll_watcher_t;
 
 typedef struct {
@@ -437,8 +433,8 @@ typedef struct {
 
 `poll_struct_t` is allocated lazily when the first `ipc_select_add` targets an
 endpoint.  The pointer is stored in `ipc_endpoint_t.poll_struct`.  It carries no
-lock of its own: every operation runs under the endpoint's lock.  IPC raises only
-`POLL_EV_IN`.
+lock of its own: every operation runs under the endpoint's lock.  `POLL_EV_IN` is
+the only event kind; IPC raises it on every send and notification.
 
 #### Registration: ipc_select_add
 

@@ -56,9 +56,8 @@ poll_struct_t* poll_struct_alloc(void) {
  * signal freed memory.  ipc_select_destroy is the path that guarantees this.
  * Duplicate registrations are NOT collapsed — adding the same `sel` twice leaves
  * two nodes and signals it twice — so the caller de-duplicates (ipc_select_add
- * does, by scanning its own ep_ids first).  user_data is recorded on the node
- * but nothing in this file reads it back; the signal carries the endpoint id. */
-int poll_struct_add(poll_struct_t* ps, poll_ev_t ev, struct ipc_select* sel, uint32_t user_data) {
+ * does, by scanning its own ep_ids first). */
+int poll_struct_add(poll_struct_t* ps, poll_ev_t ev, struct ipc_select* sel) {
     if (!ps || (int)ev < 0 || ev >= POLL_EV_MAX || !sel) {
         return -1;
     }
@@ -67,7 +66,6 @@ int poll_struct_add(poll_struct_t* ps, poll_ev_t ev, struct ipc_select* sel, uin
         return -1;
     }
     w->sel = sel;
-    w->user_data = user_data;
     w->next = ps->watchers[ev];
     ps->watchers[ev] = w;
     return 0;

@@ -1432,7 +1432,7 @@ int ipc_select_add(uint32_t select_id, uint32_t endpoint_id, uint32_t owner_cont
     if (!ep->poll_struct) {
         ep->poll_struct = poll_struct_alloc();
     }
-    if (!ep->poll_struct || poll_struct_add(ep->poll_struct, POLL_EV_IN, sel, 0) != 0) {
+    if (!ep->poll_struct || poll_struct_add(ep->poll_struct, POLL_EV_IN, sel) != 0) {
         ksync_spinlock_unlock(&ep->lock);
         ksync_spinlock_unlock(&g_select_table_lock);
         return IPC_ERR_FULL;

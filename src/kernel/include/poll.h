@@ -3,27 +3,21 @@
 
 #include <stdint.h>
 
-/* Event kinds a hub can carry, and the size of its per-kind watcher array.
- * Only POLL_EV_IN is raised today: ipc_send_from and ipc_notify_from push it,
- * and nothing signals the other three. */
-#define POLL_EV_MAX 4
+/* Event kinds a hub carries, and the size of its per-kind watcher array.
+ * POLL_EV_IN is the only kind: ipc_send_from and ipc_notify_from raise it. */
+#define POLL_EV_MAX 1
 
 typedef enum {
-    POLL_EV_IN = 0,     /* data / message ready to read */
-    POLL_EV_OUT = 1,    /* space available to send */
-    POLL_EV_CLOSE = 2,  /* far end closed / endpoint destroyed */
-    POLL_EV_KERNEL = 3, /* kernel-internal (timer, IRQ, etc.) */
+    POLL_EV_IN = 0, /* data / message ready to read */
 } poll_ev_t;
 
 struct ipc_select;
 
 /* One registration. `sel` is borrowed: the hub never frees the select set, and
  * the set must be unregistered (poll_struct_remove) before it is destroyed,
- * otherwise a later notify signals freed memory. `user_data` is stored but not
- * currently passed on by poll_notify. */
+ * otherwise a later notify signals freed memory. */
 typedef struct poll_watcher {
     struct ipc_select* sel;
-    uint32_t user_data;
     struct poll_watcher* next;
 } poll_watcher_t;
 
@@ -44,7 +38,7 @@ poll_struct_t* poll_struct_alloc(void);
  * allocation. Does NOT deduplicate: registering the same set twice leaves two
  * watchers and signals it twice per event, so the caller must keep its own
  * "already watching" check (ipc_select_add does). */
-int poll_struct_add(poll_struct_t* ps, poll_ev_t ev, struct ipc_select* sel, uint32_t user_data);
+int poll_struct_add(poll_struct_t* ps, poll_ev_t ev, struct ipc_select* sel);
 
 /* Remove all watcher entries for sel from ps (all event types).
  * Frees the watcher nodes; the select set itself is untouched. A set that was

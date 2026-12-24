@@ -1503,8 +1503,12 @@ linked feature documents for rationale and rollout plans.
   table from the system-call wrappers. Built with `native(..., ring3=True)`.
   The test probe (`examples/r3probe.wap`, `tests/test_native_ring3.py`),
   font-service (#175 phase P2, `tests/test_font_service_ring3.py`) and
-  gfx-compositor (#175 phase P3, `tests/test_gfx_compositor_ring3.py`) are
-  built this way; every other native service and driver still runs in ring 0.
+  gfx-compositor (#175 phase P3, `tests/test_gfx_compositor_ring3.py`) and the
+  GPU drivers framebuffer, bochs and ramfb (#175 phase P5,
+  `tests/test_gpu_drivers_ring3.py`) are built this way; net-stack still runs
+  in ring 0. bochs changes modes with `io_region_write` on its manifest's
+  region 0, widened to `0x01CE`-`0x01D0` so the 16-bit data access at `0x01CF`
+  lies inside it.
   `/sys/proc/<pid>/ring` reports a process's level (#669). The loader accepts
   lld's RELRO layout, a range that starts inside a page together with its
   segment (#818).

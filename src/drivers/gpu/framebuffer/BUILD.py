@@ -1,17 +1,18 @@
 """framebuffer: native ring-3 driver (static ELF for the target architecture)."""
 
-from wasmos_rules import install, native
+from wasmos_rules import NATIVE_RING3_CFLAGS, install, native
 
 # The Kconfig switch that builds this driver (defined in the Kconfig beside
 # this file).
 CONFIG = "WASMOS_DRV_FRAMEBUFFER"
 
+# The image runs in ring 3 (native(ring3=True)), so every object is
+# position-independent (NATIVE_RING3_CFLAGS).
 CFLAGS = [
     "-ffreestanding",
     "-fno-builtin",
     "-fno-stack-protector",
-    "-fno-pic",
-    "-fno-pie",
+    *NATIVE_RING3_CFLAGS,
     "-Oz",
     "-Wall",
     "-Wextra",
@@ -36,7 +37,7 @@ def build(b):
         "framebuffer",
         objs,
         entry="initialize",
-        image_base="0x10000000",
         elf="framebuffer_native.elf",
+        ring3=True,
     )
     install(b, "system/drivers/framebuf.wap", wap)

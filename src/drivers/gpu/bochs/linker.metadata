@@ -28,8 +28,12 @@ flags = 0
 
 # Register windows, in the order the driver addresses them; the profile they
 # form limits io.port to exactly these ports.
-# 0: the Bochs VBE (DISPI) index/data pair, written to change the mode.
+# 0: the Bochs VBE (DISPI) index/data pair, written 16 bits wide through
+#    io_region_write to change the mode. The data register at 0x01CF is a 16-bit
+#    access, which spans 0x01CF-0x01D0, and io_region_write requires the whole
+#    access inside the window (capability_region_resolve), so the window ends at
+#    0x01D0.
 [[regions]]
 kind = "io"
 first = 0x01CE
-last = 0x01CF
+last = 0x01D0

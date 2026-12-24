@@ -1407,10 +1407,11 @@ static void cli_report_spawn_failure(const char* what, int32_t code) {
  * A bare command name is looked for in each $PATH directory in order, then in
  * the shell's cwd (cli_lookup_t, cli_file.h); the first candidate that opens is
  * spawned. The lookup reports why it came up empty: WASMOS_ERR_FS_NOT_FOUND
- * when every probe found the file simply not there, otherwise the FIRST packed
- * reason that was something else -- a lookup that reports "no such command"
- * on a transient FS error sends its reader after a missing mount that is
- * mounted. */
+ * when every probe found the file simply not there, otherwise the packed
+ * reason of the probe that failed for something else, which ends the lookup
+ * -- a lookup that reports "no such command" on a transient FS error sends its
+ * reader after a missing mount that is mounted, and one that moves past it
+ * can run a same-named program from a later directory. */
 static cli_lookup_t g_lookup;
 /* What the lookup in flight spawns once it resolves. */
 static struct {
@@ -1687,7 +1688,7 @@ static int cli_script_on_read(void* user) {
     cli_script_file_t* file = cli_script_file_top();
     (void)user;
     if (!file) {
-        return WASMOS_ERR_SCRIPT_NOT_LOADING;
+        return WASMOS_ERR_SCRIPT_CANNOT_OPEN;
     }
     if (file->job.stage == CLI_FILE_OPENING) {
         return WASMOS_SCRIPT_HOOK_PENDING;

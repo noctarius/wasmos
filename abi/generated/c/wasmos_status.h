@@ -591,13 +591,13 @@ enum {
     WASMOS_ERR_NLIB_BAD_FIBER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NLIB, 2), /* resume names no fiber that is suspended in a callback */
     WASMOS_ERR_NLIB_BAD_POINTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NLIB, 3), /* a pointer argument or the reply record lies outside the linear memory native code may address */
     WASMOS_ERR_NLIB_BAD_CALLBACK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NLIB, 4), /* the native code asked for a callback the facade does not have */
-    WASMOS_ERR_SCRIPT_BAD_ARGS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 1), /* a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive */
-    WASMOS_ERR_SCRIPT_CANNOT_OPEN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 2), /* a script file cannot be opened: fopen failed, or the host's on_load refused it */
+    WASMOS_ERR_SCRIPT_BAD_ARGS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 1), /* a NULL runner, state, ops, path, expression or output buffer, an output length that is not positive, NULL text with a positive length, or ops with on_load but no on_read */
+    WASMOS_ERR_SCRIPT_CANNOT_OPEN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 2), /* a script file cannot be opened or read: fopen failed, the host's on_load refused it, or its on_read refused to read more of it */
     WASMOS_ERR_SCRIPT_NEST_TOO_DEEP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 3), /* script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX */
     WASMOS_ERR_SCRIPT_COMMAND_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 4), /* a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded */
     WASMOS_ERR_SCRIPT_HOOK_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 5), /* a hook went pending under wasmos_script_run, which has nothing to complete it with */
     WASMOS_ERR_SCRIPT_EXPAND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 6), /* the text cannot be expanded: an unterminated quote, or a result longer than the output buffer */
-    WASMOS_ERR_SCRIPT_NOT_LOADING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 7), /* the runner is not waiting for a file's text: no load or read of the host's is outstanding */
+    WASMOS_ERR_SCRIPT_NOT_LOADING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 7), /* text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -1711,13 +1711,13 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_NLIB_BAD_FIBER: return "resume names no fiber that is suspended in a callback";
     case WASMOS_ERR_NLIB_BAD_POINTER: return "a pointer argument or the reply record lies outside the linear memory native code may address";
     case WASMOS_ERR_NLIB_BAD_CALLBACK: return "the native code asked for a callback the facade does not have";
-    case WASMOS_ERR_SCRIPT_BAD_ARGS: return "a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive";
-    case WASMOS_ERR_SCRIPT_CANNOT_OPEN: return "a script file cannot be opened: fopen failed, or the host's on_load refused it";
+    case WASMOS_ERR_SCRIPT_BAD_ARGS: return "a NULL runner, state, ops, path, expression or output buffer, an output length that is not positive, NULL text with a positive length, or ops with on_load but no on_read";
+    case WASMOS_ERR_SCRIPT_CANNOT_OPEN: return "a script file cannot be opened or read: fopen failed, the host's on_load refused it, or its on_read refused to read more of it";
     case WASMOS_ERR_SCRIPT_NEST_TOO_DEEP: return "script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX";
     case WASMOS_ERR_SCRIPT_COMMAND_FAILED: return "a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded";
     case WASMOS_ERR_SCRIPT_HOOK_PENDING: return "a hook went pending under wasmos_script_run, which has nothing to complete it with";
     case WASMOS_ERR_SCRIPT_EXPAND: return "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer";
-    case WASMOS_ERR_SCRIPT_NOT_LOADING: return "the runner is not waiting for a file's text: no load or read of the host's is outstanding";
+    case WASMOS_ERR_SCRIPT_NOT_LOADING: return "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed";
     default: return "unknown error";
     }
 }

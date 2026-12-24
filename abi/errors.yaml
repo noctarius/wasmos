@@ -819,10 +819,10 @@ domains:
     id: 47
     description: "the .rc script engine of libc (src/libc/src/script.c, wasmos/script.h; docs/SCRIPT_ENGINE.md): why wasmos_script_run, wasmos_script_runner_start, wasmos_script_runner_feed or wasmos_script_echo_expand failed, and the reason a runner records for a script that failed (wasmos_script_runner_t.error). A host's own code, such as a read failure it feeds, is recorded unchanged"
     codes:
-      - { name: BAD_ARGS,       description: "a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive" }
-      - { name: CANNOT_OPEN,    description: "a script file cannot be opened: fopen failed, or the host's on_load refused it" }
+      - { name: BAD_ARGS,       description: "a NULL runner, state, ops, path, expression or output buffer, an output length that is not positive, NULL text with a positive length, or ops with on_load but no on_read" }
+      - { name: CANNOT_OPEN,    description: "a script file cannot be opened or read: fopen failed, the host's on_load refused it, or its on_read refused to read more of it" }
       - { name: NEST_TOO_DEEP,  description: "script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX" }
       - { name: COMMAND_FAILED, description: "a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded" }
       - { name: HOOK_PENDING,   description: "a hook went pending under wasmos_script_run, which has nothing to complete it with" }
       - { name: EXPAND,         description: "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer" }
-      - { name: NOT_LOADING,    description: "the runner is not waiting for a file's text: no load or read of the host's is outstanding" }
+      - { name: NOT_LOADING,    description: "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed" }

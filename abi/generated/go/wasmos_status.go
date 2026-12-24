@@ -581,13 +581,13 @@ const (
 	WASMOS_ERR_NLIB_BAD_FIBER int32 = -0x002E0002 // resume names no fiber that is suspended in a callback
 	WASMOS_ERR_NLIB_BAD_POINTER int32 = -0x002E0003 // a pointer argument or the reply record lies outside the linear memory native code may address
 	WASMOS_ERR_NLIB_BAD_CALLBACK int32 = -0x002E0004 // the native code asked for a callback the facade does not have
-	WASMOS_ERR_SCRIPT_BAD_ARGS int32 = -0x002F0001 // a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive
-	WASMOS_ERR_SCRIPT_CANNOT_OPEN int32 = -0x002F0002 // a script file cannot be opened: fopen failed, or the host's on_load refused it
+	WASMOS_ERR_SCRIPT_BAD_ARGS int32 = -0x002F0001 // a NULL runner, state, ops, path, expression or output buffer, an output length that is not positive, NULL text with a positive length, or ops with on_load but no on_read
+	WASMOS_ERR_SCRIPT_CANNOT_OPEN int32 = -0x002F0002 // a script file cannot be opened or read: fopen failed, the host's on_load refused it, or its on_read refused to read more of it
 	WASMOS_ERR_SCRIPT_NEST_TOO_DEEP int32 = -0x002F0003 // script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX
 	WASMOS_ERR_SCRIPT_COMMAND_FAILED int32 = -0x002F0004 // a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded
 	WASMOS_ERR_SCRIPT_HOOK_PENDING int32 = -0x002F0005 // a hook went pending under wasmos_script_run, which has nothing to complete it with
 	WASMOS_ERR_SCRIPT_EXPAND int32 = -0x002F0006 // the text cannot be expanded: an unterminated quote, or a result longer than the output buffer
-	WASMOS_ERR_SCRIPT_NOT_LOADING int32 = -0x002F0007 // the runner is not waiting for a file's text: no load or read of the host's is outstanding
+	WASMOS_ERR_SCRIPT_NOT_LOADING int32 = -0x002F0007 // text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -1740,9 +1740,9 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_NLIB_BAD_CALLBACK:
 		return "the native code asked for a callback the facade does not have"
 	case WASMOS_ERR_SCRIPT_BAD_ARGS:
-		return "a NULL runner, state, ops, path, expression or output buffer, or an output length that is not positive"
+		return "a NULL runner, state, ops, path, expression or output buffer, an output length that is not positive, NULL text with a positive length, or ops with on_load but no on_read"
 	case WASMOS_ERR_SCRIPT_CANNOT_OPEN:
-		return "a script file cannot be opened: fopen failed, or the host's on_load refused it"
+		return "a script file cannot be opened or read: fopen failed, the host's on_load refused it, or its on_read refused to read more of it"
 	case WASMOS_ERR_SCRIPT_NEST_TOO_DEEP:
 		return "script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX"
 	case WASMOS_ERR_SCRIPT_COMMAND_FAILED:
@@ -1752,7 +1752,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_SCRIPT_EXPAND:
 		return "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer"
 	case WASMOS_ERR_SCRIPT_NOT_LOADING:
-		return "the runner is not waiting for a file's text: no load or read of the host's is outstanding"
+		return "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed"
 	default:
 		return "unknown error"
 	}

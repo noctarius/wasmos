@@ -120,7 +120,9 @@ int tlb_shootdown_service(uint32_t self) {
     }
     /* Nothing owed: the late signal of one counted ahead, while any is. One
      * that was delivered as part of an earlier signal never arrives, and its
-     * count takes the next foreign NMI instead. */
+     * count takes the next foreign NMI instead.
+     * TODO(#969): such a count never expires, so each one swallows a later
+     * diagnosis NMI. */
     if (g_signals_ahead[self] != 0u) {
         --g_signals_ahead[self];
         return 1;

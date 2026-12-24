@@ -129,6 +129,9 @@
 # context. Saves all GPRs so x86_nmi_handler can read rbp (for a backtrace) and
 # the iret frame (rip/cs/rflags/rsp). In the panic case x86_nmi_handler never
 # returns (it halts this CPU); for an unexpected NMI it returns and this iretqs.
+# TODO(#968): an NMI taken in a stub entered from ring 3, before its
+# USER_FP_SAVE or after its USER_FP_RESTORE, sees CS=0x08 and saves nothing,
+# so SSE code in x86_nmi_handler can change the ring-3 thread's XMM registers.
 .extern x86_nmi_handler
 .global isr_nmi
 isr_nmi:

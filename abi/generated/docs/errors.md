@@ -256,6 +256,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 |---|---|---|
 | `WASMOS_ERR_CHARDEV_NO_DATA` | -0x00090001 | no byte is buffered yet (retryable) |
 | `WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST` | -0x00090002 | unknown or unsupported request type |
+| `WASMOS_ERR_CHARDEV_BAD_REPLY` | -0x00090003 | a chardev reply of the wrong type, request or byte |
 
 ### `hrng` (domain 14) — hardware RNG provider failures (was HRNG_STATUS_*)
 

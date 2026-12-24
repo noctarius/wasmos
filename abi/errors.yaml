@@ -286,6 +286,8 @@ domains:
     codes:
       - { name: NO_DATA,             description: "no byte is buffered yet (retryable)" }
       - { name: UNSUPPORTED_REQUEST, description: "unknown or unsupported request type" }
+      # Appended, never inserted: a code's value is its position.
+      - { name: BAD_REPLY,           description: "a chardev reply of the wrong type, request or byte" }
 
   hrng:
     id: 14

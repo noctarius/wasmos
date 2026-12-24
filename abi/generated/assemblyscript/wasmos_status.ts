@@ -255,6 +255,7 @@ export const WASMOS_ERR_VT_TTY_NO_MEMORY: i32 = -0x00080014; // no /dev/tty desc
 export const WASMOS_ERR_VT_TTY_HUNG_UP: i32 = -0x00080015; // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
 export const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 export const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
+export const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a chardev reply of the wrong type, request or byte
 export const WASMOS_ERR_HRNG_INVALID: i32 = -0x000E0001; // invalid request arguments (byte count or buffer)
 export const WASMOS_ERR_HRNG_NOT_READY: i32 = -0x000E0002; // entropy source is not initialized or has no entropy yet
 export const WASMOS_ERR_HRNG_IO_ERROR: i32 = -0x000E0003; // the RNG device reported a failure
@@ -834,6 +835,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_VT_TTY_HUNG_UP: return "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
+    case WASMOS_ERR_CHARDEV_BAD_REPLY: return "a chardev reply of the wrong type, request or byte";
     case WASMOS_ERR_HRNG_INVALID: return "invalid request arguments (byte count or buffer)";
     case WASMOS_ERR_HRNG_NOT_READY: return "entropy source is not initialized or has no entropy yet";
     case WASMOS_ERR_HRNG_IO_ERROR: return "the RNG device reported a failure";

@@ -6,13 +6,22 @@
  * with the accepted socket id. The server then echoes the first inbound segment
  * back through the accepted socket's TX ring.
  *
+ * The control plane runs on a libsys event loop: net.stack's name is awaited
+ * (wasmos_sys_svc_await_start), each request -- the deferred ACCEPT among them,
+ * whose reply comes only once a peer connects -- is an IPC future settled by
+ * its reply, and the RX doorbell and net.stack's HANGUP are loop handlers.
+ * While any of them is outstanding the server is parked on the loop's select
+ * set, never in a receive on one reply.
+ *
  * The host reaches the guest listener through a QEMU SLIRP hostfwd rule (see
  * tests/test_net_stack_tcp_server_e2e.py). */
 #include <stdint.h>
 
 #include "stdio.h"
 #include "wasmos/api.h"
+#include "wasmos/coroutine_wasm.h"
 #include "wasmos/ipc.h"
+#include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 
@@ -27,6 +36,11 @@
 #define DRAIN_POLLS 200
 #define DRAIN_POLL_MS 10
 #define LISTEN_PORT 5571u
+/* How long net.stack has to register its name. */
+#define SRV_NAME_TIMEOUT_MS 5000
+/* How often an idle poll returns while the name is awaited, so the await's
+ * deadline is checked even when no message arrives. */
+#define SRV_POLL_MS 100
 
 typedef struct {
     int32_t tx_bid;
@@ -49,28 +63,117 @@ static void put_u16(uint8_t* out, uint32_t offset, uint16_t value) {
     out[offset + 1u] = (uint8_t)(value >> 8u);
 }
 
-static int recv_on(int32_t ep, wasmos_ipc_message_t* message) {
-    for (int spin = 0; spin < 400000; ++spin) {
-        if (wasmos_ipc_recv_message(ep, message) == 1) {
-            return 0;
-        }
-        (void)wasmos_sched_yield();
+/* Every message for this server arrives on one endpoint and is routed by one
+ * event loop: replies settle the IPC future of their request, the RX doorbell
+ * and the kernel's HANGUP reach their handlers. */
+static wasmos_sys_event_loop_t g_loop;
+static wasmos_sys_svc_watch_set_t g_watches;
+static int32_t g_stack_ep = -1;
+/* The request whose reply is outstanding, NULL between requests. */
+static wasmos_sys_wasm_ipc_future_t* g_in_flight;
+/* The accepted socket, -1 before the accept; its NET_IPC_RX_NOTIFY sets
+ * g_rx_ready. */
+static int32_t g_rx_socket = -1;
+static int g_rx_ready;
+static int g_stack_gone;
+/* The code of net.stack's NET_IPC_ERROR answer to a TX doorbell, 0 while there
+ * is none. */
+static int32_t g_tx_error;
+/* Set once the echo is in the TX ring and its doorbell rung. */
+static int g_echoed;
+
+/* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, registered with
+ * wasmos_ipc_peer_await) rejects the outstanding request with WASMOS_PEER_GONE
+ * and ends every wait. */
+static void srv_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if ((int32_t)msg->arg0 != g_stack_ep) {
+        return;
     }
-    return -1;
+    g_stack_gone = 1;
+    if (g_in_flight) {
+        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
+    }
 }
 
-/* TODO(#673): a synchronous request/reply -- the caller blocks until the reply
- * arrives and serves nothing meanwhile; a future or an event loop replaces it. */
-static int recv_reply(int32_t ep, int32_t request_id, wasmos_ipc_message_t* message) {
-    for (int rounds = 0; rounds < 64; ++rounds) {
-        if (recv_on(ep, message) != 0) {
-            return -1;
-        }
-        if (message->request_id == request_id) {
-            return 0;
-        }
+/* A NET_IPC_ERROR from net.stack that answers no outstanding request: its
+ * refusal of a TX doorbell, which carries the doorbell's request id 0. It ends
+ * every wait with the code it carries. */
+static void srv_on_net_error(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if ((int32_t)msg->source == g_stack_ep) {
+        g_tx_error = (int32_t)msg->arg0 < 0 ? (int32_t)msg->arg0 : WASMOS_ERR_NET_UNEXPECTED_REPLY;
     }
-    return -1;
+}
+
+static void srv_on_rx_notify(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (g_rx_socket >= 0 && msg->arg0 == (uint32_t)g_rx_socket) {
+        g_rx_ready = 1;
+    }
+}
+
+/* Reply-status callback of every request: a NET_IPC_RESP resolves (its arg0 is
+ * the request's result, checked by the caller); a NET_IPC_ERROR rejects with
+ * the code it carries; anything else with WASMOS_ERR_NET_UNEXPECTED_REPLY. */
+static int32_t srv_reply_status(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    if (reply->type == NET_IPC_RESP) {
+        return 0;
+    }
+    if (reply->type == NET_IPC_ERROR && (int32_t)reply->arg0 < 0) {
+        return (int32_t)reply->arg0;
+    }
+    return WASMOS_ERR_NET_UNEXPECTED_REPLY;
+}
+
+/* Run the loop until `future` settles; 0 with its value, or its rejection. The
+ * loop delivers one message per poll, so a reply settles its future before any
+ * message net.stack sent after it is dispatched. */
+static int32_t srv_await(wasmos_future_t* future, uintptr_t* out_value) {
+    int32_t status = WASMOS_ERR_LIBSYS_BAD_ARGS;
+    uintptr_t value = 0;
+    if (!future) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    while (!wasmos_future_poll(future, &status, &value)) {
+        (void)wasmos_sys_event_loop_poll(&g_loop, 1);
+        wasmos_sys_svc_watch_set_expire(&g_watches);
+    }
+    if (out_value) {
+        *out_value = value;
+    }
+    return status;
+}
+
+/* Start one request to net.stack on `request`, whose reply settles the
+ * returned future. */
+static wasmos_future_t* srv_send(wasmos_sys_wasm_ipc_future_t* request, int32_t reply_ep,
+                                 int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
+                                 int32_t arg3) {
+    wasmos_sys_wasm_ipc_future_init(request, srv_reply_status, 0);
+    return wasmos_sys_wasm_ipc_future_send(
+        &g_loop, request, g_stack_ep, reply_ep, type, arg0, arg1, arg2, arg3, 0);
+}
+
+/* Await the reply to `request` into *out. Returns 0 or the code its future was
+ * rejected with. */
+static int32_t srv_finish(wasmos_sys_wasm_ipc_future_t* request, wasmos_future_t* future,
+                          wasmos_ipc_message_t* out) {
+    g_in_flight = request;
+    int32_t status = srv_await(future, 0);
+    g_in_flight = 0;
+    if (status == 0) {
+        *out = *wasmos_sys_wasm_ipc_future_reply(request);
+    }
+    return status;
+}
+
+/* One request to net.stack, sent and awaited. */
+static int32_t srv_request(int32_t reply_ep, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
+                           int32_t arg3, wasmos_ipc_message_t* out) {
+    static wasmos_sys_wasm_ipc_future_t request;
+    return srv_finish(&request, srv_send(&request, reply_ep, type, arg0, arg1, arg2, arg3), out);
 }
 
 /* Acquire a TX/RX ring pair plus a descriptor buffer, initialize the ring
@@ -121,8 +224,6 @@ int main(int argc, char** argv) {
     (void)argv;
     int32_t proc_ep = wasmos_startup_arg(0);
     int32_t reply_ep = wasmos_ipc_create_endpoint();
-    int32_t request_id = 1;
-    int32_t stack_ep = -1;
     wasmos_ipc_message_t message;
     sock_bufs_t listen_bufs;
     sock_bufs_t accept_bufs;
@@ -132,44 +233,53 @@ int main(int argc, char** argv) {
         puts("[net-tcp-srv] setup failed");
         return 1;
     }
-    for (int spin = 0; spin < 4096 && stack_ep < 0; ++spin) {
-        stack_ep = wasmos_svc_lookup(proc_ep, reply_ep, "net.stack", request_id++);
-        if (stack_ep < 0) {
-            (void)wasmos_sched_yield();
-        }
+    wasmos_sys_event_loop_init(&g_loop, reply_ep, 1);
+    g_loop.poll_timeout_ms = SRV_POLL_MS;
+    if (wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, srv_on_hangup, 0) != 0 ||
+        wasmos_sys_event_register(&g_loop, NET_IPC_RX_NOTIFY, srv_on_rx_notify, 0) != 0 ||
+        wasmos_sys_event_register(&g_loop, NET_IPC_ERROR, srv_on_net_error, 0) != 0 ||
+        wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_ep) != 0) {
+        puts("[net-tcp-srv] setup failed");
+        return 1;
     }
-    if (stack_ep < 0) {
+    static wasmos_sys_svc_await_t await_stack;
+    uintptr_t endpoint = 0;
+    if (srv_await(
+            wasmos_sys_svc_await_start(&g_watches, &await_stack, "net.stack", SRV_NAME_TIMEOUT_MS),
+            &endpoint) != 0) {
         puts("[net-tcp-srv] no net.stack");
         return 1;
     }
+    g_stack_ep = (int32_t)endpoint;
+    /* Nothing is left to time out: from here a poll parks until a message. */
+    g_loop.poll_timeout_ms = 0;
+    if (wasmos_ipc_peer_await(reply_ep, g_stack_ep) == WASMOS_NOENT) {
+        puts("[net-tcp-srv] no net.stack");
+        return 1;
+    }
+    const int32_t stack_ep = g_stack_ep;
 
     if (prepare_bufs(stack_ep, &listen_bufs) != 0) {
         puts("[net-tcp-srv] listen buffer setup failed");
         return 1;
     }
-    if (wasmos_ipc_send(stack_ep,
-                        reply_ep,
-                        NET_IPC_SOCKET_OPEN,
-                        request_id,
-                        listen_bufs.desc_bid,
-                        listen_bufs.desc_grant,
-                        sizeof(net_socket_open_descriptor_v1_t),
-                        0) != 0 ||
-        recv_reply(reply_ep, request_id++, &message) != 0 || message.type != NET_IPC_RESP ||
+    if (srv_request(reply_ep,
+                    NET_IPC_SOCKET_OPEN,
+                    listen_bufs.desc_bid,
+                    listen_bufs.desc_grant,
+                    sizeof(net_socket_open_descriptor_v1_t),
+                    0,
+                    &message) != 0 ||
         (int32_t)message.arg0 < 0) {
         puts("[net-tcp-srv] open failed");
         return 1;
     }
     listen_id = message.arg0;
-    if (wasmos_ipc_send(
-            stack_ep, reply_ep, NET_IPC_BIND, request_id, listen_id, LISTEN_PORT, 0u, 0) != 0 ||
-        recv_reply(reply_ep, request_id++, &message) != 0 || message.type != NET_IPC_RESP) {
+    if (srv_request(reply_ep, NET_IPC_BIND, listen_id, LISTEN_PORT, 0, 0, &message) != 0) {
         puts("[net-tcp-srv] bind failed");
         return 1;
     }
-    if (wasmos_ipc_send(stack_ep, reply_ep, NET_IPC_LISTEN, request_id, listen_id, 0u, 0u, 0) !=
-            0 ||
-        recv_reply(reply_ep, request_id++, &message) != 0 || message.type != NET_IPC_RESP) {
+    if (srv_request(reply_ep, NET_IPC_LISTEN, listen_id, 0, 0, 0, &message) != 0) {
         puts("[net-tcp-srv] listen failed");
         return 1;
     }
@@ -179,36 +289,43 @@ int main(int argc, char** argv) {
         puts("[net-tcp-srv] accept buffer setup failed");
         return 1;
     }
-    int32_t accept_rid = request_id++;
-    if (wasmos_ipc_send(stack_ep,
-                        reply_ep,
-                        NET_IPC_ACCEPT,
-                        accept_rid,
-                        listen_id,
-                        accept_bufs.desc_bid,
-                        accept_bufs.desc_grant,
-                        sizeof(net_socket_open_descriptor_v1_t)) != 0) {
+    /* The ACCEPT reply is deferred until a peer connects; its future stays
+     * pending meanwhile, and "listening" is printed once it is on the wire. */
+    static wasmos_sys_wasm_ipc_future_t accept_req;
+    wasmos_future_t* accepted = srv_send(&accept_req,
+                                         reply_ep,
+                                         NET_IPC_ACCEPT,
+                                         listen_id,
+                                         accept_bufs.desc_bid,
+                                         accept_bufs.desc_grant,
+                                         sizeof(net_socket_open_descriptor_v1_t));
+    if (!accepted || wasmos_future_poll(accepted, 0, 0)) {
         puts("[net-tcp-srv] accept post failed");
         return 1;
     }
     puts("[net-tcp-srv] listening");
-    if (recv_reply(reply_ep, accept_rid, &message) != 0 || message.type != NET_IPC_RESP ||
-        (int32_t)message.arg0 < 0) {
+    if (srv_finish(&accept_req, accepted, &message) != 0 || (int32_t)message.arg0 < 0) {
         puts("[net-tcp-srv] accept failed");
         return 1;
     }
     accept_id = message.arg0;
+    g_rx_socket = accept_id;
     puts("[net-tcp-srv] accepted");
 
-    /* Echo the first inbound segment: read the accepted RX ring, write the same
-     * bytes into the accepted TX ring, and ring the TX doorbell. */
-    for (int rounds = 0; rounds < 64; ++rounds) {
-        if (recv_on(reply_ep, &message) != 0) {
+    /* Echo the first inbound segment: on each RX doorbell for the accepted
+     * socket read its RX ring, and once it holds data write the same bytes into
+     * the accepted TX ring and ring the TX doorbell. The doorbell is not a
+     * request: net-stack answers it only on error, with a NET_IPC_ERROR that
+     * matches no outstanding request and reaches srv_on_net_error, which ends
+     * every wait below. */
+    for (;;) {
+        while (!g_rx_ready && !g_stack_gone && g_tx_error == 0) {
+            (void)wasmos_sys_event_loop_poll(&g_loop, 1);
+        }
+        if (!g_rx_ready) {
             break;
         }
-        if (message.type != NET_IPC_RX_NOTIFY || message.arg0 != (uint32_t)accept_id) {
-            continue;
-        }
+        g_rx_ready = 0;
         uint32_t rx_write = 0u;
         if (wasmos_xfer_buffer_read(
                 accept_bufs.rx_bid, &rx_write, sizeof(rx_write), RING_OFF_WRITE) != 0) {
@@ -225,33 +342,34 @@ int main(int argc, char** argv) {
             wasmos_xfer_buffer_write(accept_bufs.tx_bid, buf, rx_write, RING_HEADER_BYTES) != 0 ||
             wasmos_xfer_buffer_write(
                 accept_bufs.tx_bid, &rx_write, sizeof(rx_write), RING_OFF_WRITE) != 0 ||
-            wasmos_ipc_send(
-                stack_ep, reply_ep, NET_IPC_TX_NOTIFY, request_id++, accept_id, 0, 0, 0) != 0) {
+            wasmos_ipc_send(stack_ep, reply_ep, NET_IPC_TX_NOTIFY, 0, accept_id, 0, 0, 0) != 0) {
             break;
         }
         puts("[net-tcp-srv] echoed");
+        g_echoed = 1;
         /* The echo sits in the TX ring this app owns until net-stack drains it
          * (advancing the ring's `read`). Exiting first ends the ring's borrow,
          * the kernel takes the ring away from net-stack, and the echo with it
-         * (docs/architecture/22, "Ring lifetime"). */
-        int32_t wait_set = wasmos_ipc_select_create();
-        if (wait_set >= 0 && wasmos_ipc_select_add(wait_set, reply_ep) == 0) {
-            for (int32_t polls = 0; polls < DRAIN_POLLS; ++polls) {
-                uint32_t tx_read = 0u;
-                if (wasmos_xfer_buffer_read(
-                        accept_bufs.tx_bid, &tx_read, sizeof(tx_read), RING_OFF_READ) != 0 ||
-                    tx_read == rx_write) {
-                    break;
-                }
-                (void)wasmos_ipc_select_wait_timeout(wait_set, DRAIN_POLL_MS);
-                /* A notification still queued (RX, EOF) would make every wait
-                 * return at once; nothing here needs it, so drop it. A short
-                 * batch means the queue is empty. */
-                wasmos_ipc_message_t dropped[8];
-                while (wasmos_ipc_try_recv_batch(reply_ep, dropped, 8) == 8) {
-                }
+         * (docs/architecture/22, "Ring lifetime"). The loop's bounded poll is
+         * the clock; a notification that arrives meanwhile (RX, EOF) is
+         * delivered to its handler and ends that poll early. */
+        g_loop.poll_timeout_ms = DRAIN_POLL_MS;
+        for (int32_t polls = 0; polls < DRAIN_POLLS && !g_stack_gone && g_tx_error == 0; ++polls) {
+            uint32_t tx_read = 0u;
+            if (wasmos_xfer_buffer_read(
+                    accept_bufs.tx_bid, &tx_read, sizeof(tx_read), RING_OFF_READ) != 0 ||
+                tx_read == rx_write) {
+                break;
             }
+            (void)wasmos_sys_event_loop_poll(&g_loop, 8);
         }
+        break;
+    }
+    if (g_tx_error != 0) {
+        printf("[net-tcp-srv] send refused (%d)\n", (int)g_tx_error);
+        return 1;
+    }
+    if (g_echoed) {
         return 0;
     }
     puts("[net-tcp-srv] no data");

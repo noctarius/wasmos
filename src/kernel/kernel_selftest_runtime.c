@@ -21,6 +21,11 @@
 #include "process_manager.h"
 #include "wasmos_driver_abi.h"
 #include "string.h"
+#if WASMOS_WASM_RUNTIME == 1 /* WARP */
+#include "warp/shim.h"
+#else
+#include "wasm3/shim.h"
+#endif
 
 typedef struct {
     uint64_t addr;
@@ -478,10 +483,46 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
     return PROCESS_RUN_EXITED;
 }
 
+/* Regression: #803 -- wasm3_runtime_enter disabled preemption for each call
+ * into the interpreter. A guest that blocked in a host call left the CPU
+ * through process_yield with that level still on the CPU's count, and the
+ * dispatcher resumes saved contexts without passing process_trampoline, so
+ * every thread resumed there next ran at depth 1: process_preempt_from_irq
+ * refused it even in user mode. The contract checked: a runtime region binds
+ * the CPU's heap and leaves its preemption depth alone. A wasm3 guest is kept
+ * from being timer-preempted by running in ring 0, not by a preemption level
+ * (11-ring3-isolation-and-separation.md). Only the wasm3 region ever raised
+ * the depth; on WARP the check holds the same contract. */
+static process_run_result_t runtime_region_test_entry(process_t* process, void* arg) {
+    (void)arg;
+    if (!process) {
+        return PROCESS_RUN_IDLE;
+    }
+    uint32_t outside = preempt_disable_depth();
+#if WASMOS_WASM_RUNTIME == 1 /* WARP */
+    uint32_t previous_pid = warp_runtime_enter(process->pid);
+    uint32_t inside = preempt_disable_depth();
+    warp_runtime_leave(previous_pid);
+#else
+    uint32_t previous_pid = wasm3_runtime_enter(process->pid);
+    uint32_t inside = preempt_disable_depth();
+    wasm3_runtime_leave(previous_pid);
+#endif
+    if (inside == outside) {
+        klog_write("[test] runtime region preemptible ok\n");
+    } else {
+        klog_printf("[test] runtime region preemptible failed depth=%u inside=%u\n",
+                    (unsigned)outside,
+                    (unsigned)inside);
+    }
+    process_set_exit_status(process, 0);
+    return PROCESS_RUN_EXITED;
+}
+
 /* Spawns the baseline kernel self-tests as children of init_pid: the demand
  * page-fault test, the IPC wait/send pair, the broker spawn-delegation test,
- * and — only when preempt_test_enabled is non-zero — the preemption
- * busy/observer pair.
+ * the runtime-region test, and — only when preempt_test_enabled is non-zero —
+ * the preemption busy/observer pair.
  *
  * The one-shot tests are marked auto-reap so they do not linger as zombies
  * holding process slots.  Each test's static state is reset here, so only one
@@ -543,6 +584,15 @@ int kernel_selftest_spawn_baseline(uint32_t init_pid, uint8_t preempt_test_enabl
         klog_write("[kernel] ipc test endpoint create failed\n");
         return -1;
     }
+
+    uint32_t runtime_region_pid = 0;
+    if (process_spawn_as(
+            init_pid, "runtime-region-test", runtime_region_test_entry, 0, &runtime_region_pid) !=
+        0) {
+        klog_write("[kernel] runtime region test spawn failed\n");
+        return -1;
+    }
+    (void)process_set_auto_reap(runtime_region_pid, 1);
 
     if (preempt_test_enabled) {
         g_preempt_test_state.observer_runs = 0;

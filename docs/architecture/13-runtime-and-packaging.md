@@ -85,8 +85,8 @@ becomes empty goes back to the frame allocator at once, except the first.
 Every wasm3 entry point (`wasm_driver_start`, `wasm_driver_stop`,
 `wasm_driver_call`, `wasm_driver_call_unlocked`)
 brackets its `m3_*` calls with `wasm3_runtime_enter(pid)` and
-`wasm3_runtime_leave(previous_pid)`, which disable preemption and bind this CPU's
-heap to the process, then undo both.
+`wasm3_runtime_leave(previous_pid)`, which bind this CPU's heap to the process and
+restore the previous binding.
 
 There is no global runtime lock: one held across `m3_Call` would deadlock when a
 WASM process blocks on another. Shared tables have their own locks
@@ -115,7 +115,7 @@ creates another. Concurrency inside a guest is cooperative
 1. `wasm3_heap_configure()` — registers the PID/heap slot with the manifest's heap
    size (`heap_pages_hint * 4096`, 64 KB when the hint is zero) as the preferred
    chunk size, raised to the 128 KB minimum.
-2. `wasm3_runtime_enter()` — disable preemption and bind the heap.
+2. `wasm3_runtime_enter()` — bind the heap.
 3. `m3_NewEnvironment()` → `m3_NewRuntime(env, stack_size, NULL)` →
    `m3_ParseModule()` → `m3_LoadModule()`. The load runs on the owner's page
    tables, because linear memory lives in the owner's user address window.
@@ -1015,9 +1015,11 @@ overridden by runtime FAT rules.
    no global environment or cross-process module sharing regardless of backend. The
    modules of one process's link set share one linear memory and table.
 
-4. **Preemption guarded around wasm3 calls.** The heap binding is per CPU, so a
-   thread inside wasm3 is not preempted. WARP guest code in ring 3 is preemptible,
-   and WARP keeps its state per process or thread instead.
+4. **A runtime region does not hold preemption.** wasm3 runs in ring 0, which the
+   timer never preempts (11-ring3-isolation-and-separation.md); the per-CPU heap
+   binding is saved with a thread that yields and restored where it resumes. WARP
+   guest code in ring 3 is preemptible, and WARP keeps its state per process or
+   thread.
 
 5. **Native payloads require privilege.** `WASMOS_APP_FLAG_NATIVE` without
    `WASMOS_APP_FLAG_DRIVER` or `WASMOS_APP_FLAG_SERVICE` is a parse error; the container is rejected before spawn.

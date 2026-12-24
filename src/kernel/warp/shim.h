@@ -33,8 +33,8 @@ void warp_heap_restore_pid(uint32_t previous_pid);
 
 /* Enter/leave a WARP runtime region for `pid`: exactly the bind/restore pair above.
  * No lock is taken, so several CPUs can be inside WARP at once; the definition lists
- * what synchronises the state they share.  Unlike wasm3_runtime_enter these do NOT
- * disable preemption, because a ring-3 WARP guest must stay timer-preemptible. */
+ * what synchronises the state they share.  The CPU's preemption depth is left
+ * alone, because a ring-3 WARP guest must stay timer-preemptible. */
 uint32_t warp_runtime_enter(uint32_t pid);
 void warp_runtime_leave(uint32_t previous_pid);
 

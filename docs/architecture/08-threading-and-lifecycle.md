@@ -491,10 +491,9 @@ guest thread.
   call that blocks in a host call can resume on another CPU.
 - **wasm3**: one `IM3Environment`, `IM3Runtime`, and `IM3Module`.
   `wasm_driver_t.lock` (a `ksync_mutex_t`) serializes calls into the instance.  Guest
-  code is interpreted in ring 0, where the preemption path refuses to switch, and
-  `wasm3_runtime_enter` also holds `preempt_disable()` for each call into the
-  interpreter.  The runtime heap is selected per CPU by `wasm3_heap_bind_pid(pid)`,
-  keyed by PID, not TID.
+  code is interpreted in ring 0, where the preemption path refuses to switch.  The
+  runtime heap is selected per CPU by `wasm3_heap_bind_pid(pid)`, keyed by PID, not
+  TID.
 
 `in_hostcall` is set only while a blocking IPC receive host call is in progress, in
 both runtimes; the preemption path skips a process with this flag set.

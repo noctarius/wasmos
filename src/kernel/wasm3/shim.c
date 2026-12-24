@@ -193,17 +193,19 @@ void wasm3_heap_restore_pid(uint32_t previous_pid) {
     cpu_local()->wasm3_heap_bound_pid = previous_pid;
 }
 
+/* Binds this CPU's wasm3 heap to pid for the duration of an m3_* call. The
+ * preemption depth is left alone: the interpreter runs in ring 0, where
+ * process_preempt_from_irq never switches away, and a guest that blocks or
+ * yields in a host call leaves through process_yield, which saves the binding
+ * with the thread and the dispatcher restores it wherever the thread resumes.
+ * A level held here would stay on the CPU across that switch and be inherited
+ * by every thread resumed on it (#803). */
 uint32_t wasm3_runtime_enter(uint32_t pid) {
-    /* Bind this CPU's wasm3 heap to pid for the duration of the m3_* call.
-     * Preemption is disabled to keep the CPU-local heap binding coherent for
-     * the duration of the m3_* call. */
-    preempt_disable();
     return wasm3_heap_bind_pid(pid);
 }
 
 void wasm3_runtime_leave(uint32_t previous_pid) {
     wasm3_heap_restore_pid(previous_pid);
-    preempt_enable();
 }
 
 void wasm3_heap_configure(uint32_t pid, uint64_t initial_size, uint64_t max_size) {

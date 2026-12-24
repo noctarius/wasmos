@@ -17,9 +17,9 @@
  * The IRQ-disable depth counter lives in cpu_local_t so each CPU tracks its
  * own interrupt state independently under SMP.
  *
- * preempt_disable()/preempt_enable() are intentionally separate: wasm_driver.c
- * wraps wasm3 execution in preempt_disable(), and coupling that to IRQ-disable
- * would block interrupt delivery for the whole WASM process lifetime.
+ * preempt_disable()/preempt_enable() are separate from the IRQ-disable depth: a
+ * preemption level keeps the CPU from being switched away while interrupts are
+ * still delivered.
  *
  * Same-CPU recursive acquisition is not supported and will deadlock.  For a
  * lock taken via spinlock_lock() the holder runs with interrupts masked, so an

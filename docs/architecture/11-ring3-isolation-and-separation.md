@@ -162,8 +162,8 @@ Two consequences follow, and both are load-bearing:
   (`src/kernel/process.c`) returns 0 for a frame whose origin is
   `ARCH_IRQ_FRAME_KERNEL`, whatever `preempt_is_enabled()` answers. A
   guest loop that makes no host call therefore holds its CPU until it returns.
-  The `preempt_disable()` in `wasm3_runtime_enter` (`src/kernel/wasm3/shim.c`)
-  is not what makes it non-preemptible; the privilege level is.
+  No preemption level is held for it; the privilege level alone makes it
+  non-preemptible.
 - **A WARP guest is preempted normally**, because it is interrupted at CPL=3.
 
 The wasm3 subsystem additionally holds a per-process `runtime_lock` across the

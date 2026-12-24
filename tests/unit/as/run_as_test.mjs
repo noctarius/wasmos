@@ -73,6 +73,9 @@ const FS_MODE_BUSY_ALWAYS = 4; /* BUSY on every send */
 const FS_MODE_ENDS = 5;
 /* A response, sent only once the guest waits for it. */
 const FS_MODE_ON_WAIT = 6;
+/* fs-manager ends between the guest's await and its send: the send finds the
+   endpoint gone (WASMOS_NOENT). */
+const FS_MODE_ENDS_AT_SEND = 7;
 const WASMOS_IPC_HANGUP = 0xff03;
 let fsMode = FS_MODE_OK;
 let fsSends = 0;
@@ -223,6 +226,7 @@ const wasmos = {
     if (dest === sendFailFrom) return -3; /* WASMOS_FULL: the destination queue is full */
     if (dest < 0) return -1;
     if (dest === FS_ENDPOINT) {
+      if (fsMode === FS_MODE_ENDS_AT_SEND) return WASMOS_NOENT;
       fsAnswer(src, reqId);
       return 0;
     }

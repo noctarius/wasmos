@@ -215,9 +215,11 @@ Chardev IPC opcodes:
   `BUFFER_KIND_FRAMEBUFFER` object and the framebuffer controller role, #762)
 - **Registers:** `fb`, as the PCI and ramfb variants do
 
-Probes the EFI framebuffer address provided via `boot_info_t`. Validates
-geometry and maps framebuffer pages into the driver's device virtual region
-through the native-driver API. Serves the fbtext IPC protocol for cell writes,
+Reads the framebuffer the bootloader recorded with the `framebuffer_info`
+system call, validates its geometry, and maps it by acquiring the
+`BUFFER_KIND_FRAMEBUFFER` transfer-buffer object (`xfer_buffer_acquire`), which
+returns a user mapping of the whole framebuffer; it then registers as the
+framebuffer controller (`console_register_fb`). Serves the fbtext IPC protocol for cell writes,
 whole-grid blits, cursor, scrolling, clearing, and mode queries.
 
 Framebuffer text IPC opcodes:

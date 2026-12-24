@@ -20,6 +20,7 @@ What each draws is checked by the graphics-and-vt battery.
 import os
 import re
 import sys
+import time
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -77,12 +78,19 @@ class _DriverRingTest(unittest.TestCase):
         lines = [ln for ln in out.split(b"\n") if ln and not ln.startswith(b"[")]
         return lines[-1].strip() if lines else b""
 
-    def _pid_of(self, name: str) -> str:
-        """The pid `ps tree` lists for the live process named `name`."""
-        tree = self._output("ps tree")
-        pids = re.findall(
-            rb"(?m)^[ |`\\-]*" + re.escape(name.encode()) + rb" \(pid (\d+)", tree
-        )
+    def _pid_of(self, name: str, timeout_s: float = 30.0) -> str:
+        """The pid `ps tree` lists for the live process named `name`, asked
+        again until it appears or `timeout_s` runs out: device-manager spawns
+        the drivers, which may come after the prompt."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            tree = self._output("ps tree")
+            pids = re.findall(
+                rb"(?m)^[ |`\\-]*" + re.escape(name.encode()) + rb" \(pid (\d+)", tree
+            )
+            if pids or time.monotonic() >= deadline:
+                break
+            time.sleep(1.0)
         self.assertEqual(
             len(pids),
             1,
@@ -99,10 +107,12 @@ class _DriverRingTest(unittest.TestCase):
         )
 
 
-@requires_package("system/drivers/fbpci.wap", on=("x86_64",))
-@requires_package("system/drivers/framebuf.wap", on=("aarch64",))
 class DefaultDisplayDriverRing3Test(_DriverRingTest):
-    """The driver of the architecture's default display runs in ring 3."""
+    """The driver of the architecture's default display runs in ring 3.
+
+    Both packages are always built: WASMOS_REQUIRED_DRIVERS (src/drivers/
+    Kconfig) selects WASMOS_DRV_FB_PCI and WASMOS_DRV_FRAMEBUFFER, so no tree
+    lacks them and the class needs no requires_package guard."""
 
     @classmethod
     def setUpClass(cls):

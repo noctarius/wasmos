@@ -695,8 +695,11 @@ The package header's `native_abi` decides where it runs
   addresses and calls its entry on the process's kernel thread with a
   kernel-built table. Such a service is a separate process with its own entry
   and heap, but it is not memory-separated from the kernel, so a bug in it is a
-  kernel compromise. TODO(#175): net_stack still builds untagged; it moves
-  to ring 3 in its own phase, and the ring-0 loader goes when it has.
+  kernel compromise. TODO(#175): net_stack is the last service or driver
+  that builds untagged; it moves to ring 3 in its own phase. The ring-0
+  loader goes when it has (phase P6), and with it `examples/r0probe.wap`, the
+  test probe built for ring 0, and the ring-0 half of
+  `tests/test_framebuffer_gate.py`.
 - **Any other value** is refused with `WASMOS_ERR_DRIVER_ABI_MISMATCH`: the
   image was built against a system-call table this kernel does not have.
 

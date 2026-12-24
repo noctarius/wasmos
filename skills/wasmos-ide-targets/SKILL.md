@@ -55,9 +55,8 @@ for f in orph:
 PY
 ```
 
-Expected orphans: `src/kernel/wasm_chardev.c`, which nothing builds (see the
-comment at its top). Only `.c/.cc/.cpp/.cxx` are listed; headers are indexed
-transitively through a covering source and its include path.
+Expected orphans: none. Only `.c/.cc/.cpp/.cxx` are listed; headers are
+indexed transitively through a covering source and its include path.
 
 ## Step 2: Fix in the owning BUILD.py
 

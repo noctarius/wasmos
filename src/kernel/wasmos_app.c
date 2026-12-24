@@ -65,9 +65,6 @@ static int wasmos_wasm_subsystem_start(wasmos_app_runtime_state_t* state,
     manifest.compiled_bytes = params->compiled_bytes;
     manifest.compiled_size = params->compiled_size;
     manifest.compiled_status = params->compiled_status;
-    manifest.entry_export = 0;
-    manifest.entry_argc = 0;
-    manifest.entry_argv = 0;
     manifest.stack_size = params->stack_size;
     manifest.heap_size = params->heap_size;
     manifest.libraries = params->libraries;

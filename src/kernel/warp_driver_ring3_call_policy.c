@@ -1,4 +1,4 @@
-/* warp_driver_ring3_call_policy.c - What wasm_driver_call_entry must hand back
+/* warp_driver_ring3_call_policy.c - What wasm_driver_call must hand back
  * before it enters the guest.
  *
  * A ring-3 export call (r3_root != 0) does not return through the caller's

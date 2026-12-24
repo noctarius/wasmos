@@ -722,7 +722,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_APP_ENTRY_NO_EXPORT` | -0x002B0002 | the module exports no function of that name |
 | `WASMOS_ERR_APP_ENTRY_START_FUNCTION` | -0x002B0003 | the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module |
 | `WASMOS_ERR_APP_ENTRY_TRAPPED` | -0x002B0004 | the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap |
-| `WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS` | -0x002B0005 | the call passes more than four arguments; an entry takes at most four i32 arguments |
+| `WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS` | -0x002B0005 | deprecated, returned by nothing: wasmos_app_start clamps entry arguments to four, and the manifest entry call that refused more was removed (#328) |
 
 ### `cbor` (domain 44) — the CBOR reader and writer of libcbor (src/libcbor, wasmos/libcbor.h; RFC 8949), shared as libcbor.wlp. A NULL argument is WASMOS_INVAL and an allocation failure WASMOS_NOMEM
 

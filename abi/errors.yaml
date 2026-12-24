@@ -780,7 +780,7 @@ domains:
       - { name: NO_EXPORT,      description: "the module exports no function of that name" }
       - { name: START_FUNCTION, description: "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module" }
       - { name: TRAPPED,        description: "the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap" }
-      - { name: TOO_MANY_ARGS,  description: "the call passes more than four arguments; an entry takes at most four i32 arguments" }
+      - { name: TOO_MANY_ARGS,  description: "deprecated, returned by nothing: wasmos_app_start clamps entry arguments to four, and the manifest entry call that refused more was removed (#328)" }
 
   cbor:
     id: 44

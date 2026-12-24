@@ -83,7 +83,7 @@ becomes empty goes back to the frame allocator at once, except the first.
 #### Preemption Guard
 
 Every wasm3 entry point (`wasm_driver_start`, `wasm_driver_stop`,
-`wasm_driver_call`, `wasm_driver_call_entry`, `wasm_driver_call_unlocked`)
+`wasm_driver_call`, `wasm_driver_call_unlocked`)
 brackets its `m3_*` calls with `wasm3_runtime_enter(pid)` and
 `wasm3_runtime_leave(previous_pid)`, which disable preemption and bind this CPU's
 heap to the process, then undo both.

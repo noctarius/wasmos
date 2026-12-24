@@ -6,9 +6,8 @@
  * rather than native instructions.  See docs/architecture/11, *Which Workloads
  * Reach Ring 3*.
  *
- * driver->lock serializes wasm_driver_call_entry() and wasm_driver_call() for
- * one driver.  wasm_driver_call_unlocked() bypasses it by contract, and
- * wasm_driver_start()/_stop() do not take it at all. */
+ * driver->lock serializes wasm_driver_call() calls on one driver.  wasm_driver_call_unlocked()
+ * bypasses it by contract, and wasm_driver_start()/_stop() do not take it at all. */
 #include "wasm_driver.h"
 #include "klog.h"
 #include "process.h"
@@ -98,8 +97,8 @@ static void wasm_driver_leave_runtime(uint32_t previous_pid) {
 
 /* Builds a complete wasm3 instance in *driver: environment, runtime, parsed and
  * loaded module, linked host imports, and an IPC endpoint owned by
- * owner_context_id.  It does NOT run the entry export; wasm_driver_call_entry
- * does that.
+ * owner_context_id.  It runs no export; the caller does, with wasm_driver_call
+ * or wasm_driver_call_unlocked.
  *
  * The manifest is copied by value, but its module_bytes and the string fields it
  * points at are BORROWED and must outlive the driver — the module bytes stay
@@ -251,77 +250,11 @@ int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const u
     return wasm3_import_known(module, module_len, name, name_len);
 }
 
-/* Reports the driver's IPC endpoint.  Returns 0 with *out_endpoint set, or -1
- * for a NULL argument, a driver that is not active, or one without an endpoint —
- * the three are indistinguishable. */
-int wasm_driver_endpoint(const wasm_driver_t* driver, uint32_t* out_endpoint) {
-    if (!driver || !out_endpoint || !driver->active || driver->endpoint == IPC_ENDPOINT_NONE) {
-        return -1;
-    }
-    *out_endpoint = driver->endpoint;
-    return 0;
-}
-
-/* Runs the manifest's entry export with the manifest's entry_argv, under
- * driver->lock.
- *
- * BLOCKS for as long as the guest runs — a driver whose entry is an event loop
- * never returns from here — and holds the lock throughout, so no concurrent
- * wasm_driver_call can proceed meanwhile.  entry_argc above 4 is refused; a NULL
- * entry_argv is read as four zeros.
- *
- * Returns 0 when the guest returned normally, else an app_entry code
- * (abi/errors.yaml): NOT_STARTED for an inactive driver or a lock that cannot be
- * taken (a driver being torn down), NO_EXPORT for a missing entry export,
- * TOO_MANY_ARGS for an argument count over 4, and TRAPPED for a wasm3 trap; the
- * wasm3 error is logged. */
-int wasm_driver_call_entry(wasm_driver_t* driver) {
-    uint32_t argv[4] = {0, 0, 0, 0};
-    uint32_t argc = 0;
-
-    if (!driver || !driver->active || !driver->runtime || !driver->manifest.entry_export) {
-        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
-    }
-
-    argc = driver->manifest.entry_argc;
-    if (argc > 4) {
-        klog_write("[wasm-driver] entry args too large\n");
-        return WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS;
-    }
-    for (uint32_t i = 0; i < argc; ++i) {
-        argv[i] = driver->manifest.entry_argv ? driver->manifest.entry_argv[i] : 0;
-    }
-
-    IM3Function func = NULL;
-    if (ksync_mutex_lock(&driver->lock) != KSYNC_MUTEX_OK) {
-        return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
-    }
-    uint32_t previous_pid = wasm_driver_enter_runtime(driver);
-    M3Result res = m3_FindFunction(&func, driver->runtime, driver->manifest.entry_export);
-    if (res) {
-        log_wasm3_error("[wasm-driver] entry lookup failed: ", res, driver->runtime);
-        wasm_driver_leave_runtime(previous_pid);
-        (void)ksync_mutex_unlock(&driver->lock);
-        return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
-    }
-    const void* args[4] = {&argv[0], &argv[1], &argv[2], &argv[3]};
-    res = wasm_driver_m3_call(func, argc, args);
-    if (res) {
-        log_wasm3_error("[wasm-driver] entry failed: ", res, driver->runtime);
-        wasm_driver_leave_runtime(previous_pid);
-        (void)ksync_mutex_unlock(&driver->lock);
-        return WASMOS_ERR_APP_ENTRY_TRAPPED;
-    }
-    wasm_driver_leave_runtime(previous_pid);
-    (void)ksync_mutex_unlock(&driver->lock);
-    return 0;
-}
-
 /* Calls a named export under driver->lock, blocking until the guest returns.
  *
  * argv must point at an array of at least FOUR uint32_t regardless of argc, and
  * argc must not exceed 4: the argument pointers handed to wasm3 are always taken
- * from argv[0..3].  Unlike wasm_driver_call_entry, this does not check argc.
+ * from argv[0..3]; argc is not checked.
  * The values are passed by address, so a guest can write back through them.
  *
  * Returns 0 on success, else an app_entry code (abi/errors.yaml): NOT_STARTED

@@ -287,8 +287,8 @@ argument from its basedata; `warp_call_ctx` turns it into the caller's
 
 ### 6.1  Calling an export function
 
-`wasm_driver_call_entry`, `wasm_driver_call`, and `wasm_driver_call_unlocked`
-(`src/kernel/warp_driver.cpp`) all reach `warp_r3_call_export`, which runs on the
+`wasm_driver_call` and `wasm_driver_call_unlocked`
+(`src/kernel/warp_driver.cpp`) both reach `warp_r3_call_export`, which runs on the
 calling thread:
 
 1. `warp_r3_resolve_export` looks the export up in WARP's runtime and rebases the

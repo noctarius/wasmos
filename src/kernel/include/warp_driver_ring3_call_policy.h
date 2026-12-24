@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* What wasm_driver_call_entry must hand back before it enters a WARP guest.
+/* What wasm_driver_call must hand back before it enters a WARP guest.
  *
  * A ring-3 export call does not return through the caller's frame: it IRETs
  * into the guest, may block inside a host call, and resumes via the WARP_RETURN

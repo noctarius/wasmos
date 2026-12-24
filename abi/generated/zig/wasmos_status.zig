@@ -550,7 +550,7 @@ pub const WASMOS_ERR_APP_ENTRY_NOT_STARTED: i32 = -0x002B0001; // the instance i
 pub const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module exports no function of that name
 pub const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
 pub const WASMOS_ERR_APP_ENTRY_TRAPPED: i32 = -0x002B0004; // the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap
-pub const WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS: i32 = -0x002B0005; // the call passes more than four arguments; an entry takes at most four i32 arguments
+pub const WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS: i32 = -0x002B0005; // deprecated, returned by nothing: wasmos_app_start clamps entry arguments to four, and the manifest entry call that refused more was removed (#328)
 pub const WASMOS_ERR_CBOR_MALFORMED: i32 = -0x002C0001; // the buffer is not well-formed CBOR: an item runs past the buffer, a head is invalid, a container does not close, or bytes follow the last item
 pub const WASMOS_ERR_CBOR_TYPE: i32 = -0x002C0002; // the current item is not of the type the call reads, or not an array or map where one is entered
 pub const WASMOS_ERR_CBOR_END: i32 = -0x002C0003; // no item is left at the reader's position: the end of the array or map it is in, or past the top-level item
@@ -1643,7 +1643,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_APP_ENTRY_NO_EXPORT => "the module exports no function of that name",
         WASMOS_ERR_APP_ENTRY_START_FUNCTION => "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module",
         WASMOS_ERR_APP_ENTRY_TRAPPED => "the guest trapped in the call: unreachable, an access outside its memory, a stack overflow, or another trap of the runtime; the kernel log names the trap",
-        WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS => "the call passes more than four arguments; an entry takes at most four i32 arguments",
+        WASMOS_ERR_APP_ENTRY_TOO_MANY_ARGS => "deprecated, returned by nothing: wasmos_app_start clamps entry arguments to four, and the manifest entry call that refused more was removed (#328)",
         WASMOS_ERR_CBOR_MALFORMED => "the buffer is not well-formed CBOR: an item runs past the buffer, a head is invalid, a container does not close, or bytes follow the last item",
         WASMOS_ERR_CBOR_TYPE => "the current item is not of the type the call reads, or not an array or map where one is entered",
         WASMOS_ERR_CBOR_END => "no item is left at the reader's position: the end of the array or map it is in, or past the top-level item",

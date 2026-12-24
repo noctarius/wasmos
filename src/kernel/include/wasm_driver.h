@@ -45,14 +45,8 @@ typedef struct {
     uint32_t compiled_size;
     /* WASMOS_APP_AOT_* (wasmos_app.h): why compiled_bytes is or is not set. */
     uint32_t compiled_status;
-    const char* entry_export; /* exported function name called as the driver entry point */
     uint32_t stack_size;
     uint32_t heap_size;
-    /* Meaningful values in entry_argv; at most 4 (see wasm_driver_call_entry
-     * for what each backend does with more). entry_argv must be non-NULL
-     * whenever entry_argc > 0 under WARP; wasm3 reads a NULL one as zeros. */
-    uint32_t entry_argc;
-    const uint32_t* entry_argv;
     /* The libraries of the module's link set in load order, library_count of
      * them; NULL and 0 for a module that needs none. The array is borrowed for
      * wasm_driver_start only, the entries' bytes for the driver's life. */
@@ -110,15 +104,13 @@ void wasm_driver_init(void);
 
 /* Instantiate the configured runtime backend and load the WASM module described
  * by manifest, registering all host-call imports before returning. The manifest
- * is copied into *driver, but the pointers it holds (name, module_bytes,
- * entry_export, entry_argv) are borrowed and must outlive the driver. Returns 0
- * on success or a negative packed code, which the process manager makes the
- * exit status of a START_FAILED process: WASMOS_INVAL for a NULL driver or
- * manifest, an empty module or a zero owner; WASMOS_NOMEM when the runtime's
- * per-process state cannot be allocated; WASMOS_ERR_APP_START_COMPILE when the
- * module does not compile, load or link; WASMOS_ERR_APP_START_ADDRESS_SPACE
- * when its ring-3 address space cannot be built (WARP); WASMOS_FULL when its
- * IPC endpoint cannot be created. A module that carries dylink.0 starts as a
+ * is copied into *driver, but the pointers it holds (name, module_bytes) are
+ * borrowed and must outlive the driver. Returns 0 on success or a negative packed code, which the
+ * process manager makes the exit status of a START_FAILED process: WASMOS_INVAL for a NULL driver
+ * or manifest, an empty module or a zero owner; WASMOS_NOMEM when the runtime's per-process state
+ * cannot be allocated; WASMOS_ERR_APP_START_COMPILE when the module does not compile, load or link;
+ * WASMOS_ERR_APP_START_ADDRESS_SPACE when its ring-3 address space cannot be built (WARP);
+ * WASMOS_FULL when its IPC endpoint cannot be created. A module that carries dylink.0 starts as a
  * link set with manifest->library_count libraries, none included, and fails
  * with WASMOS_ERR_DL_* or one of the transport statuses above. */
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
@@ -139,28 +131,12 @@ int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const u
  * manifest borrowed, and does not destroy the owner's mm_context. */
 void wasm_driver_stop(wasm_driver_t* driver);
 
-/* Return the IPC endpoint number for driver in *out_endpoint.
- * Returns 0 on success, -1 if the driver is not started. */
-int wasm_driver_endpoint(const wasm_driver_t* driver, uint32_t* out_endpoint);
-
-/* Call the entry export named in driver->manifest, serializing per-driver
- * execution. Returns 0 when the call completed, else a packed app_entry code
- * (abi/errors.yaml): NOT_STARTED for an inactive driver, NO_EXPORT for a missing
- * export, START_FUNCTION when the module's start could not run (WARP),
- * TOO_MANY_ARGS when manifest.entry_argc exceeds 4 (wasm3), TRAPPED when the
- * module trapped.
- * The backends disagree on an entry_argc above 4: wasm3 refuses the call with
- * TOO_MANY_ARGS, while WARP does not check it and calls the export with
- * entry_argv[0..3], silently dropping the rest (call_export_mod and
- * warp_r3_call_export in warp_driver.cpp). */
-int wasm_driver_call_entry(wasm_driver_t* driver);
-
 /* Call an arbitrary export by name with argc i32 arguments from argv,
  * serializing per-driver execution. Returns 0 when the call completed, else a
- * packed app_entry code, as wasm_driver_call_entry.
+ * packed app_entry code (abi/errors.yaml).
  * FIXME: the wasm3 backend marshals through a fixed 4-slot argument array and
- * does not bounds-check argc (wasm_driver_call_entry does), so an argc above 4
- * reads past that array. Keep argc <= 4 and make argv 4 elements wide. */
+ * does not bounds-check argc, so an argc above 4 reads past that array. Keep argc <= 4 and make
+ * argv 4 elements wide. */
 int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t argc, uint32_t* argv);
 
 /* Same as wasm_driver_call but bypasses the per-driver execution lock.

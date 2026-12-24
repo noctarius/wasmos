@@ -11,6 +11,7 @@ script on it, as the ninja target does.
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,23 @@ class RunBoundedStepsTest(unittest.TestCase):
         self.assertLess(elapsed, 30, "the bound did not end the step")
         self.assertFalse(os.path.exists(self.path("after")), "a later step ran")
 
+        self.assert_sleeper_dies("the step's child outlived the timeout")
+
+    def write_steps(self, steps):
+        with open(self.path("steps.json"), "w", encoding="utf-8") as f:
+            json.dump(steps, f)
+
+    def wait_for_file(self, name, seconds=10):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if os.path.exists(self.path(name)) and os.path.getsize(self.path(name)):
+                return
+            time.sleep(0.05)
+        self.fail(f"{name} never appeared")
+
+    def assert_sleeper_dies(self, message):
+        """The pid in ./sleeper must be gone within 5 s; kill it and fail if not."""
+        self.wait_for_file("sleeper")
         with open(self.path("sleeper"), encoding="utf-8") as f:
             sleeper = int(f.read().strip())
         deadline = time.monotonic() + 5
@@ -85,8 +103,45 @@ class RunBoundedStepsTest(unittest.TestCase):
             except ProcessLookupError:
                 return
             time.sleep(0.05)
-        os.kill(sleeper, 9)
-        self.fail("the step's child outlived the timeout")
+        os.kill(sleeper, signal.SIGKILL)
+        self.fail(message)
+
+    # Regression: #167 (PR #963 review) -- the step leads its own session, so a
+    # SIGTERM or SIGHUP to the gate (a closed terminal, a cancelled job) killed
+    # only the driver and left a hung step running, reparented to init.
+    def test_sigterm_to_the_driver_kills_the_running_step(self):
+        self.write_steps([["sh", "-c", "sleep 300 & echo $! > sleeper; wait"]])
+        # Output goes to a file, not a pipe: a surviving step would hold a pipe
+        # open and turn the failure into a read that never ends.
+        with open(self.path("driver.out"), "w", encoding="utf-8") as log:
+            driver = subprocess.Popen(
+                [sys.executable, SCRIPT, "--timeout", "120", "steps.json"],
+                cwd=self.dir,
+                stdout=log,
+            )
+        try:
+            self.wait_for_file("sleeper")
+            driver.send_signal(signal.SIGTERM)
+            driver.wait(timeout=30)
+        finally:
+            if driver.poll() is None:
+                driver.kill()
+                driver.wait()
+        with open(self.path("driver.out"), encoding="utf-8") as f:
+            out = f.read()
+        self.assertEqual(driver.returncode, 128 + signal.SIGTERM, out)
+        self.assertIn("interrupted: sh -c", out)
+        self.assert_sleeper_dies("the step outlived the driver's SIGTERM")
+
+    # Regression: #167 (PR #963 review) -- a step that exits leaving a child in
+    # its group (a forked worker never reaped) left that child running after
+    # the gate moved on or ended.
+    def test_what_a_finished_step_leaves_behind_is_killed(self):
+        proc, _ = self.run_steps(
+            [["sh", "-c", "sleep 300 > /dev/null 2>&1 & echo $! > sleeper"]], timeout=30
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_sleeper_dies("a finished step's child kept running")
 
 
 if __name__ == "__main__":

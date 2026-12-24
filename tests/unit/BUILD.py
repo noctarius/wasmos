@@ -221,7 +221,8 @@ WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers
 TESTS = [
     # The harness every suite below runs under: test_shuffle.h's per-case
     # watchdog, which turns a case that never returns into a named failure.
-    # gnu11: setenv, kill and clock_gettime are POSIX, which glibc hides under -std=c11.
+    # gnu11: kill, clock_gettime and nanosleep are POSIX, which glibc hides
+    # under -std=c11.
     (CC, 'test_case_timeout', ['-std=gnu11', *C11[1:], '-pthread', R('tests/unit/test_case_timeout.c')]),
     (RUN, 'test_case_timeout', []),
     # ThreadSanitizer defers a signal until the receiving thread reaches an

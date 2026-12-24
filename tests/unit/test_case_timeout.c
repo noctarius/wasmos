@@ -34,6 +34,13 @@
 
 extern char** environ;
 
+/* The bounds the children run under. A hanging scenario needs the shortest
+ * bound the watchdog has; the per-case check needs cases that fit their bound
+ * with room for a loaded runner's oversleep, and together exceed it. */
+static char k_hang_bound[] = "WASMOS_TEST_CASE_TIMEOUT=1";
+static char k_finite_bound[] = "WASMOS_TEST_CASE_TIMEOUT=2";
+#define FINITE_CASE_MS 1200
+
 /* Exit status of a suite the watchdog stopped (test_shuffle.h). */
 #define TIMEOUT_EXIT_STATUS 124
 
@@ -83,10 +90,10 @@ static void drain(int fd, child_result_t* result, size_t* used) {
 static const char* g_self;
 
 /* The environment for a child: this process's, with WASMOS_TEST_CASE_TIMEOUT
- * replaced by 1. Built in the parent, so this suite's own cases keep the default
- * bound. Owned by the caller; free the array, not its strings. */
-static char** child_environment(void) {
-    static char timeout_entry[] = "WASMOS_TEST_CASE_TIMEOUT=1";
+ * replaced by `timeout_entry` (a "WASMOS_TEST_CASE_TIMEOUT=<s>" literal). Built
+ * in the parent, so this suite's own cases keep the default bound. Owned by the
+ * caller; free the array, not its strings. */
+static char** child_environment(char* timeout_entry) {
     const char* prefix = "WASMOS_TEST_CASE_TIMEOUT=";
     size_t count = 0;
     while (environ[count]) {
@@ -108,14 +115,14 @@ static char** child_environment(void) {
 }
 
 /* Run the miniature suite `suite` in a child (`g_self --child <suite>`) with its
- * stdout on a pipe; fill `result` with how it ended. Returns -1 when the child
- * could not be started. */
-static int run_child(const char* suite, child_result_t* result) {
+ * cases bounded by `timeout_entry` and its stdout on a pipe; fill `result` with
+ * how it ended. Returns -1 when the child could not be started. */
+static int run_child(const char* suite, char* timeout_entry, child_result_t* result) {
     int fds[2];
     size_t used = 0;
 
     memset(result, 0, sizeof(*result));
-    char** env = child_environment();
+    char** env = child_environment(timeout_entry);
     if (!env) {
         return -1;
     }
@@ -219,8 +226,8 @@ static void void_case_joins_a_lost_waiter(void) {
     }
 }
 
-static int case_takes_700ms(void) {
-    sleep_ms(700);
+static int case_takes_finite_time(void) {
+    sleep_ms(FINITE_CASE_MS);
     return 0;
 }
 
@@ -258,11 +265,35 @@ static int suite_with_own_runner(void) {
     return 0;
 }
 
-/* Two cases of 700 ms each: together past the 1 s bound, each within it. */
+static void void_case_prints_a_marker(void) {
+    printf("marker printed before the hang\n");
+}
+
+static void void_case_spins_forever(void) {
+    (void)case_spins_forever();
+}
+
+/* A case that prints, then one that hangs, in that order: what the first wrote
+ * sits in stdout's buffer (a pipe here, as on CI) when the watchdog fires. */
+static int suite_that_prints_then_hangs(void) {
+    static const wasmos_test_void_case_t tests[] = {
+        {"prints_a_marker", void_case_prints_a_marker},
+        {"spins_after_printing", void_case_spins_forever},
+    };
+    for (int i = 0; i < 2; ++i) {
+        wasmos_test_case_begin(tests[i].name);
+        tests[i].fn();
+        wasmos_test_case_end();
+    }
+    return 0;
+}
+
+/* Two cases of FINITE_CASE_MS each: together past the 2 s bound, each within it
+ * with 800 ms to spare. */
 static int suite_of_slow_but_finite_cases(void) {
     static const wasmos_test_case_t cases[] = {
-        {"case_takes_700ms_first", case_takes_700ms},
-        {"case_takes_700ms_second", case_takes_700ms},
+        {"case_takes_finite_time_first", case_takes_finite_time},
+        {"case_takes_finite_time_second", case_takes_finite_time},
     };
     return wasmos_test_run_all(cases, 2);
 }
@@ -274,7 +305,7 @@ static int suite_of_slow_but_finite_cases(void) {
  * was running, instead of failing it. */
 static int test_a_spinning_case_is_stopped_and_named(void) {
     child_result_t r;
-    if (run_child("spinning", &r) != 0) {
+    if (run_child("spinning", k_hang_bound, &r) != 0) {
         return __LINE__;
     }
     if (!r.finished) {
@@ -298,7 +329,7 @@ static int test_a_spinning_case_is_stopped_and_named(void) {
  * a process whose every thread is blocked. */
 static int test_a_case_blocked_on_a_lost_wake_is_stopped_and_named(void) {
     child_result_t r;
-    if (run_child("lost-wake", &r) != 0) {
+    if (run_child("lost-wake", k_hang_bound, &r) != 0) {
         return __LINE__;
     }
     if (!r.finished) {
@@ -317,7 +348,7 @@ static int test_a_case_blocked_on_a_lost_wake_is_stopped_and_named(void) {
  * wasmos_test_case_begin/end and gets the same report. */
 static int test_a_suite_with_its_own_runner_names_its_hanging_case(void) {
     child_result_t r;
-    if (run_child("own-runner", &r) != 0) {
+    if (run_child("own-runner", k_hang_bound, &r) != 0) {
         return __LINE__;
     }
     if (!r.finished || !r.exited || r.exit_status != TIMEOUT_EXIT_STATUS) {
@@ -329,11 +360,31 @@ static int test_a_suite_with_its_own_runner_names_its_hanging_case(void) {
     return 0;
 }
 
+/* Regression: #167 (PR #963 review) -- the watchdog ends the process with
+ * _exit, which discards stdio buffers; on CI's pipe stdout is fully buffered, so
+ * a [fail] line an earlier case printed vanished and only TIMEOUT remained. */
+static int test_output_printed_before_a_hang_survives_the_timeout(void) {
+    child_result_t r;
+    if (run_child("prints-then-hangs", k_hang_bound, &r) != 0) {
+        return __LINE__;
+    }
+    if (!r.finished || !r.exited || r.exit_status != TIMEOUT_EXIT_STATUS) {
+        return fail("prints then hangs", &r, __LINE__);
+    }
+    if (!strstr(r.output, "TIMEOUT spins_after_printing")) {
+        return fail("prints then hangs", &r, __LINE__);
+    }
+    if (!strstr(r.output, "marker printed before the hang")) {
+        return fail("prints then hangs", &r, __LINE__);
+    }
+    return 0;
+}
+
 /* The bound is per case: a suite whose cases each finish within it passes
  * however long the cases take together. */
 static int test_the_bound_applies_to_each_case_not_the_suite(void) {
     child_result_t r;
-    if (run_child("slow-but-finite", &r) != 0) {
+    if (run_child("slow-but-finite", k_finite_bound, &r) != 0) {
         return __LINE__;
     }
     if (!r.finished || !r.exited || r.exit_status != 0) {
@@ -354,6 +405,7 @@ static const struct {
     {"lost-wake", suite_with_lost_wake},
     {"own-runner", suite_with_own_runner},
     {"slow-but-finite", suite_of_slow_but_finite_cases},
+    {"prints-then-hangs", suite_that_prints_then_hangs},
 };
 
 int main(int argc, char** argv) {
@@ -374,6 +426,7 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_a_spinning_case_is_stopped_and_named),
         WASMOS_TEST_CASE(test_a_case_blocked_on_a_lost_wake_is_stopped_and_named),
         WASMOS_TEST_CASE(test_a_suite_with_its_own_runner_names_its_hanging_case),
+        WASMOS_TEST_CASE(test_output_printed_before_a_hang_survives_the_timeout),
         WASMOS_TEST_CASE(test_the_bound_applies_to_each_case_not_the_suite),
     };
     int rc = wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0])));

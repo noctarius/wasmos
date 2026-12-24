@@ -71,9 +71,14 @@
  * for the four it also declares).
  * Declaring them unconditionally rather than behind a shadow-detecting guard is
  * deliberate: a guard would depend on whether this header is included before or
- * after the ones it is detecting, and that is not a property a header should
- * have. The extern "C" is load-bearing for the C++ suites: without it these
- * would be declared with C++ linkage and fail to resolve against libc. */
+ * after the ones it is detecting. The extern "C" is load-bearing for the C++
+ * suites: without it these would be declared with C++ linkage and fail to
+ * resolve against libc.
+ *
+ * Include this header AFTER the system headers. A host header may attach an
+ * asm label to a function (Darwin's write, glibc's signal under -std=c11), and
+ * a label cannot be applied after a plain declaration has been seen; a plain
+ * redeclaration after the labelled one is accepted and inherits the label. */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -81,8 +86,19 @@ extern char* getenv(const char* name);
 extern unsigned long long strtoull(const char* text, char** end, int base);
 extern long write(int fd, const void* buf, unsigned long count);
 extern void _exit(int status) __attribute__((noreturn));
-extern unsigned int alarm(unsigned int seconds);
-extern void (*signal(int sig, void (*handler)(int)))(int);
+/* Not every shadowing <stdio.h> declares fflush (the kernel's declares only the
+ * printf family); each of them, and the host's, does define FILE. */
+extern int fflush(FILE* stream);
+/* glibc declares alarm and signal __THROW, which is noexcept(true) in C++, and
+ * C++ requires every declaration of a function to agree on it. Neither Darwin
+ * nor wasmos's headers declare them noexcept. */
+#if defined(__cplusplus) && defined(__GLIBC__)
+#define WASMOS_TEST_LIBC_NOEXCEPT noexcept(true)
+#else
+#define WASMOS_TEST_LIBC_NOEXCEPT
+#endif
+extern unsigned int alarm(unsigned int seconds) WASMOS_TEST_LIBC_NOEXCEPT;
+extern void (*signal(int sig, void (*handler)(int)) WASMOS_TEST_LIBC_NOEXCEPT)(int);
 #ifdef __cplusplus
 }
 #endif
@@ -319,6 +335,8 @@ static inline void* wasmos_test_watchdog_thread(void* arg) {
  * stopped for its total.
  *
  * `name` is borrowed and must outlive the case; a case table's literal does.
+ * Output a case prints itself after this call is lost if the watchdog fires
+ * before it is flushed.
  * Outside TSan builds the watchdog owns SIGALRM for the life of the process, so
  * a case must not use alarm() or SIGALRM itself. In a TSan build a child forked
  * without exec has no watchdog thread (and TSan refuses to start threads in
@@ -326,6 +344,12 @@ static inline void* wasmos_test_watchdog_thread(void* arg) {
  */
 static inline void wasmos_test_case_begin(const char* name) {
     wasmos_test_watchdog_t* watchdog = wasmos_test_watchdog();
+    /* The watchdog ends the process with _exit, which discards stdio buffers,
+     * and stdout is fully buffered on CI's pipe: flushed here, everything the
+     * earlier cases printed (a [fail] line, a progress marker) survives a hang.
+     * fflush(0) rather than fflush(stdout): wasmos's <stdio.h> spells stdout
+     * as a function the host libc does not have. */
+    (void)fflush(0);
     const char* configured = getenv("WASMOS_TEST_CASE_TIMEOUT");
     unsigned int timeout_s = WASMOS_TEST_CASE_TIMEOUT_DEFAULT_S;
     if (configured && configured[0]) {

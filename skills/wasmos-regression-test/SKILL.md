@@ -151,7 +151,10 @@ TIMEOUT V5 abort_all marks every waiter: still running after 120 s (WASMOS_TEST_
   replay this order with WASMOS_TEST_SEED=0x09395c39f40d3e40
 ```
 
-`test_shuffle.h`'s runners bound each case with `SIGALRM` and exit 124. A suite
+`test_shuffle.h`'s runners bound each case and exit 124: with `SIGALRM`, or
+in a TSan build with a watchdog thread (Linux TSan defers the signal past a
+case spinning on an atomic). Output a case printed before it hung survives;
+the runner flushes stdio before each case. A suite
 walking its own table brackets each case with `wasmos_test_case_begin(name)` /
 `wasmos_test_case_end()`. `WASMOS_TEST_CASE_TIMEOUT` sets the bound in seconds
 (default 120); `0` disables it, for a case stopped in a debugger. A case must

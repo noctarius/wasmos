@@ -641,27 +641,39 @@ enum {
     SCRIPT_PENDING_EXEC,
     SCRIPT_PENDING_WAIT_SVC,
     SCRIPT_PENDING_SERVICE,
+    SCRIPT_PENDING_LOAD,
 };
 
 /* What script_exec_line reports besides 0 (done) and -1 (fail the script). */
 #define SCRIPT_LINE_PENDING 1
 
+static void script_pop_frame(wasmos_script_runner_t* runner);
+
 /* Opens `path` as a new top frame. A `script` frame (own_child) runs on a child
- * of `state`; a `source` frame runs on `state` itself. Returns 0, or -1 when the
- * nesting limit is reached or the file cannot be opened. */
+ * of `state`; a `source` frame runs on `state` itself. With an on_load hook the
+ * host reads the file: the frame is pushed without text and the runner waits
+ * for wasmos_script_runner_loaded() (SCRIPT_LINE_PENDING). Without one the file
+ * is opened here and read line by line. Returns 0, SCRIPT_LINE_PENDING, or -1
+ * when the nesting limit is reached or the file cannot be opened or loaded. */
 static int script_push_frame(wasmos_script_runner_t* runner, wasmos_script_state_t* state,
                              const char* path, int own_child) {
     wasmos_script_frame_t* frame;
-    FILE* f;
+    FILE* f = 0;
+    const int host_loads = runner->ops->on_load != 0;
     if (runner->depth >= WASMOS_SCRIPT_NEST_MAX) {
         return -1;
     }
-    f = fopen(path, "r");
-    if (!f) {
-        return -1;
+    if (!host_loads) {
+        f = fopen(path, "r");
+        if (!f) {
+            return -1;
+        }
     }
     frame = &runner->frames[runner->depth];
     frame->file = f;
+    frame->text = 0;
+    frame->text_len = 0;
+    frame->text_pos = 0;
     frame->owns_child = own_child ? 1u : 0u;
     if (own_child) {
         wasmos_script_state_init_child(&frame->child, state);
@@ -670,15 +682,29 @@ static int script_push_frame(wasmos_script_runner_t* runner, wasmos_script_state
         frame->state = state;
     }
     runner->depth++;
-    return 0;
+    if (!host_loads) {
+        return 0;
+    }
+    if (runner->ops->on_load(runner->ops->user, path) != WASMOS_SCRIPT_HOOK_PENDING) {
+        script_pop_frame(runner);
+        return -1;
+    }
+    runner->pending = SCRIPT_PENDING_LOAD;
+    return SCRIPT_LINE_PENDING;
 }
 
 /* Closes the top frame. A `script` frame hands its exit code to the state
  * below and frees its child state. */
 static void script_pop_frame(wasmos_script_runner_t* runner) {
     wasmos_script_frame_t* frame = &runner->frames[runner->depth - 1];
-    fclose(frame->file);
-    frame->file = 0;
+    if (frame->file) {
+        fclose(frame->file);
+        frame->file = 0;
+    }
+    free(frame->text);
+    frame->text = 0;
+    frame->text_len = 0;
+    frame->text_pos = 0;
     runner->depth--;
     if (frame->owns_child) {
         if (runner->depth > 0) {
@@ -942,14 +968,16 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
             path++;
         }
         char expanded[WASMOS_SCRIPT_LINE_MAX];
+        int rc;
         if (script_expand(state, path, expanded, (int)sizeof(expanded)) != 0) {
             return -1;
         }
-        if (script_push_frame(runner, state, expanded, 1) != 0) {
+        rc = script_push_frame(runner, state, expanded, 1);
+        if (rc < 0) {
             state->last_exit_code = -1;
             return -1;
         }
-        return 0;
+        return rc;
     }
 
     if (line[0] == 's' && line[1] == 'o' && line[2] == 'u' && line[3] == 'r' && line[4] == 'c' &&
@@ -959,14 +987,16 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
             path++;
         }
         char expanded[WASMOS_SCRIPT_LINE_MAX];
+        int rc;
         if (script_expand(state, path, expanded, (int)sizeof(expanded)) != 0) {
             return -1;
         }
-        if (script_push_frame(runner, state, expanded, 0) != 0) {
+        rc = script_push_frame(runner, state, expanded, 0);
+        if (rc < 0) {
             state->last_exit_code = -1;
             return -1;
         }
-        return 0;
+        return rc;
     }
 
     if (line[0] == '.' && (line[1] == ' ' || line[1] == '\t')) {
@@ -975,14 +1005,16 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
             path++;
         }
         char expanded[WASMOS_SCRIPT_LINE_MAX];
+        int rc;
         if (script_expand(state, path, expanded, (int)sizeof(expanded)) != 0) {
             return -1;
         }
-        if (script_push_frame(runner, state, expanded, 0) != 0) {
+        rc = script_push_frame(runner, state, expanded, 0);
+        if (rc < 0) {
             state->last_exit_code = -1;
             return -1;
         }
-        return 0;
+        return rc;
     }
 
     if (line[0] == 'e' && line[1] == 'c' && line[2] == 'h' && line[3] == 'o' &&
@@ -1016,7 +1048,51 @@ int wasmos_script_runner_start(wasmos_script_runner_t* runner, wasmos_script_sta
     }
     memset(runner, 0, sizeof(*runner));
     runner->ops = ops;
-    return script_push_frame(runner, state, path, 0);
+    return script_push_frame(runner, state, path, 0) < 0 ? -1 : 0;
+}
+
+void wasmos_script_runner_loaded(wasmos_script_runner_t* runner, char* text, uint32_t len) {
+    wasmos_script_frame_t* frame;
+    if (!runner || runner->pending != SCRIPT_PENDING_LOAD || runner->depth <= 0) {
+        free(text);
+        return;
+    }
+    runner->pending = SCRIPT_PENDING_NONE;
+    frame = &runner->frames[runner->depth - 1];
+    if (!text) {
+        /* As a file that cannot be opened: a nested one sets ${?} to -1 below
+         * it, and either fails the script. */
+        if (runner->depth > 1) {
+            runner->frames[runner->depth - 2].state->last_exit_code = -1;
+        }
+        runner->failed = 1;
+        return;
+    }
+    frame->text = text;
+    frame->text_len = len;
+    frame->text_pos = 0;
+}
+
+/* The next line of `frame` into line[0..cap), NUL-terminated, as fgets reads
+ * it: up to and including a newline, or cap - 1 bytes of a longer line, whose
+ * rest is the next read. Returns 0 at the end of the frame's text. */
+static int script_frame_next_line(wasmos_script_frame_t* frame, char* line, int cap) {
+    int n = 0;
+    if (frame->file) {
+        return fgets(line, cap, frame->file) != 0;
+    }
+    if (!frame->text || frame->text_pos >= frame->text_len) {
+        return 0;
+    }
+    while (n + 1 < cap && frame->text_pos < frame->text_len) {
+        const char ch = frame->text[frame->text_pos++];
+        line[n++] = ch;
+        if (ch == '\n') {
+            break;
+        }
+    }
+    line[n] = '\0';
+    return 1;
 }
 
 void wasmos_script_runner_abort(wasmos_script_runner_t* runner) {
@@ -1071,7 +1147,7 @@ int wasmos_script_runner_step(wasmos_script_runner_t* runner) {
             return WASMOS_SCRIPT_STEP_DONE;
         }
         frame = &runner->frames[runner->depth - 1];
-        if (!fgets(line, (int)sizeof(line), frame->file)) {
+        if (!script_frame_next_line(frame, line, (int)sizeof(line))) {
             /* TODO: an `if` left unclosed at end of file is neither reported nor
              * reset, so a `source`d script leaks its open depth into the parent. */
             script_pop_frame(runner);

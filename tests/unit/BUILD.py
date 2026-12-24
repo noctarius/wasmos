@@ -19,6 +19,34 @@ from wasmos_rules import lang_available, native_libsys_modules
 
 C11 = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-error=c23-extensions"]
 
+# The POSIX names src/libc/src/unistd.c defines, renamed for a host test that
+# links it beside the host's libc (test_libc_fs).
+LIBC_FS_RENAMES = [
+    f"-D{name}=libc_{name}"
+    for name in (
+        "open",
+        "read",
+        "write",
+        "close",
+        "lseek",
+        "stat",
+        "lstat",
+        "symlink",
+        "readlink",
+        "unlink",
+        "rename",
+        "mkdir",
+        "rmdir",
+        "listdir",
+        "getchar",
+        "putchar",
+        "readline",
+        "remove",
+        "sleep",
+        "usleep",
+    )
+]
+
 # Entry kinds. CC/CXX/SAN/SANXX build a binary (SAN and SANXX: sanitizer
 # builds of C and C++, through the platform SDK compiler on macOS); RUN executes
 # one; CHECK is a compile-only assertion run as a step.
@@ -542,6 +570,11 @@ TESTS = [
     (RUN, 'test_libc_ipc_call', []),
     (CC, 'test_libc_net', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_libc_net.c')]),
     (RUN, 'test_libc_net', []),
+    # unistd.c with its POSIX names renamed, so the harness keeps the host's own;
+    # the libsys event loop and FS request future it waits on, compiled for the
+    # host.
+    (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), R('src/libsys/wasm/coroutine_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
+    (RUN, 'test_libc_fs', []),
     (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_string', []),
     (CC, 'test_libc_startup_argv', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), "-I" + R('src/drivers/include'), "-I" + R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_startup_argv.c'), R('src/libc/src/spawn_info.c')]),
@@ -956,6 +989,9 @@ def build(b):
             "test_as_fs_request",
             [
                 as_lib / "wasmos.ts",
+                as_lib / "coroutine.ts",
+                as_lib / "eventloop.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_imports.ts",
                 ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
                 shuffle,
                 unit / "test_as_fs_request.ts",

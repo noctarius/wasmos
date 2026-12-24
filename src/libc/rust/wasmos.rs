@@ -137,7 +137,7 @@ pub enum Error {
 const WASMOS_ERR_FS_BUSY: i32 = -0x0004_000B;
 
 /// How many `WASMOS_ERR_FS_BUSY` answers one FS request takes before it reports
-/// BUSY, as the C binding does (`LIBC_FS_BUSY_RETRY_LIMIT`, unistd.c).
+/// BUSY, as the C binding does (`WASMOS_SYS_FS_BUSY_RETRY_LIMIT`, libsys.h).
 const FS_BUSY_RETRY_LIMIT: u32 = 256;
 
 static mut G_FS_REPLY_ENDPOINT: i32 = -1;

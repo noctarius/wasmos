@@ -127,7 +127,7 @@ extern "wasmos" fn mutex_unlock(ptr: i32) callconv(.c) i32;
 pub const status = @import("wasmos_status.zig");
 
 /// How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
-/// BUSY, as the C binding does (LIBC_FS_BUSY_RETRY_LIMIT, unistd.c).
+/// BUSY, as the C binding does (WASMOS_SYS_FS_BUSY_RETRY_LIMIT, libsys.h).
 const FS_BUSY_RETRY_LIMIT: u32 = 256;
 
 /// Failure modes of this module. A request the filesystem refuses fails with

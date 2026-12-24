@@ -31,6 +31,7 @@ LSIPC_LINE = re.compile(
 FS_NOT_FOUND = -((4 << 16) | 5)
 CLI_SCRIPT = "/boot/examples/cli_script_smoke.rc"
 CLI_SOURCE_SCRIPT = "/boot/examples/cli_source_smoke.rc"
+CLI_TTY_WAIT_SCRIPT = "script /boot/examples/cli_tty_wait.rc"
 
 
 class CliIntegrationTests(unittest.TestCase):
@@ -440,6 +441,57 @@ class CliIntegrationTests(unittest.TestCase):
         self._cmd_expect(
             "export PATH=/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:/boot/system/utils",
             b"wamos> ",
+        )
+
+
+class CliFileWaitTests(unittest.TestCase):
+    """A session of its own: the case leaves the shell waiting for a read of
+    /dev/tty that nothing answers, so the session is closed rather than
+    halted from the shell."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
+        cls.session.start()
+        cls.session.require_prompt()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.close()
+
+    def test_the_shell_serves_its_loop_while_a_script_file_read_waits(self):
+        """Regression: #673
+
+        The fixture spawns `lsipc` and then `source`s /dev/tty, whose read is
+        answered only when a key is typed. While the shell waits for that read,
+        `lsipc` lists the shell's endpoints: none has a blocked receiver,
+        because the shell reads script files through filesystem futures on its
+        event loop, parked on the loop's select set, instead of blocking in a
+        libc file call's receive.
+        """
+        start = self.session.send_command(CLI_TTY_WAIT_SCRIPT, timeout_s=60)
+        for marker in (b"[cli-rc] tty wait", re.compile(rb"\d+ endpoint\(s\)")):
+            self.assertTrue(
+                self.session.expect_from(start, marker, timeout_s=60),
+                f"no {marker!r}.\n--- tail ---\n{self.session.tail()}\n",
+            )
+        listing = bytes(self.session.buf[start:])
+        shells = [line for line in LSIPC_LINE.findall(listing) if line[2] == b"cli"]
+        self.assertTrue(
+            shells, f"no endpoint of a shell is listed.\n{listing[-3000:]!r}"
+        )
+        blocked = [line for line in shells if int(line[5]) != 0]
+        self.assertEqual(
+            blocked,
+            [],
+            "a shell waiting for a script file's read is parked on its event "
+            "loop's select set; a thread blocked in a receive on one endpoint "
+            f"serves nothing else.\n{listing[-3000:]!r}",
+        )
+        self.assertTrue(
+            any(line[6] == b"yes" for line in shells),
+            f"no endpoint of the shell is in a select set.\n{listing[-3000:]!r}",
         )
 
 

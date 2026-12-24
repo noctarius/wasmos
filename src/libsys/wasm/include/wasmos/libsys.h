@@ -139,16 +139,23 @@ typedef struct {
 } wasmos_sys_wasm_ipc_future_t;
 
 /* How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
- * BUSY: the limit of the synchronous bindings (LIBC_FS_BUSY_RETRY_LIMIT,
- * src/libc/src/unistd.c). */
+ * BUSY. The FS bindings of every language share it (libc's file calls through
+ * this record; the AS, Go, Zig and Rust fsRequest twins by value). */
 #define WASMOS_SYS_FS_BUSY_RETRY_LIMIT 256
+/* How many sends of one FS request find fs-manager's queue full (WASMOS_FULL)
+ * before the request fails: WASMOS_IPC_SEND_RETRY_LIMIT, the bound of
+ * wasmos_ipc_send_retry (src/libc/include/wasmos/ipc.h). */
+#define WASMOS_SYS_FS_SEND_RETRY_LIMIT 4096
 
 /* Filesystem-specialized IPC future. The generic IPC bridge remains available
  * for protocols with their own response shape; this record resolves only on an
- * FS_IPC_RESP and rejects with the packed code an FS_IPC_ERROR reply carries,
- * as the synchronous bindings report it. A WASMOS_ERR_FS_BUSY answer is not a
- * verdict on the request: the record sends the same message again, up to
- * WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries, which is why it keeps the message. */
+ * FS_IPC_RESP and rejects with the packed code an FS_IPC_ERROR reply carries.
+ * libc's file calls are this record waited on by libc's own loop
+ * (src/libc/src/unistd.c). A WASMOS_ERR_FS_BUSY answer is not a verdict on the
+ * request: the record sends the same message again, up to
+ * WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries, which is why it keeps the message. A
+ * send that finds fs-manager's queue full is tried again, a yield apart, up to
+ * WASMOS_SYS_FS_SEND_RETRY_LIMIT times. */
 typedef struct {
     wasmos_sys_wasm_ipc_future_t ipc;
     int32_t fs_endpoint;

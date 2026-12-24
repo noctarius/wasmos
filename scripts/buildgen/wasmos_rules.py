@@ -579,12 +579,14 @@ def zig_object(b, out, root, includes, modules, implicit=(), root_deps=None):
 def asc_tool(b, name, source, wasm, manifest=None):
     """Build a single-file AssemblyScript tool with asc directly: the source is
     staged as app.ts beside the libc's wasmos.ts behind runtime.ts (as entry.ts),
-    the layout runtime.ts imports, with the generated wasmos_status.ts that
-    wasmos.ts imports. Returns the .wap path, or None without asc."""
+    the layout runtime.ts imports, with what wasmos.ts imports: the event loop
+    (eventloop.ts, coroutine.ts) and the generated wasmos_imports.ts and
+    wasmos_status.ts. Returns the .wap path, or None without asc."""
     if not lang_available(b, "as"):
         return None
     libc = b.root / "src/libc/assemblyscript"
     status = b.root / "abi/generated/assemblyscript/wasmos_status.ts"
+    imports = b.root / "abi/generated/assemblyscript/wasmos_imports.ts"
     stage = f"asc_{name}_src"
     b.command(
         [wasm],
@@ -592,8 +594,11 @@ def asc_tool(b, name, source, wasm, manifest=None):
             ["mkdir", "-p", stage],
             ["cp", source, f"{stage}/app.ts"],
             ["cp", libc / "wasmos.ts", f"{stage}/wasmos.ts"],
+            ["cp", libc / "coroutine.ts", f"{stage}/coroutine.ts"],
+            ["cp", libc / "eventloop.ts", f"{stage}/eventloop.ts"],
             ["cp", libc / "runtime.ts", f"{stage}/entry.ts"],
             ["cp", status, f"{stage}/wasmos_status.ts"],
+            ["cp", imports, f"{stage}/wasmos_imports.ts"],
             [
                 b.tools["asc"],
                 f"{stage}/entry.ts",
@@ -608,7 +613,14 @@ def asc_tool(b, name, source, wasm, manifest=None):
             ],
         ],
         inputs=[source],
-        implicit=[libc / "wasmos.ts", libc / "runtime.ts", status],
+        implicit=[
+            libc / "wasmos.ts",
+            libc / "coroutine.ts",
+            libc / "eventloop.ts",
+            libc / "runtime.ts",
+            status,
+            imports,
+        ],
         description=f"ASC {wasm}",
     )
     return pack(b, name, wasm, manifest or b.src("linker.metadata"))

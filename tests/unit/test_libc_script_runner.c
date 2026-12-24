@@ -7,6 +7,7 @@
  * they were asked to do; a case decides whether a hook completes at once or goes pending.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wasmos/script.h"
@@ -311,6 +312,82 @@ static int test_service_without_a_hook_is_ignored(void) {
     return 0;
 }
 
+/* A host that loads files (on_load) is asked for each file by path, the
+ * runner waits for it, and runs the text it is handed -- the top-level file
+ * and a nested one alike -- without opening any file itself. */
+static int hook_load(void* user, const char* path) {
+    (void)user;
+    log_call("load", path);
+    return WASMOS_SCRIPT_HOOK_PENDING;
+}
+
+static char* text_of(const char* body) {
+    char* text = malloc(strlen(body) + 1);
+    if (text) {
+        memcpy(text, body, strlen(body) + 1);
+    }
+    return text;
+}
+
+static int test_a_host_loaded_script_runs_the_text_it_is_handed(void) {
+    wasmos_script_ops_t ops = g_ops;
+    const char* top = "spawn /s/a\nscript " RC_PREFIX "never_written.rc\necho after=${?}\n";
+    fresh();
+    ops.on_load = hook_load;
+    if (wasmos_script_runner_start(&g_runner, &g_state, &ops, RC_PREFIX "top.rc") != 0)
+        return __LINE__;
+    if (wasmos_script_runner_step(&g_runner) != WASMOS_SCRIPT_STEP_PENDING)
+        return __LINE__;
+    wasmos_script_runner_loaded(&g_runner, text_of(top), (uint32_t)strlen(top));
+    if (step_until_stop() != WASMOS_SCRIPT_STEP_PENDING)
+        return __LINE__;
+    /* The nested file is the host's to read too: it was never written. */
+    wasmos_script_runner_loaded(&g_runner, text_of("exec /u/b\n"), 10u);
+    g_exec_code = 6;
+    if (step_until_stop() != WASMOS_SCRIPT_STEP_DONE)
+        return __LINE__;
+    if (strcmp(g_log,
+               "load:" RC_PREFIX "top.rc\nspawn:/s/a\nload:" RC_PREFIX
+               "never_written.rc\nexec:/u/b\necho:after=6\n") != 0)
+        return __LINE__;
+    return 0;
+}
+
+/* A file the host cannot read fails the script as one that cannot be opened. */
+static int test_a_file_the_host_cannot_read_fails_the_script(void) {
+    wasmos_script_ops_t ops = g_ops;
+    fresh();
+    ops.on_load = hook_load;
+    if (wasmos_script_runner_start(&g_runner, &g_state, &ops, RC_PREFIX "gone.rc") != 0)
+        return __LINE__;
+    wasmos_script_runner_loaded(&g_runner, 0, 0);
+    if (wasmos_script_runner_step(&g_runner) != WASMOS_SCRIPT_STEP_ERROR)
+        return __LINE__;
+    if (wasmos_script_runner_step(&g_runner) != WASMOS_SCRIPT_STEP_DONE)
+        return __LINE__;
+    return 0;
+}
+
+/* A host-loaded line longer than the line buffer is split as fgets splits it. */
+static int test_a_long_host_loaded_line_is_split_as_fgets_splits_it(void) {
+    static char longline[WASMOS_SCRIPT_LINE_MAX + 32];
+    wasmos_script_ops_t ops = g_ops;
+    fresh();
+    ops.on_load = hook_load;
+    memset(longline, 'x', sizeof(longline));
+    memcpy(longline, "echo ", 5);
+    longline[sizeof(longline) - 2] = '\n';
+    longline[sizeof(longline) - 1] = '\0';
+    if (wasmos_script_runner_start(&g_runner, &g_state, &ops, RC_PREFIX "long.rc") != 0)
+        return __LINE__;
+    wasmos_script_runner_loaded(&g_runner, text_of(longline), (uint32_t)strlen(longline));
+    if (step_until_stop() != WASMOS_SCRIPT_STEP_DONE)
+        return __LINE__;
+    if (strncmp(g_log, "load:", 5) != 0 || !strstr(g_log, "\necho:xxx"))
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_run_executes_in_order),
@@ -323,6 +400,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_skipped_branch_calls_no_hook),
         WASMOS_TEST_CASE(test_service_hands_over_the_whole_spec),
         WASMOS_TEST_CASE(test_service_without_a_hook_is_ignored),
+        WASMOS_TEST_CASE(test_a_host_loaded_script_runs_the_text_it_is_handed),
+        WASMOS_TEST_CASE(test_a_file_the_host_cannot_read_fails_the_script),
+        WASMOS_TEST_CASE(test_a_long_host_loaded_line_is_split_as_fgets_splits_it),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     int rc = wasmos_test_run_all(cases, groups);

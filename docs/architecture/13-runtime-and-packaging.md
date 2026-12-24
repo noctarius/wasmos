@@ -85,8 +85,8 @@ becomes empty goes back to the frame allocator at once, except the first.
 Every wasm3 entry point (`wasm_driver_start`, `wasm_driver_stop`,
 `wasm_driver_call`, `wasm_driver_call_entry`, `wasm_driver_call_unlocked`)
 brackets its `m3_*` calls with `wasm3_runtime_enter(pid)` and
-`wasm3_runtime_leave(previous_pid)`, which disable preemption and bind this CPU's
-heap to the process, then undo both.
+`wasm3_runtime_leave(previous_pid)`, which bind this CPU's heap to the process and
+restore the previous binding.
 
 There is no global runtime lock: one held across `m3_Call` would deadlock when a
 WASM process blocks on another. Shared tables have their own locks
@@ -115,7 +115,7 @@ creates another. Concurrency inside a guest is cooperative
 1. `wasm3_heap_configure()` — registers the PID/heap slot with the manifest's heap
    size (`heap_pages_hint * 4096`, 64 KB when the hint is zero) as the preferred
    chunk size, raised to the 128 KB minimum.
-2. `wasm3_runtime_enter()` — disable preemption and bind the heap.
+2. `wasm3_runtime_enter()` — bind the heap.
 3. `m3_NewEnvironment()` → `m3_NewRuntime(env, stack_size, NULL)` →
    `m3_ParseModule()` → `m3_LoadModule()`. The load runs on the owner's page
    tables, because linear memory lives in the owner's user address window.

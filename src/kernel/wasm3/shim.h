@@ -21,11 +21,10 @@ uint32_t wasm3_heap_bind_pid(uint32_t pid);
 /* Restore the CPU-local allocator binding saved by wasm3_heap_bind_pid. */
 void wasm3_heap_restore_pid(uint32_t previous_pid);
 
-/* Enter/leave a wasm3 interpreter region for `pid`.  In addition to the CPU-local heap
- * binding these disable and re-enable preemption, keeping the binding coherent for the
- * whole m3_* call — which is also why a wasm3 guest is not timer-preempted while it
- * runs.  The pair must nest: pass warp/wasm3_runtime_enter's return value back to
- * leave. */
+/* Enter/leave a wasm3 interpreter region for `pid`: exactly the bind/restore pair
+ * above.  The preemption depth is not touched; a wasm3 guest is not timer-preempted
+ * because the interpreter runs in ring 0.  The pair must nest: pass
+ * warp/wasm3_runtime_enter's return value back to leave. */
 uint32_t wasm3_runtime_enter(uint32_t pid);
 void wasm3_runtime_leave(uint32_t previous_pid);
 

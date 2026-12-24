@@ -578,8 +578,11 @@ returning to `process_schedule_once`, which re-enqueues the thread.
 The counters below are per-CPU fields of `cpu_local_t`.
 
 **`preempt_disable_count`** — prevents scheduler preemption.  Does not disable
-hardware interrupts.  `wasm3_runtime_enter` / `wasm3_runtime_leave` hold it across
-each call into the wasm3 interpreter.
+hardware interrupts.  It belongs to the CPU, not the thread: a level held when a
+thread switches away stays on the CPU, and every thread resumed there inherits
+it.  No level is held across a switch: `process_trampoline`'s hand-back unwinds
+to 0, and the wasm runtime regions (`wasm3_runtime_enter`, `warp_runtime_enter`)
+only bind the heap.
 
 **`irq_disable_depth` + `irq_saved_flags`** — managed by spinlocks
 (`sync/spinlock.h`).  `ksync_spinlock_lock` saves RFLAGS, issues `cli`, increments the

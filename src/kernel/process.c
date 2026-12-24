@@ -3617,9 +3617,10 @@ int process_preempt_from_irq(irq_frame_t* frame) {
  *
  * Interrupts are NOT masked: this only suppresses the scheduler's decision to
  * switch away at the IRQ return path, so device IRQs keep being serviced while
- * it is raised.  That separation is what lets wasm_driver.c hold preemption off
- * across a whole WASM execution without blocking interrupt delivery.  Not a
- * lock, and not cross-CPU: another CPU can still run whatever it likes. */
+ * it is raised.  Not a lock, and not cross-CPU: another CPU can still run
+ * whatever it likes.  A level must not be held across a switch away from the
+ * thread: the count stays on the CPU, and the dispatcher resumes saved contexts
+ * without unwinding it. */
 void preempt_disable(void) {
     cpu_local()->preempt_disable_count++;
 }

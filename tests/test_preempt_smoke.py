@@ -35,6 +35,16 @@ class PreemptSmokeTests(unittest.TestCase):
                 f"Preempt marker not found.\n--- tail ---\n{self.session.tail()}\n"
             )
 
+    def test_runtime_region_keeps_the_cpu_preemptible(self):
+        """Regression: #803 -- entering a wasm runtime region (wasm3_runtime_enter)
+        raised the CPU's preemption depth; a guest that blocked inside it left the
+        level behind for every thread resumed on that CPU."""
+        ok = self.session.expect(b"[test] runtime region preemptible ok", timeout_s=20)
+        if not ok:
+            self.fail(
+                f"Runtime region marker not found.\n--- tail ---\n{self.session.tail()}\n"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

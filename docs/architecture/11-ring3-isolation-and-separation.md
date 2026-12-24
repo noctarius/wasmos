@@ -140,9 +140,9 @@ Everything else executes at CPL=0.
 | WARP guest code | 3 | `warp_r3_call_export` (`src/kernel/warp_driver.cpp`) → `arch_warp_r3_enter` → `WARP_R3_ENTRY_TRAMPOLINE`; host calls re-enter the kernel via `int 0x80` (x86_64) or `svc #0` (aarch64) with number `WARP_HC_SYSCALL_BASE` (0x100) + ordinal |
 | native ring-3 probes | 3 | `process_set_user_entry` (`src/kernel/process.c`), called only from `kernel_ring3_smoke_runtime.c` and `kernel_ring3_probe_runtime.c` |
 | native ring-3 threads | 3 | `process_thread_spawn_user_internal` (`src/kernel/process.c`), called only from the `THREAD_CREATE` case in `syscall.c` |
-| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` (font-service, the test probe) | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
+| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` (font-service, gfx-compositor, the test probe) | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
 | **the wasm3 interpreter** — the only runtime component executing at CPL=0 | **0** | `process_trampoline` → `entry_fn(...)` (`src/kernel/process.c`) — no ring transition occurs |
-| untagged native `.wap` services (gfx-compositor, net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
+| untagged native `.wap` services (net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
 
 `src/kernel/wasm3/` contains no ring-3 code. The interpreter loop executing a guest is
 ordinary kernel code on the process's kernel thread.
@@ -369,7 +369,14 @@ Guarantees:
   `BUFFER_KIND_FRAMEBUFFER` object are refused with
   `WASMOS_ERR_KERNEL_NOT_AUTHORIZED` without it. `console_register_fb` also
   requires that the caller own the endpoint it registers and a mapped
-  framebuffer object. The ring-0 table entries carry no such gate (#762).
+  framebuffer object. A ring-0 image meets the same gate (#762): the ring-0
+  table's `xfer_buffer_acquire` and `console_register_fb` entries call these
+  system calls' bodies, and its `framebuffer_info`, `framebuffer_pixel` and
+  `framebuffer_set_geometry` entries ask the bodies' `mmio.map` check
+  (`sys_native_framebuffer_allowed`). The table's `framebuffer_info`,
+  `xfer_buffer_acquire` and `console_register_fb` refuse with its NULL or -1
+  (TODO(#583) in `native_driver.c`), the other two with
+  `WASMOS_ERR_KERNEL_NOT_AUTHORIZED`.
 
 Memory a call maps is recorded as a user region of the calling context, so a
 later call accepts a pointer into it:
@@ -689,8 +696,8 @@ The package header's `native_abi` decides where it runs
   kernel-built table. Such a service is a separate process with its own entry
   and heap, but it is not memory-separated from the kernel, so a bug in it is a
   kernel compromise. TODO(#175): every native service and driver except
-  font_service still builds untagged; each moves to ring 3 in its own phase,
-  and the ring-0 loader goes when the last one has.
+  font_service and gfx_compositor still builds untagged; each moves to ring 3
+  in its own phase, and the ring-0 loader goes when the last one has.
 - **Any other value** is refused with `WASMOS_ERR_DRIVER_ABI_MISMATCH`: the
   image was built against a system-call table this kernel does not have.
 
@@ -698,7 +705,14 @@ The test probe `examples/c/native_ring3_probe` (`tests/test_native_ring3.py`)
 exercises the ring-3 path: every call family of the table, a forged context
 id, fault containment, and the release of a process's memory at exit.
 `tests/test_font_service_ring3.py` checks that font-service runs at ring 3 and
-that its measure and raster answers are the known-good ones.
+that its measure and raster answers are the known-good ones;
+`tests/test_gfx_compositor_ring3.py` checks that gfx-compositor runs at ring 3,
+and the graphics-and-vt battery what it composites.
+`tests/test_framebuffer_gate.py` runs the probe's `fb-gate` mode from both
+loaders (`examples/r3probe.wap`, and `examples/r0probe.wap`, the same source
+built for ring 0 with only its `fb-gate` and `hold` modes): without `mmio.map`
+neither gets the framebuffer geometry, the framebuffer object or the
+controller role.
 
 ### Deferred Hardening
 

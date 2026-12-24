@@ -17,3 +17,11 @@ provides = ["gfx"]
 [[capabilities]]
 name = "ipc.basic"
 flags = 0
+
+# The compositor maps the display's framebuffer (a BUFFER_KIND_FRAMEBUFFER
+# transfer buffer) and reads its geometry (framebuffer_info); both need
+# mmio.map (docs/architecture/11-ring3-isolation-and-separation.md, "Native
+# System Calls"; #762).
+[[capabilities]]
+name = "mmio.map"
+flags = 0

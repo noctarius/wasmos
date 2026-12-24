@@ -1501,9 +1501,10 @@ linked feature documents for rationale and rollout plans.
   `MM_USER_IMAGE_BASE`, W^X, a stack with a guard page) and
   `process_enter_user`; the libsys_native start file builds the driver API
   table from the system-call wrappers. Built with `native(..., ring3=True)`.
-  The test probe (`examples/r3probe.wap`, `tests/test_native_ring3.py`) and
-  font-service (#175 phase P2, `tests/test_font_service_ring3.py`) are built
-  this way; every other native service and driver still runs in ring 0.
+  The test probe (`examples/r3probe.wap`, `tests/test_native_ring3.py`),
+  font-service (#175 phase P2, `tests/test_font_service_ring3.py`) and
+  gfx-compositor (#175 phase P3, `tests/test_gfx_compositor_ring3.py`) are
+  built this way; every other native service and driver still runs in ring 0.
   `/sys/proc/<pid>/ring` reports a process's level (#669). The loader accepts
   lld's RELRO layout, a range that starts inside a page together with its
   segment (#818).
@@ -1513,6 +1514,30 @@ linked feature documents for rationale and rollout plans.
   ~151 -> ~169 us, MEASURE_GLYPH ~164 -> ~187 us, RASTER_GLYPH_INTO ~297 ->
   ~324 us (+9-14%). x86_64 under TCG, n=1000: ~1.64 ms, ~1.65 ms and
   ~3.4-3.8 ms either way, within run-to-run variation.
+- The framebuffer is gated on `mmio.map` from both loaders (#762): the ring-0
+  table's `xfer_buffer_acquire` and `console_register_fb` call the system
+  calls' bodies, and its `framebuffer_info`, `framebuffer_pixel` and
+  `framebuffer_set_geometry` ask the same `mmio.map` check
+  (`sys_native_framebuffer_allowed`). So the geometry, the pixel and mode
+  calls, a `BUFFER_KIND_FRAMEBUFFER` object and the framebuffer controller
+  role need `mmio.map`, and the controller role also an endpoint and a mapped
+  framebuffer object of the caller's own. The ring-0 table's refusals stay
+  NULL / -1 where its ABI says so (TODO(#583)). gfx-compositor and the
+  framebuffer and bochs drivers declare `mmio.map`
+  (`tests/test_framebuffer_gate.py`, with `examples/r0probe.wap`, the probe
+  built for the ring-0 loader with only its `fb-gate` and `hold` modes).
+- Full-screen composite, ring 0 vs ring 3 (#175 P3, 2026-12-24): a temporary
+  build of gfx_compositor composes the 1280x800 scene 200 times when it first
+  takes the screen and times the loop with sched_ticks (4 ms ticks); one
+  sample per boot, ring-0 and ring-3 boots interleaved, WARP SMP, 4 vCPUs,
+  headless graphical session with gfx_smoke, on a host other QEMU sessions
+  loaded. aarch64 under HVF, ten boots each: the samples fall in two groups by
+  what the scene holds when the loop runs, ~260-280 us (ring 0, 4 boots) vs
+  ~280-400 us (ring 3, 7 boots; 13-20 ticks, so one tick is ~7%) and
+  ~1.96-2.2 ms (ring 0, 6 boots) vs ~1.68 ms (ring 3, 3 boots). x86_64 under
+  TCG, three pairs: 22.3, 24.2, 31.1 ms (ring 0) vs 25.5, 27.0, 33.5 ms
+  (ring 3), +8-15% within each pair. The loop makes no system call; the x86
+  TCG difference is not explained yet.
 - Boot cost baseline for the #175 migration, measured 2026-12-23 at
   `3b3334bfe6` (kernel's first line to the CLI prompt, `-smp 4`, 512 MiB, the
   `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG

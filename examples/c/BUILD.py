@@ -459,6 +459,37 @@ def _native_ring3_probe(b):
         ring3=True,
     )
     install(b, "examples/r3probe.wap", wap)
+    # The same source for the ring-0 loader with only its fb-gate and hold
+    # modes (PROBE_RING0): the image the ring-0 table's framebuffer gate is
+    # tested with (#762).
+    # TODO(#175): goes with the ring-0 loader in the last phase.
+    objs = b.toolchain("native").compile(
+        [b.src("native_ring3_probe/native_ring3_probe.c")],
+        flags=[
+            "-DPROBE_RING0",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-stack-protector",
+            "-fno-delete-null-pointer-checks",
+            "-fno-pic",
+            "-fno-pie",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{b.root / 'src/drivers/include'}",
+            f"-I{b.root / 'abi/generated/c'}",
+        ],
+        subdir="obj/native_ring0_probe",
+    )
+    wap = native(
+        b,
+        "native_ring0_probe",
+        objs,
+        entry="initialize",
+        manifest=b.src("native_ring3_probe/r0probe.metadata"),
+    )
+    install(b, "examples/r0probe.wap", wap)
 
 
 def _dylink_probe(b):

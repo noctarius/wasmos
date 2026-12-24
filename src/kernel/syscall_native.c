@@ -8,9 +8,17 @@
  * Calls".
  *
  * Invariants every body keeps:
- *   - The dispatch has resolved `caller`, checked every 32-bit argument and
- *     found every `out` range writable by the caller's context before a body
- *     runs.
+ *   - Called from the dispatch, a body runs after the dispatch has resolved
+ *     `caller`, checked every 32-bit argument and found every `out` range
+ *     writable by the caller's context.
+ *   - Two bodies are also the ring-0 wasmos_driver_api_t entries' gate, called
+ *     directly from native_driver.c with the current process as `caller`:
+ *     sys_native_xfer_buffer_acquire (nd_xfer_buffer_acquire; its second
+ *     value goes to a kernel slot) and sys_native_console_register_fb
+ *     (nd_console_register_fb). Neither takes a user address, and neither may
+ *     use mm_user_read or mm_user_write: a ring-0 caller's pointers are not
+ *     user addresses. sys_native_framebuffer_allowed is the framebuffer gate
+ *     of both paths.
  *   - The caller's context is caller->context_id. No body takes a context id
  *     from an argument register.
  *   - A user address is reached only through mm_user_read and mm_user_write
@@ -18,7 +26,8 @@
  *     memory, so a caller cannot change a value between its check and its use.
  *   - A body decodes and validates, then calls the core the ring-0
  *     wasmos_driver_api_t entry (native_driver.c) and the WASM host call of the
- *     same name use. A refusal is that core's packed abi/errors.yaml code; IPC
+ *     same name use, apart from the two bodies the ring-0 entries call
+ *     themselves. A refusal is that core's packed abi/errors.yaml code; IPC
  *     calls return the IPC layer's IPC_ERR_* value.
  *   - A body that returns a second value stores it only on success; the
  *     dispatch zeroed the slot. */
@@ -54,9 +63,8 @@ _Static_assert(sizeof(wasmos_spawn_info_t) == 36, "abi/syscalls.yaml: spawn_info
  * sink that is not addressable as one run. */
 #define SYS_NATIVE_BOUNCE_BYTES 256u
 
-/* 0 when the caller may use the framebuffer calls: the `mmio.map` capability,
- * as the framebuffer_map host call requires (policy_authorize). */
-static int sys_native_framebuffer_allowed(const process_t* caller) {
+/* Contract on the declaration in native_driver.h. */
+int sys_native_framebuffer_allowed(const process_t* caller) {
     return policy_authorize(caller->context_id, POLICY_ACTION_MMIO_MAP, 0);
 }
 

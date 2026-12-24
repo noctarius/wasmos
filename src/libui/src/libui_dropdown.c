@@ -98,9 +98,6 @@ void ui_layout_dropdown(ui_context_t* ctx, ui_component_t* p) {
         d->list.selected = 0;
     if (d->list.selected >= d->list.count)
         d->list.selected = (d->list.count > 0) ? (d->list.count - 1) : 0;
-    /* FIXME: no-op self-assignment. The dropdown popup has no scroll state to
-     * clamp, so this line has no effect and can go. */
-    d->list.capacity = d->list.capacity;
 }
 
 ui_rect_t ui_dropdown_popup_bounds(const ui_context_t* ctx, const ui_component_t* c) {

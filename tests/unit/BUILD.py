@@ -555,7 +555,7 @@ TESTS = [
     (RUN, 'test_warp_exception_checkpoint', []),
     (CC, 'test_warp_driver_ring3_call_policy', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_warp_driver_ring3_call_policy.c'), R('src/kernel/warp_driver_ring3_call_policy.c')]),
     (RUN, 'test_warp_driver_ring3_call_policy', []),
-    (CC, 'test_kernel_sync_primitives', [*C11, '-DWASMOS_TEST_USE_REAL_SPINLOCK_DECLS', '-pthread', "-I" + R('tests/unit/include'), "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_kernel_sync_primitives.c'), R('src/kernel/sync_mutex.c'), R('src/kernel/sync_semaphore.c')]),
+    (CC, 'test_kernel_sync_primitives', [*C11, '-pthread', "-I" + R('tests/unit/include'), "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_kernel_sync_primitives.c'), R('src/kernel/sync_mutex.c'), R('src/kernel/sync_semaphore.c')]),
     (RUN, 'test_kernel_sync_primitives', []),
     (CC, 'test_user_mutex', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_user_mutex.c')]),
     (RUN, 'test_user_mutex', []),

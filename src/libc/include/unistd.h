@@ -38,11 +38,18 @@ extern "C" {
  * (abi/errors.yaml) naming why the call failed: the code fs-manager answered
  * with (a missing path, a full open-file table and an I/O error are
  * distinguishable); WASMOS_PEER_GONE when fs-manager has ended or ends before
- * it answers; WASMOS_ERR_FS_NOT_READY when there is no fs-manager to ask; the
- * code of a transfer-buffer call that failed; or, when this library rejects
- * the call before any IPC, WASMOS_ERR_FS_BAD_ARGS (a NULL pointer, an empty
- * path, unsupported flags), WASMOS_ERR_FS_BAD_FD (a console descriptor used
- * the wrong way), WASMOS_ERR_FS_RANGE or WASMOS_ERR_FS_PATH_TOO_LONG.
+ * it answers, a request that cannot be sent because its endpoint is gone
+ * included; WASMOS_ERR_FS_NOT_READY when there is no fs-manager to ask or
+ * libc's endpoint cannot be set up; WASMOS_ERR_FS_BACKEND_IPC when a request
+ * cannot be sent for another reason, fs-manager's queue stays full for
+ * WASMOS_SYS_FS_SEND_RETRY_LIMIT sends, or the answer is malformed (neither a
+ * response nor an error carrying a code, or a count larger than asked for);
+ * the code of a transfer-buffer call that failed, or WASMOS_ERR_FS_BUFFER when
+ * the process has no transfer buffer to use or the data cannot be copied into
+ * or out of the request's transfer buffer; or, when this library rejects the call
+ * before any IPC, WASMOS_ERR_FS_BAD_ARGS (a NULL pointer, an empty path,
+ * unsupported flags), WASMOS_ERR_FS_BAD_FD (a console descriptor used the
+ * wrong way), WASMOS_ERR_FS_RANGE or WASMOS_ERR_FS_PATH_TOO_LONG.
  *
  * POSIX spells every failure as -1 with errno. This does not: the reason is the
  * return value (AGENTS.md on bare -1 at a subsystem boundary).

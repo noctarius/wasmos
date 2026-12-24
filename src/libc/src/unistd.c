@@ -127,9 +127,12 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
  * libc's endpoint, and the call waits for it by polling libc's loop, which
  * parks on the loop's select set until a message arrives. The future keeps the
  * exchange's rules: a WASMOS_ERR_FS_BUSY answer says nothing about the request
- * and is sent again, a yield apart (WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries); a
- * full fs-manager queue is retried; an answer carrying another request's id is
- * a leftover of a call that already returned and settles nothing.
+ * and is sent again, a yield apart (WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries); an
+ * answer carrying another request's id is a leftover of a call that already
+ * returned and settles nothing. A send that finds fs-manager's queue full
+ * rejects the future with WASMOS_FULL; the request is then sent again from
+ * this wait loop, a yield apart -- never from inside a loop callback -- up to
+ * WASMOS_SYS_FS_SEND_RETRY_LIMIT sends.
  *
  * Before each send the endpoint awaits fs-manager (wasmos_ipc_peer_await), so
  * the kernel reports fs-manager's end even when it never answered this
@@ -138,9 +141,11 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
  * Returns 0 and copies the response to *out_reply. On failure returns the
  * PACKED reason (a negative WASMOS_ERR_*), never a bare -1: the code an
  * FS_IPC_ERROR carries (BUSY once the retries are spent), WASMOS_PEER_GONE when
- * fs-manager has ended or ends before it answers, WASMOS_ERR_FS_BACKEND_IPC for
- * a send that failed or an answer that is neither, WASMOS_ERR_FS_NOT_READY when
- * there is no fs-manager or libc's client cannot be set up. */
+ * fs-manager has ended or ends before it answers (a send that finds its
+ * endpoint gone included), WASMOS_ERR_FS_BACKEND_IPC for a send that failed
+ * otherwise, a queue still full after the last send, or an answer that is
+ * neither, WASMOS_ERR_FS_NOT_READY when there is no fs-manager or libc's
+ * client cannot be set up. */
 static int libc_fs_exchange(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
                             wasmos_ipc_message_t* out_reply) {
     const int32_t fs_endpoint = libc_fs_endpoint();
@@ -164,25 +169,35 @@ static int libc_fs_exchange(int32_t type, int32_t arg0, int32_t arg1, int32_t ar
     if (wasmos_ipc_peer_await(g_fs_reply_endpoint, fs_endpoint) == WASMOS_NOENT) {
         return WASMOS_PEER_GONE;
     }
-    wasmos_sys_wasm_fs_request_init(&g_fs_request);
-    future = wasmos_sys_wasm_fs_request_send(&g_fs_loop,
-                                             &g_fs_request,
-                                             fs_endpoint,
-                                             g_fs_reply_endpoint,
-                                             type,
-                                             arg0,
-                                             arg1,
-                                             arg2,
-                                             arg3,
-                                             0);
-    if (!future) {
-        return WASMOS_ERR_FS_BACKEND_IPC;
+    for (int32_t sends = 1;; ++sends) {
+        wasmos_sys_wasm_fs_request_init(&g_fs_request);
+        future = wasmos_sys_wasm_fs_request_send(&g_fs_loop,
+                                                 &g_fs_request,
+                                                 fs_endpoint,
+                                                 g_fs_reply_endpoint,
+                                                 type,
+                                                 arg0,
+                                                 arg1,
+                                                 arg2,
+                                                 arg3,
+                                                 0);
+        if (!future) {
+            return WASMOS_ERR_FS_BACKEND_IPC;
+        }
+        g_fs_in_flight = &g_fs_request;
+        while (!wasmos_future_poll(future, &status, &value)) {
+            (void)wasmos_sys_event_loop_poll(&g_fs_loop, 1);
+        }
+        g_fs_in_flight = 0;
+        if (status != WASMOS_FULL) {
+            break;
+        }
+        if (sends >= WASMOS_SYS_FS_SEND_RETRY_LIMIT) {
+            return WASMOS_ERR_FS_BACKEND_IPC;
+        }
+        /* fs-manager's queue was full: it is given a turn before the send. */
+        (void)wasmos_sched_yield();
     }
-    g_fs_in_flight = &g_fs_request;
-    while (!wasmos_future_poll(future, &status, &value)) {
-        (void)wasmos_sys_event_loop_poll(&g_fs_loop, 1);
-    }
-    g_fs_in_flight = 0;
     if (status != 0) {
         return status;
     }

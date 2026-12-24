@@ -374,13 +374,18 @@ fn ensureFsReplyEndpoint() Error!i32 {
 
 fn nextFsRequestId() i32 {
     const request_id = g_fs_request_id;
-    g_fs_request_id += 1;
+    g_fs_request_id +%= 1;
     if (g_fs_request_id < 1) {
         g_fs_request_id = 1;
     }
     return request_id;
 }
 
+/// TODO(#139): a synchronous exchange: the call blocks in a receive on the
+/// reply endpoint until fs-manager answers, so a caller with an event loop of
+/// its own stops serving it meanwhile, and an fs-manager that ends with the
+/// request outstanding leaves the call waiting (the endpoint does not await it).
+/// libc's file calls and the AssemblyScript binding wait on a loop instead.
 fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!struct { arg0: i32, arg1: i32, arg2: i32, arg3: i32 } {
     const endpoint = fs_endpoint();
     if (endpoint < 0) {

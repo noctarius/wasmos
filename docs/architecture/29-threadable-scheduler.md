@@ -238,7 +238,7 @@ Minos2's `struct event` is adapted to WASMOS:
 typedef enum {
     SCHED_EVENT_TYPE_IPC       = 0,  /* IPC endpoint message */
     SCHED_EVENT_TYPE_JOIN      = 1,  /* thread_t.join_event; no waiter uses it */
-    SCHED_EVENT_TYPE_PROCESS   = 2,  /* process_t.wait_event; no waiter uses it */
+    SCHED_EVENT_TYPE_PROCESS   = 2,  /* TLB-shootdown boot self-test */
     SCHED_EVENT_TYPE_SELECT    = 3,  /* select-set multi-endpoint wait */
     SCHED_EVENT_TYPE_FUTEX     = 4,  /* futex wait */
     SCHED_EVENT_TYPE_TIMER     = 5,  /* sched_sleep_ms */
@@ -316,7 +316,7 @@ also records that CPU as `last_cpu`.  A thread that is not blocked is left alone
 | Futex                   | `sched_event_wait(&ft->event, timeout)`                              |
 | Sleep                   | `thread_t.sleep_event`, ended by its deadline                        |
 | Thread join             | `process_set_blocked` + `thread_t.join_waiter_tid`; `join_event` is initialized but unused |
-| Process wait            | `process_set_blocked` + `wait_target_pid`; `process_t.wait_event` is initialized but unused |
+| Process wait            | `process_set_blocked` + `thread_t.wait_target_pid`                   |
 
 A `sched_event_t.wait_list` can hold more than one waiter, which enables the
 thread-pool pattern (multiple threads competing on one endpoint).

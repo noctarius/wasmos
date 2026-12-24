@@ -160,7 +160,6 @@ typedef struct process {
     uint8_t  exiting;                 /* exit or kill in progress */
     process_state_t state;
     process_block_reason_t block_reason; /* reporting only */
-    uint32_t wait_target_pid;         /* only ever cleared; see thread_t */
     int32_t  exit_status;             /* valid from ZOMBIE onward */
     uint32_t time_slice_ticks;        /* defaults; accounting is per thread */
     uint32_t ticks_remaining;
@@ -192,7 +191,6 @@ typedef struct process {
     const char* name;
     ksync_spinlock_t runtime_lock;    /* held across a runtime-locked entry call */
     uint32_t runtime_lock_owner;      /* TID holding runtime_lock; 0 = free */
-    sched_event_t wait_event;         /* initialized; no waiter uses it */
     uint32_t spawn_info_buffer_id;    /* transfer buffer with wasmos_spawn_info_t, or 0 */
     uint32_t ctty;                    /* controlling text slot, or 0 */
 } process_t;

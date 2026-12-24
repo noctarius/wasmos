@@ -971,7 +971,6 @@ static void process_reset_slot(process_t* proc) {
      * would transiently expose a REAPING slot as free (UNUSED) and let another
      * CPU claim it mid-reap. */
     proc->block_reason = PROCESS_BLOCK_NONE;
-    proc->wait_target_pid = 0;
     proc->exit_status = 0;
     proc->exit_reason = PROC_EXIT_REASON_NONE;
     proc->watch_ready = 0;
@@ -1215,7 +1214,6 @@ static void process_mark_exited(process_t* proc, int32_t exit_status, uint32_t r
     }
     __atomic_store_n(&proc->exiting, 1u, __ATOMIC_RELEASE);
     proc->block_reason = PROCESS_BLOCK_NONE;
-    proc->wait_target_pid = 0;
     /* Force LIVE/NEW -> ZOMBIE, retrying against concurrent LIVE churn so a
      * racing set_ready/set_running on another CPU cannot make us drop the
      * transition and leave the process alive.  A 0 return means the slot is
@@ -1618,7 +1616,6 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     __atomic_store_n(&slot->exiting, 0u, __ATOMIC_RELEASE);
     /* state stays NEW here; published to LIVE below once init completes. */
     slot->block_reason = PROCESS_BLOCK_NONE;
-    slot->wait_target_pid = 0;
     /* A child prints where its parent prints until the process manager gives a
      * wants_tty child a slot of its own (pm_app_entry).  It is taken here, while
      * the parent is the requester being served, and not when the child first
@@ -1688,7 +1685,6 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
 
     ksync_spinlock_init(&slot->runtime_lock);
     slot->runtime_lock_owner = 0;
-    sched_event_init(&slot->wait_event, SCHED_EVENT_TYPE_PROCESS);
     if (name && (strcmp(name, "process-manager") == 0 || strcmp(name, "native-call-min") == 0)) {
         thread_t* watch_thread = process_main_thread(slot);
         if (watch_thread) {
@@ -1841,7 +1837,6 @@ int process_spawn_idle(const char* name, process_entry_t entry, void* arg, uint3
             "idle spawn publish NEW->READY failed", pid, (uint64_t)slot->state);
     }
     slot->block_reason = PROCESS_BLOCK_NONE;
-    slot->wait_target_pid = 0;
     slot->ctty = 0;
     slot->exit_status = 0;
     slot->exit_reason = PROC_EXIT_REASON_NONE;
@@ -1904,7 +1899,6 @@ int process_spawn_idle(const char* name, process_entry_t entry, void* arg, uint3
 
     ksync_spinlock_init(&slot->runtime_lock);
     slot->runtime_lock_owner = 0;
-    sched_event_init(&slot->wait_event, SCHED_EVENT_TYPE_PROCESS);
     g_idle_process = slot;
     *out_pid = pid;
     return 0;

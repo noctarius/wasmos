@@ -252,7 +252,6 @@ typedef struct {
 | `ctx`, `ctx_canary_pre/post` | `process_context_t`, `uint64_t` | Template copied into the main thread at spawn; never restored |
 | `runtime_lock`           | `ksync_spinlock_t`       | Held around an entry call when `needs_runtime_lock` is set    |
 | `runtime_lock_owner`     | `uint32_t`               | TID currently executing under the runtime lock (diagnostic)   |
-| `wait_event`             | `sched_event_t`          | Initialized, but no waiter uses it                            |
 
 The table is abridged; [08-threading-and-lifecycle.md](08-threading-and-lifecycle.md)
 lists the whole struct.
@@ -371,7 +370,7 @@ typedef struct {
 |------------------------------|-------|---------------------------------------------------------------|
 | `SCHED_EVENT_TYPE_IPC`       | 0     | `ipc_recv_blocking_for`, `ipc_endpoint_wait_for`              |
 | `SCHED_EVENT_TYPE_JOIN`      | 1     | `thread_t.join_event`; no waiter uses it                      |
-| `SCHED_EVENT_TYPE_PROCESS`   | 2     | `process_t.wait_event`; no waiter uses it                     |
+| `SCHED_EVENT_TYPE_PROCESS`   | 2     | TLB-shootdown boot self-test (`kernel_boot_runtime.c`)        |
 | `SCHED_EVENT_TYPE_SELECT`    | 3     | Select-set multi-endpoint wait                                |
 | `SCHED_EVENT_TYPE_FUTEX`     | 4     | Futex wait                                                    |
 | `SCHED_EVENT_TYPE_TIMER`     | 5     | Sleep (`sched_sleep_ms`)                                      |
@@ -380,7 +379,7 @@ typedef struct {
 
 Thread join and process wait do not use an event: they park the thread through
 `process_set_blocked`, and the exit path finds the waiter through
-`join_waiter_tid` or `wait_target_pid`.
+`thread_t.join_waiter_tid` or `thread_t.wait_target_pid`.
 
 **Blocking a thread** (`sched_event_wait(ev, timeout_ms)`; the caller holds
 `ev->lock`):

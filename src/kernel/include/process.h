@@ -163,11 +163,7 @@ typedef struct process {
     uint8_t exiting;
     process_state_t state;               /* written only via process.c's CAS */
     process_block_reason_t block_reason; /* meaningful in PROCESS_STATE_BLOCKED */
-    /* Vestigial: only ever cleared. The live waiter bookkeeping is
-     * thread_t::wait_target_pid, which process_wait sets and
-     * process_wake_waiters matches against. */
-    uint32_t wait_target_pid;
-    int32_t exit_status; /* valid from ZOMBIE onward */
+    int32_t exit_status;                 /* valid from ZOMBIE onward */
     /* Round-robin quantum template. The values the scheduler actually decrements
      * are the per-thread copies; these are what a freshly spawned thread starts
      * from. */
@@ -250,14 +246,6 @@ typedef struct process {
      * (is_kernel_worker) never acquire this. */
     ksync_spinlock_t runtime_lock;
     uint32_t runtime_lock_owner; /* TID of current runtime-lock occupant; 0 = free */
-    /* Initialised at spawn but currently unused: process_wait parks the calling
-     * THREAD (process_set_blocked + thread_t::wait_target_pid) and
-     * process_wake_waiters scans the thread table, so nothing waits on or
-     * signals this event.
-     * TODO: either route the parent-waits-on-child path through this event or
-     * drop the field; as it stands it suggests a wake path that does not
-     * exist. */
-    sched_event_t wait_event;
     /* Transfer-buffer id (child-owned) holding this process's wasmos_spawn_info_t
      * header + args blob, or 0 if none. Returned by the wasmos_spawn_info_buffer()
      * hostcall so the child can read its startup contract. */

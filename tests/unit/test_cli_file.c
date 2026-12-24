@@ -92,6 +92,13 @@ static uint32_t g_typed_len;
 static wasmos_ipc_message_t g_held_read;
 static int g_holding_read;
 
+/* A full fs-manager queue: OPENs of `g_full_path` and READs answer WASMOS_FULL
+ * at the send while their count lasts. `g_full_hits` counts those answers. */
+static char g_full_path[96];
+static int g_full_opens;
+static int g_full_reads;
+static int g_full_hits;
+
 static int is_ended(int32_t ep) {
     for (int i = 0; i < g_ended_n; ++i) {
         if (g_ended[i] == ep) {
@@ -128,6 +135,10 @@ static void fake_reset(void) {
     memset(g_fds, 0, sizeof(g_fds));
     g_typed_len = 0;
     g_holding_read = 0;
+    g_full_path[0] = '\0';
+    g_full_opens = 0;
+    g_full_reads = 0;
+    g_full_hits = 0;
 }
 
 static void add_file(const char* path, const char* text, int32_t open_error, int stream) {
@@ -294,6 +305,16 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
     wasmos_ipc_message_t m;
     if ((dest != FS_EP_FIRST && dest != FS_EP_SECOND) || is_ended(dest) || dest != g_fs_ep) {
         return WASMOS_NOENT;
+    }
+    if (type == FS_IPC_OPEN_REQ && g_full_opens > 0 && strcmp(g_buf[a2].bytes, g_full_path) == 0) {
+        g_full_opens--;
+        g_full_hits++;
+        return WASMOS_FULL;
+    }
+    if (type == FS_IPC_READ_REQ && g_full_reads > 0) {
+        g_full_reads--;
+        g_full_hits++;
+        return WASMOS_FULL;
     }
     memset(&m, 0, sizeof(m));
     m.type = (uint32_t)type;
@@ -502,6 +523,25 @@ static int32_t open_and_run(const char* path) {
 }
 
 /* ---------------------------------------------------------------- cases */
+
+/* Regression: #817. A read that finds fs-manager's queue full is sent again:
+ * the reader sees the whole file, not WASMOS_FULL. */
+static int test_a_full_queue_on_a_read_is_sent_again(void) {
+    shell_reset();
+    add_file("/f.rc", "echo one\necho two\n", 0, 0);
+    g_seen.read_on = 1;
+    g_full_reads = 2;
+    if (open_and_run("/f.rc") != 0) {
+        return __LINE__;
+    }
+    if (g_seen.last_read != 0 || strcmp(g_seen.text, "echo one\necho two\n") != 0) {
+        return __LINE__;
+    }
+    if (g_full_hits != 2) {
+        return __LINE__;
+    }
+    return 0;
+}
 
 /* A file is read a chunk per request, in order, to its end, and closed. */
 static int test_a_file_is_read_to_its_end(void) {
@@ -749,10 +789,11 @@ static int test_the_lookup_falls_back_to_the_working_directory(void) {
     return 0;
 }
 
-/* A name found nowhere is WASMOS_ERR_FS_NOT_FOUND; a probe that failed for
- * another reason names that first reason, even when a later probe found the
- * file absent. */
-static int test_the_lookup_reports_the_first_hard_reason(void) {
+/* A name found nowhere is WASMOS_ERR_FS_NOT_FOUND. A probe that fails for
+ * any other reason than the file being absent ends the lookup with that
+ * reason (Regression: #817): going on to the next directory could run a
+ * same-named program the failed directory shadows. */
+static int test_the_lookup_stops_at_the_first_hard_reason(void) {
     lookup_reset();
     if (cli_lookup_begin(&g_lookup, "tool", "/a:/b", "/", lookup_done, 0) != 0) {
         return __LINE__;
@@ -768,7 +809,52 @@ static int test_the_lookup_reports_the_first_hard_reason(void) {
         return __LINE__;
     }
     run_lookup();
-    if (g_found.status != WASMOS_ERR_FS_IO) {
+    if (g_found.status != WASMOS_ERR_FS_IO || g_opens != 2) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* Regression: #817. A full fs-manager queue is a moment's congestion: the
+ * probe it refused is sent again, and the first $PATH match is the answer,
+ * not a later directory's same-named file. */
+static int test_a_full_queue_on_a_probe_is_sent_again(void) {
+    lookup_reset();
+    add_file("/b/tool", "", 0, 0);
+    add_file("/c/tool", "", 0, 0);
+    snprintf(g_full_path, sizeof(g_full_path), "%s", "/b/tool");
+    g_full_opens = 3;
+    if (cli_lookup_begin(&g_lookup, "tool", "/a:/b:/c", "/", lookup_done, 0) != 0) {
+        return __LINE__;
+    }
+    run_lookup();
+    if (g_found.done != 1 || g_found.status != 0 || strcmp(g_found.path, "/b/tool") != 0) {
+        return __LINE__;
+    }
+    if (g_full_hits != 3) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* Regression: #817. A queue that stays full for WASMOS_SYS_FS_SEND_RETRY_LIMIT
+ * sends ends the probe with a packed code, and the lookup stops there. */
+static int test_a_queue_that_stays_full_ends_the_lookup(void) {
+    lookup_reset();
+    add_file("/b/tool", "", 0, 0);
+    add_file("/c/tool", "", 0, 0);
+    snprintf(g_full_path, sizeof(g_full_path), "%s", "/b/tool");
+    g_full_opens = WASMOS_SYS_FS_SEND_RETRY_LIMIT + 10;
+    if (cli_lookup_begin(&g_lookup, "tool", "/a:/b:/c", "/", lookup_done, 0) != 0) {
+        return __LINE__;
+    }
+    for (int i = 0; i < WASMOS_SYS_FS_SEND_RETRY_LIMIT + 50 && !g_found.done; ++i) {
+        run_lookup();
+    }
+    if (g_found.done != 1 || g_found.status != WASMOS_ERR_FS_BACKEND_IPC) {
+        return __LINE__;
+    }
+    if (g_full_hits != WASMOS_SYS_FS_SEND_RETRY_LIMIT || g_opens != 1) {
         return __LINE__;
     }
     return 0;
@@ -813,7 +899,10 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_job_goes_to_the_current_fs_manager),
         WASMOS_TEST_CASE(test_the_lookup_finds_the_first_path_directory_holding_it),
         WASMOS_TEST_CASE(test_the_lookup_falls_back_to_the_working_directory),
-        WASMOS_TEST_CASE(test_the_lookup_reports_the_first_hard_reason),
+        WASMOS_TEST_CASE(test_the_lookup_stops_at_the_first_hard_reason),
+        WASMOS_TEST_CASE(test_a_full_queue_on_a_probe_is_sent_again),
+        WASMOS_TEST_CASE(test_a_queue_that_stays_full_ends_the_lookup),
+        WASMOS_TEST_CASE(test_a_full_queue_on_a_read_is_sent_again),
         WASMOS_TEST_CASE(test_the_lookup_reports_a_lost_fs_manager),
         WASMOS_TEST_CASE(test_one_lookup_at_a_time),
     };

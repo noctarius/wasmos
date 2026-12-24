@@ -367,6 +367,32 @@ function testCancelAndExplicitRequestIds(): i32 {
     return 0;
 }
 
+/** Regression: #817. Request ids stay positive, as intentCancel requires
+ * (it ignores ids <= 0): the id after i32.MAX_VALUE is 1, and a loop seeded at
+ * 0 hands out 1. A counter that wrapped negative left those intents
+ * uncancellable, leaking slots until the table was full. */
+function testRequestIdsStayPositive(): i32 {
+    reset();
+    const loop = new EventLoop();
+    loop.init(SELF, i32.MAX_VALUE);
+    const reply = new Recorder();
+    const fallback = new Recorder();
+    loop.setDefault(fallback);
+    if (loop.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, reply) != i32.MAX_VALUE) return 451;
+    const wrapped = loop.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, reply);
+    if (wrapped != 1) return 452;
+    loop.intentCancel(wrapped);
+    plant(SELF, TYPE_RESP, wrapped, PEER, 9, 0, 0, 0);
+    if (loop.poll(2) != 1) return 453;
+    if (reply.calls != 0 || fallback.calls != 1) return 454;
+
+    reset();
+    const zero = new EventLoop();
+    zero.init(SELF, 0);
+    if (zero.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, reply) != 1) return 455;
+    return 0;
+}
+
 // ---------------------------------------------------------------- case 5
 
 /** Releasing the intent slot BEFORE running its callback is what lets a
@@ -1182,6 +1208,7 @@ export function runTests(): i32 {
         testAMessageArrivesWholeInOneHostCall,
         testAWakeForAnotherLoopEndpointIsTaken,
         testTheParkTakesTurns,
+        testRequestIdsStayPositive,
     ];
     return runShuffled(cases);
 }

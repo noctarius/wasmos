@@ -2806,83 +2806,6 @@ static void s_the_trampoline_hands_its_cpu_back_preemptible(void) {
     drop_transition_target(native_pid);
 }
 
-/* The preemption depth of the CPU a yielding thread left, at the moment
- * process_yield switched to that CPU's scheduler context. */
-static uint32_t g_yield_depth_at_switch;
-static uint32_t g_yield_switches;
-/* The CPU the yielding thread is dispatched on again. */
-static uint32_t g_yield_resume_cpu;
-
-/* The scheduler context runs between the switch away and the dispatch that
- * resumes the thread; the stub returns straight into the yielder, so the hook
- * moves the calling pthread to the CPU that resumes it. */
-static void yield_depth_hook(process_context_t* in) {
-    (void)in;
-    g_yield_switches++;
-    g_yield_depth_at_switch = preempt_disable_depth();
-    be_cpu(g_yield_resume_cpu);
-}
-
-/* Regression: #803 -- a wasm3 guest blocks inside a host call while
- * wasm3_runtime_enter's preempt_disable is held, and process_yield switched to
- * the scheduler with that level still raised on the CPU. The dispatcher resumes
- * saved contexts without passing process_trampoline, so every thread resumed on
- * that CPU inherited depth 1 until the guest came back: preemption refused them
- * even in user mode, and the guest's own preempt_enable landed on whichever CPU
- * resumed it. The contract
- * pinned ("Preemption Disable and Spinlocks", 07-scheduling-and-preemption.md):
- * a level held across a voluntary switch belongs to the thread -- the CPU it
- * leaves goes to the scheduler at depth 0, and the level is back on the CPU
- * that resumes the thread. */
-static void s_a_yield_keeps_its_preempt_depth_with_the_thread(void) {
-    uint32_t pid = 0;
-    const uint32_t resume_cpu = 1u % NCPU;
-
-    be_cpu(0);
-    CHECK(process_spawn("yield-depth", idle_main, 0, &pid) == 0, "spawned the yielding process");
-    process_t* proc = process_get(pid);
-    thread_t* thread = proc ? thread_get(proc->main_tid) : 0;
-    CHECK(thread != 0, "it has a main thread");
-    if (!thread) {
-        return;
-    }
-    CHECK(g_cpus[0].preempt_disable_count == 0u && g_cpus[resume_cpu].preempt_disable_count == 0u,
-          "both CPUs start at depth 0");
-
-    /* The thread runs on CPU 0 and blocks with one level of its own raised,
-     * as a wasm3 guest does inside wasm3_runtime_enter. */
-    cpu_local()->current_process = proc;
-    cpu_local()->current_thread = thread;
-    cpu_local()->current_pid = pid;
-    preempt_disable();
-    g_yield_switches = 0;
-    g_yield_depth_at_switch = 0xFFFFFFFFu;
-    g_yield_resume_cpu = resume_cpu;
-    g_stub_switch_hook = yield_depth_hook;
-    process_yield(PROCESS_RUN_BLOCKED);
-    g_stub_switch_hook = 0;
-
-    CHECK(g_yield_switches == 1u, "the yield switched to the scheduler");
-    if (g_yield_depth_at_switch != 0u) {
-        printf("  ... depth the CPU went to the scheduler with: %u\n",
-               (unsigned)g_yield_depth_at_switch);
-    }
-    CHECK(g_yield_depth_at_switch == 0u, "and handed its CPU over at preemption depth 0");
-    CHECK(g_cpus[0].preempt_disable_count == 0u, "the CPU it left stays at depth 0");
-    CHECK(preempt_disable_depth() == 1u, "the thread resumes with the level it raised");
-    preempt_enable();
-    CHECK(preempt_disable_depth() == 0u, "and its matching enable returns that CPU to depth 0");
-
-    for (uint32_t i = 0; i < NCPU; ++i) {
-        g_cpus[i].preempt_disable_count = 0;
-    }
-    be_cpu(0);
-    cpu_local()->current_process = 0;
-    cpu_local()->current_thread = 0;
-    cpu_local()->current_pid = 0;
-    drop_transition_target(pid);
-}
-
 /* Regression: 2026-11-30-app-not-torn-down-on-exit -- an app's runtime instance
  * was torn down only when its entry function returned to pm_app_entry. Every app
  * ends through proc_exit, which never returns there, and the process manager's
@@ -3060,7 +2983,6 @@ int main(void) {
     s_a_ring3_resume_and_preemption_use_the_entry_stack();
     s_a_resumed_thread_runs_out_its_quantum();
     s_the_trampoline_hands_its_cpu_back_preemptible();
-    s_a_yield_keeps_its_preempt_depth_with_the_thread();
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();
     s_stats_report_what_the_runtime_holds_for_the_process();

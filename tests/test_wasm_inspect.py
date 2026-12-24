@@ -93,9 +93,9 @@ def _dylink(needed: list[str]) -> bytes:
 
 class DylinkTest(unittest.TestCase):
     def test_the_needed_libraries_are_listed_in_order(self):
-        module = b"\0asm\1\0\0\0" + _dylink(["libsys.wlp", "libc.wlp"])
+        module = b"\0asm\1\0\0\0" + _dylink(["libcbor.wlp", "libc.wlp"])
         dylink = wasm_inspect.parse_wasm(module)["dylink"]
-        self.assertEqual(dylink["needed"], ["libsys.wlp", "libc.wlp"])
+        self.assertEqual(dylink["needed"], ["libcbor.wlp", "libc.wlp"])
         self.assertEqual(dylink["mem_info"], (32, 4, 2, 0))
 
     def test_a_module_without_dylink_is_static(self):

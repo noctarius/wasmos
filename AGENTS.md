@@ -18,8 +18,9 @@ primitives, debugging, GitHub issues.
 - Docs: `docs/ARCHITECTURE.md` is a stable index (structure, links,
   guardrails); implementation snapshots go in `docs/STATUS.md`; `README.md` is
   user-facing and changes only for significant features, never per-iteration.
-- Keep `libc` and its wrappers, and `libsys` and its runtime variants, in sync
-  in the same change set.
+- Keep `libc` and its language wrappers in sync in the same change set. The
+  wasm `libsys` runtime (`src/libsys/wasm`) is part of libc (`libc.a`,
+  `libc.wlp`); keep it and native `libsys` (`src/libsys/native`) in sync too.
 - Leave a `TODO(#N):`/`FIXME(#N):` at the source location of a known gap left in
   place. Track unfinished work as GitHub issues, labeled per
   `skills/wasmos-github-issues`; `docs/TASKS.md` is not appended to.

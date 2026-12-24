@@ -1,7 +1,7 @@
 version = 1
 
 [package]
-name = "libsys-pie"
+name = "runtime-pie"
 entry = "wasmos_main"
 kind = "app"
 native = false

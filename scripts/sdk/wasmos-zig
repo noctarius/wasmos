@@ -130,10 +130,10 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # manifest names is not linked, as the library provides it.
 region=$(manifest_get link library_region "$manifest")
 # The manifest's [libraries] needed list (a one-line array, which
-# wasmos-pack --set-needed requires), one soname per word.
-needed=$(python3 -c 'import sys, tomllib
-with open(sys.argv[1], "rb") as f:
-    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
+# wasmos-pack --set-needed requires), one soname per word, and libc.wlp
+# when a named system library needs it (sdk_needed.py): the link set then
+# loads libc.wlp, so the module links no libc.a of its own.
+needed=$(python3 "$sdkroot/libexec/wasmos/sdk_needed.py" "$manifest" "$sdkroot/sysroot/lib/$WASMOS_SDK_TARGET")
 fixed_main=
 va_limit=$WASMOS_SDK_ZIG_VA_LIMIT
 if [ -n "$region" ] && [ "$region" != 0 ]; then
@@ -149,6 +149,27 @@ if [ -n "$region" ] && [ "$region" != 0 ]; then
         esac
     done
     libs=$kept
+fi
+
+# A module whose link set loads libc.wlp takes the service runtime from it,
+# as libc.wlp's own calls do: a runtime source compiled into the module as well
+# gives the link set two runtimes, each with its own state
+# (docs/architecture/41-dynamic-libraries.md, "Consumers in Other Languages").
+# Refused for the sources handed to this driver.
+loads_libc=
+case " $needed " in
+*" libc.wlp "*) [ -n "$fixed_main" ] && loads_libc=1 ;;
+esac
+if [ "$loads_libc" = 1 ]; then
+    for a in $extra; do
+        case ${a##*/} in
+        coroutine_wasm.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch_wasm.c | sysfs_owner_wasm.c)
+            echo "wasmos-zig: $a: the link set loads libc.wlp, which carries the service" \
+                 "runtime; the module must not compile it as well" >&2
+            exit 1
+            ;;
+        esac
+    done
 fi
 
 if [ -z "$output" ] || [ "$output" = PENDING ]; then
@@ -190,6 +211,34 @@ if [ -n "$extra_c" ]; then
     # <string.h> because a Zig app's malloc/memcpy come from its own shim rather
     # than from libc, and the sysroot's copies would declare libc's instead.
     cflags="-cflags -I$zigdir/compat -I$sdkroot/sysroot/include --"
+fi
+# zig build-exe hands wasm-ld its link inputs -- the -l<name> archives -- ahead
+# of the objects of the C files it compiles, so an archive member that defines
+# a symbol one of those C files also defines (libc.a carries the service
+# runtime, which a Zig app may compile from src/libsys/wasm with its compat
+# headers) is fetched by the first reference and then collides with the C
+# file's definition. With archives, the C files are compiled to objects first
+# and passed ahead of them: the archives supply only what the module's own
+# sources leave undefined, as on wasmos-clang's link line.
+if [ -n "$libs" ] && [ -n "$extra_c" ]; then
+    objs=
+    n=0
+    for f in $extra_c; do
+        n=$((n + 1))
+        obj=$stage/$n-$(basename "${f%.c}").o
+        # shellcheck disable=SC2086
+        "$WASMOS_SDK_ZIG" build-obj \
+            -target wasm32-freestanding \
+            -mcpu generic+atomics \
+            -O ReleaseSmall \
+            -fstrip \
+            $cflags \
+            "$f" \
+            -femit-bin="$obj"
+        objs="$objs $obj"
+    done
+    extra_c=$objs
+    cflags=
 fi
 
 initmem_flag=

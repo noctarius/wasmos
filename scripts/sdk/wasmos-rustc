@@ -15,10 +15,10 @@
 # src/libc/rust; an out-of-tree app cannot know that path, which is the point.
 #
 # The rest is the link line: rustc drives wasm-ld through -C link-arg, so the WASM
-# linker flags, the sysroot library path and libsys.a all arrive that way. libsys
-# is where the coroutine, event-loop and async-filesystem entry points the Rust
-# binding declares as extern "C" live, and archive semantics pull in only the
-# objects an app actually references.
+# linker flags, the sysroot library path and libc.a all arrive that way. libc.a
+# carries the service runtime, where the coroutine, event-loop and
+# async-filesystem entry points the Rust binding declares as extern "C" live,
+# and archive semantics pull in only the objects an app actually references.
 #
 # The shadow stack is overridden to the same small size the Zig driver uses, and
 # for the same reason: rustc defaults to 1 MB with --stack-first, so the app's data
@@ -128,16 +128,16 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # __global_base (where it ends) and __heap_base (the heap libc.wlp's allocator
 # manages), and its table, which is the link set's. Functions it does not
 # define are left as env imports, bound to the libraries when the link set is
-# loaded; libsys.a is not linked when the manifest names libsys.wlp.
+# loaded; libc.a is not linked when the manifest names libc.wlp.
 region=$(manifest_get link library_region "$manifest")
 # The manifest's [libraries] needed list (a one-line array, which
-# wasmos-pack --set-needed requires), one soname per word.
-needed=$(python3 -c 'import sys, tomllib
-with open(sys.argv[1], "rb") as f:
-    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
+# wasmos-pack --set-needed requires), one soname per word, and libc.wlp
+# when a named system library needs it (sdk_needed.py): the link set then
+# loads libc.wlp, so the module links no libc.a of its own.
+needed=$(python3 "$sdkroot/libexec/wasmos/sdk_needed.py" "$manifest" "$libdir")
 fixed_main=
 va_limit=$WASMOS_SDK_ZIG_VA_LIMIT
-sys_lib="-C link-arg=-lsys"
+libc_lib="-C link-arg=-lc"
 if [ -n "$region" ] && [ "$region" != 0 ]; then
     fixed_main="-C link-arg=--global-base=$((WASMOS_SDK_ZIG_STACK_SIZE + region))
         -C link-arg=--export=__stack_pointer -C link-arg=--export=__global_base
@@ -145,8 +145,29 @@ if [ -n "$region" ] && [ "$region" != 0 ]; then
         -C link-arg=--unresolved-symbols=import-dynamic"
     va_limit=$((WASMOS_SDK_ZIG_VA_LIMIT + region))
     case " $needed " in
-    *" libsys.wlp "*) sys_lib= ;;
+    *" libc.wlp "*) libc_lib= ;;
     esac
+fi
+
+# A module whose link set loads libc.wlp takes the service runtime from it,
+# as libc.wlp's own calls do: a runtime source compiled into the module as well
+# gives the link set two runtimes, each with its own state
+# (docs/architecture/41-dynamic-libraries.md, "Consumers in Other Languages").
+# Refused for the sources handed to this driver.
+loads_libc=
+case " $needed " in
+*" libc.wlp "*) [ -n "$fixed_main" ] && loads_libc=1 ;;
+esac
+if [ "$loads_libc" = 1 ]; then
+    for a in $extra; do
+        case ${a##*/} in
+        coroutine_wasm.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch_wasm.c | sysfs_owner_wasm.c)
+            echo "wasmos-rustc: $a: the link set loads libc.wlp, which carries the service" \
+                 "runtime; the module must not compile it as well" >&2
+            exit 1
+            ;;
+        esac
+    done
 fi
 
 if [ -z "$output" ] || [ "$output" = PENDING ]; then
@@ -210,7 +231,7 @@ done
     -C link-arg=--initial-memory="$initmem" \
     -C link-arg=--max-memory="$maxmem" \
     -C link-arg=-L"$libdir" \
-    $sys_lib \
+    $libc_lib \
     $fixed_main \
     $extra_objs \
     --crate-type=cdylib \

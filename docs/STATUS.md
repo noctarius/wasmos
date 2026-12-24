@@ -1524,6 +1524,22 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- The wasm service runtime of `src/libsys/wasm` (coroutines, IPC futures, the
+  service runtime, service-class watches, the sysfs owner helper) is part of
+  libc (#810, docs 14 and 41): it builds into `libc.a` and `libc.wlp`, and
+  `libsys.a` and `libsys.wlp` are not built. `libc.wlp` needs no library and
+  imports no `env` function, so libc's file layer, which runs on the
+  runtime's event loop and FS request futures (#808), loads in any link set
+  holding `libc.wlp`; `examples/c/libc_files`, whose link set is itself and
+  `libc.wlp`, reads a file (`tests/test_dylink_probe.py`, Regression: #810).
+  The package reader (`wasmos/wap_meta.h`) builds into `libcbor.a` and
+  `libcbor.wlp`. `wasmos-clang`, `-rustc`, `-zig` and `-tinygo` key libc and
+  the runtime on `libc.wlp` in a manifest's `[libraries] needed`, which counts as named when a named system
+  library needs it (`scripts/sdk_needed.py`), so a link set never holds
+  `libc.a` members beside `libc.wlp`; `wasmos-clang`, `wasmos-zig` and
+  `wasmos-rustc` refuse a runtime source handed to a module that loads
+  `libc.wlp`. `wasmos-zig` compiles a module's C files to objects ahead of its
+  `-l<name>` archives.
 - CBOR and vector images are system libraries (#698, doc 41):
   `libcbor.wlp` (`wasmos/libcbor.h`, a handle-based reader and writer over
   TinyCBOR, error domain `cbor`) and `libvg.wlp` (`wasmos/libvg.h`, SVG and

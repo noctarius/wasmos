@@ -2,9 +2,10 @@
  * and the app manifest (CBOR) among the assets.
  *
  * Pure functions over bytes the caller has already read; nothing here does I/O or
- * allocates. The CBOR is parsed and validated by TinyCBOR (libs/tinycbor), which
- * a module using these functions links as -ltinycbor; its own API (cbor.h) is in
- * the SDK too. A reader fetches the header first (sizeof(wasmos_app_header_t)
+ * allocates. The CBOR is parsed and validated by TinyCBOR (libs/tinycbor). The
+ * functions and the TinyCBOR they use are in libcbor: a module calling them links
+ * -lcbor, or names libcbor.wlp in its [libraries] needed list; TinyCBOR's own API
+ * (cbor.h) is in the SDK too. A reader fetches the header first (sizeof(wasmos_app_header_t)
  * bytes), asks wasmos_wap_read_header where the asset table is, reads exactly
  * that range, and looks assets up in it. The layout is wasmos_wap_format.h; the
  * contract -- the asset rules and the manifest's keys -- is

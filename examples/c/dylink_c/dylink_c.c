@@ -1,10 +1,10 @@
 /* dylink_c - a C main module that is not position-independent and takes the
- * service runtime from libsys.wlp and the C library from libc.wlp
+ * C library and the service runtime from libc.wlp
  * (docs/architecture/41-dynamic-libraries.md, "Consumers in Other Languages").
  * It is a fixed-layout main module: the libraries are placed in its library
- * region, below its data, and it links neither libc.a nor libsys.a.
+ * region, below its data, and it does not link libc.a.
  *
- * The runtime in libsys.wlp resumes a task and dispatches a continuation whose
+ * The runtime in libc.wlp resumes a task and dispatches a continuation whose
  * functions are in this module, through the link set's table. malloc is
  * libc.wlp's, and its heap is this module's own: a block lies between the
  * __heap_base this module exports and the end of its initial memory. The

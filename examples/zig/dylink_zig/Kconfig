@@ -1,4 +1,4 @@
 config WASMOS_PROBE_DYLINK_ZIG
-    bool "dylink_zig (a Zig main module that loads libsys.wlp and libc.wlp)"
+    bool "dylink_zig (a Zig main module that loads libc.wlp)"
     default y
     depends on ZIG_ENABLE

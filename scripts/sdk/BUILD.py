@@ -82,6 +82,7 @@ def build(b):
         root / "src/libc/assemblyscript/library/libvg.ts",
         root / "scripts/wasm_inspect.py",
         root / "scripts/wasm_stack_check.py",
+        root / "scripts/sdk_needed.py",
         root / "tools/as_coroutine_transform.mjs",
         *as_sources,
     ]

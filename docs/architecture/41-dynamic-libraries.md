@@ -4,7 +4,7 @@
 > steps 2 to 6 are in place for WARP, JIT and AOT, on x86_64 and aarch64:
 > the loader core, the library package kind, the process manager's NEEDED
 > search, and link sets with a shared table and cross-instance calls. Step 7 has
-> `libc.wlp`, `libsys.wlp` and `libui.wlp` and `wasmos-clang -pie` for C and
+> `libc.wlp` (which carries the service runtime) and `libui.wlp` and `wasmos-clang -pie` for C and
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
 > unless they opt in, and Explorer does under WARP. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
@@ -51,13 +51,16 @@ architecture like any package, so a consumer pays no JIT cost for it.
 - **No unloading.** `dlclose` never unloads a library (musl semantics); the
   memory of a library lives until its process exits.
 - **No threads or TLS** in a link set: no `--shared-memory`, no `__tls_base`.
-- **The system libraries come first.** libc, libsys and libui ship as
-  `libc.wlp`, `libsys.wlp` and `libui.wlp`; a program in any language loads
-  them instead of linking a private copy or a per-language substitute (an
-  allocator or string functions of its own). Static linking remains
-  supported for any program. CBOR (TinyCBOR) and vector images (nanosvg and
-  the TinyVG decoder) ship the same way, as `libcbor.wlp` and `libvg.wlp`;
-  `libsys.wlp` needs `libcbor.wlp` rather than carrying its own TinyCBOR.
+- **The system libraries come first.** libc, with the wasm service runtime of
+  libsys ([libsys and IPC Service Runtime](14-libsys-and-service-runtime.md)),
+  and libui ship as `libc.wlp` and `libui.wlp`; a program in any language
+  loads them instead of linking a private copy or a per-language substitute
+  (an allocator or string functions of its own). Static linking remains
+  supported for any program. CBOR (TinyCBOR, with the package reader of
+  `wasmos/wap_meta.h`) and vector images (nanosvg and the TinyVG decoder) ship
+  the same way, as `libcbor.wlp` and `libvg.wlp`. `libc.wlp` needs no other
+  library: everything it calls, its file layer's event loop and request
+  futures included, it defines itself, so any link set that holds it loads.
 - **Not for bootstrap packages.** `STORAGE_BOOTSTRAP` packages, fs-manager and
   everything in the storage chain that fs-manager depends on are statically
   linked: the process manager reads libraries through fs-manager.
@@ -278,6 +281,18 @@ it. A consumer that is not C or C++, or a C or C++ program linked without
   position-independent `libm.a`, and reaches no library data: `stdin`,
   `stdout` and `stderr` are calls to `__wasmos_stdin()`, `__wasmos_stdout()`
   and `__wasmos_stderr()` (`stdio.h`, C11 7.21.1), not data symbols;
+- its link set holds one C library and one service runtime: a main module
+  whose link set loads `libc.wlp` -- named, or needed by a library it names
+  (`libcbor.wlp`, `libvg.wlp` and `libui.wlp` all need it) -- links no
+  `libc.a` and compiles none of the runtime sources of `src/libsys/wasm`
+  (`coroutine_wasm.c`, `ipc_future_wasm.c`, `service_runtime_wasm.c`,
+  `svc_watch_wasm.c`, `sysfs_owner_wasm.c`). `libc.wlp` calls its own copy of
+  the runtime, so a second copy in the module keeps state of its own that
+  `libc.wlp` never sees, and a second `malloc` would manage the heap
+  `libc.wlp`'s allocator manages. The SDK drivers count `libc.wlp` as named
+  when a named system library needs it (`scripts/sdk_needed.py`), and
+  `wasmos-clang`, `wasmos-zig` and `wasmos-rustc` refuse a runtime source
+  handed to them for such a module;
 - its allocator: a C, Zig or Rust main module uses `libc.wlp`'s. TinyGo's and
   AssemblyScript's runtimes own the memory above `__heap_base` and grow it by
   bumping through every page up to `memory.size`, which would overwrite a
@@ -307,8 +322,8 @@ shim, and the SDK ships the binding beside the C header. `libcbor.wlp`
 modules, and Go and AssemblyScript files the drivers stage only for a module
 that names libraries (`src/libc/go/library`, `src/libc/assemblyscript/library`).
 A library region holds each library's data and its 64 KiB shadow stack:
-`libc.wlp`, `libsys.wlp`, `libcbor.wlp` and `libvg.wlp` together take about
-308 KiB, and the `dylink_*` examples reserve 384 KiB.
+`libc.wlp`, `libcbor.wlp` and `libvg.wlp` together take about 244 KiB, and the
+`dylink_*` examples reserve 384 KiB.
 
 ### Loading at Spawn
 
@@ -604,7 +619,7 @@ have).
   libraries, which links a position-independent `crt1.o` and `libm.a`
   (`lib/pic` in the sysroot, which also holds position-independent tinycbor,
   nanosvg, TinyVG and Monocypher archives for `-l<name>`) and takes the C library and the service runtime
-  from `libc.wlp` and `libsys.wlp`; the library-region and allocator-export defaults
+  from `libc.wlp`; the library-region and allocator-export defaults
   for the other languages' SDK drivers.
 - Build: `guest(..., shared=True)` in `scripts/buildgen/wasmos_rules.py`
   builds `<name>.wlp`; the module file a consumer links against is named
@@ -648,7 +663,7 @@ None. The two questions the design started with are settled:
 6. Kernel WARP integration: one address space per link set, shared commits,
    link-set-wide bookkeeping and teardown; a smoke test on both architectures,
    JIT and AOT.
-7. The system libraries: `libc.wlp`, `libsys.wlp` and `libui.wlp`, built
+7. The system libraries: `libc.wlp` (with the service runtime) and `libui.wlp`, built
    position-independent, replacing the per-language copies and substitutes
    in every language's SDK. They
    depend on the shared table (callbacks into the main module: `qsort`,
@@ -656,5 +671,5 @@ None. The two questions the design started with are settled:
    calls (every libc call crosses a module boundary); `memcpy` and `memset`
    compile to `memory.copy` and `memory.fill` and stay in the caller.
 8. `dlopen`: the `dl_*` host calls and the libc functions.
-9. Libraries beyond libc, libsys and libui, with consumers in each language:
+9. Libraries beyond libc and libui, with consumers in each language:
    `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`.

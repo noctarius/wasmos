@@ -20,10 +20,18 @@ functions used by WASM drivers and services, and its native counterpart.
 
 `libsys` provides a structured event loop on top of the raw IPC host calls. The
 event loop, the blocking helpers, and the string helpers are `static inline`
-functions in the headers. The parts that need state or coroutines (IPC futures,
-async filesystem operations, name watches, sysfs owners, the package-manifest
-reader) are compiled into `libsys.a`, and into the shared library `libsys.wlp` for a
-`-pie` main module ([Dynamic Libraries](41-dynamic-libraries.md)).
+functions in the headers. The parts that need state or coroutines (coroutines,
+IPC futures, async filesystem operations, name watches, sysfs owners) are part
+of the C library: their sources stay in `src/libsys/wasm`, and they build into
+`libc.a` and into the shared library `libc.wlp`
+([Dynamic Libraries](41-dynamic-libraries.md)), whose file calls run on them
+(libc File Calls). A module that links libc, statically or through `libc.wlp`,
+has the runtime with it; there is no separate wasm libsys archive or library.
+The async entry shims (`app_async_entry_wasm.c`, `service_async_entry_wasm.c`)
+and the Go glue are compiled into each module that uses them. The package
+reader (`wasmos/wap_meta.h`, `wap_meta.c`) is built on TinyCBOR and ships in
+`libcbor.a` and `libcbor.wlp`. Native `libsys` (`src/libsys/native`) is a
+separate library of its own.
 
 It also exposes a small process-local reentrant mutex helper
 (`wasmos_mutex_t` / `wasmos_sys_mutex_t`) for threaded services and drivers.

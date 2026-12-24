@@ -9,7 +9,7 @@
 #
 #   - Its `extra-files` (the C shims a Go guest links: the coroutine runtime, the
 #     IPC-future bridge, the Go coroutine trampoline, the service runtime and the
-#     async app entry; a main module that loads libsys.wlp takes the coroutine
+#     async app entry; a main module that loads libc.wlp takes the coroutine
 #     runtime, the IPC-future bridge and the service runtime from the library)
 #     are resolved RELATIVE TO TINYGOROOT, which is wherever TinyGo happens to be
 #     installed on this machine. So the target file is
@@ -118,14 +118,14 @@ write_target_json() {
         exit 1
     fi
     python3 - "$tinygoroot" "$godir/c" "$sdkroot/sysroot/include" "$_tj_out" \
-        "$library_ldflags" "$library_sys" <<'PY'
+        "$library_ldflags" "$library_runtime" <<'PY'
 import json, os, sys
 
-tinygoroot, cdir, include, out, library_ldflags, library_sys = sys.argv[1:7]
-# The Go glue, and the libsys runtime a main module that loads libsys.wlp takes
+tinygoroot, cdir, include, out, library_ldflags, library_runtime = sys.argv[1:7]
+# The Go glue, and the service runtime a main module that loads libc.wlp takes
 # from the library instead.
 shims = ["go_coroutine_trampoline.c", "go_async_app_wasm.c"]
-if not library_sys:
+if not library_runtime:
     shims += ["coroutine_wasm.c", "ipc_future_wasm.c", "service_runtime_wasm.c"]
 extra = ["src/runtime/asm_tinygowasm.S"]
 extra += [os.path.relpath(os.path.join(cdir, s), tinygoroot) for s in shims]
@@ -197,20 +197,19 @@ entry=$(manifest_get package entry "$manifest")
 # (library/app_heap.go), which libc.wlp allocates through: the runtime owns the
 # memory above __heap_base, so the module exports no __heap_base. Functions it
 # does not define are left as env imports, bound to the libraries when the link
-# set is loaded; the libsys runtime comes from libsys.wlp when the manifest
-# names it.
+# set is loaded; the service runtime comes from libc.wlp when the link set
+# loads it (named in the manifest, or needed by a named system library:
+# sdk_needed.py).
 region=$(manifest_get link library_region "$manifest")
-needed=$(python3 -c 'import sys, tomllib
-with open(sys.argv[1], "rb") as f:
-    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
+needed=$(python3 "$sdkroot/libexec/wasmos/sdk_needed.py" "$manifest" "$sdkroot/sysroot/lib/$WASMOS_SDK_TARGET")
 library_ldflags=
-library_sys=
+library_runtime=
 if [ -n "$region" ] && [ "$region" != 0 ]; then
     library_ldflags="-zstack-size=65536
         --global-base=$((65536 + region)) --export=__stack_pointer
         --export=__global_base --export-table --unresolved-symbols=import-dynamic"
     case " $needed " in
-    *" libsys.wlp "*) library_sys=1 ;;
+    *" libc.wlp "*) library_runtime=1 ;;
     esac
 fi
 

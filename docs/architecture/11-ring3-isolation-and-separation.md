@@ -16,7 +16,7 @@ verification, kernel access to user memory and capabilities are arch-neutral, an
 `run-qemu-ring3-threading-test` passes on both architectures
 ([38-aarch64-platform.md](38-aarch64-platform.md)). Fault containment matches
 x86_64's: every synchronous exception taken from EL0 that is neither an SVC nor
-an abort the memory service resolves -- an undefined instruction, `BRK`, a PC
+an abort `mm_handle_page_fault` resolves -- an undefined instruction, `BRK`, a PC
 alignment fault, an unresolved abort -- terminates only the process, with exit
 status -11 and `PROC_EXIT_REASON_FAULTED` (`aarch64_exception`). The boot
 option `debug.el0_fault_test=all` raises each provokable class from EL0

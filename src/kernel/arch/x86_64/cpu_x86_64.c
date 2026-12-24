@@ -11,7 +11,6 @@
 #include "klog.h"
 #include "process.h"
 #include "memory.h"
-#include "memory_service.h"
 #include "irq.h"
 #include "msi.h"
 #include "framebuffer.h"
@@ -53,7 +52,7 @@
 #define IDT_TYPE_INTERRUPT_GATE 0x8E
 #define IDT_TYPE_INTERRUPT_GATE_USER 0xEE
 /* The user VA window is exactly PML4 slot 1 (512 GiB .. 1 TiB): every mapping the
- * memory service hands to a process (memory.c MM_USER_* bases) and the ring-3
+ * memory manager hands to a process (memory.c MM_USER_* bases) and the ring-3
  * linmem window live inside it.  A CPL3 fault outside this range is therefore an
  * attempt to touch kernel space, classified as PF_REASON_USER_TO_KERNEL. */
 #define USER_VA_MIN 0x0000008000000000ULL
@@ -706,16 +705,16 @@ int x86_user_exception_handler(uint64_t vector, const uint64_t* frame) {
  * rather than passed in, so this must run before anything else can fault.
  *
  * Returns 0 when the faulting instruction may be retried — the mapping was
- * installed by the memory service, a linmem page committed concurrently was
+ * installed by mm_handle_page_fault, a linmem page committed concurrently was
  * invalidated locally, or a ring-3 process was terminated for the fault (in which case the
  * stub's iretq resumes some other context, not the faulting one). Returns -1 when
  * the fault is unhandled, and the stub then panics. Recovery is per-fault: the
  * TLB retry path invalidates one page and returns without re-checking, so a
  * genuinely absent mapping in that window faults again rather than looping here.
  *
- * Despite the name, memory_service_handle_fault_ipc() resolves the fault in-line
- * rather than over IPC, so the only path that parks the caller is the ring-3
- * termination one. */
+ * mm_handle_page_fault() resolves the fault on the faulting CPU without
+ * blocking, so the only path that parks the caller is the ring-3 termination
+ * one. */
 /* #PF error-code bits (Intel SDM Vol. 3A, "Page-Fault Error Code"): P (bit 0),
  * W/R (bit 1), U/S (bit 2), I/D (bit 4). The other bits (RSVD, PK, SS, SGX)
  * carry no information the region checks use. */
@@ -782,7 +781,7 @@ int x86_page_fault_handler(uint64_t error_code, const uint64_t* frame) {
         }
     }
 
-    if (memory_service_handle_fault_ipc(proc->context_id, cr2, x86_pf_access(error_code)) != 0) {
+    if (mm_handle_page_fault(proc->context_id, cr2, x86_pf_access(error_code), 0) != 0) {
         if (from_user) {
             serial_printf("[fault] user-pf pid=%u reason=%s err=%016llx cr2=%016llx rip=%016llx\n",
                           pid,

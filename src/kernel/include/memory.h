@@ -72,12 +72,6 @@ typedef enum {
 #define MM_FAULT_USER (1u << 2)    /* the access came from user mode */
 #define MM_FAULT_EXEC (1u << 3)    /* the access was an instruction fetch */
 
-/* IPC message types for the kernel memory-fault service.  A request packs the faulting
- * address into arg0 (low 32 bits) and arg1 (high 32 bits), the MM_FAULT_* access mask
- * into arg2 and the faulting context id into arg3; the reply carries the handler status
- * in arg0 and the mapped page base split across arg1/arg2 the same way. */
-typedef enum { IPC_MEM_FAULT = 0x1000, IPC_MEM_FAULT_REPLY = 0x1001 } memory_ipc_type_t;
-
 /* A contiguous virtual address range with associated type and permissions.
  * phys_base is the backing physical frame (only valid for non-demand-paged regions). */
 typedef struct {

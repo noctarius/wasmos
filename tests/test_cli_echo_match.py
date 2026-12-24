@@ -199,7 +199,7 @@ class EchoEndTest(unittest.TestCase):
             b"\r\n/ wamos> ",
             [
                 b"kmaps all",
-                b"[kmap] pid=3 name=mem-service\r\n[paging] dump: pdpt_high[72]=1\r\n",
+                b"[kmap] pid=3 name=process-manager\r\n[paging] dump: pdpt_high[72]=1\r\n",
                 b"kmaps all: dumped to kernel log\r\n\r\n/ wamos> ",
             ],
         )

@@ -155,7 +155,6 @@ CORE = [
     "sync_mutex.c",
     "sync_semaphore.c",
     "user_mutex.c",
-    "memory_service.c",
     "irq_sharing.c",
     "msi_vectors.c",
     "mmio.c",

@@ -196,7 +196,7 @@ two host calls.
 The functions below are x86_64's. On aarch64 `src/kernel/arch/aarch64/cpu_aarch64.c`
 logs a fatal exception with its kind, `esr` and `far`, and panics with `esr` and
 `elr` (`aarch64_unhandled_exception`). Every SYNCHRONOUS exception taken from
-EL0 is contained instead: an instruction or data abort the memory service
+EL0 is contained instead: an instruction or data abort `mm_handle_page_fault`
 cannot resolve logs `[cpu] user page fault terminate pid=... ec=..`, and every
 other synchronous class -- an undefined instruction, `BRK`, a PC alignment
 fault -- logs `[cpu] user exception terminate pid=... ec=..`; both carry `esr`,
@@ -383,8 +383,8 @@ Three kernel-mode faults are resolved first: a linear-memory window entry the
 current root lacks is copied from the kernel root (`paging_sync_linmem_window`),
 a linear-memory page another CPU has just committed is retried, and a wasm3 guest
 store into a read-only window resumes at the guest's trap checkpoint
-(`wasm3_trap_fault`). The handler then calls `memory_service_handle_fault_ipc()`
-to give the memory service a chance to demand-page. If that returns non-zero and
+(`wasm3_trap_fault`). The handler then calls `mm_handle_page_fault()` to
+demand-page the address. If that returns non-zero and
 the fault came from user space:
 
 ```

@@ -171,7 +171,7 @@ The IDT is a single shared global loaded by all CPUs (`lidt` in both
 kmain()
   ├─ cpu_init()             ← fills g_cpus[0] (BSP): GDT, TSS, GS base
   ├─ mm_init(), ipc_init(), process_init(), ...
-  ├─ idle, init, and the memory-service threads are spawned
+  ├─ the idle and init processes are spawned
   ├─ timer_init()           ← lapic_init()
   ├─ irq_late_init()        ← ioapic_init(): MADT scan (SMP: appends APs to g_cpus[])
   ├─ smp_init()             ← records the BSP's APIC id, no-op when SMP=0

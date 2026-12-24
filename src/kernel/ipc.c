@@ -1648,7 +1648,7 @@ int ipc_select_listen(uint32_t owner_context_id, const uint32_t* endpoints, uint
  * it.  Returns IPC_OK with *out_endpoint / *out_message set, IPC_EMPTY on a
  * spurious wake or a lost race for the message (caller should loop), or an
  * error code.  This is the standard select-style receive loop body for
- * in-kernel services (memory-service, process-manager, ...). */
+ * in-kernel services (process-manager, ...). */
 int ipc_select_recv(uint32_t select_id, uint32_t owner_context_id, uint32_t* out_endpoint,
                     ipc_message_t* out_message, uint32_t timeout_ms) {
     uint32_t ready = IPC_ENDPOINT_NONE;

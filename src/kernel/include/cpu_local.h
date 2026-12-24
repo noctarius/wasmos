@@ -17,9 +17,9 @@
  * cpu_local() returns a pointer to the calling CPU's slot. On a non-SMP build
  * it always returns &g_cpus[0]; on an SMP build it reads the architecture's
  * per-CPU register (arch_cpu_local_self()). On x86_64 that is the self-pointer
- * at %gs:0, valid once per-CPU init has loaded the GS base. On aarch64
- * TPIDR_EL1 holds the slot's address directly: entry.S's _start_high loads it
- * for the BSP before kmain, smp_ap_c_entry for each AP.
+ * at %gs:0; on aarch64 TPIDR_EL1 holds the slot's address directly. Each
+ * arch's entry.S _start_high loads the register for the BSP before kmain;
+ * x86_ap_cpu_init / smp_ap_c_entry load it for each AP.
  *
  * sched_ctx is stored here; process_preempt_trampoline uses the C helper
  * cpu_local_sched_ctx() to obtain its address without needing an asm offset.

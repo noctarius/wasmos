@@ -839,18 +839,17 @@ int x86_page_fault_handler(uint64_t error_code, const uint64_t* frame) {
  *
  *   1. EFER.NXE, then CR0/CR4/MXCSR, so page-table NX bits and kernel SSE are
  *      usable before anything relies on them.
- *   2. g_cpus[0] is filled in through its address rather than cpu_local(),
- *      because the GS base still points wherever the firmware left it.
+ *   2. g_cpus[0] is filled in. entry.S's _start_high already pointed
+ *      IA32_GS_BASE at it and set its self-pointer, so cpu_local() is valid
+ *      from kmain's first statement.
  *   3. TSS (with the IST1 canary planted), then GDT+LTR, then the IDT.
  *   4. IRQ gates 32..47 — IRQ 0 on IST1 so a timer interrupt taken on a nearly
  *      exhausted kernel stack still has a stack — then, where a LAPIC exists,
  *      the MSI gates 48..63 and the spurious gate 255.
  *   5. The int 0x80 syscall gate, the only DPL 3 gate installed.
- *   6. IA32_GS_BASE last: cpu_local() is undefined before this point and valid
- *      after it, which is why nothing above may call it.
  *
  * Gate handler addresses go through x86_kernel_handler_addr(), so they are
- * higher-half aliases; the GDTR/IDTR bases, TSS stack tops and GS base are
+ * higher-half aliases; the GDTR/IDTR bases and TSS stack tops are
  * installed as-is and cpu_relocate_tables_high() rewrites them if they were
  * still lower-half. Ends by calling irq_init(). */
 void cpu_init(void) {
@@ -861,9 +860,7 @@ void cpu_init(void) {
     x86_cpu_enable_kernel_simd();
     serial_write("[cpu] init\n");
 
-    /* Initialise the BSP's per-CPU slot.  &g_cpus[0] is named explicitly because
-     * the GS base MSR has not been loaded yet — cpu_local() must not be called
-     * until after the IA32_GS_BASE write at the end of this function. */
+    /* The BSP's per-CPU slot, the one IA32_GS_BASE already names. */
     cpu_local_t* bsp = &g_cpus[0];
     bsp->cpu_id = 0;
     bsp->arch.apic_id = 0; /* replaced by the hardware LAPIC ID in smp_init() */
@@ -910,11 +907,6 @@ void cpu_init(void) {
     idt_set_gate((uint8_t)X86_VECTOR_SYSCALL,
                  x86_kernel_handler_addr((uintptr_t)isr_syscall_128),
                  IDT_TYPE_INTERRUPT_GATE_USER);
-    /* Set GS base to &g_cpus[0] so cpu_local() via GS:0 works from here on.
-     * The self-pointer must be written before the MSR load. */
-    bsp->self = bsp;
-    x86_write_msr(IA32_GS_BASE_MSR, addr_cast(uint64_t, bsp));
-
     irq_init();
     serial_write("[cpu] gdt/idt ready\n");
     (void)KERNEL_DS_SELECTOR;
@@ -978,12 +970,13 @@ void cpu_set_kernel_stack(uint64_t rsp0) {
     cpu_local()->arch.tss.rsp0 = rsp0;
 }
 
-/* Re-point GDTR/IDTR, the TSS descriptor, the TSS stack tops and the GS base at
- * the higher-half aliases of the same objects, so no descriptor table or
+/* Re-point GDTR/IDTR, the TSS descriptor and the TSS stack tops at the
+ * higher-half aliases of the same objects, so no descriptor table or
  * interrupt stack is reached through a lower-half address once the kernel runs
  * from its linked addresses.  BSP only, and only meaningful while the addresses
  * still are lower-half: x86_kernel_data_addr() leaves higher-half input
- * unchanged, so a second call is a no-op. */
+ * unchanged, so a second call is a no-op.  The GS base needs no relocation:
+ * _start_high loads it with g_cpus' linked higher-half address. */
 void cpu_relocate_tables_high(void) {
     cpu_local_t* cpu = cpu_local();
     descriptor_ptr_t gdtr;
@@ -998,12 +991,6 @@ void cpu_relocate_tables_high(void) {
     gdtr.base = x86_kernel_data_addr(addr_cast(uint64_t, &cpu->arch.gdt[0]));
     idtr.limit = (uint16_t)(sizeof(g_idt) - 1);
     idtr.base = x86_kernel_data_addr(addr_cast(uint64_t, &g_idt[0]));
-
-    /* Relocate the GS base MSR to the high-half address of g_cpus[0]. */
-    uint64_t bsp_high = x86_kernel_data_addr(addr_cast(uint64_t, cpu));
-    cpu_local_t* bsp_high_ptr = ptr_cast(cpu_local_t, bsp_high);
-    bsp_high_ptr->self = bsp_high_ptr;
-    x86_write_msr(IA32_GS_BASE_MSR, bsp_high);
 
     __asm__ volatile("lgdt %0" : : "m"(gdtr) : "memory");
     __asm__ volatile("lidt %0" : : "m"(idtr) : "memory");

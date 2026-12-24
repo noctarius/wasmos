@@ -395,7 +395,9 @@ backing at all: the call allocates no frame, so its cost does not depend on the
 size. A page of such a region gets a zeroed frame of its own at first touch —
 a fault, or an `mm_user_access` that reaches it, a read included — and the
 page table is the only record of the touch; a touch that finds no free frame
-is refused. The zeroing is ordered before the translation that
+is refused. Removal and teardown free the frame of every present 4 KiB leaf in
+the region's range, so nothing but that first-touch path maps into an
+anonymous region. The zeroing is ordered before the translation that
 exposes the frame (aarch64: `dmb ishst` before the leaf store), so no CPU reads
 the frame's previous contents through it.
 `mm_user_region_remove(context, base, size)` removes a
@@ -404,11 +406,15 @@ region lock (one invalidation per range, `paging_unmap_range_in_root`), drops
 the record, and frees the frames when the region owns them. For an anonymous
 region it walks the page tables over the region's range
 (`paging_collect_4k_in_root`), descending only into present tables, so the
-cost is proportional to the pages that were touched and the tables holding
-them, not to the reservation: one `paging_unmap_pages_in_root` (one cross-CPU
-invalidation) per 32 touched pages, each batch invalidated before its frames
-are freed, and no frame freed under the page-table lock. Context teardown frees them
-the same way, without the unmap.
+cost follows the tables present in the range — those of the touched pages and
+any empty ones an earlier region left there, since no unmap frees a table —
+and not the reservation. Each walk call holds the page-table lock for at most
+`PAGING_COLLECT_STEP_BUDGET` steps and may return no page before the range
+ends; the free loop runs until its cursor reaches the end. One
+`paging_unmap_pages_in_root` (one cross-CPU invalidation) covers 32 touched
+pages, each batch is invalidated before its frames are freed, and no frame is
+freed under the page-table lock. Context teardown frees them the same way,
+without the unmap.
 A frame the kernel holds through `mm_user_access` at that moment stays
 allocated until that access ends. The calls that use them are in
 [11-ring3-isolation-and-separation.md](11-ring3-isolation-and-separation.md#native-system-calls).

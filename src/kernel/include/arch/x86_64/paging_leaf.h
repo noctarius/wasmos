@@ -56,15 +56,20 @@ paging_x86_64_user_leaf_access(uint64_t pte, uint32_t needed_flags, uint64_t* ou
  * pointer to its 512 entries.  A PML4E, PDPTE or PDE that is not present, or a
  * PDPTE or PDE with PS set (a 1 GiB or 2 MiB page), skips the span it maps
  * (paging_span_next); a present PDE leads to its PT, whose entries are read in
- * order up to the end of the PT, the range or `max`.  Each step to the next PT
- * restarts from the PML4, so `table` is called at most four times per PT
- * reached or entry skipped.  No lock is taken here. */
+ * order up to the end of the PT, the range, `max` or the budget.  A step is
+ * one descent from the PML4, which ends at a PT or at the entry it skips, or
+ * one PTE read; `table` is called at most four times per step, and the walk
+ * returns after `budget` steps with *cursor where it stopped.  No lock is
+ * taken here. */
 static inline uint32_t paging_x86_64_collect_4k(volatile uint64_t* (*table)(uint64_t phys),
                                                 uint64_t root_frame, uint64_t* cursor, uint64_t end,
-                                                uint64_t* virts, uint64_t* frames, uint32_t max) {
+                                                uint64_t* virts, uint64_t* frames, uint32_t max,
+                                                uint32_t budget) {
     uint64_t va = *cursor & ~0xFFFULL;
     uint32_t n = 0;
-    while (va < end && n < max) {
+    uint32_t steps = 0;
+    while (va < end && n < max && steps < budget) {
+        steps++;
         uint64_t e = table(root_frame)[(va >> 39) & 0x1FFu];
         if (!(e & PT_FLAG_PRESENT)) {
             va = paging_span_next(va, 39, end);
@@ -82,7 +87,8 @@ static inline uint32_t paging_x86_64_collect_4k(volatile uint64_t* (*table)(uint
         }
         volatile uint64_t* pt = table(e & PT_ADDR_MASK);
         uint64_t pt_end = paging_span_next(va, 21, end);
-        while (va < pt_end && n < max) {
+        while (va < pt_end && n < max && steps < budget) {
+            steps++;
             uint64_t pte = pt[(va >> 12) & 0x1FFu];
             if (pte & PT_FLAG_PRESENT) {
                 virts[n] = va;

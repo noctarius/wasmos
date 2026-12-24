@@ -317,16 +317,22 @@ static int mm_anon_page_map_locked(mm_context_t* ctx, mem_region_t* region, uint
 }
 
 /* Frees the frame of every touched page of the MEM_REGION_FLAG_ANON `region`.
- * The touched pages are the ones the page tables map in the region's range;
+ * The touched pages are the ones the page tables map in the region's range:
+ * only the anonymous fault path maps there (mm_user_region_reserve), so every
+ * present 4 KiB leaf of the range is a frame the region owns.
  * paging_collect_4k_in_root finds them by descending only into present
- * tables, so the cost is proportional to the pages that were touched and the
- * tables holding them, not to the size of the reservation.  The pages go in
- * batches of MM_ANON_FREE_BATCH: with `unmap` non-zero each batch is unmapped
- * and invalidated on every CPU (one paging_unmap_pages_in_root) before its
- * frames are freed; with `unmap` zero the address space is being destroyed and
- * no CPU runs in it.  No frame is freed under the page-table lock.  The caller
- * holds ctx->regions_lock, so no fault maps a page of the region during the
- * walk. */
+ * tables, so the cost follows the tables present in the range -- those of the
+ * touched pages and any empty ones an earlier region left behind -- and not
+ * the size of the reservation; each call holds the page-table lock for a
+ * bounded number of steps.  A call that returns no page has not necessarily
+ * reached the end, so the loop runs until the cursor does.
+ *
+ * The pages go in batches of MM_ANON_FREE_BATCH: with `unmap` non-zero each
+ * batch is unmapped and invalidated on every CPU (one
+ * paging_unmap_pages_in_root) before its frames are freed; with `unmap` zero
+ * the address space is being destroyed and no CPU runs in it.  No frame is
+ * freed under the page-table lock.  The caller holds ctx->regions_lock, so no
+ * fault maps a page of the region during the walk. */
 static void mm_anon_region_free_locked(mm_context_t* ctx, mem_region_t* region, int unmap) {
     uint64_t pages[MM_ANON_FREE_BATCH];
     uint64_t frames[MM_ANON_FREE_BATCH];
@@ -339,7 +345,7 @@ static void mm_anon_region_free_locked(mm_context_t* ctx, mem_region_t* region, 
         uint32_t held = paging_collect_4k_in_root(
             ctx->root_table, &cursor, end, pages, frames, MM_ANON_FREE_BATCH);
         if (held == 0) {
-            break;
+            continue;
         }
         if (unmap) {
             (void)paging_unmap_pages_in_root(ctx->root_table, pages, held);

@@ -61,17 +61,21 @@ paging_aarch64_user_leaf_access(uint64_t desc, uint32_t needed_flags, uint64_t* 
  * not a table descriptor (bits 1:0 not 0b11: invalid, or a 1 GiB or 2 MiB
  * block) skips the span it maps (paging_span_next); a level-3 descriptor is
  * reported when it is a page descriptor (bits 1:0 0b11).  The level-3 table's
- * descriptors are read in order up to the end of the table, the range or
- * `max`, and each step to the next level-3 table restarts from level 0, so
- * `table` is called at most four times per level-3 table reached or
- * descriptor skipped.  No lock is taken here. */
+ * descriptors are read in order up to the end of the table, the range, `max`
+ * or the budget.  A step is one descent from level 0, which ends at a level-3
+ * table or at the descriptor it skips, or one level-3 descriptor read; `table`
+ * is called at most four times per step, and the walk returns after `budget`
+ * steps with *cursor where it stopped.  No lock is taken here. */
 static inline uint32_t paging_aarch64_collect_4k(volatile uint64_t* (*table)(uint64_t phys),
                                                  uint64_t l0_frame, uint64_t* cursor, uint64_t end,
-                                                 uint64_t* virts, uint64_t* frames, uint32_t max) {
+                                                 uint64_t* virts, uint64_t* frames, uint32_t max,
+                                                 uint32_t budget) {
     const uint64_t is_table = DESC_VALID | DESC_TABLE;
     uint64_t va = *cursor & ~0xFFFULL;
     uint32_t n = 0;
-    while (va < end && n < max) {
+    uint32_t steps = 0;
+    while (va < end && n < max && steps < budget) {
+        steps++;
         uint64_t d = table(l0_frame)[(va >> 39) & 0x1FFu];
         if ((d & is_table) != is_table) {
             va = paging_span_next(va, 39, end);
@@ -89,7 +93,8 @@ static inline uint32_t paging_aarch64_collect_4k(volatile uint64_t* (*table)(uin
         }
         volatile uint64_t* l3 = table(d & DESC_OA_MASK);
         uint64_t l3_end = paging_span_next(va, 21, end);
-        while (va < l3_end && n < max) {
+        while (va < l3_end && n < max && steps < budget) {
+            steps++;
             uint64_t page = l3[(va >> 12) & 0x1FFu];
             if ((page & (DESC_VALID | DESC_PAGE)) == (DESC_VALID | DESC_PAGE)) {
                 virts[n] = va;

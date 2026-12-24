@@ -1198,7 +1198,8 @@ int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint3
     return (int)unmapped;
 }
 
-/* The walk itself is paging_x86_64_collect_4k (paging_leaf.h); it reads the tables
+/* The walk itself is paging_x86_64_collect_4k (paging_leaf.h), run through
+ * paging_collect_4k_run (paging.h); it reads the tables
  * under g_paging_lock, so no table of the range is being installed or split
  * while it runs, and frees nothing. */
 uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64_t end,
@@ -1210,13 +1211,10 @@ uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64
         *cursor = end;
         return 0;
     }
-    uint64_t limit = end < PAGING_LOWER_HALF_END ? end : PAGING_LOWER_HALF_END;
     ksync_spinlock_lock(&g_paging_lock);
-    uint32_t n = paging_x86_64_collect_4k(table_ptr, root_table, cursor, limit, virts, frames, max);
+    uint32_t n = paging_collect_4k_run(
+        paging_x86_64_collect_4k, table_ptr, root_table, cursor, end, virts, frames, max);
     ksync_spinlock_unlock(&g_paging_lock);
-    if (*cursor >= limit) {
-        *cursor = end;
-    }
     return n;
 }
 

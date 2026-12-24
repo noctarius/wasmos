@@ -291,11 +291,21 @@ int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint3
  * s_the_x86_64_walk_reads_only_present_tables and its aarch64 twin. */
 static _Atomic uint64_t g_collect_calls;
 static _Atomic uint64_t g_collected;
+/* When non-zero, a call looks at no more than this many bytes of the range,
+ * as a walk whose step budget runs out does: it may return 0 with *cursor
+ * below `end`.  The calls that did are counted. */
+static _Atomic uint64_t g_collect_window;
+static _Atomic uint64_t g_collect_empty_early;
 
 uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64_t end,
                                    uint64_t* virts, uint64_t* frames, uint32_t max) {
+    const uint64_t end_of_range = end;
     atomic_fetch_add(&g_collect_calls, 1);
     uint64_t from = *cursor & ~(PAGE - 1);
+    const uint64_t window = atomic_load(&g_collect_window);
+    if (window != 0 && from < end && end - from > window) {
+        end = from + window;
+    }
     uint32_t n = 0;
     pthread_mutex_lock(&g_paging_lock);
     while (n < max) {
@@ -319,6 +329,9 @@ uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64
     pthread_mutex_unlock(&g_paging_lock);
     *cursor = from;
     atomic_fetch_add(&g_collected, n);
+    if (n == 0 && from < end_of_range) {
+        atomic_fetch_add(&g_collect_empty_early, 1);
+    }
     return n;
 }
 
@@ -816,16 +829,18 @@ static void s_the_aarch64_leaf_descriptor_decides_the_access(void) {
 }
 
 /* paging_x86_64_collect_4k and paging_aarch64_collect_4k (paging_leaf.h), the
- * walks behind paging_collect_4k_in_root, on real entry encodings in tables
- * built in the fake RAM.  The range is the whole user slot, 512 GiB, with six
- * pages mapped across four page directories and the last page of the slot,
- * a 1 GiB and a 2 MiB large leaf, and a page outside the range.  The walk
- * reports exactly the six pages, in order, with their frames, across calls of
- * at most four; and the number of tables it reads is bounded by the entries of
- * the tables that exist -- every PDPT entry, every entry of the four PDs, and
- * the PTs -- not by the 2^27 pages of the range. */
-#define WALK_SLOT_BASE 0x0000008000000000ull
-#define WALK_SLOT_END 0x0000010000000000ull
+ * walks behind paging_collect_4k_in_root, run through paging_collect_4k_run
+ * (paging.h) as the architectures run them, on real entry encodings in tables
+ * built in the fake RAM.  The range is three top-level slots, 1.5 TiB: slot 1
+ * holds six pages across four page directories (the last one at the slot's
+ * last page), a 1 GiB and a 2 MiB large leaf, an entry that is not a 4 KiB
+ * leaf, and a gigabyte of empty page tables; slot 2 is absent; slot 3 holds
+ * one page; a page past the range is not reported.  The walk reports exactly
+ * the seven pages, in order, with their frames; each absent entry costs one
+ * read per level above it; the empty tables make calls that return nothing
+ * before the range ends; and the number of tables read is bounded by the
+ * entries of the tables present, not by the 3 * 2^27 pages of the range. */
+#define WALK_SLOT(n) ((uint64_t)(n) << 39)
 #define WALK_GIB 0x40000000ull
 #define WALK_2MIB 0x200000ull
 
@@ -840,9 +855,9 @@ typedef struct {
     uint64_t table;     /* bits of a table entry (x86_64) or descriptor (aarch64) */
     uint64_t page;      /* bits of a 4 KiB leaf */
     uint64_t large;     /* bits of a 1 GiB / 2 MiB leaf */
+    uint64_t not_page;  /* bits of a leaf-level entry that maps nothing */
     uint64_t addr_mask; /* the entry's address field */
-    uint32_t (*collect)(volatile uint64_t* (*)(uint64_t), uint64_t, uint64_t*, uint64_t, uint64_t*,
-                        uint64_t*, uint32_t);
+    paging_collect_walk_fn collect;
 } walk_arch_t;
 
 /* A zeroed frame for a table; every one the case takes is listed for its end. */
@@ -865,83 +880,156 @@ static uint64_t walk_next_table(const walk_arch_t* arch, uint64_t table, uint32_
     return *e & arch->addr_mask;
 }
 
-/* Sets the leaf of `va` at the level `shift` names (12: a 4 KiB page, 21 or 30:
- * a large leaf) to `frame` | `bits`. */
-static void walk_set(const walk_arch_t* arch, uint64_t root, uint64_t va, uint32_t shift,
-                     uint64_t frame, uint64_t bits) {
+/* The table holding the entry of `va` at the level `shift` names (12: a PT,
+ * 21: a PD, 30: a PDPT), made when absent. */
+static uint64_t walk_table_for(const walk_arch_t* arch, uint64_t root, uint64_t va,
+                               uint32_t shift) {
     uint64_t table = root;
     for (uint32_t level = 39; level > shift; level -= 9) {
         table = walk_next_table(arch, table, (uint32_t)((va >> level) & 0x1FFu));
     }
-    ((uint64_t*)(void*)(g_ram + table))[(va >> shift) & 0x1FFu] = frame | bits;
+    return table;
+}
+
+static void walk_set(const walk_arch_t* arch, uint64_t root, uint64_t va, uint32_t shift,
+                     uint64_t value) {
+    uint64_t table = walk_table_for(arch, root, va, shift);
+    ((uint64_t*)(void*)(g_ram + table))[(va >> shift) & 0x1FFu] = value;
+}
+
+/* paging_collect_4k_run from `from` to `end` with batches of `max`; the
+ * pages it reports, in order, go to virts. */
+static uint32_t walk_all(const walk_arch_t* arch, uint64_t root, uint64_t from, uint64_t end,
+                         uint32_t max, uint64_t* virts, uint64_t* frames, uint32_t room,
+                         uint32_t* empty_calls) {
+    uint64_t cursor = from;
+    uint32_t found = 0;
+    uint64_t v[8];
+    uint64_t f[8];
+    *empty_calls = 0;
+    while (cursor < end) {
+        uint32_t n =
+            paging_collect_4k_run(arch->collect, walk_table, root, &cursor, end, v, f, max);
+        if (n == 0 && cursor < end) {
+            (*empty_calls)++;
+        }
+        for (uint32_t i = 0; i < n && found < room; ++i) {
+            virts[found] = v[i];
+            frames[found] = f[i];
+            found++;
+        }
+    }
+    return found;
 }
 
 static void walk_case(const walk_arch_t* arch, const char* name) {
-    const uint64_t pages[6] = {
-        WALK_SLOT_BASE,
-        WALK_SLOT_BASE + 511 * PAGE,
-        WALK_SLOT_BASE + 7 * WALK_2MIB + 3 * PAGE,
-        WALK_SLOT_BASE + 3 * WALK_GIB + 5 * PAGE,
-        WALK_SLOT_BASE + 200 * WALK_GIB + 300 * WALK_2MIB,
-        WALK_SLOT_END - PAGE,
+    const uint64_t pages[7] = {
+        WALK_SLOT(1),
+        WALK_SLOT(1) + 511 * PAGE,
+        WALK_SLOT(1) + 7 * WALK_2MIB + 3 * PAGE,
+        WALK_SLOT(1) + 3 * WALK_GIB + 5 * PAGE,
+        WALK_SLOT(1) + 200 * WALK_GIB + 300 * WALK_2MIB,
+        WALK_SLOT(2) - PAGE,
+        WALK_SLOT(3) + 2 * WALK_GIB + 9 * PAGE,
     };
     g_walk_frame_count = 0;
     const uint64_t root = walk_new_table();
-    for (uint32_t i = 0; i < 6; ++i) {
-        walk_set(arch, root, pages[i], 12, 0x7000000ull + i * PAGE, arch->page);
+    for (uint32_t i = 0; i < 7; ++i) {
+        walk_set(arch, root, pages[i], 12, (0x7000000ull + i * PAGE) | arch->page);
     }
-    walk_set(arch, root, WALK_SLOT_BASE + 100 * WALK_GIB, 30, 0x40000000ull, arch->large);
-    walk_set(arch, root, WALK_SLOT_BASE + 9 * WALK_2MIB, 21, 0x200000ull, arch->large);
-    walk_set(arch, root, WALK_SLOT_END + 4 * PAGE, 12, 0x7100000ull, arch->page);
-    /* Tables of the walk: the PDPT, four PDs, five PTs. */
-    const uint64_t pds = 4;
-    const uint64_t pts = 5;
+    walk_set(arch, root, WALK_SLOT(1) + 2 * PAGE, 12, 0x7100000ull | arch->not_page);
+    walk_set(arch, root, WALK_SLOT(1) + 100 * WALK_GIB, 30, 0x40000000ull | arch->large);
+    walk_set(arch, root, WALK_SLOT(1) + 9 * WALK_2MIB, 21, 0x200000ull | arch->large);
+    walk_set(arch, root, WALK_SLOT(4) + 4 * PAGE, 12, 0x7200000ull | arch->page);
+    /* A gigabyte of empty page tables: every entry of one PD names the same
+     * empty PT. */
+    const uint64_t empty_pd = walk_table_for(arch, root, WALK_SLOT(1) + 50 * WALK_GIB, 21);
+    const uint64_t empty_pt = walk_new_table();
+    for (uint32_t i = 0; i < 512; ++i) {
+        ((uint64_t*)(void*)(g_ram + empty_pd))[i] = empty_pt | arch->table;
+    }
+    /* Tables of the range above the PTs: the root, two PDPTs, six PDs. */
+    const uint64_t upper_entries = 3 + 512 * 2 + 512 * 6;
 
-    uint64_t virts[4];
-    uint64_t frames[4];
-    uint64_t cursor = WALK_SLOT_BASE;
-    uint32_t found = 0;
-    uint32_t calls = 0;
-    int in_order = 1;
+    uint64_t virts[8];
+    uint64_t frames[8];
+    uint32_t empty_calls = 0;
     g_walk_table_reads = 0;
-    while (cursor < WALK_SLOT_END && calls < 16) {
-        uint32_t n = arch->collect(walk_table, root, &cursor, WALK_SLOT_END, virts, frames, 4);
-        calls++;
-        for (uint32_t i = 0; i < n; ++i) {
-            in_order = in_order && found < 6 && virts[i] == pages[found] &&
-                       frames[i] == 0x7000000ull + found * PAGE;
-            found++;
-        }
-        if (n == 0) {
-            break;
-        }
-    }
-    printf("  %s: %llu table reads for the 512 GiB range\n",
+    uint32_t found =
+        walk_all(arch, root, WALK_SLOT(1), WALK_SLOT(4), 4, virts, frames, 8, &empty_calls);
+    printf("  %s: %llu table reads, %u empty calls for the 1.5 TiB range\n",
            name,
-           (unsigned long long)g_walk_table_reads);
-    CHECK(found == 6 && in_order, name);
-    CHECK(cursor == WALK_SLOT_END && calls == 2,
-          "four pages, then the other two and the end of the range");
-    CHECK(g_walk_table_reads <= 4 * (512 + 512 * pds + pts),
+           (unsigned long long)g_walk_table_reads,
+           empty_calls);
+    int in_order = found == 7;
+    for (uint32_t i = 0; i < found && i < 7; ++i) {
+        in_order = in_order && virts[i] == pages[i] && frames[i] == 0x7000000ull + i * PAGE;
+    }
+    CHECK(in_order, name);
+    CHECK(g_walk_table_reads <= 4 * upper_entries,
           "the walk reads tables in proportion to the entries of the tables present");
+    CHECK(empty_calls > 0, "the empty page tables make calls that return nothing early");
 
-    /* A range starting and ending inside a PT. */
-    cursor = WALK_SLOT_BASE + PAGE;
-    uint32_t n =
-        arch->collect(walk_table, root, &cursor, WALK_SLOT_BASE + 511 * PAGE, virts, frames, 4);
-    CHECK(n == 0 && cursor == WALK_SLOT_BASE + 511 * PAGE,
-          "a range between two mapped pages finds neither");
-    cursor = WALK_SLOT_BASE + 100 * WALK_GIB;
-    n = arch->collect(walk_table, root, &cursor, WALK_SLOT_BASE + 101 * WALK_GIB, virts, frames, 4);
+    /* One call over the empty tables runs out of budget before the range. */
+    uint64_t cursor = WALK_SLOT(1) + 50 * WALK_GIB;
+    uint32_t n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(1) + 51 * WALK_GIB, virts, frames, 4);
+    CHECK(n == 0 && cursor > WALK_SLOT(1) + 50 * WALK_GIB && cursor < WALK_SLOT(1) + 51 * WALK_GIB,
+          "a call over a gigabyte of empty PTs returns 0 with the cursor inside the range");
+
+    /* What one absent entry costs, at each level. */
+    g_walk_table_reads = 0;
+    cursor = WALK_SLOT(2);
+    n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(3), virts, frames, 4);
+    CHECK(n == 0 && cursor == WALK_SLOT(3) && g_walk_table_reads == 1,
+          "an absent top-level entry is one read for 512 GiB");
+    g_walk_table_reads = 0;
+    cursor = WALK_SLOT(1) + WALK_GIB;
+    n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(1) + 2 * WALK_GIB, virts, frames, 4);
+    CHECK(n == 0 && cursor == WALK_SLOT(1) + 2 * WALK_GIB && g_walk_table_reads == 2,
+          "an absent second-level entry is two reads for 1 GiB");
+    g_walk_table_reads = 0;
+    cursor = WALK_SLOT(1) + WALK_2MIB;
+    n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(1) + 2 * WALK_2MIB, virts, frames, 4);
+    CHECK(n == 0 && cursor == WALK_SLOT(1) + 2 * WALK_2MIB && g_walk_table_reads == 3,
+          "an absent third-level entry is three reads for 2 MiB");
+
+    /* Ranges inside a PT, large leaves, and an entry that maps nothing. */
+    cursor = WALK_SLOT(1) + PAGE;
+    n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(1) + 511 * PAGE, virts, frames, 4);
+    CHECK(n == 0 && cursor == WALK_SLOT(1) + 511 * PAGE,
+          "a range between two mapped pages finds neither, nor the entry that maps nothing");
+    cursor = WALK_SLOT(1) + 100 * WALK_GIB;
+    n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(1) + 101 * WALK_GIB, virts, frames, 4);
     CHECK(n == 0, "a 1 GiB large leaf is neither descended into nor reported");
-    cursor = WALK_SLOT_BASE + 8 * WALK_2MIB;
-    n = arch->collect(walk_table, root, &cursor, WALK_SLOT_BASE + 10 * WALK_2MIB, virts, frames, 4);
+    cursor = WALK_SLOT(1) + 8 * WALK_2MIB;
+    n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(1) + 10 * WALK_2MIB, virts, frames, 4);
     CHECK(n == 0, "nor is a 2 MiB one");
-    cursor = WALK_SLOT_BASE + 511 * PAGE;
-    n = arch->collect(walk_table, root, &cursor, WALK_SLOT_BASE + 512 * PAGE, virts, frames, 1);
-    CHECK(n == 1 && virts[0] == WALK_SLOT_BASE + 511 * PAGE &&
-              cursor == WALK_SLOT_BASE + 512 * PAGE,
+    cursor = WALK_SLOT(1) + 511 * PAGE;
+    n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(1) + 512 * PAGE, virts, frames, 1);
+    CHECK(n == 1 && virts[0] == WALK_SLOT(1) + 511 * PAGE && cursor == WALK_SLOT(1) + 512 * PAGE,
           "the last page of a PT, and the cursor moves past it");
+
+    /* The cursor contract of paging_collect_4k_run. */
+    g_walk_table_reads = 0;
+    cursor = WALK_SLOT(1) + 9 * PAGE;
+    n = paging_collect_4k_run(
+        arch->collect, walk_table, root, &cursor, WALK_SLOT(1) + 4 * PAGE, virts, frames, 4);
+    CHECK(n == 0 && cursor == WALK_SLOT(1) + 4 * PAGE && g_walk_table_reads == 0,
+          "a cursor above the end walks nothing and is set to the end");
+    const uint64_t high_end = 0xFFFF900000000000ull;
+    g_walk_table_reads = 0;
+    cursor = WALK_SLOT(5);
+    n = paging_collect_4k_run(arch->collect, walk_table, root, &cursor, high_end, virts, frames, 4);
+    CHECK(n == 0 && cursor == high_end && g_walk_table_reads == 256 - 5,
+          "a range reaching into the upper half is walked to the lower half's end only");
 
     for (uint32_t i = 0; i < g_walk_frame_count; ++i) {
         pfa_free_pages(g_walk_frames[i], 1);
@@ -953,10 +1041,11 @@ static void s_the_x86_64_walk_reads_only_present_tables(void) {
         .table = PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_USER,
         .page = PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_USER | PT_FLAG_NX,
         .large = PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_USER | PT_FLAG_LARGE_PAGE,
+        .not_page = PT_FLAG_WRITE | PT_FLAG_USER | PT_FLAG_NX,
         .addr_mask = PT_ADDR_MASK,
         .collect = paging_x86_64_collect_4k,
     };
-    walk_case(&x86, "the x86_64 walk reports the six present 4 KiB pages in order");
+    walk_case(&x86, "the x86_64 walk reports the seven present 4 KiB pages in order");
 }
 
 static void s_the_aarch64_walk_reads_only_present_tables(void) {
@@ -966,10 +1055,12 @@ static void s_the_aarch64_walk_reads_only_present_tables(void) {
         .table = DESC_VALID | DESC_TABLE,
         .page = DESC_VALID | DESC_PAGE | leaf,
         .large = DESC_VALID | leaf,
+        /* The reserved level-3 encoding 0b01. */
+        .not_page = DESC_VALID | leaf,
         .addr_mask = DESC_OA_MASK,
         .collect = paging_aarch64_collect_4k,
     };
-    walk_case(&a64, "the aarch64 walk reports the six present 4 KiB pages in order");
+    walk_case(&a64, "the aarch64 walk reports the seven present 4 KiB pages in order");
 }
 
 /* The sibling: unmaps the page the access is on and frees its frame, as the
@@ -1445,6 +1536,27 @@ static void s_freeing_an_anonymous_region_costs_what_was_touched(void) {
     CHECK(unmapped, "no touched page stays mapped");
     CHECK(pfa_free_bytes() == free_before, "and all 70 frames are free");
     CHECK(pfa_quarantined_pages() == 0, "none of them was written after it was freed");
+
+    /* A walk call may return no page before the range ends (its step budget
+     * ran out over empty page tables); the removal carries on to the end. */
+    CHECK(mm_user_region_reserve(
+              CTX_A, window, 0x100000u * PAGE, pages, rw, MEM_REGION_HEAP, &base) == 0,
+          "reserved once more");
+    touched = 1;
+    for (uint64_t i = 0; i < 70; ++i) {
+        touched = touched && mm_user_write(CTX_A, base + i * 14000u * PAGE, &byte, 1) == 0;
+    }
+    CHECK(touched, "70 scattered pages are touched again");
+    named = atomic_load(&g_unmap_pages_named);
+    atomic_store(&g_collect_empty_early, 0);
+    atomic_store(&g_collect_window, 4096u * PAGE);
+    CHECK(mm_user_region_remove(CTX_A, base, pages * PAGE) == 0,
+          "the region is removed by walk calls that each see 16 MiB");
+    atomic_store(&g_collect_window, 0);
+    CHECK(atomic_load(&g_collect_empty_early) > 0,
+          "some of them return no page before the end of the range");
+    CHECK(atomic_load(&g_unmap_pages_named) == named + 70, "every touched page is unmapped");
+    CHECK(pfa_free_bytes() == free_before, "and every frame is free again");
 
     /* Teardown: the same bound, with no unmap at all. */
     const uint32_t ctx_d = 24u;

@@ -214,9 +214,11 @@ int32_t mm_user_region_place_at(uint32_t context_id, uint64_t base, uint64_t pag
  * page gets a zeroed frame at first touch, so the cost of the call does not
  * depend on `pages`, and a touch that finds no free frame is refused (the
  * fault is not resolved; mm_user_access answers
- * WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE).  Removing the region and
- * destroying the context cost in proportion to the pages that were touched,
- * not to `pages`.
+ * WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE).  The page tables are the only
+ * record of the touched pages: removing the region and destroying the context
+ * walk them over the region's range and free the frame of every present 4 KiB
+ * leaf there, so nothing but that first-touch path may map into the range.
+ * Their cost follows the page tables present in the range, not `pages`.
  *
  * Returns 0 with the region's base in *out_base, else WASMOS_INVAL,
  * WASMOS_ERR_KERNEL_NO_WINDOW or WASMOS_NOMEM as mm_user_region_place. */

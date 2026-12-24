@@ -1078,8 +1078,7 @@ void console_write_slot(uint32_t tty, const char* p, uint32_t len) {
      * own console would wait on itself), nor a caller with no thread to park:
      * what the ring cannot take of their text is kept as kernel log
      * (serial_emit_ex). The preempt depth is not consulted: it gates IRQ
-     * preemption only, and a wasm3 host call runs with it raised for the whole
-     * guest call yet parks in a blocking receive the same way. */
+     * preemption only, not whether a thread may park. */
     int may_wait = slot != VT_CONSOLE_SLOT_KLOG && *serial_console_space_ready_slot() && proc &&
                    proc->context_id != 0 && proc->context_id != *serial_klog_ring_owner_slot() &&
                    thread_current_tid() != 0;

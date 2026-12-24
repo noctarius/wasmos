@@ -1014,9 +1014,11 @@ overridden by runtime FAT rules.
    no global environment or cross-process module sharing regardless of backend. The
    modules of one process's link set share one linear memory and table.
 
-4. **Preemption guarded around wasm3 calls.** The heap binding is per CPU, so a
-   thread inside wasm3 is not preempted. WARP guest code in ring 3 is preemptible,
-   and WARP keeps its state per process or thread instead.
+4. **A runtime region does not hold preemption.** wasm3 runs in ring 0, which the
+   timer never preempts (11-ring3-isolation-and-separation.md); the per-CPU heap
+   binding is saved with a thread that yields and restored where it resumes. WARP
+   guest code in ring 3 is preemptible, and WARP keeps its state per process or
+   thread.
 
 5. **Native payloads require privilege.** `WASMOS_APP_FLAG_NATIVE` without
    `WASMOS_APP_FLAG_DRIVER` or `WASMOS_APP_FLAG_SERVICE` is a parse error; the container is rejected before spawn.

@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import unittest
 
@@ -39,11 +40,15 @@ class PreemptSmokeTests(unittest.TestCase):
         """Regression: #803 -- entering a wasm runtime region (wasm3_runtime_enter)
         raised the CPU's preemption depth; a guest that blocked inside it left the
         level behind for every thread resumed on that CPU."""
-        ok = self.session.expect(b"[test] runtime region preemptible ok", timeout_s=20)
-        if not ok:
+        verdict = re.compile(
+            rb"\[test\] runtime region preemptible (ok|failed[^\r\n]*)"
+        )
+        if not self.session.expect(verdict, timeout_s=20):
             self.fail(
                 f"Runtime region marker not found.\n--- tail ---\n{self.session.tail()}\n"
             )
+        line = verdict.search(self.session.buf).group(0).decode("utf-8", "replace")
+        self.assertTrue(line.endswith(" ok"), line)
 
 
 if __name__ == "__main__":

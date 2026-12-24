@@ -483,18 +483,6 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
     return PROCESS_RUN_EXITED;
 }
 
-/* Spawns the baseline kernel self-tests as children of init_pid: the demand
- * page-fault test, the IPC wait/send pair, the broker spawn-delegation test,
- * and — only when preempt_test_enabled is non-zero — the preemption
- * busy/observer pair.
- *
- * The one-shot tests are marked auto-reap so they do not linger as zombies
- * holding process slots.  Each test's static state is reset here, so only one
- * baseline run can be in flight.
- *
- * Returns 0 when everything was spawned and -1 at the FIRST failure, leaving
- * earlier tests running.  A 0 says they started; the verdicts arrive later as
- * "[test] ..." log lines and the individual exit statuses. */
 /* Regression: #803 -- wasm3_runtime_enter disabled preemption for each call
  * into the interpreter. A guest that blocked in a host call left the CPU
  * through process_yield with that level still on the CPU's count, and the
@@ -503,7 +491,8 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
  * refused it even in user mode. The contract checked: a runtime region binds
  * the CPU's heap and leaves its preemption depth alone. A wasm3 guest is kept
  * from being timer-preempted by running in ring 0, not by a preemption level
- * (11-ring3-isolation-and-separation.md). */
+ * (11-ring3-isolation-and-separation.md). Only the wasm3 region ever raised
+ * the depth; on WARP the check holds the same contract. */
 static process_run_result_t runtime_region_test_entry(process_t* process, void* arg) {
     (void)arg;
     if (!process) {
@@ -530,6 +519,18 @@ static process_run_result_t runtime_region_test_entry(process_t* process, void* 
     return PROCESS_RUN_EXITED;
 }
 
+/* Spawns the baseline kernel self-tests as children of init_pid: the demand
+ * page-fault test, the IPC wait/send pair, the broker spawn-delegation test,
+ * the runtime-region test, and — only when preempt_test_enabled is non-zero —
+ * the preemption busy/observer pair.
+ *
+ * The one-shot tests are marked auto-reap so they do not linger as zombies
+ * holding process slots.  Each test's static state is reset here, so only one
+ * baseline run can be in flight.
+ *
+ * Returns 0 when everything was spawned and -1 at the FIRST failure, leaving
+ * earlier tests running.  A 0 says they started; the verdicts arrive later as
+ * "[test] ..." log lines and the individual exit statuses. */
 int kernel_selftest_spawn_baseline(uint32_t init_pid, uint8_t preempt_test_enabled) {
     uint32_t pf_test_pid = 0;
     uint32_t ipc_wait_pid = 0;

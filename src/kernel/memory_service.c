@@ -103,6 +103,10 @@ int memory_service_serve_one(void) {
         return -1;
     }
 
+    /* FIXME(#955): `reply` is sent even when memory_service_handle_request
+     * refused the request without filling it in (any type but IPC_MEM_FAULT),
+     * so uninitialized kernel stack goes to whatever endpoint its stale
+     * destination names. */
     ipc_message_t reply;
     int status = memory_service_handle_request(&req, &reply);
     int send_rc;

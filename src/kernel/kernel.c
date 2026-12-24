@@ -264,7 +264,6 @@ void kmain(boot_info_t* boot_info) {
     uint32_t mem_service_pid = 0;
     process_t* mem_service_proc = 0;
     uint32_t mem_service_endpoint = IPC_ENDPOINT_NONE;
-    uint32_t mem_reply_endpoint = IPC_ENDPOINT_NONE;
     uint32_t idle_pid = 0;
     uint32_t init_pid = 0;
 
@@ -341,13 +340,12 @@ void kmain(boot_info_t* boot_info) {
         kpanic("mem_service_lookup_failed", 0ULL, 0ULL);
     }
 
-    if (ipc_endpoint_create(mem_service_proc->context_id, &mem_service_endpoint) != IPC_OK ||
-        ipc_endpoint_create(IPC_CONTEXT_KERNEL, &mem_reply_endpoint) != IPC_OK) {
+    if (ipc_endpoint_create(mem_service_proc->context_id, &mem_service_endpoint) != IPC_OK) {
         klog_write("[kernel] mem service endpoint create failed\n");
         kpanic("mem_service_endpoint_create_failed", 0ULL, 0ULL);
     }
 
-    memory_service_register(mem_service_proc->context_id, mem_service_endpoint, mem_reply_endpoint);
+    memory_service_register(mem_service_proc->context_id, mem_service_endpoint);
     klog_write("[kernel] mem service ready\n");
 
     wasmos_app_set_policy_hooks(wasmos_capability_grant);

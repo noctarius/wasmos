@@ -10,8 +10,6 @@
 
 static uint32_t g_mem_service_context;
 static uint32_t g_mem_service_endpoint = IPC_ENDPOINT_NONE;
-static uint32_t g_mem_service_reply_endpoint = IPC_ENDPOINT_NONE;
-static uint32_t g_mem_service_request_id = 1;
 static uint32_t g_mem_service_select_id = 0;
 static uint8_t g_mem_service_select_ready = 0;
 
@@ -35,18 +33,17 @@ static int memory_service_select_setup(void) {
 
 /* Records the identity the service runs under.  There is exactly one such
  * registration in the kernel; a second call replaces it wholesale and the
- * previous endpoints are simply forgotten.
+ * previous endpoint is simply forgotten.
  *
- * The endpoints are borrowed ids, not created here — the caller owns their
+ * The endpoint is a borrowed id, not created here — the caller owns its
  * lifetime.  Call it before memory_service_serve_one, which refuses to build its
- * select set without them.  The select set is not rebuilt on re-registration, so
+ * select set without it.  The select set is not rebuilt on re-registration, so
  * changing the endpoint after the first serve leaves the service listening on
- * the old one. */
-void memory_service_register(uint32_t context_id, uint32_t endpoint, uint32_t reply_endpoint) {
+ * the old one.  Replies go to each request's source endpoint, so the service
+ * holds no reply endpoint of its own. */
+void memory_service_register(uint32_t context_id, uint32_t endpoint) {
     g_mem_service_context = context_id;
     g_mem_service_endpoint = endpoint;
-    g_mem_service_reply_endpoint = reply_endpoint;
-    g_mem_service_request_id = 1;
 }
 
 static int memory_service_handle_request(const ipc_message_t* req, ipc_message_t* reply) {
@@ -67,6 +64,9 @@ static int memory_service_handle_request(const ipc_message_t* req, ipc_message_t
     reply->source = g_mem_service_endpoint;
     reply->destination = req->source;
     reply->request_id = req->request_id;
+    /* TODO(#840): a refused fault replies with mm_handle_page_fault's bare -1 in
+     * arg0, not a packed abi/errors.yaml code, so the requester cannot tell why
+     * the fault was refused. */
     reply->arg0 = (uint32_t)status;
     reply->arg1 = (uint32_t)mapped_base;
     reply->arg2 = (uint32_t)(mapped_base >> 32);

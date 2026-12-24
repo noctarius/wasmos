@@ -8,12 +8,12 @@
 #include "ipc.h"
 #include "process.h"
 
-/* Record the context the service thread runs as, the endpoint it receives IPC_MEM_FAULT
- * requests on, and the endpoint fault paths expect replies on.  Stores them in module
- * globals, so there is exactly one memory service per kernel; a second call retargets it
- * and resets the request-id counter.  Must precede memory_service_serve_one, which fails
- * until an endpoint and a non-zero context are registered. */
-void memory_service_register(uint32_t context_id, uint32_t endpoint, uint32_t reply_endpoint);
+/* Record the context the service thread runs as and the endpoint it receives
+ * IPC_MEM_FAULT requests on.  Stores them in module globals, so there is exactly one
+ * memory service per kernel; a second call retargets it.  Replies go to each request's
+ * source endpoint.  Must precede memory_service_serve_one, which fails until an endpoint
+ * and a non-zero context are registered. */
+void memory_service_register(uint32_t context_id, uint32_t endpoint);
 
 /* Block on the memory-service select set until a request arrives, handle it,
  * and reply. Returns 0 on success, 1 on a spurious wake (caller loops), -1 on

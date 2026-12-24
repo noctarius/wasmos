@@ -6,7 +6,7 @@ list, and libc.wlp after it when a named library in the sysroot needs libc.wlp
 -- libcbor.wlp, libvg.wlp and libui.wlp all do -- so the SDK drivers link no
 libc.a beside the libc.wlp the link set loads anyway.
 
-Regression: PR #814 review -- a fixed-layout main module naming libcbor.wlp but
+Regression: #816 -- a fixed-layout main module naming libcbor.wlp but
 not libc.wlp linked libc.a's malloc and service runtime while libcbor.wlp
 loaded libc.wlp into the same link set: two allocators over the one heap the
 module exports as __heap_base, and two runtimes.

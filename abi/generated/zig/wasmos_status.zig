@@ -364,7 +364,7 @@ pub const WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE: i32 = -0x0013001C; // a page 
 pub const WASMOS_ERR_KERNEL_BAD_SPAWN_INFO: i32 = -0x0013001D; // the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out
 pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
-pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
+pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address
 pub const WASMOS_ERR_BLOCK_RANGE: i32 = -0x00140004; // the requested offset/length lies outside the buffer
 pub const WASMOS_ERR_THREAD_BAD_ENTRY: i32 = -0x00150001; // the entry token is not a NUL-terminated name inside the guest's linear memory
 pub const WASMOS_ERR_THREAD_SPAWN_FAILED: i32 = -0x00150002; // the VM thread could not be created
@@ -1457,7 +1457,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_KERNEL_BAD_SPAWN_INFO => "the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out",
         WASMOS_ERR_BLOCK_NO_SLOT => "no per-process block slot is available",
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
-        WASMOS_ERR_BLOCK_ABOVE_4G => "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address",
+        WASMOS_ERR_BLOCK_ABOVE_4G => "the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address",
         WASMOS_ERR_BLOCK_RANGE => "the requested offset/length lies outside the buffer",
         WASMOS_ERR_THREAD_BAD_ENTRY => "the entry token is not a NUL-terminated name inside the guest's linear memory",
         WASMOS_ERR_THREAD_SPAWN_FAILED => "the VM thread could not be created",

@@ -462,7 +462,7 @@ domains:
     codes:
       - { name: NO_SLOT,    description: "no per-process block slot is available" }
       - { name: NO_BACKING, description: "no physical backing could be obtained for the buffer" }
-      - { name: ABOVE_4G,   description: "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address" }
+      - { name: ABOVE_4G,   description: "the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address" }
       - { name: RANGE,      description: "the requested offset/length lies outside the buffer" }
 
   thread:

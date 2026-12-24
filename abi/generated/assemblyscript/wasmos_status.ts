@@ -364,7 +364,7 @@ export const WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE: i32 = -0x0013001C; // a pa
 export const WASMOS_ERR_KERNEL_BAD_SPAWN_INFO: i32 = -0x0013001D; // the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out
 export const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 export const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
-export const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
+export const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address
 export const WASMOS_ERR_BLOCK_RANGE: i32 = -0x00140004; // the requested offset/length lies outside the buffer
 export const WASMOS_ERR_THREAD_BAD_ENTRY: i32 = -0x00150001; // the entry token is not a NUL-terminated name inside the guest's linear memory
 export const WASMOS_ERR_THREAD_SPAWN_FAILED: i32 = -0x00150002; // the VM thread could not be created
@@ -944,7 +944,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KERNEL_BAD_SPAWN_INFO: return "the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
-    case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";
+    case WASMOS_ERR_BLOCK_ABOVE_4G: return "the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address";
     case WASMOS_ERR_BLOCK_RANGE: return "the requested offset/length lies outside the buffer";
     case WASMOS_ERR_THREAD_BAD_ENTRY: return "the entry token is not a NUL-terminated name inside the guest's linear memory";
     case WASMOS_ERR_THREAD_SPAWN_FAILED: return "the VM thread could not be created";

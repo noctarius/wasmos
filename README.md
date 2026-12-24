@@ -241,7 +241,7 @@ Key policy/runtime notes:
 - `docs/architecture/38-aarch64-platform.md`: the aarch64 port on QEMU `virt` — boot, memory layout, GICv3/ITS or GICv2/GICv2m, ECAM, ACPI devices, and what is still x86_64-only
 - `docs/architecture/11-ring3-isolation-and-separation.md`: ring-3 isolation and kernel/user-space separation design
 - `docs/architecture/08-threading-and-lifecycle.md`: threading design and rollout
-- `docs/architecture/12-dma-transfers.md`: DMA transfer capability model, phased rollout plan, and validation gates
+- `docs/architecture/12-dma-transfers.md`: transfer-buffer and DMA contract — the object/owner/borrow capability model, roles, id-based ABI, lifecycle rules, and the DMA transfer model
 - `docs/architecture/20-graphics-framebuffer-and-compositor.md`: microkernel graphics stack design (framebuffer driver, shared-buffer IPC model, compositor ABI, and phased implementation plan)
 - `docs/architecture/24-environment-scopes-and-inheritance.md`: environment scope model for CLI/scripts/processes, POSIX-like inheritance semantics, and `script` vs `source` behavior
 - `docs/architecture/21-virtual-input-testing-via-virtio-serial.md`: testing-focused virtual input (mouse + keyboard) design over `virtio-serial`, including protocol, host bridge, and Python test harness integration

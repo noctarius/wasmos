@@ -375,7 +375,7 @@ const (
 	WASMOS_ERR_KERNEL_BAD_SPAWN_INFO int32 = -0x0013001D // the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
-	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
+	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address
 	WASMOS_ERR_BLOCK_RANGE int32 = -0x00140004 // the requested offset/length lies outside the buffer
 	WASMOS_ERR_THREAD_BAD_ENTRY int32 = -0x00150001 // the entry token is not a NUL-terminated name inside the guest's linear memory
 	WASMOS_ERR_THREAD_SPAWN_FAILED int32 = -0x00150002 // the VM thread could not be created
@@ -1320,7 +1320,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_BLOCK_NO_BACKING:
 		return "no physical backing could be obtained for the buffer"
 	case WASMOS_ERR_BLOCK_ABOVE_4G:
-		return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address"
+		return "the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address"
 	case WASMOS_ERR_BLOCK_RANGE:
 		return "the requested offset/length lies outside the buffer"
 	case WASMOS_ERR_THREAD_BAD_ENTRY:

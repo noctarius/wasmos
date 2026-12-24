@@ -416,7 +416,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 |---|---|---|
 | `WASMOS_ERR_BLOCK_NO_SLOT` | -0x00140001 | no per-process block slot is available |
 | `WASMOS_ERR_BLOCK_NO_BACKING` | -0x00140002 | no physical backing could be obtained for the buffer |
-| `WASMOS_ERR_BLOCK_ABOVE_4G` | -0x00140003 | the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address |
+| `WASMOS_ERR_BLOCK_ABOVE_4G` | -0x00140003 | the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address |
 | `WASMOS_ERR_BLOCK_RANGE` | -0x00140004 | the requested offset/length lies outside the buffer |
 
 ### `thread` (domain 21) — guest thread creation and lifetime host calls

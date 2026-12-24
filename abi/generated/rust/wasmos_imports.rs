@@ -36,8 +36,10 @@ unsafe extern "C" {
     pub fn ipc_notify(a0: i32) -> i32;
     /// Read field `field` of the caller's last-received message, where 0=type,
     /// 1=request_id, 2=arg0, 3=arg1, 4=source, 5=destination, 6=arg2, 7=arg3; returns
-    /// the field value, or -1 if no valid message is stored or `field` is out of
-    /// range.
+    /// the field value, IPC_ERR_NOENT when no message has been received yet, or
+    /// IPC_ERR_INVALID when `field` is not a field id. A field value can itself be
+    /// negative, so a caller tells the codes from a value by first checking that a
+    /// receive succeeded.
     pub fn ipc_last_field(a0: i32) -> i32;
     /// Read a single byte from the serial console into guest memory at buf_offset
     /// (len is the buffer capacity, must be > 0). Returns 1 when a byte was stored,

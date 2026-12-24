@@ -47,8 +47,10 @@ extern int32_t wasmos_ipc_try_recv(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos"
 extern int32_t wasmos_ipc_notify(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos", "ipc_notify");
 /* Read field `field` of the caller's last-received message, where 0=type,
  * 1=request_id, 2=arg0, 3=arg1, 4=source, 5=destination, 6=arg2, 7=arg3; returns
- * the field value, or -1 if no valid message is stored or `field` is out of
- * range.
+ * the field value, IPC_ERR_NOENT when no message has been received yet, or
+ * IPC_ERR_INVALID when `field` is not a field id. A field value can itself be
+ * negative, so a caller tells the codes from a value by first checking that a
+ * receive succeeded.
  */
 extern int32_t wasmos_ipc_last_field(int32_t field) WASMOS_WASM_IMPORT("wasmos", "ipc_last_field");
 /* Read a single byte from the serial console into guest memory at buf_offset

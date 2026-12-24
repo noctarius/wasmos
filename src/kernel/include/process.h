@@ -123,8 +123,14 @@ struct process;
  * never freed by the kernel. */
 typedef process_run_result_t (*process_entry_t)(struct process* process, void* arg);
 /* Entry point of a kernel worker thread (process_thread_spawn_worker_internal).
- * Unlike process_entry_t it runs on the worker's own kernel stack and is
- * expected to loop internally; returning ends the thread. */
+ * Unlike process_entry_t it runs on the worker's own kernel stack, but like it
+ * the entry is called from the top once per dispatch
+ * (process_run_worker_on_stack). Returning PROCESS_RUN_YIELDED, IDLE or BLOCKED
+ * -- or yielding or blocking inside the entry, which returns to the dispatcher
+ * as PROCESS_RUN_BLOCKED and discards the worker's stack frames -- leaves the
+ * thread runnable, and its next dispatch calls the entry again from the top, so
+ * state that must survive lives in `arg`, never on the stack. Only
+ * PROCESS_RUN_EXITED or PROCESS_RUN_THREAD_EXITED ends the thread. */
 typedef process_run_result_t (*process_thread_worker_entry_t)(struct process* process, uint32_t tid,
                                                               void* arg);
 

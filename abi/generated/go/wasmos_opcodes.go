@@ -357,7 +357,14 @@ const BLOCK_IPC_WRITE_REQ int32 = 0x301
 const BLOCK_IPC_IDENTIFY_REQ int32 = 0x302
 // Commit everything already written to durable media, so a caller that
 // orders its writes can rely on that order surviving power loss.
-// arg0..arg3 reserved (must be zero).
+// Carries a wasmos_block_request_t in the CALLER's transfer buffer, as
+// BLOCK_IPC_READ_REQ does: arg0=buffer_id arg1=byte_offset arg2=size
+// arg3=reserved(0). Only `version` and `target` are read: `target` names
+// the device whose cache to commit, because a backend serving several
+// disks on one endpoint cannot infer it from the sender. The remaining
+// fields are zero; a flush moves no sectors. A single-disk backend may
+// answer without reading the descriptor, as it does for an IDENTIFY with
+// arg0 = 0.
 // Ordering a request after a reply only guarantees the DEVICE saw them in
 // that order; a volatile write cache may still lose the earlier ones. A
 // journal barrier (docs/WFS_WASMOS_FILE_SYSTEM.md section 14, steps 2, 4

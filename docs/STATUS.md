@@ -1491,9 +1491,18 @@ linked feature documents for rationale and rollout plans.
   `MM_USER_IMAGE_BASE`, W^X, a stack with a guard page) and
   `process_enter_user`; the libsys_native start file builds the driver API
   table from the system-call wrappers. Built with `native(..., ring3=True)`.
-  Only the test probe (`examples/r3probe.wap`, `tests/test_native_ring3.py`)
-  is built this way; every service and driver still runs in ring 0.
-  `/sys/proc/<pid>/ring` reports a process's level (#669).
+  The test probe (`examples/r3probe.wap`, `tests/test_native_ring3.py`) and
+  font-service (#175 phase P2, `tests/test_font_service_ring3.py`) are built
+  this way; every other native service and driver still runs in ring 0.
+  `/sys/proc/<pid>/ring` reports a process's level (#669). The loader accepts
+  lld's RELRO layout, a range that starts inside a page together with its
+  segment (#818).
+- Font IPC round trips, ring 0 vs ring 3 (#175 P2, 2026-12-24,
+  `font_probe bench <n>`: one request in flight, timed with sched_ticks, WARP
+  SMP, 4 vCPUs). aarch64 under HVF, n=5000, five runs each: GET_METRICS
+  ~151 -> ~169 us, MEASURE_GLYPH ~164 -> ~187 us, RASTER_GLYPH_INTO ~297 ->
+  ~324 us (+9-14%). x86_64 under TCG, n=1000: ~1.64 ms, ~1.65 ms and
+  ~3.4-3.8 ms either way, within run-to-run variation.
 - Boot cost baseline for the #175 migration, measured 2026-12-23 at
   `3b3334bfe6` (kernel's first line to the CLI prompt, `-smp 4`, 512 MiB, the
   `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG

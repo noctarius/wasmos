@@ -12,7 +12,7 @@ system-call wrappers, and its argument selects what it does.
   it names that is not its own changes nothing.
 - The anonymous memory it maps is given back when it exits.
 - /sys/proc/<pid>/ring reads 3 for it and 0 for a native service the ring-0
-  loader still runs (font-service).
+  loader still runs (gfx-compositor).
 - An entry that refuses the API version (returns -2) ends the process
   START_FAILED with WASMOS_ERR_DRIVER_ABI_MISMATCH, as a refused ring-0 start
   does.
@@ -193,7 +193,7 @@ class NativeRing3Test(unittest.TestCase):
         self.assertEqual(match.group(1), b"start failed")
         self.assertEqual(int(match.group(2)), ABI_MISMATCH)
 
-    @requires_package("system/services/fontsvc.wap")
+    @requires_package("system/services/gfxcomp.wap")
     def test_d_sysfs_reports_the_ring(self):
         """/sys/proc/<pid>/ring is 3 for the ring-3 probe and 0 for a native
         service the ring-0 loader runs."""
@@ -205,9 +205,9 @@ class NativeRing3Test(unittest.TestCase):
         self.assertTrue(self.session.expect_from(start, PROMPT, timeout_s=60))
         pid = HOLD.search(bytes(self.session.buf[start:])).group(1).decode()
         self.assertEqual(self._value(f"/sys/proc/{pid}/ring"), b"3")
-        font = self._value("/sys/services/font/pid").decode()
-        self.assertRegex(font, r"^\d+$")
-        self.assertEqual(self._value(f"/sys/proc/{font}/ring"), b"0")
+        gfx = self._value("/sys/services/gfx/pid").decode()
+        self.assertRegex(gfx, r"^\d+$")
+        self.assertEqual(self._value(f"/sys/proc/{gfx}/ring"), b"0")
 
 
 if __name__ == "__main__":

@@ -601,7 +601,7 @@ def native_libsys_modules(b, stem, target):
     }
 
 
-def zig_object(b, out, root, includes, modules, implicit=(), root_deps=None):
+def zig_object(b, out, root, includes, modules, implicit=(), root_deps=None, pie=False):
     """Compile a native Zig root module to an object for the target architecture.
 
     `includes` are the root module's -I directories. `modules` maps each
@@ -609,7 +609,9 @@ def zig_object(b, out, root, includes, modules, implicit=(), root_deps=None):
     -I directories, the modules it imports); each is defined with
     `-M<name>=<file>` after its own includes and `--dep` flags. The root module
     imports `root_deps`, by default every module. Zig emits no depfile, so
-    `implicit` lists the files the object depends on beyond the module roots."""
+    `implicit` lists the files the object depends on beyond the module roots.
+    `pie` compiles position-independent code, Zig's form of
+    NATIVE_RING3_CFLAGS, for an object of a native(ring3=True) image."""
     argv = [
         b.tools["zig"],
         "build-obj",
@@ -619,6 +621,8 @@ def zig_object(b, out, root, includes, modules, implicit=(), root_deps=None):
         "ReleaseSmall",
         "-fstrip",
     ]
+    if pie:
+        argv.append("-fPIE")
     for dep in modules if root_deps is None else root_deps:
         argv += ["--dep", dep]
     argv += [x for d in includes for x in ("-I", str(d))] + [f"-Mroot={root}"]

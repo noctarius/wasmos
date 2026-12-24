@@ -140,9 +140,9 @@ Everything else executes at CPL=0.
 | WARP guest code | 3 | `warp_r3_call_export` (`src/kernel/warp_driver.cpp`) → `arch_warp_r3_enter` → `WARP_R3_ENTRY_TRAMPOLINE`; host calls re-enter the kernel via `int 0x80` (x86_64) or `svc #0` (aarch64) with number `WARP_HC_SYSCALL_BASE` (0x100) + ordinal |
 | native ring-3 probes | 3 | `process_set_user_entry` (`src/kernel/process.c`), called only from `kernel_ring3_smoke_runtime.c` and `kernel_ring3_probe_runtime.c` |
 | native ring-3 threads | 3 | `process_thread_spawn_user_internal` (`src/kernel/process.c`), called only from the `THREAD_CREATE` case in `syscall.c` |
-| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
+| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` (font-service, the test probe) | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
 | **the wasm3 interpreter** — the only runtime component executing at CPL=0 | **0** | `process_trampoline` → `entry_fn(...)` (`src/kernel/process.c`) — no ring transition occurs |
-| untagged native `.wap` services (gfx-compositor, font-service, net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
+| untagged native `.wap` services (gfx-compositor, net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
 
 `src/kernel/wasm3/` contains no ring-3 code. The interpreter loop executing a guest is
 ordinary kernel code on the process's kernel thread.

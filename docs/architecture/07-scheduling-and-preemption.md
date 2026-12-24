@@ -580,32 +580,35 @@ selective preemption inside the process manager.
 
 ### Lock Hierarchy
 
-> **Open conflict.** The order below places the event lock outside the endpoint
-> lock. `src/kernel/include/ipc.h` ("LOCK ORDER") mandates the reverse, and
-> [Kernel Lock Hierarchy](../LOCK_HIERARCHY.md) records the order the source
-> follows. Until this is resolved, use those two for any new lock site.
-
-Strict ordering to prevent deadlock.  Acquire from outermost to innermost:
+[Kernel Lock Hierarchy](../LOCK_HIERARCHY.md) is the authority for every lock
+order; `src/kernel/include/ipc.h` ("LOCK ORDER") states the IPC part. The
+scheduler-relevant chains, outermost first (an arrow reads "is held while
+acquiring"):
 
 ```
-cpu_sched_t.lock         (per-CPU ready queue)
-  │
-  └─► process_t.runtime_lock   (runtime reentrancy guard, if needed)
-        │
-        └─► sched_event_t.lock   (event wait list)
-              │
-              └─► ipc_endpoint_t.lock  (message queue + poll_struct)
-                    │
-                    └─► futex_table_bucket.lock  (futex hash bucket, leaf)
+process_t.runtime_lock         (held for a whole wasm timeslice; outermost)
+
+g_endpoint_table_lock          (released once ep->lock is held)
+  └─► ipc_endpoint_t.lock      (message queue, poll state)
+        └─► sched_event_t.lock (wait list, signal state)
+              ├─► g_thread_table_lock
+              └─► cpu_sched_t.lock   (per-CPU ready queue)
+
+futex bucket lock
+  └─► sched_event_t.lock
 ```
+
+The endpoint lock is outside the event lock: a send queues the message and
+wakes the receiver under `ep->lock`, and the receiver checks the queue and
+blocks under the same lock, so the wakeup cannot be lost.
 
 Rules:
-- Never acquire a coarser lock while holding a finer one.
-- `cpu_sched_t.lock` acquired with IRQs saved (`spinlock_lock_irqsave`) from
-  IRQ context.
-- `sched_event_t.lock` is acquired before transitioning to BLOCKED and released
-  before `process_yield`.
-- Futex bucket lock is a leaf — nothing else acquired while it is held.
+- Never acquire a lock while holding one that the chains above place inside it.
+- A wake changes the thread's state under `g_thread_table_lock`, releases it,
+  and only then enqueues under `cpu_sched_t.lock`; nothing takes
+  `g_thread_table_lock` while holding a queue lock.
+- `sched_event_t.lock` is acquired before the thread transitions to BLOCKED
+  and released before `process_yield`.
 
 ---
 

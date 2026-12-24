@@ -214,13 +214,14 @@ change that nests one adds the order to this section.
 
 ## Cross-group rules
 
-- No lock from the **scheduler / IPC group** is acquired while holding any
-  lock from the **memory group**, and vice versa. Allocation is outside this
-  rule as the code stands: `g_endpoint_table_lock`, `g_select_table_lock`,
-  `ep->lock`, `g_process_table_lock`, and `g_thread_table_lock` are all held
-  across table or queue growth, which takes `g_slab_lock` and `g_pfa_lock`. The
-  reverse must never occur: a holder of `g_slab_lock` or `g_pfa_lock` takes no
-  scheduler or IPC lock.
+- No lock from the **memory group** is acquired while holding a lock from the
+  **scheduler / IPC group**, and the reverse holds too, with one exception:
+  **allocation**. Tables and queues grow on demand (no fixed-size tables), so
+  `g_endpoint_table_lock`, `g_select_table_lock`, `ep->lock`,
+  `g_process_table_lock` and `g_thread_table_lock` may be held across growth,
+  which takes `g_slab_lock` and `g_pfa_lock`. The direction is one-way: a holder
+  of `g_slab_lock` or `g_pfa_lock` takes no scheduler or IPC lock, so the
+  exception cannot close a cycle.
 - `__atomic_*` and `__sync_*` operations on individual flags
   (`blocking_transition`, etc.) are not spinlocks and carry no ordering constraint relative to the above
   hierarchy — they use explicit memory-order arguments instead.
@@ -250,9 +251,10 @@ Before adding a `spinlock_lock` call, answer:
 ## Known exceptions and notes
 
 - `g_thread_table_lock`, `g_contexts_lock`, and `g_wasm3_heap_lock` are not leaf
-  locks, although earlier revisions of this document required it. The trees above
-  record what each of them nests in the source. Whether leaf status should be
-  restored in the code is open.
+  locks. Each nests the locks its tree above records (the ready-queue lock; the
+  region, paging, slab and frame-allocator locks; the linear-memory slot and
+  memory-context locks), and those nestings are acyclic. No leaf rule applies
+  to them.
 
 - `g_endpoint_table_lock → ep->lock`: the table lock is held while acquiring
   the endpoint lock to prevent the slot being freed between lookup and lock.

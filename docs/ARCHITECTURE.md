@@ -111,7 +111,6 @@ in-kernel scheduler rather than an optional mode.
 
 ### Scheduler
 - [Threadable Scheduler Design](architecture/29-threadable-scheduler.md)
-- [IPC Direct Switch](architecture/30-ipc-direct-switch.md) - unimplemented proposal; it conflicts with the futures model, and #199 tracks whether to reconcile or drop it
 
 ### User-Space Concurrency
 - [Coroutines, Futures, and Promises](architecture/32-coroutines-futures-promises.md) - the shipped single-worker coroutine/future/promise runtime (stackful for native code, stackless for WASM guests; C, Rust, Zig, Go, and AssemblyScript bindings), which replaces synchronous IPC, plus two proposals: the M:N design and a green-thread mechanism (§52) that suspends WASM guests at the host-call boundary

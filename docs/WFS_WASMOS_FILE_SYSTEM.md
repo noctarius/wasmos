@@ -239,7 +239,10 @@ Zero is not a valid state.
 
 A driver sets `state` to `WFS_STATE_DIRTY` before its first write and back to
 `WFS_STATE_CLEAN` on unmount. Mount replays the journal only when `state` is
-not `WFS_STATE_CLEAN`.
+`WFS_STATE_DIRTY`. A `WFS_STATE_ERROR` volume reached that state because an
+inconsistency was found, often by a replay that failed, so mount does not
+replay it: it mounts read-only, and `fsck.wfs` clears `state` once a run finds
+nothing it cannot repair.
 
 `free_blocks` and `free_objects` are the sums of the per-group counters and let
 a `statfs` answer without scanning every bitmap. They are advisory: fsck
@@ -937,7 +940,8 @@ on failure, scan for backups and take the highest valid generation
 validate feature flags
 validate block_size and blocks_per_group == 8 * block_size
 read the block group descriptor table
-if state != WFS_STATE_CLEAN, replay the journal
+if state == WFS_STATE_DIRTY, replay the journal
+if state == WFS_STATE_ERROR, mount read-only without a replay
 mount root directory
 before the first write, set state = WFS_STATE_DIRTY and flush
 ```
@@ -947,7 +951,9 @@ and is unknown until this read completes.
 
 The `state` check is what keeps a clean mount from replaying: a volume
 unmounted cleanly has nothing in its journal to apply, and scanning it on every
-mount costs a full journal read for no result.
+mount costs a full journal read for no result. An `ERROR` volume is not
+replayed either, because a replay that already failed would fail on every
+mount.
 
 Root object:
 

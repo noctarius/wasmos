@@ -93,27 +93,24 @@ These come from a single reading.
 | Every damaged present is a full repaint | #560 |
 | Bare `-1` across boundaries | #146, #664, #727 |
 
-## Decisions needed
+## Decisions
 
-1. **Event lock and endpoint lock.** Documents 07 and 29 place the event lock
-   outside the endpoint lock. `src/kernel/include/ipc.h` mandates the reverse, and
-   the source follows it. Both documents carry a note. Document 30 repeats the
-   old order.
-2. **Leaf locks.** `docs/LOCK_HIERARCHY.md` required `g_thread_table_lock`,
-   `g_contexts_lock`, and `g_wasm3_heap_lock` to be leaf locks. The source nests
-   other locks under them. Decide whether the code or the rule is wrong.
-3. **Allocation under IPC and scheduler locks.** The cross-group rule forbids
-   mixing the two lock groups, but table and queue growth allocates memory under
-   scheduler and IPC locks. The document records this as an exception.
-4. **RX doorbell.** The contract is a doorbell on an empty to non-empty edge only.
-   net-stack sends one after every delivery.
-5. **WFS replay in the `ERROR` state.** The specification requires replay whenever
-   the state is not `CLEAN`. The driver replays only `DIRTY`, on purpose
-   (`wfs_super.c`, ~183).
-6. **Library stack size and assets.** Document 41 described a manifest-set library
-   stack size and library asset access. Neither is implemented, and both are now
-   marked so.
-7. **IPC direct switch.** Document 30 remains a proposal (#199).
+Resolved 2026-12-24:
+
+1. **Event lock and endpoint lock.** The source's order stands: `ep->lock` is
+   outside the event lock (`ipc.h` "LOCK ORDER"). Documents 07 and 29 follow it.
+2. **Leaf locks.** `g_thread_table_lock`, `g_contexts_lock` and
+   `g_wasm3_heap_lock` are not leaf locks; `docs/LOCK_HIERARCHY.md` records
+   their acyclic nestings.
+3. **Allocation under IPC and scheduler locks.** A one-way rule: scheduler and
+   IPC locks may be held across allocation; allocator locks never take a
+   scheduler or IPC lock (`docs/LOCK_HIERARCHY.md`, Cross-group rules).
+4. **RX doorbell.** The edge rule stands; net-stack's per-delivery doorbell is
+   #952.
+5. **WFS replay in the `ERROR` state.** The driver's behavior stands: only
+   `DIRTY` is replayed. The specification's mount procedure (§15) follows it.
+6. **Library stack size and assets.** #950 and #951.
+7. **IPC direct switch.** Dropped: document 30 is removed and #199 closed.
 
 ## Stale source text
 

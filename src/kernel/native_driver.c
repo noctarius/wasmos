@@ -28,6 +28,9 @@
 #include "hostcall_dma.h"
 #include "io_region.h"
 #include "native_image.h"
+/* The system-call bodies (syscall_native.c): the table entries whose gate is
+ * the system call's call them. */
+#include "../../abi/generated/kernel/wasmos_syscall_bodies.h"
 #include <string.h>
 #include <stddef.h>
 
@@ -575,21 +578,26 @@ int native_xfer_buffer_owns_mapped_kind(uint32_t driver_ctx, uint32_t kind) {
     return found;
 }
 
-/* wasmos_driver_api_t.xfer_buffer_acquire: NULL on any refusal (TODO(#583)). */
+/* wasmos_driver_api_t.xfer_buffer_acquire: NULL on any refusal (TODO(#583)).
+ * The system call's body decides, so a ring-0 image meets the gate a ring-3
+ * image does: a BUFFER_KIND_FRAMEBUFFER object needs `mmio.map` (#762). */
 static void* nd_xfer_buffer_acquire(uint32_t kind, uint32_t size, uint32_t* out_buffer_id) {
     process_t* proc = process_get(process_current_pid());
-    uint64_t virt = 0u;
-    uint32_t buffer_id = 0u;
+    uint64_t buffer_id = 0u;
     if (out_buffer_id) {
         *out_buffer_id = 0;
     }
-    if (!proc || native_xfer_buffer_acquire(proc->context_id, kind, size, &virt, &buffer_id) != 0) {
+    if (!proc) {
+        return (void*)0;
+    }
+    const int64_t virt = sys_native_xfer_buffer_acquire(proc, kind, size, &buffer_id);
+    if (virt <= 0) {
         return (void*)0;
     }
     if (out_buffer_id) {
-        *out_buffer_id = buffer_id;
+        *out_buffer_id = (uint32_t)buffer_id;
     }
-    return ptr_cast(void, virt);
+    return ptr_cast(void, (uint64_t)virt);
 }
 
 /* Drop what a borrowed slot holds once no page table names it any more: the
@@ -1376,15 +1384,17 @@ static int nd_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_endpoi
     return rc != WASMOS_ERR_NONE ? rc : (int)borrow_id;
 }
 
-/* TODO(#762): the table entry records the endpoint for any ring-0 caller. The
- * ring-3 call (sys_native_console_register_fb) requires the `mmio.map`
- * capability, ownership of the endpoint and a mapped FRAMEBUFFER object. */
+/* wasmos_driver_api_t.console_register_fb: -1 on any refusal (TODO(#583)).
+ * The system call's body decides, so a ring-0 caller meets the gate a ring-3
+ * caller does (#762): the `mmio.map` capability, an endpoint of its own and a
+ * mapped FRAMEBUFFER object of its own. `context_id` is not read; the caller
+ * is the current process. */
 static int nd_console_register_fb(uint32_t context_id, uint32_t endpoint) {
     (void)context_id;
-    if (endpoint == IPC_ENDPOINT_NONE) {
+    process_t* proc = process_get(process_current_pid());
+    if (!proc || sys_native_console_register_fb(proc, endpoint) != 0) {
         return -1;
     }
-    process_manager_set_framebuffer_endpoint(endpoint);
     return 0;
 }
 

@@ -1,14 +1,22 @@
-"""gfx_compositor: native Zig service, run in ring 0 by the kernel's native driver loader (static ELF for the target architecture)."""
+"""gfx_compositor: native ring-3 Zig service (static ELF for the target architecture)."""
 
 from toolchains import arch
-from wasmos_rules import install, native, native_libsys_modules, translate_c, zig_object
+from wasmos_rules import (
+    NATIVE_RING3_CFLAGS,
+    install,
+    native,
+    native_libsys_modules,
+    translate_c,
+    zig_object,
+)
 
-# Shared flags for the C objects linked beside the Zig object.
+# The image runs in ring 3 (native(ring3=True)), so every object is
+# position-independent: NATIVE_RING3_CFLAGS for the C objects linked beside
+# the Zig object, pie=True for the Zig object.
 CFLAGS = [
     "-ffreestanding",
     "-fno-stack-protector",
-    "-fno-pic",
-    "-fno-pie",
+    *NATIVE_RING3_CFLAGS,
     "-fno-builtin",
     "-nostdlib",
     "-O2",
@@ -51,6 +59,7 @@ def build(b):
         },
         root_deps=["libsys", "gfx_c", "build_options"],
         implicit=[*b.glob("*.zig"), *b.glob("zig/*.zig", root=libsys)],
+        pie=True,
     )
     tc = b.toolchain("native")
     sys_inc = [f"-I{drivers_inc}", f"-I{libc_inc}", f"-I{libsys / 'include'}"]
@@ -71,7 +80,9 @@ def build(b):
         subdir="obj/gfx_compositor",
     )
     objs += tc.compile(
-        [libsys / arch(b.cfg).coroutine_asm], subdir="obj/gfx_compositor"
+        [libsys / arch(b.cfg).coroutine_asm],
+        flags=NATIVE_RING3_CFLAGS,
+        subdir="obj/gfx_compositor",
     )
-    wap = native(b, "gfx_compositor", objs, entry="initialize")
+    wap = native(b, "gfx_compositor", objs, entry="initialize", ring3=True)
     install(b, "system/services/gfxcomp.wap", wap)

@@ -11,8 +11,9 @@ system-call wrappers, and its argument selects what it does.
 - Through the table it reaches every family of native call, and a context id
   it names that is not its own changes nothing.
 - The anonymous memory it maps is given back when it exits.
-- /sys/proc/<pid>/ring reads 3 for it and 0 for a native service the ring-0
-  loader still runs (gfx-compositor).
+- /sys/proc/<pid>/ring reads 3 for it and 0 for the same probe built for the
+  ring-0 loader (examples/r0probe.wap), which the ring-0 loader runs until
+  #175 removes it.
 - An entry that refuses the API version (returns -2) ends the process
   START_FAILED with WASMOS_ERR_DRIVER_ABI_MISMATCH, as a refused ring-0 start
   does.
@@ -54,6 +55,8 @@ STATUS = re.compile(rb"status=(-?\d+)\.")
 FREE_LINE = re.compile(rb"free:\s+(\d+) (B|KB|MB|GB)")
 UNIT_BYTES = {b"B": 1, b"KB": 1 << 10, b"MB": 1 << 20, b"GB": 1 << 30}
 HOLD = re.compile(rb"\[r3probe\] hold pid=(\d+)")
+R0_PROBE = "/boot/examples/r0probe.wap"
+R0_HOLD = re.compile(rb"\[r0probe\] hold pid=(\d+)")
 # WASMOS_ERR_DRIVER_ABI_MISMATCH: -((WASMOS_ERR_DOMAIN_DRIVER 7 << 16) | 8)
 # (abi/errors.yaml).
 ABI_MISMATCH = -((7 << 16) | 8)
@@ -193,21 +196,24 @@ class NativeRing3Test(unittest.TestCase):
         self.assertEqual(match.group(1), b"start failed")
         self.assertEqual(int(match.group(2)), ABI_MISMATCH)
 
-    @requires_package("system/services/gfxcomp.wap")
-    def test_d_sysfs_reports_the_ring(self):
-        """/sys/proc/<pid>/ring is 3 for the ring-3 probe and 0 for a native
-        service the ring-0 loader runs."""
-        start = self.session.send_command(f"spawn {PROBE} hold", timeout_s=60)
+    def _hold(self, probe: str, hold: "re.Pattern[bytes]") -> str:
+        """Spawn `probe hold` and return the pid it reports."""
+        start = self.session.send_command(f"spawn {probe} hold", timeout_s=60)
         self.assertTrue(
-            self.session.expect_from(start, HOLD, timeout_s=60),
-            f"the probe did not hold\n{self.session.tail()}",
+            self.session.expect_from(start, hold, timeout_s=60),
+            f"{probe} did not hold\n{self.session.tail()}",
         )
         self.assertTrue(self.session.expect_from(start, PROMPT, timeout_s=60))
-        pid = HOLD.search(bytes(self.session.buf[start:])).group(1).decode()
+        return hold.search(bytes(self.session.buf[start:])).group(1).decode()
+
+    @requires_package("examples/r0probe.wap")
+    def test_d_sysfs_reports_the_ring(self):
+        """/sys/proc/<pid>/ring is 3 for the ring-3 probe and 0 for the probe
+        the ring-0 loader runs."""
+        pid = self._hold(PROBE, HOLD)
         self.assertEqual(self._value(f"/sys/proc/{pid}/ring"), b"3")
-        gfx = self._value("/sys/services/gfx/pid").decode()
-        self.assertRegex(gfx, r"^\d+$")
-        self.assertEqual(self._value(f"/sys/proc/{gfx}/ring"), b"0")
+        r0 = self._hold(R0_PROBE, R0_HOLD)
+        self.assertEqual(self._value(f"/sys/proc/{r0}/ring"), b"0")
 
 
 if __name__ == "__main__":

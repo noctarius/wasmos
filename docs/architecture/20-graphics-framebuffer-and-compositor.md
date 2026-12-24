@@ -32,7 +32,11 @@ gfx-compositor ──MOUSE IPC────────────────�
 ```
 
 Registered endpoint names: `gfx` (compositor), `font` (font service).
-Both services are native ELF binaries using `wasmos_driver_api_t`.
+Both services are native ELF binaries using `wasmos_driver_api_t`, built for
+the ring-3 loader: each runs in user mode and reaches the kernel through the
+native system calls
+([Ring 3 Isolation](11-ring3-isolation-and-separation.md), "Native Service
+Isolation").
 
 Service manifests (`linker.metadata`):
 
@@ -46,7 +50,7 @@ Service manifests (`linker.metadata`):
 | [deps] needs           | -              | fs.vfs       |
 | [deps] wants           | fb, vt, mouse, font | -       |
 | [deps] provides        | gfx            | font         |
-| capabilities           | ipc.basic      | ipc.basic    |
+| capabilities           | ipc.basic, mmio.map | ipc.basic |
 
 ---
 
@@ -863,7 +867,9 @@ WASMOS_NATIVE_ABI_VERSION = 19u
 
 The compositor acquires the framebuffer as an owned xfer buffer via
 `api().xfer_buffer_acquire(ND_BUFFER_KIND_FRAMEBUFFER, fb_size, &g_fb_buffer_id)`,
-which returns a direct pointer to the linear scanout surface.
+which returns a direct pointer to the linear scanout surface. That kind, and
+`framebuffer_info`, need the `mmio.map` capability, which the compositor's
+manifest declares (#762).
 It also uses `api().sched_ticks()` to time shared pointer gestures such as
 double-click detection.
 

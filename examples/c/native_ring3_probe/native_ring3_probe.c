@@ -28,6 +28,16 @@
  *                  `initialize`, the entry's refusal of the table's ABI
  *                  version, which the start file turns into a START_FAILED
  *                  end with WASMOS_ERR_DRIVER_ABI_MISMATCH.
+ *   fb-gate        asks to register an endpoint of its own as the
+ *                  framebuffer controller and for a BUFFER_KIND_FRAMEBUFFER
+ *                  object, neither of which a process without `mmio.map` may
+ *                  get (#762). Prints "[r3probe] fb-gate register refused
+ *                  <code>" or "[r3probe] fb-gate register GRANTED", then
+ *                  "[r3probe] fb-gate acquire refused" or "... GRANTED", and
+ *                  exits 0 when both were refused, 1 otherwise.
+ * The probe is built a second time for the ring-0 loader, as
+ * examples/r0probe.wap (examples/c/BUILD.py, PROBE_TAG "[r0probe]"). At ring 0
+ * a fault is the kernel's, so only its fb-gate and hold modes are run there.
  * A fault mode that comes back from its access prints
  * "[r3probe] survived <mode>" and exits 3. No argument, or another one, prints
  * the usage and exits 2. */
@@ -36,6 +46,11 @@
 
 #include "wasmos_native_driver.h"
 #include "wasmos_status.h"
+
+/* The tag every line starts with; the ring-0 build defines "[r0probe]". */
+#ifndef PROBE_TAG
+#define PROBE_TAG "[r3probe]"
+#endif
 
 #define PROBE_KERNEL_ADDRESS 0xFFFFFFFF80000000ull
 /* In the user slot (docs/architecture/11, "Virtual Address Layout") and in no
@@ -90,14 +105,14 @@ static void probe_write_i64(int64_t v) {
 }
 
 static void probe_ok(const char* step) {
-    probe_write("[r3probe] ");
+    probe_write(PROBE_TAG " ");
     probe_write(step);
     probe_write(" ok\n");
 }
 
 /* Reports `step` failed with `value` and ends the process with status 1. */
 static void probe_fail(const char* step, int64_t value) {
-    probe_write("[r3probe] ");
+    probe_write(PROBE_TAG " ");
     probe_write(step);
     probe_write(" FAILED ");
     probe_write_i64(value);
@@ -307,7 +322,7 @@ static void probe_api(const wasmos_spawn_info_t* si) {
         probe_fail("ids", 0);
     }
     probe_ok("ids");
-    probe_write("[r3probe] api done\n");
+    probe_write(PROBE_TAG " api done\n");
 }
 
 static uint8_t g_ballast[PROBE_BALLAST_BYTES];
@@ -333,18 +348,51 @@ static void probe_mem(void) {
     for (uint32_t off = 0; off < PROBE_MEM_BYTES; off += PROBE_PAGE) {
         mem[off] = 0x6Du;
     }
-    probe_write("[r3probe] mem touched\n");
+    probe_write(PROBE_TAG " mem touched\n");
 }
 
 static void probe_hold(void) {
     const uint32_t ep = g_api->ipc_create_endpoint();
-    probe_write("[r3probe] hold pid=");
+    probe_write(PROBE_TAG " hold pid=");
     probe_write_i64(g_api->sched_current_pid());
     probe_write("\n");
     g_api->proc_notify_ready();
     for (;;) {
         (void)g_api->ipc_wait(0u, ep, 0u);
     }
+}
+
+/* Asks for what only a holder of `mmio.map` that owns the framebuffer object
+ * gets (docs/architecture/11-ring3-isolation-and-separation.md, "Native
+ * System Calls"; #762): the framebuffer controller role for an endpoint of
+ * its own, asked first so that its answer does not depend on the object, then
+ * the object, which is released again when it is given. Returns 1 when either
+ * was granted. */
+static int probe_fb_gate(void) {
+    int granted = 0;
+    const uint32_t ep = g_api->ipc_create_endpoint();
+    if (ep == PROBE_IPC_ENDPOINT_NONE) {
+        probe_fail("fb-gate endpoint", (int64_t)ep);
+    }
+    const int rc = g_api->console_register_fb(0u, ep);
+    if (rc == 0) {
+        probe_write(PROBE_TAG " fb-gate register GRANTED\n");
+        granted = 1;
+    } else {
+        probe_write(PROBE_TAG " fb-gate register refused ");
+        probe_write_i64(rc);
+        probe_write("\n");
+    }
+    uint32_t buffer_id = 0u;
+    void* fb = g_api->xfer_buffer_acquire(ND_BUFFER_KIND_FRAMEBUFFER, PROBE_PAGE, &buffer_id);
+    if (fb) {
+        (void)g_api->xfer_buffer_release(buffer_id);
+        probe_write(PROBE_TAG " fb-gate acquire GRANTED\n");
+        granted = 1;
+    } else {
+        probe_write(PROBE_TAG " fb-gate acquire refused\n");
+    }
+    return granted;
 }
 
 /* The first argument of the startup record's NUL-separated list, or "". */
@@ -358,7 +406,7 @@ int initialize(wasmos_driver_api_t* api) {
 
     g_api = api;
     if (api->spawn_info(&si, args, PROBE_ARGS_CAP) != 0) {
-        probe_write("[r3probe] no spawn info\n");
+        probe_write(PROBE_TAG " no spawn info\n");
         return 1;
     }
     args[PROBE_ARGS_CAP - 1u] = '\0';
@@ -372,28 +420,31 @@ int initialize(wasmos_driver_api_t* api) {
         probe_mem();
         api->proc_exit(0);
     }
+    if (probe_streq(mode, "fb-gate")) {
+        api->proc_exit(probe_fb_gate());
+    }
     if (probe_streq(mode, "hold")) {
         probe_hold();
     }
     if (probe_streq(mode, "abi-refuse")) {
-        probe_write("[r3probe] abi-refuse\n");
+        probe_write(PROBE_TAG " abi-refuse\n");
         return -2;
     }
     if (probe_streq(mode, "fault-null")) {
-        probe_write("[r3probe] fault-null\n");
+        probe_write(PROBE_TAG " fault-null\n");
         (void)*(volatile uint32_t*)(uintptr_t)0u;
     } else if (probe_streq(mode, "fault-kernel")) {
-        probe_write("[r3probe] fault-kernel\n");
+        probe_write(PROBE_TAG " fault-kernel\n");
         (void)*(volatile uint32_t*)(uintptr_t)PROBE_KERNEL_ADDRESS;
     } else if (probe_streq(mode, "fault-unmapped")) {
-        probe_write("[r3probe] fault-unmapped\n");
+        probe_write(PROBE_TAG " fault-unmapped\n");
         *(volatile uint32_t*)(uintptr_t)PROBE_UNMAPPED_ADDRESS = 1u;
     } else {
-        probe_write("[r3probe] usage: api | mem | hold | abi-refuse | fault-null | "
-                    "fault-kernel | fault-unmapped\n");
+        probe_write(PROBE_TAG " usage: api | mem | hold | abi-refuse | fb-gate | fault-null | "
+                              "fault-kernel | fault-unmapped\n");
         api->proc_exit(2);
     }
-    probe_write("[r3probe] survived ");
+    probe_write(PROBE_TAG " survived ");
     probe_write(mode);
     probe_write("\n");
     api->proc_exit(3);

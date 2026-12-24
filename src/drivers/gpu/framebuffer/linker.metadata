@@ -12,3 +12,12 @@ heap_pages = 0
 
 [deps]
 provides = ["fb"]
+
+# The text console's framebuffer (fbtext_server.c): acquiring the
+# BUFFER_KIND_FRAMEBUFFER object, reading its geometry and registering as the
+# framebuffer controller need mmio.map
+# (docs/architecture/11-ring3-isolation-and-separation.md, "Native System
+# Calls"; #762).
+[[capabilities]]
+name = "mmio.map"
+flags = 0

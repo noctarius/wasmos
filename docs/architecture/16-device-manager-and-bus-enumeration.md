@@ -36,9 +36,6 @@ The device manager is the central coordinator for hardware discovery. It:
 typedef enum {
     HW_PHASE_INIT,
     HW_PHASE_SPAWN,
-    HW_PHASE_WAIT,
-    HW_PHASE_WAIT_INVENTORY,
-    HW_PHASE_WAIT_ACPI_INVENTORY,
     HW_PHASE_IDLE,
     HW_PHASE_FAILED,
 } hw_phase_t;
@@ -50,8 +47,6 @@ typedef enum {
     HW_SPAWN_RULE_PATH,
     HW_SPAWN_PCI_BUS,
     HW_SPAWN_ACPI_BUS,
-    HW_SPAWN_FS_INIT,
-    HW_SPAWN_FS_MANAGER,
 } hw_spawn_target_t;
 ```
 
@@ -85,13 +80,15 @@ the `/boot` volume through an initfs `volume` rule naming
 driver, and any other FAT volume through an `ENV{FSTYPE}="fat"` rule, whose
 mount request fs-manager performs by starting its own fs-fat backend.
 
+The manager has no target for fs-manager or fs-init either: the supervisor
+spawns both from their boot modules ahead of the device manager
+([Drivers and Services](15-drivers-and-services.md), "Bootstrap Startup
+Chain").
+
 With no target left the phase is `HW_PHASE_IDLE`; an arriving device or a
 loaded rule file that queues a rule returns it to `HW_PHASE_SPAWN`.
 `HW_PHASE_FAILED` is entered when the reply endpoint or its handlers cannot be
 set up, the startup arguments are invalid, or pci-bus cannot be spawned.
-
-`HW_PHASE_WAIT`, `HW_PHASE_WAIT_INVENTORY`, `HW_PHASE_WAIT_ACPI_INVENTORY`,
-`HW_SPAWN_FS_INIT` and `HW_SPAWN_FS_MANAGER` are declared and never entered.
 
 ---
 

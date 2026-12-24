@@ -34,8 +34,6 @@ static device_manager_state_t g_dm = {
     .request_id = 1,
     .module_count = 0,
     .pci_bus_index = -1,
-    .fs_init_index = -1,
-    .fs_manager_index = -1,
     .rules_roots_logged = 0,
     .idle_logged = 0,
     .rules_init_fail_logged = 0,
@@ -4201,22 +4199,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     if (g_dm.acpi_bus_index < 0) {
         g_dm.acpi_bus_index = module_index_by_name("acpi-bus");
     }
-    (void)query_module_meta_by_path(
-        "system/drivers/fs_init.wap", PROC_MODULE_SOURCE_INITFS, &g_dm.fs_init_index);
-    if (g_dm.fs_init_index < 0) {
-        g_dm.fs_init_index = module_index_by_name("fs-init");
-    }
-    (void)query_module_meta_by_path(
-        "system/services/fs_manager.wap", PROC_MODULE_SOURCE_INITFS, &g_dm.fs_manager_index);
-    if (g_dm.fs_manager_index < 0) {
-        g_dm.fs_manager_index = module_index_by_name("fs-manager");
-    }
     /* Bootstrap policy: always bring up pci-bus when present in initfs.
      * Runtime dedup/restart policy is handled by later lifecycle phases. */
     g_dm.need_pci_bus = (g_dm.pci_bus_index >= 0) ? 1 : 0;
     g_dm.need_acpi_bus = (g_dm.acpi_bus_index >= 0) ? 1 : 0;
-    g_dm.need_fs_init = 0;
-    g_dm.need_fs_manager = 0;
     g_dm.phase = HW_PHASE_SPAWN;
 
     for (;;) {
@@ -4260,8 +4246,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 }
                 /* pci-bus is ready; its inventory is already queued. */
                 g_dm.need_pci_bus = 0;
-                g_dm.need_fs_init = 0;
-                g_dm.need_fs_manager = 0;
                 consume_pci_inventory();
                 if (g_dm.acpi_bus_index >= 0) {
                     g_dm.need_acpi_bus = 1;
@@ -4466,12 +4450,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 g_dm.phase = HW_PHASE_SPAWN;
                 continue;
             }
-
-            /* HW_SPAWN_FS_INIT / HW_SPAWN_FS_MANAGER are unused but handled
-             * defensively to avoid falling through to the error path. */
-            g_dm.pending = HW_SPAWN_NONE;
-            g_dm.phase = HW_PHASE_SPAWN;
-            continue;
         }
 
         if (g_dm.phase == HW_PHASE_IDLE) {

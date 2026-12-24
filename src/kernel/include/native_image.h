@@ -42,8 +42,10 @@ typedef struct {
  *     both writable and executable, that is not readable (no PF_R: neither
  *     page-table format can map a user page present but unreadable), or that
  *     shares a page with another;
- *   - a second PT_GNU_RELRO, or one that does not start on a page or is not
- *     inside one writable PT_LOAD segment;
+ *   - a second PT_GNU_RELRO, or one that is not inside one writable PT_LOAD
+ *     segment or that starts inside a page after bytes of that segment (a
+ *     start inside a page is accepted where the segment starts too, as lld
+ *     lays it out);
  *   - an entry point outside every executable segment;
  *   - no loadable segment at all. */
 int native_image_check_ring3(const uint8_t* elf, uint32_t size, uint16_t machine,
@@ -54,7 +56,7 @@ int native_image_check_ring3(const uint8_t* elf, uint32_t size, uint16_t machine
  * program-header order: each PT_LOAD segment is one run, or up to three where
  * the PT_GNU_RELRO range covers some of its pages -- those are a run of their
  * own without W, as a dynamic loader's mprotect would leave them (from the
- * range's page-aligned start to its end rounded down to a page). Calls `emit` once per
+ * page the range starts in to its end rounded down to a page). Calls `emit` once per
  * run and stops at the first non-zero return, which it returns; 0 when every
  * run was emitted. The image must have passed the check. */
 int native_image_plan_ring3(const uint8_t* elf, uint32_t size,

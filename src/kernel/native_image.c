@@ -151,23 +151,25 @@ int native_image_check_ring3(const uint8_t* elf, uint32_t size, uint16_t machine
         return ni_refuse(why, "no loadable segment");
     }
     if (relro && relro->p_memsz != 0) {
-        /* A RELRO range starts on a page (lld and GNU ld align it), so
-         * dropping write from its pages takes it from no byte before it. */
-        if ((relro->p_vaddr & (NI_PAGE - 1ULL)) != 0) {
-            return ni_refuse(why, "RELRO range not page-aligned");
-        }
-        int inside = 0;
+        const ni_phdr_t* seg = NULL;
         for (uint16_t i = 0; i < hdr->e_phnum; ++i) {
             const ni_phdr_t* ph = ni_phdr(elf, i);
             if (ph->p_type == NI_PT_LOAD && (ph->p_flags & NATIVE_IMAGE_PF_W) &&
                 relro->p_vaddr >= ph->p_vaddr && relro->p_memsz <= ph->p_memsz &&
                 relro->p_vaddr - ph->p_vaddr <= ph->p_memsz - relro->p_memsz) {
-                inside = 1;
+                seg = ph;
                 break;
             }
         }
-        if (!inside) {
+        if (!seg) {
             return ni_refuse(why, "RELRO range outside a writable segment");
+        }
+        /* Write is dropped from the whole page the range starts in. That
+         * takes it from no other byte when the range starts on a page (GNU
+         * ld) or where its segment starts (lld, which page-aligns only the
+         * end): no other segment shares that page. */
+        if ((relro->p_vaddr & (NI_PAGE - 1ULL)) != 0 && relro->p_vaddr != seg->p_vaddr) {
+            return ni_refuse(why, "RELRO range starts inside a page after bytes of its segment");
         }
     }
     if (!entry_found) {
@@ -213,7 +215,7 @@ int native_image_plan_ring3(const uint8_t* elf, uint32_t size,
         uint64_t ro_hi = hi;
         if (relro && relro->p_memsz != 0 && (ph->p_flags & NATIVE_IMAGE_PF_W) &&
             relro->p_vaddr >= ph->p_vaddr && relro->p_vaddr < ph->p_vaddr + ph->p_memsz) {
-            ro_lo = relro->p_vaddr;
+            ro_lo = ni_page_down(relro->p_vaddr);
             ro_hi = ni_page_down(relro->p_vaddr + relro->p_memsz);
             if (ro_hi <= ro_lo) {
                 ro_lo = hi;

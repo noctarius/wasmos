@@ -2,17 +2,25 @@
 
 import openlibm_sources
 from toolchains import arch
-from wasmos_rules import install, native, native_libsys_modules, translate_c, zig_object
+from wasmos_rules import (
+    NATIVE_RING3_CFLAGS,
+    install,
+    native,
+    native_libsys_modules,
+    translate_c,
+    zig_object,
+)
 
 # The Kconfig switch that builds this service (defined in the Kconfig beside
 # this file).
 CONFIG = "WASMOS_SVC_FONTSVC"
 
+# The image runs in ring 3 (native(ring3=True)), so every object is
+# position-independent: NATIVE_RING3_CFLAGS here, pie=True for the Zig object.
 CFLAGS = [
     "-ffreestanding",
     "-fno-stack-protector",
-    "-fno-pic",
-    "-fno-pie",
+    *NATIVE_RING3_CFLAGS,
     "-fno-builtin",
     "-nostdlib",
     "-O2",
@@ -52,6 +60,7 @@ def build(b):
         },
         root_deps=["libsys", "font_c"],
         implicit=[*b.glob("*.zig"), *b.glob("zig/*.zig", root=libsys)],
+        pie=True,
     )
     tc = b.toolchain("native")
     objs = [zig]
@@ -89,5 +98,5 @@ def build(b):
         ),
     )
     objs.append(libm)
-    wap = native(b, "font_service", objs, entry="initialize")
+    wap = native(b, "font_service", objs, entry="initialize", ring3=True)
     install(b, "system/services/fontsvc.wap", wap)

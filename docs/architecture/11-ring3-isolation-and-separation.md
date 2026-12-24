@@ -140,9 +140,9 @@ Everything else executes at CPL=0.
 | WARP guest code | 3 | `warp_r3_call_export` (`src/kernel/warp_driver.cpp`) → `arch_warp_r3_enter` → `WARP_R3_ENTRY_TRAMPOLINE`; host calls re-enter the kernel via `int 0x80` (x86_64) or `svc #0` (aarch64) with number `WARP_HC_SYSCALL_BASE` (0x100) + ordinal |
 | native ring-3 probes | 3 | `process_set_user_entry` (`src/kernel/process.c`), called only from `kernel_ring3_smoke_runtime.c` and `kernel_ring3_probe_runtime.c` |
 | native ring-3 threads | 3 | `process_thread_spawn_user_internal` (`src/kernel/process.c`), called only from the `THREAD_CREATE` case in `syscall.c` |
-| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
+| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` (font-service, the test probe) | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
 | **the wasm3 interpreter** — the only runtime component executing at CPL=0 | **0** | `process_trampoline` → `entry_fn(...)` (`src/kernel/process.c`) — no ring transition occurs |
-| untagged native `.wap` services (gfx-compositor, font-service, net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
+| untagged native `.wap` services (gfx-compositor, net-stack) and GPU drivers (framebuffer, bochs, ramfb) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
 
 `src/kernel/wasm3/` contains no ring-3 code. The interpreter loop executing a guest is
 ordinary kernel code on the process's kernel thread.
@@ -656,14 +656,16 @@ The package header's `native_abi` decides where it runs
   with more file than memory bytes, a segment both writable and executable, a
   segment without `PF_R` (neither page-table format maps a user page present
   but unreadable, so such a segment could not be mapped as it asks), two
-  segments that share a page, a second `PT_GNU_RELRO`, one that does not
-  start on a page or lies outside a writable segment, and an entry point
+  segments that share a page, a second `PT_GNU_RELRO`, one that lies outside
+  a writable segment or starts inside a page after bytes of that segment (lld
+  starts the range inside a page together with its segment, which is
+  accepted), and an entry point
   outside every executable segment. It gives each run of pages
   `native_image_plan_ring3` names zeroed frames of its own, fills them through
   the physmap, and records them at the link address as a user region
   (`mm_user_region_place_at`): readable, writable for `PF_W`, executable for
-  `PF_X`. The pages of a `PT_GNU_RELRO` range, from its start to its end
-  rounded down to a page, are a run of their own without write.
+  `PF_X`. The pages of a `PT_GNU_RELRO` range, from the page it starts in to
+  its end rounded down to a page, are a run of their own without write.
   The main-thread stack is an anonymous region of the `.wap` stack hint (64 KiB
   without one) in the `MM_USER_NATIVE_STACK_BASE` window, with an unmapped page
   below it. Nothing is mapped until first touch. The native subsystem's entry
@@ -686,15 +688,17 @@ The package header's `native_abi` decides where it runs
   addresses and calls its entry on the process's kernel thread with a
   kernel-built table. Such a service is a separate process with its own entry
   and heap, but it is not memory-separated from the kernel, so a bug in it is a
-  kernel compromise. TODO(#175): every native service and driver still builds
-  untagged; each moves to ring 3 in its own phase, and the ring-0 loader goes
-  when the last one has.
+  kernel compromise. TODO(#175): every native service and driver except
+  font_service still builds untagged; each moves to ring 3 in its own phase,
+  and the ring-0 loader goes when the last one has.
 - **Any other value** is refused with `WASMOS_ERR_DRIVER_ABI_MISMATCH`: the
   image was built against a system-call table this kernel does not have.
 
 The test probe `examples/c/native_ring3_probe` (`tests/test_native_ring3.py`)
 exercises the ring-3 path: every call family of the table, a forged context
 id, fault containment, and the release of a process's memory at exit.
+`tests/test_font_service_ring3.py` checks that font-service runs at ring 3 and
+that its measure and raster answers are the known-good ones.
 
 ### Deferred Hardening
 

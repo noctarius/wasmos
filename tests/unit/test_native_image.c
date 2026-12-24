@@ -314,7 +314,36 @@ static int test_an_unaligned_relro_end_leaves_its_last_page_writable(void) {
 /* A RELRO start inside a page would take write from the bytes before it. */
 static int test_an_unaligned_relro_start_is_refused(void) {
     build_relro(DATA_VA + 0x10u, 0x1000u);
-    return refused_for("RELRO range not page-aligned") == 0 ? 0 : __LINE__;
+    return refused_for("RELRO range starts inside a page after bytes of its segment") == 0
+               ? 0
+               : __LINE__;
+}
+
+/* Regression: #818 -- lld's layout: the RELRO range and its writable segment
+ * start together inside a page and RELRO ends on a page. That first page holds
+ * no byte of any segment before the range, so it is read-only as a whole; the
+ * page after RELRO keeps W. */
+static int test_a_relro_range_starting_with_its_segment_inside_a_page_is_accepted(void) {
+    build();
+    ehdr()->e_phnum = 4;
+    phdr(2)->p_vaddr = DATA_VA + 0x2a8u;
+    phdr(2)->p_offset = 2u * PAGE + 0x2a8u;
+    phdr(2)->p_filesz = 0xa0u;
+    phdr(2)->p_memsz = 0x1d58u; /* ends at DATA_VA + 2 pages */
+    set_phdr(
+        3, PT_GNU_RELRO, NATIVE_IMAGE_PF_R, 2u * PAGE + 0x2a8u, DATA_VA + 0x2a8u, 0xa0u, 0xd58u);
+    if (check(NULL) != 0 || plan() != 0 || g_piece_count != 4u) {
+        return __LINE__;
+    }
+    const native_image_piece_t* ro = &g_pieces[2];
+    const native_image_piece_t* rw = &g_pieces[3];
+    if (ro->page_va != DATA_VA || ro->pages != 1u || ro->pf_flags != NATIVE_IMAGE_PF_R ||
+        ro->file_va != DATA_VA + 0x2a8u || ro->file_off != 2u * PAGE + 0x2a8u ||
+        ro->file_bytes != 0xa0u || rw->page_va != DATA_VA + PAGE || rw->pages != 1u ||
+        rw->pf_flags != (NATIVE_IMAGE_PF_R | NATIVE_IMAGE_PF_W) || rw->file_bytes != 0u) {
+        return __LINE__;
+    }
+    return 0;
 }
 
 static int test_two_relro_ranges_are_refused(void) {
@@ -373,6 +402,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_relro_range_running_past_its_segment_is_refused),
         WASMOS_TEST_CASE(test_an_unaligned_relro_end_leaves_its_last_page_writable),
         WASMOS_TEST_CASE(test_an_unaligned_relro_start_is_refused),
+        WASMOS_TEST_CASE(test_a_relro_range_starting_with_its_segment_inside_a_page_is_accepted),
         WASMOS_TEST_CASE(test_two_relro_ranges_are_refused),
         WASMOS_TEST_CASE(test_an_image_without_loadable_segments_is_refused),
         WASMOS_TEST_CASE(test_a_32_bit_elf_is_refused),

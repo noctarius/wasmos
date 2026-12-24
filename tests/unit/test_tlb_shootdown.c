@@ -380,6 +380,16 @@ static void* sender_b_thread(void* arg) {
     return 0;
 }
 
+/* Delivers signals to CPU 1 until one is foreign, so a case starts with
+ * nothing owed or counted ahead there whatever ran before it. */
+static void drain_cpu1(void) {
+    uint32_t saved = t_cpu;
+    t_cpu = 1u;
+    for (int i = 0; i < 8 && tlb_shootdown_service(1u) != 0; ++i) {
+    }
+    t_cpu = saved;
+}
+
 /* Lets a CPU 1 the test made deaf answer again, and re-raises its signal, so a
  * sender a failed case left waiting completes. */
 static void undeafen_cpu1(void) {
@@ -398,6 +408,7 @@ static int test_a_masked_spinner_answers_with_its_signal_held_back(void) {
     pthread_t sender;
     int rc = 0;
     start_cpus();
+    drain_cpu1();
     __atomic_store_n(&g_deaf[1], 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_spin_stop, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_sender_a_done, 0u, __ATOMIC_RELEASE);
@@ -438,6 +449,7 @@ static int test_an_interrupted_poll_does_not_acknowledge_the_next_request(void) 
     pthread_t sender_b;
     int rc = 0;
     start_cpus();
+    drain_cpu1();
     __atomic_store_n(&g_deaf[1], 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_spin_stop, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_sender_a_done, 0u, __ATOMIC_RELEASE);
@@ -463,10 +475,68 @@ static int test_an_interrupted_poll_does_not_acknowledge_the_next_request(void) 
     }
     __atomic_store_n(&g_watch_va, 0ull, __ATOMIC_RELEASE);
     __atomic_store_n(&g_deaf[1], 0u, __ATOMIC_RELEASE);
-    /* The second request's held-back signal arrives. */
+    /* The second request's held-back signal arrives, and whatever the case's
+     * stand-in NMI left counted ahead. */
+    drain_cpu1();
+    stop_cpus();
+    return rc;
+}
+
+/* Regression: #796 -- under KVM a CPU spinning for a lock answered request A
+ * from its poll before A's NMI arrived; request B then marked and signalled
+ * it, and A's late NMI serviced B and caught the accounting up past B's
+ * signal. B's NMI found nothing owed, was taken as a diagnosis NMI, and the
+ * thread dump it ran inside the NMI faulted (boot-and-init, x86_64 KVM). A
+ * late signal of an answered request and the signal it caught up past both
+ * count as shootdown signals; the next NMI with nothing owed is foreign. */
+static int test_a_late_signal_after_a_polled_answer_is_not_foreign(void) {
+    pthread_t spinner;
+    pthread_t sender;
+    int rc = 0;
+    start_cpus();
+    drain_cpu1();
+    __atomic_store_n(&g_deaf[1], 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_spin_stop, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sender_a_done, 0u, __ATOMIC_RELEASE);
+    /* Request A is answered by CPU 1's poll; its signal is held back. */
+    pthread_create(&spinner, 0, masked_spinner_thread, 0);
+    pthread_create(&sender, 0, sender_a_thread, (void*)(uintptr_t)0xC000u);
+    if (!wait_until_at_least(&g_sender_a_done, 1u, 2000000L)) {
+        rc = __LINE__;
+        undeafen_cpu1();
+    }
+    pthread_join(sender, 0);
+    __atomic_store_n(&g_spin_stop, 1u, __ATOMIC_RELEASE);
+    pthread_join(spinner, 0);
+    /* Request B marks and signals CPU 1, which no longer polls. */
+    __atomic_store_n(&g_sender_a_done, 0u, __ATOMIC_RELEASE);
+    pthread_create(&sender, 0, sender_a_thread, (void*)(uintptr_t)0xD000u);
+    (void)wait_until_at_least(&g_signalled[1], 2u, 2000000L);
+    /* A's held-back signal arrives and services B. */
     t_cpu = 1u;
-    (void)tlb_shootdown_service(1u);
+    if (rc == 0 && tlb_shootdown_service(1u) != 1) {
+        rc = __LINE__;
+    }
     t_cpu = 0u;
+    if (!wait_until_at_least(&g_sender_a_done, 1u, 2000000L)) {
+        rc = rc ? rc : __LINE__;
+        undeafen_cpu1();
+    }
+    pthread_join(sender, 0);
+    t_cpu = 1u;
+    if (rc == 0 && g_last_va[1] != 0xD000ull) {
+        rc = __LINE__; /* B was not serviced */
+    }
+    /* B's signal arrives: a shootdown's, not a diagnosis. */
+    if (rc == 0 && tlb_shootdown_service(1u) != 1) {
+        rc = __LINE__;
+    }
+    /* Nothing is owed any more: the next NMI is foreign. */
+    if (rc == 0 && tlb_shootdown_service(1u) != 0) {
+        rc = __LINE__;
+    }
+    t_cpu = 0u;
+    __atomic_store_n(&g_deaf[1], 0u, __ATOMIC_RELEASE);
     stop_cpus();
     return rc;
 }
@@ -482,6 +552,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_panic_releases_a_waiting_sender),
         WASMOS_TEST_CASE(test_a_masked_spinner_answers_with_its_signal_held_back),
         WASMOS_TEST_CASE(test_an_interrupted_poll_does_not_acknowledge_the_next_request),
+        WASMOS_TEST_CASE(test_a_late_signal_after_a_polled_answer_is_not_foreign),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

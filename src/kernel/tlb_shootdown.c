@@ -25,6 +25,10 @@ static uint32_t g_pending[WASMOS_MAX_CPUS];
  * handler). A signal arriving with the two equal was not a shootdown's. */
 static uint32_t g_signals_sent[WASMOS_MAX_CPUS];
 static uint32_t g_signals_taken[WASMOS_MAX_CPUS];
+/* Signals a CPU's handler counted as taken before they arrived (written only
+ * by that CPU, in its signal handler): each one's NMI may still come, and finds
+ * nothing owed when it does. */
+static uint32_t g_signals_ahead[WASMOS_MAX_CPUS];
 
 void tlb_shootdown_cpu_online(uint32_t cpu) {
     if (cpu < WASMOS_MAX_CPUS) {
@@ -103,11 +107,23 @@ int tlb_shootdown_service(uint32_t self) {
      * this handler returns -- must still find itself owed. */
     uint32_t sent = __atomic_load_n(&g_signals_sent[self], __ATOMIC_ACQUIRE);
     service_pending(self);
-    if (g_signals_taken[self] == sent) {
-        return 0;
+    if (g_signals_taken[self] != sent) {
+        /* Catch up rather than count one: two signals that arrive before the
+         * handler runs are delivered as one. The signals counted beyond this
+         * one may also still be on their way: the poll answers a request
+         * without its signal, so the next request can be marked and
+         * signalled before that signal arrives, and this catch-up then
+         * passes the next request's signal too. */
+        g_signals_ahead[self] += sent - g_signals_taken[self] - 1u;
+        g_signals_taken[self] = sent;
+        return 1;
     }
-    /* Catch up rather than count one: two signals that arrive before the
-     * handler runs are delivered as one. */
-    g_signals_taken[self] = sent;
-    return 1;
+    /* Nothing owed: the late signal of one counted ahead, while any is. One
+     * that was delivered as part of an earlier signal never arrives, and its
+     * count takes the next foreign NMI instead. */
+    if (g_signals_ahead[self] != 0u) {
+        --g_signals_ahead[self];
+        return 1;
+    }
+    return 0;
 }

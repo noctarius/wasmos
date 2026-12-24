@@ -43,7 +43,10 @@ void tlb_shootdown_range(uint64_t va, uint64_t len);
  * x86_64 an NMI injected for diagnosis), and the caller handles it as such.
  * A foreign signal that arrives between a request's mark and its own signal
  * services the request and is taken as its signal; the request's signal then
- * counts as foreign. Takes no lock; safe in an NMI. */
+ * counts as foreign. A signal whose count a catch-up passed before it arrived
+ * (two signals delivered as one, or a request the poll answered first) is
+ * still taken as a shootdown's when it arrives; one that never arrives takes
+ * the next foreign signal instead. Takes no lock; safe in an NMI. */
 int tlb_shootdown_service(uint32_t self);
 
 /* The waiting CPU's half, run by `self` while it spins with interrupts masked

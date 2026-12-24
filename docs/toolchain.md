@@ -122,7 +122,7 @@ out/<dir>/wasmos-sdk/
 │                   wasmos-nm, wasmos-ranlib, wasmos-strip, wasmos-objdump,
 │                   wasmos-pack, wasmos-inspect
 ├── libexec/wasmos/ make_wasmos_app, wasm_inspect.py, wasm_stack_check.py,
-│                   as_coroutine_transform.mjs
+│                   sdk_needed.py, as_coroutine_transform.mjs
 ├── sysroot/
 │   ├── include/    libc headers, sys/, and wasmos/ (libc + libsys + libui
 │   │               + libcbor + libvg), with the generated ABI headers under
@@ -496,6 +496,28 @@ the module. Both export the language runtime's allocator, which `libc.wlp`'s
 resolves `-ltinycbor`, `-lnanosvg`, `-ltinyvg` and `-lmonocypher` to their
 position-independent archives in `lib/pic`.
 
+A link set holds one C library and one service runtime. The drivers count
+`libc.wlp` as named when a system library the manifest names needs it
+(`libcbor.wlp`, `libvg.wlp`, `libui.wlp`; `libexec/wasmos/sdk_needed.py`), and
+then link no `libc.a`. A module whose link set loads `libc.wlp` must not
+compile the runtime sources of `src/libsys/wasm` (`coroutine_wasm.c`,
+`ipc_future_wasm.c`, `service_runtime_wasm.c`, `svc_watch_wasm.c`,
+`sysfs_owner_wasm.c`) itself: `libc.wlp` calls its own copy, and a second one
+keeps state `libc.wlp` never sees. `wasmos-clang`, `wasmos-zig` and
+`wasmos-rustc` refuse such a source when it is handed to them.
+
+### Migrating from libsys.a and libsys.wlp
+
+The wasm service runtime is part of libc (#810); `libsys.a` and `libsys.wlp`
+are no longer shipped. For an out-of-tree project:
+
+- `[libraries] needed`: drop `libsys.wlp`; `libc.wlp` carries the runtime.
+- Link lines: drop `-lsys`; `-lc`, which every driver links, carries the
+  runtime.
+- The package reader (`wasmos/wap_meta.h`: `wasmos_wap_*`, `wasmos_cbor_*`) is
+  in `libcbor.a` and `libcbor.wlp`: link `-lcbor` instead of `-ltinycbor`, or
+  name `libcbor.wlp`.
+
 ### Headers and compiler-rt
 
 `stdint.h`, `stddef.h`, `stdbool.h` and `stdarg.h` come from clang's freestanding
@@ -645,7 +667,7 @@ Two whole mechanisms went with them: `src/libc/go/wasmos-tinygo.json.in`, the ta
 template the in-tree Go build filled in (the driver generates it per invocation, and
 the two were verified field-for-field identical before the template was deleted),
 and the three shim-object rules the Rust build compiled by hand (the driver links
-`libc.a`, which already contains them).
+`libsys.a`, which already contains them; since #810 that is `libc.a`).
 
 The switch was verified by comparing artifacts against a tree built before it:
 **all six AssemblyScript modules and all five Zig modules came out byte-for-byte

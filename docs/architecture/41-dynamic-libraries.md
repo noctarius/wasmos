@@ -281,6 +281,18 @@ it. A consumer that is not C or C++, or a C or C++ program linked without
   position-independent `libm.a`, and reaches no library data: `stdin`,
   `stdout` and `stderr` are calls to `__wasmos_stdin()`, `__wasmos_stdout()`
   and `__wasmos_stderr()` (`stdio.h`, C11 7.21.1), not data symbols;
+- its link set holds one C library and one service runtime: a main module
+  whose link set loads `libc.wlp` -- named, or needed by a library it names
+  (`libcbor.wlp`, `libvg.wlp` and `libui.wlp` all need it) -- links no
+  `libc.a` and compiles none of the runtime sources of `src/libsys/wasm`
+  (`coroutine_wasm.c`, `ipc_future_wasm.c`, `service_runtime_wasm.c`,
+  `svc_watch_wasm.c`, `sysfs_owner_wasm.c`). `libc.wlp` calls its own copy of
+  the runtime, so a second copy in the module keeps state of its own that
+  `libc.wlp` never sees, and a second `malloc` would manage the heap
+  `libc.wlp`'s allocator manages. The SDK drivers count `libc.wlp` as named
+  when a named system library needs it (`scripts/sdk_needed.py`), and
+  `wasmos-clang`, `wasmos-zig` and `wasmos-rustc` refuse a runtime source
+  handed to them for such a module;
 - its allocator: a C, Zig or Rust main module uses `libc.wlp`'s. TinyGo's and
   AssemblyScript's runtimes own the memory above `__heap_base` and grow it by
   bumping through every page up to `memory.size`, which would overwrite a

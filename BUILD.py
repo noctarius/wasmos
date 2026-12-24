@@ -14,7 +14,7 @@ def build(b):
     host = b.toolchain("host")
     # Monocypher (libs/monocypher, a subtree): Ed25519 for signing packages.
     # TinyCBOR (libs/tinycbor, a subtree): the app manifest's CBOR, encoded by
-    # the packer and read by guests through libsys (wasmos/wap_meta.h). Only the
+    # the packer and read by guests through libcbor (wasmos/wap_meta.h). Only the
     # parser, encoder and validator are built; src/shared/tinycbor holds the two
     # headers its own CMake build would generate.
     cbor = b.root / "libs/tinycbor/src"

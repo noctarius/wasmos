@@ -4,7 +4,8 @@
 # Compiles and links a WASMOS WebAssembly application, and by default packs the
 # result into the .wap container the kernel loads. Everything the developer would
 # otherwise have to pass -- target triple, sysroot, freestanding/nostdlib flags,
-# the wasm linker flags, crt1, libc (with the service runtime) -- is supplied here.
+# the wasm linker flags, crt1, libc with the service runtime -- is supplied
+# here.
 #
 # The SDK is relocatable: the sysroot and the tool paths are resolved from this
 # script's own location, never from a compiled-in prefix.
@@ -209,6 +210,7 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # functions: a reference to library data is a link error.
 region=$(manifest_get link library_region "$manifest")
 fixed_main=
+needed=
 system_libs="-L$libdir -lc"
 if [ -n "$region" ] && [ "$region" != 0 ]; then
     # A position-independent main module has no library region: the loader lays
@@ -221,10 +223,10 @@ if [ -n "$region" ] && [ "$region" != 0 ]; then
     fixed_main="-Wl,--global-base=$((1024 + region)) -Wl,--export=__global_base
         -Wl,--unresolved-symbols=import-dynamic -Wl,--export-dynamic -Wl,--export-table"
     # The manifest's [libraries] needed list (a one-line array, which
-    # wasmos-pack --set-needed requires), one soname per word.
-    needed=$(python3 -c 'import sys, tomllib
-with open(sys.argv[1], "rb") as f:
-    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
+    # wasmos-pack --set-needed requires), one soname per word, and libc.wlp
+    # when a named system library needs it (sdk_needed.py): the link set then
+    # loads libc.wlp, so the module links no libc.a of its own.
+    needed=$(python3 "$sdkroot/libexec/wasmos/sdk_needed.py" "$manifest" "$libdir")
     system_libs="-L$libdir"
     case " $needed " in
     *" libc.wlp "*)
@@ -245,6 +247,27 @@ with open(sys.argv[1], "rb") as f:
         kept="$kept $a"
     done
     args=$kept
+fi
+
+# A module whose link set loads libc.wlp takes the service runtime from it,
+# as libc.wlp's own calls do: a runtime source compiled into the module as well
+# gives the link set two runtimes, each with its own state
+# (docs/architecture/41-dynamic-libraries.md, "Consumers in Other Languages").
+# Refused for the sources handed to this driver.
+loads_libc=$pie
+case " $needed " in
+*" libc.wlp "*) loads_libc=1 ;;
+esac
+if [ "$loads_libc" = 1 ]; then
+    for a in $args; do
+        case ${a##*/} in
+        coroutine_wasm.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch_wasm.c | sysfs_owner_wasm.c)
+            echo "wasmos-clang: $a: the link set loads libc.wlp, which carries the service" \
+                 "runtime; the module must not compile it as well" >&2
+            exit 1
+            ;;
+        esac
+    done
 fi
 
 if [ -z "$output" ] || [ "$output" = PENDING ]; then
@@ -313,10 +336,10 @@ fi
 
 # A position-independent main module (-pie): it imports the link set's memory
 # and table, and takes the C library and the service runtime from libc.wlp,
-# which wasm-ld records in its dylink.0 NEEDED list, instead of linking libc.a. The math functions are linked in from the
-# position-independent libm.a (lib/pic, which also holds the
-# position-independent crt1.o, libtinycbor.a, libnanosvg.a, libtinyvg.a and
-# libmonocypher.a); -l<name> takes a further system library, such as -lui for
+# which wasm-ld records in its dylink.0 NEEDED list, instead of linking
+# libc.a. The math functions are linked in from the position-independent
+# libm.a (lib/pic, which also holds the position-independent crt1.o,
+# libtinycbor.a, libnanosvg.a, libtinyvg.a and libmonocypher.a); -l<name> takes a further system library, such as -lui for
 # libui.wlp, or one of those archives. The module's default-visibility
 # symbols are exported, so a library calls back into it and it interposes on a
 # library's definitions (docs/architecture/41-dynamic-libraries.md, Symbol

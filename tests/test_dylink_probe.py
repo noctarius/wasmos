@@ -292,6 +292,7 @@ class DylinkLanguagesTest(_DylinkSession):
         # set holding libc.wlp without it refused to load (an unresolved
         # import). The package names libc.wlp alone, libc.wlp needs nothing,
         # and every function libc.wlp imports is defined in the link set.
+        before = self.session.syslog_tail(1 << 20)
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
         self._cmd_expect("libc_files", [LIBC_FILES_LINE])
         path = os.path.join(default_config().esp_dir, "examples", "libc_files.wap")
@@ -320,9 +321,16 @@ class DylinkLanguagesTest(_DylinkSession):
         ]
         self.assertEqual(unbound, [], "libc.wlp imports the link set does not define")
         if build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"):
+            # The session's kernel log is shared by every test of the class:
+            # this run must log one more AOT line per member than before it.
             log = self.session.syslog_tail(1 << 20)
             for member in ("libc-files", "libc.wlp"):
-                self.assertIn(AOT_MEMBER.format(member), log, f"{member} not from AOT")
+                marker = AOT_MEMBER.format(member)
+                self.assertGreater(
+                    log.count(marker),
+                    before.count(marker),
+                    f"{member} not from AOT\n--- kernel log ---\n{log[-4096:]}",
+                )
 
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_DYLINK_ZIG"), "the tree does not build Zig"

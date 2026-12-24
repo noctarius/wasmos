@@ -197,12 +197,11 @@ entry=$(manifest_get package entry "$manifest")
 # (library/app_heap.go), which libc.wlp allocates through: the runtime owns the
 # memory above __heap_base, so the module exports no __heap_base. Functions it
 # does not define are left as env imports, bound to the libraries when the link
-# set is loaded; the service runtime comes from libc.wlp when the manifest
-# names it.
+# set is loaded; the service runtime comes from libc.wlp when the link set
+# loads it (named in the manifest, or needed by a named system library:
+# sdk_needed.py).
 region=$(manifest_get link library_region "$manifest")
-needed=$(python3 -c 'import sys, tomllib
-with open(sys.argv[1], "rb") as f:
-    print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
+needed=$(python3 "$sdkroot/libexec/wasmos/sdk_needed.py" "$manifest" "$sdkroot/sysroot/lib/$WASMOS_SDK_TARGET")
 library_ldflags=
 library_runtime=
 if [ -n "$region" ] && [ "$region" != 0 ]; then

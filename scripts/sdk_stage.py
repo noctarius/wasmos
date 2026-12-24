@@ -147,6 +147,7 @@ def main() -> int:
         copy(args.packer, libexec, EXEC_MODE)
     copy(src / "scripts/wasm_inspect.py", libexec)
     copy(src / "scripts/wasm_stack_check.py", libexec)
+    copy(src / "scripts/sdk_needed.py", libexec)
 
     # --- driver + tool wrappers ----------------------------------------------
     for w in WRAPPERS:

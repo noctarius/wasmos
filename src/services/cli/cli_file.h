@@ -66,6 +66,17 @@ struct cli_file_job {
  * from: the shell's own. */
 void cli_file_bind(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint);
 
+/* fs-manager's endpoint for a new job or shell command, resolved afresh each
+ * time: a restarted fs-manager registers a new endpoint, and one kept from an
+ * earlier resolution names a process that has ended. The shell's reply
+ * endpoint is made to await the endpoint returned (ipc_peer_await, one await
+ * per waiter, replaced by the next; docs/architecture/09-process-and-ipc.md,
+ * "Peer Hangup"), so its end reaches the shell as WASMOS_IPC_HANGUP even
+ * before it answers. Returns the endpoint, WASMOS_ERR_FS_NOT_READY when no
+ * fs-manager is registered, or WASMOS_PEER_GONE when the registered one has
+ * ended. */
+int32_t cli_file_fs_endpoint(void);
+
 /* Open `path` read-only on an idle `job`. Returns 0 once the open is in flight
  * -- ops->opened then runs exactly once, from cli_file_step -- or, with nothing
  * in flight and no op run: WASMOS_AGAIN for a job that is not idle,

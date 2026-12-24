@@ -73,6 +73,9 @@ static int32_t g_line_len = 0;
 /* The shell's one endpoint: every request is sent from it, and every reply, vt
  * push, service-name event and child lifecycle event arrives on it. */
 static int32_t g_endpoint = -1;
+/* fs-manager's endpoint for the filesystem command in flight (cd, ls),
+ * resolved when the command starts (cli_file_fs_endpoint), so a restarted
+ * fs-manager is reached at its new endpoint; negative when none was. */
 static int32_t g_fs_endpoint = -1;
 static int32_t g_devmgr_endpoint = -1;
 static int32_t g_proc_endpoint = -1;
@@ -982,8 +985,8 @@ static void cli_on_fs_reply(void* user, const wasmos_ipc_message_t* reply);
 /* Send one request to fs-manager; cli_on_fs_reply continues the command with
  * the answer. The shell has one filesystem command in flight at a time, which
  * keeps the state machine small and makes the Python QEMU tests deterministic.
- * Returns 0, WASMOS_ERR_FS_NOT_READY when fs.vfs was never resolved, or
- * cli_intent_send's code. */
+ * Returns 0, WASMOS_ERR_FS_NOT_READY when the command found no fs-manager
+ * (g_fs_endpoint negative), or cli_intent_send's code. */
 static int32_t cli_send_fs(int32_t type, uint32_t arg0, uint32_t arg1, uint32_t arg2,
                            uint32_t arg3) {
     if (g_fs_endpoint < 0) {
@@ -1557,8 +1560,8 @@ static void cli_spawn_cmd_done(int32_t code, int32_t status) {
  * finished by wasmos_script_runner_complete() when its reply or event arrives
  * on the loop, so nothing waits inside a hook. The runner serializes the
  * script, so one command is in flight. Each script file is read by the shell
- * (on_load) as a filesystem job and handed to the runner whole, so no step
- * waits for fs-manager either. */
+ * (on_load, on_read, on_unload) as a filesystem job and fed to the runner as
+ * it arrives, so no step waits for fs-manager either. */
 static wasmos_script_runner_t g_runner;
 static wasmos_script_ops_t g_script_ops;
 static uint8_t g_script_source; /* the script in flight runs on the shell's scope */
@@ -1577,72 +1580,72 @@ static void cli_script_exec_done(int32_t code, int32_t status) {
     wasmos_script_runner_complete(&g_runner, 0, code != 0 ? code : status);
 }
 
-/* The script file being read: one job, which reads the file to its end and
- * hands the whole text to the runner. */
-static cli_file_job_t g_script_file;
-static struct {
-    char* text;
-    uint32_t len;
-    uint32_t cap;
-    int32_t status; /* the first failure of the read, 0 while none */
-} g_script_text;
+/* The script files being read, one job per file the runner loaded (on_load),
+ * fed to the runner piece by piece as each read answers (on_read), so a line
+ * runs as soon as it is whole and a file that never ends -- `source /dev/tty`
+ * -- runs each line as it is typed. A file stays listed after the runner
+ * unloads it until its close settles, so a file loaded meanwhile takes a job
+ * of its own. The runner loads and unloads files last-in first-out, so the
+ * newest file not yet unloaded is the one it is reading. */
+typedef struct cli_script_file {
+    cli_file_job_t job;
+    struct cli_script_file* next;
+    uint8_t unloaded; /* the runner is done with the file */
+} cli_script_file_t;
+
+static cli_script_file_t* g_script_files; /* live files, newest first */
+
+static void cli_script_file_free(cli_script_file_t* file) {
+    cli_script_file_t** link = &g_script_files;
+    while (*link && *link != file) {
+        link = &(*link)->next;
+    }
+    if (*link) {
+        *link = file->next;
+    }
+    free(file);
+}
+
+/* A failed open or read ends the file for the runner with its reason. */
+static void cli_script_file_failed(cli_script_file_t* file, int32_t status) {
+    if (!file->unloaded) {
+        (void)wasmos_script_runner_feed(&g_runner, 0, status);
+    }
+}
 
 static void cli_script_file_opened(cli_file_job_t* job, int32_t status) {
+    cli_script_file_t* file = (cli_script_file_t*)job->user;
+    int32_t rc;
     if (status != 0) {
-        wasmos_script_runner_loaded(&g_runner, 0, 0);
+        cli_script_file_failed(file, status);
+        if (file->unloaded) {
+            cli_script_file_free(file);
+        }
         return;
     }
-    if (cli_file_read(job) != 0) {
-        g_script_text.status = WASMOS_ERR_FS_BUFFER;
-        cli_file_close(job);
+    rc = cli_file_read(job);
+    if (rc != 0) {
+        cli_script_file_failed(file, rc);
     }
 }
 
 static void cli_script_file_read(cli_file_job_t* job, int32_t len) {
-    if (len <= 0) {
-        g_script_text.status = len;
-        cli_file_close(job);
+    cli_script_file_t* file = (cli_script_file_t*)job->user;
+    if (file->unloaded) {
         return;
     }
-    if (g_script_text.cap - g_script_text.len < (uint32_t)len + 1u) {
-        const uint32_t cap = g_script_text.cap ? g_script_text.cap * 2u : CLI_FILE_CHUNK * 4u;
-        char* grown = realloc(g_script_text.text, cap);
-        if (!grown) {
-            g_script_text.status = WASMOS_NOMEM;
-            cli_file_close(job);
-            return;
-        }
-        g_script_text.text = grown;
-        g_script_text.cap = cap;
+    if (len < 0) {
+        cli_script_file_failed(file, len);
+        return;
     }
-    memcpy(g_script_text.text + g_script_text.len, job->chunk, (size_t)len);
-    g_script_text.len += (uint32_t)len;
-    g_script_text.text[g_script_text.len] = '\0';
-    if (cli_file_read(job) != 0) {
-        g_script_text.status = WASMOS_ERR_FS_BUFFER;
-        cli_file_close(job);
-    }
+    (void)wasmos_script_runner_feed(&g_runner, job->chunk, len);
 }
 
 static void cli_script_file_closed(cli_file_job_t* job) {
-    char* text = g_script_text.text;
-    const uint32_t len = g_script_text.len;
-    (void)job;
-    g_script_text.text = 0;
-    g_script_text.len = 0;
-    g_script_text.cap = 0;
-    if (g_script_text.status != 0) {
-        free(text);
-        wasmos_script_runner_loaded(&g_runner, 0, 0);
-        return;
+    cli_script_file_t* file = (cli_script_file_t*)job->user;
+    if (file->unloaded) {
+        cli_script_file_free(file);
     }
-    if (!text) {
-        text = malloc(1);
-        if (text) {
-            text[0] = '\0';
-        }
-    }
-    wasmos_script_runner_loaded(&g_runner, text, text ? len : 0u);
 }
 
 static const cli_file_ops_t k_script_file_ops = {
@@ -1651,22 +1654,79 @@ static const cli_file_ops_t k_script_file_ops = {
     .closed = cli_script_file_closed,
 };
 
-/* A script file the runner needs: read it whole as a filesystem job. A file
- * that cannot be read fails the script as one that cannot be opened. */
+/* A script file the runner needs: open it as a filesystem job, whose first
+ * read follows the open. A file that cannot be opened fails the script. */
 static int cli_script_on_load(void* user, const char* path) {
+    cli_script_file_t* file = calloc(1, sizeof(*file));
     (void)user;
-    g_script_text.status = 0;
-    return cli_file_open(&g_script_file, path, &k_script_file_ops, 0) == 0
-               ? WASMOS_SCRIPT_HOOK_PENDING
-               : -1;
+    if (!file) {
+        return WASMOS_NOMEM;
+    }
+    if (cli_file_open(&file->job, path, &k_script_file_ops, file) != 0) {
+        free(file);
+        return WASMOS_ERR_SCRIPT_CANNOT_OPEN;
+    }
+    file->next = g_script_files;
+    g_script_files = file;
+    return WASMOS_SCRIPT_HOOK_PENDING;
+}
+
+/* The newest file the runner has not unloaded: the one it reads. */
+static cli_script_file_t* cli_script_file_top(void) {
+    for (cli_script_file_t* file = g_script_files; file; file = file->next) {
+        if (!file->unloaded) {
+            return file;
+        }
+    }
+    return 0;
+}
+
+/* The runner wants more of the file it reads. A file still opening reads once
+ * the open settles. */
+static int cli_script_on_read(void* user) {
+    cli_script_file_t* file = cli_script_file_top();
+    (void)user;
+    if (!file) {
+        return WASMOS_ERR_SCRIPT_NOT_LOADING;
+    }
+    if (file->job.stage == CLI_FILE_OPENING) {
+        return WASMOS_SCRIPT_HOOK_PENDING;
+    }
+    return cli_file_read(&file->job) == 0 ? WASMOS_SCRIPT_HOOK_PENDING
+                                          : WASMOS_ERR_SCRIPT_CANNOT_OPEN;
+}
+
+/* The runner is done with the file it read: close it. A read still in flight
+ * -- a terminal waiting for input -- is overtaken by the close. */
+static void cli_script_on_unload(void* user) {
+    cli_script_file_t* file = cli_script_file_top();
+    (void)user;
+    if (!file) {
+        return;
+    }
+    file->unloaded = 1;
+    cli_file_close(&file->job);
+    if (file->job.stage == CLI_FILE_IDLE) {
+        cli_script_file_free(file);
+    }
 }
 
 static int cli_script_files_step(void) {
-    return cli_file_step(&g_script_file);
+    int moved = 0;
+    cli_script_file_t* file = g_script_files;
+    while (file) {
+        /* A step may free the file. */
+        cli_script_file_t* next = file->next;
+        moved |= cli_file_step(&file->job);
+        file = next;
+    }
+    return moved;
 }
 
 static void cli_script_files_peer_gone(int32_t endpoint) {
-    cli_file_peer_gone(&g_script_file, endpoint);
+    for (cli_script_file_t* file = g_script_files; file; file = file->next) {
+        cli_file_peer_gone(&file->job, endpoint);
+    }
 }
 
 /* Script `start`: spawn, and for a service or driver continue at its READY. A
@@ -1845,6 +1905,8 @@ static cli_phase_t cli_script_start(const char* script_path, int source_mode) {
     g_script_ops.on_echo_ex = cli_script_on_echo_ex;
     g_script_ops.on_export = cli_script_on_export;
     g_script_ops.on_load = cli_script_on_load;
+    g_script_ops.on_read = cli_script_on_read;
+    g_script_ops.on_unload = cli_script_on_unload;
     g_script_ops.user = 0;
     if (wasmos_script_runner_start(&g_runner, &g_cli_script_state, &g_script_ops, script_path) !=
         0) {
@@ -2176,12 +2238,13 @@ static cli_phase_t cli_handle_line(void) {
          * buffer, so depth and component length are bounded by the buffer rather
          * than by what fits in the request arguments. fs-manager resolves a
          * relative path against this client's physical working directory. */
+        g_fs_endpoint = cli_file_fs_endpoint();
         uint32_t len = (uint32_t)wasmos_sys_strlen(path);
         int32_t fs_buf_size = wasmos_xfer_buffer_size();
         int32_t bid;
         int32_t b1;
 
-        if (len == 0u || fs_buf_size <= 0 || (int32_t)len >= fs_buf_size ||
+        if (g_fs_endpoint < 0 || len == 0u || fs_buf_size <= 0 || (int32_t)len >= fs_buf_size ||
             len >= (uint32_t)sizeof(g_cwd)) {
             console_write("cd failed\n");
             return CLI_PHASE_PROMPT;
@@ -2282,8 +2345,9 @@ static cli_phase_t cli_handle_line(void) {
         /* The listing comes back in a buffer this CLI owns and lends
          * fs-manager, a chunk per request (FS_IPC_READDIR_REQ); the buffer is
          * held until the last chunk has been read. */
+        g_fs_endpoint = cli_file_fs_endpoint();
         const int32_t cap = wasmos_xfer_buffer_size();
-        const int32_t bid = cap > 0 ? wasmos_xfer_buffer_acquire(cap) : -1;
+        const int32_t bid = g_fs_endpoint >= 0 && cap > 0 ? wasmos_xfer_buffer_acquire(cap) : -1;
         /* READ as well as WRITE: a link's name goes back out through it to ask
          * for the target (cli_ls_ask_link). */
         const int32_t grant =

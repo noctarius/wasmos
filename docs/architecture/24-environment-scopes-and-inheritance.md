@@ -167,14 +167,17 @@ built export list is disposed and `child->exports` is left null.
 
 ### Script Commands and Scope Semantics
 
-A `wasmos_script_runner_t` opens the file, reads lines one at a time, strips
+A `wasmos_script_runner_t` opens the file -- or, with an `on_load` hook, has
+its host read it and feed the text as it arrives (`wasmos_script_runner_feed`,
+the CLI's way) -- reads lines one at a time, strips
 leading/trailing whitespace, skips blank lines and `#` comments, and dispatches
 each line via `script_exec_line`. `wasmos_script_runner_step` returns
 `WASMOS_SCRIPT_STEP_DONE` (0), `_PENDING` (1), `_MORE` (2) or `_ERROR` (-1). A
 hook that cannot finish at once returns `WASMOS_SCRIPT_HOOK_PENDING`, and the
 owner resumes the script with `wasmos_script_runner_complete`, so an event-driven
 service never blocks in a hook. `wasmos_script_run(state, ops, path)` is the
-synchronous wrapper the CLI uses.
+synchronous wrapper (`wasmos-script` uses it); it returns 0 or a packed code of
+the `script` error domain.
 
 A `script` or `source` file is a frame on the runner's stack, at most
 `WASMOS_SCRIPT_NEST_MAX` (8) deep. A nested file that cannot be opened, or that

@@ -287,19 +287,32 @@ endif
 ## Hosting the Interpreter
 
 `wasmos_script_run(state, ops, path)` runs a file to completion and returns `0`
-or `-1`.  A host that must not block drives a `wasmos_script_runner_t`:
+or a packed code of the `script` error domain (`abi/errors.yaml`:
+`WASMOS_ERR_SCRIPT_CANNOT_OPEN`, `_NEST_TOO_DEEP`, `_COMMAND_FAILED`,
+`_HOOK_PENDING`, `_BAD_ARGS`).  A host that must not block drives a
+`wasmos_script_runner_t`:
 
 ```c
-int  wasmos_script_runner_start(runner, state, ops, path);  /* 0 or -1 */
-int  wasmos_script_runner_step(runner);                     /* one line */
-void wasmos_script_runner_complete(runner, rc, exit_code);  /* finish a pending command */
-void wasmos_script_runner_abort(runner);                    /* close files, dispose children */
+int     wasmos_script_runner_start(runner, state, ops, path);  /* 0 or a packed code */
+int     wasmos_script_runner_step(runner);                     /* one line */
+void    wasmos_script_runner_complete(runner, rc, exit_code);  /* finish a pending command */
+int32_t wasmos_script_runner_feed(runner, data, len);          /* text of a host-loaded file */
+void    wasmos_script_runner_abort(runner);                    /* close files, dispose children */
 ```
 
 `step` returns `WASMOS_SCRIPT_STEP_ERROR` (-1), `_DONE` (0), `_PENDING` (1) or
-`_MORE` (2).  A hook that finishes later returns `WASMOS_SCRIPT_HOOK_PENDING` (1);
-the runner then stays pending until `complete()`.  `wasmos_script_run` fails the
-script when a hook goes pending.
+`_MORE` (2); after `_ERROR`, `runner->error` names the failure.  A hook that
+finishes later returns `WASMOS_SCRIPT_HOOK_PENDING` (1); the runner then stays
+pending until `complete()`.  `wasmos_script_run` fails the script when a hook
+goes pending.
+
+A host with an event loop reads the script files itself: `on_load` opens a file
+and starts reading it, `on_read` reads more of it, and `on_unload` closes it.
+The host feeds the text as it arrives (`feed` with `len` > 0), then its end
+(`len` 0) or a read failure (a negative packed code).  A line runs as soon as it
+is whole -- at its newline, at `WASMOS_SCRIPT_LINE_MAX - 1` bytes, or at the end
+of the file -- and the runner asks for more only when it holds no whole line,
+so a file that never ends (`/dev/tty`) runs line by line.
 
 `on_start`, `on_spawn`, `on_exec` and `on_wait_svc` are called without a NULL
 check, so a host supplies all four.  `on_service`, `on_export` and the echo hooks

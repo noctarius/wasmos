@@ -233,7 +233,7 @@ int wasmos_script_echo_expand(const char* expr, wasmos_script_echo_resolve_var_f
     int escape_mode = 0;
     int wrote_any = 0;
     if (!expr || !out || out_len <= 0 || !out_newline) {
-        return -1;
+        return WASMOS_ERR_SCRIPT_BAD_ARGS;
     }
 
     while (expr[i] == ' ' || expr[i] == '\t') {
@@ -293,7 +293,7 @@ int wasmos_script_echo_expand(const char* expr, wasmos_script_echo_resolve_var_f
         }
         if (wrote_any) {
             if (echo_append_char(out, out_len, &out_pos, ' ') != 0) {
-                return -1;
+                return WASMOS_ERR_SCRIPT_EXPAND;
             }
         }
         while (expr[i]) {
@@ -339,7 +339,7 @@ int wasmos_script_echo_expand(const char* expr, wasmos_script_echo_resolve_var_f
                     }
                 }
                 if (emit != '\0' && echo_append_char(out, out_len, &out_pos, emit) != 0) {
-                    return -1;
+                    return WASMOS_ERR_SCRIPT_EXPAND;
                 }
                 i += 2;
                 continue;
@@ -361,7 +361,7 @@ int wasmos_script_echo_expand(const char* expr, wasmos_script_echo_resolve_var_f
                         resolve_var(resolve_user, name, nlen, vbuf, (int32_t)sizeof(vbuf)) == 0) {
                         while (vbuf[vi]) {
                             if (echo_append_char(out, out_len, &out_pos, vbuf[vi++]) != 0) {
-                                return -1;
+                                return WASMOS_ERR_SCRIPT_EXPAND;
                             }
                         }
                     }
@@ -369,23 +369,23 @@ int wasmos_script_echo_expand(const char* expr, wasmos_script_echo_resolve_var_f
                 }
                 if (echo_append_char(out, out_len, &out_pos, '$') != 0 ||
                     echo_append_char(out, out_len, &out_pos, '{') != 0) {
-                    return -1;
+                    return WASMOS_ERR_SCRIPT_EXPAND;
                 }
                 for (int32_t ni = 0; ni < nlen; ++ni) {
                     if (echo_append_char(out, out_len, &out_pos, name[ni]) != 0) {
-                        return -1;
+                        return WASMOS_ERR_SCRIPT_EXPAND;
                     }
                 }
                 continue;
             }
             token_started = 1;
             if (echo_append_char(out, out_len, &out_pos, c) != 0) {
-                return -1;
+                return WASMOS_ERR_SCRIPT_EXPAND;
             }
             i++;
         }
         if (in_single || in_double) {
-            return -1;
+            return WASMOS_ERR_SCRIPT_EXPAND;
         }
         if (token_started) {
             wrote_any = 1;
@@ -641,32 +641,49 @@ enum {
     SCRIPT_PENDING_EXEC,
     SCRIPT_PENDING_WAIT_SVC,
     SCRIPT_PENDING_SERVICE,
-    SCRIPT_PENDING_LOAD,
+    SCRIPT_PENDING_LOAD, /* on_load accepted the top frame; its first text is due */
+    SCRIPT_PENDING_READ, /* on_read accepted; more of the top frame's text is due */
 };
 
-/* What script_exec_line reports besides 0 (done) and -1 (fail the script). */
+/* What script_exec_line reports besides 0 (done) and a negative packed code
+ * (fail the script with it). */
 #define SCRIPT_LINE_PENDING 1
 
+/* What script_frame_next_line reports besides 1 (a line) and 0 (the end of the
+ * frame): a host-loaded frame holds no complete line yet. */
+#define SCRIPT_FRAME_NEEDS_TEXT 2
+
 static void script_pop_frame(wasmos_script_runner_t* runner);
+
+/* Records `code` as the reason the script fails, reported by the next step. The
+ * first failure is the one recorded. */
+static void script_fail(wasmos_script_runner_t* runner, int32_t code) {
+    if (!runner->failed) {
+        runner->failed = 1;
+        runner->error = code;
+    }
+}
 
 /* Opens `path` as a new top frame. A `script` frame (own_child) runs on a child
  * of `state`; a `source` frame runs on `state` itself. With an on_load hook the
  * host reads the file: the frame is pushed without text and the runner waits
- * for wasmos_script_runner_loaded() (SCRIPT_LINE_PENDING). Without one the file
- * is opened here and read line by line. Returns 0, SCRIPT_LINE_PENDING, or -1
- * when the nesting limit is reached or the file cannot be opened or loaded. */
+ * for wasmos_script_runner_feed() (SCRIPT_LINE_PENDING). Without one the file
+ * is opened here and read line by line. Returns 0, SCRIPT_LINE_PENDING,
+ * WASMOS_ERR_SCRIPT_NEST_TOO_DEEP at the nesting limit, or
+ * WASMOS_ERR_SCRIPT_CANNOT_OPEN when the file cannot be opened or on_load
+ * refuses it. */
 static int script_push_frame(wasmos_script_runner_t* runner, wasmos_script_state_t* state,
                              const char* path, int own_child) {
     wasmos_script_frame_t* frame;
     FILE* f = 0;
     const int host_loads = runner->ops->on_load != 0;
     if (runner->depth >= WASMOS_SCRIPT_NEST_MAX) {
-        return -1;
+        return WASMOS_ERR_SCRIPT_NEST_TOO_DEEP;
     }
     if (!host_loads) {
         f = fopen(path, "r");
         if (!f) {
-            return -1;
+            return WASMOS_ERR_SCRIPT_CANNOT_OPEN;
         }
     }
     frame = &runner->frames[runner->depth];
@@ -674,6 +691,9 @@ static int script_push_frame(wasmos_script_runner_t* runner, wasmos_script_state
     frame->text = 0;
     frame->text_len = 0;
     frame->text_pos = 0;
+    frame->text_cap = 0;
+    frame->host = 0;
+    frame->ended = 0;
     frame->owns_child = own_child ? 1u : 0u;
     if (own_child) {
         wasmos_script_state_init_child(&frame->child, state);
@@ -685,18 +705,25 @@ static int script_push_frame(wasmos_script_runner_t* runner, wasmos_script_state
     if (!host_loads) {
         return 0;
     }
-    if (runner->ops->on_load(runner->ops->user, path) != WASMOS_SCRIPT_HOOK_PENDING) {
-        script_pop_frame(runner);
-        return -1;
-    }
+    /* Both are set before the hook runs: a host may feed the first text from
+     * inside on_load. */
+    frame->host = 1;
     runner->pending = SCRIPT_PENDING_LOAD;
-    return SCRIPT_LINE_PENDING;
+    if (runner->ops->on_load(runner->ops->user, path) != WASMOS_SCRIPT_HOOK_PENDING) {
+        frame->host = 0;
+        runner->pending = SCRIPT_PENDING_NONE;
+        script_pop_frame(runner);
+        return WASMOS_ERR_SCRIPT_CANNOT_OPEN;
+    }
+    return runner->pending == SCRIPT_PENDING_NONE ? 0 : SCRIPT_LINE_PENDING;
 }
 
-/* Closes the top frame. A `script` frame hands its exit code to the state
- * below and frees its child state. */
+/* Closes the top frame. A host-loaded frame is handed back through on_unload.
+ * A `script` frame hands its exit code to the state below and frees its child
+ * state. */
 static void script_pop_frame(wasmos_script_runner_t* runner) {
     wasmos_script_frame_t* frame = &runner->frames[runner->depth - 1];
+    const int unload = frame->host;
     if (frame->file) {
         fclose(frame->file);
         frame->file = 0;
@@ -705,7 +732,16 @@ static void script_pop_frame(wasmos_script_runner_t* runner) {
     frame->text = 0;
     frame->text_len = 0;
     frame->text_pos = 0;
+    frame->text_cap = 0;
+    frame->host = 0;
+    frame->ended = 0;
     runner->depth--;
+    if (runner->pending == SCRIPT_PENDING_LOAD || runner->pending == SCRIPT_PENDING_READ) {
+        runner->pending = SCRIPT_PENDING_NONE;
+    }
+    if (unload && runner->ops->on_unload) {
+        runner->ops->on_unload(runner->ops->user);
+    }
     if (frame->owns_child) {
         if (runner->depth > 0) {
             runner->frames[runner->depth - 1].state->last_exit_code = frame->child.last_exit_code;
@@ -809,7 +845,7 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
         }
         char expanded[WASMOS_SCRIPT_LINE_MAX];
         if (script_expand(state, path, expanded, (int)sizeof(expanded)) != 0) {
-            return -1;
+            return WASMOS_ERR_SCRIPT_COMMAND_FAILED;
         }
         int rc = ops->on_start(ops->user, expanded);
         if (rc == WASMOS_SCRIPT_HOOK_PENDING) {
@@ -817,7 +853,7 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
             return SCRIPT_LINE_PENDING;
         }
         if (rc != 0) {
-            return -1;
+            return WASMOS_ERR_SCRIPT_COMMAND_FAILED;
         }
         return 0;
     }
@@ -970,12 +1006,12 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
         char expanded[WASMOS_SCRIPT_LINE_MAX];
         int rc;
         if (script_expand(state, path, expanded, (int)sizeof(expanded)) != 0) {
-            return -1;
+            return WASMOS_ERR_SCRIPT_COMMAND_FAILED;
         }
         rc = script_push_frame(runner, state, expanded, 1);
         if (rc < 0) {
             state->last_exit_code = -1;
-            return -1;
+            return rc;
         }
         return rc;
     }
@@ -989,12 +1025,12 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
         char expanded[WASMOS_SCRIPT_LINE_MAX];
         int rc;
         if (script_expand(state, path, expanded, (int)sizeof(expanded)) != 0) {
-            return -1;
+            return WASMOS_ERR_SCRIPT_COMMAND_FAILED;
         }
         rc = script_push_frame(runner, state, expanded, 0);
         if (rc < 0) {
             state->last_exit_code = -1;
-            return -1;
+            return rc;
         }
         return rc;
     }
@@ -1007,12 +1043,12 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
         char expanded[WASMOS_SCRIPT_LINE_MAX];
         int rc;
         if (script_expand(state, path, expanded, (int)sizeof(expanded)) != 0) {
-            return -1;
+            return WASMOS_ERR_SCRIPT_COMMAND_FAILED;
         }
         rc = script_push_frame(runner, state, expanded, 0);
         if (rc < 0) {
             state->last_exit_code = -1;
-            return -1;
+            return rc;
         }
         return rc;
     }
@@ -1043,45 +1079,90 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
 
 int wasmos_script_runner_start(wasmos_script_runner_t* runner, wasmos_script_state_t* state,
                                const wasmos_script_ops_t* ops, const char* path) {
-    if (!runner || !state || !ops || !path) {
-        return -1;
+    int rc;
+    if (!runner || !state || !ops || !path || (ops->on_load && !ops->on_read)) {
+        return WASMOS_ERR_SCRIPT_BAD_ARGS;
     }
     memset(runner, 0, sizeof(*runner));
     runner->ops = ops;
-    return script_push_frame(runner, state, path, 0) < 0 ? -1 : 0;
+    rc = script_push_frame(runner, state, path, 0);
+    return rc < 0 ? rc : 0;
 }
 
-void wasmos_script_runner_loaded(wasmos_script_runner_t* runner, char* text, uint32_t len) {
+int32_t wasmos_script_runner_feed(wasmos_script_runner_t* runner, const char* data, int32_t len) {
     wasmos_script_frame_t* frame;
-    if (!runner || runner->pending != SCRIPT_PENDING_LOAD || runner->depth <= 0) {
-        free(text);
-        return;
+    if (!runner || (len > 0 && !data)) {
+        return WASMOS_ERR_SCRIPT_BAD_ARGS;
     }
-    runner->pending = SCRIPT_PENDING_NONE;
+    if (runner->depth <= 0) {
+        return WASMOS_ERR_SCRIPT_NOT_LOADING;
+    }
     frame = &runner->frames[runner->depth - 1];
-    if (!text) {
-        /* As a file that cannot be opened: a nested one sets ${?} to -1 below
+    if (!frame->host || frame->ended) {
+        return WASMOS_ERR_SCRIPT_NOT_LOADING;
+    }
+    if (len < 0) {
+        /* As a file that cannot be read: a nested one sets ${?} to -1 below
          * it, and either fails the script. */
+        frame->ended = 1;
         if (runner->depth > 1) {
             runner->frames[runner->depth - 2].state->last_exit_code = -1;
         }
-        runner->failed = 1;
-        return;
+        script_fail(runner, len);
+    } else if (len == 0) {
+        frame->ended = 1;
+    } else {
+        const uint32_t kept = frame->text_len - frame->text_pos;
+        if (frame->text_pos > 0) {
+            memmove(frame->text, frame->text + frame->text_pos, kept);
+            frame->text_len = kept;
+            frame->text_pos = 0;
+        }
+        if (kept + (uint32_t)len > frame->text_cap) {
+            char* grown = realloc(frame->text, kept + (uint32_t)len);
+            if (!grown) {
+                frame->ended = 1;
+                script_fail(runner, WASMOS_NOMEM);
+                if (runner->pending == SCRIPT_PENDING_LOAD ||
+                    runner->pending == SCRIPT_PENDING_READ) {
+                    runner->pending = SCRIPT_PENDING_NONE;
+                }
+                return WASMOS_NOMEM;
+            }
+            frame->text = grown;
+            frame->text_cap = kept + (uint32_t)len;
+        }
+        memcpy(frame->text + kept, data, (size_t)len);
+        frame->text_len = kept + (uint32_t)len;
     }
-    frame->text = text;
-    frame->text_len = len;
-    frame->text_pos = 0;
+    if (runner->pending == SCRIPT_PENDING_LOAD || runner->pending == SCRIPT_PENDING_READ) {
+        runner->pending = SCRIPT_PENDING_NONE;
+    }
+    return 0;
 }
 
 /* The next line of `frame` into line[0..cap), NUL-terminated, as fgets reads
  * it: up to and including a newline, or cap - 1 bytes of a longer line, whose
- * rest is the next read. Returns 0 at the end of the frame's text. */
+ * rest is the next read. A host-loaded frame yields a line only once it holds
+ * one whole -- a newline, cap - 1 bytes, or the rest of its text after the
+ * end was fed -- and otherwise reports SCRIPT_FRAME_NEEDS_TEXT. Returns 1 for
+ * a line and 0 at the end of the frame's text. */
 static int script_frame_next_line(wasmos_script_frame_t* frame, char* line, int cap) {
+    const uint32_t avail = frame->text_len - frame->text_pos;
     int n = 0;
     if (frame->file) {
         return fgets(line, cap, frame->file) != 0;
     }
-    if (!frame->text || frame->text_pos >= frame->text_len) {
+    if (!frame->ended && avail < (uint32_t)(cap - 1)) {
+        uint32_t i = 0;
+        while (i < avail && frame->text[frame->text_pos + i] != '\n') {
+            i++;
+        }
+        if (i == avail) {
+            return SCRIPT_FRAME_NEEDS_TEXT;
+        }
+    }
+    if (avail == 0) {
         return 0;
     }
     while (n + 1 < cap && frame->text_pos < frame->text_len) {
@@ -1111,9 +1192,14 @@ void wasmos_script_runner_complete(wasmos_script_runner_t* runner, int32_t rc, i
         return;
     }
     switch (runner->pending) {
+    case SCRIPT_PENDING_LOAD:
+    case SCRIPT_PENDING_READ:
+        /* Text, not a command, is due: only wasmos_script_runner_feed ends
+         * this wait. */
+        return;
     case SCRIPT_PENDING_START:
         if (rc != 0) {
-            runner->failed = 1;
+            script_fail(runner, WASMOS_ERR_SCRIPT_COMMAND_FAILED);
         }
         break;
     case SCRIPT_PENDING_EXEC:
@@ -1128,7 +1214,9 @@ void wasmos_script_runner_complete(wasmos_script_runner_t* runner, int32_t rc, i
 }
 
 /* Reads lines from the top frame until one runs, popping frames that end. A
- * frame's end is a step of its own (MORE) unless it was the last. */
+ * frame's end is a step of its own (MORE) unless it was the last. A
+ * host-loaded frame without a whole line asks the host for more (on_read) and
+ * the step is PENDING until it is fed. */
 int wasmos_script_runner_step(wasmos_script_runner_t* runner) {
     char line[WASMOS_SCRIPT_LINE_MAX];
     if (!runner) {
@@ -1147,7 +1235,26 @@ int wasmos_script_runner_step(wasmos_script_runner_t* runner) {
             return WASMOS_SCRIPT_STEP_DONE;
         }
         frame = &runner->frames[runner->depth - 1];
-        if (!script_frame_next_line(frame, line, (int)sizeof(line))) {
+        const int got = script_frame_next_line(frame, line, (int)sizeof(line));
+        if (got == SCRIPT_FRAME_NEEDS_TEXT) {
+            /* Set before the hook runs: a host may feed from inside on_read. */
+            runner->pending = SCRIPT_PENDING_READ;
+            if (runner->ops->on_read(runner->ops->user) != WASMOS_SCRIPT_HOOK_PENDING) {
+                runner->pending = SCRIPT_PENDING_NONE;
+                script_fail(runner, WASMOS_ERR_SCRIPT_CANNOT_OPEN);
+                wasmos_script_runner_abort(runner);
+                return WASMOS_SCRIPT_STEP_ERROR;
+            }
+            if (runner->failed) {
+                wasmos_script_runner_abort(runner);
+                return WASMOS_SCRIPT_STEP_ERROR;
+            }
+            if (runner->pending != SCRIPT_PENDING_NONE) {
+                return WASMOS_SCRIPT_STEP_PENDING;
+            }
+            continue;
+        }
+        if (!got) {
             /* TODO: an `if` left unclosed at end of file is neither reported nor
              * reset, so a `source`d script leaks its open depth into the parent. */
             script_pop_frame(runner);
@@ -1172,7 +1279,8 @@ int wasmos_script_runner_step(wasmos_script_runner_t* runner) {
             continue;
         }
         int rc = script_exec_line(runner, frame->state, &line[start]);
-        if (rc == -1) {
+        if (rc < 0) {
+            script_fail(runner, rc);
             wasmos_script_runner_abort(runner);
             return WASMOS_SCRIPT_STEP_ERROR;
         }
@@ -1183,8 +1291,9 @@ int wasmos_script_runner_step(wasmos_script_runner_t* runner) {
 int wasmos_script_run(wasmos_script_state_t* state, const wasmos_script_ops_t* ops,
                       const char* path) {
     wasmos_script_runner_t runner;
-    if (wasmos_script_runner_start(&runner, state, ops, path) != 0) {
-        return -1;
+    const int rc = wasmos_script_runner_start(&runner, state, ops, path);
+    if (rc != 0) {
+        return rc;
     }
     for (;;) {
         int step = wasmos_script_runner_step(&runner);
@@ -1192,12 +1301,12 @@ int wasmos_script_run(wasmos_script_state_t* state, const wasmos_script_ops_t* o
             return 0;
         }
         if (step == WASMOS_SCRIPT_STEP_ERROR) {
-            return -1;
+            return runner.error;
         }
         if (step == WASMOS_SCRIPT_STEP_PENDING) {
             /* Nothing on this path can complete a pending command. */
             wasmos_script_runner_abort(&runner);
-            return -1;
+            return WASMOS_ERR_SCRIPT_HOOK_PENDING;
         }
     }
 }

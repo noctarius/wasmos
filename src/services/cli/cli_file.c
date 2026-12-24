@@ -12,20 +12,21 @@
 
 static wasmos_sys_event_loop_t* g_loop;
 static int32_t g_reply_endpoint = -1;
-/* fs-manager's endpoint, resolved by the first open. */
-static int32_t g_fs_endpoint = -1;
 
 void cli_file_bind(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint) {
     g_loop = loop;
     g_reply_endpoint = reply_endpoint;
 }
 
-/* fs-manager's endpoint for a new job, or WASMOS_ERR_FS_NOT_READY. */
-static int32_t cli_file_fs_endpoint(void) {
-    if (g_fs_endpoint < 0) {
-        g_fs_endpoint = wasmos_fs_endpoint();
+int32_t cli_file_fs_endpoint(void) {
+    const int32_t endpoint = wasmos_fs_endpoint();
+    if (endpoint < 0) {
+        return WASMOS_ERR_FS_NOT_READY;
     }
-    return g_fs_endpoint < 0 ? WASMOS_ERR_FS_NOT_READY : g_fs_endpoint;
+    if (wasmos_ipc_peer_await(g_reply_endpoint, endpoint) == WASMOS_NOENT) {
+        return WASMOS_PEER_GONE;
+    }
+    return endpoint;
 }
 
 int32_t cli_file_open(cli_file_job_t* job, const char* path, const cli_file_ops_t* ops,

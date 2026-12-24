@@ -2922,7 +2922,9 @@ int main(void) {
         int before = g_failures;
         printf("  ... %s\n", tests[order[i]].name);
         fflush(stdout);
+        wasmos_test_case_begin(tests[order[i]].name);
         tests[order[i]].fn();
+        wasmos_test_case_end();
         if (g_failures != before) {
             printf("[fail] %s\n", tests[order[i]].name);
         }

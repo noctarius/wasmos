@@ -141,6 +141,28 @@ the same order on macOS.
 `WASMOS_TEST_MAX_CASES` (256) bounds a suite's case count. Exceeding it aborts
 with a message rather than overflowing the order array.
 
+### Hangs: the per-case watchdog and the step bound
+
+A case that never returns (a corrupted list walked forever, a lost wake that
+leaves a joiner blocked) fails instead of stalling the gate:
+
+```
+TIMEOUT V5 abort_all marks every waiter: still running after 120 s (WASMOS_TEST_CASE_TIMEOUT)
+  replay this order with WASMOS_TEST_SEED=0x09395c39f40d3e40
+```
+
+`test_shuffle.h`'s runners bound each case with `SIGALRM` and exit 124. A suite
+walking its own table brackets each case with `wasmos_test_case_begin(name)` /
+`wasmos_test_case_end()`. `WASMOS_TEST_CASE_TIMEOUT` sets the bound in seconds
+(default 120); `0` disables it, for a case stopped in a debugger. A case must
+not use `alarm()` or `SIGALRM` itself.
+
+Every step of `run-kernel-unit-tests` also runs under a 600 s bound
+(`scripts/run_bounded_steps.py`, `STEP_TIMEOUT_S` in `tests/unit/BUILD.py`), the
+backstop for suites outside `test_shuffle.h` and the Zig, Rust, Go and
+AssemblyScript steps: the step and everything it started is killed, and the
+gate fails naming its command line.
+
 ### The ThreadSanitizer arms
 
 `test_sched_concurrency` and `test_ipc_concurrency` also build with

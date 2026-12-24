@@ -8,6 +8,7 @@ compile and run in one step (Zig, Rust, AssemblyScript, Go) are steps of the
 run target. See skills/wasmos-regression-test for how to add one.
 """
 
+import json
 import platform
 import shutil
 import subprocess
@@ -53,6 +54,12 @@ LIBC_FS_RENAMES = [
 CC, CXX, SAN, SANXX, RUN, CHECK = "cc", "cxx", "san", "sanxx", "run", "check"
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# The bound on one step of run-kernel-unit-tests, in seconds. The slowest step
+# measured is test_warp_compat_sync at about 60 s on a loaded host, most take
+# under 3 s; a suite's cases are bounded more tightly on their own
+# (WASMOS_TEST_CASE_TIMEOUT_DEFAULT_S in test_shuffle.h).
+STEP_TIMEOUT_S = 600
 
 
 def R(path):
@@ -212,6 +219,15 @@ KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
 WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), "-I" + R('libs/wasm3/source'), "-I" + R('libs/monocypher/src'), "-I" + R('libs/monocypher/src/optional'), '-iquote', R('src/libc/include'), R('tests/unit/stubs_signing_pubkey.c'), R('libs/monocypher/src/monocypher.c'), R('libs/monocypher/src/optional/monocypher-ed25519.c'), R('tests/unit/stubs_app_runtime.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_app.c'), R('src/kernel/wasm_imports.c'), R('src/kernel/dylink.c'), R('src/kernel/native_lib.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c'), *KERNEL_MBEDTLS_FLAGS, *KERNEL_MBEDTLS]
 
 TESTS = [
+    # The harness every suite below runs under: test_shuffle.h's per-case
+    # watchdog, which turns a case that never returns into a named failure.
+    # gnu11: setenv, kill and clock_gettime are POSIX, which glibc hides under -std=c11.
+    (CC, 'test_case_timeout', ['-std=gnu11', *C11[1:], '-pthread', R('tests/unit/test_case_timeout.c')]),
+    (RUN, 'test_case_timeout', []),
+    # ThreadSanitizer defers a signal until the receiving thread reaches an
+    # interceptor; the SMP suites' TSan arms need the watchdog to fire anyway.
+    (SAN, 'test_case_timeout_tsan', ['-std=gnu11', '-Wall', '-pthread', '-fsanitize=thread', '-g', '-O1', R('tests/unit/test_case_timeout.c')]),
+    (RUN, 'test_case_timeout_tsan', []),
     (CC, 'test_list', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_list.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_list', []),
     (CC, 'test_ktable', [*C11, '-pthread', '-DWASMOS_KTABLE_TEST_SEAMS=1', "-iquote", R('src/kernel/include'), "-iquote", R('src/shared'), R('tests/unit/test_ktable.c'), R('src/kernel/ktable.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
@@ -1567,9 +1583,21 @@ def build(b):
         built.append(test)
         steps.append([f"./{test}"])
 
+    # Every step runs under STEP_TIMEOUT_S (scripts/run_bounded_steps.py): the
+    # backstop for a hang outside the C suites' per-case watchdog
+    # (test_shuffle.h), which names the case and fires first.
+    steps_file = b.write_file(
+        "unit_steps.json", json.dumps([[str(a) for a in s] for s in steps], indent=1)
+    )
     b.run_target(
         "run-kernel-unit-tests",
-        steps,
+        [
+            b.tools["python"],
+            R("scripts/run_bounded_steps.py"),
+            "--timeout",
+            str(STEP_TIMEOUT_S),
+            steps_file,
+        ],
         deps=[*built, *sdk["deps"]],
         cwd=b.out,
         description="host unit tests",

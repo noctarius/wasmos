@@ -444,7 +444,7 @@ not an arbitrary physical-memory write.
 3. Retries a fault on a stale linear-memory slot page, and lets the wasm3 runtime
    turn a kernel write into its read-only window into a trap
    (`wasm3_trap_fault`).
-4. Calls `memory_service_handle_fault_ipc(context_id, cr2, access)`, with the
+4. Calls `mm_handle_page_fault(context_id, cr2, access, 0)`, with the
    error code translated to `MM_FAULT_*` bits, to attempt demand-paging
    resolution.
 5. If unhandled and the fault came from user mode (CS bits [1:0] == 3),

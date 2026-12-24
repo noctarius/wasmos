@@ -3,7 +3,6 @@
 #include "cpu.h"
 #include "ipc.h"
 #include "memory.h"
-#include "memory_service.h"
 #include "process.h"
 #include "xfer_buffer.h"
 #include "native_driver.h"
@@ -247,8 +246,7 @@ static process_run_result_t idle_entry(process_t* process, void* arg) {
  * The ordering is load-bearing throughout, notably: framebuffer_init before
  * mm_init records the GOP aperture while it is still identity-mapped;
  * serial_enable_high_alias(1) only after framebuffer_map_high and mm_init have
- * established the higher-half alias; the memory-service endpoints only after its
- * process exists; and the APs are started last, since each installs its own idle
+ * established the higher-half alias; and the APs are started last, since each installs its own idle
  * thread and the BSP must not do it for them.
  *
  * Any failure in the bring-up chain panics rather than degrading — there is no
@@ -261,9 +259,6 @@ static void kernel_xfer_windows_revoked(uint32_t buffer_id) {
 }
 
 void kmain(boot_info_t* boot_info) {
-    uint32_t mem_service_pid = 0;
-    process_t* mem_service_proc = 0;
-    uint32_t mem_service_endpoint = IPC_ENDPOINT_NONE;
     uint32_t idle_pid = 0;
     uint32_t init_pid = 0;
 
@@ -328,25 +323,6 @@ void kmain(boot_info_t* boot_info) {
     }
 
     klog_printf("[kernel] init pid=%016llx\n", (unsigned long long)init_pid);
-
-    if (process_spawn_as(init_pid, "mem-service", memory_service_entry, 0, &mem_service_pid) != 0) {
-        klog_write("[kernel] mem service spawn failed\n");
-        kpanic("mem_service_spawn_failed", 0ULL, 0ULL);
-    }
-
-    mem_service_proc = process_get(mem_service_pid);
-    if (!mem_service_proc) {
-        klog_write("[kernel] mem service lookup failed\n");
-        kpanic("mem_service_lookup_failed", 0ULL, 0ULL);
-    }
-
-    if (ipc_endpoint_create(mem_service_proc->context_id, &mem_service_endpoint) != IPC_OK) {
-        klog_write("[kernel] mem service endpoint create failed\n");
-        kpanic("mem_service_endpoint_create_failed", 0ULL, 0ULL);
-    }
-
-    memory_service_register(mem_service_proc->context_id, mem_service_endpoint);
-    klog_write("[kernel] mem service ready\n");
 
     wasmos_app_set_policy_hooks(wasmos_capability_grant);
 

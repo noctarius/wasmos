@@ -12,7 +12,6 @@
 #include "klog.h"
 #include "kpanic.h"
 #include "memory.h"
-#include "memory_service.h"
 #include "process.h"
 #include "serror_aarch64.h"
 #include "syscall.h"
@@ -234,7 +233,7 @@ static void abort_note_resolved(uint64_t esr, uint64_t far, uint64_t elr, const 
     }
 }
 
-/* Service an instruction or data abort through the memory service, the
+/* Service an instruction or data abort through mm_handle_page_fault, the
  * neutral fault path (memory.h MM_FAULT_*). Returns 0 when the fault was
  * resolved, -1 when it was not; the caller decides what an unresolved abort
  * costs (terminate_el0 for EL0, a panic for EL1). Unlike x86_64 there is no
@@ -253,10 +252,10 @@ static int handle_abort(uint64_t esr, uint64_t far, uint64_t elr) {
     if (!proc) {
         return -1;
     }
-    if (memory_service_handle_fault_ipc(proc->context_id, far, abort_access(esr)) != 0) {
+    if (mm_handle_page_fault(proc->context_id, far, abort_access(esr), 0) != 0) {
         return -1;
     }
-    abort_note_resolved(esr, far, elr, "memory service");
+    abort_note_resolved(esr, far, elr, "demand paging");
     return 0;
 }
 
@@ -298,7 +297,7 @@ static void ring3_fault_reason(const process_t* proc, uint64_t esr, uint64_t far
 }
 
 /* End the current process for a synchronous exception taken from EL0 that
- * neither the syscall path nor the memory service consumed: an unresolved
+ * neither the syscall path nor mm_handle_page_fault consumed: an unresolved
  * instruction or data abort, an undefined instruction, BRK, a PC or SP
  * alignment fault, or any other EL0 class. The one place that sets the exit
  * status (-11) and reason (PROC_EXIT_REASON_FAULTED) for an EL0 fault, matching
@@ -326,7 +325,7 @@ static void terminate_el0(const char* what, uint64_t esr, uint64_t far, const ir
 /* Called from vectors.S for every exception. `kind` is the vector index. IRQs
  * go to the GIC dispatch, and an SVC from EL0 to syscall_dispatch, whose result
  * returns in x0 (ELR already points past the SVC). Instruction and data aborts
- * go to the memory service. Every SYNCHRONOUS exception from EL0 that is not an
+ * go to mm_handle_page_fault. Every SYNCHRONOUS exception from EL0 that is not an
  * SVC or a resolved abort ends the process (terminate_el0). An SError from
  * either level is decided by its RAS syndrome (aarch64_serror_classify): a
  * corrected error is logged and the interrupted context resumes. Anything else

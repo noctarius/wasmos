@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Populate a staged WASMOS SDK's sysroot headers, wrappers, libexec and share/.
 
-The archives (libc.a, libsys.a, crt1.o) are built by the build system into
+The archives (libc.a, crt1.o, ...) are built by the build system into
 <sdk>/sysroot/lib/<triple>; this script stages everything else and writes
 <sdk>/wasmos-sdk.conf, which the wrappers source.
 
@@ -116,8 +116,9 @@ def main() -> int:
     # Monocypher's headers, for apps linking -lmonocypher.
     copy(src / "libs/monocypher/src/monocypher.h", inc)
     copy(src / "libs/monocypher/src/optional/monocypher-ed25519.h", inc)
-    # TinyCBOR's public headers, for libsys's manifest reader and apps linking
-    # -ltinycbor, with the two its CMake would generate (src/shared/tinycbor).
+    # TinyCBOR's public headers, for the package reader (wasmos/wap_meta.h, in
+    # libcbor) and apps linking -ltinycbor, with the two its CMake would
+    # generate (src/shared/tinycbor).
     copy(src / "libs/tinycbor/src/cbor.h", inc)
     copy(src / "src/shared/tinycbor/tinycbor-export.h", inc)
     copy(src / "src/shared/tinycbor/tinycbor-version.h", inc)

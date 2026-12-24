@@ -122,7 +122,7 @@ def _hello(b):
 
 
 def _dylink_zig(b):
-    # A fixed-layout main module that takes libsys.wlp and libc.wlp
+    # A fixed-layout main module that takes libc.wlp
     # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
     # Languages").
     wap = guest(

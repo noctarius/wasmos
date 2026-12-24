@@ -1,6 +1,6 @@
-/* libsys_pie - a position-independent main module that takes the service
- * runtime from libsys.wlp (docs/architecture/41-dynamic-libraries.md): the
- * runtime in libsys.wlp resumes a task and dispatches a continuation whose
+/* runtime_pie - a position-independent main module that takes the service
+ * runtime from libc.wlp (docs/architecture/41-dynamic-libraries.md): the
+ * runtime in libc.wlp resumes a task and dispatches a continuation whose
  * functions are in the main module, through the link set's table. */
 #include <stdio.h>
 #include <wasmos/coroutine_wasm.h>
@@ -37,9 +37,9 @@ int main(void) {
     int32_t status = -1;
     uintptr_t value = 0;
     if (!product || !wasmos_future_poll(product, &status, &value)) {
-        printf("libsys_pie: not settled\n");
+        printf("runtime_pie: not settled\n");
         return 1;
     }
-    printf("libsys_pie: %d %u %d\n", counter.steps, (unsigned)value, (int)status);
+    printf("runtime_pie: %d %u %d\n", counter.steps, (unsigned)value, (int)status);
     return 0;
 }

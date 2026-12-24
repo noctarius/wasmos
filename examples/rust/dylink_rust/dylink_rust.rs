@@ -1,10 +1,10 @@
-//! dylink_rust - a Rust main module that takes the service runtime from
-//! libsys.wlp and its heap from libc.wlp (docs/architecture/41-dynamic-libraries.md,
+//! dylink_rust - a Rust main module that takes the service runtime and
+//! its heap from libc.wlp (docs/architecture/41-dynamic-libraries.md,
 //! "Consumers in Other Languages"). It is a fixed-layout main module: the
 //! libraries are placed in its library region, between its shadow stack and its
 //! data.
 //!
-//! The runtime in libsys.wlp resumes a task and dispatches a continuation whose
+//! The runtime in libc.wlp resumes a task and dispatches a continuation whose
 //! functions are in this module, through the link set's table. libc.wlp's
 //! allocator hands out a block of this module's heap, at or above the
 //! __heap_base it was linked with, so above all of its data and bss, and the

@@ -298,8 +298,7 @@ def guest(
     facade.
 
     `pie=True` builds a position-independent main module (C only) that takes
-    the C library and the service runtime from libc.wlp and libsys.wlp
-    (wasmos-clang -pie)."""
+    the C library and the service runtime from libc.wlp (wasmos-clang -pie)."""
     if not lang_available(b, lang):
         return None
     if shared and lang != "c":

@@ -118,8 +118,8 @@ var goAsyncAppStarted bool
 
 // Every bodyless func below is a C function, declared with //export: TinyGo
 // gives such a declaration the C signature and the C symbol name, which binds
-// to the libsys runtime compiled into the module or, for a main module that
-// loads libsys.wlp, to the library's export of that signature
+// to the service runtime compiled into the module or, for a main module that
+// loads libc.wlp, to the library's export of that signature
 // (docs/architecture/41-dynamic-libraries.md). A //go:linkname declaration
 // instead carries TinyGo's extra context parameter, which no C definition has.
 

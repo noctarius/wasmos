@@ -1514,11 +1514,23 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- The wasm service runtime of `src/libsys/wasm` (coroutines, IPC futures, the
+  service runtime, service-class watches, the sysfs owner helper) is part of
+  libc (#810, docs 14 and 41): it builds into `libc.a` and `libc.wlp`, and
+  `libsys.a` and `libsys.wlp` are not built. `libc.wlp` needs no library and
+  imports no `env` function, so libc's file layer, which runs on the
+  runtime's event loop and FS request futures (#808), loads in any link set
+  holding `libc.wlp`; `examples/c/libc_files`, whose link set is itself and
+  `libc.wlp`, reads a file (`tests/test_dylink_probe.py`, Regression: #810).
+  The package reader (`wasmos/wap_meta.h`) builds into `libcbor.a` and
+  `libcbor.wlp`. `wasmos-clang`, `wasmos-rustc` and `wasmos-tinygo` key the
+  runtime on `libc.wlp` in a manifest's `[libraries] needed`; `wasmos-zig`
+  compiles a module's C files to objects ahead of its `-l<name>` archives.
 - CBOR and vector images are system libraries (#698, doc 41):
   `libcbor.wlp` (`wasmos/libcbor.h`, a handle-based reader and writer over
   TinyCBOR, error domain `cbor`) and `libvg.wlp` (`wasmos/libvg.h`, SVG and
   TinyVG parsing and RGBA rasterizing, error domain `vg`), bound for C, Zig,
-  Rust, Go and AssemblyScript. `libsys.wlp` needs `libcbor.wlp`; libui's
+  Rust, Go and AssemblyScript. libui's
   vector icons draw through libvg; wasm3 and static programs link
   `libcbor.a` and `libvg.a`. Each `dylink_*` example round-trips a CBOR map
   and rasterizes an SVG (`tests/test_dylink_probe.py`);
@@ -3547,7 +3559,7 @@ linked feature documents for rationale and rollout plans.
   modules and all 5 Zig modules byte-identical; Go moved 4 bytes and the two Rust
   modules ~20, the latter because they now take the driver's small shadow stack
   (`examples/rust/hello` moved its data from 1 MB to `0x2000`).
-- It also links `crt1.o`, `libc.a` and `libsys.a` from the staged sysroot instead of
+- It also links `crt1.o` and `libc.a` from the staged sysroot instead of
   recompiling libc into each of the ~59 modules, so there is one libc build and
   one link line rather than two that can drift. `llvm-ar` is therefore required to
   build anything. Only entry shims are still compiled per target (an entry symbol
@@ -3556,8 +3568,8 @@ linked feature documents for rationale and rollout plans.
   and libc is no longer a duplicate-symbol error — the application's definition
   silently wins.
 - A staged SDK (`ninja -C out/<dir> wasmos-sdk`) repackages the C
-  toolchain for use outside the repository: a relocatable sysroot with `crt1.o`,
-  `libc.a` and `libsys.a`, and a `wasmos-clang` driver that supplies the triple,
+  toolchain for use outside the repository: a relocatable sysroot with `crt1.o` and
+  `libc.a`, and a `wasmos-clang` driver that supplies the triple,
   sysroot, wasm linker defaults and the `.wap` packaging step, so
   `wasmos-clang hello.c -o hello` produces a runnable package with no other flags.
   `wasmos-zig` does the same for Zig — staging the runtime shims flat so

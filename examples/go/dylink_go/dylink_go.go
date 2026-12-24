@@ -1,10 +1,10 @@
-// dylink_go - a Go main module that takes the service runtime from
-// libsys.wlp and the C library from libc.wlp (docs/architecture/
+// dylink_go - a Go main module that takes the C library and the service
+// runtime from libc.wlp (docs/architecture/
 // 41-dynamic-libraries.md, "Consumers in Other Languages"). It is a
 // fixed-layout main module: the libraries are placed in its library region,
 // between its shadow stack and its data.
 //
-// The runtime in libsys.wlp resumes a task and dispatches a continuation whose
+// The runtime in libc.wlp resumes a task and dispatches a continuation whose
 // functions are in this module, through the link set's table. libc.wlp
 // allocates through the Go runtime's allocator, which this module exports: a
 // string libc copies (strdup) lies below a block the Go runtime allocates

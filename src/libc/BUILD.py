@@ -1,7 +1,10 @@
 """wasm32 libc for guest modules: libc.a and crt1.o in the staged sysroot, and
 libc.wlp, the C library as a shared library (docs/architecture/
 41-dynamic-libraries.md), with the position-independent crt1.o and libm.a a
--pie main module links against it."""
+-pie main module links against it. Both carry the guest service runtime of
+src/libsys/wasm (coroutines, IPC futures, the event loop's state, service-class
+watches, the sysfs owner helper; docs/architecture/
+14-libsys-and-service-runtime.md), which libc's own file calls run on."""
 
 import openlibm_sources
 
@@ -27,11 +30,26 @@ SOURCES = [
     "wasm_fp.c",
 ]
 
+# The service runtime (src/libsys/wasm), part of the C library: libc's file
+# calls (unistd.c) run on its event loop and FS request futures, so libc.a and
+# libc.wlp each define everything they call. The async entry shims and the Go
+# glue in the same directory are compiled into each module that uses them by
+# the SDK drivers, not archived (src/libsys/BUILD.py indexes them).
+RUNTIME_SOURCES = [
+    "coroutine_wasm.c",
+    "ipc_future_wasm.c",
+    "service_runtime_wasm.c",
+    "svc_watch_wasm.c",
+    "sysfs_owner_wasm.c",
+]
+
 
 def build(b):
     wasm32 = b.toolchain("wasm32")
     libdir = b.exports["sdk.libdir"]
-    objs = wasm32.compile([b.src("src/" + s) for s in SOURCES])
+    sources = [b.src("src/" + s) for s in SOURCES]
+    sources += [b.root / "src/libsys/wasm" / s for s in RUNTIME_SOURCES]
+    objs = wasm32.compile(sources)
     # The math library: openlibm (libs/openlibm, a subtree, never edited), one
     # function per source and so one object per function in libc.a. A module --
     # C, or Zig through -lc -- pulls exactly the functions it calls and their
@@ -57,9 +75,7 @@ def build(b):
     # -pie main module linking against it records libc.wlp in its NEEDED list;
     # scripts/sdk/BUILD.py packs it (sdk.libraries).
     pic = ["-fPIC", "-fvisibility=default"]
-    pic_objs = wasm32.compile(
-        [b.src("src/" + s) for s in SOURCES], flags=pic, subdir="obj/wasm32-pic/libc"
-    )
+    pic_objs = wasm32.compile(sources, flags=pic, subdir="obj/wasm32-pic/libc")
     libm_pic = wasm32.archive(
         f"{libdir}/pic/libm.a",
         wasm32.compile(

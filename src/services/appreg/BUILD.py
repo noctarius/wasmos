@@ -23,7 +23,8 @@ def build(b):
             b.src("../workbench/pkg_probe.c"),
         ],
         flags=[f"-I{b.src('../workbench')}"],
-        # Package manifests are CBOR (libsys wap_meta over TinyCBOR).
-        libs=["-ltinycbor"],
+        # Package manifests are CBOR: wasmos/wap_meta.h, on TinyCBOR, both in
+        # libcbor.a.
+        libs=["-lcbor"],
     )
     install(b, "system/services/appreg.wap", wap)

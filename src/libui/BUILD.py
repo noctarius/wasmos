@@ -14,14 +14,14 @@ def build(b):
     )
 
     # libui.wlp (docs/architecture/41-dynamic-libraries.md): position-independent
-    # objects with default visibility, NEEDING libsys.wlp and libc.wlp (their
-    # link stubs are link inputs, so wasm-ld records the sonames). A -pie main
-    # module that links -lui loads it (wasmos-clang). scripts/sdk/BUILD.py packs
-    # it (sdk.libraries).
+    # objects with default visibility, NEEDING libc.wlp, which carries the C
+    # library and the service runtime (its link stub is a link input, so
+    # wasm-ld records the soname). A -pie main module that links -lui loads it
+    # (wasmos-clang). scripts/sdk/BUILD.py packs it (sdk.libraries).
     pic_objs = wasm32.compile(
         sources, flags=["-fPIC", "-fvisibility=default"], subdir="obj/wasm32-pic/libui"
     )
-    needed = [b.exports["sdk.libsys_wlp"], b.exports["sdk.libc_wlp"]]
+    needed = [b.exports["sdk.libc_wlp"]]
     libui_wlp = wasm32.link(
         f"{libdir}/libui.wlp",
         pic_objs,

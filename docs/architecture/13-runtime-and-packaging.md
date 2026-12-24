@@ -187,7 +187,7 @@ typedef struct __attribute__((packed)) {
 The layout -- this header, every record, the flags and the bounds -- has one
 definition, `src/drivers/include/wasmos_wap_format.h`, which depends on
 `<stdint.h>` only. The packer, the kernel parser, the exec-format probe, the
-libsys reader (`wasmos/wap_meta.h`), the host tests and the SDK all include it;
+package reader (`wasmos/wap_meta.h`, in libcbor), the host tests and the SDK all include it;
 none keeps a copy.
 
 #### Payload Layout (after header)
@@ -432,14 +432,15 @@ reader enforce:
 
 CBOR is TinyCBOR (`libs/tinycbor`, a subtree, built without floating point
 everywhere): the packer encodes with it and checks its own output with
-TinyCBOR's canonical-form validator; guests read through libsys's
+TinyCBOR's canonical-form validator; guests read through
 `wasmos/wap_meta.h` (`wasmos_wap_read_header`, `wasmos_wap_asset_find`,
 `wasmos_wap_manifest`, which also enforces the 16 KiB bound, and the
 `wasmos_cbor_*` accessors), which validates with TinyCBOR -- built with its
 recursion bounded to the subset's depth, so a deeply nested manifest is refused
 before it can exhaust a guest's stack -- and refuses the item types its
-validator lets through. A module
-using it links `-ltinycbor`, which the SDK ships with `cbor.h`. Failures are
+validator lets through. The reader ships in `libcbor.a` and `libcbor.wlp`
+with the TinyCBOR it is built on: a module using it links `-lcbor`, or names
+`libcbor.wlp`. Failures are
 codes of the `package` error domain (`abi/errors.yaml`).
 
 The kernel and the process manager never decode a manifest: the process

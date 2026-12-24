@@ -19,7 +19,7 @@ initial_memory = 1048576
 max_memory = 1048576
 
 [libraries]
-needed = ["libsys.wlp", "libc.wlp", "libcbor.wlp", "libvg.wlp"]
+needed = ["libc.wlp", "libcbor.wlp", "libvg.wlp"]
 
 [[capabilities]]
 name = "ipc.basic"

@@ -386,9 +386,9 @@ def build(b):
     with b.component(switch("native_ring3_probe")) as c:
         _native_ring3_probe(c)
     with b.component(switch("dylink_c")) as c:
-        # A fixed-layout main module that takes libsys.wlp and libc.wlp in
-        # place of libsys.a and libc.a (docs/architecture/41-dynamic-libraries.md,
-        # "Consumers in Other Languages").
+        # A fixed-layout main module that takes libc.wlp in place of libc.a
+        # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+        # Languages").
         _simple(c, "dylink_c")
     with b.component(switch("libc_files")) as c:
         # A fixed-layout main module whose only library is libc.wlp, which
@@ -476,10 +476,10 @@ def _dylink_probe(b):
     # A fixed-layout main module whose manifest names no library: a link set
     # of one module.
     _simple(b, "dylink_alone")
-    # Position-independent main modules that take the C library from libc.wlp,
-    # the service runtime from libsys.wlp and the toolkit from libui.wlp.
+    # Position-independent main modules that take the C library and the
+    # service runtime from libc.wlp and the toolkit from libui.wlp.
     _simple(b, "libc_pie", pie=True)
-    _simple(b, "libsys_pie", pie=True)
+    _simple(b, "runtime_pie", pie=True)
     _simple(b, "libui_pie", pie=True, libs=["-lui"])
     # A position-independent main module linking the position-independent
     # nanosvg, TinyVG and Monocypher archives (lib/pic).

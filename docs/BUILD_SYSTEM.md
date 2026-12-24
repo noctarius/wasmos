@@ -263,7 +263,7 @@ component-specific flags.
 | `kernel-warp` | as `kernel`, C++14 with exceptions and RTTI | WARP glue and vendored WARP |
 | `probe` | `<arch>-unknown-none-elf` | ring-3 native probe blobs |
 | `native` | `x86_64-elf` / `aarch64-elf`, flags per module | native ring-3 drivers and services |
-| `wasm32` | `wasm32-unknown-unknown` | sysroot libc/libsys |
+| `wasm32` | `wasm32-unknown-unknown` | sysroot libc (with the wasm libsys runtime) and libraries |
 | `host` | host clang | `make_wasmos_app`, `mkfs_wfs`, `warp_aot` |
 
 Every per-architecture value outside the sources is one `Arch` entry in
@@ -363,7 +363,8 @@ follows it.
 and linked by lld-link into `BOOTX64.EFI` (`BOOTAA64.EFI` on aarch64).
 
 **SDK** (`src/libc/BUILD.py`, `src/libsys/BUILD.py`, `scripts/sdk/BUILD.py`):
-`libc.a`, `libsys.a` and `crt1.o` in
+`libc.a` (which carries the wasm service runtime of `src/libsys/wasm`),
+`libc.wlp` and `crt1.o` in
 `wasmos-sdk/sysroot/lib/wasm32-unknown-wasmos`, then `scripts/sdk_stage.py`
 stages headers, the `wasmos-*` drivers, libexec, `share/` (including the CMake
 toolchain file for out-of-tree app builds) and `wasmos-sdk.conf`

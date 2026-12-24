@@ -27,7 +27,7 @@ def build(b):
         )
         install(c, "apps/minesweeper.wap", wap)
     with b.component("WASMOS_PROBE_DYLINK_AS") as c:
-        # A fixed-layout main module that takes libsys.wlp and libc.wlp
+        # A fixed-layout main module that takes libc.wlp
         # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
         # Languages").
         wap = guest(

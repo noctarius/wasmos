@@ -2505,6 +2505,7 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
 | Service watch and await | `svc_watch_native.c` | `svc_watch_wasm.c` |
 | Language bindings | `zig/libsys.zig` | `src/libc/{rust/coroutine.rs,zig/coroutine.zig,go/coroutine.go}`, `go_coroutine_trampoline.c` |
 | Kernel gap for M:N | native `futex_wait`/`futex_wake`, or parking on endpoints | none; one worker per instance |
+| Built into | each native service or driver's image | `libc.a` and `libc.wlp` (the core, IPC futures, service runtime and watch); the entry shims and `go_coroutine_trampoline.c` into each module that uses them |
 
 ### 49.4 Recommended sequencing (supersedes §44 phase boundaries where they conflict)
 

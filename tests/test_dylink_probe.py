@@ -58,10 +58,11 @@ LIBC_DATA_LINE = b"libc_pie: data two"
 # than the freed ones (doc 41, "WARP: One Instance per Module").
 # Regression: #694
 LIBC_WINDOW_LINE = b"libc_pie: windows 1 2"
-# examples/c/libsys_pie: libsys.wlp's runtime resumes a task of the main module
-# three times (7) and runs its continuation (x6), settling with status 0.
-LIBSYS_LINE = b"libsys_pie: 3 42 0"
-# examples/c/libui_pie: libui.wlp, which needs libsys.wlp and libc.wlp, answers
+# examples/c/runtime_pie: the service runtime in libc.wlp resumes a task of the
+# main module three times (7) and runs its continuation (x6), settling with
+# status 0.
+RUNTIME_LINE = b"runtime_pie: 3 42 0"
+# examples/c/libui_pie: libui.wlp, which needs libc.wlp, answers
 # a hit test for a point inside and one outside a rectangle.
 LIBUI_LINE = b"libui_pie: 1 0"
 # examples/c/pic_libs_pie: the position-independent nanosvg, TinyVG and
@@ -71,11 +72,11 @@ LIBUI_LINE = b"libui_pie: 1 0"
 PIC_LIBS_LINE = b"pic_libs_pie: 8 4 1 ba80a53f"
 # examples/zig/dylink_zig and examples/rust/dylink_rust: fixed-layout main
 # modules in Zig and Rust (doc 41, "Consumers in Other Languages") whose task
-# libsys.wlp resumes three times (7) and continues (x6), and whose block from
+# libc.wlp resumes three times (7) and continues (x6), and whose block from
 # libc.wlp's allocator lies above their own data, which it leaves intact.
 ZIG_LINE = b"dylink_zig: 3 42 heap ok"
-# examples/c/dylink_c: a C fixed-layout main module, linked without libc.a and
-# libsys.a, whose malloc is libc.wlp's over this module's own heap (a block
+# examples/c/dylink_c: a C fixed-layout main module, linked without libc.a,
+# whose malloc is libc.wlp's over this module's own heap (a block
 # between its __heap_base and the end of its initial memory).
 C_LINE = b"dylink_c: 3 42 heap ok"
 RUST_LINE = b"dylink_rust: 3 42 heap ok"
@@ -85,7 +86,7 @@ RUST_LINE = b"dylink_rust: 3 42 heap ok"
 # itself, so no other library has to bind them.
 # Regression: #810
 LIBC_FILES_LINE = b"libc_files: 8 WASMOSAP 0"
-# examples/go/dylink_go: a Go fixed-layout main module whose task libsys.wlp
+# examples/go/dylink_go: a Go fixed-layout main module whose task libc.wlp
 # resumes and continues as above, and whose libc.wlp allocates through the Go
 # runtime (strdup's copy lies below a later Go block that grows the memory, and
 # survives it). "map ok": the blocks the runtime allocates after a
@@ -178,9 +179,9 @@ class DylinkProbeWarpTest(_DylinkSession):
             [LIBC_SORT_LINE, LIBC_GROW_LINE, LIBC_DATA_LINE, LIBC_WINDOW_LINE],
         )
 
-    def test_a_program_takes_the_service_runtime_from_libsys_wlp(self):
+    def test_a_program_takes_the_service_runtime_from_libc_wlp(self):
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
-        self._cmd_expect("libsys_pie", [LIBSYS_LINE])
+        self._cmd_expect("runtime_pie", [RUNTIME_LINE])
 
     def test_a_program_takes_the_toolkit_from_libui_wlp(self):
         self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
@@ -226,7 +227,6 @@ class DylinkProbeAotTest(_DylinkSession):
             "libdlprobe.wlp",
             "libc-pie",
             "libc.wlp",
-            "libsys.wlp",
             "libui-pie",
             "libui.wlp",
             "pic-libs-pie",
@@ -254,7 +254,7 @@ class DylinkLanguagesTest(_DylinkSession):
         if not build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"):
             return
         log = self.session.syslog_tail(1 << 20)
-        for member in (package, "libsys.wlp", "libc.wlp", "libcbor.wlp", "libvg.wlp"):
+        for member in (package, "libc.wlp", "libcbor.wlp", "libvg.wlp"):
             marker = AOT_MEMBER.format(member)
             self.assertGreater(
                 log.count(marker),
@@ -266,7 +266,7 @@ class DylinkLanguagesTest(_DylinkSession):
         build_config_enabled("WASMOS_PROBE_DYLINK_C"),
         "the tree does not build dylink_c",
     )
-    def test_a_c_program_takes_libsys_and_libc_from_libraries(self):
+    def test_a_c_program_takes_libc_from_a_library(self):
         # The package defines none of the C library or the service runtime:
         # malloc and the coroutine runtime are imports the link set binds, and
         # the module exports the heap libc.wlp's allocator manages.
@@ -307,7 +307,9 @@ class DylinkLanguagesTest(_DylinkSession):
             lib_data = f.read()
         lib_app = parse_wasmos_app(lib_data)
         lib = parse_wasm(
-            lib_data[lib_app["wasm_offset"] : lib_app["wasm_offset"] + lib_app["wasm_size"]]
+            lib_data[
+                lib_app["wasm_offset"] : lib_app["wasm_offset"] + lib_app["wasm_size"]
+            ]
         )
         self.assertEqual(lib["dylink"]["needed"], [])
         main_exports = {name for name, _, _ in module["exports"]}
@@ -325,26 +327,26 @@ class DylinkLanguagesTest(_DylinkSession):
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_DYLINK_ZIG"), "the tree does not build Zig"
     )
-    def test_a_zig_program_takes_libsys_and_libc_from_libraries(self):
+    def test_a_zig_program_takes_libc_from_a_library(self):
         self._runs_with_system_libraries("dylink_zig", ZIG_LINE, "dylink-zig")
 
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_DYLINK_GO"), "the tree does not build Go"
     )
-    def test_a_go_program_takes_libsys_and_libc_from_libraries(self):
+    def test_a_go_program_takes_libc_from_a_library(self):
         self._runs_with_system_libraries("dylink_go", GO_LINE, "dylink-go")
 
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_DYLINK_AS"),
         "the tree does not build AssemblyScript",
     )
-    def test_an_assemblyscript_program_takes_libsys_and_libc_from_libraries(self):
+    def test_an_assemblyscript_program_takes_libc_from_a_library(self):
         self._runs_with_system_libraries("dylink_as", AS_LINE, "dylink-as")
 
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_DYLINK_RUST"), "the tree does not build Rust"
     )
-    def test_a_rust_program_takes_libsys_and_libc_from_libraries(self):
+    def test_a_rust_program_takes_libc_from_a_library(self):
         self._runs_with_system_libraries("dylink_rust", RUST_LINE, "dylink-rust")
 
 

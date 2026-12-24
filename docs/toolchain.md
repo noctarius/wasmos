@@ -128,9 +128,9 @@ out/<dir>/wasmos-sdk/
 │   │               + libcbor + libvg), with the generated ABI headers under
 │   │               wasmos/abi/; the driver headers; and the monocypher,
 │   │               TinyCBOR, nanosvg and TinyVG headers
-│   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libsys.a, libui.a,
+│   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libui.a,
 │                   libcbor.a, libvg.a, libtinycbor.a, libnanosvg.a,
-│                   libtinyvg.a, libmonocypher.a; libc.wlp, libsys.wlp,
+│                   libtinyvg.a, libmonocypher.a; libc.wlp,
 │                   libui.wlp, libcbor.wlp, libvg.wlp; and pic/
 │                   (position-independent crt1.o, libm.a, libtinycbor.a,
 │                   libnanosvg.a, libtinyvg.a, libmonocypher.a)
@@ -237,6 +237,13 @@ conveniences:
   compiles there. That is why the shims live under `share/` rather than in the sysroot:
   they are source compiled with the app, not headers or archives.
 
+An `-l<name>` archive (`-lc` for libm and `qsort`) is linked after the app's C
+files: with an archive the driver compiles those files to objects first
+(`zig build-obj`) and passes them ahead of it, as `zig build-exe` would
+otherwise hand `wasm-ld` the archive first, and a member that defines what a C
+file also defines (the service runtime in `libc.a`, which a Zig app compiles
+from `src/libsys/wasm` with its compat headers) would collide with it.
+
 A Zig guest's `main` returns `u8`, not `void` — the shim's `wasmos_main` export
 casts it to the process exit status.
 
@@ -325,9 +332,9 @@ declare at least 2 MiB. Without the override a one-page manifest cannot link at 
 Rust module has the same low layout as a C one and fits the default manifest.
 
 The C entry points the binding declares as `extern "C"` (coroutines, the event
-loop, async filesystem) come from `libsys.a` in the sysroot, linked through
-`-C link-arg=-L… -C link-arg=-lsys`; archive semantics pull in only what the app
-references.
+loop, async filesystem) come from `libc.a` in the sysroot, which carries the
+service runtime, linked through `-C link-arg=-L… -C link-arg=-lc`; archive
+semantics pull in only what the app references.
 
 A Rust module exports more than a C one — `__heap_base`, `__data_end` and the
 app's own `main` alongside `wasmos_main` — because rustc adds those to the link
@@ -401,7 +408,7 @@ The driver passes, and a developer does not:
 | Stack | `-z stack-size=` from the manifest's `[link]` |
 | Initial / max memory | from `[link]`; equal unless the app declares growth |
 | Symbols | `--strip-all` |
-| Runtime libraries | `crt1.o`, `-lc`, `-lsys` |
+| Runtime libraries | `crt1.o`, `-lc` (libc and the service runtime) |
 
 ## C++
 
@@ -429,16 +436,15 @@ lives in one place, `scripts/sdk/wasmos-clang`.
 | Library | Contents |
 |---|---|
 | `crt1.o` | the `wasmos_main` export and the bridge to `main()` |
-| `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math` (openlibm), `unistd`, `args`, `dlfcn`, `spawn_info`, `ipc_managed`, `script` |
-| `libsys.a` | coroutines, IPC futures, the service runtime, service-class watches, the sysfs owner helper, the app-manifest reader |
+| `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math` (openlibm), `unistd`, `args`, `dlfcn`, `spawn_info`, `ipc_managed`, `script`; and the service runtime of `src/libsys/wasm`: coroutines, IPC futures, the service runtime, service-class watches, the sysfs owner helper |
 | `libui.a` | the widget toolkit (`wasmos/libui.h`); not linked by default, an app that includes `libui.h` adds `-lui` |
-| `libcbor.a`, `libvg.a` | CBOR (`wasmos/libcbor.h`, on TinyCBOR) and vector images (`wasmos/libvg.h`, on nanosvg and TinyVG); not linked by default |
+| `libcbor.a`, `libvg.a` | CBOR (`wasmos/libcbor.h`, on TinyCBOR, with the package and app-manifest reader of `wasmos/wap_meta.h`) and vector images (`wasmos/libvg.h`, on nanosvg and TinyVG); not linked by default |
 | `libtinycbor.a`, `libnanosvg.a`, `libtinyvg.a` | the third-party cores on their own, for a module that calls them directly; not linked by default |
 | `libmonocypher.a` | [Monocypher](../libs/monocypher) 4.0.3: Ed25519, X25519, BLAKE2b, ChaCha20-Poly1305, Argon2, SHA-512; not linked by default, an app adds `-lmonocypher` (`examples/c/crypto_smoke`). C and C++ only: the Rust, Zig and TinyGo drivers do not pass library arguments to the link, and AssemblyScript has no link step |
 
 ### Shared system libraries (`-pie`)
 
-`libc.wlp`, `libsys.wlp`, `libui.wlp`, `libcbor.wlp` and `libvg.wlp` are the same libraries built as
+`libc.wlp`, `libui.wlp`, `libcbor.wlp` and `libvg.wlp` are the same libraries built as
 `dylink.0` library packages ([Dynamic Libraries](architecture/41-dynamic-libraries.md));
 they are staged on the ESP under `system/lib`. Linking statically stays the
 default. A C or C++ program opts into the shared libraries by compiling with
@@ -447,12 +453,12 @@ default. A C or C++ program opts into the shared libraries by compiling with
 ```bash
 wasmos-clang -fPIC -c app.c
 wasmos-clang -pie app.o -lui -o app        # -> app.wap, NEEDED libui.wlp,
-                                           #    libsys.wlp, libc.wlp
+                                           #    libc.wlp
 ```
 
 A `-pie` module imports the link set's memory and table and records
-`libsys.wlp` and `libc.wlp` in its NEEDED list in place of `libc.a` and
-`libsys.a`; `-l<name>` names `lib<name>.wlp` when the sysroot has one (`-lui`)
+`libc.wlp`, which needs no other library, in its NEEDED list in place of
+`libc.a`; `-l<name>` names `lib<name>.wlp` when the sysroot has one (`-lui`)
 and otherwise an archive in `lib/pic`. The math functions come from `pic/libm.a`.
 The whole link set lives in the main module's memory, bounded by its
 `[link] max_memory`: the driver refuses a `max_memory` smaller than the main
@@ -466,7 +472,7 @@ package's AOT binary when the manifest sets `aot = true`.
 the libraries when the manifest sets `[link] library_region` (doc 41,
 "Consumers in Other Languages"): its data starts `library_region` bytes above
 1024, and it links no archive whose library `[libraries] needed` names
-(`libc.a` for `libc.wlp`, `libsys.a` for `libsys.wlp`, an `-l<name>` for
+(`libc.a` for `libc.wlp`, an `-l<name>` for
 `lib<name>.wlp`). Without `libc.a` it links the position-independent `libm.a`
 and exports `__heap_base`, the heap `libc.wlp`'s allocator manages; a
 reference to library data is a link error, and `stdin`, `stdout` and `stderr`
@@ -476,12 +482,12 @@ are function calls (`stdio.h`), so they are not library data.
 `wasmos-zig` and `wasmos-rustc` build the same kind of module: the region
 follows the module's 8 KiB shadow stack, its data starts `library_region` bytes above the stack, functions it
 does not define are imported from the libraries named in `[libraries] needed`,
-and the archive a named library replaces is not linked (`libsys.a`; for Zig,
+and the archive a named library replaces is not linked (`libc.a` for Rust; for Zig,
 an `-l<name>` whose `lib<name>.wlp` is named). Such a module calls a library's
 functions but cannot address a library's data.
 
-`wasmos-tinygo` does the same with a 64 KiB shadow stack, and leaves the libsys
-runtime shims out when `libsys.wlp` is named; the Go binding declares C
+`wasmos-tinygo` does the same with a 64 KiB shadow stack, and leaves the
+service runtime shims out when `libc.wlp` is named; the Go binding declares C
 functions with `//export`, which gives them the C signature a library export
 has. `wasmos-asc` starts the data at `1024 + library_region` (an AssemblyScript
 module has no shadow stack) and binds asc's `abort` to a trapping handler in
@@ -639,7 +645,7 @@ Two whole mechanisms went with them: `src/libc/go/wasmos-tinygo.json.in`, the ta
 template the in-tree Go build filled in (the driver generates it per invocation, and
 the two were verified field-for-field identical before the template was deleted),
 and the three shim-object rules the Rust build compiled by hand (the driver links
-`libsys.a`, which already contains them).
+`libc.a`, which already contains them).
 
 The switch was verified by comparing artifacts against a tree built before it:
 **all six AssemblyScript modules and all five Zig modules came out byte-for-byte
@@ -695,7 +701,7 @@ The `wasmos-sdk` target produces the tree under `out/<dir>/wasmos-sdk`.
 `scripts/sdk/BUILD.py` runs `scripts/sdk_stage.py` to populate the header tree,
 the wrappers, `libexec/`, `share/` (including the CMake integration) and
 `wasmos-sdk.conf`; the archives and `crt1.o` inside it are ordinary build edges
-(`src/libc/BUILD.py`, `src/libsys/BUILD.py`), because every WASM target already
+(`src/libc/BUILD.py`, `src/libcbor/BUILD.py`, `src/libsys/BUILD.py`), because every WASM target already
 depends on them.
 
 The `wasm32` toolchain profile (`scripts/buildgen/toolchains.py`) compiles the

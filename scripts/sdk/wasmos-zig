@@ -191,6 +191,34 @@ if [ -n "$extra_c" ]; then
     # than from libc, and the sysroot's copies would declare libc's instead.
     cflags="-cflags -I$zigdir/compat -I$sdkroot/sysroot/include --"
 fi
+# zig build-exe hands wasm-ld its link inputs -- the -l<name> archives -- ahead
+# of the objects of the C files it compiles, so an archive member that defines
+# a symbol one of those C files also defines (libc.a carries the service
+# runtime, which a Zig app may compile from src/libsys/wasm with its compat
+# headers) is fetched by the first reference and then collides with the C
+# file's definition. With archives, the C files are compiled to objects first
+# and passed ahead of them: the archives supply only what the module's own
+# sources leave undefined, as on wasmos-clang's link line.
+if [ -n "$libs" ] && [ -n "$extra_c" ]; then
+    objs=
+    n=0
+    for f in $extra_c; do
+        n=$((n + 1))
+        obj=$stage/$n-$(basename "${f%.c}").o
+        # shellcheck disable=SC2086
+        "$WASMOS_SDK_ZIG" build-obj \
+            -target wasm32-freestanding \
+            -mcpu generic+atomics \
+            -O ReleaseSmall \
+            -fstrip \
+            $cflags \
+            "$f" \
+            -femit-bin="$obj"
+        objs="$objs $obj"
+    done
+    extra_c=$objs
+    cflags=
+fi
 
 initmem_flag=
 [ -n "$initmem" ] && initmem_flag="--initial-memory=$initmem"

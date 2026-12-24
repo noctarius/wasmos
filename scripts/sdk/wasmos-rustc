@@ -15,10 +15,10 @@
 # src/libc/rust; an out-of-tree app cannot know that path, which is the point.
 #
 # The rest is the link line: rustc drives wasm-ld through -C link-arg, so the WASM
-# linker flags, the sysroot library path and libsys.a all arrive that way. libsys
-# is where the coroutine, event-loop and async-filesystem entry points the Rust
-# binding declares as extern "C" live, and archive semantics pull in only the
-# objects an app actually references.
+# linker flags, the sysroot library path and libc.a all arrive that way. libc.a
+# carries the service runtime, where the coroutine, event-loop and
+# async-filesystem entry points the Rust binding declares as extern "C" live,
+# and archive semantics pull in only the objects an app actually references.
 #
 # The shadow stack is overridden to the same small size the Zig driver uses, and
 # for the same reason: rustc defaults to 1 MB with --stack-first, so the app's data
@@ -128,7 +128,7 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # __global_base (where it ends) and __heap_base (the heap libc.wlp's allocator
 # manages), and its table, which is the link set's. Functions it does not
 # define are left as env imports, bound to the libraries when the link set is
-# loaded; libsys.a is not linked when the manifest names libsys.wlp.
+# loaded; libc.a is not linked when the manifest names libc.wlp.
 region=$(manifest_get link library_region "$manifest")
 # The manifest's [libraries] needed list (a one-line array, which
 # wasmos-pack --set-needed requires), one soname per word.
@@ -137,7 +137,7 @@ with open(sys.argv[1], "rb") as f:
     print(" ".join(tomllib.load(f).get("libraries", {}).get("needed", [])))' "$manifest")
 fixed_main=
 va_limit=$WASMOS_SDK_ZIG_VA_LIMIT
-sys_lib="-C link-arg=-lsys"
+libc_lib="-C link-arg=-lc"
 if [ -n "$region" ] && [ "$region" != 0 ]; then
     fixed_main="-C link-arg=--global-base=$((WASMOS_SDK_ZIG_STACK_SIZE + region))
         -C link-arg=--export=__stack_pointer -C link-arg=--export=__global_base
@@ -145,7 +145,7 @@ if [ -n "$region" ] && [ "$region" != 0 ]; then
         -C link-arg=--unresolved-symbols=import-dynamic"
     va_limit=$((WASMOS_SDK_ZIG_VA_LIMIT + region))
     case " $needed " in
-    *" libsys.wlp "*) sys_lib= ;;
+    *" libc.wlp "*) libc_lib= ;;
     esac
 fi
 
@@ -210,7 +210,7 @@ done
     -C link-arg=--initial-memory="$initmem" \
     -C link-arg=--max-memory="$maxmem" \
     -C link-arg=-L"$libdir" \
-    $sys_lib \
+    $libc_lib \
     $fixed_main \
     $extra_objs \
     --crate-type=cdylib \

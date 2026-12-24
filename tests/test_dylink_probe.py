@@ -79,6 +79,12 @@ ZIG_LINE = b"dylink_zig: 3 42 heap ok"
 # between its __heap_base and the end of its initial memory).
 C_LINE = b"dylink_c: 3 42 heap ok"
 RUST_LINE = b"dylink_rust: 3 42 heap ok"
+# examples/c/libc_files: a fixed-layout main module whose link set is itself
+# and libc.wlp opens its own package, reads the 8-byte magic and closes it.
+# libc.wlp's file calls run on the event loop and request futures it defines
+# itself, so no other library has to bind them.
+# Regression: #810
+LIBC_FILES_LINE = b"libc_files: 8 WASMOSAP 0"
 # examples/go/dylink_go: a Go fixed-layout main module whose task libsys.wlp
 # resumes and continues as above, and whose libc.wlp allocates through the Go
 # runtime (strdup's copy lies below a later Go block that grows the memory, and
@@ -275,6 +281,46 @@ class DylinkLanguagesTest(_DylinkSession):
             self.assertIn(("env", name), module["func_imports"])
         self.assertIn("__heap_base", [name for name, _, _ in module["exports"]])
         self._runs_with_system_libraries("dylink_c", C_LINE, "dylink-c")
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_PROBE_LIBC_FILES"),
+        "the tree does not build libc_files",
+    )
+    def test_a_link_set_of_libc_wlp_alone_reads_a_file(self):
+        # Regression: #810 -- libc.wlp's file layer called the event loop and
+        # FS request futures of a separate library it did not name, so a link
+        # set holding libc.wlp without it refused to load (an unresolved
+        # import). The package names libc.wlp alone, libc.wlp needs nothing,
+        # and every function libc.wlp imports is defined in the link set.
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("libc_files", [LIBC_FILES_LINE])
+        path = os.path.join(default_config().esp_dir, "examples", "libc_files.wap")
+        with open(path, "rb") as f:
+            data = f.read()
+        app = parse_wasmos_app(data)
+        module = parse_wasm(
+            data[app["wasm_offset"] : app["wasm_offset"] + app["wasm_size"]]
+        )
+        self.assertEqual(module["dylink"]["needed"], ["libc.wlp"])
+        lib_path = os.path.join(default_config().esp_dir, "system", "lib", "libc.wlp")
+        with open(lib_path, "rb") as f:
+            lib_data = f.read()
+        lib_app = parse_wasmos_app(lib_data)
+        lib = parse_wasm(
+            lib_data[lib_app["wasm_offset"] : lib_app["wasm_offset"] + lib_app["wasm_size"]]
+        )
+        self.assertEqual(lib["dylink"]["needed"], [])
+        main_exports = {name for name, _, _ in module["exports"]}
+        unbound = [
+            name
+            for mod, name in lib["func_imports"]
+            if mod == "env" and name not in main_exports
+        ]
+        self.assertEqual(unbound, [], "libc.wlp imports the link set does not define")
+        if build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"):
+            log = self.session.syslog_tail(1 << 20)
+            for member in ("libc-files", "libc.wlp"):
+                self.assertIn(AOT_MEMBER.format(member), log, f"{member} not from AOT")
 
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_DYLINK_ZIG"), "the tree does not build Zig"

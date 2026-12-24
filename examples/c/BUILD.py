@@ -390,6 +390,10 @@ def build(b):
         # place of libsys.a and libc.a (docs/architecture/41-dynamic-libraries.md,
         # "Consumers in Other Languages").
         _simple(c, "dylink_c")
+    with b.component(switch("libc_files")) as c:
+        # A fixed-layout main module whose only library is libc.wlp, which
+        # carries the service runtime its file calls run on.
+        _simple(c, "libc_files")
     for name in SIMPLE:
         if name in UNSWITCHED:
             _simple(b, name)

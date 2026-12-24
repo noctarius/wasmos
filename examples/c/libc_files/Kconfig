@@ -1,0 +1,3 @@
+config WASMOS_PROBE_LIBC_FILES
+    bool "libc_files (a C fixed-layout main module whose only library is libc.wlp, reading a file)"
+    default y

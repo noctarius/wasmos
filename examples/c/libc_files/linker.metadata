@@ -1,0 +1,27 @@
+version = 1
+
+[package]
+name = "libc-files"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# From 1024 to this module's data: libc.wlp's data and 64 KiB shadow stack.
+library_region = 196608
+initial_memory = 524288
+max_memory = 524288
+
+[libraries]
+# libc.wlp alone: its file calls run on the event loop and request futures it
+# carries, so it needs no other library.
+needed = ["libc.wlp"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

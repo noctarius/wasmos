@@ -20,6 +20,10 @@
  *   - a region placed in a window (mm_user_region_place) is reached like any
  *     other, and is gone, unmapped and its owned frames freed, once removed
  *     (mm_user_region_remove).
+ *   - an anonymous region (mm_user_region_reserve) takes a frame per touched
+ *     page and nothing else, and its removal and teardown find the touched
+ *     pages by a page-table walk whose cost follows the tables present, not
+ *     the size of the reservation.
  *
  * memory.c, physmem.c and user_mutex.c are linked in whole. The frame allocator
  * is the real one, poisoning included (WASMOS_PHYSMEM_TEST_SEAMS), over a fake
@@ -29,8 +33,8 @@
  * paging_pin_user_page_in_root resolving and pinning under that lock as the
  * architecture implementations do under theirs. The table walks of the
  * architectures are exercised by the QEMU boots; the decision each takes from
- * a leaf entry (arch/<arch>/paging_leaf.h) is exercised here on real entry
- * encodings.
+ * a leaf entry, and the walk that collects the present 4 KiB leaves of a range
+ * (arch/<arch>/paging_leaf.h), are exercised here on real entry encodings.
  */
 
 #include <pthread.h>
@@ -279,6 +283,43 @@ int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint3
         }
     }
     return unmapped;
+}
+
+/* The model's present pages of `root_table` in [*cursor, end), lowest first,
+ * as paging_collect_4k_in_root (paging.h) reports them; the table walks of the
+ * architectures behind that contract are the cases
+ * s_the_x86_64_walk_reads_only_present_tables and its aarch64 twin. */
+static _Atomic uint64_t g_collect_calls;
+static _Atomic uint64_t g_collected;
+
+uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64_t end,
+                                   uint64_t* virts, uint64_t* frames, uint32_t max) {
+    atomic_fetch_add(&g_collect_calls, 1);
+    uint64_t from = *cursor & ~(PAGE - 1);
+    uint32_t n = 0;
+    pthread_mutex_lock(&g_paging_lock);
+    while (n < max) {
+        model_pte_t* lowest = 0;
+        for (int i = 0; i < MODEL_PTES; ++i) {
+            model_pte_t* pte = &g_ptes[i];
+            if (pte->present && pte->root == root_table && pte->page >= from && pte->page < end &&
+                (!lowest || pte->page < lowest->page)) {
+                lowest = pte;
+            }
+        }
+        if (!lowest) {
+            from = end;
+            break;
+        }
+        virts[n] = lowest->page;
+        frames[n] = lowest->frame;
+        n++;
+        from = lowest->page + PAGE;
+    }
+    pthread_mutex_unlock(&g_paging_lock);
+    *cursor = from;
+    atomic_fetch_add(&g_collected, n);
+    return n;
 }
 
 int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
@@ -774,6 +815,163 @@ static void s_the_aarch64_leaf_descriptor_decides_the_access(void) {
           "nor writable");
 }
 
+/* paging_x86_64_collect_4k and paging_aarch64_collect_4k (paging_leaf.h), the
+ * walks behind paging_collect_4k_in_root, on real entry encodings in tables
+ * built in the fake RAM.  The range is the whole user slot, 512 GiB, with six
+ * pages mapped across four page directories and the last page of the slot,
+ * a 1 GiB and a 2 MiB large leaf, and a page outside the range.  The walk
+ * reports exactly the six pages, in order, with their frames, across calls of
+ * at most four; and the number of tables it reads is bounded by the entries of
+ * the tables that exist -- every PDPT entry, every entry of the four PDs, and
+ * the PTs -- not by the 2^27 pages of the range. */
+#define WALK_SLOT_BASE 0x0000008000000000ull
+#define WALK_SLOT_END 0x0000010000000000ull
+#define WALK_GIB 0x40000000ull
+#define WALK_2MIB 0x200000ull
+
+static uint64_t g_walk_table_reads;
+
+static volatile uint64_t* walk_table(uint64_t phys) {
+    g_walk_table_reads++;
+    return (volatile uint64_t*)(void*)(g_ram + phys);
+}
+
+typedef struct {
+    uint64_t table;     /* bits of a table entry (x86_64) or descriptor (aarch64) */
+    uint64_t page;      /* bits of a 4 KiB leaf */
+    uint64_t large;     /* bits of a 1 GiB / 2 MiB leaf */
+    uint64_t addr_mask; /* the entry's address field */
+    uint32_t (*collect)(volatile uint64_t* (*)(uint64_t), uint64_t, uint64_t*, uint64_t, uint64_t*,
+                        uint64_t*, uint32_t);
+} walk_arch_t;
+
+/* A zeroed frame for a table; every one the case takes is listed for its end. */
+static uint64_t g_walk_frames[64];
+static uint32_t g_walk_frame_count;
+
+static uint64_t walk_new_table(void) {
+    uint64_t frame = pfa_alloc_pages(1);
+    memset(g_ram + frame, 0, PAGE);
+    g_walk_frames[g_walk_frame_count++] = frame;
+    return frame;
+}
+
+/* The table below entry `index` of `table`, made when absent. */
+static uint64_t walk_next_table(const walk_arch_t* arch, uint64_t table, uint32_t index) {
+    uint64_t* e = (uint64_t*)(void*)(g_ram + table) + index;
+    if (!*e) {
+        *e = walk_new_table() | arch->table;
+    }
+    return *e & arch->addr_mask;
+}
+
+/* Sets the leaf of `va` at the level `shift` names (12: a 4 KiB page, 21 or 30:
+ * a large leaf) to `frame` | `bits`. */
+static void walk_set(const walk_arch_t* arch, uint64_t root, uint64_t va, uint32_t shift,
+                     uint64_t frame, uint64_t bits) {
+    uint64_t table = root;
+    for (uint32_t level = 39; level > shift; level -= 9) {
+        table = walk_next_table(arch, table, (uint32_t)((va >> level) & 0x1FFu));
+    }
+    ((uint64_t*)(void*)(g_ram + table))[(va >> shift) & 0x1FFu] = frame | bits;
+}
+
+static void walk_case(const walk_arch_t* arch, const char* name) {
+    const uint64_t pages[6] = {
+        WALK_SLOT_BASE,
+        WALK_SLOT_BASE + 511 * PAGE,
+        WALK_SLOT_BASE + 7 * WALK_2MIB + 3 * PAGE,
+        WALK_SLOT_BASE + 3 * WALK_GIB + 5 * PAGE,
+        WALK_SLOT_BASE + 200 * WALK_GIB + 300 * WALK_2MIB,
+        WALK_SLOT_END - PAGE,
+    };
+    g_walk_frame_count = 0;
+    const uint64_t root = walk_new_table();
+    for (uint32_t i = 0; i < 6; ++i) {
+        walk_set(arch, root, pages[i], 12, 0x7000000ull + i * PAGE, arch->page);
+    }
+    walk_set(arch, root, WALK_SLOT_BASE + 100 * WALK_GIB, 30, 0x40000000ull, arch->large);
+    walk_set(arch, root, WALK_SLOT_BASE + 9 * WALK_2MIB, 21, 0x200000ull, arch->large);
+    walk_set(arch, root, WALK_SLOT_END + 4 * PAGE, 12, 0x7100000ull, arch->page);
+    /* Tables of the walk: the PDPT, four PDs, five PTs. */
+    const uint64_t pds = 4;
+    const uint64_t pts = 5;
+
+    uint64_t virts[4];
+    uint64_t frames[4];
+    uint64_t cursor = WALK_SLOT_BASE;
+    uint32_t found = 0;
+    uint32_t calls = 0;
+    int in_order = 1;
+    g_walk_table_reads = 0;
+    while (cursor < WALK_SLOT_END && calls < 16) {
+        uint32_t n = arch->collect(walk_table, root, &cursor, WALK_SLOT_END, virts, frames, 4);
+        calls++;
+        for (uint32_t i = 0; i < n; ++i) {
+            in_order = in_order && found < 6 && virts[i] == pages[found] &&
+                       frames[i] == 0x7000000ull + found * PAGE;
+            found++;
+        }
+        if (n == 0) {
+            break;
+        }
+    }
+    printf("  %s: %llu table reads for the 512 GiB range\n",
+           name,
+           (unsigned long long)g_walk_table_reads);
+    CHECK(found == 6 && in_order, name);
+    CHECK(cursor == WALK_SLOT_END && calls == 2,
+          "four pages, then the other two and the end of the range");
+    CHECK(g_walk_table_reads <= 4 * (512 + 512 * pds + pts),
+          "the walk reads tables in proportion to the entries of the tables present");
+
+    /* A range starting and ending inside a PT. */
+    cursor = WALK_SLOT_BASE + PAGE;
+    uint32_t n =
+        arch->collect(walk_table, root, &cursor, WALK_SLOT_BASE + 511 * PAGE, virts, frames, 4);
+    CHECK(n == 0 && cursor == WALK_SLOT_BASE + 511 * PAGE,
+          "a range between two mapped pages finds neither");
+    cursor = WALK_SLOT_BASE + 100 * WALK_GIB;
+    n = arch->collect(walk_table, root, &cursor, WALK_SLOT_BASE + 101 * WALK_GIB, virts, frames, 4);
+    CHECK(n == 0, "a 1 GiB large leaf is neither descended into nor reported");
+    cursor = WALK_SLOT_BASE + 8 * WALK_2MIB;
+    n = arch->collect(walk_table, root, &cursor, WALK_SLOT_BASE + 10 * WALK_2MIB, virts, frames, 4);
+    CHECK(n == 0, "nor is a 2 MiB one");
+    cursor = WALK_SLOT_BASE + 511 * PAGE;
+    n = arch->collect(walk_table, root, &cursor, WALK_SLOT_BASE + 512 * PAGE, virts, frames, 1);
+    CHECK(n == 1 && virts[0] == WALK_SLOT_BASE + 511 * PAGE &&
+              cursor == WALK_SLOT_BASE + 512 * PAGE,
+          "the last page of a PT, and the cursor moves past it");
+
+    for (uint32_t i = 0; i < g_walk_frame_count; ++i) {
+        pfa_free_pages(g_walk_frames[i], 1);
+    }
+}
+
+static void s_the_x86_64_walk_reads_only_present_tables(void) {
+    const walk_arch_t x86 = {
+        .table = PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_USER,
+        .page = PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_USER | PT_FLAG_NX,
+        .large = PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_USER | PT_FLAG_LARGE_PAGE,
+        .addr_mask = PT_ADDR_MASK,
+        .collect = paging_x86_64_collect_4k,
+    };
+    walk_case(&x86, "the x86_64 walk reports the six present 4 KiB pages in order");
+}
+
+static void s_the_aarch64_walk_reads_only_present_tables(void) {
+    const uint64_t leaf =
+        DESC_AF | DESC_SH_INNER | DESC_ATTR_NORMAL | DESC_AP_EL0 | DESC_NG | DESC_UXN | DESC_PXN;
+    const walk_arch_t a64 = {
+        .table = DESC_VALID | DESC_TABLE,
+        .page = DESC_VALID | DESC_PAGE | leaf,
+        .large = DESC_VALID | leaf,
+        .addr_mask = DESC_OA_MASK,
+        .collect = paging_aarch64_collect_4k,
+    };
+    walk_case(&a64, "the aarch64 walk reports the six present 4 KiB pages in order");
+}
+
 /* The sibling: unmaps the page the access is on and frees its frame, as the
  * owner of a window does (unmap first, then free). */
 typedef struct {
@@ -1177,7 +1375,9 @@ static void s_a_reserved_region_takes_frames_only_when_touched(void) {
 
 /* The cost of removing an anonymous region and of destroying its context is
  * bounded by the pages that were touched, not by the reservation: a process
- * that reserves 4 GiB and touches two pages pays for two. */
+ * that reserves 4 GiB and touches two pages pays for two.  The touched pages
+ * come from the page-table walk (paging_collect_4k_in_root), not from one
+ * translation per page. */
 static void s_freeing_an_anonymous_region_costs_what_was_touched(void) {
     const uint64_t window = MM_USER_NATIVE_HEAP_BASE;
     const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
@@ -1196,14 +1396,16 @@ static void s_freeing_an_anonymous_region_costs_what_was_touched(void) {
     uint64_t calls = atomic_load(&g_unmap_pages_calls);
     uint64_t named = atomic_load(&g_unmap_pages_named);
     uint64_t translations = atomic_load(&g_translations);
+    uint64_t collected = atomic_load(&g_collected);
     CHECK(mm_user_region_remove(CTX_A, base, pages * PAGE) == 0, "the region is removed");
     CHECK(atomic_load(&g_range_unmap_steps) == steps, "no range unmap walks the reservation");
     CHECK(atomic_load(&g_unmap_pages_calls) == calls + 1 &&
               atomic_load(&g_unmap_pages_named) == named + 2,
           "one unmap names the two touched pages");
-    /* Two by the removal, two by the fake unmap's own freed-frame check. */
-    CHECK(atomic_load(&g_translations) == translations + 4,
-          "and only the touched pages are translated");
+    CHECK(atomic_load(&g_collected) == collected + 2, "the walk finds the two touched pages");
+    /* Both by the fake unmap's own freed-frame check. */
+    CHECK(atomic_load(&g_translations) == translations + 2,
+          "and the removal translates no page itself");
     CHECK(pfa_free_bytes() == free_before, "both frames are free again");
 
     /* 70 pages spread over the reservation: three batches of at most 32. */
@@ -1220,13 +1422,18 @@ static void s_freeing_an_anonymous_region_costs_what_was_touched(void) {
     calls = atomic_load(&g_unmap_pages_calls);
     named = atomic_load(&g_unmap_pages_named);
     translations = atomic_load(&g_translations);
+    collected = atomic_load(&g_collected);
+    uint64_t collect_calls = atomic_load(&g_collect_calls);
     atomic_store(&g_unmapped_a_freed_frame, 0);
     CHECK(mm_user_region_remove(CTX_A, base, pages * PAGE) == 0, "the region is removed");
     CHECK(atomic_load(&g_unmap_pages_calls) == calls + 3 &&
               atomic_load(&g_unmap_pages_named) == named + 70,
           "in batches of 32, 32 and 6 pages");
+    CHECK(atomic_load(&g_collected) == collected + 70 &&
+              atomic_load(&g_collect_calls) == collect_calls + 3,
+          "each batch one walk step");
     CHECK(atomic_load(&g_range_unmap_steps) == steps &&
-              atomic_load(&g_translations) == translations + 140,
+              atomic_load(&g_translations) == translations + 70,
           "at a cost of the 70 pages");
     CHECK(!atomic_load(&g_unmapped_a_freed_frame),
           "every batch is unmapped before any of its frames is freed");
@@ -1251,11 +1458,13 @@ static void s_freeing_an_anonymous_region_costs_what_was_touched(void) {
     calls = atomic_load(&g_unmap_pages_calls);
     steps = atomic_load(&g_range_unmap_steps);
     translations = atomic_load(&g_translations);
+    collected = atomic_load(&g_collected);
     CHECK(mm_context_destroy(ctx_d) == 0, "the context is destroyed");
-    CHECK(atomic_load(&g_translations) == translations + 2 &&
+    CHECK(atomic_load(&g_collected) == collected + 2 &&
+              atomic_load(&g_translations) == translations &&
               atomic_load(&g_unmap_pages_calls) == calls &&
               atomic_load(&g_range_unmap_steps) == steps,
-          "teardown translates the two touched pages and unmaps nothing");
+          "teardown walks to the two touched pages and unmaps nothing");
     CHECK(pfa_free_bytes() == free_before, "and frees their frames");
 }
 
@@ -1396,11 +1605,10 @@ int stubs_slab_refuse(size_t size) {
     return atomic_load(&g_slab_refuses);
 }
 
-/* A touch needs a frame and a record of the page (mem_region_t.anon_pages).
- * The frame is taken first: a touch that finds none asks kmem for nothing, so
- * retrying it cannot use up kmem's early arena, which has no reclaim. A touch
- * whose record cannot be had gives its frame back. */
-static void s_an_anonymous_touch_without_a_record_is_refused(void) {
+/* A touch needs a frame and nothing else: the page table is the only record
+ * of it.  With the slab refusing every request and kmem's early arena drained,
+ * so that kmem can serve nothing, a touch with a free frame still succeeds. */
+static void s_an_anonymous_touch_asks_kmem_for_nothing(void) {
     const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
     uint64_t base = 0;
     char back = 1;
@@ -1412,7 +1620,9 @@ static void s_an_anonymous_touch_without_a_record_is_refused(void) {
               mm_user_write(CTX_A, base, &byte, 1) == 0,
           "an anonymous region with one touched page");
 
-    /* No frame, and a slab that sends kmem to its arena. */
+    /* kmem serves a request the slab refuses from a frame, then from the arena
+     * (kmem.c): with every frame held it falls through to the arena, which is
+     * drained here. */
     uint64_t count = pfa_free_bytes() / PAGE;
     uint64_t* held = (uint64_t*)calloc(count, sizeof(uint64_t));
     uint64_t n = 0;
@@ -1424,51 +1634,32 @@ static void s_an_anonymous_touch_without_a_record_is_refused(void) {
         held[n++] = frame;
     }
     atomic_store(&g_slab_refuses, 1);
-    const uint32_t arena_before = kmem_early_arena_used();
-    int refused = 1;
-    for (int i = 0; i < 64; ++i) {
-        refused = refused && mm_user_write(CTX_A, base + PAGE, &byte, 1) ==
-                                 WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE;
-    }
-    CHECK(refused, "64 touches with no free frame are refused");
-    CHECK(kmem_early_arena_used() == arena_before,
-          "and none of them took anything from kmem's early arena");
-
-    /* One frame, and no record to be had. kmem serves a request the slab
-     * refuses from a frame, then from the arena (kmem.c), so the arena is
-     * drained while no frame is free, and the one frame freed after that is
-     * the frame the touch itself takes: its record then has no source. */
     while (container_alloc(16) != 0) {
     }
-    CHECK(n > 0, "frames are held");
-    pfa_free_pages(held[--n], 1);
-    const uint64_t free_with_frames = pfa_free_bytes();
-    CHECK(free_with_frames == PAGE, "exactly one frame is free");
-    CHECK(mm_handle_page_fault(CTX_A, base + PAGE, MM_FAULT_USER | MM_FAULT_WRITE, 0) != 0,
-          "a fault whose record cannot be allocated is not resolved");
-    CHECK(mm_user_read(CTX_A, &back, base + 2 * PAGE, 1) ==
-                  WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE &&
-              back == 1 &&
-              mm_user_write(CTX_A, base + 3 * PAGE, &byte, 1) ==
-                  WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
-          "a read and a write are USER_PAGE_UNAVAILABLE");
-    CHECK(pfa_free_bytes() == free_with_frames, "each refused touch gave its frame back");
-    CHECK(paging_virt_to_phys_in_root(g_a->root_table, base + PAGE) == 0 &&
-              paging_virt_to_phys_in_root(g_a->root_table, base + 2 * PAGE) == 0 &&
-              paging_virt_to_phys_in_root(g_a->root_table, base + 3 * PAGE) == 0,
-          "and mapped nothing");
+    CHECK(container_alloc(16) == 0, "kmem has nothing left to give");
+    CHECK(n >= 3, "frames are held");
+    for (int i = 0; i < 3; ++i) {
+        pfa_free_pages(held[--n], 1);
+    }
+    CHECK(pfa_free_bytes() == 3 * PAGE, "three frames are free");
+    CHECK(mm_handle_page_fault(CTX_A, base + PAGE, MM_FAULT_USER | MM_FAULT_WRITE, 0) == 0,
+          "a fault on an untouched page is resolved");
+    CHECK(mm_user_read(CTX_A, &back, base + 2 * PAGE, 1) == 0 && back == 0 &&
+              mm_user_write(CTX_A, base + 3 * PAGE, &byte, 1) == 0,
+          "and so are a read and a write");
+    CHECK(pfa_free_bytes() == 0, "each took one frame");
+    CHECK(mm_user_write(CTX_A, base + 4 * PAGE, &byte, 1) ==
+              WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+          "a fourth touch, with no frame left, is refused");
     atomic_store(&g_slab_refuses, 0);
 
-    CHECK(mm_user_write(CTX_A, base + PAGE, &byte, 1) == 0,
-          "with the slab back the touch succeeds");
     for (uint64_t i = 0; i < n; ++i) {
         pfa_free_pages(held[i], 1);
     }
     free(held);
     const uint64_t named = atomic_load(&g_unmap_pages_named);
     CHECK(mm_user_region_remove(CTX_A, base, 8 * PAGE) == 0, "the region is removed");
-    CHECK(atomic_load(&g_unmap_pages_named) == named + 2,
-          "the refused touches left no record: two pages are unmapped");
+    CHECK(atomic_load(&g_unmap_pages_named) == named + 4, "its four touched pages are unmapped");
     CHECK(pfa_free_bytes() == free_before, "and nothing leaked");
 }
 
@@ -1520,7 +1711,7 @@ static void s_an_anonymous_touch_without_a_free_frame_is_refused(void) {
     const uint64_t named = atomic_load(&g_unmap_pages_named);
     CHECK(mm_user_region_remove(CTX_A, base, 8 * PAGE) == 0, "the region is removed");
     CHECK(atomic_load(&g_unmap_pages_named) == named + 2,
-          "the refused touches left no record: two pages are unmapped");
+          "the refused touches mapped nothing: two pages are unmapped");
     CHECK(pfa_free_bytes() == free_before, "and nothing leaked");
 }
 
@@ -1572,6 +1763,8 @@ int main(void) {
     s_a_copy_whose_kernel_buffer_aliases_the_user_frame_is_overlap_safe();
     s_the_x86_64_leaf_entry_decides_the_access();
     s_the_aarch64_leaf_descriptor_decides_the_access();
+    s_the_x86_64_walk_reads_only_present_tables();
+    s_the_aarch64_walk_reads_only_present_tables();
     s_a_sibling_unmap_during_the_access_does_not_free_the_held_frame();
     s_concurrent_unmaps_never_leave_a_write_in_a_freed_frame();
     s_a_user_mutex_state_straddling_two_pages_round_trips();
@@ -1583,7 +1776,7 @@ int main(void) {
     s_removing_an_anonymous_region_does_not_free_a_held_frame();
     s_an_anonymous_touch_without_a_free_frame_is_refused();
     /* Last: it drains kmem's early arena, which has no reclaim. */
-    s_an_anonymous_touch_without_a_record_is_refused();
+    s_an_anonymous_touch_asks_kmem_for_nothing();
 
     CHECK(atomic_load(&g_root_switches) == 0, "no access switched the root table");
     printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);

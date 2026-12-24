@@ -169,6 +169,17 @@ int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint3
     return (int)count;
 }
 
+/* Nothing is ever mapped, so a walk finds no page. */
+uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64_t end,
+                                   uint64_t* virts, uint64_t* frames, uint32_t max) {
+    (void)root_table;
+    (void)virts;
+    (void)frames;
+    (void)max;
+    *cursor = end;
+    return 0;
+}
+
 /* The two backings the writer alternates between: A covers two pages, B one. */
 #define BACKING_A 0x40000000ull
 #define BACKING_B 0x50000000ull

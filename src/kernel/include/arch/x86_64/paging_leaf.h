@@ -2,9 +2,10 @@
 #define WASMOS_ARCH_X86_64_PAGING_LEAF_H
 
 /* x86_64 paging-structure entry bits (Intel SDM Vol. 3A 4.5, Tables 4-15 to
- * 4-20) and the decision a 4 KiB leaf entry gives a kernel access to user
- * memory. Used by arch/x86_64/paging.c; free of hardware access, so the host
- * unit tests exercise the decision on real entry encodings. */
+ * 4-20), the decision a 4 KiB leaf entry gives a kernel access to user
+ * memory, and the walk that collects the present 4 KiB leaves of a range.
+ * Used by arch/x86_64/paging.c; free of hardware access, so the host unit
+ * tests exercise both on real entry encodings. */
 
 #include <stdint.h>
 
@@ -48,6 +49,51 @@ paging_x86_64_user_leaf_access(uint64_t pte, uint32_t needed_flags, uint64_t* ou
     }
     *out_frame = pte & PT_ADDR_MASK;
     return PAGING_PIN_OK;
+}
+
+/* paging_collect_4k_in_root (paging.h) over the four-level tree whose PML4
+ * frame is root_frame; `table` turns a table frame's physical address into a
+ * pointer to its 512 entries.  A PML4E, PDPTE or PDE that is not present, or a
+ * PDPTE or PDE with PS set (a 1 GiB or 2 MiB page), skips the span it maps
+ * (paging_span_next); a present PDE leads to its PT, whose entries are read in
+ * order up to the end of the PT, the range or `max`.  Each step to the next PT
+ * restarts from the PML4, so `table` is called at most four times per PT
+ * reached or entry skipped.  No lock is taken here. */
+static inline uint32_t paging_x86_64_collect_4k(volatile uint64_t* (*table)(uint64_t phys),
+                                                uint64_t root_frame, uint64_t* cursor, uint64_t end,
+                                                uint64_t* virts, uint64_t* frames, uint32_t max) {
+    uint64_t va = *cursor & ~0xFFFULL;
+    uint32_t n = 0;
+    while (va < end && n < max) {
+        uint64_t e = table(root_frame)[(va >> 39) & 0x1FFu];
+        if (!(e & PT_FLAG_PRESENT)) {
+            va = paging_span_next(va, 39, end);
+            continue;
+        }
+        e = table(e & PT_ADDR_MASK)[(va >> 30) & 0x1FFu];
+        if ((e & (PT_FLAG_PRESENT | PT_FLAG_LARGE_PAGE)) != PT_FLAG_PRESENT) {
+            va = paging_span_next(va, 30, end);
+            continue;
+        }
+        e = table(e & PT_ADDR_MASK)[(va >> 21) & 0x1FFu];
+        if ((e & (PT_FLAG_PRESENT | PT_FLAG_LARGE_PAGE)) != PT_FLAG_PRESENT) {
+            va = paging_span_next(va, 21, end);
+            continue;
+        }
+        volatile uint64_t* pt = table(e & PT_ADDR_MASK);
+        uint64_t pt_end = paging_span_next(va, 21, end);
+        while (va < pt_end && n < max) {
+            uint64_t pte = pt[(va >> 12) & 0x1FFu];
+            if (pte & PT_FLAG_PRESENT) {
+                virts[n] = va;
+                frames[n] = pte & PT_ADDR_MASK;
+                n++;
+            }
+            va = paging_span_next(va, 12, end);
+        }
+    }
+    *cursor = va;
+    return n;
 }
 
 #endif

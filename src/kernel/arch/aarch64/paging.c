@@ -893,6 +893,29 @@ int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint3
     return (int)unmapped;
 }
 
+/* The walk itself is paging_aarch64_collect_4k (paging_leaf.h); it reads the tables
+ * under g_paging_lock, so no table of the range is being installed or split
+ * while it runs, and frees nothing. */
+uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64_t end,
+                                   uint64_t* virts, uint64_t* frames, uint32_t max) {
+    if (!cursor) {
+        return 0;
+    }
+    if (!root_table || !virts || !frames) {
+        *cursor = end;
+        return 0;
+    }
+    uint64_t limit = end < PAGING_LOWER_HALF_END ? end : PAGING_LOWER_HALF_END;
+    ksync_spinlock_lock(&g_paging_lock);
+    uint32_t n = paging_aarch64_collect_4k(
+        table_ptr, paging_root_frame(root_table), cursor, limit, virts, frames, max);
+    ksync_spinlock_unlock(&g_paging_lock);
+    if (*cursor >= limit) {
+        *cursor = end;
+    }
+    return n;
+}
+
 /* Each page's unmap already broadcasts its invalidation (TLBI VAAE1IS). */
 int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
     uint32_t unmapped = 0;

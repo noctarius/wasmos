@@ -92,12 +92,6 @@ typedef struct {
     uint64_t backing_pages;
     uint32_t flags; /* MEM_REGION_FLAG_* mask */
     mem_region_type_t type;
-    /* MEM_REGION_FLAG_ANON only: the page-aligned address (uint64_t) of every
-     * page of the region that has a frame, one element per page, in no order.
-     * A page is in the list exactly while the page table maps it, so removal
-     * and teardown visit the touched pages and nothing else.  Uninitialised
-     * (zero) for every other region. */
-    list_t anon_pages;
 } mem_region_t;
 
 /* Per-process memory context.  root_table is the physical address of the PML4.

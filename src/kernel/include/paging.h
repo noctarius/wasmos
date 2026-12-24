@@ -117,6 +117,36 @@ int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len)
  * Returns the number of pages unmapped, or -1 for a 0 root_table or a NULL virts. */
 int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint32_t count);
 
+/* The present 4 KiB leaves of root_table in [*cursor, end), lowest address
+ * first: writes up to `max` of them, page address to virts[i] and the frame the
+ * leaf names to frames[i], returns how many it wrote, and moves *cursor past
+ * the last page it looked at -- to `end` once the range is exhausted -- so the
+ * next call carries on from there.  *cursor is truncated to 4 KiB.
+ *
+ * The walk descends only into present tables: an absent entry at any level
+ * skips the whole span below it, so the cost is proportional to the tables
+ * that exist in the range, not to the number of pages it spans.  A large-page
+ * or block leaf is neither descended into nor reported.  Nothing is changed and
+ * nothing is freed; the walk runs under the page-table lock, so a caller may
+ * hold any lock taken before it (memory.c's region lock) and must free the
+ * frames it gets after the call, unmapping them first
+ * (paging_unmap_pages_in_root) while the address space is live.  Only the
+ * lower half of the address space, the root's own tables, is walked: a range
+ * reaching above PAGING_LOWER_HALF_END ends there.  Returns 0 for a NULL
+ * cursor, and 0 with *cursor = end for a 0 root_table or a NULL virts or
+ * frames. */
+#define PAGING_LOWER_HALF_END 0x0000800000000000ULL
+uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64_t end,
+                                   uint64_t* virts, uint64_t* frames, uint32_t max);
+
+/* The first address of the next (1 << shift)-byte span after the one holding
+ * `va`, or `end` when that is not below `end` or the step wraps past the top of
+ * the address space.  The page-table walks step over an absent entry with it. */
+static inline uint64_t paging_span_next(uint64_t va, uint32_t shift, uint64_t end) {
+    uint64_t next = (va | ((1ULL << shift) - 1ULL)) + 1ULL;
+    return (next <= va || next > end) ? end : next;
+}
+
 /* Remove the low identity mapping (PML4[0]) from a user root, the last step before that
  * address space runs ring-3 code with no identity window.  Reloads CR3 when root_table
  * is the live root, and frees the low PDPT frame unless it is the one the kernel root

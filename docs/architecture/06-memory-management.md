@@ -394,18 +394,20 @@ records an anonymous region (`MEM_REGION_FLAG_ANON`) the same way with no
 backing at all: the call allocates no frame, so its cost does not depend on the
 size. A page of such a region gets a zeroed frame of its own at first touch —
 a fault, or an `mm_user_access` that reaches it, a read included — and the
-region records the page's address in its `anon_pages` list; a touch that finds
-no free frame is refused. The zeroing is ordered before the translation that
+page table is the only record of the touch; a touch that finds no free frame
+is refused. The zeroing is ordered before the translation that
 exposes the frame (aarch64: `dmb ishst` before the leaf store), so no CPU reads
 the frame's previous contents through it.
 `mm_user_region_remove(context, base, size)` removes a
 whole region: it unmaps the pages on every CPU while holding the context's
 region lock (one invalidation per range, `paging_unmap_range_in_root`), drops
 the record, and frees the frames when the region owns them. For an anonymous
-region it walks `anon_pages`, so the cost is proportional to the pages that
-were touched and not to the reservation: one translation per touched page and
-one `paging_unmap_pages_in_root` (one cross-CPU invalidation) per 32 of them,
-each batch invalidated before its frames are freed. Context teardown frees them
+region it walks the page tables over the region's range
+(`paging_collect_4k_in_root`), descending only into present tables, so the
+cost is proportional to the pages that were touched and the tables holding
+them, not to the reservation: one `paging_unmap_pages_in_root` (one cross-CPU
+invalidation) per 32 touched pages, each batch invalidated before its frames
+are freed, and no frame freed under the page-table lock. Context teardown frees them
 the same way, without the unmap.
 A frame the kernel holds through `mm_user_access` at that moment stays
 allocated until that access ends. The calls that use them are in

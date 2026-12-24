@@ -2,9 +2,10 @@
 #define WASMOS_ARCH_AARCH64_PAGING_LEAF_H
 
 /* AArch64 stage-1 translation descriptor bits, 4 KiB granule (Arm ARM
- * D8.3), and the decision a level-3 descriptor gives a kernel access to user
- * memory. Used by arch/aarch64/paging.c; free of hardware access, so the host
- * unit tests exercise the decision on real descriptor encodings. */
+ * D8.3), the decision a level-3 descriptor gives a kernel access to user
+ * memory, and the walk that collects the present 4 KiB pages of a range.
+ * Used by arch/aarch64/paging.c; free of hardware access, so the host unit
+ * tests exercise both on real descriptor encodings. */
 
 #include <stdint.h>
 
@@ -52,6 +53,54 @@ paging_aarch64_user_leaf_access(uint64_t desc, uint32_t needed_flags, uint64_t* 
     }
     *out_frame = desc & DESC_OA_MASK;
     return PAGING_PIN_OK;
+}
+
+/* paging_collect_4k_in_root (paging.h) over the four-level tree whose level-0
+ * table frame is l0_frame; `table` turns a table frame's physical address into
+ * a pointer to its 512 descriptors.  A level-0 to level-2 descriptor that is
+ * not a table descriptor (bits 1:0 not 0b11: invalid, or a 1 GiB or 2 MiB
+ * block) skips the span it maps (paging_span_next); a level-3 descriptor is
+ * reported when it is a page descriptor (bits 1:0 0b11).  The level-3 table's
+ * descriptors are read in order up to the end of the table, the range or
+ * `max`, and each step to the next level-3 table restarts from level 0, so
+ * `table` is called at most four times per level-3 table reached or
+ * descriptor skipped.  No lock is taken here. */
+static inline uint32_t paging_aarch64_collect_4k(volatile uint64_t* (*table)(uint64_t phys),
+                                                 uint64_t l0_frame, uint64_t* cursor, uint64_t end,
+                                                 uint64_t* virts, uint64_t* frames, uint32_t max) {
+    const uint64_t is_table = DESC_VALID | DESC_TABLE;
+    uint64_t va = *cursor & ~0xFFFULL;
+    uint32_t n = 0;
+    while (va < end && n < max) {
+        uint64_t d = table(l0_frame)[(va >> 39) & 0x1FFu];
+        if ((d & is_table) != is_table) {
+            va = paging_span_next(va, 39, end);
+            continue;
+        }
+        d = table(d & DESC_OA_MASK)[(va >> 30) & 0x1FFu];
+        if ((d & is_table) != is_table) {
+            va = paging_span_next(va, 30, end);
+            continue;
+        }
+        d = table(d & DESC_OA_MASK)[(va >> 21) & 0x1FFu];
+        if ((d & is_table) != is_table) {
+            va = paging_span_next(va, 21, end);
+            continue;
+        }
+        volatile uint64_t* l3 = table(d & DESC_OA_MASK);
+        uint64_t l3_end = paging_span_next(va, 21, end);
+        while (va < l3_end && n < max) {
+            uint64_t page = l3[(va >> 12) & 0x1FFu];
+            if ((page & (DESC_VALID | DESC_PAGE)) == (DESC_VALID | DESC_PAGE)) {
+                virts[n] = va;
+                frames[n] = page & DESC_OA_MASK;
+                n++;
+            }
+            va = paging_span_next(va, 12, end);
+        }
+    }
+    *cursor = va;
+    return n;
 }
 
 #endif

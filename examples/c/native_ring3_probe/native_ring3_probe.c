@@ -104,6 +104,33 @@ static void probe_write_i64(int64_t v) {
     probe_write(&buf[pos]);
 }
 
+/* "<text><v>\n" in one console write, so that no other process's output
+ * (the shell's prompt after a `spawn`) lands inside the line. `text` is cut
+ * to fit. */
+static void probe_write_line_i64(const char* text, int64_t v) {
+    char line[96];
+    char digits[24];
+    uint32_t pos = sizeof(digits);
+    uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    do {
+        digits[--pos] = (char)('0' + (mag % 10u));
+        mag /= 10u;
+    } while (mag != 0u);
+    if (v < 0) {
+        digits[--pos] = '-';
+    }
+    uint32_t n = 0;
+    while (text[n] != '\0' && n < sizeof(line) - sizeof(digits) - 1u) {
+        line[n] = text[n];
+        ++n;
+    }
+    while (pos < sizeof(digits)) {
+        line[n++] = digits[pos++];
+    }
+    line[n++] = '\n';
+    g_api->console_write(line, (int)n);
+}
+
 static void probe_ok(const char* step) {
     probe_write(PROBE_TAG " ");
     probe_write(step);
@@ -353,9 +380,7 @@ static void probe_mem(void) {
 
 static void probe_hold(void) {
     const uint32_t ep = g_api->ipc_create_endpoint();
-    probe_write(PROBE_TAG " hold pid=");
-    probe_write_i64(g_api->sched_current_pid());
-    probe_write("\n");
+    probe_write_line_i64(PROBE_TAG " hold pid=", g_api->sched_current_pid());
     g_api->proc_notify_ready();
     for (;;) {
         (void)g_api->ipc_wait(0u, ep, 0u);
@@ -379,9 +404,7 @@ static int probe_fb_gate(void) {
         probe_write(PROBE_TAG " fb-gate register GRANTED\n");
         granted = 1;
     } else {
-        probe_write(PROBE_TAG " fb-gate register refused ");
-        probe_write_i64(rc);
-        probe_write("\n");
+        probe_write_line_i64(PROBE_TAG " fb-gate register refused ", rc);
     }
     uint32_t buffer_id = 0u;
     void* fb = g_api->xfer_buffer_acquire(ND_BUFFER_KIND_FRAMEBUFFER, PROBE_PAGE, &buffer_id);

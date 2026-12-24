@@ -245,6 +245,7 @@ wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
                                                  int32_t msg_type, int32_t arg0, int32_t arg1,
                                                  int32_t arg2, int32_t arg3,
                                                  int32_t* out_request_id) {
+    int32_t status;
     if (out_request_id) {
         *out_request_id = 0;
     }
@@ -260,11 +261,9 @@ wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
     request->args[2] = arg2;
     request->args[3] = arg3;
     request->busy_tries = 0;
-    {
-        const int32_t status = fs_request_post(request, loop, out_request_id);
-        if (status != 0) {
-            (void)wasmos_promise_reject(&request->ipc.promise, status);
-        }
+    status = fs_request_post(request, loop, out_request_id);
+    if (status != 0) {
+        (void)wasmos_promise_reject(&request->ipc.promise, status);
     }
     return &request->ipc.future;
 }

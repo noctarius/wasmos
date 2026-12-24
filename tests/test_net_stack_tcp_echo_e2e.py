@@ -25,23 +25,13 @@ class NetStackTcpEchoE2ETest(unittest.TestCase):
         cls.echo_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         cls.echo_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         cls.echo_socket.bind(("0.0.0.0", 5556))
+        # Bound and listening before the guest boots, so the port is taken
+        # before anything else can claim it. The accept deadline is armed only
+        # when the echo starts (_start_echo): a deadline counted from here
+        # would include the boot, and a boot that took longer would leave the
+        # guest's connect completed by the listen backlog with nobody to read
+        # it (#741).
         cls.echo_socket.listen(1)
-        cls.echo_socket.settimeout(60)
-
-        def echo() -> None:
-            assert cls.echo_socket is not None
-            try:
-                conn, _ = cls.echo_socket.accept()
-                with conn:
-                    conn.settimeout(60)
-                    data = conn.recv(2048)
-                    if data:
-                        conn.sendall(data)
-            except OSError:
-                pass
-
-        cls.echo_thread = threading.Thread(target=echo, daemon=True)
-        cls.echo_thread.start()
         cfg = default_config()
         kernel_src = default_kernel_path()
         kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
@@ -61,11 +51,38 @@ class NetStackTcpEchoE2ETest(unittest.TestCase):
         if cls.echo_thread:
             cls.echo_thread.join(timeout=1)
 
+    @classmethod
+    def _start_echo(cls) -> None:
+        """Serve one connection: accept within 60 s, then echo what arrives."""
+        assert cls.echo_socket is not None
+        cls.echo_socket.settimeout(60)
+
+        def echo() -> None:
+            assert cls.echo_socket is not None
+            try:
+                conn, _ = cls.echo_socket.accept()
+                with conn:
+                    conn.settimeout(60)
+                    data = conn.recv(2048)
+                    if data:
+                        conn.sendall(data)
+            except OSError:
+                pass
+
+        cls.echo_thread = threading.Thread(target=echo, daemon=True)
+        cls.echo_thread.start()
+
     def test_tcp_echo_via_socket_rings(self) -> None:
+        """Regression: #741
+
+        The host's echo server gives the guest 60 s from the spawn, however
+        long the boot before it took.
+        """
         assert self.session is not None
         self.assertTrue(
             self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
         )
+        self._start_echo()
         self.session.send("spawn /boot/examples/net_tcp_echo")
         self.assertTrue(
             self.session.expect(b"[net-tcp-echo] connected", timeout_s=60),

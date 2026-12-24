@@ -2,8 +2,9 @@
  * per architecture (x86_64: arch/x86_64/platform_x86_64.c, 16550s at COM1 and
  * COM2). The platform also implements system_control.h (poweroff/reboot).
  *
- * The console UART carries the kernel console and serial input; serial.c owns
- * everything above the byte level. None of these take a lock. */
+ * The console UART carries the kernel console; serial.c owns everything above
+ * the byte level. Its input is the vt's, read by the user-space serial driver
+ * (src/drivers/tty/serial), not by the kernel. None of these take a lock. */
 #pragma once
 
 #include <stdint.h>
@@ -20,14 +21,11 @@ void arch_platform_early_init(const boot_info_t* boot_info);
  * Safe to call again; it only rewrites the UART registers. */
 void arch_console_uart_init(void);
 
-/* Non-zero when the console UART can accept a byte / has a byte to read. */
+/* Non-zero when the console UART can accept a byte. */
 int arch_console_uart_tx_ready(void);
-int arch_console_uart_rx_ready(void);
 
-/* Write one byte (the caller has seen tx_ready) / read one byte (the caller
- * has seen rx_ready). */
+/* Write one byte; the caller has seen tx_ready. */
 void arch_console_uart_write(uint8_t byte);
-uint8_t arch_console_uart_read(void);
 
 /* Probe and program the kernel-log UART (115200 8N1, FIFO on, interrupts off).
  * Returns 0, or WASMOS_NOENT when no UART answers, leaving it untouched. */

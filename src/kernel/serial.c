@@ -1,9 +1,8 @@
 /* serial.c - console UART driver and kernel console output.
  * Drives the platform's console UART (arch/arch_platform.h; COM1 on x86_64, which
  * the comments below call it) for early and runtime debug output.
- * Every write also fans out to the console_ring_t shared-memory ring for
- * user-space readers, and kernel log is appended to the kernel log ring (kmsg.h)
- * that dmesg, the boot replays and the kernel-log port read.
+ * Kernel log is appended to the kernel log ring (kmsg.h) that dmesg, the boot
+ * replays and the kernel-log port read.
  * Once the vt registers its console ring, kernel log and console output are
  * published there INSTEAD of being transmitted: the vt is COM1's only writer from
  * then on and writes the serial-bound slot through serial_owner_write.  Kernel
@@ -11,18 +10,16 @@
  * writing to its slot waits for room.  Only unlocked writes (panic, NMI, stall
  * diagnostics, which run where the vt may never drain again) still go straight
  * to COM1, and once the vt releases the ring the kernel writes COM1 again.
- * The state on the logging path (lock, console ring, klog ring, kmsg ring) is
+ * The state on the logging path (lock, klog ring, kmsg ring) is
  * reached through *_slot() accessors that add the kernel higher-half offset once
  * serial_enable_high_alias(1) is set, so logging works under a root with no low
  * identity mapping. The input ring below has no such accessor. */
 #include <stdarg.h>
-#include "console_ring.h"
 #include "ipc.h"
 #include "capability.h"
 #include "klog_backlog.h"
 #include "kmsg.h"
 #include "memory.h"
-#include "physmem.h"
 #include "physmap.h"
 #include "serial.h"
 #include "stdio.h"
@@ -75,12 +72,10 @@ static kmsg_notify_t g_kmsg_notify;
 
 static ksync_spinlock_t g_serial_lock = {0};
 static uint8_t g_serial_high_alias_enabled = 0;
-static uint32_t g_console_ring_id = 0;
-static console_ring_t* g_console_ring = 0;
 
 /* klog ring: physical base + byte size of the VT-owned SPSC ring.
  * phys == 0 means no VT ring is registered yet, so console_ring_publish takes nothing
- * and early boot keeps flowing only to console_ring + COM1 TX. */
+ * and early boot output is transmitted on COM1. */
 static uint64_t g_klog_ring_phys = 0;
 static uint32_t g_klog_ring_bytes = 0;
 /* Doorbell for the ring's consumer.  console_ring_publish runs under g_serial_lock,
@@ -115,8 +110,8 @@ static inline ksync_spinlock_t* serial_lock_ptr(void) {
 
 /* Arms the higher-half rebasing described in the file header.  Set it once the
  * kernel is executing from the higher-half alias and the low identity map may be
- * gone; every *_slot() accessor, the string-literal rebasing, and the console and
- * klog ring pointers key off this one flag.  Any non-zero value enables it.
+ * gone; every *_slot() accessor, the string-literal rebasing, and the klog ring
+ * pointer key off this one flag.  Any non-zero value enables it.
  * Turning it back off while running from a root without a low identity map makes
  * the logging path dereference unmapped low addresses. */
 void serial_enable_high_alias(uint8_t enabled) {
@@ -127,22 +122,6 @@ void serial_enable_high_alias(uint8_t enabled) {
  * has to stay cheap and side-effect free. */
 uint8_t serial_high_alias_enabled(void) {
     return g_serial_high_alias_enabled;
-}
-
-static inline console_ring_t** serial_console_ring_slot(void) {
-    uintptr_t addr = (uintptr_t)&g_console_ring;
-    if (g_serial_high_alias_enabled && (uint64_t)addr < KERNEL_HIGHER_HALF_BASE) {
-        addr = (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
-    }
-    return (console_ring_t**)(void*)addr;
-}
-
-static inline uint32_t* serial_console_ring_id_slot(void) {
-    uintptr_t addr = (uintptr_t)&g_console_ring_id;
-    if (g_serial_high_alias_enabled && (uint64_t)addr < KERNEL_HIGHER_HALF_BASE) {
-        addr = (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
-    }
-    return (uint32_t*)(void*)addr;
 }
 
 static inline uint64_t* serial_klog_ring_phys_slot(void) {
@@ -244,34 +223,13 @@ static inline kmsg_notify_t* serial_kmsg_notify(void) {
     return (kmsg_notify_t*)(void*)addr;
 }
 
-static void com1_serial_init(void) {
-    arch_console_uart_init();
-}
-
+/* Transmits one byte on the console UART (arch_console_uart_*), spinning until
+ * the UART can take it. */
 static void com1_serial_put_char(char c) {
     while (!arch_console_uart_tx_ready()) {
     }
     arch_console_uart_write((uint8_t)c);
 }
-
-static int com1_serial_read_char(uint8_t* out_char) {
-    if (!out_char) {
-        return -1;
-    }
-    if (!arch_console_uart_rx_ready()) {
-        return 0;
-    }
-    *out_char = arch_console_uart_read();
-    return 1;
-}
-
-static const serial_driver_t g_com1_driver = {
-    .init = com1_serial_init,
-    .put_char = com1_serial_put_char,
-    .read_char = com1_serial_read_char,
-};
-
-static const serial_driver_t* g_serial_driver = &g_com1_driver;
 
 static uint32_t g_serial_remote_endpoint = IPC_ENDPOINT_NONE;
 static uint32_t g_serial_remote_reply_endpoint = IPC_ENDPOINT_NONE;
@@ -291,31 +249,6 @@ static void serial_remote_reset(void) {
     g_serial_remote_endpoint = IPC_ENDPOINT_NONE;
     g_serial_remote_pending_read_request = 0;
     g_serial_remote_next_request_id = 1;
-}
-
-static void serial_ring_init(void) {
-    console_ring_t** ring_slot = serial_console_ring_slot();
-    uint32_t* ring_id_slot = serial_console_ring_id_slot();
-    if (*ring_slot) {
-        return;
-    }
-    /* One plain page. The ring was a shared region while a driver could map it
-     * by id; nothing outside this file reads it now, so it needs no id, no
-     * grants and no refcount. */
-    const uint64_t phys_base = pfa_alloc_pages(1);
-    if (phys_base == 0) {
-        return;
-    }
-    *ring_id_slot = 0;
-    *ring_slot = ptr_cast(console_ring_t, phys_base);
-    /* Through the physmap once it is live (the alias flag is armed after
-     * paging_init), else through the boot identity map. */
-    console_ring_t* ring = g_serial_high_alias_enabled ? (console_ring_t*)phys_to_virt(phys_base)
-                                                       : ptr_cast(console_ring_t, phys_base);
-    ring->write_pos = 0;
-    ring->read_pos = 0;
-    ring->capacity = CONSOLE_RING_DATA_SIZE;
-    ring->_pad = 0;
 }
 
 static uint32_t serial_remote_next_request_id(void) {
@@ -431,30 +364,6 @@ int serial_input_read(uint8_t* out) {
     return 1;
 }
 
-/* Shared-memory id of the one-page console ring, creating it on first use.
- * Returns 0 when creation fails, which is the same value as "not yet created" —
- * the caller cannot distinguish the two, and a later call retries. */
-uint32_t serial_console_ring_id(void) {
-    uint32_t* ring_id_slot = serial_console_ring_id_slot();
-    if (*ring_id_slot == 0) {
-        serial_ring_init();
-    }
-    return *ring_id_slot;
-}
-
-/* The console ring's raw backing address: a PHYSICAL
- * base, NOT rebased onto the physmap even when the alias is armed.
- * serial_ring_write does that rebasing itself on every write; a caller that
- * dereferences this pointer has to do the same, or run under a root that still
- * identity-maps low memory.  0 when the ring could not be created. */
-void* serial_console_ring_ptr(void) {
-    console_ring_t** ring_slot = serial_console_ring_slot();
-    if (!*ring_slot) {
-        serial_ring_init();
-    }
-    return *ring_slot;
-}
-
 /* Points the console's READ path at a user-space serial driver reachable at
  * `endpoint`, creating the kernel-owned reply endpoint on first use and clearing
  * any in-flight read request.  The transmit path is unaffected and keeps writing
@@ -463,7 +372,11 @@ void* serial_console_ring_ptr(void) {
  * Returns 0 on success and -1 when the endpoint is IPC_ENDPOINT_NONE, has no
  * owner, is owned by the kernel itself (which would make the kernel its own
  * peer), or when the reply endpoint cannot be created.  The link is dropped
- * again automatically by serial_remote_reset on a fatal IPC error. */
+ * again automatically by serial_remote_reset on a fatal IPC error.
+ *
+ * TODO(#902): the bare -1 reaches guests unchanged through the serial_register
+ * host call (warp/link.cpp, wasm3/link.c), so a caller cannot tell the failures
+ * apart; each needs a packed code from abi/errors.yaml. */
 int serial_register_remote_driver(uint32_t endpoint) {
     if (endpoint == IPC_ENDPOINT_NONE) {
         return -1;
@@ -489,57 +402,6 @@ int serial_register_remote_driver(uint32_t endpoint) {
     return 0;
 }
 
-/* Installs a driver vtable and returns the previous one, so a caller can restore
- * it.  A NULL argument restores the built-in COM1 driver rather than clearing
- * the slot.  The vtable is borrowed, not copied: it must outlive the
- * installation.
- *
- * Only the init hook is reached from the kernel's own paths.  serial_transmit
- * and serial_read_char call COM1 directly and deliberately bypass this pointer,
- * because both run in contexts where a low-address global must not be
- * dereferenced. */
-const serial_driver_t* serial_set_driver(const serial_driver_t* driver) {
-    const serial_driver_t* prev = g_serial_driver;
-    g_serial_driver = driver ? driver : &g_com1_driver;
-    return prev;
-}
-
-/* Never NULL: the slot is initialised to the built-in COM1 driver and
- * serial_set_driver refuses to clear it. */
-const serial_driver_t* serial_get_driver(void) {
-    return g_serial_driver;
-}
-
-static void serial_put_internal(char c) {
-    /* Ring-3 strict mode must not depend on low-address global driver state.
-     * Keep TX path CR3-invariant by using direct COM1 I/O. */
-    com1_serial_put_char(c);
-}
-
-static void serial_ring_write(const char* s) {
-    console_ring_t* ring = *serial_console_ring_slot();
-    if (!ring || !s) {
-        return;
-    }
-    /* After the higher-half alias switch the ring holds a raw physical pointer.
-     * Convert it to its physmap alias so writes reach mapped memory from any
-     * CR3. */
-    if (g_serial_high_alias_enabled && addr_cast(uint64_t, ring) < KERNEL_SHARED_VA_MIN) {
-        ring = (console_ring_t*)phys_to_virt(addr_cast(uint64_t, ring));
-    }
-    uint32_t cap = ring->capacity;
-    uint32_t wp = ring->write_pos;
-    if (cap == 0) {
-        return;
-    }
-    while (*s) {
-        ring->data[wp % cap] = (uint8_t)*s++;
-        wp++;
-    }
-    /* Release: a reader that sees the new write_pos sees the bytes before it. */
-    __atomic_store_n(&ring->write_pos, wp, __ATOMIC_RELEASE);
-}
-
 /* Publish `s` into the vt's console ring as records for `slot`
  * (VT_CONSOLE_SLOT_KLOG for kernel log), at most VT_CONSOLE_RECORD_TEXT_MAX bytes
  * of text per record.  Returns how many leading bytes of `s` were published:
@@ -554,8 +416,7 @@ static uint32_t console_ring_publish(uint32_t slot, const char* s) {
     }
     uint32_t bytes = *serial_klog_ring_bytes_slot();
     /* The stored base is a raw physical address; reach it through the physmap
-     * so writes land from any CR3, exactly as serial_ring_write does for
-     * console_ring. */
+     * so writes land from any CR3. */
     wasmos_ringbuf_t rb;
     if (wasmos_ringbuf_attach(&rb, phys_to_virt(phys), bytes) != 0) {
         return 0;
@@ -685,7 +546,8 @@ int klog_register_ring(uint32_t owner_context_id, uint32_t id, uint32_t notify_e
     /* The VT owns the ring as a BUFFER_KIND_TRANSFER xfer-buffer (the same
      * zero-copy transport the socket rings use); resolve it by (id, owner) and
      * take its physical base.  No pin/retain: the VT holds the buffer for its
-     * whole lifetime, matching the kernel's fixed-region console_ring model. */
+     * whole lifetime and releases the registration before freeing it
+     * (klog_release_ring). */
     xfer_buffer_t buf;
     int32_t describe_rc = xfer_buffer_describe(id, BUFFER_KIND_TRANSFER, owner_context_id, &buf);
     if (describe_rc != WASMOS_ERR_NONE) {
@@ -814,14 +676,12 @@ int32_t console_ring_consumed(uint32_t context_id) {
 }
 
 static void serial_transmit(char c) {
-    /* Always use the direct driver for output.  Per-character IPC to the
+    /* Output always goes to the UART directly.  Per-character IPC to the
      * remote serial service overflows the depth-32 endpoint queue for any
      * string longer than 32 bytes; chars beyond slot 32 fall back to direct
      * COM1 while the earlier chars are still queued, inverting their on-wire
-     * order.  The remote endpoint is retained for read requests only.
-     * The framebuffer driver consumes a shared-memory console ring instead of
-     * per-character IPC forwarding from serial_write. */
-    serial_put_internal(c);
+     * order.  The remote endpoint is retained for read requests only. */
+    com1_serial_put_char(c);
 }
 
 /* --- Kernel log into the vt's console ring (klog_backlog.h) ----------------- */
@@ -877,23 +737,17 @@ static void klog_backlog_pump_locked(void) {
     }
 }
 
-/* Programs the UART through the installed driver's init hook and creates the
- * console ring.  Safe to call again: com1_serial_init only rewrites UART
- * registers, and serial_ring_init returns immediately once a ring exists.
- * Failure to create the ring is not reported; logging then reaches COM1 and the
- * kmsg ring only. */
+/* Programs the console UART (arch_console_uart_init).  Safe to call again: it
+ * only rewrites UART registers. */
 void serial_init(void) {
-    if (g_serial_driver && g_serial_driver->init) {
-        g_serial_driver->init();
-    }
-    serial_ring_init();
+    arch_console_uart_init();
 }
 
-/* Common body of every console writer: the legacy console ring always sees `s`;
- * kernel log is appended to the kmsg ring and transmitted on the kernel-log port
- * when one is enabled; with `route` set it is then offered to the vt's console
- * ring as records for `slot`, and only what the ring did not take is transmitted
- * on COM1 with LF->CRLF expansion.  Without `route` all of it is transmitted.
+/* Common body of every console writer: kernel log is appended to the kmsg ring
+ * and transmitted on the kernel-log port when one is enabled; with `route` set
+ * `s` is then offered to the vt's console ring as records for `slot`, and only
+ * what the ring did not take is transmitted on COM1 with LF->CRLF expansion.
+ * Without `route` all of it is transmitted.
  *
  * Takes no lock.  Preemption is disabled across the whole body, so a preemptible
  * caller cannot be descheduled part-way through a line.  A NULL string is
@@ -919,11 +773,7 @@ static const char* serial_emit_ex(uint32_t slot, const char* s, int route, int s
             s = ptr_cast(char, ((uint64_t)sp + KERNEL_HIGHER_HALF_BASE));
         }
     }
-    if (!*serial_console_ring_slot()) {
-        serial_ring_init();
-    }
     preempt_disable();
-    serial_ring_write(s);
     /* Where this kernel log sits in the kmsg ring, for an unlocked write's
      * klog_backlog_skip below. */
     uint64_t klog_start = 0;

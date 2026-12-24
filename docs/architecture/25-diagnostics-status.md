@@ -4,8 +4,8 @@
 > implemented.
 
 This document describes the WASMOS diagnostic infrastructure: the serial output
-pipeline, kernel logging, the trace macro system, console ring, exception
-reporting, debug hooks, and the Python-over-QEMU integration test framework.
+pipeline, kernel logging, the trace macro system, the keyboard input ring,
+exception reporting, debug hooks, and the Python-over-QEMU integration test framework.
 
 Implementation status snapshots belong in `docs/STATUS.md`, not here.
 
@@ -174,42 +174,9 @@ remain active.
 
 ---
 
-### Console Ring (kernel-internal)
+### Keyboard Input Ring
 
-This ring is a copy of all console text inside the kernel that nothing outside
-`serial.c` reads. It is not the ring the vt drains: that one is a transfer buffer
-the vt owns and registers with `klog_register_ring` (doc 19, "Output Sinks").
-
-`src/kernel/include/console_ring.h`:
-
-```c
-#define CONSOLE_RING_DATA_SIZE 4080u
-
-typedef struct {
-    volatile uint32_t write_pos;
-    volatile uint32_t read_pos;
-    uint32_t          capacity;
-    uint32_t          _pad;
-    uint8_t           data[CONSOLE_RING_DATA_SIZE];
-} console_ring_t;
-```
-
-Total struct size: 16 + 4080 = 4096 bytes (exactly one page). `serial_ring_init`
-takes one physical page (`pfa_alloc_pages(1)`); the page belongs to no buffer
-object, is lent to no process and is never freed.
-
-`serial_ring_write(s)` appends every console write, locked or not, through the
-physmap alias of the page, and stores `write_pos` with release order. It
-overwrites the oldest bytes without regard to `read_pos`. Accessors:
-
-```c
-uint32_t serial_console_ring_id(void);  /* always 0: the page has no object id */
-void    *serial_console_ring_ptr(void); /* the page's physical address */
-```
-
-#### Keyboard Input Ring
-
-A separate 64-byte ring (`g_input_ring[INPUT_RING_SIZE]`) holds bytes pushed
+A 64-byte ring (`g_input_ring[INPUT_RING_SIZE]`) holds bytes pushed
 through the `wasmos_input_push` host call until `wasmos_input_read` takes them:
 
 ```c

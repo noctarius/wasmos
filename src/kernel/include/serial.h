@@ -2,26 +2,14 @@
  *
  * Provides two output modes: locked (safe from any context) and unlocked
  * (for ISR/NMI paths where spinlock acquisition would deadlock).
- * A pluggable serial_driver_t lets the virtio-serial or chardev driver
- * replace the default COM1 UART backend at runtime. */
+ * Output goes to the platform's console UART (arch/arch_platform.h). */
 #ifndef WASMOS_SERIAL_H
 #define WASMOS_SERIAL_H
 
 #include <stdint.h>
 
-/* Pluggable backend; default is the COM1 x86 UART.  Of the three hooks only `init` is
- * reached through the vtable: the transmit and receive paths call COM1 directly, because
- * both run in contexts where dereferencing a low-address global is unsafe.  read_char
- * returns 1 and fills *out_char when a byte was available, 0 when none was, -1 on a NULL
- * argument. */
-typedef struct serial_driver {
-    void (*init)(void);
-    void (*put_char)(char c);
-    int (*read_char)(uint8_t* out_char);
-} serial_driver_t;
-
-/* Program the active backend (COM1: 115200 8N1, FIFO on) and create the console ring.
- * Safe to call before paging; the ring creation needs the shared-memory allocator. */
+/* Program the console UART (COM1 on x86_64: 115200 8N1, FIFO on).  Safe to call before
+ * paging and safe to call again. */
 void serial_init(void);
 
 /* When enabled, adjust data pointers from physical to kernel higher-half VAs
@@ -32,8 +20,8 @@ void serial_enable_high_alias(uint8_t enabled);
 uint8_t serial_high_alias_enabled(void);
 
 /* Thread-safe kernel-log writes (acquire internal spinlock).  Each appends the text to
- * the kmsg ring (kmsg.h) and mirrors it into the shared console ring.  Once the vt has registered
- * its console ring (klog_register_ring) the text is published there and the vt puts it on serial;
+ * the kmsg ring (kmsg.h).  Once the vt has registered its console ring
+ * (klog_register_ring) the text is published there and the vt puts it on serial;
  * before that, or for whatever a full ring cannot take, it is transmitted with '\n'
  * expanded to "\r\n", busy-waiting on the UART's transmit-holding register -- so a write
  * is bounded by the line rate, not instantaneous.  A NULL string is ignored.
@@ -128,12 +116,6 @@ int console_ring_drained(void);
  * NULL argument.  Non-blocking. */
 int serial_read_char(uint8_t* out_char);
 
-/* Replace the active serial backend; returns the previous driver.  A NULL argument
- * restores the built-in COM1 driver rather than clearing the slot, so the getter never
- * returns NULL.  The vtable is borrowed, not copied, and must outlive its installation. */
-const serial_driver_t* serial_set_driver(const serial_driver_t* driver);
-const serial_driver_t* serial_get_driver(void);
-
 /* Point the console's READ path at a user-space serial driver reachable at `endpoint`,
  * creating the kernel-owned reply endpoint on first use and clearing any in-flight read
  * request.  The transmit path is unaffected and keeps writing COM1 directly.  Returns 0
@@ -141,17 +123,6 @@ const serial_driver_t* serial_get_driver(void);
  * the kernel itself, and -1 when the reply endpoint cannot be created.  The link is
  * dropped again automatically on a fatal IPC error. */
 int serial_register_remote_driver(uint32_t endpoint);
-
-/* Shared-memory id of the one-page console ring the framebuffer driver drains, creating
- * it on first use.  Returns 0 when creation fails — indistinguishable from "not created
- * yet"; a later call retries. */
-uint32_t serial_console_ring_id(void);
-
-/* The console ring as the raw value mm_shared_create handed back: a PHYSICAL base, not
- * rebased onto the kernel higher-half alias even when that alias is armed.  A caller that
- * dereferences it must rebase it itself or run under a root that still identity-maps low
- * memory.  NULL when the ring could not be created. */
-void* serial_console_ring_ptr(void);
 
 /* Console ring (VT I/O multiplexer): the VT owns an SPSC ring (wasmos/ringbuf.h)
  * overlaid on a BUFFER_KIND_TRANSFER xfer-buffer (the same zero-copy transport the

@@ -18,7 +18,6 @@
 #define UART_MCR 4u
 #define UART_LSR 5u
 #define UART_SCRATCH 7u
-#define UART_LSR_RX_READY 0x01u
 #define UART_LSR_THR_EMPTY 0x20u
 
 /* The 16550s sit at the legacy COM1/COM2 ports on every platform this kernel
@@ -41,16 +40,8 @@ int arch_console_uart_tx_ready(void) {
     return (inb(COM1_PORT + UART_LSR) & UART_LSR_THR_EMPTY) != 0;
 }
 
-int arch_console_uart_rx_ready(void) {
-    return (inb(COM1_PORT + UART_LSR) & UART_LSR_RX_READY) != 0;
-}
-
 void arch_console_uart_write(uint8_t byte) {
     outb(COM1_PORT + UART_DATA, byte);
-}
-
-uint8_t arch_console_uart_read(void) {
-    return inb(COM1_PORT + UART_DATA);
 }
 
 /* A UART is present when its scratch register holds a written value. */

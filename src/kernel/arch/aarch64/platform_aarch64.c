@@ -43,7 +43,6 @@ static uint8_t g_uart_has_cr = 1;
 #define PL011_CR 0x30u
 #define PL011_IMSC 0x38u
 #define PL011_ICR 0x44u
-#define PL011_FR_RXFE (1u << 4)
 #define PL011_FR_TXFF (1u << 5)
 #define PL011_LCR_H_FEN (1u << 4)
 #define PL011_LCR_H_WLEN8 (3u << 5)
@@ -142,23 +141,15 @@ void arch_console_uart_init(void) {
 }
 
 /* With no usable console UART, writes are dropped (ready at once, so no
- * writer waits on it) and nothing is ever read. */
+ * writer waits on it). */
 int arch_console_uart_tx_ready(void) {
     return !g_uart_present || (pl011_read(PL011_FR) & PL011_FR_TXFF) == 0;
-}
-
-int arch_console_uart_rx_ready(void) {
-    return g_uart_present && (pl011_read(PL011_FR) & PL011_FR_RXFE) == 0;
 }
 
 void arch_console_uart_write(uint8_t byte) {
     if (g_uart_present) {
         pl011_write(PL011_DR, byte);
     }
-}
-
-uint8_t arch_console_uart_read(void) {
-    return g_uart_present ? (uint8_t)(pl011_read(PL011_DR) & 0xFFu) : 0u;
 }
 
 /* QEMU virt has a single UART; the kernel log goes to the virtio console. */

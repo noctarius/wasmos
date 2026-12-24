@@ -20,25 +20,6 @@
 #include "../../../abi/generated/c/wasmos_constants.h" /* generated value constants (abi/constants.yaml) */
 #include "../../../abi/generated/c/wasmos_status.h" /* packed error codes (abi/errors.yaml) */
 
-/* Kernel console text ring, mapped by whoever asks the native API for
- * console_ring_id(). Sized so the header plus data is exactly one 4 KiB page:
- * 4096 - 4 * sizeof(uint32_t) = 4080, which is why the capacity is that odd
- * number rather than a round one. Unlike wasmos/ringbuf.h this is a plain
- * volatile-index ring with no acquire/release discipline and no framing;
- * positions are free-running and indexed modulo `capacity`. */
-#ifndef WASMOS_CONSOLE_RING_SHARED_H
-#define WASMOS_CONSOLE_RING_SHARED_H
-#define CONSOLE_RING_DATA_SIZE 4080u
-
-typedef struct {
-    volatile uint32_t write_pos;
-    volatile uint32_t read_pos;
-    uint32_t capacity;
-    uint32_t _pad;
-    uint8_t data[CONSOLE_RING_DATA_SIZE];
-} console_ring_t;
-#endif
-
 /* Where a spawnable module's bytes come from: the kernel's built-in initfs
  * image, or a path served by the filesystem stack. */
 enum { PROC_MODULE_SOURCE_INITFS = 0, PROC_MODULE_SOURCE_FS = 1 };

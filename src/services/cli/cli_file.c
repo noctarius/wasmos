@@ -45,6 +45,8 @@ int32_t cli_file_open(cli_file_job_t* job, const char* path, const cli_file_ops_
         return WASMOS_ERR_FS_BUFFER;
     }
     job->close_future = 0;
+    job->full_sends = 0;
+    job->close_full_sends = 0;
     job->ops = ops;
     job->user = user;
     job->fs_endpoint = endpoint;
@@ -69,6 +71,7 @@ int32_t cli_file_read(cli_file_job_t* job) {
     if (!job->future) {
         return WASMOS_ERR_FS_BUFFER;
     }
+    job->full_sends = 0;
     job->stage = CLI_FILE_READING;
     return 0;
 }
@@ -78,6 +81,7 @@ int32_t cli_file_read(cli_file_job_t* job) {
 static void cli_file_send_close(cli_file_job_t* job) {
     job->close_future = wasmos_sys_wasm_fs_close_async(
         g_loop, &job->close_op, job->fs_endpoint, g_reply_endpoint, job->fd, 0);
+    job->close_full_sends = 0;
     job->stage = CLI_FILE_CLOSING;
 }
 
@@ -104,6 +108,46 @@ static int cli_file_settled(wasmos_future_t* future) {
     return future && wasmos_future_poll(future, &status, &value);
 }
 
+/* A settled request that fs-manager's full queue refused (WASMOS_FULL) is sent
+ * again, the same message on the same record with its transfer buffer still
+ * lent, after a yield that gives fs-manager a turn: from cli_file_step, never
+ * from a loop callback, up to WASMOS_SYS_FS_SEND_RETRY_LIMIT sends in all
+ * (libc's rule, src/libc/src/unistd.c). Returns 1 when it was sent again,
+ * with *future the new request; 0 for any other outcome, or once the sends are
+ * spent, which the caller reports as WASMOS_ERR_FS_BACKEND_IPC. */
+static int cli_file_resend_full(wasmos_sys_wasm_fs_operation_t* op, wasmos_future_t** future,
+                                int32_t* full_sends) {
+    int32_t status = 0;
+    uintptr_t value = 0;
+    wasmos_sys_wasm_fs_request_t* request = &op->request;
+    int32_t endpoint, reply_endpoint, type, args[4];
+    if (!wasmos_future_poll(*future, &status, &value) || status != WASMOS_FULL ||
+        *full_sends + 1 >= WASMOS_SYS_FS_SEND_RETRY_LIMIT) {
+        return 0;
+    }
+    (*full_sends)++;
+    endpoint = request->fs_endpoint;
+    reply_endpoint = request->reply_endpoint;
+    type = request->msg_type;
+    memcpy(args, request->args, sizeof(args));
+    (void)wasmos_sched_yield();
+    wasmos_sys_wasm_fs_request_init(request);
+    *future = wasmos_sys_wasm_fs_request_send(
+        g_loop, request, endpoint, reply_endpoint, type, args[0], args[1], args[2], args[3], 0);
+    if (!*future) {
+        /* The record refused the send outright: settled as a failed send. */
+        (void)wasmos_promise_reject(&request->ipc.promise, WASMOS_ERR_FS_BACKEND_IPC);
+        *future = &request->ipc.future;
+    }
+    return 1;
+}
+
+/* What a finished request reports: a queue still full after the last send is
+ * WASMOS_ERR_FS_BACKEND_IPC, the code libc gives it. */
+static int32_t cli_file_result(int32_t result) {
+    return result == WASMOS_FULL ? WASMOS_ERR_FS_BACKEND_IPC : result;
+}
+
 static void cli_file_idle(cli_file_job_t* job) {
     job->stage = CLI_FILE_IDLE;
     job->future = 0;
@@ -122,8 +166,11 @@ int cli_file_step(cli_file_job_t* job) {
         if (!cli_file_settled(job->future)) {
             return 0;
         }
+        if (cli_file_resend_full(&job->op, &job->future, &job->full_sends)) {
+            return 1;
+        }
         job->future = 0;
-        result = wasmos_sys_wasm_fs_operation_finish(&job->op, 0, 0, 0);
+        result = cli_file_result(wasmos_sys_wasm_fs_operation_finish(&job->op, 0, 0, 0));
         if (result < 0) {
             cli_file_idle(job);
             if (job->close_due) {
@@ -145,8 +192,12 @@ int cli_file_step(cli_file_job_t* job) {
         if (!cli_file_settled(job->future)) {
             return 0;
         }
+        if (cli_file_resend_full(&job->op, &job->future, &job->full_sends)) {
+            return 1;
+        }
         job->future = 0;
-        result = wasmos_sys_wasm_fs_operation_finish(&job->op, job->chunk, CLI_FILE_CHUNK, 0);
+        result = cli_file_result(
+            wasmos_sys_wasm_fs_operation_finish(&job->op, job->chunk, CLI_FILE_CHUNK, 0));
         if (result > CLI_FILE_CHUNK) {
             result = WASMOS_ERR_FS_BACKEND_IPC;
         }
@@ -162,6 +213,10 @@ int cli_file_step(cli_file_job_t* job) {
         }
         if (job->future || (job->close_future && !cli_file_settled(job->close_future))) {
             return 0;
+        }
+        if (job->close_future &&
+            cli_file_resend_full(&job->close_op, &job->close_future, &job->close_full_sends)) {
+            return 1;
         }
         if (job->close_future) {
             (void)wasmos_sys_wasm_fs_operation_finish(&job->close_op, 0, 0, 0);
@@ -210,6 +265,16 @@ static void cli_lookup_end(cli_lookup_t* lookup, int32_t status) {
     done(lookup->user, status, status == 0 ? lookup->candidate : 0);
 }
 
+/* A probe failure that says the candidate is not a runnable file there: the
+ * name is absent, a component of the directory is not a directory, or the
+ * name is a directory. The lookup goes on to the next candidate only after
+ * one of these; any other failure is reported, since a later directory's
+ * same-named file is not the program the failed one may hold. */
+static int cli_lookup_absent(int32_t status) {
+    return status == WASMOS_ERR_FS_NOT_FOUND || status == WASMOS_ERR_FS_NOT_DIR ||
+           status == WASMOS_ERR_FS_IS_DIR;
+}
+
 static void cli_lookup_opened(cli_file_job_t* job, int32_t status) {
     cli_lookup_t* lookup = job->user;
     if (status == 0) {
@@ -217,8 +282,9 @@ static void cli_lookup_opened(cli_file_job_t* job, int32_t status) {
         cli_file_close(job);
         return;
     }
-    if (lookup->reason == 0 && status != WASMOS_ERR_FS_NOT_FOUND) {
-        lookup->reason = status;
+    if (!cli_lookup_absent(status)) {
+        cli_lookup_end(lookup, status);
+        return;
     }
     cli_lookup_next(lookup);
 }
@@ -283,22 +349,18 @@ static int32_t cli_lookup_candidate(cli_lookup_t* lookup) {
     return n < 0 || n >= cap ? WASMOS_ERR_FS_NOT_FOUND : 0;
 }
 
-/* Probe the next candidate, or end the lookup when none is left. A probe that
- * cannot be started counts as that candidate's failure. */
+/* Probe the next candidate, or end the lookup with WASMOS_ERR_FS_NOT_FOUND
+ * when none is left. A probe that cannot be started ends the lookup with its
+ * reason. */
 static void cli_lookup_next(cli_lookup_t* lookup) {
-    for (;;) {
-        int32_t rc;
-        if (cli_lookup_candidate(lookup) != 0) {
-            cli_lookup_end(lookup, lookup->reason != 0 ? lookup->reason : WASMOS_ERR_FS_NOT_FOUND);
-            return;
-        }
-        rc = cli_file_open(&lookup->job, lookup->candidate, &k_lookup_ops, lookup);
-        if (rc == 0) {
-            return;
-        }
-        if (lookup->reason == 0 && rc != WASMOS_ERR_FS_NOT_FOUND) {
-            lookup->reason = rc;
-        }
+    int32_t rc;
+    if (cli_lookup_candidate(lookup) != 0) {
+        cli_lookup_end(lookup, WASMOS_ERR_FS_NOT_FOUND);
+        return;
+    }
+    rc = cli_file_open(&lookup->job, lookup->candidate, &k_lookup_ops, lookup);
+    if (rc != 0) {
+        cli_lookup_end(lookup, rc);
     }
 }
 
@@ -324,7 +386,6 @@ int32_t cli_lookup_begin(cli_lookup_t* lookup, const char* prog, const char* pat
     lookup->done = done;
     lookup->user = user;
     lookup->path_pos = 0;
-    lookup->reason = 0;
     lookup->tried_cwd = 0;
     lookup->active = 1;
     lookup->due = 1;

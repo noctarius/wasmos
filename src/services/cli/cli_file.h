@@ -23,7 +23,10 @@
 
 typedef struct cli_file_job cli_file_job_t;
 
-/* What a job reports, each from cli_file_step:
+/* A request that finds fs-manager's queue full (WASMOS_FULL) is sent again
+ * from cli_file_step, a yield apart, up to WASMOS_SYS_FS_SEND_RETRY_LIMIT
+ * sends; a queue still full after the last one is reported as
+ * WASMOS_ERR_FS_BACKEND_IPC. What a job reports, each from cli_file_step:
  * - opened: `status` is 0 with the file open, or the packed reason the open
  *   failed, after which the job is idle and reports nothing more.
  * - read: `len` bytes (> 0) are in job->chunk, 0 is the end of the file, or a
@@ -57,6 +60,12 @@ struct cli_file_job {
     void* user;
     int32_t fs_endpoint; /* the fs-manager this job's requests go to */
     int32_t fd;
+    /* Sends of op's / close_op's current request that found fs-manager's queue
+     * full; each is sent again from cli_file_step, up to
+     * WASMOS_SYS_FS_SEND_RETRY_LIMIT sends, then reported as
+     * WASMOS_ERR_FS_BACKEND_IPC. */
+    int32_t full_sends;
+    int32_t close_full_sends;
     uint8_t stage;     /* cli_file_stage_t */
     uint8_t close_due; /* closed while the open was in flight: close once it settles */
     char chunk[CLI_FILE_CHUNK];
@@ -106,7 +115,11 @@ void cli_file_peer_gone(cli_file_job_t* job, int32_t endpoint);
 /* A PATH lookup: a bare command name looked for in each $PATH directory in
  * order, then in the working directory, by opening each candidate. The first
  * candidate that opens is the answer. open() is the probe, not stat(): the
- * spawn reads the file, so a candidate that cannot be opened cannot be run. */
+ * spawn reads the file, so a candidate that cannot be opened cannot be run.
+ * Only a probe that finds the candidate absent (WASMOS_ERR_FS_NOT_FOUND,
+ * _NOT_DIR, _IS_DIR) moves on to the next; any other failure ends the
+ * lookup, so a directory that cannot be searched never lets a later
+ * directory's same-named program run in its place. */
 typedef void (*cli_lookup_done_fn)(void* user, int32_t status, const char* path);
 
 typedef struct {
@@ -118,7 +131,6 @@ typedef struct {
     cli_lookup_done_fn done;
     void* user;
     int32_t path_pos; /* offset in path_env of the next directory, -1 past the last */
-    int32_t reason;   /* the first probe failure other than WASMOS_ERR_FS_NOT_FOUND */
     uint8_t active;
     uint8_t due;       /* the first probe is started by the next cli_lookup_step */
     uint8_t tried_cwd; /* the working-directory candidate was probed */
@@ -127,7 +139,7 @@ typedef struct {
 /* Start looking up `prog` over `path_env` (may be NULL) and `cwd`. Returns 0
  * once the lookup is under way -- `done` then runs exactly once, from
  * cli_lookup_step, with 0 and the path that opened, or the reason none did:
- * the FIRST probe failure other than WASMOS_ERR_FS_NOT_FOUND, else
+ * the first probe failure other than absence, which ends the lookup, else
  * WASMOS_ERR_FS_NOT_FOUND -- or WASMOS_AGAIN while a lookup is active,
  * WASMOS_NOMEM when the copies cannot be made. */
 int32_t cli_lookup_begin(cli_lookup_t* lookup, const char* prog, const char* path_env,

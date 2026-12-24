@@ -470,10 +470,16 @@ name through the command lookup (`cli_lookup_start`):
    - For each segment, probe `<segment>/<name>` by opening it (and closing it
      again) as a filesystem job on the shell's loop. First success wins.
    - If `PATH` exhausted, try `<cwd>/<name>`.
-   - If nothing was found, print `no such command found: <cmd>` when every probe
-     answered `fs.NOT_FOUND`, else `could not look up <cmd>: <domain>/<code>`
-     with the first other failure. In a script the command's `${?}` is that
-     first failure, or `fs.NOT_FOUND`.
+   - A probe that finds the candidate absent (`fs.NOT_FOUND`, `fs.NOT_DIR`,
+     `fs.IS_DIR`) moves on to the next candidate. Any other failure ends the
+     lookup -- a later directory's same-named program is not the one the
+     failed directory may hold -- and prints `could not look up <cmd>:
+     <domain>/<code>`; when every probe found its candidate absent the shell
+     prints `no such command found: <cmd>`. In a script the command's `${?}`
+     is that failure, or `fs.NOT_FOUND`. A probe or read that finds
+     fs-manager's queue full is sent again from the job's next step, a yield
+     apart, up to `WASMOS_SYS_FS_SEND_RETRY_LIMIT` sends, then fails with
+     `fs.BACKEND_IPC`.
    The probes run from the main loop between polls, so the shell serves its
    loop while fs-manager answers them.
 6. If the name contains `/` but is not absolute, combine with `g_cwd`.

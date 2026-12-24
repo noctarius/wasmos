@@ -148,8 +148,9 @@ typedef struct {
  * the bound of wasmos_ipc_send_retry (src/libc/include/wasmos/ipc.h). The FS
  * request record itself sends once and rejects a full queue with WASMOS_FULL;
  * libc sends the request again from its wait loop, a yield apart, never from
- * inside a loop callback (src/libc/src/unistd.c). The AS fsRequest twin keeps
- * the same bound. */
+ * inside a loop callback (src/libc/src/unistd.c). The AS fsRequest twin and
+ * the shell's filesystem jobs (src/services/cli/cli_file.c) keep the same
+ * bound. */
 #define WASMOS_SYS_FS_SEND_RETRY_LIMIT 4096
 
 /* Filesystem-specialized IPC future. The generic IPC bridge remains available

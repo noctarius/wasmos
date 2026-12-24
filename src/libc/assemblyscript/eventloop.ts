@@ -307,7 +307,11 @@ export class EventLoop {
         arg3: i32,
         onResolve: OnMessage,
     ): i32 {
-        const requestId = this.nextRequestId++;
+        // Ids stay positive, as intentCancel requires: the id after
+        // i32.MAX_VALUE is 1, and a counter at 0 or below hands out 1
+        // (wasmos_sys_intent_send's rule).
+        const requestId = this.nextRequestId > 0 ? this.nextRequestId : 1;
+        this.nextRequestId = requestId == i32.MAX_VALUE ? 1 : requestId + 1;
         const index = this.claimIntent(requestId, destinationEndpoint, onResolve);
         if (index < 0) return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
         const rc = ipc_send(

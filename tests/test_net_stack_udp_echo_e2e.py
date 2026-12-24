@@ -39,8 +39,8 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
         # Bound before the guest boots, so the port is taken before anything
         # else can claim it. The receive deadline is armed only when the echo
         # starts (_start_echo): a deadline counted from here would include the
-        # boot, and a boot that took longer would drop the guest's datagram
-        # with nobody receiving (#771).
+        # boot, and a boot that took longer would leave the guest's datagram
+        # queued on the socket with nobody to read it (#771).
         cls.echo_socket.bind(("0.0.0.0", 5555))
         cfg = default_config()
         kernel_src = default_kernel_path()

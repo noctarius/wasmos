@@ -91,7 +91,9 @@ int spinlock_try_lock(spinlock_t* lock) {
  * wait harmless: the pause loop otherwise runs with interrupts masked for as
  * long as a remote holder takes, delaying every device IRQ on this CPU, and
  * leaves the preempt depth raised so this CPU cannot even be rescheduled onto
- * other work.  A NULL lock returns immediately WITHOUT acquiring anything, so a
+ * other work.  Each failed attempt runs arch_spin_masked_poll() while still masked:
+ * the holder may be waiting for this CPU to answer a request (a TLB shootdown)
+ * whose signal does not arrive.  A NULL lock returns immediately WITHOUT acquiring anything, so a
  * caller that ignores it and calls spinlock_unlock(NULL) stays balanced. */
 void spinlock_lock(spinlock_t* lock) {
     if (!lock) {
@@ -103,6 +105,7 @@ void spinlock_lock(spinlock_t* lock) {
         if (spinlock_try_lock(lock)) {
             return;
         }
+        arch_spin_masked_poll();
         preempt_enable();
         spinlock_irq_restore();
         arch_cpu_relax();

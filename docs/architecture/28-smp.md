@@ -450,6 +450,13 @@ Adding a mapping where none was present needs only the local
   only then clears its mark, and the sender returns when every mark is clear.
   The signal is the NMI because a target may be spinning with interrupts
   masked on a lock the sender holds; an ordinary vector would deadlock there.
+  A CPU waiting for a spinlock also answers its pending request on each
+  failed attempt (`arch_spin_masked_poll` → `tlb_shootdown_poll`), so that
+  wait completes even when the NMI is held back: QEMU TCG on an arm64 host
+  keeps a CPU NMI-blocked past its handler's `iretq` (#796). A mark holds the
+  request's sequence number and a target clears it only while it still holds
+  the number it read, so an answer interrupted by the NMI handler, which
+  answers the same request, cannot acknowledge the next one.
   A CPU becomes a target (`tlb_shootdown_cpu_online`) once its NMI vector is
   live, before it runs anything that could cache a changing translation.
   During a panic the sender stops waiting.

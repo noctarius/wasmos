@@ -6,13 +6,18 @@
  *
  * One request is in flight at a time. The sender takes the request lock,
  * invalidates the range locally, publishes it, marks every other online CPU
- * pending, signals each one, and returns once every mark has been cleared. A
- * target clears its mark from the signal handler only AFTER it has invalidated
- * the range, so a cleared mark is the acknowledgement.
+ * pending with the request's sequence number, signals each one, and returns
+ * once every mark has been cleared. A target clears its mark only AFTER it has
+ * invalidated the range, and only while the mark still holds the number it
+ * read, so a cleared mark is the acknowledgement of that request.
  *
- * The signal must reach a target whatever it is doing, including spinning with
- * interrupts masked on a lock the sender holds; otherwise the sender waits on a
- * CPU that waits on the sender. x86_64 signals with the NMI. */
+ * A target answers from the signal handler, and also from a spinlock wait with
+ * interrupts masked (tlb_shootdown_poll). The signal must reach a target
+ * whatever it is doing, including spinning with interrupts masked on a lock the
+ * sender holds; otherwise the sender waits on a CPU that waits on the sender.
+ * x86_64 signals with the NMI. The spin-loop answer covers the one wait that
+ * otherwise depends on the NMI being delivered: an emulator that holds a CPU's
+ * NMI back (QEMU TCG on an arm64 host, #796) leaves it spinning masked. */
 #ifndef WASMOS_TLB_SHOOTDOWN_H
 #define WASMOS_TLB_SHOOTDOWN_H
 
@@ -40,6 +45,14 @@ void tlb_shootdown_range(uint64_t va, uint64_t len);
  * services the request and is taken as its signal; the request's signal then
  * counts as foreign. Takes no lock; safe in an NMI. */
 int tlb_shootdown_service(uint32_t self);
+
+/* The waiting CPU's half, run by `self` while it spins with interrupts masked
+ * (spinlock_lock's retry loop, through arch_spin_masked_poll): if it has a
+ * pending request, invalidate the published range locally and acknowledge it,
+ * so the request is answered even when the signal is held back. Leaves signal
+ * accounting to tlb_shootdown_service: the signal that follows still counts as
+ * the request's. Safe to interrupt with the signal handler. Takes no lock. */
+void tlb_shootdown_poll(uint32_t self);
 
 /* Architecture hooks the protocol calls. */
 

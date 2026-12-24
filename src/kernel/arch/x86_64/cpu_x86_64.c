@@ -1014,6 +1014,10 @@ enum {
     NMI_REG_RSP = 18,
 };
 
+void arch_spin_masked_poll(void) {
+    tlb_shootdown_poll(cpu_local()->cpu_id);
+}
+
 /* C side of isr_nmi. The NMI carries a TLB shootdown signal
  * (tlb_shootdown.h), kpanic's stop, or a diagnosis request injected from
  * outside. A pending shootdown request is serviced first, whatever the NMI was.

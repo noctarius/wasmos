@@ -8,6 +8,9 @@
  *   arch_stop_other_cpus()     NMI-style stop of every other CPU (SMP only,
  *                              out of line)
  *   arch_cpu_relax()           spin-wait hint
+ *   arch_spin_masked_poll()    work owed to other CPUs while waiting for a
+ *                              spinlock with interrupts masked (out of line
+ *                              on x86_64)
  * The contract of each is documented at the x86_64 implementation. This header
  * is the single selection point; x86_64 and aarch64 are the targets. */
 #pragma once

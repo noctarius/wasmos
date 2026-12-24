@@ -80,15 +80,15 @@ the `/boot` volume through an initfs `volume` rule naming
 driver, and any other FAT volume through an `ENV{FSTYPE}="fat"` rule, whose
 mount request fs-manager performs by starting its own fs-fat backend.
 
-With no target left the phase is `HW_PHASE_IDLE`; an arriving device or a
-loaded rule file that queues a rule returns it to `HW_PHASE_SPAWN`.
-`HW_PHASE_FAILED` is entered when the reply endpoint or its handlers cannot be
-set up, the startup arguments are invalid, or pci-bus cannot be spawned.
-
 The manager has no target for fs-manager or fs-init either: the supervisor
 spawns both from their boot modules ahead of the device manager
 ([Drivers and Services](15-drivers-and-services.md), "Bootstrap Startup
 Chain").
+
+With no target left the phase is `HW_PHASE_IDLE`; an arriving device or a
+loaded rule file that queues a rule returns it to `HW_PHASE_SPAWN`.
+`HW_PHASE_FAILED` is entered when the reply endpoint or its handlers cannot be
+set up, the startup arguments are invalid, or pci-bus cannot be spawned.
 
 ---
 

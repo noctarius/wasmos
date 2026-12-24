@@ -688,15 +688,17 @@ The package header's `native_abi` decides where it runs
   addresses and calls its entry on the process's kernel thread with a
   kernel-built table. Such a service is a separate process with its own entry
   and heap, but it is not memory-separated from the kernel, so a bug in it is a
-  kernel compromise. TODO(#175): every native service and driver still builds
-  untagged; each moves to ring 3 in its own phase, and the ring-0 loader goes
-  when the last one has.
+  kernel compromise. TODO(#175): every native service and driver except
+  font_service still builds untagged; each moves to ring 3 in its own phase,
+  and the ring-0 loader goes when the last one has.
 - **Any other value** is refused with `WASMOS_ERR_DRIVER_ABI_MISMATCH`: the
   image was built against a system-call table this kernel does not have.
 
 The test probe `examples/c/native_ring3_probe` (`tests/test_native_ring3.py`)
 exercises the ring-3 path: every call family of the table, a forged context
 id, fault containment, and the release of a process's memory at exit.
+`tests/test_font_service_ring3.py` checks that font-service runs at ring 3 and
+that its measure and raster answers are the known-good ones.
 
 ### Deferred Hardening
 

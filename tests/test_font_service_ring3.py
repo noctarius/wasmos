@@ -6,7 +6,11 @@ font-service is a native `.wap` built for the ring-3 loader
 "font" service name resolves to reports ring 3 in /sys/proc/<pid>/ring, and it
 answers the requests a client makes of it: font_probe's bench mode opens a
 handle and runs GET_METRICS, MEASURE_GLYPH and RASTER_GLYPH_INTO against it,
-the last of which rasterises through stb_truetype's floating point.
+the last of which rasterises through stb_truetype's floating point. Every
+iteration must give the same measure answer and mask checksum, and those must
+be the known-good ones, so FP/SIMD state lost across a preemption or an
+interrupt in the service (#769, #796) fails the test rather than passing with
+a wrong glyph.
 """
 
 import os
@@ -31,9 +35,17 @@ BENCH_LINE = re.compile(
     rb"font-probe: bench (metrics|measure|raster) n=(\d+) ticks=\d+ hz=\d+\r?\n"
 )
 BENCH_END = re.compile(
-    rb"font-probe: (bench raster n=\d+ ticks=\d+ hz=\d+|bench failed [a-z]+ -?\d+|"
+    rb"font-probe: (bench glyphs [^\r\n]*|bench failed [^\r\n]*|"
     rb"open failed -?\d+|request failed -?\d+|no font service)\r?\n"
 )
+GLYPHS = re.compile(
+    rb"font-probe: bench glyphs w=(\d+) h=(\d+) x0=(-?\d+) y0=(-?\d+) "
+    rb"advance=(-?\d+) sum=(0x[0-9a-f]{8})\r?\n"
+)
+# font_probe's BENCH_TEXT in roboto.ttf at 14 px: its measure answer and the
+# FNV-1a checksum of its coverage mask. The same on x86_64 and aarch64, and
+# from the ring-0 build of the service.
+KNOWN_GLYPHS = (b"249", b"13", b"0", b"-10", b"250", b"0x940f0490")
 
 
 @requires_package("system/services/fontsvc.wap")
@@ -81,7 +93,8 @@ class FontServiceRing3Test(unittest.TestCase):
         self.assertEqual(self._value(f"/sys/proc/{pid}/ring"), b"3")
 
     def test_b_font_requests_are_served(self):
-        """Metrics, measure and raster requests all succeed."""
+        """Metrics, measure and raster requests succeed, every iteration
+        answers the same, and the answer is the known-good one."""
         start = self.session.send_command(f"font_probe bench {BENCH_RUNS}")
         self.assertTrue(
             self.session.expect_from(start, BENCH_END, timeout_s=60),
@@ -93,6 +106,11 @@ class FontServiceRing3Test(unittest.TestCase):
             ops,
             {b"metrics": BENCH_RUNS, b"measure": BENCH_RUNS, b"raster": BENCH_RUNS},
             f"font_probe bench did not complete\n{out!r}",
+        )
+        glyphs = GLYPHS.search(out)
+        self.assertIsNotNone(glyphs, f"font_probe reported no glyph result\n{out!r}")
+        self.assertEqual(
+            glyphs.groups(), KNOWN_GLYPHS, "measure or raster answer is wrong"
         )
 
 

@@ -314,7 +314,9 @@ static int test_an_unaligned_relro_end_leaves_its_last_page_writable(void) {
 /* A RELRO start inside a page would take write from the bytes before it. */
 static int test_an_unaligned_relro_start_is_refused(void) {
     build_relro(DATA_VA + 0x10u, 0x1000u);
-    return refused_for("RELRO range not page-aligned") == 0 ? 0 : __LINE__;
+    return refused_for("RELRO range starts inside a page after bytes of its segment") == 0
+               ? 0
+               : __LINE__;
 }
 
 /* Regression: #818 -- lld's layout: the RELRO range and its writable segment

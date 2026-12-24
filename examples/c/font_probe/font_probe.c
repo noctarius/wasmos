@@ -20,8 +20,16 @@
  * a time: FONT_IPC_GET_METRICS_REQ, FONT_IPC_MEASURE_GLYPH_REQ, and
  * FONT_IPC_RASTER_GLYPH_INTO_REQ for BENCH_TEXT. It reports
  * "font-probe: bench <op> n=<n> ticks=<t> hz=<WASMOS_SCHED_TICK_HZ>" per loop
- * (sched_ticks, so each total is accurate to a tick) and
- * "font-probe: bench failed <op> <status>" for a request that did not succeed.
+ * (sched_ticks, so each total is accurate to a tick), then
+ * "font-probe: bench glyphs w=<w> h=<h> x0=<x0> y0=<y0> advance=<a> sum=<hex>":
+ * the MEASURE answer and an FNV-1a checksum of the w*h coverage mask RASTER
+ * wrote. Every iteration must answer the same values (the mask is zeroed
+ * before each RASTER), so a result that changes between iterations ends the
+ * bench. Failures are reported as "font-probe: bench failed <op> <status>"
+ * (a request the service refused), "bench failed unstable <op>" (an answer
+ * that differs from the first), "bench failed mask <w*h>" (a run larger than
+ * the mask buffer lent; the service writes w*h bytes unchecked, #555) and
+ * "bench failed count" (<n> not a positive number).
  *
  * Either way "font-probe: no font service" means the name was not bound within
  * the deadline, and "font-probe: request failed <status>" that the request
@@ -49,8 +57,8 @@
  * is checked even when no message arrives. */
 #define PROBE_POLL_MS 100
 
-/* The run the bench measures and rasterises, and the mask capacity it lends
- * (BENCH_TEXT at PROBE_PX covers about 5 KiB of mask). */
+/* The run the bench measures and rasterises, and the mask capacity it lends;
+ * a run whose measured w*h exceeds it fails the bench. */
 #define BENCH_TEXT "The quick brown fox jumps over the lazy dog"
 #define BENCH_MASK_BYTES (4 * 4096)
 
@@ -102,7 +110,16 @@ static int32_t bench_buffer(int32_t service, int32_t bytes, int32_t flags, int32
     return 0;
 }
 
-/* Time `count` round trips of one request type; see the file comment. */
+/* FNV-1a over `len` bytes. */
+static uint32_t bench_fnv1a(const uint8_t* bytes, int32_t len) {
+    uint32_t hash = 2166136261u;
+    for (int32_t i = 0; i < len; ++i) {
+        hash = (hash ^ bytes[i]) * 16777619u;
+    }
+    return hash;
+}
+
+/* Time `count` round trips of each request type; see the file comment. */
 static int probe_bench(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_set_t* set,
                        int32_t service, int32_t reply_ep, int32_t handle, int32_t count) {
     static const char text[] = BENCH_TEXT;
@@ -114,6 +131,9 @@ static int probe_bench(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_set_t
     uint8_t* text_ptr = NULL;
     uint8_t* mask_ptr = NULL;
     uintptr_t value = 0;
+    int32_t glyph[3] = {0, 0, 0}; /* MEASURE's arg1..arg3 */
+    int32_t mask_bytes = 0;
+    uint32_t sum = 0;
     int32_t status =
         bench_buffer(service, 4096, WASMOS_BUFFER_GRANT_READ, &text_id, &text_borrow, &text_ptr);
     if (status == 0) {
@@ -139,6 +159,9 @@ static int probe_bench(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_set_t
     for (int op = 0; op < 3; ++op) {
         const int32_t start = wasmos_sched_ticks();
         for (int32_t i = 0; i < count; ++i) {
+            if (op == 2) {
+                memset(mask_ptr, 0, (size_t)mask_bytes);
+            }
             wasmos_sys_wasm_ipc_future_init(&req, NULL, NULL);
             wasmos_future_t* future =
                 op == 0 ? wasmos_sys_wasm_ipc_future_send(loop,
@@ -171,6 +194,31 @@ static int probe_bench(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_set_t
                 printf("font-probe: bench failed %s %d\n", names[op], (int)status);
                 return 1;
             }
+            if (op == 0) {
+                continue;
+            }
+            /* MEASURE and RASTER answer the same three words. */
+            const int32_t words[3] = {reply->arg1, reply->arg2, reply->arg3};
+            const uint32_t mask_sum = op == 2 ? bench_fnv1a(mask_ptr, mask_bytes) : 0u;
+            if (op == 1 && i == 0) {
+                glyph[0] = words[0];
+                glyph[1] = words[1];
+                glyph[2] = words[2];
+            } else if (words[0] != glyph[0] || words[1] != glyph[1] || words[2] != glyph[2] ||
+                       (op == 2 && i > 0 && mask_sum != sum)) {
+                printf("font-probe: bench failed unstable %s\n", names[op]);
+                return 1;
+            }
+            if (op == 2 && i == 0) {
+                sum = mask_sum;
+            }
+        }
+        if (op == 1) {
+            mask_bytes = (glyph[0] & 0xFFFF) * ((glyph[0] >> 16) & 0xFFFF);
+            if (mask_bytes <= 0 || mask_bytes > BENCH_MASK_BYTES) {
+                printf("font-probe: bench failed mask %d\n", (int)mask_bytes);
+                return 1;
+            }
         }
         printf("font-probe: bench %s n=%d ticks=%d hz=%d\n",
                names[op],
@@ -178,6 +226,13 @@ static int probe_bench(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_set_t
                (int)(wasmos_sched_ticks() - start),
                (int)WASMOS_SCHED_TICK_HZ);
     }
+    printf("font-probe: bench glyphs w=%d h=%d x0=%d y0=%d advance=%d sum=0x%08x\n",
+           (int)(glyph[0] & 0xFFFF),
+           (int)((glyph[0] >> 16) & 0xFFFF),
+           (int)(int16_t)(glyph[1] & 0xFFFF),
+           (int)(int16_t)((glyph[1] >> 16) & 0xFFFF),
+           (int)glyph[2],
+           (unsigned)sum);
     return 0;
 }
 
@@ -192,10 +247,14 @@ int main(void) {
     char arg_buf[32];
     char* args[4];
     const int arg_count = wasmos_startup_argv(arg_buf, sizeof(arg_buf), args, 4);
-    const int bench = arg_count > 2 && strcmp(args[1], "bench") == 0;
-    const int32_t bench_count = bench ? probe_parse_handle(args[2]) : 0;
+    const int bench = arg_count > 1 && strcmp(args[1], "bench") == 0;
+    const int32_t bench_count = bench && arg_count > 2 ? probe_parse_handle(args[2]) : 0;
     const int32_t query = arg_count > 1 && !bench ? probe_parse_handle(args[1]) : 0;
 
+    if (bench && bench_count <= 0) {
+        printf("font-probe: bench failed count\n");
+        return 1;
+    }
     if (reply_ep < 0) {
         return 1;
     }

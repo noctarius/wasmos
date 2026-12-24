@@ -169,7 +169,7 @@ int native_image_check_ring3(const uint8_t* elf, uint32_t size, uint16_t machine
          * ld) or where its segment starts (lld, which page-aligns only the
          * end): no other segment shares that page. */
         if ((relro->p_vaddr & (NI_PAGE - 1ULL)) != 0 && relro->p_vaddr != seg->p_vaddr) {
-            return ni_refuse(why, "RELRO range not page-aligned");
+            return ni_refuse(why, "RELRO range starts inside a page after bytes of its segment");
         }
     }
     if (!entry_found) {

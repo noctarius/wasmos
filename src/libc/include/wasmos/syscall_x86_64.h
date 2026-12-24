@@ -16,9 +16,9 @@
 /* int-0x80 entry stubs. Arguments go in RDI, RSI, RDX, RCX, R8, R9 (RCX is
  * usable because this is a software interrupt, not SYSCALL) and the result comes
  * back in RAX. Every variant clobbers memory, so surrounding loads and stores
- * are not reordered across the trap, and XMM0-XMM15, which the kernel treats as
- * a SysV call does and does not preserve (docs/architecture/
- * 08-threading-and-lifecycle.md, "FP/SIMD state"). */
+ * are not reordered across the trap, and XMM0-XMM15, as a SysV call does. The
+ * kernel preserves them (docs/architecture/08-threading-and-lifecycle.md,
+ * "FP/SIMD state"); the clobbers ask less of it than it gives. */
 #define WASMOS_SYSCALL_X86_64_XMM_CLOBBERS                                                         \
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",       \
         "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"

@@ -79,8 +79,8 @@ static inline __attribute__((always_inline)) uint64_t arch_read_flags(void) {
  *
  * `fp_state` is the x87/SSE register file of a context that resumes in ring 3,
  * as an FXSAVE64 image (Intel SDM Vol. 1, 10.5.1; 16-byte aligned, as FXRSTOR
- * requires). The timer stub saves the thread's state here on every entry from
- * ring 3 (cpu_isr.S USER_FP_SAVE; the CPU finds the image through
+ * requires). Every trap stub that can return to ring 3 saves the thread's state
+ * here on an entry from ring 3 (cpu_isr.S USER_FP_SAVE; the CPU finds the image through
  * cpu_set_user_fp_area). A ring-3 context is resumed only after a preemption
  * out of ring 3 (that save) or as a thread's first entry
  * (arch_context_set_user_entry writes the reset state); the user

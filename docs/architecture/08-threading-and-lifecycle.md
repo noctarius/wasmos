@@ -99,17 +99,23 @@ Source: `src/kernel/include/arch/<arch>/arch_context.h`,
 
 The kernel is compiled with the FP/SIMD registers available (SSE on x86_64,
 FP/AdvSIMD on aarch64), so kernel C entered from an interrupt can overwrite
-the FP/SIMD registers of the code it interrupted. A thread preempted out of
-user mode resumes with exactly the FP/SIMD state it was interrupted in:
+the FP/SIMD registers of the code it interrupted. Every kernel entry from
+user mode hands user mode back exactly the FP/SIMD state it was entered with,
+and a thread preempted out of user mode resumes with it:
 
 - aarch64: every exception vector, SVC included, stores q0–q31, FPSR and FPCR
   in an area directly above `irq_frame_t` and loads them back on the way out.
   The preemption path copies that area into `ctx.fp_state`
   (`arch_context_save_irq_fp`), because the IRQ returns into
   `process_preempt_trampoline` and leaves the frame behind.
-- x86_64: the timer stub (`isr_irq_0`), on an entry from ring 3, FXSAVE64s
-  the thread's x87/SSE state straight into its `ctx.fp_state` and FXRSTOR64s it
-  on a return to ring 3 (`USER_FP_SAVE` / `USER_FP_RESTORE`). The stub finds
+- x86_64: every stub that can return to ring 3 -- the timer (`isr_irq_0`),
+  device IRQ, MSI, NMI, `#PF` and `int 0x80` -- on an entry from ring 3,
+  FXSAVE64s the thread's x87/SSE state straight into its `ctx.fp_state` and
+  FXRSTOR64s it on a return to ring 3 (`USER_FP_SAVE` / `USER_FP_RESTORE`).
+  A return the handler redirected into the kernel (the preemption rewrite)
+  restores nothing: the context switch loads `fp_state` when it resumes the
+  thread. A syscall that blocks returns through its stub once the thread is
+  dispatched again, and dispatch points the image at that thread. The stubs find
   the image through `cpu_local_t.arch.user_fp_state`, which the scheduler
   points at the dispatched thread's context on every dispatch
   (`cpu_set_user_fp_area`). CR4.OSXSAVE is clear, so AVX state does not exist
@@ -125,19 +131,12 @@ calling convention makes callee-saved (nothing vector on x86_64, d8–d15 on
 aarch64). Switching is eager; lazy switching through CR0.TS or CPACR_EL1 traps
 is not implemented.
 
-The other x86_64 entries (`int 0x80`, device IRQ, MSI, NMI, `#PF`) save no
-vector state. A syscall follows the SysV call convention for vector
-registers: XMM0–XMM15 are not preserved, and the native wrappers
-(`wasmos/syscall_x86_64.h`) declare them clobbered. FCW and MXCSR are not
-preserved across a syscall that blocks either: the thread returns through the
-syscall stub, which loads no vector state, so it gets the FCW and MXCSR of
-whichever ring-3 context `context_switch.S` (FXRSTOR64) last restored on that
-CPU. Code that changes the rounding mode or FTZ/DAZ sets it again after a
-syscall. An interrupt that does not
-preempt can therefore still overwrite the XMM registers of the ring-3 code it
-interrupts wherever its handler's C uses SSE. Restoring the state at those
-exits wedges the SMP boot in a TLB-shootdown wait with every CPU NMI-blocked
-(#796).
+A syscall therefore preserves XMM0–XMM15, FCW and MXCSR, blocking or not.
+The x86_64 native wrappers (`wasmos/syscall_x86_64.h`) still declare the XMM
+registers clobbered, as a SysV call's are, which asks less of the kernel than
+it gives. A stub that does not return to the interrupted code needs no
+restore: a fault that ends the process, and `WARP_RETURN`, which leaves
+`int 0x80` by a longjmp into the kernel.
 
 `irq_frame_t` is the register frame built by the timer ISR stub on top of the
 hardware-pushed words.  The preemption

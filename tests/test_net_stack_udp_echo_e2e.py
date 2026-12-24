@@ -36,21 +36,12 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.echo_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         cls.echo_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Bound before the guest boots, so the port is taken before anything
+        # else can claim it. The receive deadline is armed only when the echo
+        # starts (_start_echo): a deadline counted from here would include the
+        # boot, and a boot that took longer would drop the guest's datagram
+        # with nobody receiving (#771).
         cls.echo_socket.bind(("0.0.0.0", 5555))
-        cls.echo_socket.settimeout(60)
-
-        def echo() -> None:
-            assert cls.echo_socket is not None
-            try:
-                data, peer = cls.echo_socket.recvfrom(2048)
-                cls.datagram_seen.set()
-                cls.echo_release.wait(timeout=60)
-                cls.echo_socket.sendto(data, peer)
-            except OSError:
-                pass
-
-        cls.echo_thread = threading.Thread(target=echo, daemon=True)
-        cls.echo_thread.start()
         cfg = default_config()
         kernel_src = default_kernel_path()
         kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
@@ -70,6 +61,25 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
         cls.echo_release.set()
         if cls.echo_thread:
             cls.echo_thread.join(timeout=1)
+
+    @classmethod
+    def _start_echo(cls) -> None:
+        """Receive one datagram within 60 s and echo it once released."""
+        assert cls.echo_socket is not None
+        cls.echo_socket.settimeout(60)
+
+        def echo() -> None:
+            assert cls.echo_socket is not None
+            try:
+                data, peer = cls.echo_socket.recvfrom(2048)
+                cls.datagram_seen.set()
+                cls.echo_release.wait(timeout=60)
+                cls.echo_socket.sendto(data, peer)
+            except OSError:
+                pass
+
+        cls.echo_thread = threading.Thread(target=echo, daemon=True)
+        cls.echo_thread.start()
 
     def _assert_client_parked_on_its_loop(self) -> None:
         assert self.session is not None
@@ -105,16 +115,19 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
         )
 
     def test_udp_echo_via_socket_rings(self) -> None:
-        """Regression: #673
+        """Regression: #673, #771
 
         While the echo is held back on the host, the client's endpoints have
         no blocked receiver: it waits for the RX doorbell on its event loop.
-        Once released, the echo arrives through the RX ring.
+        Once released, the echo arrives through the RX ring. The host's echo
+        server gives the guest 60 s from the spawn, however long the boot
+        before it took.
         """
         assert self.session is not None
         self.assertTrue(
             self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
         )
+        self._start_echo()
         self.session.send("spawn /boot/examples/net_udp_echo")
         self.assertTrue(
             self.datagram_seen.wait(timeout=60),

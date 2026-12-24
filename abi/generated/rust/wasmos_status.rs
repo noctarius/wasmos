@@ -66,6 +66,7 @@ pub const WASMOS_ERR_DOMAIN_CBOR: u16 = 44;
 pub const WASMOS_ERR_DOMAIN_VG: u16 = 45;
 pub const WASMOS_ERR_DOMAIN_NLIB: u16 = 46;
 pub const WASMOS_ERR_DOMAIN_SCRIPT: u16 = 47;
+pub const WASMOS_ERR_DOMAIN_CRYPTO: u16 = 48;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -577,6 +578,15 @@ pub const WASMOS_ERR_SCRIPT_COMMAND_FAILED: i32 = -0x002F0004; // a command fail
 pub const WASMOS_ERR_SCRIPT_HOOK_PENDING: i32 = -0x002F0005; // a hook went pending under wasmos_script_run, which has nothing to complete it with
 pub const WASMOS_ERR_SCRIPT_EXPAND: i32 = -0x002F0006; // the text cannot be expanded: an unterminated quote, or a result longer than the output buffer
 pub const WASMOS_ERR_SCRIPT_NOT_LOADING: i32 = -0x002F0007; // text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed
+pub const WASMOS_ERR_CRYPTO_BAD_ARGS: i32 = -0x00300001; // an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)
+pub const WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL: i32 = -0x00300002; // the output buffer is shorter than the result
+pub const WASMOS_ERR_CRYPTO_UNSUPPORTED: i32 = -0x00300003; // the algorithm is named by the API but not built into the library
+pub const WASMOS_ERR_CRYPTO_BAD_KEY: i32 = -0x00300004; // a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key
+pub const WASMOS_ERR_CRYPTO_AUTH: i32 = -0x00300005; // an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written
+pub const WASMOS_ERR_CRYPTO_SIGNATURE: i32 = -0x00300006; // a signature does not verify under the key and message
+pub const WASMOS_ERR_CRYPTO_NO_ENTROPY: i32 = -0x00300007; // no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction
+pub const WASMOS_ERR_CRYPTO_NO_MEMORY: i32 = -0x00300008; // the library's heap could not grow for the operation
+pub const WASMOS_ERR_CRYPTO_FAILED: i32 = -0x00300009; // the crypto core failed for a reason none of the other codes names
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -657,6 +667,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_VG => "vg",
         WASMOS_ERR_DOMAIN_NLIB => "nlib",
         WASMOS_ERR_DOMAIN_SCRIPT => "script",
+        WASMOS_ERR_DOMAIN_CRYPTO => "crypto",
         _ => "unknown",
     }
 }
@@ -1172,6 +1183,15 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_SCRIPT_HOOK_PENDING => "a hook went pending under wasmos_script_run, which has nothing to complete it with",
         WASMOS_ERR_SCRIPT_EXPAND => "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer",
         WASMOS_ERR_SCRIPT_NOT_LOADING => "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed",
+        WASMOS_ERR_CRYPTO_BAD_ARGS => "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)",
+        WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL => "the output buffer is shorter than the result",
+        WASMOS_ERR_CRYPTO_UNSUPPORTED => "the algorithm is named by the API but not built into the library",
+        WASMOS_ERR_CRYPTO_BAD_KEY => "a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key",
+        WASMOS_ERR_CRYPTO_AUTH => "an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written",
+        WASMOS_ERR_CRYPTO_SIGNATURE => "a signature does not verify under the key and message",
+        WASMOS_ERR_CRYPTO_NO_ENTROPY => "no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction",
+        WASMOS_ERR_CRYPTO_NO_MEMORY => "the library's heap could not grow for the operation",
+        WASMOS_ERR_CRYPTO_FAILED => "the crypto core failed for a reason none of the other codes names",
         _ => "unknown error",
     }
 }

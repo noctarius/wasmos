@@ -1,0 +1,3 @@
+config WASMOS_PROBE_LIBTLS_PROBE
+    bool "libtls_probe (known-answer tests of libtls.wlp's crypto API)"
+    default y

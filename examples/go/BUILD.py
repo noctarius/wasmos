@@ -20,3 +20,15 @@ def build(b):
             lang="go",
         )
         install(c, "examples/dylink_go.wap", wap)
+    with b.component("WASMOS_PROBE_LIBTLS_GO") as c:
+        # A fixed-layout main module that takes crypto from libtls.wlp, a
+        # native-backed library (docs/architecture/41-dynamic-libraries.md,
+        # "Native-Backed Libraries").
+        wap = guest(
+            c,
+            "libtls_go",
+            [c.src("libtls_go/libtls_go.go")],
+            manifest=c.src("libtls_go/linker.metadata"),
+            lang="go",
+        )
+        install(c, "examples/libtls_go.wap", wap)

@@ -184,7 +184,8 @@ for f in $extra; do
     esac
 done
 if [ -n "$global_base" ]; then
-    cp "$asdir/library/dylink.ts" "$asdir/library/libcbor.ts" "$asdir/library/libvg.ts" "$stage/"
+    cp "$asdir/library/dylink.ts" "$asdir/library/libcbor.ts" "$asdir/library/libvg.ts" \
+        "$asdir/library/libtls.ts" "$stage/"
     printf '\nexport const __global_base: i32 = %s;\nexport * from "./dylink";\n' \
         "$global_base" >> "$stage/$asc_entry"
 fi

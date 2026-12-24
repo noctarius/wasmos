@@ -1577,9 +1577,23 @@ linked feature documents for rationale and rollout plans.
   (examples/c/native_probe) covers calls, callbacks, re-entry, fiber
   exhaustion, the native stack and heap, AOT and load-time compilation,
   `dlopen`, and a trap and a stack overflow ending only the process, on
-  x86_64 and aarch64. Not built: `libtls.wlp`, facades in the other languages,
-  and payloads for an architecture other than the tree's. Payloads are still
+  x86_64 and aarch64. Not built: facades in the other languages, and
+  payloads for an architecture other than the tree's. Payloads are still
   compiled for the general-purpose registers only.
+- `libtls.wlp` is mbedTLS 3.6 as a native-backed library (#835, doc 41,
+  "Native-Backed Libraries"). Its crypto API (`wasmos/crypto.h`, error domain
+  `crypto`) runs through PSA: SHA-2, SHA-3, HMAC, HKDF, AES-GCM,
+  ChaCha20-Poly1305, X25519 and P-256 ECDH, deterministic ECDSA P-256, RSA
+  PKCS#1 v1.5 and PSS verification, and random bytes from WASI `random_get`
+  through a facade callback. Keys are caller-owned bytes imported per call;
+  mbedTLS allocates from the bridge heap. Bound for C (`-ltls`), Rust, Go,
+  Zig and AssemblyScript. `tests/test_libtls_crypto.py` checks every
+  primitive against its published known-answer vectors
+  (examples/c/libtls_probe), and a probe in each other language. Where
+  `random_get` fails (aarch64 HVF on a CPU without `RNDR`) key generation and
+  private-key elliptic-curve operations answer `NO_ENTROPY` (#965). Not built: the
+  TLS client API (#835); Ed25519, which mbedTLS 3.6 lacks. net-stack keeps
+  its static mbedTLS.
 - A guest receives a whole IPC message in one host call (#671):
   `ipc_recv_messages` / `ipc_try_recv_messages` write up to `len / 32`
   messages into a `wasmos_ipc_message_t` array, and `ipc_last_message` copies

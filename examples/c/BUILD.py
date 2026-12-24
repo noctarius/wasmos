@@ -384,6 +384,10 @@ def build(b):
         _dlopen_probe(c)
     with b.component(switch("native_probe")) as c:
         _native_probe(c)
+    with b.component(switch("libtls_probe")) as c:
+        # Known-answer tests of libtls.wlp's crypto API, a -pie module that
+        # takes the library from the sysroot (-ltls).
+        _simple(c, "libtls_probe", pie=True, libs=["-ltls"])
     with b.component(switch("native_ring3_probe")) as c:
         _native_ring3_probe(c)
     with b.component(switch("dylink_c")) as c:

@@ -8,6 +8,9 @@ pub mod coroutine;
 /// The CBOR reader and writer of libcbor.wlp, for a module that names
 /// libcbor.wlp in its manifest's [libraries] needed; see `libcbor.rs`.
 pub mod libcbor;
+/// The crypto API of libtls.wlp, for a module that names libtls.wlp in its
+/// manifest's [libraries] needed; see `libtls.rs`.
+pub mod libtls;
 /// SVG and TinyVG images of libvg.wlp, for a module that names libvg.wlp in
 /// its manifest's [libraries] needed; see `libvg.rs`.
 pub mod libvg;

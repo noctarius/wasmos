@@ -172,6 +172,7 @@ def build(b):
         "src/libcbor",
         "src/libsys",
         "src/libvg",
+        "src/libtls",
         "src/libui",
         "src/tools/warp_aot",
         "scripts/sdk",

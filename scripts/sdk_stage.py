@@ -100,6 +100,7 @@ def main() -> int:
         src / "src/libui/include/wasmos",
         src / "src/libcbor/include/wasmos",
         src / "src/libvg/include/wasmos",
+        src / "src/libtls/include/wasmos",
         libc / "include/wasmos",
         libsys / "include/wasmos",
     ):
@@ -171,6 +172,7 @@ def main() -> int:
         "wasmos_io.zig",
         "libcbor.zig",
         "libvg.zig",
+        "libtls.zig",
     ):
         copy(libc / "zig" / z, share / "zig")
     # wasmos.zig imports the generated error vocabulary by bare name.
@@ -178,20 +180,20 @@ def main() -> int:
     for h in libc.glob("zig/compat/*.h"):
         copy(h, share / "zig/compat")
     copy(libc / "assemblyscript/runtime.ts", share / "assemblyscript")
-    for t in ("dylink.ts", "libcbor.ts", "libvg.ts"):
+    for t in ("dylink.ts", "libcbor.ts", "libvg.ts", "libtls.ts"):
         copy(libc / "assemblyscript/library" / t, share / "assemblyscript/library")
     for a in args.as_source:
         copy(a, share / "assemblyscript")
     if (src / "tools/as_coroutine_transform.mjs").exists():
         copy(src / "tools/as_coroutine_transform.mjs", libexec)
-    for r in ("wasmos.rs", "coroutine.rs", "libcbor.rs", "libvg.rs"):
+    for r in ("wasmos.rs", "coroutine.rs", "libcbor.rs", "libvg.rs", "libtls.rs"):
         copy(libc / "rust" / r, share / "rust")
     for g in ("wasmos.go", "coroutine.go", "heap.go"):
         copy(libc / "go" / g, share / "go")
     # The allocator a Go main module that loads shared libraries exports, and
-    # the bindings of libcbor.wlp and libvg.wlp (wasmos-tinygo stages them
-    # only then).
-    for g in ("app_heap.go", "libcbor.go", "libvg.go"):
+    # the bindings of libcbor.wlp, libvg.wlp and libtls.wlp (wasmos-tinygo
+    # stages them only then).
+    for g in ("app_heap.go", "libcbor.go", "libvg.go", "libtls.go"):
         copy(libc / "go/library" / g, share / "go/library")
     # wasmos.go uses the generated error constants; a Go guest compiles flat.
     copy(src / "abi/generated/go/wasmos_status.go", share / "go")

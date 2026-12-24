@@ -1,0 +1,26 @@
+version = 1
+
+[package]
+name = "libtls-rust"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# Above this module's shadow stack and below its data: the libraries' data and
+# 64 KiB shadow stacks.
+library_region = 262144
+initial_memory = 1048576
+max_memory = 4194304
+
+[libraries]
+needed = ["libc.wlp", "libtls.wlp"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

@@ -9,9 +9,10 @@
 > unless they opt in, and Explorer does under WARP. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
 > WARP. Step 9 has `libcbor.wlp` and `libvg.wlp` with bindings in every
-> language. Proposals: `pkg install` of a library into `/user/lib` and the app
-> registry's `library` kind (Naming and Search), a per-library shadow-stack size
-> and library assets (Library Packages), and `libtls.wlp`.
+> language, and `libtls.wlp`'s crypto API (Native-Backed Libraries). Proposals:
+> `pkg install` of a library into `/user/lib` and the app registry's `library`
+> kind (Naming and Search), a per-library shadow-stack size and library assets
+> (Library Packages), and `libtls.wlp`'s TLS client API (#835).
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
 container, the runtimes, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
@@ -556,6 +557,44 @@ takes a payload as `--native <arch>=<elf>`. The generated facade is C;
 bindings for the other languages call its exported functions.
 `examples/c/native_probe` is the reference library and consumer.
 
+**`libtls.wlp`.** mbedTLS 3.6 (`libs/mbedtls`, unmodified) as a native-backed
+library, in `src/libtls`. Its crypto API, `wasmos/crypto.h`, is SHA-256/384/512
+and SHA3-256/384/512, HMAC, HKDF, AES-128/256-GCM and ChaCha20-Poly1305, X25519
+and P-256 key pairs and key agreement, deterministic ECDSA P-256 (RFC 6979),
+RSA PKCS#1 v1.5 and PSS verification, and random bytes. The payload runs it
+through the PSA Crypto API (`native/crypto_native.c`), built from
+`native/libtls_mbedtls_config.h`:
+
+- keys are bytes in caller-owned buffers; each call imports them as volatile
+  PSA keys and destroys them before it returns, so no key, handle or native
+  pointer outlives a call or crosses the bridge;
+- mbedTLS allocates from the bridge heap through the compile-time
+  `MBEDTLS_PLATFORM_CALLOC_MACRO` / `FREE_MACRO` (`wasmos_nbridge_calloc`,
+  `wasmos_nbridge_free`), and links no C library: `native/libtls_platform.c`
+  holds the few C functions it calls;
+- randomness is `MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG`: the payload's
+  `mbedtls_psa_external_get_random` calls back into the facade, whose
+  callback reads WASI `random_get` (the kernel's CPU entropy) into a heap
+  block. Key generation and every elliptic-curve operation with a private key
+  draw on it (mbedTLS blinds the scalar multiplication), so where `random_get`
+  fails -- an aarch64 host CPU under HVF may have no `RNDR` -- they answer
+  `WASMOS_ERR_CRYPTO_NO_ENTROPY`, and hashes, MACs, key derivation, AEAD and
+  signature verification still work (the hrng service is not consulted,
+  #965);
+- the payload is `-mgeneral-regs-only` like every payload, so it uses neither
+  AES-NI nor the Armv8 cryptographic extension: mbedTLS's table-free C AES and
+  bignum code;
+- mbedTLS 3.6 has no Ed25519, so the signature algorithm is ECDSA P-256;
+- `MBEDTLS_HAVE_TIME` is off: the library reads no clock.
+
+The facade (`facade/crypto_facade.c`) initialises the PSA core on its first
+call. Bindings: `libtls.rs` (`wasmos::libtls`), `libtls.zig`, and the Go and
+AssemblyScript files the drivers stage for a module that names libtls.wlp; a
+`-pie` C module links it with `-ltls`. `examples/c/libtls_probe` checks every
+primitive against its published known-answer vectors, and the `libtls_*`
+examples of the other languages call it through their bindings
+(`tests/test_libtls_crypto.py`). net-stack keeps its own static mbedTLS.
+
 ### wasm3
 
 wasm3 does not load link sets. On a wasm3 kernel `wasmos_app_check_imports`
@@ -600,6 +639,12 @@ Failures of a bridged call at run time are packed codes in the `nlib` domain
 pointer argument or the reply record lies outside the linear memory) and
 `BAD_CALLBACK` (the native code asked for a callback the facade does not
 have).
+
+`libtls.wlp`'s crypto API answers packed codes in the `crypto` domain (id 48),
+`WASMOS_ERR_CRYPTO_<name>`: `BAD_ARGS`, `BUFFER_TOO_SMALL`, `UNSUPPORTED`,
+`BAD_KEY` (a key that does not import), `AUTH` (an AEAD tag that does not
+authenticate; no plaintext is written), `SIGNATURE`, `NO_ENTROPY`,
+`NO_MEMORY` and `FAILED`.
 
 ### ABI
 
@@ -672,4 +717,5 @@ None. The two questions the design started with are settled:
    compile to `memory.copy` and `memory.fill` and stay in the caller.
 8. `dlopen`: the `dl_*` host calls and the libc functions.
 9. Libraries beyond libc and libui, with consumers in each language:
-   `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`.
+   `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`
+   (#835): the crypto API, then the TLS client.

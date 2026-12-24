@@ -12,6 +12,7 @@ def build(b):
         ("WASMOS_PROBE_SYSTEM_MODAL", _system_modal),
         ("WASMOS_PROBE_FILECHOOSER_PROBE", _filechooser_probe),
         ("WASMOS_PROBE_DYLINK_ZIG", _dylink_zig),
+        ("WASMOS_PROBE_LIBTLS_ZIG", _libtls_zig),
     ):
         with b.component(symbol) as c:
             item(c)
@@ -133,3 +134,17 @@ def _dylink_zig(b):
         lang="zig",
     )
     install(b, "examples/dylink_zig.wap", wap)
+
+
+def _libtls_zig(b):
+    # A fixed-layout main module that takes crypto from libtls.wlp, a
+    # native-backed library (docs/architecture/41-dynamic-libraries.md,
+    # "Native-Backed Libraries").
+    wap = guest(
+        b,
+        "libtls_zig",
+        [b.src("libtls_zig/libtls_zig.zig")],
+        manifest=b.src("libtls_zig/linker.metadata"),
+        lang="zig",
+    )
+    install(b, "examples/libtls_zig.wap", wap)

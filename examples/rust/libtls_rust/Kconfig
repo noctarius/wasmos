@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBTLS_RUST
+    bool "libtls_rust (a Rust main module that takes crypto from libtls.wlp)"
+    default y
+    depends on RUST_ENABLE

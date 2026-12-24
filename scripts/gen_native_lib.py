@@ -8,6 +8,9 @@ The interface file is YAML:
     library: nbprobe          # C identifier; names the generated symbols
     fibers: 4                 # optional, WASMOS_NBRIDGE_DEFAULT_FIBERS
     fiber_stack: 0x10000      # optional, bytes, a multiple of 4096
+    hidden: false             # optional: true keeps the facade's wrappers out
+                              # of the library's exports, for a library whose
+                              # hand-written C API calls them
     callbacks:                # optional: what native code calls back into wasm
       - name: compare
         params: [{name: a, type: ptr}, {name: b, type: ptr}]
@@ -162,6 +165,9 @@ class Library:
         self.name = ident(raw.get("library"), "library")
         self.fibers = raw.get("fibers")
         self.fiber_stack = raw.get("fiber_stack")
+        self.hidden = raw.get("hidden", False)
+        if not isinstance(self.hidden, bool):
+            die("hidden: true or false")
         if self.fibers is not None and not (
             isinstance(self.fibers, int) and 1 <= self.fibers <= 16
         ):
@@ -202,6 +208,7 @@ class Library:
             "library",
             "fibers",
             "fiber_stack",
+            "hidden",
             "callbacks",
             "functions",
         }
@@ -318,17 +325,22 @@ def gen_facade_c(lib, header):
     )
     for fn in lib.functions:
         out.append(gen_len_fns(fn))
-        out.append(f'__attribute__((visibility("default"))) {facade_proto(fn)} {{\n')
+        visibility = "hidden" if lib.hidden else "default"
+        out.append(
+            f'__attribute__((visibility("{visibility}"))) {facade_proto(fn)} {{\n'
+        )
         out.append("    wasmos_nlib_reply_t reply;\n")
         out.append("    wasmos_nlib_touch(&reply, sizeof(reply));\n")
         for p in fn.params:
             if p.type == "ptr" and p.len is not None:
+                # nlib_ keeps the local apart from a parameter named
+                # <name>_len.
                 out.append(
-                    f"    uint64_t {p.name}_len = {len_call(fn, p)};\n"
-                    f"    if ({p.name}_len > WASMOS_NLIB_LINMEM_LIMIT) {{\n"
+                    f"    uint64_t nlib_{p.name}_len = {len_call(fn, p)};\n"
+                    f"    if (nlib_{p.name}_len > WASMOS_NLIB_LINMEM_LIMIT) {{\n"
                     "        return WASMOS_ERR_NLIB_BAD_POINTER;\n"
                     "    }\n"
-                    f"    wasmos_nlib_touch({p.name}, (uint32_t){p.name}_len);\n"
+                    f"    wasmos_nlib_touch({p.name}, (uint32_t)nlib_{p.name}_len);\n"
                 )
             elif p.type == "str":
                 out.append(
@@ -393,10 +405,13 @@ def gen_native_c(lib, header):
         "static inline uint32_t slot32(const uint8_t* params, uint32_t i) {\n"
         "    return *(const uint32_t*)(const void*)(params + 8u * i);\n"
         "}\n\n"
-        "static inline uint64_t slot64(const uint8_t* params, uint32_t i) {\n"
-        "    return *(const uint64_t*)(const void*)(params + 8u * i);\n"
-        "}\n\n"
     )
+    if any(p.type in ("i64", "u64") for fn in lib.functions for p in fn.params):
+        out.append(
+            "static inline uint64_t slot64(const uint8_t* params, uint32_t i) {\n"
+            "    return *(const uint64_t*)(const void*)(params + 8u * i);\n"
+            "}\n\n"
+        )
     for i, cb in enumerate(lib.callbacks, 1):
         out.append(callback_proto(lib, cb) + " {\n")
         slots = ["fn"]

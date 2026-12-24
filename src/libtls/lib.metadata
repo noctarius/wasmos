@@ -1,0 +1,11 @@
+version = 1
+
+# libtls.wlp, mbedTLS 3.6 as a native-backed shared library with the crypto API
+# of wasmos/crypto.h (docs/architecture/41-dynamic-libraries.md, "Native-Backed
+# Libraries"): staged in /boot/system/lib, NEEDS libc.wlp, carries a native
+# payload for the tree's architecture.
+[package]
+name = "libtls"
+kind = "library"
+native = false
+aot = true

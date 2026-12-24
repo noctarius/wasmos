@@ -117,6 +117,79 @@ int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len)
  * Returns the number of pages unmapped, or -1 for a 0 root_table or a NULL virts. */
 int paging_unmap_pages_in_root(uint64_t root_table, const uint64_t* virts, uint32_t count);
 
+/* The present 4 KiB leaves of root_table in [*cursor, end), lowest address
+ * first: writes up to `max` of them, page address to virts[i] and the frame the
+ * leaf names to frames[i], returns how many it wrote, and moves *cursor past
+ * the last page it looked at, so the next call carries on from there.  *cursor
+ * is truncated to 4 KiB.  Once the range is exhausted *cursor is `end`; a
+ * *cursor at or above `end` is set to `end` and nothing is walked.
+ *
+ * One call does a bounded amount of work: it stops after `max` leaves or after
+ * PAGING_COLLECT_STEP_BUDGET steps (an entry looked at in a table above the
+ * leaves, or a leaf entry read), whichever comes first.  A call may therefore
+ * return 0 with *cursor still below `end` -- the budget ran out over absent
+ * entries or empty tables -- and a caller that wants every leaf of the range
+ * loops while *cursor < end, not while the call returns leaves.
+ *
+ * The walk descends only into present tables: an absent entry at any level
+ * skips the whole span below it, so the total cost is proportional to the
+ * tables present in the range -- the ones holding mapped pages and any empty
+ * ones a range keeps after its pages were unmapped (no unmap frees a table) --
+ * and not to the number of pages the range spans.  A large-page or block leaf
+ * is neither descended into nor reported.  Nothing is changed and nothing is
+ * freed; each call runs under the page-table lock, so a caller may hold any
+ * lock taken before it (memory.c's region lock) and must free the frames it
+ * gets after the call, unmapping them first (paging_unmap_pages_in_root) while
+ * the address space is live.  Only the lower half of the address space, the
+ * root's own tables, is walked: a range reaching above KERNEL_LOW_ALIAS_LIMIT
+ * ends there.  Returns 0 for a NULL cursor, and 0 with *cursor = end for a 0
+ * root_table or a NULL virts or frames. */
+uint32_t paging_collect_4k_in_root(uint64_t root_table, uint64_t* cursor, uint64_t end,
+                                   uint64_t* virts, uint64_t* frames, uint32_t max);
+
+/* Steps one paging_collect_4k_in_root call takes at most: with the
+ * page-table lock held and interrupts masked, a call over 4 GiB of empty
+ * page tables returns after this many instead of reading a million entries. */
+#define PAGING_COLLECT_STEP_BUDGET 1024u
+
+/* The first address of the next (1 << shift)-byte span after the one holding
+ * `va`, or `end` when that is not below `end` or the step wraps past the top of
+ * the address space.  The page-table walks step over an absent entry with it. */
+static inline uint64_t paging_span_next(uint64_t va, uint32_t shift, uint64_t end) {
+    uint64_t next = (va | ((1ULL << shift) - 1ULL)) + 1ULL;
+    return (next <= va || next > end) ? end : next;
+}
+
+/* An architecture's walk (arch/<arch>/paging_leaf.h): the present 4 KiB leaves
+ * of the tree rooted at the table frame root_frame in [*cursor, end), at most
+ * `max` of them and at most `budget` steps, as paging_collect_4k_in_root
+ * describes; `table` turns a table frame's physical address into a pointer to
+ * its 512 entries. */
+typedef uint32_t (*paging_collect_walk_fn)(volatile uint64_t* (*table)(uint64_t phys),
+                                           uint64_t root_frame, uint64_t* cursor, uint64_t end,
+                                           uint64_t* virts, uint64_t* frames, uint32_t max,
+                                           uint32_t budget);
+
+/* paging_collect_4k_in_root around an architecture's walk, for a non-zero
+ * root and non-NULL arguments: clamps the range to the lower half, runs `walk`
+ * with PAGING_COLLECT_STEP_BUDGET, and leaves *cursor at `end` once the
+ * clamped range is exhausted, or when it started at or above it.  The caller
+ * holds the page-table lock. */
+static inline uint32_t paging_collect_4k_run(paging_collect_walk_fn walk,
+                                             volatile uint64_t* (*table)(uint64_t phys),
+                                             uint64_t root_frame, uint64_t* cursor, uint64_t end,
+                                             uint64_t* virts, uint64_t* frames, uint32_t max) {
+    uint64_t limit = end < KERNEL_LOW_ALIAS_LIMIT ? end : KERNEL_LOW_ALIAS_LIMIT;
+    uint32_t n = 0;
+    if ((*cursor & ~0xFFFULL) < limit) {
+        n = walk(table, root_frame, cursor, limit, virts, frames, max, PAGING_COLLECT_STEP_BUDGET);
+    }
+    if (*cursor >= limit) {
+        *cursor = end;
+    }
+    return n;
+}
+
 /* Remove the low identity mapping (PML4[0]) from a user root, the last step before that
  * address space runs ring-3 code with no identity window.  Reloads CR3 when root_table
  * is the live root, and frees the low PDPT frame unless it is the one the kernel root

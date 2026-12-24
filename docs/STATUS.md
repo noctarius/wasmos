@@ -1206,6 +1206,16 @@ linked feature documents for rationale and rollout plans.
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in
   parallel because they share `<build-dir>/esp`.
+- `run-kernel-unit-tests` fails a hang by name (#167). Every case run through
+  `tests/unit/test_shuffle.h` (its runners, or `wasmos_test_case_begin/end` in
+  a suite with its own table) is bounded by `WASMOS_TEST_CASE_TIMEOUT`
+  (default 120 s; 0 disables it). A case past the bound prints `TIMEOUT <case>`
+  and the replay seed, and exits 124. The watchdog is SIGALRM, or a thread in
+  TSan builds, where Linux TSan defers the signal past a spinning case. Each
+  gate step runs under a 600 s backstop (`scripts/run_bounded_steps.py`) that
+  kills the step's process group and names its command. The 33 suites outside
+  `test_shuffle.h` get only the backstop (#964). Test:
+  `tests/unit/test_case_timeout.c` (plain and TSan arms).
 - `phys_map` maps firmware ACPI table memory into the caller's linear memory on
   both runtimes: a page remap into the pinned arena, never a copy, at an offset
   the kernel picks; a range inside a window the process holds resolves to it.

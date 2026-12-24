@@ -43,11 +43,21 @@
  *     if (failures) wasmos_test_report_seed(seed);
  *
  * A suite that already has its own named table and failure counter keeps its
- * runner and shuffles the order it walks:
+ * runner and shuffles the order it walks, bracketing each case with the
+ * watchdog calls the two runners make on its behalf:
  *     int order[WASMOS_TEST_MAX_CASES];
  *     uint64_t seed = wasmos_test_shuffle(order, count);
- *     for (int i = 0; i < count; ++i) run(tests[order[i]]);
+ *     for (int i = 0; i < count; ++i) {
+ *         wasmos_test_case_begin(tests[order[i]].name);
+ *         run(tests[order[i]]);
+ *         wasmos_test_case_end();
+ *     }
  *     if (failures) wasmos_test_report_seed(seed);
+ *
+ * Every case runs under a watchdog (wasmos_test_case_begin). A case still
+ * running after WASMOS_TEST_CASE_TIMEOUT seconds ends the process with its name
+ * and the seed, so a corrupted list walked forever or a lost wake fails the
+ * gate readably instead of stalling it.
  */
 
 #include <stdint.h>
@@ -56,13 +66,19 @@
 
 /* Some of these suites compile with src/libc/include on the include path, where
  * wasmos's own freestanding headers shadow the host's and declare far less.
- * They still LINK against the host libc, so the four functions used here are
- * declared directly, with signatures identical to both the host's and wasmos's.
+ * They still LINK against the host libc, so the functions used here are
+ * declared directly, with signatures identical to the host's (and to wasmos's,
+ * for the four it also declares).
  * Declaring them unconditionally rather than behind a shadow-detecting guard is
  * deliberate: a guard would depend on whether this header is included before or
- * after the ones it is detecting, and that is not a property a header should
- * have. The extern "C" is load-bearing for the C++ suites: without it these
- * would be declared with C++ linkage and fail to resolve against libc. */
+ * after the ones it is detecting. The extern "C" is load-bearing for the C++
+ * suites: without it these would be declared with C++ linkage and fail to
+ * resolve against libc.
+ *
+ * Include this header AFTER the system headers. A host header may attach an
+ * asm label to a function (Darwin's write, glibc's signal under -std=c11), and
+ * a label cannot be applied after a plain declaration has been seen; a plain
+ * redeclaration after the labelled one is accepted and inherits the label. */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -70,9 +86,58 @@ extern char* getenv(const char* name);
 extern unsigned long long strtoull(const char* text, char** end, int base);
 extern long write(int fd, const void* buf, unsigned long count);
 extern void _exit(int status) __attribute__((noreturn));
+/* Not every shadowing <stdio.h> declares fflush (the kernel's declares only the
+ * printf family); each of them, and the host's, does define FILE. */
+extern int fflush(FILE* stream);
+/* glibc declares alarm and signal __THROW, which is noexcept(true) in C++, and
+ * C++ requires every declaration of a function to agree on it. Neither Darwin
+ * nor wasmos's headers declare them noexcept. */
+#if defined(__cplusplus) && defined(__GLIBC__)
+#define WASMOS_TEST_LIBC_NOEXCEPT noexcept(true)
+#else
+#define WASMOS_TEST_LIBC_NOEXCEPT
+#endif
+extern unsigned int alarm(unsigned int seconds) WASMOS_TEST_LIBC_NOEXCEPT;
+extern void (*signal(int sig, void (*handler)(int)) WASMOS_TEST_LIBC_NOEXCEPT)(int);
 #ifdef __cplusplus
 }
 #endif
+
+/* How the watchdog reaches a case that outlived its bound.
+ *
+ * Normally SIGALRM: it needs nothing beyond the declarations above, so it works
+ * in every suite, threaded or not, shadow headers or not. ThreadSanitizer
+ * defers an asynchronous signal until the receiving thread calls an intercepted
+ * function, and a case spinning on an atomic (a lock never released, a list
+ * walked in a cycle) never does, so on Linux the handler would never run. A
+ * TSan build therefore watches from a thread of its own instead. TSan builds
+ * are threaded and compile against the host's headers, so <pthread.h> and
+ * <time.h> are available to them. */
+#if defined(__SANITIZE_THREAD__)
+#define WASMOS_TEST_WATCHDOG_THREAD 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define WASMOS_TEST_WATCHDOG_THREAD 1
+#endif
+#endif
+#ifdef WASMOS_TEST_WATCHDOG_THREAD
+#include <pthread.h>
+#include <time.h>
+#endif
+
+/* SIGALRM's number. POSIX leaves it to the implementation, and <signal.h> is
+ * not includable beside wasmos's shadow headers; every host this suite runs on
+ * (Linux on x86_64 and arm64, Darwin) uses 14. */
+#define WASMOS_TEST_SIGALRM 14
+
+/* A case's bound when WASMOS_TEST_CASE_TIMEOUT is unset or empty, in seconds.
+ * The slowest case measured is test_warp_compat_sync's spinlock contention, up
+ * to about 60 s on a loaded host; every other case finishes in seconds. */
+#define WASMOS_TEST_CASE_TIMEOUT_DEFAULT_S 120u
+
+/* Exit status of a process the watchdog ended: coreutils timeout(1)'s, so a
+ * runner treats it the way it treats any other timed-out command. */
+#define WASMOS_TEST_TIMEOUT_EXIT_STATUS 124
 
 /* Upper bound on a suite's case count, set by the fixed-size order[] array the
  * two runners put on the stack. A larger count is rejected rather than
@@ -159,6 +224,172 @@ static inline uint64_t wasmos_test_seed(void) {
     return (uint64_t)entropy * 0x2545F4914F6CDD1Dull;
 }
 
+/* The watchdog's state, one per translation unit: the runner that brackets a
+ * case and the code that reports it live in the same one. `current` is the
+ * running case's name (borrowed from the case table, NULL between cases).
+ * Every field the reporting side reads is accessed atomically: it runs in a
+ * signal handler, or on the watchdog thread of a TSan build. */
+typedef struct {
+    const char* current;
+    uint64_t seed;          /* this run's order, set by wasmos_test_shuffle */
+    int seeded;             /* 1 once `seed` is set */
+    unsigned int timeout_s; /* the running case's bound; 0 = none */
+    int started;            /* 1 once SIGALRM is routed here, or the thread runs */
+#ifdef WASMOS_TEST_WATCHDOG_THREAD
+    unsigned long generation; /* bumped by every begin and end */
+#endif
+} wasmos_test_watchdog_t;
+
+static inline wasmos_test_watchdog_t* wasmos_test_watchdog(void) {
+    static wasmos_test_watchdog_t watchdog;
+    return &watchdog;
+}
+
+/* The running case outlived its bound: report it on fd 1 and end the process
+ * with WASMOS_TEST_TIMEOUT_EXIT_STATUS. Runs as the SIGALRM handler, or on the
+ * watchdog thread of a TSan build (`sig` is then 0).
+ *
+ * Only write() and _exit() are called, both async-signal-safe; the line is
+ * assembled on the stack. SIGALRM is process-directed, so in a suite whose main
+ * thread is blocked joining a stuck worker any thread may run this, which is
+ * why it reads shared state rather than anything thread-local. */
+static inline void wasmos_test_watchdog_fire(int sig) {
+    wasmos_test_watchdog_t* watchdog = wasmos_test_watchdog();
+    const char* name = __atomic_load_n(&watchdog->current, __ATOMIC_ACQUIRE);
+    char line[192];
+    unsigned pos = 0;
+    char digits[10];
+    int ndigits = 0;
+    unsigned int seconds = __atomic_load_n(&watchdog->timeout_s, __ATOMIC_RELAXED);
+
+    (void)sig;
+    if (!name) {
+        name = "(between cases)";
+    }
+    for (const char* p = "TIMEOUT "; *p; ++p) {
+        line[pos++] = *p;
+    }
+    while (*name && pos + 64u < sizeof(line)) {
+        line[pos++] = *name++;
+    }
+    for (const char* p = ": still running after "; *p; ++p) {
+        line[pos++] = *p;
+    }
+    do {
+        digits[ndigits++] = (char)('0' + seconds % 10u);
+        seconds /= 10u;
+    } while (seconds && ndigits < (int)sizeof(digits));
+    while (ndigits) {
+        line[pos++] = digits[--ndigits];
+    }
+    for (const char* p = " s (WASMOS_TEST_CASE_TIMEOUT)\n"; *p; ++p) {
+        line[pos++] = *p;
+    }
+    /* write() and _exit() are async-signal-safe (POSIX.1-2017 2.4.3); the check
+     * cannot see it because they are declared above, not by <unistd.h>. */
+    (void)write(1, line, pos); // NOLINT(bugprone-signal-handler)
+    if (__atomic_load_n(&watchdog->seeded, __ATOMIC_ACQUIRE)) {
+        wasmos_test_write_seed("  replay this order with WASMOS_TEST_SEED=0x", watchdog->seed);
+    }
+    _exit(WASMOS_TEST_TIMEOUT_EXIT_STATUS); // NOLINT(bugprone-signal-handler)
+}
+
+#ifdef WASMOS_TEST_WATCHDOG_THREAD
+/* The TSan build's watchdog: wakes every 100 ms and fires once the same case
+ * has been running, unbracketed by another begin or end, for its bound. Time is
+ * counted in sleeps, so a loaded host stretches the bound and never shortens
+ * it. Detached; it ends with the process. */
+static inline void* wasmos_test_watchdog_thread(void* arg) {
+    wasmos_test_watchdog_t* watchdog = (wasmos_test_watchdog_t*)arg;
+    unsigned long seen = 0;
+    unsigned long elapsed_ms = 0;
+    for (;;) {
+        struct timespec tick = {0, 100L * 1000L * 1000L};
+        nanosleep(&tick, 0);
+        unsigned long generation = __atomic_load_n(&watchdog->generation, __ATOMIC_ACQUIRE);
+        unsigned int timeout_s = __atomic_load_n(&watchdog->timeout_s, __ATOMIC_RELAXED);
+        if (generation != seen || !timeout_s ||
+            !__atomic_load_n(&watchdog->current, __ATOMIC_ACQUIRE)) {
+            seen = generation;
+            elapsed_ms = 0;
+            continue;
+        }
+        elapsed_ms += 100u;
+        if (elapsed_ms >= (unsigned long)timeout_s * 1000u) {
+            wasmos_test_watchdog_fire(0);
+        }
+    }
+    return 0;
+}
+#endif
+
+/**
+ * Mark `name` as the running case and arm its bound. Pair with
+ * wasmos_test_case_end once the case returns.
+ *
+ * The bound is WASMOS_TEST_CASE_TIMEOUT whole seconds (base 0, like
+ * WASMOS_TEST_SEED), read on every call so a child process that sets it gets
+ * its own; unset or empty means WASMOS_TEST_CASE_TIMEOUT_DEFAULT_S, and 0
+ * disables the watchdog, for a case stopped in a debugger. It bounds each case
+ * on its own: every call re-arms it, so a suite of many slow cases is never
+ * stopped for its total.
+ *
+ * `name` is borrowed and must outlive the case; a case table's literal does.
+ * Output a case prints itself after this call is lost if the watchdog fires
+ * before it is flushed.
+ * Outside TSan builds the watchdog owns SIGALRM for the life of the process, so
+ * a case must not use alarm() or SIGALRM itself. In a TSan build a child forked
+ * without exec has no watchdog thread (and TSan refuses to start threads in
+ * one); a suite that needs its children bounded execs them.
+ */
+static inline void wasmos_test_case_begin(const char* name) {
+    wasmos_test_watchdog_t* watchdog = wasmos_test_watchdog();
+    /* The watchdog ends the process with _exit, which discards stdio buffers,
+     * and stdout is fully buffered on CI's pipe: flushed here, everything the
+     * earlier cases printed (a [fail] line, a progress marker) survives a hang.
+     * fflush(0) rather than fflush(stdout): wasmos's <stdio.h> spells stdout
+     * as a function the host libc does not have. */
+    (void)fflush(0);
+    const char* configured = getenv("WASMOS_TEST_CASE_TIMEOUT");
+    unsigned int timeout_s = WASMOS_TEST_CASE_TIMEOUT_DEFAULT_S;
+    if (configured && configured[0]) {
+        timeout_s = (unsigned int)strtoull(configured, 0, 0);
+    }
+    __atomic_store_n(&watchdog->timeout_s, timeout_s, __ATOMIC_RELAXED);
+    __atomic_store_n(&watchdog->current, name, __ATOMIC_RELEASE);
+#ifdef WASMOS_TEST_WATCHDOG_THREAD
+    __atomic_add_fetch(&watchdog->generation, 1u, __ATOMIC_RELEASE);
+    if (timeout_s && !watchdog->started) {
+        pthread_t thread;
+        if (pthread_create(&thread, 0, wasmos_test_watchdog_thread, watchdog) == 0) {
+            pthread_detach(thread);
+            watchdog->started = 1;
+        }
+    }
+#else
+    if (timeout_s && !watchdog->started) {
+        (void)signal(WASMOS_TEST_SIGALRM, wasmos_test_watchdog_fire);
+        watchdog->started = 1;
+    }
+    if (timeout_s) {
+        (void)alarm(timeout_s);
+    }
+#endif
+}
+
+/** Disarm the bound wasmos_test_case_begin armed; the case returned. */
+static inline void wasmos_test_case_end(void) {
+    wasmos_test_watchdog_t* watchdog = wasmos_test_watchdog();
+#ifdef WASMOS_TEST_WATCHDOG_THREAD
+    __atomic_add_fetch(&watchdog->generation, 1u, __ATOMIC_RELEASE);
+#else
+    if (__atomic_load_n(&watchdog->timeout_s, __ATOMIC_RELAXED)) {
+        (void)alarm(0);
+    }
+#endif
+    __atomic_store_n(&watchdog->current, (const char*)0, __ATOMIC_RELEASE);
+}
+
 /**
  * Fill `order[0..count)` with a seed-determined permutation of 0..count-1 and
  * return the seed, which the caller reports if anything fails.
@@ -205,6 +436,8 @@ static inline uint64_t wasmos_test_shuffle(int* order, int count) {
      * lose: the run this seed matters most for is the one that dies before it
      * can print anything else. */
     wasmos_test_write_seed("test_shuffle: WASMOS_TEST_SEED=0x", seed);
+    wasmos_test_watchdog()->seed = seed;
+    __atomic_store_n(&wasmos_test_watchdog()->seeded, 1, __ATOMIC_RELEASE);
     return seed;
 }
 
@@ -235,7 +468,9 @@ static inline uint64_t wasmos_test_run_all_void(const wasmos_test_void_case_t* c
     }
     seed = wasmos_test_shuffle(order, count);
     for (int i = 0; i < count; ++i) {
+        wasmos_test_case_begin(cases[order[i]].name);
         cases[order[i]].fn();
+        wasmos_test_case_end();
     }
     return seed;
 }
@@ -263,7 +498,9 @@ static inline int wasmos_test_run_all(const wasmos_test_case_t* cases, int count
 
     for (int i = 0; i < count; ++i) {
         const wasmos_test_case_t* test = &cases[order[i]];
+        wasmos_test_case_begin(test->name);
         int rc = test->fn();
+        wasmos_test_case_end();
         if (rc != 0) {
             printf("FAIL %s (marker %d)\n", test->name, rc);
             wasmos_test_report_seed(seed);

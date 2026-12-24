@@ -3862,7 +3862,9 @@ int main(void) {
         printf("  ... %s\n", tests[order[i]].name);
         fflush(stdout);
         reset_threads();
+        wasmos_test_case_begin(tests[order[i]].name);
         tests[order[i]].fn();
+        wasmos_test_case_end();
         if (g_failures != before) {
             printf("[fail] %s\n", tests[order[i]].name);
         }

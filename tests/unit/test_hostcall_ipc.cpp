@@ -1013,10 +1013,12 @@ int main(void) {
 
     for (int i = 0; i < scenario_count; ++i) {
         const Scenario& sc = k_scenarios[order[i]];
+        wasmos_test_case_begin(sc.what);
         reset();
         int32_t w3 = sc.run(k_wasm3);
         reset();
         int32_t wp = sc.run(k_warp);
+        wasmos_test_case_end();
 
         g_checks += 2;
         if (w3 != sc.expect_wasm3) {

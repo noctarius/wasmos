@@ -440,7 +440,9 @@ int main(void) {
     int order[WASMOS_TEST_MAX_CASES];
     uint64_t seed = wasmos_test_shuffle(order, count);
     for (int i = 0; i < count; ++i) {
+        wasmos_test_case_begin(cases[order[i]].name);
         int rc = cases[order[i]].fn();
+        wasmos_test_case_end();
         if (rc != 0) {
             char line[160];
             int n = snprintf(line, sizeof(line), "FAIL %s (marker %d)\n", cases[order[i]].name, rc);

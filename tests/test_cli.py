@@ -495,5 +495,57 @@ class CliFileWaitTests(unittest.TestCase):
         )
 
 
+class CliTtySourceTests(unittest.TestCase):
+    """A session of its own: the shell is left sourcing /dev/tty, which never
+    reaches end of file, so the session is closed rather than halted from the
+    shell."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
+        cls.session.start()
+        cls.session.require_prompt()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.close()
+
+    def _type_until_run(self, quoted: str, output: bytes) -> None:
+        """Type `quoted` (an echo whose words are quoted apart) until `output`,
+        the words joined, appears alone on a line. Only a line the script runs
+        prints the joined form: a terminal echo of the typed text keeps the
+        quotes. Typing again covers a line typed before the shell's read of
+        /dev/tty was open, which /dev/tty does not deliver."""
+        pattern = re.compile(rb"(?m)^" + re.escape(output) + rb"\r?$")
+        start = self.session.mark()
+        for _ in range(8):
+            self.session.send(quoted)
+            if self.session.expect_from(start, pattern, timeout_s=5):
+                return
+        self.fail(
+            f"the shell never ran the typed line {quoted!r} of `source /dev/tty`."
+            f"\n--- tail ---\n{self.session.tail()}\n"
+        )
+
+    def test_source_dev_tty_runs_each_typed_line(self):
+        """Regression: #817
+
+        `source /dev/tty` loaded /dev/tty whole before running it, and a
+        terminal never reaches end of file, so the shell stayed in the script
+        and ran nothing typed. The script runner takes a file's text as it
+        arrives: each line typed on the terminal runs once it is complete, and
+        the next one after it.
+        """
+        self.session.send_command("source /dev/tty", timeout_s=60)
+        self._type_until_run('echo "tty""817"', b"tty817")
+        self._type_until_run('echo "second""817"', b"second817")
+        self.assertNotIn(
+            b"source ok",
+            bytes(self.session.buf[-4096:]),
+            "the terminal has not ended, so neither has the script",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

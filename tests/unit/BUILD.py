@@ -312,6 +312,8 @@ TESTS = [
     (RUN, 'test_cli_ls_order', []),
     (CC, 'test_cli_path', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_path.c'), R('src/services/cli/cli_path.c')]),
     (RUN, 'test_cli_path', []),
+    (CC, 'test_cli_file', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file.c'), R('src/services/cli/cli_file.c'), R('src/libsys/wasm/coroutine_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
+    (RUN, 'test_cli_file', []),
     (CC, 'test_vt_outmux', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_outmux.c'), R('src/services/vt/vt_outmux.c')]),
     (RUN, 'test_vt_outmux', []),
     (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_history.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c')]),

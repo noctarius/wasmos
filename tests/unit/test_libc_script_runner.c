@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wasmos/api.h"
 #include "wasmos/script.h"
 #include "test_shuffle.h"
 
@@ -196,7 +197,8 @@ static int test_failed_pending_start_fails_the_script(void) {
     fresh();
     g_start_rc = -1;
     p = write_rc("d2.rc", "start /s/a\nspawn /s/never\n");
-    if (wasmos_script_run(&g_state, &g_ops, p) != -1 || strstr(g_log, "never") != 0)
+    if (wasmos_script_run(&g_state, &g_ops, p) != WASMOS_ERR_SCRIPT_COMMAND_FAILED ||
+        strstr(g_log, "never") != 0)
         return __LINE__;
     return 0;
 }
@@ -234,7 +236,7 @@ static int test_run_fails_on_a_pending_hook(void) {
     fresh();
     g_pending_mask = 2;
     const char* p = write_rc("e.rc", "spawn /s/a\nspawn /s/b\n");
-    if (wasmos_script_run(&g_state, &g_ops, p) != -1)
+    if (wasmos_script_run(&g_state, &g_ops, p) != WASMOS_ERR_SCRIPT_HOOK_PENDING)
         return __LINE__;
     if (strcmp(g_log, "spawn:/s/a\n") != 0)
         return __LINE__;
@@ -248,7 +250,7 @@ static int test_nesting_limit_and_missing_file(void) {
     char body[400];
     snprintf(body, sizeof(body), "spawn /s/x\nsource " RC_PREFIX "self.rc\n");
     const char* p = write_rc("self.rc", body);
-    if (wasmos_script_run(&g_state, &g_ops, p) != -1)
+    if (wasmos_script_run(&g_state, &g_ops, p) != WASMOS_ERR_SCRIPT_NEST_TOO_DEEP)
         return __LINE__;
     int spawns = 0;
     for (const char* s = g_log; (s = strstr(s, "spawn:")) != 0; s++) {
@@ -260,7 +262,8 @@ static int test_nesting_limit_and_missing_file(void) {
     fresh();
     snprintf(body, sizeof(body), "script " RC_PREFIX "missing.rc\nspawn /s/never\n");
     p = write_rc("f.rc", body);
-    if (wasmos_script_run(&g_state, &g_ops, p) != -1 || strstr(g_log, "never") != 0)
+    if (wasmos_script_run(&g_state, &g_ops, p) != WASMOS_ERR_SCRIPT_CANNOT_OPEN ||
+        strstr(g_log, "never") != 0)
         return __LINE__;
     return 0;
 }
@@ -383,7 +386,65 @@ static int test_a_long_host_loaded_line_is_split_as_fgets_splits_it(void) {
     wasmos_script_runner_loaded(&g_runner, text_of(longline), (uint32_t)strlen(longline));
     if (step_until_stop() != WASMOS_SCRIPT_STEP_DONE)
         return __LINE__;
-    if (strncmp(g_log, "load:", 5) != 0 || !strstr(g_log, "\necho:xxx"))
+    /* The first WASMOS_SCRIPT_LINE_MAX - 1 bytes are one line, "echo " and 250
+     * x; the rest of the line is a line of its own, which names no command. */
+    char expected[WASMOS_SCRIPT_LINE_MAX + 64];
+    int n = snprintf(expected, sizeof(expected), "load:" RC_PREFIX "long.rc\necho:");
+    memset(expected + n, 'x', WASMOS_SCRIPT_LINE_MAX - 1 - 5);
+    n += WASMOS_SCRIPT_LINE_MAX - 1 - 5;
+    snprintf(expected + n, sizeof(expected) - (size_t)n, "\n");
+    if (strcmp(g_log, expected) != 0)
+        return __LINE__;
+    return 0;
+}
+
+/* Regression: #817 -- wasmos_script_runner_complete cleared any pending state,
+ * a load included, so a completion that arrived while the runner waited for a
+ * file's text (a stray one, or one meant for a command already finished)
+ * ended the wait with no text, and the script "succeeded" without running a
+ * line. A runner waiting for a file ignores a completion. */
+static int test_a_stray_completion_does_not_end_a_load(void) {
+    wasmos_script_ops_t ops = g_ops;
+    fresh();
+    ops.on_load = hook_load;
+    if (wasmos_script_runner_start(&g_runner, &g_state, &ops, RC_PREFIX "slow.rc") != 0)
+        return __LINE__;
+    wasmos_script_runner_complete(&g_runner, 0, 0);
+    if (wasmos_script_runner_step(&g_runner) != WASMOS_SCRIPT_STEP_PENDING)
+        return __LINE__;
+    wasmos_script_runner_loaded(&g_runner, text_of("spawn /s/a\n"), 11u);
+    if (step_until_stop() != WASMOS_SCRIPT_STEP_DONE)
+        return __LINE__;
+    if (strcmp(g_log, "load:" RC_PREFIX "slow.rc\nspawn:/s/a\n") != 0)
+        return __LINE__;
+    return 0;
+}
+
+/* Regression: #817 -- the public script API returned a bare -1 for every
+ * failure. Each failure is a packed code from the script domain
+ * (abi/errors.yaml). */
+static int test_the_public_api_names_its_failures(void) {
+    char out[16];
+    int newline = 1;
+    fresh();
+    if (wasmos_script_runner_start(0, &g_state, &g_ops, "/x") != WASMOS_ERR_SCRIPT_BAD_ARGS)
+        return __LINE__;
+    if (wasmos_script_runner_start(&g_runner, &g_state, &g_ops, RC_PREFIX "absent.rc") !=
+        WASMOS_ERR_SCRIPT_CANNOT_OPEN)
+        return __LINE__;
+    if (wasmos_script_run(&g_state, &g_ops, RC_PREFIX "absent.rc") != WASMOS_ERR_SCRIPT_CANNOT_OPEN)
+        return __LINE__;
+    if (wasmos_script_run(&g_state, 0, "/x") != WASMOS_ERR_SCRIPT_BAD_ARGS)
+        return __LINE__;
+    if (wasmos_script_echo_expand(0, 0, 0, out, (int32_t)sizeof(out), &newline) !=
+        WASMOS_ERR_SCRIPT_BAD_ARGS)
+        return __LINE__;
+    if (wasmos_script_echo_expand("\"open", 0, 0, out, (int32_t)sizeof(out), &newline) !=
+        WASMOS_ERR_SCRIPT_EXPAND)
+        return __LINE__;
+    if (wasmos_script_echo_expand(
+            "far too long for it", 0, 0, out, (int32_t)sizeof(out), &newline) !=
+        WASMOS_ERR_SCRIPT_EXPAND)
         return __LINE__;
     return 0;
 }
@@ -403,6 +464,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_host_loaded_script_runs_the_text_it_is_handed),
         WASMOS_TEST_CASE(test_a_file_the_host_cannot_read_fails_the_script),
         WASMOS_TEST_CASE(test_a_long_host_loaded_line_is_split_as_fgets_splits_it),
+        WASMOS_TEST_CASE(test_a_stray_completion_does_not_end_a_load),
+        WASMOS_TEST_CASE(test_the_public_api_names_its_failures),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     int rc = wasmos_test_run_all(cases, groups);

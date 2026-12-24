@@ -77,6 +77,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_CBOR = 44, /* the CBOR reader and writer of libcbor (src/libcbor, wasmos/libcbor.h; RFC 8949), shared as libcbor.wlp. A NULL argument is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_VG = 45, /* libvg (src/libvg, wasmos/libvg.h): SVG and TinyVG images parsed and rasterized, shared as libvg.wlp. A NULL argument is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_NLIB = 46, /* the bridge between a native-backed library's facade and its native code (wasmos_native_lib.h; docs/architecture/41-dynamic-libraries.md): statuses a bridged call returns in place of WASMOS_NLIB_DONE. Loading such a library fails with dl codes */
+    WASMOS_ERR_DOMAIN_SCRIPT = 47, /* the .rc script engine of libc (src/libc/src/script.c, wasmos/script.h; docs/SCRIPT_ENGINE.md): why wasmos_script_run, wasmos_script_runner_start, wasmos_script_runner_feed or wasmos_script_echo_expand failed, and the reason a runner records for a script that failed (wasmos_script_runner_t.error). A host's own code, such as a read failure it feeds, is recorded unchanged */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -590,6 +591,13 @@ enum {
     WASMOS_ERR_NLIB_BAD_FIBER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NLIB, 2), /* resume names no fiber that is suspended in a callback */
     WASMOS_ERR_NLIB_BAD_POINTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NLIB, 3), /* a pointer argument or the reply record lies outside the linear memory native code may address */
     WASMOS_ERR_NLIB_BAD_CALLBACK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NLIB, 4), /* the native code asked for a callback the facade does not have */
+    WASMOS_ERR_SCRIPT_BAD_ARGS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 1), /* a NULL runner, state, ops, path, expression or output buffer, an output length that is not positive, NULL text with a positive length, or ops with on_load but no on_read */
+    WASMOS_ERR_SCRIPT_CANNOT_OPEN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 2), /* a script file cannot be opened or read: fopen failed, the host's on_load refused it, or its on_read refused to read more of it */
+    WASMOS_ERR_SCRIPT_NEST_TOO_DEEP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 3), /* script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX */
+    WASMOS_ERR_SCRIPT_COMMAND_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 4), /* a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded */
+    WASMOS_ERR_SCRIPT_HOOK_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 5), /* a hook went pending under wasmos_script_run, which has nothing to complete it with */
+    WASMOS_ERR_SCRIPT_EXPAND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 6), /* the text cannot be expanded: an unterminated quote, or a result longer than the output buffer */
+    WASMOS_ERR_SCRIPT_NOT_LOADING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 7), /* text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -677,6 +685,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_CBOR: return "cbor";
     case WASMOS_ERR_DOMAIN_VG: return "vg";
     case WASMOS_ERR_DOMAIN_NLIB: return "nlib";
+    case WASMOS_ERR_DOMAIN_SCRIPT: return "script";
     default: return "unknown";
     }
 }
@@ -1186,6 +1195,13 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_NLIB_BAD_FIBER: return "nlib.BAD_FIBER";
     case WASMOS_ERR_NLIB_BAD_POINTER: return "nlib.BAD_POINTER";
     case WASMOS_ERR_NLIB_BAD_CALLBACK: return "nlib.BAD_CALLBACK";
+    case WASMOS_ERR_SCRIPT_BAD_ARGS: return "script.BAD_ARGS";
+    case WASMOS_ERR_SCRIPT_CANNOT_OPEN: return "script.CANNOT_OPEN";
+    case WASMOS_ERR_SCRIPT_NEST_TOO_DEEP: return "script.NEST_TOO_DEEP";
+    case WASMOS_ERR_SCRIPT_COMMAND_FAILED: return "script.COMMAND_FAILED";
+    case WASMOS_ERR_SCRIPT_HOOK_PENDING: return "script.HOOK_PENDING";
+    case WASMOS_ERR_SCRIPT_EXPAND: return "script.EXPAND";
+    case WASMOS_ERR_SCRIPT_NOT_LOADING: return "script.NOT_LOADING";
     default: return "unknown";
     }
 }
@@ -1695,6 +1711,13 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_NLIB_BAD_FIBER: return "resume names no fiber that is suspended in a callback";
     case WASMOS_ERR_NLIB_BAD_POINTER: return "a pointer argument or the reply record lies outside the linear memory native code may address";
     case WASMOS_ERR_NLIB_BAD_CALLBACK: return "the native code asked for a callback the facade does not have";
+    case WASMOS_ERR_SCRIPT_BAD_ARGS: return "a NULL runner, state, ops, path, expression or output buffer, an output length that is not positive, NULL text with a positive length, or ops with on_load but no on_read";
+    case WASMOS_ERR_SCRIPT_CANNOT_OPEN: return "a script file cannot be opened or read: fopen failed, the host's on_load refused it, or its on_read refused to read more of it";
+    case WASMOS_ERR_SCRIPT_NEST_TOO_DEEP: return "script, source and . files nest deeper than WASMOS_SCRIPT_NEST_MAX";
+    case WASMOS_ERR_SCRIPT_COMMAND_FAILED: return "a command failed the script: a start that failed, or a start, script, source or . line whose path cannot be expanded";
+    case WASMOS_ERR_SCRIPT_HOOK_PENDING: return "a hook went pending under wasmos_script_run, which has nothing to complete it with";
+    case WASMOS_ERR_SCRIPT_EXPAND: return "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer";
+    case WASMOS_ERR_SCRIPT_NOT_LOADING: return "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed";
     default: return "unknown error";
     }
 }

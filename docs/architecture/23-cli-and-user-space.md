@@ -396,7 +396,9 @@ reply or event runs, so the shell waits for nothing inside a hook:
 | `on_echo`     | `console_write` + newline                          | — |
 | `on_echo_ex`  | `console_write` + optional newline                 | — |
 | `on_export`   | no-op (exports handled by script state)            | — |
-| `on_load`     | filesystem job (`cli_file_start`, read to its end) | the file's whole text (`wasmos_script_runner_loaded`) |
+| `on_load`     | filesystem job (`cli_file_open`, then a first read) | the file's first text (`wasmos_script_runner_feed`) |
+| `on_read`     | the next read of the file's job (`cli_file_read`)  | the next piece of text, or the end of the file |
+| `on_unload`   | the job's close (`cli_file_close`)                 | — (a read still waiting is overtaken by the close) |
 
 A script's `exec` differs from a line typed at the prompt: typed, a service or
 driver returns the prompt at its READY with `$? = 0`; in a script, `exec` waits
@@ -409,16 +411,26 @@ A `start`, `spawn` or `wait-svc` that fails does not fail the script. A script
 that ends prints `script ok` / `source ok`; one that cannot be opened or fails
 prints nothing.
 
-The shell reads every script file itself (the runner's `on_load` hook): one
-filesystem job opens the file, reads it to its end and closes it through the
-libsys FS futures on the shell's loop (`wasmos_sys_wasm_fs_*_async`, doc 32
-§51), and hands the whole text to `wasmos_script_runner_loaded()`. A file that
-cannot be read fails the script as one that cannot be opened. A file runs once
-its whole text is read, so a source that never ends (`source /dev/tty`) never
-runs; the shell keeps serving its loop while it waits. The shell makes no libc
-file call: no step and no command waits for fs-manager outside the loop.
-fs-manager's end (`WASMOS_IPC_HANGUP`; the shell's endpoint awaits it from
-bring-up) rejects the job's request with `WASMOS_PEER_GONE`.
+The shell reads every script file itself (the runner's `on_load`, `on_read`
+and `on_unload` hooks): one filesystem job per open file
+(`src/services/cli/cli_file.c`) opens it, reads it a chunk at a time and closes
+it through the libsys FS futures on the shell's loop
+(`wasmos_sys_wasm_fs_*_async`, doc 32 §51), and feeds each chunk to the runner
+as it arrives (`wasmos_script_runner_feed()`). The runner asks for the next
+chunk only when it holds no whole line of the file, and runs a line as soon as
+it is whole -- at its newline, at `WASMOS_SCRIPT_LINE_MAX - 1` bytes, or at the
+end of the file -- so a nested file is read only while it runs and a file that
+never ends runs line by line: `source /dev/tty` runs each line as it is typed,
+until the terminal hangs up (end of file) or a line fails the script. A file
+that cannot be opened or read fails the script. The shell keeps serving its
+loop while a read waits, and makes no libc file call: no step and no command
+waits for fs-manager outside the loop.
+
+Each job, and each filesystem command (`cd`, `ls`), resolves fs-manager's
+endpoint when it starts (`cli_file_fs_endpoint`), so a restarted fs-manager is
+reached at its new endpoint, and makes the shell's endpoint await it, so its
+end (`WASMOS_IPC_HANGUP`) rejects the job's request with `WASMOS_PEER_GONE`.
+A job started after fs-manager ended fails with `WASMOS_PEER_GONE` at once.
 
 #### Environment Commands
 
@@ -458,10 +470,16 @@ name through the command lookup (`cli_lookup_start`):
    - For each segment, probe `<segment>/<name>` by opening it (and closing it
      again) as a filesystem job on the shell's loop. First success wins.
    - If `PATH` exhausted, try `<cwd>/<name>`.
-   - If nothing was found, print `no such command found: <cmd>` when every probe
-     answered `fs.NOT_FOUND`, else `could not look up <cmd>: <domain>/<code>`
-     with the first other failure. In a script the command's `${?}` is that
-     first failure, or `fs.NOT_FOUND`.
+   - A probe that finds the candidate absent (`fs.NOT_FOUND`, `fs.NOT_DIR`,
+     `fs.IS_DIR`) moves on to the next candidate. Any other failure ends the
+     lookup -- a later directory's same-named program is not the one the
+     failed directory may hold -- and prints `could not look up <cmd>:
+     <domain>/<code>`; when every probe found its candidate absent the shell
+     prints `no such command found: <cmd>`. In a script the command's `${?}`
+     is that failure, or `fs.NOT_FOUND`. A probe or read that finds
+     fs-manager's queue full is sent again from the job's next step, a yield
+     apart, up to `WASMOS_SYS_FS_SEND_RETRY_LIMIT` sends, then fails with
+     `fs.BACKEND_IPC`.
    The probes run from the main loop between polls, so the shell serves its
    loop while fs-manager answers them.
 6. If the name contains `/` but is not absolute, combine with `g_cwd`.

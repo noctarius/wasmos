@@ -532,9 +532,10 @@ function fsLoop(): EventLoop | null {
  *
  * Returns the response, or null with g_fsLastError set: the packed code an
  * FS_IPC_ERROR carried, WASMOS_PEER_GONE when fs-manager has ended or ends
- * before it answers, WASMOS_ERR_FS_NOT_READY without an fs-manager or a loop,
- * or WASMOS_ERR_FS_BACKEND_IPC for a send that failed or an answer that is
- * neither.
+ * before it answers (a send that finds its endpoint gone included),
+ * WASMOS_ERR_FS_NOT_READY without an fs-manager or a loop, or
+ * WASMOS_ERR_FS_BACKEND_IPC for a send that failed otherwise, a queue still
+ * full after FS_SEND_RETRY_LIMIT sends, or an answer that is neither.
  */
 function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsResponse | null {
     const endpoint = fs_endpoint();
@@ -579,7 +580,12 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
                 thread_yield();
                 continue;
             }
-            g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
+            // The endpoint was fs-manager's when it was awaited: gone now, it
+            // has ended.
+            g_fsLastError =
+                future.status == WASMOS_NOENT || future.status == WASMOS_PEER_GONE
+                    ? WASMOS_PEER_GONE
+                    : WASMOS_ERR_FS_BACKEND_IPC;
             return null;
         }
         g_fsInFlight = true;

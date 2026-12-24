@@ -452,7 +452,7 @@ fn ensure_fs_reply_endpoint() -> Result<i32, Error> {
 fn next_fs_request_id() -> i32 {
     unsafe {
         let request_id = G_FS_REQUEST_ID;
-        G_FS_REQUEST_ID += 1;
+        G_FS_REQUEST_ID = G_FS_REQUEST_ID.wrapping_add(1);
         if G_FS_REQUEST_ID < 1 {
             G_FS_REQUEST_ID = 1;
         }
@@ -461,6 +461,12 @@ fn next_fs_request_id() -> i32 {
 }
 
 /// `fs_request`, reporting all four words of the FS_IPC_RESP.
+///
+/// TODO(#139): a synchronous exchange: the call blocks in a receive on the
+/// reply endpoint until fs-manager answers, so a caller with an event loop of
+/// its own stops serving it meanwhile, and an fs-manager that ends with the
+/// request outstanding leaves the call waiting (the endpoint does not await it).
+/// libc's file calls and the AssemblyScript binding wait on a loop instead.
 fn fs_request_words(
     msg_type: i32,
     arg0: i32,

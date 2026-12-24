@@ -167,14 +167,17 @@ built export list is disposed and `child->exports` is left null.
 
 ### Script Commands and Scope Semantics
 
-A `wasmos_script_runner_t` opens the file, reads lines one at a time, strips
+A `wasmos_script_runner_t` opens the file -- or, with an `on_load` hook, has
+its host read it and feed the text as it arrives (`wasmos_script_runner_feed`,
+the CLI's way) -- reads lines one at a time, strips
 leading/trailing whitespace, skips blank lines and `#` comments, and dispatches
 each line via `script_exec_line`. `wasmos_script_runner_step` returns
 `WASMOS_SCRIPT_STEP_DONE` (0), `_PENDING` (1), `_MORE` (2) or `_ERROR` (-1). A
 hook that cannot finish at once returns `WASMOS_SCRIPT_HOOK_PENDING`, and the
 owner resumes the script with `wasmos_script_runner_complete`, so an event-driven
 service never blocks in a hook. `wasmos_script_run(state, ops, path)` is the
-synchronous wrapper the CLI uses.
+synchronous wrapper (`wasmos-script` uses it); it returns 0 or a packed code of
+the `script` error domain.
 
 A `script` or `source` file is a frame on the runner's stack, at most
 `WASMOS_SCRIPT_NEST_MAX` (8) deep. A nested file that cannot be opened, or that
@@ -275,16 +278,32 @@ Clears `g_env`, then rebuilds it from the script state:
 - All entries in `state->exports` → `cli_env_set(name, value, 1)`.
 - All entries in `state->locals` → `cli_env_set(name, value, 0)`.
 
-Called only in source mode, after `wasmos_script_run` succeeds. A script that
-fails leaves `g_env` as it was.
+Called only in source mode, after the script's runner reports
+`WASMOS_SCRIPT_STEP_DONE`. A script that fails leaves `g_env` as it was.
 
-#### `cli_run_script(path, source_mode)`
+#### `cli_script_start(path, source_mode)` and `cli_script_step()`
+
+The shell drives a runner from its main loop (`src/services/cli/cli.c`) and
+reads each script file as a filesystem job whose chunks it feeds to the runner
+(doc 23, "Scripts"):
 
 ```
-cli_scope_to_script(&g_cli_script_state, source_mode)
-rc = wasmos_script_run(&g_cli_script_state, &ops, path)
-if rc == 0 and source_mode:
-    cli_scope_from_script(&g_cli_script_state)
+cli_script_start(path, source_mode):
+    cli_scope_to_script(&g_cli_script_state, source_mode)
+    wasmos_script_runner_start(&g_runner, &g_cli_script_state, &ops, path)
+        -> on_load(path): open the file as a job; its first read follows
+
+loop turn:
+    a job's read answers  -> wasmos_script_runner_feed(&g_runner, chunk, len)
+                             (len 0 at the end of the file, < 0 for a failure)
+    a command's reply     -> wasmos_script_runner_complete(&g_runner, rc, exit)
+    cli_script_step():
+        step = wasmos_script_runner_step(&g_runner)
+            -> on_read() when the newest file holds no whole line
+            -> on_unload() when a file ends: close its job
+        PENDING: wait for the loop;  MORE: step again
+        DONE:   if source_mode: cli_scope_from_script(&g_cli_script_state)
+        ERROR:  g_runner.error names the failure; g_env is left as it was
 ```
 
 #### `cli_script_on_export` is a no-op

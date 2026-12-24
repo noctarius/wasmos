@@ -29,6 +29,11 @@
  * error reply relayed, a full queue retried) pin what the exchange already
  * guaranteed (#653, #656) and must keep.
  *
+ * Regression: #817 -- a send that failed because fs-manager had ended (between
+ * the await and the send, or before a BUSY resend) was reported as
+ * WASMOS_ERR_FS_BACKEND_IPC, though unistd.h and doc 14 promise
+ * WASMOS_PEER_GONE for an fs-manager that has ended.
+ *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <stdint.h>
 #include <stdio.h>
@@ -38,10 +43,13 @@
 #include "unistd.h"
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
+#include "wasmos/libsys.h"
 #include "wasmos_driver_abi.h"
 #include "test_shuffle.h"
 
 #define FS_EP 11
+/* The endpoint a restarted fs-manager registers. */
+#define FS_EP_RESTARTED 13
 #define REPLY_EP 12
 #define FD 3
 #define QUEUE_MAX 32
@@ -64,15 +72,20 @@ static queue_t g_reply;
 
 /* How the fake fs-manager answers each request. */
 typedef enum {
-    FS_ANSWER_OK,          /* FS_IPC_RESP, arg0 = g_answer_arg0 */
-    FS_ANSWER_NOT_FOUND,   /* FS_IPC_ERROR carrying WASMOS_ERR_FS_NOT_FOUND */
-    FS_ANSWER_BUSY_TWICE,  /* BUSY to the first two requests, then OK */
-    FS_ANSWER_STALE_FIRST, /* an answer under another request id, then OK */
-    FS_ANSWER_ENDS,        /* no answer: fs-manager ends with the request outstanding */
-    FS_ANSWER_FULL_TWICE,  /* the first two sends find fs-manager's queue full, then OK */
+    FS_ANSWER_OK,             /* FS_IPC_RESP, arg0 = g_answer_arg0 */
+    FS_ANSWER_NOT_FOUND,      /* FS_IPC_ERROR carrying WASMOS_ERR_FS_NOT_FOUND */
+    FS_ANSWER_BUSY_TWICE,     /* BUSY to the first two requests, then OK */
+    FS_ANSWER_STALE_FIRST,    /* an answer under another request id, then OK */
+    FS_ANSWER_ENDS,           /* no answer: fs-manager ends with the request outstanding */
+    FS_ANSWER_FULL_TWICE,     /* the first two sends find fs-manager's queue full, then OK */
+    FS_ANSWER_FULL_ALWAYS,    /* every send finds fs-manager's queue full */
+    FS_ANSWER_ENDS_AT_SEND,   /* fs-manager ends between the await and the send */
+    FS_ANSWER_BUSY_THEN_ENDS, /* BUSY, then fs-manager ends before the resend */
 } fs_answer_t;
 
 static fs_answer_t g_answer;
+/* fs-manager's endpoint as the process manager knows it (wasmos_fs_endpoint). */
+static int32_t g_fs_ep;
 /* The answer is held until the caller waits for it (a park or a blocking
  * receive), as a server on another CPU answers while the caller sleeps. */
 static int g_answer_on_wait;
@@ -97,6 +110,7 @@ static void fake_reset(fs_answer_t answer, int on_wait) {
     memset(&g_reply, 0, sizeof(g_reply));
     g_reply.endpoint = REPLY_EP;
     g_answer = answer;
+    g_fs_ep = FS_EP;
     g_answer_on_wait = on_wait;
     g_holding = 0;
     g_fs_ended = 0;
@@ -135,11 +149,13 @@ static void fs_reply(int32_t type, int32_t request_id, int32_t arg0) {
     m.type = (uint32_t)type;
     m.request_id = (uint32_t)request_id;
     m.arg0 = (uint32_t)arg0;
-    m.source = FS_EP;
+    m.source = (uint32_t)g_fs_ep;
     m.destination = REPLY_EP;
     queue_push(&g_reply, &m);
     g_fs_sent_before = 1;
 }
+
+static void fs_end(void);
 
 /* fs-manager's answer to the request `req`, by g_answer. */
 static void fs_answer(const wasmos_ipc_message_t* req) {
@@ -159,6 +175,10 @@ static void fs_answer(const wasmos_ipc_message_t* req) {
         break;
     case FS_ANSWER_ENDS:
         return;
+    case FS_ANSWER_BUSY_THEN_ENDS:
+        fs_reply(FS_IPC_ERROR, id, WASMOS_ERR_FS_BUSY);
+        fs_end();
+        return;
     default:
         break;
     }
@@ -177,8 +197,16 @@ static void fs_end(void) {
     m.type = WASMOS_IPC_HANGUP;
     m.source = KERNEL_SOURCE;
     m.destination = REPLY_EP;
-    m.arg0 = FS_EP;
+    m.arg0 = (uint32_t)g_fs_ep;
     queue_push(&g_reply, &m);
+}
+
+/* fs-manager is registered again at `ep`: alive, its hangup not owed yet. */
+static void fs_restart(int32_t ep) {
+    g_fs_ep = ep;
+    g_fs_ended = 0;
+    g_fs_sent_before = 0;
+    g_awaited = -1;
 }
 
 /* What happens while the caller waits on REPLY_EP: a held answer is sent, or
@@ -195,13 +223,17 @@ static void caller_waits(void) {
 int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t a0,
                         int32_t a1, int32_t a2, int32_t a3) {
     wasmos_ipc_message_t m;
-    if (dest != FS_EP) {
+    if (dest != g_fs_ep) {
         return WASMOS_NOENT;
+    }
+    if (g_answer == FS_ANSWER_ENDS_AT_SEND && !g_fs_ended) {
+        fs_end();
     }
     if (g_fs_ended) {
         return WASMOS_NOENT;
     }
-    if (g_answer == FS_ANSWER_FULL_TWICE && g_full_sends < 2) {
+    if ((g_answer == FS_ANSWER_FULL_TWICE && g_full_sends < 2) ||
+        g_answer == FS_ANSWER_FULL_ALWAYS) {
         g_full_sends++;
         return WASMOS_FULL;
     }
@@ -249,12 +281,15 @@ int32_t wasmos_ipc_create_endpoint(void) {
 }
 
 int32_t wasmos_fs_endpoint(void) {
-    return FS_EP;
+    return g_fs_ep;
 }
 
 int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
     if (g_peer_await_rc != 0) {
         return g_peer_await_rc;
+    }
+    if (awaited != g_fs_ep || g_fs_ended) {
+        return WASMOS_NOENT;
     }
     if (waiter == REPLY_EP) {
         g_awaited = awaited;
@@ -474,6 +509,72 @@ static int test_a_full_queue_is_retried(void) {
     return 0;
 }
 
+/* Regression: #817. fs-manager ends between the await and the send: the
+ * send's failure is WASMOS_PEER_GONE, as for an fs-manager that ends after
+ * the send, not WASMOS_ERR_FS_BACKEND_IPC. */
+static int test_a_server_that_ends_before_the_send_is_peer_gone(void) {
+    fake_reset(FS_ANSWER_ENDS_AT_SEND, 0);
+    if (close(FD) != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    if (g_fs_requests != 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* Regression: #817. fs-manager answers BUSY and ends before the resend: the
+ * resend's failure is WASMOS_PEER_GONE. */
+static int test_a_server_that_ends_during_a_busy_resend_is_peer_gone(void) {
+    fake_reset(FS_ANSWER_BUSY_THEN_ENDS, 0);
+    if (close(FD) != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    if (g_fs_requests != 1) {
+        return __LINE__;
+    }
+    fake_reset(FS_ANSWER_BUSY_THEN_ENDS, 1);
+    if (close(FD) != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* After fs-manager ended, a later call is WASMOS_PEER_GONE without a send;
+ * once fs-manager is registered again, a call reaches the new one. */
+static int test_a_call_after_the_server_ended(void) {
+    fake_reset(FS_ANSWER_ENDS, 1);
+    if (close(FD) != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    g_answer = FS_ANSWER_OK;
+    if (close(FD) != WASMOS_PEER_GONE || g_fs_requests != 1) {
+        return __LINE__;
+    }
+    fs_restart(FS_EP_RESTARTED);
+    g_answer_arg0 = FD;
+    if (open("/file", O_RDONLY) != FD || g_fs_requests != 2) {
+        return __LINE__;
+    }
+    if (g_awaited != FS_EP_RESTARTED) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A queue that stays full fails the call once WASMOS_SYS_FS_SEND_RETRY_LIMIT
+ * sends found it full, with nothing delivered. */
+static int test_a_queue_that_stays_full_fails_the_call(void) {
+    fake_reset(FS_ANSWER_FULL_ALWAYS, 0);
+    if (close(FD) != WASMOS_ERR_FS_BACKEND_IPC) {
+        return __LINE__;
+    }
+    if (g_full_sends != WASMOS_SYS_FS_SEND_RETRY_LIMIT || g_fs_requests != 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t k_cases[] = {
         WASMOS_TEST_CASE(test_a_server_that_ends_rejects_the_request),
@@ -484,6 +585,10 @@ int main(void) {
         WASMOS_TEST_CASE(test_busy_is_retried_until_answered),
         WASMOS_TEST_CASE(test_a_reply_for_another_request_is_skipped),
         WASMOS_TEST_CASE(test_a_full_queue_is_retried),
+        WASMOS_TEST_CASE(test_a_server_that_ends_before_the_send_is_peer_gone),
+        WASMOS_TEST_CASE(test_a_server_that_ends_during_a_busy_resend_is_peer_gone),
+        WASMOS_TEST_CASE(test_a_call_after_the_server_ended),
+        WASMOS_TEST_CASE(test_a_queue_that_stays_full_fails_the_call),
     };
     return wasmos_test_run_all(k_cases, sizeof(k_cases) / sizeof(k_cases[0]));
 }

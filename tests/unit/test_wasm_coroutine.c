@@ -726,6 +726,100 @@ static int test_fs_request_busy_that_never_clears(void) {
     return 0;
 }
 
+/* Regression: #817 -- the FS request future retried a send that found
+ * fs-manager's queue full up to 4096 times, a yield apart, inside the loop
+ * step of every user (and, for a BUSY resend, inside the reply callback), and
+ * reported a send to an fs-manager that had ended as
+ * WASMOS_ERR_FS_BACKEND_IPC. The future makes one send: a full queue rejects
+ * it with WASMOS_FULL at once, for the caller to retry on a later turn of its
+ * loop, and an fs-manager that has ended rejects it with WASMOS_PEER_GONE. */
+static int test_fs_request_full_queue_rejects_at_once(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t request;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    queued_reply = 0;
+    send_count = 0;
+    yield_count = 0;
+    send_status = WASMOS_FULL;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    wasmos_sys_wasm_fs_request_init(&request);
+    future =
+        wasmos_sys_wasm_fs_request_send(&loop, &request, 44, 55, FS_IPC_OPEN_REQ, 1, 2, 3, 4, NULL);
+    send_status = 0;
+    if (!future || !wasmos_future_poll(future, &status, &value) || status != WASMOS_FULL ||
+        send_count != 1 || yield_count != 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+static int test_fs_request_to_an_ended_fs_manager_is_peer_gone(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t request;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    queued_reply = 0;
+    send_status = WASMOS_NOENT;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    wasmos_sys_wasm_fs_request_init(&request);
+    future =
+        wasmos_sys_wasm_fs_request_send(&loop, &request, 44, 55, FS_IPC_OPEN_REQ, 1, 2, 3, 4, NULL);
+    send_status = 0;
+    if (!future || !wasmos_future_poll(future, &status, &value) || status != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* The resend a BUSY answer makes follows the same rules from inside the reply
+ * callback: one send, WASMOS_FULL for a full queue, WASMOS_PEER_GONE for an
+ * fs-manager that ended after it answered BUSY. */
+static int test_fs_request_busy_resend_failures_are_named(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t request;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    queued_reply = 0;
+    send_status = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    wasmos_sys_wasm_fs_request_init(&request);
+    future =
+        wasmos_sys_wasm_fs_request_send(&loop, &request, 44, 55, FS_IPC_OPEN_REQ, 1, 2, 3, 4, NULL);
+    queued_message = (wasmos_ipc_message_t){
+        .type = FS_IPC_ERROR, .request_id = sent_message.request_id, .arg0 = WASMOS_ERR_FS_BUSY};
+    queued_reply = 1;
+    send_status = WASMOS_NOENT;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    send_status = 0;
+    if (!future || !wasmos_future_poll(future, &status, &value) || status != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+
+    wasmos_sys_wasm_fs_request_init(&request);
+    future =
+        wasmos_sys_wasm_fs_request_send(&loop, &request, 44, 55, FS_IPC_OPEN_REQ, 1, 2, 3, 4, NULL);
+    queued_message = (wasmos_ipc_message_t){
+        .type = FS_IPC_ERROR, .request_id = sent_message.request_id, .arg0 = WASMOS_ERR_FS_BUSY};
+    queued_reply = 1;
+    send_count = 0;
+    yield_count = 0;
+    send_status = WASMOS_FULL;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    send_status = 0;
+    if (!future || !wasmos_future_poll(future, &status, &value) || status != WASMOS_FULL ||
+        send_count != 1 || yield_count != 1) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* A predicate that answers WASMOS_SYS_IPC_FUTURE_RESENT without having sent
  * anything (a boolean "mismatch" result is 1) rejects the future: with no intent
  * behind it, nothing would ever settle a future left pending. */
@@ -1252,6 +1346,9 @@ static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_fs_request_rejects_with_the_reply_code),
     WASMOS_TEST_CASE(test_fs_request_retries_busy),
     WASMOS_TEST_CASE(test_fs_request_busy_that_never_clears),
+    WASMOS_TEST_CASE(test_fs_request_full_queue_rejects_at_once),
+    WASMOS_TEST_CASE(test_fs_request_to_an_ended_fs_manager_is_peer_gone),
+    WASMOS_TEST_CASE(test_fs_request_busy_resend_failures_are_named),
     WASMOS_TEST_CASE(test_fs_operation_finish_reports_a_rejection),
     WASMOS_TEST_CASE(test_ipc_future_resent_without_a_send_rejects),
     WASMOS_TEST_CASE(test_multiple_waiters),

@@ -721,6 +721,12 @@ func fsRequest(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (i
 // fsExchange sends one request to fs-manager and returns its FS_IPC_RESP
 // whole. An FS_IPC_ERROR returns the packed code it carries; BUSY is retried
 // up to fsBusyRetryLimit times; any other reply is ErrBadResponse.
+//
+// TODO(#139): a synchronous exchange: the call blocks in a receive on the
+// reply endpoint until fs-manager answers, so a caller with an event loop of
+// its own stops serving it meanwhile, and an fs-manager that ends with the
+// request outstanding leaves the call waiting (the endpoint does not await it).
+// libc's file calls and the AssemblyScript binding wait on a loop instead.
 func fsExchange(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (IPCReply, Error) {
 	endpoint := fsEndpoint()
 	if endpoint < 0 {

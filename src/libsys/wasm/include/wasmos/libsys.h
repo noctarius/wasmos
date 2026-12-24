@@ -65,7 +65,8 @@ typedef struct {
  * peer's request that happens to carry the same id (its own counter, a fixed
  * id) is a message for a handler, never the answer this loop is waiting for
  * (#554).
- * next_request_id is a per-loop counter handed out by intent_send().
+ * next_request_id is a per-loop counter handed out by intent_send(), which
+ * keeps every id positive.
  *
  * poll_timeout_ms and on_timeout are how a reactor gets a clock. Without them a
  * poll with nothing queued parks until a message arrives, so a loop can express
@@ -142,9 +143,14 @@ typedef struct {
  * BUSY. The FS bindings of every language share it (libc's file calls through
  * this record; the AS, Go, Zig and Rust fsRequest twins by value). */
 #define WASMOS_SYS_FS_BUSY_RETRY_LIMIT 256
-/* How many sends of one FS request find fs-manager's queue full (WASMOS_FULL)
- * before the request fails: WASMOS_IPC_SEND_RETRY_LIMIT, the bound of
- * wasmos_ipc_send_retry (src/libc/include/wasmos/ipc.h). */
+/* How many sends of one request libc's file calls make while fs-manager's
+ * queue is full (WASMOS_FULL) before the call fails: WASMOS_IPC_SEND_RETRY_LIMIT,
+ * the bound of wasmos_ipc_send_retry (src/libc/include/wasmos/ipc.h). The FS
+ * request record itself sends once and rejects a full queue with WASMOS_FULL;
+ * libc sends the request again from its wait loop, a yield apart, never from
+ * inside a loop callback (src/libc/src/unistd.c). The AS fsRequest twin and
+ * the shell's filesystem jobs (src/services/cli/cli_file.c) keep the same
+ * bound. */
 #define WASMOS_SYS_FS_SEND_RETRY_LIMIT 4096
 
 /* Filesystem-specialized IPC future. The generic IPC bridge remains available
@@ -153,9 +159,12 @@ typedef struct {
  * libc's file calls are this record waited on by libc's own loop
  * (src/libc/src/unistd.c). A WASMOS_ERR_FS_BUSY answer is not a verdict on the
  * request: the record sends the same message again, up to
- * WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries, which is why it keeps the message. A
- * send that finds fs-manager's queue full is tried again, a yield apart, up to
- * WASMOS_SYS_FS_SEND_RETRY_LIMIT times. */
+ * WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries, which is why it keeps the message.
+ * Each send -- the first and a BUSY resend -- is made once, and its failure
+ * rejects the request: WASMOS_FULL for a full fs-manager queue (no retry here:
+ * a caller that wants one sends the request again on a later turn of its
+ * loop), WASMOS_PEER_GONE when fs-manager's endpoint no longer exists, and
+ * WASMOS_ERR_FS_BACKEND_IPC for any other send failure. */
 typedef struct {
     wasmos_sys_wasm_ipc_future_t ipc;
     int32_t fs_endpoint;
@@ -431,7 +440,9 @@ static inline int32_t wasmos_sys_event_register(wasmos_sys_event_loop_t* loop, i
  * Returns 0 on success; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback,
  * WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL when every intent slot is pending, or the
  * status of a send that failed. On any failure no slot is held and no callback
- * will run. The request_id counter advances even on a failed send. */
+ * will run. The request_id counter advances even on a failed send. Ids are
+ * positive, as wasmos_sys_intent_cancel requires: the id after INT32_MAX is 1,
+ * and a counter at 0 or below (a base of 0) hands out 1. */
 static inline int32_t
 wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoint,
                        int32_t source_endpoint, int32_t type, int32_t arg0, int32_t arg1,
@@ -444,7 +455,8 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
     }
     for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
         if (!loop->intents[i].in_use) {
-            request_id = loop->next_request_id++;
+            request_id = loop->next_request_id > 0 ? loop->next_request_id : 1;
+            loop->next_request_id = request_id == INT32_MAX ? 1 : request_id + 1;
             loop->intents[i].in_use = 1;
             loop->intents[i].request_id = request_id;
             loop->intents[i].on_resolve = on_resolve;

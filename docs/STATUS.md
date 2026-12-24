@@ -1597,10 +1597,16 @@ linked feature documents for rationale and rollout plans.
   endpoint awaits fs-manager, whose hangup rejects the request in flight with
   `WASMOS_PEER_GONE` (doc 14, "libc File Calls"). Every failure of
   `unistd.c` is a packed code. The AssemblyScript `File`/`fs` binding is the
-  same client over the AS `EventLoop`. The FS request future retries a full
-  fs-manager queue (`WASMOS_SYS_FS_SEND_RETRY_LIMIT`). The shell makes no libc
+  same client over the AS `EventLoop`. The FS request future sends once and
+  rejects a full fs-manager queue with `WASMOS_FULL` and a gone fs-manager with
+  `WASMOS_PEER_GONE`; libc and the AS binding send again from their wait loop,
+  up to `WASMOS_SYS_FS_SEND_RETRY_LIMIT` sends (#817). The shell makes no libc
   file call: its PATH probes and script files are filesystem jobs on its own
-  loop (`cli_file_*`, the script runner's `on_load` hook). Measured on aarch64
+  loop (`src/services/cli/cli_file.c`; the script runner's `on_load`,
+  `on_read` and `on_unload` hooks), each resolving fs-manager's endpoint when
+  it starts. Script files are fed to the runner chunk by chunk and a line runs
+  once it is whole, so `source /dev/tty` runs each line as it is typed (#817,
+  `tests/test_cli.py` `CliTtySourceTests`). Measured on aarch64
   HVF while the shell waits for a script's read of `/dev/tty`: `lsipc` listed
   a third shell endpoint (libc's) with a blocked receiver (`WAIT 1`) before;
   after, the shell has its two endpoints, none blocked, the loop's in its

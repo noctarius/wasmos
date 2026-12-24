@@ -2761,11 +2761,14 @@ Rust, Go and Zig shims keep a synchronous exchange of their own (`fsRequest`,
 protocol message through a caller-owned `FSRequest` and return its future. The
 future resolves on `FS_IPC_RESP`, rejects with the packed code an
 `FS_IPC_ERROR` reply carries, and on `WASMOS_ERR_FS_BUSY` yields and sends the
-recorded message again, up to `WASMOS_SYS_FS_BUSY_RETRY_LIMIT` (256) tries. A
-send that finds fs-manager's queue full is tried again, a yield apart, up to
-`WASMOS_SYS_FS_SEND_RETRY_LIMIT` (4096) times; a send that fails otherwise or a
-reply that is neither rejects with `WASMOS_ERR_FS_BACKEND_IPC`. Any transfer
-buffer named by the request remains caller-owned until that future settles.
+recorded message again, up to `WASMOS_SYS_FS_BUSY_RETRY_LIMIT` (256) tries.
+Each send -- the first and every BUSY resend -- is made once, and a failed one
+rejects the future: with `WASMOS_FULL` when fs-manager's queue is full (the
+record never retries; a caller with a retry policy sends again on a later turn
+of its loop, as libc does), with `WASMOS_PEER_GONE` when fs-manager's endpoint
+no longer exists, and with `WASMOS_ERR_FS_BACKEND_IPC` for any other send
+failure or a reply that is neither. Any transfer buffer named by the request
+remains caller-owned until that future settles.
 
 Typed operations build on it: `wasmos_sys_wasm_fs_{open,read,write,close,unlink,stat}_async`
 own the transfer buffer of one operation in a `wasmos_sys_wasm_fs_operation_t` until

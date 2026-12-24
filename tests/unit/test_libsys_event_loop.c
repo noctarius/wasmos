@@ -1292,6 +1292,40 @@ static void test_add_endpoint_refusals(void) {
           "a loop without a select set has nothing to add to");
 }
 
+/* Regression: #817 -- intent_send drew its ids with next_request_id++, which
+ * overflows a signed int after 2^31 requests (undefined behaviour) and hands
+ * out ids of 0 and below, which wasmos_sys_intent_cancel refuses, so such an
+ * intent could never be cancelled. Ids stay positive: the id after INT32_MAX
+ * is 1, and a counter seeded at 0 or below starts at 1. */
+static int intents_in_use(const wasmos_sys_event_loop_t* loop) {
+    int n = 0;
+    for (int i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
+        n += loop->intents[i].in_use ? 1 : 0;
+    }
+    return n;
+}
+
+static void test_request_ids_stay_positive(void) {
+    wasmos_sys_event_loop_t loop;
+    int32_t first = 0;
+    int32_t second = 0;
+    reset();
+    wasmos_sys_event_loop_init(&loop, 1, 0x7FFFFFFF);
+    CHECK(wasmos_sys_intent_send(&loop, 9, 1, 0x60, 0, 0, 0, 0, on_intent, 0, &first) == 0 &&
+              wasmos_sys_intent_send(&loop, 9, 1, 0x60, 0, 0, 0, 0, on_intent, 0, &second) == 0,
+          "two intents are sent across the top of the id range");
+    CHECK(first == 0x7FFFFFFF, "the last positive id is used");
+    CHECK(second == 1, "and the next one wraps to 1, never to a negative id");
+    wasmos_sys_intent_cancel(&loop, second);
+    CHECK(intents_in_use(&loop) == 1, "the wrapped id can be cancelled");
+
+    reset();
+    wasmos_sys_event_loop_init(&loop, 1, 0);
+    CHECK(wasmos_sys_intent_send(&loop, 9, 1, 0x60, 0, 0, 0, 0, on_intent, 0, &first) == 0 &&
+              first == 1,
+          "a loop seeded at 0 hands out 1 first");
+}
+
 int main(void) {
     struct {
         const char* name;
@@ -1333,6 +1367,7 @@ int main(void) {
         {"L25 a probe on an added endpoint is answered from it",
          test_a_probe_on_an_added_endpoint_is_answered_from_it},
         {"L26 add_endpoint refusals", test_add_endpoint_refusals},
+        {"L37 request ids stay positive", test_request_ids_stay_positive},
         {"L27 recv_matching names a failed receive", test_recv_matching_names_a_failed_receive},
         {"L28 await_reply names each failure", test_await_reply_names_each_failure},
         {"L29 spawn_sync reports the PM code", test_spawn_sync_reports_the_pm_code},

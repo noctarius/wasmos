@@ -175,37 +175,39 @@ wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation) 
     return operation ? &operation->reply : NULL;
 }
 
-/* Sends the request's recorded message on its record. A full fs-manager queue
- * is a moment's congestion, not an answer: the send is tried again, a yield
- * apart, up to WASMOS_SYS_FS_SEND_RETRY_LIMIT times. Returns 0 or the last
- * send's status. */
+/* Sends the request's recorded message on its record, once. Returns 0, or
+ * what the request rejects with when the send fails: WASMOS_FULL for a full
+ * fs-manager queue, which a caller with a retry policy sends again on a later
+ * turn of its loop (libc's file calls do); WASMOS_PEER_GONE when fs-manager's
+ * endpoint no longer exists (the send's WASMOS_NOENT or WASMOS_PEER_GONE: the
+ * endpoint was fs-manager's, so it has ended); WASMOS_ERR_FS_BACKEND_IPC for
+ * any other failure. */
 static int32_t fs_request_post(wasmos_sys_wasm_fs_request_t* request, wasmos_sys_event_loop_t* loop,
                                int32_t* out_request_id) {
-    int32_t status = WASMOS_FULL;
-
-    for (int32_t tries = 0; status == WASMOS_FULL && tries < WASMOS_SYS_FS_SEND_RETRY_LIMIT;
-         ++tries) {
-        if (tries > 0) {
-            (void)wasmos_sched_yield();
-        }
-        status = ipc_future_post(loop,
-                                 &request->ipc,
-                                 request->fs_endpoint,
-                                 request->reply_endpoint,
-                                 request->msg_type,
-                                 request->args[0],
-                                 request->args[1],
-                                 request->args[2],
-                                 request->args[3],
-                                 out_request_id);
+    const int32_t status = ipc_future_post(loop,
+                                           &request->ipc,
+                                           request->fs_endpoint,
+                                           request->reply_endpoint,
+                                           request->msg_type,
+                                           request->args[0],
+                                           request->args[1],
+                                           request->args[2],
+                                           request->args[3],
+                                           out_request_id);
+    if (status == 0 || status == WASMOS_FULL) {
+        return status;
     }
-    return status;
+    if (status == WASMOS_NOENT || status == WASMOS_PEER_GONE) {
+        return WASMOS_PEER_GONE;
+    }
+    return WASMOS_ERR_FS_BACKEND_IPC;
 }
 
 /* The FS reply predicate (wasmos_sys_wasm_fs_request_init). An FS_IPC_ERROR
  * carries the backend's packed code in arg0, relayed unchanged by fs-manager;
  * BUSY says fs-manager had no record free, so the backend is given a turn and
- * the same message goes again. libc's file calls are this record
+ * the same message goes again: one send, whose failure rejects the request
+ * with fs_request_post's code. libc's file calls are this record
  * (src/libc/src/unistd.c, libc_fs_exchange). */
 static int32_t fs_reply_status(void* user, const wasmos_ipc_message_t* reply) {
     wasmos_sys_wasm_fs_request_t* request = user;
@@ -221,9 +223,10 @@ static int32_t fs_reply_status(void* user, const wasmos_ipc_message_t* reply) {
     }
     if (reply->arg0 == WASMOS_ERR_FS_BUSY &&
         ++request->busy_tries < WASMOS_SYS_FS_BUSY_RETRY_LIMIT) {
+        int32_t status;
         (void)wasmos_sched_yield();
-        return fs_request_post(request, request->ipc.loop, NULL) == 0 ? WASMOS_SYS_IPC_FUTURE_RESENT
-                                                                      : WASMOS_ERR_FS_BACKEND_IPC;
+        status = fs_request_post(request, request->ipc.loop, NULL);
+        return status == 0 ? WASMOS_SYS_IPC_FUTURE_RESENT : status;
     }
     return reply->arg0;
 }
@@ -242,6 +245,7 @@ wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
                                                  int32_t msg_type, int32_t arg0, int32_t arg1,
                                                  int32_t arg2, int32_t arg3,
                                                  int32_t* out_request_id) {
+    int32_t status;
     if (out_request_id) {
         *out_request_id = 0;
     }
@@ -257,8 +261,9 @@ wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
     request->args[2] = arg2;
     request->args[3] = arg3;
     request->busy_tries = 0;
-    if (fs_request_post(request, loop, out_request_id) != 0) {
-        (void)wasmos_promise_reject(&request->ipc.promise, WASMOS_ERR_FS_BACKEND_IPC);
+    status = fs_request_post(request, loop, out_request_id);
+    if (status != 0) {
+        (void)wasmos_promise_reject(&request->ipc.promise, status);
     }
     return &request->ipc.future;
 }

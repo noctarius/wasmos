@@ -132,7 +132,10 @@ driver carried the id of the driver's pending registration and was taken as
 its answer (#554).
 
 `wasmos_sys_intent_send(loop, dest_ep, src_ep, type, arg0–3, on_resolve, user, *out_request_id)`:
-- Sends an IPC message with an auto-assigned request ID.
+- Sends an IPC message with an auto-assigned request ID, drawn from the
+  loop's counter and always positive: the id after `INT32_MAX` is 1, and a
+  counter seeded at 0 or below hands out 1 (`wasmos_sys_intent_cancel` refuses
+  ids of 0 and below).
 - Registers `on_resolve` to fire when a reply with that `request_id` arrives
   from `dest_ep`.
 - Returns `WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL` if the intent table is full (16
@@ -216,9 +219,13 @@ them are libc's own filesystem client:
   receives from an endpoint of the caller's, so no message meant for the caller
   is taken by it.
 - Each request is a `wasmos_sys_wasm_fs_request_t` (doc 32 §51): BUSY is sent
-  again and a full queue retried, an answer carrying another request's id is a
-  leftover of a call that already returned and settles nothing, and the packed
-  code of an `FS_IPC_ERROR` is the call's result.
+  again, an answer carrying another request's id is a leftover of a call that
+  already returned and settles nothing, and the packed code of an
+  `FS_IPC_ERROR` is the call's result. A send that finds fs-manager's queue
+  full rejects the request with `WASMOS_FULL`; libc sends it again from its
+  wait loop, a yield apart, never from inside a loop callback, up to
+  `WASMOS_SYS_FS_SEND_RETRY_LIMIT` (4096) sends, after which the call fails
+  with `WASMOS_ERR_FS_BACKEND_IPC`.
 - The call waits for the request's future by polling libc's loop, which parks
   on the loop's select set until a message arrives. A call is a request and
   its wait, one at a time; a call that needs several requests (a multi-chunk
@@ -226,7 +233,9 @@ them are libc's own filesystem client:
 - Before each request the endpoint awaits fs-manager (`wasmos_ipc_peer_await`).
   fs-manager's end (`WASMOS_IPC_HANGUP` naming it) rejects the request in
   flight with `WASMOS_PEER_GONE`; an fs-manager already gone is reported as
-  `WASMOS_PEER_GONE` before anything is sent.
+  `WASMOS_PEER_GONE` before anything is sent, and one that ends between the
+  await and a send (the first or a BUSY resend) as `WASMOS_PEER_GONE` when
+  the send finds its endpoint gone.
 - Without fs-manager, or when libc's endpoint or select set cannot be created,
   the call fails with `WASMOS_ERR_FS_NOT_READY`. Every failure is a packed code
   (`unistd.h`, "How failure is reported").

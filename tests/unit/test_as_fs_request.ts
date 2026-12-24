@@ -108,6 +108,7 @@ const FS_MODE_STALE_FIRST = 3;
 const FS_MODE_BUSY_ALWAYS = 4;
 const FS_MODE_ENDS = 5;
 const FS_MODE_ON_WAIT = 6;
+const FS_MODE_ENDS_AT_SEND = 7;
 
 function testAnErrorReplyNamesItsCode(): i32 {
     reset();
@@ -286,6 +287,16 @@ function testTheCallWaitsOnItsLoop(): i32 {
     return 0;
 }
 
+/** Regression: #817. fs-manager ends between the await and the send: the
+ * send's failure is WASMOS_PEER_GONE, not WASMOS_ERR_FS_BACKEND_IPC. */
+function testAServerThatEndsBeforeTheSendIsPeerGone(): i32 {
+    reset();
+    fsMode(FS_MODE_ENDS_AT_SEND);
+    if (new File(3).close()) return 1301;
+    if (fsLastError() != WASMOS_PEER_GONE) return 1302;
+    return 0;
+}
+
 /** 0 if every case passed, else the failing case's marker. */
 export function runTests(): i32 {
     const cases: StaticArray<TestCase> = [
@@ -301,6 +312,7 @@ export function runTests(): i32 {
         testAServerThatEndsRejectsTheRequest,
         testAServerAlreadyGoneIsPeerGone,
         testTheCallWaitsOnItsLoop,
+        testAServerThatEndsBeforeTheSendIsPeerGone,
     ];
     return runShuffled(cases);
 }

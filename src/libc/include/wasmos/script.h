@@ -85,18 +85,35 @@ typedef struct {
     /* export VAR=value — publish to kernel env store. Return 0 or -1 */
     int (*on_export)(void* user, const char* name, const char* value);
     void* user;
-    /* Read the script file `path` for the runner (the top-level file and every
-     * `script` / `source` / `.` it runs). Optional: without it the runner reads
-     * each file itself through fopen/fgets, whose libc file calls wait for
-     * fs-manager inside the step. A host with an event loop supplies it to read
-     * the file through its own filesystem futures instead: the hook starts the
-     * read and returns WASMOS_SCRIPT_HOOK_PENDING, and the host hands the
-     * file's whole text to wasmos_script_runner_loaded() once it has it. Any
-     * other return fails as a file that cannot be opened. Only a runner host
-     * may supply it; wasmos_script_run fails the script, as for any pending
-     * hook. A file is run once its whole text is read, so a source that never
-     * ends (a terminal) never runs. */
+    /* Open the script file `path` for the runner (the top-level file and every
+     * `script` / `source` / `.` it runs) and start reading it. Optional:
+     * without it the runner reads each file itself through fopen/fgets, whose
+     * libc file calls wait for fs-manager inside the step. A host with an
+     * event loop supplies on_load, on_read and on_unload to read the file
+     * through its own filesystem futures instead. on_load opens the file,
+     * starts reading it, and returns WASMOS_SCRIPT_HOOK_PENDING; any other
+     * return fails the script as a file that cannot be opened
+     * (WASMOS_ERR_SCRIPT_CANNOT_OPEN). Only a runner host may supply it;
+     * wasmos_script_run fails the script, as for any pending hook.
+     *
+     * The host hands the file's text to wasmos_script_runner_feed() as it
+     * arrives, in pieces of any size, then its end. A line runs as soon as it
+     * is whole -- a newline, WASMOS_SCRIPT_LINE_MAX - 1 bytes, or the rest
+     * of the text once the end is fed -- so a source that never ends (a
+     * terminal) runs each line as it is typed. */
     int (*on_load)(void* user, const char* path);
+    /* Read more of the newest loaded file: the runner holds no whole line of
+     * it and has been fed nothing since it last asked. Required with on_load.
+     * Returns WASMOS_SCRIPT_HOOK_PENDING with the read started (its text, or
+     * the end, follows through wasmos_script_runner_feed); any other return
+     * fails the script with WASMOS_ERR_SCRIPT_CANNOT_OPEN. */
+    int (*on_read)(void* user);
+    /* The newest loaded file is closed: its text ended, or the script stopped
+     * (a failure or wasmos_script_runner_abort). Every file whose on_load
+     * returned WASMOS_SCRIPT_HOOK_PENDING is unloaded exactly once, newest
+     * first, whether or not its text arrived; the host closes it, and a read
+     * still in flight for it is the host's to discard. Optional. */
+    void (*on_unload)(void* user);
 } wasmos_script_ops_t;
 
 /* Callback to resolve ${VAR} substitutions during echo expansion. Returns 0 with
@@ -107,8 +124,9 @@ typedef int (*wasmos_script_echo_resolve_var_fn)(void* user, const char* name, i
 
 /* Expand ${VAR} references, quotes and backslash escapes in expr, consuming
  * leading -n/-e/-E flags (-n clears *out_newline, -e enables escape decoding).
- * Returns 0 on success, -1 on a bad argument, an unterminated quote, or an out[]
- * too small for the result. */
+ * Returns 0 on success, WASMOS_ERR_SCRIPT_BAD_ARGS for a NULL expr, out or
+ * out_newline or an out_len of 0 or less, or WASMOS_ERR_SCRIPT_EXPAND for an
+ * unterminated quote or an out[] too small for the result. */
 int wasmos_script_echo_expand(const char* expr, wasmos_script_echo_resolve_var_fn resolve_var,
                               void* resolve_user, char* out, int32_t out_len, int* out_newline);
 
@@ -144,16 +162,23 @@ enum {
 /* One open file. A `script` frame runs on its own child state (`child`); a
  * `source` / `.` frame runs on its parent's, so `state` points either at
  * `child` or at the state of the frame below. The frame reads its lines from
- * `file`, or, for a host that loads files (on_load), from `text` (malloc'd,
- * owned by the frame, `text_len` bytes, read up to `text_pos`). */
+ * `file`, or, for a host that loads files (on_load, `host` set), from `text`:
+ * the fed text not yet run (malloc'd, owned by the frame, `text_cap` bytes,
+ * `text_len` of them fed, read up to `text_pos`). The runner asks for text only
+ * while the frame holds no whole line, so `text` stays within one line plus
+ * the piece last fed. `ended` is set once the end of the text, or a failure,
+ * has been fed. */
 typedef struct {
     FILE* file;
     char* text;
     uint32_t text_len;
     uint32_t text_pos;
+    uint32_t text_cap;
     wasmos_script_state_t* state;
     wasmos_script_state_t child;
     uint8_t owns_child;
+    uint8_t host;
+    uint8_t ended;
 } wasmos_script_frame_t;
 
 /* A script interpreted one line per step, so a host can wait for a command
@@ -161,54 +186,70 @@ typedef struct {
  * Caller-owned and large (one state per frame), so it belongs in static
  * storage rather than on a small stack. Runtime state; set up by
  * wasmos_script_runner_start(). `pending` is the command (an internal tag)
- * awaiting wasmos_script_runner_complete(), 0 when none; `failed` records a
- * completion that fails the script, reported by the next step. */
+ * or the text (an internal tag) awaiting wasmos_script_runner_complete() or
+ * wasmos_script_runner_feed(), 0 when none; `failed` records a failure the
+ * next step reports. `error` is the packed code of the failure the last
+ * WASMOS_SCRIPT_STEP_ERROR reported. */
 typedef struct {
     const wasmos_script_ops_t* ops;
     wasmos_script_frame_t frames[WASMOS_SCRIPT_NEST_MAX];
     int32_t depth;
     int32_t pending;
+    int32_t error;
     uint8_t failed;
 } wasmos_script_runner_t;
 
-/* Open `path` as the top-level file, run on `state`. Returns 0, or -1 when the
- * file cannot be opened (or on_load refuses it) or an argument is NULL. With an
- * on_load hook the runner starts out waiting for the file's text (steps return
- * PENDING until wasmos_script_runner_loaded). */
+/* Open `path` as the top-level file, run on `state`. Returns 0, or
+ * WASMOS_ERR_SCRIPT_BAD_ARGS for a NULL argument or an on_load without an
+ * on_read, or WASMOS_ERR_SCRIPT_CANNOT_OPEN when the file cannot be opened or
+ * on_load refuses it. With an on_load hook the runner starts out waiting for
+ * the file's text (steps return PENDING until wasmos_script_runner_feed). */
 int wasmos_script_runner_start(wasmos_script_runner_t* runner, wasmos_script_state_t* state,
                                const wasmos_script_ops_t* ops, const char* path);
 
 /* Run the next line. Returns a WASMOS_SCRIPT_STEP_* value. Stepping a runner
  * that is PENDING returns PENDING again without running anything; stepping an
- * idle one returns DONE. */
+ * idle one returns DONE. After ERROR, runner->error names the failure: the
+ * WASMOS_ERR_SCRIPT_* code of a failed command, a nesting limit or a file that
+ * cannot be opened, or the code a failed read was fed with. */
 int wasmos_script_runner_step(wasmos_script_runner_t* runner);
 
 /* Finish the pending command: `rc` is what its hook would have returned
- * synchronously (0, or -1 for a failed `start`, which fails the script on the
- * next step) and `exit_code` an `exec`'s exit status (ignored for the other
- * commands). A runner with nothing pending ignores the call. */
+ * synchronously (0, or nonzero for a failed `start`, which fails the script
+ * with WASMOS_ERR_SCRIPT_COMMAND_FAILED on the next step) and `exit_code` an
+ * `exec`'s exit status (ignored for the other commands). A runner with no
+ * command pending -- idle, or waiting for a file's text -- ignores the call. */
 void wasmos_script_runner_complete(wasmos_script_runner_t* runner, int32_t rc, int32_t exit_code);
 
-/* Hand the runner the file its on_load hook is reading: `text` (`len` bytes,
- * malloc'd; the runner owns and frees it) is the whole file, or NULL when it
- * could not be read, which fails the script as a file that cannot be opened.
- * A runner not waiting for a load frees `text` and ignores the call. */
-void wasmos_script_runner_loaded(wasmos_script_runner_t* runner, char* text, uint32_t len);
+/* Hand the runner text of the newest loaded file (on_load), which ends a wait
+ * for it: `len` > 0 bytes at `data` (copied), 0 for the end of the file, or a
+ * negative packed code for a read that failed, which fails the script with
+ * that code. Returns 0; WASMOS_ERR_SCRIPT_BAD_ARGS for a NULL runner, or NULL
+ * data with `len` > 0; WASMOS_ERR_SCRIPT_NOT_LOADING when the newest open
+ * file is not host-loaded or its end was already fed, or no file is open; or
+ * WASMOS_NOMEM when the text cannot be kept, which fails the script. */
+int32_t wasmos_script_runner_feed(wasmos_script_runner_t* runner, const char* data, int32_t len);
 
 /* Close every open file and dispose every child state, leaving the runner
  * idle. Idempotent. */
 void wasmos_script_runner_abort(wasmos_script_runner_t* runner);
 
-/* Read and interpret the .rc file at path; returns 0 on success, -1 on error.
+/* Read and interpret the .rc file at path; returns 0 on success or a packed
+ * script-domain code (abi/errors.yaml) on failure.
  *
  * Lines are trimmed, blank lines and #-comments skipped, and each remaining line
  * dispatched to one command; an unrecognised line is ignored rather than being
- * an error. -1 means the file could not be opened or a command reported a fatal
- * failure (a failing `start`, or a nested `script`/`source`), and interpretation
- * stops there. Most other command failures only set last_exit_code. `if` blocks
- * left unclosed at end of file are not reported. Runs synchronously over a
- * runner and blocks for as long as the host's hooks do; a hook returning
- * WASMOS_SCRIPT_HOOK_PENDING fails the run. */
+ * an error. The run fails, and interpretation stops there, with
+ * WASMOS_ERR_SCRIPT_BAD_ARGS for a NULL argument, WASMOS_ERR_SCRIPT_CANNOT_OPEN
+ * for a file (top-level or nested) that cannot be opened,
+ * WASMOS_ERR_SCRIPT_NEST_TOO_DEEP past WASMOS_SCRIPT_NEST_MAX nested files,
+ * WASMOS_ERR_SCRIPT_COMMAND_FAILED for a failing `start` or a `start`,
+ * `script` or `source` path that does not expand, or
+ * WASMOS_ERR_SCRIPT_HOOK_PENDING for a hook returning
+ * WASMOS_SCRIPT_HOOK_PENDING (nothing on this path can complete it). Most
+ * other command failures only set last_exit_code. `if` blocks left unclosed at
+ * end of file are not reported. Runs synchronously over a runner and blocks for
+ * as long as the host's hooks do. */
 int wasmos_script_run(wasmos_script_state_t* state, const wasmos_script_ops_t* ops,
                       const char* path);
 

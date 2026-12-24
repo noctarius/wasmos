@@ -282,7 +282,10 @@ static void mm_context_release_regions(mm_context_t* ctx) {
  * backing, phys_base + (page VA - region->base).  0 for a region without
  * backing -- phys_base 0, as mm_context_add_region leaves it -- which a caller
  * must refuse rather than map: the arithmetic would hand the process physical
- * page 0 onwards. */
+ * page 0 onwards.
+ * TODO(#840): the offset is bounded by nothing but the caller's region lookup,
+ * not by backing_pages; a wasm3 linear region grown past its 64 KiB placeholder
+ * resolves offsets beyond the placeholder to unrelated physical memory. */
 static uint64_t mm_region_backing_page(const mem_region_t* region, uint64_t page_base) {
     if (region->phys_base == 0) {
         return 0;
@@ -561,6 +564,9 @@ static int mm_fault_map_locked(mm_context_t* ctx, uint64_t addr, uint32_t access
     if (!phys_page) {
         return -1;
     }
+    /* TODO(#840): a non-ANON page that is already present is remapped, not
+     * refused, so this replaces a live PTE (reachable from a fault taken in the
+     * unmap/remap gap of a cross-CPU window detach). */
     return paging_map_4k_in_root(ctx->root_table, page_base, phys_page, region->flags) < 0 ? -1 : 0;
 }
 

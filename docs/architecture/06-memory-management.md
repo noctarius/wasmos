@@ -445,8 +445,7 @@ free.
 `access` is an `MM_FAULT_*` mask (`memory.h`): present, write, user, exec. The
 architecture's exception handler decodes it from its fault syndrome (x86_64: the
 `#PF` error code, in `x86_pf_access`); nothing above the arch layer sees the raw
-syndrome. The handler calls `mm_handle_page_fault` directly on the faulting CPU;
-no IPC is involved.
+syndrome. The handler calls `mm_handle_page_fault` on the faulting CPU.
 
 1. Rejects `MM_FAULT_PRESENT` faults (protection violation, not absence).
 2. Takes the context's `regions_lock`, held through step 5, and finds the

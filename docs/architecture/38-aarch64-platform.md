@@ -108,8 +108,9 @@ in the low or user slot may differ between roots; TTBR1 leaves are global. The
 kernel root has ASID 0. A destroyed root's ASID is reused only after a
 full invalidation, and roots created while every ASID is taken share ASID 255,
 which is dropped on each switch into it (`paging.c`, `context_switch.S`;
-`debug.asid_test=1`, `tests/test_tlb_shootdown.py`). Aborts decode into the same
-`MM_FAULT_*` `mm_handle_page_fault` path as x86_64 page faults (`paging.c`).
+`debug.asid_test=1`, `tests/test_tlb_shootdown.py`). Aborts decode into
+`MM_FAULT_*` masks and reach `mm_handle_page_fault`, the same path as x86_64 page
+faults (`paging.c`).
 
 ### Interrupts and Timer
 

@@ -317,11 +317,6 @@ thread_t* thread_get(uint32_t tid);
  * filters on its fields. The table grows while a scan runs, so a scan may miss
  * a slot added behind it, never return a bad one. */
 thread_t* thread_table_at(uint32_t index);
-/* First live thread in table order belonging to owner_pid, or NULL. That is the
- * lowest-indexed slot, which is the main thread only while the process has not
- * reused a lower slot for a worker -- use process_t::main_tid where the main
- * thread specifically is meant. */
-thread_t* thread_find_main_for_pid(uint32_t owner_pid);
 /* Enumerate owner_pid's live threads by dense index, 0 upward, until -1.
  * Returns 0 with *out_tid set, or -1 for owner_pid 0, a NULL out_tid, or an
  * index past the end. Takes the table lock per call, so the set can change

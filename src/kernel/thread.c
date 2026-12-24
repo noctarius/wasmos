@@ -364,27 +364,6 @@ thread_t* thread_table_at(uint32_t index) {
     return thread_slot(index);
 }
 
-/* First live slot in table order whose owner_pid matches.  It does NOT consult
- * the owning process's main_tid, so with several threads in one process the
- * answer is whichever slot the allocator handed out first, which need not be the
- * main thread.  Returns 0 for owner_pid 0 or no match.  Same pointer-lifetime
- * caveat as thread_get: the lock is dropped before returning. */
-thread_t* thread_find_main_for_pid(uint32_t owner_pid) {
-    if (owner_pid == 0) {
-        return 0;
-    }
-    ksync_spinlock_lock(&g_thread_table_lock);
-    thread_t* thread = 0;
-    for (uint32_t i = 0; (thread = thread_slot(i)) != 0; ++i) {
-        if (thread->owner_pid == owner_pid && thread->state != THREAD_STATE_UNUSED) {
-            ksync_spinlock_unlock(&g_thread_table_lock);
-            return thread;
-        }
-    }
-    ksync_spinlock_unlock(&g_thread_table_lock);
-    return 0;
-}
-
 /* Enumerates a process's threads: writes the `index`-th live thread of
  * `owner_pid` into *out_tid and returns 0, or returns -1 once `index` is past
  * the end (which is the loop-termination signal every caller uses).

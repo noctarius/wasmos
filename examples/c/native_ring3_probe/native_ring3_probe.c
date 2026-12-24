@@ -28,16 +28,19 @@
  *                  `initialize`, the entry's refusal of the table's ABI
  *                  version, which the start file turns into a START_FAILED
  *                  end with WASMOS_ERR_DRIVER_ABI_MISMATCH.
- *   fb-gate        asks to register an endpoint of its own as the
- *                  framebuffer controller and for a BUFFER_KIND_FRAMEBUFFER
- *                  object, neither of which a process without `mmio.map` may
- *                  get (#762). Prints "[r3probe] fb-gate register refused
- *                  <code>" or "[r3probe] fb-gate register GRANTED", then
- *                  "[r3probe] fb-gate acquire refused" or "... GRANTED", and
- *                  exits 0 when both were refused, 1 otherwise.
+ *   fb-gate        asks for the framebuffer geometry (framebuffer_info), to
+ *                  register an endpoint of its own as the framebuffer
+ *                  controller, and for a BUFFER_KIND_FRAMEBUFFER object, none
+ *                  of which a process without `mmio.map` may get (#762).
+ *                  Prints "[r3probe] fb-gate info refused <code>", "[r3probe]
+ *                  fb-gate register refused <code>" and "[r3probe] fb-gate
+ *                  acquire refused" (or "<step> GRANTED" for each), and exits
+ *                  0 when all three were refused, 1 otherwise.
  * The probe is built a second time for the ring-0 loader, as
- * examples/r0probe.wap (examples/c/BUILD.py, PROBE_TAG "[r0probe]"). At ring 0
- * a fault is the kernel's, so only its fb-gate and hold modes are run there.
+ * examples/r0probe.wap (examples/c/BUILD.py, PROBE_RING0). At ring 0 a bad
+ * access is the kernel's own fault and the image can read kernel memory, so
+ * that build has only the fb-gate and hold modes, its lines start "[r0probe]",
+ * and any other argument prints its usage.
  * A fault mode that comes back from its access prints
  * "[r3probe] survived <mode>" and exits 3. No argument, or another one, prints
  * the usage and exits 2. */
@@ -47,8 +50,10 @@
 #include "wasmos_native_driver.h"
 #include "wasmos_status.h"
 
-/* The tag every line starts with; the ring-0 build defines "[r0probe]". */
-#ifndef PROBE_TAG
+/* The tag every line starts with. */
+#ifdef PROBE_RING0
+#define PROBE_TAG "[r0probe]"
+#else
 #define PROBE_TAG "[r3probe]"
 #endif
 
@@ -131,11 +136,14 @@ static void probe_write_line_i64(const char* text, int64_t v) {
     g_api->console_write(line, (int)n);
 }
 
+#ifndef PROBE_RING0
 static void probe_ok(const char* step) {
     probe_write(PROBE_TAG " ");
     probe_write(step);
     probe_write(" ok\n");
 }
+
+#endif
 
 /* Reports `step` failed with `value` and ends the process with status 1. */
 static void probe_fail(const char* step, int64_t value) {
@@ -147,6 +155,7 @@ static void probe_fail(const char* step, int64_t value) {
     g_api->proc_exit(1);
 }
 
+#ifndef PROBE_RING0
 static void probe_message(nd_ipc_message_t* m, uint32_t source, uint32_t destination,
                           uint32_t arg0) {
     m->type = PROBE_MSG_TYPE;
@@ -377,6 +386,7 @@ static void probe_mem(void) {
     }
     probe_write(PROBE_TAG " mem touched\n");
 }
+#endif
 
 static void probe_hold(void) {
     const uint32_t ep = g_api->ipc_create_endpoint();
@@ -387,14 +397,25 @@ static void probe_hold(void) {
     }
 }
 
-/* Asks for what only a holder of `mmio.map` that owns the framebuffer object
- * gets (docs/architecture/11-ring3-isolation-and-separation.md, "Native
- * System Calls"; #762): the framebuffer controller role for an endpoint of
- * its own, asked first so that its answer does not depend on the object, then
- * the object, which is released again when it is given. Returns 1 when either
- * was granted. */
+/* Asks for what only a holder of `mmio.map` gets
+ * (docs/architecture/11-ring3-isolation-and-separation.md, "Native System
+ * Calls"; #762): the framebuffer geometry, the framebuffer controller role for
+ * an endpoint of its own, and the framebuffer object, which is released again
+ * when it is given. The probe holds no framebuffer object when it registers,
+ * so that refusal shows that a caller without the object is not made the
+ * controller; the `mmio.map` part of that check is covered by
+ * tests/unit/test_syscall_native.c. The geometry and the object are refused
+ * for want of `mmio.map` alone. Returns 1 when any of the three was granted. */
 static int probe_fb_gate(void) {
     int granted = 0;
+    nd_framebuffer_info_t info;
+    const int info_rc = g_api->framebuffer_info(&info);
+    if (info_rc == 0) {
+        probe_write(PROBE_TAG " fb-gate info GRANTED\n");
+        granted = 1;
+    } else {
+        probe_write_line_i64(PROBE_TAG " fb-gate info refused ", info_rc);
+    }
     const uint32_t ep = g_api->ipc_create_endpoint();
     if (ep == PROBE_IPC_ENDPOINT_NONE) {
         probe_fail("fb-gate endpoint", (int64_t)ep);
@@ -435,6 +456,17 @@ int initialize(wasmos_driver_api_t* api) {
     args[PROBE_ARGS_CAP - 1u] = '\0';
     const char* mode = probe_mode(args, si.args_len);
 
+    if (probe_streq(mode, "fb-gate")) {
+        api->proc_exit(probe_fb_gate());
+    }
+    if (probe_streq(mode, "hold")) {
+        probe_hold();
+    }
+#ifdef PROBE_RING0
+    probe_write(PROBE_TAG " usage: fb-gate | hold\n");
+    api->proc_exit(2);
+    return 2;
+#else
     if (probe_streq(mode, "api")) {
         probe_api(&si);
         api->proc_exit(0);
@@ -442,12 +474,6 @@ int initialize(wasmos_driver_api_t* api) {
     if (probe_streq(mode, "mem")) {
         probe_mem();
         api->proc_exit(0);
-    }
-    if (probe_streq(mode, "fb-gate")) {
-        api->proc_exit(probe_fb_gate());
-    }
-    if (probe_streq(mode, "hold")) {
-        probe_hold();
     }
     if (probe_streq(mode, "abi-refuse")) {
         probe_write(PROBE_TAG " abi-refuse\n");
@@ -472,4 +498,5 @@ int initialize(wasmos_driver_api_t* api) {
     probe_write("\n");
     api->proc_exit(3);
     return 3;
+#endif
 }

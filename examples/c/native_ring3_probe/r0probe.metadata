@@ -1,8 +1,9 @@
 version = 1
 
-# native_ring3_probe.c built for the ring-0 native loader (#762, #175):
-# tests/test_framebuffer_gate.py runs its fb-gate mode, and
-# tests/test_native_ring3.py its hold mode. It declares no `mmio.map`.
+# native_ring3_probe.c built for the ring-0 native loader with only its
+# fb-gate and hold modes (PROBE_RING0; #762, #175):
+# tests/test_framebuffer_gate.py runs fb-gate, tests/test_native_ring3.py
+# hold. It declares no `mmio.map`.
 [package]
 name = "r0probe"
 entry = "initialize"

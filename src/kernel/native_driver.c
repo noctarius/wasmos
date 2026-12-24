@@ -230,7 +230,11 @@ static int nd_console_write(const char* ptr, int len) {
  * (wasmos_native_driver.h). Each resolves the calling process and calls the
  * native_* core that the ring-3 system call of the same name also calls
  * (syscall_native.c); the cores take the caller's context explicitly and answer
- * packed abi/errors.yaml codes.
+ * packed abi/errors.yaml codes. Where the system call's gate lives in its body,
+ * the entry uses that gate too: nd_xfer_buffer_acquire and
+ * nd_console_register_fb call the bodies, and nd_framebuffer_info,
+ * nd_framebuffer_pixel and nd_framebuffer_set_geometry ask
+ * sys_native_framebuffer_allowed (#762).
  *
  * TODO(#583): the table entries nd_console_read, nd_framebuffer_info,
  * nd_xfer_buffer_acquire, nd_xfer_buffer_map_borrowed,
@@ -255,8 +259,10 @@ static int nd_console_read(char* ptr, int len) {
     return n;
 }
 
+/* -1 for a caller without `mmio.map` (TODO(#583) above). */
 static int nd_framebuffer_info(nd_framebuffer_info_t* out) {
-    if (!out) {
+    process_t* proc = process_get(process_current_pid());
+    if (!out || !proc || sys_native_framebuffer_allowed(proc) != 0) {
         return -1;
     }
     /* framebuffer_info_t and nd_framebuffer_info_t are layout-identical
@@ -1065,6 +1071,13 @@ void native_driver_release_owner(uint32_t owner_context_id) {
 }
 
 static int nd_framebuffer_pixel(uint32_t x, uint32_t y, uint32_t color) {
+    process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    if (sys_native_framebuffer_allowed(proc) != 0) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
+    }
     return framebuffer_put_pixel(x, y, color);
 }
 
@@ -1179,6 +1192,9 @@ static int nd_framebuffer_set_geometry(uint32_t width, uint32_t height, uint32_t
     process_t* proc = process_get(process_current_pid());
     if (!proc) {
         return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    if (sys_native_framebuffer_allowed(proc) != 0) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
     }
     return native_framebuffer_set_geometry(proc->context_id, width, height, stride);
 }

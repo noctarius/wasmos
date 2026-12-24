@@ -189,6 +189,14 @@ int32_t native_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap);
 int32_t native_io_port_read(uint32_t context_id, uint32_t port, uint32_t width, uint32_t* out);
 int32_t native_io_port_write(uint32_t context_id, uint32_t port, uint32_t width, uint32_t value);
 
+/* 0 when `caller` may use the framebuffer: the `mmio.map` capability, as the
+ * framebuffer_map host call requires (policy_authorize); -1 otherwise.
+ * Defined in syscall_native.c; the gate of the native system calls and of the
+ * ring-0 table entries framebuffer_info, framebuffer_pixel and
+ * framebuffer_set_geometry (#762). */
+struct process;
+int sys_native_framebuffer_allowed(const struct process* caller);
+
 /* framebuffer_set_geometry for the registered framebuffer driver: context_id
  * must own the framebuffer console endpoint the process manager recorded, else
  * WASMOS_ERR_KERNEL_NOT_AUTHORIZED. Otherwise framebuffer_set_geometry's

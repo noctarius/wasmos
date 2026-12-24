@@ -369,10 +369,14 @@ Guarantees:
   `BUFFER_KIND_FRAMEBUFFER` object are refused with
   `WASMOS_ERR_KERNEL_NOT_AUTHORIZED` without it. `console_register_fb` also
   requires that the caller own the endpoint it registers and a mapped
-  framebuffer object. The ring-0 table's `xfer_buffer_acquire` and
-  `console_register_fb` entries call these system calls' bodies, so a ring-0
-  image meets the same gate (#762); their refusal is the table's NULL or -1
-  (TODO(#583) in `native_driver.c`).
+  framebuffer object. A ring-0 image meets the same gate (#762): the ring-0
+  table's `xfer_buffer_acquire` and `console_register_fb` entries call these
+  system calls' bodies, and its `framebuffer_info`, `framebuffer_pixel` and
+  `framebuffer_set_geometry` entries ask the bodies' `mmio.map` check
+  (`sys_native_framebuffer_allowed`). The table's `framebuffer_info`,
+  `xfer_buffer_acquire` and `console_register_fb` refuse with its NULL or -1
+  (TODO(#583) in `native_driver.c`), the other two with
+  `WASMOS_ERR_KERNEL_NOT_AUTHORIZED`.
 
 Memory a call maps is recorded as a user region of the calling context, so a
 later call accepts a pointer into it:
@@ -706,8 +710,9 @@ that its measure and raster answers are the known-good ones;
 and the graphics-and-vt battery what it composites.
 `tests/test_framebuffer_gate.py` runs the probe's `fb-gate` mode from both
 loaders (`examples/r3probe.wap`, and `examples/r0probe.wap`, the same source
-built for ring 0): without `mmio.map` neither gets the framebuffer object or
-the controller role.
+built for ring 0 with only its `fb-gate` and `hold` modes): without `mmio.map`
+neither gets the framebuffer geometry, the framebuffer object or the
+controller role.
 
 ### Deferred Hardening
 

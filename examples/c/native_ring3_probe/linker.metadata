@@ -1,8 +1,10 @@
 version = 1
 
 # A test-only native service for the ring-3 native path (#175): its argument
-# selects an API walk, a fault, an unreleased mapping or a wait
-# (native_ring3_probe.c, tests/test_native_ring3.py).
+# selects an API walk, a fault, an unreleased mapping, a wait or the
+# framebuffer-gate check (native_ring3_probe.c, tests/test_native_ring3.py,
+# tests/test_framebuffer_gate.py). The ring-0 build of the same source,
+# r0probe, has its own manifest (r0probe.metadata).
 [package]
 name = "r3probe"
 entry = "initialize"

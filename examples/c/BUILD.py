@@ -459,13 +459,14 @@ def _native_ring3_probe(b):
         ring3=True,
     )
     install(b, "examples/r3probe.wap", wap)
-    # The same source for the ring-0 loader, its lines tagged "[r0probe]": the
-    # image the ring-0 table's framebuffer gate is tested with (#762).
+    # The same source for the ring-0 loader with only its fb-gate and hold
+    # modes (PROBE_RING0): the image the ring-0 table's framebuffer gate is
+    # tested with (#762).
     # TODO(#175): goes with the ring-0 loader in the last phase.
     objs = b.toolchain("native").compile(
         [b.src("native_ring3_probe/native_ring3_probe.c")],
         flags=[
-            '-DPROBE_TAG="[r0probe]"',
+            "-DPROBE_RING0",
             "-ffreestanding",
             "-fno-builtin",
             "-fno-stack-protector",

@@ -1,3 +1,3 @@
 config WASMOS_PROBE_NATIVE_RING3_PROBE
-    bool "native_ring3_probe (a native service run in ring 3)"
+    bool "native_ring3_probe (r3probe, a native service run in ring 3, and r0probe, its fb-gate/hold build for the ring-0 loader)"
     default y

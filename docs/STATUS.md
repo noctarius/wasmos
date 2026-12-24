@@ -1506,12 +1506,16 @@ linked feature documents for rationale and rollout plans.
   ~3.4-3.8 ms either way, within run-to-run variation.
 - The framebuffer is gated on `mmio.map` from both loaders (#762): the ring-0
   table's `xfer_buffer_acquire` and `console_register_fb` call the system
-  calls' bodies, so a `BUFFER_KIND_FRAMEBUFFER` object and the framebuffer
-  controller role need `mmio.map`, and the controller role also an endpoint
-  and a mapped framebuffer object of the caller's own. gfx-compositor and the
+  calls' bodies, and its `framebuffer_info`, `framebuffer_pixel` and
+  `framebuffer_set_geometry` ask the same `mmio.map` check
+  (`sys_native_framebuffer_allowed`). So the geometry, the pixel and mode
+  calls, a `BUFFER_KIND_FRAMEBUFFER` object and the framebuffer controller
+  role need `mmio.map`, and the controller role also an endpoint and a mapped
+  framebuffer object of the caller's own. The ring-0 table's refusals stay
+  NULL / -1 where its ABI says so (TODO(#583)). gfx-compositor and the
   framebuffer and bochs drivers declare `mmio.map`
-  (`tests/test_framebuffer_gate.py`, with `examples/r0probe.wap`, the ring-3
-  probe built for the ring-0 loader).
+  (`tests/test_framebuffer_gate.py`, with `examples/r0probe.wap`, the probe
+  built for the ring-0 loader with only its `fb-gate` and `hold` modes).
 - Full-screen composite, ring 0 vs ring 3 (#175 P3, 2026-12-24): a temporary
   build of gfx_compositor composes the 1280x800 scene 200 times when it first
   takes the screen and times the loop with sched_ticks (4 ms ticks); one

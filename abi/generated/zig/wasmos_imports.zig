@@ -1123,8 +1123,9 @@ pub extern "wasmos" fn dl_load(a0: i32, a1: i32, a2: i32) callconv(.c) i32;
 /// cannot grow.
 pub extern "wasmos" fn dl_sym(a0: i32, a1: i32, a2: i32, a3: i32) callconv(.c) i32;
 /// Terminate the calling process with exit status `code` and exit reason
-/// `reason`: PROC_EXIT_REASON_EXITED (what proc_exit records) or
-/// PROC_EXIT_REASON_DEVICE_GONE, for a driver whose device is gone
+/// `reason`: PROC_EXIT_REASON_EXITED (what proc_exit records),
+/// PROC_EXIT_REASON_DEVICE_GONE, for a driver whose device is gone, or
+/// PROC_EXIT_REASON_START_FAILED, before the process announced readiness
 /// (docs/architecture/43-device-lifecycle.md). Does
 /// not return then. Returns WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other
 /// reason, which only whoever caused it records, and

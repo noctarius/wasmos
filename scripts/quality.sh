@@ -883,7 +883,7 @@ run_error_code_lint() {
 }
 
 # Verify every generated ABI artefact matches its IDL (errors, host calls,
-# opcodes, value constants). Skips (does not fail) when PyYAML is unavailable,
+# opcodes, value constants, native system calls). Skips (does not fail) when PyYAML is unavailable,
 # since the checked-in generated files drive normal builds.
 run_abi_gen_check() {
     local py="${PYTHON:-python3}"
@@ -902,6 +902,8 @@ run_abi_gen_check() {
     "$py" "$repo_root/scripts/gen_abi_constants.py" --check
     step "Verifying constants match wasmos_driver_abi.h..."
     "$py" "$repo_root/scripts/gen_abi_constants.py" --verify-source
+    step "Checking generated system-call ABI is in sync with abi/syscalls.yaml..."
+    "$py" "$repo_root/scripts/gen_abi_syscalls.py" --check
     step "Checking generated native-library bridges are in sync with their *.nlib.yaml..."
     "$py" "$repo_root/scripts/gen_native_lib.py" --check
     # Boots nothing, so it belongs here rather than in the QEMU suite: a test

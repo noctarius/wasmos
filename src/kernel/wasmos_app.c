@@ -16,6 +16,7 @@
 #include "wasmos_exec_format.h"
 #include "wasm_imports.h"
 #include "../../abi/generated/c/wasmos_hostcall_ids.h"
+#include "../../abi/generated/c/wasmos_syscall_ids.h"
 #include "monocypher-ed25519.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha512.h"
@@ -91,9 +92,21 @@ static void wasmos_wasm_subsystem_stop(wasmos_app_runtime_state_t* state) {
     wasm_driver_stop(&state->wasm);
 }
 
-/* A native module runs its whole entry inside the start hook: the start fails
- * only when the image could not be run (native_driver_start), and the entry's
- * own status is kept for wasmos_native_subsystem_call_entry. */
+/* Contract on the declaration in wasmos_app.h. */
+int32_t wasmos_app_native_privilege(uint32_t native_abi) {
+    if (native_abi == 0u) {
+        return WASMOS_APP_NATIVE_RING0;
+    }
+    return native_abi == WASMOS_NATIVE_SYSCALL_ABI_TAG ? WASMOS_APP_NATIVE_RING3
+                                                       : WASMOS_ERR_DRIVER_ABI_MISMATCH;
+}
+
+/* A ring-0 native module runs its whole entry inside the start hook: the
+ * start fails only when the image could not be run (native_driver_start), and
+ * the entry's own status is kept for wasmos_native_subsystem_call_entry. A
+ * ring-3 one is only loaded here (native_driver_load_ring3); the call_entry
+ * hook enters it. The header's native_abi decides which
+ * (wasmos_app_native_privilege). */
 static int wasmos_native_subsystem_start(wasmos_app_runtime_state_t* state,
                                          const wasmos_app_start_params_t* params,
                                          uint32_t owner_context_id, uint32_t flags) {
@@ -101,6 +114,31 @@ static int wasmos_native_subsystem_start(wasmos_app_runtime_state_t* state,
     (void)flags;
     if (!state || !params) {
         return WASMOS_INVAL;
+    }
+    const int32_t privilege = wasmos_app_native_privilege(params->native_abi);
+    if (privilege < 0) {
+        klog_printf("[wasmos-app] %s: built for system-call table %08x, not this kernel's\n",
+                    params->name ? params->name : "?",
+                    (unsigned)params->native_abi);
+        return privilege;
+    }
+    if (privilege == WASMOS_APP_NATIVE_RING3) {
+        native_ring3_image_t image;
+        int32_t rc = native_driver_load_ring3(owner_context_id,
+                                              params->module_bytes,
+                                              params->module_size,
+                                              params->name,
+                                              params->stack_size,
+                                              &image);
+        if (rc != 0) {
+            return rc;
+        }
+        state->native.started = 1;
+        state->native.ring3 = 1;
+        state->native.entry_rc = 0;
+        state->native.entry_pc = image.entry_pc;
+        state->native.stack_top = image.stack_top;
+        return 0;
     }
     int rc = native_driver_start(owner_context_id,
                                  params->module_bytes,
@@ -113,12 +151,16 @@ static int wasmos_native_subsystem_start(wasmos_app_runtime_state_t* state,
         return rc;
     }
     state->native.started = 1;
+    state->native.ring3 = 0;
     state->native.entry_rc = entry_status;
     return 0;
 }
 
-/* The status the native entry returned during the start, as the entry's
- * result: the process manager makes it the exit status. */
+/* Ring 0: the status the native entry returned during the start, as the
+ * entry's result, which the process manager makes the exit status. Ring 3:
+ * enters the loaded image in user mode (native_driver_enter_ring3); it does not
+ * return then, and the process ends through the EXIT system call or a fault.
+ * Returns only when that entry is refused, with its code. */
 static int wasmos_native_subsystem_call_entry(wasmos_app_runtime_state_t* state,
                                               const char* entry_export, uint32_t entry_argc,
                                               uint32_t* entry_argv, int32_t* out_status) {
@@ -131,6 +173,9 @@ static int wasmos_native_subsystem_call_entry(wasmos_app_runtime_state_t* state,
     if (!state || !state->native.started) {
         return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
+    if (state->native.ring3) {
+        return native_driver_enter_ring3(state->native.entry_pc, state->native.stack_top);
+    }
     if (out_status) {
         *out_status = state->native.entry_rc;
     }
@@ -142,7 +187,10 @@ static void wasmos_native_subsystem_stop(wasmos_app_runtime_state_t* state) {
         return;
     }
     state->native.started = 0;
+    state->native.ring3 = 0;
     state->native.entry_rc = 0;
+    state->native.entry_pc = 0;
+    state->native.stack_top = 0;
 }
 
 static const wasmos_subsystem_ops_t g_wasmos_wasm_subsystem_ops = {
@@ -433,7 +481,7 @@ static int dep_record_valid(const wasmos_app_dep_record_t* dep) {
  * header, a version outside [WASMOS_APP_VERSION_MIN, WASMOS_APP_VERSION], or
  * any field that fails validation. */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc) {
-    if (!blob || !out_desc || blob_size < sizeof(wasmos_app_header_t)) {
+    if (!blob || !out_desc || blob_size < wasmos_app_header_size(WASMOS_APP_VERSION_MIN)) {
         return -1;
     }
     const wasmos_app_header_t* hdr = (const wasmos_app_header_t*)blob;
@@ -454,7 +502,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
         return -1;
     }
     header_size = hdr->header_size;
-    if (header_size != sizeof(wasmos_app_header_t)) {
+    if (header_size != wasmos_app_header_size(version) || header_size > blob_size) {
         return -1;
     }
     flags = hdr->flags;
@@ -506,10 +554,10 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
 
     out_desc->dep_count = 0;
     out_desc->cap_count = 0;
+    out_desc->native_abi = version >= 16u ? hdr->native_abi : 0u;
     out_desc->reserved[0] = 0u;
     out_desc->reserved[1] = 0u;
     out_desc->reserved[2] = 0u;
-    out_desc->reserved[3] = 0u;
 
     /* The parser walks the blob linearly in the same order the packer writes it:
      * fixed header, name, entry, dependency table, capability table, region table,
@@ -1589,6 +1637,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     params.entry_argv = 0;
     params.stack_size = desc->stack_pages_hint ? desc->stack_pages_hint * 4096u : 64u * 1024u;
     params.heap_size = desc->heap_pages_hint ? desc->heap_pages_hint * 4096u : 64u * 1024u;
+    params.native_abi = desc->native_abi;
 
     if (init_argc > 4) {
         init_argc = 4;

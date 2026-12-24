@@ -17,6 +17,7 @@
 .extern __stack_top
 .extern __bss_start
 .extern __bss_end
+.extern g_cpus
 
 .set PT_FLAG_PRESENT, 0x1
 .set PT_FLAG_WRITE, 0x2
@@ -144,8 +145,15 @@ fill_pd_2m_identity_with_base:
  * bootstrap PML4 in CR3 and r15 holding boot_info_t*.  No other register is
  * live and rsp still points at the firmware stack.
  * Exit: does not return.  Installs __stack_top as rsp, zeroes
- * __bss_start..__bss_end, moves boot_info into rdi (SysV arg0) and calls kmain;
- * if kmain ever returns, halts in a cli-less hlt loop.
+ * __bss_start..__bss_end, points IA32_GS_BASE at g_cpus[0] with its self-pointer
+ * set, moves boot_info into rdi (SysV arg0) and calls kmain; if kmain ever
+ * returns, halts in a cli-less hlt loop.
+ *
+ * cpu_local() reads the self-pointer at %gs:0 and kmain takes spinlocks (the
+ * serial log) before cpu_init, so the boot CPU's slot is installed here, after
+ * the BSS clear that would zero the self-pointer. UEFI leaves IA32_GS_BASE
+ * undefined at the handoff. g_cpus is addressed at its linked higher-half
+ * address, which stays valid after cpu_relocate_tables_high().
  *
  * r15 must survive the BSS clear, which is why boot_info is carried in a
  * register and not in a memory slot: a slot inside the zeroed range would be
@@ -158,6 +166,12 @@ _start_high:
     sub %rdi, %rcx
     xor %rax, %rax
     rep stosb
+    lea g_cpus(%rip), %rax
+    mov %rax, (%rax)            /* g_cpus[0].self, offset 0 (cpu_local.h) */
+    mov %rax, %rdx
+    shr $32, %rdx
+    mov $0xC0000101, %ecx       /* IA32_GS_BASE (Intel SDM Vol 4, Table 2-2) */
+    wrmsr
     mov %r15, %rdi
     call kmain
 3:

@@ -31,6 +31,8 @@ static int mm_fault_map_locked(mm_context_t* ctx, uint64_t addr, uint32_t access
 static mem_region_t* mm_context_add_region_slot(mm_context_t* ctx, uint64_t base, uint64_t size,
                                                 uint32_t flags, mem_region_type_t type);
 static void mm_context_release_regions(mm_context_t* ctx);
+static void mm_anon_region_free_locked(mm_context_t* ctx, mem_region_t* region, int unmap);
+static uint8_t* mm_frame_ptr(uint64_t frame);
 static mm_context_t* mm_context_get_locked(uint32_t id);
 static uint64_t mm_region_virtual_base(mm_context_t* ctx, mem_region_type_t type, uint64_t pages) {
     (void)pages;
@@ -257,6 +259,9 @@ static void mm_context_release_regions(mm_context_t* ctx) {
     ksync_spinlock_lock(&ctx->regions_lock);
     region = (mem_region_t*)list_first(&ctx->regions, &it);
     while (region) {
+        if (region->flags & MEM_REGION_FLAG_ANON) {
+            mm_anon_region_free_locked(ctx, region, 0);
+        }
         if (region->phys_base != 0 && region->size != 0) {
             if (!(region->flags & MEM_REGION_FLAG_PHYS_EXTERNAL) && region->backing_pages != 0) {
                 /* Free only the owned backing (backing_pages), which for a
@@ -285,12 +290,88 @@ static uint64_t mm_region_backing_page(const mem_region_t* region, uint64_t page
     return region->phys_base + (page_base - region->base);
 }
 
+/* Pages one unmap-and-free step of mm_anon_region_free_locked handles: one
+ * cross-CPU invalidation covers that many pages. */
+#define MM_ANON_FREE_BATCH 32u
+
+/* Gives the untouched page at page_base of the MEM_REGION_FLAG_ANON `region` a
+ * zeroed frame of its own, maps it and records the page in
+ * region->anon_pages; the caller holds ctx->regions_lock and found no
+ * translation for the page.  The frame is zeroed before it is mapped: it may
+ * have held another process's data, and paging_map_4k_in_root orders the
+ * zeroing before the translation that exposes it.
+ *
+ * The frame is taken before the record.  A touch that finds no free frame
+ * therefore asks kmem for nothing: with no frame the record could only come
+ * from kmem's early arena, which has no reclaim, and a process retrying the
+ * touch would use the arena up (kmem.c).
+ *
+ * Returns 0, or -1 when no frame is free, the record cannot be allocated or the
+ * mapping fails; the frame and the record are released again then. */
+static int mm_anon_page_map_locked(mm_context_t* ctx, mem_region_t* region, uint64_t page_base) {
+    uint64_t frame = pfa_alloc_pages(1);
+    if (!frame) {
+        return -1;
+    }
+    uint64_t* record = (uint64_t*)list_alloc(&region->anon_pages);
+    if (!record) {
+        pfa_free_pages(frame, 1);
+        return -1;
+    }
+    memset(mm_frame_ptr(frame), 0, PAGE_SIZE);
+    if (paging_map_4k_in_root(ctx->root_table, page_base, frame, region->flags) < 0) {
+        (void)list_remove(&region->anon_pages, record);
+        pfa_free_pages(frame, 1);
+        return -1;
+    }
+    *record = page_base;
+    return 0;
+}
+
+/* Frees the frame of every touched page of the MEM_REGION_FLAG_ANON `region`
+ * and drops its record of them.  The pages come from region->anon_pages, so
+ * the cost is proportional to the pages that were touched, not to the size of
+ * the reservation: one translation per touched page and one
+ * paging_unmap_pages_in_root per MM_ANON_FREE_BATCH of them.  With `unmap`
+ * non-zero each batch is unmapped and invalidated on every CPU before its
+ * frames are freed; with `unmap` zero the address space is being destroyed and
+ * no CPU runs in it.  The caller holds ctx->regions_lock. */
+static void mm_anon_region_free_locked(mm_context_t* ctx, mem_region_t* region, int unmap) {
+    uint64_t pages[MM_ANON_FREE_BATCH];
+    uint64_t frames[MM_ANON_FREE_BATCH];
+    uint32_t held = 0;
+    list_iter_t it;
+    uint64_t* record = ctx->root_table != 0 ? (uint64_t*)list_first(&region->anon_pages, &it) : 0;
+    while (record) {
+        uint64_t frame = paging_virt_to_phys_in_root(ctx->root_table, *record);
+        if (frame != 0) {
+            pages[held] = *record;
+            frames[held] = frame & ~(PAGE_SIZE - 1ULL);
+            held++;
+        }
+        record = (uint64_t*)list_next(&it);
+        if (held == MM_ANON_FREE_BATCH || (!record && held != 0)) {
+            if (unmap) {
+                (void)paging_unmap_pages_in_root(ctx->root_table, pages, held);
+            }
+            for (uint32_t i = 0; i < held; ++i) {
+                pfa_free_pages(frames[i], 1);
+            }
+            held = 0;
+        }
+    }
+    list_destroy(&region->anon_pages);
+}
+
 /* Demand-maps every page of [user_addr, user_addr + size) that has no
- * translation yet, from its region's contiguous backing; the caller holds
+ * translation yet, from its region's contiguous backing or, for an anonymous
+ * region, with a fresh zeroed frame; the caller holds
  * ctx->regions_lock.  Each page's region must carry USER and READ, and WRITE
  * when needed_flags asks for it.  Returns 0 once the range is mapped, -1 for an
- * address in no region, a region without those flags, or a region without
- * backing (internal: mm_user_page_pin_locked turns it into a packed code). */
+ * address in no region, a region without those flags, a region without
+ * backing, or an anonymous page that could not get a frame (no free frame, no
+ * record for it, or a failed mapping); mm_user_page_pin_locked turns the -1
+ * into a packed code. */
 static int mm_ensure_user_range_mapped_locked(mm_context_t* ctx, uint64_t user_addr, uint64_t size,
                                               uint32_t needed_flags) {
     if (ctx->root_table == 0 || user_addr == 0 || size == 0) {
@@ -319,6 +400,13 @@ static int mm_ensure_user_range_mapped_locked(mm_context_t* ctx, uint64_t user_a
          * its real pages.  Only genuinely unmapped pages fall back to the
          * placeholder (lazy backing for stack/heap/IPC regions). */
         if (paging_virt_to_phys_in_root(ctx->root_table, page_base) != 0) {
+            cur = page_base + PAGE_SIZE;
+            continue;
+        }
+        if (region->flags & MEM_REGION_FLAG_ANON) {
+            if (mm_anon_page_map_locked(ctx, region, page_base) != 0) {
+                return -1;
+            }
             cur = page_base + PAGE_SIZE;
             continue;
         }
@@ -410,9 +498,11 @@ static int mm_range_permitted_locked(mm_context_t* ctx, uint64_t cur, uint64_t e
  * refused too.
  *
  * The frame installed is region->phys_base + (page VA - region->base), i.e. the
- * region's contiguous backing.  Nothing is allocated here, so a fault in a
+ * region's contiguous backing, and nothing is allocated for it; a fault in a
  * region without backing (phys_base 0) is refused rather than resolved to
- * physical page 0 onwards.
+ * physical page 0 onwards.  The exception is a MEM_REGION_FLAG_ANON region,
+ * whose page gets a zeroed frame of its own here; with no free frame the fault
+ * is refused.
  *
  * Returns 0 once the page is mapped, writing the page-aligned VA to
  * *out_mapped_base when it is non-NULL, and -1 when the fault is not one this
@@ -463,6 +553,14 @@ static int mm_fault_map_locked(mm_context_t* ctx, uint64_t addr, uint32_t access
     }
 
     uint64_t page_base = addr & ~(PAGE_SIZE - 1ULL);
+    if (region->flags & MEM_REGION_FLAG_ANON) {
+        /* Two threads can fault on one untouched page; the second finds the
+         * first one's frame and must not replace it. */
+        if (paging_virt_to_phys_in_root(ctx->root_table, page_base) != 0) {
+            return 0;
+        }
+        return mm_anon_page_map_locked(ctx, region, page_base);
+    }
     /* A region carries a process-visible virtual base and a separate physical
      * backing base, so the faulting page resolves to phys_base + (VA offset into
      * the region) and is wired into the owning context's private root table. */
@@ -515,6 +613,204 @@ int mm_context_alloc_region(mm_context_t* ctx, uint64_t pages, uint32_t flags,
         return -1;
     }
     return 0;
+}
+
+/* The lowest page-aligned address in [window_base, window_end) where `bytes`
+ * plus one trailing guard page overlap no region of ctx, or 0.  The caller
+ * holds ctx->regions_lock. */
+static uint64_t mm_window_find_gap_locked(mm_context_t* ctx, uint64_t window_base,
+                                          uint64_t window_end, uint64_t bytes) {
+    uint64_t candidate = window_base;
+    for (;;) {
+        uint64_t need_end = candidate + bytes + PAGE_SIZE;
+        if (need_end < candidate || candidate + bytes > window_end) {
+            return 0;
+        }
+        list_iter_t it;
+        mem_region_t* region = (mem_region_t*)list_first(&ctx->regions, &it);
+        uint64_t next = 0;
+        while (region) {
+            uint64_t region_end = mm_page_align_up(region->base + region->size);
+            if (region->size != 0 && region->base < need_end && region_end > candidate) {
+                /* Past this region and its own guard page. */
+                next = region_end + PAGE_SIZE;
+                break;
+            }
+            region = (mem_region_t*)list_next(&it);
+        }
+        if (next == 0) {
+            return candidate;
+        }
+        if (next <= candidate) {
+            return 0;
+        }
+        candidate = next;
+    }
+}
+
+/* mm_user_region_place and mm_user_region_reserve: records a region of `pages`
+ * pages at the lowest gap of the window.  phys_base and backing_pages are
+ * stored as given; `flags` already carries PHYS_EXTERNAL or ANON. */
+static int32_t mm_window_region_add(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                                    uint64_t pages, uint64_t phys_base, uint64_t backing_pages,
+                                    uint32_t flags, mem_region_type_t type, uint64_t* out_base) {
+    if (context_id == 0 || pages == 0 || !out_base || window_base == 0 ||
+        (window_base & (PAGE_SIZE - 1ULL)) != 0 || (window_size & (PAGE_SIZE - 1ULL)) != 0 ||
+        window_base + window_size < window_base || pages > window_size / PAGE_SIZE ||
+        !mm_region_flags_valid(flags)) {
+        return WASMOS_INVAL;
+    }
+    mm_context_t* ctx = mm_context_get(context_id);
+    if (!ctx || ctx->root_table == 0) {
+        return WASMOS_INVAL;
+    }
+    int32_t rc = 0;
+    ksync_spinlock_lock(&ctx->regions_lock);
+    uint64_t base =
+        mm_window_find_gap_locked(ctx, window_base, window_base + window_size, pages * PAGE_SIZE);
+    if (base == 0) {
+        rc = WASMOS_ERR_KERNEL_NO_WINDOW;
+    } else {
+        mem_region_t* added = mm_context_add_region_slot(ctx, base, pages * PAGE_SIZE, flags, type);
+        if (!added) {
+            rc = WASMOS_NOMEM;
+        } else if ((flags & MEM_REGION_FLAG_ANON) &&
+                   list_init(&added->anon_pages, (uint32_t)sizeof(uint64_t), LIST_IMPL_LINKED, 0) !=
+                       0) {
+            (void)list_remove(&ctx->regions, added);
+            ctx->region_count--;
+            rc = WASMOS_NOMEM;
+        } else {
+            added->phys_base = phys_base;
+            added->backing_pages = backing_pages;
+            *out_base = base;
+        }
+    }
+    ksync_spinlock_unlock(&ctx->regions_lock);
+    return rc;
+}
+
+/* Contract on the declaration in memory.h. */
+int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                             uint64_t pages, uint64_t phys_base, int owned, uint32_t flags,
+                             mem_region_type_t type, uint64_t* out_base) {
+    if (phys_base == 0 || (phys_base & (PAGE_SIZE - 1ULL)) != 0 || (flags & MEM_REGION_FLAG_ANON)) {
+        return WASMOS_INVAL;
+    }
+    return mm_window_region_add(context_id,
+                                window_base,
+                                window_size,
+                                pages,
+                                phys_base,
+                                owned ? pages : 0,
+                                owned ? flags : (flags | MEM_REGION_FLAG_PHYS_EXTERNAL),
+                                type,
+                                out_base);
+}
+
+/* Contract on the declaration in memory.h. */
+int32_t mm_user_region_place_at(uint32_t context_id, uint64_t base, uint64_t pages,
+                                uint64_t phys_base, uint32_t flags, mem_region_type_t type) {
+    if (context_id == 0 || base == 0 || pages == 0 || phys_base == 0 ||
+        ((base | phys_base) & (PAGE_SIZE - 1ULL)) != 0 || pages > (~0ULL - base) / PAGE_SIZE ||
+        (flags & (MEM_REGION_FLAG_ANON | MEM_REGION_FLAG_PHYS_EXTERNAL)) != 0 ||
+        !mm_region_flags_valid(flags)) {
+        return WASMOS_INVAL;
+    }
+    mm_context_t* ctx = mm_context_get(context_id);
+    if (!ctx || ctx->root_table == 0) {
+        return WASMOS_INVAL;
+    }
+    const uint64_t end = base + pages * PAGE_SIZE;
+    int32_t rc = 0;
+    ksync_spinlock_lock(&ctx->regions_lock);
+    list_iter_t it;
+    mem_region_t* region = (mem_region_t*)list_first(&ctx->regions, &it);
+    while (region) {
+        uint64_t region_end = mm_page_align_up(region->base + region->size);
+        if (region->size != 0 && region->base < end && region_end > base) {
+            rc = WASMOS_ERR_KERNEL_NO_WINDOW;
+            break;
+        }
+        region = (mem_region_t*)list_next(&it);
+    }
+    if (rc == 0) {
+        mem_region_t* added = mm_context_add_region_slot(ctx, base, pages * PAGE_SIZE, flags, type);
+        if (!added) {
+            rc = WASMOS_NOMEM;
+        } else {
+            added->phys_base = phys_base;
+            added->backing_pages = pages;
+        }
+    }
+    ksync_spinlock_unlock(&ctx->regions_lock);
+    return rc;
+}
+
+/* Contract on the declaration in memory.h. */
+int32_t mm_user_region_reserve(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                               uint64_t pages, uint32_t flags, mem_region_type_t type,
+                               uint64_t* out_base) {
+    if (flags & MEM_REGION_FLAG_PHYS_EXTERNAL) {
+        return WASMOS_INVAL;
+    }
+    return mm_window_region_add(context_id,
+                                window_base,
+                                window_size,
+                                pages,
+                                0,
+                                0,
+                                flags | MEM_REGION_FLAG_ANON,
+                                type,
+                                out_base);
+}
+
+/* Contract on the declaration in memory.h. */
+int32_t mm_user_region_remove(uint32_t context_id, uint64_t base, uint64_t size) {
+    if (context_id == 0 || base == 0 || size == 0) {
+        return WASMOS_INVAL;
+    }
+    mm_context_t* ctx = mm_context_get(context_id);
+    if (!ctx) {
+        return WASMOS_INVAL;
+    }
+    const uint64_t bytes = mm_page_align_up(size);
+    uint64_t free_phys = 0;
+    uint64_t free_pages = 0;
+    int32_t rc = WASMOS_NOENT;
+    ksync_spinlock_lock(&ctx->regions_lock);
+    list_iter_t it;
+    mem_region_t* region = (mem_region_t*)list_first(&ctx->regions, &it);
+    while (region) {
+        if (region->base == base && mm_page_align_up(region->size) == bytes &&
+            (region->flags & MEM_REGION_FLAG_USER)) {
+            break;
+        }
+        region = (mem_region_t*)list_next(&it);
+    }
+    if (region) {
+        /* Unmapped while the record still exists and the lock is held, so no
+         * fault can map a page of the region back in behind the unmap.  Every
+         * frame is freed only after its page is invalidated on every CPU. */
+        if (region->flags & MEM_REGION_FLAG_ANON) {
+            mm_anon_region_free_locked(ctx, region, 1);
+        } else if (ctx->root_table != 0) {
+            (void)paging_unmap_range_in_root(ctx->root_table, base, bytes);
+        }
+        if (region->phys_base != 0 && region->backing_pages != 0 &&
+            !(region->flags & MEM_REGION_FLAG_PHYS_EXTERNAL)) {
+            free_phys = region->phys_base;
+            free_pages = region->backing_pages;
+        }
+        (void)list_remove(&ctx->regions, region);
+        ctx->region_count--;
+        rc = 0;
+    }
+    ksync_spinlock_unlock(&ctx->regions_lock);
+    if (free_pages != 0) {
+        pfa_free_pages(free_phys, free_pages);
+    }
+    return rc;
 }
 
 /* Repoints a context's WASM_LINEAR region at a different, physically CONTIGUOUS
@@ -906,7 +1202,8 @@ static int32_t mm_user_page_pin_locked(mm_context_t* ctx, uint64_t addr, uint32_
         }
         if (mm_ensure_user_range_mapped_locked(ctx, addr, 1, needed_flags) != 0) {
             /* Either the regions changed since the range was checked, or the
-             * region has no backing to map. */
+             * page has nothing to map: a region without backing, or an
+             * anonymous page with no frame to be had. */
             return mm_range_permitted_locked(
                        ctx, addr, addr + 1, needed_flags | MEM_REGION_FLAG_READ) != 0
                        ? WASMOS_ERR_KERNEL_BAD_POINTER
@@ -922,7 +1219,9 @@ static int32_t mm_user_page_pin_locked(mm_context_t* ctx, uint64_t addr, uint32_
  * the page is demand-mapped if needed and its frame pinned under the page-table
  * lock, regions_lock is dropped, the callback runs on the physmap pointer with no
  * mm lock held, and the reference is dropped.  One frame is held at a time, so
- * the range has no size limit and nothing is allocated. */
+ * the range has no size limit.  The accessor allocates nothing for itself; a
+ * page of an anonymous region that it is the first to touch -- on a read too --
+ * gets its zeroed frame and its record here, as on a fault. */
 int32_t mm_user_access(uint32_t context_id, uint64_t user_addr, uint64_t size,
                        uint32_t needed_flags, mm_user_access_fn fn, void* arg) {
     const uint32_t access_mask = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;

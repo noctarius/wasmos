@@ -134,7 +134,7 @@ static int test_classify_real_wap_fixtures(void) {
     };
     wasmos_exec_format_match_t match;
 
-    if (sizeof(test_wap_header_t) != WASMOS_EXEC_APP_HEADER_SIZE) {
+    if (sizeof(test_wap_header_t) != wasmos_app_header_size(WASMOS_EXEC_APP_VERSION)) {
         return __LINE__;
     }
 

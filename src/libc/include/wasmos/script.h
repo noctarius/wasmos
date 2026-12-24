@@ -85,6 +85,18 @@ typedef struct {
     /* export VAR=value — publish to kernel env store. Return 0 or -1 */
     int (*on_export)(void* user, const char* name, const char* value);
     void* user;
+    /* Read the script file `path` for the runner (the top-level file and every
+     * `script` / `source` / `.` it runs). Optional: without it the runner reads
+     * each file itself through fopen/fgets, whose libc file calls wait for
+     * fs-manager inside the step. A host with an event loop supplies it to read
+     * the file through its own filesystem futures instead: the hook starts the
+     * read and returns WASMOS_SCRIPT_HOOK_PENDING, and the host hands the
+     * file's whole text to wasmos_script_runner_loaded() once it has it. Any
+     * other return fails as a file that cannot be opened. Only a runner host
+     * may supply it; wasmos_script_run fails the script, as for any pending
+     * hook. A file is run once its whole text is read, so a source that never
+     * ends (a terminal) never runs. */
+    int (*on_load)(void* user, const char* path);
 } wasmos_script_ops_t;
 
 /* Callback to resolve ${VAR} substitutions during echo expansion. Returns 0 with
@@ -131,9 +143,14 @@ enum {
 
 /* One open file. A `script` frame runs on its own child state (`child`); a
  * `source` / `.` frame runs on its parent's, so `state` points either at
- * `child` or at the state of the frame below. */
+ * `child` or at the state of the frame below. The frame reads its lines from
+ * `file`, or, for a host that loads files (on_load), from `text` (malloc'd,
+ * owned by the frame, `text_len` bytes, read up to `text_pos`). */
 typedef struct {
     FILE* file;
+    char* text;
+    uint32_t text_len;
+    uint32_t text_pos;
     wasmos_script_state_t* state;
     wasmos_script_state_t child;
     uint8_t owns_child;
@@ -155,7 +172,9 @@ typedef struct {
 } wasmos_script_runner_t;
 
 /* Open `path` as the top-level file, run on `state`. Returns 0, or -1 when the
- * file cannot be opened or an argument is NULL. */
+ * file cannot be opened (or on_load refuses it) or an argument is NULL. With an
+ * on_load hook the runner starts out waiting for the file's text (steps return
+ * PENDING until wasmos_script_runner_loaded). */
 int wasmos_script_runner_start(wasmos_script_runner_t* runner, wasmos_script_state_t* state,
                                const wasmos_script_ops_t* ops, const char* path);
 
@@ -169,6 +188,12 @@ int wasmos_script_runner_step(wasmos_script_runner_t* runner);
  * next step) and `exit_code` an `exec`'s exit status (ignored for the other
  * commands). A runner with nothing pending ignores the call. */
 void wasmos_script_runner_complete(wasmos_script_runner_t* runner, int32_t rc, int32_t exit_code);
+
+/* Hand the runner the file its on_load hook is reading: `text` (`len` bytes,
+ * malloc'd; the runner owns and frees it) is the whole file, or NULL when it
+ * could not be read, which fails the script as a file that cannot be opened.
+ * A runner not waiting for a load frees `text` and ignores the call. */
+void wasmos_script_runner_loaded(wasmos_script_runner_t* runner, char* text, uint32_t len);
 
 /* Close every open file and dispose every child state, leaving the runner
  * idle. Idempotent. */

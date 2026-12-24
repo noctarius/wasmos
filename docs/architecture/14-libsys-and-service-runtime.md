@@ -196,6 +196,42 @@ truncated length is returned.
 
 ---
 
+### libc File Calls
+
+libc's POSIX file calls (`open`, `read`, `write`, `close`, `lseek`, `stat`,
+`readlink`, `listdir`, ...; `src/libc/src/unistd.c`) and the `FILE` streams over
+them are libc's own filesystem client:
+
+- An endpoint libc creates on first use, and a `wasmos_sys_event_loop_t` over it
+  with its own select set. The endpoint is libc's alone: its loop receives only
+  fs-manager's answers and the kernel's hangup of fs-manager. A file call never
+  receives from an endpoint of the caller's, so no message meant for the caller
+  is taken by it.
+- Each request is a `wasmos_sys_wasm_fs_request_t` (doc 32 §51): BUSY is sent
+  again and a full queue retried, an answer carrying another request's id is a
+  leftover of a call that already returned and settles nothing, and the packed
+  code of an `FS_IPC_ERROR` is the call's result.
+- The call waits for the request's future by polling libc's loop, which parks
+  on the loop's select set until a message arrives. A call is a request and
+  its wait, one at a time; a call that needs several requests (a multi-chunk
+  `read`) makes them in turn.
+- Before each request the endpoint awaits fs-manager (`wasmos_ipc_peer_await`).
+  fs-manager's end (`WASMOS_IPC_HANGUP` naming it) rejects the request in
+  flight with `WASMOS_PEER_GONE`; an fs-manager already gone is reported as
+  `WASMOS_PEER_GONE` before anything is sent.
+- Without fs-manager, or when libc's endpoint or select set cannot be created,
+  the call fails with `WASMOS_ERR_FS_NOT_READY`. Every failure is a packed code
+  (`unistd.h`, "How failure is reported").
+
+The caller's thread does not run while a file call waits, so a program whose
+own loop must keep serving -- a service, the shell -- uses the libsys FS
+futures on its own loop instead (`wasmos_sys_wasm_fs_*_async`, doc 32 §51) and
+makes no libc file call. The AssemblyScript `File`/`fs` binding
+(`src/libc/assemblyscript/wasmos.ts`) is the same client over the AS
+`EventLoop` (`eventloop.ts`).
+
+---
+
 ### Service Lifecycle Utilities
 
 `wasmos_sys_notify_ready(proc_endpoint, source_endpoint)`:

@@ -219,8 +219,11 @@ restarts things treats it as final.
   `proc_exit_reason(code, PROC_EXIT_REASON_DEVICE_GONE)` host call. The kernel
   accepts `EXITED` and `DEVICE_GONE` from a process ending itself and refuses
   any other reason (`WASMOS_ERR_PROC_PM_BAD_EXIT_REASON`), returning to the
-  caller; `TRAPPED`, `FAULTED`, `KILLED` and `START_FAILED` are recorded only by
-  whoever caused them. `proc_exit(code)` is `proc_exit_reason(code,
+  caller, except `START_FAILED` from a process that has not announced
+  readiness: an entry that refuses to start never started (a ring-3 native
+  image's start file records it when the entry refuses the API version, as
+  the ring-0 loader does for its start). `TRAPPED`, `FAULTED` and `KILLED`
+  are recorded only by whoever caused them. `proc_exit(code)` is `proc_exit_reason(code,
   PROC_EXIT_REASON_EXITED)`. A native driver's API table has no exit-with-reason
   entry yet, so such a driver records the reason only through its parent's kill
   (#718).

@@ -158,6 +158,7 @@ def pack(
     hostcall_abi=None,
     ext="wap",
     native=None,
+    native_abi=None,
 ):
     """Pack a module image (.wasm or native .elf) into <name>.<ext>: .wap, or
     .wlp for a library package (docs/architecture/41-dynamic-libraries.md).
@@ -178,7 +179,11 @@ def pack(
     `hostcall_abi` (an int) makes the AOT records name another host-call table
     than the tree's: a test fixture for a binary the kernel must not run.
     `native` maps an architecture to the native payload a native-backed
-    library carries for it (native_payload())."""
+    library carries for it (native_payload()).
+    `native_abi` stamps the header's native_abi: "ring3" for an image built
+    against the libsys_native start file (native(ring3=True)), or an int, a
+    test fixture for an image built against a table the kernel does not
+    have."""
     sdk = b.exports["sdk"]
     manifest = Path(manifest)
     b.regen_on(manifest)  # `aot = true` is read at generation time
@@ -222,6 +227,11 @@ def pack(
             implicit += [warpbin, f"{warpbin}.abi"]
         if hostcall_abi is not None:
             argv += ["--hostcall-abi", f"0x{hostcall_abi:08X}"]
+    if native_abi is not None:
+        argv += [
+            "--native-abi",
+            native_abi if isinstance(native_abi, str) else f"0x{native_abi:08X}",
+        ]
     for native_arch, elf in sorted((native or {}).items()):
         argv += ["--native", f"{native_arch}={elf}"]
         implicit.append(elf)
@@ -477,17 +487,70 @@ def svg_to_tvg(b, svg, out):
     return out
 
 
-def native(b, name, objs, entry, manifest=None, image_base=None, elf=None):
-    """Link native ring-3 objects into a static ELF and pack it into
-    <name>.wap. Native images are never AOT-compiled. Returns the .wap path."""
+# Where a ring-3 native image is linked: MM_USER_IMAGE_BASE
+# (src/kernel/include/memory.h), the start of the user image window the
+# ring-3 loader accepts segments in.
+NATIVE_RING3_IMAGE_BASE = 0x8800000000
+
+# Compile flags every object of a ring-3 native image needs. The image is
+# linked above 4 GiB, which the small code model's absolute 32-bit relocations
+# cannot reach on x86_64; position-independent code addresses everything
+# PC-relative, and the static link resolves it to a fixed-address executable.
+NATIVE_RING3_CFLAGS = ["-fPIE"]
+
+
+def native(b, name, objs, entry, manifest=None, image_base=None, elf=None, ring3=False):
+    """Link native objects into a static ELF and pack it into <name>.wap.
+    Native images are never AOT-compiled. Returns the .wap path.
+
+    `ring3` builds an image the kernel runs in user mode
+    (docs/architecture/13-runtime-and-packaging.md, "Native Payloads"): the
+    libsys_native start file (src/libsys/native/native_start.c) is linked
+    first and is the ELF entry, `entry` is bound to its wasmos_native_entry,
+    the image is linked at NATIVE_RING3_IMAGE_BASE, and the package is tagged
+    with the system-call table it was built against (--native-abi ring3).
+    `objs` must be compiled with NATIVE_RING3_CFLAGS. Without it the image is
+    linked at its own addresses and run in ring 0 (#175)."""
     manifest = Path(manifest) if manifest else b.src("linker.metadata")
     elf = elf or f"{name}.elf"
     argv = [b.tools["ld.lld"]]
+    if ring3:
+        start = b.root / "src/libsys/native"
+        objs = [
+            *b.toolchain("native").compile(
+                [
+                    start / "native_start.c",
+                    start / f"native_start_{arch(b.cfg).name}.S",
+                ],
+                flags=[
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    "-fno-stack-protector",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    *NATIVE_RING3_CFLAGS,
+                    f"-I{b.root / 'src/drivers/include'}",
+                    f"-I{b.root / 'abi/generated/c'}",
+                    "-iquote",
+                    str(b.root / "src/libc/include"),
+                ],
+                subdir=f"obj/native-start/{name}",
+            ),
+            *objs,
+        ]
+        image_base = image_base or f"0x{NATIVE_RING3_IMAGE_BASE:X}"
+        argv += ["-e", "_wasmos_native_start", f"--defsym=wasmos_native_entry={entry}"]
+    else:
+        argv += ["-e", entry]
     if image_base:
         argv.append(f"--image-base={image_base}")
-    argv += ["-e", entry, "-static", *objs, "-o", elf]
+    argv += ["-static", *objs, "-o", elf]
     b.command([elf], argv, inputs=objs, description=f"LINK[native] {elf}")
-    return pack(b, name, elf, manifest, aot=False)
+    return pack(
+        b, name, elf, manifest, aot=False, native_abi="ring3" if ring3 else None
+    )
 
 
 def translate_c(b, out, header, includes, target, implicit=()):
@@ -579,12 +642,14 @@ def zig_object(b, out, root, includes, modules, implicit=(), root_deps=None):
 def asc_tool(b, name, source, wasm, manifest=None):
     """Build a single-file AssemblyScript tool with asc directly: the source is
     staged as app.ts beside the libc's wasmos.ts behind runtime.ts (as entry.ts),
-    the layout runtime.ts imports, with the generated wasmos_status.ts that
-    wasmos.ts imports. Returns the .wap path, or None without asc."""
+    the layout runtime.ts imports, with what wasmos.ts imports: the event loop
+    (eventloop.ts, coroutine.ts) and the generated wasmos_imports.ts and
+    wasmos_status.ts. Returns the .wap path, or None without asc."""
     if not lang_available(b, "as"):
         return None
     libc = b.root / "src/libc/assemblyscript"
     status = b.root / "abi/generated/assemblyscript/wasmos_status.ts"
+    imports = b.root / "abi/generated/assemblyscript/wasmos_imports.ts"
     stage = f"asc_{name}_src"
     b.command(
         [wasm],
@@ -592,8 +657,11 @@ def asc_tool(b, name, source, wasm, manifest=None):
             ["mkdir", "-p", stage],
             ["cp", source, f"{stage}/app.ts"],
             ["cp", libc / "wasmos.ts", f"{stage}/wasmos.ts"],
+            ["cp", libc / "coroutine.ts", f"{stage}/coroutine.ts"],
+            ["cp", libc / "eventloop.ts", f"{stage}/eventloop.ts"],
             ["cp", libc / "runtime.ts", f"{stage}/entry.ts"],
             ["cp", status, f"{stage}/wasmos_status.ts"],
+            ["cp", imports, f"{stage}/wasmos_imports.ts"],
             [
                 b.tools["asc"],
                 f"{stage}/entry.ts",
@@ -608,7 +676,14 @@ def asc_tool(b, name, source, wasm, manifest=None):
             ],
         ],
         inputs=[source],
-        implicit=[libc / "wasmos.ts", libc / "runtime.ts", status],
+        implicit=[
+            libc / "wasmos.ts",
+            libc / "coroutine.ts",
+            libc / "eventloop.ts",
+            libc / "runtime.ts",
+            status,
+            imports,
+        ],
         description=f"ASC {wasm}",
     )
     return pack(b, name, wasm, manifest or b.src("linker.metadata"))

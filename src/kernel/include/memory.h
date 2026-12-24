@@ -52,6 +52,12 @@ typedef enum {
  * PCD|PWT (UC under the default PAT); an arm64 port as a Device-nGnRE
  * attribute. */
 #define MEM_REGION_FLAG_DEVICE (1u << 4)
+/* Anonymous memory: the region records no backing (phys_base 0).  A page gets
+ * its own zeroed frame at first touch -- a fault, or an mm_user_access that
+ * reaches it -- and the page table is the only record of that frame.
+ * mm_user_region_remove and mm_context_destroy free the frames of the pages
+ * that were touched.  Set by mm_user_region_reserve only. */
+#define MEM_REGION_FLAG_ANON (1u << 30)
 /* Physical backing is owned by another subsystem and must not be freed by
  * mm_context_destroy(). Set by mm_context_rebind_wasm_linear once the
  * placeholder region has been rebound to a runtime-owned allocation. */
@@ -86,6 +92,12 @@ typedef struct {
     uint64_t backing_pages;
     uint32_t flags; /* MEM_REGION_FLAG_* mask */
     mem_region_type_t type;
+    /* MEM_REGION_FLAG_ANON only: the page-aligned address (uint64_t) of every
+     * page of the region that has a frame, one element per page, in no order.
+     * A page is in the list exactly while the page table maps it, so removal
+     * and teardown visit the touched pages and nothing else.  Uninitialised
+     * (zero) for every other region. */
+    list_t anon_pages;
 } mem_region_t;
 
 /* Per-process memory context.  root_table is the physical address of the PML4.
@@ -134,6 +146,102 @@ int mm_context_add_region(mm_context_t* ctx, uint64_t base, uint64_t size, uint3
  * the same VA as the first, and address lookups keep resolving to the earlier one. */
 int mm_context_alloc_region(mm_context_t* ctx, uint64_t pages, uint32_t flags,
                             mem_region_type_t type);
+
+/* Address windows of a native ring-3 process (docs/architecture/11, "Native
+ * System Calls"), inside the user slot and clear of the fixed per-type bases
+ * (linear memory, stack, heap, IPC, device).  Page runs are carved out of
+ * them: anonymous memory (the vm_map call, mm_user_region_reserve) from the
+ * heap window, a driver-owned DMA region (dma_region_alloc,
+ * mm_user_region_place) from the DMA window. */
+#define MM_USER_NATIVE_HEAP_BASE 0x0000008500000000ULL
+#define MM_USER_NATIVE_HEAP_SIZE 0x0000000100000000ULL
+#define MM_USER_NATIVE_DMA_BASE 0x0000008600000000ULL
+#define MM_USER_NATIVE_DMA_SIZE 0x0000000100000000ULL
+/* The main-thread stack of a ring-3 native image (native_driver.c) is
+ * reserved from this window one page above its base, so the page below the
+ * stack is never mapped and an overflow faults; a ring-3 native image's
+ * PT_LOAD segments are linked into, and loaded only inside, the image window
+ * (scripts/buildgen/wasmos_rules.py, native(ring3=True)). */
+#define MM_USER_NATIVE_STACK_BASE 0x0000008700000000ULL
+#define MM_USER_NATIVE_STACK_SIZE 0x0000000100000000ULL
+#define MM_USER_IMAGE_BASE 0x0000008800000000ULL
+#define MM_USER_IMAGE_SIZE 0x0000000100000000ULL
+
+/* Place `pages` 4 KiB pages backed by the contiguous frames at phys_base in
+ * context_id, at the lowest address of [window_base, window_base + window_size)
+ * where they fit with one unmapped page between them and the next region, and
+ * record them as a region of `type` with `flags` (MEM_REGION_FLAG_USER
+ * included by the caller).  Nothing is mapped: the pages arrive through
+ * mm_handle_page_fault on first touch, and mm_user_access reaches them.
+ *
+ * Ownership: with `owned` non-zero the region owns the frames, so
+ * mm_user_region_remove and mm_context_destroy free them and the caller must
+ * not; with `owned` zero the region is MEM_REGION_FLAG_PHYS_EXTERNAL and the
+ * frames stay the caller's, to free after the region is removed or the context
+ * destroyed.  On failure nothing is recorded and the frames are the caller's
+ * either way.
+ *
+ * Returns 0 with the region's base in *out_base, else:
+ *   WASMOS_INVAL                  context 0 or unknown, no pages, no frames, a
+ *                                 NULL out_base, a window that is not
+ *                                 page-aligned, or a W^X-violating flag set;
+ *   WASMOS_ERR_KERNEL_NO_WINDOW   no gap of that size is left in the window;
+ *   WASMOS_NOMEM                  the region record could not be allocated. */
+int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                             uint64_t pages, uint64_t phys_base, int owned, uint32_t flags,
+                             mem_region_type_t type, uint64_t* out_base);
+
+/* Record `pages` 4 KiB pages at exactly [base, base + pages * 4 KiB) in
+ * context_id, backed by the contiguous frames at phys_base, as a region of
+ * `type` with `flags` (MEM_REGION_FLAG_USER included by the caller) that owns
+ * the frames: mm_user_region_remove and mm_context_destroy free them.  Nothing
+ * is mapped; the pages arrive through mm_handle_page_fault on first touch, as
+ * for mm_user_region_place.  No guard page is kept: a region may end where the
+ * next begins.  This is how the ring-3 native loader records each segment of
+ * an image at its link address (native_driver.c).
+ *
+ * Returns 0, else (with nothing recorded and the frames the caller's):
+ *   WASMOS_INVAL                  context 0 or unknown, a zero or unaligned
+ *                                 base or phys_base, no pages, a range that
+ *                                 wraps, MEM_REGION_FLAG_ANON or
+ *                                 MEM_REGION_FLAG_PHYS_EXTERNAL in `flags`, or
+ *                                 a W^X-violating flag set;
+ *   WASMOS_ERR_KERNEL_NO_WINDOW   the range overlaps a page of a region the
+ *                                 context already has;
+ *   WASMOS_NOMEM                  the region record could not be allocated. */
+int32_t mm_user_region_place_at(uint32_t context_id, uint64_t base, uint64_t pages,
+                                uint64_t phys_base, uint32_t flags, mem_region_type_t type);
+
+/* Reserve `pages` 4 KiB pages of anonymous memory in context_id, at the lowest
+ * address of [window_base, window_base + window_size) where they fit with one
+ * unmapped page between them and the next region, and record them as a
+ * MEM_REGION_FLAG_ANON region of `type` with `flags` (MEM_REGION_FLAG_USER
+ * included by the caller).  No frame is allocated and nothing is mapped: each
+ * page gets a zeroed frame at first touch, so the cost of the call does not
+ * depend on `pages`, and a touch that finds no free frame is refused (the
+ * fault is not resolved; mm_user_access answers
+ * WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE).  Removing the region and
+ * destroying the context cost in proportion to the pages that were touched,
+ * not to `pages`.
+ *
+ * Returns 0 with the region's base in *out_base, else WASMOS_INVAL,
+ * WASMOS_ERR_KERNEL_NO_WINDOW or WASMOS_NOMEM as mm_user_region_place. */
+int32_t mm_user_region_reserve(uint32_t context_id, uint64_t window_base, uint64_t window_size,
+                               uint64_t pages, uint32_t flags, mem_region_type_t type,
+                               uint64_t* out_base);
+
+/* Remove the user region of context_id that starts at `base` and spans `size`
+ * bytes (rounded up to whole pages): unmap its pages on every CPU, drop the
+ * record, and free the frames when the region owns them -- for an anonymous
+ * region, the frame of every page that was touched.  A frame the kernel
+ * holds through mm_user_access at that moment stays allocated until that access
+ * ends.  The pair must name a whole region exactly; a part of one, or a range
+ * covering two, is refused.
+ *
+ * Returns 0, WASMOS_INVAL for context 0, an unknown context, a zero base or
+ * size, or WASMOS_NOENT when no region of the context carrying
+ * MEM_REGION_FLAG_USER has that base and size. */
+int32_t mm_user_region_remove(uint32_t context_id, uint64_t base, uint64_t size);
 
 /* Copy the first region of the given type in ctx into *out_region.  Returns 0 when one
  * was found, -1 on a NULL argument or no match.  The copy is a snapshot: later growth or
@@ -242,8 +350,9 @@ uint64_t mm_user_wasm_linear_base(void);
  *     MEM_REGION_FLAG_USER, READ and needed_flags (as mm_user_range_permitted).
  *     A range refused here reaches no callback.
  *   - Per page: a page with no translation is demand-mapped from its region's
- *     backing; the leaf entry itself must grant the access to user mode, so a
- *     page mapped read-only inside a writable region (a read-only transfer-buffer
+ *     backing, or, in an anonymous region (MEM_REGION_FLAG_ANON), given a
+ *     fresh zeroed frame -- a read does that too; the leaf entry itself must grant the access to
+ * user mode, so a page mapped read-only inside a writable region (a read-only transfer-buffer
  *     window) is refused for WRITE; the frame must take a reference
  *     (pfa_try_pin_page).
  *
@@ -282,8 +391,11 @@ uint64_t mm_user_wasm_linear_base(void);
  *                                            range, or a leaf entry that denies
  *                                            the access;
  *   WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE  a permitted page with no frame to
- *                                            hold: a region without backing, a
- *                                            page unmapped while the access ran,
+ *                                            hold: a region without backing, an
+ *                                            untouched page of an anonymous
+ *                                            region when no frame (or no record
+ *                                            for it) can be allocated, a page
+ *                                            unmapped while the access ran,
  *                                            or a frame the accessor does not
  *                                            reach (above);
  *   fn's own non-zero value.

@@ -18,6 +18,14 @@
  * filesystem's error reply and a malformed response all read the same, and -1
  * decodes as WASMOS_INVAL. Each returns the code of the call or reply that
  * failed.
+ *
+ * Regression: #673 -- fsRequest was a synchronous exchange: a send, then a
+ * blocking receive on the reply endpoint that skipped every message but the
+ * reply. A call waited in that receive rather than on an event loop, and an
+ * fs-manager that ended while the request was outstanding was not noticed: its
+ * hangup was skipped as another request's reply. The exchange is a request on
+ * the binding's own EventLoop: the call parks on the loop's select set, and the
+ * hangup rejects the request with WASMOS_PEER_GONE.
  */
 
 import {File, fsLastError, ipc, Mutex} from "./wasmos";
@@ -30,6 +38,8 @@ import {
     WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED,
     WASMOS_ERR_XFER_BUFFER_NO_BACKING,
     WASMOS_ERR_XFER_BUFFER_RANGE,
+    WASMOS_NOENT,
+    WASMOS_PEER_GONE,
 } from "./wasmos_status";
 import {runShuffled, TestCase} from "./shuffle";
 
@@ -44,6 +54,15 @@ import {runShuffled, TestCase} from "./shuffle";
 
 
 @external("harness", "fsYields") declare function fsYields(): i32;
+
+
+@external("harness", "peerAwaitRc") declare function peerAwaitRc(rc: i32): i32;
+
+
+@external("harness", "blockingRecvs") declare function blockingRecvs(): i32;
+
+
+@external("harness", "waitCount") declare function waitCount(): i32;
 
 
 @external("harness", "failSendsTo") declare function failSendsTo(endpoint: i32): i32;
@@ -87,6 +106,8 @@ const FS_MODE_NOT_FOUND = 1;
 const FS_MODE_BUSY_TWICE = 2;
 const FS_MODE_STALE_FIRST = 3;
 const FS_MODE_BUSY_ALWAYS = 4;
+const FS_MODE_ENDS = 5;
+const FS_MODE_ON_WAIT = 6;
 
 function testAnErrorReplyNamesItsCode(): i32 {
     reset();
@@ -119,7 +140,7 @@ function testBusyThatNeverClearsEndsAsBusy(): i32 {
     fsMode(FS_MODE_BUSY_ALWAYS);
     if (new File(3).close()) return 401;
     if (fsLastError() != WASMOS_ERR_FS_BUSY) return 402;
-    // 256 tries, as C's LIBC_FS_BUSY_RETRY_LIMIT.
+    // 256 tries, as C's WASMOS_SYS_FS_BUSY_RETRY_LIMIT.
     if (fsSends() != 256) return 403;
     if (fsYields() != 255) return 404;
     return 0;
@@ -232,6 +253,39 @@ function testMutexLockReturnsTheAttemptThatEndedTheWait(): i32 {
     return 0;
 }
 
+/** fs-manager ends while a close is outstanding: the call fails with
+ * WASMOS_PEER_GONE instead of waiting for an answer that cannot come. */
+function testAServerThatEndsRejectsTheRequest(): i32 {
+    reset();
+    fsMode(FS_MODE_ENDS);
+    if (new File(3).close()) return 1001;
+    if (fsLastError() != WASMOS_PEER_GONE) return 1002;
+    if (fsSends() != 1) return 1003;
+    return 0;
+}
+
+/** An fs-manager that has already ended is reported before anything is sent. */
+function testAServerAlreadyGoneIsPeerGone(): i32 {
+    reset();
+    peerAwaitRc(WASMOS_NOENT);
+    if (new File(3).close()) return 1101;
+    if (fsLastError() != WASMOS_PEER_GONE) return 1102;
+    if (fsSends() != 0) return 1103;
+    return 0;
+}
+
+/** The answer that comes while the caller waits settles the call, and the
+ * caller waits by parking on its loop's select set, never in a blocking
+ * receive. */
+function testTheCallWaitsOnItsLoop(): i32 {
+    reset();
+    fsMode(FS_MODE_ON_WAIT);
+    if (!new File(3).close()) return 1201;
+    if (blockingRecvs() != 0) return 1202;
+    if (waitCount() < 1) return 1203;
+    return 0;
+}
+
 /** 0 if every case passed, else the failing case's marker. */
 export function runTests(): i32 {
     const cases: StaticArray<TestCase> = [
@@ -244,6 +298,9 @@ export function runTests(): i32 {
         testSeekReturnsTheCodeItFailedWith,
         testWriteReturnsTheCodeItFailedWith,
         testMutexLockReturnsTheAttemptThatEndedTheWait,
+        testAServerThatEndsRejectsTheRequest,
+        testAServerAlreadyGoneIsPeerGone,
+        testTheCallWaitsOnItsLoop,
     ];
     return runShuffled(cases);
 }

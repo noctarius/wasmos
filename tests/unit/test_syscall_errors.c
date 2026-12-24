@@ -16,10 +16,12 @@
  * cases fail for the reason the kernel would.
  *
  * Built three times: plain, with WASMOS_WASM_RUNTIME_WARP, which adds the
- * WARP_RETURN trampoline path the dispatcher intercepts before its switch, and
- * (on an arm64 host) against aarch64's syscall registers.
+ * WARP_RETURN trampoline, the memory helper and the host-call range the
+ * dispatcher intercepts before its switch, and (on an arm64 host) against
+ * aarch64's syscall registers.
  *
  * Regression: #727
+ * Regression: #761
  */
 
 #include <stdio.h>
@@ -35,6 +37,9 @@
 #include "thread.h"
 #include "user_mutex.h"
 #include "wasmos_status.h"
+#ifdef WASMOS_WASM_RUNTIME_WARP
+#include "warp_ring3.h"
+#endif
 
 static int g_failures;
 static int g_checks;
@@ -118,7 +123,8 @@ void process_set_exit_status(process_t* p, int32_t status) {
     (void)p;
     (void)status;
 }
-int process_exit_reason_self_ok(uint32_t reason) {
+int process_exit_reason_self_ok(const process_t* proc, uint32_t reason) {
+    (void)proc;
     (void)reason;
     return 1;
 }
@@ -175,18 +181,28 @@ int user_mutex_user_unlock(uint32_t context_id, uint64_t user_addr, uint32_t tid
 }
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
-/* The WARP host-call and memory-helper ranges are not under test here. */
+/* The WARP host-call dispatch and memory helper, which resolve a call context
+ * from the caller's registers (src/kernel/warp/link.cpp, warp_call_ctx). The
+ * stubs count their calls and record the host-call id, so a case can assert
+ * that a refused caller never reached them. */
+#define WARP_DISPATCH_RESULT 0x1234u
+#define WARP_HELPER_RESULT 0x0000008000001000ull
+static unsigned g_warp_dispatch_calls;
+static uint32_t g_warp_dispatch_hc_id;
+static unsigned g_warp_helper_calls;
 uint32_t warp_ring3_dispatch(uint32_t hc_id, void* frame) {
-    (void)hc_id;
     (void)frame;
-    return 0;
+    g_warp_dispatch_calls++;
+    g_warp_dispatch_hc_id = hc_id;
+    return WARP_DISPATCH_RESULT;
 }
 uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t basedata_len,
                                uint64_t original_linmem_user_va) {
     (void)min_linmem_len;
     (void)basedata_len;
     (void)original_linmem_user_va;
-    return 0;
+    g_warp_helper_calls++;
+    return WARP_HELPER_RESULT;
 }
 #endif
 
@@ -211,6 +227,11 @@ static void reset(void) {
     g_wait_rc = 0;
     g_wait_status = 0;
     g_mutex_rc = 0;
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    g_warp_dispatch_calls = 0;
+    g_warp_dispatch_hc_id = 0;
+    g_warp_helper_calls = 0;
+#endif
 }
 
 /* Syscall argument `index`, where the build's architecture passes it. */
@@ -452,6 +473,66 @@ static void test_a_stray_warp_return_has_no_ring3_call(void) {
     CHECK(call(&f) == WASMOS_ERR_KERNEL_NO_RING3_CALL,
           "WARP_RETURN with no call in flight answers NO_RING3_CALL");
 }
+
+/* Regression: #761. The host-call range and the memory helper belong to a
+ * thread with a ring-3 WARP call in flight: its JIT trampolines set the
+ * registers the dispatch reads a kernel call context from. Any other ring-3
+ * caller chooses those registers itself, so it is refused before the dispatch
+ * runs. */
+static void test_warp_ranges_refuse_a_caller_with_no_ring3_call(void) {
+    static const uint64_t numbers[] = {
+        WARP_HC_SYSCALL_BASE, WARP_HC_SYSCALL_BASE + 7u, WARP_HC_SYSCALL_BASE + WARP_HC_MAX - 1u};
+    for (unsigned with_thread = 0; with_thread < 2u; ++with_thread) {
+        for (unsigned i = 0; i < sizeof(numbers) / sizeof(numbers[0]); ++i) {
+            reset();
+            if (with_thread) {
+                g_cpu.current_thread = &g_thread;
+                g_thread.warp_r3_active = 0;
+            }
+            syscall_frame_t f = make_user_syscall(numbers[i]);
+            /* A forged call context in every argument register. */
+            for (unsigned a = 0; a < 6u; ++a) {
+                set_arg(&f, a, 0xFFFF800000001000ull);
+            }
+            CHECK(call(&f) == WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL,
+                  "a host-call number with no ring-3 WARP call answers UNKNOWN_SYSCALL");
+            CHECK(g_warp_dispatch_calls == 0, "and never reaches the host-call dispatch");
+        }
+        reset();
+        if (with_thread) {
+            g_cpu.current_thread = &g_thread;
+            g_thread.warp_r3_active = 0;
+        }
+        syscall_frame_t f = make_user_syscall(WASMOS_SYSCALL_WARP_MEMORY_HELPER);
+        set_arg(&f, 0, 0x10000u);
+        set_arg(&f, 1, 64u);
+        set_arg(&f, 2, 0x0000008000001000ull);
+        CHECK(call(&f) == WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL,
+              "the memory helper with no ring-3 WARP call answers UNKNOWN_SYSCALL");
+        CHECK(g_warp_helper_calls == 0, "and never reaches the memory helper");
+    }
+}
+
+/* The same numbers from a thread inside a ring-3 WARP call are served. */
+static void test_warp_ranges_serve_a_ring3_warp_call(void) {
+    reset();
+    g_cpu.current_thread = &g_thread;
+    g_thread.warp_r3_active = 1;
+    syscall_frame_t f = make_user_syscall(WARP_HC_SYSCALL_BASE + 7u);
+    CHECK(call(&f) == (int64_t)WARP_DISPATCH_RESULT, "a host call answers the dispatch's result");
+    CHECK(g_warp_dispatch_calls == 1 && g_warp_dispatch_hc_id == 7u,
+          "and reaches the dispatch with its host-call id");
+
+    reset();
+    g_cpu.current_thread = &g_thread;
+    g_thread.warp_r3_active = 1;
+    f = make_user_syscall(WASMOS_SYSCALL_WARP_MEMORY_HELPER);
+    set_arg(&f, 0, 0x10000u);
+    set_arg(&f, 1, 64u);
+    set_arg(&f, 2, 0x0000008000001000ull);
+    CHECK((uint64_t)call(&f) == WARP_HELPER_RESULT, "the memory helper answers its result");
+    CHECK(g_warp_helper_calls == 1, "and is called once");
+}
 #endif
 
 int main(void) {
@@ -473,6 +554,9 @@ int main(void) {
         {"E10 IPC_NOTIFY and IPC_CALL without a caller", test_ipc_without_a_caller},
 #ifdef WASMOS_WASM_RUNTIME_WARP
         {"E11 a stray WARP_RETURN has no ring-3 call", test_a_stray_warp_return_has_no_ring3_call},
+        {"E12 the WARP ranges refuse a caller with no ring-3 call",
+         test_warp_ranges_refuse_a_caller_with_no_ring3_call},
+        {"E13 the WARP ranges serve a ring-3 WARP call", test_warp_ranges_serve_a_ring3_warp_call},
 #endif
     };
 

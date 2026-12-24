@@ -143,7 +143,7 @@ pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC: i32 = -0x0002002C; // the wasmos_a
 pub const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002D; // the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager
 pub const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002E; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
 pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x0002002F; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
-pub const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
+pub const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
 pub const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 pub const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 pub const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -330,6 +330,8 @@ pub const WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING: i32 = -0x000B0018; // the DMA
 pub const WASMOS_ERR_XFER_BUFFER_NO_ACCESS: i32 = -0x000B0019; // the object exists but the context is neither its owner nor a borrower
 pub const WASMOS_ERR_XFER_BUFFER_NOT_LENDER: i32 = -0x000B001A; // the context's borrow on the object was granted by another context than the one named
 pub const WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: i32 = -0x000B001B; // the context's borrow on the object lacks an access right the operation needs
+pub const WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: i32 = -0x000B001C; // the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id
+pub const WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: i32 = -0x000B001D; // the context holds no mapping of that borrow, or owns no mapped object with that buffer id
 pub const WASMOS_ERR_KERNEL_NO_CALLER: i32 = -0x00130001; // the calling process or its memory context could not be resolved
 pub const WASMOS_ERR_KERNEL_BAD_POINTER: i32 = -0x00130002; // the guest range is unmapped, or not permitted for this access
 pub const WASMOS_ERR_KERNEL_COPY_FAILED: i32 = -0x00130003; // the copy to or from guest memory failed
@@ -358,6 +360,7 @@ pub const WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL: i32 = -0x00130019; // a ring-3 syst
 pub const WASMOS_ERR_KERNEL_NO_RING3_CALL: i32 = -0x0013001A; // the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete
 pub const WASMOS_ERR_KERNEL_NOT_PARENT: i32 = -0x0013001B; // the process named in a wait is not a child of the caller; only its parent may wait for it
 pub const WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE: i32 = -0x0013001C; // a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory
+pub const WASMOS_ERR_KERNEL_BAD_SPAWN_INFO: i32 = -0x0013001D; // the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out
 pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -911,6 +914,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_XFER_BUFFER_NO_ACCESS => "xfer_buffer.NO_ACCESS",
         WASMOS_ERR_XFER_BUFFER_NOT_LENDER => "xfer_buffer.NOT_LENDER",
         WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS => "xfer_buffer.INSUFFICIENT_RIGHTS",
+        WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => "xfer_buffer.ALREADY_MAPPED",
+        WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => "xfer_buffer.NOT_MAPPED",
         WASMOS_ERR_KERNEL_NO_CALLER => "kernel.NO_CALLER",
         WASMOS_ERR_KERNEL_BAD_POINTER => "kernel.BAD_POINTER",
         WASMOS_ERR_KERNEL_COPY_FAILED => "kernel.COPY_FAILED",
@@ -939,6 +944,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_KERNEL_NO_RING3_CALL => "kernel.NO_RING3_CALL",
         WASMOS_ERR_KERNEL_NOT_PARENT => "kernel.NOT_PARENT",
         WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE => "kernel.USER_PAGE_UNAVAILABLE",
+        WASMOS_ERR_KERNEL_BAD_SPAWN_INFO => "kernel.BAD_SPAWN_INFO",
         WASMOS_ERR_BLOCK_NO_SLOT => "block.NO_SLOT",
         WASMOS_ERR_BLOCK_NO_BACKING => "block.NO_BACKING",
         WASMOS_ERR_BLOCK_ABOVE_4G => "block.ABOVE_4G",
@@ -1228,7 +1234,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_VERIFY_READ => "the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager",
         WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE => "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse",
         WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY => "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR",
-        WASMOS_ERR_PROC_PM_BAD_EXIT_REASON => "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)",
+        WASMOS_ERR_PROC_PM_BAD_EXIT_REASON => "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)",
         WASMOS_ERR_LINMEM_NO_WINDOW => "no free page-aligned window fits in linear memory",
         WASMOS_ERR_LINMEM_MAP => "paging/linear-memory mapping step failed",
         WASMOS_ERR_LINMEM_NO_BASE => "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it",
@@ -1415,6 +1421,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_XFER_BUFFER_NO_ACCESS => "the object exists but the context is neither its owner nor a borrower",
         WASMOS_ERR_XFER_BUFFER_NOT_LENDER => "the context's borrow on the object was granted by another context than the one named",
         WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS => "the context's borrow on the object lacks an access right the operation needs",
+        WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id",
+        WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => "the context holds no mapping of that borrow, or owns no mapped object with that buffer id",
         WASMOS_ERR_KERNEL_NO_CALLER => "the calling process or its memory context could not be resolved",
         WASMOS_ERR_KERNEL_BAD_POINTER => "the guest range is unmapped, or not permitted for this access",
         WASMOS_ERR_KERNEL_COPY_FAILED => "the copy to or from guest memory failed",
@@ -1443,6 +1451,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_KERNEL_NO_RING3_CALL => "the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete",
         WASMOS_ERR_KERNEL_NOT_PARENT => "the process named in a wait is not a child of the caller; only its parent may wait for it",
         WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE => "a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory",
+        WASMOS_ERR_KERNEL_BAD_SPAWN_INFO => "the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out",
         WASMOS_ERR_BLOCK_NO_SLOT => "no per-process block slot is available",
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
         WASMOS_ERR_BLOCK_ABOVE_4G => "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address",
@@ -2644,6 +2653,8 @@ pub const XferBufferError = error{
     XferBufferNoAccess,
     XferBufferNotLender,
     XferBufferInsufficientRights,
+    XferBufferAlreadyMapped,
+    XferBufferNotMapped,
 };
 /// The `XferBufferError` a packed `xfer_buffer` code names, or null for any other code.
 pub fn xferBufferErrorFromCode(c: i32) ?XferBufferError {
@@ -2675,6 +2686,8 @@ pub fn xferBufferErrorFromCode(c: i32) ?XferBufferError {
         WASMOS_ERR_XFER_BUFFER_NO_ACCESS => error.XferBufferNoAccess,
         WASMOS_ERR_XFER_BUFFER_NOT_LENDER => error.XferBufferNotLender,
         WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS => error.XferBufferInsufficientRights,
+        WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => error.XferBufferAlreadyMapped,
+        WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => error.XferBufferNotMapped,
         else => null,
     };
 }
@@ -2708,6 +2721,8 @@ pub fn xferBufferErrorCode(e: anyerror) ?i32 {
         error.XferBufferNoAccess => WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
         error.XferBufferNotLender => WASMOS_ERR_XFER_BUFFER_NOT_LENDER,
         error.XferBufferInsufficientRights => WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS,
+        error.XferBufferAlreadyMapped => WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED,
+        error.XferBufferNotMapped => WASMOS_ERR_XFER_BUFFER_NOT_MAPPED,
         else => null,
     };
 }
@@ -2742,6 +2757,7 @@ pub const KernelError = error{
     KernelNoRing3Call,
     KernelNotParent,
     KernelUserPageUnavailable,
+    KernelBadSpawnInfo,
 };
 /// The `KernelError` a packed `kernel` code names, or null for any other code.
 pub fn kernelErrorFromCode(c: i32) ?KernelError {
@@ -2774,6 +2790,7 @@ pub fn kernelErrorFromCode(c: i32) ?KernelError {
         WASMOS_ERR_KERNEL_NO_RING3_CALL => error.KernelNoRing3Call,
         WASMOS_ERR_KERNEL_NOT_PARENT => error.KernelNotParent,
         WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE => error.KernelUserPageUnavailable,
+        WASMOS_ERR_KERNEL_BAD_SPAWN_INFO => error.KernelBadSpawnInfo,
         else => null,
     };
 }
@@ -2808,6 +2825,7 @@ pub fn kernelErrorCode(e: anyerror) ?i32 {
         error.KernelNoRing3Call => WASMOS_ERR_KERNEL_NO_RING3_CALL,
         error.KernelNotParent => WASMOS_ERR_KERNEL_NOT_PARENT,
         error.KernelUserPageUnavailable => WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE,
+        error.KernelBadSpawnInfo => WASMOS_ERR_KERNEL_BAD_SPAWN_INFO,
         else => null,
     };
 }

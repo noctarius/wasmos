@@ -66,9 +66,27 @@ const FS_MODE_NOT_FOUND = 1; /* an error reply carrying WASMOS_ERR_FS_NOT_FOUND 
 const FS_MODE_BUSY_TWICE = 2; /* BUSY twice, then a response */
 const FS_MODE_STALE_FIRST = 3; /* a reply for another request id, then a response */
 const FS_MODE_BUSY_ALWAYS = 4; /* BUSY on every send */
+/* No answer: fs-manager ends while the guest waits for one. Its hangup reaches
+   the reply endpoint only when that endpoint awaits FS_ENDPOINT (ipc_peer_await)
+   or the fake had sent there before (docs/architecture/09-process-and-ipc.md,
+   "Peer Hangup"). */
+const FS_MODE_ENDS = 5;
+/* A response, sent only once the guest waits for it. */
+const FS_MODE_ON_WAIT = 6;
+const WASMOS_IPC_HANGUP = 0xff03;
 let fsMode = FS_MODE_OK;
 let fsSends = 0;
 let fsYields = 0;
+/* The request FS_MODE_ON_WAIT holds until the guest waits: [src, requestId]. */
+let fsHeld = null;
+let fsEnded = false;
+/* The fake has sent to the guest's reply endpoint, so its end is owed there. */
+let fsSentBefore = false;
+/* waiter -> awaited (ipc_peer_await), and what the call answers (0 = accept). */
+const peerAwaits = new Map();
+let peerAwaitRc = 0;
+/* Blocking receives (ipc_recv_messages) since the last reset. */
+let blockingRecvs = 0;
 /* arg0 of the fake's response: the count a WRITE accepted, the offset a SEEK
    reached. */
 let fsReplyArg0 = 0;
@@ -91,8 +109,19 @@ let mutexFinalRc = 0;
 
 function fsAnswer(src, requestId) {
   fsSends++;
-  const error = (id, code) => plant(src, FS_IPC_ERROR, id, FS_ENDPOINT, code, 0, 0, 0);
-  const ok = () => plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, fsReplyArg0, 0, 0, 0);
+  const error = (id, code) => {
+    fsSentBefore = true;
+    plant(src, FS_IPC_ERROR, id, FS_ENDPOINT, code, 0, 0, 0);
+  };
+  const ok = () => {
+    fsSentBefore = true;
+    plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, fsReplyArg0, 0, 0, 0);
+  };
+  if (fsMode === FS_MODE_ENDS) return;
+  if (fsMode === FS_MODE_ON_WAIT) {
+    fsHeld = [src, requestId];
+    return;
+  }
   if (fsMode === FS_MODE_NOT_FOUND) error(requestId, WASMOS_ERR_FS_NOT_FOUND);
   else if (fsMode === FS_MODE_BUSY_TWICE && fsSends <= 2) error(requestId, WASMOS_ERR_FS_BUSY);
   else if (fsMode === FS_MODE_STALE_FIRST) {
@@ -100,6 +129,24 @@ function fsAnswer(src, requestId) {
     ok();
   } else if (fsMode === FS_MODE_BUSY_ALWAYS) error(requestId, WASMOS_ERR_FS_BUSY);
   else ok();
+}
+
+/* What the fake fs-manager does while the guest waits on FS_REPLY_ENDPOINT: it
+ * sends the answer it held, or, in FS_MODE_ENDS, ends -- its hangup naming
+ * FS_ENDPOINT from the kernel (source -1, IPC_ENDPOINT_NONE) is owed when the
+ * reply endpoint awaits it or the fake had sent there. */
+function guestWaits() {
+  if (fsHeld !== null) {
+    const [src, requestId] = fsHeld;
+    fsHeld = null;
+    fsSentBefore = true;
+    plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, fsReplyArg0, 0, 0, 0);
+  } else if (fsMode === FS_MODE_ENDS && fsSends > 0 && !fsEnded) {
+    fsEnded = true;
+    if (peerAwaits.get(FS_REPLY_ENDPOINT) === FS_ENDPOINT || fsSentBefore) {
+      plant(FS_REPLY_ENDPOINT, WASMOS_IPC_HANGUP, 0, -1, FS_ENDPOINT, 0, 0, 0);
+    }
+  }
 }
 
 /* wasmos_ipc_message_t (abi/hostcalls.yaml ipc_recv_messages): eight int32
@@ -186,8 +233,17 @@ const wasmos = {
      empty queue is WASMOS_NOENT rather than a block: a guest that keeps
      waiting fails its case instead of hanging the run. */
   ipc_recv_messages: (endpoint, out, len) => {
+    blockingRecvs++;
+    if ((queues.get(endpoint) || []).length === 0) guestWaits();
     const n = take(endpoint, out, len);
     return n === 0 ? WASMOS_NOENT : n;
+  },
+  /* One await per waiter, replaced by the next (doc 09); a refusal the test
+     scripted is answered instead. */
+  ipc_peer_await: (waiter, awaited) => {
+    if (peerAwaitRc !== 0) return peerAwaitRc;
+    peerAwaits.set(waiter, awaited);
+    return 0;
   },
   ipc_try_recv_messages: take,
   ipc_create_endpoint: () => FS_REPLY_ENDPOINT,
@@ -237,6 +293,7 @@ const wasmos = {
     if (!ready()) {
       waitCount++;
       if (timeoutMs > 0) timeoutWaits.push(timeoutMs);
+      guestWaits();
       if (onWait) {
         const deliver = onWait;
         onWait = null;
@@ -320,6 +377,13 @@ const harness = {
      the last reset. */
   fsSends: () => fsSends,
   fsYields: () => fsYields,
+  /* What ipc_peer_await answers from here on (0 accepts). */
+  peerAwaitRc: (rc) => {
+    peerAwaitRc = rc;
+    return 0;
+  },
+  /* Blocking receives (ipc_recv_messages) since the last reset. */
+  blockingRecvs: () => blockingRecvs,
   /* arg0 of the fake fs-manager's responses from here on. */
   fsReplyArg0: (value) => {
     fsReplyArg0 = value;
@@ -340,16 +404,15 @@ const harness = {
   },
   /* Sends attempted since the last reset, counting the ones made to fail. */
   sendCount: () => sendCount,
-  /* Return the fabric to its start state between cases: queues, select sets, the
-     select-ID counter, every scripted behaviour and
-     every counter. Select-set IDs restart at 1, so an ID a case still holds
-     across a reset can collide with a freshly created set.
+  /* Return the fabric to its start state between cases: queues, every scripted
+     behaviour and every counter.
      NOT reset, deliberately: the seed and the recorded failure order, which
-     belong to the run rather than to a case. */
+     belong to the run rather than to a case, and the select sets with their ID
+     counter, which are kernel objects of the guest -- a set a module-level
+     loop created in one case is still that loop's in the next, and IDs are
+     never reused, so no two sets collide. */
   reset: () => {
     queues.clear();
-    selects.clear();
-    nextSelectId = 1;
     sendFailFrom = -1;
     waitCount = 0;
     sendCount = 0;
@@ -360,6 +423,12 @@ const harness = {
     fsMode = FS_MODE_OK;
     fsSends = 0;
     fsYields = 0;
+    fsHeld = null;
+    fsEnded = false;
+    fsSentBefore = false;
+    peerAwaits.clear();
+    peerAwaitRc = 0;
+    blockingRecvs = 0;
     fsReplyArg0 = 0;
     xferRc = [...XFER_DEFAULTS];
     mutexBusyLeft = 0;

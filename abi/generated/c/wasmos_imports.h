@@ -1265,8 +1265,9 @@ extern int32_t wasmos_dl_load(int32_t buffer_id, int32_t size, wasmos_dl_load_t*
  */
 extern int32_t wasmos_dl_sym(int32_t handle, const char* name, int32_t name_len, uint32_t* out) WASMOS_WASM_IMPORT("wasmos", "dl_sym");
 /* Terminate the calling process with exit status `code` and exit reason
- * `reason`: PROC_EXIT_REASON_EXITED (what proc_exit records) or
- * PROC_EXIT_REASON_DEVICE_GONE, for a driver whose device is gone
+ * `reason`: PROC_EXIT_REASON_EXITED (what proc_exit records),
+ * PROC_EXIT_REASON_DEVICE_GONE, for a driver whose device is gone, or
+ * PROC_EXIT_REASON_START_FAILED, before the process announced readiness
  * (docs/architecture/43-device-lifecycle.md). Does
  * not return then. Returns WASMOS_ERR_PROC_PM_BAD_EXIT_REASON for any other
  * reason, which only whoever caused it records, and

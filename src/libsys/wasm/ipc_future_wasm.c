@@ -175,25 +175,38 @@ wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation) 
     return operation ? &operation->reply : NULL;
 }
 
-/* Sends the request's recorded message on its record. */
+/* Sends the request's recorded message on its record. A full fs-manager queue
+ * is a moment's congestion, not an answer: the send is tried again, a yield
+ * apart, up to WASMOS_SYS_FS_SEND_RETRY_LIMIT times. Returns 0 or the last
+ * send's status. */
 static int32_t fs_request_post(wasmos_sys_wasm_fs_request_t* request, wasmos_sys_event_loop_t* loop,
                                int32_t* out_request_id) {
-    return ipc_future_post(loop,
-                           &request->ipc,
-                           request->fs_endpoint,
-                           request->reply_endpoint,
-                           request->msg_type,
-                           request->args[0],
-                           request->args[1],
-                           request->args[2],
-                           request->args[3],
-                           out_request_id);
+    int32_t status = WASMOS_FULL;
+
+    for (int32_t tries = 0; status == WASMOS_FULL && tries < WASMOS_SYS_FS_SEND_RETRY_LIMIT;
+         ++tries) {
+        if (tries > 0) {
+            (void)wasmos_sched_yield();
+        }
+        status = ipc_future_post(loop,
+                                 &request->ipc,
+                                 request->fs_endpoint,
+                                 request->reply_endpoint,
+                                 request->msg_type,
+                                 request->args[0],
+                                 request->args[1],
+                                 request->args[2],
+                                 request->args[3],
+                                 out_request_id);
+    }
+    return status;
 }
 
 /* The FS reply predicate (wasmos_sys_wasm_fs_request_init). An FS_IPC_ERROR
  * carries the backend's packed code in arg0, relayed unchanged by fs-manager;
  * BUSY says fs-manager had no record free, so the backend is given a turn and
- * the same message goes again, as libc_fs_exchange does. */
+ * the same message goes again. libc's file calls are this record
+ * (src/libc/src/unistd.c, libc_fs_exchange). */
 static int32_t fs_reply_status(void* user, const wasmos_ipc_message_t* reply) {
     wasmos_sys_wasm_fs_request_t* request = user;
 

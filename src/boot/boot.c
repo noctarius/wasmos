@@ -1300,6 +1300,16 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system) {
      * The default must not be relied on to match the kernel's expectation. */
     void(__attribute__((ms_abi)) * kernel_entry)(boot_info_t*) =
         (void(__attribute__((ms_abi))*)(boot_info_t*))(UINTN)ehdr->e_entry;
+    /* UEFI leaves IA32_GS_BASE undefined at the handoff (OVMF leaves 0, where
+     * a %gs:0 load reads identity-mapped low memory unnoticed). The kernel
+     * contract is that entry.S loads it before kmain. 0xFFFFDEADBEEF0000 is
+     * canonical, as WRMSR to IA32_GS_BASE requires (Intel SDM Vol 2B, WRMSR:
+     * #GP on a non-canonical base), and lies in PML4 slot 445, which neither
+     * the firmware's identity map nor the kernel's bootstrap tables (slots 0
+     * and 511) populate, so any %gs access before entry.S loads the base is a
+     * #PF at once, as KVM's poisoned TPIDR_EL1 faults on aarch64 (#745).
+     * Regression: #750. */
+    __asm__ volatile("wrmsr" : : "c"(0xC0000101u), "a"(0xBEEF0000u), "d"(0xFFFFDEADu) : "memory");
 #else
     /* The aarch64 kernel _start reads boot_info from x0 (AAPCS64 arg0), the
      * only calling convention the target has. */

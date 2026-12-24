@@ -405,7 +405,7 @@ static uint32_t warp_proc_exit(uint32_t code, void* ctx_) {
     return 0;
 }
 
-/* Terminate the caller with `code` and `reason` (EXITED or DEVICE_GONE,
+/* Terminate the caller with `code` and `reason` (one it may record itself,
  * process_exit_reason_self_ok); does not return then. Any other reason returns
  * WASMOS_ERR_PROC_PM_BAD_EXIT_REASON to the caller. */
 static uint32_t warp_proc_exit_reason(uint32_t code, uint32_t reason, void* ctx_) {
@@ -414,7 +414,7 @@ static uint32_t warp_proc_exit_reason(uint32_t code, uint32_t reason, void* ctx_
     if (!proc) {
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
     }
-    if (!process_exit_reason_self_ok(reason)) {
+    if (!process_exit_reason_self_ok(proc, reason)) {
         return (uint32_t)WASMOS_ERR_PROC_PM_BAD_EXIT_REASON;
     }
     process_set_exit(proc, static_cast<int32_t>(code), reason);

@@ -574,9 +574,17 @@ linked feature documents for rationale and rollout plans.
   forget an ended backend's buffer grants (`backends.zig`), so each restart's
   new endpoint is lent them.
 - fs-fat on a whole disk follows its driver the same way (`fat_block.h`):
-  subscribed to `block` before the server lookup, rebinding on the successor's
-  ADD (`tests/test_fat_virtio_blk.py`, three `svc kill`s under a whole-disk
-  FAT mount; `tests/unit/test_fat_block.c` for the in-flight cases).
+  subscribed to `block` before the class enumeration, rebinding on the
+  successor's ADD (`tests/test_fat_virtio_blk.py`, three `svc kill`s under a
+  whole-disk FAT mount; `tests/unit/test_fat_block.c` for the in-flight cases).
+- fs-fat's bring-up holds no synchronous request/reply (#673): IDENTIFY and
+  the mount are the reactor's first op, the `block` and `volume` class
+  enumerations and the `fs.backend` registration are sent and answered in the
+  loop, and a disk driver that has not registered yet is waited for through
+  its class ADD instead of a lookup loop. A server that ends during IDENTIFY
+  or the mount's read is followed like any restart
+  (`tests/unit/test_fat_bringup.c` drives `initialize` against a scripted
+  kernel; `test_fat_block.c` covers `fat_block_identify`).
 - A disk driver's restart is invisible above its block clients. fs-fat,
   fs-wfs and partition-manager HOLD a transfer the ended driver never
   answered, and one asked for while no driver serves the disk, and resend it
@@ -1475,8 +1483,17 @@ linked feature documents for rationale and rollout plans.
   read-only inside a writable region is refused for a write, and device memory
   is refused (`kernel.USER_PAGE_UNAVAILABLE`). Host-tested against the real
   frame allocator in `tests/unit/test_mm_user_access.c`, including a sibling
-  unmap during the access. The native loader's `copy_into_root` still switches
-  roots (`TODO(#175)` in `native_driver.c`).
+  unmap during the access. The ring-0 native loader's `copy_into_root` still
+  switches roots (`TODO(#175)` in `native_driver.c`).
+- Native images run in ring 3 (#175 phase P1b): a `.wap` v16 header's
+  `native_abi` equal to `WASMOS_NATIVE_SYSCALL_ABI_TAG` sends a native package
+  through `native_driver_load_ring3` (segments as user regions at
+  `MM_USER_IMAGE_BASE`, W^X, a stack with a guard page) and
+  `process_enter_user`; the libsys_native start file builds the driver API
+  table from the system-call wrappers. Built with `native(..., ring3=True)`.
+  Only the test probe (`examples/r3probe.wap`, `tests/test_native_ring3.py`)
+  is built this way; every service and driver still runs in ring 0.
+  `/sys/proc/<pid>/ring` reports a process's level (#669).
 - Boot cost baseline for the #175 migration, measured 2026-12-23 at
   `3b3334bfe6` (kernel's first line to the CLI prompt, `-smp 4`, 512 MiB, the
   `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG
@@ -1558,6 +1575,23 @@ linked feature documents for rationale and rollout plans.
   `ipc_try_recv_messages` 27k, `ipc_select_wait` 25k and
   `ipc_select_wait_recv` 20k. The sync exchanges and bare `-1`s left in the
   touched files are #673.
+- No libc file call is a synchronous exchange (#673): `open`/`read`/`write`/
+  `close`/`stat`/... send a `wasmos_sys_wasm_fs_request_t` from libc's own
+  endpoint and wait by polling libc's own loop, parked on its select set; the
+  endpoint awaits fs-manager, whose hangup rejects the request in flight with
+  `WASMOS_PEER_GONE` (doc 14, "libc File Calls"). Every failure of
+  `unistd.c` is a packed code. The AssemblyScript `File`/`fs` binding is the
+  same client over the AS `EventLoop`. The FS request future retries a full
+  fs-manager queue (`WASMOS_SYS_FS_SEND_RETRY_LIMIT`). The shell makes no libc
+  file call: its PATH probes and script files are filesystem jobs on its own
+  loop (`cli_file_*`, the script runner's `on_load` hook). Measured on aarch64
+  HVF while the shell waits for a script's read of `/dev/tty`: `lsipc` listed
+  a third shell endpoint (libc's) with a blocked receiver (`WAIT 1`) before;
+  after, the shell has its two endpoints, none blocked, the loop's in its
+  select set (`tests/test_cli.py` `CliFileWaitTests`; host cases
+  `tests/unit/test_libc_fs.c`, `test_as_fs_request.ts`,
+  `test_libc_script_runner.c`). The Go, Zig and Rust `fsRequest` twins and the
+  net helpers keep their synchronous exchanges (#139).
 - fs-manager takes from the endpoint its select-set wait names, in batches of
   eight, and reads the clock once per turn, so a wake costs one receive and one
   `sched_ticks` (HVF boot: its `ipc_try_recv_messages` calls 60k → 13k). The

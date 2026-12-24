@@ -1047,12 +1047,12 @@ Non-responsibilities:
 Isolation note: the `net-stack` ships as a **native `.wap` service** — a C
 binary embedding lwIP, linked against `libsys_native` and packed with
 `native = true`, loaded like `gfx_compositor`. This avoids compiling lwIP to
-WASM and reuses the native-service toolchain. Like all native services today it
-runs **ring-0 (interim)**, which is a weak posture given it parses untrusted
-network input from an unaudited (subtree) lwIP. That is not net-stack-specific:
-the fix is the shared *native service isolation* work (run native services in
-ring-3), see
-[Native Service Isolation](11-ring3-isolation-and-separation.md#native-service-isolation-planned).
+WASM and reuses the native-service toolchain. It is built for the ring-0 native
+loader **(interim)**, which is a weak posture given it parses untrusted network
+input from an unaudited (subtree) lwIP. That is not net-stack-specific: the
+ring-3 native loader exists, and moving each native service onto it is the
+shared work tracked in #175, see
+[Native Service Isolation](11-ring3-isolation-and-separation.md#native-service-isolation).
 
 #### 3. Client Apps/Services
 Responsibilities:

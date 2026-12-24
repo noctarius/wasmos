@@ -407,13 +407,18 @@ class SysfsTest(unittest.TestCase):
         self.assertIn(fs_pid, self._names("/sys/proc"))
         proc = f"/sys/proc/{fs_pid.decode()}"
         self.assertEqual(
-            set(self._names(proc)), {b"name", b"state", b"runtime", b"memory", b"ipc"}
+            set(self._names(proc)),
+            {b"name", b"state", b"runtime", b"memory", b"ipc", b"ring"},
         )
         self.assertEqual(self._value(f"{proc}/name"), b"fs-manager")
         self.assertIn(self._value(f"{proc}/state"), (b"blocked", b"ready", b"running"))
         self.assertRegex(self._value(f"{proc}/runtime"), rb"^[A-Z0-9]+$")
         self.assertRegex(self._value(f"{proc}/memory"), rb"^[1-9][0-9]*$")
         self.assertIn(fs_ep, self._value(f"{proc}/ipc").split())
+        # fs-manager is a WASM service: its guest code runs in ring 3 under
+        # WARP, and in the ring-0 interpreter under wasm3.
+        warp = self._value(f"{proc}/runtime") == b"WARP"
+        self.assertEqual(self._value(f"{proc}/ring"), b"3" if warp else b"0")
         not_found = r"\[fs-sysfs\] lookup for context \d+ failed: fs\.NOT_FOUND"
         quiet = self._syslog_count(not_found)
         for bad in ("4294967295", "0" + fs_pid.decode(), "x"):

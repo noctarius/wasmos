@@ -544,6 +544,7 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
      * CPU, so WARP_RETURN must longjmp to this thread's checkpoint regardless of
      * which CPU it fires on. */
     thread_t* t = cpu_local()->current_thread;
+    process_note_user_mode(t->owner_pid);
     /* Capture the calling process's root table (each ring-3 WARP process has its
      * own; it is not the global kernel root) so WARP_RETURN can restore it. */
     t->warp_r3_old_cr3 = paging_get_current_root_table();
@@ -584,10 +585,11 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
     }
 
     /* Ring-3 exceptions enter below this frame, on every CPU the call runs on
-     * (thread_t.warp_r3_entry_sp); this CPU's entry stack is set here, the
+     * (thread_t.warp_r3_entry_sp): the entry installs it on the CPU that
+     * enters ring 3, with interrupts masked (arch_user_enter_regs), and the
      * dispatch sets it on any CPU the thread resumes on. */
     t->warp_r3_entry_sp = arch_read_sp();
-    cpu_set_kernel_stack(static_cast<uint64_t>(t->warp_r3_entry_sp - 16u));
+    call.kernel_entry_sp = static_cast<uint64_t>(t->warp_r3_entry_sp - 16u);
 
     /* Enter the debug entry trampoline, which captures the user stack pointer
      * and jumps to the real JIT wrapper stored in entryTarget. Never returns

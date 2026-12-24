@@ -1,19 +1,13 @@
 /* warp_ring3_x86_64.c - x86_64 machine code for WARP's ring-3 trampolines and
- * the iretq into a JIT wrapper. The contract is in arch/warp_ring3_arch.h; the
+ * the entry into a JIT wrapper. The contract is in arch/warp_ring3_arch.h; the
  * model is docs/architecture/31-warp-ring3-implementation.md. */
 
 #include <stdint.h>
 
+#include "arch/user_enter.h"
 #include "arch/warp_ring3_arch.h"
 #include "syscall.h"
 #include "warp_ring3.h"
-
-/* The user code and stack selectors process.c installs for ring 3. */
-#define WARP_R3_USER_CS 0x1Bu
-#define WARP_R3_USER_SS 0x23u
-/* RFLAGS for the guest: IF set, so a timer can preempt it, DF clear as the
- * SysV ABI requires on entry; bit 1 is reserved-one. */
-#define WARP_R3_RFLAGS 0x202u
 
 static void put_u32(uint8_t* p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -174,69 +168,15 @@ void arch_warp_r3_write_native_stub(uint8_t* dst, uint64_t target_va, uint64_t l
 }
 
 /* The return address is the top stack slot, as a call would leave it, so the
- * wrapper's ret pops call->return_va. The four argument registers are loaded
- * from memory operands so the compiler cannot allocate the iretq frame values
- * to them. Once the iretq frame is pushed, every register the guest does not
- * receive -- rax, rbx, rbp, r8..r15 and xmm0..xmm15 -- is cleared, so no kernel
- * value (a stack or heap address, a callee-saved value) reaches ring 3. */
+ * wrapper's ret pops call->return_va; it is written through the stack's kernel
+ * alias. arch_user_enter_regs (arch/user_enter.h) loads the four argument
+ * registers and clears every other one, so no kernel value reaches ring 3. */
 void arch_warp_r3_enter(const arch_warp_r3_call_t* call) {
     *(uint64_t*)(void*)(call->stack_top_kernel - 8) = call->return_va;
-    uint64_t rsp = call->stack_top_va - 8u;
-    uint64_t rip = call->entry_va;
-    uint64_t rflags = WARP_R3_RFLAGS;
-    uint64_t cs = WARP_R3_USER_CS;
-    uint64_t ss = WARP_R3_USER_SS;
-    uint64_t a0 = call->args[0];
-    uint64_t a1 = call->args[1];
-    uint64_t a2 = call->args[2];
-    uint64_t a3 = call->args[3];
-    __asm__ volatile("movq %[a0], %%rdi\n\t"
-                     "movq %[a1], %%rsi\n\t"
-                     "movq %[a2], %%rdx\n\t"
-                     "movq %[a3], %%rcx\n\t"
-                     "pushq %[ss]\n\t"
-                     "pushq %[rsp_v]\n\t"
-                     "pushq %[rf]\n\t"
-                     "pushq %[cs]\n\t"
-                     "pushq %[rip_v]\n\t"
-                     "xorl %%eax, %%eax\n\t"
-                     "xorl %%ebx, %%ebx\n\t"
-                     "xorl %%ebp, %%ebp\n\t"
-                     "xorl %%r8d, %%r8d\n\t"
-                     "xorl %%r9d, %%r9d\n\t"
-                     "xorl %%r10d, %%r10d\n\t"
-                     "xorl %%r11d, %%r11d\n\t"
-                     "xorl %%r12d, %%r12d\n\t"
-                     "xorl %%r13d, %%r13d\n\t"
-                     "xorl %%r14d, %%r14d\n\t"
-                     "xorl %%r15d, %%r15d\n\t"
-                     "pxor %%xmm0, %%xmm0\n\t"
-                     "pxor %%xmm1, %%xmm1\n\t"
-                     "pxor %%xmm2, %%xmm2\n\t"
-                     "pxor %%xmm3, %%xmm3\n\t"
-                     "pxor %%xmm4, %%xmm4\n\t"
-                     "pxor %%xmm5, %%xmm5\n\t"
-                     "pxor %%xmm6, %%xmm6\n\t"
-                     "pxor %%xmm7, %%xmm7\n\t"
-                     "pxor %%xmm8, %%xmm8\n\t"
-                     "pxor %%xmm9, %%xmm9\n\t"
-                     "pxor %%xmm10, %%xmm10\n\t"
-                     "pxor %%xmm11, %%xmm11\n\t"
-                     "pxor %%xmm12, %%xmm12\n\t"
-                     "pxor %%xmm13, %%xmm13\n\t"
-                     "pxor %%xmm14, %%xmm14\n\t"
-                     "pxor %%xmm15, %%xmm15\n\t"
-                     "iretq"
-                     :
-                     : [a0] "m"(a0),
-                       [a1] "m"(a1),
-                       [a2] "m"(a2),
-                       [a3] "m"(a3),
-                       [ss] "r"(ss),
-                       [rsp_v] "r"(rsp),
-                       [rf] "r"(rflags),
-                       [cs] "r"(cs),
-                       [rip_v] "r"(rip)
-                     : "memory", "rdi", "rsi", "rdx", "rcx");
-    __builtin_unreachable();
+    arch_user_entry_t entry = {call->entry_va,
+                               0u,
+                               call->stack_top_va - 8u,
+                               {call->args[0], call->args[1], call->args[2], call->args[3]},
+                               call->kernel_entry_sp};
+    arch_user_enter_regs(&entry);
 }

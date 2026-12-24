@@ -109,7 +109,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_VERIFY_READ` | -0x0002002D | the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager |
 | `WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE` | -0x0002002E | the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse |
 | `WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY` | -0x0002002F | the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR |
-| `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020030 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
+| `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020030 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 
@@ -371,6 +371,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_XFER_BUFFER_NO_ACCESS` | -0x000B0019 | the object exists but the context is neither its owner nor a borrower |
 | `WASMOS_ERR_XFER_BUFFER_NOT_LENDER` | -0x000B001A | the context's borrow on the object was granted by another context than the one named |
 | `WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS` | -0x000B001B | the context's borrow on the object lacks an access right the operation needs |
+| `WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED` | -0x000B001C | the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id |
+| `WASMOS_ERR_XFER_BUFFER_NOT_MAPPED` | -0x000B001D | the context holds no mapping of that borrow, or owns no mapped object with that buffer id |
 
 ### `kernel` (domain 19) — Facts the kernel establishes at the host-call boundary, before the call reaches the subsystem it fronts. Shared by every family on purpose: a guest cannot act on any of them, they mean the same thing whichever call reports them, and new capability checks belong here rather than growing a fifth spelling of "denied".
 Argument validation that a guest CAN act on stays on the transport axis (WASMOS_INVAL); a missing object stays WASMOS_NOENT.
@@ -405,6 +407,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KERNEL_NO_RING3_CALL` | -0x0013001A | the WARP return trampoline was entered on a thread with no ring-3 WARP call in flight, so there is no call for the return to complete |
 | `WASMOS_ERR_KERNEL_NOT_PARENT` | -0x0013001B | the process named in a wait is not a child of the caller; only its parent may wait for it |
 | `WASMOS_ERR_KERNEL_USER_PAGE_UNAVAILABLE` | -0x0013001C | a page of a permitted user range has no RAM frame the kernel can hold: no backing, unmapped during the access, or device memory |
+| `WASMOS_ERR_KERNEL_BAD_SPAWN_INFO` | -0x0013001D | the calling process's spawn-info buffer does not begin with the spawn-info magic (wasmos_spawn_info.h), so it carries no startup record the kernel can hand out |
 
 ### `block` (domain 20) — Block-style device access -- the per-process bounce buffer today, and the block backends that share its shape. Distinct from dma: a DMA mapping describes a device's view of memory, while these describe a block transfer's staging buffer and the slice being moved through it.
 

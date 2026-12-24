@@ -75,9 +75,10 @@ int putchar(int ch);
 int getchar(void);
 /* Read bytes from stdin into `s` until a newline (kept in the buffer), `size`-1
  * bytes, or the console runs dry; the result is always NUL-terminated. Returns
- * the number of bytes stored, or -1 for a NULL `s`, a `size` of 1 or less, or a
- * read error. Because the console read does not block, a partial line can be
- * returned and the caller must keep calling to assemble a full one. */
+ * the number of bytes stored, or the packed reason: WASMOS_ERR_FS_BAD_ARGS for
+ * a NULL `s` or a `size` of 1 or less, or the console read's code. Because the console read does
+ * not block, a partial line can be returned and the caller must keep calling to assemble a full
+ * one. */
 int readline(char* s, int size);
 /* Format into `buffer`, writing at most `size`-1 characters plus a terminating
  * NUL. Returns the length the formatted output would have had, excluding the

@@ -1,0 +1,6 @@
+# Fixture of tests/test_cli.py: `spawn lsipc` lists the shell's endpoints while
+# the shell waits for the file it `source`s, /dev/tty, whose read is answered
+# only when a key is typed on the shell's slot.
+echo [cli-rc] tty wait
+spawn lsipc
+source /dev/tty

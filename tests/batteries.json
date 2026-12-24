@@ -135,6 +135,7 @@
         "test_large_ram_boot.py",
         "test_logger.py",
         "test_mmio_mappings.py",
+        "test_native_ring3.py",
         "test_ps_lists_every_process.py",
         "test_ring3_smoke_target.py",
         "test_rtc_range.py",

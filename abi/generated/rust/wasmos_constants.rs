@@ -438,10 +438,15 @@ pub const PROC_EXIT_REASON_FAULTED: i32 = 3;
 /// Another party ended it: its parent (PROC_IPC_KILL), the process
 /// manager cleaning up a failed spawn, or the kernel's permission policy.
 pub const PROC_EXIT_REASON_KILLED: i32 = 4;
-/// The process never reached its entry: the package did not parse, its
-/// start-up state could not be allocated, or its runtime refused it (an
-/// app_start code), or its entry could not be called (an app_entry code:
-/// no entry export, or a start function that could not run).
+/// The process did not start. Recorded by the kernel when it never
+/// reached its entry: the package did not parse, its start-up state
+/// could not be allocated, or its runtime refused it (an app_start
+/// code), or its entry could not be called (an app_entry code: no entry
+/// export, or a start function that could not run). Also recorded by a
+/// process ending itself (proc_exit_reason, the EXIT_REASON syscall)
+/// before it announced readiness, with the status it chose: the ring-3
+/// native start file does so with WASMOS_ERR_DRIVER_ABI_MISMATCH when
+/// the entry refuses the API version.
 pub const PROC_EXIT_REASON_START_FAILED: i32 = 5;
 /// The device the process drove is gone: it ended itself with
 /// proc_exit_reason (or the native exit-with-reason syscall), or its

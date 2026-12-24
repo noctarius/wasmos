@@ -19,6 +19,34 @@ from wasmos_rules import lang_available, native_libsys_modules
 
 C11 = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-error=c23-extensions"]
 
+# The POSIX names src/libc/src/unistd.c defines, renamed for a host test that
+# links it beside the host's libc (test_libc_fs).
+LIBC_FS_RENAMES = [
+    f"-D{name}=libc_{name}"
+    for name in (
+        "open",
+        "read",
+        "write",
+        "close",
+        "lseek",
+        "stat",
+        "lstat",
+        "symlink",
+        "readlink",
+        "unlink",
+        "rename",
+        "mkdir",
+        "rmdir",
+        "listdir",
+        "getchar",
+        "putchar",
+        "readline",
+        "remove",
+        "sleep",
+        "usleep",
+    )
+]
+
 # Entry kinds. CC/CXX/SAN/SANXX build a binary (SAN and SANXX: sanitizer
 # builds of C and C++, through the platform SDK compiler on macOS); RUN executes
 # one; CHECK is a compile-only assertion run as a step.
@@ -212,6 +240,8 @@ TESTS = [
     # and under ASan, which checks that no malformed image is read past its end.
     (CC, 'test_native_lib', [*C11, "-I" + R('tests/unit'), "-I" + R('src/drivers/include'), '-iquote', R('src/kernel/include'), R('tests/unit/test_native_lib.c'), R('src/kernel/native_lib.c')]),
     (RUN, 'test_native_lib', []),
+    (CC, 'test_native_image', [*C11, "-I" + R('tests/unit'), '-iquote', R('src/kernel/include'), R('tests/unit/test_native_image.c'), R('src/kernel/native_image.c')]),
+    (RUN, 'test_native_image', []),
     (SAN, 'test_native_lib_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), "-I" + R('src/drivers/include'), '-iquote', R('src/kernel/include'), R('tests/unit/test_native_lib.c'), R('src/kernel/native_lib.c')]),
     (RUN, 'test_native_lib_asan', []),
     (CC, 'test_wasmos_app_start', [R('tests/unit/test_wasmos_app_start.c'), *WASMOS_APP_PARSER]),
@@ -296,6 +326,14 @@ TESTS = [
     (RUN, 'test_supervisor_unit', []),
     (CC, 'test_fat_block', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_block.c'), R('src/drivers/fs/fat/fat_block.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_fat_block', []),
+    # The whole driver, fs_fat.c included, against a scripted kernel: bring-up
+    # from `initialize` to the ready notification. Each case runs in a forked
+    # child; fork, _exit and waitpid are POSIX, which -std=c11 hides in glibc's
+    # headers unless _POSIX_C_SOURCE asks for them. It is set here because the
+    # forced include of wasmos_cast.h reaches a system header before the test's
+    # own first line could.
+    (CC, 'test_fat_bringup', [*C11, '-ftrivial-auto-var-init=zero', '-D_FORTIFY_SOURCE=0', '-D_POSIX_C_SOURCE=200809L', "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_bringup.c'), R('src/drivers/fs/fat/fs_fat.c'), R('src/drivers/fs/fat/fat_block.c'), R('src/drivers/fs/fat/fat_dir.c'), R('src/drivers/fs/fat/fat_geom.c'), R('src/drivers/fs/fat/fat_alloc.c'), R('src/drivers/fs/fat/fat_name.c'), R('src/drivers/fs/fat/fat_file.c'), R('src/drivers/fs/fat/fat_util.c'), R('src/libc/src/string.c')]),
+    (RUN, 'test_fat_bringup', []),
     # Zero-initialised locals, as in the wasm build fs-fat runs as: a step that
     # reads a C local after a yield then sees what the driver sees (#676).
     (CC, 'test_fat_dir', [*C11, '-ftrivial-auto-var-init=zero', "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_dir.c'), R('src/drivers/fs/fat/fat_dir.c'), R('src/drivers/fs/fat/fat_geom.c'), R('src/drivers/fs/fat/fat_alloc.c'), R('src/drivers/fs/fat/fat_name.c'), R('src/drivers/fs/fat/fat_file.c'), R('src/drivers/fs/fat/fat_util.c'), R('src/libc/src/string.c')]),
@@ -373,11 +411,13 @@ TESTS = [
     (RUN, 'test_ipc', []),
     (CC, 'test_idtable', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_IDTABLE_TEST_SEAMS=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_idtable.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_idtable', []),
-    (CC, 'test_syscall_ipc', [*C11, '-pthread', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SYSCALL_TEST_SEAMS=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), R('tests/unit/test_syscall_ipc.c'), R('src/kernel/syscall.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
+    (CC, 'test_syscall_ipc', [*C11, '-pthread', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SYSCALL_TEST_SEAMS=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), R('tests/unit/test_syscall_ipc.c'), R('src/kernel/syscall.c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('src/kernel/syscall_native.c'), R('tests/unit/stubs_syscall_native.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_syscall_ipc', []),
-    (CC, 'test_syscall_errors', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_syscall_errors.c'), R('src/kernel/syscall.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
+    (CC, 'test_syscall_errors', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_syscall_errors.c'), R('src/kernel/syscall.c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('src/kernel/syscall_native.c'), R('tests/unit/stubs_syscall_native.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_syscall_errors', []),
-    (CC, 'test_syscall_errors_warp', [*HOST_ARCH_DEFS, *C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), '-DWASMOS_WASM_RUNTIME_WARP', R('tests/unit/test_syscall_errors.c'), R('src/kernel/syscall.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c'), *HOST_WARP_JMP]),
+    (CC, 'test_syscall_native', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), '-Wno-unused-function', '-DWASMOS_SYSCALL_NATIVE_HOST_TEST=1', '-iquote', R('src/libc/include'), R('tests/unit/test_syscall_native.c'), R('src/kernel/syscall.c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('src/kernel/syscall_native.c'), R('tests/unit/stubs_syscall_native.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
+    (RUN, 'test_syscall_native', []),
+    (CC, 'test_syscall_errors_warp', [*HOST_ARCH_DEFS, *C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), '-DWASMOS_WASM_RUNTIME_WARP', R('tests/unit/test_syscall_errors.c'), R('src/kernel/syscall.c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('src/kernel/syscall_native.c'), R('tests/unit/stubs_syscall_native.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c'), *HOST_WARP_JMP]),
     (RUN, 'test_syscall_errors_warp', []),
     (CC, 'test_libsys_event_loop', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_event_loop.c')]),
     (RUN, 'test_libsys_event_loop', []),
@@ -395,13 +435,13 @@ TESTS = [
     (RUN, 'test_warp_link_rtc', []),
     (CXX, 'test_hostcall_dma', ['-Wall', '-Wno-unused-parameter', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), '-x', 'c++', R('tests/unit/test_hostcall_dma.cpp'), R('src/kernel/warp/link_dma.cpp'), '-x', 'c', R('src/kernel/wasm3/link_dma.c'), R('src/kernel/capability.c'), R('tests/unit/stubs_device_window.c'), R('src/kernel/policy.c'), R('src/kernel/hostcall_dma.c'), R('src/kernel/hostcall_value.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_kpanic.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_hostcall_dma', []),
-    (CC, 'test_process_lifecycle_smp2', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_KTABLE_TEST_SEAMS=1', '-DWASMOS_TEST_NCPU=2', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/kernel/ktable.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
+    (CC, 'test_process_lifecycle_smp2', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_KTABLE_TEST_SEAMS=1', '-DWASMOS_TEST_NCPU=2', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/native_enter.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/kernel/ktable.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_process_lifecycle_smp2', []),
-    (CC, 'test_process_lifecycle_smp4', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_KTABLE_TEST_SEAMS=1', '-DWASMOS_TEST_NCPU=4', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/kernel/ktable.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
+    (CC, 'test_process_lifecycle_smp4', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_KTABLE_TEST_SEAMS=1', '-DWASMOS_TEST_NCPU=4', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/native_enter.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/kernel/ktable.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_process_lifecycle_smp4', []),
-    (CC, 'test_process_lifecycle_smp8', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_KTABLE_TEST_SEAMS=1', '-DWASMOS_TEST_NCPU=8', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/kernel/ktable.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
+    (CC, 'test_process_lifecycle_smp8', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_KTABLE_TEST_SEAMS=1', '-DWASMOS_TEST_NCPU=8', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/native_enter.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/kernel/ktable.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_process_lifecycle_smp8', []),
-    (CC, 'test_process_lifecycle_warp', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_KTABLE_TEST_SEAMS=1', '-DWASMOS_WASM_RUNTIME_WARP', '-DWASMOS_TEST_NCPU=2', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/kernel/ktable.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
+    (CC, 'test_process_lifecycle_warp', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_KTABLE_TEST_SEAMS=1', '-DWASMOS_WASM_RUNTIME_WARP', '-DWASMOS_TEST_NCPU=2', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/native_enter.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/kernel/ktable.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_process_lifecycle_warp', []),
     (CHECK, None, ['--target=wasm32', '-nostdlib', '-fsyntax-only', "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_go_abi_sizes.c')]),
     (CHECK, None, ['--target=wasm32', '-nostdlib', '-fsyntax-only', "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_audio_client_abi.c')]),
@@ -532,6 +572,11 @@ TESTS = [
     (RUN, 'test_libc_ipc_call', []),
     (CC, 'test_libc_net', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_libc_net.c')]),
     (RUN, 'test_libc_net', []),
+    # unistd.c with its POSIX names renamed, so the harness keeps the host's own;
+    # the libsys event loop and FS request future it waits on, compiled for the
+    # host.
+    (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), R('src/libsys/wasm/coroutine_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
+    (RUN, 'test_libc_fs', []),
     (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_string', []),
     (CC, 'test_libc_startup_argv', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), "-I" + R('src/drivers/include'), "-I" + R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_startup_argv.c'), R('src/libc/src/spawn_info.c')]),
@@ -618,7 +663,7 @@ TESTS = [
 ]
 # fmt: on
 
-# test_syscall_ipc and test_syscall_errors again, against aarch64's syscall registers (x8 and x0..x5,
+# test_syscall_ipc, test_syscall_errors and test_syscall_native again, against aarch64's syscall registers (x8 and x0..x5,
 # SPSR EL0t): the registers that double as arguments and as the secondary return
 # differ between the architectures, so each needs its own build. The aarch64
 # arch headers carry arm64 inline assembly, so it builds on an arm64 host only --
@@ -632,11 +677,18 @@ if HOST_ARCH_DEFS:
         for kind, name, args in TESTS
         if kind == CC and name == "test_syscall_errors"
     )
+    _SYSCALL_NATIVE = next(
+        args
+        for kind, name, args in TESTS
+        if kind == CC and name == "test_syscall_native"
+    )
     TESTS += [
         (CC, "test_syscall_ipc_aarch64", [*HOST_ARCH_DEFS, *_SYSCALL_IPC]),
         (RUN, "test_syscall_ipc_aarch64", []),
         (CC, "test_syscall_errors_aarch64", [*HOST_ARCH_DEFS, *_SYSCALL_ERRORS]),
         (RUN, "test_syscall_errors_aarch64", []),
+        (CC, "test_syscall_native_aarch64", [*HOST_ARCH_DEFS, *_SYSCALL_NATIVE]),
+        (RUN, "test_syscall_native_aarch64", []),
     ]
 
 
@@ -939,6 +991,9 @@ def build(b):
             "test_as_fs_request",
             [
                 as_lib / "wasmos.ts",
+                as_lib / "coroutine.ts",
+                as_lib / "eventloop.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_imports.ts",
                 ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
                 shuffle,
                 unit / "test_as_fs_request.ts",
@@ -1491,7 +1546,12 @@ def build(b):
     if stub_arch:
         b.index(stub_test, [clang, *stub_flags])
         objs = b.toolchain("host").compile(
-            [stub_test, R(f"src/kernel/arch/{stub_arch}/warp_ring3_{stub_arch}.c")],
+            [
+                stub_test,
+                R(f"src/kernel/arch/{stub_arch}/warp_ring3_{stub_arch}.c"),
+                # arch_user_enter_regs, which the entry calls and the test never reaches.
+                R(f"src/kernel/arch/{stub_arch}/user_enter_{stub_arch}.c"),
+            ],
             cflags=stub_flags,
             subdir="obj/warp_r3_call_stub",
         )

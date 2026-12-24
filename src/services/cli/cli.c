@@ -3,6 +3,7 @@
 #include "wasmos/args.h"
 #include <stdint.h>
 #include "ctype.h"
+#include "cli_file.h"
 #include "cli_ls_order.h"
 #include "cli_path.h"
 #include "fcntl.h"
@@ -643,188 +644,6 @@ static int cli_echo_env_expr(const char* expr) {
     return 0;
 }
 
-/* --- Filesystem jobs. ---
- *
- * The shell reads files -- a command's PATH candidates, a script -- through
- * the libsys FS futures on its own loop (wasmos_sys_wasm_fs_*_async,
- * docs/architecture/32-coroutines-futures-promises.md, section 51), never
- * through a libc file call, so the loop keeps serving the vt, the process
- * manager and its children while fs-manager answers. One job runs at a time,
- * as the shell runs one command at a time and a command needs one file at a
- * time. A job opens the file, reads it to its end when its text is wanted, and
- * closes it; cli_file_step advances it from the main loop as each future
- * settles, and its `done` runs from there, never from cli_file_start. */
-#define CLI_FILE_CHUNK 1024 /* bytes asked for by one READ */
-
-typedef enum {
-    CLI_FILE_IDLE = 0,
-    CLI_FILE_OPENING,
-    CLI_FILE_READING,
-    CLI_FILE_CLOSING,
-} cli_file_stage_t;
-
-/* A job ended: `status` is 0 or the packed reason it failed (the open's, or the
- * first read's), and `text` the file's `len` bytes, NUL-terminated and
- * malloc'd, handed to the callee, when the job read the file and succeeded;
- * NULL otherwise. */
-typedef void (*cli_file_done_fn)(int32_t status, char* text, uint32_t len);
-
-static struct {
-    wasmos_sys_wasm_fs_operation_t op;
-    wasmos_future_t* future; /* the stage's request */
-    cli_file_done_fn done;
-    char* text;
-    uint32_t len;
-    uint32_t cap;
-    int32_t fd;
-    int32_t status;
-    uint8_t stage;     /* cli_file_stage_t */
-    uint8_t read_text; /* read the file to its end, else only open and close it */
-} g_file;
-
-static void cli_file_end(int32_t status) {
-    const cli_file_done_fn done = g_file.done;
-    char* text = g_file.text;
-    const uint32_t len = g_file.len;
-
-    g_file.stage = CLI_FILE_IDLE;
-    g_file.future = 0;
-    g_file.done = 0;
-    g_file.text = 0;
-    if (status != 0 || !g_file.read_text) {
-        free(text);
-        text = 0;
-    }
-    done(status, text, status == 0 ? len : 0u);
-}
-
-/* Close the job's descriptor. A close that cannot be sent ends the job at
- * once: the descriptor is fs-manager's to reclaim with the shell's client. */
-static void cli_file_close(void) {
-    g_file.future = wasmos_sys_wasm_fs_close_async(
-        &g_loop, &g_file.op, g_fs_endpoint, g_endpoint, g_file.fd, 0);
-    if (!g_file.future) {
-        cli_file_end(g_file.status);
-        return;
-    }
-    g_file.stage = CLI_FILE_CLOSING;
-}
-
-/* Ask for the next chunk, with room for it and the terminating NUL. */
-static void cli_file_read_next(void) {
-    if (g_file.cap - g_file.len < (uint32_t)CLI_FILE_CHUNK + 1u) {
-        const uint32_t cap = g_file.cap ? g_file.cap * 2u : (uint32_t)CLI_FILE_CHUNK * 4u;
-        char* grown = realloc(g_file.text, cap);
-        if (!grown) {
-            g_file.status = WASMOS_NOMEM;
-            cli_file_close();
-            return;
-        }
-        g_file.text = grown;
-        g_file.cap = cap;
-    }
-    g_file.future = wasmos_sys_wasm_fs_read_async(&g_loop,
-                                                  &g_file.op,
-                                                  g_fs_endpoint,
-                                                  g_endpoint,
-                                                  g_file.fd,
-                                                  g_file.text + g_file.len,
-                                                  CLI_FILE_CHUNK,
-                                                  0);
-    if (!g_file.future) {
-        g_file.status = WASMOS_ERR_FS_BUFFER;
-        cli_file_close();
-        return;
-    }
-    g_file.stage = CLI_FILE_READING;
-}
-
-/* Start a job on `path` (read to its end when `read_text`). Returns 0 once the
- * open is in flight -- `done` then runs exactly once, from cli_file_step -- or,
- * with nothing in flight and `done` not run, WASMOS_AGAIN while another job
- * runs, WASMOS_ERR_FS_NOT_READY before fs-manager is bound, or
- * WASMOS_ERR_FS_BUFFER when the path's transfer buffer cannot be set up. */
-static int32_t cli_file_start(const char* path, int read_text, cli_file_done_fn done) {
-    if (g_file.stage != CLI_FILE_IDLE) {
-        return WASMOS_AGAIN;
-    }
-    if (g_fs_endpoint < 0) {
-        return WASMOS_ERR_FS_NOT_READY;
-    }
-    g_file.future = wasmos_sys_wasm_fs_open_async(
-        &g_loop, &g_file.op, g_fs_endpoint, g_endpoint, path, O_RDONLY, 0);
-    if (!g_file.future) {
-        return WASMOS_ERR_FS_BUFFER;
-    }
-    g_file.done = done;
-    g_file.text = 0;
-    g_file.len = 0;
-    g_file.cap = 0;
-    g_file.fd = -1;
-    g_file.status = 0;
-    g_file.read_text = read_text ? 1u : 0u;
-    g_file.stage = CLI_FILE_OPENING;
-    return 0;
-}
-
-/* fs-manager ended: the request in flight is rejected with `code`, and the
- * job ends from the next cli_file_step. */
-static void cli_file_cancel(int32_t code) {
-    if (g_file.stage != CLI_FILE_IDLE) {
-        wasmos_sys_wasm_ipc_future_cancel(&g_file.op.request.ipc, code);
-    }
-}
-
-/* Advance the job past the future of its stage once it has settled. Returns 1
- * when the job moved, so the shell steps again before it parks, 0 while it
- * waits for a reply or is idle. */
-static int cli_file_step(void) {
-    int32_t status = 0;
-    uintptr_t value = 0;
-    int32_t result;
-
-    if (g_file.stage == CLI_FILE_IDLE || !wasmos_future_poll(g_file.future, &status, &value)) {
-        return 0;
-    }
-    switch (g_file.stage) {
-    case CLI_FILE_OPENING:
-        result = wasmos_sys_wasm_fs_operation_finish(&g_file.op, 0, 0, 0);
-        if (result < 0) {
-            cli_file_end(result);
-        } else {
-            g_file.fd = result;
-            if (g_file.read_text) {
-                cli_file_read_next();
-            } else {
-                cli_file_close();
-            }
-        }
-        break;
-    case CLI_FILE_READING:
-        result = wasmos_sys_wasm_fs_operation_finish(
-            &g_file.op, g_file.text + g_file.len, CLI_FILE_CHUNK, 0);
-        if (result < 0 || result > CLI_FILE_CHUNK) {
-            g_file.status = result < 0 ? result : WASMOS_ERR_FS_BACKEND_IPC;
-            cli_file_close();
-        } else if (result == 0) {
-            g_file.text[g_file.len] = '\0';
-            cli_file_close();
-        } else {
-            g_file.len += (uint32_t)result;
-            cli_file_read_next();
-        }
-        break;
-    case CLI_FILE_CLOSING:
-        /* What the close answered changes nothing the job reports. */
-        (void)wasmos_sys_wasm_fs_operation_finish(&g_file.op, 0, 0, 0);
-        cli_file_end(g_file.status);
-        break;
-    default:
-        break;
-    }
-    return 1;
-}
-
 /* Emit a string to the console.  The kernel routes it to the CLI's controlling
  * slot (the one it was spawned for), where the vt renders it and, while that
  * slot is serial-bound, puts it on serial; before the vt is up it goes straight
@@ -846,8 +665,11 @@ static void cli_on_input_notify(void* user, const wasmos_ipc_message_t* msg) {
     g_read_due = 1;
 }
 
+static void cli_fs_peer_gone(int32_t endpoint);
+
 /* A peer has ended (WASMOS_IPC_HANGUP, arg0 = its endpoint). fs-manager's end
- * rejects the file job's request with WASMOS_PEER_GONE. The vt this shell
+ * rejects the requests of the filesystem jobs sent to it with
+ * WASMOS_PEER_GONE. The vt this shell
  * writes to and reads from ending is the session's end: its session -- the writer
  * registration, raw input mode -- went with it, and the shell holds no way to
  * rebuild it in place, so it exits, as a failure: the supervisor (cli@tty1,
@@ -859,11 +681,7 @@ static void cli_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     if (!msg) {
         return;
     }
-    if (g_fs_endpoint >= 0 && (int32_t)msg->arg0 == g_fs_endpoint) {
-        /* fs-manager ended: the file job's request cannot be answered. */
-        cli_file_cancel(WASMOS_PEER_GONE);
-        return;
-    }
+    cli_fs_peer_gone((int32_t)msg->arg0);
     if (g_vt_endpoint < 0 || msg->arg0 != g_vt_endpoint) {
         return;
     }
@@ -1584,173 +1402,88 @@ static void cli_report_spawn_failure(const char* what, int32_t code) {
 /* --- Command lookup. ---
  *
  * A bare command name is looked for in each $PATH directory in order, then in
- * the shell's cwd, by opening each candidate (a filesystem job). The first
- * candidate that opens is spawned. The lookup reports why it came up empty:
- * 0 when every probe found the file simply not there, otherwise the FIRST
- * packed reason that was something else -- a lookup that reports "no such
- * command" on a transient FS error sends its reader after a missing mount that
- * is mounted. open() is the probe, not stat(): the spawn reads the file, so a
- * candidate that cannot be opened cannot be run. */
+ * the shell's cwd (cli_lookup_t, cli_file.h); the first candidate that opens is
+ * spawned. The lookup reports why it came up empty: WASMOS_ERR_FS_NOT_FOUND
+ * when every probe found the file simply not there, otherwise the FIRST packed
+ * reason that was something else -- a lookup that reports "no such command"
+ * on a transient FS error sends its reader after a missing mount that is
+ * mounted. */
+static cli_lookup_t g_lookup;
+/* What the lookup in flight spawns once it resolves. */
 static struct {
-    char word[64];      /* the command word, as typed, for the report */
-    char prog[96];      /* the file name looked for */
-    char candidate[96]; /* the path being probed */
-    const char* args;   /* the argument list (cli_spawn_line's, static) */
+    char word[64];    /* the command word, as typed, for the report */
+    const char* args; /* the argument list (cli_spawn_line's, static) */
     uint32_t args_len;
     cli_spawn_done_fn done;
     const char* what;
-    int32_t path_pos; /* offset in $PATH of the next directory */
-    int32_t reason;   /* the first probe failure other than FS_NOT_FOUND */
-    uint8_t mode;     /* cli_spawn_mode_t */
-    uint8_t active;
-    uint8_t due;       /* the next probe is to be started by cli_lookup_pump */
-    uint8_t tried_cwd; /* the cwd fallback was probed */
-} g_lookup;
+    uint8_t mode; /* cli_spawn_mode_t */
+} g_lookup_spawn;
 
-static void cli_lookup_next(void);
-
-/* The lookup ended without a spawn in flight. A typed command reports a word
- * it could not resolve itself and ends; for a script, the spawn's `done` runs
- * with the reason (WASMOS_ERR_FS_NOT_FOUND when the command is absent). A
- * spawn that could not be sent ends through `done` as the spawn's failure. */
-static void cli_lookup_fail(int32_t unresolved_reason, int32_t send_rc) {
-    const cli_spawn_done_fn done = g_lookup.done;
-    g_lookup.active = 0;
-    if (send_rc != 0) {
-        done(send_rc, 0);
+/* The lookup ended: spawn what it found, or report why it found nothing. A
+ * typed command reports a word it could not resolve itself and ends; for a
+ * script, the spawn's `done` runs with the reason. A spawn that could not be
+ * sent ends through `done` as the spawn's failure. */
+static void cli_lookup_done(void* user, int32_t status, const char* path) {
+    const cli_spawn_done_fn done = g_lookup_spawn.done;
+    int32_t rc;
+    (void)user;
+    if (status == 0) {
+        rc = cli_spawn_send(path,
+                            g_lookup_spawn.args,
+                            g_lookup_spawn.args_len,
+                            (cli_spawn_mode_t)g_lookup_spawn.mode,
+                            done);
+        if (rc != 0) {
+            done(rc, 0);
+        }
         return;
     }
-    if (g_lookup.what) {
-        cli_report_unresolved(g_lookup.word, unresolved_reason);
+    if (g_lookup_spawn.what) {
+        cli_report_unresolved(g_lookup_spawn.word, status == WASMOS_ERR_FS_NOT_FOUND ? 0 : status);
         cli_command_done();
         return;
     }
-    done(unresolved_reason != 0 ? unresolved_reason : WASMOS_ERR_FS_NOT_FOUND, 0);
-}
-
-/* A probe ended: the candidate opened, or `status` says why not. */
-static void cli_lookup_probed(int32_t status, char* text, uint32_t len) {
-    (void)len;
-    free(text);
-    if (status == 0) {
-        const int32_t rc = cli_spawn_send(g_lookup.candidate,
-                                          g_lookup.args,
-                                          g_lookup.args_len,
-                                          (cli_spawn_mode_t)g_lookup.mode,
-                                          g_lookup.done);
-        if (rc != 0) {
-            cli_lookup_fail(0, rc);
-        } else {
-            g_lookup.active = 0;
-        }
-        return;
-    }
-    if (g_lookup.reason == 0 && status != WASMOS_ERR_FS_NOT_FOUND) {
-        g_lookup.reason = status;
-    }
-    cli_lookup_next();
-}
-
-/* The next candidate into g_lookup.candidate: the next $PATH directory's, then
- * the cwd's. Returns 0, or -1 when none is left. A directory too long for a
- * candidate is skipped; a too-long cwd candidate ends the lookup. */
-static int cli_lookup_candidate(void) {
-    const char* path = cli_env_get("PATH");
-    char* candidate = g_lookup.candidate;
-    const int32_t cap = (int32_t)sizeof(g_lookup.candidate);
-    int n;
-
-    while (path && g_lookup.path_pos >= 0) {
-        const int32_t seg_start = g_lookup.path_pos;
-        int32_t i = seg_start;
-        while (path[i] != ':' && path[i] != '\0') {
-            i++;
-        }
-        g_lookup.path_pos = path[i] == '\0' ? -1 : i + 1;
-        const int32_t seg_len = i - seg_start;
-        if (seg_len > 0 && seg_len < cap) {
-            int32_t pos = 0;
-            for (int32_t j = 0; j < seg_len && pos + 1 < cap; ++j) {
-                candidate[pos++] = path[seg_start + j];
-            }
-            if (pos > 0 && candidate[pos - 1] != '/' && pos + 1 < cap) {
-                candidate[pos++] = '/';
-            }
-            for (int32_t j = 0; g_lookup.prog[j] && pos + 1 < cap; ++j) {
-                candidate[pos++] = g_lookup.prog[j];
-            }
-            candidate[pos] = '\0';
-            return 0;
-        }
-    }
-    if (g_lookup.tried_cwd) {
-        return -1;
-    }
-    g_lookup.tried_cwd = 1;
-    if (g_cwd[0] == '/' && g_cwd[1] == '\0') {
-        n = snprintf(candidate, (size_t)cap, "/%s", g_lookup.prog);
-    } else {
-        n = snprintf(candidate, (size_t)cap, "%s/%s", g_cwd, g_lookup.prog);
-    }
-    return n < 0 || n >= cap ? -1 : 0;
-}
-
-/* Probe the next candidate, or end the lookup when none is left. A probe that
- * cannot be started counts as that candidate's failure. */
-static void cli_lookup_next(void) {
-    for (;;) {
-        int32_t rc;
-        if (cli_lookup_candidate() != 0) {
-            cli_lookup_fail(g_lookup.reason, 0);
-            return;
-        }
-        rc = cli_file_start(g_lookup.candidate, 0, cli_lookup_probed);
-        if (rc == 0) {
-            return;
-        }
-        if (g_lookup.reason == 0) {
-            g_lookup.reason = rc;
-        }
-    }
+    done(status, 0);
 }
 
 /* Look up the bare name `prog` (`word` as typed) and spawn what it finds;
  * cli_spawn_send's arguments otherwise. Returns 0 once the lookup is under
  * way -- `done` (or, for a typed command, the report and cli_command_done)
  * then runs exactly once, from the main loop -- or WASMOS_AGAIN while another
- * lookup or spawn is in flight. */
+ * lookup or spawn is in flight, or cli_lookup_begin's code. */
 static int32_t cli_lookup_start(const char* word, const char* prog, const char* args,
                                 uint32_t args_len, cli_spawn_mode_t mode, cli_spawn_done_fn done,
                                 const char* what) {
+    int32_t rc;
     if (g_lookup.active || g_spawn.done) {
         return WASMOS_AGAIN;
     }
-    (void)snprintf(g_lookup.word, sizeof(g_lookup.word), "%s", word);
-    (void)snprintf(g_lookup.prog, sizeof(g_lookup.prog), "%s", prog);
-    g_lookup.args = args;
-    g_lookup.args_len = args_len;
-    g_lookup.mode = (uint8_t)mode;
-    g_lookup.done = done;
-    g_lookup.what = what;
-    g_lookup.path_pos = 0;
-    g_lookup.reason = 0;
-    g_lookup.tried_cwd = 0;
-    g_lookup.active = 1;
-    g_lookup.due = 1;
+    rc = cli_lookup_begin(&g_lookup, prog, cli_env_get("PATH"), g_cwd, cli_lookup_done, 0);
+    if (rc != 0) {
+        return rc;
+    }
+    (void)snprintf(g_lookup_spawn.word, sizeof(g_lookup_spawn.word), "%s", word);
+    g_lookup_spawn.args = args;
+    g_lookup_spawn.args_len = args_len;
+    g_lookup_spawn.mode = (uint8_t)mode;
+    g_lookup_spawn.done = done;
+    g_lookup_spawn.what = what;
     return 0;
 }
 
-/* The shell's filesystem work, run from the main loop before it parks: a
- * lookup's first probe, and the file job's settled stages. Returns 1 when
- * anything moved. */
+static int cli_script_files_step(void);
+static void cli_script_files_peer_gone(int32_t endpoint);
+
+/* The shell's filesystem work, run from the main loop before it parks: the
+ * lookup's probes and the script's file jobs. Returns 1 when anything moved. */
 static int cli_fs_pump(void) {
-    int moved = 0;
-    if (g_lookup.due) {
-        g_lookup.due = 0;
-        cli_lookup_next();
-        moved = 1;
-    }
-    return cli_file_step() || moved;
+    const int moved = cli_lookup_step(&g_lookup);
+    return cli_script_files_step() || moved;
+}
+
+static void cli_fs_peer_gone(int32_t endpoint) {
+    cli_file_peer_gone(&g_lookup.job, endpoint);
+    cli_script_files_peer_gone(endpoint);
 }
 
 /* Split `line` into its command and arguments, resolve the command and send
@@ -1844,16 +1577,96 @@ static void cli_script_exec_done(int32_t code, int32_t status) {
     wasmos_script_runner_complete(&g_runner, 0, code != 0 ? code : status);
 }
 
-static void cli_script_loaded(int32_t status, char* text, uint32_t len) {
-    (void)status;
-    wasmos_script_runner_loaded(&g_runner, text, len);
+/* The script file being read: one job, which reads the file to its end and
+ * hands the whole text to the runner. */
+static cli_file_job_t g_script_file;
+static struct {
+    char* text;
+    uint32_t len;
+    uint32_t cap;
+    int32_t status; /* the first failure of the read, 0 while none */
+} g_script_text;
+
+static void cli_script_file_opened(cli_file_job_t* job, int32_t status) {
+    if (status != 0) {
+        wasmos_script_runner_loaded(&g_runner, 0, 0);
+        return;
+    }
+    if (cli_file_read(job) != 0) {
+        g_script_text.status = WASMOS_ERR_FS_BUFFER;
+        cli_file_close(job);
+    }
 }
+
+static void cli_script_file_read(cli_file_job_t* job, int32_t len) {
+    if (len <= 0) {
+        g_script_text.status = len;
+        cli_file_close(job);
+        return;
+    }
+    if (g_script_text.cap - g_script_text.len < (uint32_t)len + 1u) {
+        const uint32_t cap = g_script_text.cap ? g_script_text.cap * 2u : CLI_FILE_CHUNK * 4u;
+        char* grown = realloc(g_script_text.text, cap);
+        if (!grown) {
+            g_script_text.status = WASMOS_NOMEM;
+            cli_file_close(job);
+            return;
+        }
+        g_script_text.text = grown;
+        g_script_text.cap = cap;
+    }
+    memcpy(g_script_text.text + g_script_text.len, job->chunk, (size_t)len);
+    g_script_text.len += (uint32_t)len;
+    g_script_text.text[g_script_text.len] = '\0';
+    if (cli_file_read(job) != 0) {
+        g_script_text.status = WASMOS_ERR_FS_BUFFER;
+        cli_file_close(job);
+    }
+}
+
+static void cli_script_file_closed(cli_file_job_t* job) {
+    char* text = g_script_text.text;
+    const uint32_t len = g_script_text.len;
+    (void)job;
+    g_script_text.text = 0;
+    g_script_text.len = 0;
+    g_script_text.cap = 0;
+    if (g_script_text.status != 0) {
+        free(text);
+        wasmos_script_runner_loaded(&g_runner, 0, 0);
+        return;
+    }
+    if (!text) {
+        text = malloc(1);
+        if (text) {
+            text[0] = '\0';
+        }
+    }
+    wasmos_script_runner_loaded(&g_runner, text, text ? len : 0u);
+}
+
+static const cli_file_ops_t k_script_file_ops = {
+    .opened = cli_script_file_opened,
+    .read = cli_script_file_read,
+    .closed = cli_script_file_closed,
+};
 
 /* A script file the runner needs: read it whole as a filesystem job. A file
  * that cannot be read fails the script as one that cannot be opened. */
 static int cli_script_on_load(void* user, const char* path) {
     (void)user;
-    return cli_file_start(path, 1, cli_script_loaded) == 0 ? WASMOS_SCRIPT_HOOK_PENDING : -1;
+    g_script_text.status = 0;
+    return cli_file_open(&g_script_file, path, &k_script_file_ops, 0) == 0
+               ? WASMOS_SCRIPT_HOOK_PENDING
+               : -1;
+}
+
+static int cli_script_files_step(void) {
+    return cli_file_step(&g_script_file);
+}
+
+static void cli_script_files_peer_gone(int32_t endpoint) {
+    cli_file_peer_gone(&g_script_file, endpoint);
 }
 
 /* Script `start`: spawn, and for a service or driver continue at its READY. A
@@ -2646,6 +2459,7 @@ static void cli_phase_init_step(int32_t proc_endpoint, int32_t home_tty_arg) {
          * loop would spin on it. */
         cli_fail_and_stall("[cli] failed to create the loop's select set\n");
     }
+    cli_file_bind(&g_loop, g_endpoint);
     (void)wasmos_sys_event_register(&g_loop, VT_IPC_INPUT_NOTIFY, cli_on_input_notify, 0);
     (void)wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, cli_on_hangup, 0);
     (void)wasmos_sys_event_register(&g_loop, PROC_IPC_CHILD_READY, cli_on_child_ready, 0);

@@ -9,6 +9,7 @@ def build(b):
         "cli",
         [
             b.src("cli.c"),
+            b.src("cli_file.c"),
             b.src("cli_ls_order.c"),
             b.src("cli_path.c"),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",

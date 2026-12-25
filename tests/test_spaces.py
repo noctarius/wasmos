@@ -230,6 +230,10 @@ class SpacesTest(unittest.TestCase):
         active, count, rx, ry = self.found(mark, RESTORED)
         self.assertEqual((active, count), (b_space, count0 + 1))
         self.assertEqual([rx, ry], spot)
+        # Regression: #611 -- this click went to the corner the test's moves had
+        # not yet left: QEMU folded the moves back from the corner into motion
+        # the guest had not read, and the press was made near the corner or
+        # lost. click_at presses only once /sys/gfx/pointer reports the target.
         mark = self.session.mark()
         self.click_at(rx, ry)
         self.expect(mark, b"[test] spaces click B", "B is not back on its spot")
@@ -262,19 +266,18 @@ class SpacesTest(unittest.TestCase):
         )
 
     def test_c_pointer_reads_back_a_relative_move(self):
-        # Regression: #611 -- a click went to the corner a relative move had
-        # not yet left: QEMU folded the moves back from the corner into motion
-        # the guest had not read yet, and the pointer stayed clamped there.
-        # /sys/gfx/pointer reports where the compositor has the pointer, so a
-        # move is confirmed before anything presses.
+        # /sys/gfx/pointer reports a relative move exactly: one move from a
+        # read position, released by QEMU and applied by the guest, is read
+        # back as that position plus the move. No correction is sent.
         self.monitor()
         pointer = GuestPointer(self.session)
         x, y = pointer.read()
         width, height = self.display()
-        tx = x - 37 if x >= width // 2 else x + 37
-        ty = y - 21 if y >= height // 2 else y + 21
-        pointer.move_to(tx, ty)
-        self.assertEqual(pointer.read(), (tx, ty))
+        dx = -37 if x >= width // 2 else 37
+        dy = -21 if y >= height // 2 else 21
+        pointer.move(dx, dy)
+        deadline = time.time() + 30
+        self.assertEqual(pointer.settle((x + dx, y + dy), deadline), (x + dx, y + dy))
 
 
 if __name__ == "__main__":

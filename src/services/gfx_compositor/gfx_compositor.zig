@@ -482,7 +482,7 @@ var g_mode_probe_count: u32 = 0;
 var g_font_change_pending: bool = false;
 var g_font_next_endpoint: u32 = IPC_ENDPOINT_NONE;
 // Set when the process manager refuses the "gfx" registration; the main loop
-// then returns -1.
+// then returns WASMOS_ERR_DRIVER_REGISTER.
 var g_register_failed: bool = false;
 
 // The sysfs owner (docs/architecture/40-sysfs.md): /sys/gfx and its LEAF
@@ -1047,6 +1047,10 @@ fn ipc_call(destination: u32, request_id: u32, msg_type: u32, arg0: u32, arg1: u
 const GFX_CALL_WAIT_MS: u32 = 20;
 const GFX_CALL_MAX_EMPTY_WAITS: u32 = 250;
 
+// TODO(#1034): a synchronous call -- send, then poll g_ipc_loop alone until the
+// reply. Nothing else is served meanwhile: a /sys/gfx/pointer render waits it
+// out, and an fb mode call (up to ~5 s) can outlast sysfs's render deadline, so
+// an OPEN of the node during a mode change fails.
 fn ipc_call_budgeted(destination: u32, request_id: u32, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32, out: *c.nd_ipc_message_t, max_empty_polls: u32) i32 {
     const cb_store = struct {
         fn onResolve(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {

@@ -2586,7 +2586,12 @@ class QemuSession:
 
 
 # A /sys/gfx/pointer value: the pointer's screen position, "x y".
-POINTER_VALUE = re.compile(rb"(?m)^(\d+) (\d+)\r?$")
+POINTER_VALUE = re.compile(rb"(?m)^(\d+) (\d+)\r?\n")
+
+# Nudged reads in a row that find the pointer unmoved short of where the motion
+# sent puts it before GuestPointer takes the read as its position: the rest of
+# the motion was dropped (virtio-input), not held.
+POINTER_UNMOVED_READS = 3
 
 
 class GuestPointer:
@@ -2594,19 +2599,25 @@ class GuestPointer:
     /sys/gfx/pointer, which the compositor renders from its own position when
     the file is opened (docs/architecture/20-graphics-framebuffer-and-compositor.md).
 
-    A relative move is not where the pointer is until the guest says so. QEMU's
-    PS/2 mouse adds every move to the motion it still holds and hands it out in
-    packets of at most 127 counts as the guest reads them, so a busy guest is
-    still working off earlier motion when the next move arrives; virtio-input
-    drops a report the guest has no buffer for. And QEMU samples the buttons
-    only when it builds a packet: a press and release made while its queue is
-    full of motion never reach the guest at all.
+    A relative move is not where the pointer is until the guest says so:
 
-    So every position is read back. A correction is sent only once two reads
-    in a row agree -- the pointer has stopped -- since a read taken while
-    motion is in flight would make it overshoot. A click presses only once two
-    reads in a row find the pointer on its target, which also means no motion
-    is left for the press to queue behind.
+    - QEMU's PS/2 mouse (hw/input/ps2.c) adds every move to the motion it
+      holds and turns that into packets of at most 127 counts only when an
+      input event syncs it, and only while its 16-byte queue has room. Motion
+      past the room stays in QEMU, whatever the guest reads, until the next
+      input event. It is never dropped.
+    - virtio-input drops a report the guest has no buffer for.
+    - QEMU samples the buttons only when it builds a packet: a press and
+      release made while the queue is full never reach the guest.
+
+    So GuestPointer keeps where the motion it sent puts the pointer
+    (`expected`) and reads the compositor's position back. While the two
+    differ, each read is preceded by an empty move, the input event that
+    makes QEMU release what it holds. A read that stays short of `expected`
+    for POINTER_UNMOVED_READS nudged reads is taken as the position (motion
+    was dropped) and corrected from. A click presses only once two reads in a
+    row find the pointer on its target with all the motion sent applied, so
+    nothing but empty packets can be queued ahead of the press.
     """
 
     def __init__(self, session: "QemuSession", timeout_s: int = 60):
@@ -2614,9 +2625,9 @@ class GuestPointer:
         self.timeout_s = timeout_s
 
     def read(self) -> tuple:
-        """The position the compositor has for the pointer, (x, y). Waits for
-        the shell's prompt after the value, so the next command is typed to the
-        shell and not to cat."""
+        """The position the compositor has for the pointer, (x, y). Matches only
+        a whole line, and waits for the shell's prompt after it, so the next
+        command is typed to the shell and not to cat."""
         start = self.session.send_command(
             "cat /sys/gfx/pointer", timeout_s=self.timeout_s
         )
@@ -2629,38 +2640,61 @@ class GuestPointer:
         self.session.expect_from(start + m.end(), CLI_PROMPT, timeout_s=self.timeout_s)
         return int(m.group(1)), int(m.group(2))
 
-    def move(self, dx: int, dy: int, step: int = 16) -> None:
-        """Send a relative move of (dx, dy) in steps of at most `step` counts."""
+    def move(self, dx: int, dy: int, step: int = 127) -> None:
+        """Send a relative move of (dx, dy) in steps of at most `step` counts;
+        (0, 0) sends one empty move. 127 is the most one PS/2 packet carries;
+        every step is one virtio-input report, which the guest may drop, so
+        fewer steps lose less."""
         mon = self.session.monitor
-        while dx or dy:
+        while True:
             sx = max(-step, min(step, dx))
             sy = max(-step, min(step, dy))
             mon.hmp(f"mouse_move {sx} {sy}")
             dx -= sx
             dy -= sy
+            if not dx and not dy:
+                return
+
+    def settle(self, expected: tuple, deadline: float) -> tuple:
+        """Read until the pointer is at `expected`, nudging QEMU before each
+        read; returns `expected`, or the position the pointer stayed at for
+        POINTER_UNMOVED_READS nudged reads short of it. Raises AssertionError
+        past `deadline` (time.time())."""
+        at = self.read()
+        unmoved = 0
+        while at != expected:
+            if time.time() >= deadline:
+                raise AssertionError(
+                    f"the pointer is at {at}, not yet at {expected}\n"
+                    f"--- tail ---\n{self.session.tail()}\n"
+                )
+            self.move(0, 0)
+            prev, at = at, self.read()
+            unmoved = unmoved + 1 if at == prev else 0
+            if unmoved >= POINTER_UNMOVED_READS:
+                break
+        return at
 
     def move_to(self, x: int, y: int) -> None:
         """Bring the pointer to screen (x, y); returns once two reads in a row
-        find it there. Raises AssertionError when it is not there within the
-        timeout."""
+        find it there with all the motion sent applied. Raises AssertionError
+        when it is not there within the timeout."""
         deadline = time.time() + self.timeout_s * _TIMEOUT_SCALE
+        target = (x, y)
         at = self.read()
-        if at != (x, y):
-            self.move(x - at[0], y - at[1])
-            at = None
         while True:
-            prev, at = at, self.read()
-            if at != prev:
+            if at == target:
+                at = self.read()
+                if at == target:
+                    return
                 continue
-            if at == (x, y):
-                return
             if time.time() >= deadline:
                 raise AssertionError(
-                    f"the pointer stopped at {at}, not at {(x, y)}\n"
+                    f"the pointer stopped at {at}, not at {target}\n"
                     f"--- tail ---\n{self.session.tail()}\n"
                 )
             self.move(x - at[0], y - at[1])
-            at = None
+            at = self.settle(target, deadline)
 
     def press(self, button: int = 1) -> None:
         """Click `button` (HMP mask: 1 left, 2 right, 4 middle) where the

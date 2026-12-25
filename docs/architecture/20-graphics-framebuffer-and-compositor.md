@@ -557,10 +557,11 @@ endpoint of its own, again whenever a sysfs appears.
 
 The node is how a test confirms where a relative move left the pointer before
 it presses (`GuestPointer`, `scripts/qemu_test_framework.py`). A relative move
-is not a position: QEMU's PS/2 mouse hands motion to the guest only as fast as
-the guest reads its packets, and adds every later move to what it still
-holds, so a move made against stale motion lands somewhere else; virtio-input
-drops a report the guest has no buffer for.
+is not a position: QEMU's PS/2 mouse turns motion into packets only when an
+input event syncs it and only while its queue has room, holding the rest
+until the next input event; virtio-input drops a report the guest has no
+buffer for. While a node is open, a synchronous compositor call (font or fb,
+#1034) delays its render.
 
 ---
 

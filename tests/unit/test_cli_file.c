@@ -640,7 +640,8 @@ static int test_a_close_during_the_open_closes_what_opens(void) {
 }
 
 /* fs-manager's end, delivered as its hangup while a read waits, rejects the
- * read with WASMOS_PEER_GONE. */
+ * read with WASMOS_PEER_GONE: the shell's loop dispatches the hangup, and the
+ * IPC-future bridge rejects the read's future. */
 static int test_a_hangup_rejects_the_waiting_read(void) {
     shell_reset();
     add_file("/dev/tty", 0, 0, 1);
@@ -649,15 +650,6 @@ static int test_a_hangup_rejects_the_waiting_read(void) {
     }
     run_job(&g_job);
     fs_end();
-    for (int i = 0; i < 8; ++i) {
-        wasmos_ipc_message_t m;
-        if (!take(&m)) {
-            break;
-        }
-        if (m.type == WASMOS_IPC_HANGUP) {
-            cli_file_peer_gone(&g_job, (int32_t)m.arg0);
-        }
-    }
     run_job(&g_job);
     if (g_seen.reads != 1 || g_seen.last_read != WASMOS_PEER_GONE) {
         return __LINE__;
@@ -673,7 +665,13 @@ static int test_a_hangup_of_another_peer_is_ignored(void) {
         return __LINE__;
     }
     run_job(&g_job);
-    cli_file_peer_gone(&g_job, 99);
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = WASMOS_IPC_HANGUP;
+    m.source = KERNEL_SOURCE;
+    m.destination = SHELL_EP;
+    m.arg0 = 99u;
+    push(&m);
     run_job(&g_job);
     if (g_seen.reads != 0 || g_job.stage != CLI_FILE_READING) {
         return __LINE__;

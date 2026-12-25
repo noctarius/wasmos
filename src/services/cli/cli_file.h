@@ -80,10 +80,12 @@ void cli_file_bind(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint);
  * earlier resolution names a process that has ended. The shell's reply
  * endpoint is made to await the endpoint returned (ipc_peer_await, one record
  * per awaited endpoint; docs/architecture/09-process-and-ipc.md,
- * "Peer Hangup"), so its end reaches the shell as WASMOS_IPC_HANGUP even
- * before it answers. Returns the endpoint, WASMOS_ERR_FS_NOT_READY when no
- * fs-manager is registered, or WASMOS_PEER_GONE when the registered one has
- * ended. */
+ * "Peer Hangup"): the shell's own cd/ls/readlink requests are raw intents,
+ * which the IPC-future bridge does not await, and the await's refusal tells an
+ * ended fs-manager from a live one before anything is sent. A job's futures
+ * are awaited by the bridge as well, and its hangup rejects them (doc 32 §51).
+ * Returns the endpoint, WASMOS_ERR_FS_NOT_READY when no fs-manager is
+ * registered, or WASMOS_PEER_GONE when the registered one has ended. */
 int32_t cli_file_fs_endpoint(void);
 
 /* Open `path` read-only on an idle `job`. Returns 0 once the open is in flight
@@ -107,10 +109,6 @@ void cli_file_close(cli_file_job_t* job);
 /* Report what settled since the last call. Returns 1 when the job moved, so
  * the shell steps again before it parks; 0 while it waits or is idle. */
 int cli_file_step(cli_file_job_t* job);
-
-/* The process behind `endpoint` has ended (WASMOS_IPC_HANGUP): a job whose
- * requests go to it has them rejected with WASMOS_PEER_GONE. */
-void cli_file_peer_gone(cli_file_job_t* job, int32_t endpoint);
 
 /* A PATH lookup: a bare command name looked for in each $PATH directory in
  * order, then in the working directory, by opening each candidate. The first

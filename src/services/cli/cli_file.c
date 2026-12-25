@@ -229,18 +229,6 @@ int cli_file_step(cli_file_job_t* job) {
     }
 }
 
-void cli_file_peer_gone(cli_file_job_t* job, int32_t endpoint) {
-    if (!job || job->stage == CLI_FILE_IDLE || job->fs_endpoint != endpoint) {
-        return;
-    }
-    if (job->future) {
-        wasmos_sys_wasm_ipc_future_cancel(&job->op.request.ipc, WASMOS_PEER_GONE);
-    }
-    if (job->close_future) {
-        wasmos_sys_wasm_ipc_future_cancel(&job->close_op.request.ipc, WASMOS_PEER_GONE);
-    }
-}
-
 /* --- PATH lookup --- */
 
 static void cli_lookup_next(cli_lookup_t* lookup);

@@ -668,11 +668,10 @@ static void cli_on_input_notify(void* user, const wasmos_ipc_message_t* msg) {
     g_read_due = 1;
 }
 
-static void cli_fs_peer_gone(int32_t endpoint);
-
-/* A peer has ended (WASMOS_IPC_HANGUP, arg0 = its endpoint). fs-manager's end
- * rejects the requests of the filesystem jobs sent to it with
- * WASMOS_PEER_GONE. The vt this shell
+/* A peer has ended (WASMOS_IPC_HANGUP, arg0 = its endpoint). The loop has
+ * already rejected the filesystem jobs' requests to an ended fs-manager with
+ * WASMOS_PEER_GONE (docs/architecture/32-coroutines-futures-promises.md §51).
+ * The vt this shell
  * writes to and reads from ending is the session's end: its session -- the writer
  * registration, raw input mode -- went with it, and the shell holds no way to
  * rebuild it in place, so it exits, as a failure: the supervisor (cli@tty1,
@@ -684,7 +683,6 @@ static void cli_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     if (!msg) {
         return;
     }
-    cli_fs_peer_gone((int32_t)msg->arg0);
     if (g_vt_endpoint < 0 || msg->arg0 != g_vt_endpoint) {
         return;
     }
@@ -1476,18 +1474,12 @@ static int32_t cli_lookup_start(const char* word, const char* prog, const char* 
 }
 
 static int cli_script_files_step(void);
-static void cli_script_files_peer_gone(int32_t endpoint);
 
 /* The shell's filesystem work, run from the main loop before it parks: the
  * lookup's probes and the script's file jobs. Returns 1 when anything moved. */
 static int cli_fs_pump(void) {
     const int moved = cli_lookup_step(&g_lookup);
     return cli_script_files_step() || moved;
-}
-
-static void cli_fs_peer_gone(int32_t endpoint) {
-    cli_file_peer_gone(&g_lookup.job, endpoint);
-    cli_script_files_peer_gone(endpoint);
 }
 
 /* Split `line` into its command and arguments, resolve the command and send
@@ -1722,12 +1714,6 @@ static int cli_script_files_step(void) {
         file = next;
     }
     return moved;
-}
-
-static void cli_script_files_peer_gone(int32_t endpoint) {
-    for (cli_script_file_t* file = g_script_files; file; file = file->next) {
-        cli_file_peer_gone(&file->job, endpoint);
-    }
 }
 
 /* Script `start`: spawn, and for a service or driver continue at its READY. A

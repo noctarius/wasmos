@@ -246,7 +246,8 @@ them are libc's own filesystem client:
   on the loop's select set until a message arrives. A call is a request and
   its wait, one at a time; a call that needs several requests (a multi-chunk
   `read`) makes them in turn.
-- Before each request the endpoint awaits fs-manager (`wasmos_ipc_peer_await`).
+- Before each request the endpoint awaits fs-manager (`wasmos_ipc_peer_await`,
+  registered by the IPC-future bridge on every send; doc 32 §51).
   fs-manager's end (`WASMOS_IPC_HANGUP` naming it) rejects the request in
   flight with `WASMOS_PEER_GONE`; an fs-manager already gone is reported as
   `WASMOS_PEER_GONE` before anything is sent, and one that ends between the

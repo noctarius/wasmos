@@ -309,7 +309,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: CCACHE_DIR="$PWD/.cache/ccache" ccache -s
 
-      # boot-and-init's one toolchain-bound test: it configures and builds a
+      # processes-and-faults' one toolchain-bound test: it configures and builds a
       # ring-3 shadow tree beside this one, so the battery jobs, which run from
       # a prebuilt tree without a toolchain, skip it (WASMOS_TEST_PREBUILT).
       # It runs here, on the SMP configurations the batteries run under, and
@@ -701,7 +701,7 @@ jobs:
           && fromJSON('["self-hosted", "Linux", "ARM64"]')
           || (matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     # Bounds a wedged battery, which on a self-hosted runner has no other limit
-    # than GitHub's six hours; the longest battery takes ~45 min under TCG.
+    # than GitHub's six hours; a battery takes ~10 min under TCG.
     timeout-minutes: 90
     strategy:
       # One cell's failure must not cancel the others: the whole point is to

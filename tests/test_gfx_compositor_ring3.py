@@ -4,9 +4,9 @@ isolation-and-separation.md, "Native Service Isolation").
 gfx-compositor is a native `.wap` built for the ring-3 loader
 (src/services/gfx_compositor/BUILD.py, native(ring3=True)). The process the
 "gfx" service name resolves to reports ring 3 in /sys/proc/<pid>/ring. What it
-composites is checked by the graphics-and-vt battery, which runs against this
-build: test_native_borrow_revoke.py, test_gfx_surface_recycle.py,
-test_gfx_keyboard.py and test_vt_framebuffer_ownership.py among others.
+composites is checked by the graphics tests, which run against this build:
+test_native_borrow_revoke.py, test_gfx_surface_recycle.py, test_gfx_keyboard.py
+and test_vt_framebuffer_ownership.py among others.
 """
 
 import os

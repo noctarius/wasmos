@@ -268,11 +268,12 @@ static void alias_ref_drop(uint64_t phys) {
  * slot copies that access in turn. A destination page already mapped to the
  * same frame is skipped. Returns 0, or -1 when a source page is not
  * committed, a destination page is mapped to another frame, or a mapping fails;
- * pages aliased before the failure stay mapped. Each alias of a frame the allocator handed out holds a reference of
- * its own on it, so the frame stays allocated while the alias maps it, whatever
- * the source slot does with it; a frame the allocator does not own (firmware
- * under a phys_map window) is aliased without one. The destination releases its
- * aliases with linmem_slot_unmap, never linmem_slot_decommit. */
+ * pages aliased before the failure stay mapped. Each alias of a frame the
+ * allocator handed out holds a reference of its own on it, so the frame stays
+ * allocated while the alias maps it, whatever the source slot does with it; a
+ * frame the allocator does not own (firmware under a phys_map window) is
+ * aliased without one. The destination releases its aliases with
+ * linmem_slot_unmap, never linmem_slot_decommit. */
 int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page,
                       uint64_t src_va_base, uint64_t src_from_page) {
     for (uint64_t p = from_page; p < to_page; ++p) {

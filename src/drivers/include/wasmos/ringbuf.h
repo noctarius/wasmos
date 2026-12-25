@@ -60,20 +60,24 @@ extern "C" {
 #define WASMOS_RINGBUF_FLAG_RESET (1u << 1)            /* stream reset/aborted */
 #define WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED (1u << 2) /* producer dropped data */
 
-/* Shared header, fixed 64 bytes. `write` and `read` are kept far apart within
- * the header so the two owners touch different words; the reserved padding also
- * leaves room to grow the ABI (stats, close/reset detail) without re-cutting
- * the header size. Producer owns `write`; consumer owns `read`. */
+/* Shared header, fixed 64 bytes. The producer's words (`write`,
+ * `space_wanted`) and the consumer's (`read`, `space_answered`) are kept far
+ * apart within the header so the two owners touch different words; the
+ * reserved padding also leaves room to grow the ABI (stats, close/reset
+ * detail) without re-cutting the header size. Every word but `flags` has one
+ * writer. */
 typedef struct __attribute__((packed, aligned(64))) wasmos_ringbuf_hdr {
-    uint32_t magic;     /* +0  WASMOS_RINGBUF_MAGIC */
-    uint16_t version;   /* +4  WASMOS_RINGBUF_VERSION */
-    uint16_t hdr_bytes; /* +6  = WASMOS_RINGBUF_HDR_BYTES (64) */
-    uint32_t capacity;  /* +8  data-region bytes; power of two */
-    uint32_t flags;     /* +12 WASMOS_RINGBUF_FLAG_* */
-    uint32_t write;     /* +16 producer-owned, free-running */
-    uint32_t _pad_w[7]; /* +20 pad producer/consumer words apart */
-    uint32_t read;      /* +48 consumer-owned, free-running */
-    uint32_t _pad_r[3]; /* +52 pad to 64 bytes total */
+    uint32_t magic;          /* +0  WASMOS_RINGBUF_MAGIC */
+    uint16_t version;        /* +4  WASMOS_RINGBUF_VERSION */
+    uint16_t hdr_bytes;      /* +6  = WASMOS_RINGBUF_HDR_BYTES (64) */
+    uint32_t capacity;       /* +8  data-region bytes; power of two */
+    uint32_t flags;          /* +12 WASMOS_RINGBUF_FLAG_* */
+    uint32_t write;          /* +16 producer-owned, free-running */
+    uint32_t space_wanted;   /* +20 producer-owned: wasmos_ringbuf_arm_space */
+    uint32_t _pad_w[6];      /* +24 pad producer/consumer words apart */
+    uint32_t read;           /* +48 consumer-owned, free-running */
+    uint32_t space_answered; /* +52 consumer-owned: wasmos_ringbuf_space_waiter */
+    uint32_t _pad_r[2];      /* +56 pad to 64 bytes total */
 } wasmos_ringbuf_hdr_t;
 
 _Static_assert(sizeof(wasmos_ringbuf_hdr_t) == WASMOS_RINGBUF_HDR_BYTES,
@@ -127,6 +131,8 @@ static inline int32_t wasmos_ringbuf_init(wasmos_ringbuf_t* rb, void* base, uint
     hdr->flags = 0u;
     hdr->write = 0u;
     hdr->read = 0u;
+    hdr->space_wanted = 0u;
+    hdr->space_answered = 0u;
     hdr->version = (uint16_t)WASMOS_RINGBUF_VERSION;
     hdr->hdr_bytes = (uint16_t)WASMOS_RINGBUF_HDR_BYTES;
     /* Publish magic last (release): a peer that sees the magic sees a fully
@@ -235,6 +241,58 @@ static inline uint32_t wasmos_ringbuf_flags(const wasmos_ringbuf_t* rb) {
  * single-writer flag words or runtime RMW support. */
 static inline void wasmos_ringbuf_set_flags(wasmos_ringbuf_t* rb, uint32_t mask) {
     __atomic_or_fetch(&rb->hdr->flags, mask, __ATOMIC_RELEASE);
+}
+
+/* --- waiting for room ---
+ *
+ * A producer that finds the ring full and has more to write waits for the
+ * consumer to free space; the ring's transport carries the wakeup (for a TCP
+ * socket, NET_IPC_TX_SPACE_NOTIFY, docs/architecture/22). The header records
+ * the wait so the consumer knows to send one. The producer arms it
+ * (wasmos_ringbuf_arm_space) and only then re-reads the free space, parking
+ * only when that re-read still finds the ring full. The consumer, after
+ * advancing `read`, asks whether a wait is armed (wasmos_ringbuf_space_waiter)
+ * and wakes the producer when it is. A wait is armed while `space_wanted`
+ * differs from `space_answered`: the producer bumps the one, the consumer
+ * copies it into the other, so each word has one writer and neither side
+ * needs an atomic read-modify-write, which a WASM guest cannot execute
+ * (docs/architecture/06-memory-management.md).
+ *
+ * No wakeup is lost. The producer's arm is a sequentially consistent store
+ * followed by a sequentially consistent load of `read`; the consumer's check
+ * follows its store of `read` with a sequentially consistent fence and load of
+ * `space_wanted`. In the single total order of those operations one side's
+ * store comes first, so either the producer's re-read sees the space freed or
+ * the consumer sees the wait armed. In a WASM guest, where the fence is
+ * deleted at link time, every atomic access is itself sequentially consistent,
+ * which gives the same order. A peer that corrupts these words costs only its
+ * own wakeups. */
+
+/* PRODUCER: arms a wait for room, then returns the ring's free bytes read
+ * after the arm. 0 means the consumer answers the wait after it next frees
+ * space; more than 0 means space was freed meanwhile -- write it, and arm
+ * again if the ring fills. The wait stays armed either way, so a producer
+ * woken must re-read the ring rather than assume room. Arming twice before an
+ * answer is one wait. */
+static inline uint32_t wasmos_ringbuf_arm_space(wasmos_ringbuf_t* rb) {
+    uint32_t wanted = __atomic_load_n(&rb->hdr->space_wanted, __ATOMIC_RELAXED) + 1u;
+    __atomic_store_n(&rb->hdr->space_wanted, wanted, __ATOMIC_SEQ_CST);
+    uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_SEQ_CST);
+    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_RELAXED); /* sole writer */
+    return rb->capacity - (w - r);
+}
+
+/* CONSUMER, after advancing `read`: 1 when the producer armed a wait for room
+ * since the last answer -- the caller wakes it -- and the wait is answered;
+ * else 0. */
+static inline int32_t wasmos_ringbuf_space_waiter(wasmos_ringbuf_t* rb) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    uint32_t wanted = __atomic_load_n(&rb->hdr->space_wanted, __ATOMIC_SEQ_CST);
+    if (wanted == __atomic_load_n(&rb->hdr->space_answered, __ATOMIC_RELAXED)) {
+        return 0;
+    }
+    __atomic_store_n(&rb->hdr->space_answered, wanted, __ATOMIC_RELAXED);
+    return 1;
 }
 
 /* --- internal copy helpers (wraparound-aware) ---

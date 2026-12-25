@@ -177,8 +177,8 @@ static void load_trust(int32_t reply_ep, int count, int32_t* out, int* at_once) 
         if (!full) {
             return;
         }
-        /* The process manager's or the keyring's queue was full: it is given
-         * a turn first. */
+        /* TODO(#1062): no event says the process manager's or the keyring's
+         * queue has room again, so the next start only follows a yield. */
         (void)wasmos_sched_yield();
     }
 }
@@ -223,16 +223,19 @@ static void drop_doorbells(void) {
 
 /* Waits for the socket's next doorbell after a pump that moved nothing:
  * NET_IPC_RX_NOTIFY (bytes arrived) or NET_IPC_TX_SPACE_NOTIFY (the full TX
- * ring has room). The doorbells queued so far are dropped and the pump run
- * again first, so one that arrives after that pump is still queued when the
- * wait starts. A TX doorbell still owed after that pump (net-stack's queue
- * was full) is not waited on -- nothing would answer it -- but given a turn,
- * and the next pump rings it again. Returns the pump's count or code. */
+ * ring has room; a pump that leaves ciphertext in the session armed the wait
+ * net-stack answers with it). The doorbells queued so far are dropped and the
+ * pump run again first, so one that arrives after that pump is still queued
+ * when the wait starts. A TX doorbell still owed after that pump (net-stack's
+ * queue was full) is not waited on -- nothing would answer it -- but given a
+ * turn, and the next pump rings it again. Returns the pump's count or code. */
 static int32_t park(int32_t tls) {
     drop_doorbells();
     int32_t moved = wasmos_tls_net_pump(tls, &g_sock);
     if (moved == 0) {
         if (g_sock.tx_doorbell_owed) {
+            /* TODO(#1062): no event says net-stack's queue has room again,
+             * so this yields until the pump's doorbell is taken. */
             (void)wasmos_sched_yield();
         } else {
             wait_socket();

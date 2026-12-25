@@ -588,11 +588,6 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
         return;
     }
     pcb = (struct altcp_pcb*)socket->pcb;
-    /* A client finds its TX ring full only when it has more to write, and then
-     * waits for NET_IPC_TX_SPACE_NOTIFY rather than polling: a drain that
-     * starts on a full ring and frees part of it sends one (doc 22, "Doorbells
-     * and wakeups"). */
-    const int was_full = wasmos_ringbuf_is_full(&socket->tx_ring);
     for (;;) {
         uint32_t sndbuf = altcp_sndbuf(pcb);
         uint32_t used = wasmos_ringbuf_used(&socket->tx_ring);
@@ -618,7 +613,10 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
             break;
         }
         if (err != ERR_OK) {
+            /* The client may be parked waiting for room or for bytes; the
+             * reset ends either wait (doc 22, "Doorbells and wakeups"). */
             wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_RESET);
+            net_stack_notify_rx(socket);
             break;
         }
         (void)wasmos_ringbuf_skip(&socket->tx_ring, got);
@@ -626,7 +624,11 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
     }
     if (wrote_any) {
         (void)altcp_output(pcb);
-        if (was_full) {
+        /* After the skips: a client that found the ring full armed a wait for
+         * room before it read the ring again, so either it saw this drain's
+         * room or the wait is seen here (wasmos/ringbuf.h, "waiting for
+         * room"; doc 22, "Doorbells and wakeups"). */
+        if (wasmos_ringbuf_space_waiter(&socket->tx_ring)) {
             net_stack_notify(socket, NET_IPC_TX_SPACE_NOTIFY);
         }
     }

@@ -161,6 +161,11 @@ typedef struct {
      * that net-stack has not been told of. A sender rings again before it
      * waits (wasmos/tls_net.h). */
     int32_t tx_doorbell_owed;
+    /* 0, or the code net-stack's endpoint refused a TX doorbell with (other
+     * than WASMOS_FULL; WASMOS_PEER_GONE once net-stack is gone). Kept for
+     * the socket's life: no doorbell reaches net-stack after it, so every
+     * later wasmos/tls_net.h call reports it rather than waiting. */
+    int32_t tx_error;
 } wasmos_net_tcp_t;
 
 /* Handshake states for wasmos_net_tcp_advance (see wasmos_net_tcp_connect_begin /
@@ -357,6 +362,7 @@ static inline void wasmos_net__reset(wasmos_net_tcp_t* s, int32_t stack_ep, int3
     s->hs_port = 0u;
     s->hs_addr = 0u;
     s->tx_doorbell_owed = 0;
+    s->tx_error = 0;
 }
 
 /* Release every resource a socket holds. Safe to call on a partially-set-up

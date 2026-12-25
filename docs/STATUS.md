@@ -1712,7 +1712,10 @@ linked feature documents for rationale and rollout plans.
   socket's rings, non-blocking (`wasmos_tls_net_pump`) or blocking, in C
   only, and answers `WASMOS_ERR_NET_RESET` after a TCP reset (once what
   arrived before it reached the session), waiting on net-stack's
-  `NET_IPC_TX_SPACE_NOTIFY` while the TX ring is full; the other
+  `NET_IPC_TX_SPACE_NOTIFY` -- the answer to a wait for room armed in the
+  ring header -- while the TX ring is full and while a close drains it; a
+  doorbell net-stack's full queue refuses is rung again after yields
+  (#1062); the other
   bindings cover the pump and load trust from PEM only (#1045).
   `tests/test_libtls_client_e2e.py` (examples/c/libtls_client) runs host
   servers pinned to TLS 1.3 and to TLS 1.2, in event-loop and blocking form:
@@ -1724,7 +1727,9 @@ linked feature documents for rationale and rollout plans.
   in its common name; under
   aarch64 HVF without `RNDR` the handshake answers `NO_ENTROPY`.
   `tests/unit/test_libtls_tls.c` and `test_libtls_net.c` cover the session
-  table, the status mapping and the socket helper's reset handling.
+  table, the status mapping and the socket helper's reset, doorbell and
+  room waits; `tests/unit/test_ringbuf.c` parks a producer thread on the
+  room wait against a consumer thread.
   `wasmos_net_tcp_send` still waits forever after a reset (#1050). Not built: client certificates, the server
   role, session resumption, TLS 1.3 KeyUpdate (mbedTLS 3.6), ALPN.
   net-stack keeps its static mbedTLS (#175).

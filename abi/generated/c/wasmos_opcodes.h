@@ -1216,9 +1216,10 @@ enum {
     NET_IPC_TX_NOTIFY = 0xB0E,
     NET_IPC_RX_NOTIFY = 0xB0F,
     /* push stack->client: arg0=sock_id. net-stack took bytes out of a TCP
-     * socket's TX ring that was full when it started draining it, so a
-     * client waiting for room can write again. A client whose TX ring is
-     * full waits for this message instead of polling the ring.
+     * socket's TX ring in which the client had armed a wait for room
+     * (wasmos_ringbuf_arm_space), so the client can write again. A client
+     * whose TX ring is full arms that wait, reads the ring again, and parks
+     * for this message instead of polling the ring.
      */
     NET_IPC_TX_SPACE_NOTIFY = 0xB18,
     /* Administrative interface up/down: arg0 = if_index, arg1 = 1 up / 0 down. */

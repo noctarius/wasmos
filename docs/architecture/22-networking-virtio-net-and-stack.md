@@ -575,14 +575,17 @@ typedef struct __attribute__((packed, aligned(64))) wasmos_ringbuf_hdr {
     uint16_t hdr_bytes; /* +6  64 */
     uint32_t capacity;  /* +8  data-region bytes; power of two */
     uint32_t flags;     /* +12 PEER_CLOSED=1 | RESET=2 | OVERFLOW_DROPPED=4 */
-    uint32_t write;     /* +16 producer-owned; free-running, NOT modulo */
-    uint32_t _pad_w[7]; /* +20 */
-    uint32_t read;      /* +48 consumer-owned; free-running, NOT modulo */
-    uint32_t _pad_r[3]; /* +52 */
+    uint32_t write;          /* +16 producer-owned; free-running, NOT modulo */
+    uint32_t space_wanted;   /* +20 producer-owned; bumped to wait for room */
+    uint32_t _pad_w[6];      /* +24 */
+    uint32_t read;           /* +48 consumer-owned; free-running, NOT modulo */
+    uint32_t space_answered; /* +52 consumer-owned; space_wanted last answered */
+    uint32_t _pad_r[2];      /* +56 */
 } wasmos_ringbuf_hdr_t;
 ```
 
-The padding keeps the two owners on different words. Both words share the one
+The padding keeps the two owners on different words. Every word but `flags`
+has one writer, so neither party needs an atomic read-modify-write on it. Both words share the one
 64-byte header, so the layout does not avoid false sharing on a machine with
 64-byte cache lines.
 
@@ -630,11 +633,24 @@ The padding keeps the two owners on different words. Both words share the one
   A client whose TX doorbell is refused with `WASMOS_FULL` therefore owes it
   and rings again before it waits, or bytes can sit in the ring with nothing
   to move them.
-- `NET_IPC_TX_SPACE_NOTIFY` answers backpressure: a drain that starts on a
-  full TCP TX ring and frees part of it sends one. A client finds the ring
-  full only when it has more to write, so it waits for this doorbell instead
-  of polling the ring; the doorbell it rang after filling the ring starts
-  such a drain, so the wait cannot miss it.
+- `NET_IPC_TX_SPACE_NOTIFY` answers backpressure through a wait recorded in
+  the ring header. A client that finds its TCP TX ring full with more to
+  write arms a wait for room (`wasmos_ringbuf_arm_space`: it bumps
+  `space_wanted`), reads the ring's free space again, and parks only when
+  that read still finds it full. net-stack, after each drain that took bytes
+  out of the ring, checks for an armed wait (`wasmos_ringbuf_space_waiter`:
+  `space_wanted` differs from `space_answered`), answers it and sends the
+  doorbell. The arm is a sequentially consistent store followed by a
+  sequentially consistent load of `read`, and the check follows the store of
+  `read` with a sequentially consistent fence and load of `space_wanted`, so
+  either the client's re-read sees the room or net-stack sees the wait. A
+  drain that was already running when the ring filled answers it too; which
+  drain frees the room does not matter. A close waits the same way for the
+  ring to empty.
+- net-stack wakes the client with `NET_IPC_RX_NOTIFY` whenever it marks a
+  ring reset: on lwIP's error callback, and when lwIP refuses a write and
+  only the TX ring is marked. A client parked for room or for bytes then
+  sees the flag.
 - Edge-triggered with the standard lost-wakeup discipline: the producer
   publishes its index **then** checks was-empty-and-signals; the consumer
   re-checks the index **after** arming its wait.

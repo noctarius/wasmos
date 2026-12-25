@@ -542,12 +542,12 @@ enum {
     WASMOS_ERR_DL_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 1), /* a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/' */
     WASMOS_ERR_DL_BAD_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 2), /* a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes */
     WASMOS_ERR_DL_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 3), /* a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table */
-    WASMOS_ERR_DL_UNRESOLVED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 4), /* a non-weak import is defined by no module of the link set and is no host call */
+    WASMOS_ERR_DL_UNRESOLVED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 4), /* a non-weak import is defined by no module of the link set and is no host call, or a library dlopen loads names an import as its start function, which is not supported */
     WASMOS_ERR_DL_SIGNATURE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 5), /* a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type */
     WASMOS_ERR_DL_LAYOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 6), /* the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits */
     WASMOS_ERR_DL_NOT_LIBRARY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 7), /* a NEEDED name or a dl_load buffer holds a package that is not a library package */
     WASMOS_ERR_DL_RUNTIME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 8), /* the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table */
-    WASMOS_ERR_DL_INSTANTIATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 9), /* the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module */
+    WASMOS_ERR_DL_INSTANTIATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 9), /* the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module */
     WASMOS_ERR_DL_NOT_LINK_SET = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 10), /* dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join */
     WASMOS_ERR_DL_BAD_HANDLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 11), /* dl_sym names a handle no library of the calling program's link set has */
     WASMOS_ERR_DL_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 12), /* the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library */
@@ -1687,12 +1687,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_DL_NOT_FOUND: return "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'";
     case WASMOS_ERR_DL_BAD_FORMAT: return "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes";
     case WASMOS_ERR_DL_UNSUPPORTED: return "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table";
-    case WASMOS_ERR_DL_UNRESOLVED: return "a non-weak import is defined by no module of the link set and is no host call";
+    case WASMOS_ERR_DL_UNRESOLVED: return "a non-weak import is defined by no module of the link set and is no host call, or a library dlopen loads names an import as its start function, which is not supported";
     case WASMOS_ERR_DL_SIGNATURE: return "a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type";
     case WASMOS_ERR_DL_LAYOUT: return "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits";
     case WASMOS_ERR_DL_NOT_LIBRARY: return "a NEEDED name or a dl_load buffer holds a package that is not a library package";
     case WASMOS_ERR_DL_RUNTIME: return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table";
-    case WASMOS_ERR_DL_INSTANTIATE: return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module";
+    case WASMOS_ERR_DL_INSTANTIATE: return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module";
     case WASMOS_ERR_DL_NOT_LINK_SET: return "dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join";
     case WASMOS_ERR_DL_BAD_HANDLE: return "dl_sym names a handle no library of the calling program's link set has";
     case WASMOS_ERR_DL_BAD_REQUEST: return "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library";

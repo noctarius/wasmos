@@ -1092,11 +1092,11 @@ audited for shared mutable state (`FIXME(smp-warp)` at `warp_runtime_enter`).
 #### Memory model
 
 WARP's global allocator is backed by the two-tier slab + page-allocator.  JIT output
-pages are allocated from 256 MB of physical memory upward (`WARP_JIT_PHYS_MIN`), and
-their kernel physmap alias is made executable (`mm_physmap_set_exec`) until they are
-freed. The kernel alias stays writable and executable for that time (TODO in
-`mem_utils_kernel.cpp`). A guest runs in ring 3 against its own mappings of the code
-and linear memory ([WARP Ring3 Implementation](31-warp-ring3-implementation.md)).
+pages are allocated from 256 MB of physical memory upward (`WARP_JIT_PHYS_MIN`); their
+kernel physmap alias is read/write and never executable, and stays writable after the
+code is emitted (TODO in `mem_utils_kernel.cpp`). A guest, start functions included,
+runs in ring 3 against its own mappings of the code and linear memory
+([WARP Ring3 Implementation](31-warp-ring3-implementation.md)).
 
 #### Host-call convention
 

@@ -422,12 +422,4 @@ int32_t mm_user_write(uint32_t context_id, uint64_t user_dst, const void* src, u
 int mm_user_range_permitted(uint32_t context_id, uint64_t user_addr, uint64_t size,
                             uint32_t needed_flags);
 
-/* Makes the physmap alias of the `pages` frames at `phys` executable (exec != 0,
- * read/write/execute) or not (read/write), as 4 KiB mappings that split any large
- * page covering them. For code the kernel runs in ring 0 through the alias (WARP
- * start functions, JIT wrappers and link-set call stubs); a caller restores
- * exec == 0 before it frees the frames. Returns 0 on success, -1 on a zero count,
- * a run outside the physmap or a mapping failure. */
-int mm_physmap_set_exec(uint64_t phys, uint64_t pages, int exec);
-
 #endif

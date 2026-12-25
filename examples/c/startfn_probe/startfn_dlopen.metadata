@@ -1,0 +1,17 @@
+version = 1
+
+# A position-independent main module that loads a library with dlopen
+# (tests/test_start_function.py).
+[package]
+name = "startfn_dlopen"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+initial_memory = 2097152
+max_memory = 4194304

@@ -35,9 +35,9 @@ public:
   /// @brief Current version of the binary module: upstream version 3 in the low half; the high half is the WASMOS
   /// revision (1: page-aligned basedata and mutable imported globals in the globals section; 2: the canonical signature
   /// map of an imported table and the body offset of every exported function; 3: the memory-size record of a link-set
-  /// member; 4: the link-set binding section, the link-set member flag and the segment bases), so a binary compiled
-  /// before a revision is refused rather than run with another layout
-  static constexpr uint32_t versionNumber{(4U << 16U) | 3U};
+  /// member; 4: the link-set binding section, the link-set member flag and the segment bases; 5: the start function's
+  /// body offset), so a binary compiled before a revision is refused rather than run with another layout
+  static constexpr uint32_t versionNumber{(5U << 16U) | 3U};
 
   /// @brief Default constructor
   BinaryModule() VB_NOEXCEPT = default;
@@ -179,6 +179,10 @@ public:
   inline uint32_t getStartFunctionBinaryOffset() const VB_NOEXCEPT {
     return startFunctionBinaryOffset_;
   }
+  ///@see startFunctionBodyOffset_
+  inline uint32_t getStartFunctionBodyOffset() const VB_NOEXCEPT {
+    return startFunctionBodyOffset_;
+  }
   ///@see functionNameSectionEnd_
   ///@return Non nullptr
   inline uint8_t const *getFunctionNameSectionEnd() const VB_NOEXCEPT {
@@ -250,6 +254,7 @@ private:
   uint8_t const *dataSegmentsEnd_;                        ///< End address of function names section exclude the Number of data segments field
   uint32_t initialMemorySize_;                            ///< inital memory size
   uint32_t startFunctionBinaryOffset_;                    ///< offset of start function end to binary module end
+  uint32_t startFunctionBodyOffset_;                      ///< start function body offset from binary start (OPBVSF7), UINT32_MAX for none
   uint32_t numDataSegments_;                              ///< Number of data segments
   uint32_t linkDataLength_;                               ///< Sum of byte-widths of variables kept in the link data.
   uint32_t moduleBinaryLength_;                           ///< Length of the binary module exclude the size of length field itself

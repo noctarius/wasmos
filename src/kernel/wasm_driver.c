@@ -70,6 +70,38 @@ static void log_wasm3_error(const char* prefix, const char* error, IM3Runtime ru
     }
 }
 
+/* Runs the module's start function before its first export call: m3_RunStart under
+ * a trap checkpoint, as wasm_driver_m3_call runs a call. wasm3 would otherwise run it
+ * inside m3_FindFunction, which reports a trap in it as a failed lookup. m3_RunStart
+ * clears the module's start function before running it and restores it when it
+ * returns an error, but not when a store fault longjmps out of it, so a failure is
+ * recorded in driver->start_failed instead: a start function runs once, and a driver
+ * whose start function failed is refused from then on. Returns 0 when it ran now or
+ * before, or there is none, and WASMOS_ERR_APP_ENTRY_START_FUNCTION when it failed,
+ * now (logged) or before. */
+static int wasm_driver_run_start(wasm_driver_t* driver) {
+    wasm3_trap_ckpt_t ckpt;
+    M3Result res;
+    if (driver->start_failed) {
+        return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
+    }
+    wasm3_trap_push(&ckpt);
+    if (warp_setjmp(ckpt.jbuf) == 0) {
+        res = m3_RunStart(driver->module);
+    } else {
+        klog_printf("[wasm3] trap: guest store into a read-only window at %llx\n",
+                    (unsigned long long)ckpt.fault_addr);
+        res = "guest store into a read-only window";
+    }
+    wasm3_trap_pop(&ckpt);
+    if (res) {
+        log_wasm3_error("[wasm-driver] start function failed: ", res, driver->runtime);
+        driver->start_failed = 1;
+        return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
+    }
+    return 0;
+}
+
 static void wasm_driver_reset(wasm_driver_t* driver) {
     if (!driver) {
         return;
@@ -81,6 +113,7 @@ static void wasm_driver_reset(wasm_driver_t* driver) {
     driver->owner_context_id = 0;
     driver->endpoint = IPC_ENDPOINT_NONE;
     driver->active = 0;
+    driver->start_failed = 0;
 }
 
 static uint32_t wasm_driver_enter_runtime(const wasm_driver_t* driver) {
@@ -259,8 +292,10 @@ int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const u
  *
  * Returns 0 on success, else an app_entry code (abi/errors.yaml): NOT_STARTED
  * for a NULL driver, an inactive driver or a lock that cannot be taken,
- * NO_EXPORT for a NULL name or an export that does not exist, and TRAPPED for a
- * trap during the call; the wasm3 message is logged rather than returned. */
+ * NO_EXPORT for a NULL name or an export that does not exist, START_FUNCTION for
+ * a trap in the module's start function, which runs before the first call
+ * (wasm_driver_run_start), and TRAPPED for a trap during the call; the wasm3
+ * message is logged rather than returned. */
 int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t argc,
                      uint32_t* argv) {
     if (!driver || !driver->active || !driver->runtime) {
@@ -274,9 +309,14 @@ int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t ar
         return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
     uint32_t previous_pid = wasm_driver_enter_runtime(driver);
+    int rc = wasm_driver_run_start(driver);
+    if (rc != 0) {
+        wasm_driver_leave_runtime(previous_pid);
+        (void)ksync_mutex_unlock(&driver->lock);
+        return rc;
+    }
     IM3Function func = NULL;
     M3Result res = m3_FindFunction(&func, driver->runtime, export_name);
-    int rc = 0;
     if (res) {
         log_wasm3_error("[wasm-driver] lookup failed: ", res, driver->runtime);
         rc = WASMOS_ERR_APP_ENTRY_NO_EXPORT;
@@ -308,6 +348,11 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, ui
         return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
     }
     uint32_t previous_pid = wasm_driver_enter_runtime(driver);
+    int start_rc = wasm_driver_run_start(driver);
+    if (start_rc != 0) {
+        wasm_driver_leave_runtime(previous_pid);
+        return start_rc;
+    }
     IM3Function func = NULL;
     M3Result res = m3_FindFunction(&func, driver->runtime, export_name);
     if (res) {

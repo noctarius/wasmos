@@ -499,6 +499,7 @@ static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off
     req.status = HOSTCALL_DL_LOADED;
     req.handle = 0;
     req.needed_len = 0;
+    req.start = 0;
     req.relocs = 0;
     req.ctors = 0;
     __builtin_memset(req.needed, 0, sizeof(req.needed));

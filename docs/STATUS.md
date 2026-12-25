@@ -1483,9 +1483,10 @@ linked feature documents for rationale and rollout plans.
   (top-level index 510, NX, both architectures; `physmap.h`, #711), so kernel
   stacks, page tables, slab, kmem and runtime allocations take any frame.
   Guests with more RAM than the image window (512 MiB x86_64, 4 GiB aarch64)
-  boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). WARP JIT
-  allocations keep an executable physmap alias for their lifetime. The
-  aarch64 physmap's 4 KiB tables all come from below 4 GiB (#712).
+  boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). The physmap
+  alias of WARP JIT allocations is read/write and not executable, like every
+  other (#841). The aarch64 physmap's 4 KiB tables all come from below 4 GiB
+  (#712).
 - Kernel access to user memory goes through the physmap (#175 phase P1a-0):
   `mm_user_access` checks a `(context, range, access)` against the context's
   regions, demand-maps and pins each page's frame under the page-table lock
@@ -1574,6 +1575,26 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- No guest code runs in ring 0 under WARP (#841, docs 06, 11, 31 and 41).
+  A module's wasm start function runs in ring 3, as the first ring-3 call into
+  the module: a single module's before its entry export, a spawned link set's
+  in initialisation order before the relocations and constructors, against
+  the ring-3 stack fence. A trap in it ends the process with
+  `app_entry.START_FUNCTION` (a link set's with `dl.INSTANTIATE`). The start
+  function of a library `dlopen` links is called by libc's `dlopen`, before
+  the library's relocations and constructors, through the table slot
+  `dl_load` answers in `wasmos_dl_load_t.start` (request version 2; WARP
+  records the start function's body offset, binary revision 5, a sanctioned
+  patch); a trap in it ends the calling process with `app_entry.TRAPPED`. A
+  CPU exception in any start function (x86_64's `#DE` for a division by
+  zero, which WARP's x86_64 code leaves to the CPU) ends the process through
+  the user-exception handler with -11. The kernel's physmap alias of JIT code
+  is not executable. `tests/test_start_function.py`
+  (examples/c/startfn_probe, start sections set by
+  `scripts/wasm_set_start.py`) covers `unreachable`, division by zero and
+  unbounded recursion in the start function of a module, a link set and a
+  `dlopen`ed library, and start functions that return before the entry or
+  the constructors, from JIT and AOT code.
 - The wasm service runtime of `src/libsys/wasm` (coroutines, IPC futures, the
   service runtime, service-class watches, the sysfs owner helper) is part of
   libc (#810, docs 14 and 41): it builds into `libc.a` and `libc.wlp`, and

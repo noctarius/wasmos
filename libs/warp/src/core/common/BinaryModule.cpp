@@ -122,9 +122,15 @@ void BinaryModule::init(Span<uint8_t const> const &module) {
 
   // SECTION: Start Function
   uint32_t const startFunctionSectionSize{readNextValue<uint32_t>(&stepPtr)}; // OPBVSF6, if it has start function, save current position
-  // Skip start function (OPBVSF5, OPBVSF4, OPBSF3, OPBSF2, OPBSF1, OOPBSF0)
-  startFunctionBinaryOffset_ = (startFunctionSectionSize > 0U) ? static_cast<uint32_t>(pSubAddr(endAddress_, stepPtr)) : UINT32_MAX;
-  stepPtr = pSubI(stepPtr, startFunctionSectionSize);
+  if (startFunctionSectionSize > 0U) {
+    startFunctionBodyOffset_ = readNextValue<uint32_t>(&stepPtr); // OPBVSF7
+    // Skip start function (OPBVSF5, OPBVSF4, OPBSF3, OPBSF2, OPBSF1, OOPBSF0)
+    startFunctionBinaryOffset_ = static_cast<uint32_t>(pSubAddr(endAddress_, stepPtr));
+    stepPtr = pSubI(stepPtr, startFunctionSectionSize - static_cast<uint32_t>(sizeof(uint32_t)));
+  } else {
+    startFunctionBodyOffset_ = UINT32_MAX;
+    startFunctionBinaryOffset_ = UINT32_MAX;
+  }
 
   // SECTION: Function Names
   uint32_t const functionNameSectionSize{readNextValue<uint32_t>(&stepPtr)};

@@ -3,14 +3,10 @@
  * Replaces WARP's MemUtils.cpp and ExecutableMemory.cpp entirely.
  * All JIT code pages are allocated from the kernel physical frame allocator
  * and written through the physmap: virt = phys_to_virt(phys) (physmap.h).
- * A JIT allocation's physmap alias is made read/write/execute for as long as
- * it is allocated (mm_physmap_set_exec): start functions and JIT wrappers run
- * in ring 0 through it, everything else in ring 3 through the user mapping
- * warp_mem_ring3_map_jit installs. Every other allocation's alias stays
- * non-executable.
- *
- * W^X is not enforced on the kernel alias: a JIT page stays RWX (see
- * setPermissionRX below, which is deliberately left undefined). */
+ * The physmap alias of every allocation, JIT code included, is read/write and
+ * never executable: guest code runs only in ring 3, through the user mapping
+ * warp_mem_ring3_map_jit installs (docs/architecture/11-ring3-isolation-and-
+ * separation.md). */
 
 #include <cstddef>
 #include <cstdint>
@@ -694,9 +690,9 @@ namespace {
  * upward and everything else from WASMOS_BUFFER_PHYS_LIMIT upward, so a linear-memory
  * commit's zero-fill cannot land on JIT code.  The zone is an argument because
  * vb::MemUtils' own signatures carry none.  The tracking entry is claimed and filled in
- * one g_mmap_lock section; a JIT allocation's alias is then made executable.  Returns the
- * physmap alias, or nullptr when no frames, no tracking entry or no executable alias is
- * available; nothing stays allocated on failure. */
+ * one g_mmap_lock section.  Returns the physmap alias, read/write and never executable
+ * whatever `type` is, or nullptr when no frames or no tracking entry are available;
+ * nothing stays allocated on failure. */
 uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
     uint64_t pages = round_up_page(static_cast<uint64_t>(size)) / kPageSize;
 #ifdef WASMOS_WASM_RUNTIME_WARP
@@ -724,16 +720,6 @@ uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
     }
     ksync_spinlock_unlock_noirq(&g_mmap_lock);
     if (!slot) {
-        warp_mem_discharge(owner, pages * kPageSize);
-        pfa_free_pages(phys, pages);
-        return nullptr;
-    }
-    if (type == MMAP_JIT && mm_physmap_set_exec(phys, pages, 1) != 0) {
-        klog_write("[warp-mem] JIT alias could not be made executable\n");
-        (void)mm_physmap_set_exec(phys, pages, 0);
-        ksync_spinlock_lock_noirq(&g_mmap_lock);
-        clear_entry(slot);
-        ksync_spinlock_unlock_noirq(&g_mmap_lock);
         warp_mem_discharge(owner, pages * kPageSize);
         pfa_free_pages(phys, pages);
         return nullptr;
@@ -776,34 +762,29 @@ void freePagedMemory(uint8_t* ptr, size_t) noexcept {
     uint64_t phys = 0;
     uint64_t pages = 0;
     uint32_t owner = 0;
-    bool jit = false;
     ksync_spinlock_lock_noirq(&g_mmap_lock);
     auto* e = find_entry(ptr);
     if (e) {
         phys = e->phys;
         pages = e->pages;
         owner = e->owner_pid;
-        jit = e->type == MMAP_JIT;
         clear_entry(e);
     }
     ksync_spinlock_unlock_noirq(&g_mmap_lock);
     if (pages != 0) {
-        /* The frames go back non-executable: their next owner may be data. */
-        if (jit) {
-            (void)mm_physmap_set_exec(phys, pages, 0);
-        }
         warp_mem_discharge(owner, pages * kPageSize);
         pfa_free_pages(phys, pages);
     }
 }
 
 /* setPermissionRWX / setPermissionRX / setPermissionRW are not defined: a JIT page's
- * kernel alias is RWX for its whole life, so a permission change cannot be honoured,
- * and a reference to one fails the kernel link instead of reporting a W^X change that
- * did not happen.  Nothing compiled into the kernel calls them; the caller upstream,
- * utils/ExecutableMemory.cpp, is replaced by the ExecutableMemory below.
- * TODO: flip JIT pages to RX/RW through mm_physmap_set_exec and define these; until
- * then a code page stays writable and an overwrite of JIT code is not caught. */
+ * kernel alias is read/write and never executable for its whole life, so a permission
+ * change cannot be honoured, and a reference to one fails the kernel link instead of
+ * reporting a W^X change that did not happen.  Nothing compiled into the kernel calls
+ * them; the caller upstream, utils/ExecutableMemory.cpp, is replaced by the
+ * ExecutableMemory below.
+ * TODO: the kernel alias of a JIT page stays writable after the code is emitted, so an
+ * overwrite of JIT code through it is not caught. */
 
 void memcpyAndClearInstrCache(uint8_t* dest, uint8_t const* src, size_t n) noexcept {
     __builtin_memcpy(dest, src, n);

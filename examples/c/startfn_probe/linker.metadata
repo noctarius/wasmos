@@ -1,0 +1,19 @@
+version = 1
+
+# An app whose wasm start function is one of startfn_probe.c's exports, set
+# after the link by scripts/wasm_set_start.py (tests/test_start_function.py).
+[package]
+name = "startfn_probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# Room for the position-independent build's link set: the main module's and
+# libc.wlp's shadow stacks below the initial memory's end.
+[link]
+initial_memory = 2097152
+max_memory = 4194304

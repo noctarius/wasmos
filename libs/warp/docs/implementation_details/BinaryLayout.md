@@ -42,6 +42,7 @@ Example Data    				| Size         	| Description
 ```(ifff)F``` 					| N (char[])	| Function signature (OPBVSF3)
 ```xx```						| N				| Padding to align to 4B (OPBVSF4)
 ```00 00 00 07```				| 4 (uint32_t)  | Function signature length (OPBVSF5)
+```00 00 01 20```				| 4 (uint32_t)  | Start function body offset from the binary start, FF FF FF FF for none (OPBVSF7, WASMOS revision 5)
 ```00 00 00 32```				| 4 (uint32_t)  | Section size excl. this (size) (OPBVSF6) (has start function means != 0)
 &nbsp;|| **Mutable Native Wasm Globals**
 ```FF FF FF FF```				| 4 (float) 	| Initial value of global (Size depending on type: i=4, I=8, f=4, F=4) (OPBVNG0)

@@ -695,6 +695,7 @@ std::string DisassemblerImpl::disassemble(uint8_t const *const binaryData, size_
   //
   uint32_t const startFunctionSectionSize = consumeU32("Section size (excl. this value, 0 means no start function)"); // OPBVSF6
   if (startFunctionSectionSize > 0) {
+    consumeU32("Start function body offset from the binary start (0xFFFF'FFFF = no body here)"); // OPBVSF7
     uint32_t const startFunctionSignatureLength = consumeU32("Start function signature length"); // OPBVSF5
     consumeStr(startFunctionSignatureLength, "Start function signature, padded to 4B");          // OPBVSF4, OPBVSF3
     uint32_t const startFunctionCallWrapperSize = consumeU32("Start function call wrapper that translates the C++ ABI to the Wasm ABI"); // OPBVSF2

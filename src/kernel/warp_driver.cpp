@@ -96,6 +96,10 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
                                const uint32_t* argv, uint64_t user_root, uint64_t stack_phys,
                                uint64_t r3_linmem_base, int32_t* out_result,
                                uint64_t jit_user_base = WARP_R3_JIT_BASE);
+static bool warp_r3_take_start(vb::WasmModule* mod, uint64_t jit_user_base, uint64_t* out_va);
+static int warp_r3_call_wrapper(const char* what, uint64_t r3_fn_va, uint32_t argc,
+                                const uint32_t* argv, uint64_t user_root, uint64_t stack_phys,
+                                uint64_t r3_linmem_base, int32_t* out_result);
 #endif
 
 // ---------------------------------------------------------------------------
@@ -133,15 +137,6 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/* Stack fence handed to every ring-0 WARP entry point: the bottom of the canonical
- * higher half.  WARP's ACTIVE_STACK_OVERFLOW_CHECK traps when the stack pointer is at
- * or below it, comparing SIGNED on x86_64 (jle) and UNSIGNED on aarch64 (b.ls); every
- * kernel stack is above this address under both comparisons, so it never trips.  It
- * is therefore a disabling value, not a real guard: ring-0 WARP code gets no stack
- * overflow detection.  The ring-3 path replaces it with a genuine fence inside the user
- * stack (see warp_r3_patch_basedata). */
-static const uint8_t* const k_stack_fence = reinterpret_cast<const uint8_t*>(0xFFFF800000000000ULL);
 
 /* The driver's vb::WasmModule, stored type-erased in the C struct.  Undefined for a
  * driver whose wasm_module is null; every caller checks driver->active first. */
@@ -181,87 +176,81 @@ static KernelLogger g_logger;
 // Module start
 // ---------------------------------------------------------------------------
 
-/* Run the module's WASM start function under an exception checkpoint.  When `user_root`
- * is non-zero the call is made with that user CR3 loaded, because start() still executes
- * in ring 0 yet may call imports whose DYNAMIC_LINK pointers are user-space trampoline
- * VAs that only resolve in the module's own address space; the previous root is restored
- * before returning.  Returns 0 on success, -1 if WARP threw — in which case the CR3 is
- * NOT restored here, since the longjmp bypasses the restore. */
-static int warp_driver_start_module(vb::WasmModule* mod, uint64_t user_root) {
-    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
-    ckpt->active = 1;
-    if (warp_setjmp(ckpt->jbuf) != 0) {
-        klog_write("[warp-driver] exception during start\n");
-        ckpt->active = 0;
-        return -1;
-    }
-#ifdef WASMOS_WASM_RUNTIME_WARP
-    /* Switch to the WARP user CR3 so ring-0 JIT code can reach trampoline VAs
-     * (DYNAMIC_LINK) when start() calls any imported functions. */
-    uint64_t old_cr3 = 0;
-    if (user_root) {
-        old_cr3 = paging_get_current_root_table();
-        paging_switch_root(user_root);
-    }
-#else
-    (void)user_root;
-#endif
-    mod->start(k_stack_fence);
-#ifdef WASMOS_WASM_RUNTIME_WARP
-    if (old_cr3)
-        paging_switch_root(old_cr3);
-#endif
-    ckpt->active = 0;
-    return 0;
-}
-
-/* Idempotently run start() once per driver, then, for a ring-3 driver, finish the
- * address-space setup that only becomes possible after start(): the first WASM page is
- * probed so a ring-3 wrapper does not immediately fault on WARP's own bookkeeping
- * offsets, the linear-memory allocation is (re)published into the user root, and the
- * basedata is patched for user-space execution.  Returns 0 when the driver is started,
- * WASMOS_ERR_APP_ENTRY_NOT_STARTED for an inactive driver, and
- * WASMOS_ERR_APP_ENTRY_START_FUNCTION for a start() exception or a linmem mapping
- * failure. */
+/* Readies the driver's single module for ring-3 calls and runs its wasm start
+ * function, once per driver: the first WASM page is probed so a ring-3 wrapper does
+ * not immediately fault on WARP's own bookkeeping offsets, the linear-memory
+ * allocation is published into `user_root`, the basedata is patched for user-space
+ * execution, and then the start function runs in ring 3 like an export
+ * (warp_r3_take_start, warp_r3_call_wrapper). A trap in it therefore ends as a trap
+ * code, or as a CPU exception the process's user-exception handler ends the process
+ * for; the kernel stack and page-table root are never the guest's. Runs on the
+ * process's thread with no spinlock held, as any ring-3 call does: the start function
+ * can block in a host call. The driver is started (driver->started) only once the
+ * start function returned; once it trapped, or its wrapper lies outside the compiled
+ * binary, the driver is marked failed (driver->start_failed) and every later call
+ * answers START_FUNCTION, because WARP counts the start function as taken
+ * (warp_r3_take_start) and would not run it again. Returns 0 when the driver is
+ * started, WASMOS_ERR_APP_ENTRY_NOT_STARTED for an inactive driver or one without a
+ * ring-3 root, and WASMOS_ERR_APP_ENTRY_START_FUNCTION when the linear memory could
+ * not be mapped or the start function failed, now or before. */
 static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
                                       uint64_t stack_phys) {
-    if (!driver || !driver->active || !driver->wasm_module) {
+    if (!driver || !driver->active || !driver->wasm_module || !user_root) {
         return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
+    }
+    if (driver->start_failed) {
+        return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
     }
     if (driver->started) {
         return 0;
     }
-    if (warp_driver_start_module(module_of(driver), user_root) != 0) {
+    /* The ring-0 part runs bound to the owner's WARP heap (warp_runtime_enter), as
+     * every ring-0 WARP call does, and leaves that binding before the ring-3 call,
+     * which runs with the binding its caller holds, as the export after it does:
+     * none from wasm_driver_call's ring-3 branch, which leaves it first, the
+     * owner's from wasm_driver_call_unlocked. */
+    uint32_t prev = warp_runtime_enter(driver->owner_pid);
+    vb::WasmModule* mod = module_of(driver);
+    vb::Span<uint8_t const> compiled = mod->getCompiledBinary();
+    /* Prime the first WASM page so ring-3 wrappers do not immediately trap
+     * on the initial 0x1000/0x1004 stacktrace bookkeeping probes. */
+    (void)mod->getLinearMemoryRegion(0xFFFFu, 1u);
+    uint8_t* linmem = mod->getLinearMemoryRegion(0, 0);
+    driver->r3_linmem_base = WARP_R3_LINMEM_BASE + (reinterpret_cast<uint64_t>(linmem) & 0xFFFULL);
+    if (warp_mem_ring3_map_linmem(user_root, linmem) != 0) {
+        warp_runtime_leave(prev);
+        return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
+    }
+    uint64_t bd_len = warp_mem_linmem_basedata_length(linmem);
+    WarpR3Placement at = {WARP_R3_JIT_BASE, driver->r3_linmem_base, WARP_R3_STACK_BASE, 64u};
+    warp_r3_patch_basedata(linmem,
+                           bd_len,
+                           stack_phys,
+                           at,
+                           reinterpret_cast<uint64_t>(compiled.data()),
+                           static_cast<uint64_t>(compiled.size()),
+                           reinterpret_cast<uint64_t>(mod->getContext()),
+                           reinterpret_cast<uint64_t>(&mod->runtime_));
+    uint64_t start_va = 0;
+    bool taken = warp_r3_take_start(mod, WARP_R3_JIT_BASE, &start_va);
+    warp_runtime_leave(prev);
+    if (!taken) {
+        klog_write("[warp-driver] start function outside the compiled binary\n");
+        driver->start_failed = 1;
+        return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
+    }
+    if (start_va != 0 && warp_r3_call_wrapper("start function",
+                                              start_va,
+                                              0,
+                                              nullptr,
+                                              user_root,
+                                              stack_phys,
+                                              driver->r3_linmem_base,
+                                              nullptr) != 0) {
+        driver->start_failed = 1;
         return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
     }
     driver->started = 1;
-#ifdef WASMOS_WASM_RUNTIME_WARP
-    if (user_root) {
-        vb::WasmModule* mod = module_of(driver);
-        vb::Span<uint8_t const> compiled = mod->getCompiledBinary();
-        /* Prime the first WASM page so ring-3 wrappers do not immediately trap
-         * on the initial 0x1000/0x1004 stacktrace bookkeeping probes. */
-        (void)mod->getLinearMemoryRegion(0xFFFFu, 1u);
-        uint8_t* linmem = mod->getLinearMemoryRegion(0, 0);
-        driver->r3_linmem_base =
-            WARP_R3_LINMEM_BASE + (reinterpret_cast<uint64_t>(linmem) & 0xFFFULL);
-        if (warp_mem_ring3_map_linmem(user_root, linmem) != 0) {
-            return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
-        }
-        uint64_t bd_len = warp_mem_linmem_basedata_length(linmem);
-        WarpR3Placement at = {WARP_R3_JIT_BASE, driver->r3_linmem_base, WARP_R3_STACK_BASE, 64u};
-        warp_r3_patch_basedata(linmem,
-                               bd_len,
-                               stack_phys,
-                               at,
-                               reinterpret_cast<uint64_t>(compiled.data()),
-                               static_cast<uint64_t>(compiled.size()),
-                               reinterpret_cast<uint64_t>(mod->getContext()),
-                               reinterpret_cast<uint64_t>(&mod->runtime_));
-    }
-#else
-    (void)stack_phys;
-#endif
     return 0;
 }
 
@@ -269,16 +258,16 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
 // Call helper — invokes an exported function with 0-4 i32 args
 // ---------------------------------------------------------------------------
 
-/* Invoke exported function `name` with `argc` i32 arguments from `argv`.  With a
- * non-zero `user_root` this becomes a ring-3 call via warp_r3_call_export; otherwise the
- * JIT wrapper is called directly in ring 0 under an exception checkpoint.  `argc` above
- * 4 is NOT rejected: the extra arguments are dropped and only argv[0..3] are passed, so
- * `argv` must have at least 4 readable elements whenever argc >= 4.  Returns 0 when the
- * call completed, else warp_r3_call_export's code; a ring-0 call that WARP threw out of
- * returns WASMOS_ERR_APP_ENTRY_TRAPPED, which there also covers a name the module
- * exports no function for. On completion `out_result` (optional) receives the export's
- * i32 result. The ring-0 call is typed for one result, so an export without one is
- * refused there (TRAPPED); the ring-3 frame's zeroed results slot reads 0 for it. */
+/* Invoke exported function `name` with `argc` i32 arguments from `argv` in ring 3
+ * (warp_r3_call_export), with `user_root` and `stack_phys` the module's ring-3 address
+ * space and stack. Guest code never runs in ring 0 (docs/architecture/11-ring3-isolation-
+ * and-separation.md), so a module without a ring-3 root (`user_root` 0) is not called:
+ * WASMOS_ERR_APP_ENTRY_NOT_STARTED. `argc` above 4 is NOT rejected: the extra arguments
+ * are dropped and only argv[0..3] are passed, so `argv` must have at least 4 readable
+ * elements whenever argc >= 4. Returns 0 when the call completed, else
+ * warp_r3_call_export's code. On completion `out_result` (optional) receives the
+ * export's i32 result; the ring-3 frame's zeroed results slot reads 0 for an export
+ * without one. */
 static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
                            const uint32_t* argv, uint64_t user_root = 0, uint64_t stack_phys = 0,
                            int32_t* out_result = nullptr) {
@@ -295,41 +284,15 @@ static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
                 (reinterpret_cast<uint64_t>(mod->getLinearMemoryRegion(0, 0)) & 0xFFFULL),
             out_result);
 #else
+    (void)mod;
+    (void)name;
+    (void)argc;
+    (void)argv;
     (void)user_root;
     (void)stack_phys;
+    (void)out_result;
 #endif
-    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
-    ckpt->active = 1;
-    if (warp_setjmp(ckpt->jbuf)) {
-        klog_write("[warp-driver] exception during export call\n");
-        ckpt->active = 0;
-        return WASMOS_ERR_APP_ENTRY_TRAPPED;
-    }
-    std::array<vb::WasmValue, 1> results{};
-    switch (argc) {
-    case 0:
-        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name);
-        break;
-    case 1:
-        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0]);
-        break;
-    case 2:
-        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0], argv[1]);
-        break;
-    case 3:
-        results =
-            mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0], argv[1], argv[2]);
-        break;
-    default:
-        results = mod->callExportedFunctionWithName<1>(
-            k_stack_fence, name, argv[0], argv[1], argv[2], argv[3]);
-        break;
-    }
-    ckpt->active = 0;
-    if (out_result) {
-        *out_result = results[0].i32;
-    }
-    return 0;
+    return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
 }
 
 /* call_export_mod with the driver's ring-3 root and stack filled in.  Currently
@@ -401,9 +364,9 @@ static void warp_r3_patch_basedata(uint8_t* linmem_kernel_ptr, uint64_t basedata
     *mh_field = static_cast<uint64_t>(WARP_R3_MEMHELPER_TRAMPOLINE);
 
     /* ACTIVE_STACK_OVERFLOW_CHECK compares RSP against basedata.stackFence and
-     * traps when RSP falls below it. The kernel start() path seeds this with a
-     * higher-half fence, which is invalid once exports execute on the user
-     * ring-3 stack. */
+     * traps when RSP falls below it: the fence lies inside the ring-3 stack, so
+     * a ring-3 call that recurses without bound, the start function's included,
+     * ends in a trap code rather than below the stack. */
     uint64_t* sf_field = reinterpret_cast<uint64_t*>(
         linmem_kernel_ptr - static_cast<ptrdiff_t>(BD::FromEnd::stackFence));
     *sf_field = static_cast<uint64_t>(WARP_R3_STACK_BASE + at.stack_fence_offset);
@@ -460,10 +423,60 @@ static uint64_t warp_r3_resolve_export(vb::WasmModule* mod, const char* name,
     return jit_user_base + offset;
 }
 
-/* Invoke WASM export 'name' in ring 3, blocking the kernel thread until
- * the WARP_RETURN syscall fires.  Returns 0 when the call completed,
- * WASMOS_ERR_APP_ENTRY_NO_EXPORT when the module exports no function `name`,
- * and WASMOS_ERR_APP_ENTRY_TRAPPED when the guest trapped (logged).
+/* Ring-3 user VA of the JIT wrapper of `mod`'s wasm start function, rebased into the
+ * user JIT window at `jit_user_base` as warp_r3_resolve_export rebases an export's.
+ * WARP compiles the start function with an export wrapper of its own
+ * (Frontend::serializeStartFunctionSection) and records it at
+ * Runtime::queuedStartFncOffset_; WasmModule::start would call it in ring 0, so the
+ * kernel never calls that: it runs the wrapper in ring 3 (warp_r3_call_wrapper), or,
+ * for a library dl_load links, gives the caller the start function's table slot to
+ * call (warp_link_start_slot).
+ * Marks the runtime started either way: WARP resolves an export only once its start
+ * function has run or been taken (Runtime::checkIsReady), and the export lookups that
+ * prepare the ring-3 call come before the call itself. Writes 0 for a module without a
+ * start function, or whose start function was already taken, and returns true; returns
+ * false when the wrapper lies outside the compiled binary. */
+static bool warp_r3_take_start(vb::WasmModule* mod, uint64_t jit_user_base, uint64_t* out_va) {
+    constexpr uint32_t k_no_start = 0xFFFFFFFFu;  /* Runtime.hpp, queuedStartFncOffset_ */
+    constexpr uint32_t k_start_ran = 0xFFFFFFFEu; /* the same field, after start() */
+    uint32_t offset = mod->runtime_.queuedStartFncOffset_;
+    mod->runtime_.queuedStartFncOffset_ = k_start_ran;
+    *out_va = 0;
+    if (offset == k_no_start || offset == k_start_ran) {
+        return true;
+    }
+    vb::FunctionInfo info(mod->runtime_.getBinaryModulePtr(), offset);
+    uint8_t const* kernel_fn = info.fncPtr();
+    vb::Span<uint8_t const> compiled = mod->getCompiledBinary();
+    if (kernel_fn < compiled.data() || kernel_fn >= compiled.data() + compiled.size()) {
+        return false;
+    }
+    *out_va = jit_user_base + static_cast<uint64_t>(kernel_fn - compiled.data());
+    return true;
+}
+
+/* Invoke WASM export 'name' in ring 3 (warp_r3_call_wrapper).  Returns 0 when the call
+ * completed, WASMOS_ERR_APP_ENTRY_NO_EXPORT when the module exports no function `name`,
+ * and WASMOS_ERR_APP_ENTRY_TRAPPED when the guest trapped (logged). */
+static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t argc,
+                               const uint32_t* argv, uint64_t user_root, uint64_t stack_phys,
+                               uint64_t r3_linmem_base, int32_t* out_result,
+                               uint64_t jit_user_base) {
+    uint64_t r3_fn_va = warp_r3_resolve_export(mod, name, jit_user_base);
+    if (r3_fn_va == 0) {
+        klog_write("[warp-r3] failed to resolve export\n");
+        return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
+    }
+    return warp_r3_call_wrapper(
+        name, r3_fn_va, argc, argv, user_root, stack_phys, r3_linmem_base, out_result);
+}
+
+/* Call the JIT wrapper at user VA `r3_fn_va` (an export's or the start function's;
+ * `what` names it in the trap log) in ring 3, blocking the kernel thread until the
+ * WARP_RETURN syscall fires.  Returns 0 when the call completed and
+ * WASMOS_ERR_APP_ENTRY_TRAPPED when the guest trapped (logged).  A CPU exception in
+ * the guest ends the process in the architecture's user-exception handler and does not
+ * return here.
  *
  * Entry/exit contract.  What is saved is exactly the calling process's page-table root,
  * into t->warp_r3_old_cr3, and the resume point, into t->warp_r3_jbuf; both live on the
@@ -484,16 +497,9 @@ static uint64_t warp_r3_resolve_export(vb::WasmModule* mod, const char* name,
  * warp_driver_ring3_call_policy_resolve) rather than holding them across the guest.
  * After the longjmp lands, the kernel root is restored first and only then is the
  * guest's trap code read out of the ring-3 stack through its kernel alias. */
-static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t argc,
-                               const uint32_t* argv, uint64_t user_root, uint64_t stack_phys,
-                               uint64_t r3_linmem_base, int32_t* out_result,
-                               uint64_t jit_user_base) {
-    uint64_t r3_fn_va = warp_r3_resolve_export(mod, name, jit_user_base);
-    if (r3_fn_va == 0) {
-        klog_write("[warp-r3] failed to resolve export\n");
-        return WASMOS_ERR_APP_ENTRY_NO_EXPORT;
-    }
-
+static int warp_r3_call_wrapper(const char* what, uint64_t r3_fn_va, uint32_t argc,
+                                const uint32_t* argv, uint64_t user_root, uint64_t stack_phys,
+                                uint64_t r3_linmem_base, int32_t* out_result) {
     /* Set up ring-3 call frame on the user stack (via kernel alias).
      *
      * Layout (from WARP_R3_STACK_BASE upward, using kernel alias for writes):
@@ -580,7 +586,7 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
          * message is WARP's own for that code (TrapException::what). */
         vb::TrapException trap(static_cast<vb::TrapCode>(tc));
         klog_printf(
-            "[warp] trap in %s: %s (code %u)\n", name, trap.what(), static_cast<unsigned>(tc));
+            "[warp] trap in %s: %s (code %u)\n", what, trap.what(), static_cast<unsigned>(tc));
         return WASMOS_ERR_APP_ENTRY_TRAPPED;
     }
 
@@ -723,6 +729,9 @@ struct WarpLinkMember {
     dylink_module_t module;
     vb::WasmModule* mod;
     WarpR3Placement at;
+    /* The user VA of the wrapper of the module's start function, which
+     * warp_link_set_start runs in ring 3 (warp_r3_take_start); 0 for none. */
+    uint64_t start_va;
     vb::NativeSymbol* functions; /* the cross-instance bindings, then the host calls */
     uint32_t function_count;
     vb::GlobalSymbol* globals; /* raw storage, global_count constructed */
@@ -777,10 +786,12 @@ struct WarpLinkStub {
 };
 
 /* A GOT.func entry's table slot: export `name` (function `index`) of member
- * `member`, in table slot `slot` (doc 41, "Table Layout"). One slot per
- * function, however many modules or dl_sym lookups take its address. `owned`
- * is the copy of the name a dl_sym lookup made, which the link set frees, or
- * nullptr for a name in a member's name storage. */
+ * `member`, in table slot `slot` (doc 41, "Table Layout"), or with `name`
+ * nullptr the member's start function, function `index`, which dl_load gives
+ * its caller to call (doc 41, "dlopen"). One slot per function, however many
+ * modules or dl_sym lookups take its address. `owned` is the copy of the name
+ * a dl_sym lookup made, which the link set frees, or nullptr for a name in a
+ * member's name storage. */
 struct WarpLinkGot {
     uint32_t member;
     uint32_t index;
@@ -1743,7 +1754,8 @@ int32_t warp_link_table_got(WarpLinkSet* ls, uint32_t from) {
         warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
         ckpt->active = 1;
         if (warp_setjmp(ckpt->jbuf) == 0) {
-            body = m.mod->findExportedFunctionBodyOffset(got.name);
+            body = got.name ? m.mod->findExportedFunctionBodyOffset(got.name)
+                            : m.mod->getStartFunctionBodyOffset();
         }
         ckpt->active = 0;
         if (got.slot >= ls->table_size || body == UINT32_MAX ||
@@ -1783,9 +1795,9 @@ int32_t warp_link_table_build(WarpLinkSet* ls, uint64_t user_root) {
  * module's own (Basedata::FromEnd::linMemWasmSize below its ring-3 linMem),
  * which the kernel's overlay mapper and warp_link_set_pages read as well, with
  * the main module's maximum as the link set's (doc 41, "WARP: One Instance per
- * Module"). Runs after the member's start function, which runs in ring 0
- * where the ring-3 address may not be mapped, and grows no memory. Returns 0
- * or a packed error. */
+ * Module"). The cell is a ring-3 address: code that reaches it runs in ring 3,
+ * as every member's start function does, after the binding. Returns 0 or a
+ * packed error. */
 int32_t warp_link_memory_bind_member(WarpLinkSet* ls, uint32_t i) {
     const dylink_module_t& main = ls->members[0].module;
     WarpLinkMember& m = ls->members[i];
@@ -1861,10 +1873,10 @@ int32_t warp_link_stubs_write(WarpLinkSet* ls, uint32_t from, uint64_t user_root
 }
 
 /* Publishes a loaded link set in the ring-3 root `user_root` and initialises
- * it (doc 41, "Initialisation"): every instance's code; each module's start
- * function, in initialisation order, in ring 0 with the root loaded, as a
- * single module's runs; every instance's linear-memory window; the call stubs;
- * each instance's basedata; then in ring 3, in initialisation order, every module's
+ * it (doc 41, "Initialisation"): every instance's code; every instance's
+ * linear-memory window; the call stubs; the table; the memory size; each
+ * instance's basedata; then in ring 3, in initialisation order, every module's
+ * start function, and after them, in initialisation order, every module's
  * __wasm_apply_data_relocs and every library's __wasm_call_ctors. The main
  * module's constructors are its own entry's to run. Returns 0 or a packed
  * code (logged); the caller tears the root down on failure. */
@@ -1887,30 +1899,18 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
             warp_link_log(manifest, i, "native payload mapping", native_rc);
             return native_rc;
         }
-    }
-
-    /* Every start function runs first: start() writes the ring-0 stack fence
-     * into the basedata, which is then patched for ring 3, and WARP resolves
-     * an export only once its instance is started, which the stubs need. A
-     * start function is __wasm_init_memory, which writes only its own module's
-     * data range and calls no import (doc 41, "Initialisation"), so it needs no
-     * stub; and every module's data is in place before any module's
-     * relocations and constructors run, which the per-module order of doc 41
-     * also guarantees for the modules a constructor depends on. */
-    for (uint32_t i = 0; i < ls->count; ++i) {
-        if (warp_driver_start_module(ls->members[ls->order[i]].mod, user_root) != 0) {
-            warp_link_log(manifest, ls->order[i], "start function", WASMOS_ERR_DL_INSTANTIATE);
+        /* WARP resolves an export only once its instance is started, which the
+         * stubs below need; the start function itself runs in ring 3 once the
+         * link set is in place. */
+        if (!warp_r3_take_start(m.mod, m.at.jit_user_base, &m.start_va)) {
+            warp_link_log(manifest, i, "start function", WASMOS_ERR_DL_INSTANTIATE);
             return WASMOS_ERR_DL_INSTANTIATE;
         }
     }
 
-    /* The linear-memory windows are published after the start functions, as
-     * a single module's are (warp_driver_ensure_started): a start function runs
-     * in ring 0 through the kernel aliases and can commit pages (an
-     * AssemblyScript module's first allocation writes the end of its memory),
-     * and a window maps the pages committed when it is published. Every window
-     * maps the frames its slot maps; a library's slot aliases the main slot's,
-     * and follows it when a frame under it changes (warp_linmem_members_follow). */
+    /* Every window maps the frames its slot maps; a library's slot aliases the
+     * main slot's, and follows it when a frame under it changes
+     * (warp_linmem_members_follow). */
     for (uint32_t i = 0; i < ls->count; ++i) {
         WarpLinkMember& m = ls->members[i];
         uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
@@ -1951,6 +1951,26 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
                                static_cast<uint64_t>(compiled.size()),
                                reinterpret_cast<uint64_t>(m.mod->getContext()),
                                reinterpret_cast<uint64_t>(&m.mod->runtime_));
+    }
+    /* Every module's data is in place before any module's relocations and
+     * constructors run, which the per-module order of doc 41 also guarantees
+     * for the modules a constructor depends on. A start function's import
+     * calls reach other members through the stubs and the table, which are
+     * written by now. */
+    for (uint32_t i = 0; i < ls->count; ++i) {
+        uint32_t k = ls->order[i];
+        WarpLinkMember& m = ls->members[k];
+        if (m.start_va != 0 && warp_r3_call_wrapper("start function",
+                                                    m.start_va,
+                                                    0,
+                                                    nullptr,
+                                                    user_root,
+                                                    stack_phys,
+                                                    m.at.linmem_user_base,
+                                                    nullptr) != 0) {
+            warp_link_log(manifest, k, "start function", WASMOS_ERR_DL_INSTANTIATE);
+            return WASMOS_ERR_DL_INSTANTIATE;
+        }
     }
     for (uint32_t i = 0; i < ls->count; ++i) {
         uint32_t k = ls->order[i];
@@ -2055,8 +2075,9 @@ namespace {
 const dylink_module_t k_no_module = {};
 
 /* The table slot of member `member`'s function `index`, export `name` (`len`
- * bytes): the slot an earlier GOT.func entry or lookup gave it, else a new one
- * appended to the table, written and published. Returns 0 with *out_slot set,
+ * bytes), or its start function for `name` nullptr (WarpLinkGot): the slot an
+ * earlier GOT.func entry or lookup gave it, else a new one appended to the
+ * table, written and published. Returns 0 with *out_slot set,
  * WASMOS_ERR_DL_LAYOUT when the table cannot grow, or
  * WASMOS_ERR_DL_UNRESOLVED. */
 int32_t warp_link_func_slot(WarpLinkSet* ls, uint32_t member, uint32_t index, const uint8_t* name,
@@ -2071,9 +2092,12 @@ int32_t warp_link_func_slot(WarpLinkSet* ls, uint32_t member, uint32_t index, co
         warp_link_table_reserve(ls, ls->table_size + 1u, user_root) != 0) {
         return WASMOS_ERR_DL_LAYOUT;
     }
-    char* owned = new char[len + 1u];
-    __builtin_memcpy(owned, name, len);
-    owned[len] = '\0';
+    char* owned = nullptr;
+    if (name) {
+        owned = new char[len + 1u];
+        __builtin_memcpy(owned, name, len);
+        owned[len] = '\0';
+    }
     warp_link_reserve(ls->got, ls->got_count, ls->got_cap, ls->got_count + 1u);
     uint32_t g = ls->got_count;
     ls->got[g] = {member, index, owned, ls->table_size, owned};
@@ -2104,6 +2128,19 @@ int32_t warp_link_own_export_slot(WarpLinkSet* ls, uint32_t k, const char* fn, u
         return 0;
     }
     return warp_link_func_slot(ls, k, exp.index, want.bytes, want.len, user_root, out_slot);
+}
+
+/* The slot of member `k`'s start function, 0 when it has none. A start function
+ * without a body in the module (an import named as the start function) has no
+ * body offset (WasmModule::getStartFunctionBodyOffset answers UINT32_MAX) and is
+ * not supported: WASMOS_ERR_DL_UNRESOLVED. */
+int32_t warp_link_start_slot(WarpLinkSet* ls, uint32_t k, uint64_t user_root, uint32_t* out_slot) {
+    const dylink_module_t& module = ls->members[k].module;
+    *out_slot = 0;
+    if (!module.has_start) {
+        return 0;
+    }
+    return warp_link_func_slot(ls, k, module.start_func, nullptr, 0u, user_root, out_slot);
 }
 
 /* Frees what binding member `k` allocated and clears it and its plan entry,
@@ -2318,8 +2355,11 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
     if (rc == 0) {
         rc = warp_link_native_map(m, k, user_root, jit.size());
     }
-    if (rc == 0 && warp_driver_start_module(m.mod, user_root) != 0) {
-        rc = WASMOS_ERR_DL_INSTANTIATE;
+    if (rc == 0) {
+        /* The caller runs the start function, through its table slot
+         * (warp_link_start_slot below); the runtime counts it as run. */
+        rc = warp_r3_take_start(m.mod, m.at.jit_user_base, &m.start_va) ? 0
+                                                                        : WASMOS_ERR_DL_INSTANTIATE;
     }
     if (rc == 0) {
         uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
@@ -2357,6 +2397,9 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
                                reinterpret_cast<uint64_t>(m.mod->getContext()),
                                reinterpret_cast<uint64_t>(&m.mod->runtime_));
         warp_link_table_publish(ls);
+        rc = warp_link_start_slot(ls, k, user_root, &req->start);
+    }
+    if (rc == 0) {
         rc = warp_link_own_export_slot(ls, k, "__wasm_apply_data_relocs", user_root, &req->relocs);
     }
     if (rc == 0) {
@@ -2478,6 +2521,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     driver->owner_context_id = owner_context_id;
     driver->active = 0;
     driver->started = 0;
+    driver->start_failed = 0;
     driver->link_set = nullptr;
     /* The library array is borrowed for this call only (wasm_driver_manifest_t). */
     driver->manifest.libraries = nullptr;
@@ -2690,6 +2734,7 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     warp_runtime_leave(prev);
     driver->active = 0;
     driver->started = 0;
+    driver->start_failed = 0;
 #ifdef WASMOS_WASM_RUNTIME_WARP
     if (driver->r3_user_root) {
         /* The root's publication state goes before the root: its frame is reused
@@ -2760,6 +2805,23 @@ int wasm_driver_call(wasm_driver_t* driver, const char* name, uint32_t argc, uin
     uint64_t r3_stack = 0;
 #endif
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    /* The start function is a ring-3 call like the export (warp_driver_ensure_started),
+     * so it runs after the release as well. */
+    warp_driver_ring3_call_policy_t policy = warp_driver_ring3_call_policy_resolve(r3_root);
+    if (policy.release_before_call) {
+        warp_runtime_leave(prev);
+        ksync_spinlock_unlock_noirq(&driver->lock);
+        if (policy.clear_resched_before_call) {
+            process_clear_resched();
+        }
+        int start_rc = warp_driver_ensure_started(driver, r3_root, r3_stack);
+        if (start_rc != 0) {
+            return start_rc;
+        }
+        return call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack);
+    }
+#endif
     int start_rc = warp_driver_ensure_started(driver, r3_root, r3_stack);
     if (start_rc != 0) {
         warp_runtime_leave(prev);
@@ -2771,15 +2833,6 @@ int wasm_driver_call(wasm_driver_t* driver, const char* name, uint32_t argc, uin
         return start_rc;
     }
 #ifdef WASMOS_WASM_RUNTIME_WARP
-    warp_driver_ring3_call_policy_t policy = warp_driver_ring3_call_policy_resolve(r3_root);
-    if (policy.release_before_call) {
-        warp_runtime_leave(prev);
-        ksync_spinlock_unlock_noirq(&driver->lock);
-        if (policy.clear_resched_before_call) {
-            process_clear_resched();
-        }
-        return call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack);
-    }
     int rc = call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack);
     warp_runtime_leave(prev);
     ksync_spinlock_unlock_noirq(&driver->lock);
@@ -2804,8 +2857,9 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t 
         /* pm_app_entry holds preempt_disable() (PREEMPT_GUARD) for ring-0
          * re-entrancy protection, but ring-3 WARP execution must be
          * timer-preemptible.  Drain the guard so:
-         *  - ensure_started / mod->start() do not trigger watchdog stalls,
-         *  - the ring-3 entry runs with preempt_disable_count=0, and
+         *  - the ring-0 part of ensure_started does not trigger watchdog stalls,
+         *  - the ring-3 entries (the start function, then the export) run with
+         *    preempt_disable_count=0, and
          *  - the timer can preempt ring-3 code normally.
          * pm_app_entry's paired preempt_enable() is a safe no-op at zero. */
         while (preempt_disable_depth() > 0)

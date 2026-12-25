@@ -1261,9 +1261,10 @@ extern int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos
  * bytes and alignment of the data block the library needs (its data and
  * shadow stack, zeroed, from the caller's allocator) when `memory_base` is
  * 0 or the block offered does not fit. WASMOS_DL_LOADED means the library
- * is linked, its start function run, and `handle` names it; its
- * __wasm_apply_data_relocs and __wasm_call_ctors are the caller's to call,
- * in that order, through the function pointers `relocs` and `ctors`.
+ * is linked and `handle` names it; its wasm start function, its
+ * __wasm_apply_data_relocs and its __wasm_call_ctors are the caller's to
+ * call, in that order, through the function pointers `start`, `relocs` and
+ * `ctors` (0 for one it does not have), so they run in ring 3.
  * Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
  */
 extern int32_t wasmos_dl_load(int32_t buffer_id, int32_t size, wasmos_dl_load_t* req) WASMOS_WASM_IMPORT("wasmos", "dl_load");
@@ -1313,7 +1314,7 @@ WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_endpoint_info_t) == 40, "hostcalls.yaml i
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml console_ctty_of.out bytes: 4");
 WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml acpi_rsdp_phys.out bytes: 8");
 WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_message_t) == 32, "hostcalls.yaml ipc_last_message.out bytes: 32");
-WASMOS_IMPORT_EXTENT(sizeof(wasmos_dl_load_t) == 168, "hostcalls.yaml dl_load.req bytes: 168");
+WASMOS_IMPORT_EXTENT(sizeof(wasmos_dl_load_t) == 172, "hostcalls.yaml dl_load.req bytes: 172");
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml dl_sym.out bytes: 4");
 #undef WASMOS_IMPORT_EXTENT
 #endif

@@ -92,15 +92,13 @@ int32_t wasmos_tls_trust_pem(const void* pem, uint32_t len);
  * header for the constants above. */
 #if defined(__wasm__)
 /* A load of the system trust store in flight: caller-owned, zeroed before
- * the first start, and kept until wasmos_tls_trust_system_finish. */
+ * the first start, and kept until wasmos_tls_trust_system_finish. Its layout
+ * is part of libtls.wlp's ABI: what else a load holds the library allocates
+ * itself, from the start to the finish. */
 typedef struct {
     wasmos_sys_wasm_ipc_future_t request;
     int32_t reply_endpoint;
-    int32_t stage;     /* 0 when idle */
-    int32_t keyring;   /* the keyring's endpoint, once looked up */
-    int32_t buffer;    /* the transfer buffer the roots are written into, -1 for none */
-    int32_t grant;     /* the keyring's WRITE borrow on it */
-    uint32_t capacity; /* its size in bytes */
+    int32_t stage; /* 0 when idle */
 } wasmos_tls_trust_load_t;
 
 /* Starts loading the system trust store, the CA roots the keyring service

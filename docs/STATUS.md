@@ -960,15 +960,12 @@ linked feature documents for rationale and rollout plans.
   `.config` is authoritative after the first configure — see
   `skills/wasmos-build-and-run`. SMP is separately gated by `WASMOS_SMP`, which
   `depends on WASMOS_IRQ_IOAPIC` in `Kconfig`.
-- **Runtime tiers.** WARP is the primary runtime: CI runs every QEMU battery
-  under `x86_64_warp_smp` and `aarch64_warp_smp`. wasm3 is a compatibility
-  tier: CI builds and boots every wasm3 defconfig and runs only the core
-  batteries under `x86_64_wasm3_smp` and `aarch64_wasm3_smp` (boot-and-init,
-  scheduler-and-ipc, filesystem, language-runtimes; `compat_tier` in
-  `tests/batteries.json`, tiers on its `arches[].runtimes`). networking,
-  graphics-and-vt and audio run on WARP only. wasm3 must boot and pass the core
-  batteries; heavy workloads may degrade on it, preferably with a logged message
-  rather than a failure. Whether to remove wasm3 entirely is tracked in #516.
+- **Runtimes.** WARP is the runtime CI tests: it builds and boots every WARP
+  defconfig and runs every QEMU battery under `x86_64_warp_smp` and
+  `aarch64_warp_smp` (`tests/batteries.json`, `arches[].runtimes`, bare
+  defconfig names). wasm3 is deprecated: CI boots and tests no wasm3 kernel,
+  and its removal is #516. Host-side conformance checking against a reference runtime is
+  #977.
 - **Zig toolchain: 0.17.x** (#562), the release CI pins (`ZIG_VERSION`, 0.17.1).
   `configure` refuses another series (`ZIG_SERIES` in
   `scripts/buildgen/toolchains.py`); `--zig <path>` selects an installation.
@@ -1836,7 +1833,7 @@ linked feature documents for rationale and rollout plans.
 
 - WARP is the default and primary JIT/AOT backend and follows the ring-3
   execution model; internal modules can fall back to JIT if an embedded AOT
-  payload cannot load. wasm3 is the compatibility-tier interpreter.
+  payload cannot load. wasm3 is the deprecated interpreter (#516).
 - WARP compiler allocations no longer consume the fixed global kernel slab:
   its small-allocation pool grows from physical pages on demand and releases a
   completely unused page. This keeps JIT compilation independent of service

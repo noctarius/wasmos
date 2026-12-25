@@ -1076,8 +1076,9 @@ def run_targets(b, esp_stamp, images):
         description="QEMU SMP scheduler stress",
     )
 
-    # Ring-3 gates build their own wasm3 tree with the test probes enabled,
-    # beside this one, and run its marker check there.
+    # Ring-3 gates build their own tree with the test probes enabled, beside
+    # this one, and run its marker check there. The tree takes the runtime of
+    # configs/wasmos_defconfig (WARP).
     configure = [py, root / "configure"]
     trace = "y" if b.cfg.WASMOS_TRACE else "n"
     # An offline tree (CA fetch off) keeps its shadow trees offline too.
@@ -1103,7 +1104,6 @@ def run_targets(b, esp_stamp, images):
     for target, subdir, check, extra in shadows:
         tree = out / subdir
         sets = [
-            "WASMOS_WASM_RUNTIME_WASM3=y",
             "WASMOS_RING3_SMOKE=y",
             "WASMOS_PM_TEST_HOOKS=y",
             f"WASMOS_ARCH_{machine.name.upper()}=y",

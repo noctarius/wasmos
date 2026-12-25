@@ -41,7 +41,7 @@ architecture like any package, so a consumer pays no JIT cost for it.
 - **Libraries are written in C or C++.** Programs in every supported language
   -- C, C++, Rust, Zig, Go (TinyGo) and AssemblyScript -- can load them
   (Consumers in Other Languages).
-- **Not on wasm3.** wasm3, the compatibility tier, refuses a module that
+- **Not on wasm3.** wasm3, the deprecated interpreter (#516), refuses a module that
   carries `dylink.0` with a named error. A package that uses libraries runs on
   WARP only.
 - **No cross-process sharing.** Every process that loads a library gets its
@@ -605,8 +605,7 @@ examples of the other languages call it through their bindings
 wasm3 does not load link sets. On a wasm3 kernel `wasmos_app_check_imports`
 refuses any module that carries a `dylink.0` section, whether or not it names
 NEEDED libraries, and any module that imports a memory or a table, with
-`WASMOS_ERR_DL_RUNTIME`. The core
-batteries of the compatibility tier contain no package that uses libraries.
+`WASMOS_ERR_DL_RUNTIME`.
 
 ### Trust and Capabilities
 

@@ -2276,7 +2276,9 @@ static uint32_t warp_proc_info_stats(uint32_t index, uint32_t buf_off, uint32_t 
         uint64_t runtime_bytes;
         uint64_t mem_total_bytes;
         uint32_t last_cpu;
+        uint32_t ring;
     } wasm_proc_stats_t;
+    static_assert(sizeof(wasm_proc_stats_t) == 80, "wasmos_proc_stats_t is 80 bytes");
     auto* ctx = warp_call_ctx(ctx_);
     if ((int32_t)buf_len <= 0)
         return (uint32_t)WASMOS_INVAL;
@@ -2305,6 +2307,7 @@ static uint32_t warp_proc_info_stats(uint32_t index, uint32_t buf_off, uint32_t 
     out->runtime_bytes = stats.runtime_bytes;
     out->mem_total_bytes = stats.mem_total_bytes;
     out->last_cpu = stats.last_cpu;
+    out->ring = stats.ring;
     uint32_t nlen = 0;
     if (name)
         while (name[nlen] && nlen + 1u < buf_len)

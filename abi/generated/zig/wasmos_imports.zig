@@ -418,8 +418,12 @@ pub extern "wasmos" fn proc_info_ex(a0: i32, a1: i32, a2: i32, a3: i32) callconv
 /// full stats record into `stats_off` (state, block_reason, runtime_tag[8],
 /// thread_count, live_thread_count, current_tid, context_id, cpu_ticks,
 /// linmem_bytes, thread_kstack_total_bytes, runtime_bytes, mem_total_bytes,
-/// last_cpu). Returns the process PID, or -1 if `index` is out of
-/// range or any buffer is invalid.
+/// last_cpu, ring -- 80 bytes, wasmos_proc_stats_t). Returns the process PID,
+/// or a negative packed code: WASMOS_INVAL for a non-positive `buf_len`,
+/// WASMOS_NOENT when no process is at `index`, WASMOS_ERR_KERNEL_BAD_POINTER
+/// when a buffer is outside the caller's writable memory. wasm3 also returns
+/// WASMOS_INVAL for a negative `index` (WARP reads it unsigned: NOENT),
+/// WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED.
 pub extern "wasmos" fn proc_info_stats(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) callconv(.c) i32;
 /// OWNER assigns `flags` rights over `buffer_id` to the context that owns
 /// `grantee_endpoint`; returns the grantee's borrow_id.

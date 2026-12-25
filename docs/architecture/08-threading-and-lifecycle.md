@@ -516,6 +516,7 @@ Source: `src/kernel/include/process.h` (`process_stats_t`)
 | `runtime_bytes`             | Runtime allocations for the pid, package image, native image   |
 | `mem_total_bytes`           | `linmem_bytes + thread_kstack_total_bytes + runtime_bytes`     |
 | `last_cpu`                  | CPU the main thread last ran on; 0 if it is gone               |
+| `ring`                      | 3 once a thread was set up for CPL 3 / EL0 (`process_t.user_mode`), else 0 |
 
 ---
 

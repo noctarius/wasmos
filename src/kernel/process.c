@@ -3924,7 +3924,7 @@ static void process_fill_stats(process_t* proc, process_stats_t* out_stats) {
 
     thread_t* mt = thread_get(proc->main_tid);
     out_stats->last_cpu = mt ? mt->last_cpu : 0;
-    out_stats->user_mode = __atomic_load_n(&proc->user_mode, __ATOMIC_RELAXED);
+    out_stats->ring = __atomic_load_n(&proc->user_mode, __ATOMIC_RELAXED) ? 3u : 0u;
 }
 
 /* Full `ps` row for the `index`-th enumerable process: 0 with every out

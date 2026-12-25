@@ -465,6 +465,11 @@ linked feature documents for rationale and rollout plans.
   wasm3 arena, the package image PM copied, a native image) and their sum
   `mem`; `ps --human` prints binary units. Page tables are not counted (#511). Pinned by `test_process_lifecycle` (state, plumbing) and
   `tests/test_cli.py` (`linmem_hold` reads `blk` with its committed MiB).
+  The `ring` column (and `ring=` in `ps tree`) is `process_stats_t.ring`, the
+  value `/sys/proc/<pid>/ring` serves, carried in the padding slot at offset
+  76 of the 80-byte `wasmos_proc_stats_t`. Pinned by
+  `tests/test_ps_lists_every_process.py` (net-stack 0, font-service 3, a WASM
+  guest 3 under WARP and 0 under wasm3, agreeing with sysfs).
 - A package is read for a spawn by a deferred path job, not a blocking read:
   `PROC_IPC_SPAWN_PATH`, `_PATH_SYNC`, a path-named `_WATCHED` and
   `PROC_IPC_MODULE_META_FILE` start an fs-manager STAT/OPEN/READ chain and
@@ -2430,9 +2435,8 @@ linked feature documents for rationale and rollout plans.
   table keeps a dead owner's name -- named by a never-reused serial;
   `class/<class>/<instance>` a LINK to `../../services/<name>` by provider
   endpoint (`service_class_registry_class_at` / `_provider_at`); `proc/<pid>`
-  (name state runtime memory ipc) from `process_stats_for_pid` /
-  `process_next_reportable_pid`, the `ps` snapshot, zombies included. `ring`
-  is not served (#669). Tokens, escaping, entry packing and value text are
+  (name state runtime memory ipc ring) from `process_stats_for_pid` /
+  `process_next_reportable_pid`, the `ps` snapshot, zombies included. Tokens, escaping, entry packing and value text are
   `pm_sysfs_format.c`, host-tested (`test_pm_sysfs_format`).
   Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
   `examples/c/sysfs_probe` registers `/sys/test`: render per open, links,

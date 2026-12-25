@@ -4139,10 +4139,10 @@ m3ApiRawFunction(wasmos_proc_info_ex) {
 }
 
 /* wasmos_proc_info_ex plus a full per-process statistics record at `stats_ptr` (state,
- * block_reason, an 8-byte runtime tag, thread counts, current tid, context id, cpu ticks, and
- * the linear-memory/kstack/runtime/total byte figures).  Same enumeration semantics, same
- * truncation, same trap-on-out-of-range for all three offsets, and the same return value and code
- * set. */
+ * block_reason, an 8-byte runtime tag, thread counts, current tid, context id, cpu ticks, the
+ * linear-memory/kstack/runtime/total byte figures, last cpu and privilege ring).  Same enumeration
+ * semantics, same truncation, same trap-on-out-of-range for all three offsets, and the same return
+ * value and code set. */
 m3ApiRawFunction(wasmos_proc_info_stats) {
     typedef struct {
         uint32_t state;
@@ -4158,7 +4158,9 @@ m3ApiRawFunction(wasmos_proc_info_stats) {
         uint64_t runtime_bytes;
         uint64_t mem_total_bytes;
         uint32_t last_cpu;
+        uint32_t ring;
     } wasm_proc_stats_t;
+    _Static_assert(sizeof(wasm_proc_stats_t) == 80, "wasmos_proc_stats_t is 80 bytes");
 
     m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, index) m3ApiGetArgMem(char*, buf)
         m3ApiGetArg(int32_t, buf_len) m3ApiGetArgMem(uint32_t*, parent_ptr)
@@ -4222,7 +4224,8 @@ m3ApiRawFunction(wasmos_proc_info_stats) {
                                    .thread_kstack_total_bytes = stats.thread_kstack_total_bytes,
                                    .runtime_bytes = stats.runtime_bytes,
                                    .mem_total_bytes = stats.mem_total_bytes,
-                                   .last_cpu = stats.last_cpu};
+                                   .last_cpu = stats.last_cpu,
+                                   .ring = stats.ring};
     for (uint32_t i = 0; i < sizeof(out_stats.runtime_tag); ++i) {
         out_stats.runtime_tag[i] = stats.runtime_tag[i];
     }

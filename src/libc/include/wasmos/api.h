@@ -82,7 +82,16 @@ typedef struct {
  *     loaded image.
  * mem_total_bytes: linmem_bytes + thread_kstack_total_bytes + runtime_bytes.
  *     Committed memory, not resident pages: every committed page is backed.
- * last_cpu: CPU id the main thread last ran on. */
+ * last_cpu: CPU id the main thread last ran on.
+ * ring: privilege ring the process's code runs in -- 3 once one of its threads
+ *     was set up to run at CPL 3 / EL0 (a WARP guest, a ring-3 native image),
+ *     0 for code that only runs in the kernel (the wasm3 interpreter's guests,
+ *     a ring-0 native image, the kernel's own processes). The same value as
+ *     /sys/proc/<pid>/ring.
+ *
+ * The record is 80 bytes: `ring` sits in the 4 bytes after `last_cpu` that
+ * pad the struct to its 8-byte alignment, and a binary that declares the
+ * record without it reads the same size. */
 typedef struct {
     uint32_t state;
     uint32_t block_reason;
@@ -97,6 +106,7 @@ typedef struct {
     uint64_t runtime_bytes;
     uint64_t mem_total_bytes;
     uint32_t last_cpu;
+    uint32_t ring;
 } wasmos_proc_stats_t;
 
 /* One IPC endpoint, filled by wasmos_ipc_endpoint_next. A snapshot taken under

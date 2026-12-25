@@ -3,6 +3,10 @@
 // `--human` (or `-h`), anywhere on the line, prints the memory columns in
 // binary units (K, M, G) instead of bytes.
 //
+// The ring column (and `ring=` in the tree) is the privilege ring the
+// process's code runs in, the value of /sys/proc/<pid>/ring: 3 for a WARP
+// guest or a ring-3 native image, 0 for code that only runs in the kernel.
+//
 // Memory columns: linmem is the guest linear memory the runtime committed,
 // kstack the kernel stacks of the process's threads, kmem every other kernel
 // allocation held for it (the runtime's code and module state, its package
@@ -28,8 +32,8 @@ extern "wasmos" fn sched_ticks() callconv(.c) i32;
 // Must match wasmos_proc_stats_t layout in src/libc/include/wasmos/api.h.
 // The leading fields occupy exactly 32 bytes (six u32 plus the 8-byte
 // runtime_tag), so the first u64 lands at offset 32 with no padding; the
-// trailing u32 is padded out to a total size of 80. The comptime block below
-// fails the build if either assumption breaks.
+// two trailing u32s (last_cpu, ring) fill the record to 80 bytes. The
+// comptime block below fails the build if either assumption breaks.
 const ProcStats = extern struct {
     state: u32,
     block_reason: u32,
@@ -44,10 +48,12 @@ const ProcStats = extern struct {
     runtime_bytes: u64,
     mem_total_bytes: u64,
     last_cpu: u32,
+    ring: u32,
 };
 
 comptime {
     if (@offsetOf(ProcStats, "cpu_ticks") != 32) @compileError("ProcStats layout mismatch: cpu_ticks offset");
+    if (@offsetOf(ProcStats, "ring") != 76) @compileError("ProcStats layout mismatch: ring offset");
     if (@sizeOf(ProcStats) != 80) @compileError("ProcStats layout mismatch: total size");
 }
 
@@ -113,9 +119,9 @@ fn figure(slot: usize, bytes: u64, human: bool) []const u8 {
 
 fn printTable(out: *OutBuf, count: usize, human: bool) void {
     if (human) {
-        out.append(" pid ppid state runtime  thr/live  cpu linmem kstack   kmem    mem cpu(ticks) name\n");
+        out.append(" pid ppid state runtime  ring thr/live  cpu linmem kstack   kmem    mem cpu(ticks) name\n");
     } else {
-        out.append(" pid ppid state runtime  thr/live  cpu linmem(bytes) kstack(bytes) kmem(bytes)  mem(bytes) cpu(ticks) name\n");
+        out.append(" pid ppid state runtime  ring thr/live  cpu linmem(bytes) kstack(bytes) kmem(bytes)  mem(bytes) cpu(ticks) name\n");
     }
     for (0..count) |i| {
         if (g_pids[i] == 0) continue;
@@ -127,22 +133,22 @@ fn printTable(out: *OutBuf, count: usize, human: bool) void {
         const mem = figure(3, s.mem_total_bytes, human);
         if (human) {
             out.print(
-                "{d:>4} {d:>4} {s:<5} {s:<8} {d}/{d:>1}  {d:>4} {s:>6} {s:>6} {s:>6} {s:>6} {d:>10} {s}\n",
+                "{d:>4} {d:>4} {s:<5} {s:<8} {d:>4} {d}/{d:>1}  {d:>4} {s:>6} {s:>6} {s:>6} {s:>6} {d:>10} {s}\n",
                 .{
-                    g_pids[i],                       g_parents[i],        stateName(s.state), runtime_str,
-                    s.thread_count,                  s.live_thread_count, s.last_cpu,         linmem,
-                    kstack,                          kmem,                mem,                s.cpu_ticks,
-                    std.mem.sliceTo(&g_names[i], 0),
+                    g_pids[i],   g_parents[i],                    stateName(s.state),  runtime_str,
+                    s.ring,      s.thread_count,                  s.live_thread_count, s.last_cpu,
+                    linmem,      kstack,                          kmem,                mem,
+                    s.cpu_ticks, std.mem.sliceTo(&g_names[i], 0),
                 },
             );
         } else {
             out.print(
-                "{d:>4} {d:>4} {s:<5} {s:<8} {d}/{d:>1}  {d:>4} {s:>13} {s:>13} {s:>11} {s:>11} {d:>10} {s}\n",
+                "{d:>4} {d:>4} {s:<5} {s:<8} {d:>4} {d}/{d:>1}  {d:>4} {s:>13} {s:>13} {s:>11} {s:>11} {d:>10} {s}\n",
                 .{
-                    g_pids[i],                       g_parents[i],        stateName(s.state), runtime_str,
-                    s.thread_count,                  s.live_thread_count, s.last_cpu,         linmem,
-                    kstack,                          kmem,                mem,                s.cpu_ticks,
-                    std.mem.sliceTo(&g_names[i], 0),
+                    g_pids[i],   g_parents[i],                    stateName(s.state),  runtime_str,
+                    s.ring,      s.thread_count,                  s.live_thread_count, s.last_cpu,
+                    linmem,      kstack,                          kmem,                mem,
+                    s.cpu_ticks, std.mem.sliceTo(&g_names[i], 0),
                 },
             );
         }
@@ -166,10 +172,11 @@ fn printTreeNode(out: *OutBuf, index: usize, count: usize, depth: u32) void {
     }
 
     const runtime_str = std.mem.sliceTo(&g_stats[index].runtime_tag, 0);
-    out.print("{s} (pid {d}, runtime={s}, cpu={d})\n", .{
+    out.print("{s} (pid {d}, runtime={s}, ring={d}, cpu={d})\n", .{
         std.mem.sliceTo(&g_names[index], 0),
         g_pids[index],
         runtime_str,
+        g_stats[index].ring,
         g_stats[index].last_cpu,
     });
 

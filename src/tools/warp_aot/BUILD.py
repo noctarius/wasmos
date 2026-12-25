@@ -88,14 +88,6 @@ def build(b):
     tree_arch = arch(b.cfg).name
     neutral = ["-include", str(b.src("target_os_neutral.h"))]
     host = b.toolchain("host")
-    if not b.cfg.WASMOS_WASM_RUNTIME_WARP:
-        # Only a WARP tree builds the tool; index its own sources regardless.
-        for src in b.srcs(*TOOL_SOURCES):
-            b.index(
-                src,
-                [host.tc.cxx, *host.tc.cxxflags, *common, arch(b.cfg).warp_jit_target],
-            )
-        return
     # One tool per target architecture, warp_aot-<arch>, with that
     # architecture's code generator (Arch.warp_jit_target). WARP records no ISA
     # in a compiled binary, so the packer tags each .warpbin with the

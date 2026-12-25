@@ -5,10 +5,7 @@
  * initialized or once it is exhausted.  Shared by the generic container
  * primitives (src/shared list and idtable through container_alloc, hashmap.c);
  * not tied to any one of them.
- *
- * kmem must not use the plain libc malloc/free: on the wasm3 backend that heap
- * is per-process, so kernel-global container nodes allocated from it dangle the
- * moment that process is reaped. */
+ */
 #ifndef WASMOS_KMEM_H
 #define WASMOS_KMEM_H
 

@@ -771,7 +771,6 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     if (imports_rc != 0) {
         return imports_rc;
     }
-#if WASMOS_WASM_RUNTIME == 1
     /* A boot module's NEEDED libraries are searched for nowhere: a link set is
      * collected only for a spawn read from the filesystem (doc 41, "Loading at
      * Spawn"). One that needs no library is a link set of one module and
@@ -782,7 +781,6 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
         klog_write("[pm] spawn_module: a boot module loads no library\n");
         return WASMOS_ERR_DL_NOT_FOUND;
     }
-#endif
     if (wasmos_app_resolve_subsystem(&desc, &subsystem) != 0) {
         klog_write("[pm] spawn_module subsystem resolve failed\n");
         return WASMOS_ERR_PROC_SPAWN_NO_RUNTIME;
@@ -986,7 +984,6 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
         return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
     }
     int32_t imports_rc = wasmos_app_check_imports(&owned);
-#if WASMOS_WASM_RUNTIME == 1
     dylink_module_t payload;
     if (imports_rc == 0 && dylink_module_parse(owned.wasm_bytes, owned.wasm_size, &payload) == 0 &&
         payload.has_dylink) {
@@ -997,7 +994,6 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
                          : wasmos_app_check_link_set(&owned, lib_array, lib_count);
         kmem_free(lib_array);
     }
-#endif
     if (imports_rc != 0) {
         pm_slot_reset(slot);
         return imports_rc;
@@ -3538,7 +3534,6 @@ static void pm_path_job_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     pm_path_job_free(job);
 }
 
-#if WASMOS_WASM_RUNTIME == 1
 /* The library search directories before the requester's own (doc 41, "Naming
  * and Search"): the system's first, so an installed library cannot replace a
  * system library of the same soname. */
@@ -3762,7 +3757,6 @@ static void pm_link_on_read(uint32_t pm_context_id, pm_path_job_t* job, int stat
     }
     pm_path_job_complete(pm_context_id, job);
 }
-#endif
 
 static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, int status) {
     wasmos_exec_format_match_t match;
@@ -3785,12 +3779,10 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
         pm_path_job_free(job);
         return;
     }
-#if WASMOS_WASM_RUNTIME == 1
     if (job->collecting) {
         pm_link_on_read(pm_context_id, job, status);
         return;
     }
-#endif
     if (status != 0) {
         pm_path_job_fail(pm_context_id,
                          job,
@@ -3822,7 +3814,6 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
                              pm_path_job_resolve_code(job, WASMOS_ERR_PROC_SPAWN_BROKER_PLAN));
             return;
         }
-#if WASMOS_WASM_RUNTIME == 1
         rc = pm_link_collect_start(pm_context_id, job);
         if (rc == 1) {
             return;
@@ -3831,7 +3822,6 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
             pm_path_job_fail(pm_context_id, job, rc);
             return;
         }
-#endif
     }
     pm_path_job_complete(pm_context_id, job);
 }

@@ -284,8 +284,8 @@ static void mm_context_release_regions(mm_context_t* ctx) {
  * must refuse rather than map: the arithmetic would hand the process physical
  * page 0 onwards.
  * TODO(#840): the offset is bounded by nothing but the caller's region lookup,
- * not by backing_pages; a wasm3 linear region grown past its 64 KiB placeholder
- * resolves offsets beyond the placeholder to unrelated physical memory. */
+ * not by backing_pages, so a region whose size outgrows its backing resolves
+ * offsets beyond the backing to unrelated physical memory. */
 static uint64_t mm_region_backing_page(const mem_region_t* region, uint64_t page_base) {
     if (region->phys_base == 0) {
         return 0;
@@ -392,7 +392,7 @@ static int mm_ensure_user_range_mapped_locked(mm_context_t* ctx, uint64_t user_a
          * WASM_LINEAR region under the unified linmem model the live backing is
          * the scattered linmem slot (and any overlay physical frames), not the
          * region's contiguous placeholder phys_base; remapping to the
-         * placeholder here would silently detach the interpreter's window from
+         * placeholder here would silently detach the guest's window from
          * its real pages.  Only genuinely unmapped pages fall back to the
          * placeholder (lazy backing for stack/heap/IPC regions). */
         if (paging_virt_to_phys_in_root(ctx->root_table, page_base) != 0) {
@@ -1054,12 +1054,8 @@ mm_context_t* mm_context_create(uint32_t id) {
         ksync_spinlock_unlock(&g_contexts_lock);
         return 0;
     }
-    /* wasm3 instantiates modules with one wasm page (64 KiB) of initial linear
-     * memory.  The user-VA mirror region must cover that whole range, otherwise
-     * host calls that reconcile the user view (wasm_copy_*_user_sync_views)
-     * reject pointers whose offset lands above the region — e.g. a service whose
-     * stack sits high in linear memory failing svc_register.  16 * 4 KiB frames
-     * == 64 KiB, matching the wasm3 initial memory (and the root context). */
+    /* One wasm page (64 KiB) of linear-memory region: 16 * 4 KiB frames, as
+     * the root context has. */
     if (mm_context_alloc_region(ctx,
                                 16,
                                 MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER,

@@ -652,18 +652,7 @@ class DoomOplSoundTest(_DoomSound, unittest.TestCase):
     Sound Blaster unless configured otherwise, so Doom starts with no argument.
     chocolate-doom's OPL driver plays the WAD's GENMIDI instruments on
     Nuked-OPL3 into the port's own music stream (examples/c/doom/doom_opl.c).
-    No SoundFont is involved, so nothing is loaded before Doom starts.
-
-    OPL music renders in real time only under WARP; a wasm3 kernel plays the
-    OPL device through the midi service, so the test needs a WARP tree."""
-
-    @classmethod
-    def setUpClass(cls):
-        if build_config_enabled("WASMOS_WASM_RUNTIME_WASM3"):
-            raise unittest.SkipTest(
-                "OPL music needs WARP; wasm3 plays it through the midi service"
-            )
-        super().setUpClass()
+    No SoundFont is involved, so nothing is loaded before Doom starts."""
 
     def _check_music_log(self, log, effect_at):
         self.assertIn(

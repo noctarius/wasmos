@@ -11,10 +11,10 @@
  * from ring 3).  The pool's own state grows with the slots held, so allocation
  * failure is its only refusal.
  *
- * Shared by the WARP and wasm3 kernel shims so both backends use one
- * non-relocating linear-memory mechanism.  Callers layer their own per-block
- * header and per-process bookkeeping on top; this primitive only owns the slot
- * pool and the map/zero/unmap of scattered pages. */
+ * The non-relocating linear-memory mechanism behind the WARP kernel shim
+ * (warp/shim.cpp).  Callers layer their own per-block header and per-process
+ * bookkeeping on top; this primitive only owns the slot pool and the
+ * map/zero/unmap of scattered pages. */
 #ifndef WASMOS_LINMEM_SLOTS_H
 #define WASMOS_LINMEM_SLOTS_H
 

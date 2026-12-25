@@ -8,7 +8,6 @@
 #include "serial.h"
 #include "paging.h"
 #include "cpu.h"
-#include "wasm3/shim.h"
 #include "ipc.h"
 #include "irq.h"
 #include "capability.h"
@@ -18,7 +17,6 @@
 #include "thread.h"
 #include "process_manager.h"
 #include "string.h"
-#include "wasm3/shim.h"
 #include "native_driver.h"
 #include "subsystem_registry.h"
 
@@ -32,9 +30,7 @@
 #include "frame_violation.h"
 #include "wasmos_status.h"
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 extern int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root);
-#endif
 
 /*
  * process.c owns the process table, the dispatch loop, and the context-switch
@@ -731,11 +727,9 @@ static process_context_t* process_sched_ctx_for_thread(process_t* proc, thread_t
  * both run here. Any other choice lands on frames that are live. */
 static uint64_t process_thread_entry_sp(const process_t* proc, const thread_t* thread) {
     uintptr_t top = thread->kstack_top ? thread->kstack_top : proc->stack_top;
-#ifdef WASMOS_WASM_RUNTIME_WARP
     if (thread->warp_r3_entry_sp != 0) {
         top = thread->warp_r3_entry_sp;
     }
-#endif
     return (uint64_t)(top - 16u);
 }
 
@@ -1415,8 +1409,6 @@ static void process_reap_teardown(process_t* proc) {
     }
     if (proc->pid != 0) {
         warp_release_pid(proc->pid);
-        wasm3_release_pid(proc->pid);
-        wasm3_heap_release(proc->pid);
         native_driver_heap_release(proc->pid);
     }
     uint32_t reap_left = thread_reap_owner(proc->pid);
@@ -2290,12 +2282,12 @@ void process_yield(process_run_result_t result) {
     if (!ctx) {
         return;
     }
-    /* Save the per-CPU wasm3 heap binding so that when this thread resumes
+    /* Save the per-CPU WARP allocator binding so that when this thread resumes
      * (possibly on a different CPU) the correct heap PID is restored.
      * Without this, a CPU that runs a different WASM process after this
-     * thread blocks would inherit a stale wasm3_heap_bound_pid. */
+     * thread blocks would inherit a stale heap_bound_pid. */
     if (thread) {
-        thread->wasm3_heap_bound_pid = cpu_local()->wasm3_heap_bound_pid;
+        thread->heap_bound_pid = cpu_local()->heap_bound_pid;
     }
     context_switch_high(ctx, &cpu_local()->sched_ctx);
 }
@@ -3014,8 +3006,8 @@ static int process_schedule_once_impl(void) {
     if (run_ctx && arch_context_is_user(run_ctx)) {
         arch_context_set_kernel_sp(run_ctx, entry_sp);
     }
-    /* Restore the wasm3 heap binding saved when this thread last yielded. */
-    cpu_local()->wasm3_heap_bound_pid = thread->wasm3_heap_bound_pid;
+    /* Restore the WARP allocator binding saved when this thread last yielded. */
+    cpu_local()->heap_bound_pid = thread->heap_bound_pid;
     cpu_local()->sched_ctx.root_table = paging_get_root_table();
     if (!run_ctx) {
         klog_write("[sched] thread ctx missing\n");
@@ -3084,14 +3076,12 @@ static int process_schedule_once_impl(void) {
         arch_context_set_kernel_sp(&thread->ctx, 0);
         cpu_local()->last_run_result = process_run_worker_on_stack(proc, thread);
     } else {
-#ifdef WASMOS_WASM_RUNTIME_WARP
         if (proc->runtime_tag[0] == 'W' && proc->runtime_tag[1] == 'A' &&
             proc->runtime_tag[2] == 'R' && proc->runtime_tag[3] == 'P' &&
             proc->runtime_tag[4] == '\0' && run_ctx->root_table != 0 &&
             run_ctx->root_table != paging_get_root_table()) {
             (void)warp_sync_linmem_for_pid(proc->pid, run_ctx->root_table);
         }
-#endif
         /* The scheduler's own work ends here: from this switch on, the CPU runs
          * the thread, which process_tick charges and process_preempt_from_irq
          * may preempt ("Preemption Path", 07-scheduling-and-preemption.md). A
@@ -3134,9 +3124,7 @@ static int process_schedule_once_impl(void) {
      * then retires this thread.
      * TODO(#175): a native EL1 service has no common return point into its
      * own code, so its violation takes effect only when its thread next leaves
-     * the CPU on its own -- by yielding, blocking or exiting.
-     * TODO(#176): the same holds for a wasm3 guest, whose host calls run in the
-     * ring-0 interpreter and do not pass through syscall_dispatch. */
+     * the CPU on its own -- by yielding, blocking or exiting. */
     if (__atomic_load_n(&proc->frame_violation, __ATOMIC_ACQUIRE) &&
         proc->state != PROCESS_STATE_ZOMBIE && !__atomic_load_n(&proc->exiting, __ATOMIC_ACQUIRE)) {
         klog_printf("[process] pid=%u killed: frame violation\n", (unsigned)proc->pid);
@@ -3500,9 +3488,8 @@ void process_clear_resched(void) {
  * hostcall; a trap frame that fails validation.
  *
  * Then the decisive one: an interrupt taken FROM RING 0 is never preempted.
- * Only ring-3 threads are preemptible here, which is why a wasm3 guest — which
- * executes inside the ring-0 interpreter — runs its timeslice to completion
- * regardless of need_resched, while a WARP guest in ring 3 is preempted.
+ * Only ring-3 threads are preemptible here: a WARP guest, which runs in ring 3,
+ * is preempted, while kernel code runs until it yields or blocks.
  *
  * When it does preempt, the full ring-3 register state -- general registers
  * and the FP/SIMD register file the interrupt entry saved

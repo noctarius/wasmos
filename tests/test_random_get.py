@@ -9,8 +9,6 @@ CPU has none. examples/c/random_probe reads two blocks and names the outcome.
 Every x86_64 CPU the tests run on has RDRAND (`-cpu max`, or the host's under
 KVM), and so does aarch64 under TCG (`-cpu max` has FEAT_RNG); an aarch64 host
 CPU under HVF may lack it (Apple M1), where the call must fail instead.
-WASI random_get is linked under WARP only, and wasm3 refuses a module that
-imports it, so the case runs under WARP.
 
 Regression: #646 -- random_get filled the buffer with zeros and reported
 success, so every guest whose toolchain drew randomness through WASI got
@@ -30,7 +28,6 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import (
     QemuSession,
-    build_config_enabled,
     default_accel,
     default_config,
     requires_package,
@@ -42,10 +39,6 @@ FAILED = b"random-probe: FAILED"
 
 
 @requires_package("examples/random_probe.wap")
-@unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-    "WASI random_get is linked under WARP only",
-)
 class RandomGetTest(unittest.TestCase):
     session = None
 

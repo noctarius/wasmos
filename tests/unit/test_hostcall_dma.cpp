@@ -1,20 +1,16 @@
-/* test_hostcall_dma.cpp — the DMA host-call shims, both runtimes, side by side.
+/* test_hostcall_dma.cpp — the WARP DMA host-call shims (warp/link_dma.cpp).
  *
  * Regression: 2026-08-21-warp-dma-capability-bypass -- warp_dma_map_borrow
- * performed none of the capability checks its wasm3 counterpart did, so a WARP
- * guest holding any transfer-buffer borrow could program a device to DMA in a
- * direction it was never granted, over an unbounded length, at a physical
- * address outside every window its manifest declared. dma_sync_borrow and
- * dma_unmap_borrow skipped the dma.buffer gate entirely, and neither validated
- * its range or sync opcode. The checks existed once per runtime and only one
- * copy had them.
+ * performed none of the capability checks, so a WARP guest holding any
+ * transfer-buffer borrow could program a device to DMA in a direction it was
+ * never granted, over an unbounded length, at a physical address outside every
+ * window its manifest declared. dma_sync_borrow and dma_unmap_borrow skipped the
+ * dma.buffer gate entirely, and neither validated its range or sync opcode.
  *
  * These shims are the last layer before a guest: they validate its arguments,
- * resolve its context, and decide whether the mapping is permitted. An app is
- * supposed to behave identically under wasm3 and WARP, and this is where that
- * promise is kept or broken, so every scenario asserts each runtime's own value
- * AND the two against each other. A row that passes under one runtime and fails
- * under the other is the bug above, restated.
+ * resolve its context, and decide whether the mapping is permitted. Every
+ * scenario pins the value a guest observes for one call, so a missing check in
+ * the bug above fails a row here.
  *
  * The policy side is real: the tests link the actual capability.c and policy.c,
  * so a denial is produced by the same table a driver spawn writes into. The
@@ -27,7 +23,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <initializer_list>
 
 #include "test_shuffle.h"
 
@@ -40,7 +35,6 @@ extern "C" {
 }
 
 #include "warp/link_dma.h"
-#include "wasm3/link_dma.h"
 
 static int g_failures;
 static int g_checks;
@@ -127,10 +121,6 @@ int str_eq_bytes(const uint8_t* bytes, size_t bytes_len, const char* lit) {
     return i == bytes_len;
 }
 
-/* wasm3 needs this symbol for m3ApiReturn's success path; its value is never
- * inspected here, only the slot the shim wrote. */
-const char* const m3Err_none = nullptr;
-
 /* The transfer-buffer layer, stubbed. LIVE_BORROW resolves for whichever
  * context is current -- ownership of the borrow is not what these scenarios
  * vary, the capability is -- and every other id is inactive. The mapping is
@@ -189,21 +179,6 @@ int xfer_buffer_dma_sync(const xfer_buffer_dma_mapping_t* mapping, uint32_t offs
     (void)length;
     g_stub_sync_calls++;
     return WASMOS_ERR_NONE;
-}
-
-/* Owned by link.c / link.cpp in the real kernel; both seams declare it and
- * resolve the caller's context through it. */
-int current_process_context(uint32_t* out_context_id) {
-    uint32_t pid = process_current_pid();
-    process_t* proc = process_get(pid);
-    if (!proc || !out_context_id) {
-        return -1;
-    }
-    *out_context_id = proc->context_id;
-    return 0;
-}
-int warp_current_context_id(uint32_t* out) {
-    return current_process_context(out);
 }
 
 } /* extern "C" */
@@ -268,42 +243,11 @@ static void use_context(uint32_t ctx) {
     g_proc.context_id = ctx;
 }
 
-/* ------------------------------------------- wasm3 raw-call invocation */
+/* ------------------------------------------------------------- adapters */
 
-/* m3ApiReturnType takes _sp[0] as the return slot and m3ApiGetArg walks
- * forward from _sp[1], so a call is just a stack array. */
-static int32_t w3_call(M3RawCall fn, std::initializer_list<int32_t> args) {
-    uint64_t sp[16];
-    memset(sp, 0, sizeof(sp));
-    unsigned i = 1;
-    for (int32_t a : args) {
-        sp[i++] = (uint64_t)(uint32_t)a;
-    }
-    (void)fn(nullptr, nullptr, sp, nullptr);
-    return (int32_t)(uint32_t)sp[0];
-}
-
-/* ------------------------------------------------- per-runtime adapters */
-
-/* One scenario, run through both runtimes. Each adapter returns whatever the
- * shim gave back, narrowed to i32 -- which is how a guest reads it. */
-struct Shims {
-    const char* name;
-    int32_t (*map)(int32_t borrow, int32_t offset, int32_t length, int32_t dir);
-    int32_t (*sync)(int32_t borrow, int32_t offset, int32_t length, int32_t op);
-    int32_t (*unmap)(int32_t borrow);
-};
-
-static int32_t w3_map(int32_t b, int32_t o, int32_t l, int32_t d) {
-    return w3_call(wasmos_dma_map_borrow, {b, o, l, d});
-}
-static int32_t w3_sync(int32_t b, int32_t o, int32_t l, int32_t op) {
-    return w3_call(wasmos_dma_sync_borrow, {b, o, l, op});
-}
-static int32_t w3_unmap(int32_t b) {
-    return w3_call(wasmos_dma_unmap_borrow, {b});
-}
-
+/* Each adapter calls one WARP shim with the guest's i32 arguments widened the
+ * way the engine widens them, and returns the shim's result narrowed to i32 --
+ * which is how a guest reads it. */
 static int32_t wp_map(int32_t b, int32_t o, int32_t l, int32_t d) {
     return (int32_t)warp_dma_map_borrow(
         (uint32_t)b, (uint32_t)o, (uint32_t)l, (uint32_t)d, nullptr);
@@ -316,91 +260,79 @@ static int32_t wp_unmap(int32_t b) {
     return (int32_t)warp_dma_unmap_borrow((uint32_t)b, nullptr);
 }
 
-static const Shims k_wasm3 = {"wasm3", w3_map, w3_sync, w3_unmap};
-static const Shims k_warp = {"WARP", wp_map, wp_sync, wp_unmap};
-
 /* ------------------------------------------------------- scenario table */
 
-/* A scenario returns one guest-observable value, run through both runtimes and
- * asserted against a per-runtime expectation AND against the other runtime.
- *
- * `divergent` marks a row where the two are deliberately allowed to disagree.
- * Such a row is checked BOTH ways -- the values must still DIFFER -- so
- * converging them fails this test and forces the row to be reclassified. No row
- * here is divergent: a guest's DMA rights must not depend on which engine
- * happens to be running it, which is the whole subject of this suite.
+/* A scenario returns one guest-observable value, asserted against `expect`.
  *
  * `note` records why a row's expectation is what it is. It is data only. */
 struct Scenario {
     const char* what;
-    int32_t expect_wasm3;
-    int32_t expect_warp;
-    bool divergent;
-    int32_t (*run)(const Shims& s);
+    int32_t expect;
+    int32_t (*run)(void);
     const char* note;
 };
 
 /* -- map: argument validation ------------------------------------------- */
 
-static int32_t s_map_negative_borrow(const Shims& s) {
-    return s.map(-1, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+static int32_t s_map_negative_borrow(void) {
+    return wp_map(-1, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
 }
-static int32_t s_map_negative_offset(const Shims& s) {
-    return s.map(LIVE_BORROW, -16, 64, WASMOS_DMA_DIR_TO_DEVICE);
+static int32_t s_map_negative_offset(void) {
+    return wp_map(LIVE_BORROW, -16, 64, WASMOS_DMA_DIR_TO_DEVICE);
 }
-static int32_t s_map_zero_length(const Shims& s) {
-    return s.map(LIVE_BORROW, 0, 0, WASMOS_DMA_DIR_TO_DEVICE);
+static int32_t s_map_zero_length(void) {
+    return wp_map(LIVE_BORROW, 0, 0, WASMOS_DMA_DIR_TO_DEVICE);
 }
-static int32_t s_map_negative_direction(const Shims& s) {
-    return s.map(LIVE_BORROW, 0, 64, -1);
+static int32_t s_map_negative_direction(void) {
+    return wp_map(LIVE_BORROW, 0, 64, -1);
 }
-static int32_t s_map_zero_direction(const Shims& s) {
-    return s.map(LIVE_BORROW, 0, 64, 0);
+static int32_t s_map_zero_direction(void) {
+    return wp_map(LIVE_BORROW, 0, 64, 0);
 }
 
 /* -- map: the capability gate ------------------------------------------- */
 
-static int32_t s_map_no_capability(const Shims& s) {
+static int32_t s_map_no_capability(void) {
     use_context(CTX_BARE);
-    return s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+    return wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
 }
-static int32_t s_map_no_process(const Shims& s) {
+static int32_t s_map_no_process(void) {
     g_have_process = 0;
-    int32_t rc = s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+    int32_t rc = wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
     g_have_process = 1;
     return rc;
 }
-static int32_t s_map_direction_not_granted(const Shims& s) {
+static int32_t s_map_direction_not_granted(void) {
     use_context(CTX_NARROW);
-    return s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_FROM_DEVICE);
+    return wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_FROM_DEVICE);
 }
-static int32_t s_map_direction_partly_granted(const Shims& s) {
+static int32_t s_map_direction_partly_granted(void) {
     use_context(CTX_NARROW);
-    return s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_BIDIR);
+    return wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_BIDIR);
 }
-static int32_t s_map_over_budget(const Shims& s) {
-    return s.map(LIVE_BORROW, 0, (int32_t)CAPABLE_MAX_BYTES + 1, WASMOS_DMA_DIR_TO_DEVICE);
+static int32_t s_map_over_budget(void) {
+    return wp_map(LIVE_BORROW, 0, (int32_t)CAPABLE_MAX_BYTES + 1, WASMOS_DMA_DIR_TO_DEVICE);
 }
-static int32_t s_map_at_budget(const Shims& s) {
-    int32_t rc = s.map(LIVE_BORROW, 0, (int32_t)CAPABLE_MAX_BYTES, WASMOS_DMA_DIR_TO_DEVICE);
+static int32_t s_map_at_budget(void) {
+    int32_t rc = wp_map(LIVE_BORROW, 0, (int32_t)CAPABLE_MAX_BYTES, WASMOS_DMA_DIR_TO_DEVICE);
     return rc == (int32_t)DEVICE_ADDR ? 1 : rc;
 }
 
 /* -- map: the device-address window ------------------------------------- */
 
-static int32_t s_map_address_outside_window(const Shims& s) {
+static int32_t s_map_address_outside_window(void) {
     use_context(CTX_NARROW);
-    return s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+    return wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
 }
 /* The refusal above must not leave the device programmed: a mapping that is
  * established and then refused has to be undone before the shim returns, or the
  * guest gets a live DMA window it was told it did not get. */
-static int32_t s_map_outside_window_undoes_mapping(const Shims& s) {
+static int32_t s_map_outside_window_undoes_mapping(void) {
     use_context(CTX_NARROW);
-    (void)s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+    (void)wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
     return g_stub_unmap_calls;
 }
-static int32_t s_map_address_over_i32(const Shims& s) {
+static int32_t s_map_address_over_i32(void) {
     g_stub_device_addr = 0x80000000ull;
     wasmos_dma_window_t huge = {0x80000000ull, 0x1000ull};
     (void)capability_set_spawn_profile(CTX_CAPABLE,
@@ -413,213 +345,140 @@ static int32_t s_map_address_over_i32(const Shims& s) {
                                        CAPABLE_MAX_BYTES,
                                        1,
                                        &huge);
-    return s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+    return wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
 }
 
 /* -- map: the permitted case -------------------------------------------- */
 
-static int32_t s_map_granted(const Shims& s) {
-    int32_t rc = s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+static int32_t s_map_granted(void) {
+    int32_t rc = wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
     return rc == (int32_t)DEVICE_ADDR ? 1 : rc;
 }
-static int32_t s_map_granted_keeps_mapping(const Shims& s) {
-    (void)s.map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+static int32_t s_map_granted_keeps_mapping(void) {
+    (void)wp_map(LIVE_BORROW, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
     return g_stub_unmap_calls;
 }
-static int32_t s_map_stale_borrow(const Shims& s) {
-    return s.map(LIVE_BORROW + 1, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
+static int32_t s_map_stale_borrow(void) {
+    return wp_map(LIVE_BORROW + 1, 0, 64, WASMOS_DMA_DIR_TO_DEVICE);
 }
 
 /* -- sync --------------------------------------------------------------- */
 
-static int32_t s_sync_no_capability(const Shims& s) {
+static int32_t s_sync_no_capability(void) {
     use_context(CTX_BARE);
-    return s.sync(LIVE_BORROW, 0, 64, WASMOS_DMA_SYNC_TO_DEVICE);
+    return wp_sync(LIVE_BORROW, 0, 64, WASMOS_DMA_SYNC_TO_DEVICE);
 }
-static int32_t s_sync_no_capability_does_nothing(const Shims& s) {
+static int32_t s_sync_no_capability_does_nothing(void) {
     use_context(CTX_BARE);
-    (void)s.sync(LIVE_BORROW, 0, 64, WASMOS_DMA_SYNC_TO_DEVICE);
+    (void)wp_sync(LIVE_BORROW, 0, 64, WASMOS_DMA_SYNC_TO_DEVICE);
     return g_stub_sync_calls;
 }
-static int32_t s_sync_negative_borrow(const Shims& s) {
-    return s.sync(-1, 0, 64, WASMOS_DMA_SYNC_TO_DEVICE);
+static int32_t s_sync_negative_borrow(void) {
+    return wp_sync(-1, 0, 64, WASMOS_DMA_SYNC_TO_DEVICE);
 }
-static int32_t s_sync_negative_offset(const Shims& s) {
-    return s.sync(LIVE_BORROW, -1, 64, WASMOS_DMA_SYNC_TO_DEVICE);
+static int32_t s_sync_negative_offset(void) {
+    return wp_sync(LIVE_BORROW, -1, 64, WASMOS_DMA_SYNC_TO_DEVICE);
 }
-static int32_t s_sync_zero_length(const Shims& s) {
-    return s.sync(LIVE_BORROW, 0, 0, WASMOS_DMA_SYNC_TO_DEVICE);
+static int32_t s_sync_zero_length(void) {
+    return wp_sync(LIVE_BORROW, 0, 0, WASMOS_DMA_SYNC_TO_DEVICE);
 }
-static int32_t s_sync_bad_op(const Shims& s) {
-    return s.sync(LIVE_BORROW, 0, 64, 9);
+static int32_t s_sync_bad_op(void) {
+    return wp_sync(LIVE_BORROW, 0, 64, 9);
 }
-static int32_t s_sync_granted(const Shims& s) {
-    return s.sync(LIVE_BORROW, 0, 64, WASMOS_DMA_SYNC_BIDIR);
+static int32_t s_sync_granted(void) {
+    return wp_sync(LIVE_BORROW, 0, 64, WASMOS_DMA_SYNC_BIDIR);
 }
 
 /* -- unmap -------------------------------------------------------------- */
 
-static int32_t s_unmap_no_capability(const Shims& s) {
+static int32_t s_unmap_no_capability(void) {
     use_context(CTX_BARE);
-    return s.unmap(LIVE_BORROW);
+    return wp_unmap(LIVE_BORROW);
 }
-static int32_t s_unmap_no_capability_does_nothing(const Shims& s) {
+static int32_t s_unmap_no_capability_does_nothing(void) {
     use_context(CTX_BARE);
-    (void)s.unmap(LIVE_BORROW);
+    (void)wp_unmap(LIVE_BORROW);
     return g_stub_unmap_calls;
 }
-static int32_t s_unmap_negative_borrow(const Shims& s) {
-    return s.unmap(-1);
+static int32_t s_unmap_negative_borrow(void) {
+    return wp_unmap(-1);
 }
-static int32_t s_unmap_granted(const Shims& s) {
-    return s.unmap(LIVE_BORROW);
+static int32_t s_unmap_granted(void) {
+    return wp_unmap(LIVE_BORROW);
 }
 
 static const Scenario k_scenarios[] = {
     {"map(negative borrow)",
      WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
      s_map_negative_borrow,
      "a widened negative handle must not be read as a large id"},
     {"map(negative offset)",
      WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
      s_map_negative_offset,
-     "WARP took offset as uint32 and never checked its sign"},
-    {"map(zero length)",
-     WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
-     s_map_zero_length,
-     nullptr},
+     "the offset's sign is checked, not read as a large uint32 (the regression above)"},
+    {"map(zero length)", WASMOS_ERR_DMA_INVALID, s_map_zero_length, nullptr},
     {"map(negative direction)",
      WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
      s_map_negative_direction,
-     "WARP rejected only a zero direction, not a negative one"},
-    {"map(zero direction)",
-     WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
-     s_map_zero_direction,
-     nullptr},
+     "a negative direction is refused like a zero one (the regression above)"},
+    {"map(zero direction)", WASMOS_ERR_DMA_INVALID, s_map_zero_direction, nullptr},
     {"map(no dma.buffer capability)",
      WASMOS_ERR_DMA_DENY,
-     WASMOS_ERR_DMA_DENY,
-     false,
      s_map_no_capability,
-     "the bug: WARP mapped for a context holding no DMA capability"},
-    {"map(no current process)",
-     WASMOS_ERR_DMA_DENY,
-     WASMOS_ERR_DMA_DENY,
-     false,
-     s_map_no_process,
-     nullptr},
+     "no mapping for a context holding no DMA capability (the regression above)"},
+    {"map(no current process)", WASMOS_ERR_DMA_DENY, s_map_no_process, nullptr},
     {"map(direction not granted)",
      WASMOS_ERR_DMA_DENY,
-     WASMOS_ERR_DMA_DENY,
-     false,
      s_map_direction_not_granted,
      "FROM_DEVICE against a TO_DEVICE-only profile"},
     {"map(one of two directions granted)",
      WASMOS_ERR_DMA_DENY,
-     WASMOS_ERR_DMA_DENY,
-     false,
      s_map_direction_partly_granted,
      "every bit must be granted, not just one"},
     {"map(length over the budget)",
      WASMOS_ERR_DMA_RANGE,
-     WASMOS_ERR_DMA_RANGE,
-     false,
      s_map_over_budget,
      "dma_max_bytes bounds a single mapping"},
-    {"map(length at the budget)", 1, 1, false, s_map_at_budget, "the boundary is inclusive"},
+    {"map(length at the budget)", 1, s_map_at_budget, "the boundary is inclusive"},
     {"map(device address outside every window)",
      WASMOS_ERR_DMA_RANGE,
-     WASMOS_ERR_DMA_RANGE,
-     false,
      s_map_address_outside_window,
      "the address the device is programmed with must be in-window"},
     {"map(outside window undoes the mapping)",
      1,
-     1,
-     false,
      s_map_outside_window_undoes_mapping,
      "a refused call must not leave a live DMA window behind"},
     {"map(device address past i32)",
      WASMOS_ERR_DMA_ADDR_TOO_LARGE,
-     WASMOS_ERR_DMA_ADDR_TOO_LARGE,
-     false,
      s_map_address_over_i32,
      "an address the i32 return cannot carry is neither truncated nor reported as "
      "UNAVAILABLE, which means 'no slot or backing'"},
-    {"map(granted)", 1, 1, false, s_map_granted, "returns the device address"},
-    {"map(granted keeps the mapping)", 0, 0, false, s_map_granted_keeps_mapping, nullptr},
-    {"map(stale borrow)",
-     WASMOS_ERR_DMA_DENY,
-     WASMOS_ERR_DMA_DENY,
-     false,
-     s_map_stale_borrow,
-     nullptr},
+    {"map(granted)", 1, s_map_granted, "returns the device address"},
+    {"map(granted keeps the mapping)", 0, s_map_granted_keeps_mapping, nullptr},
+    {"map(stale borrow)", WASMOS_ERR_DMA_DENY, s_map_stale_borrow, nullptr},
     {"sync(no dma.buffer capability)",
      WASMOS_ERR_DMA_DENY,
-     WASMOS_ERR_DMA_DENY,
-     false,
      s_sync_no_capability,
-     "WARP skipped the gate entirely"},
-    {"sync(no capability touches nothing)",
-     0,
-     0,
-     false,
-     s_sync_no_capability_does_nothing,
-     nullptr},
-    {"sync(negative borrow)",
-     WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
-     s_sync_negative_borrow,
-     nullptr},
+     "sync is gated on dma.buffer like map (the regression above)"},
+    {"sync(no capability touches nothing)", 0, s_sync_no_capability_does_nothing, nullptr},
+    {"sync(negative borrow)", WASMOS_ERR_DMA_INVALID, s_sync_negative_borrow, nullptr},
     {"sync(negative offset)",
      WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
      s_sync_negative_offset,
-     "WARP validated only the borrow handle"},
-    {"sync(zero length)",
-     WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
-     s_sync_zero_length,
-     nullptr},
+     "the range is validated, not only the borrow handle (the regression above)"},
+    {"sync(zero length)", WASMOS_ERR_DMA_INVALID, s_sync_zero_length, nullptr},
     {"sync(unknown sync op)",
      WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
      s_sync_bad_op,
-     "WARP accepted any opcode because it ignores the direction"},
-    {"sync(granted)", WASMOS_ERR_NONE, WASMOS_ERR_NONE, false, s_sync_granted, nullptr},
+     "an opcode outside WASMOS_DMA_SYNC_* is refused (the regression above)"},
+    {"sync(granted)", WASMOS_ERR_NONE, s_sync_granted, nullptr},
     {"unmap(no dma.buffer capability)",
      WASMOS_ERR_DMA_DENY,
-     WASMOS_ERR_DMA_DENY,
-     false,
      s_unmap_no_capability,
-     "WARP skipped the gate entirely"},
-    {"unmap(no capability touches nothing)",
-     0,
-     0,
-     false,
-     s_unmap_no_capability_does_nothing,
-     nullptr},
-    {"unmap(negative borrow)",
-     WASMOS_ERR_DMA_INVALID,
-     WASMOS_ERR_DMA_INVALID,
-     false,
-     s_unmap_negative_borrow,
-     nullptr},
-    {"unmap(granted)", WASMOS_ERR_NONE, WASMOS_ERR_NONE, false, s_unmap_granted, nullptr},
+     "unmap is gated on dma.buffer like map (the regression above)"},
+    {"unmap(no capability touches nothing)", 0, s_unmap_no_capability_does_nothing, nullptr},
+    {"unmap(negative borrow)", WASMOS_ERR_DMA_INVALID, s_unmap_negative_borrow, nullptr},
+    {"unmap(granted)", WASMOS_ERR_NONE, s_unmap_granted, nullptr},
 };
 
 /* ------------------------------------------------------ dma_region_reserve */
@@ -661,10 +520,10 @@ static void reserve_check(bool ok, const char* what) {
     }
 }
 
-/* Every runtime's region allocator (wasm3 and WARP region_alloc, the native
- * driver API's dma_region_alloc) takes its frames from dma_region_reserve, so
- * the gate is asserted once here: a refusal returns the frames it took, or never
- * takes any. */
+/* Every region allocator (WARP's region_alloc, the native driver API's
+ * dma_region_alloc) takes its frames from dma_region_reserve, so the gate is
+ * asserted once here: a refusal returns the frames it took, or never takes
+ * any. */
 static void run_reserve_cases(void) {
     uint64_t phys = 0;
 
@@ -729,13 +588,12 @@ static void run_reserve_cases(void) {
 
 /* -------------------------------------------------------------------- main */
 
-/* Runs every scenario twice -- once per runtime, each after its own reset() --
- * and makes three assertions per row: the wasm3 value, the WARP value, and the
- * relationship between them. Returns 0 when g_failures is zero, 1 otherwise. */
+/* Runs every scenario after its own reset() and asserts its value against the
+ * row's expectation, then the dma_region_reserve cases. Returns 0 when
+ * g_failures is zero, 1 otherwise. */
 int main(void) {
     reset();
 
-    int divergences = 0;
     /* Randomized order: these scenarios share the capability table and the
      * stub's counters through reset(), so one leaving state behind must not be
      * able to make the next pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -747,37 +605,15 @@ int main(void) {
         const Scenario& sc = k_scenarios[order[i]];
         wasmos_test_case_begin(sc.what);
         reset();
-        int32_t w3 = sc.run(k_wasm3);
-        reset();
-        int32_t wp = sc.run(k_warp);
+        int32_t got = sc.run();
         wasmos_test_case_end();
 
-        g_checks += 2;
-        if (w3 != sc.expect_wasm3) {
-            g_failures++;
-            printf("  [FAIL] wasm3 %s: expected %d, got %d\n", sc.what, sc.expect_wasm3, w3);
-        }
-        if (wp != sc.expect_warp) {
-            g_failures++;
-            printf("  [FAIL] WARP  %s: expected %d, got %d\n", sc.what, sc.expect_warp, wp);
-        }
-
         g_checks++;
-        if (sc.divergent) {
-            divergences++;
-            /* Asserted to STILL differ, so unifying them fails here and forces
-               this row to be reclassified. */
-            if (w3 == wp) {
-                g_failures++;
-                printf(
-                    "  [FAIL] %s no longer diverges (both %d) -- update the table\n", sc.what, w3);
-            }
-        } else if (w3 != wp) {
+        if (got != sc.expect) {
             g_failures++;
-            printf("  [FAIL] parity %s: wasm3=%d WARP=%d\n", sc.what, w3, wp);
+            printf("  [FAIL] %s: expected %d, got %d\n", sc.what, sc.expect, got);
         }
     }
-    printf("  ... %d of %d scenarios differ between the runtimes\n", divergences, scenario_count);
 
     run_reserve_cases();
 

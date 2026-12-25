@@ -6,8 +6,7 @@
  * checks scheduler invariants, so flaky cross-CPU races (RUNNING-orphans, lost
  * wakeups, stranded-ready threads) surface deterministically as a stalled
  * token rather than as an occasional boot hang. Runtime-independent (pure
- * kernel threads), so it gates scheduler changes under both wasm3+SMP and
- * WARP+SMP. */
+ * kernel threads). */
 #ifndef WASMOS_KERNEL_SCHED_SMP_STRESS_RUNTIME_H
 #define WASMOS_KERNEL_SCHED_SMP_STRESS_RUNTIME_H
 

@@ -1,7 +1,7 @@
 """A package importing a host call the kernel does not provide is refused.
 
 The kernel compares a package's function imports with what the runtime that
-would run it links (wasm3 or WARP), at spawn admission next to the signature
+links, at spawn admission next to the signature
 check, so the refusal comes before a process exists: the spawner is answered
 with proc_spawn.UNKNOWN_HOSTCALL, the kernel logs the import by name, and the
 guest's own code never runs.
@@ -18,7 +18,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, build_config_enabled, default_config
+from qemu_test_framework import QemuSession, default_config
 
 REFUSED = (
     "[wasmos-app] refused, imports a host call this kernel does not provide "
@@ -93,25 +93,16 @@ class UnknownHostcallTest(unittest.TestCase):
     # Regression: 2026-12-06-warp-builtin-imports-refused (Copilot review, #130)
     # -- WARP links its own "builtin" module before consulting any symbol table,
     # so a check that knew only the host-call table refused packages WARP runs.
-    def test_a_builtin_warp_provides_is_admitted_on_warp_only(self) -> None:
+    def test_a_builtin_warp_provides_is_admitted(self) -> None:
         assert self.session is not None
-        if build_config_enabled("WASMOS_WASM_RUNTIME_WARP"):
-            start = self.session.send_command(
-                "spawn /boot/examples/bltinok", timeout_s=30
-            )
-            self.assertTrue(
-                self.session.expect_from(
-                    start, b"[test] builtin-ok linked=", timeout_s=30
-                ),
-                f"WARP refused or did not run a package importing one of its builtins"
-                f"\n--- tail ---\n{self.session.tail()}",
-            )
-        else:
-            self._assert_refused(
-                "/boot/examples/bltinok", "builtin.isFunctionLinked", "builtin-ok"
-            )
+        start = self.session.send_command("spawn /boot/examples/bltinok", timeout_s=30)
+        self.assertTrue(
+            self.session.expect_from(start, b"[test] builtin-ok linked=", timeout_s=30),
+            f"WARP refused or did not run a package importing one of its builtins"
+            f"\n--- tail ---\n{self.session.tail()}",
+        )
 
-    def test_a_builtin_no_runtime_provides_is_refused(self) -> None:
+    def test_a_builtin_warp_does_not_provide_is_refused(self) -> None:
         assert self.session is not None
         self._assert_refused(
             "/boot/examples/bltinbad", "builtin.no_such_builtin", "builtin-bad"

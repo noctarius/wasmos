@@ -42,8 +42,7 @@ AOT_MEMBER = "[warp-driver] link set: using AOT binary for {}"
 
 
 @unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
-    and build_config_enabled("WASMOS_PROBE_DLOPEN_PROBE"),
+    build_config_enabled("WASMOS_PROBE_DLOPEN_PROBE"),
     "the tree does not run link sets or does not build dlopen_probe",
 )
 class DlopenProbeTest(unittest.TestCase):

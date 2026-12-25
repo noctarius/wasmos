@@ -70,9 +70,6 @@ func IpcLastField(a0 int32) int32
 // A zero `len` is WASMOS_INVAL, not 0: a buffer with no room cannot receive a
 // byte, and reporting "none available" for it would state a different fact and
 // hide the caller's bug.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos console_read
 func ConsoleRead(a0 int32, a1 int32) int32
 
@@ -246,11 +243,6 @@ func BlockBufferPhys() int32
 // A negative `len` or `offset` arrives zero-extended as a large positive
 // value, which the range check refuses; the check is 64-bit for that reason,
 // since the sum wraps in 32.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
-// into user memory fails after the range was accepted.
 //go:wasmimport wasmos block_buffer_copy
 func BlockBufferCopy(a0 int32, a1 int32, a2 int32, a3 int32) int32
 
@@ -265,11 +257,6 @@ func BlockBufferCopy(a0 int32, a1 int32, a2 int32, a3 int32) int32
 // A negative `len` or `offset` arrives zero-extended as a large positive
 // value, which the range check refuses; the check is 64-bit for that reason,
 // since the sum wraps in 32.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
-// out of user memory fails after the range was accepted.
 //go:wasmimport wasmos block_buffer_write
 func BlockBufferWrite(a0 int32, a1 int32, a2 int32, a3 int32) int32
 
@@ -355,11 +342,6 @@ func IoWait() int32
 // WASMOS_ERR_KERNEL_TOO_LARGE if the blob does not fit in `max_len`, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if either output range lies outside the
 // caller's linear memory.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when a copy
-// into user memory fails after the range was accepted.
 //go:wasmimport wasmos acpi_rsdp_info
 func AcpiRsdpInfo(a0 int32, a1 int32, a2 int32) int32
 
@@ -370,11 +352,6 @@ func AcpiRsdpInfo(a0 int32, a1 int32, a2 int32) int32
 // WASMOS_NOENT if there is no boot info or no module at `index`, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the caller's
 // linear memory.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when a copy
-// into user memory fails after the range was accepted.
 //go:wasmimport wasmos boot_module_name
 func BootModuleName(a0 int32, a1 int32, a2 int32) int32
 
@@ -403,8 +380,7 @@ func SchedTicks() int32
 //go:wasmimport wasmos proc_count
 func ProcCount() int32
 
-// Returns the number of processes in the ready queue. (WARP backend returns 0 as
-// a stub; the wasm3 backend returns the live ready count.)
+// Returns the number of processes in the ready queue. (A stub: returns 0.)
 //go:wasmimport wasmos sched_ready_count
 func SchedReadyCount() int32
 
@@ -419,13 +395,12 @@ func SchedCpuCount() int32
 //go:wasmimport wasmos physmem_stats
 func PhysmemStats(a0 int32) int32
 
-// Returns 0=wasm3, 1=WARP. Compile-time constant baked into the kernel.
+// Returns 1 (WARP), the kernel's WASM runtime. 0 is retired.
 //go:wasmimport wasmos kernel_runtime
 func KernelRuntime() int32
 
 // Emit a debug marker (tag value `tag` plus the current PID) to the kernel trace
-// log. Returns 0. (WARP backend is a no-op stub; the wasm3 backend writes the
-// trace.)
+// log. Returns 0. (A no-op stub: no marker is written.)
 //go:wasmimport wasmos debug_mark
 func DebugMark(a0 int32) int32
 
@@ -435,11 +410,9 @@ func DebugMark(a0 int32) int32
 // WASMOS_ERR_KERNEL_NO_CALLER when the caller or its root cannot be resolved.
 // Output goes to the kernel log, never to the caller.
 //
-// Both backends dump, and they verify DIFFERENT root tables because a WARP
-// guest does not execute against its process context root -- guest windows are
-// published into the active CR3. WARP therefore verifies the active root and
-// wasm3 the context root, gated on a ring-3 caller. Neither gate is
-// interchangeable with the other.
+// The ACTIVE root is verified, not the context root: a WARP guest does not
+// execute against its process context root -- guest windows are published
+// into the active CR3.
 //go:wasmimport wasmos kmap_dump
 func KmapDump() int32
 
@@ -447,9 +420,8 @@ func KmapDump() int32
 // kernel log, each labelled with its pid. A process whose entry, context, or
 // root cannot be resolved is skipped. Under WARP this dumps context roots and
 // verifies nothing, because another process's active root is the CR3 of
-// whichever CPU runs it and is not observable from the caller; wasm3 verifies
-// the context root of each ring-3 process. The log is the record of what was
-// covered.
+// whichever CPU runs it and is not observable from the caller. The log is the
+// record of what was covered.
 //go:wasmimport wasmos kmap_dump_all
 func KmapDumpAll() int32
 
@@ -467,9 +439,6 @@ func InitfsEntryCount() int32
 // WASMOS_ERR_FS_NOT_FOUND if there is no entry at `index`, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the caller's
 // linear memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos initfs_entry_name
 func InitfsEntryName(a0 int32, a1 int32, a2 int32) int32
 
@@ -490,9 +459,6 @@ func InitfsEntrySize(a0 int32) int32
 //
 // A short return is a clamp, not an error: a trailing chunk longer than the
 // remaining bytes copies what is left and reports that count.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos initfs_entry_copy
 func InitfsEntryCopy(a0 int32, a1 int32, a2 int32, a3 int32) int32
 
@@ -553,13 +519,8 @@ func PhysMap(a0 int32, a1 int32, a2 int32) int32
 // is a position in the process table, not a pid. Returns the process PID, or a
 // negative packed code: WASMOS_INVAL for a non-positive `buf_len`,
 // WASMOS_NOENT when no process is at `index`, WASMOS_ERR_KERNEL_BAD_POINTER
-// when the buffer overlaps one of the caller's read-only windows. WARP also
-// returns WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory and
-// reads `index` unsigned (a negative one is NOENT). wasm3 TRAPS the module for
-// a buffer outside linear memory (no code is returned), returns
-// WASMOS_ERR_KERNEL_BAD_POINTER for an in-bounds buffer the caller cannot
-// write, WASMOS_INVAL for a negative `index`, and
-// WASMOS_ERR_KERNEL_NO_CALLER / WASMOS_ERR_KERNEL_COPY_FAILED.
+// when the buffer overlaps one of the caller's read-only windows or lies outside
+// linear memory. `index` is read unsigned (a negative one is NOENT).
 //go:wasmimport wasmos proc_info
 func ProcInfo(a0 int32, a1 int32, a2 int32) int32
 
@@ -597,9 +558,7 @@ func XferBufferRelease(a0 int32) int32
 // `cpu_id` (ready_count, running_pid, steal_count, dispatch_count, last_pid).
 // Returns 0, or a negative packed code: WASMOS_INVAL when `cpu_id` names no
 // CPU, WASMOS_ERR_KERNEL_BAD_POINTER when the record overlaps one of the
-// caller's read-only windows. WARP also returns WASMOS_ERR_KERNEL_BAD_POINTER
-// for a record outside linear memory; wasm3 TRAPS the module for one (no code
-// is returned).
+// caller's read-only windows or lies outside linear memory.
 //go:wasmimport wasmos sched_cpu_stats
 func SchedCpuStats(a0 int32, a1 int32) int32
 
@@ -655,9 +614,6 @@ func InputRead() int32
 // WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT if no framebuffer was handed over at boot,
 // or WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the
 // caller's linear memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos framebuffer_info
 func FramebufferInfo(a0 int32, a1 int32) int32
 
@@ -704,11 +660,6 @@ func BootConfigSize() int32
 //
 // A negative `len` or `offset` arrives zero-extended as a large positive
 // value and is refused by the range test as WASMOS_INVAL.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
-// into user memory fails after the range was accepted.
 //go:wasmimport wasmos boot_config_copy
 func BootConfigCopy(a0 int32, a1 int32, a2 int32) int32
 
@@ -721,9 +672,6 @@ func BootConfigCopy(a0 int32, a1 int32, a2 int32) int32
 // invalid, WASMOS_ERR_FS_NOT_FOUND if no entry matches, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if the path range lies outside the caller's
 // linear memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos initfs_find_path
 func InitfsFindPath(a0 int32, a1 int32) int32
 
@@ -739,9 +687,6 @@ func EarlyLogSize() int32
 //
 // A negative `len` or `offset` arrives zero-extended as a large positive value
 // and is refused by the range test as WASMOS_INVAL.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos early_log_copy
 func EarlyLogCopy(a0 int32, a1 int32, a2 int32) int32
 
@@ -757,9 +702,6 @@ func EarlyLogCopy(a0 int32, a1 int32, a2 int32) int32
 // An over-long name is REFUSED, never truncated: truncating it would look up
 // a different variable's value -- one the caller could not have created,
 // since env_set refuses that length too.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos env_get
 func EnvGet(a0 int32, a1 int32, a2 int32, a3 int32) int32
 
@@ -770,9 +712,6 @@ func EnvGet(a0 int32, a1 int32, a2 int32, a3 int32) int32
 // `val_len` is at or over its maximum, WASMOS_ERR_ENV_TABLE_FULL if there is no
 // free slot for a new variable, or WASMOS_ERR_KERNEL_BAD_POINTER if either
 // range lies outside the caller's linear memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos env_set
 func EnvSet(a0 int32, a1 int32, a2 int32, a3 int32) int32
 
@@ -890,15 +829,14 @@ func XferBufferMap(a0 int32) int32
 
 // Tears down the owner's zero-copy overlay of transfer buffer `buffer_id` from
 // linear memory. On return the window is ordinary linear memory again on every
-// CPU and in every view of it the runtime keeps (the interpreter's, the ring-3
-// alias): a write through the old offset never reaches the buffer. wasm3 gives
-// the window its previous contents back; WARP backs it with zeroed pages. Any
+// CPU and in every view of it the runtime keeps (the kernel's, the ring-3
+// alias): a write through the old offset never reaches the buffer. The window
+// is backed with zeroed pages. Any
 // phys refcount taken at map time is released. Returns 0, also when nothing was
 // mapped; a negative WASMOS_ERR_XFER_BUFFER_* code on an invalid buffer_id or
-// context, or when the window could not be fully restored. WARP then completes
-// the teardown anyway and leaves a page it had no frame for unmapped (a guest
-// access to it traps); wasm3 leaves the window mapped and tracked, and the call
-// may be retried.
+// context, or when the window could not be fully restored. The teardown then
+// completes anyway and leaves a page it had no frame for unmapped (a guest
+// access to it traps).
 //go:wasmimport wasmos xfer_buffer_unmap
 func XferBufferUnmap(a0 int32) int32
 
@@ -1060,9 +998,6 @@ func SerialOwnerWrite(a0 int32, a1 int32) int32
 // for a negative `len` or a sequence number the log never reached, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if either range is not writable linear
 // memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 //go:wasmimport wasmos kmsg_read
 func KmsgRead(a0 int32, a1 int32, a2 int32) int32
 
@@ -1162,9 +1097,8 @@ func IpcPeerAwait(a0 int32, a1 int32) int32
 // Requires the rtc.efi capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED).
 // Returns 0, WASMOS_ERR_RTC_UNAVAILABLE when the loader handed no runtime
 // services over (only a WASMOS_RTC_EFI build does), WASMOS_ERR_RTC_FIRMWARE
-// when GetTime fails, or WASMOS_INVAL for a `len` below 24. A buffer outside
-// linear memory traps the module under wasm3 and answers
-// WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+// when GetTime fails, WASMOS_INVAL for a `len` below 24, or
+// WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
 //go:wasmimport wasmos rtc_efi_get
 func RtcEfiGet(a0 int32, a1 int32) int32
 
@@ -1188,9 +1122,8 @@ func RtcEfiSet(a0 int32, a1 int32) int32
 // 0, also for a key already registered; WASMOS_ERR_KERNEL_SYSTEM_KEY for the
 // system key, which is compiled in and stays the only key that grants
 // privilege; WASMOS_ERR_KERNEL_KEY_UNSUPPORTED for any other key or one
-// over 600 bytes; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full. A buffer
-// outside linear memory traps the module under wasm3 and answers
-// WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+// over 600 bytes; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full;
+// WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
 //go:wasmimport wasmos keyring_register_key
 func KeyringRegisterKey(a0 int32, a1 int32) int32
 
@@ -1200,9 +1133,8 @@ func KeyringRegisterKey(a0 int32, a1 int32) int32
 // ipc.basic only (docs/architecture/10, "Signed Packages"). Requires the
 // keyring.register capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0,
 // also for a digest already registered; WASMOS_ERR_KERNEL_BAD_HASH when
-// `len` is not 64; WASMOS_ERR_KERNEL_ALLOWLIST_FULL when the table is full.
-// A buffer outside linear memory traps the module under wasm3 and answers
-// WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+// `len` is not 64; WASMOS_ERR_KERNEL_ALLOWLIST_FULL when the table is full;
+// WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
 //go:wasmimport wasmos keyring_allow_package
 func KeyringAllowPackage(a0 int32, a1 int32) int32
 

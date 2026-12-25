@@ -22,6 +22,7 @@
 
 #include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "test_shuffle.h"
@@ -67,6 +68,24 @@ static process_t g_proc;
 static int g_have_proc;
 static cpu_local_t g_cpu;
 _Thread_local cpu_local_t* g_host_cpu_local;
+
+/* The WARP host-call dispatch and memory helper syscall_dispatch forwards to
+ * (src/kernel/warp/link.cpp). No case here raises a WARP syscall number, so
+ * reaching either is a test failure. */
+uint32_t warp_ring3_dispatch(uint32_t hc_id, void* frame) {
+    (void)hc_id;
+    (void)frame;
+    fprintf(stderr, "warp_ring3_dispatch reached\n");
+    abort();
+}
+uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t basedata_len,
+                               uint64_t original_linmem_user_va) {
+    (void)min_linmem_len;
+    (void)basedata_len;
+    (void)original_linmem_user_va;
+    fprintf(stderr, "warp_r3_memory_helper reached\n");
+    abort();
+}
 
 /* What process_set_exit_status last recorded, and how often it ran. */
 static int32_t g_exit_status;

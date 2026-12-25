@@ -8,14 +8,14 @@
 /*
  * kenv.h — the kernel environment store.
  *
- * One store, shared by both runtimes. Per-runtime copies of it must not be
- * reintroduced: they drift, and the drift is silent. A key-length check that
- * refuses on set but truncates on get, for instance, lets a guest read a
- * variable it never named and could not have created.
+ * One store behind every caller. A key-length check that refuses on set but
+ * truncates on get, for instance, would let a guest read a variable it never
+ * named and could not have created; keeping the rules here keeps set and get
+ * consistent.
  *
- * What stays in each runtime is the guest-memory plumbing -- translating a wasm
- * pointer, checking the range is permitted, copying in and out. None of that
- * belongs to the store, and it is the only part that genuinely differs.
+ * What stays in the WARP glue is the guest-memory plumbing -- translating a
+ * wasm pointer, checking the range is permitted, copying in and out. None of
+ * that belongs to the store.
  *
  * The store is a fixed table of KENV_MAX_ENTRIES slots behind one spinlock,
  * so guests on different CPUs may set, unset and read it at once; the kernel

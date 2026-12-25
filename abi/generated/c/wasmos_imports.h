@@ -62,9 +62,6 @@ extern int32_t wasmos_ipc_last_field(int32_t field) WASMOS_WASM_IMPORT("wasmos",
  * A zero `len` is WASMOS_INVAL, not 0: a buffer with no room cannot receive a
  * byte, and reporting "none available" for it would state a different fact and
  * hide the caller's bug.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_console_read(int32_t buf, int32_t len) WASMOS_WASM_IMPORT("wasmos", "console_read");
 /* Write len bytes from guest memory at buf_offset to the caller's controlling
@@ -206,11 +203,6 @@ extern int32_t wasmos_block_buffer_phys(void) WASMOS_WASM_IMPORT("wasmos", "bloc
  * A negative `len` or `offset` arrives zero-extended as a large positive
  * value, which the range check refuses; the check is 64-bit for that reason,
  * since the sum wraps in 32.
- *
- * Under wasm3 two further codes are possible, which WARP folds into
- * BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
- * context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
- * into user memory fails after the range was accepted.
  */
 extern int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "block_buffer_copy");
 /* Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into the
@@ -224,11 +216,6 @@ extern int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, 
  * A negative `len` or `offset` arrives zero-extended as a large positive
  * value, which the range check refuses; the check is 64-bit for that reason,
  * since the sum wraps in 32.
- *
- * Under wasm3 two further codes are possible, which WARP folds into
- * BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
- * context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
- * out of user memory fails after the range was accepted.
  */
 extern int32_t wasmos_block_buffer_write(int32_t phys, int32_t src, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "block_buffer_write");
 /* Read a byte from x86 I/O port `port` (0..0xFFFF) and store it at `out`.
@@ -306,11 +293,6 @@ extern int32_t wasmos_io_wait(void) WASMOS_WASM_IMPORT("wasmos", "io_wait");
  * WASMOS_ERR_KERNEL_TOO_LARGE if the blob does not fit in `max_len`, or
  * WASMOS_ERR_KERNEL_BAD_POINTER if either output range lies outside the
  * caller's linear memory.
- *
- * Under wasm3 two further codes are possible, which WARP folds into
- * BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
- * context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when a copy
- * into user memory fails after the range was accepted.
  */
 extern int32_t wasmos_acpi_rsdp_info(int32_t out, int32_t out_len, int32_t max_len) WASMOS_WASM_IMPORT("wasmos", "acpi_rsdp_info");
 /* Copy the NUL-terminated name of boot module `index` into guest memory at
@@ -320,11 +302,6 @@ extern int32_t wasmos_acpi_rsdp_info(int32_t out, int32_t out_len, int32_t max_l
  * WASMOS_NOENT if there is no boot info or no module at `index`, or
  * WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the caller's
  * linear memory.
- *
- * Under wasm3 two further codes are possible, which WARP folds into
- * BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
- * context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when a copy
- * into user memory fails after the range was accepted.
  */
 extern int32_t wasmos_boot_module_name(int32_t index, int32_t out, int32_t out_len) WASMOS_WASM_IMPORT("wasmos", "boot_module_name");
 /* Touch `len` bytes of guest linear memory starting at `ptr_off` with volatile
@@ -345,9 +322,7 @@ extern int32_t wasmos_system_reboot(void) WASMOS_WASM_IMPORT("wasmos", "system_r
 extern int32_t wasmos_sched_ticks(void) WASMOS_WASM_IMPORT("wasmos", "sched_ticks");
 /* Returns the number of currently active processes. */
 extern int32_t wasmos_proc_count(void) WASMOS_WASM_IMPORT("wasmos", "proc_count");
-/* Returns the number of processes in the ready queue. (WARP backend returns 0 as
- * a stub; the wasm3 backend returns the live ready count.)
- */
+/* Returns the number of processes in the ready queue. (A stub: returns 0.) */
 extern int32_t wasmos_sched_ready_count(void) WASMOS_WASM_IMPORT("wasmos", "sched_ready_count");
 /* Returns the number of scheduler CPUs (SMP core count) baked into the running
  * kernel.
@@ -358,11 +333,10 @@ extern int32_t wasmos_sched_cpu_count(void) WASMOS_WASM_IMPORT("wasmos", "sched_
  * on success, -1 if the buffer offset is invalid.
  */
 extern int32_t wasmos_physmem_stats(wasmos_physmem_stats_t* out) WASMOS_WASM_IMPORT("wasmos", "physmem_stats");
-/* Returns 0=wasm3, 1=WARP. Compile-time constant baked into the kernel. */
+/* Returns 1 (WARP), the kernel's WASM runtime. 0 is retired. */
 extern int32_t wasmos_kernel_runtime(void) WASMOS_WASM_IMPORT("wasmos", "kernel_runtime");
 /* Emit a debug marker (tag value `tag` plus the current PID) to the kernel trace
- * log. Returns 0. (WARP backend is a no-op stub; the wasm3 backend writes the
- * trace.)
+ * log. Returns 0. (A no-op stub: no marker is written.)
  */
 extern int32_t wasmos_debug_mark(int32_t tag) WASMOS_WASM_IMPORT("wasmos", "debug_mark");
 /* Dump the calling process's user page-table kernel mappings to the kernel log
@@ -371,20 +345,17 @@ extern int32_t wasmos_debug_mark(int32_t tag) WASMOS_WASM_IMPORT("wasmos", "debu
  * WASMOS_ERR_KERNEL_NO_CALLER when the caller or its root cannot be resolved.
  * Output goes to the kernel log, never to the caller.
  *
- * Both backends dump, and they verify DIFFERENT root tables because a WARP
- * guest does not execute against its process context root -- guest windows are
- * published into the active CR3. WARP therefore verifies the active root and
- * wasm3 the context root, gated on a ring-3 caller. Neither gate is
- * interchangeable with the other.
+ * The ACTIVE root is verified, not the context root: a WARP guest does not
+ * execute against its process context root -- guest windows are published
+ * into the active CR3.
  */
 extern int32_t wasmos_kmap_dump(void) WASMOS_WASM_IMPORT("wasmos", "kmap_dump");
 /* Dump the user page-table kernel mappings for every active process to the
  * kernel log, each labelled with its pid. A process whose entry, context, or
  * root cannot be resolved is skipped. Under WARP this dumps context roots and
  * verifies nothing, because another process's active root is the CR3 of
- * whichever CPU runs it and is not observable from the caller; wasm3 verifies
- * the context root of each ring-3 process. The log is the record of what was
- * covered.
+ * whichever CPU runs it and is not observable from the caller. The log is the
+ * record of what was covered.
  */
 extern int32_t wasmos_kmap_dump_all(void) WASMOS_WASM_IMPORT("wasmos", "kmap_dump_all");
 /* Return the number of entries in the boot initramfs (initfs). Returns the
@@ -400,9 +371,6 @@ extern int32_t wasmos_initfs_entry_count(void) WASMOS_WASM_IMPORT("wasmos", "ini
  * WASMOS_ERR_FS_NOT_FOUND if there is no entry at `index`, or
  * WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the caller's
  * linear memory.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_initfs_entry_name(int32_t index, int32_t out, int32_t out_len) WASMOS_WASM_IMPORT("wasmos", "initfs_entry_name");
 /* Return the byte size of initfs entry `index`. Returns the size,
@@ -421,9 +389,6 @@ extern int32_t wasmos_initfs_entry_size(int32_t index) WASMOS_WASM_IMPORT("wasmo
  *
  * A short return is a clamp, not an error: a trailing chunk longer than the
  * remaining bytes copies what is left and reports that count.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_initfs_entry_copy(int32_t index, int32_t out, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "initfs_entry_copy");
 /* Maps a `length`-byte, `offset`-based range of the caller's borrowed buffer
@@ -479,13 +444,8 @@ extern int32_t wasmos_phys_map(int32_t phys_lo, int32_t phys_hi, int32_t size) W
  * is a position in the process table, not a pid. Returns the process PID, or a
  * negative packed code: WASMOS_INVAL for a non-positive `buf_len`,
  * WASMOS_NOENT when no process is at `index`, WASMOS_ERR_KERNEL_BAD_POINTER
- * when the buffer overlaps one of the caller's read-only windows. WARP also
- * returns WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory and
- * reads `index` unsigned (a negative one is NOENT). wasm3 TRAPS the module for
- * a buffer outside linear memory (no code is returned), returns
- * WASMOS_ERR_KERNEL_BAD_POINTER for an in-bounds buffer the caller cannot
- * write, WASMOS_INVAL for a negative `index`, and
- * WASMOS_ERR_KERNEL_NO_CALLER / WASMOS_ERR_KERNEL_COPY_FAILED.
+ * when the buffer overlaps one of the caller's read-only windows or lies outside
+ * linear memory. `index` is read unsigned (a negative one is NOENT).
  */
 extern int32_t wasmos_proc_info(int32_t index, int32_t buf, int32_t buf_len) WASMOS_WASM_IMPORT("wasmos", "proc_info");
 /* Like proc_info but also writes the parent PID as a u32 into `parent_off`.
@@ -518,9 +478,7 @@ extern int32_t wasmos_xfer_buffer_release(int32_t buffer_id) WASMOS_WASM_IMPORT(
  * `cpu_id` (ready_count, running_pid, steal_count, dispatch_count, last_pid).
  * Returns 0, or a negative packed code: WASMOS_INVAL when `cpu_id` names no
  * CPU, WASMOS_ERR_KERNEL_BAD_POINTER when the record overlaps one of the
- * caller's read-only windows. WARP also returns WASMOS_ERR_KERNEL_BAD_POINTER
- * for a record outside linear memory; wasm3 TRAPS the module for one (no code
- * is returned).
+ * caller's read-only windows or lies outside linear memory.
  */
 extern int32_t wasmos_sched_cpu_stats(int32_t cpu_id, int32_t out) WASMOS_WASM_IMPORT("wasmos", "sched_cpu_stats");
 /* Yield the calling thread's CPU (YIELDED state) to the scheduler. Returns 0. */
@@ -566,9 +524,6 @@ extern int32_t wasmos_input_read(void) WASMOS_WASM_IMPORT("wasmos", "input_read"
  * WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT if no framebuffer was handed over at boot,
  * or WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the
  * caller's linear memory.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_framebuffer_info(wasmos_framebuffer_info_t* out, int32_t len) WASMOS_WASM_IMPORT("wasmos", "framebuffer_info");
 /* Map the GOP framebuffer's physical pages into guest linear memory at wasm_off;
@@ -611,11 +566,6 @@ extern int32_t wasmos_boot_config_size(void) WASMOS_WASM_IMPORT("wasmos", "boot_
  *
  * A negative `len` or `offset` arrives zero-extended as a large positive
  * value and is refused by the range test as WASMOS_INVAL.
- *
- * Under wasm3 two further codes are possible, which WARP folds into
- * BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
- * context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
- * into user memory fails after the range was accepted.
  */
 extern int32_t wasmos_boot_config_copy(int32_t buf, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "boot_config_copy");
 /* Look up an initfs entry by path at path_off (path_len bytes, < 112), stripping
@@ -627,9 +577,6 @@ extern int32_t wasmos_boot_config_copy(int32_t buf, int32_t len, int32_t offset)
  * invalid, WASMOS_ERR_FS_NOT_FOUND if no entry matches, or
  * WASMOS_ERR_KERNEL_BAD_POINTER if the path range lies outside the caller's
  * linear memory.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_initfs_find_path(int32_t path, int32_t path_len) WASMOS_WASM_IMPORT("wasmos", "initfs_find_path");
 /* Return the number of bytes currently held in the kernel early-log buffer. */
@@ -642,9 +589,6 @@ extern int32_t wasmos_early_log_size(void) WASMOS_WASM_IMPORT("wasmos", "early_l
  *
  * A negative `len` or `offset` arrives zero-extended as a large positive value
  * and is refused by the range test as WASMOS_INVAL.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_early_log_copy(int32_t buf, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "early_log_copy");
 /* Look up the process-environment variable named by name_off/name_len (name_len
@@ -659,9 +603,6 @@ extern int32_t wasmos_early_log_copy(int32_t buf, int32_t len, int32_t offset) W
  * An over-long name is REFUSED, never truncated: truncating it would look up
  * a different variable's value -- one the caller could not have created,
  * since env_set refuses that length too.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_env_get(const char* name, int32_t name_len, char* buf, int32_t buf_len) WASMOS_WASM_IMPORT("wasmos", "env_get");
 /* Set the process-environment variable named by name_off/name_len to the value
@@ -671,9 +612,6 @@ extern int32_t wasmos_env_get(const char* name, int32_t name_len, char* buf, int
  * `val_len` is at or over its maximum, WASMOS_ERR_ENV_TABLE_FULL if there is no
  * free slot for a new variable, or WASMOS_ERR_KERNEL_BAD_POINTER if either
  * range lies outside the caller's linear memory.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_env_set(const char* name, int32_t name_len, const char* val, int32_t val_len) WASMOS_WASM_IMPORT("wasmos", "env_set");
 /* Remove the process-environment variable named by name_off/name_len, freeing
@@ -777,15 +715,14 @@ extern int32_t wasmos_block_buffer_map(void) WASMOS_WASM_IMPORT("wasmos", "block
 extern int32_t wasmos_xfer_buffer_map(int32_t buffer_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_map");
 /* Tears down the owner's zero-copy overlay of transfer buffer `buffer_id` from
  * linear memory. On return the window is ordinary linear memory again on every
- * CPU and in every view of it the runtime keeps (the interpreter's, the ring-3
- * alias): a write through the old offset never reaches the buffer. wasm3 gives
- * the window its previous contents back; WARP backs it with zeroed pages. Any
+ * CPU and in every view of it the runtime keeps (the kernel's, the ring-3
+ * alias): a write through the old offset never reaches the buffer. The window
+ * is backed with zeroed pages. Any
  * phys refcount taken at map time is released. Returns 0, also when nothing was
  * mapped; a negative WASMOS_ERR_XFER_BUFFER_* code on an invalid buffer_id or
- * context, or when the window could not be fully restored. WARP then completes
- * the teardown anyway and leaves a page it had no frame for unmapped (a guest
- * access to it traps); wasm3 leaves the window mapped and tracked, and the call
- * may be retried.
+ * context, or when the window could not be fully restored. The teardown then
+ * completes anyway and leaves a page it had no frame for unmapped (a guest
+ * access to it traps).
  */
 extern int32_t wasmos_xfer_buffer_unmap(int32_t buffer_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_unmap");
 /* Console ring (VT I/O multiplexer): register a BUFFER_KIND_TRANSFER
@@ -935,9 +872,6 @@ extern int32_t wasmos_serial_owner_write(int32_t buf, int32_t len) WASMOS_WASM_I
  * for a negative `len` or a sequence number the log never reached, or
  * WASMOS_ERR_KERNEL_BAD_POINTER if either range is not writable linear
  * memory.
- *
- * Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
- * are also possible; see the note at the top of this file.
  */
 extern int32_t wasmos_kmsg_read(void* buf, int32_t len, uint64_t* seq) WASMOS_WASM_IMPORT("wasmos", "kmsg_read");
 /* Ask to be woken when kernel log is appended: from now on the kernel sends a
@@ -1028,9 +962,8 @@ extern int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) WASMOS_WAS
  * Requires the rtc.efi capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED).
  * Returns 0, WASMOS_ERR_RTC_UNAVAILABLE when the loader handed no runtime
  * services over (only a WASMOS_RTC_EFI build does), WASMOS_ERR_RTC_FIRMWARE
- * when GetTime fails, or WASMOS_INVAL for a `len` below 24. A buffer outside
- * linear memory traps the module under wasm3 and answers
- * WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+ * when GetTime fails, WASMOS_INVAL for a `len` below 24, or
+ * WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
  */
 extern int32_t wasmos_rtc_efi_get(int32_t buf, int32_t len) WASMOS_WASM_IMPORT("wasmos", "rtc_efi_get");
 /* Set the firmware clock through the UEFI SetTime runtime service from
@@ -1052,9 +985,8 @@ extern int32_t wasmos_rtc_efi_set(int32_t buf, int32_t len) WASMOS_WASM_IMPORT("
  * 0, also for a key already registered; WASMOS_ERR_KERNEL_SYSTEM_KEY for the
  * system key, which is compiled in and stays the only key that grants
  * privilege; WASMOS_ERR_KERNEL_KEY_UNSUPPORTED for any other key or one
- * over 600 bytes; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full. A buffer
- * outside linear memory traps the module under wasm3 and answers
- * WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+ * over 600 bytes; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full;
+ * WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
  */
 extern int32_t wasmos_keyring_register_key(int32_t der, int32_t len) WASMOS_WASM_IMPORT("wasmos", "keyring_register_key");
 /* Let a package start although its signature is verified by no trusted
@@ -1063,9 +995,8 @@ extern int32_t wasmos_keyring_register_key(int32_t der, int32_t len) WASMOS_WASM
  * ipc.basic only (docs/architecture/10, "Signed Packages"). Requires the
  * keyring.register capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0,
  * also for a digest already registered; WASMOS_ERR_KERNEL_BAD_HASH when
- * `len` is not 64; WASMOS_ERR_KERNEL_ALLOWLIST_FULL when the table is full.
- * A buffer outside linear memory traps the module under wasm3 and answers
- * WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+ * `len` is not 64; WASMOS_ERR_KERNEL_ALLOWLIST_FULL when the table is full;
+ * WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
  */
 extern int32_t wasmos_keyring_allow_package(int32_t hash, int32_t len) WASMOS_WASM_IMPORT("wasmos", "keyring_allow_package");
 /* Withdraw a trusted package-signing key: `id` holds `len` bytes, the

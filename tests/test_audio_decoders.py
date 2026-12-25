@@ -14,9 +14,6 @@ channel count, a seek that lands elsewhere, or a stream that ends early all
 show up as a measurable difference. Underrun silence is cut before measuring, as in
 test_audio_playback: under emulation the decoder can run slower than real
 time, which is a timing matter, not a content one.
-
-CI runs it under WARP (the audio battery is not in wasm3's compatibility
-tier).
 """
 
 import os

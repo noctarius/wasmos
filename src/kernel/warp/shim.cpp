@@ -4,9 +4,8 @@
  *   1. C++ ABI (operator new/delete, __cxa_* stubs) so WARP's C++14 library
  *      links against the bare-metal kernel without libc++.
  *   2. Kernel allocator wrappers for WasmModule::initEnvironment.
- *   3. Per-PID configuration tracking and CPU-local runtime serialization,
- *      mirroring the wasm3/shim.c interface so wasm_driver.c can switch
- *      backends via WASMOS_WASM_RUNTIME without changing call sites.
+ *   3. Per-PID configuration tracking and the CPU-local allocator binding
+ *      (warp/shim.h).
  *
  * kalloc_small has no size query, so every block carries a prepended alloc
  * header and warp_krealloc reads the length from it.
@@ -30,7 +29,6 @@ extern "C" {
 #include "sync/spinlock.h"
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* Forward declarations: implemented in mem_utils_kernel.cpp.
  * Track large warp_kmalloc allocations so ring-3 phys-range queries work. */
 extern "C" void warp_mem_kmalloc_register(uint64_t phys, uint64_t pages, uint64_t data_offset);
@@ -38,7 +36,6 @@ extern "C" void warp_mem_kmalloc_unregister(uint64_t phys);
 extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base);
 extern "C" void warp_mem_ring3_slot_page_follow(uint64_t slot_va_base, uint64_t slot_page,
                                                 uint64_t phys, int writable);
-#endif
 
 /* Physical base of a page-backed allocation's kernel-alias pointer.  Routes
  * through the mem_utils tracking table / PT-walk so linmem VA-slot pointers
@@ -239,7 +236,7 @@ static void warp_small_free(void* raw) {
 
 /* A block charged to the pid bound to this CPU (warp_runtime_enter). */
 static void* warp_kmalloc(size_t const size) {
-    return warp_kmalloc_for(size, cpu_local()->wasm3_heap_bound_pid);
+    return warp_kmalloc_for(size, cpu_local()->heap_bound_pid);
 }
 
 static void* warp_kmalloc_for(size_t const size, uint32_t const pid) {
@@ -268,9 +265,7 @@ static void* warp_kmalloc_for(size_t const size, uint32_t const pid) {
         if (!phys) {
             return nullptr;
         }
-#ifdef WASMOS_WASM_RUNTIME_WARP
         warp_mem_kmalloc_register(phys, pages, sizeof(AllocHeader));
-#endif
         auto* hdr = static_cast<AllocHeader*>(phys_to_virt(phys));
         hdr->size = size;
         hdr->capacity = pages * kPageSize - sizeof(AllocHeader);
@@ -316,9 +311,7 @@ static void* warp_krealloc(void* const ptr, size_t const size) {
         if (old_hdr->is_pages == 3) {
             warp_small_free(old_hdr);
         } else if (old_hdr->is_pages == 1) {
-#ifdef WASMOS_WASM_RUNTIME_WARP
             warp_mem_kmalloc_unregister(phys_of_pages_ptr(old_hdr));
-#endif
             pfa_free_pages(phys_of_pages_ptr(old_hdr), old_hdr->pages);
         }
         return nullptr;
@@ -338,7 +331,7 @@ static void* warp_krealloc(void* const ptr, size_t const size) {
      * spawn arming its own hint on another CPU can neither steal this one nor
      * overwrite it; the exchange inside the claim makes one arming move one
      * block. */
-    uint32_t bound_pid = cpu_local()->wasm3_heap_bound_pid;
+    uint32_t bound_pid = cpu_local()->heap_bound_pid;
     uint64_t reserve =
         (old_hdr->is_pages == 1 && bound_pid != 0) ? warp_linmem_reserve_claim(bound_pid) : 0;
     if (reserve != 0) {
@@ -375,7 +368,7 @@ static void* warp_krealloc(void* const ptr, size_t const size) {
     /* The grown block stays on the books of the pid the old one was charged to,
      * whichever pid this CPU is bound to now. */
     void* n = warp_kmalloc_for(
-        target, old_hdr->owner_pid != 0 ? old_hdr->owner_pid : cpu_local()->wasm3_heap_bound_pid);
+        target, old_hdr->owner_pid != 0 ? old_hdr->owner_pid : cpu_local()->heap_bound_pid);
     if (!n) {
         return nullptr;
     }
@@ -385,9 +378,7 @@ static void* warp_krealloc(void* const ptr, size_t const size) {
 
     warp_discharge(old_hdr);
     if (old_hdr->is_pages == 1) {
-#ifdef WASMOS_WASM_RUNTIME_WARP
         warp_mem_kmalloc_unregister(phys_of_pages_ptr(old_hdr));
-#endif
         pfa_free_pages(phys_of_pages_ptr(old_hdr), old_hdr->pages);
     } else if (old_hdr->is_pages == 3) {
         warp_small_free(old_hdr);
@@ -413,9 +404,7 @@ static void warp_kfree(void* const ptr) {
     if (hdr->is_pages == 3) {
         warp_small_free(hdr);
     } else if (hdr->is_pages == 1) {
-#ifdef WASMOS_WASM_RUNTIME_WARP
         warp_mem_kmalloc_unregister(phys_of_pages_ptr(hdr));
-#endif
         pfa_free_pages(phys_of_pages_ptr(hdr), hdr->pages);
     }
 }
@@ -673,9 +662,7 @@ static void* warp_linmem_move(uint32_t pid, void* old_ptr, size_t old_bytes, siz
      * counted through linmem_committed_pages instead. */
     AllocHeader* old_hdr = header_of(old_ptr);
     warp_discharge(old_hdr);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     warp_mem_kmalloc_unregister(phys_of_pages_ptr(old_hdr));
-#endif
     pfa_free_pages(phys_of_pages_ptr(old_hdr), old_hdr->pages);
     return nmem;
 }
@@ -804,9 +791,7 @@ static void* warp_linmem_member_move(uint32_t pid, WarpPidConfig* cfg, uint64_t 
 
     AllocHeader* old_hdr = header_of(old_ptr);
     warp_discharge(old_hdr);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     warp_mem_kmalloc_unregister(phys_of_pages_ptr(old_hdr));
-#endif
     pfa_free_pages(phys_of_pages_ptr(old_hdr), old_hdr->pages);
     return nmem;
 }
@@ -842,9 +827,7 @@ static void* warp_linmem_member_grow(void* ptr, size_t size) {
  * (linmem_slot_alias). */
 static void member_release(WarpPidConfig* cfg, WarpMemberSlot* m) {
     ksync_spinlock_lock(&g_member_alias_lock);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     warp_mem_ring3_linmem_slot_forget(m->va_base);
-#endif
     linmem_slot_unmap(m->va_base, m->page0, m->committed_pages);
     linmem_slot_decommit(m->va_base, m->page0);
     linmem_slot_release(m->slot);
@@ -901,9 +884,7 @@ static void warp_linmem_slot_free_pid(uint32_t pid) {
     if (cfg->linmem_slot == LINMEM_SLOT_NONE) {
         return;
     }
-#ifdef WASMOS_WASM_RUNTIME_WARP
     warp_mem_ring3_linmem_slot_forget(cfg->linmem_va_base);
-#endif
     linmem_slot_decommit(cfg->linmem_va_base, cfg->linmem_committed_pages);
     linmem_slot_release(cfg->linmem_slot);
     cfg->linmem_slot = LINMEM_SLOT_NONE;
@@ -953,13 +934,13 @@ void warp_heap_configure(uint32_t pid, uint64_t initial_size, uint64_t max_size)
 }
 
 uint32_t warp_heap_bind_pid(uint32_t pid) {
-    uint32_t prev = cpu_local()->wasm3_heap_bound_pid;
-    cpu_local()->wasm3_heap_bound_pid = pid;
+    uint32_t prev = cpu_local()->heap_bound_pid;
+    cpu_local()->heap_bound_pid = pid;
     return prev;
 }
 
 void warp_heap_restore_pid(uint32_t previous_pid) {
-    cpu_local()->wasm3_heap_bound_pid = previous_pid;
+    cpu_local()->heap_bound_pid = previous_pid;
 }
 
 uint32_t warp_runtime_enter(uint32_t pid) {
@@ -1039,7 +1020,7 @@ void wasm_runtime_mem_usage(uint32_t pid, uint64_t* out_linmem_bytes, uint64_t* 
  * warp_mem_discharge with the same byte count when the memory is freed.  Declared
  * locally by warp/mem_utils_kernel.cpp; there is no shared header. */
 uint32_t warp_mem_charge_bound(uint64_t bytes) {
-    return warp_charge_pid(cpu_local()->wasm3_heap_bound_pid, bytes);
+    return warp_charge_pid(cpu_local()->heap_bound_pid, bytes);
 }
 
 void warp_mem_discharge(uint32_t pid, uint64_t bytes) {
@@ -1098,9 +1079,7 @@ void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable) 
                 const uint64_t old = linmem_slot_alias_set(m->va_base, mp, phys, writable);
                 const uint64_t now =
                     paging_virt_to_phys(m->va_base + mp * kPageSize) & ~(kPageSize - 1ULL);
-#ifdef WASMOS_WASM_RUNTIME_WARP
                 warp_mem_ring3_slot_page_follow(m->va_base, mp, now, writable);
-#endif
                 linmem_slot_alias_put(old);
             }
         }

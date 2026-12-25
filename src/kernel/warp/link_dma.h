@@ -1,12 +1,12 @@
 /* link_dma.h - Internal seam between link.cpp and link_dma.cpp.
  *
- * Mirrors wasm3/link_dma.h, and exists for the same reason: the DMA host calls
- * are thin wrappers around a policy decision that is worth testing directly,
+ * The DMA host calls are thin wrappers around a policy decision that is worth testing directly,
  * but link.cpp carries the whole WARP engine and cannot be built for a host
  * test.
  *
  * The decision itself is not here: all three wrappers marshal WARP's widened
- * i32 arguments and delegate to hostcall_dma.h, which both runtimes share. See
+ * i32 arguments and delegate to hostcall_dma.h, which the native driver API
+ * shares. See
  * that header for the contract each call honours.
  */
 #ifndef WASMOS_WARP_LINK_DMA_H

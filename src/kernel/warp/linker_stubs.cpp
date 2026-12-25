@@ -10,8 +10,6 @@
  *     are at most declared by a compat header, so a reference to one is an
  *     undefined-symbol link error rather than a call that silently does less
  *     than POSIX promises.
- *   - wasm3_* stubs — kernel_init_runtime.c and process.c reference wasm3
- *     symbols; in WARP mode they are never called but must link.
  *
  * The exception ABI itself (__cxa_*, __gxx_personality_v0, _Unwind_Resume)
  * lives in warp/cxx_abi.cpp. */
@@ -52,16 +50,6 @@ void* memchr(const void* s, int c, size_t n) {
     }
     return nullptr;
 }
-
-// ---------------------------------------------------------------------------
-// wasm3 symbol stubs — kernel_init_runtime.c and process.c reference these;
-// in WARP mode the probe path is never taken so they are unreachable.
-// ---------------------------------------------------------------------------
-
-struct boot_info;
-/* wasm3 heap entry point referenced unconditionally by kernel_init_runtime.c and
- * process.c.  In a WARP build no wasm3 process exists, so release does nothing. */
-void wasm3_heap_release(unsigned int) {}
 
 } // extern "C"
 

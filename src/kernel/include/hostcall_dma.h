@@ -9,23 +9,18 @@
  * hostcall_dma.h — the policy decision behind the dma_* host calls, once.
  *
  * `abi/hostcalls.yaml` declares dma_map_borrow, dma_sync_borrow and
- * dma_unmap_borrow, and each runtime registers its own shim for them: wasm3's
- * m3ApiRawFunction stack marshalling in `wasm3/link_dma.c`, WARP's widened
- * scalar arguments in `warp/link_dma.cpp`. What a guest is PERMITTED to do is
- * not part of that difference, so it lives here and both shims call it.
+ * dma_unmap_borrow; WARP's shim for them (`warp/link_dma.cpp`) only marshals
+ * its widened scalar arguments. What a guest is PERMITTED to do lives here, so
+ * every caller -- the WARP shim, the native driver API and the native
+ * syscalls -- applies the same
+ * capability, direction, length and window checks, and a shim that only
+ * marshals cannot drift from them.
  *
- * The split matters because it was got wrong: the checks were written once per
- * runtime, WARP's copy omitted every capability check wasm3's performed, and a
- * WARP guest could consequently program a device to DMA in a direction it was
- * never granted, over an unbounded length, at a physical address outside every
- * window its manifest declared. A shim that only marshals cannot drift that
- * way.
- *
- * Arguments are signed on purpose. Both runtimes receive a wasm i32, but WARP
- * widens it to uint32_t before the call, so a negative handle arrives above
+ * Arguments are signed on purpose. A guest passes a wasm i32, but WARP widens
+ * it to uint32_t before the call, so a negative handle arrives above
  * INT32_MAX; taking int32_t here means the sign is re-checked in one place and
- * a malformed handle is WASMOS_ERR_DMA_INVALID under both runtimes rather than
- * whatever the wrapped value happened to select.
+ * a malformed handle is WASMOS_ERR_DMA_INVALID rather than whatever the
+ * wrapped value happened to select.
  *
  * The caller's context is resolved here from the current process, not passed
  * in: a guest must not be able to name the context its rights are checked
@@ -93,8 +88,8 @@ int32_t hostcall_dma_unmap_borrow(int32_t borrow_id);
  * a range inside one of the context's approved DMA windows, and room in its
  * declared page budget.
  *
- * Every runtime's region allocator -- wasm3 and WARP `region_alloc`, the native
- * driver API's dma_region_alloc -- calls this and then maps the frames its own
+ * Every region allocator -- WARP's `region_alloc`, the native driver API's
+ * dma_region_alloc -- calls this and then maps the frames its own
  * way. A granted reservation is already charged against the budget, so
  * reservations outstanding at once on several CPUs never exceed it together;
  * when the mapping fails the caller owes dma_region_unreserve.

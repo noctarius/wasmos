@@ -47,7 +47,7 @@
 #if !defined(WASMOS_ARCH_AARCH64)
 #include "arch/x86_64/cpu_x86_64.h"
 #endif
-#if defined(WASMOS_WASM_RUNTIME_WARP) && !defined(WASMOS_ARCH_AARCH64)
+#ifndef WASMOS_ARCH_AARCH64
 #include "warp_ring3.h"
 #endif
 
@@ -267,7 +267,7 @@ static int leak_test_stripped(void) {
     return leak_test_address_space(1);
 }
 
-#if defined(WASMOS_WASM_RUNTIME_WARP) && !defined(WASMOS_ARCH_AARCH64)
+#ifndef WASMOS_ARCH_AARCH64
 static int leak_test_warp_r3(void) {
     uint64_t root = 0;
     uint64_t stack = 0;
@@ -307,7 +307,7 @@ void kernel_boot_leak_test(void) {
     }
     leak_test_run("address space with a cloned low slot", leak_test_cloned);
     leak_test_run("address space with the low slot stripped", leak_test_stripped);
-#if defined(WASMOS_WASM_RUNTIME_WARP) && !defined(WASMOS_ARCH_AARCH64)
+#ifndef WASMOS_ARCH_AARCH64
     leak_test_run("warp ring-3 setup", leak_test_warp_r3);
 #else
     klog_write("[leak-test] warp ring-3 setup: needs an x86_64 WARP kernel; not run\n");

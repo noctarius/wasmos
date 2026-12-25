@@ -1,8 +1,7 @@
 /* warp_driver.cpp - WARP JIT-backed WASM module loader and driver runner.
  *
- * Exposes the same wasm_driver_* API as wasm_driver.c (only one of the two is
- * compiled, selected by WASMOS_WASM_RUNTIME) but backs it with vb::WasmModule,
- * the single-pass JIT compiler, and runs the compiled code in ring 3.
+ * Implements the wasm_driver_* API (wasm_driver.h) with vb::WasmModule, the
+ * single-pass JIT compiler, and runs the compiled code in ring 3.
  *
  * Exception strategy: try/catch requires a working C++ unwinder, so the
  * per-thread exception checkpoint (include/warp_exception.h) is used instead.  Each call into
@@ -37,12 +36,10 @@ extern "C" {
 #include "physmap.h"
 #include "physmem.h"
 #include "wasmos_status.h"
-#ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_ring3.h"
 #include "arch/warp_ring3_arch.h"
 #include "cpu.h"
 #include "cpu_local.h"
-#endif
 }
 
 #define private public
@@ -58,7 +55,6 @@ extern "C" {
 #include "warp/shim.h"
 #include "warp/link.h"
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 extern "C" {
 /* from mem_utils_kernel.cpp */
 int warp_mem_ring3_map_jit(uint64_t user_root, uint8_t const* jit_ptr, size_t jit_size);
@@ -100,7 +96,6 @@ static bool warp_r3_take_start(vb::WasmModule* mod, uint64_t jit_user_base, uint
 static int warp_r3_call_wrapper(const char* what, uint64_t r3_fn_va, uint32_t argc,
                                 const uint32_t* argv, uint64_t user_root, uint64_t stack_phys,
                                 uint64_t r3_linmem_base, int32_t* out_result);
-#endif
 
 // ---------------------------------------------------------------------------
 // Exception checkpoint (include/warp_exception.h)
@@ -271,7 +266,6 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
 static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
                            const uint32_t* argv, uint64_t user_root = 0, uint64_t stack_phys = 0,
                            int32_t* out_result = nullptr) {
-#ifdef WASMOS_WASM_RUNTIME_WARP
     if (user_root)
         return warp_r3_call_export(
             mod,
@@ -283,15 +277,6 @@ static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
             WARP_R3_LINMEM_BASE +
                 (reinterpret_cast<uint64_t>(mod->getLinearMemoryRegion(0, 0)) & 0xFFFULL),
             out_result);
-#else
-    (void)mod;
-    (void)name;
-    (void)argc;
-    (void)argv;
-    (void)user_root;
-    (void)stack_phys;
-    (void)out_result;
-#endif
     return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
 }
 
@@ -300,15 +285,10 @@ static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
  * the lock first. */
 __attribute__((unused)) static int call_export(wasm_driver_t* driver, const char* name,
                                                uint32_t argc, const uint32_t* argv) {
-#ifdef WASMOS_WASM_RUNTIME_WARP
     return call_export_mod(
         module_of(driver), name, argc, argv, driver->r3_user_root, driver->r3_stack_phys);
-#else
-    return call_export_mod(module_of(driver), name, argc, argv);
-#endif
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 // ---------------------------------------------------------------------------
 // Ring-3 execution helpers
 // ---------------------------------------------------------------------------
@@ -664,7 +644,6 @@ extern "C" uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t base
     *reinterpret_cast<uint64_t*>(proxy) = new_memory_base_user_va;
     return new_memory_base_user_va;
 }
-#endif /* WASMOS_WASM_RUNTIME_WARP */
 
 /* Arm the one-shot linmem over-reservation for a module about to initialize.
  * The hint names the pid whose linear-memory block should move into a dedicated
@@ -680,7 +659,7 @@ extern "C" uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t base
  * before the runtime-setup phase that allocates linear memory.
  *
  * The arming is stored in the pid's own heap config (warp_heap_configure must
- * have run) and claimed only for cpu_local()->wasm3_heap_bound_pid, so a spawn
+ * have run) and claimed only for cpu_local()->heap_bound_pid, so a spawn
  * arming its hint on another CPU at the same time can neither steal nor
  * overwrite this one. A lost arming leaves the linear memory in a contiguous
  * physmap block for the app's lifetime. */
@@ -689,8 +668,7 @@ static void warp_linmem_reserve_hint_for(uint32_t pid, uint64_t initial_linmem) 
      * can grow on demand and host zero-copy overlays, rather than the tiny
      * per-driver heap declared in the manifest.  This only sizes the reserved-VA
      * placement/scan window inside the fixed WARP_LINMEM_VA_STRIDE slot; physical
-     * pages are still committed lazily.  Mirrors the
-     * wasm3 side, where InitMemory floors maxPages to the 2 GiB slot. */
+     * pages are still committed lazily. */
     const uint64_t floor = 512ULL * 1024ULL * 1024ULL; /* 512 MiB */
     if (initial_linmem < floor) {
         initial_linmem = floor;
@@ -698,7 +676,6 @@ static void warp_linmem_reserve_hint_for(uint32_t pid, uint64_t initial_linmem) 
     warp_linmem_reserve_hint(pid, initial_linmem);
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 // ---------------------------------------------------------------------------
 // dylink.0 link sets (docs/architecture/41-dynamic-libraries.md)
 // ---------------------------------------------------------------------------
@@ -2007,9 +1984,7 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
 }
 
 } // namespace
-#endif /* WASMOS_WASM_RUNTIME_WARP */
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* wasm_driver_start for a link set's main module, one that carries dylink.0,
  * with its manifest->library_count libraries (none for a link set of one):
  * loads the link set, builds the ring-3 address space for all of its
@@ -2060,9 +2035,7 @@ static int wasm_driver_start_link_set(wasm_driver_t* driver, const wasm_driver_m
     warp_runtime_leave(prev);
     return 0;
 }
-#endif
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 // ---------------------------------------------------------------------------
 // dlopen: a library loaded into a running link set (doc 41, "dlopen")
 // ---------------------------------------------------------------------------
@@ -2496,7 +2469,6 @@ extern "C" int32_t wasm_driver_dl_sym(wasm_driver_t* driver, uint32_t handle, co
     warp_runtime_leave(prev);
     return rc;
 }
-#endif /* WASMOS_WASM_RUNTIME_WARP */
 
 // ---------------------------------------------------------------------------
 // Public C API
@@ -2527,11 +2499,9 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     driver->manifest.libraries = nullptr;
     driver->manifest.library_count = 0;
     ksync_spinlock_init(&driver->lock);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     driver->r3_user_root = 0;
     driver->r3_stack_phys = 0;
     driver->r3_linmem_base = 0;
-#endif
 
     process_t* owner = process_find_by_context(owner_context_id);
     driver->owner_pid = owner ? owner->pid : process_current_pid();
@@ -2557,7 +2527,6 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     }
     warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
     /* A module that carries dylink.0 is a link set's main module, with or
      * without libraries (doc 41, "Loading at Spawn"): its imports bind over
      * the link set, not to the host calls alone. */
@@ -2567,7 +2536,6 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
          main_module.has_dylink)) {
         return wasm_driver_start_link_set(driver, manifest, owner_context_id, warp_ctx, prev);
     }
-#endif
 
     /* AOT path: try loading a pre-compiled binary if one was embedded in the
      * .wap.  On failure — a WARP exception, or a stale blob whose imports do not
@@ -2648,10 +2616,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
          *
          * Ring 3 is the only WARP execution model, so the symbol table is not a
          * build-time choice: initFromCompiledBinary rejects STATIC linkage, and
-         * the ring-3 table is the DYNAMIC one.  warp_wasmos_symbols_ring3() is
-         * itself declared under WASMOS_WASM_RUNTIME_WARP (warp/link.h), so a
-         * build that somehow compiled this file without the runtime fails here
-         * on an undeclared identifier rather than silently taking a wrong path. */
+         * the ring-3 table is the DYNAMIC one. */
         vb::Span<vb::NativeSymbol const> syms = warp_wasmos_symbols_ring3();
         vb::WasmModule::CompileResult res = mod->compile(bc, syms);
         warp_linmem_reserve_hint_for(driver->owner_pid, manifest->heap_size);
@@ -2661,7 +2626,6 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
 
     warp_bind_module(mod, driver->owner_pid);
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
     /* Set up per-module ring-3 user address space and dual-map JIT+linmem. */
     {
         uint64_t user_root = 0;
@@ -2689,17 +2653,14 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         driver->r3_linmem_base =
             WARP_R3_LINMEM_BASE + (reinterpret_cast<uint64_t>(linmem) & 0xFFFULL);
     }
-#endif
 
     if (ipc_endpoint_create(owner_context_id, &driver->endpoint) != IPC_OK) {
         klog_write("[warp-driver] endpoint alloc failed\n");
-#ifdef WASMOS_WASM_RUNTIME_WARP
         warp_mem_ring3_release_root(driver->r3_user_root);
         warp_r3_teardown(driver->r3_user_root, driver->r3_stack_phys);
         driver->r3_user_root = 0;
         driver->r3_stack_phys = 0;
         driver->r3_linmem_base = 0;
-#endif
         delete mod;
         warp_runtime_leave(prev);
         return WASMOS_FULL;
@@ -2721,12 +2682,10 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     /* Before the delete: the module's linear memory is the slot whose decommit
      * frees every frame mapped in it, firmware tables included. */
     warp_phys_map_release_pid(driver->owner_pid);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     /* The libraries before the main module: their windows map its frames. */
     warp_bind_driver(driver->owner_pid, nullptr);
     warp_link_set_free(static_cast<WarpLinkSet*>(driver->link_set));
     driver->link_set = nullptr;
-#endif
     delete module_of(driver);
     driver->wasm_module = nullptr;
     warp_heap_release(driver->owner_pid);
@@ -2735,7 +2694,6 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     driver->active = 0;
     driver->started = 0;
     driver->start_failed = 0;
-#ifdef WASMOS_WASM_RUNTIME_WARP
     if (driver->r3_user_root) {
         /* The root's publication state goes before the root: its frame is reused
          * by a later address space, which must not inherit the state. */
@@ -2745,7 +2703,6 @@ void wasm_driver_stop(wasm_driver_t* driver) {
         driver->r3_stack_phys = 0;
         driver->r3_linmem_base = 0;
     }
-#endif
 }
 
 int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
@@ -2795,17 +2752,10 @@ int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const u
 int wasm_driver_call(wasm_driver_t* driver, const char* name, uint32_t argc, uint32_t* argv) {
     if (!driver || !driver->active || !driver->wasm_module)
         return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
-#ifdef WASMOS_WASM_RUNTIME_WARP
     ksync_spinlock_lock_noirq(&driver->lock);
     uint64_t r3_root = driver->r3_user_root;
     uint64_t r3_stack = driver->r3_stack_phys;
-#else
-    ksync_spinlock_lock(&driver->lock);
-    uint64_t r3_root = 0;
-    uint64_t r3_stack = 0;
-#endif
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     /* The start function is a ring-3 call like the export (warp_driver_ensure_started),
      * so it runs after the release as well. */
     warp_driver_ring3_call_policy_t policy = warp_driver_ring3_call_policy_resolve(r3_root);
@@ -2821,28 +2771,16 @@ int wasm_driver_call(wasm_driver_t* driver, const char* name, uint32_t argc, uin
         }
         return call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack);
     }
-#endif
     int start_rc = warp_driver_ensure_started(driver, r3_root, r3_stack);
     if (start_rc != 0) {
         warp_runtime_leave(prev);
-#ifdef WASMOS_WASM_RUNTIME_WARP
         ksync_spinlock_unlock_noirq(&driver->lock);
-#else
-        ksync_spinlock_unlock(&driver->lock);
-#endif
         return start_rc;
     }
-#ifdef WASMOS_WASM_RUNTIME_WARP
     int rc = call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack);
     warp_runtime_leave(prev);
     ksync_spinlock_unlock_noirq(&driver->lock);
     return rc;
-#else
-    int rc = call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack);
-    warp_runtime_leave(prev);
-    ksync_spinlock_unlock(&driver->lock);
-    return rc;
-#endif
 }
 
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t argc,
@@ -2850,7 +2788,6 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t 
     if (!driver || !driver->active || !driver->wasm_module)
         return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     uint64_t r3_root = driver->r3_user_root;
     uint64_t r3_stack = driver->r3_stack_phys;
     if (r3_root) {
@@ -2866,10 +2803,6 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t 
             preempt_enable();
         process_clear_resched();
     }
-#else
-    uint64_t r3_root = 0;
-    uint64_t r3_stack = 0;
-#endif
     int start_rc = warp_driver_ensure_started(driver, r3_root, r3_stack);
     if (start_rc != 0) {
         warp_runtime_leave(prev);

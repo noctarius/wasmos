@@ -5,10 +5,10 @@
  *
  * These are pure marshalling. WARP hands each wasm i32 over widened to
  * uint32_t, so the whole job here is to narrow it back and call
- * hostcall_dma.c, which both runtimes share: the sign of a handle, the
- * capability, the direction, the byte budget and the device-address window are
- * all decided there. Nothing here decides anything, which is what keeps the two
- * runtimes from drifting apart. Contracts are in hostcall_dma.h.
+ * hostcall_dma.c, which the native driver API shares: the sign of a handle,
+ * the capability, the direction, the byte budget and the device-address window
+ * are all decided there. Nothing here decides anything. Contracts are in
+ * hostcall_dma.h.
  */
 #include "warp/link_dma.h"
 

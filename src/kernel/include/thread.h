@@ -6,9 +6,7 @@
 
 #include "sched_list.h"
 #include "sched_event.h"
-#ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_exception.h"
-#endif
 
 /* States of thread_t::dispatch_ref; see its declaration for the protocol. */
 #define THREAD_SLOT_FREE 0u
@@ -104,15 +102,10 @@ typedef struct thread {
      * detached and collected are accessed under process.c's g_thread_join_lock. */
     uint8_t collected;
     int32_t exit_status; /* valid from ZOMBIE onward */
-    /* Saved per-CPU wasm3 heap binding, carried across a block so a thread that
-     * resumes on a DIFFERENT CPU does not inherit that CPU's stale binding. */
-    uint32_t wasm3_heap_bound_pid;
-    /* The wasm3 trap checkpoint of the m3_Call this thread is in (NULL outside
-     * one) and how many host calls it is inside of (wasm3_trap.h). Thread
-     * state, because a host call can park and resume on another CPU. */
-    struct wasm3_trap_ckpt* wasm3_trap_ckpt;
-    uint32_t wasm3_hostcall_depth;
-#ifdef WASMOS_WASM_RUNTIME_WARP
+    /* Saved per-CPU WARP allocator binding (cpu_local_t::heap_bound_pid),
+     * carried across a block so a thread that resumes on a DIFFERENT CPU does
+     * not inherit that CPU's stale binding. */
+    uint32_t heap_bound_pid;
     /* Per-thread WARP ring-3 call state.  A ring-3 export call can block in a
      * hostcall (e.g. blocking IPC), yield, and later resume/migrate to a
      * different CPU, so this state must travel with the thread rather than live
@@ -134,7 +127,6 @@ typedef struct thread {
      * checkpoint armed before it must stay with the thread across a switch and a
      * migration, like the ring-3 state above. */
     warp_exception_checkpoint_t warp_exc_ckpt;
-#endif
     char name_storage[THREAD_NAME_MAX];
     const char* name; /* points into name_storage, or NULL in a free slot */
     /* Per-thread context canaries (moved from process_t).  Both must equal

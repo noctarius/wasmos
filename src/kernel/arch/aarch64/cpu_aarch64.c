@@ -17,7 +17,6 @@
 #include "syscall.h"
 #include "string.h"
 #include "paging.h"
-#include "wasm3_trap.h"
 
 void aarch64_irq(irq_frame_t* frame);
 /* SPSR_EL1.I: IRQs were masked in the interrupted context (ARM ARM C5.2.18). */
@@ -415,18 +414,6 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
             return;
         }
         if (ec == ESR_EC_IABT_SAME || ec == ESR_EC_DABT_SAME) {
-            if (ec == ESR_EC_DABT_SAME && (esr & ESR_ISS_WNR) &&
-                FSC_IS_PERMISSION((uint32_t)ESR_ISS_FSC(esr))) {
-                /* A wasm3 guest store into a read-only window faults here, in
-                 * the EL1 interpreter; resume at the recovery stub, which
-                 * unwinds to the call's checkpoint and traps the guest
-                 * (wasm3_trap.h). */
-                uintptr_t resume = wasm3_trap_fault(far, 1);
-                if (resume != 0) {
-                    frame->elr = (uint64_t)resume;
-                    return;
-                }
-            }
             if (handle_abort(esr, far, frame->elr) == 0) {
                 return;
             }

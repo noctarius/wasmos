@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cpu_local.h"
 #include "ipc.h"
 #include "process.h"
 #include "sched.h"
@@ -58,6 +59,28 @@ static int g_checks;
     } while (0)
 
 /* ------------------------------------------------------------------ stubs */
+
+/* cpu_local() under WASMOS_HOST_TEST_SMP reads this; only the WARP syscall
+ * numbers, which no case raises, consult it. */
+_Thread_local cpu_local_t* g_host_cpu_local;
+
+/* The WARP host-call dispatch and memory helper syscall_dispatch forwards to
+ * (src/kernel/warp/link.cpp). No case here raises a WARP syscall number, so
+ * reaching either is a test failure. */
+uint32_t warp_ring3_dispatch(uint32_t hc_id, void* frame) {
+    (void)hc_id;
+    (void)frame;
+    fprintf(stderr, "warp_ring3_dispatch reached\n");
+    abort();
+}
+uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t basedata_len,
+                               uint64_t original_linmem_user_va) {
+    (void)min_linmem_len;
+    (void)basedata_len;
+    (void)original_linmem_user_va;
+    fprintf(stderr, "warp_r3_memory_helper reached\n");
+    abort();
+}
 
 #define POOL_MAX 4
 static thread_t g_threads[POOL_MAX];

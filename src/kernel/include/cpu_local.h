@@ -103,12 +103,13 @@ typedef struct cpu_local {
     uint32_t last_index;
     process_run_result_t last_run_result;
 
-    /* Per-CPU wasm3 heap PID override.  wasm3_heap_bind_pid() sets this so
-     * that wasm3 module loading (which calls malloc) targets a specific
-     * process's heap regardless of which process is currently scheduled.
-     * Making it per-CPU prevents an AP loading a driver from diverting
-     * another CPU's malloc to the wrong heap slot. */
-    uint32_t wasm3_heap_bound_pid;
+    /* Per-CPU WARP allocator pid binding.  warp_heap_bind_pid() sets this so
+     * that WARP module loading and execution (which allocate through the
+     * module allocator, warp/shim.cpp) charge a specific process regardless of
+     * which process is currently scheduled.  Making it per-CPU prevents an AP
+     * loading a module from diverting another CPU's allocations to the wrong
+     * pid. */
+    uint32_t heap_bound_pid;
 
     /* Resolutions in a row of the abort at abort_repeat_elr/abort_repeat_far. */
     uint32_t abort_repeat_count;

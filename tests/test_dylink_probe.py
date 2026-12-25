@@ -10,7 +10,6 @@ each dlprobe_compute(1) returns dylink_probe_scale(40 + 1), so the line reads
 "82 82" only when: the library was found and loaded, its constructor ran
 before the program's entry, calls cross the instances in both directions, and
 the library's data (g_base, kept in the shared memory) persists between calls.
-wasm3 loads no link set and refuses the program by name ("wasm3").
 """
 
 import os
@@ -113,8 +112,6 @@ UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not b
 # binary, one build serving whatever load address the link set gives it (doc
 # 41, "WARP: One Instance per Module").
 AOT_MEMBER = "[warp-driver] link set: using AOT binary for {}"
-# Kernel log (session.syslog_tail), not the console.
-WASM3_REFUSAL = "[wasmos-app] refused, a dynamically linked module needs the WARP runtime: dylink-probe"
 
 
 class _DylinkSession(unittest.TestCase):
@@ -151,8 +148,7 @@ class _DylinkSession(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
-    and build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
+    build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
     "the tree does not run link sets or does not build dylink_probe",
 )
 class DylinkProbeWarpTest(_DylinkSession):
@@ -202,8 +198,7 @@ class DylinkProbeWarpTest(_DylinkSession):
 
 
 @unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
-    and build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT")
+    build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT")
     and build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
     "the tree does not load AOT binaries of link sets or does not build dylink_probe",
 )
@@ -238,10 +233,6 @@ class DylinkProbeAotTest(_DylinkSession):
             )
 
 
-@unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-    "the tree does not run link sets",
-)
 class DylinkLanguagesTest(_DylinkSession):
     def _runs_with_system_libraries(
         self, command: str, line: bytes, package: str
@@ -368,8 +359,7 @@ def _system_library_unreadable(esp: str) -> None:
 
 
 @unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
-    and build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
+    build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
     "the tree does not run link sets or does not build dylink_probe",
 )
 class DylinkProbeSearchTest(_DylinkSession):
@@ -388,22 +378,6 @@ class DylinkProbeSearchTest(_DylinkSession):
             log,
             f"no read failure\n--- kernel log ---\n{log[-4096:]}",
         )
-
-
-@unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WASM3")
-    and build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
-    "the tree does not run wasm3 or does not build dylink_probe",
-)
-class DylinkProbeWasm3Test(_DylinkSession):
-    def test_wasm3_refuses_a_program_that_needs_a_library(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
-        self._cmd_expect("dylink_probe", [])
-        log = self.session.syslog_tail(1 << 20)
-        self.assertIn(
-            WASM3_REFUSAL, log, f"no refusal\n--- kernel log ---\n{log[-4096:]}"
-        )
-        self.assertNotIn(PROBE_LINE.decode(), self.session.tail())
 
 
 if __name__ == "__main__":

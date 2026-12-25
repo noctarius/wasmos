@@ -2,12 +2,10 @@
 
 `xfer_buffer_map` promises that an owned buffer's bytes are "directly
 addressable" at the returned linear-memory offset. Whether that holds for a
-GUEST depends on the runtime's linear-memory model, and the two differ: under
-WARP the guest's linear memory is the mapped frames, while the wasm3 interpreter
-reads and writes linear memory through its own kernel-side buffer, so an overlay
-that only rewrites the process page tables would be invisible to it. The same
-distinction is what decides whether a guest needs a write-back call at all,
-which drops its per-frame flush and is WARP-only as a result.
+GUEST depends on the runtime's linear-memory model: under WARP the guest's
+linear memory is the mapped frames, through both the kernel alias and the
+ring-3 alias the guest runs against. That is what lets a guest skip a
+write-back call.
 
 Every graphics client depends on that promise holding for a guest, so
 this pins it rather than assuming it. The probe is deterministic -- the mapping
@@ -19,17 +17,8 @@ failure says which half broke:
     frames -> guest   an app reading a buffer a service filled would see stale
                       data if this fails
 
-This is a CHARACTERIZATION test: it records what the memory model does today
-under each runtime. If a runtime reports MISSING, this becomes the red test for
-whichever fix follows -- either the overlay learns to remap the interpreter's
-view, or the guest ABI documents that a mapping needs an explicit write-back
-there.
-
-RUN IT UNDER BOTH RUNTIMES. A WARP-only pass proves nothing about wasm3, which
-is the runtime the question is actually about:
-
-    ./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig
-    ./configure out/warp-smp  configs/x86_64_warp_smp_defconfig
+A MISSING report means a guest would need an explicit write-back, against the
+xfer_buffer_map contract every graphics client relies on.
 """
 
 import os
@@ -132,15 +121,15 @@ class XferMapAliasTest(unittest.TestCase):
                 "copied outside the buffer.\n--- tail ---\n"
                 f"{self.session.tail()}\n",
             )
-        # Regression: 2026-11-29-xfer-check-order -- wasm3 checked the offset
-        # before the buffer and answered RANGE where WARP answered NOT_FOUND.
+        # Regression: 2026-11-29-xfer-check-order -- checking the offset before
+        # the buffer answered RANGE instead of NOT_FOUND.
         self.assertTrue(
             self.session.expect_from(
                 mark, b"[test] xfer range unknown buffer not found", timeout_s=5
             ),
             "a read naming an unknown buffer at offset -1 did not report "
-            "xfer_buffer.NOT_FOUND, so the runtimes check in different orders "
-            "and the error a guest sees depends on the runtime.\n--- tail ---\n"
+            "xfer_buffer.NOT_FOUND, so the offset is checked before the buffer."
+            "\n--- tail ---\n"
             f"{self.session.tail()}\n",
         )
 
@@ -178,9 +167,8 @@ class XferMapAliasTest(unittest.TestCase):
     def test_d_an_unmapped_window_no_longer_reaches_the_buffer(self):
         """A write through an unmapped window stays in the guest's own memory.
 
-        Regression: #141 -- xfer_buffer_unmap left the window mapped on both
-        runtimes: wasm3 only dropped its tracking entry, and WARP restored its
-        kernel alias but never the ring-3 alias the guest runs against. A guest
+        Regression: #141 -- xfer_buffer_unmap left the window mapped: the kernel
+        alias was restored but never the ring-3 alias the guest runs against. A guest
         kept writing into a buffer it had unmapped, and after a release into
         frames the allocator had handed to someone else.
         """
@@ -205,10 +193,8 @@ class XferMapAliasTest(unittest.TestCase):
     def test_e_releasing_a_mapped_buffer_detaches_its_window(self):
         """A release detaches the owner's window before the frames can be reused.
 
-        Regression: #440 -- release tore the object down but not the window.
-        wasm3 holds no frame reference for a mapping, so the guest kept reading
-        and writing frames the allocator had handed to the next acquirer; WARP
-        kept the window on the released buffer until the process exited.
+        Regression: #440 -- release tore the object down but not the window,
+        which kept aliasing the released buffer until the process exited.
         """
         assert self.session is not None
         mark = self.session.mark()

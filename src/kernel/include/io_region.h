@@ -3,8 +3,8 @@
  *
  * A driver names a register as (region, offset), never as an absolute port or
  * physical address; capability_region_resolve turns that into a port or a
- * kernel VA inside a window the driver's spawn profile granted. Both runtimes'
- * shims call these, so the access itself exists once. */
+ * kernel VA inside a window the driver's spawn profile granted. The WARP shims
+ * and the native driver API call these, so the access itself exists once. */
 #ifndef WASMOS_IO_REGION_H
 #define WASMOS_IO_REGION_H
 

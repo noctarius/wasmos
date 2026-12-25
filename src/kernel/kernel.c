@@ -15,11 +15,7 @@
 #include "cpu_local.h"
 #include "smp.h"
 #include "wasmos_app.h"
-#if WASMOS_WASM_RUNTIME == 1
 #include "warp/link.h"
-#else
-#include "wasm3/link.h"
-#endif
 #include "framebuffer.h"
 #include "capability.h"
 #include "kenv.h"
@@ -307,13 +303,8 @@ void kmain(boot_info_t* boot_info) {
     efi_rtc_init(boot_info);
     ipc_init();
     process_init();
-#if WASMOS_WASM_RUNTIME == 1
     warp_link_init(boot_info);
     klog_write("[kernel] warp runtime init\n");
-#else
-    wasm3_link_init(boot_info);
-    klog_write("[kernel] wasm3 init on-demand\n");
-#endif
     /* Before any process can map a transfer buffer: a release, unborrow or
      * teardown must reach the runtime that holds the guest windows. */
     xfer_buffer_set_revoke_hook(kernel_xfer_windows_revoked);

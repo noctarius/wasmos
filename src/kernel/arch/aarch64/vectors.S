@@ -9,8 +9,8 @@
  * 1 = IRQ, 2 = FIQ, 3 = SError. When the handler returns, the frame is
  * restored (FP/SIMD state, SPSR, ELR, SP_EL0 for an EL0 frame, x0..x30) and
  * the exception returns. The FP/SIMD state is saved whole because the handlers
- * are C that may use vector registers, and the interrupted code may be the
- * wasm3 interpreter running float code at EL1.
+ * are C that may use vector registers, and the interrupted code may be kernel
+ * code using them at EL1.
  *
  * TODO: an EL1 frame's `sp` is recorded but not restored, so redirecting an
  * interrupted kernel context onto another stack is not supported yet; neither

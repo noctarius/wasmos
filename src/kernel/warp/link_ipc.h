@@ -1,7 +1,6 @@
 /* link_ipc.h - Internal seam between link.cpp and link_ipc.cpp.
  *
- * Mirrors wasm3/link_ipc.h, and exists for the same reason: the IPC host calls
- * are thin argument-validating wrappers worth testing directly, but link.cpp
+ * The IPC host calls are thin argument-validating wrappers worth testing directly, but link.cpp
  * carries the whole WARP engine and cannot be built for a host test. The per-pid
  * side tables stay in link.cpp, which owns their lifecycle, and are reached from
  * here through the accessors below.
@@ -25,8 +24,7 @@ extern "C" {
 /* Last message a process received, backing the ipc_last_field accessor. `valid` is 0
  * until the first successful receive on that pid and stays 1 afterwards; `message` is
  * overwritten in place by every subsequent receive, so a guest must read the fields it
- * wants before its next ipc_select_one / ipc_drain. Mirrors wasm3's
- * wasm_ipc_last_slot_t. */
+ * wants before its next ipc_select_one / ipc_drain. */
 struct WarpIpcLastSlot {
     uint32_t pid;
     uint8_t valid;
@@ -36,7 +34,7 @@ struct WarpIpcLastSlot {
 /* Context of the peer that sent the in-flight FS request, captured from the message's
  * source endpoint so an FS reply can be attributed without trusting the guest. Written
  * only for message types in [FS_IPC_OPEN_REQ, FS_IPC_READ_APP_REQ]; `valid` is cleared
- * when that endpoint has no resolvable owner. Mirrors wasm3's wasm_fs_peer_slot_t. */
+ * when that endpoint has no resolvable owner. */
 struct WarpFsPeerSlot {
     uint32_t pid;
     uint8_t valid;

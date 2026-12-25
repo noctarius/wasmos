@@ -35,8 +35,7 @@ REFUSED = "[wasmos-app] refused, signed but verified by no trusted key: "
 
 
 @unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
-    and build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"),
+    build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"),
     "the tree does not load WARP AOT binaries",
 )
 class WarpAotLoadTest(unittest.TestCase):

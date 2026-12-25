@@ -1,11 +1,10 @@
 /* Runtime-behaviour tests for the WASM stackless coroutine/future core.
  *
  * The core under test is real: this binary links src/libsys/wasm/coroutine_wasm.c
- * and ipc_future_wasm.c and runs them on the build host, not inside wasm3 or
- * WARP. What is replaced is the layer beneath them, the WASM host-call imports:
- * WASMOS_WASM_IMPORT expands to nothing off wasm, so the definitions below link
- * in place of the kernel's shims and turn the transport into a scripted
- * single-message queue.
+ * and ipc_future_wasm.c and runs them on the build host, not inside WARP. What is replaced is the
+ * layer beneath them, the WASM host-call imports: WASMOS_WASM_IMPORT expands to nothing off wasm,
+ * so the definitions below link in place of the kernel's shims and turn the transport into a
+ * scripted single-message queue.
  *
  * MODELLING NOTE (blocking). The real event loop parks on a select set when its
  * endpoint is empty (wasmos_ipc_select_wait). A host thread cannot be suspended

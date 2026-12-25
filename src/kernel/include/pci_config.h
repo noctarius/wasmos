@@ -72,7 +72,7 @@ int32_t pci_function_check(uint32_t context_id, uint16_t bdf);
 int32_t pci_config_write_checked(uint32_t context_id, uint16_t bdf, uint8_t reg, uint32_t value);
 
 /* The pci_config_read host call for context_id, decided and performed here so
- * both runtimes share one decision. holds_pci_config is whether the context
+ * every caller shares one decision. holds_pci_config is whether the context
  * holds the pci.config capability, which reads any function. Without it the
  * context may read only a function it OWNS -- one its spawn profile named
  * (pci_function_attach) and that has not been retired -- which is how a driver

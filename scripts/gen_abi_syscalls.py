@@ -394,12 +394,10 @@ def emit_dispatch(m):
     w(" * WASMOS_ERR_KERNEL_BAD_POINTER for an `out` range the caller's context may")
     w(" * not write (mm_user_range_permitted). An `ignored` argument is never")
     w(" * read. */")
-    w("#ifdef WASMOS_WASM_RUNTIME_WARP")
     w(f"_Static_assert(WARP_HC_SYSCALL_BASE == 0x{NUMBER_LIMIT:X}u,")
     w(
         '               "abi/syscalls.yaml numbers stay below the WARP host-call range");'
     )
-    w("#endif")
     w("static int syscall_native_dispatch(syscall_frame_t* frame, uint32_t number,")
     w("                                   uint64_t* out_result) {")
     w("    switch (number) {")

@@ -1,7 +1,7 @@
 /* native_driver.c - Kernel-native (C) driver instance runner.
  * Spawns a native driver as a dedicated kernel thread with its own capability
- * profile and IPC endpoint, mirroring the WASM driver model but without the
- * wasm3 interpreter layer. */
+ * profile and IPC endpoint, mirroring the WASM driver model without a WASM
+ * runtime. */
 #include "native_driver.h"
 #include "arch/arch_cpu.h"
 #include "klog.h"

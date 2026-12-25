@@ -1,8 +1,6 @@
 /* warp/link.h - WARP host-call registration declarations.
  *
- * C interface: warp_link_init() — call once from kernel_init alongside
- *              wasm3_link_init() (only one will compile depending on
- *              WASMOS_WASM_RUNTIME).
+ * C interface: warp_link_init() — called once from kmain.
  *
  * C++ interface: warp_wasmos_symbols_ring3() / warp_bind_module() — called from
  *                warp_driver.cpp when compiling and instantiating modules. */
@@ -17,7 +15,6 @@
 #include "src/core/common/NativeSymbol.hpp"
 #include "src/core/common/Span.hpp"
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* The only symbol table: DYNAMIC_LINK, for ring-3 execution.  ptr fields are
  * user-space HC trampoline VAs (WARP_R3_HC_TRAMPOLINE + hc_id × 8) instead of
  * kernel function pointers.  Both module init paths take it — the AOT load and
@@ -25,7 +22,6 @@
  * rejects STATIC linkage.  Ring 3 is not a build-time choice, so there is no
  * kernel-function-pointer variant to pick instead. */
 vb::Span<vb::NativeSymbol const> warp_wasmos_symbols_ring3(void);
-#endif
 
 /* Binds the compiled WasmModule to the per-PID call context so that V1 host
  * functions can resolve linear-memory offsets via getLinearMemoryRegion.

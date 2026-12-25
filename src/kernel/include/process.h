@@ -24,12 +24,9 @@
  * rather than resuming a context that may have been overwritten. */
 #define PROCESS_CTX_CANARY_VALUE 0xC0FFEE0DD15EA5EULL
 
-/* Release all per-pid state owned by the active WASM runtimes for an exiting
- * process.  Called once from process_reap(), alongside wasm3_heap_release /
- * native_driver_heap_release.  Real impls live in the runtime TUs; the other
- * runtime build provides a no-op so common code can call them unconditionally. */
+/* Release all per-pid WARP state for an exiting process (warp/link.cpp).
+ * Called once from process_reap(), alongside native_driver_heap_release. */
 void warp_release_pid(uint32_t pid);
-void wasm3_release_pid(uint32_t pid);
 
 /* CPU windows a guest holds on transfer buffers (xfer_buffer_map), implemented
  * by whichever WASM runtime the kernel is built with.
@@ -215,8 +212,8 @@ typedef struct process {
     /* Set by process_note_user_mode when one of the process's threads is first
      * set up to run at CPL 3 / EL0 -- a ring-3 native image, a WARP guest's
      * call, a ring-3 probe, a user thread -- and kept until the slot is
-     * reused. 0 for a process that only ever runs kernel code (the wasm3
-     * interpreter, a ring-0 native image, the kernel's own). Reported as
+     * reused. 0 for a process that only ever runs kernel code (a ring-0
+     * native image, the kernel's own). Reported as
      * /sys/proc/<pid>/ring (docs/architecture/40-sysfs.md). */
     uint8_t user_mode;
     char runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1]; /* "KERNEL", "WARP", ... */
@@ -297,8 +294,7 @@ typedef struct {
     uint32_t ring;
 } process_stats_t;
 
-/* Memory the linked WASM runtime holds for `pid`, implemented by whichever
- * runtime the kernel is built with (wasm3/shim.c or warp/shim.cpp).
+/* Memory the WASM runtime holds for `pid` (warp/shim.cpp).
  * *out_linmem_bytes is the committed guest linear memory in its slot;
  * *out_runtime_bytes is every other kernel allocation the runtime made while
  * bound to the pid (executable code, module and instance state, compiler
@@ -614,8 +610,8 @@ uint32_t process_next_reportable_pid(uint32_t after);
  * call. Returns 0, or -1 for an unknown pid. Takes effect from the next
  * dispatch; it does not affect a call already in progress. */
 int process_set_runtime_lock_required(uint32_t pid, uint8_t required);
-/* Set the subsystem tag reported by `ps` ("KERNEL", "WARP", "WASM3", ...) and,
- * under WARP, used by the dispatcher to decide whether linear memory needs
+/* Set the subsystem tag reported by `ps` ("KERNEL", "WARP", "NATIVE", ...),
+ * also used by the dispatcher to decide whether linear memory needs
  * re-syncing. Returns 0, or -1 for an unknown pid, a NULL tag, or a tag longer
  * than WASMOS_APP_SUBSYSTEM_TAG_LEN (which leaves it truncated). */
 int process_set_runtime_tag(uint32_t pid, const char* tag);

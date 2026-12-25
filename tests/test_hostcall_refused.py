@@ -1,11 +1,9 @@
 """A host call whose guest pointer the runtime refuses fails; the kernel lives.
 
 The guest (examples/c/hostcall_refused) hands console_write a pointer past its
-linear memory. What the guest sees is the one place the two runtimes differ by
-contract (abi/hostcalls.yaml, "GUEST POINTERS"): under WARP the call answers
-WASMOS_ERR_KERNEL_BAD_POINTER and the guest runs to its "done" line; under
-wasm3 the range check traps the module, which is killed. Under both the kernel
-keeps running, which the shell answering a command afterwards shows.
+linear memory. The call answers WASMOS_ERR_KERNEL_BAD_POINTER (abi/hostcalls.yaml,
+"GUEST POINTERS") and the guest runs to its "done" line; the kernel keeps
+running, which the shell answering a command afterwards shows.
 
 Regression: #416 -- under WARP the runtime refuses such a range by throwing,
 and a ring-3 host call had no exception checkpoint armed, so the throw
@@ -26,15 +24,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, build_config_enabled, default_config
+from qemu_test_framework import QemuSession, default_config
 
 # The guest names the status it got: BAD_POINTER when it is
 # WASMOS_ERR_KERNEL_BAD_POINTER, "unexpected" otherwise.
 WRITE = re.compile(rb"\[test\] hostcall refused console_write: (-?\d+) (\w+)")
 DONE = b"[test] hostcall refused done"
 PANIC = b"KERNEL PANIC"
-# wasm3's report of the module it killed for the out-of-range access.
-WASM3_TRAP = b"[trap] out of bounds memory access"
 
 
 class HostcallRefusedTest(unittest.TestCase):
@@ -54,31 +50,26 @@ class HostcallRefusedTest(unittest.TestCase):
             cls.session.close()
 
     def test_a_bad_pointer_fails_without_a_panic(self):
-        """WARP answers BAD_POINTER, wasm3 kills the guest; the kernel lives."""
+        """The call answers BAD_POINTER; the guest finishes and the kernel lives."""
         mark = self.session.mark()
         self.session.send("spawn /boot/examples/hostcall_refused")
-        warp = build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
-        ended = self.session.expect_from(
-            mark, DONE if warp else WASM3_TRAP, timeout_s=60
-        )
+        ended = self.session.expect_from(mark, DONE, timeout_s=60)
         output = bytes(self.session.buf[mark:])
         self.assertNotIn(
             PANIC, output, f"the kernel panicked\n--- tail ---\n{self.session.tail()}\n"
         )
         self.assertTrue(
             ended,
-            f"the guest neither finished (WARP) nor was killed (wasm3)\n"
-            f"--- tail ---\n{self.session.tail()}\n",
+            f"the guest did not finish\n--- tail ---\n{self.session.tail()}\n",
         )
-        if warp:
-            wrote = WRITE.search(output)
-            self.assertIsNotNone(wrote, "console_write's status is missing")
-            self.assertEqual(
-                wrote.group(2),
-                b"BAD_POINTER",
-                f"a pointer past linear memory was answered {int(wrote.group(1))}, "
-                "not WASMOS_ERR_KERNEL_BAD_POINTER",
-            )
+        wrote = WRITE.search(output)
+        self.assertIsNotNone(wrote, "console_write's status is missing")
+        self.assertEqual(
+            wrote.group(2),
+            b"BAD_POINTER",
+            f"a pointer past linear memory was answered {int(wrote.group(1))}, "
+            "not WASMOS_ERR_KERNEL_BAD_POINTER",
+        )
         alive = self.session.send_command("echo still-here", timeout_s=20)
         self.assertTrue(
             self.session.expect_from(alive, b"still-here", timeout_s=20),

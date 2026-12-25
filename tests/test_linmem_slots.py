@@ -14,7 +14,7 @@ from qemu_test_framework import QemuSession, default_config
 
 # Once the prompt is up the boot holds 33 slots on x86_64 and 36 on aarch64,
 # which runs more drivers (virtio-gpu, two virtio-input devices, and virtio-blk
-# for every disk) -- measured on both runtimes. 48 boots cleanly with room for a
+# for every disk). 48 boots cleanly with room for a
 # dozen spawns, and runs out long before the process table (64) does. The test
 # reads the pool back and fails with the numbers if that stops being true.
 SLOT_LIMIT = 48
@@ -37,8 +37,7 @@ class LinmemSlotTests(unittest.TestCase):
 
     linmem_hold grows its linear memory and then holds it. Spawned until the
     pool is full, the next one must be refused with the kernel's reason. Before
-    the fix every WARP holder ran, its linear memory relocated. wasm3 reserves
-    its slot at load and has no relocating path; it runs the same contract.
+    the fix every WARP holder ran, its linear memory relocated.
     """
 
     @classmethod
@@ -88,8 +87,8 @@ class LinmemSlotTests(unittest.TestCase):
                 "was refused: linear memory relocated instead.\n--- tail ---\n"
                 f"{self.session.tail()}\n"
             )
-        # No read-back of the full pool: sysinfo is a WASM app too, and under
-        # wasm3 (slot taken at load) a full pool refuses it as well.
+        # No read-back of the full pool: sysinfo is a WASM app too and needs a
+        # slot of its own.
 
 
 if __name__ == "__main__":

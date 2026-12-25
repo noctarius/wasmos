@@ -1,7 +1,6 @@
 /* linmem_slots.c - Reserved-VA, lazy-commit linear-memory slot allocator.
  *
- * See linmem_slots.h for the model.  Extracted from the WARP shim so both the
- * WARP and wasm3 backends share one non-relocating linear-memory mechanism. */
+ * See linmem_slots.h for the model. */
 #include "linmem_slots.h"
 
 #include "physmem.h"
@@ -39,9 +38,8 @@ typedef struct {
 static linmem_chunk_t* g_linmem_chunks[LINMEM_CHUNK_COUNT];
 static uint32_t g_linmem_chunks_made;
 static uint32_t g_linmem_slots_held;
-/* Guards the chunks, their bitmaps and owners, and the counters.  WARP runs one
- * CPU at a time inside the runtime, but wasm3 executes concurrently across
- * CPUs, so the pool must be SMP-safe. */
+/* Guards the chunks, their bitmaps and owners, and the counters: several CPUs
+ * allocate and release slots at once (warp_runtime_enter takes no lock). */
 static ksync_spinlock_t g_linmem_slot_lock;
 
 /* Slots linmem_slot_alloc may hand out: indices [0, limit).  The whole window

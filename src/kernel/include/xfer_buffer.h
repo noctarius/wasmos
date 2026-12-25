@@ -374,9 +374,8 @@ int xfer_buffer_can_access(const xfer_buffer_t* buffer, uint32_t accessor_contex
 /**
  * Validate the byte range of an `xfer_buffer_read` / `xfer_buffer_write` copy
  * against a buffer of `size_bytes` (`abi/hostcalls.yaml`). `offset` and `len`
- * are the guest's i32 arguments exactly as passed, so one check serves wasm3,
- * which receives them signed, and WARP, which receives them as raw 32-bit
- * words: a WARP caller reinterprets its words as int32_t. The bound is computed
+ * are the guest's i32 arguments: WARP receives them as raw 32-bit words and
+ * reinterprets them as int32_t. The bound is computed
  * in 64 bits, so no offset can wrap it.
  *
  * @return WASMOS_ERR_NONE when [offset, offset + len) lies within the buffer;

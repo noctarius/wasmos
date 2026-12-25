@@ -6,7 +6,7 @@
  * against the modules in tests/unit/fixtures/dylink (the only argument).
  *
  * Regression: 2026-12-06-unknown-hostcall-starts -- a package importing a host
- * call the kernel does not provide was admitted and started: both runtimes left
+ * call the kernel does not provide was admitted and started: the runtime left
  * the import unlinked, the guest ran until it reached the call and trapped, and
  * the spawner saw only a process that died with a bare -1.
  *
@@ -325,36 +325,6 @@ static const uint8_t k_dylink_no_needed[] = {
     0x00, /* MEM_INFO, all 0 */
 };
 
-#if WASMOS_WASM_RUNTIME != 1
-/* wasm3 loads no link set (docs/architecture/41-dynamic-libraries.md,
- * "Runtimes"): a module carrying dylink.0 is refused with the code that says
- * so, not admitted to fail at its first library import. This binary is the
- * wasm3 build (WASMOS_WASM_RUNTIME is not 1). */
-static int test_admission_refuses_a_dylink_module_under_wasm3(void) {
-    mod_begin();
-    put(k_dylink_no_needed, sizeof(k_dylink_no_needed));
-    uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
-    wasmos_app_desc_t desc;
-    if (wasmos_app_parse(g_wap, len, &desc) != 0) {
-        return __LINE__;
-    }
-    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_RUNTIME ? 0 : __LINE__;
-}
-
-/* A module that imports its memory expects a link set to provide it. */
-static int test_admission_refuses_an_imported_memory_under_wasm3(void) {
-    mod_begin();
-    sec_begin();
-    sec_memory("env", "memory");
-    mod_import_section();
-    uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
-    wasmos_app_desc_t desc;
-    if (wasmos_app_parse(g_wap, len, &desc) != 0) {
-        return __LINE__;
-    }
-    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_RUNTIME ? 0 : __LINE__;
-}
-#else
 /* Under WARP a dynamically linked module that needs no library is a link set
  * of one module: admission defers its imports to the link-set check, as for
  * one with libraries (doc 41, "Loading at Spawn"). */
@@ -368,7 +338,6 @@ static int test_admission_defers_a_dylink_module_without_libraries_under_warp(vo
     }
     return wasmos_app_check_imports(&desc) == 0 ? 0 : __LINE__;
 }
-#endif
 
 /* A native image (only a driver or a service may be one) has no wasm imports
  * to judge, whatever its payload bytes. */
@@ -466,7 +435,6 @@ static int link_set_build(uint32_t lib_flags) {
     return 0;
 }
 
-#if WASMOS_WASM_RUNTIME == 1
 /* A main module with NEEDED libraries is judged over its link set
  * (wasmos_app_check_link_set), not by wasmos_app_check_imports. */
 static int test_admission_defers_a_main_module_with_libraries_under_warp(void) {
@@ -476,7 +444,6 @@ static int test_admission_defers_a_main_module_with_libraries_under_warp(void) {
     }
     return wasmos_app_check_imports(&g_main_desc) == 0 ? 0 : __LINE__;
 }
-#endif
 
 /* The whole closure resolves: every member's imports bind to the link set. */
 static int test_a_complete_link_set_is_admitted(void) {
@@ -536,13 +503,8 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_admission_refuses_an_unknown_hostcall_with_its_code),
         WASMOS_TEST_CASE(test_admission_passes_known_hostcalls),
         WASMOS_TEST_CASE(test_admission_does_not_judge_a_native_image),
-#if WASMOS_WASM_RUNTIME != 1
-        WASMOS_TEST_CASE(test_admission_refuses_a_dylink_module_under_wasm3),
-        WASMOS_TEST_CASE(test_admission_refuses_an_imported_memory_under_wasm3),
-#else
         WASMOS_TEST_CASE(test_admission_defers_a_dylink_module_without_libraries_under_warp),
         WASMOS_TEST_CASE(test_admission_defers_a_main_module_with_libraries_under_warp),
-#endif
         WASMOS_TEST_CASE(test_a_complete_link_set_is_admitted),
         WASMOS_TEST_CASE(test_a_link_set_missing_a_needed_library_is_refused),
         WASMOS_TEST_CASE(test_a_link_set_member_that_is_no_library_is_refused),

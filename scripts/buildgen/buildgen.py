@@ -256,7 +256,7 @@ class Builder:
     def toolchain(self, name: str, overrides: dict | None = None) -> "ToolchainHandle":
         """A toolchain profile; `overrides` evaluates the profiles as if those
         Kconfig symbols had the given values (index-only use, e.g. the other
-        runtime's flags)."""
+        architecture's flags)."""
         profiles = self._g.toolchains
         if overrides:
             profiles = toolchains.profiles(

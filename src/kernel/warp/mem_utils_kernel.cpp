@@ -25,9 +25,7 @@ extern "C" {
 #include "memory.h"
 #include "serial.h"
 #include "sync/spinlock.h"
-#ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_ring3.h"
-#endif
 }
 
 #include "src/utils/MemUtils.hpp"
@@ -51,7 +49,6 @@ inline uint64_t round_up_page(uint64_t n) {
 extern "C" uint32_t warp_mem_charge_bound(uint64_t bytes);
 extern "C" void warp_mem_discharge(uint32_t pid, uint64_t bytes);
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 extern "C" int warp_mem_ring3_map_jit_at(uint64_t user_root, uint8_t const* jit_kernel_ptr,
                                          size_t jit_size, uint64_t user_base);
 extern "C" int warp_mem_ring3_map_linmem_at(uint64_t user_root, uint8_t const* linmem_kernel_ptr,
@@ -64,7 +61,6 @@ extern "C" int warp_linmem_kernel_window_query(const uint8_t* linmem_kernel_ptr,
 static inline bool is_ring3_linmem_kernel_window(uint64_t virt) {
     return linmem_slot_contains(virt) != 0;
 }
-#endif
 
 /* Tracking table for mmap → phys mapping so munmap can free pages.
  * The type field distinguishes linmem from JIT allocations for ring-3 mapping.
@@ -145,7 +141,6 @@ static void clear_entry(MmapEntry* e) {
 }
 
 /* Find the entry that contains the given physical address.  Requires g_mmap_lock. */
-#ifdef WASMOS_WASM_RUNTIME_WARP
 static MmapEntry* find_entry_by_phys(uint64_t phys) {
     return find_entry_if([phys](const MmapEntry& e) {
         return e.phys <= phys && phys < e.phys + e.pages * kPageSize;
@@ -302,7 +297,6 @@ static Ring3LinmemMapState* ring3_slot_map(uint64_t slot_va_base, bool make) {
     }
     return chunk ? &chunk[slot % kSlotStatesPerChunk] : nullptr;
 }
-#endif /* WASMOS_WASM_RUNTIME_WARP */
 
 } // namespace
 
@@ -327,7 +321,6 @@ extern "C" uint64_t warp_mem_alias_phys(uint64_t virt) {
     return kernel_virt_to_phys(virt);
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* Return basedataLength = byte offset from memoryBase (warp_kmalloc result or
  * allocPagedMemory result) to the first linmem byte.
  * data_offset accounts for the AllocHeader prepended by warp_kmalloc. */
@@ -662,7 +655,6 @@ extern "C" void warp_mem_ring3_slot_page_follow(uint64_t slot_va_base, uint64_t 
     }
     ksync_spinlock_unlock_noirq(&state->lock);
 }
-#endif /* WASMOS_WASM_RUNTIME_WARP */
 
 /* Kernel implementation of the vb::MemUtils interface declared by libs/warp; the
  * contracts are upstream's, and the notes below record only where this implementation
@@ -695,11 +687,7 @@ namespace {
  * nothing stays allocated on failure. */
 uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
     uint64_t pages = round_up_page(static_cast<uint64_t>(size)) / kPageSize;
-#ifdef WASMOS_WASM_RUNTIME_WARP
     uint64_t phys_min = (type == MMAP_JIT) ? WARP_JIT_PHYS_MIN : WASMOS_BUFFER_PHYS_LIMIT;
-#else
-    uint64_t phys_min = WASMOS_BUFFER_PHYS_LIMIT;
-#endif
     uint64_t phys = pfa_alloc_pages_above(pages, phys_min);
     if (!phys)
         return nullptr;

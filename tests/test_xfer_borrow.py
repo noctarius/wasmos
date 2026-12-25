@@ -4,16 +4,13 @@
 another process owns (docs/architecture/12, "CPU windows"). The window lives
 only as long as the borrow: an unborrow, the owner's release and the owner's
 exit each detach it before the buffer's frames can be reused. A read-only
-window must stay read-only on both runtimes without costing the kernel: a guest
-store into it traps the guest -- under wasm3 the store is a ring-0 fault in the
-interpreter (wasm3_trap.h) -- and a host call that would write into it is
-refused before its body runs.
+window must stay read-only without costing the kernel: a guest store into it
+traps the guest, and a host call that would write into it is refused before its
+body runs.
 
 Two instances of examples/c/xfer_borrow play the two sides: the harness starts
 `xfer_borrow peer`, reads the endpoint it prints, and starts
 `xfer_borrow owner <ep>`; each side reports what it observed.
-
-Run it under both runtimes.
 """
 
 import os
@@ -114,8 +111,8 @@ class XferBorrowTest(unittest.TestCase):
     def test_b_a_store_into_a_read_only_window_traps_only_the_guest(self):
         """A guest store into a read-only window kills the guest, not the kernel.
 
-        Regression: #173 -- under wasm3 the interpreter stores from ring 0, so
-        the store is a kernel-mode fault, which panicked the kernel.
+        Regression: #173 -- a store performed from ring 0 on the guest's behalf
+        is a kernel-mode fault, which panicked the kernel.
         """
         assert self.session is not None
         mark = self._start_pair(" trap")
@@ -126,9 +123,7 @@ class XferBorrowTest(unittest.TestCase):
         )
         self._expect(
             mark,
-            re.compile(
-                rb"\[wasm3\] trap: guest store into a read-only window|user page fault terminate"
-            ),
+            re.compile(rb"user page fault terminate"),
             "the store into the read-only window did not trap the guest",
         )
         self.assertNotIn(

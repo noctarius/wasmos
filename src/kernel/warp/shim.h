@@ -1,7 +1,5 @@
 /* warp/shim.h - Kernel-side ABI shim declarations for the WARP JIT runtime.
  *
- * Mirrors the interface exposed by wasm3/shim.h so callers can be switched
- * between runtimes via WASMOS_WASM_RUNTIME without changing call sites.
  * The bodies live in warp/shim.cpp; the C++ ABI they depend on (operator
  * new/delete in warp/shim.cpp, the __cxa_* stubs in warp/cxx_abi.cpp) is part
  * of the same runtime block. */

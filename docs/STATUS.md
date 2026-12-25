@@ -83,6 +83,16 @@ linked feature documents for rationale and rollout plans.
   ring-0 service must not fault on a pointer it still holds. A surface an app
   releases without detaching no longer stays on screen
   (`tests/test_native_borrow_revoke.py`, `examples/c/surface_revoke`, #446).
+- A borrow-side DMA mapping (`dma_map_borrow`) holds its own reference on every
+  frame its range touches (docs/architecture/12, "Deterministic teardown").
+  An unborrow is refused with `DMA_MAPPED` while the borrow or any reborrow
+  below it is mapped. Owner release and owner exit are never refused: the
+  mapped frames outlive the owner and the mapper's unmap frees them
+  (`xfer_buffer_dma_orphaned_pages()` counts them meanwhile). A dead mapper's
+  frames are freed only after `pci_quiesce_context` stopped its PCI function;
+  otherwise they stay allocated (`TODO(#785)`). Mappings carry a generation, so
+  a stale handle cannot unmap a newer mapping of the same borrow
+  (`test_xfer_buffer_object`, `test_process_lifecycle` reap order; #850, PR #1052).
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls

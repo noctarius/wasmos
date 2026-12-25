@@ -511,15 +511,6 @@ static void keyring_on_ca_roots(const keyring_t* kr, const wasmos_ipc_message_t*
         keyring_reply(msg->source, msg->request_id, WASMOS_ERR_KEYRING_NO_CA_ROOTS);
         return;
     }
-    /* The buffer must be one the sender lent the keyring WRITE, so a request
-     * cannot direct the store into a buffer another process lent. */
-    const int32_t owner = wasmos_ipc_endpoint_owner(msg->source);
-    if (msg->arg1 < 0 || msg->arg2 < 0 || (int64_t)msg->arg1 + msg->arg2 > INT32_MAX ||
-        owner <= 0 ||
-        wasmos_xfer_buffer_lent_by(msg->arg0, owner, WASMOS_BUFFER_GRANT_WRITE) != 0) {
-        keyring_reply(msg->source, msg->request_id, WASMOS_ERR_KEYRING_BAD_REQUEST);
-        return;
-    }
     int32_t written = 0;
     if ((uint32_t)msg->arg2 >= kr->ca_size) {
         const int32_t rc =
@@ -864,11 +855,30 @@ static int32_t keyring_take_add_key(keyring_t* kr, const wasmos_ipc_message_t* m
     return 0;
 }
 
+/* Whether the buffer a request names (arg0, arg1 offset, arg2 size) is one
+ * its sender lent the keyring with `rights`. The keyring holds borrows of many
+ * processes at once -- every TLS client lends it WRITE until its roots are
+ * written -- and buffer ids are not secret, so a request may reach only a
+ * buffer of its own sender (docs/architecture/12-dma-transfers.md,
+ * xfer_buffer_lent_by). */
+static int keyring_sender_lent(const wasmos_ipc_message_t* msg, int32_t rights) {
+    const int32_t owner = wasmos_ipc_endpoint_owner(msg->source);
+    return msg->arg1 >= 0 && msg->arg2 >= 0 && (int64_t)msg->arg1 + msg->arg2 <= INT32_MAX &&
+           owner > 0 && wasmos_xfer_buffer_lent_by(msg->arg0, owner, rights) == 0;
+}
+
 /* A change request: answered at once when it is refused or already satisfied;
- * otherwise queued to be written down and answered by the task, which is woken. */
+ * otherwise queued to be written down and answered by the task, which is woken.
+ * LIST and CA_ROOTS write into the sender's buffer and need it lent WRITE; a
+ * change reads its payload from it and needs it lent READ. */
 static void keyring_on_request(void* user, const wasmos_ipc_message_t* msg) {
     keyring_t* kr = (keyring_t*)user;
     int32_t rc;
+    const int writes = msg->type == KEYRING_IPC_LIST_REQ || msg->type == KEYRING_IPC_CA_ROOTS_REQ;
+    if (!keyring_sender_lent(msg, writes ? WASMOS_BUFFER_GRANT_WRITE : WASMOS_BUFFER_GRANT_READ)) {
+        keyring_reply(msg->source, msg->request_id, WASMOS_ERR_KEYRING_BAD_REQUEST);
+        return;
+    }
     if (msg->type == KEYRING_IPC_LIST_REQ) {
         keyring_on_list(kr, msg);
         return;

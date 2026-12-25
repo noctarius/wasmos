@@ -1123,7 +1123,10 @@ header (format version, generation, count, size), a table of
 order (`wasmos_driver_abi.h`). `KEYRING_IPC_CA_ROOTS_REQ` names a transfer
 buffer the requesting process owns and lends the keyring WRITE (`arg0` buffer,
 `arg1` offset, `arg2` size, like `KEYRING_IPC_LIST_REQ`); the keyring checks
-the sender lent it (`xfer_buffer_lent_by`), writes the store whole when it
+the sender lent it (`xfer_buffer_lent_by`) -- as it does for every request
+that names a buffer, WRITE for LIST and CA_ROOTS and READ for a change's
+payload, since it holds borrows of many processes at once and buffer ids are
+not secret -- writes the store whole when it
 fits and nothing otherwise, and answers the bytes written and the store's
 size, so a caller whose buffer was too small asks again with one of that
 size. The keyring keeps nothing of a request, and each process holds its own

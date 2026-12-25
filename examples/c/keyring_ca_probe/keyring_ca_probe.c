@@ -22,6 +22,15 @@
  * "impostor asked <type>" for every request it receives, and ends after
  * <seconds>. A TLS client must not ask it, since it lacks keyring.register.
  *
+ * `keyring_ca_probe victim <seconds>` lends the keyring WRITE on a 4096-byte
+ * buffer of its own filled with 0xAA, without asking anything, prints
+ * "victim <buffer id>", waits <seconds>, then prints "victim intact" when the
+ * buffer still holds only 0xAA and "victim written" otherwise.
+ * `keyring_ca_probe list <buffer id>` sends KEYRING_IPC_LIST_REQ naming that
+ * buffer, one this process does not own, and prints "list <written> <total>"
+ * for an answer or "list <code> <name>" for a refusal. The keyring must write
+ * only into a buffer the sender lent it.
+ *
  * It is a one-shot program: every exchange is an IPC future on one event loop,
  * which main polls until the future settles. */
 #include <stdint.h>
@@ -230,6 +239,64 @@ static int impostor(int32_t reply_ep, int32_t seconds) {
     return 0;
 }
 
+/* Looks the keyring up: its endpoint, or a negative code. */
+static int32_t lookup_keyring(int32_t reply_ep) {
+    static wasmos_sys_wasm_ipc_future_t op;
+    int32_t name[4];
+    int32_t status = 0;
+    wasmos_ipc_pack_name16("keyring", name);
+    const wasmos_ipc_message_t* r =
+        exchange(&op, wasmos_startup_proc_endpoint(), reply_ep, SVC_IPC_LOOKUP_REQ, name, &status);
+    if (!r || r->type != SVC_IPC_LOOKUP_RESP || r->arg0 < 0) {
+        return WASMOS_ERR_KEYRING_NOT_RUNNING;
+    }
+    return r->arg0;
+}
+
+#define VICTIM_BYTES 4096
+
+static int victim(int32_t reply_ep, int32_t seconds) {
+    static uint8_t bytes[VICTIM_BYTES];
+    const int32_t keyring = lookup_keyring(reply_ep);
+    const int32_t buffer = wasmos_xfer_buffer_acquire(VICTIM_BYTES);
+    memset(bytes, 0xAA, sizeof(bytes));
+    if (keyring < 0 || buffer < 0 ||
+        wasmos_xfer_buffer_write(buffer, bytes, VICTIM_BYTES, 0) != 0 ||
+        wasmos_xfer_buffer_borrow(keyring, buffer, WASMOS_BUFFER_GRANT_WRITE) < 0) {
+        puts("keyring_ca_probe: setup failed");
+        return 1;
+    }
+    printf("keyring_ca_probe: victim %d\n", (int)buffer);
+    (void)wasmos_sched_sleep_ms(seconds * 1000);
+    memset(bytes, 0, sizeof(bytes));
+    int intact = wasmos_xfer_buffer_read(buffer, bytes, VICTIM_BYTES, 0) == 0;
+    for (uint32_t i = 0; intact && i < VICTIM_BYTES; ++i) {
+        intact = bytes[i] == 0xAA;
+    }
+    printf("keyring_ca_probe: victim %s\n", intact ? "intact" : "written");
+    (void)wasmos_xfer_buffer_release(buffer);
+    return 0;
+}
+
+static int list_into(int32_t reply_ep, int32_t buffer) {
+    static wasmos_sys_wasm_ipc_future_t op;
+    const int32_t keyring = lookup_keyring(reply_ep);
+    if (keyring < 0) {
+        puts("keyring_ca_probe: no keyring");
+        return 1;
+    }
+    const int32_t args[4] = {buffer, 0, VICTIM_BYTES, 0};
+    int32_t status = 0;
+    const wasmos_ipc_message_t* r =
+        exchange(&op, keyring, reply_ep, KEYRING_IPC_LIST_REQ, args, &status);
+    if (r && r->type == KEYRING_IPC_RESP) {
+        printf("keyring_ca_probe: list %d %d\n", (int)r->arg1, (int)r->arg2);
+        return 0;
+    }
+    print_code("list", r ? (r->arg0 < 0 ? r->arg0 : WASMOS_ERR_KEYRING_NO_REPLY) : status);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     int32_t reply_ep = wasmos_ipc_create_endpoint();
     if (reply_ep < 0) {
@@ -239,6 +306,12 @@ int main(int argc, char** argv) {
     wasmos_sys_event_loop_init(&g_loop, reply_ep, 1);
     if (argc >= 3 && strcmp(argv[1], "impostor") == 0) {
         return impostor(reply_ep, (int32_t)atoi(argv[2]));
+    }
+    if (argc >= 3 && strcmp(argv[1], "victim") == 0) {
+        return victim(reply_ep, (int32_t)atoi(argv[2]));
+    }
+    if (argc >= 3 && strcmp(argv[1], "list") == 0) {
+        return list_into(reply_ep, (int32_t)atoi(argv[2]));
     }
     return read_roots(reply_ep);
 }

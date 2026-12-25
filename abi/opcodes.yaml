@@ -2247,8 +2247,12 @@ subsystems:
           The payload is the package's SHA-512 digest (64 bytes) followed by its
           path (up to 128 bytes, not NUL-terminated, recorded beside the digest),
           in a transfer buffer the caller owns and has lent READ to the keyring:
-          arg0=buffer_id arg1=offset arg2=size. Requires keyring.admin. The
-          digest is registered with the kernel and appended to
+          arg0=buffer_id arg1=offset arg2=size. Requires keyring.admin. Every
+          keyring request that names a buffer is refused with
+          WASMOS_ERR_KEYRING_BAD_REQUEST unless the sender itself lent it the
+          keyring, READ for a payload and WRITE for an answer
+          (xfer_buffer_lent_by). The digest is registered with the kernel and
+          appended to
           /boot/system/keys/allow.lst before the answer.
       - symbol: KEYRING_IPC_ADD_KEY_REQ
         value: 0x1201
@@ -2268,7 +2272,8 @@ subsystems:
           <id, 32 hex digits> <file>" per key and "allow <digest, first 32 hex
           digits> <path>" per allowed package. The caller owns a transfer buffer
           and has lent WRITE to the keyring: arg0=buffer_id arg1=offset
-          arg2=size. Needs no capability. The answer is KEYRING_IPC_RESP with
+          arg2=size; another buffer answers WASMOS_ERR_KEYRING_BAD_REQUEST.
+          Needs no capability. The answer is KEYRING_IPC_RESP with
           arg1 = bytes written and arg2 = the listing's whole length (larger
           when it did not fit).
       - symbol: KEYRING_IPC_REMOVE_KEY_REQ

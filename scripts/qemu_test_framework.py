@@ -450,33 +450,39 @@ def default_build_dir(build_dir: str = "out/default") -> str:
     return build_dir
 
 
+def _build_config_lines(build_dir: str) -> list:
+    """The stripped lines of the tree under test's .config. A tree that
+    ./configure produced always has one, and every run target points
+    WASMOS_KERNEL into its own tree; without the file no option has an answer,
+    so this raises instead of reading every option as off."""
+    path = os.path.join(default_build_dir(build_dir), ".config")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return [line.strip() for line in fh]
+    except OSError as err:
+        raise RuntimeError(
+            f"{path} is missing: the tree under test (WASMOS_KERNEL's directory, "
+            "else out/default) was not produced by ./configure, or was copied "
+            "without its .config"
+        ) from err
+
+
 def build_config_enabled(symbol: str, build_dir: str = "out/default") -> bool:
     """Whether the tree under test was configured with Kconfig `symbol` set
     (`CONFIG_<symbol>=y` in its .config). For a test whose subject a choice
     replaces -- the supervised clock unit under WASMOS_RTC_EFI -- rather than
-    one that a configuration breaks. False when the tree has no .config."""
-    path = os.path.join(default_build_dir(build_dir), ".config")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return any(line.strip() == f"CONFIG_{symbol}=y" for line in fh)
-    except OSError:
-        return False
+    one that a configuration breaks. Raises RuntimeError when the tree has no
+    .config."""
+    return f"CONFIG_{symbol}=y" in _build_config_lines(build_dir)
 
 
 def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
     """Whether the tree under test switched Kconfig bool `symbol` off
     (`# CONFIG_<symbol> is not set` or `=n` in its .config). False when the
-    tree has no .config or does not name the symbol, so a default-on option
-    reads as on."""
-    path = os.path.join(default_build_dir(build_dir), ".config")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return any(
-                line.strip() in (f"# CONFIG_{symbol} is not set", f"CONFIG_{symbol}=n")
-                for line in fh
-            )
-    except OSError:
-        return False
+    .config does not name the symbol, so a default-on option reads as on.
+    Raises RuntimeError when the tree has no .config."""
+    lines = _build_config_lines(build_dir)
+    return f"# CONFIG_{symbol} is not set" in lines or f"CONFIG_{symbol}=n" in lines
 
 
 def requires_option(symbol: str, on: tuple = ()):

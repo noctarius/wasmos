@@ -340,6 +340,7 @@
         "test_battery_matrix.py",
         "test_ci_battery_handoff.py",
         "test_requires_build_output.py",
+        "test_build_config.py",
         "test_gen_abi_opcodes.py"
       ]
     }

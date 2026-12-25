@@ -2321,6 +2321,46 @@ static void test_borrow_dma_deep_chain_unborrow_refused(test_stats_t* stats) {
           "#850 deep chain: the release frees the frame");
 }
 
+/* A mapping handle names one mapping, not the borrow it sits on: once the
+ * borrower unmapped it and mapped the borrow again, unmapping through the old
+ * handle is refused and the new mapping keeps its frame.
+ * Regression: #850 -- hostcall_dma_map_borrow undoes a refused map through the
+ * handle it got, which named the mapping by borrow id alone, so a sibling
+ * thread's unmap and remap in between had its newer mapping ended and, after
+ * an owner release, its frames freed under the device. */
+static void test_borrow_dma_stale_mapping_handle(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    xfer_buffer_borrow_t down = {0};
+    xfer_buffer_borrow_t fetched = {0};
+    xfer_buffer_dma_mapping_t first = {0};
+    xfer_buffer_dma_mapping_t second = {0};
+    xfer_buffer_dma_mapping_t current = {0};
+
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 895u, 4096u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 896u, BUFFER_BORROW_WRITE, &down) == 0 &&
+              xfer_buffer_dma_map_borrow(&down, 0u, 512u, WASMOS_DMA_DIR_FROM_DEVICE, &first) == 0,
+          "#850 stale handle: setup a mapped borrow");
+    const uint64_t phys = xfer_buffer_object_phys(&owner.buffer);
+    check(stats,
+          xfer_buffer_get_borrowed(down.borrow_id, 896u, &fetched, &current) == 0 &&
+              xfer_buffer_dma_unmap(&current) == 0 &&
+              xfer_buffer_dma_map_borrow(
+                  &down, 0u, 512u, WASMOS_DMA_DIR_FROM_DEVICE, &second) == 0,
+          "#850 stale handle: the borrower unmaps and maps the borrow again");
+    check(stats,
+          xfer_buffer_dma_unmap(&first) == WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING,
+          "#850 stale handle: unmapping through the first handle is refused");
+    check(stats,
+          xfer_buffer_get_borrowed(down.borrow_id, 896u, &fetched, &current) == 0 &&
+              current.active == 1u && stub_pfa_refcount(phys) == 2u,
+          "#850 stale handle: the second mapping and its frame reference survive");
+    check(stats,
+          xfer_buffer_dma_unmap(&second) == 0 && xfer_buffer_unborrow(&down) == 0 &&
+              xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 0u,
+          "#850 stale handle: the second handle unmaps; the release frees the frame");
+}
+
 void stub_pfa_set_refcount(uint64_t phys, uint32_t count);
 
 /* A mapping holds a reference on every frame it covers or on none: a frame in
@@ -2489,6 +2529,7 @@ int main(void) {
     test_borrow_dma_unmap_after_revoke(&stats);
     test_borrow_dma_partial_pin_refused(&stats);
     test_borrow_dma_deep_chain_unborrow_refused(&stats);
+    test_borrow_dma_stale_mapping_handle(&stats);
 
     printf("test_xfer_buffer_object: %u passed, %u failed\n", stats.passed, stats.failed);
     return stats.failed == 0 ? 0 : 1;

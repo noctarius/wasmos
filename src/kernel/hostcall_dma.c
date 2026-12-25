@@ -66,7 +66,9 @@ int32_t hostcall_dma_map_borrow(int32_t borrow_id, int32_t offset, int32_t lengt
     }
     /* The window check needs the mapping to exist, because what it bounds is the
      * PHYSICAL address the device will be programmed with, which only the
-     * mapping knows. Both refusals from here on therefore undo it first. */
+     * mapping knows. Both refusals from here on therefore undo it first, through
+     * the handle the map returned: it names this mapping by generation, so a
+     * sibling thread's unmap and remap of the borrow in between is left alone. */
     if (!capability_dma_range_allowed(
             context_id, mapping.device_addr, (uint64_t)(uint32_t)length)) {
         (void)xfer_buffer_dma_unmap(&mapping);

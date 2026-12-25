@@ -515,6 +515,7 @@ typedef struct {
     uint32_t length;
     uint32_t direction_flags;        // WASMOS_DMA_DIR_*
     uint64_t device_addr;
+    uint32_t generation;             // this borrow mapping among the borrow's mappings; 0 = owner
     uint8_t attached_via_borrow;
     uint8_t active;
 } xfer_buffer_dma_mapping_t;

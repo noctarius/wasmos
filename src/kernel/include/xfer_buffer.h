@@ -129,6 +129,10 @@ typedef struct {
      * backing is physically contiguous over the mapped range, which is what makes a single
      * address sufficient. */
     uint64_t device_addr;
+    /* Names this borrow mapping among every mapping the borrow has had: an unmap
+     * through it ends only this one, never a later mapping of the same borrow.
+     * 0 for an owner mapping. */
+    uint32_t generation;
     uint8_t attached_via_borrow; /* 1 = borrow mapping, 0 = owner mapping */
     uint8_t active;              /* cleared by unmap; an inactive mapping is rejected */
 } xfer_buffer_dma_mapping_t;
@@ -488,7 +492,8 @@ int xfer_buffer_dma_sync(const xfer_buffer_dma_mapping_t* mapping, uint32_t offs
  * <ul>
  * <li>{@code WASMOS_ERR_XFER_BUFFER_NULL_ARG} - {@code mapping} is NULL.</li>
  * <li>{@code WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING} - the mapping is not active (for
- *     example already unmapped), or it was stranded by its mapper's teardown.</li>
+ *     example already unmapped, also when the borrow has been mapped again since),
+ *     or it was stranded by its mapper's teardown.</li>
  * </ul>
  */
 int xfer_buffer_dma_unmap(xfer_buffer_dma_mapping_t* mapping);

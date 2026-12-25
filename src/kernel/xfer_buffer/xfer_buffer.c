@@ -72,7 +72,8 @@ typedef struct {
     uint32_t dma_offset;
     uint32_t dma_length;
     uint32_t dma_direction_flags;
-    uint64_t dma_pin_base;  /* first frame the mapping holds a reference on */
+    uint32_t dma_generation; /* this mapping's xfer_buffer_dma_mapping_t.generation */
+    uint64_t dma_pin_base;   /* first frame the mapping holds a reference on */
     uint32_t dma_pin_pages; /* frames referenced; 0 for a FRAMEBUFFER object */
 } borrow_slot_t;
 
@@ -87,6 +88,8 @@ static uint32_t g_next_borrow_id = 1u;
  * mapping becomes either; it leaves at the unmap that drops the reference, and
  * a stranded mapping's pages never leave. Guarded by g_xfer_lock. */
 static uint64_t g_dma_orphaned_pages;
+/* Next borrow mapping's generation; never 0, which names an owner mapping. */
+static uint32_t g_next_dma_generation = 1u;
 
 /* SMP guard for the whole object/borrow registry (g_objects, g_borrows, the id
  * counters, and the init-once flag). The kernel runs multi-core and every
@@ -511,6 +514,7 @@ static int xfer_buffer_get_borrowed_locked(uint32_t borrow_id, uint32_t context_
             out_mapping->length = slot->dma_length;
             out_mapping->direction_flags = slot->dma_direction_flags;
             out_mapping->device_addr = object->phys_base + (uint64_t)slot->dma_offset;
+            out_mapping->generation = slot->dma_generation;
             out_mapping->attached_via_borrow = 1u;
             out_mapping->active = 1u;
         } else {
@@ -523,6 +527,7 @@ static int xfer_buffer_get_borrowed_locked(uint32_t borrow_id, uint32_t context_
             out_mapping->length = 0u;
             out_mapping->direction_flags = 0u;
             out_mapping->device_addr = 0u;
+            out_mapping->generation = 0u;
             out_mapping->attached_via_borrow = 0u;
             out_mapping->active = 0u;
         }
@@ -1006,6 +1011,7 @@ static int xfer_buffer_dma_map_owned_locked(const xfer_buffer_owner_t* owner, ui
     out_mapping->length = length;
     out_mapping->direction_flags = direction_flags;
     out_mapping->device_addr = slot->phys_base + (uint64_t)offset;
+    out_mapping->generation = 0u;
     out_mapping->attached_via_borrow = 0u;
     out_mapping->active = 1u;
     return WASMOS_ERR_NONE;
@@ -1047,6 +1053,10 @@ static int xfer_buffer_dma_map_borrow_locked(const xfer_buffer_borrow_t* borrow,
     slot->dma_offset = offset;
     slot->dma_length = length;
     slot->dma_direction_flags = direction_flags;
+    slot->dma_generation = g_next_dma_generation++;
+    if (g_next_dma_generation == 0u) {
+        g_next_dma_generation = 1u;
+    }
 
     out_mapping->buffer.kind = object->kind;
     out_mapping->buffer.buffer_id = object->buffer_id;
@@ -1057,6 +1067,7 @@ static int xfer_buffer_dma_map_borrow_locked(const xfer_buffer_borrow_t* borrow,
     out_mapping->length = length;
     out_mapping->direction_flags = direction_flags;
     out_mapping->device_addr = object->phys_base + (uint64_t)offset;
+    out_mapping->generation = slot->dma_generation;
     out_mapping->attached_via_borrow = 1u;
     out_mapping->active = 1u;
     return WASMOS_ERR_NONE;
@@ -1085,7 +1096,8 @@ static int xfer_buffer_dma_unmap_locked(xfer_buffer_dma_mapping_t* mapping) {
     }
     if (mapping->attached_via_borrow) {
         borrow_slot_t* slot = borrow_find_mapping(mapping->borrow_id);
-        if (!slot || !slot->dma_active || slot->dma_stranded) {
+        if (!slot || !slot->dma_active || slot->dma_stranded ||
+            slot->dma_generation != mapping->generation) {
             return WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING;
         }
         borrow_dma_release(slot);

@@ -149,16 +149,20 @@ extern int32_t wasmos_xfer_buffer_size(void) WASMOS_WASM_IMPORT("wasmos", "xfer_
 extern int32_t wasmos_fs_endpoint(void) WASMOS_WASM_IMPORT("wasmos", "fs_endpoint");
 /* Copies `len` bytes from transfer buffer `buffer_id` starting at `offset` into
  * the caller's WASM linear memory at `ptr_off`; requires the caller (owner or
- * borrower) to hold the READ right. Returns WASMOS_ERR_NONE (0) on success, 0 for
- * a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND,
- * INVALID_CONTEXT, NO_ACCESS, RANGE).
+ * borrower) to hold the READ right. The copy holds the buffer's frames it reads
+ * until it ends, so a release or an owner exit during the copy cannot hand them
+ * out again under it. Returns WASMOS_ERR_NONE (0) on success, 0 for a zero `len`,
+ * otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND, INVALID_CONTEXT,
+ * NO_ACCESS, INVALID_SIZE, RANGE, NO_BACKING, FRAME_REFS).
  */
 extern int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_read");
 /* Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into
  * transfer buffer `buffer_id` starting at `offset`; requires the caller (owner
- * or borrower) to hold the WRITE right. Returns WASMOS_ERR_NONE (0) on success, 0
- * for a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND,
- * INVALID_CONTEXT, NO_ACCESS, RANGE).
+ * or borrower) to hold the WRITE right. The copy holds the buffer's frames it
+ * writes until it ends, as xfer_buffer_read. Returns WASMOS_ERR_NONE (0) on
+ * success, 0 for a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code
+ * (NOT_FOUND, INVALID_CONTEXT, NO_ACCESS, INVALID_SIZE, RANGE, NO_BACKING,
+ * FRAME_REFS).
  */
 extern int32_t wasmos_xfer_buffer_write(int32_t buffer_id, const void* src, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_write");
 /* OWNER assigns `flags` rights (bitmask of BUFFER_BORROW_READ/WRITE, must be

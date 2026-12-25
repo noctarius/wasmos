@@ -85,7 +85,7 @@ upgraded.
 | `pfa_alloc_pages_between(n, min, max)` | First-fit within `[min, max)`; may carve from the front, back, or middle of an extent |
 | `pfa_free_pages(base, n)`            | Decrements refcount; pages reaching 0 are re-inserted sorted and coalesced |
 | `pfa_pin_pages(base, n)`             | Increments refcount (transfer-buffer CPU windows, linear-memory aliases, block-buffer windows, the package image) |
-| `pfa_try_pin_page(phys)`             | Increments one frame's refcount if it can carry a reference, decided under one lock hold; returns 0 without a violation for an untracked, free, quarantined or full (254) frame (the user-memory accessor; borrow-side DMA mappings, page by page, all or none) |
+| `pfa_try_pin_page(phys)`             | Increments one frame's refcount if it can carry a reference, decided under one lock hold; returns 0 without a violation for an untracked, free, quarantined or full (254) frame (the user-memory accessor; borrow-side DMA mappings and transfer-buffer copies, page by page, all or none) |
 
 Every allocator returns 0 on failure.
 The caller must check before use; no fallback or retry is performed.
@@ -469,7 +469,12 @@ mapping holds one reference on every page its range touches, taken at
 `xfer_buffer_dma_map_borrow` and dropped only when its mapper unmaps it or the
 mapper's reap finds its device quiesced -- not when the borrow is revoked or the
 owner lets go -- so a device is never left transferring into a freed frame; a
-mapping whose mapper died unquiesced keeps its reference for good. The object,
+mapping whose mapper died unquiesced keeps its reference for good. Each copy
+between an object and kernel or guest memory (`xfer_buffer_read` /
+`xfer_buffer_write`, through `xfer_buffer_copy_out` / `xfer_buffer_copy_in`)
+holds one reference on every page its range touches, taken with the authority
+check and dropped when the copy ends, so a release or an owner exit during the
+copy frees those frames only then. The object,
 borrow, window and DMA model is in [12-dma-transfers.md](12-dma-transfers.md);
 where a window lands in a WASM process is the next section.
 

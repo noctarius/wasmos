@@ -93,6 +93,14 @@ linked feature documents for rationale and rollout plans.
   otherwise they stay allocated (`TODO(#785)`). Mappings carry a generation, so
   a stale handle cannot unmap a newer mapping of the same borrow
   (`test_xfer_buffer_object`, `test_process_lifecycle` reap order; #850, PR #1052).
+- `xfer_buffer_read` / `xfer_buffer_write` and the library loader's copy out of
+  a transfer buffer hold a reference on every frame their range touches for
+  the duration of the copy (`xfer_buffer_copy_out` / `xfer_buffer_copy_in`,
+  docs/architecture/12, "Copies"); a release or an owner exit on another CPU
+  frees the frames at the copy's end, and a page that cannot take a reference
+  refuses the copy with `FRAME_REFS` (`test_xfer_buffer_object`, #848).
+  `pm_foreign_xfer_ptr` (#852) and the console ring (#949) still reach
+  transfer-buffer frames without a reference.
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls

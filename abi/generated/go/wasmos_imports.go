@@ -184,17 +184,21 @@ func FsEndpoint() int32
 
 // Copies `len` bytes from transfer buffer `buffer_id` starting at `offset` into
 // the caller's WASM linear memory at `ptr_off`; requires the caller (owner or
-// borrower) to hold the READ right. Returns WASMOS_ERR_NONE (0) on success, 0 for
-// a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND,
-// INVALID_CONTEXT, NO_ACCESS, RANGE).
+// borrower) to hold the READ right. The copy holds the buffer's frames it reads
+// until it ends, so a release or an owner exit during the copy cannot hand them
+// out again under it. Returns WASMOS_ERR_NONE (0) on success, 0 for a zero `len`,
+// otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND, INVALID_CONTEXT,
+// NO_ACCESS, INVALID_SIZE, RANGE, NO_BACKING, FRAME_REFS).
 //go:wasmimport wasmos xfer_buffer_read
 func XferBufferRead(a0 int32, a1 int32, a2 int32, a3 int32) int32
 
 // Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into
 // transfer buffer `buffer_id` starting at `offset`; requires the caller (owner
-// or borrower) to hold the WRITE right. Returns WASMOS_ERR_NONE (0) on success, 0
-// for a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND,
-// INVALID_CONTEXT, NO_ACCESS, RANGE).
+// or borrower) to hold the WRITE right. The copy holds the buffer's frames it
+// writes until it ends, as xfer_buffer_read. Returns WASMOS_ERR_NONE (0) on
+// success, 0 for a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code
+// (NOT_FOUND, INVALID_CONTEXT, NO_ACCESS, INVALID_SIZE, RANGE, NO_BACKING,
+// FRAME_REFS).
 //go:wasmimport wasmos xfer_buffer_write
 func XferBufferWrite(a0 int32, a1 int32, a2 int32, a3 int32) int32
 

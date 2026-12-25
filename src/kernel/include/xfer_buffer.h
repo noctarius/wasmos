@@ -400,17 +400,27 @@ int xfer_buffer_check_copy_range(int32_t offset, int32_t len, uint64_t size_byte
  * pointer `dst`: the body of the `xfer_buffer_read` host call
  * (`abi/hostcalls.yaml`). `context_id` must own the object or hold a borrow on
  * it with BUFFER_BORROW_READ. `offset` and `len` are the guest's i32 arguments,
- * bounded by {@code xfer_buffer_check_copy_range}. The copy runs with no
- * registry lock held, as by memmove: `dst` may be a kernel alias of the very
- * frames it copies from (a guest window of the same object).
+ * bounded by {@code xfer_buffer_check_copy_range}.
+ *
+ * <p>The copy holds one frame reference on every page of the object the range
+ * touches, taken together with the authority check under the registry lock
+ * and dropped when the copy ends. An owner that releases the object, or exits,
+ * during the copy therefore frees those frames only at that drop, and the copy
+ * never reaches a frame the allocator handed out again. The copy itself runs
+ * with no registry lock held, so `dst` may be a guest's linear memory, whose
+ * access can take a page fault; it copies as by memmove, since `dst` may be a
+ * kernel alias of the very frames it copies from (a guest window of the same
+ * object).
  *
  * @return {@code WASMOS_ERR_NONE}, also for a zero `len`. On failure, one of
  *     {@code INVALID_CONTEXT} (context 0), {@code NOT_FOUND} (no live TRANSFER
  *     object with that id), {@code NO_ACCESS} (neither the owner nor a
  *     borrower with the right), {@code INVALID_SIZE} / {@code RANGE} (the
  *     range, as {@code xfer_buffer_check_copy_range}), {@code RANGE} (a NULL
- *     `dst`: the caller could not resolve its side of the copy), or
- *     {@code NO_BACKING}; nothing is copied.
+ *     `dst`: the caller could not resolve its side of the copy),
+ *     {@code NO_BACKING}, or {@code FRAME_REFS} (a page cannot take a
+ *     reference: its count is saturated, #939, or it is quarantined); nothing
+ *     is copied and no reference is kept.
  */
 int xfer_buffer_copy_out(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
                          void* dst);
@@ -643,7 +653,12 @@ void xfer_buffer_set_revoke_hook(xfer_buffer_revoke_hook_t hook);
 
 /**
  * Physical base address of a buffer object's backing, or 0 if the object does
- * not exist. Used by kernel code that must map or DMA the backing directly.
+ * not exist. Takes no frame reference: a release or an owner exit frees the
+ * backing at once, so a caller reaches the frames afterwards only while
+ * nothing can end the object (it owns it and no other thread of its context
+ * releases it), or through a pin -- {@code xfer_buffer_cpu_pin}, a DMA
+ * mapping, or the copies {@code xfer_buffer_copy_out} /
+ * {@code xfer_buffer_copy_in}.
  */
 uint64_t xfer_buffer_object_phys(const xfer_buffer_t* buffer);
 

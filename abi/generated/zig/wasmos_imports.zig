@@ -118,15 +118,19 @@ pub extern "wasmos" fn xfer_buffer_size() callconv(.c) i32;
 pub extern "wasmos" fn fs_endpoint() callconv(.c) i32;
 /// Copies `len` bytes from transfer buffer `buffer_id` starting at `offset` into
 /// the caller's WASM linear memory at `ptr_off`; requires the caller (owner or
-/// borrower) to hold the READ right. Returns WASMOS_ERR_NONE (0) on success, 0 for
-/// a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND,
-/// INVALID_CONTEXT, NO_ACCESS, RANGE).
+/// borrower) to hold the READ right. The copy holds the buffer's frames it reads
+/// until it ends, so a release or an owner exit during the copy cannot hand them
+/// out again under it. Returns WASMOS_ERR_NONE (0) on success, 0 for a zero `len`,
+/// otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND, INVALID_CONTEXT,
+/// NO_ACCESS, INVALID_SIZE, RANGE, NO_BACKING, FRAME_REFS).
 pub extern "wasmos" fn xfer_buffer_read(a0: i32, a1: i32, a2: i32, a3: i32) callconv(.c) i32;
 /// Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into
 /// transfer buffer `buffer_id` starting at `offset`; requires the caller (owner
-/// or borrower) to hold the WRITE right. Returns WASMOS_ERR_NONE (0) on success, 0
-/// for a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND,
-/// INVALID_CONTEXT, NO_ACCESS, RANGE).
+/// or borrower) to hold the WRITE right. The copy holds the buffer's frames it
+/// writes until it ends, as xfer_buffer_read. Returns WASMOS_ERR_NONE (0) on
+/// success, 0 for a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code
+/// (NOT_FOUND, INVALID_CONTEXT, NO_ACCESS, INVALID_SIZE, RANGE, NO_BACKING,
+/// FRAME_REFS).
 pub extern "wasmos" fn xfer_buffer_write(a0: i32, a1: i32, a2: i32, a3: i32) callconv(.c) i32;
 /// OWNER assigns `flags` rights (bitmask of BUFFER_BORROW_READ/WRITE, must be
 /// non-zero and within 0x3) over buffer `buffer_id` of `kind` to the context that

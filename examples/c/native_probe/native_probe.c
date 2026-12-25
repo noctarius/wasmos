@@ -317,12 +317,19 @@ static int32_t ro_reach_first(int native) {
  *                  unmapped and the facade and libc.wlp store into the
  *                  ordinary memory it leaves, the window is placed again at
  *                  the same offset, the facade stores into the page after it
- *                  (ordinary memory) and then over that page and the window's last.
+ *                  (ordinary memory), and then a store that starts at the
+ *                  window's last page and runs on into the page after it;
+ *   two-windows    a second window, a buffer of this process's own mapped
+ *                  writable, is placed next to the read-only one, the facade
+ *                  reads the one and libc.wlp and the facade store into the
+ *                  other, which is then unmapped: detaching it leaves the
+ *                  read-only window read-only in every view.
  * Regression: #1054 */
 static int run_ro_peer(int32_t owner_ep, const char* which) {
     int native = strncmp(which, "native", 6) == 0;
     int before = strcmp(which, "native-before") == 0 || strcmp(which, "wasm-before") == 0;
     int cycle = strcmp(which, "cycle") == 0;
+    int two = strcmp(which, "two-windows") == 0;
     int32_t ep = wasmos_ipc_create_endpoint();
     int32_t first = -1;
     wasmos_ipc_message_t m;
@@ -376,6 +383,22 @@ static int run_ro_peer(int32_t owner_ep, const char* which) {
         (void)ro_lib_store(last, 2u * RO_PAGE, 1);
         printf("[nb-ro] cycle: store DID NOT TRAP\n");
         return 1;
+    }
+    if (two) {
+        int32_t own = wasmos_xfer_buffer_acquire(RO_BYTES);
+        int32_t other = own > 0 ? wasmos_xfer_buffer_map(own) : own;
+        uint8_t* other_last = (uint8_t*)(uintptr_t)other + RO_BYTES - RO_PAGE;
+        uint32_t len = 0;
+        int read = nb_strlen((const char*)window, &len) == WASMOS_NLIB_DONE && len == RO_BYTES - 1u;
+        int native_ok = other >= 0 && ro_lib_store(other_last, RO_PAGE, 1);
+        int wasm_ok = other >= 0 && ro_lib_store(other_last, RO_PAGE, 0);
+        int unmapped = other >= 0 && wasmos_xfer_buffer_unmap(own) == 0;
+        printf("[nb-ro] two-windows: read %d other native %d wasm %d unmapped %d\n",
+               read,
+               native_ok,
+               wasm_ok,
+               unmapped);
+        native = 1;
     }
     printf("[nb-ro] %s: storing\n", which);
     (void)ro_lib_store(last, RO_PAGE, native);

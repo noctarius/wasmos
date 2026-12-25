@@ -1057,7 +1057,7 @@ void warp_linmem_reserve_hint(uint32_t pid, uint64_t reserve_bytes) {
 
 /* shim.h. The main block's owner is read from its slot header; the config is
  * looked up under g_pid_config_lock, which the pid's reap holds to remove it. */
-void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable) {
+void warp_linmem_members_follow(uint64_t main_va, uint64_t pages) {
     uint32_t slot = 0;
     if (pages == 0 || linmem_slot_of(main_va, &slot) != 0) {
         return;
@@ -1079,8 +1079,10 @@ void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable) 
                 if (mp >= m->committed_pages) {
                     continue;
                 }
-                const uint64_t phys =
-                    paging_virt_to_phys(main_va + i * kPageSize) & ~(kPageSize - 1ULL);
+                uint32_t access = 0;
+                const uint64_t phys = paging_virt_to_phys_access(main_va + i * kPageSize, &access) &
+                                      ~(kPageSize - 1ULL);
+                const int writable = (access & MEM_REGION_FLAG_WRITE) != 0;
                 const uint64_t old = linmem_slot_alias_set(m->va_base, mp, phys, writable);
                 const uint64_t now =
                     paging_virt_to_phys(m->va_base + mp * kPageSize) & ~(kPageSize - 1ULL);

@@ -224,6 +224,17 @@ class LibraryReadOnlyWindowTest(unittest.TestCase):
             "a library could not read the window, or not write the memory around it",
         )
 
+    def test_detaching_one_window_leaves_the_other_read_only(self):
+        """A writable window next to the read-only one, reached by both
+        library instances and then unmapped: the follow that detaching it
+        runs re-points only its own pages."""
+        seen = self._store_must_fault("two-windows")
+        self.assertIn(
+            b"[nb-ro] two-windows: read 1 other native 1 wasm 1 unmapped 1",
+            seen,
+            "a library could not read the read-only window or write the other one",
+        )
+
     def _block_on_window_refused(self, case, args):
         """dlopen_probe offers a window as libdla's data block; dl_load must
         refuse it, leave the window's bytes and the kernel alone, and libdla

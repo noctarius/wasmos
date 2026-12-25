@@ -212,6 +212,7 @@ code net.ADDR_IN_USE = 8
 code net.TIMEOUT = 9
 code net.NO_REPLY = 10
 code net.UNEXPECTED_REPLY = 11
+code net.RESET = 12
 code gfx.UNSUPPORTED_REQUEST = 1
 code gfx.NO_RUNTIME_MODES = 2
 code gfx.BAD_MODE_INDEX = 3

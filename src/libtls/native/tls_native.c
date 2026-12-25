@@ -9,7 +9,8 @@
  * blocks: an empty receive buffer is MBEDTLS_ERR_SSL_WANT_READ, a full send
  * buffer MBEDTLS_ERR_SSL_WANT_WRITE, and mbedTLS returns both to the caller
  * with its state kept for the next call. The caller names a session by an id
- * the session table maps to its state; no native pointer crosses the bridge.
+ * the session table (tls_table.h) maps to its state; no native pointer
+ * crosses the bridge.
  *
  * Every session shares one configuration: client, stream transport, TLS 1.2
  * to 1.3, MBEDTLS_SSL_VERIFY_REQUIRED against the process's trust store, and
@@ -18,6 +19,8 @@
 
 #include "libtls_internal.h"
 #include "libtls_native.h"
+#include "tls_status.h"
+#include "tls_table.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/psa_util.h"
 #include "mbedtls/ssl.h"
@@ -28,13 +31,6 @@
 /* What libtls_tls_info reports. */
 #define TLS_INFO_VERSION 1u
 #define TLS_INFO_CIPHERSUITE 2u
-
-/* A session id is (generation << 16) | (slot index + 1): positive, and a
- * slot's generation changes when its session is freed, so a stale id names
- * no session. */
-#define TLS_SLOT_BITS 16u
-#define TLS_SLOT_LIMIT 0xFFFFu
-#define TLS_GENERATION_LIMIT 0x7FFFu
 
 typedef struct {
     mbedtls_ssl_context ssl;
@@ -52,16 +48,6 @@ typedef struct {
     /* The code that ended the session, 0 while it runs. */
     int32_t error;
 } tls_session_t;
-
-typedef struct {
-    tls_session_t* session; /* NULL for a free slot */
-    uint32_t generation;    /* 1 .. TLS_GENERATION_LIMIT */
-} tls_slot_t;
-
-/* The session table: g_slot_count slots in a block of the library heap,
- * doubled when every slot is taken. */
-static tls_slot_t* g_slots;
-static uint32_t g_slot_count;
 
 /* The configuration every session uses, set up by the first call that needs
  * it, and the trust store it verifies against: the first certificate lies
@@ -95,49 +81,7 @@ static int32_t tls_config(void) {
 
 /* The session id `id` names, or NULL. */
 static tls_session_t* tls_lookup(int32_t id) {
-    if (id <= 0) {
-        return NULL;
-    }
-    uint32_t index = ((uint32_t)id & TLS_SLOT_LIMIT) - 1u;
-    uint32_t generation = (uint32_t)id >> TLS_SLOT_BITS;
-    if (index >= g_slot_count || g_slots[index].session == NULL ||
-        g_slots[index].generation != generation) {
-        return NULL;
-    }
-    return g_slots[index].session;
-}
-
-/* Puts `session` in a free slot, growing the table when none is; returns its
- * id, or WASMOS_ERR_CRYPTO_NO_MEMORY. */
-static int32_t tls_slot_take(tls_session_t* session) {
-    uint32_t index = 0;
-    while (index < g_slot_count && g_slots[index].session != NULL) {
-        ++index;
-    }
-    if (index == g_slot_count) {
-        uint32_t count = g_slot_count ? g_slot_count * 2u : 8u;
-        if (count > TLS_SLOT_LIMIT) {
-            count = TLS_SLOT_LIMIT;
-        }
-        if (count <= g_slot_count) {
-            return WASMOS_ERR_CRYPTO_NO_MEMORY;
-        }
-        tls_slot_t* slots = wasmos_nbridge_calloc(count, sizeof(*slots));
-        if (slots == NULL) {
-            return WASMOS_ERR_CRYPTO_NO_MEMORY;
-        }
-        if (g_slot_count) {
-            memcpy(slots, g_slots, g_slot_count * sizeof(*slots));
-        }
-        wasmos_nbridge_free(g_slots);
-        g_slots = slots;
-        g_slot_count = count;
-    }
-    if (g_slots[index].generation == 0u) {
-        g_slots[index].generation = 1u;
-    }
-    g_slots[index].session = session;
-    return (int32_t)((g_slots[index].generation << TLS_SLOT_BITS) | (index + 1u));
+    return tls_table_lookup(id);
 }
 
 /* mbedTLS's send callback: appends to the outgoing buffer, moving what the
@@ -178,67 +122,18 @@ static int tls_bio_recv(void* ctx, unsigned char* buf, size_t len) {
     return (int)n;
 }
 
-/* The packed code of a failed certificate verification, from the flags the
- * chain's verification left (mbedtls/x509.h, MBEDTLS_X509_BADCERT_*): a chain
- * to no trust anchor first, then a certificate that does not name the host. */
-static int32_t tls_verify_status(const mbedtls_ssl_context* ssl) {
-    uint32_t flags = mbedtls_ssl_get_verify_result(ssl);
-    if (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) {
-        return WASMOS_ERR_TLS_CERT_UNTRUSTED;
-    }
-    if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH) {
-        return WASMOS_ERR_TLS_CERT_HOSTNAME;
-    }
-    return WASMOS_ERR_TLS_CERT_INVALID;
-}
-
-/* The packed code of mbedTLS result `rc` < 0 of a call on session `s`. A
- * failure while the randomness callback failed is NO_ENTROPY, whatever code
- * mbedTLS surfaced it as. Every code but WANT_READ and WANT_WRITE ends the
+/* The packed code of mbedTLS result `rc` < 0 of a call on session `s`
+ * (tls_status_code). Every code but WANT_READ and WANT_WRITE ends the
  * session, so it is latched. */
 static int32_t tls_status(tls_session_t* s, int rc) {
-    int32_t code;
-    if (rc == MBEDTLS_ERR_SSL_WANT_READ) {
-        return s->eof ? WASMOS_ERR_TLS_EOF : WASMOS_ERR_TLS_WANT_READ;
+    /* The last record mbedTLS read was an alert when the peer sent the one
+     * that ended the call; mbedTLS has no accessor for it. */
+    int peer_alert = s->ssl.MBEDTLS_PRIVATE(in_msgtype) == MBEDTLS_SSL_MSG_ALERT;
+    int32_t code = tls_status_code(
+        rc, mbedtls_ssl_get_verify_result(&s->ssl), libtls_entropy_failed, peer_alert);
+    if (code != WASMOS_ERR_TLS_WANT_READ && code != WASMOS_ERR_TLS_WANT_WRITE) {
+        s->error = code;
     }
-    if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-        return WASMOS_ERR_TLS_WANT_WRITE;
-    }
-    if (libtls_entropy_failed) {
-        code = WASMOS_ERR_CRYPTO_NO_ENTROPY;
-    } else if (rc == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
-        code = tls_verify_status(&s->ssl);
-    } else if (rc == MBEDTLS_ERR_SSL_ALLOC_FAILED || rc == MBEDTLS_ERR_X509_ALLOC_FAILED ||
-               rc == MBEDTLS_ERR_MPI_ALLOC_FAILED || rc == MBEDTLS_ERR_PK_ALLOC_FAILED ||
-               rc == MBEDTLS_ERR_ECP_ALLOC_FAILED) {
-        code = WASMOS_ERR_CRYPTO_NO_MEMORY;
-    } else if (rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
-        code = WASMOS_ERR_TLS_CLOSED;
-    } else if (rc == MBEDTLS_ERR_SSL_CONN_EOF) {
-        code = WASMOS_ERR_TLS_EOF;
-    } else if (rc == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) {
-        code = WASMOS_ERR_TLS_ALERT;
-    } else if (rc == MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE ||
-               rc == MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION ||
-               rc == MBEDTLS_ERR_SSL_UNSUPPORTED_EXTENSION ||
-               rc == MBEDTLS_ERR_SSL_NO_APPLICATION_PROTOCOL) {
-        code = WASMOS_ERR_TLS_HANDSHAKE;
-    } else if (rc == MBEDTLS_ERR_SSL_BAD_CERTIFICATE ||
-               (rc <= -0x2000 && rc > -0x3000) /* MBEDTLS_ERR_X509_* */) {
-        code = WASMOS_ERR_TLS_CERT_INVALID;
-    } else if (rc == MBEDTLS_ERR_SSL_INTERNAL_ERROR || rc == MBEDTLS_ERR_SSL_BAD_INPUT_DATA ||
-               rc == MBEDTLS_ERR_SSL_BAD_CONFIG || rc == MBEDTLS_ERR_SSL_NO_RNG ||
-               rc == MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE) {
-        code = WASMOS_ERR_CRYPTO_FAILED;
-    } else {
-        /* A record that does not decrypt or decode, a message out of order, a
-         * parameter the protocol forbids.
-         * TODO(#1046): a TLS 1.3 KeyUpdate from the server lands here too
-         * (MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE; mbedTLS 3.6 implements none),
-         * so a server that rotates its traffic keys ends the session. */
-        code = WASMOS_ERR_TLS_PROTOCOL;
-    }
-    s->error = code;
     return code;
 }
 
@@ -339,7 +234,7 @@ int32_t libtls_tls_open(const void* host, uint32_t host_len) {
                                                         : WASMOS_ERR_CRYPTO_FAILED;
     } else {
         mbedtls_ssl_set_bio(&s->ssl, s, tls_bio_send, tls_bio_recv, NULL);
-        rc = tls_slot_take(s);
+        rc = tls_table_take(s);
     }
     if (rc < 0) {
         mbedtls_ssl_free(&s->ssl);
@@ -351,13 +246,10 @@ int32_t libtls_tls_open(const void* host, uint32_t host_len) {
 }
 
 int32_t libtls_tls_free(int32_t session) {
-    tls_session_t* s = tls_lookup(session);
+    tls_session_t* s = tls_table_release(session);
     if (s == NULL) {
         return WASMOS_ERR_TLS_BAD_SESSION;
     }
-    tls_slot_t* slot = &g_slots[((uint32_t)session & TLS_SLOT_LIMIT) - 1u];
-    slot->session = NULL;
-    slot->generation = slot->generation % TLS_GENERATION_LIMIT + 1u;
     mbedtls_ssl_free(&s->ssl);
     mbedtls_platform_zeroize(s->in, WASMOS_TLS_BUFFER);
     mbedtls_platform_zeroize(s->out, WASMOS_TLS_BUFFER);

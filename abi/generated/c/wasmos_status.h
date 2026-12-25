@@ -242,6 +242,7 @@ enum {
     WASMOS_ERR_NET_TIMEOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 9), /* the operation did not complete within its window */
     WASMOS_ERR_NET_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 10), /* a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget */
     WASMOS_ERR_NET_UNEXPECTED_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 11), /* net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines */
+    WASMOS_ERR_NET_RESET = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 12), /* the connection was reset: net-stack dropped it after the peer's RST or a fatal TCP error and marked its rings (WASMOS_RINGBUF_FLAG_RESET), so nothing queued is sent any more and nothing more arrives */
     WASMOS_ERR_GFX_UNSUPPORTED_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 1), /* unknown or unsupported request type for this framebuffer backend */
     WASMOS_ERR_GFX_NO_RUNTIME_MODES = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 2), /* backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer) */
     WASMOS_ERR_GFX_BAD_MODE_INDEX = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 3), /* mode index is out of range for this backend */
@@ -630,12 +631,12 @@ enum {
     WASMOS_ERR_TLS_BAD_SESSION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 3), /* the id names no open session: it was never issued or is already freed */
     WASMOS_ERR_TLS_NO_TRUST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 4), /* no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read */
     WASMOS_ERR_TLS_CERT_UNTRUSTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 5), /* the server's certificate chain does not lead to a loaded trust anchor */
-    WASMOS_ERR_TLS_CERT_HOSTNAME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 6), /* the server's certificate does not name the host the session was opened for (subjectAltName, else common name) */
-    WASMOS_ERR_TLS_CERT_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 7), /* the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server */
-    WASMOS_ERR_TLS_HANDSHAKE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 8), /* the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm */
+    WASMOS_ERR_TLS_CERT_HOSTNAME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 6), /* the server's certificate does not name the host the session was opened for: a DNS name in a subjectAltName (else the common name), an IPv4 literal in an iPAddress subjectAltName */
+    WASMOS_ERR_TLS_CERT_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 7), /* the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server; or the server sent no certificate at all */
+    WASMOS_ERR_TLS_HANDSHAKE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 8), /* the handshake cannot complete with the server: no common protocol version, cipher suite, group or signature algorithm, or the server's handshake signature (TLS 1.3 CertificateVerify, TLS 1.2 ServerKeyExchange) does not verify under its certificate's key */
     WASMOS_ERR_TLS_ALERT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 9), /* the peer ended the session with a fatal alert */
     WASMOS_ERR_TLS_PROTOCOL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 10), /* the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect */
-    WASMOS_ERR_TLS_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 11), /* the peer closed the session with close_notify: no more data arrives */
+    WASMOS_ERR_TLS_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 11), /* the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify */
     WASMOS_ERR_TLS_EOF = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 12), /* the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated */
 };
 
@@ -885,6 +886,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_NET_TIMEOUT: return "net.TIMEOUT";
     case WASMOS_ERR_NET_NO_REPLY: return "net.NO_REPLY";
     case WASMOS_ERR_NET_UNEXPECTED_REPLY: return "net.UNEXPECTED_REPLY";
+    case WASMOS_ERR_NET_RESET: return "net.RESET";
     case WASMOS_ERR_GFX_UNSUPPORTED_REQUEST: return "gfx.UNSUPPORTED_REQUEST";
     case WASMOS_ERR_GFX_NO_RUNTIME_MODES: return "gfx.NO_RUNTIME_MODES";
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "gfx.BAD_MODE_INDEX";
@@ -1438,6 +1440,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_NET_TIMEOUT: return "the operation did not complete within its window";
     case WASMOS_ERR_NET_NO_REPLY: return "a client helper's wait for net-stack's reply ended without it: the receive reported neither a message nor a code, or only other requests' messages arrived within the helper's budget";
     case WASMOS_ERR_NET_UNEXPECTED_REPLY: return "net-stack answered a client helper's request with a message that is neither a response nor an error reply carrying a code, or with a response whose status word is not one the request defines";
+    case WASMOS_ERR_NET_RESET: return "the connection was reset: net-stack dropped it after the peer's RST or a fatal TCP error and marked its rings (WASMOS_RINGBUF_FLAG_RESET), so nothing queued is sent any more and nothing more arrives";
     case WASMOS_ERR_GFX_UNSUPPORTED_REQUEST: return "unknown or unsupported request type for this framebuffer backend";
     case WASMOS_ERR_GFX_NO_RUNTIME_MODES: return "backend cannot enumerate or switch modes at runtime (firmware-provided framebuffer)";
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "mode index is out of range for this backend";
@@ -1826,12 +1829,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_TLS_BAD_SESSION: return "the id names no open session: it was never issued or is already freed";
     case WASMOS_ERR_TLS_NO_TRUST: return "no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read";
     case WASMOS_ERR_TLS_CERT_UNTRUSTED: return "the server's certificate chain does not lead to a loaded trust anchor";
-    case WASMOS_ERR_TLS_CERT_HOSTNAME: return "the server's certificate does not name the host the session was opened for (subjectAltName, else common name)";
-    case WASMOS_ERR_TLS_CERT_INVALID: return "the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server";
-    case WASMOS_ERR_TLS_HANDSHAKE: return "the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm";
+    case WASMOS_ERR_TLS_CERT_HOSTNAME: return "the server's certificate does not name the host the session was opened for: a DNS name in a subjectAltName (else the common name), an IPv4 literal in an iPAddress subjectAltName";
+    case WASMOS_ERR_TLS_CERT_INVALID: return "the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server; or the server sent no certificate at all";
+    case WASMOS_ERR_TLS_HANDSHAKE: return "the handshake cannot complete with the server: no common protocol version, cipher suite, group or signature algorithm, or the server's handshake signature (TLS 1.3 CertificateVerify, TLS 1.2 ServerKeyExchange) does not verify under its certificate's key";
     case WASMOS_ERR_TLS_ALERT: return "the peer ended the session with a fatal alert";
     case WASMOS_ERR_TLS_PROTOCOL: return "the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect";
-    case WASMOS_ERR_TLS_CLOSED: return "the peer closed the session with close_notify: no more data arrives";
+    case WASMOS_ERR_TLS_CLOSED: return "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify";
     case WASMOS_ERR_TLS_EOF: return "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated";
     default: return "unknown error";
     }

@@ -75,6 +75,8 @@ def build(b):
         [
             b.src("native/crypto_native.c"),
             b.src("native/tls_native.c"),
+            b.src("native/tls_status.c"),
+            b.src("native/tls_table.c"),
             b.src("native/libtls_platform.c"),
             gen / "libtls_native.c",
         ],

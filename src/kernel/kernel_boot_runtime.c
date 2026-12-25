@@ -57,9 +57,14 @@
  * the dump:
  *   1  CPU 1 spins with interrupts masked, from its scheduler loop;
  *   2  CPU 1 spins inside its timer interrupt, before ending it, so the
- *      interrupt controller holds it at that interrupt's priority. */
+ *      interrupt controller holds it at that interrupt's priority;
+ *   3  CPU 1 masks what it can, from its scheduler loop, and once the boot CPU
+ *      has entered kpanic raises a diagnosis request at it
+ *      (arch_diag_test_request_during_panic): the panicking CPU must ignore the
+ *      request and print its dump. */
 #define KPANIC_STOP_TEST_MASKED 1u
 #define KPANIC_STOP_TEST_IN_IRQ 2u
+#define KPANIC_STOP_TEST_DIAG 3u
 
 #if WASMOS_SMP
 static uint32_t g_kpanic_stop_test_armed;
@@ -94,6 +99,8 @@ void kernel_boot_kpanic_stop_test(void) {
         mode = KPANIC_STOP_TEST_MASKED;
     } else if (strcmp(value, "2") == 0) {
         mode = KPANIC_STOP_TEST_IN_IRQ;
+    } else if (strcmp(value, "3") == 0) {
+        mode = KPANIC_STOP_TEST_DIAG;
     } else {
         klog_printf("[kpanic-stop-test] mode %s unknown; not run\n", value);
         return;
@@ -101,6 +108,11 @@ void kernel_boot_kpanic_stop_test(void) {
 #if WASMOS_SMP
     if (g_cpu_count < 2u || !__atomic_load_n(&g_cpus[1].started, __ATOMIC_ACQUIRE)) {
         klog_write("[kpanic-stop-test] needs a second online CPU; not run\n");
+        return;
+    }
+    if (mode == KPANIC_STOP_TEST_DIAG && !arch_diag_test_request_possible()) {
+        klog_write("[kpanic-stop-test] needs a diagnosis request that reaches a CPU with IRQs "
+                   "masked (aarch64: a doorbell taken as an FIQ); not run\n");
         return;
     }
     __atomic_store_n(&g_kpanic_stop_test_armed, mode, __ATOMIC_RELEASE);
@@ -515,6 +527,10 @@ void kernel_boot_run_scheduler_loop(void) {
                 KPANIC_STOP_TEST_MASKED &&
             cpu_local()->cpu_id == 1u) {
             kpanic_stop_test_spin();
+        }
+        if (__atomic_load_n(&g_kpanic_stop_test_armed, __ATOMIC_RELAXED) == KPANIC_STOP_TEST_DIAG &&
+            cpu_local()->cpu_id == 1u) {
+            arch_diag_test_request_during_panic(&g_kpanic_stop_test_spinning);
         }
 #endif
         int rc = process_schedule_once();

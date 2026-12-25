@@ -106,9 +106,11 @@ static void kernel_publish_boot_partition(const boot_info_t* boot_info) {
  *   linmem.slots=N    hand out at most N linear-memory slots (linmem_slot_set_limit),
  *                     so a test can run the pool out.  A value that is not a decimal
  *                     number is reported and ignored.
- *   debug.kpanic_stop_test=1
+ *   debug.kpanic_stop_test=1|2|3
  *                     panic on purpose once the CPUs are up, with CPU 1 spinning
- *                     interrupts-masked (kernel_boot_kpanic_stop_test).
+ *                     interrupts-masked, inside its timer interrupt, or raising
+ *                     a diagnosis request at the panicking CPU
+ *                     (kernel_boot_kpanic_stop_test).
  *   debug.diag_doorbell=<base>,<gsi>
  *                     aarch64: take the UART at <base> as the diagnosis doorbell
  *                     (diag_doorbell.h), set up in irq_late_init. A claim, not

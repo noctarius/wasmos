@@ -74,7 +74,10 @@ python3 scripts/gen_abi_errors.py --lang c    # (optional) restrict to one langu
 ```
 
 Requires PyYAML. `--check` is wired into the `quality` lint target, so a stale
-checked-in file fails CI. Commit the regenerated `abi/generated/**` with the IDL.
+checked-in file fails CI. Commit the regenerated `abi/generated/**` and
+`abi/errors.lock` with the IDL. The lock records every number already assigned;
+the generator refuses (exit 1, naming each code) an IDL that renumbers or drops
+one, which is what an insertion or reordering does. Fix the IDL, never the lock.
 Optionally re-verify the generated files compile with their toolchains (`clang`,
 `rustc`, `zig ast-check`, `go vet`, `asc`).
 

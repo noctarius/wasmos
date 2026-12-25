@@ -49,7 +49,6 @@
 #define GICD_ITARGETSR 0x0800u
 #define GICD_ITARGETSR_BANKED_WORDS 8u
 #define GICD_SGIR 0x0F00u
-#define GICD_ISPENDR 0x0200u
 /* GICD_SPENDSGIRn: one byte per SGI, one bit per requesting CPU interface. */
 #define GICD_SPENDSGIR 0x0F20u
 /* TargetListFilter 0b01: every CPU interface but the requesting one. */

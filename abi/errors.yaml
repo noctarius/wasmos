@@ -120,7 +120,6 @@ domains:
       - { name: SVC_WATCH_BAD_REPLY, description: "the process manager answered a service-watch request with neither its response nor a packed error" }
       - { name: KILL_NOT_CHILD,      description: "the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself" }
       - { name: GRANT_NOT_AUTHORIZED, description: "the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created" }
-      - { name: KERNEL_OWNED_DEVICE, description: "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created" }
       - { name: META_BAD_DESC,       description: "a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names" }
       - { name: ASSET_BAD_DESC,      description: "a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region" }
       - { name: ASSET_NO_PACKAGE,    description: "the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package" }
@@ -137,6 +136,7 @@ domains:
       - { name: SIGNED_FILE_BAD_FORMAT, description: "the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse" }
       - { name: SIGNED_FILE_TOO_LARGE,  description: "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written" }
       - { name: SIGNED_FILE_BAD_REPLY,  description: "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for" }
+      - { name: KERNEL_OWNED_DEVICE,    description: "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created" }
 
   linmem:
     id: 3

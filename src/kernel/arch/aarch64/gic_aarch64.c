@@ -271,6 +271,11 @@ void gic_spi_disable(uint32_t intid) {
     g_gic->dist_sync();
 }
 
+void gic_spi_set_pending(uint32_t intid) {
+    arch_mmio_write32(g_gicd_base + GICD_ISPENDR + (uintptr_t)(intid / 32u) * 4u,
+                      1u << (intid % 32u));
+}
+
 int gic_spi_enabled(uint32_t intid) {
     uint32_t value = arch_mmio_read32(g_gicd_base + GICD_ISENABLER + (uintptr_t)(intid / 32u) * 4u);
     return (value >> (intid % 32u)) & 1u;

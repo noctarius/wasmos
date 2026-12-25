@@ -6,7 +6,9 @@
  * handler, as a CPU answers from its FIQ or NMI whatever it was doing. A CPU
  * that never answers is a thread that is never started.
  *
- * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
+ * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). A case that
+ * opens a round starts with round_reset(), so its outcome does not depend on
+ * whether the case before it reached diag_cpus_end. */
 #include "diag_cpus.h"
 #include "diag_doorbell.h"
 
@@ -37,6 +39,11 @@ static void* answer_when_asked(void* arg) {
     return 0;
 }
 
+/* Close whatever round is open: the state every round-opening case starts from. */
+static void round_reset(void) {
+    diag_cpus_end();
+}
+
 static int self_answer(uint32_t self) {
     diag_cpu_state_t st;
     memset(&st, 0, sizeof(st));
@@ -47,6 +54,7 @@ static int self_answer(uint32_t self) {
 /* Every asked CPU answers; the receiver's wait returns with nothing missing and
  * each slot holds what its CPU recorded. */
 static int test_every_asked_cpu_answers(void) {
+    round_reset();
     pthread_t threads[3];
     uint32_t targets = 0xFu; /* the receiver is CPU 0 */
     uint32_t round = diag_cpus_begin(targets);
@@ -82,6 +90,7 @@ static int test_every_asked_cpu_answers(void) {
 /* A CPU that never answers is waited for only as long as the bound, and is
  * the one reported missing; the others are still read. */
 static int test_a_silent_cpu_is_reported_after_the_bound(void) {
+    round_reset();
     pthread_t thread;
     uint32_t targets = (1u << 0) | (1u << 1) | (1u << 2);
     uint32_t round = diag_cpus_begin(targets);
@@ -104,6 +113,7 @@ static int test_a_silent_cpu_is_reported_after_the_bound(void) {
 /* One round at a time, and a CPU answers a round once; after the round closes
  * nothing is owed and a late answer leaves the slot alone. */
 static int test_rounds_are_exclusive_and_answered_once(void) {
+    round_reset();
     uint32_t round = diag_cpus_begin(0x3u);
     if (round == 0u) {
         return __LINE__;
@@ -140,6 +150,7 @@ static int test_rounds_are_exclusive_and_answered_once(void) {
 
 /* A frame count past the slot's capacity is clamped rather than trusted. */
 static int test_an_overlong_backtrace_is_clamped(void) {
+    round_reset();
     uint32_t round = diag_cpus_begin(0x1u);
     diag_cpu_state_t st;
     memset(&st, 0, sizeof(st));

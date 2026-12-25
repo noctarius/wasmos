@@ -290,6 +290,22 @@ int pm_caps_grant_allowed(uint32_t requester_context, const pm_spawn_caps_t* cap
  * never starts. Returns 1 when it does, 0 otherwise (and for no caps). */
 int pm_caps_kernel_owned(const pm_spawn_caps_t* caps);
 
+/* Why a spawn carrying `caps` for `requester_context` is refused, decided before
+ * the child is created. Authorization comes first: PM_CAPS_NOT_AUTHORIZED when
+ * the requester may not put these grants on a child (pm_caps_grant_allowed),
+ * then PM_CAPS_KERNEL_OWNED when they name a device the kernel owns
+ * (pm_caps_kernel_owned), else PM_CAPS_ADMITTED. A requester without spawn.grant
+ * is told only that, never which devices the kernel holds. Each spawn path
+ * answers with the GRANT_NOT_AUTHORIZED or KERNEL_OWNED_DEVICE code of its own
+ * error domain. */
+typedef enum {
+    PM_CAPS_ADMITTED = 0,
+    PM_CAPS_NOT_AUTHORIZED,
+    PM_CAPS_KERNEL_OWNED,
+} pm_caps_refusal_t;
+
+pm_caps_refusal_t pm_caps_refusal(uint32_t requester_context, const pm_spawn_caps_t* caps);
+
 /* One entry of the flat name -> endpoint service table.
  *
  * `name` is sized for the LONGEST name any registration path accepts, which is

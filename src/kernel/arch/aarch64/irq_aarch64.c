@@ -310,7 +310,15 @@ static void aarch64_irq_dispatch(irq_frame_t* frame, uint32_t intid) {
      * them as Group 0 (AckCtl): handled as aarch64_fiq handles them. */
     if (intid == GIC_SGI_DIAG) {
         gic_eoi(intid);
+        /* Answered with FIQs masked, as on the FIQ path: a GICv2 IRQ path that
+         * acknowledged this Group 0 SGI (AckCtl) otherwise takes the next
+         * round's SGI as an FIQ inside the answer, and the inner answer's slot
+         * and round would be overwritten by the outer one's (diag_cpus.h: a
+         * CPU answers once per round, from one handler at a time). */
+        uint64_t daif;
+        __asm__ volatile("mrs %0, daif\n\tmsr daifset, #1" : "=r"(daif)::"memory");
         (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        __asm__ volatile("msr daif, %0" ::"r"(daif) : "memory");
         return;
     }
     if (aarch64_diag_doorbell_is(intid)) {

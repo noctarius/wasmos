@@ -32,9 +32,12 @@ void kernel_boot_run_scheduler_loop(void);
 /* With the boot option debug.kpanic_stop_test=<mode>, make CPU 1 spin where it
  * takes no ordinary interrupt and panic, so a test can check that kpanic
  * captured that CPU: mode 1 spins with interrupts masked, mode 2 inside the
- * timer interrupt before it is ended. Does nothing without the option; without
- * a second online CPU, or for an unknown mode, it logs that and returns. Boot
- * CPU only, after smp_cpus_up. */
+ * timer interrupt before it is ended. Mode 3 makes CPU 1 raise a diagnosis
+ * request at the boot CPU once it has entered kpanic, so a test can check that
+ * the panic dump is printed whole and holds no diagnosis block. Does nothing
+ * without the option; without a second online CPU, for an unknown mode, or in
+ * mode 3 without a way to raise the request (arch_diag_test_request_possible),
+ * it logs that and returns. Boot CPU only, after smp_cpus_up. */
 void kernel_boot_kpanic_stop_test(void);
 
 /* With the boot option debug.diag_spin_test=1, once CPU 1 has answered a first

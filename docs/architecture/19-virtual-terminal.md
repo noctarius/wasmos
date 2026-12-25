@@ -973,7 +973,7 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   session. One master holds at most `VT_PTY_PER_OWNER_MAX` pseudo slots, since
   each costs the vt a full grid; past that `VT_PTY_OPEN` fails with
   `PTY_NO_SLOT`. The master's end reaches the vt as `WASMOS_IPC_HANGUP` (doc
-  09, "Peer Hangup") -- owed to the master because the vt replied to its
+  09, "Peer Hangup") -- owed to the vt because the master sent it
   `VT_PTY_OPEN` -- and closes every pseudo slot that context owns, as
   `VT_PTY_CLOSE` does.
 - **Reader and writer.** A pseudo slot's reader takes the master's input, and

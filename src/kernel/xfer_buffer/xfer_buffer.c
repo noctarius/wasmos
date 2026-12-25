@@ -74,7 +74,7 @@ typedef struct {
     uint32_t dma_direction_flags;
     uint32_t dma_generation; /* this mapping's xfer_buffer_dma_mapping_t.generation */
     uint64_t dma_pin_base;   /* first frame the mapping holds a reference on */
-    uint32_t dma_pin_pages; /* frames referenced; 0 for a FRAMEBUFFER object */
+    uint32_t dma_pin_pages;  /* frames referenced; 0 for a FRAMEBUFFER object */
 } borrow_slot_t;
 
 static list_t g_objects;

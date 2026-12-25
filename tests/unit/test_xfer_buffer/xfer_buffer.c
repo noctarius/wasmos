@@ -2345,8 +2345,7 @@ static void test_borrow_dma_stale_mapping_handle(test_stats_t* stats) {
     check(stats,
           xfer_buffer_get_borrowed(down.borrow_id, 896u, &fetched, &current) == 0 &&
               xfer_buffer_dma_unmap(&current) == 0 &&
-              xfer_buffer_dma_map_borrow(
-                  &down, 0u, 512u, WASMOS_DMA_DIR_FROM_DEVICE, &second) == 0,
+              xfer_buffer_dma_map_borrow(&down, 0u, 512u, WASMOS_DMA_DIR_FROM_DEVICE, &second) == 0,
           "#850 stale handle: the borrower unmaps and maps the borrow again");
     check(stats,
           xfer_buffer_dma_unmap(&first) == WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING,
@@ -2384,8 +2383,7 @@ static void test_borrow_dma_partial_pin_refused(test_stats_t* stats) {
     const uint64_t phys = xfer_buffer_object_phys(&owner.buffer);
     stub_pfa_set_refcount(phys + 4096u, 254u);
     check(stats,
-          xfer_buffer_dma_map_borrow(
-              &down, 0u, 3u * 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) ==
+          xfer_buffer_dma_map_borrow(&down, 0u, 3u * 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) ==
               WASMOS_ERR_XFER_BUFFER_FRAME_REFS,
           "#850 partial pin: a saturated frame mid-range refuses the map");
     check(stats,
@@ -2399,8 +2397,7 @@ static void test_borrow_dma_partial_pin_refused(test_stats_t* stats) {
     check(stats,
           xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 0u &&
               stub_pfa_refcount(phys + 4096u) == 0u && stub_pfa_refcount(phys + 8192u) == 0u &&
-              g_stub_pfa_violations == violations &&
-              xfer_buffer_dma_orphaned_pages() == orphaned,
+              g_stub_pfa_violations == violations && xfer_buffer_dma_orphaned_pages() == orphaned,
           "#850 partial pin: the release frees every frame, once");
 }
 

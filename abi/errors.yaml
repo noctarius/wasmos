@@ -856,3 +856,20 @@ domains:
       - { name: NO_MEMORY,        description: "the library's heap could not grow for the operation" }
       - { name: FAILED,           description: "the crypto core failed for a reason none of the other codes names" }
       - { name: WEAK_KEY,         description: "a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)" }
+
+  tls:
+    id: 49
+    description: "the TLS client of libtls.wlp (wasmos/tls.h; docs/architecture/41-dynamic-libraries.md): why a trust-store load or a session call did not complete. WANT_READ and WANT_WRITE are not failures: the session waits for the caller to move ciphertext. A bad argument, an exhausted library heap, missing entropy and an internal failure are the crypto domain's BAD_ARGS, NO_MEMORY, NO_ENTROPY and FAILED, and a failure of the bridge is an nlib code"
+    codes:
+      - { name: WANT_READ,      description: "the session needs ciphertext from the peer: feed what the transport received (wasmos_tls_feed), then repeat the call" }
+      - { name: WANT_WRITE,     description: "the session's outgoing ciphertext buffer is full: drain it to the transport (wasmos_tls_drain), then repeat the call with the same arguments" }
+      - { name: BAD_SESSION,    description: "the id names no open session: it was never issued or is already freed" }
+      - { name: NO_TRUST,       description: "no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read" }
+      - { name: CERT_UNTRUSTED, description: "the server's certificate chain does not lead to a loaded trust anchor" }
+      - { name: CERT_HOSTNAME,  description: "the server's certificate does not name the host the session was opened for (subjectAltName, else common name)" }
+      - { name: CERT_INVALID,   description: "the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server" }
+      - { name: HANDSHAKE,      description: "the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm" }
+      - { name: ALERT,          description: "the peer ended the session with a fatal alert" }
+      - { name: PROTOCOL,       description: "the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect" }
+      - { name: CLOSED,         description: "the peer closed the session with close_notify: no more data arrives" }
+      - { name: EOF,            description: "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated" }

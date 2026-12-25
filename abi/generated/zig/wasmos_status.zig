@@ -67,6 +67,7 @@ pub const WASMOS_ERR_DOMAIN_VG: u16 = 45;
 pub const WASMOS_ERR_DOMAIN_NLIB: u16 = 46;
 pub const WASMOS_ERR_DOMAIN_SCRIPT: u16 = 47;
 pub const WASMOS_ERR_DOMAIN_CRYPTO: u16 = 48;
+pub const WASMOS_ERR_DOMAIN_TLS: u16 = 49;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -603,6 +604,18 @@ pub const WASMOS_ERR_CRYPTO_NO_ENTROPY: i32 = -0x00300007; // no randomness: the
 pub const WASMOS_ERR_CRYPTO_NO_MEMORY: i32 = -0x00300008; // the library's heap could not grow for the operation
 pub const WASMOS_ERR_CRYPTO_FAILED: i32 = -0x00300009; // the crypto core failed for a reason none of the other codes names
 pub const WASMOS_ERR_CRYPTO_WEAK_KEY: i32 = -0x0030000A; // a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)
+pub const WASMOS_ERR_TLS_WANT_READ: i32 = -0x00310001; // the session needs ciphertext from the peer: feed what the transport received (wasmos_tls_feed), then repeat the call
+pub const WASMOS_ERR_TLS_WANT_WRITE: i32 = -0x00310002; // the session's outgoing ciphertext buffer is full: drain it to the transport (wasmos_tls_drain), then repeat the call with the same arguments
+pub const WASMOS_ERR_TLS_BAD_SESSION: i32 = -0x00310003; // the id names no open session: it was never issued or is already freed
+pub const WASMOS_ERR_TLS_NO_TRUST: i32 = -0x00310004; // no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read
+pub const WASMOS_ERR_TLS_CERT_UNTRUSTED: i32 = -0x00310005; // the server's certificate chain does not lead to a loaded trust anchor
+pub const WASMOS_ERR_TLS_CERT_HOSTNAME: i32 = -0x00310006; // the server's certificate does not name the host the session was opened for (subjectAltName, else common name)
+pub const WASMOS_ERR_TLS_CERT_INVALID: i32 = -0x00310007; // the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server
+pub const WASMOS_ERR_TLS_HANDSHAKE: i32 = -0x00310008; // the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm
+pub const WASMOS_ERR_TLS_ALERT: i32 = -0x00310009; // the peer ended the session with a fatal alert
+pub const WASMOS_ERR_TLS_PROTOCOL: i32 = -0x0031000A; // the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect
+pub const WASMOS_ERR_TLS_CLOSED: i32 = -0x0031000B; // the peer closed the session with close_notify: no more data arrives
+pub const WASMOS_ERR_TLS_EOF: i32 = -0x0031000C; // the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -681,6 +694,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_NLIB => "nlib",
         WASMOS_ERR_DOMAIN_SCRIPT => "script",
         WASMOS_ERR_DOMAIN_CRYPTO => "crypto",
+        WASMOS_ERR_DOMAIN_TLS => "tls",
         else => "unknown",
     };
 }
@@ -1222,6 +1236,18 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_CRYPTO_NO_MEMORY => "crypto.NO_MEMORY",
         WASMOS_ERR_CRYPTO_FAILED => "crypto.FAILED",
         WASMOS_ERR_CRYPTO_WEAK_KEY => "crypto.WEAK_KEY",
+        WASMOS_ERR_TLS_WANT_READ => "tls.WANT_READ",
+        WASMOS_ERR_TLS_WANT_WRITE => "tls.WANT_WRITE",
+        WASMOS_ERR_TLS_BAD_SESSION => "tls.BAD_SESSION",
+        WASMOS_ERR_TLS_NO_TRUST => "tls.NO_TRUST",
+        WASMOS_ERR_TLS_CERT_UNTRUSTED => "tls.CERT_UNTRUSTED",
+        WASMOS_ERR_TLS_CERT_HOSTNAME => "tls.CERT_HOSTNAME",
+        WASMOS_ERR_TLS_CERT_INVALID => "tls.CERT_INVALID",
+        WASMOS_ERR_TLS_HANDSHAKE => "tls.HANDSHAKE",
+        WASMOS_ERR_TLS_ALERT => "tls.ALERT",
+        WASMOS_ERR_TLS_PROTOCOL => "tls.PROTOCOL",
+        WASMOS_ERR_TLS_CLOSED => "tls.CLOSED",
+        WASMOS_ERR_TLS_EOF => "tls.EOF",
         else => "unknown",
     };
 }
@@ -1762,6 +1788,18 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_CRYPTO_NO_MEMORY => "the library's heap could not grow for the operation",
         WASMOS_ERR_CRYPTO_FAILED => "the crypto core failed for a reason none of the other codes names",
         WASMOS_ERR_CRYPTO_WEAK_KEY => "a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)",
+        WASMOS_ERR_TLS_WANT_READ => "the session needs ciphertext from the peer: feed what the transport received (wasmos_tls_feed), then repeat the call",
+        WASMOS_ERR_TLS_WANT_WRITE => "the session's outgoing ciphertext buffer is full: drain it to the transport (wasmos_tls_drain), then repeat the call with the same arguments",
+        WASMOS_ERR_TLS_BAD_SESSION => "the id names no open session: it was never issued or is already freed",
+        WASMOS_ERR_TLS_NO_TRUST => "no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read",
+        WASMOS_ERR_TLS_CERT_UNTRUSTED => "the server's certificate chain does not lead to a loaded trust anchor",
+        WASMOS_ERR_TLS_CERT_HOSTNAME => "the server's certificate does not name the host the session was opened for (subjectAltName, else common name)",
+        WASMOS_ERR_TLS_CERT_INVALID => "the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server",
+        WASMOS_ERR_TLS_HANDSHAKE => "the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm",
+        WASMOS_ERR_TLS_ALERT => "the peer ended the session with a fatal alert",
+        WASMOS_ERR_TLS_PROTOCOL => "the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect",
+        WASMOS_ERR_TLS_CLOSED => "the peer closed the session with close_notify: no more data arrives",
+        WASMOS_ERR_TLS_EOF => "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated",
         else => "unknown error",
     };
 }
@@ -4133,8 +4171,60 @@ pub fn cryptoErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `tls` domain's codes as Zig errors, `Tls<Code>`.
+pub const TlsError = error{
+    TlsWantRead,
+    TlsWantWrite,
+    TlsBadSession,
+    TlsNoTrust,
+    TlsCertUntrusted,
+    TlsCertHostname,
+    TlsCertInvalid,
+    TlsHandshake,
+    TlsAlert,
+    TlsProtocol,
+    TlsClosed,
+    TlsEof,
+};
+/// The `TlsError` a packed `tls` code names, or null for any other code.
+pub fn tlsErrorFromCode(c: i32) ?TlsError {
+    return switch (c) {
+        WASMOS_ERR_TLS_WANT_READ => error.TlsWantRead,
+        WASMOS_ERR_TLS_WANT_WRITE => error.TlsWantWrite,
+        WASMOS_ERR_TLS_BAD_SESSION => error.TlsBadSession,
+        WASMOS_ERR_TLS_NO_TRUST => error.TlsNoTrust,
+        WASMOS_ERR_TLS_CERT_UNTRUSTED => error.TlsCertUntrusted,
+        WASMOS_ERR_TLS_CERT_HOSTNAME => error.TlsCertHostname,
+        WASMOS_ERR_TLS_CERT_INVALID => error.TlsCertInvalid,
+        WASMOS_ERR_TLS_HANDSHAKE => error.TlsHandshake,
+        WASMOS_ERR_TLS_ALERT => error.TlsAlert,
+        WASMOS_ERR_TLS_PROTOCOL => error.TlsProtocol,
+        WASMOS_ERR_TLS_CLOSED => error.TlsClosed,
+        WASMOS_ERR_TLS_EOF => error.TlsEof,
+        else => null,
+    };
+}
+/// The packed code a `TlsError` stands for, or null for any other error.
+pub fn tlsErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.TlsWantRead => WASMOS_ERR_TLS_WANT_READ,
+        error.TlsWantWrite => WASMOS_ERR_TLS_WANT_WRITE,
+        error.TlsBadSession => WASMOS_ERR_TLS_BAD_SESSION,
+        error.TlsNoTrust => WASMOS_ERR_TLS_NO_TRUST,
+        error.TlsCertUntrusted => WASMOS_ERR_TLS_CERT_UNTRUSTED,
+        error.TlsCertHostname => WASMOS_ERR_TLS_CERT_HOSTNAME,
+        error.TlsCertInvalid => WASMOS_ERR_TLS_CERT_INVALID,
+        error.TlsHandshake => WASMOS_ERR_TLS_HANDSHAKE,
+        error.TlsAlert => WASMOS_ERR_TLS_ALERT,
+        error.TlsProtocol => WASMOS_ERR_TLS_PROTOCOL,
+        error.TlsClosed => WASMOS_ERR_TLS_CLOSED,
+        error.TlsEof => WASMOS_ERR_TLS_EOF,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -4186,6 +4276,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (nlibErrorFromCode(c)) |e| return e;
     if (scriptErrorFromCode(c)) |e| return e;
     if (cryptoErrorFromCode(c)) |e| return e;
+    if (tlsErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -4238,6 +4329,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (nlibErrorCode(e)) |c| return c;
     if (scriptErrorCode(e)) |c| return c;
     if (cryptoErrorCode(e)) |c| return c;
+    if (tlsErrorCode(e)) |c| return c;
     return null;
 }
 

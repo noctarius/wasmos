@@ -67,6 +67,7 @@ pub const WASMOS_ERR_DOMAIN_VG: u16 = 45;
 pub const WASMOS_ERR_DOMAIN_NLIB: u16 = 46;
 pub const WASMOS_ERR_DOMAIN_SCRIPT: u16 = 47;
 pub const WASMOS_ERR_DOMAIN_CRYPTO: u16 = 48;
+pub const WASMOS_ERR_DOMAIN_TLS: u16 = 49;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -603,6 +604,18 @@ pub const WASMOS_ERR_CRYPTO_NO_ENTROPY: i32 = -0x00300007; // no randomness: the
 pub const WASMOS_ERR_CRYPTO_NO_MEMORY: i32 = -0x00300008; // the library's heap could not grow for the operation
 pub const WASMOS_ERR_CRYPTO_FAILED: i32 = -0x00300009; // the crypto core failed for a reason none of the other codes names
 pub const WASMOS_ERR_CRYPTO_WEAK_KEY: i32 = -0x0030000A; // a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)
+pub const WASMOS_ERR_TLS_WANT_READ: i32 = -0x00310001; // the session needs ciphertext from the peer: feed what the transport received (wasmos_tls_feed), then repeat the call
+pub const WASMOS_ERR_TLS_WANT_WRITE: i32 = -0x00310002; // the session's outgoing ciphertext buffer is full: drain it to the transport (wasmos_tls_drain), then repeat the call with the same arguments
+pub const WASMOS_ERR_TLS_BAD_SESSION: i32 = -0x00310003; // the id names no open session: it was never issued or is already freed
+pub const WASMOS_ERR_TLS_NO_TRUST: i32 = -0x00310004; // no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read
+pub const WASMOS_ERR_TLS_CERT_UNTRUSTED: i32 = -0x00310005; // the server's certificate chain does not lead to a loaded trust anchor
+pub const WASMOS_ERR_TLS_CERT_HOSTNAME: i32 = -0x00310006; // the server's certificate does not name the host the session was opened for (subjectAltName, else common name)
+pub const WASMOS_ERR_TLS_CERT_INVALID: i32 = -0x00310007; // the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server
+pub const WASMOS_ERR_TLS_HANDSHAKE: i32 = -0x00310008; // the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm
+pub const WASMOS_ERR_TLS_ALERT: i32 = -0x00310009; // the peer ended the session with a fatal alert
+pub const WASMOS_ERR_TLS_PROTOCOL: i32 = -0x0031000A; // the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect
+pub const WASMOS_ERR_TLS_CLOSED: i32 = -0x0031000B; // the peer closed the session with close_notify: no more data arrives
+pub const WASMOS_ERR_TLS_EOF: i32 = -0x0031000C; // the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -684,6 +697,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_NLIB => "nlib",
         WASMOS_ERR_DOMAIN_SCRIPT => "script",
         WASMOS_ERR_DOMAIN_CRYPTO => "crypto",
+        WASMOS_ERR_DOMAIN_TLS => "tls",
         _ => "unknown",
     }
 }
@@ -1224,6 +1238,18 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_CRYPTO_NO_MEMORY => "the library's heap could not grow for the operation",
         WASMOS_ERR_CRYPTO_FAILED => "the crypto core failed for a reason none of the other codes names",
         WASMOS_ERR_CRYPTO_WEAK_KEY => "a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)",
+        WASMOS_ERR_TLS_WANT_READ => "the session needs ciphertext from the peer: feed what the transport received (wasmos_tls_feed), then repeat the call",
+        WASMOS_ERR_TLS_WANT_WRITE => "the session's outgoing ciphertext buffer is full: drain it to the transport (wasmos_tls_drain), then repeat the call with the same arguments",
+        WASMOS_ERR_TLS_BAD_SESSION => "the id names no open session: it was never issued or is already freed",
+        WASMOS_ERR_TLS_NO_TRUST => "no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read",
+        WASMOS_ERR_TLS_CERT_UNTRUSTED => "the server's certificate chain does not lead to a loaded trust anchor",
+        WASMOS_ERR_TLS_CERT_HOSTNAME => "the server's certificate does not name the host the session was opened for (subjectAltName, else common name)",
+        WASMOS_ERR_TLS_CERT_INVALID => "the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server",
+        WASMOS_ERR_TLS_HANDSHAKE => "the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm",
+        WASMOS_ERR_TLS_ALERT => "the peer ended the session with a fatal alert",
+        WASMOS_ERR_TLS_PROTOCOL => "the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect",
+        WASMOS_ERR_TLS_CLOSED => "the peer closed the session with close_notify: no more data arrives",
+        WASMOS_ERR_TLS_EOF => "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated",
         _ => "unknown error",
     }
 }

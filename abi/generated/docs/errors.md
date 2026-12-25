@@ -798,3 +798,20 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_CRYPTO_NO_MEMORY` | -0x00300008 | the library's heap could not grow for the operation |
 | `WASMOS_ERR_CRYPTO_FAILED` | -0x00300009 | the crypto core failed for a reason none of the other codes names |
 | `WASMOS_ERR_CRYPTO_WEAK_KEY` | -0x0030000A | a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A) |
+
+### `tls` (domain 49) — the TLS client of libtls.wlp (wasmos/tls.h; docs/architecture/41-dynamic-libraries.md): why a trust-store load or a session call did not complete. WANT_READ and WANT_WRITE are not failures: the session waits for the caller to move ciphertext. A bad argument, an exhausted library heap, missing entropy and an internal failure are the crypto domain's BAD_ARGS, NO_MEMORY, NO_ENTROPY and FAILED, and a failure of the bridge is an nlib code
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_TLS_WANT_READ` | -0x00310001 | the session needs ciphertext from the peer: feed what the transport received (wasmos_tls_feed), then repeat the call |
+| `WASMOS_ERR_TLS_WANT_WRITE` | -0x00310002 | the session's outgoing ciphertext buffer is full: drain it to the transport (wasmos_tls_drain), then repeat the call with the same arguments |
+| `WASMOS_ERR_TLS_BAD_SESSION` | -0x00310003 | the id names no open session: it was never issued or is already freed |
+| `WASMOS_ERR_TLS_NO_TRUST` | -0x00310004 | no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read |
+| `WASMOS_ERR_TLS_CERT_UNTRUSTED` | -0x00310005 | the server's certificate chain does not lead to a loaded trust anchor |
+| `WASMOS_ERR_TLS_CERT_HOSTNAME` | -0x00310006 | the server's certificate does not name the host the session was opened for (subjectAltName, else common name) |
+| `WASMOS_ERR_TLS_CERT_INVALID` | -0x00310007 | the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server |
+| `WASMOS_ERR_TLS_HANDSHAKE` | -0x00310008 | the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm |
+| `WASMOS_ERR_TLS_ALERT` | -0x00310009 | the peer ended the session with a fatal alert |
+| `WASMOS_ERR_TLS_PROTOCOL` | -0x0031000A | the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect |
+| `WASMOS_ERR_TLS_CLOSED` | -0x0031000B | the peer closed the session with close_notify: no more data arrives |
+| `WASMOS_ERR_TLS_EOF` | -0x0031000C | the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated |

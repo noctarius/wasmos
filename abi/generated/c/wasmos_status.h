@@ -79,6 +79,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_NLIB = 46, /* the bridge between a native-backed library's facade and its native code (wasmos_native_lib.h; docs/architecture/41-dynamic-libraries.md): statuses a bridged call returns in place of WASMOS_NLIB_DONE. Loading such a library fails with dl codes */
     WASMOS_ERR_DOMAIN_SCRIPT = 47, /* the .rc script engine of libc (src/libc/src/script.c, wasmos/script.h; docs/SCRIPT_ENGINE.md): why wasmos_script_run, wasmos_script_runner_start, wasmos_script_runner_feed or wasmos_script_echo_expand failed, and the reason a runner records for a script that failed (wasmos_script_runner_t.error). A host's own code, such as a read failure it feeds, is recorded unchanged */
     WASMOS_ERR_DOMAIN_CRYPTO = 48, /* the crypto API of libtls.wlp (wasmos/crypto.h; docs/architecture/41-dynamic-libraries.md): why a hash, MAC, key derivation, AEAD, key agreement, signature or random-bytes call failed. A failure of the bridge itself is an nlib code */
+    WASMOS_ERR_DOMAIN_TLS = 49, /* the TLS client of libtls.wlp (wasmos/tls.h; docs/architecture/41-dynamic-libraries.md): why a trust-store load or a session call did not complete. WANT_READ and WANT_WRITE are not failures: the session waits for the caller to move ciphertext. A bad argument, an exhausted library heap, missing entropy and an internal failure are the crypto domain's BAD_ARGS, NO_MEMORY, NO_ENTROPY and FAILED, and a failure of the bridge is an nlib code */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -624,6 +625,18 @@ enum {
     WASMOS_ERR_CRYPTO_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 8), /* the library's heap could not grow for the operation */
     WASMOS_ERR_CRYPTO_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 9), /* the crypto core failed for a reason none of the other codes names */
     WASMOS_ERR_CRYPTO_WEAK_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 10), /* a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A) */
+    WASMOS_ERR_TLS_WANT_READ = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 1), /* the session needs ciphertext from the peer: feed what the transport received (wasmos_tls_feed), then repeat the call */
+    WASMOS_ERR_TLS_WANT_WRITE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 2), /* the session's outgoing ciphertext buffer is full: drain it to the transport (wasmos_tls_drain), then repeat the call with the same arguments */
+    WASMOS_ERR_TLS_BAD_SESSION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 3), /* the id names no open session: it was never issued or is already freed */
+    WASMOS_ERR_TLS_NO_TRUST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 4), /* no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read */
+    WASMOS_ERR_TLS_CERT_UNTRUSTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 5), /* the server's certificate chain does not lead to a loaded trust anchor */
+    WASMOS_ERR_TLS_CERT_HOSTNAME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 6), /* the server's certificate does not name the host the session was opened for (subjectAltName, else common name) */
+    WASMOS_ERR_TLS_CERT_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 7), /* the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server */
+    WASMOS_ERR_TLS_HANDSHAKE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 8), /* the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm */
+    WASMOS_ERR_TLS_ALERT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 9), /* the peer ended the session with a fatal alert */
+    WASMOS_ERR_TLS_PROTOCOL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 10), /* the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect */
+    WASMOS_ERR_TLS_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 11), /* the peer closed the session with close_notify: no more data arrives */
+    WASMOS_ERR_TLS_EOF = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 12), /* the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -713,6 +726,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_NLIB: return "nlib";
     case WASMOS_ERR_DOMAIN_SCRIPT: return "script";
     case WASMOS_ERR_DOMAIN_CRYPTO: return "crypto";
+    case WASMOS_ERR_DOMAIN_TLS: return "tls";
     default: return "unknown";
     }
 }
@@ -1254,6 +1268,18 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_CRYPTO_NO_MEMORY: return "crypto.NO_MEMORY";
     case WASMOS_ERR_CRYPTO_FAILED: return "crypto.FAILED";
     case WASMOS_ERR_CRYPTO_WEAK_KEY: return "crypto.WEAK_KEY";
+    case WASMOS_ERR_TLS_WANT_READ: return "tls.WANT_READ";
+    case WASMOS_ERR_TLS_WANT_WRITE: return "tls.WANT_WRITE";
+    case WASMOS_ERR_TLS_BAD_SESSION: return "tls.BAD_SESSION";
+    case WASMOS_ERR_TLS_NO_TRUST: return "tls.NO_TRUST";
+    case WASMOS_ERR_TLS_CERT_UNTRUSTED: return "tls.CERT_UNTRUSTED";
+    case WASMOS_ERR_TLS_CERT_HOSTNAME: return "tls.CERT_HOSTNAME";
+    case WASMOS_ERR_TLS_CERT_INVALID: return "tls.CERT_INVALID";
+    case WASMOS_ERR_TLS_HANDSHAKE: return "tls.HANDSHAKE";
+    case WASMOS_ERR_TLS_ALERT: return "tls.ALERT";
+    case WASMOS_ERR_TLS_PROTOCOL: return "tls.PROTOCOL";
+    case WASMOS_ERR_TLS_CLOSED: return "tls.CLOSED";
+    case WASMOS_ERR_TLS_EOF: return "tls.EOF";
     default: return "unknown";
     }
 }
@@ -1795,6 +1821,18 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_CRYPTO_NO_MEMORY: return "the library's heap could not grow for the operation";
     case WASMOS_ERR_CRYPTO_FAILED: return "the crypto core failed for a reason none of the other codes names";
     case WASMOS_ERR_CRYPTO_WEAK_KEY: return "a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)";
+    case WASMOS_ERR_TLS_WANT_READ: return "the session needs ciphertext from the peer: feed what the transport received (wasmos_tls_feed), then repeat the call";
+    case WASMOS_ERR_TLS_WANT_WRITE: return "the session's outgoing ciphertext buffer is full: drain it to the transport (wasmos_tls_drain), then repeat the call with the same arguments";
+    case WASMOS_ERR_TLS_BAD_SESSION: return "the id names no open session: it was never issued or is already freed";
+    case WASMOS_ERR_TLS_NO_TRUST: return "no trust anchor: a session opened before any certificate was loaded, a load whose bytes hold no certificate the library parses, or a system trust store that cannot be read";
+    case WASMOS_ERR_TLS_CERT_UNTRUSTED: return "the server's certificate chain does not lead to a loaded trust anchor";
+    case WASMOS_ERR_TLS_CERT_HOSTNAME: return "the server's certificate does not name the host the session was opened for (subjectAltName, else common name)";
+    case WASMOS_ERR_TLS_CERT_INVALID: return "the server's certificate does not parse, or fails verification for a reason other than trust and name: a signature algorithm or key the library refuses, or a key usage that does not allow a TLS server";
+    case WASMOS_ERR_TLS_HANDSHAKE: return "the handshake cannot agree with the server: no common protocol version, cipher suite, group or signature algorithm";
+    case WASMOS_ERR_TLS_ALERT: return "the peer ended the session with a fatal alert";
+    case WASMOS_ERR_TLS_PROTOCOL: return "the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect";
+    case WASMOS_ERR_TLS_CLOSED: return "the peer closed the session with close_notify: no more data arrives";
+    case WASMOS_ERR_TLS_EOF: return "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated";
     default: return "unknown error";
     }
 }

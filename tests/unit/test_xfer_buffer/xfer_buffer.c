@@ -2125,6 +2125,144 @@ static void test_cpu_mapping_authority_and_revoke_hook(test_stats_t* stats) {
     xfer_buffer_set_revoke_hook(NULL);
 }
 
+/* Frame references and double-free tally kept by the platform stub
+ * (stubs_xfer_buffer_platform.c). */
+extern uint64_t g_stub_pfa_violations;
+uint32_t stub_pfa_refcount(uint64_t phys);
+
+/* A borrow-side DMA mapping holds the frames the device is programmed with
+ * until its mapper unmaps it, whatever happens to the borrow tree above it:
+ *  - an upstream unborrow that would cascade through a reborrow whose DMA is
+ *    mapped is refused (docs/architecture/12-dma-transfers.md: a borrow cannot
+ *    be unborrowed while its DMA is mapped);
+ *  - an owner release, the owner's exit and an intermediate lender's exit end
+ *    the borrows at once, but the mapped frames stay allocated until the mapper
+ *    unmaps, and are freed by that unmap, once;
+ *  - the mapper's own exit, with nothing reporting its device quiesced, leaves
+ *    the frames allocated and the mapping unreachable.
+ * Regression: #850 -- the cascade cleared dma_active on every revoked borrow
+ * and release freed the backing, so a client that released or exited while a
+ * block driver's zero-copy transfer was on the device had the device write
+ * into frames the allocator had already handed to someone else. */
+static void test_borrow_dma_holds_frames(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    xfer_buffer_borrow_t up = {0};
+    xfer_buffer_borrow_t down = {0};
+    xfer_buffer_borrow_t fetched = {0};
+    xfer_buffer_dma_mapping_t mapping = {0};
+    xfer_buffer_dma_mapping_t current = {0};
+    uint64_t phys = 0;
+    uint64_t violations = 0;
+
+    /* Upstream unborrow while a downstream reborrow's DMA is mapped. */
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 850u, 8192u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 851u, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &up) ==
+                  0 &&
+              xfer_buffer_reborrow(&up, 852u, BUFFER_BORROW_WRITE, &down) == 0,
+          "#850 unborrow: setup owner -> relay -> driver chain");
+    phys = xfer_buffer_object_phys(&owner.buffer);
+    check(stats,
+          xfer_buffer_dma_map_borrow(&down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+          "#850 unborrow: the driver maps its reborrow for DMA");
+    check(stats,
+          xfer_buffer_unborrow(&up) == WASMOS_ERR_XFER_BUFFER_DMA_MAPPED,
+          "#850 unborrow: an upstream unborrow is refused while a downstream DMA is mapped");
+    check(stats,
+          xfer_buffer_get_borrowed(down.borrow_id, 852u, &fetched, &current) == 0 &&
+              current.active == 1u && xfer_buffer_can_access(&owner.buffer, 851u, BUFFER_BORROW_READ),
+          "#850 unborrow: the refused unborrow leaves both borrows and the mapping in place");
+    check(stats,
+          xfer_buffer_dma_unmap(&mapping) == 0 && xfer_buffer_unborrow(&up) == 0 &&
+              xfer_buffer_release_owned(&owner) == 0,
+          "#850 unborrow: unmap, unborrow and release succeed in order");
+    check(stats,
+          stub_pfa_refcount(phys) == 0u && stub_pfa_refcount(phys + 4096u) == 0u,
+          "#850 unborrow: every frame is free once the object is released");
+
+    /* Owner release while a borrow's DMA is mapped. */
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 853u, 8192u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 854u, BUFFER_BORROW_WRITE, &down) == 0 &&
+              xfer_buffer_dma_map_borrow(
+                  &down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+          "#850 release: setup a borrow mapped for DMA");
+    phys = xfer_buffer_object_phys(&owner.buffer);
+    violations = g_stub_pfa_violations;
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0,
+          "#850 release: the owner's release is not held back by the borrower's DMA");
+    check(stats,
+          !xfer_buffer_can_access(&owner.buffer, 854u, BUFFER_BORROW_WRITE),
+          "#850 release: the release ends the borrow");
+    check(stats,
+          stub_pfa_refcount(phys) == 1u,
+          "#850 release: the frame the device may still write stays allocated");
+    check(stats,
+          xfer_buffer_dma_unmap(&mapping) == 0,
+          "#850 release: the mapper unmaps its window after the release");
+    check(stats,
+          stub_pfa_refcount(phys) == 0u && stub_pfa_refcount(phys + 4096u) == 0u &&
+              g_stub_pfa_violations == violations,
+          "#850 release: the unmap frees the frames, exactly once");
+
+    /* The owner's exit while a reborrow's DMA is mapped. */
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 855u, 8192u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 856u, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &up) ==
+                  0 &&
+              xfer_buffer_reborrow(&up, 857u, BUFFER_BORROW_WRITE, &down) == 0 &&
+              xfer_buffer_dma_map_borrow(
+                  &down, 4096u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+          "#850 owner exit: setup a reborrow mapped for DMA over the second page");
+    phys = xfer_buffer_object_phys(&owner.buffer);
+    violations = g_stub_pfa_violations;
+    xfer_buffer_drop_context(855u);
+    check(stats,
+          stub_pfa_refcount(phys + 4096u) == 1u,
+          "#850 owner exit: the mapped frame outlives the owner");
+    check(stats,
+          xfer_buffer_dma_unmap(&mapping) == 0 && stub_pfa_refcount(phys) == 0u &&
+              stub_pfa_refcount(phys + 4096u) == 0u && g_stub_pfa_violations == violations,
+          "#850 owner exit: the mapper's unmap frees it, exactly once");
+
+    /* An intermediate lender's exit, then the owner's release. */
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 858u, 4096u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 859u, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &up) ==
+                  0 &&
+              xfer_buffer_reborrow(&up, 860u, BUFFER_BORROW_WRITE, &down) == 0 &&
+              xfer_buffer_dma_map_borrow(
+                  &down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+          "#850 relay exit: setup owner -> relay -> driver chain mapped for DMA");
+    phys = xfer_buffer_object_phys(&owner.buffer);
+    violations = g_stub_pfa_violations;
+    xfer_buffer_drop_context(859u);
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 1u,
+          "#850 relay exit: the mapped frame outlives the relay and the owner's release");
+    check(stats,
+          xfer_buffer_dma_unmap(&mapping) == 0 && stub_pfa_refcount(phys) == 0u &&
+              g_stub_pfa_violations == violations,
+          "#850 relay exit: the mapper's unmap frees it, exactly once");
+
+    /* The mapper's exit with nothing reporting its device quiesced. */
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 861u, 4096u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 862u, BUFFER_BORROW_WRITE, &down) == 0 &&
+              xfer_buffer_dma_map_borrow(
+                  &down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+          "#850 mapper exit: setup a borrow mapped for DMA");
+    phys = xfer_buffer_object_phys(&owner.buffer);
+    xfer_buffer_drop_context(862u);
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 1u,
+          "#850 mapper exit: an unquiesced mapper's frame stays allocated past the release");
+    check(stats,
+          xfer_buffer_dma_unmap(&mapping) != 0 && stub_pfa_refcount(phys) == 1u,
+          "#850 mapper exit: the dead mapper's window cannot be unmapped by anyone");
+}
+
 int main(void) {
     test_stats_t stats = {0};
 
@@ -2164,6 +2302,7 @@ int main(void) {
     test_stale_handle_and_identity_cases(&stats);
     test_copy_range_contract(&stats);
     test_cpu_mapping_authority_and_revoke_hook(&stats);
+    test_borrow_dma_holds_frames(&stats);
 
     printf("test_xfer_buffer_object: %u passed, %u failed\n", stats.passed, stats.failed);
     return stats.failed == 0 ? 0 : 1;

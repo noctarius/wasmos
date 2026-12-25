@@ -166,7 +166,9 @@ The generic `buffer_*` variants take a leading `kind` arg; the `xfer_buffer_*`
 forms above are `BUFFER_KIND_TRANSFER` shorthands. Kernel authority resolvers:
 `xfer_buffer_get_owned` (owner), `xfer_buffer_get_lent` (grantor/lender — used by
 `unborrow`), `xfer_buffer_get_borrowed` (borrower — used by DMA), `describe`
-(owner-or-borrower, used by read/write), `xfer_buffer_check_lent` (the
+(owner-or-borrower), `xfer_buffer_copy_out` / `xfer_buffer_copy_in`
+(owner-or-borrower with the right, holding the frames for the copy -- used by
+read/write; see "Copies"), `xfer_buffer_check_lent` (the
 borrower's grant came from a named lender with given rights -- used by
 `lent_by`).
 
@@ -271,6 +273,45 @@ A read-only window is read-only to everything that writes guest memory:
   the body runs. A call whose `out` range
   overlaps a read-only window of the caller is answered with
   `WASMOS_ERR_KERNEL_BAD_POINTER`.
+
+### Copies
+
+`xfer_buffer_read` and `xfer_buffer_write` copy between an object and the
+caller's linear memory, for the owner or a borrower holding the READ or WRITE
+right. Their kernel core is `xfer_buffer_copy_out` / `xfer_buffer_copy_in`
+(`xfer_buffer.c`); the library loader's copy of a library image out of a
+transfer buffer uses the same core.
+
+The core checks the object, the caller's authority, the right and the range
+first, under the registry lock. Only an authorized, non-empty copy then asks
+its caller for the kernel side (`xfer_buffer_copy_resolve_t`, called without
+the lock): for the WARP host calls that is the kernel alias of the guest range,
+which may commit linear memory up to the declared size, so a refused call never
+touches guest memory and the range is bounded by the object's size. A zero
+length succeeds without resolving anything.
+
+A copy holds the frames it reaches. Under the registry lock again, in one step
+with a second authority check, it takes one frame reference on every page of
+the object the range touches, all or none (`pfa_try_pin_page`; a page that
+cannot take one refuses the copy with `xfer_buffer.FRAME_REFS` and copies
+nothing). An authority that ended while the kernel side was resolved refuses
+the copy with that check's code. The copy runs after the lock is dropped -- an
+access to guest linear memory can take a page fault, and a copy of a whole
+object would hold the lock for long -- and the references are dropped when it
+ends. A release or an owner exit on another CPU in between revokes the borrow
+and drops the owner's reference at once, as always; the frames go back to the
+allocator at the copy's drop, so a copy never reads or writes a frame handed
+out again. A copy between two aliases of the same frames (the guest range being
+a window of the object itself) leaves the overlapping bytes unspecified; only
+the caller's own data is affected.
+
+Kernel code that reaches an object's frames through `xfer_buffer_object_phys`
+holds no reference by doing so. It does so only for an object nothing else can
+end while it looks -- one it owns, whose context does not release it
+concurrently -- or under a pin of its own (a CPU window, a DMA mapping, a copy).
+Two holders do neither: the process manager reads client buffers through
+`pm_foreign_xfer_ptr` without a reference (#852), and the kernel log writes
+into the vt's console ring for as long as it is registered (#949).
 
 ### Usage examples
 

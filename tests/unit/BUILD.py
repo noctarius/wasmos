@@ -405,7 +405,7 @@ TESTS = [
     (RUN, 'test_irq_sharing', []),
     (CC, 'test_msi_vectors', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), R('tests/unit/test_msi_vectors.c'), R('src/kernel/msi_vectors.c')]),
     (RUN, 'test_msi_vectors', []),
-    (CC, 'test_xfer_buffer_object', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_xfer_buffer/xfer_buffer.c'), R('tests/unit/stubs_xfer_buffer_platform.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/xfer_buffer/xfer_buffer.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
+    (CC, 'test_xfer_buffer_object', [*C11, '-DWASMOS_XFER_BUFFER_TEST_SEAMS=1', "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_xfer_buffer/xfer_buffer.c'), R('tests/unit/stubs_xfer_buffer_platform.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/xfer_buffer/xfer_buffer.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_xfer_buffer_object', []),
     (CC, 'test_sched_runqueue_bias_on', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SCHED_CALLER_CPU_BIAS=1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_sched_runqueue.c'), R('src/kernel/sched_thread.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_sched_runqueue_bias_on', []),

@@ -2483,6 +2483,338 @@ static void test_borrow_dma_unmap_after_revoke(test_stats_t* stats) {
           "#850 quiesced reap after release: the reap frees them, exactly once");
 }
 
+/* What the copy seam (xfer_buffer_test_copy_seam) does between a copy's
+ * resolve and the copy: nothing, the owner's release, or the owner's exit. */
+typedef enum {
+    COPY_SEAM_NONE,
+    COPY_SEAM_RELEASE,
+    COPY_SEAM_OWNER_EXIT,
+} copy_seam_action_t;
+
+#define COPY_OBJECT_PAGES 4u
+/* Page size, as a size_t so offsets built from it never widen an int product. */
+#define COPY_PAGE ((size_t)4096u)
+
+static copy_seam_action_t g_copy_seam_action;
+static xfer_buffer_owner_t g_copy_seam_owner;
+static uint32_t g_copy_seam_runs;
+/* Physical base of the object under copy: g_copy_backing stands in for its
+ * frames. */
+static uint64_t g_copy_object_phys;
+static uint8_t g_copy_backing[COPY_OBJECT_PAGES * 4096u];
+/* Set when the copy reaches the frames: 1 when every page of the copied
+ * range carried a reference at that moment, and each object page's count. */
+static int g_copy_frames_live;
+static uint32_t g_copy_refcounts[COPY_OBJECT_PAGES];
+
+void xfer_buffer_test_copy_seam(void) {
+    g_copy_seam_runs++;
+    if (g_copy_seam_action == COPY_SEAM_RELEASE) {
+        (void)xfer_buffer_release_owned(&g_copy_seam_owner);
+    } else if (g_copy_seam_action == COPY_SEAM_OWNER_EXIT) {
+        xfer_buffer_drop_context(g_copy_seam_owner.owner_context_id);
+    }
+    g_copy_seam_action = COPY_SEAM_NONE;
+}
+
+void* xfer_buffer_test_phys_ptr(uint64_t phys, uint32_t len) {
+    g_copy_frames_live = 1;
+    for (uint64_t page = phys & ~0xFFFull; page < phys + len; page += 4096u) {
+        if (stub_pfa_refcount(page) == 0u) {
+            g_copy_frames_live = 0;
+        }
+    }
+    for (uint32_t i = 0; i < COPY_OBJECT_PAGES; i++) {
+        g_copy_refcounts[i] = stub_pfa_refcount(g_copy_object_phys + (uint64_t)i * 4096u);
+    }
+    if (phys < g_copy_object_phys || phys - g_copy_object_phys + len > sizeof(g_copy_backing)) {
+        printf("[fail] copy seam: copy outside the object under test\n");
+        return g_copy_backing;
+    }
+    return g_copy_backing + (phys - g_copy_object_phys);
+}
+
+/* Calls of copy_resolve so far, and a release copy_resolve runs before it
+ * answers when g_copy_resolve_releases is set. */
+static uint32_t g_copy_resolve_calls;
+static int g_copy_resolve_releases;
+
+/* xfer_buffer_copy_resolve_t: the kernel side is `arg` itself. */
+static void* copy_resolve(void* arg, uint32_t len) {
+    (void)len;
+    g_copy_resolve_calls++;
+    if (g_copy_resolve_releases) {
+        g_copy_resolve_releases = 0;
+        (void)xfer_buffer_release_owned(&g_copy_seam_owner);
+    }
+    return arg;
+}
+
+/* Acquires a COPY_OBJECT_PAGES object for `owner_ctx`, lends it to
+ * `borrower_ctx` with `flags` and points the copy seam at it. */
+static int copy_setup(uint32_t owner_ctx, uint32_t borrower_ctx, uint32_t flags,
+                      xfer_buffer_owner_t* owner) {
+    xfer_buffer_borrow_t borrow = {0};
+
+    if (xfer_buffer_acquire(BUFFER_KIND_TRANSFER, owner_ctx, COPY_OBJECT_PAGES * 4096u, owner) !=
+        0) {
+        return 0;
+    }
+    if (borrower_ctx != 0u && xfer_buffer_borrow(owner, borrower_ctx, flags, &borrow) != 0) {
+        return 0;
+    }
+    g_copy_seam_owner = *owner;
+    g_copy_object_phys = xfer_buffer_object_phys(&owner->buffer);
+    for (uint32_t i = 0; i < sizeof(g_copy_backing); i++) {
+        g_copy_backing[i] = (uint8_t)(i * 7u + 3u);
+    }
+    g_copy_frames_live = -1;
+    return g_copy_object_phys != 0u;
+}
+
+/* 1 when every page of the object at `phys` is free again. */
+static int copy_object_freed(uint64_t phys) {
+    for (uint32_t i = 0; i < COPY_OBJECT_PAGES; i++) {
+        if (stub_pfa_refcount(phys + (uint64_t)i * 4096u) != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* A copy holds the frames it copies through from its resolve to its end: an
+ * owner that releases the object, or exits, while a borrower's copy is
+ * between the two leaves the frames allocated until the copy ends, and the
+ * copy's end frees them, once.
+ * Regression: #848 -- xfer_buffer_read/write resolved the object's physical
+ * base and copied through the physmap without a frame reference, so a release
+ * or an owner exit on another CPU freed the frames mid-copy and the copy read
+ * or wrote frames the allocator had handed out again. */
+static void test_copy_holds_frames(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    uint8_t out[4096];
+    uint8_t in[4096];
+    uint64_t phys = 0;
+    uint64_t violations = 0;
+
+    /* A borrower reads while the owner releases. */
+    check(stats,
+          copy_setup(960u, 961u, BUFFER_BORROW_READ, &owner),
+          "#848 read/release: setup a borrow with READ");
+    phys = g_copy_object_phys;
+    violations = g_stub_pfa_violations;
+    g_copy_seam_action = COPY_SEAM_RELEASE;
+    check(stats,
+          xfer_buffer_copy_out(owner.buffer.buffer_id, 961u, 4096 + 16, 4096, copy_resolve, out) ==
+              WASMOS_ERR_NONE,
+          "#848 read/release: the copy resolved before the release completes");
+    check(stats,
+          g_copy_frames_live == 1,
+          "#848 read/release: every frame read is still allocated when the copy reads it");
+    check(stats,
+          memcmp(out, g_copy_backing + COPY_PAGE + 16u, sizeof(out)) == 0,
+          "#848 read/release: the copy reads the range it named");
+    check(stats,
+          !xfer_buffer_can_access(&owner.buffer, 961u, BUFFER_BORROW_READ),
+          "#848 read/release: the release ended the borrow");
+    check(stats,
+          copy_object_freed(phys) && g_stub_pfa_violations == violations,
+          "#848 read/release: the copy's end frees every frame, once");
+
+    /* A borrower writes while the owner exits. */
+    check(stats,
+          copy_setup(962u, 963u, BUFFER_BORROW_WRITE, &owner),
+          "#848 write/exit: setup a borrow with WRITE");
+    phys = g_copy_object_phys;
+    violations = g_stub_pfa_violations;
+    memset(in, 0xA5, sizeof(in));
+    g_copy_seam_action = COPY_SEAM_OWNER_EXIT;
+    check(stats,
+          xfer_buffer_copy_in(owner.buffer.buffer_id, 963u, 3 * 4096, 4096, copy_resolve, in) ==
+              WASMOS_ERR_NONE,
+          "#848 write/exit: the copy resolved before the exit completes");
+    check(stats,
+          g_copy_frames_live == 1,
+          "#848 write/exit: every frame written is still allocated when the copy writes it");
+    check(stats,
+          memcmp(g_copy_backing + 3u * COPY_PAGE, in, sizeof(in)) == 0,
+          "#848 write/exit: the copy writes the range it named");
+    check(stats,
+          copy_object_freed(phys) && g_stub_pfa_violations == violations,
+          "#848 write/exit: the copy's end frees every frame, once");
+
+    /* The owner's own copy while another of its threads releases. */
+    check(stats, copy_setup(964u, 0u, 0u, &owner), "#848 owner/release: setup an owned object");
+    phys = g_copy_object_phys;
+    violations = g_stub_pfa_violations;
+    g_copy_seam_action = COPY_SEAM_RELEASE;
+    check(stats,
+          xfer_buffer_copy_in(owner.buffer.buffer_id, 964u, 0, 64, copy_resolve, in) ==
+                  WASMOS_ERR_NONE &&
+              g_copy_frames_live == 1,
+          "#848 owner/release: the owner's frame is allocated when its copy writes it");
+    check(stats,
+          copy_object_freed(phys) && g_stub_pfa_violations == violations,
+          "#848 owner/release: the copy's end frees every frame, once");
+}
+
+/* A copy references exactly the pages its range touches, one each, and drops
+ * them at its end.
+ * Regression: #848 -- the copy held no reference on any page. */
+static void test_copy_pins_touched_pages(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    uint8_t out[4096];
+
+    check(stats,
+          copy_setup(966u, 967u, BUFFER_BORROW_READ, &owner),
+          "#848 pin range: setup a four-page object and a borrow");
+    const uint64_t pinned = g_stub_pinned_pages;
+    check(stats,
+          xfer_buffer_copy_out(owner.buffer.buffer_id, 967u, 4096 + 100, 4096, copy_resolve, out) ==
+              WASMOS_ERR_NONE,
+          "#848 pin range: a copy over the second and third page");
+    check(stats,
+          g_copy_refcounts[0] == 1u && g_copy_refcounts[1] == 2u && g_copy_refcounts[2] == 2u &&
+              g_copy_refcounts[3] == 1u,
+          "#848 pin range: during the copy only the pages it touches carry its reference");
+    check(stats,
+          g_stub_pinned_pages == pinned + 2u,
+          "#848 pin range: the copy takes one reference per page it touches");
+    check(stats,
+          stub_pfa_refcount(g_copy_object_phys + 4096u) == 1u &&
+              stub_pfa_refcount(g_copy_object_phys + 8192u) == 1u,
+          "#848 pin range: the copy's end drops its references");
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && copy_object_freed(g_copy_object_phys),
+          "#848 pin range: the release frees every frame");
+}
+
+/* A copy holds every page it touches or copies nothing: a page mid-range that
+ * cannot take a reference refuses the copy with FRAME_REFS, and the references
+ * taken on the pages before it are dropped again.
+ * Regression: #848 -- the copy took no reference, so a page whose count could
+ * not carry one was copied through anyway. */
+static void test_copy_partial_pin_refused(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    uint8_t in[3u * COPY_PAGE];
+    const uint64_t violations = g_stub_pfa_violations;
+
+    check(stats,
+          copy_setup(968u, 969u, BUFFER_BORROW_WRITE, &owner),
+          "#848 partial pin: setup a four-page object and a borrow");
+    const uint64_t phys = g_copy_object_phys;
+    const uint32_t seam_runs = g_copy_seam_runs;
+    stub_pfa_set_refcount(phys + 4096u, 254u);
+    memset(in, 0x5A, sizeof(in));
+    check(stats,
+          xfer_buffer_copy_in(
+              owner.buffer.buffer_id, 969u, 0, (int32_t)sizeof(in), copy_resolve, in) ==
+              WASMOS_ERR_XFER_BUFFER_FRAME_REFS,
+          "#848 partial pin: a saturated page mid-range refuses the copy");
+    check(stats,
+          g_copy_seam_runs == seam_runs && g_copy_backing[0] != 0x5A,
+          "#848 partial pin: nothing is copied");
+    check(stats,
+          stub_pfa_refcount(phys) == 1u && stub_pfa_refcount(phys + 4096u) == 254u &&
+              stub_pfa_refcount(phys + 8192u) == 1u,
+          "#848 partial pin: no page keeps a reference from the refused copy");
+    stub_pfa_set_refcount(phys + 4096u, 1u);
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && copy_object_freed(phys) &&
+              g_stub_pfa_violations == violations,
+          "#848 partial pin: the release frees every frame, once");
+}
+
+/* Who may copy, over what range, and what a refused copy reports. */
+static void test_copy_contract(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    uint8_t buf[64];
+
+    check(stats,
+          copy_setup(970u, 971u, BUFFER_BORROW_READ, &owner),
+          "copy: setup a borrow with READ only");
+    const uint32_t id = owner.buffer.buffer_id;
+    const uint64_t pinned = g_stub_pinned_pages;
+    const uint32_t resolves = g_copy_resolve_calls;
+    check(stats,
+          xfer_buffer_copy_out(id, 0u, 0, 16, copy_resolve, buf) ==
+              WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT,
+          "copy: context 0 is refused");
+    check(stats,
+          xfer_buffer_copy_out(0u, 970u, 0, 16, copy_resolve, buf) ==
+              WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
+          "copy: buffer id 0 names no object");
+    check(stats,
+          xfer_buffer_copy_out(id, 972u, 0, 16, copy_resolve, buf) ==
+              WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
+          "copy: a context holding no borrow is refused");
+    check(stats,
+          xfer_buffer_copy_in(id, 971u, 0, 16, copy_resolve, buf) ==
+              WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
+          "copy: a borrower without WRITE may not write");
+    check(stats,
+          xfer_buffer_copy_out(
+              id, 971u, (int32_t)(COPY_OBJECT_PAGES * 4096u) - 8, 16, copy_resolve, buf) ==
+              WASMOS_ERR_XFER_BUFFER_RANGE,
+          "copy: a range ending past the object is refused");
+    check(stats,
+          xfer_buffer_copy_out(id, 971u, 0, -1, copy_resolve, buf) ==
+              WASMOS_ERR_XFER_BUFFER_INVALID_SIZE,
+          "copy: a negative length is refused");
+    check(stats,
+          g_copy_resolve_calls == resolves,
+          "copy: a refused copy never resolves its kernel side (no guest memory is touched)");
+    check(stats,
+          xfer_buffer_copy_out(id, 971u, 0, 16, copy_resolve, NULL) ==
+                  WASMOS_ERR_XFER_BUFFER_RANGE &&
+              g_copy_resolve_calls == resolves + 1u,
+          "copy: a kernel side the caller could not resolve is RANGE");
+    check(stats,
+          xfer_buffer_copy_out(id, 971u, 16, 0, copy_resolve, buf) == WASMOS_ERR_NONE,
+          "copy: an empty copy succeeds");
+    check(stats,
+          xfer_buffer_copy_out(id, 971u, 16, 0, copy_resolve, NULL) == WASMOS_ERR_NONE,
+          "copy: an empty copy succeeds whatever its kernel side would resolve to");
+    check(stats,
+          g_copy_resolve_calls == resolves + 1u,
+          "copy: an empty copy resolves no kernel side");
+    check(stats, g_stub_pinned_pages == pinned, "copy: a refused or empty copy takes no reference");
+    check(stats,
+          xfer_buffer_copy_out(id, 970u, 0, 16, copy_resolve, buf) == WASMOS_ERR_NONE &&
+              memcmp(buf, g_copy_backing, 16) == 0,
+          "copy: the owner reads");
+    check(stats, xfer_buffer_release_owned(&owner) == 0, "copy: release");
+    check(stats,
+          xfer_buffer_copy_out(id, 970u, 0, 16, copy_resolve, buf) ==
+                  WASMOS_ERR_XFER_BUFFER_NOT_FOUND &&
+              xfer_buffer_copy_out(id, 971u, 0, 16, copy_resolve, buf) ==
+                  WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
+          "copy: a released object is gone for owner and borrower");
+    check(stats,
+          xfer_buffer_copy_out(id, 970u, 0, 16, NULL, buf) == WASMOS_ERR_XFER_BUFFER_NULL_ARG,
+          "copy: a copy without a resolver is refused");
+
+    /* The owner releases while the borrower's kernel side is being resolved:
+     * the second check, the one the pin is taken under, refuses the copy. */
+    check(stats,
+          copy_setup(973u, 974u, BUFFER_BORROW_READ, &owner),
+          "copy: setup for a release during the resolve");
+    const uint64_t phys = g_copy_object_phys;
+    const uint64_t violations = g_stub_pfa_violations;
+    const uint32_t seam_runs = g_copy_seam_runs;
+    const uint64_t pinned_before = g_stub_pinned_pages;
+    g_copy_resolve_releases = 1;
+    memset(buf, 0, sizeof(buf));
+    check(stats,
+          xfer_buffer_copy_out(owner.buffer.buffer_id, 974u, 0, 16, copy_resolve, buf) ==
+                  WASMOS_ERR_XFER_BUFFER_NOT_FOUND &&
+              g_copy_seam_runs == seam_runs && g_stub_pinned_pages == pinned_before && buf[0] == 0u,
+          "copy: a release during the resolve refuses the copy; nothing is pinned or copied");
+    check(stats,
+          copy_object_freed(phys) && g_stub_pfa_violations == violations,
+          "copy: the release during the resolve frees every frame, once");
+}
+
 int main(void) {
     test_stats_t stats = {0};
 
@@ -2527,6 +2859,10 @@ int main(void) {
     test_borrow_dma_partial_pin_refused(&stats);
     test_borrow_dma_deep_chain_unborrow_refused(&stats);
     test_borrow_dma_stale_mapping_handle(&stats);
+    test_copy_contract(&stats);
+    test_copy_holds_frames(&stats);
+    test_copy_pins_touched_pages(&stats);
+    test_copy_partial_pin_refused(&stats);
 
     printf("test_xfer_buffer_object: %u passed, %u failed\n", stats.passed, stats.failed);
     return stats.failed == 0 ? 0 : 1;

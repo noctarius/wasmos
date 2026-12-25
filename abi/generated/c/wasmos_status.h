@@ -368,7 +368,7 @@ enum {
     WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 27), /* the context's borrow on the object lacks an access right the operation needs */
     WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 28), /* the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id */
     WASMOS_ERR_XFER_BUFFER_NOT_MAPPED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 29), /* the context holds no mapping of that borrow, or owns no mapped object with that buffer id */
-    WASMOS_ERR_XFER_BUFFER_FRAME_REFS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 30), /* a frame a DMA mapping must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped */
+    WASMOS_ERR_XFER_BUFFER_FRAME_REFS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 30), /* a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied */
     WASMOS_ERR_KERNEL_NO_CALLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 1), /* the calling process or its memory context could not be resolved */
     WASMOS_ERR_KERNEL_BAD_POINTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 2), /* the guest range is unmapped, or not permitted for this access */
     WASMOS_ERR_KERNEL_COPY_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 3), /* the copy to or from guest memory failed */
@@ -1570,7 +1570,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: return "the context's borrow on the object lacks an access right the operation needs";
     case WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: return "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id";
     case WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: return "the context holds no mapping of that borrow, or owns no mapped object with that buffer id";
-    case WASMOS_ERR_XFER_BUFFER_FRAME_REFS: return "a frame a DMA mapping must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped";
+    case WASMOS_ERR_XFER_BUFFER_FRAME_REFS: return "a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied";
     case WASMOS_ERR_KERNEL_NO_CALLER: return "the calling process or its memory context could not be resolved";
     case WASMOS_ERR_KERNEL_BAD_POINTER: return "the guest range is unmapped, or not permitted for this access";
     case WASMOS_ERR_KERNEL_COPY_FAILED: return "the copy to or from guest memory failed";

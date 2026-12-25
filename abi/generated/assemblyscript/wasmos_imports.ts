@@ -146,16 +146,20 @@ export declare function xfer_buffer_size(): i32;
 export declare function fs_endpoint(): i32;
 // Copies `len` bytes from transfer buffer `buffer_id` starting at `offset` into
 // the caller's WASM linear memory at `ptr_off`; requires the caller (owner or
-// borrower) to hold the READ right. Returns WASMOS_ERR_NONE (0) on success, 0 for
-// a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND,
-// INVALID_CONTEXT, NO_ACCESS, RANGE).
+// borrower) to hold the READ right. The copy holds the buffer's frames it reads
+// until it ends, so a release or an owner exit during the copy cannot hand them
+// out again under it. Returns WASMOS_ERR_NONE (0) on success, 0 for a zero `len`,
+// otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND, INVALID_CONTEXT,
+// NO_ACCESS, INVALID_SIZE, RANGE, NO_BACKING, FRAME_REFS).
 @external("wasmos", "xfer_buffer_read")
 export declare function xfer_buffer_read(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into
 // transfer buffer `buffer_id` starting at `offset`; requires the caller (owner
-// or borrower) to hold the WRITE right. Returns WASMOS_ERR_NONE (0) on success, 0
-// for a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code (NOT_FOUND,
-// INVALID_CONTEXT, NO_ACCESS, RANGE).
+// or borrower) to hold the WRITE right. The copy holds the buffer's frames it
+// writes until it ends, as xfer_buffer_read. Returns WASMOS_ERR_NONE (0) on
+// success, 0 for a zero `len`, otherwise a negative WASMOS_ERR_XFER_BUFFER_* code
+// (NOT_FOUND, INVALID_CONTEXT, NO_ACCESS, INVALID_SIZE, RANGE, NO_BACKING,
+// FRAME_REFS).
 @external("wasmos", "xfer_buffer_write")
 export declare function xfer_buffer_write(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // OWNER assigns `flags` rights (bitmask of BUFFER_BORROW_READ/WRITE, must be
@@ -1196,8 +1200,9 @@ export declare function ipc_select_wait_recv(a0: i32, a1: i32, a2: i32, a3: i32,
 // Link the library package held in the caller's transfer buffer
 // `buffer_id` (its first `size` bytes) into the caller's link set
 // (docs/architecture/41-dynamic-libraries.md, "dlopen"), as the soname the
-// wasmos_dl_load_t at `req` names. The caller owns the buffer; the kernel
-// copies the package. A soname already loaded answers its handle without
+// wasmos_dl_load_t at `req` names. The caller owns the buffer or holds it
+// lent with READ; the kernel copies the package, holding the buffer's
+// frames for the copy. A soname already loaded answers its handle without
 // reading the buffer. With buffer_id 0 the call only asks: a soname not
 // loaded answers WASMOS_DL_NEED_LIBRARY naming itself. Otherwise the
 // answer's `status` says what is missing: WASMOS_DL_NEED_LIBRARY with the first NEEDED
@@ -1209,7 +1214,14 @@ export declare function ipc_select_wait_recv(a0: i32, a1: i32, a2: i32, a3: i32,
 // __wasm_apply_data_relocs and its __wasm_call_ctors are the caller's to
 // call, in that order, through the function pointers `start`, `relocs` and
 // `ctors` (0 for one it does not have), so they run in ring 3.
-// Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
+// Returns 0 with the answer written, or a negative packed code:
+// WASMOS_ERR_KERNEL_BAD_POINTER for a `req` outside linear memory; a
+// WASMOS_ERR_DL_* code for the request or the link; for the buffer,
+// WASMOS_ERR_XFER_BUFFER_NOT_FOUND (also buffer_id < 0 or size 0),
+// INVALID_CONTEXT, NO_ACCESS (neither owner nor READ borrower), RANGE
+// (`size` past the buffer), NO_BACKING or FRAME_REFS (a page of the buffer
+// cannot take a reference: its count is saturated, #939, or it is
+// quarantined); or WASMOS_NOMEM when the kernel copy cannot be allocated.
 @external("wasmos", "dl_load")
 export declare function dl_load(a0: i32, a1: i32, a2: i32): i32;
 // Look up the export `name` (`name_len` bytes) of the library `handle`

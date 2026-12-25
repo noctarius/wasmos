@@ -15,6 +15,18 @@
 #include "sync/spinlock.h"
 #include "wasmos_driver_abi.h"
 
+#include <string.h>
+
+#ifdef WASMOS_XFER_BUFFER_TEST_SEAMS
+/* Supplied by the host test. The seam runs between the resolve of a copy and
+ * the copy itself; the pointer function backs the fake physical map with host
+ * memory for the `len` bytes at `phys`. */
+void xfer_buffer_test_copy_seam(void);
+void* xfer_buffer_test_phys_ptr(uint64_t phys, uint32_t len);
+#else
+#include "physmap.h"
+#endif
+
 /* Standard TRANSFER buffer size reported by xfer_buffer_size()/the
  * wasmos_xfer_buffer_size() hostcall. Callers use it as the chunk size for FS
  * transfers, so it is kept stable. Individual buffers are right-sized to the
@@ -630,6 +642,8 @@ static int xfer_buffer_acquire_locked(uint32_t kind, uint32_t owner_context_id,
     }
     slot = object_alloc();
     if (!slot) {
+        /* TODO(#1064): the TRANSFER backing allocated above is not freed here,
+         * so an object-list allocation failure leaks the whole object's frames. */
         return WASMOS_ERR_XFER_BUFFER_INTERNAL;
     }
     slot->active = 1u;
@@ -1446,6 +1460,145 @@ int xfer_buffer_cpu_authorized(uint32_t buffer_id, uint32_t borrow_id, uint32_t 
         cpu_authority_locked(buffer_id, borrow_id, context_id, 1, owner_epoch, &rights, &rc) != 0;
     ksync_spinlock_unlock(&g_xfer_lock);
     return authorized;
+}
+
+/* Kernel pointer to the `len` object bytes at `phys`. */
+static uint8_t* copy_frame_ptr(uint64_t phys, uint32_t len) {
+#ifdef WASMOS_XFER_BUFFER_TEST_SEAMS
+    return (uint8_t*)xfer_buffer_test_phys_ptr(phys, len);
+#else
+    (void)len;
+    return (uint8_t*)phys_to_virt(phys);
+#endif
+}
+
+/* Authorizes a copy of [offset, offset+len) of a TRANSFER object for
+ * `context_id` with `rights`: the owner, or a borrower whose borrow carries
+ * them. Reports the object. */
+static int copy_authorize_locked(uint32_t buffer_id, uint32_t context_id, uint32_t rights,
+                                 int32_t offset, int32_t len, const object_slot_t** out) {
+    if (context_id == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    const object_slot_t* object = object_find_by_id(buffer_id);
+    if (!object || object->kind != BUFFER_KIND_TRANSFER) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    }
+    if (object->owner_context_id != context_id) {
+        const borrow_slot_t* borrow = borrow_find_for(object->buffer_id, context_id);
+        if (!borrow || (borrow->flags & rights) != rights) {
+            return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+        }
+    }
+    int rc = xfer_buffer_check_copy_range(offset, len, object->size_bytes);
+    if (rc != WASMOS_ERR_NONE) {
+        return rc;
+    }
+    if (object->phys_base == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_NO_BACKING;
+    }
+    *out = object;
+    return WASMOS_ERR_NONE;
+}
+
+/* Takes one frame reference on every page of `object` that the non-empty
+ * range [offset, offset+len) touches, all or none, and reports the first page
+ * and the page count. A page that cannot take one (pfa_try_pin_page: count
+ * saturated, #939, or quarantined) refuses the copy with FRAME_REFS after the
+ * references already taken are dropped again. */
+static int copy_pin_locked(const object_slot_t* object, uint32_t offset, uint32_t len,
+                           uint64_t* out_base, uint32_t* out_pages) {
+    uint32_t first = offset / XFER_PAGE_SIZE;
+    uint32_t last = (offset + len - 1u) / XFER_PAGE_SIZE;
+    uint64_t base = object->phys_base + (uint64_t)first * XFER_PAGE_SIZE;
+    uint32_t pages = last - first + 1u;
+    for (uint32_t i = 0; i < pages; i++) {
+        if (!pfa_try_pin_page(base + (uint64_t)i * XFER_PAGE_SIZE)) {
+            if (i != 0u) {
+                pfa_free_pages(base, i);
+            }
+            return WASMOS_ERR_XFER_BUFFER_FRAME_REFS;
+        }
+    }
+    *out_base = base;
+    *out_pages = pages;
+    return WASMOS_ERR_NONE;
+}
+
+/* The copy behind xfer_buffer_copy_out (`rights` READ: object to the kernel
+ * side) and xfer_buffer_copy_in (`rights` WRITE: kernel side to object).
+ *
+ * The kernel side is resolved only once the copy is authorized, with no lock
+ * held: resolving a guest range can commit linear memory, which a refused call
+ * must not do, and the authorized range bounds `len` by the object's size.
+ * The authority check runs again under g_xfer_lock together with the frame
+ * references, so no release or owner exit fits between the check that counts
+ * and the pin; one that ran while the kernel side was resolved is reported as
+ * that check's code. The copy runs after the lock is dropped: the kernel side
+ * may be a guest's linear memory, whose access can take a page fault
+ * (paging_sync_linmem_window), and a copy of up to a whole object under the
+ * registry lock would stall every transfer-buffer operation on every CPU. The
+ * references are dropped after the copy: a release or an owner exit during it
+ * leaves the frames allocated until that drop, which frees them. */
+static int xfer_buffer_copy(uint32_t buffer_id, uint32_t context_id, uint32_t rights,
+                            int32_t offset, int32_t len, xfer_buffer_copy_resolve_t resolve,
+                            void* arg) {
+    const object_slot_t* object = 0;
+    uint64_t pin_base = 0u;
+    uint32_t pin_pages = 0u;
+
+    if (!resolve) {
+        return WASMOS_ERR_XFER_BUFFER_NULL_ARG;
+    }
+    ksync_spinlock_lock(&g_xfer_lock);
+    int rc = copy_authorize_locked(buffer_id, context_id, rights, offset, len, &object);
+    ksync_spinlock_unlock(&g_xfer_lock);
+    if (rc != WASMOS_ERR_NONE || len == 0) {
+        return rc;
+    }
+    uint8_t* kernel = (uint8_t*)resolve(arg, (uint32_t)len);
+    if (!kernel) {
+        return WASMOS_ERR_XFER_BUFFER_RANGE;
+    }
+    ksync_spinlock_lock(&g_xfer_lock);
+    rc = copy_authorize_locked(buffer_id, context_id, rights, offset, len, &object);
+    if (rc == WASMOS_ERR_NONE) {
+        rc = copy_pin_locked(object, (uint32_t)offset, (uint32_t)len, &pin_base, &pin_pages);
+    }
+    const uint64_t phys =
+        rc == WASMOS_ERR_NONE ? object->phys_base + (uint64_t)(uint32_t)offset : 0u;
+    ksync_spinlock_unlock(&g_xfer_lock);
+    if (rc != WASMOS_ERR_NONE) {
+        return rc;
+    }
+#ifdef WASMOS_XFER_BUFFER_TEST_SEAMS
+    xfer_buffer_test_copy_seam();
+#endif
+    /* Two aliases of the same frames -- the kernel side being a guest window
+     * of this very object -- copy in no specified byte order, so the bytes in
+     * the overlap are unspecified. Only bytes the caller may write anyway are
+     * affected: its own memory for a read, an object it holds WRITE on for a
+     * write. */
+    uint8_t* frames = copy_frame_ptr(phys, (uint32_t)len);
+    if (rights == BUFFER_BORROW_READ) {
+        memcpy(kernel, frames, (size_t)len);
+    } else {
+        memcpy(frames, kernel, (size_t)len);
+    }
+    pfa_free_pages(pin_base, pin_pages);
+    return WASMOS_ERR_NONE;
+}
+
+int xfer_buffer_copy_out(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
+                         xfer_buffer_copy_resolve_t resolve_dst, void* arg) {
+    return xfer_buffer_copy(
+        buffer_id, context_id, BUFFER_BORROW_READ, offset, len, resolve_dst, arg);
+}
+
+int xfer_buffer_copy_in(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
+                        xfer_buffer_copy_resolve_t resolve_src, void* arg) {
+    return xfer_buffer_copy(
+        buffer_id, context_id, BUFFER_BORROW_WRITE, offset, len, resolve_src, arg);
 }
 
 void xfer_buffer_set_revoke_hook(xfer_buffer_revoke_hook_t hook) {

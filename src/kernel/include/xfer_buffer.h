@@ -396,6 +396,58 @@ int xfer_buffer_can_access(const xfer_buffer_t* buffer, uint32_t accessor_contex
 int xfer_buffer_check_copy_range(int32_t offset, int32_t len, uint64_t size_bytes);
 
 /**
+ * Resolves the kernel side of a transfer-buffer copy: a kernel pointer to the
+ * `len` bytes the copy reads from or writes to, or NULL when the caller cannot
+ * provide them. Called at most once per copy, with no registry lock held, and
+ * only after the copy is authorized: `len` is then within the object's size.
+ */
+typedef void* (*xfer_buffer_copy_resolve_t)(void* arg, uint32_t len);
+
+/**
+ * Copy `len` bytes of TRANSFER object `buffer_id`, from `offset`, to the kernel
+ * side `resolve_dst(arg, len)` names: the body of the `xfer_buffer_read` host
+ * call (`abi/hostcalls.yaml`). `context_id` must own the object or hold a
+ * borrow on it with BUFFER_BORROW_READ. `offset` and `len` are the guest's i32
+ * arguments, bounded by {@code xfer_buffer_check_copy_range}.
+ *
+ * <p>The kernel side is resolved only for an authorized, non-empty copy, so a
+ * refused call never touches it (a guest range is not committed by a call that
+ * fails). The copy then holds one frame reference on every page of the object
+ * the range touches, taken together with a second authority check under the
+ * registry lock and dropped when the copy ends. An owner that releases the
+ * object, or exits, during the copy therefore frees those frames only at that
+ * drop, and the copy never reaches a frame the allocator handed out again. The
+ * copy itself runs with no registry lock held, so the kernel side may be a
+ * guest's linear memory, whose access can take a page fault. Copying between
+ * two aliases of the same frames (the kernel side being a guest window of this
+ * object) leaves the bytes in the overlap unspecified; only the caller's own
+ * data is affected.
+ *
+ * @return {@code WASMOS_ERR_NONE}, also for a zero `len` (nothing is
+ *     resolved). On failure, one of {@code NULL_ARG} (no `resolve_dst`),
+ *     {@code INVALID_CONTEXT} (context 0), {@code NOT_FOUND} (no live TRANSFER
+ *     object with that id), {@code NO_ACCESS} (neither the owner nor a
+ *     borrower with the right), {@code INVALID_SIZE} / {@code RANGE} (the
+ *     range, as {@code xfer_buffer_check_copy_range}), {@code NO_BACKING},
+ *     {@code RANGE} (`resolve_dst` answered NULL), one of the codes above
+ *     again for an authority that ended while the kernel side was resolved, or
+ *     {@code FRAME_REFS} (a page cannot take a reference: its count is
+ *     saturated, #939, or it is quarantined); nothing is copied and no
+ *     reference is kept.
+ */
+int xfer_buffer_copy_out(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
+                         xfer_buffer_copy_resolve_t resolve_dst, void* arg);
+
+/**
+ * Copy `len` bytes from the kernel side `resolve_src(arg, len)` names into
+ * TRANSFER object `buffer_id` at `offset`: the body of the `xfer_buffer_write`
+ * host call. As {@code xfer_buffer_copy_out} in the other direction; the right
+ * checked is BUFFER_BORROW_WRITE, and the kernel side is only read.
+ */
+int xfer_buffer_copy_in(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
+                        xfer_buffer_copy_resolve_t resolve_src, void* arg);
+
+/**
  * Whether an accessor and an owner both currently resolve to the same
  * underlying buffer object (identity is preserved across borrow/reborrow).
  *
@@ -614,7 +666,12 @@ void xfer_buffer_set_revoke_hook(xfer_buffer_revoke_hook_t hook);
 
 /**
  * Physical base address of a buffer object's backing, or 0 if the object does
- * not exist. Used by kernel code that must map or DMA the backing directly.
+ * not exist. Takes no frame reference: a release or an owner exit frees the
+ * backing at once, so a caller reaches the frames afterwards only while
+ * nothing can end the object (it owns it and no other thread of its context
+ * releases it), or through a pin -- {@code xfer_buffer_cpu_pin}, a DMA
+ * mapping, or the copies {@code xfer_buffer_copy_out} /
+ * {@code xfer_buffer_copy_in}.
  */
 uint64_t xfer_buffer_object_phys(const xfer_buffer_t* buffer);
 

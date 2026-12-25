@@ -110,7 +110,15 @@ transferable, not reborrowable).
   names (bus mastering, MSI/MSI-X and INTx off; `pci_quiesce_context`), so the
   device cannot write into frames that are about to be recycled. The dying
   context's own windows as mapper end, and their frames are freed, only when
-  that quiesce reports a function (`xfer_buffer_dma_release_context`). A
+  that quiesce reports a function (`xfer_buffer_dma_release_context`). The
+  spawner hears of the exit before that release runs, so a restarted driver
+  can be live for the same function while the old windows' frames are still
+  referenced -- and, once freed, handed out again while the device's queues
+  still name them. What keeps the device off them is the successor's duty to
+  reset the device before bus mastering comes back on
+  ([Capability and Policy](10-capability-and-policy.md), "Device Quiesce"); a
+  driver that turned mastering on over a device it had not reset would let
+  stale queue entries reach recycled frames. A
   driver whose profile names no function gets no quiesce
   ([Capability and Policy](10-capability-and-policy.md), "Device Quiesce"), so
   its windows are stranded instead: no context can unmap them and their frames

@@ -40,8 +40,9 @@ Without a directory, `configure` uses `out/default` (`./configure
 configs/x86_64_warp_smp_defconfig`), the directory the shared CLion run configurations
 and `scripts/quality.sh` assume.
 
-`scripts/run_config.sh <config> [target]` configures `out/<config>` from
-`configs/<config>_defconfig` on first use and builds the target.
+`scripts/run_config.sh <config>[+<fragment>...] [target]` configures
+`out/<config>[+<fragment>...]` from `configs/<config>_defconfig` and the named
+fragments (Section 2) on first use and builds the target.
 
 ---
 
@@ -54,6 +55,22 @@ SYMBOL=VALUE` (repeatable; `y`/`n` for bools) overrides individual symbols.
 kconfiglib resolves the file against `Kconfig` on every generation, so defaults
 and dependencies (for example `WASMOS_SMP` requiring `WASMOS_IRQ_IOAPIC`) apply
 without any build-system logic, and the resolved file is written back.
+
+`--fragment NAME|PATH` (repeatable) merges a Kconfig fragment, a partial
+`.config` in `.config` syntax: `configs/fragments/NAME.config`, or any file by
+path. Fragments apply in command-line order, then the `--set` assignments, onto
+the defconfig when the directory is seeded and onto its existing `.config`
+otherwise; a later assignment of a symbol wins. configure resolves the merged
+file before it replaces `.config`, and fails, leaving `.config` as it was, when
+an assignment does not hold in the result: an unknown symbol, an unmet
+`depends on`, a `select` forcing the opposite value, an unquoted string.
+
+| Fragment | Assigns | Use |
+|----------|---------|-----|
+| `no-games` | `WASMOS_GAMES_IMAGE=n` | no WAD download; CI's trees |
+| `sched-stress` | `WASMOS_SCHED_SMP_STRESS=y` | `run-qemu-sched-stress-test` (an SMP defconfig) |
+| `trace` | `WASMOS_TRACE=y` | verbose kernel and guest tracing |
+| `ring3-smoke` | `WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y` | the ring-3 shadow trees (`run-qemu-ring3-*-test`) |
 
 `build.ninja` regenerates itself when `.config`, a Kconfig file, a `BUILD.py`
 manifest, a directory a manifest globbed, `configure` or

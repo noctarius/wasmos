@@ -78,7 +78,7 @@ def main():
             "the gate cannot run.\n"
             "It is OFF by default. Configure a tree that enables it:\n"
             "  ./configure out/sched-stress configs/x86_64_warp_smp_defconfig "
-            "--set WASMOS_SCHED_SMP_STRESS=y\n"
+            "--fragment sched-stress\n"
             "  ninja -C out/sched-stress run-qemu-sched-stress-test\n"
         )
         return EXIT_NOT_BUILT

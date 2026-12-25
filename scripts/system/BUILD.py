@@ -1104,8 +1104,6 @@ def run_targets(b, esp_stamp, images):
     for target, subdir, check, extra in shadows:
         tree = out / subdir
         sets = [
-            "WASMOS_RING3_SMOKE=y",
-            "WASMOS_PM_TEST_HOOKS=y",
             f"WASMOS_ARCH_{machine.name.upper()}=y",
             f"WASMOS_TRACE={trace}",
             f"WASMOS_TLS_CA_BUNDLE_FETCH={ca_fetch}",
@@ -1118,6 +1116,7 @@ def run_targets(b, esp_stamp, images):
             [
                 configure
                 + [tree, root / "configs/wasmos_defconfig", "--reseed", "--no-ide-link"]
+                + ["--fragment", "ring3-smoke"]
                 + [x for a in sets for x in ("--set", a)]
                 + inherited,
                 ["ninja", "-C", tree, check],

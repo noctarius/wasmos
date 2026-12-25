@@ -11,6 +11,19 @@ from the source tree. Re-running configure on an existing directory keeps its
 .config unless --reseed is given. After the first configure, build.ninja
 regenerates itself; running configure again is only needed to change tool paths.
 
+Kconfig fragments combine with a defconfig:
+
+    ./configure out/stress configs/x86_64_warp_smp_defconfig \\
+        --fragment sched-stress --fragment no-games
+
+A fragment is a partial .config (configs/fragments/<name>.config, or any file
+by path). Fragments merge in command-line order, then --set assignments, onto
+the seed when the directory is seeded and onto its existing .config otherwise;
+a later assignment of a symbol wins. The merged file is resolved against
+Kconfig before it replaces .config: an assignment that does not hold there (an
+unknown symbol, an unmet dependency, a select forcing the opposite) fails
+configure and leaves .config as it was.
+
 configure also maintains <srcdir>/compile_commands.json, a symlink to one build
 directory's compile database, so an IDE opening the source tree (CLion, clangd)
 finds it at the root. The link is created when it is missing or dangling and is
@@ -30,7 +43,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
+import re
 import sys
 from pathlib import Path
 
@@ -68,17 +81,62 @@ TOOL_OPTIONS = [
 ]
 
 
-def apply_overrides(dotconfig: Path, assignments: list[str]):
-    """Replace the given symbols' lines in .config; kconfiglib re-resolves the
-    file (defaults, dependencies) when the build is generated."""
-    lines = dotconfig.read_text().splitlines()
-    for assignment in assignments:
-        name, sep, value = assignment.partition("=")
-        if not sep:
+FRAGMENT_DIR = SRCDIR / "configs/fragments"
+NOT_SET = re.compile(r"#\s*CONFIG_(\w+) is not set")
+
+
+def resolve_fragment(arg: str) -> Path:
+    """The fragment file --fragment names: an existing file as given, else
+    configs/fragments/<arg>.config."""
+    path = Path(arg)
+    if path.is_file():
+        return path
+    named = FRAGMENT_DIR / f"{arg}.config"
+    if "/" not in arg and named.is_file():
+        return named
+    known = ", ".join(sorted(p.stem for p in FRAGMENT_DIR.glob("*.config")))
+    raise SystemExit(
+        f"configure: no fragment {arg!r} (not a file, and no {named}); "
+        f"known fragments: {known or 'none'}"
+    )
+
+
+def read_fragment(path: Path) -> list[tuple[str, str, str]]:
+    """The (origin, symbol, value) assignments of a fragment in .config
+    syntax: `CONFIG_X=value` and `# CONFIG_X is not set` (value n). Other
+    comments and blank lines are skipped; anything else is an error."""
+    assignments = []
+    for number, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        origin = f"{path}:{number}"
+        unset = NOT_SET.fullmatch(line)
+        if unset:
+            assignments.append((origin, unset.group(1), "n"))
+            continue
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        if not sep or not name.startswith("CONFIG_"):
             raise SystemExit(
-                f"configure: --set expects SYMBOL=VALUE, got {assignment!r}"
+                f"configure: {origin}: expected CONFIG_SYMBOL=VALUE, got {raw!r}"
             )
-        name = name.removeprefix("CONFIG_")
+        assignments.append((origin, name.removeprefix("CONFIG_"), value))
+    return assignments
+
+
+def parse_set(assignment: str) -> tuple[str, str, str]:
+    """The (origin, symbol, value) of one --set SYMBOL=VALUE."""
+    name, sep, value = assignment.partition("=")
+    if not sep:
+        raise SystemExit(f"configure: --set expects SYMBOL=VALUE, got {assignment!r}")
+    return ("--set", name.removeprefix("CONFIG_"), value)
+
+
+def apply_assignments(text: str, assignments: list[tuple[str, str, str]]) -> str:
+    """text (a .config) with each assigned symbol's line replaced, in order,
+    so a later assignment of a symbol wins over an earlier one."""
+    lines = text.splitlines()
+    for _, name, value in assignments:
         lines = [
             line
             for line in lines
@@ -88,7 +146,76 @@ def apply_overrides(dotconfig: Path, assignments: list[str]):
         lines.append(
             f"# CONFIG_{name} is not set" if value == "n" else f"CONFIG_{name}={value}"
         )
-    dotconfig.write_text("\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
+
+
+def unquote(value: str) -> str:
+    """A .config string value without its quotes and escapes."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return re.sub(r"\\(.)", r"\1", value[1:-1])
+    return value
+
+
+def unmet_assignments(kconf, assignments: list[tuple[str, str, str]]) -> list[str]:
+    """One line per symbol whose resolved value differs from the value last
+    assigned to it: an undefined symbol, an unmet `depends on`, a `select`
+    forcing it on, a range, a promptless symbol, a malformed value."""
+    import kconfiglib
+
+    wanted = {name: (origin, value) for origin, name, value in assignments}
+    problems = []
+    for name, (origin, value) in wanted.items():
+        sym = kconf.syms.get(name)
+        if sym is None or sym.orig_type == kconfiglib.UNKNOWN:
+            problems.append(f"{origin}: CONFIG_{name} is not a Kconfig symbol")
+            continue
+        if sym.orig_type in (kconfiglib.BOOL, kconfiglib.TRISTATE):
+            got = kconfiglib.TRI_TO_STR[sym.tri_value]
+            same = value == got
+        elif sym.orig_type in (kconfiglib.INT, kconfiglib.HEX):
+            got = sym.str_value
+            try:
+                same = int(value, 0) == int(got, 0)
+            except ValueError:
+                same = False
+        else:
+            got = f'"{sym.str_value}"'
+            same = unquote(value) == sym.str_value and value.startswith('"')
+        if same:
+            continue
+        why = []
+        if sym.direct_dep is not kconf.y:
+            why.append(f"depends on {kconfiglib.expr_str(sym.direct_dep)}")
+        if sym.rev_dep is not kconf.n:
+            why.append(f"selected by {kconfiglib.expr_str(sym.rev_dep)}")
+        if not sym.nodes or not any(node.prompt for node in sym.nodes):
+            why.append("has no prompt")
+        problems.append(
+            f"{origin}: CONFIG_{name}={value} resolves to {got}"
+            + (f" ({'; '.join(why)})" if why else "")
+        )
+    return problems
+
+
+def write_config(dotconfig: Path, base: str, assignments: list[tuple[str, str, str]]):
+    """Write base with the assignments applied as dotconfig, resolved against
+    Kconfig. Nothing is written when an assignment does not survive the
+    resolution, so a tree never silently builds without a symbol a fragment
+    or --set asked for."""
+    staged = dotconfig.with_name(".config.merge")
+    staged.write_text(apply_assignments(base, assignments))
+    try:
+        cfg = buildgen.Config(SRCDIR / "Kconfig", staged)
+        problems = unmet_assignments(cfg.kconf, assignments)
+        if problems:
+            state = "left unchanged" if dotconfig.exists() else "not written"
+            raise SystemExit(
+                f"configure: {dotconfig} {state}; these assignments do "
+                "not hold in the resolved configuration:\n  " + "\n  ".join(problems)
+            )
+        staged.replace(dotconfig)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 DEFAULT_BUILDDIR = Path("out/default")
@@ -161,6 +288,14 @@ def parse_args(argv: list[str] | None = None):
         "--reseed",
         action="store_true",
         help="overwrite an existing <builddir>/.config from the defconfig",
+    )
+    ap.add_argument(
+        "--fragment",
+        action="append",
+        default=[],
+        metavar="NAME|PATH",
+        help="merge a Kconfig fragment into <builddir>/.config: a file, or NAME for "
+        "configs/fragments/NAME.config (repeatable; applied in order, before --set)",
     )
     ap.add_argument(
         "--set",
@@ -308,18 +443,25 @@ def main() -> int:
         if tools.get("zig"):
             toolchains.check_zig_version(tools["zig"])
     else:
+        fragments = [resolve_fragment(f) for f in args.fragment]
+        assignments = [a for f in fragments for a in read_fragment(f)]
+        assignments += [parse_set(s) for s in args.set]
+        seed = None
         if not dotconfig.exists() or args.reseed:
             seed = args.defconfig or SRCDIR / "configs/wasmos_defconfig"
             if not seed.is_file():
                 ap.error(f"defconfig {seed} not found")
-            shutil.copyfile(seed, dotconfig)
-            print(f"configure: seeded {dotconfig} from {seed}")
         elif args.defconfig:
             print(
                 f"configure: keeping existing {dotconfig} (pass --reseed to replace it)"
             )
-        if args.set:
-            apply_overrides(dotconfig, args.set)
+        if seed or assignments:
+            base = (seed or dotconfig).read_text()
+            write_config(dotconfig, base, assignments)
+        if seed:
+            print(f"configure: seeded {dotconfig} from {seed}")
+        for fragment in fragments:
+            print(f"configure: merged fragment {fragment} into {dotconfig}")
         overrides = update_overrides(outdir, args)
         tools = toolchains.discover(overrides, SRCDIR)
         tools["python"] = sys.executable

@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -83,6 +84,176 @@ class ConfigurePositionalsTest(unittest.TestCase):
             _, args = configure.parse_args(["--regen", str(builddir)])
         self.assertEqual(args.builddir, builddir)
         self.assertIsNone(args.defconfig)
+
+
+class FragmentTest(unittest.TestCase):
+    """Kconfig fragments merged onto a defconfig or an existing .config,
+    resolved against the tree's Kconfig before they replace .config."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name).resolve()
+        self.dotconfig = self.dir / ".config"
+        self.defconfig = ROOT / "configs/x86_64_warp_smp_defconfig"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def fragment(self, name, text):
+        path = self.dir / name
+        path.write_text(text)
+        return path
+
+    def merge(self, *fragments, sets=(), base=None):
+        assignments = [a for f in fragments for a in configure.read_fragment(f)]
+        assignments += [configure.parse_set(s) for s in sets]
+        base = base if base is not None else self.defconfig.read_text()
+        configure.write_config(self.dotconfig, base, assignments)
+        return self.dotconfig.read_text().splitlines()
+
+    def test_fragment_syntax(self):
+        frag = self.fragment(
+            "f.config",
+            "# a comment\n\nCONFIG_WASMOS_TRACE=y\n"
+            "# CONFIG_WASMOS_GAMES_IMAGE is not set\n"
+            'CONFIG_WASMOS_CMDLINE_EXTRA="a b"\n',
+        )
+        self.assertEqual(
+            [(n, v) for _, n, v in configure.read_fragment(frag)],
+            [
+                ("WASMOS_TRACE", "y"),
+                ("WASMOS_GAMES_IMAGE", "n"),
+                ("WASMOS_CMDLINE_EXTRA", '"a b"'),
+            ],
+        )
+        bad = self.fragment("bad.config", "WASMOS_TRACE=y\n")
+        with self.assertRaises(SystemExit) as refused:
+            configure.read_fragment(bad)
+        self.assertIn("bad.config:1", str(refused.exception))
+
+    def test_name_resolves_under_configs_fragments(self):
+        self.assertEqual(
+            configure.resolve_fragment("sched-stress"),
+            ROOT / "configs/fragments/sched-stress.config",
+        )
+        own = self.fragment("own.config", "CONFIG_WASMOS_TRACE=y\n")
+        self.assertEqual(configure.resolve_fragment(str(own)), own)
+        with self.assertRaises(SystemExit) as refused:
+            configure.resolve_fragment("no-such-fragment")
+        self.assertIn("sched-stress", str(refused.exception))
+
+    def test_fragments_merge_onto_the_defconfig(self):
+        lines = self.merge(
+            configure.resolve_fragment("sched-stress"),
+            configure.resolve_fragment("no-games"),
+        )
+        self.assertIn("CONFIG_WASMOS_SCHED_SMP_STRESS=y", lines)
+        self.assertIn("# CONFIG_WASMOS_GAMES_IMAGE is not set", lines)
+        # The defconfig's own choices survive the merge.
+        self.assertIn("CONFIG_WASMOS_WASM_RUNTIME_WARP=y", lines)
+        self.assertIn("CONFIG_WASMOS_SMP=y", lines)
+
+    def test_later_assignment_wins(self):
+        on = self.fragment("on.config", "CONFIG_WASMOS_TRACE=y\n")
+        off = self.fragment("off.config", "# CONFIG_WASMOS_TRACE is not set\n")
+        self.assertIn("# CONFIG_WASMOS_TRACE is not set", self.merge(on, off))
+        self.assertIn("CONFIG_WASMOS_TRACE=y", self.merge(off, on))
+        self.assertIn(
+            "# CONFIG_WASMOS_TRACE is not set", self.merge(on, sets=["WASMOS_TRACE=n"])
+        )
+
+    def test_fragment_selects_a_choice(self):
+        wasm3 = self.fragment("wasm3.config", "CONFIG_WASMOS_WASM_RUNTIME_WASM3=y\n")
+        lines = self.merge(wasm3)
+        self.assertIn("CONFIG_WASMOS_WASM_RUNTIME_WASM3=y", lines)
+        self.assertNotIn("CONFIG_WASMOS_WASM_RUNTIME_WARP=y", lines)
+
+    def test_fragment_merges_onto_an_existing_config(self):
+        self.merge(sets=["WASMOS_TRACE=y"])
+        lines = self.merge(
+            configure.resolve_fragment("sched-stress"),
+            base=self.dotconfig.read_text(),
+        )
+        self.assertIn("CONFIG_WASMOS_TRACE=y", lines)
+        self.assertIn("CONFIG_WASMOS_SCHED_SMP_STRESS=y", lines)
+
+    def test_assignment_that_does_not_hold_leaves_config_unchanged(self):
+        before = "\n".join(self.merge()) + "\n"
+        # WASMOS_GAMES_IMAGE depends on WASMOS_APP_DOOM: with Doom off the
+        # resolved configuration cannot carry it.
+        games = self.fragment(
+            "games.config",
+            "# CONFIG_WASMOS_APP_DOOM is not set\nCONFIG_WASMOS_GAMES_IMAGE=y\n",
+        )
+        for assignments in (
+            [games],
+            [self.fragment("unknown.config", "CONFIG_WASMOS_NO_SUCH_SYMBOL=y\n")],
+            [self.fragment("unquoted.config", "CONFIG_WASMOS_CMDLINE_EXTRA=a\n")],
+        ):
+            with self.subTest(fragment=assignments[0].name):
+                with self.assertRaises(SystemExit) as refused:
+                    self.merge(*assignments, base=before)
+                self.assertIn(f"{assignments[0]}:", str(refused.exception))
+                self.assertEqual(self.dotconfig.read_text(), before)
+                self.assertFalse((self.dir / ".config.merge").exists())
+        with self.assertRaises(SystemExit) as refused:
+            self.merge(games, base=before)
+        self.assertIn("depends on WASMOS_APP_DOOM", str(refused.exception))
+
+    def test_tracked_fragments_hold_on_every_smp_defconfig(self):
+        for defconfig in sorted((ROOT / "configs").glob("*_smp_defconfig")):
+            for fragment in sorted((ROOT / "configs/fragments").glob("*.config")):
+                with self.subTest(defconfig=defconfig.name, fragment=fragment.name):
+                    self.merge(fragment, base=defconfig.read_text())
+
+    def test_fragment_option_is_repeatable(self):
+        _, args = configure.parse_args(
+            [
+                "out/x",
+                "configs/x86_64_warp_smp_defconfig",
+                "--fragment",
+                "sched-stress",
+                "--fragment",
+                "no-games",
+            ]
+        )
+        self.assertEqual(args.fragment, ["sched-stress", "no-games"])
+
+
+class RunConfigTest(unittest.TestCase):
+    """scripts/run_config.sh turns `<config>+<fragment>...` into one build
+    directory seeded from the defconfig and those fragments."""
+
+    def test_plus_suffixes_become_fragments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "configs").mkdir()
+            (tmp / "configs/x_defconfig").write_text("")
+            record = tmp / "configure.args"
+            for tool, body in (
+                ("configure", f'printf "%s\\n" "$@" > {record}\n'),
+                ("ninja", "exit 0\n"),
+            ):
+                (tmp / tool).write_text("#!/bin/sh\n" + body)
+                (tmp / tool).chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+            subprocess.run(
+                ["sh", str(ROOT / "scripts/run_config.sh"), "x+sched-stress+no-games"],
+                cwd=tmp,
+                env=env,
+                check=True,
+            )
+            self.assertEqual(
+                record.read_text().splitlines(),
+                [
+                    "out/x+sched-stress+no-games",
+                    "configs/x_defconfig",
+                    "--fragment",
+                    "sched-stress",
+                    "--fragment",
+                    "no-games",
+                ],
+            )
 
 
 class ZigVersionTest(unittest.TestCase):

@@ -93,6 +93,16 @@ class AcpiScanOffBootPathTest(unittest.TestCase):
             s.expect(SERIAL_READY, timeout_s=90),
             "the ACPI-matched serial driver was never spawned after the late scan",
         )
+        # Regression: #534 -- the command was typed as soon as the serial
+        # driver announced itself, while the late scan was still spawning
+        # drivers, and its echo deadline ran out before the shell read it. No
+        # prompt is awaited here, so expect()'s first-prompt settle never ran.
+        # settle() returns once a probe word typed raw comes back echoed: keys
+        # reach the shell.
+        self.assertTrue(
+            s.settle(),
+            "typed keys never reached the shell over COM1 after the late ACPI scan",
+        )
         start = s.send_command("echo acpi-late-ok", timeout_s=30)
         self.assertTrue(
             s.expect_from(start, b"acpi-late-ok", timeout_s=30),

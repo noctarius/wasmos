@@ -563,6 +563,24 @@ wasm code that runs during a callback can reach the native payload's in-heap
 data, such as mbedTLS's bignum limbs; that is within the privilege of the
 process, which its native code already has.
 
+**The library heap.** `src/libnbridge/native/nbridge_heap.c` is a two-level
+segregated-fit allocator: free blocks lie in doubly linked lists, one per size
+class (one size per class below 1 KiB, eight classes per power of two above),
+whose heads and a bitmap of the non-empty ones are native state. Allocation
+takes a list head and free merges a block with its free neighbours through
+boundary tags, so neither walks a list. The block headers, boundary tags and
+links lie in linear memory, which any wasm module of the process can write,
+so the heap trusts none of them: every header it reads, links, frees or hands
+out lies whole inside the window up to `WASMOS_NLIB_LINMEM_LIMIT`, aligned,
+with a sane size; a link names a free block that links back, a boundary tag a
+free block of the tagged size, and a freed block is in use. Any other header
+ends the process. Lists are never walked, so a rewritten link cannot loop.
+Every native write the heap makes therefore lands inside the linear memory: a
+rewritten header can misplace blocks there, which wasm code can write anyway,
+and never steer a native write outside it. `tests/unit/test_nbridge_heap.c`
+checks both halves. A payload's memory functions are libc's
+(`src/libc/src/mem.c`), which use the general-purpose registers only.
+
 **Building one.** A library's interface is a `<name>.nlib.yaml` file;
 `scripts/gen_native_lib.py` generates the facade (imports, exported wrappers,
 callback dispatch) and the payload's thunks, export table and descriptor into

@@ -441,7 +441,8 @@ def native_payload(b, name, sources, flags=(), objs=()):
     """Build the native payload of native-backed library `name` for the tree's
     architecture: `sources` (the library's native code and its generated
     <library>_native.c, scripts/gen_native_lib.py) with the bridge runtime
-    (src/libnbridge/native), linked into native/<name>.<arch>.so. `objs` are
+    (src/libnbridge/native) and libc's memory functions (src/libc/src/mem.c),
+    linked into native/<name>.<arch>.so. `objs` are
     objects the library compiled itself, such as vendored code built with
     other warnings than NATIVE_PAYLOAD_CFLAGS allow, compiled with those flags
     otherwise. Returns the {arch: path} mapping pack(native=...) takes."""
@@ -457,10 +458,15 @@ def native_payload(b, name, sources, flags=(), objs=()):
         [
             *sources,
             runtime / "nbridge.c",
-            runtime / "nbridge_mem.c",
+            runtime / "nbridge_heap.c",
             runtime / f"nbridge_switch_{target.name}.S",
         ],
         cflags=[*NATIVE_PAYLOAD_CFLAGS, *includes, *flags],
+        subdir=f"obj/native-payload/{name}",
+    )
+    objs += native.compile(
+        [b.root / "src/libc/src/mem.c"],
+        cflags=[*NATIVE_PAYLOAD_CFLAGS, "-iquote", str(b.root / "src/libc/include")],
         subdir=f"obj/native-payload/{name}",
     )
     elf = native.link(

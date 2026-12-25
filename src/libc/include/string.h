@@ -12,9 +12,9 @@ extern "C" {
 /* NULL handling, which ISO C leaves undefined: the length functions report 0,
  * the string comparisons order NULL before any non-NULL string (NULL vs NULL
  * compares equal), the copies return their destination unmodified, the search
- * functions return NULL, and memcpy/memmove/memset return their destination
- * without touching memory. memcmp is the exception: it dereferences whatever it
- * is given once the pointers differ and `count` is non-zero. */
+ * functions return NULL, memcpy/memmove/memset return their destination
+ * without touching memory, and memcmp orders a NULL range before a non-NULL
+ * one. */
 
 size_t strlen(const char* s);
 /* Length of `s`, stopping at `max_len`; the string need not be terminated
@@ -58,6 +58,8 @@ char* strrchr(const char* s, int ch);
 /* First occurrence of `needle` in `haystack`, or NULL. An empty needle matches
  * at `haystack`. Plain O(n*m) scan, no Boyer-Moore. */
 char* strstr(const char* haystack, const char* needle);
+/* The memory functions (src/libc/src/mem.c) are libc's and every native
+ * payload's. */
 /* Copies `count` bytes forward in 32/8/1-byte steps. NOT overlap-safe: use
  * memmove when the ranges can overlap. Returns `dest`. */
 void* memcpy(void* dest, const void* src, size_t count);
@@ -67,7 +69,8 @@ void* memmove(void* dest, const void* src, size_t count);
 /* Fills `count` bytes with the low byte of `value`, aligning to 8 and then
  * storing 64 bits at a time. Returns `dest`. */
 void* memset(void* dest, int value, size_t count);
-/* Returns the difference of the first differing bytes compared as unsigned
+/* Compares 8 bytes at a time up to the first unequal word. Returns the
+ * difference of the first differing bytes compared as unsigned
  * chars, or 0 when the ranges are equal, `count` is 0, or both pointers are the
  * same address. */
 int memcmp(const void* lhs, const void* rhs, size_t count);

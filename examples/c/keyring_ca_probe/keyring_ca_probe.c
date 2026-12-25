@@ -19,8 +19,10 @@
  * `keyring_ca_probe impostor <seconds>` registers the service name "keyring"
  * -- as any process may while the keyring is not running -- prints
  * "impostor registered" (or "impostor refused <code> <name>"), prints
- * "impostor asked <type>" for every request it receives, and ends after
- * <seconds>. A TLS client must not ask it, since it lacks keyring.register.
+ * "impostor asked <type>" for every CA roots request it receives, and ends
+ * on the first KEYRING_IPC_LIST_REQ (`keyring_ca_probe list 0` sends one),
+ * answering it keyring.NOT_RUNNING, or after <seconds>. A TLS client must
+ * not ask it, since it lacks keyring.register.
  *
  * `keyring_ca_probe victim <seconds>` lends the keyring WRITE on a 4096-byte
  * buffer of its own filled with 0xAA, without asking anything, prints
@@ -188,13 +190,28 @@ static int read_roots(int32_t reply_ep) {
     return failed;
 }
 
-/* The impostor's event loop: every request it receives is printed, and each
- * park that times out counts one second down. */
+/* The impostor's event loop: every CA roots request it receives is printed,
+ * a LIST request ends it, and each park that times out counts one second
+ * down. */
 static int32_t g_seconds_left;
+static int32_t g_impostor_ep;
 
 static void impostor_on_request(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     printf("keyring_ca_probe: impostor asked %d\n", (int)msg->type);
+}
+
+static void impostor_on_end(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    (void)wasmos_ipc_send(msg->source,
+                          g_impostor_ep,
+                          KEYRING_IPC_ERROR,
+                          msg->request_id,
+                          WASMOS_ERR_KEYRING_NOT_RUNNING,
+                          0,
+                          0,
+                          0);
+    g_seconds_left = 0;
 }
 
 static void impostor_tick(void* user) {
@@ -224,8 +241,10 @@ static int impostor(int32_t reply_ep, int32_t seconds) {
         return 1;
     }
     puts("keyring_ca_probe: impostor registered");
+    g_impostor_ep = reply_ep;
     if (wasmos_sys_event_register(&g_loop, KEYRING_IPC_CA_ROOTS_REQ, impostor_on_request, NULL) !=
-        0) {
+            0 ||
+        wasmos_sys_event_register(&g_loop, KEYRING_IPC_LIST_REQ, impostor_on_end, NULL) != 0) {
         puts("keyring_ca_probe: setup failed");
         return 1;
     }

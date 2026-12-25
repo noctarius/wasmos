@@ -317,7 +317,11 @@ class KeyringCaRootsTest(_BundleSession, unittest.TestCase):
             self.wait_log_count(b"[supervisor] keyring stopped", 1, 30),
             f"the keyring did not stop\n--- tail ---\n{session.tail()}\n",
         )
-        start = session.send_command("spawn keyring_ca_probe impostor 15", timeout_s=30)
+        # The impostor lives until the test ends it with a LIST request, so
+        # the client's lookup cannot outlast it however slow the guest is.
+        start = session.send_command(
+            "spawn keyring_ca_probe impostor 600", timeout_s=30
+        )
         if not session.expect_from(
             start, re.compile(rb"keyring_ca_probe: impostor (registered|refused)"), 30
         ):
@@ -325,6 +329,7 @@ class KeyringCaRootsTest(_BundleSession, unittest.TestCase):
         self.assertIn(b"impostor registered", session.buf[start:], "the name is free")
         trust, _ = self.run_client_trust()
         self.assertEqual(trust, TLS_TRUST_SOURCE, "a name without keyring.register")
+        session.send_command("keyring_ca_probe list 0", timeout_s=30)
         if not session.expect_from(
             start, re.compile(rb"keyring_ca_probe: impostor done"), 60
         ):
@@ -341,29 +346,34 @@ class KeyringCaRootsTest(_BundleSession, unittest.TestCase):
         trust, again = self.run_client_trust()
         self.assertEqual((trust, again), (2, 2))
 
-
     def test_e_a_listing_goes_only_into_a_buffer_the_sender_lent(self) -> None:
         """Regression: #1061 -- KEYRING_IPC_LIST_REQ wrote into whatever
         buffer it named that the keyring held WRITE on, and every TLS client
         lends it WRITE on its trust buffer until the roots are written: a
         process could overwrite another's roots with the listing."""
         session = self.session
-        start = session.send_command("spawn keyring_ca_probe victim 10", timeout_s=30)
+        start = session.send_command("spawn keyring_ca_probe victim 20", timeout_s=30)
         victim = re.compile(rb"keyring_ca_probe: victim (\d+)\r?\n")
         if not session.expect_from(start, victim, 30):
-            self.fail(f"the victim did not lend its buffer\n--- tail ---\n{session.tail()}\n")
+            self.fail(
+                f"the victim did not lend its buffer\n--- tail ---\n{session.tail()}\n"
+            )
         buffer = int(victim.search(session.buf, start).group(1))
         at = session.send_command("keyring_ca_probe list %d" % buffer, timeout_s=30)
         listed = re.compile(rb"keyring_ca_probe: list (-?\d+) (\S+)")
         if not session.expect_from(at, listed, 30):
-            self.fail(f"the list request was not answered\n--- tail ---\n{session.tail()}\n")
+            self.fail(
+                f"the list request was not answered\n--- tail ---\n{session.tail()}\n"
+            )
         end = re.compile(rb"keyring_ca_probe: victim (intact|written)")
         if not session.expect_from(start, end, 60):
             self.fail(f"the victim did not end\n--- tail ---\n{session.tail()}\n")
         self.assertEqual(
             end.search(session.buf, start).group(1), b"intact", "the victim's buffer"
         )
-        self.assertEqual(listed.search(session.buf, at).group(2), b"keyring.BAD_REQUEST")
+        self.assertEqual(
+            listed.search(session.buf, at).group(2), b"keyring.BAD_REQUEST"
+        )
 
 
 @unittest.skipUnless(

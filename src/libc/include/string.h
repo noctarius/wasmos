@@ -76,7 +76,9 @@ int memcmp(const void* lhs, const void* rhs, size_t count);
  * branch in the source and none in the code WARP compiles from it; the
  * accumulator is volatile, so clang cannot fold the loop back into an early
  * exit. That is best effort: neither the JIT nor the CPU promises timing.
- * A NULL range is read like memcmp's when `count` is non-zero.
+ * A NULL range with a non-zero `count` is dereferenced, which is undefined
+ * behavior, as in OpenBSD; neither function guards it, since a guard is a
+ * branch.
  * timingsafe_bcmp returns 0 when the ranges are equal, else 1;
  * timingsafe_memcmp returns -1, 0 or 1 as the first differing byte, compared
  * as unsigned chars, orders them. */

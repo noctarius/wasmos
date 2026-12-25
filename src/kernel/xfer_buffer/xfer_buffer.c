@@ -43,6 +43,20 @@ typedef struct {
     uint32_t dma_direction_flags;
 } object_slot_t;
 
+/* A borrow edge and the DMA mapping its borrower may attach to it.
+ *
+ * The mapping outlives the borrow's authority (docs/architecture/12-dma-transfers.md,
+ * "DMA window ≠ buffer lifecycle"): a release or a context teardown that revokes
+ * the borrow clears `active` but leaves a mapped slot's `dma_active` set, and
+ * the slot keeps the frame reference the mapping took (`dma_pin_base`,
+ * `dma_pin_pages`) until the mapper unmaps it or its context is dropped with its
+ * device quiesced (xfer_buffer_dma_release_context). Such a slot is found only
+ * by borrow_find_mapping, never by the lookups that grant access, and is not
+ * reused while `dma_active` is set.
+ *
+ * `dma_stranded` marks a mapping whose mapper died with no quiesced device: no
+ * context can unmap it, and its frames stay allocated. `dma_orphaned` marks a
+ * mapping whose pages are counted in g_dma_orphaned_pages. */
 typedef struct {
     uint8_t active;
     uint32_t borrow_id;
@@ -53,9 +67,14 @@ typedef struct {
     uint32_t borrower_context_id;
     uint32_t flags;
     uint8_t dma_active;
+    uint8_t dma_stranded;
+    uint8_t dma_orphaned;
     uint32_t dma_offset;
     uint32_t dma_length;
     uint32_t dma_direction_flags;
+    uint32_t dma_generation; /* this mapping's xfer_buffer_dma_mapping_t.generation */
+    uint64_t dma_pin_base;   /* first frame the mapping holds a reference on */
+    uint32_t dma_pin_pages;  /* frames referenced; 0 for a FRAMEBUFFER object */
 } borrow_slot_t;
 
 static list_t g_objects;
@@ -63,6 +82,14 @@ static list_t g_borrows;
 static uint8_t g_initialized;
 static uint32_t g_next_buffer_id = 1u;
 static uint32_t g_next_borrow_id = 1u;
+/* Frame references, in pages summed over mappings, that borrow-side DMA
+ * mappings hold after their object's owner released it or exited, or after
+ * their mapper died with no quiesced device (stranded). A page enters when its
+ * mapping becomes either; it leaves at the unmap that drops the reference, and
+ * a stranded mapping's pages never leave. Guarded by g_xfer_lock. */
+static uint64_t g_dma_orphaned_pages;
+/* Next borrow mapping's generation; never 0, which names an owner mapping. */
+static uint32_t g_next_dma_generation = 1u;
 
 /* SMP guard for the whole object/borrow registry (g_objects, g_borrows, the id
  * counters, and the init-once flag). The kernel runs multi-core and every
@@ -123,9 +150,10 @@ static borrow_slot_t* borrow_alloc(void) {
     list_iter_t it;
     borrow_slot_t* slot = 0;
 
+    /* A revoked slot whose DMA mapping is still live is not free. */
     slot = (borrow_slot_t*)list_first(&g_borrows, &it);
     while (slot) {
-        if (!slot->active) {
+        if (!slot->active && !slot->dma_active) {
             return slot;
         }
         slot = (borrow_slot_t*)list_next(&it);
@@ -184,6 +212,26 @@ static borrow_slot_t* borrow_find(uint32_t borrow_id) {
     return 0;
 }
 
+/* The slot carrying borrow_id's DMA mapping: the borrow while it is active, or
+ * after it was revoked while its mapping is still live. Borrow ids are never
+ * reissued, so at most one slot matches. */
+static borrow_slot_t* borrow_find_mapping(uint32_t borrow_id) {
+    list_iter_t it;
+    borrow_slot_t* slot = 0;
+
+    if (borrow_id == 0u || registry_init_once() != 0) {
+        return 0;
+    }
+    slot = (borrow_slot_t*)list_first(&g_borrows, &it);
+    while (slot) {
+        if ((slot->active || slot->dma_active) && slot->borrow_id == borrow_id) {
+            return slot;
+        }
+        slot = (borrow_slot_t*)list_next(&it);
+    }
+    return 0;
+}
+
 /* Active borrow held by borrower_context_id on a specific object, if any. A
  * borrower holds at most one active borrow per object. */
 static borrow_slot_t* borrow_find_for(uint32_t buffer_id, uint32_t borrower_context_id) {
@@ -221,10 +269,91 @@ static int object_has_active_borrow(uint32_t buffer_id) {
     return 0;
 }
 
-/* Deactivate every active borrow of an object (top-level borrows and all their
- * reborrows share the object's buffer_id). Used by owner-side release as a
- * "transient unborrow": the owner tears the whole borrow tree down when it
- * destroys the object. DMA state on each revoked borrow is cleared. */
+/* Takes the frame reference a borrow-side mapping of [offset, offset+length)
+ * holds: one on every page of the object the range touches, all or none. A
+ * frame that cannot take one more (pfa_try_pin_page: its count saturated, #939,
+ * or the frame quarantined) refuses the whole mapping with FRAME_REFS, after
+ * the references already taken are dropped again, so the slot never records a
+ * reference it does not hold. A FRAMEBUFFER object's firmware frames are not
+ * the allocator's and get none. */
+static int borrow_dma_pin(borrow_slot_t* slot, const object_slot_t* object, uint32_t offset,
+                          uint32_t length) {
+    slot->dma_pin_base = 0u;
+    slot->dma_pin_pages = 0u;
+    if (object->kind != BUFFER_KIND_TRANSFER) {
+        return WASMOS_ERR_NONE;
+    }
+    uint32_t first = offset / XFER_PAGE_SIZE;
+    uint32_t last = (offset + length - 1u) / XFER_PAGE_SIZE;
+    uint64_t base = object->phys_base + (uint64_t)first * XFER_PAGE_SIZE;
+    uint32_t pages = last - first + 1u;
+    for (uint32_t i = 0; i < pages; i++) {
+        if (!pfa_try_pin_page(base + (uint64_t)i * XFER_PAGE_SIZE)) {
+            if (i != 0u) {
+                pfa_free_pages(base, i);
+            }
+            return WASMOS_ERR_XFER_BUFFER_FRAME_REFS;
+        }
+    }
+    slot->dma_pin_base = base;
+    slot->dma_pin_pages = pages;
+    return WASMOS_ERR_NONE;
+}
+
+/* Counts a live mapping's pages in g_dma_orphaned_pages, once. */
+static void borrow_dma_orphan(borrow_slot_t* slot) {
+    if (!slot->dma_orphaned) {
+        g_dma_orphaned_pages += slot->dma_pin_pages;
+        slot->dma_orphaned = 1u;
+    }
+}
+
+/* Ends a borrow-side mapping and drops its frame reference. Frames whose owner
+ * already released the object are freed here. */
+static void borrow_dma_release(borrow_slot_t* slot) {
+    if (slot->dma_pin_pages != 0u) {
+        pfa_free_pages(slot->dma_pin_base, slot->dma_pin_pages);
+    }
+    if (slot->dma_orphaned) {
+        g_dma_orphaned_pages -= slot->dma_pin_pages;
+    }
+    slot->dma_active = 0u;
+    slot->dma_stranded = 0u;
+    slot->dma_orphaned = 0u;
+    slot->dma_pin_base = 0u;
+    slot->dma_pin_pages = 0u;
+}
+
+/* 1 when the borrow or any active reborrow downstream of it has a live DMA
+ * mapping, else 0. */
+static int borrow_tree_dma_mapped(uint32_t borrow_id) {
+    list_iter_t it;
+    borrow_slot_t* slot = 0;
+
+    slot = (borrow_slot_t*)list_first(&g_borrows, &it);
+    while (slot) {
+        if (slot->active && slot->borrow_id == borrow_id && slot->dma_active) {
+            return 1;
+        }
+        slot = (borrow_slot_t*)list_next(&it);
+    }
+    slot = (borrow_slot_t*)list_first(&g_borrows, &it);
+    while (slot) {
+        if (slot->active && slot->parent_borrow_id == borrow_id &&
+            borrow_tree_dma_mapped(slot->borrow_id)) {
+            return 1;
+        }
+        slot = (borrow_slot_t*)list_next(&it);
+    }
+    return 0;
+}
+
+/* Detaches an object's borrows from it as its owner lets go (release or exit):
+ * deactivates every active borrow of it (top-level borrows and all their
+ * reborrows share the object's buffer_id) -- the "transient unborrow" of a
+ * release -- and counts every live borrow-side mapping of it, active or
+ * already revoked, as orphaned. Each mapping keeps its frame reference until
+ * its mapper unmaps it. */
 static void object_revoke_all_borrows(uint32_t buffer_id) {
     list_iter_t it;
     borrow_slot_t* slot = 0;
@@ -234,16 +363,19 @@ static void object_revoke_all_borrows(uint32_t buffer_id) {
     }
     slot = (borrow_slot_t*)list_first(&g_borrows, &it);
     while (slot) {
-        if (slot->active && slot->buffer_id == buffer_id) {
+        if ((slot->active || slot->dma_active) && slot->buffer_id == buffer_id) {
             slot->active = 0u;
-            slot->dma_active = 0u;
+            if (slot->dma_active) {
+                borrow_dma_orphan(slot);
+            }
         }
         slot = (borrow_slot_t*)list_next(&it);
     }
 }
 
 /* Deactivate a borrow and cascade-revoke every downstream reborrow rooted in
- * it. DMA state attached to any revoked borrow is cleared. */
+ * it. A revoked borrow's live DMA mapping stays, with its frame reference,
+ * until its mapper unmaps it. */
 static void borrow_revoke_tree(uint32_t borrow_id) {
     list_iter_t it;
     borrow_slot_t* slot = 0;
@@ -262,7 +394,6 @@ static void borrow_revoke_tree(uint32_t borrow_id) {
     while (slot) {
         if (slot->active && slot->borrow_id == borrow_id) {
             slot->active = 0u;
-            slot->dma_active = 0u;
             return;
         }
         slot = (borrow_slot_t*)list_next(&it);
@@ -383,6 +514,7 @@ static int xfer_buffer_get_borrowed_locked(uint32_t borrow_id, uint32_t context_
             out_mapping->length = slot->dma_length;
             out_mapping->direction_flags = slot->dma_direction_flags;
             out_mapping->device_addr = object->phys_base + (uint64_t)slot->dma_offset;
+            out_mapping->generation = slot->dma_generation;
             out_mapping->attached_via_borrow = 1u;
             out_mapping->active = 1u;
         } else {
@@ -395,6 +527,7 @@ static int xfer_buffer_get_borrowed_locked(uint32_t borrow_id, uint32_t context_
             out_mapping->length = 0u;
             out_mapping->direction_flags = 0u;
             out_mapping->device_addr = 0u;
+            out_mapping->generation = 0u;
             out_mapping->attached_via_borrow = 0u;
             out_mapping->active = 0u;
         }
@@ -556,13 +689,16 @@ static int xfer_buffer_release_owned_locked(const xfer_buffer_owner_t* owner) {
         return WASMOS_ERR_XFER_BUFFER_NOT_OWNER;
     }
     if (slot->dma_active) {
-        /* Owner-side DMA must be unmapped first (a device may still be reading
-         * the object). Borrow-side DMA is force-cleared by the cascade below. */
+        /* Owner-side DMA is the owner's own window: it unmaps it first. */
         return WASMOS_ERR_XFER_BUFFER_DMA_MAPPED;
     }
     /* Transient unborrow: destroying the object cascade-revokes every borrow of
      * it. The owner holds the lifecycle (owner-push), so release alone tears the
-     * whole borrow tree down; borrowers need not have unborrowed first. */
+     * whole borrow tree down; borrowers need not have unborrowed first, and a
+     * borrower's live DMA mapping does not hold the release back. The owner's
+     * frame reference goes here; each live borrow-side mapping keeps its own
+     * until its mapper unmaps, so a device never writes into freed frames
+     * (docs/architecture/12-dma-transfers.md, "DMA window ≠ buffer lifecycle"). */
     object_revoke_all_borrows(slot->buffer_id);
     object_free_backing(slot);
     slot->active = 0u;
@@ -617,9 +753,13 @@ static int attach_borrow(object_slot_t* object, uint32_t parent_borrow_id,
     slot->borrower_context_id = borrower_context_id;
     slot->flags = flags;
     slot->dma_active = 0u;
+    slot->dma_stranded = 0u;
+    slot->dma_orphaned = 0u;
     slot->dma_offset = 0u;
     slot->dma_length = 0u;
     slot->dma_direction_flags = 0u;
+    slot->dma_pin_base = 0u;
+    slot->dma_pin_pages = 0u;
 
     out_borrow->buffer.kind = object->kind;
     out_borrow->buffer.buffer_id = object->buffer_id;
@@ -719,9 +859,10 @@ static int xfer_buffer_unborrow_locked(const xfer_buffer_borrow_t* borrow) {
     }
     /* The DMA window is the mapper's transient, operational concern (scoped to
      * the device access); a borrow can't be torn down while its DMA is still
-     * mapped — the mapper must unmap it first. Buffer/borrow lifecycle (this
-     * unborrow) is separate and the lender's. */
-    if (slot->dma_active) {
+     * mapped — the mapper must unmap it first. The unborrow tears down every
+     * reborrow downstream too, so a mapping on any of them refuses it the same
+     * way. Buffer/borrow lifecycle (this unborrow) is separate and the lender's. */
+    if (borrow_tree_dma_mapped(slot->borrow_id)) {
         return WASMOS_ERR_XFER_BUFFER_DMA_MAPPED;
     }
     borrow_revoke_tree(slot->borrow_id);
@@ -870,6 +1011,7 @@ static int xfer_buffer_dma_map_owned_locked(const xfer_buffer_owner_t* owner, ui
     out_mapping->length = length;
     out_mapping->direction_flags = direction_flags;
     out_mapping->device_addr = slot->phys_base + (uint64_t)offset;
+    out_mapping->generation = 0u;
     out_mapping->attached_via_borrow = 0u;
     out_mapping->active = 1u;
     return WASMOS_ERR_NONE;
@@ -901,10 +1043,20 @@ static int xfer_buffer_dma_map_borrow_locked(const xfer_buffer_borrow_t* borrow,
     if (slot->dma_active) {
         return WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE;
     }
+    int pin_rc = borrow_dma_pin(slot, object, offset, length);
+    if (pin_rc != WASMOS_ERR_NONE) {
+        return pin_rc;
+    }
     slot->dma_active = 1u;
+    slot->dma_stranded = 0u;
+    slot->dma_orphaned = 0u;
     slot->dma_offset = offset;
     slot->dma_length = length;
     slot->dma_direction_flags = direction_flags;
+    slot->dma_generation = g_next_dma_generation++;
+    if (g_next_dma_generation == 0u) {
+        g_next_dma_generation = 1u;
+    }
 
     out_mapping->buffer.kind = object->kind;
     out_mapping->buffer.buffer_id = object->buffer_id;
@@ -915,6 +1067,7 @@ static int xfer_buffer_dma_map_borrow_locked(const xfer_buffer_borrow_t* borrow,
     out_mapping->length = length;
     out_mapping->direction_flags = direction_flags;
     out_mapping->device_addr = object->phys_base + (uint64_t)offset;
+    out_mapping->generation = slot->dma_generation;
     out_mapping->attached_via_borrow = 1u;
     out_mapping->active = 1u;
     return WASMOS_ERR_NONE;
@@ -942,10 +1095,12 @@ static int xfer_buffer_dma_unmap_locked(xfer_buffer_dma_mapping_t* mapping) {
         return WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING;
     }
     if (mapping->attached_via_borrow) {
-        borrow_slot_t* slot = borrow_find(mapping->borrow_id);
-        if (slot) {
-            slot->dma_active = 0u;
+        borrow_slot_t* slot = borrow_find_mapping(mapping->borrow_id);
+        if (!slot || !slot->dma_active || slot->dma_stranded ||
+            slot->dma_generation != mapping->generation) {
+            return WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING;
         }
+        borrow_dma_release(slot);
     } else {
         object_slot_t* slot = object_find_by_id(mapping->buffer.buffer_id);
         if (slot) {
@@ -954,6 +1109,40 @@ static int xfer_buffer_dma_unmap_locked(xfer_buffer_dma_mapping_t* mapping) {
     }
     mapping->active = 0u;
     return WASMOS_ERR_NONE;
+}
+
+static int xfer_buffer_dma_unmap_borrow_locked(uint32_t borrow_id, uint32_t context_id) {
+    if (context_id == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    borrow_slot_t* slot = borrow_find_mapping(borrow_id);
+    if (!slot) {
+        return WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
+    }
+    if (slot->borrower_context_id != context_id) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    if (!slot->dma_active || slot->dma_stranded) {
+        return WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING;
+    }
+    borrow_dma_release(slot);
+    return WASMOS_ERR_NONE;
+}
+
+static void xfer_buffer_dma_release_context_locked(uint32_t context_id) {
+    list_iter_t it;
+    borrow_slot_t* slot = 0;
+
+    if (context_id == 0u || registry_init_once() != 0) {
+        return;
+    }
+    slot = (borrow_slot_t*)list_first(&g_borrows, &it);
+    while (slot) {
+        if (slot->dma_active && !slot->dma_stranded && slot->borrower_context_id == context_id) {
+            borrow_dma_release(slot);
+        }
+        slot = (borrow_slot_t*)list_next(&it);
+    }
 }
 
 static void xfer_buffer_drop_context_locked(uint32_t context_id) {
@@ -975,22 +1164,29 @@ static void xfer_buffer_drop_context_locked(uint32_t context_id) {
         borrow = (borrow_slot_t*)list_next(&it);
     }
     /* Destroy objects owned by this context, revoking any borrows still rooted
-     * in them and freeing their backing. */
+     * in them and freeing the owner's reference on their backing; a live
+     * borrow-side mapping keeps its own. */
     object = (object_slot_t*)list_first(&g_objects, &it);
     while (object) {
         if (object->active && object->owner_context_id == context_id) {
-            list_iter_t bit;
-            borrow_slot_t* b = (borrow_slot_t*)list_first(&g_borrows, &bit);
-            while (b) {
-                if (b->active && b->buffer_id == object->buffer_id) {
-                    borrow_revoke_tree(b->borrow_id);
-                }
-                b = (borrow_slot_t*)list_next(&bit);
-            }
+            object_revoke_all_borrows(object->buffer_id);
             object_free_backing(object);
             object->active = 0u;
         }
         object = (object_slot_t*)list_next(&it);
+    }
+    /* A DMA mapping the context still holds as mapper was not released through
+     * xfer_buffer_dma_release_context, so nothing reported its device quiesced:
+     * the device may still write the frames. The mapping is stranded and keeps
+     * its frame reference for good -- a bounded leak in place of a write into
+     * recycled memory. */
+    borrow = (borrow_slot_t*)list_first(&g_borrows, &it);
+    while (borrow) {
+        if (borrow->dma_active && borrow->borrower_context_id == context_id) {
+            borrow->dma_stranded = 1u;
+            borrow_dma_orphan(borrow);
+        }
+        borrow = (borrow_slot_t*)list_next(&it);
     }
 }
 
@@ -1147,6 +1343,26 @@ int xfer_buffer_dma_unmap(xfer_buffer_dma_mapping_t* mapping) {
     int rc = xfer_buffer_dma_unmap_locked(mapping);
     ksync_spinlock_unlock(&g_xfer_lock);
     return rc;
+}
+
+int xfer_buffer_dma_unmap_borrow(uint32_t borrow_id, uint32_t context_id) {
+    ksync_spinlock_lock(&g_xfer_lock);
+    int rc = xfer_buffer_dma_unmap_borrow_locked(borrow_id, context_id);
+    ksync_spinlock_unlock(&g_xfer_lock);
+    return rc;
+}
+
+void xfer_buffer_dma_release_context(uint32_t context_id) {
+    ksync_spinlock_lock(&g_xfer_lock);
+    xfer_buffer_dma_release_context_locked(context_id);
+    ksync_spinlock_unlock(&g_xfer_lock);
+}
+
+uint64_t xfer_buffer_dma_orphaned_pages(void) {
+    ksync_spinlock_lock(&g_xfer_lock);
+    uint64_t pages = g_dma_orphaned_pages;
+    ksync_spinlock_unlock(&g_xfer_lock);
+    return pages;
 }
 
 void xfer_buffer_drop_context(uint32_t context_id) {

@@ -85,7 +85,7 @@ upgraded.
 | `pfa_alloc_pages_between(n, min, max)` | First-fit within `[min, max)`; may carve from the front, back, or middle of an extent |
 | `pfa_free_pages(base, n)`            | Decrements refcount; pages reaching 0 are re-inserted sorted and coalesced |
 | `pfa_pin_pages(base, n)`             | Increments refcount (transfer-buffer CPU windows, linear-memory aliases, block-buffer windows, the package image) |
-| `pfa_try_pin_page(phys)`             | Increments one frame's refcount if it can carry a reference, decided under one lock hold; returns 0 without a violation for an untracked, free, quarantined or full (254) frame (the user-memory accessor) |
+| `pfa_try_pin_page(phys)`             | Increments one frame's refcount if it can carry a reference, decided under one lock hold; returns 0 without a violation for an untracked, free, quarantined or full (254) frame (the user-memory accessor; borrow-side DMA mappings, page by page, all or none) |
 
 Every allocator returns 0 on failure.
 The caller must check before use; no fallback or retry is performed.
@@ -462,10 +462,16 @@ until a fault fires. The fault handler wires the specific page on demand.
 `memory.c` has no cross-process sharing. Processes share memory through transfer
 buffers (`src/kernel/xfer_buffer/xfer_buffer.c`): an object owned by one context,
 with borrows that grant other contexts read or write rights. Its frames come from
-`pfa_alloc_pages`, and each CPU window mapped over them pins them
-(`xfer_buffer_cpu_pin`) until it is unmapped or revoked. The object, borrow, and
-window model is in [12-dma-transfers.md](12-dma-transfers.md); where a window lands
-in a WASM process is the next section.
+`pfa_alloc_pages`. The owner holds one reference on each until it releases the
+object or exits. Each CPU window mapped over them pins them
+(`xfer_buffer_cpu_pin`) until it is unmapped or revoked. Each borrow-side DMA
+mapping holds one reference on every page its range touches, taken at
+`xfer_buffer_dma_map_borrow` and dropped only when its mapper unmaps it or the
+mapper's reap finds its device quiesced -- not when the borrow is revoked or the
+owner lets go -- so a device is never left transferring into a freed frame; a
+mapping whose mapper died unquiesced keeps its reference for good. The object,
+borrow, window and DMA model is in [12-dma-transfers.md](12-dma-transfers.md);
+where a window lands in a WASM process is the next section.
 
 ---
 

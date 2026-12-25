@@ -66,7 +66,9 @@ int32_t hostcall_dma_map_borrow(int32_t borrow_id, int32_t offset, int32_t lengt
     }
     /* The window check needs the mapping to exist, because what it bounds is the
      * PHYSICAL address the device will be programmed with, which only the
-     * mapping knows. Both refusals from here on therefore undo it first. */
+     * mapping knows. Both refusals from here on therefore undo it first, through
+     * the handle the map returned: it names this mapping by generation, so a
+     * sibling thread's unmap and remap of the borrow in between is left alone. */
     if (!capability_dma_range_allowed(
             context_id, mapping.device_addr, (uint64_t)(uint32_t)length)) {
         (void)xfer_buffer_dma_unmap(&mapping);
@@ -111,8 +113,6 @@ int32_t hostcall_dma_sync_borrow(int32_t borrow_id, int32_t offset, int32_t leng
 
 int32_t hostcall_dma_unmap_borrow(int32_t borrow_id) {
     uint32_t context_id = 0;
-    xfer_buffer_borrow_t borrow;
-    xfer_buffer_dma_mapping_t mapping;
 
     if (borrow_id <= 0) {
         return WASMOS_ERR_DMA_INVALID;
@@ -120,11 +120,10 @@ int32_t hostcall_dma_unmap_borrow(int32_t borrow_id) {
     if (dma_caller_context(&context_id) != 0 || !dma_capability_allows(context_id)) {
         return WASMOS_ERR_DMA_DENY;
     }
-    if (xfer_buffer_get_borrowed((uint32_t)borrow_id, context_id, &borrow, &mapping) !=
-        WASMOS_ERR_NONE) {
-        return WASMOS_ERR_DMA_DENY;
-    }
-    if (xfer_buffer_dma_unmap(&mapping) != WASMOS_ERR_NONE) {
+    /* Resolved by borrow id rather than through xfer_buffer_get_borrowed: the
+     * mapping outlives a borrow its lender or owner revoked while the device
+     * was programmed, and only this unmap ends it. */
+    if (xfer_buffer_dma_unmap_borrow((uint32_t)borrow_id, context_id) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_DMA_DENY;
     }
     return WASMOS_ERR_NONE;

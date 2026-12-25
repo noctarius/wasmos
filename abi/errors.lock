@@ -338,6 +338,7 @@ code xfer_buffer.NOT_LENDER = 26
 code xfer_buffer.INSUFFICIENT_RIGHTS = 27
 code xfer_buffer.ALREADY_MAPPED = 28
 code xfer_buffer.NOT_MAPPED = 29
+code xfer_buffer.FRAME_REFS = 30
 code kernel.NO_CALLER = 1
 code kernel.BAD_POINTER = 2
 code kernel.COPY_FAILED = 3

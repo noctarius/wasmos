@@ -385,6 +385,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS` | -0x000B001B | the context's borrow on the object lacks an access right the operation needs |
 | `WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED` | -0x000B001C | the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id |
 | `WASMOS_ERR_XFER_BUFFER_NOT_MAPPED` | -0x000B001D | the context holds no mapping of that borrow, or owns no mapped object with that buffer id |
+| `WASMOS_ERR_XFER_BUFFER_FRAME_REFS` | -0x000B001E | a frame a DMA mapping must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped |
 
 ### `kernel` (domain 19) — Facts the kernel establishes at the host-call boundary, before the call reaches the subsystem it fronts. Shared by every family on purpose: a guest cannot act on any of them, they mean the same thing whichever call reports them, and new capability checks belong here rather than growing a fifth spelling of "denied".
 Argument validation that a guest CAN act on stays on the transport axis (WASMOS_INVAL); a missing object stays WASMOS_NOENT.

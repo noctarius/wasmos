@@ -1376,8 +1376,9 @@ static void process_reap_teardown(process_t* proc) {
      * regions and borrows released below, or raise a vector msi_release_context
      * hands to someone else, and a supervisor starts the replacement on the
      * exit event. */
+    int device_quiesced = 0;
     if (proc->context_id != 0) {
-        pci_quiesce_context(proc->context_id, proc->pid);
+        device_quiesced = pci_quiesce_context(proc->context_id, proc->pid);
     }
     /* The app goes first, while everything its teardown may touch -- its context,
      * endpoints and buffers -- is still there, as on an exit through its entry's
@@ -1403,6 +1404,14 @@ static void process_reap_teardown(process_t* proc) {
         /* The process's own buffer windows go with its address space; forget
          * them first, so the revoke below edits only other processes. */
         wasm_xfer_windows_release_pid(proc->pid);
+        /* The context's borrow-side DMA mappings drop their frames only once its
+         * device can no longer master; otherwise drop_context strands them and
+         * the frames stay allocated.
+         * TODO(#785): a driver whose spawn profile names no PCI function is
+         * never quiesced, so every mapping it held at death leaks its frames. */
+        if (device_quiesced) {
+            xfer_buffer_dma_release_context(proc->context_id);
+        }
         xfer_buffer_drop_context(proc->context_id);
         capability_release_context(proc->context_id);
         (void)mm_context_destroy(proc->context_id);

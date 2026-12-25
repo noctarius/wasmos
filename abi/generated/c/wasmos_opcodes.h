@@ -1215,6 +1215,12 @@ enum {
     NET_IPC_DATA_NOTIFY = 0xB0D,
     NET_IPC_TX_NOTIFY = 0xB0E,
     NET_IPC_RX_NOTIFY = 0xB0F,
+    /* push stack->client: arg0=sock_id. net-stack took bytes out of a TCP
+     * socket's TX ring that was full when it started draining it, so a
+     * client waiting for room can write again. A client whose TX ring is
+     * full waits for this message instead of polling the ring.
+     */
+    NET_IPC_TX_SPACE_NOTIFY = 0xB18,
     /* Administrative interface up/down: arg0 = if_index, arg1 = 1 up / 0 down. */
     NET_IPC_IF_SET_STATE = 0xB10,
     /* DHCP client on/off: arg0 = if_index, arg1 = 1 start / 0 stop. Starting
@@ -2610,6 +2616,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0xB0D: return "NET_IPC_DATA_NOTIFY";
         case 0xB0E: return "NET_IPC_TX_NOTIFY";
         case 0xB0F: return "NET_IPC_RX_NOTIFY";
+        case 0xB18: return "NET_IPC_TX_SPACE_NOTIFY";
         case 0xB10: return "NET_IPC_IF_SET_STATE";
         case 0xB11: return "NET_IPC_DHCP_SET";
         case 0xB12: return "NET_IPC_LISTEN";

@@ -1097,6 +1097,11 @@ const NET_IPC_STACK_SELECT int32 = 0xB0C
 const NET_IPC_DATA_NOTIFY int32 = 0xB0D
 const NET_IPC_TX_NOTIFY int32 = 0xB0E
 const NET_IPC_RX_NOTIFY int32 = 0xB0F
+// push stack->client: arg0=sock_id. net-stack took bytes out of a TCP
+// socket's TX ring that was full when it started draining it, so a
+// client waiting for room can write again. A client whose TX ring is
+// full waits for this message instead of polling the ring.
+const NET_IPC_TX_SPACE_NOTIFY int32 = 0xB18
 // Administrative interface up/down: arg0 = if_index, arg1 = 1 up / 0 down.
 const NET_IPC_IF_SET_STATE int32 = 0xB10
 // DHCP client on/off: arg0 = if_index, arg1 = 1 start / 0 stop. Starting

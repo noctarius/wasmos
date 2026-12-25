@@ -396,13 +396,16 @@ static void net_stack_reply_error(const nd_ipc_message_t* request, int32_t statu
     net_stack_send_reply(request, NET_IPC_ERROR, status, 0u, 0u, 0u);
 }
 
-static void net_stack_notify_rx(net_socket_t* socket) {
+/* Pushes doorbell `type` (NET_IPC_RX_NOTIFY or NET_IPC_TX_SPACE_NOTIFY) for
+ * `socket` to its client. A doorbell the client's queue refuses is dropped:
+ * the ring indices, not the doorbells, carry the state. */
+static void net_stack_notify(net_socket_t* socket, uint32_t type) {
     nd_ipc_message_t notice;
     if (socket == NULL || socket->owner_endpoint == 0u || g_api == NULL ||
         g_api->ipc_send == NULL || g_api->sched_current_pid == NULL) {
         return;
     }
-    notice.type = NET_IPC_RX_NOTIFY;
+    notice.type = type;
     notice.source = g_endpoint;
     notice.destination = socket->owner_endpoint;
     notice.request_id = 0u;
@@ -411,6 +414,10 @@ static void net_stack_notify_rx(net_socket_t* socket) {
     notice.arg2 = 0u;
     notice.arg3 = 0u;
     (void)g_api->ipc_send(g_api->sched_current_pid(), socket->owner_endpoint, &notice);
+}
+
+static void net_stack_notify_rx(net_socket_t* socket) {
+    net_stack_notify(socket, NET_IPC_RX_NOTIFY);
 }
 
 static void net_stack_udp_recv(void* arg, struct udp_pcb* pcb, struct pbuf* p,
@@ -581,6 +588,11 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
         return;
     }
     pcb = (struct altcp_pcb*)socket->pcb;
+    /* A client finds its TX ring full only when it has more to write, and then
+     * waits for NET_IPC_TX_SPACE_NOTIFY rather than polling: a drain that
+     * starts on a full ring and frees part of it sends one (doc 22, "Doorbells
+     * and wakeups"). */
+    const int was_full = wasmos_ringbuf_is_full(&socket->tx_ring);
     for (;;) {
         uint32_t sndbuf = altcp_sndbuf(pcb);
         uint32_t used = wasmos_ringbuf_used(&socket->tx_ring);
@@ -614,6 +626,9 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
     }
     if (wrote_any) {
         (void)altcp_output(pcb);
+        if (was_full) {
+            net_stack_notify(socket, NET_IPC_TX_SPACE_NOTIFY);
+        }
     }
 }
 

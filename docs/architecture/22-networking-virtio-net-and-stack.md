@@ -509,7 +509,8 @@ of relative rate.
 - **Push, both directions.** The producer writes payload into its ring and
   rings a doorbell only on an empty→non-empty edge. A consumer drains the ring
   until it is empty instead of counting doorbells:
-  - TX ring: app is producer → doorbell `app → net-stack`.
+  - TX ring: app is producer → doorbell `app → net-stack`; room in a full
+    ring → doorbell `net-stack → app` (`NET_IPC_TX_SPACE_NOTIFY`).
   - RX ring: net-stack is producer → doorbell `net-stack → app` (the app
     wakeup). The implementation does not meet the edge rule here: net-stack
     rings after every delivered datagram or segment.
@@ -622,7 +623,18 @@ The padding keeps the two owners on different words. Both words share the one
 
 - Two doorbell directions (control-plane IPC messages carrying no payload,
   `arg0` = socket ID): `NET_IPC_TX_NOTIFY` from the client, which net-stack
-  answers only on error, and `NET_IPC_RX_NOTIFY` from net-stack.
+  answers only on error, and `NET_IPC_RX_NOTIFY` and
+  `NET_IPC_TX_SPACE_NOTIFY` from net-stack.
+- net-stack drains a TCP TX ring only on a `NET_IPC_TX_NOTIFY`, on connect
+  and accept, and when lwIP reports sent bytes acknowledged; it has no timer.
+  A client whose TX doorbell is refused with `WASMOS_FULL` therefore owes it
+  and rings again before it waits, or bytes can sit in the ring with nothing
+  to move them.
+- `NET_IPC_TX_SPACE_NOTIFY` answers backpressure: a drain that starts on a
+  full TCP TX ring and frees part of it sends one. A client finds the ring
+  full only when it has more to write, so it waits for this doorbell instead
+  of polling the ring; the doorbell it rang after filling the ring starts
+  such a drain, so the wait cannot miss it.
 - Edge-triggered with the standard lost-wakeup discipline: the producer
   publishes its index **then** checks was-empty-and-signals; the consumer
   re-checks the index **after** arming its wait.

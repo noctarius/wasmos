@@ -596,7 +596,7 @@ pub const WASMOS_ERR_SCRIPT_NOT_LOADING: i32 = -0x002F0007; // text fed with no 
 pub const WASMOS_ERR_CRYPTO_BAD_ARGS: i32 = -0x00300001; // an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)
 pub const WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL: i32 = -0x00300002; // the output buffer is shorter than the result
 pub const WASMOS_ERR_CRYPTO_UNSUPPORTED: i32 = -0x00300003; // the algorithm is named by the API but not built into the library, or a valid key is larger than the library handles (an RSA modulus over 4096 bits)
-pub const WASMOS_ERR_CRYPTO_BAD_KEY: i32 = -0x00300004; // a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse
+pub const WASMOS_ERR_CRYPTO_BAD_KEY: i32 = -0x00300004; // a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse. An Ed25519 public key that decodes to no point is SIGNATURE instead: RFC 8032 (5.1.7) makes it an invalid signature
 pub const WASMOS_ERR_CRYPTO_AUTH: i32 = -0x00300005; // a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification
 pub const WASMOS_ERR_CRYPTO_SIGNATURE: i32 = -0x00300006; // a signature does not verify under the key and message
 pub const WASMOS_ERR_CRYPTO_NO_ENTROPY: i32 = -0x00300007; // no randomness: the CPU has no random-number instruction
@@ -1755,7 +1755,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_CRYPTO_BAD_ARGS => "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)",
         WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL => "the output buffer is shorter than the result",
         WASMOS_ERR_CRYPTO_UNSUPPORTED => "the algorithm is named by the API but not built into the library, or a valid key is larger than the library handles (an RSA modulus over 4096 bits)",
-        WASMOS_ERR_CRYPTO_BAD_KEY => "a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse",
+        WASMOS_ERR_CRYPTO_BAD_KEY => "a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse. An Ed25519 public key that decodes to no point is SIGNATURE instead: RFC 8032 (5.1.7) makes it an invalid signature",
         WASMOS_ERR_CRYPTO_AUTH => "a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification",
         WASMOS_ERR_CRYPTO_SIGNATURE => "a signature does not verify under the key and message",
         WASMOS_ERR_CRYPTO_NO_ENTROPY => "no randomness: the CPU has no random-number instruction",

@@ -617,16 +617,26 @@ through the PSA Crypto API (`native/crypto_native.c`), built from
 - the payload is `-mgeneral-regs-only` like every payload, so it uses neither
   AES-NI nor the Armv8 cryptographic extension: mbedTLS's table-free C AES and
   bignum code;
-- mbedTLS 3.6 has no Ed25519, so it is Monocypher's RFC 8032 variant, with
-  SHA-512 (`src/optional/monocypher-ed25519.c`, the code the kernel checks
-  package signatures with), compiled into the payload under the payload's
-  flags. A private key is RFC 8032's 32-byte seed; each call expands it into
-  Monocypher's 64-byte secret key on its fiber's stack and wipes that
-  (`crypto_wipe`) before it returns. Signing is deterministic and draws no
-  randomness, so only Ed25519 key generation, which the facade makes from
-  `random_get` bytes, needs entropy; verification refuses an S at or above
-  the group order (RFC 8032, 5.1.7);
 - `MBEDTLS_HAVE_TIME` is off: the library reads no clock.
+
+mbedTLS 3.6 has no Ed25519, so the payload runs it through Monocypher's RFC
+8032 variant, with SHA-512 (`src/optional/monocypher-ed25519.c`, the code the
+kernel checks package signatures with), compiled under the payload's flags
+and called from `native/crypto_native.c` without PSA:
+
+- the private key is RFC 8032's 32-byte seed in a caller-owned buffer; each
+  call copies it to its fiber's stack, because Monocypher's key expansion
+  wipes the seed it is given, expands it into Monocypher's 64-byte secret key
+  there, and wipes that key (`crypto_wipe`) before it returns. No handle or
+  native pointer outlives the call or crosses the bridge;
+- signing is deterministic and draws no randomness, so only key generation,
+  which the facade makes from `random_get` bytes, needs entropy, and a key
+  pair that cannot get it leaves its private-key buffer zeroed;
+- verification is RFC 8032's cofactorless equation (5.1.7): it refuses an S
+  at or above the group order and accepts an A or R of small order. A public
+  key that decodes to no point answers `WASMOS_ERR_CRYPTO_SIGNATURE`, as RFC
+  8032 makes it an invalid signature, where ECDSA's off-curve point is
+  `WASMOS_ERR_CRYPTO_BAD_KEY`.
 
 The facade (`facade/crypto_facade.c`) initialises the PSA core on its first
 call. Bindings: `libtls.rs` (`wasmos::libtls`), `libtls.zig`, and the Go and

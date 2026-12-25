@@ -189,7 +189,12 @@ int32_t wasmos_crypto_ed25519_sign(const void* priv, const void* msg, uint32_t m
  * (RFC 8032, 5.1.7). Returns 0, or WASMOS_ERR_CRYPTO_SIGNATURE when it does
  * not verify, which includes an S not below the group order L (so a valid
  * signature cannot be altered into another) and a public key or R that does
- * not decode to a point of the curve. */
+ * not decode to a point of the curve: unlike ECDSA's BAD_KEY, RFC 8032 makes
+ * an undecodable key an invalid signature. The check is RFC 8032's
+ * cofactorless equation and accepts an A or R of small order, so a signer
+ * who chooses a small-order key can make one signature verify for many
+ * messages; a consumer that needs a signature bound to one key and message
+ * (#833) refuses small-order public keys itself. */
 int32_t wasmos_crypto_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len,
                                      const void* sig);
 

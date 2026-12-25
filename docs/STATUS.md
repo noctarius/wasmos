@@ -1664,8 +1664,9 @@ linked feature documents for rationale and rollout plans.
   vectors or, where none is published (HMAC-SHA3, 8 KiB HMAC keys, HKDF with
   SHA-384 and SHA3-256), independently computed ones (examples/c/libtls_probe),
   plus the refusals of tampered ECDSA, Ed25519, RSA and AEAD inputs, a probe
-  in each other language (Ed25519 against RFC 8032 7.1's TEST 3), and the fail-closed path on an x86_64 CPU without RDRAND,
-  by the names of the checks that answer `NO_ENTROPY`. Where `random_get`
+  in each other language (Ed25519 against RFC 8032 7.1's TEST 3), and the
+  fail-closed path on an x86_64 CPU without RDRAND, by the names of the
+  checks that answer `NO_ENTROPY`. Where `random_get`
   fails (aarch64 HVF on a CPU without `RNDR`) key generation and private-key
   elliptic-curve operations answer `NO_ENTROPY`, with no fallback generator
   (#649). Not built: the TLS client API (#835). net-stack keeps its static

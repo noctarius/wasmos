@@ -8,10 +8,11 @@ HMAC (RFC 4231), HKDF (RFC 5869), AES-GCM (the GCM specification's test cases
 4 and 16), ChaCha20-Poly1305 (RFC 8439), X25519 (RFC 7748), P-256 ECDH
 (RFC 5903), deterministic ECDSA (RFC 6979), Ed25519 (RFC 8032, 7.1) -- plus
 RSA signatures OpenSSL made, the refusals of a forged tag, signature (an
-altered message, R or S, S plus the group order, another key), off-curve point
-and malformed key, and randomness from the kernel's entropy through the
-facade. Each check prints a
-line of its own, so a failure names the primitive and what it computed.
+altered message, R or S, S plus the group order, another key, an Ed25519
+public key that decodes to no point), off-curve point, malformed key and NULL
+buffer, and randomness from the kernel's entropy through the facade. Each
+check prints a line of its own, so a failure names the primitive and what it
+computed.
 
 A fixed-layout main module in each other language (examples/rust/libtls_rust,
 examples/go/libtls_go, examples/zig/libtls_zig,
@@ -114,7 +115,12 @@ CHECKS = [
     "ed25519-tampered-s",
     "ed25519-s-plus-order",
     "ed25519-other-key",
+    "ed25519-pub-not-on-curve",
     "ed25519-null-sig",
+    "ed25519-verify-null-pub",
+    "ed25519-verify-null-sig",
+    "ed25519-public-null-priv",
+    "ed25519-public-null-pub",
     "rsa-pkcs1v15",
     "rsa-pkcs1v15-rsapublickey",
     "rsa-pss",
@@ -132,6 +138,7 @@ CHECKS = [
     "p256-keypair",
     "ecdsa-fresh",
     "ed25519-keypair",
+    "ed25519-keypair-priv",
 ]
 ENTROPY = re.compile(rb"libtls_probe: entropy (available|unavailable)")
 SUMMARY = re.compile(rb"libtls_probe: (\d+) passed (\d+) failed")
@@ -140,7 +147,8 @@ NO_ENTROPY_RESULT = re.compile(rb"libtls_probe: (\S+) ok no-entropy")
 # The checks that draw randomness, in the order the probe makes them: key
 # generation, and every elliptic-curve operation with a private key (mbedTLS
 # blinds the scalar multiplication). Without entropy each must answer
-# WASMOS_ERR_CRYPTO_NO_ENTROPY and nothing else may.
+# WASMOS_ERR_CRYPTO_NO_ENTROPY and nothing else may; ed25519-keypair-priv
+# also requires the failed key pair to leave its private key buffer zeroed.
 ENTROPY_CHECKS = [
     "x25519-public",
     "x25519-public",
@@ -156,6 +164,7 @@ ENTROPY_CHECKS = [
     "p256-keypair",
     "ecdsa-fresh",
     "ed25519-keypair",
+    "ed25519-keypair-priv",
 ]
 RESULT = re.compile(rb"libtls_probe: (\S+) (ok|FAIL[^\r\n]*)")
 # What every language probe prints after its name: SHA-256 of "abc" (32

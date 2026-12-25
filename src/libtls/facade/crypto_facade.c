@@ -21,8 +21,7 @@ int32_t wasmos_crypto_random(void* out, uint32_t len) {
     }
     /* random_get is the only entropy source: it answers WASMOS_UNSUPPORTED
      * without an RNG instruction (abi/hostcalls.yaml), and the library then
-     * fails closed -- no fallback generator of any kind; wasm3 has no
-     * random_get and refuses the library before this runs.
+     * fails closed -- no fallback generator of any kind.
      * TODO(#649): random_get does not consult the hrng service (virtio-rng),
      * so on a CPU without RDRAND/RNDR (aarch64 under HVF on an Apple M1) key
      * generation and every private-key elliptic-curve operation answer

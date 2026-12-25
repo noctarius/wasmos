@@ -44,8 +44,7 @@ and neither enumerates any axis itself:
 - `.github/workflows/ci.yml` consumes exactly those outputs.
 
 **Runtimes.** Every QEMU battery runs under every runtime listed for an
-architecture; today that is the WARP SMP configuration of each. wasm3 is
-deprecated and leaves the tree with #516; CI boots and tests no wasm3 kernel.
+architecture; today that is the WARP SMP configuration of each.
 `--verify-batteries` refuses a runtime that is not a bare defconfig name, one
 without its `configs/<defconfig>_defconfig` or of another architecture, and an
 unknown battery key (`tests/test_battery_matrix.py` pins these rules).
@@ -56,7 +55,7 @@ has one; `--host-matrix` feeds CI's kernel unit-test job with the hosts that
 have a runner. aarch64-darwin has none (macOS runners are scarce and slow) and
 is tested locally.
 
-CI builds each runtime's tree once (`prebuilt-tree` in `ci.yml`) and every
+CI builds each configuration's tree once (`prebuilt-tree` in `ci.yml`) and every
 battery job runs from it through `scripts/ci_battery_handoff.py` with
 `WASMOS_TEST_PREBUILT=1`, without a toolchain. A test that needs the build
 toolchain at run time skips there and runs in a job that has one instead

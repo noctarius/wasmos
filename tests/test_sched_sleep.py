@@ -4,8 +4,7 @@ examples/c/sleep_probe measures its sleeps against the scheduler clock and
 prints one verdict line (staged in /boot/examples, examples/c/BUILD.py): a sleep lasts at least the ticks its milliseconds round
 up to, a message queued on the caller's own endpoint does not end it, sleep(0)
 returns 0, a negative duration is refused with WASMOS_INVAL, and libc usleep and
-sleep go through the same call. Both runtimes link the call, so the case runs
-under WARP and wasm3 alike.
+sleep go through the same call.
 """
 
 import os

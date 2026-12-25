@@ -132,9 +132,8 @@ and are not checked.
     cannot run on the CPU's own process. `syscall_dispatch` yields the
     process's thread instead of returning to it, and the scheduler ends the
     process once the thread is off the CPU, before an enqueue owed to the
-    thread is settled. A native EL1 service (TODO #175) and a wasm3 guest,
-    whose host calls run in the ring-0 interpreter (TODO #176), are ended only
-    when the thread next leaves the CPU on its own.
+    thread is settled. A native EL1 service (TODO #175) is ended only when the
+    thread next leaves the CPU on its own.
 - "free-extent table full" remains a panic in every context.
 
 ---
@@ -193,8 +192,7 @@ whatever its address: no allocation carries a ceiling for kernel reach. The
 remaining limits are ceilings for device reach -- driver DMA regions below 2 GiB
 (`dma_region_reserve`), `BLOCK_BUFFER_PHYS_LIMIT` (2 GiB) -- and two floors:
 linear memory from `WASMOS_BUFFER_PHYS_LIMIT` (64 MiB) up, and WARP JIT code from
-`WARP_JIT_PHYS_MIN` (256 MiB) up. Transfer-buffer backing has neither. wasm3
-heaps prefer frames below 4 GiB and fall back to any. Device memory is not in the physmap.
+`WARP_JIT_PHYS_MIN` (256 MiB) up. Transfer-buffer backing has neither. Device memory is not in the physmap.
 The physmap is read/write and never executable: WARP writes JIT code through
 it, and the code runs only in ring 3, through the user mapping.
 
@@ -503,9 +501,8 @@ mapping does not. This invariant makes that safe:
 > the formal size again. A window remapped as it resizes (a libui surface: the
 > new one is mapped before the old one is unmapped) therefore alternates
 > between two spots instead of climbing the reservation until a map fails
-> (#418). Both runtimes place this way: `warp_linmem_place_phys`
-> (`src/kernel/warp/link.cpp`) and `wasm_linmem_place_overlay`
-> (`src/kernel/wasm3/link.c`); `tests/test_xfer_map_churn.py` pins it for bare
+> (#418). WARP places this way in `warp_linmem_place_phys`
+> (`src/kernel/warp/link.cpp`); `tests/test_xfer_map_churn.py` pins it for bare
 > maps and `tests/test_window_resize_churn.py` for a resizing libui window.
 
 Three failure modes this rules out, each a consequence of a mapping that changes
@@ -516,8 +513,7 @@ underneath a holder while the physical pages it referenced stay live elsewhere:
    is silently stale. Fixed by a **non-relocating, demand-committed** backing
    (reserve VA up front, commit pages in place). For WARP this is the
    reserve-and-commit model over a 2 GiB VA slot (`WARP_LINMEM_VA_STRIDE`)
-   ([WARP Ring3 → §15](31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation));
-   wasm3 must satisfy the same invariant through its own linear-region backing.
+   ([WARP Ring3 → §15](31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation)).
 2. **Zone overlap.** Two logically distinct regions sharing a physical window
    (the historical overlay-vs-linmem aliasing). Avoided by disjoint VA *and* PA
    ranges — trivially affordable in the 48-bit user VA space.
@@ -537,15 +533,15 @@ correctly mapped page and does nothing if the page itself moved.
 
 In a WASM guest that ordering comes only from **atomic** accesses to the ring
 indices. Guests are compiled with WebAssembly atomics (`-matomics` for C,
-`-mcpu generic+atomics` for Zig), and both runtimes execute the threads
+`-mcpu generic+atomics` for Zig), and WARP executes the threads
 proposal's `atomic.fence` and the `i32.atomic.load`/`.load8_u`/`.load16_u` and
 `i32.atomic.store`/`.store8`/`.store16` forms. All of them are sequentially
 consistent, and a misaligned access traps. A fence orders nothing on its own:
 the wasm memory model orders fences only against atomics, and the Binaryen pass
 clang runs after every guest link deletes them. So a publisher release-stores
 the index and a consumer acquire-loads it (`wasmos/vring.h`,
-`wasmos/ringbuf.h`). Atomic read-modify-write forms are not executed by either
-runtime, and a module containing one fails to compile when it is spawned.
+`wasmos/ringbuf.h`). Atomic read-modify-write forms are not executed by
+WARP, and a module containing one fails to compile when it is spawned.
 
 ---
 
@@ -620,8 +616,7 @@ freely:
   memory and firmware RAM.** In a guest these are the linear-memory windows
   made by `wasmos_framebuffer_map`, by `wasmos_xfer_buffer_map` of a
   `BUFFER_KIND_FRAMEBUFFER` buffer, and by `wasmos_phys_map` (firmware ACPI
-  tables). A wasm3-tier host call given a pointer into such a window fails; the
-  guest moves the bytes through its own memory. Device memory is in no physmap
+  tables). Device memory is in no physmap
   at all, so there is no kernel pointer to hand out for it.
 - **A frame already holding the maximum of 254 references, and a quarantined
   frame.**
@@ -633,8 +628,8 @@ by a kernel owner that could have got its accounting wrong.
 WARP host calls reach guest memory through the kernel alias of the linear-memory
 slot, bounds-checked by `warp_mem`, not through this accessor
 ([31-warp-ring3-implementation.md](31-warp-ring3-implementation.md) §13.4). Its
-callers are the wasm3 host calls, the process manager's spawn path, the user
-mutex and the ring-3 probe loaders.
+callers are the process manager's spawn path, the user mutex and the ring-3
+probe loaders.
 
 `mm_user_range_permitted(context_id, addr, size, needed_flags)` is a pure
 permission check (no mapping; 0 means permitted) used by syscall entry paths that need to
@@ -649,39 +644,21 @@ the virtual range fits within the existing linear region.
 
 ### WASM Linear Memory: Unified Ownership (implemented)
 
-Earlier runtime implementations represented linear memory in more than one
-place, allowing the same offset to resolve to different physical pages:
-
-- **wasm3 (historical).** The interpreter executed loads and stores against its own
-  heap-backed block (the *host view*), while the process
-  `MEM_REGION_WASM_LINEAR` mapping (the *user view*, validated by
-  the user-memory accessor) is a separate description of the same address range. Startup
-  layout and `m3_ResizeMemory()` growth can leave the two describing different
-  physical backings.
-- **WARP (historical).** Growth reallocated and copied the backing (see
-  [WARP Ring3 → §15](31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation)),
-  after which the ring-3 mapper remaps the user window to the new pages.
-
-The wasm3 divergence previously required
-`wasm_copy_to_user_sync_views` / `wasm_copy_from_user_sync_views` in
-`src/kernel/wasm3/link.c`. Those helpers copied writes to both views and used
-the interpreter block as the authoritative read view. They were removed with
-the unified backing model.
+A linear memory described in more than one place lets the same offset resolve
+to different physical pages: a backing that grows by reallocate-and-copy (see
+[WARP Ring3 → §15](31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation))
+leaves every earlier view of it stale.
 
 **Implemented model.** Each module has a single **non-relocating** backing that
 every view references:
 
 - Reserve a 2 GiB linear-memory VA slot up front; demand-commit pages
-  in place; never relocate (the reserve-and-commit model shared with WARP).
-- The interpreter's block and `MEM_REGION_WASM_LINEAR` describe the **same
+  in place; never relocate (WARP's reserve-and-commit model).
+- The module's memory and `MEM_REGION_WASM_LINEAR` describe the **same
   physical pages** for the module's lifetime, so the user-memory accessor
-  (`mm_user_access`) and the interpreter see the same bytes.
+  (`mm_user_access`), the kernel alias and the guest see the same bytes.
 - Pinned windows (above) are placed above the formal size, or in a gap an
   earlier window left there; heap and data commit from the bottom.
-
-With unified ownership, the accessor is the kernel's only path to guest memory
-under wasm3. The redundant
-host-view write and read-side reconciliation are absent from the implementation.
 
 ---
 
@@ -727,13 +704,10 @@ registry's object and borrow lists). `kmem_alloc` tries three sources in order:
 3. a fixed 256 KiB arena, only before those two are ready. Arena memory is never
    reclaimed.
 
-kmem must **not** use the plain libc `malloc`/`free`: on the wasm3 backend the
-kernel `malloc` (`wasm3/shim.c`) is *per-process* (routed by the CPU-local bound
-pid via the `g_wasm3_heaps` list) and is reclaimed when that process is reaped, so
-kernel-global container nodes allocated from it would dangle. The slab, page, and arena
-sources are process-independent, matching the WARP backend where `malloc` already
-forwards to `kalloc_small`. (This was the cause of a wasm3 SMP triple fault
-during process reap; see `docs/STATUS.md`.)
+kmem does not call the kernel `malloc`/`free` (`warp/linker_stubs.cpp`): they
+forward to `kalloc_small` alone and fail above its largest class. The slab, page,
+and arena sources are process-independent, so a kernel-global container node
+outlives the process that was running when it was allocated.
 
 ---
 
@@ -798,7 +772,7 @@ Deliverable: kernel can operate on arbitrary physical pages without any
 - **Region sizing at context create**: whether WASMOS-APP metadata should
   control initial region pages rather than the fixed defaults (16/2/4).
 - **Resident vs. committed**: `process_stats_t` reports committed memory --
-  linear-memory pages each runtime committed (`wasm_runtime_mem_usage`), kernel
+  linear-memory pages the runtime committed (`wasm_runtime_mem_usage`), kernel
   stacks, and the runtime's per-pid allocations plus the package image and a native
   driver's committed heap -- never reserved VA, so the 2 GiB reserve-and-commit
   linear-memory slot

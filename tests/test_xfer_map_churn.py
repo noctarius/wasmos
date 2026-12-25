@@ -3,7 +3,7 @@
 The guest (examples/c/xfer_map_churn) replays a resizing libui window: 64
 times it maps a fresh 1 MiB buffer and only then unmaps the previous one, so
 two windows are live whenever a new one is placed. It reports the lowest
-offset and the highest window end it saw. Each runtime keeps a window arena
+offset and the highest window end it saw. WARP keeps a window arena
 -- the linear memory it raised the formal size over to hold windows -- and
 places a new window in a free part of it before raising the formal size again
 (docs/architecture/06-memory-management.md, "Pinned VA Arena"). So all 64

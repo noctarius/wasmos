@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Configure a WASMOS build directory for Ninja.
 
-    ./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig
-    ninja -C out/wasm3-smp kernel bootloader
+    ./configure out/warp-smp configs/x86_64_warp_smp_defconfig
+    ninja -C out/warp-smp kernel bootloader
 
 The build directory defaults to out/default, so `./configure
 configs/x86_64_warp_smp_defconfig` configures that. It owns its .config: seeded once

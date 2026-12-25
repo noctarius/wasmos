@@ -364,8 +364,7 @@ export class Context {
     //
     // No write-back before the present: xfer_buffer_map places the surface's own
     // frames in this app's linear memory, so the pixels just written ARE what
-    // the compositor reads through its borrow, on both runtimes
-    // (tests/test_xfer_map_alias.py).
+    // the compositor reads through its borrow (tests/test_xfer_map_alias.py).
     endFrame(): bool {
         if (
             this.bufferId <= 0 ||
@@ -530,7 +529,7 @@ export class Context {
             copyBytes(this.titlePtr, bytes, len);
             store<u8>(this.titlePtr + len, 0);
         }
-        // No write-back: the mapping IS the buffer's frames on both runtimes
+        // No write-back: the mapping IS the buffer's frames
         // (tests/test_xfer_map_alias.py), so the bytes written above are already
         // what the compositor reads through its borrow.
         const reply = ipc.call(

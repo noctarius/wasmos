@@ -75,7 +75,7 @@ pub fn main() u8 {
     writeStr("  arch:     x86_64\n");
 
     const rt = kernel_runtime();
-    const rt_name: []const u8 = if (rt == 1) "warp (JIT)" else "wasm3 (interpreter)";
+    const rt_name: []const u8 = if (rt == 1) "warp (JIT)" else "unknown";
     writeLine(&line, "  runtime:  {s}\n", .{rt_name});
 
     // --- memory ---

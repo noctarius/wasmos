@@ -2582,12 +2582,10 @@ static void s_a_ring3_resume_and_preemption_use_the_entry_stack(void) {
      * no ring-3 save ever updates. */
     arch_context_set_user_entry(&thread->ctx, 0x401000u, 0x7ff000u);
     uint64_t entry_top = proc->stack_top;
-#ifdef WASMOS_WASM_RUNTIME_WARP
     /* Inside a WARP ring-3 call: user-mode traps enter below the call's frame,
      * which sits deeper than the thread's first ring-0 frame. */
     entry_top = proc->stack_top - 0x780u;
     thread->warp_r3_entry_sp = (uintptr_t)entry_top;
-#endif
 
     g_r3_hook_pid = pid;
     g_r3_hook_hits = 0;
@@ -2626,9 +2624,7 @@ static void s_a_ring3_resume_and_preemption_use_the_entry_stack(void) {
     CHECK(g_r3_fp_area == thread->ctx.fp_state,
           "dispatch names the dispatched thread's own FP/SIMD save area");
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
     thread->warp_r3_entry_sp = 0;
-#endif
     drop_transition_target(pid);
 }
 

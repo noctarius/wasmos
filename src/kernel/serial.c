@@ -375,7 +375,7 @@ int serial_input_read(uint8_t* out) {
  * again automatically by serial_remote_reset on a fatal IPC error.
  *
  * TODO(#902): the bare -1 reaches guests unchanged through the serial_register
- * host call (warp/link.cpp, wasm3/link.c), so a caller cannot tell the failures
+ * host call (warp/link.cpp), so a caller cannot tell the failures
  * apart; each needs a packed code from abi/errors.yaml. */
 int serial_register_remote_driver(uint32_t endpoint) {
     if (endpoint == IPC_ENDPOINT_NONE) {

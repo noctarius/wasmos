@@ -16,12 +16,12 @@
 #
 # Examples:
 #   scripts/run_config.sh x86_64_warp_smp               # boot + halt test, WARP+SMP
-#   scripts/run_config.sh x86_64_wasm3_smp run-qemu     # boot wasm3+SMP to the CLI
-#   scripts/run_config.sh x86_64_wasm3_single kernel    # just build the kernel
+#   scripts/run_config.sh x86_64_warp_smp run-qemu      # boot WARP+SMP to the CLI
+#   scripts/run_config.sh x86_64_warp_single kernel     # just build the kernel
 #   scripts/run_config.sh x86_64_warp_smp+sched-stress run-qemu-sched-stress-test
 set -eu
 
-cfg="${1:?usage: run_config.sh <arch>_<runtime>_<single|smp>[+<fragment>...] [target]}"
+cfg="${1:?usage: run_config.sh <arch>_warp_<single|smp>[+<fragment>...] [target]}"
 target="${2:-run-qemu-test}"
 
 base="${cfg%%+*}"

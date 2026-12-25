@@ -25,8 +25,7 @@ class LinmemHostWriteTests(unittest.TestCase):
     boot halted) once its startup data crossed the initially mapped pages.
 
     linmem_host_write has the kernel write 96 KiB into its linear memory, past
-    __heap_base where nothing has touched, and then reads the result. wasm3 has
-    no such split and runs the same contract.
+    __heap_base where nothing has touched, and then reads the result.
     """
 
     @classmethod

@@ -8,11 +8,9 @@
 /*
  * block_buffer.h — bounds arithmetic for the per-process block bounce buffer.
  *
- * Both runtimes expose block_buffer_copy/write, both take (offset, len) straight
- * from the guest, and both must confine the resulting access to the process's
- * own buffer. The arithmetic lives here so there is one copy to get right; what
- * stays in each runtime is only what genuinely differs, namely how a slot is
- * found (a fixed array in wasm3, a hashmap in WARP).
+ * block_buffer_copy/write take (offset, len) straight from the guest and must
+ * confine the resulting access to the process's own buffer. The arithmetic
+ * lives here, apart from the WARP glue that finds the process's slot.
  *
  * The whole test runs in 64 bits with an explicit overflow guard on offset+len.
  * Doing it in 32-bit unsigned arithmetic would let offset=0xFFFFFFFF, len=1 wrap

@@ -261,8 +261,8 @@ int mm_handle_page_fault(uint32_t context_id, uint64_t addr, uint32_t access,
 mm_context_t* mm_context_get(uint32_t id);
 
 /* Allocate a context with the given id, give it a private address space, and populate
- * the default user regions: 16 frames of WASM linear memory (64 KiB, matching a wasm3
- * module's initial memory), 2 frames of stack and 4 frames of heap, all
+ * the default user regions: 16 frames of WASM linear memory (64 KiB, one wasm
+ * page), 2 frames of stack and 4 frames of heap, all
  * READ|WRITE|USER.  Verifies the resulting root before publishing it.  Returns the
  * borrowed context pointer, or NULL when the id is already in use, when any allocation
  * fails, or when root verification fails — all partial state is unwound in those cases.
@@ -311,8 +311,8 @@ int mm_context_bind_wasm_linear_scattered(uint32_t context_id, uint64_t slot_va_
                                           uint64_t from_page, uint64_t to_page);
 
 /* VA base of the per-process WASM linear-memory execution window (PML4[1]).
- * This is the user-VA view the interpreter reads under the unified linmem
- * model; it is dual-mapped with the linmem slot's kernel alias. */
+ * This is the user-VA view of linear memory under the unified linmem model;
+ * it is dual-mapped with the linmem slot's kernel alias. */
 uint64_t mm_user_wasm_linear_base(void);
 
 /* Kernel access to user memory.

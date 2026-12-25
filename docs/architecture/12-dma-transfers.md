@@ -9,9 +9,8 @@ the object/owner/borrow capability model, the roles (grantor, borrower/grantee,
 mapper), the stateless id-based ABI, the lifecycle rules, and the DMA transfer
 model layered on top. The kernel core lives in
 `src/kernel/xfer_buffer/xfer_buffer.c` (`src/kernel/include/xfer_buffer.h`); the
-wasm ABI is wired in `src/kernel/wasm3/link.c` and `src/kernel/warp/link.cpp`,
-except for the three `dma_*` calls, whose policy decision is shared by both
-runtimes in `src/kernel/hostcall_dma.c`.
+wasm ABI is wired in `src/kernel/warp/link.cpp`, except for the three `dma_*`
+calls, whose policy decision lives in `src/kernel/hostcall_dma.c`.
 
 ---
 
@@ -172,8 +171,7 @@ moment that authority ends:
 - the owner dies, or (for a borrow window) the lender or the borrower does.
 
 Detaching makes the window ordinary linear memory again in every view the runtime
-keeps of it: the wasm3 user window (the pages get their slot frames and previous
-contents back), and the WARP kernel alias and ring-3 alias (zeroed frames).
+keeps of it: the WARP kernel alias and ring-3 alias (zeroed frames).
 Every CPU's TLB is shot down before the detach returns, so no CPU reaches the
 object through the window afterwards.
 
@@ -186,7 +184,7 @@ once, and each window's goes when the window is detached.
 Detach is driven from the registry. Every operation that can end a window's
 authority -- release, ownership transfer, unborrow, context teardown -- calls the
 revoke hook (`xfer_buffer_set_revoke_hook`) with the object's id, after dropping
-the registry lock. The hook belongs to the WASM runtime the kernel is built with.
+the registry lock. The hook belongs to the WARP glue (`src/kernel/warp`).
 It re-checks every window over that object, in any process, with
 `xfer_buffer_cpu_authorized`, and detaches the ones that fail the check. A map
 that races a revoke records its window first and runs the same re-check before
@@ -232,21 +230,13 @@ and came back is no longer authorized.
 
 A read-only window is read-only to everything that writes guest memory:
 
-- **Guest stores.** Under WARP the guest runs in ring 3 against a read-only user
-  page; a store faults and ends the process. Under wasm3 the interpreter runs in
-  ring 0 and stores through the guest's user window, so the store is a
-  kernel-mode fault. Every `m3_Call` runs under a checkpoint
-  (`include/wasm3_trap.h`), and the fault handlers (x86_64 `#PF`, aarch64 EL1
-  data abort) resume a write fault on a read-only window of the current process
-  at a stub that unwinds to it. The call fails like a wasm3 trap and the guest
-  ends. A fault inside a host call, or with an interrupt-masking spinlock held,
-  is never recovered: it stays the kernel fault it was.
-- **Host calls.** Host-call bodies write through the interpreter's window
-  (wasm3) or the kernel alias (WARP, which a read-only window leaves read-only
-  too). Every range a host call writes is declared in `abi/hostcalls.yaml` (an
-  `out` param, with `len:` or a fixed `bytes:`), and the generated dispatch
-  checks it before the body runs: the WARP ring-3 dispatch per call, the wasm3
-  host-call trampoline from a generated range table. A call whose `out` range
+- **Guest stores.** The guest runs in ring 3 against a read-only user page; a
+  store faults and ends the process.
+- **Host calls.** Host-call bodies write through the kernel alias, which a
+  read-only window leaves read-only too. Every range a host call writes is
+  declared in `abi/hostcalls.yaml` (an `out` param, with `len:` or a fixed
+  `bytes:`), and the generated WARP ring-3 dispatch checks it per call before
+  the body runs. A call whose `out` range
   overlaps a read-only window of the caller is answered with
   `WASMOS_ERR_KERNEL_BAD_POINTER`.
 
@@ -558,18 +548,15 @@ Declared in `abi/generated/c/wasmos_imports.h`, which
 imports under the `"wasmos"` module namespace.
 
 The decision is implemented once, in `src/kernel/hostcall_dma.c`
-(`src/kernel/include/hostcall_dma.h`), and each runtime's shim only marshals
-into it: `src/kernel/wasm3/link_dma.c` unpacks m3ApiRawFunction stack slots,
-`src/kernel/warp/link_dma.cpp` narrows WARP's widened i32 arguments. Both are
-translation units separate from the monolithic `link.c`/`link.cpp` so
-`tests/unit/test_hostcall_dma.cpp` can drive them; that suite runs every
-scenario through both shims and asserts the results against each other, because
-a guest's DMA rights must not depend on which engine executes it.
+(`src/kernel/include/hostcall_dma.h`), and the runtime shim only marshals into
+it: `src/kernel/warp/link_dma.cpp` narrows WARP's widened i32 arguments. It is a
+translation unit separate from the monolithic `link.cpp` so
+`tests/unit/test_hostcall_dma.cpp` can drive it.
 
 Arguments are validated as signed. WARP widens each wasm i32 to `uint32_t`
 before the call, so a negative handle arrives above `INT32_MAX`; the shared
 entry points take `int32_t` and re-check the sign, making a malformed handle
-`WASMOS_ERR_DMA_INVALID` under both runtimes. The caller's context is resolved
+`WASMOS_ERR_DMA_INVALID`. The caller's context is resolved
 from the current process and never accepted as an argument.
 
 #### `wasmos_dma_map_borrow`
@@ -581,7 +568,7 @@ extern int32_t wasmos_dma_map_borrow(
     int32_t offset,
     int32_t length,
     int32_t direction_flags)
-    WASMOS_WASM_IMPORT("wasmos", "dma_map_borrow");  // wasm3 sig: "i(iiii)"
+    WASMOS_WASM_IMPORT("wasmos", "dma_map_borrow");
 ```
 
 Returns the physical device address (a non-negative `int32_t`) on
@@ -619,7 +606,7 @@ extern int32_t wasmos_dma_sync_borrow(
     int32_t offset,
     int32_t length,
     int32_t sync_op)
-    WASMOS_WASM_IMPORT("wasmos", "dma_sync_borrow");  // wasm3 sig: "i(iiii)"
+    WASMOS_WASM_IMPORT("wasmos", "dma_sync_borrow");
 ```
 
 Valid `sync_op` values: `WASMOS_DMA_SYNC_TO_DEVICE`, `FROM_DEVICE`,
@@ -636,7 +623,7 @@ active and that the requested range falls within `dma_length`.
 
 ```c
 extern int32_t wasmos_dma_unmap_borrow(int32_t borrow_id)
-    WASMOS_WASM_IMPORT("wasmos", "dma_unmap_borrow");  // wasm3 sig: "i(i)"
+    WASMOS_WASM_IMPORT("wasmos", "dma_unmap_borrow");
 ```
 
 Returns `WASMOS_ERR_NONE`, `WASMOS_ERR_DMA_INVALID` for a bad `borrow_id`, or
@@ -728,19 +715,16 @@ which the device DMAs to/from continuously. The canonical case is **virtqueue
 rings** (see [Networking](22-networking-virtio-net-and-stack.md)), but the same
 primitive generalizes to block-DMA staging and framebuffer/scanout regions.
 
-This is implemented as the `region_alloc` hostcall in both runtimes
-(`warp_region_alloc` in `src/kernel/warp/link.cpp`,
-`wasmos_region_alloc` in `src/kernel/wasm3/link.c`) and as `dma_region_alloc`
-in the native driver API (`src/kernel/native_driver.c`). All three take their
+This is implemented as the `region_alloc` hostcall
+(`warp_region_alloc` in `src/kernel/warp/link.cpp`) and as `dma_region_alloc`
+in the native driver API (`src/kernel/native_driver.c`). Both take their
 frames from `dma_region_reserve` (`src/kernel/hostcall_dma.c`), which owns the
 gate -- frames below 2 GiB, `CAP_DMA_BUFFER`, an approved window, the page
 budget -- and differ only in how they map the frames. Its refusals are
 `INVALID` (no pages, more than `DMA_REGION_MAX_PAGES`, or a `cache_policy` other
 than write-back), `DENY` (no capability), `UNAVAILABLE` (no frames), and `RANGE`
 (outside the window or over budget). WARP performs a real
-linear-memory page remap onto the allocated physical run; wasm3 allocates the
-same low-physical run, maps it into the process's linear-memory VA window, and
-reclaims those driver-owned regions on process reap. In both cases the
+linear-memory page remap onto the allocated physical run. The
 allocation is gated by `CAP_DMA_BUFFER` plus the caller's approved DMA window.
 The remaining design context below is retained as rationale.
 
@@ -755,9 +739,8 @@ region**. The building blocks:
   `device_addr` contract hold).
 - `pfa_pin_pages(base, pages)` (`src/kernel/physmem.c`) — adds a reference to the
   run. `dma_region_reserve` does not pin; the WARP mapping takes its own reference
-  when it is placed, and wasm3 relies on the allocation's.
-- `wasmos_phys_map(phys_lo, phys_hi, size)` (`src/kernel/wasm3/link.c`,
-  `src/kernel/warp/link.cpp`) — maps firmware ACPI table memory into the
+  when it is placed.
+- `wasmos_phys_map(phys_lo, phys_hi, size)` (`src/kernel/warp/link.cpp`) — maps firmware ACPI table memory into the
   caller's linear memory at an offset the kernel picks in the pinned arena;
   gated by `mmio.map`, and refuses RAM and device memory. It is not a DMA
   primitive.
@@ -791,7 +774,7 @@ Design notes:
   framebuffers want write-combining. A single allocator must set the correct
   PAT/PTE attributes per region.
 - **`block_buffer_phys` is the existing precedent** for handing a driver a
-  fixed low-physical DMA buffer (`src/kernel/wasm3/link.c`); the region
+  fixed low-physical DMA buffer (`src/kernel/warp/link.cpp`); the region
   allocator generalizes it rather than replacing the borrow path. Both are
   their owner's alone: no process reaches another's block buffer or region.
 - **Keep the guards.** `capability_dma_range_allowed` and the low-2GB clamp

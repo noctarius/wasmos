@@ -51,40 +51,32 @@ linked feature documents for rationale and rollout plans.
 - UDP ring records now include IPv4 address/port metadata. Bound UDP sockets
   can provide a destination record for unconnected sendto-style transmission;
   received records retain their source endpoint.
-- `xfer_buffer_read`/`xfer_buffer_write` validate the byte range identically
-  on wasm3 and WARP (`xfer_buffer_check_copy_range`): the guest's i32 offset
+- `xfer_buffer_read`/`xfer_buffer_write` validate the byte range
+  (`xfer_buffer_check_copy_range`): the guest's i32 offset
   and length as passed, the end computed in 64 bits, checked after the buffer
-  lookup and access right, so a bad call gets the same code from either
-  runtime and no offset wraps the bound (`tests/test_xfer_map_alias.py`).
-- `xfer_buffer_unmap` detaches the window on both runtimes: a write through the
+  lookup and access right, so no offset wraps the bound (`tests/test_xfer_map_alias.py`).
+- `xfer_buffer_unmap` detaches the window: a write through the
   old offset stays in the guest's own memory (`tests/test_xfer_map_alias.py`,
-  `test_d`). wasm3 rebinds the window's user-VA pages to the linmem slot frames
-  underneath (`wasm3_linmem_restore_window`), so the guest gets its previous
-  contents back; WARP republishes the window's range into the ring-3 root
+  `test_d`). WARP republishes the window's range into the ring-3 root
   (`warp_ring3_sync_user_range`), because whole-window publication is
   incremental and never revisits pages it already mapped.
 - A buffer window lives only as long as the authority it was mapped under
   (docs/architecture/12, "CPU windows"). Every window holds a frame reference
-  (`xfer_buffer_cpu_pin`) on both runtimes, and release, ownership transfer,
+  (`xfer_buffer_cpu_pin`), and release, ownership transfer,
   unborrow and context teardown call the runtime's revoke hook
   (`wasm_xfer_windows_revoked`). The hook detaches every window that lost its
-  authority, in any process, before that reference is dropped. Releasing a
-  still-mapped buffer used to leave the wasm3 window on frames the allocator
-  handed to the next acquirer (`tests/test_xfer_map_alias.py`, `test_e`, #440).
+  authority, in any process, before that reference is dropped
+  (`tests/test_xfer_map_alias.py`, `test_e`, #440).
   WARP records each window's kernel slot VA, ring-3 VA and user root at map
   time, so another process can detach it.
 - A borrower maps the buffer behind its borrow with `xfer_buffer_map_borrow`
-  (read-only, or read/write within the borrow's rights) on both runtimes, and
+  (read-only, or read/write within the borrow's rights), and
   the same revoke hook detaches it on unborrow, release, and the owner's exit
   (`tests/test_xfer_borrow.py`, two instances of `examples/c/xfer_borrow`).
-  A read-only window stays read-only without costing the kernel:
-  - Under wasm3 a guest store into it is a ring-0 fault in the interpreter.
-    Every `m3_Call` runs under a checkpoint (`wasm3_trap.h`), and the x86_64 and
-    aarch64 fault handlers turn that fault into a guest trap.
-  - Host calls cannot write into it on either runtime. Every `out` range
-    declares its extent in `abi/hostcalls.yaml`, and the generated dispatch
-    refuses an overlapping one before the body runs.
-  - With either guard disabled, the test panics the kernel.
+  A read-only window stays read-only without costing the kernel: host calls
+  cannot write into it. Every `out` range declares its extent in
+  `abi/hostcalls.yaml`, and the generated dispatch refuses an overlapping one
+  before the body runs. With that guard disabled, the test panics the kernel.
 - Native services' borrowed mappings (`xfer_buffer_map_borrowed`, every surface
   gfx_compositor composites) pin the buffer's frames and are detached by the
   same revoke hook. A revoke swaps zeroed frames in under the mapping, because a
@@ -94,7 +86,7 @@ linked feature documents for rationale and rollout plans.
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls
-  (wired in both runtimes + the WARP AOT stub table) and drives them with
+  (wired in WARP's ring-3 dispatch + the AOT stub table) and drives them with
   `ringbuf.h` in place, instead of copy-based `xfer_buffer_read/write` poking.
   The overlay is a mapping only: the xfer-buffer's owner frees the backing, never
   the overlay. On WARP the mapped overlay holds a phys refcount (`pfa_pin_pages`
@@ -270,15 +262,14 @@ linked feature documents for rationale and rollout plans.
   into client buffer") because only one of them is actually copy-free. Writes
   are PIO out of the client's transfer buffer (`TODO(#981)` in
   `src/drivers/block/ata/ata.c`).
-- Validated on `wasmos_defconfig` (WARP+SMP, 9/11 runs), `wasm3_smp_defconfig`,
-  and `wasm3_single_defconfig` (3/3). The two failures were a
+- Validated on `wasmos_defconfig` (WARP+SMP, 9/11 runs). The two failures were a
   `scheduler: no runnable thread` panic during early kernel self-tests, before
   pci-bus or either driver starts — see the scheduler race, not this path.
 
 ### Host Calls and Capabilities
 
-- A module whose entry export returns ends with what it returned (#556): both
-  runtimes hand the entry's i32 result to the process manager as the exit
+- A module whose entry export returns ends with what it returned (#556): WARP
+  hands the entry's i32 result to the process manager as the exit
   status, where it used to be 0 whatever the entry returned. A driver whose
   `initialize()` failed therefore no longer reads as one that declined its
   device (exit 0 before READY), and is retried instead. The async service
@@ -308,7 +299,7 @@ linked feature documents for rationale and rollout plans.
   explorer reported a started app that never ran.
   `tests/test_signed_packages.py` checks the requester's answer and that no
   child is created.
-- Shared memory is GONE. The eight `shmem_*` host calls, both runtime
+- Shared memory is GONE. The eight `shmem_*` host calls, their runtime
   implementations, the native-driver `shmem_*` hooks, the kernel `mm_shared_*`
   registry and `MEM_REGION_SHARED` are all removed; sharing is the
   transfer-buffer registry's job, where the CLIENT owns the buffer and lends an
@@ -318,12 +309,12 @@ linked feature documents for rationale and rollout plans.
   inside the attached surface at a byte offset, and the font calls carry a
   `font_raster_request_t` descriptor in a caller-owned buffer. No client
   performs a write-back before presenting: `xfer_buffer_map` places the
-  buffer's own frames in linear memory on BOTH runtimes
+  buffer's own frames in linear memory
   (`tests/test_xfer_map_alias.py` pins it), which is what made the old
   per-present full-window self-copy removable.
 - A window unmapped from linear memory is reused: each process keeps a window
   arena (the linear memory placements extended the formal size over,
-  `linmem_window_arena.c`), and both runtimes place a new window in a free part
+  `linmem_window_arena.c`), and WARP places a new window in a free part
   of it before extending the formal size again. A resizing libui window no
   longer climbs its linear memory, leaving re-committed frames behind each
   surface it gave up, until physical memory runs out and other processes fail
@@ -351,25 +342,18 @@ linked feature documents for rationale and rollout plans.
   assigns it from list order; order is therefore the ABI, and removing a call is
   just deleting its entry.
 
-- The three `dma_*` host calls decide nothing per runtime. `hostcall_dma.c`
-  holds the whole policy decision — argument signs, `POLICY_ACTION_DMA_BUFFER`,
-  the granted direction, the per-mapping byte budget, and the window the
-  resulting physical address must fall inside — and both shims
-  (`wasm3/link_dma.c`, `warp/link_dma.cpp`) only marshal into it. They are
-  separate translation units from the monolithic `link.c`/`link.cpp` for the
-  same reason `link_ipc.*` is: neither monolith compiles for a host test.
-- That split is what closed a real divergence. The checks used to be written
-  once per runtime and WARP's copy had none of them, so a WARP guest holding any
-  transfer-buffer borrow could DMA in an ungranted direction, over an unbounded
-  length, to a physical address outside every window its manifest declared;
-  `dma_sync_borrow` and `dma_unmap_borrow` skipped the `dma.buffer` gate
-  outright. `test_hostcall_dma` runs 28 scenarios through both shims and asserts
-  each value AND the two against each other, so a future check added to one side
-  only fails the parity assertion.
+- The three `dma_*` host calls decide nothing in the runtime shim.
+  `hostcall_dma.c` holds the whole policy decision — argument signs,
+  `POLICY_ACTION_DMA_BUFFER`, the granted direction, the per-mapping byte
+  budget, and the window the resulting physical address must fall inside — and
+  the shim (`warp/link_dma.cpp`) only marshals into it. It is a separate
+  translation unit from the monolithic `link.cpp` for the same reason
+  `link_ipc.*` is: the monolith does not compile for a host test.
+  `test_hostcall_dma` runs its scenarios through the shim.
 - A driver's register windows are kind-tagged (`wasmos_region_grant_t`): an
   I/O-port window or a memory-mapped one, both addressed as `(region, offset)`
   through the same `io_region_in*/out*` host calls, which resolve and perform
-  the access once in `io_region.c` for both runtimes. A memory-mapped window
+  the access once in `io_region.c`. A memory-mapped window
   is mapped uncached into the kernel MMIO slot at spawn (`device_window_map`);
   the driver holds no mapping. Device-manager resolves a `"bar"` region to the
   BAR's own kind, and a region it cannot supply refuses that device's spawn
@@ -457,18 +441,18 @@ linked feature documents for rationale and rollout plans.
   chain as the spawner reads it).
 - `ps` reports what a process costs and what its threads do (#508). The state
   is derived from the threads, so a service parked in its receive loop reads
-  `blk` rather than `run`. Memory is committed, per pid, on both runtimes:
-  `linmem` (wasm3 slot pages, WARP slot pages -- committed on first access, not
+  `blk` rather than `run`. Memory is committed, per pid:
+  `linmem` (WARP slot pages -- committed on first access, not
   on `memory.grow`), `kstack`, `kmem` (WARP allocator blocks and paged memory
   -- executable code included -- charged to the pid bound at allocation, the
-  wasm3 arena, the package image PM copied, a native image) and their sum
+  package image PM copied, a native image) and their sum
   `mem`; `ps --human` prints binary units. Page tables are not counted (#511). Pinned by `test_process_lifecycle` (state, plumbing) and
   `tests/test_cli.py` (`linmem_hold` reads `blk` with its committed MiB).
   The `ring` column (and `ring=` in `ps tree`) is `process_stats_t.ring`, the
   value `/sys/proc/<pid>/ring` serves, carried in the padding slot at offset
   76 of the 80-byte `wasmos_proc_stats_t`. Pinned by
   `tests/test_ps_lists_every_process.py` (net-stack 0, font-service 3, a WASM
-  guest 3 under WARP and 0 under wasm3, agreeing with sysfs).
+  guest 3, agreeing with sysfs).
 - A package is read for a spawn by a deferred path job, not a blocking read:
   `PROC_IPC_SPAWN_PATH`, `_PATH_SYNC`, a path-named `_WATCHED` and
   `PROC_IPC_MODULE_META_FILE` start an fs-manager STAT/OPEN/READ chain and
@@ -719,7 +703,7 @@ linked feature documents for rationale and rollout plans.
   the kernel what a sender holds with the `ipc_endpoint_has_cap` host call on
   the request's source endpoint; capability kinds are ABI as `WASMOS_CAP_*`
   (`abi/constants.yaml`). Host-tested in `test_pm_caps`,
-  `test_supervisor_unit` and, on both runtimes, `test_hostcall_ipc`.
+  `test_supervisor_unit` and `test_hostcall_ipc`.
 - Packages are signed and a manifest's privilege is checked
   (`architecture/10`, "Signed Packages"). The build signs every `.wap` with
   Ed25519 (`libs/monocypher` 4.0.3; the `.wap` ends in a signature record
@@ -950,26 +934,21 @@ linked feature documents for rationale and rollout plans.
 
 ### Build, Configuration, and Validation
 
-- Default configuration: **WARP** runtime, single CPU, on every architecture
-  (`Kconfig` has no per-architecture runtime default). WARP is the default
-  because a WARP guest runs at CPL=3 and is preempted like any other thread,
-  while the wasm3 interpreter -- the only runtime component at CPL=0 -- executes
-  its guest as a kernel-mode frame, so a guest loop with no host call in it holds
-  its CPU until it returns (architecture/11, *Which Workloads Reach Ring 3*) --
-  one heavy app stalls the desktop. Pin a runtime by seeding the build directory from
-  `configs/<arch>_{warp,wasm3}_{single,smp}_defconfig`
+- Default configuration: single CPU, on every architecture. WARP is the only
+  WASM runtime: a WARP guest runs at CPL=3 and is preempted like any other
+  thread (architecture/11, *Which Workloads Reach Ring 3*). Pin an architecture
+  and CPU topology by seeding the build directory from
+  `configs/<arch>_warp_{single,smp}_defconfig`
   (`./configure out/<dir> configs/<name>_defconfig`); a bare
-  `./configure out/<dir>` seeds from `configs/wasmos_defconfig`, whose runtime
-  choice falls to the Kconfig default (WARP). The build directory's own
+  `./configure out/<dir>` seeds from `configs/wasmos_defconfig`. The build directory's own
   `.config` is authoritative after the first configure — see
   `skills/wasmos-build-and-run`. SMP is separately gated by `WASMOS_SMP`, which
   `depends on WASMOS_IRQ_IOAPIC` in `Kconfig`.
-- **Runtimes.** WARP is the runtime CI tests: it builds and boots every WARP
-  defconfig and runs every QEMU battery under `x86_64_warp_smp` and
-  `aarch64_warp_smp` (`tests/batteries.json`, `arches[].runtimes`, bare
-  defconfig names). wasm3 is deprecated: CI boots and tests no wasm3 kernel,
-  and its removal is #516. Host-side conformance checking against a reference runtime is
-  #977.
+- **Runtimes.** WARP (JIT and AOT) is the only WASM runtime; the wasm3
+  interpreter left the tree with #516. CI builds and boots every defconfig and
+  runs every QEMU battery under `x86_64_warp_smp` and `aarch64_warp_smp`
+  (`tests/batteries.json`, `arches[].runtimes`, bare defconfig names).
+  Host-side conformance checking against a reference runtime is #977.
 - **Zig toolchain: 0.17.x** (#562), the release CI pins (`ZIG_VERSION`, 0.17.1).
   `configure` refuses another series (`ZIG_SERIES` in
   `scripts/buildgen/toolchains.py`); `--zig <path>` selects an installation.
@@ -990,19 +969,16 @@ linked feature documents for rationale and rollout plans.
 - **There is no "ring-3 isolation" configuration.** The only ring-3 Kconfig
   options are `WASMOS_RING3_SMOKE` and `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE`,
   both test probes and both `=n` in the shipped defconfigs. Ring 3 is entered
-  per workload, not per build: WARP guests run at CPL=3, while the wasm3
-  interpreter runs at CPL=0 and interprets its guest there. A guest module has no
-  CPL of its own -- it is bytecode, so the interpreter's privilege level is the
-  one in effect, and nothing about a wasm3 process's address space follows. See
+  per workload, not per build: WARP guests run at CPL=3. See
   `architecture/11` *Which Workloads Reach Ring 3* for the entry paths and what
-  follows from them (notably that a wasm3 guest is never timer-preempted).
+  follows from them.
 - WARP QEMU CPU model: the run/test QEMU commands pass `-cpu max`
   (`scripts/system/BUILD.py` for `run-qemu*`; also in `scripts/qemu_test_framework.py`).
   WARP's single-pass JIT emits modern x86-64 instructions unconditionally (e.g.
   `POPCNT`/`LZCNT`/`TZCNT` for wasm `i32.popcnt`/`clz`/`ctz`) with no CPUID
   guard, so the default `qemu64` model faults them with `#UD`.
-- Recent baseline: wasm3 and WARP+SMP boot through `init` to the CLI/halt path;
-  the WARP build uses AOT payloads for internal non-native modules (the tree's
+- Recent baseline: single-CPU and SMP builds boot through `init` to the CLI/halt path;
+  the build uses AOT payloads for internal non-native modules (the tree's
   architecture) and for the AOT examples, which ship fat (`.wap` v14: one
   binary per architecture, `aot = "all"`, each tagged with its ELF machine and
   the host-call table it was compiled against, `WASMOS_HOSTCALL_ABI_TAG`), and
@@ -1232,8 +1208,8 @@ linked feature documents for rationale and rollout plans.
   kills the step's process group and names its command. The 33 suites outside
   `test_shuffle.h` get only the backstop (#964). Test:
   `tests/unit/test_case_timeout.c` (plain and TSan arms).
-- `phys_map` maps firmware ACPI table memory into the caller's linear memory on
-  both runtimes: a page remap into the pinned arena, never a copy, at an offset
+- `phys_map` maps firmware ACPI table memory into the caller's linear memory:
+  a page remap into the pinned arena, never a copy, at an offset
   the kernel picks; a range inside a window the process holds resolves to it.
   It requires `mmio.map` (`kernel.NOT_AUTHORIZED`) and refuses any byte outside
   the firmware's EfiACPIReclaimMemory/EfiACPIMemoryNVS extents
@@ -1260,13 +1236,9 @@ linked feature documents for rationale and rollout plans.
   read+write. `run-qemu-ring3-threading-test` requires
   `[test] ring3 thread start record ok`, which only the lifecycle probe emits,
   and it passes on x86_64 and aarch64.
-- Every x86_64 QEMU battery runs under both wasm runtimes (`arches[].runtimes`
-  in `tests/batteries.json`), and each cell asserts the runtime it linked from the
-  boot marker. The `filesystem` battery is green under `wasm3_smp` and
-  `warp_smp` (55 tests each, TCG). The first battery run under wasm3 was red for
-  a defect WARP cannot show: a driver whose entry export declares parameters
-  starts under WARP and dies under wasm3, which validates entry arity — see the
-  entry-arity rule in `architecture/13` *Language ABI*.
+- Every QEMU battery runs under each configuration of `arches[].runtimes` in
+  `tests/batteries.json`, and each cell asserts the runtime it linked from the
+  boot marker.
 - CI tells a broken test from a known flaky one. Each battery job runs its tests
   through `scripts/unittest_results.py` (`WASMOS_TEST_RESULTS`), which writes
   every outcome as JSON, and `scripts/ci_test_report.py` decides the job from
@@ -1278,8 +1250,8 @@ linked feature documents for rationale and rollout plans.
 - Target architecture is a Kconfig choice (`WASMOS_ARCH_X86_64` /
   `WASMOS_ARCH_AARCH64`); `ARCHES` in `scripts/buildgen/toolchains.py` holds
   every per-architecture build and QEMU value. aarch64
-  (`aarch64_{wasm3,warp}_{single,smp}_defconfig`, QEMU `virt` with GICv3, HVF
-  locally and TCG in CI) boots to the CLI under wasm3 or WARP (AOT and JIT), on one core or on four with the
+  (`aarch64_warp_{single,smp}_defconfig`, QEMU `virt` with GICv3, HVF
+  locally and TCG in CI) boots to the CLI under WARP (AOT and JIT), on one core or on four with the
   secondaries started through PSCI `CPU_ON`, and runs every QEMU battery on the
   SMP configuration, in CI on an aarch64-linux runner; `run-qemu-test` and
   `run-qemu-ring3-threading-test` pass. It drives: EL0/EL1 with `svc` syscalls,
@@ -1438,7 +1410,7 @@ linked feature documents for rationale and rollout plans.
   generates `<dir>/build.ninja` from Kconfig plus per-directory `BUILD.py`
   manifests (`scripts/buildgen/`); build.ninja regenerates itself when `.config`,
   a Kconfig file, a manifest, a globbed directory or the generator changes. It
-  builds the kernel (both runtimes), the loader, all guest and native modules,
+  builds the kernel, the loader, all guest and native modules,
   WARP AOT payloads, initfs, the ESP, the WFS/GPT fixtures, the host tools and
   the SDK, with per-object compiles and compiler depfiles; writes
   `compile_commands.json`; and defines every run, test and quality target
@@ -1450,34 +1422,25 @@ linked feature documents for rationale and rollout plans.
   directory (`--ide-link` re-points, `--no-ide-link` skips; the ring-3 shadow
   trees skip), and `.run/` carries shared CLion run configurations against
   `out/default`. Measured against the previous CMake build on
-  2026-11-21 (wasm3_smp, warp_smp): stripped kernels, every non-Rust/Go `.wap`
+  2026-11-21: stripped kernels, every non-Rust/Go `.wap`
   including all 50 AOT payloads, initfs and the disk images byte-identical;
   ESP trees identical (the Ninja ESP additionally stages
   `system/drivers/virtio_serial.wap`, which the device-manager rules load and
-  the CMake build never staged); `run-qemu-test` green on both runtimes and the CLI suite
-  green (279/280, the remaining test then still invoking CMake) on wasm3 SMP;
-  `lint` covers a superset of the files the CMake index covered. The one
-  intended difference: CMake compiled `src/kernel/process_manager.cpp` in WARP
-  builds without `-DWASMOS_WASM_RUNTIME_WARP`, so `ProcessManager::init` sized
-  `pm_app_state_t` 24 bytes short of what the WARP driver writes into each app
-  node; every kernel translation unit now sees the runtime define.
+  the CMake build never staged); `lint` covers a superset of the files the
+  CMake index covered.
 - **Bochs** runs as `run-bochs` (COM1 on the terminal), `run-bochs-ui` (SDL2
   display) and `run-bochs-test` (boot to the CLI prompt) on x86_64 trees, through
   `scripts/run_bochs.sh`. Bochs is not vendored: the script fetches the commit
   Kconfig pins (`WASMOS_BOCHS_COMMIT`, upstream `6433960d02be`) into
   `.cache/bochs` and builds it there per commit and CPU count. The ESP boots
   from an MBR-partitioned FAT16 image, because `/boot` is matched against the
-  firmware's boot partition and a whole-disk FAT reports none. Baseline on
-  wasm3 single-CPU: the prompt after ~160 s. fs_fat reads the NT case bits
+  firmware's boot partition and a whole-disk FAT reports none. fs_fat reads the NT case bits
   (byte 12: 0x08 base, 0x10 extension lowercase, #471), so the host-written
   image's `system/keys/*.pem` list as written instead of `*.PEM`, which is
   what the keyring's case-sensitive match needs; `run-bochs-test` has not
   been rerun since. fs_fat does not set the bits on names it creates (#498).
-  On the WARP tree,
   COM1 input reaches the CLI (acpi-bus evaluates Bochs' DSDT with uACPI, so the
-  serial driver starts). The targets refuse wasm3 trees: a wasm3 guest is not
-  preempted, so acpi-bus's AML evaluation holds the CPU and init misses its
-  60 s `/boot` deadline. Interactive sessions end with Ctrl-]. The macOS virgl QEMU
+  serial driver starts). Interactive sessions end with Ctrl-]. The macOS virgl QEMU
   `fetch-qemu-gl` downloads is pinned in Kconfig the same way
   (`WASMOS_QEMU_GL_RELEASE`, `WASMOS_QEMU_GL_SHA256`).
 
@@ -1583,8 +1546,7 @@ linked feature documents for rationale and rollout plans.
   `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG
   makes 290k-336k SVCs per boot to halt (the 827k/452k figures above predate
   the later receive-path work) and takes 245-265 s on a Pi 4 and about 58 s on
-  an Apple Silicon host; aarch64 wasm3 under TCG takes 54-57 s on the Pi 4 with
-  no SVCs; x86_64 on KVM takes 5.4-5.8 s (WARP) and 1.0-1.9 s (wasm3). The
+  an Apple Silicon host; x86_64 WARP on KVM takes 5.4-5.8 s. The
   user-memory accessor changed none of these beyond run-to-run variation.
 - Ring-3 FP/SIMD state survives preemption on both architectures (#769, doc
   08, "FP/SIMD state"): the preemption path copies the trap frame's FP area
@@ -1608,7 +1570,7 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
-- No guest code runs in ring 0 under WARP (#841, docs 06, 11, 31 and 41).
+- No guest code runs in ring 0 (#841, docs 06, 11, 31 and 41).
   A module's wasm start function runs in ring 3, as the first ring-3 call into
   the module: a single module's before its entry export, a spawned link set's
   in initialisation order before the relocations and constructors, against
@@ -1649,7 +1611,7 @@ linked feature documents for rationale and rollout plans.
   TinyCBOR, error domain `cbor`) and `libvg.wlp` (`wasmos/libvg.h`, SVG and
   TinyVG parsing and RGBA rasterizing, error domain `vg`), bound for C, Zig,
   Rust, Go and AssemblyScript. `libsys.wlp` needs `libcbor.wlp`; libui's
-  vector icons draw through libvg; wasm3 and static programs link
+  vector icons draw through libvg; static programs link
   `libcbor.a` and `libvg.a`. Each `dylink_*` example round-trips a CBOR map
   and rasterizes an SVG (`tests/test_dylink_probe.py`);
   `tests/unit/test_libcbor.c` and `test_libvg.c` cover the header contracts.
@@ -1705,9 +1667,9 @@ linked feature documents for rationale and rollout plans.
 - A guest receives a whole IPC message in one host call (#671):
   `ipc_recv_messages` / `ipc_try_recv_messages` write up to `len / 32`
   messages into a `wasmos_ipc_message_t` array, and `ipc_last_message` copies
-  the last-received one (doc 09, "Whole-message receive"). Both runtimes share
-  the writer (`ipc_guest_message.h`); `tests/unit/test_hostcall_ipc.cpp` runs
-  every case through both. The C receive paths use them: libc
+  the last-received one (doc 09, "Whole-message receive"). The runtime writes
+  them through `ipc_guest_message.h`; `tests/unit/test_hostcall_ipc.cpp` runs
+  every case through it. The C receive paths use them: libc
   (`wasmos_ipc_call_retry`, `wasmos_ipc_message_read_last`, the net and proc
   helpers), libsys (`recv_matching`, `await_reply`, the event loop) and the C
   services and drivers (every C guest; none calls `ipc_select_one`,
@@ -1756,7 +1718,7 @@ linked feature documents for rationale and rollout plans.
   replaces the select set over an endpoint nothing sends to that acpi-bus's AML
   `Sleep`, Doom's `DG_SleepMs` and the xfer_borrow example used as a timer.
   `tests/unit/test_sched_event.c` V20-V23 drive the real deadline sweep;
-  `tests/test_sched_sleep.py` (`sleep_probe`) checks the call on both runtimes.
+  `tests/test_sched_sleep.py` (`sleep_probe`) checks the call.
 - Guests' libm is openlibm (`libs/openlibm`, v0.8.8 subtree, #538): libc.a
   carries one object per C99 function in both precisions
   (`src/libc/BUILD.py` OPENLIBM, declared exactly in `src/libc/include/math.h`),
@@ -1767,33 +1729,24 @@ linked feature documents for rationale and rollout plans.
   macros are new. Zig modules link these with `-lc` (the Zig driver accepts SDK
   archives); the MIDI service, libaudiocodec and the font service use them and
   no longer carry private math or `qsort`.
-- wasm3's float operators run on the kernel's own libm
-  (`src/kernel/include/math.h`), which calls no libm function: `sqrt` is the
-  instruction (`__builtin_elementwise_sqrt`), and `floor`, `ceil`, `trunc` and
-  `rint` are exact operations on the encoding that return NaNs quiet. Under the
-  kernel's flags the plain builtins lowered to calls to themselves, so a
-  guest's `f32.sqrt` (and on x86_64 its rounding operators) overflowed the
-  kernel stack (#490). `tests/unit/test_kernel_math.c` checks them under those
-  flags.
-- Guests have cross-CPU memory ordering. wasm3 and WARP execute the threads
-  proposal's `atomic.fence` and 32-bit-result atomic loads and stores. Both are
-  local, sanctioned patches to `libs/wasm3` and `libs/warp`; WARP supports them
+- Guests have cross-CPU memory ordering. WARP executes the threads
+  proposal's `atomic.fence` and 32-bit-result atomic loads and stores, a
+  local, sanctioned patch to `libs/warp`; WARP supports them
   on its x86_64 backend only, and its aarch64 and TriCore backends reject them.
   The accesses are sequentially consistent, and an unaligned one traps. C, Zig
   and Rust-shim guest C is built with atomics, and `wasmos/vring.h` publishes
   `avail_idx` and reads `used_idx` atomically. Atomic read-modify-write is not
   supported: a module that contains one fails to compile at spawn.
-  `tests/test_wasm_atomics.py` covers both runtimes.
-- Linear memory never relocates on either runtime: a module that cannot get a
+  `tests/test_wasm_atomics.py` covers them.
+- Linear memory never relocates: a module that cannot get a
   linear-memory slot is refused with its reason rather than run from a block
   that moves on growth. WARP's reserve hint is per pid. Slot use is queryable
   (`linmem_slots` host call, `sysinfo`), and `linmem.slots=N` on the boot
-  command line lowers the limit; `tests/test_linmem_slots.py` runs it out on
-  both runtimes.
+  command line lowers the limit; `tests/test_linmem_slots.py` runs it out.
 - A user-mode context resumes on its thread's kernel entry stack, and a ring-3
   timer preemption runs the scheduler trampoline there too; both used to take a
   stale ring-0 sp or the process stack top, which an NMI could land on above a
-  WARP ring-3 call's live frames (`test_process_lifecycle_warp`).
+  WARP ring-3 call's live frames (`test_process_lifecycle`).
 - An ended process's app is torn down at reap (`pm_app_release_pid`), whichever
   way the process ended: apps end through `proc_exit`, which never returns to
   the entry's own teardown, so every app run used to keep its runtime instance
@@ -1892,7 +1845,7 @@ linked feature documents for rationale and rollout plans.
 
 - WARP is the default and primary JIT/AOT backend and follows the ring-3
   execution model; internal modules can fall back to JIT if an embedded AOT
-  payload cannot load. wasm3 is the deprecated interpreter (#516).
+  payload cannot load.
 - WARP compiler allocations no longer consume the fixed global kernel slab:
   its small-allocation pool grows from physical pages on demand and releases a
   completely unused page. This keeps JIT compilation independent of service
@@ -1906,12 +1859,12 @@ linked feature documents for rationale and rollout plans.
   late in boot previously exhausted the fixed 64-byte class; its endpoint then
   carried no poll watcher, so a reply delivered to it never woke the waiter and
   the application blocked forever.
-- Both runtimes use reserve-and-commit linear memory and the same user virtual
-  address model. Linear-memory metadata is rebound to live backing before
+- WARP uses reserve-and-commit linear memory and the user virtual address
+  model. Linear-memory metadata is rebound to live backing before
   pointer-validating hostcalls; memory is reclaimed correctly on process reap.
 - The transfer-buffer object model is canonical: objects have an owner,
   explicit borrow/grant lifecycle, and `(buffer_id, ptr, len, offset)` ABI.
-  Keep libc/libsys wrappers and all runtime variants in sync when changing it.
+  Keep libc/libsys wrappers and the runtime's host calls in sync when changing it.
 - Startup data is supplied through spawn-info buffers, not legacy entry args,
   in all five guest languages: C, Zig, AssemblyScript, Rust and Go each read the
   `wasmos_spawn_info_t` header (PM endpoint, tty, module count/index) and the
@@ -1937,14 +1890,13 @@ linked feature documents for rationale and rollout plans.
   then acking to unmask). virtio-rng previously routed no interrupt and
   acknowledged the device from a `rng_fill` poll loop — and not at all on its
   timeout path — so the shared line stayed asserted between poll ticks, re-fired on
-  every unmask, and livelocked the single-CPU wasm3 config. Its completion wait is
+  every unmask, and livelocked the single-CPU config. Its completion wait is
   now the routed IRQ event on a dedicated endpoint (so it cannot swallow pending
   HRNG requests), with a timed wait left only as a safety net for a lost
   interrupt. It also acks on every main-loop pass, not just while a fill is in
   flight: on a shared line, withholding an ack keeps the line masked for the
-  co-sharer too. `build-wasm3-single` went from ~2/5 failures to 8/8 with the
-  throttle no longer firing at all — the storm is gone at the source rather than
-  contained.
+  co-sharer too. The throttle no longer fires at all — the storm is gone at the
+  source rather than contained.
 - Select-set readiness is level-triggered. `ipc_select_wait` scans the watched
   endpoints' queues and notification counters before consulting the `ready_ep`
   latch, so the latch is only a wake hint and the queues are the authority. Two
@@ -1966,17 +1918,15 @@ linked feature documents for rationale and rollout plans.
   per-call drain loops that consumed a message and discarded it when it was not
   the reply they wanted, which lost typed characters outright: a read that timed
   out left its request registered, and the next read discarded that reply on an
-  id mismatch — `halt` at the prompt arriving as `alt`. Measured on wasm3:
-  1-in-5 halt-test failures before (identical at the pre-change baseline),
-  20/20 passes after. The CLI's PM/FS paths still use blocking
+  id mismatch — `halt` at the prompt arriving as `alt`. The CLI's PM/FS paths still use blocking
   `ipc_select_one`, so it stays blind to input while a command runs.
 - The ABI is single-sourced in four IDL files under `abi/` — `errors.yaml`,
   `hostcalls.yaml`, `opcodes.yaml` and `constants.yaml` — and every consumer of
   them is generated, not hand-written: the `HC_*` id enum, the WARP
   `WASMOS_SYMBOLS` link table,
-  the wasm3 link table, the WARP AOT symbol table, the ring-3 dispatch table,
+  the WARP AOT symbol table, the ring-3 dispatch table,
   the per-subsystem opcode enums, and guest import bindings for all five
-  languages. Each is compiled into the live kernel, both runtimes and the AOT
+  languages. Each is compiled into the live kernel, the runtime and the AOT
   tool rather than kept as a parallel artifact. `quality` runs every generator
   with `--check` (output matches the IDL) and `--verify-source` (the IDL matches
   what the tree declares), so neither side can drift. Opcodes are
@@ -1994,8 +1944,8 @@ linked feature documents for rationale and rollout plans.
   gone), plus every bare `-1` that left a service in an IPC reply code arg. Bare
   `-1` survives in internal helper returns, where the `quality` lint flags it
   advisorily.
-- The host-call surface itself is now fully migrated: both runtimes' link layers
-  (`src/kernel/wasm3/link.c`, `src/kernel/warp/link.cpp`) return zero bare `-1`.
+- The host-call surface itself is fully migrated: the runtime's link layer
+  (`src/kernel/warp/link.cpp`) returns zero bare `-1`.
   Five domains carry it -- `kernel` (the shared boundary and authorization facts:
   NO_CALLER, BAD_POINTER, COPY_FAILED, NOT_AUTHORIZED, TOO_LARGE, UNALIGNED,
   NO_WINDOW, MAP_FAILED), `block`, `thread`, `env` and `framebuffer` -- while
@@ -2033,13 +1983,13 @@ linked feature documents for rationale and rollout plans.
   shared i32 any more: `thread_join` was the last, and the WASM threading family
   it belonged to has since been removed outright (below).
 - The WASM threading host calls `thread_create`, `thread_exit`, `thread_join` and
-  `thread_detach` are **removed**. They were wired in both runtimes but had no
-  caller in any of the five guest languages, and the runtime designs are why:
+  `thread_detach` are **removed**. They had no caller in any of the five guest
+  languages, and the runtime design is why:
   a WASM instance serializes under `runtime_lock`, so guests get concurrency, not
   parallelism, and the concurrency story is coroutines + futures
   (docs/architecture/32 §52). `thread_yield` and `thread_gettid` STAY — the guest
   reentrant mutex spins on them. The kernel-side VM-thread machinery they were
-  the only users of (`wasm_driver_spawn_vm_thread` and the per-runtime thread-slot
+  the only users of (`wasm_driver_spawn_vm_thread` and the runtime's thread-slot
   tables and entry trampolines) is deleted with them.
 
   Their ids were deleted rather than reserved, and the whole host-call id space
@@ -2053,12 +2003,10 @@ linked feature documents for rationale and rollout plans.
   its own surface and was converted with it: `io_in8`/`io_in16` report the value
   through `out`, and `io_out8`/`io_out16` report an outcome rather than dropping
   a refused write silently.
-- Three kernel components were extracted during the migration because the two
-  runtimes had each written the logic out by hand and the copies had drifted:
-  `block_buffer.c` (bounds arithmetic for the block bounce buffer),
+- Three kernel components hold host-call logic outside the runtime's link
+  layer: `block_buffer.c` (bounds arithmetic for the block bounce buffer),
   `hostcall_buffer.c` (filling a caller-supplied name buffer) and `kenv.c` (the
-  environment store, previously duplicated per runtime). Each replaced a real
-  defect, not just duplication -- see the git history for the three.
+  environment store).
 - The per-subsystem negative-int status vocabularies are gone: `XFER_BUFFER_ERR_*`,
   `NET_STATUS_*`, `GFX_STATUS_*`, `FONT_STATUS_*`, `RTC_STATUS_*`,
   `HRNG_STATUS_*` and `VT_SWITCH_ERR_*` are now the `xfer_buffer`, `net`, `gfx`,
@@ -2068,7 +2016,7 @@ linked feature documents for rationale and rollout plans.
   copies in `rtc.ts`, `libui.ts` and `tetris.rs`) are collapsed onto the IDL; the
   headers remain duplicated only for opcode/struct content, which belongs to the
   opcodes IDL. Also migrated: `WASMOS_DMA_STATUS_*` -> the `dma` domain (a
-  host-call edge both runtimes return to guests), and libsys' random-helper
+  host-call edge the runtime returns to guests), and libsys' random-helper
   statuses onto `hrng`. What deliberately stays: `PM_SPAWN_INTERNAL_ERR_*`
   (internal by name), `WAMOS_SCRIPT_ERR_*` / `SCRIPT_BROKER_ERR_*` (service
   startup/exit statuses, not reply codes), and the transport `IPC_ERR_*` axis,
@@ -2397,8 +2345,7 @@ linked feature documents for rationale and rollout plans.
   Capacity is a fixed 192-entry node table over a block pool that GROWS in 32 KiB
   chunks taken from `memory.grow`: 16 KiB of static data, an 8 MiB ceiling, and
   an instance storing nothing costs a table of null pointers. A chunk is never
-  moved or freed, so a block index stays stable. Growth verified under both
-  wasm3 and WARP; the manifest's `max_memory` must exceed `initial_memory` or
+  moved or freed, so a block index stays stable. The manifest's `max_memory` must exceed `initial_memory` or
   `memory.grow` is refused and the pool cannot grow at all. Contents are not
   persisted. Implements OPEN/READ/WRITE/SEEK/CLOSE/STAT/READDIR/MKDIR/
   RMDIR/UNLINK/RENAME/SYMLINK, with links as a node kind of their own. The namespace and storage core is split into
@@ -2923,11 +2870,9 @@ linked feature documents for rationale and rollout plans.
   the dispatch path and the per-CPU cached `process_t*`/`thread_t*` stay valid.
   `process.TABLE_FULL` and `process.THREAD_TABLE_FULL` now mean no memory was
   left to grow the table, and `process_find_slot` logs that once per episode.
-  The per-process side tables that were sized from `PROCESS_MAX_COUNT` (wasm3
-  heaps, IPC last-message, block and FS-peer slots, overlay and DMA-region
-  windows on both runtimes, IPC_CALL reply slots, native-driver image
-  accounting) are chunked `list_t`s that grow on use. The wasm3 driver's
-  pid-to-driver registry, written but never read, is gone.
+  The per-process side tables (IPC last-message, block and FS-peer slots,
+  overlay and DMA-region windows, IPC_CALL reply slots, native-driver image
+  accounting) are chunked `list_t`s that grow on use.
 - Startup order is `init` -> `fs-manager` -> `fs-tmpfs` -> `fs-init` ->
   `device-manager` -> `sysinit`. Readiness gating prevents dependent boot steps
   from racing ahead. `fs-tmpfs` precedes `fs-init` and `device-manager` because a
@@ -3047,7 +2992,7 @@ linked feature documents for rationale and rollout plans.
   `play --tone <hz> [--ms <n>]` are the first client, through the Zig binding
   `src/libc/zig/audio.zig`. `tests/test_audio_playback.py` (battery `audio`)
   measures QEMU's WAV recording of the card: a tone, the converted sample WAV
-  and both mixed play with every frame once, on wasm3 and WARP, x86_64 and
+  and both mixed play with every frame once, on x86_64 and
   aarch64. The AC'97 driver (`src/drivers/sound/ac97`, `8086:2415`, x86_64,
   INTx) is the second provider; both drivers serve the protocol through
   `pcm_server.zig`, and the same recording test runs over each card. Doom plays
@@ -3070,9 +3015,7 @@ linked feature documents for rationale and rollout plans.
   stream on space (`examples/c/doom/doom_opl.c`), about 70 ms of CPU per
   second of music on WARP under HVF and slower than real time under TCG;
   `-music midi` plays through the midi service instead (`DG_music_module` in
-  `doom_sound.c`, MUS converted by the engine's `mus2mid.c`). A wasm3 kernel
-  (over four seconds of CPU per second of OPL) plays the OPL device through
-  the midi service and logs it. `sysinit.rc` creates `/tmp`, where the OPL
+  `doom_sound.c`, MUS converted by the engine's `mus2mid.c`). `sysinit.rc` creates `/tmp`, where the OPL
   driver hands each song to its MIDI reader. `DoomOplSoundTest` and
   `DoomSoundTest` check that the title song is in the recording before the
   demo's first effect, one per backend. Under TCG the midi service renders
@@ -3491,7 +3434,7 @@ linked feature documents for rationale and rollout plans.
   accept slot, so a server pre-posts several to accept several connections. A
   SLIRP hostfwd e2e test drives host->guest connect + accept + echo. `ringbuf.h`
   and the
-  wasm3/WARP pinned shared-memory mapping baseline are ready for the planned
+  WARP pinned shared-memory mapping baseline are ready for the planned
   per-socket shared-memory data plane; that mapping must not be revalidated as
   a networking prerequisite unless its implementation changes.
 
@@ -3687,10 +3630,10 @@ linked feature documents for rationale and rollout plans.
   the buffered window cost no FS request, small writes leave in one, and
   `exit()` flushes what is pending; the standard streams stay unbuffered, and
   `ungetc`, `fputc`/`putc` and `rewind` exist. C guests compile with `-mno-nontrapping-fptoint`, so an out-of-range
-  float-to-int conversion traps; both runtimes also execute the saturating
-  conversions (WARP through a sanctioned patch, `tests/test_trunc_sat.py`).
+  float-to-int conversion traps; WARP also executes the saturating
+  conversions (a sanctioned patch, `tests/test_trunc_sat.py`).
 - A transfer-buffer overlay window is placed above the module's formal
-  linear-memory size, which the mapper extends over it, under both runtimes;
+  linear-memory size, which the mapper extends over it;
   libc's `malloc` resumes above any window `memory.grow` reports past its limit.
   Under WARP this commits the module's whole formal size, which a lazily
   touched module did not commit before.
@@ -3777,7 +3720,7 @@ linked feature documents for rationale and rollout plans.
   compatibility includes `proc_exit` and `random_get`. `random_get` fills from
   the CPU's random-number instruction (RDRAND; RNDR under FEAT_RNG) and fails
   with `WASMOS_UNSUPPORTED` on a CPU without one, never with fake bytes (#646;
-  `tests/test_random_get.py`). wasm3 links neither.
+  `tests/test_random_get.py`).
 - `examples/rust/tetris` is a graphical, double-buffered Rust game for the gfx
   compositor: it talks the GFX IPC directly (create window, alloc BGRA32 shared
   buffer, present), renders into an app-owned back buffer, and reads keyboard via
@@ -3804,7 +3747,7 @@ linked feature documents for rationale and rollout plans.
 - WARP still has a few hostcall refinements pending (SMP sync, overlay-window
   growth, PAT, irq.configure split), no working multithreaded WASM, and an
   internal shim used to access a vendored runtime pointer. Do not modify
-  `libs/warp` or `libs/wasm3` directly.
+  `libs/warp` directly.
 - Complete PCI INTx polarity/trigger configuration before treating RX
   notifications as reliable push delivery.
 - Networking Phase 2 (ARP/ICMP/UDP) and Phase 3 (TCP client connect/stream/close

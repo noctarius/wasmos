@@ -4,7 +4,7 @@
 > the runtime baseline. Deferred work appears only in the final section.
 
 WASMOS is a minimal UEFI-booting microkernel OS for x86_64 and aarch64 (QEMU
-`virt`), hosting the WARP runtime (primary) and wasm3 (compatibility tier) on both. The
+`virt`), hosting the WARP runtime (JIT and AOT) on both. The
 aarch64 port is described in [38-aarch64-platform.md](38-aarch64-platform.md);
 the kernel subsections below describe x86_64 and name aarch64's counterpart
 where it differs. The system boots into a working user-space stack with an interactive
@@ -115,7 +115,7 @@ Sharing is the transfer-buffer registry's job: a context acquires a buffer it
 OWNS and lends it to a peer with an explicit borrow carrying READ and/or WRITE
 rights (`xfer_buffer_acquire/borrow/map/release`). `xfer_buffer_map` returns a
 process-local linear-memory offset from a managed tail window, and the mapping
-IS the buffer's frames on both runtimes, so no write-back call exists or is
+IS the buffer's frames, so no write-back call exists or is
 needed. There is no separate shared-memory registry.
 
 **DMA**

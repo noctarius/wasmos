@@ -375,7 +375,7 @@ translate, or that nobody waits on, is 0.
 #### WASM host functions
 
 `futex_wait` and `futex_wake` are defined in `abi/hostcalls.yaml`, dispatched by
-both runtimes (`src/kernel/wasm3/link.c`, `src/kernel/warp/link.cpp`) and declared
+WARP (`src/kernel/warp/link.cpp`) and declared
 in `src/libc/include/wasmos/api.h`:
 
 ```c
@@ -593,7 +593,7 @@ flag since removed, was carried out; file names are those of that time.
    - `src/kernel/poll.c` — `poll_struct_t` notify, register, destroy
    - `src/kernel/include/sched.h`, `sched_event.h`, `poll.h`, `futex.h`
 3. **Modified files:** `process.c`, `process.h`, `thread.h`, `ipc.c`, `ipc.h`,
-   `wasm3_link.c`, `api.h`, `libsys.h`
+   `api.h`, `libsys.h`
 4. **Removed code (after flag flip):** inline worker pass,
    `g_active_select_count` global, `g_ready_queue` FIFO.
 5. **Test gate:** all existing `run-qemu-test` and `run-qemu-cli-test` markers

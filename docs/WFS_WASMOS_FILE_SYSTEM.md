@@ -745,8 +745,8 @@ as native. Seeded, both fail.
 ## Cost
 
 wasm has no CRC instruction, so CRC32C is a software table: the driver folds one
-byte at a time through a 256-entry, 1 KiB table (`wfs_crc32c.c`). Under the
-wasm3 interpreter that cost is interpreted. Journaling doubles it, because
+byte at a time through a 256-entry, 1 KiB table (`wfs_crc32c.c`). Journaling
+doubles that cost, because
 every metadata block is checksummed once as a journal image and once in place.
 
 The scope is deliberately metadata only. Data checksums are a feature flag
@@ -1123,12 +1123,6 @@ same offsets. A wasm driver and host-side tooling therefore agree on every
 byte without conversion or packing attributes, provided only fixed-width types
 appear on disk. A `long`, a `size_t`, or a pointer in an on-disk structure
 breaks that immediately: those are 4 bytes on wasm32 and 8 on x86_64.
-
-Both engines implement the full `i64` opcode set. Under the wasm3 interpreter
-there is a cost: it is built with 32-bit operand-stack slots
-(`d_m3Use32BitSlots`), so each `i64` that spills to the stack consumes two
-slots against `d_m3MaxFunctionSlots`. A `u64`-dense function — the extent-tree
-walker most of all — exhausts that budget twice as fast as a `u32` one.
 
 ## Where u64 cannot go
 

@@ -2,13 +2,8 @@
  * Slab-backed (kalloc_small/kfree_small is a single GLOBAL kernel heap), with a
  * fixed early-boot arena fallback for allocations that happen before the slab
  * allocator is initialised or when it is exhausted.  Shared by the generic
- * containers (list.c, hashmap.c).
- *
- * kmem MUST NOT use the plain libc malloc/free: on the wasm3 backend that heap
- * is per-process (bound to the CPU-local wasm3 pid), so kernel-global container
- * nodes allocated from it dangle the moment that process is reaped.  The slab
- * (and the arena fallback) are process-independent, matching the WARP backend
- * where malloc already forwards to kalloc_small. */
+ * containers (list.c, hashmap.c).  The slab and the arena fallback are
+ * process-independent, so a container node outlives any process. */
 #include "kmem.h"
 
 #include "container_alloc.h"

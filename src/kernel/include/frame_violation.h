@@ -25,9 +25,8 @@ uint32_t process_frame_violation_culprit(void);
  * the kill takes effect when its current call into the kernel returns through
  * syscall_dispatch (process_frame_violation_kill_point), or when its thread
  * next leaves the CPU, whichever comes first. A ring-3 process never runs its
- * own code again; a native EL1 service (TODO(#175)) or a wasm3 guest, whose
- * host calls run in ring 0 without syscall_dispatch (TODO(#176)), runs on
- * until its thread leaves the CPU. Takes no lock that the allocator takes; a pid that is no
+ * own code again; a native EL1 service (TODO(#175)) runs on until its thread
+ * leaves the CPU. Takes no lock that the allocator takes; a pid that is no
  * longer live is ignored. */
 void process_frame_violation_kill(uint32_t pid);
 

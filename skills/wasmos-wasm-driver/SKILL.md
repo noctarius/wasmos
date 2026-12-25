@@ -11,15 +11,14 @@ A driver is a `.wap` package under `src/drivers/<class>/<name>/` that the **devi
 manager** spawns from disk at boot. It exports a single `initialize` entry that
 creates an endpoint, registers a service, and runs its own event loop. WASM
 drivers (C/C++/Rust/Zig/AssemblyScript, `native = false`) run ring-3 through
-wasm3 or WARP; native drivers (C/Zig, `native = true`) run against the kernel
+WARP; native drivers (C/Zig, `native = true`) run against the kernel
 `wasmos_driver_api_t` table.
 
 Legacy patterns that are GONE — do not use them:
 - kernel-embedded blobs (`WASMOS_KERNEL_BLOBS`, a hand-written
   `src/kernel/wasm_foo.c` wrapper, `wasm_driver_start`);
 - `foo_init` + `foo_ipc_dispatch` exports;
-- `wasmos_endpoint_resolve` kernel wiring;
-- hand-written wasm3 signature strings.
+- `wasmos_endpoint_resolve` kernel wiring.
 
 ## Workflow
 
@@ -62,10 +61,7 @@ not return.
 
 - WASM entry: `WASMOS_WASM_EXPORT int32_t initialize(void)`
   (`src/drivers/char/virtio_rng/virtio_rng.c:536`). It takes NO parameters: the
-  process manager calls every entry with an argument count of zero, and wasm3
-  refuses a call whose argument count does not match the declared signature
-  ("argument count mismatch"), so a parameterised entry kills the driver at
-  spawn under wasm3 while running fine under WARP. Fetch the process-manager
+  process manager calls every entry with an argument count of zero. Fetch the process-manager
   endpoint via `wasmos_startup_proc_endpoint()` (spawn-info contract).
 - Native entry: `int initialize(wasmos_driver_api_t* api, int module_count, int, int)`
   (`src/drivers/gpu/bochs/framebuffer_pci_native.c:252`).
@@ -213,20 +209,17 @@ device is given up. A driver the boot depends on must be in the initfs.
 ## Step 6: Verify
 
 ```sh
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig && \
-  ninja -C out/wasm3-smp run-qemu-test                  # wasm3
 ./configure out/warp-smp configs/x86_64_warp_smp_defconfig && \
-  ninja -C out/warp-smp run-qemu-test                   # WARP
+  ninja -C out/warp-smp run-qemu-test
 ```
 
-Each configuration has its own build directory; the runtime is the
-`WASMOS_WASM_RUNTIME_*` choice in that directory's `.config`.
+Each configuration has its own build directory (`skills/wasmos-build-and-run`).
 
 Confirm the driver's ready log and exercise its IPC from a client. Remove debug
 markers before committing.
 
 ## Guardrails
 - Keep `libc`/`libsys` and their per-runtime wrappers in sync (repo rule).
-- Never modify `libs/warp` or `libs/wasm3`.
+- Never modify `libs/warp`.
 - Never busy-spin; block on a select set at idle.
 - Prefer `svc.class` registration + class discovery over hardwired names.

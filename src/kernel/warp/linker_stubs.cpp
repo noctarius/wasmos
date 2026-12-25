@@ -1,5 +1,4 @@
-/* warp/linker_stubs.cpp - Linker stubs for symbols required when the WARP
- * backend is selected.
+/* warp/linker_stubs.cpp - Linker stubs for symbols WARP requires.
  *
  * Provides:
  *   - Minimal RTTI typeinfo vtables for __cxxabiv1 — the catch clauses in
@@ -10,8 +9,6 @@
  *     are at most declared by a compat header, so a reference to one is an
  *     undefined-symbol link error rather than a call that silently does less
  *     than POSIX promises.
- *   - wasm3_* stubs — kernel_init_runtime.c and process.c reference wasm3
- *     symbols; in WARP mode they are never called but must link.
  *
  * The exception ABI itself (__cxa_*, __gxx_personality_v0, _Unwind_Resume)
  * lives in warp/cxx_abi.cpp. */
@@ -36,7 +33,7 @@ void* malloc(size_t size) {
 }
 
 /* Frees a block from malloc above.  A null pointer is a no-op.  This is also the
- * kernel-wide free() in a WARP build (poll.c calls it). */
+ * kernel-wide free() (poll.c calls it). */
 void free(void* ptr) {
     kfree_small(ptr);
 }
@@ -52,16 +49,6 @@ void* memchr(const void* s, int c, size_t n) {
     }
     return nullptr;
 }
-
-// ---------------------------------------------------------------------------
-// wasm3 symbol stubs — kernel_init_runtime.c and process.c reference these;
-// in WARP mode the probe path is never taken so they are unreachable.
-// ---------------------------------------------------------------------------
-
-struct boot_info;
-/* wasm3 heap entry point referenced unconditionally by kernel_init_runtime.c and
- * process.c.  In a WARP build no wasm3 process exists, so release does nothing. */
-void wasm3_heap_release(unsigned int) {}
 
 } // extern "C"
 

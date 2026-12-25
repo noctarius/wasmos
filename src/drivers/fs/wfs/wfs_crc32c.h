@@ -8,7 +8,7 @@
  * tree.
  *
  * wasm has no CRC instruction, so this is a software table and the cost is paid
- * per byte; under the wasm3 interpreter that cost is interpreted. Journaling
+ * per byte. Journaling
  * doubles it, because every metadata block is checksummed once as a journal
  * image and once in place. That is why the scope is metadata only.
  *

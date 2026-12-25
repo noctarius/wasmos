@@ -79,9 +79,9 @@ in-kernel scheduler rather than an optional mode.
 
 ### WASM Runtime
 - [Runtime and Packaging](architecture/13-runtime-and-packaging.md) (WARP JIT/AOT, the
-  primary runtime; wasm3, deprecated and untested in CI, removal in #516)
+  WASM runtime)
 - [libsys and IPC Service Runtime](architecture/14-libsys-and-service-runtime.md)
-- [Dynamic Libraries](architecture/41-dynamic-libraries.md) - implemented on WARP except `pkg install` of a library and `libtls.wlp`: loadable `dylink.0` libraries on WARP: `.wlp` library packages found by soname in `/boot/system/lib`, `/user/lib`, then the requester's directory, one linear memory and one funcref table per link set, imported globals bound by value, one shadow stack per module, one WARP instance per module over aliased linear-memory windows, load-time linking collected by the process manager without a synchronous read, `dlopen` from a client-owned buffer; native-backed libraries, whose wasm facade calls a native payload of the same package that runs on fibers and calls back by suspending; libraries in C/C++, consumers in every language; wasm3 refuses them
+- [Dynamic Libraries](architecture/41-dynamic-libraries.md) - implemented on WARP except `pkg install` of a library and `libtls.wlp`: loadable `dylink.0` libraries on WARP: `.wlp` library packages found by soname in `/boot/system/lib`, `/user/lib`, then the requester's directory, one linear memory and one funcref table per link set, imported globals bound by value, one shadow stack per module, one WARP instance per module over aliased linear-memory windows, load-time linking collected by the process manager without a synchronous read, `dlopen` from a client-owned buffer; native-backed libraries, whose wasm facade calls a native payload of the same package that runs on fibers and calls back by suspending; libraries in C/C++, consumers in every language
 - [Toolchain and SDK](toolchain.md) - the staged SDK (`wasmos-clang` and the Zig, Rust, TinyGo, and AssemblyScript drivers): sysroot, crt1 and the libc archive (with the wasm service runtime), the linker and packaging defaults an application never has to state, and the ABI a compiled module must satisfy
 
 ### Drivers and Services
@@ -122,7 +122,7 @@ in-kernel scheduler rather than an optional mode.
 ### Tooling and ABI
 - [Kernel Lock Hierarchy](LOCK_HIERARCHY.md) - every kernel spinlock and the required acquisition order
 - [Build System](BUILD_SYSTEM.md) - the Kconfig + Ninja build: `./configure` seeds a build directory's `.config` from a defconfig and generates `build.ninja` from per-directory `BUILD.py` manifests; manifests describe what a component builds, toolchain profiles in `scripts/buildgen/toolchains.py` own the flags of each target class (the place a new architecture is added), and `scripts/system/BUILD.py` assembles the ESP and defines the QEMU run and test targets
-- [ABI IDL, Code Generation, and Error Model](architecture/34-abi-idl-and-error-model.md) - the single-source-of-truth IDL (`abi/*.yaml`) and the generators (`scripts/gen_abi_*.py`) for the WASM host-call, IPC opcode, and error-code surfaces across wasm3/WARP(JIT+AOT) and all language variants; Zircon/Mach-style layered error model with a generated domain registry
+- [ABI IDL, Code Generation, and Error Model](architecture/34-abi-idl-and-error-model.md) - the single-source-of-truth IDL (`abi/*.yaml`) and the generators (`scripts/gen_abi_*.py`) for the WASM host-call, IPC opcode, and error-code surfaces across WARP (JIT+AOT) and all language variants; Zircon/Mach-style layered error model with a generated domain registry
 
 ### Operations and Validation
 - [Diagnostics and Status](architecture/25-diagnostics-status.md)

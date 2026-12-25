@@ -37,9 +37,9 @@ class PreemptSmokeTests(unittest.TestCase):
             )
 
     def test_runtime_region_keeps_the_cpu_preemptible(self):
-        """Regression: #803 -- entering a wasm runtime region (wasm3_runtime_enter)
-        raised the CPU's preemption depth; a guest that blocked inside it left the
-        level behind for every thread resumed on that CPU."""
+        """Regression: #803 -- entering a wasm runtime region raised the CPU's
+        preemption depth; a guest that blocked inside it left the level behind
+        for every thread resumed on that CPU."""
         verdict = re.compile(
             rb"\[test\] runtime region preemptible (ok|failed[^\r\n]*)"
         )

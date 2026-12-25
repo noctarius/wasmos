@@ -10,7 +10,7 @@
  * The dispatch core is static inline over the WASM hostcall imports, and off
  * wasm WASMOS_WASM_IMPORT expands to nothing, so this file supplies its own
  * definitions of those imports: the kernel side becomes a scripted queue and
- * the dispatch logic runs unmodified. Nothing runs under wasm3 or WARP here;
+ * the dispatch logic runs unmodified. Nothing runs under WARP here;
  * the imports below are the only thing standing in for a kernel.
  *
  * MODELLING NOTE (blocking). wasmos_ipc_select_wait parks the calling guest

@@ -11,14 +11,14 @@
  * the next placement reuses it before raising the formal size again
  * (docs/architecture/06-memory-management.md, "Pinned VA Arena").
  *
- * This module records the arena, per pid; both runtimes use it
- * (warp_linmem_place_phys, wasm_linmem_place_overlay). Which offsets in it are
+ * This module records the arena, per pid; the WARP overlay mapper uses it
+ * (warp_linmem_place_phys). Which offsets in it are
  * free is the runtime's question: it tracks its live windows and decides
  * alignment, so it answers through the accept callback.
  *
  * All calls are safe from any CPU. linmem_arena_find holds the module's lock
  * while it calls `accept`, so `accept` may take only locks that are never held
- * while calling into this module (the runtimes' overlay-table locks qualify). */
+ * while calling into this module (WARP's overlay-table lock qualifies). */
 #ifndef WASMOS_LINMEM_WINDOW_ARENA_H
 #define WASMOS_LINMEM_WINDOW_ARENA_H
 

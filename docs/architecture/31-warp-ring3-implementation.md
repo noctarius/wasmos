@@ -262,7 +262,7 @@ is reserved for host calls:
 | `0x100`..`0x1FF` | host call `number - 0x100` | the call's own arguments | the call's 32-bit result |
 
 `syscall_dispatch_call` (`src/kernel/syscall.c`) intercepts all three before its
-ordinary switch, in WARP builds only. A `WARP_RETURN` outside a ring-3 call
+ordinary switch. A `WARP_RETURN` outside a ring-3 call
 (`thread_t.warp_r3_active` clear) answers -1.
 
 ### 5.1  Hostcall argument passing
@@ -542,10 +542,10 @@ it.
 
 ## 15  Linear Memory: Reserve-and-Commit (no relocation)
 
-**Status: implemented (both runtimes).** Both runtimes keep a module's linear
+**Status: implemented.** WARP keeps a module's linear
 memory in a per-app 2 GiB slot of kernel VA, reserved once and committed on demand
-(`src/kernel/linmem_slots.c`). WARP moves the block into the slot as described
-below; wasm3 floors `InitMemory`'s `maxPages` to the slot. Persistent shared
+(`src/kernel/linmem_slots.c`), and moves the block into the slot as described
+below. Persistent shared
 mappings such as the network ring transport depend on it
 ([Networking → Socket Data Plane](22-networking-virtio-net-and-stack.md#socket-data-plane--shared-memory-ring-transport-implemented-canonical)).
 
@@ -566,9 +566,7 @@ or a commit failed), the grow fails and the module is refused with
 `[warp] linear memory of pid N has no slot ...`; there is no relocating fallback.
 A relocating block is incompatible with buffer overlays: an overlay remaps pages
 of the block's kernel alias and its unmap clears them, so a later grow would copy
-the block through the hole. wasm3 reserves its slot at load and refuses the module
-the same way (`[wasm3] linear memory of context N has no slot ...`). The pool is
-shared by both runtimes (`src/kernel/linmem_slots.c`). Its slots are 2 GiB strides
+the block through the hole. The pool lives in `src/kernel/linmem_slots.c`. Its slots are 2 GiB strides
 of a window spanning the kernel half's top-level entries 256 to 509, below the
 physmap's entry 510 (65024 slots, `WARP_LINMEM_*` in `vm_layout.h`); its state is made in chunks as slots are first held and never
 freed, and the lowest free slot is handed out first, so the VA and page tables in
@@ -648,8 +646,7 @@ the process's **window arena**, the ranges earlier placements raised the size ov
 (`linmem_window_arena.h`). There is no fixed arena range at the top of the slot.
 `memory.grow` returns only pages above the formal size, so the guest's allocator is
 never handed a window. A window's PTEs are established at map time and owned solely
-by the mapper, `warp_linmem_place_phys` on WARP and `wasm_linmem_place_overlay` on
-wasm3; the grow path does not touch them.
+by the mapper, `warp_linmem_place_phys`; the grow path does not touch them.
 
 This is what makes a persistent shared mapping safe: the overlay never moves and
 has a single PTE owner, so the app and its peer reference the same physical pages.
@@ -669,13 +666,3 @@ linear memory the runtime has *committed* for the process
 (`wasm_runtime_mem_usage`), not the slot size, and `mem_total_bytes` adds kernel
 stacks and the runtime's other allocations. See
 [Memory Management → Open Design Decisions (RSS)](06-memory-management.md#open-design-decisions).
-
-### 15.5  wasm3 parity
-
-The same invariant holds on wasm3, whose linear-memory ownership was unified in
-the same slots: the host and user views resolve to the
-same physical backing. See
-[Memory Management → WASM Linear Memory: Unified Ownership](06-memory-management.md#wasm-linear-memory-unified-ownership-implemented).
-The pinned-VA arena contract is runtime-neutral even though the backing mechanics
-differ, and the mapping path is exercised on **both** backends (the `fs_open` /
-`fs_write` smokes map the block-buffer overlay zero-copy on wasm3 and WARP).

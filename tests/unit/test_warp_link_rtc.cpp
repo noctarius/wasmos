@@ -3,9 +3,8 @@
  *
  * Regression: 2026-11-24-warp-rtc-efi-negative-len -- the length was compared
  * as the uint32_t WARP widens a wasm i32 to, so a negative length (-1 arrives
- * as 0xFFFFFFFF) passed the size check that the wasm3 host calls refuse with
- * WASMOS_INVAL. The same guest call answered differently under the two
- * runtimes, against the host-call contract for a length below 24 bytes.
+ * as 0xFFFFFFFF) passed the size check, against the host-call contract that
+ * refuses a length below 24 bytes with WASMOS_INVAL.
  *
  * The capability table and the current context are stubbed: what is under test
  * is the order and the codes of the decision, for lengths on both sides of the

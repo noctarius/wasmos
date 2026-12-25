@@ -25,11 +25,9 @@
 #include "../../drivers/include/wasmos_signed_file_format.h"
 
 /* Subsystem tags.  A package requests a tag; the registry maps that request to the
- * runtime tag this build actually provides — "WASM" resolves to "WARP" in a WARP build
- * and to "WASM3" otherwise, so a portable package asks for "WASM".  Tag bytes are
- * restricted to A-Z, 0-9, '+', '_' and '-'. */
+ * runtime tag the kernel provides — "WASM" resolves to "WARP", so a portable package
+ * asks for "WASM".  Tag bytes are restricted to A-Z, 0-9, '+', '_' and '-'. */
 #define WASMOS_SUBSYSTEM_TAG_WASM "WASM"
-#define WASMOS_SUBSYSTEM_TAG_WASM3 "WASM3"
 #define WASMOS_SUBSYSTEM_TAG_WARP "WARP"
 #define WASMOS_SUBSYSTEM_TAG_NATIVE "NATIVE"
 
@@ -298,7 +296,7 @@ int wasmos_app_keyring_authorized(uint32_t context_id);
 
 /* wasmos_app_trust_register on behalf of the process with memory context
  * `context_id`, which must hold keyring.register: the keyring_register_key host
- * call of both runtimes. WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise. `der` is
+ * call. WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise. `der` is
  * copied before its id is derived, so the caller cannot change it meanwhile. */
 int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32_t der_len);
 
@@ -340,7 +338,7 @@ int wasmos_app_allow_unregister_as(uint32_t context_id, const uint8_t* hash, uin
 
 /* wasmos_app_allow_register on behalf of the process with memory context
  * `context_id`, which must hold keyring.register: the keyring_allow_package host
- * call of both runtimes. WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise. */
+ * call. WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise. */
 int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint32_t len);
 
 /* Decide whether the package may be started: 0 with its trust in *out_trust (when
@@ -354,18 +352,15 @@ int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint3
  * the trust to wasmos_app_start: the package is verified once. */
 int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust);
 
-/* The refusal of a package its runtime cannot run, else 0: under wasm3,
- * WASMOS_ERR_DL_RUNTIME for a module that carries dylink.0 or imports its memory
- * or table (docs/architecture/41-dynamic-libraries.md, "Runtimes"), after logging
- * "[wasmos-app] refused, a dynamically linked module needs the WARP runtime:
- * <package>"; WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL for a package that imports a
+/* The refusal of a package its runtime cannot run, else 0:
+ * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL for a package that imports a
  * function its runtime does not provide, after logging the first such import by
  * name ("[wasmos-app] refused, imports a host call this kernel does not provide
  * (<module>.<name>): <package>"). Asked of the subsystem the package
  * resolves to (its import_known hook), so a package is judged against the runtime
  * that would run it; a native image, a broker subsystem and a payload whose import
  * section does not parse (the runtime refuses that itself) are not refused here.
- * Under WARP a module that carries dylink.0 is a link set's main module, whose
+ * A module that carries dylink.0 is a link set's main module, whose
  * imports may resolve to its libraries: its imports are judged by
  * wasmos_app_check_link_set instead, and this returns 0.
  * Spawn admission calls it after wasmos_app_admit, before a process exists. */
@@ -396,8 +391,7 @@ typedef struct {
  * WASMOS_APP_FLAG_LIBRARY, a WASMOS_ERR_DL_* code from dylink.h, or
  * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL when the subsystem cannot judge
  * imports; each refusal is logged with the member and, for an import, its
- * name. Independent of the configured runtime: the caller decides whether the
- * runtime loads link sets. */
+ * name. */
 int32_t wasmos_app_check_link_set(const wasmos_app_desc_t* desc, const wasmos_app_library_t* libs,
                                   uint32_t lib_count);
 

@@ -28,8 +28,9 @@ declares:
 | Memory       | `stack_pages` 16, `heap_pages` 16; `[link]` `stack_size` 8192, `initial_memory` = `max_memory` = 131072 |
 
 The `initialize` entry takes no arguments: the entry-argument mechanism is
-retired, nothing in the container carries one, and the declared signature must
-stay empty because wasm3 rejects a call whose argument count does not match it.
+retired, nothing in the container carries one, and the declared signature is
+empty because the process manager calls every entry with an argument count of
+zero.
 At runtime the CLI reads its startup values from the spawn-info buffer:
 
 ```c
@@ -262,7 +263,7 @@ slot shows its linear memory here); `mem` the sum. Page tables are not counted
 process has been set up to run in user mode (CPL 3 / EL0) -- a ring-3 native
 image, a WARP process from its first guest call on, so a freshly spawned WARP
 process can briefly read `0` -- and `0` for code that only runs in the kernel
-(a wasm3 guest, a ring-0 native image, the kernel's own processes).
+(a ring-0 native image, the kernel's own processes).
 
 The `ps tree` view prints a DFS-ordered hierarchy with 2-space indentation per
 depth level, one `<name> (pid <n>, runtime=<tag>, ring=<0|3>, cpu=<n>)` line a
@@ -296,7 +297,7 @@ typedef struct {
 without `ring` reads the same size.
 
 `runtime_tag` is an 8-byte, NUL-padded runtime label. Package-backed processes
-report the resolved subsystem runtime (`WASM3`, `WARP`, or `NATIVE` today),
+report the resolved subsystem runtime (`WARP` or `NATIVE`),
 while internal kernel-managed processes use `KERNEL`.
 
 #### `lsipc` (standalone tool)

@@ -14,8 +14,6 @@ zeros the card played for an empty period) is cut before measuring, as in
 test_audio_playback.
 
 Skipped when the build installs no SoundFont (WASMOS_MIDI_SOUNDFONT_NONE).
-
-Run it under both runtimes.
 """
 
 import os

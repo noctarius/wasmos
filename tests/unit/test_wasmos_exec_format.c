@@ -293,7 +293,7 @@ static int test_validate_broker_plan(void) {
         return __LINE__;
     plan->host_path_len = (uint32_t)sizeof("/boot/system/brokers/java-host.wap") - 1u;
 
-    memcpy(plan->runtime_tag, "WASM3", sizeof("WASM3"));
+    memcpy(plan->runtime_tag, "BOGUS", sizeof("BOGUS"));
     if (wasmos_exec_broker_plan_validate(plan_blob, off, handler, &parsed) == 0)
         return __LINE__;
 

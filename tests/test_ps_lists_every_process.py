@@ -12,9 +12,8 @@ test_terminal_resize fail: the linmem_hold they typed into the terminal ran,
 but ps no longer listed it (#424).
 
 The ring column reports /sys/proc/<pid>/ring (process_t.user_mode): 0 for
-code that only runs in the kernel -- a ring-0 native such as net-stack, the
-wasm3 interpreter's guests -- and 3 for a ring-3 native such as font-service
-and for a WARP guest.
+code that only runs in the kernel -- a ring-0 native such as net-stack -- and
+3 for a ring-3 native such as font-service and for a WARP guest.
 """
 
 import os
@@ -112,11 +111,10 @@ class PsListsEveryProcess(unittest.TestCase):
         # net-stack is a ring-0 native image, font-service a ring-3 one.
         self.assertEqual(rows[b"net-stack"][3], b"0", rows[b"net-stack"])
         self.assertEqual(rows[b"font-service"][3], b"3", rows[b"font-service"])
-        # A WASM guest runs at ring 3 under WARP and inside the kernel under
-        # the wasm3 interpreter.
+        # A WASM guest runs under WARP, at ring 3.
         ps_row = rows[b"ps"]
-        self.assertIn(ps_row[2], (b"WARP", b"WASM3"), ps_row)
-        self.assertEqual(ps_row[3], b"3" if ps_row[2] == b"WARP" else b"0", ps_row)
+        self.assertEqual(ps_row[2], b"WARP", ps_row)
+        self.assertEqual(ps_row[3], b"3", ps_row)
         # The column is the sysfs ring of the same process.
         for name in (b"net-stack", b"font-service"):
             pid = int(rows[name][0])

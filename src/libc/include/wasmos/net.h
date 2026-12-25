@@ -355,9 +355,9 @@ static inline void wasmos_net__reset(wasmos_net_tcp_t* s, int32_t stack_ep, int3
 
 /* Release every resource a socket holds. Safe to call on a partially-set-up
  * socket (fields are -1 until acquired). The ring buffers are unmapped but NOT
- * released: wasm3's unmap does not restore the prior linear-memory PTEs, so
- * freeing the backing here could leave it mapped; process reap reclaims both.
- * TODO(net-tcp): release rings once xfer_buffer_unmap restores PTEs on wasm3. */
+ * released; process reap reclaims both.
+ * TODO(#1028): release the rings here too, so a long-lived process that
+ * opens and closes sockets does not hold every ring it ever used. */
 static inline void wasmos_net_tcp_close(wasmos_net_tcp_t* s) {
     if (s == 0) {
         return;

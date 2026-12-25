@@ -15,10 +15,9 @@
  * process_thread_spawn_user_internal). ipc.c is the real one, so the IPC
  * cases fail for the reason the kernel would.
  *
- * Built three times: plain, with WASMOS_WASM_RUNTIME_WARP, which adds the
- * WARP_RETURN trampoline, the memory helper and the host-call range the
- * dispatcher intercepts before its switch, and (on an arm64 host) against
- * aarch64's syscall registers.
+ * The dispatcher intercepts the WARP_RETURN trampoline, the memory helper and
+ * the host-call range before its switch, so those are covered too. On an arm64
+ * host the suite is also built against aarch64's syscall registers.
  *
  * Regression: #727
  * Regression: #761
@@ -37,9 +36,7 @@
 #include "thread.h"
 #include "user_mutex.h"
 #include "wasmos_status.h"
-#ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_ring3.h"
-#endif
 
 static int g_failures;
 static int g_checks;
@@ -180,7 +177,6 @@ int user_mutex_user_unlock(uint32_t context_id, uint64_t user_addr, uint32_t tid
     return g_mutex_rc;
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* The WARP host-call dispatch and memory helper, which resolve a call context
  * from the caller's registers (src/kernel/warp/link.cpp, warp_call_ctx). The
  * stubs count their calls and record the host-call id, so a case can assert
@@ -204,7 +200,6 @@ uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t basedata_len,
     g_warp_helper_calls++;
     return WARP_HELPER_RESULT;
 }
-#endif
 
 /* --------------------------------------------------------------- fixtures */
 
@@ -227,11 +222,9 @@ static void reset(void) {
     g_wait_rc = 0;
     g_wait_status = 0;
     g_mutex_rc = 0;
-#ifdef WASMOS_WASM_RUNTIME_WARP
     g_warp_dispatch_calls = 0;
     g_warp_dispatch_hc_id = 0;
     g_warp_helper_calls = 0;
-#endif
 }
 
 /* Syscall argument `index`, where the build's architecture passes it. */
@@ -307,12 +300,6 @@ static void test_an_unknown_number_is_unknown_syscall(void) {
         CHECK(call(&f) == WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL,
               "a number with a bit above 31 set answers UNKNOWN_SYSCALL");
     }
-#ifndef WASMOS_WASM_RUNTIME_WARP
-    /* Without WARP the trampoline numbers name no system call either. */
-    f = make_user_syscall(WASMOS_SYSCALL_WARP_RETURN);
-    CHECK(call(&f) == WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL,
-          "WARP_RETURN on a non-WARP kernel answers UNKNOWN_SYSCALL");
-#endif
 }
 
 static void test_exit_refusals(void) {
@@ -457,7 +444,6 @@ static void test_ipc_without_a_caller(void) {
     CHECK(arch_syscall_result2(&f) == 0, "and leaves no caller input in result2");
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* The return trampoline completes a ring-3 WARP call; entered with none in
  * flight there is nothing to return to, and the guest is told so. */
 static void test_a_stray_warp_return_has_no_ring3_call(void) {
@@ -533,7 +519,6 @@ static void test_warp_ranges_serve_a_ring3_warp_call(void) {
     CHECK((uint64_t)call(&f) == WARP_HELPER_RESULT, "the memory helper answers its result");
     CHECK(g_warp_helper_calls == 1, "and is called once");
 }
-#endif
 
 int main(void) {
     struct {
@@ -552,12 +537,10 @@ int main(void) {
         {"E9 WAIT delivers any exit status beside the outcome",
          test_wait_delivers_any_exit_status_beside_the_outcome},
         {"E10 IPC_NOTIFY and IPC_CALL without a caller", test_ipc_without_a_caller},
-#ifdef WASMOS_WASM_RUNTIME_WARP
         {"E11 a stray WARP_RETURN has no ring-3 call", test_a_stray_warp_return_has_no_ring3_call},
         {"E12 the WARP ranges refuse a caller with no ring-3 call",
          test_warp_ranges_refuse_a_caller_with_no_ring3_call},
         {"E13 the WARP ranges serve a ring-3 WARP call", test_warp_ranges_serve_a_ring3_warp_call},
-#endif
     };
 
     ipc_init();

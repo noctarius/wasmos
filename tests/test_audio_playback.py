@@ -6,9 +6,6 @@ what the card plays: `-audiodev wav` writes a host WAV file, and that file is
 the oracle. The test plays a known tone and checks the recording's frequency,
 length and level, so a wrong format, a resampling slip, a dropped period or a
 stream that never started all show up as a measurable difference.
-
-CI runs it under WARP (the audio battery is not in wasm3's compatibility
-tier); run it under wasm3 by hand when a change touches that runtime.
 """
 
 import math

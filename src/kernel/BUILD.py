@@ -29,8 +29,8 @@ ARCH = {
             "arch/x86_64/user_enter_x86_64.c",
             "tlb_shootdown.c",
         ],
-        # Compiled with the WARP glue, only when WARP is the runtime. The SJLJ
-        # unwinder is dormant (WARP compiles with Dwarf -fexceptions) and its
+        # Compiled with the WARP glue. The SJLJ unwinder is dormant (WARP
+        # compiles with Dwarf -fexceptions) and its
         # _Unwind_FunctionContext layout is the x86_64 one.
         "warp": ["arch/x86_64/warp_ring3_x86_64.c", "warp/sjlj_unwind.cpp"],
         # WARP's code generator for this architecture (libs/warp/src/...).
@@ -76,8 +76,8 @@ ARCH = {
             "arch/aarch64/user_enter_aarch64.c",
         ],
         "warp": ["arch/aarch64/warp_ring3_aarch64.c"],
-        # The non-local jump (arch/warp_jmp.h) both runtimes' checkpoints use,
-        # compiled with the kernel profile: kernel-warp carries C/C++ flags only.
+        # The non-local jump (arch/warp_jmp.h) WARP's checkpoints use, compiled
+        # with the kernel profile: kernel-warp carries C/C++ flags only.
         "warp_asm": ["arch/aarch64/warp_jmp_aarch64.S"],
         "warp_backend": [
             f"src/core/compiler/backend/aarch64/aarch64_{s}.cpp"
@@ -229,24 +229,6 @@ WARP_LIB = [
     "src/core/compiler/frontend/ValidationStack.cpp",
 ]
 
-# Kernel-side wasm3 glue, compiled with the plain kernel flags.
-WASM3_GLUE_KERNEL = ["wasm_driver.c", "wasm3/trap.c"]
-WASM3_GLUE = ["wasm3/link.c", "wasm3/link_dma.c", "wasm3/link_ipc.c"]
-WASM3_SHIM = ["wasm3/shim.c"]
-
-WASM3_LIB = [
-    "m3_code.c",
-    "m3_bind.c",
-    "m3_compile.c",
-    "m3_core.c",
-    "m3_env.c",
-    "m3_exec.c",
-    "m3_function.c",
-    "m3_info.c",
-    "m3_module.c",
-    "m3_parse.c",
-]
-
 RING3_PROBES = ["ring3_native_probe", "ring3_thread_lifecycle_probe"]
 
 
@@ -287,7 +269,6 @@ def ring3_probe_blob(b, name):
 def build(b):
     cfg = b.cfg
     kernel = b.toolchain("kernel")
-    warp = cfg.WASMOS_WASM_RUNTIME_WARP
     target = ARCH[arch(cfg).name]
     ldscript = b.src(target["ldscript"])
     ldflags = ["-T", str(ldscript)]
@@ -308,33 +289,15 @@ def build(b):
         f"-I{b.src('crypto')}",
         '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"',
     ]
-    if warp:
-        objs = kernel.compile(
-            b.srcs(*core), flags=b.exports["monocypher"]["include"] + mbedtls_flags
-        )
-        kwarp = b.toolchain("kernel-warp")
-        objs += kernel.compile(b.srcs(*target.get("warp_asm", [])))
-        objs += kwarp.compile(b.srcs(*WARP_GLUE, *target.get("warp", [])))
-        objs += kwarp.compile(
-            [b.root / "libs/warp" / s for s in WARP_LIB + target["warp_backend"]]
-        )
-    else:
-        wasm3_inc = [f"-I{b.root / 'libs/wasm3/source'}"]
-        wasm3_lib = ["-Wno-unused-variable"]
-        objs = kernel.compile(
-            b.srcs(*core),
-            flags=wasm3_inc + b.exports["monocypher"]["include"] + mbedtls_flags,
-        )
-        objs += kernel.compile(b.srcs(*WASM3_GLUE_KERNEL), flags=wasm3_inc)
-        # The non-local jump wasm3_trap.h checkpoints with; WARP builds compile
-        # it above for their own checkpoints.
-        objs += kernel.compile(b.srcs(*target.get("warp_asm", [])))
-        objs += kernel.compile(b.srcs(*WASM3_GLUE), flags=wasm3_inc + wasm3_lib)
-        objs += kernel.compile(b.srcs(*WASM3_SHIM), flags=wasm3_inc)
-        objs += kernel.compile(
-            [b.root / "libs/wasm3/source" / s for s in WASM3_LIB],
-            flags=wasm3_inc + wasm3_lib,
-        )
+    objs = kernel.compile(
+        b.srcs(*core), flags=b.exports["monocypher"]["include"] + mbedtls_flags
+    )
+    kwarp = b.toolchain("kernel-warp")
+    objs += kernel.compile(b.srcs(*target.get("warp_asm", [])))
+    objs += kwarp.compile(b.srcs(*WARP_GLUE, *target.get("warp", [])))
+    objs += kwarp.compile(
+        [b.root / "libs/warp" / s for s in WARP_LIB + target["warp_backend"]]
+    )
 
     # Ed25519 (libs/monocypher) and the build's public key: the kernel checks
     # package signatures with them (wasmos_app_signature_valid).
@@ -351,26 +314,8 @@ def build(b):
         obj_names={b.exports["signing.pubkey_c"]: "wasmos_signing_pubkey.o"},
     )
 
-    # Index the other runtime's first-party glue, with the flags a tree of that
-    # runtime compiles it with, so one lint pass covers both runtimes.
-    other = {"WASMOS_WASM_RUNTIME_WARP": not warp, "WASMOS_WASM_RUNTIME_WASM3": warp}
-    if warp:
-        tc = b.toolchain("kernel", overrides=other).tc
-        wasm3_inc = [f"-I{b.root / 'libs/wasm3/source'}"]
-        for src in b.srcs(*WASM3_GLUE_KERNEL, *WASM3_GLUE, *WASM3_SHIM):
-            b.index(src, [tc.cc, *tc.cflags, *wasm3_inc])
-    else:
-        tc = b.toolchain("kernel-warp", overrides=other).tc
-        for src in b.srcs(*WARP_GLUE, *target.get("warp", [])):
-            cxx = src.suffix == ".cpp"
-            b.index(
-                src, [tc.cxx if cxx else tc.cc, *(tc.cxxflags if cxx else tc.cflags)]
-            )
-
     # Index the other architectures' C sources with their own kernel flags, so
-    # the same lint pass covers every arch directory. They take the include path
-    # this tree's core sources take, because they include the same headers.
-    core_inc = [] if warp else [f"-I{b.root / 'libs/wasm3/source'}"]
+    # the same lint pass covers every arch directory.
     for name, spec in ARCH.items():
         if name == arch(cfg).name:
             continue
@@ -380,15 +325,10 @@ def build(b):
         }
         tc = b.toolchain("kernel", overrides=sets).tc
         for src in b.srcs(*spec["sources"]):
-            b.index(src, [tc.cc, *tc.cflags, *core_inc])
+            b.index(src, [tc.cc, *tc.cflags])
         # The architecture's WARP glue, as that architecture's WARP tree
         # compiles it.
-        warp_sets = {
-            **sets,
-            "WASMOS_WASM_RUNTIME_WARP": True,
-            "WASMOS_WASM_RUNTIME_WASM3": False,
-        }
-        tc = b.toolchain("kernel-warp", overrides=warp_sets).tc
+        tc = b.toolchain("kernel-warp", overrides=sets).tc
         for src in b.srcs(*spec.get("warp", [])):
             cxx = src.suffix == ".cpp"
             b.index(

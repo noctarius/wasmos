@@ -19,9 +19,8 @@ it names.
   (the partition manager's endpoint).
 
 Each victim has an attacker of its own, so a marker one attack altered is not
-read as the other's. Run it under both runtimes: each wires block_buffer_copy
-and block_buffer_write separately (src/kernel/warp/link.cpp,
-src/kernel/wasm3/link.c).
+read as the other's. block_buffer_copy and block_buffer_write are wired
+separately (src/kernel/warp/link.cpp), so each has its own attack.
 """
 
 import os
@@ -39,7 +38,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, storage_layout
 
 # How long a victim keeps its marker before checking it. The attacker runs in
-# between; generous, because wasm3 under TCG starts a module slowly.
+# between; generous, because a module starts slowly under TCG.
 VICTIM_MS = 25000
 
 

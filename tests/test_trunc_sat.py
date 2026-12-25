@@ -8,8 +8,7 @@ result is (NaN gives 0, a value beyond the range gives its nearest limit,
 anything else truncates toward zero) and compares.
 
 WARP's ahead-of-time compiler refused these opcodes (a sanctioned patch adds
-them, AGENTS.md); wasm3 always had them. Run it under both runtimes: they must
-agree with the specification and so with each other.
+them, AGENTS.md). Its results must agree with the specification.
 """
 
 import math

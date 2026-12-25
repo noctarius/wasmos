@@ -343,7 +343,7 @@ store directly if they call `wasmos_env_get`.
 ### Kernel kenv Store
 
 Implemented in `src/kernel/kenv.c` (`src/kernel/include/kenv.h`), with the
-hostcall wrappers in `src/kernel/wasm3/link.c` and `src/kernel/warp/link.cpp`.
+hostcall wrappers in `src/kernel/warp/link.cpp`.
 This is a flat, global, process-agnostic key-value store protected by the
 spinlock `g_kenv_lock`. The kernel uses it directly through `kenv_get`,
 `kenv_set`, `kenv_unset`, `kenv_count`, `kenv_reset` and `kenv_load_cmdline`.
@@ -364,11 +364,11 @@ Constants: `KENV_MAX_ENTRIES = 64`, `KENV_KEY_MAX = 33`, `KENV_VAL_MAX = 129`.
 
 #### Hostcalls
 
-| Function                                               | Wasm3 sig   | Success                                                      |
-|--------------------------------------------------------|-------------|--------------------------------------------------------------|
-| `wasmos_env_get(name, name_len, buf, buf_len) → int32` | `"i(*i*i)"` | Bytes written, without the NUL it adds; truncated to `buf_len` |
-| `wasmos_env_set(name, name_len, val, val_len) → int32` | `"i(*i*i)"` | 0; `val_len` 0 stores an empty string                        |
-| `wasmos_env_unset(name, name_len) → int32`             | `"i(*i)"`   | 0, whether or not the key existed                            |
+| Function                                               | Success                                                      |
+|--------------------------------------------------------|--------------------------------------------------------------|
+| `wasmos_env_get(name, name_len, buf, buf_len) → int32` | Bytes written, without the NUL it adds; truncated to `buf_len` |
+| `wasmos_env_set(name, name_len, val, val_len) → int32` | 0; `val_len` 0 stores an empty string                        |
+| `wasmos_env_unset(name, name_len) → int32`             | 0, whether or not the key existed                            |
 
 Failures are packed negative codes: `WASMOS_INVAL` for a bad length,
 `WASMOS_ERR_ENV_TOO_LONG` for a name or value over the limits,
@@ -379,9 +379,7 @@ memory. `abi/hostcalls.yaml` specifies that `env_unset` always returns 0.
 The guest declarations are generated from `abi/hostcalls.yaml` into
 `abi/generated/c/wasmos_imports.h`.
 
-The wasm3 wrappers validate pointers against the caller's user memory with
-`mm_user_range_permitted`; the WARP wrappers check them against its linear
-memory.
+The WARP wrappers check pointers against the caller's linear memory.
 
 #### kenv Semantics
 

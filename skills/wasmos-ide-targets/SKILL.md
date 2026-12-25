@@ -28,12 +28,11 @@ Entries come from two places (`scripts/buildgen/buildgen.py`):
   - host unit tests: `tests/unit/BUILD.py` compiles each test in one
     multi-source command and indexes every source with that test's flags
     (`_index_sources`);
-  - the other WASM runtime's kernel glue: `src/kernel/BUILD.py` indexes it with
-    the flags a tree of that runtime would use (`b.toolchain(name,
-    overrides=...)`), so one tree covers both runtimes;
+  - the other architecture's kernel sources and WARP glue: `src/kernel/BUILD.py`
+    indexes them with the flags a tree of that architecture would use
+    (`b.toolchain(name, overrides=...)`), so one tree covers both architectures;
   - libsys entry shims and Go glue (`src/libsys/BUILD.py`), the SDK hello app
-    (`scripts/sdk/BUILD.py`), `warp_aot` in a wasm3 tree, the WARP host test,
-    and the clang-tidy plugin.
+    (`scripts/sdk/BUILD.py`), the WARP host test, and the clang-tidy plugin.
 
 ## Step 1: Audit — what's orphaned?
 

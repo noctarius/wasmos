@@ -559,7 +559,7 @@ enum {
     WASMOS_ERR_DL_SIGNATURE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 5), /* a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type */
     WASMOS_ERR_DL_LAYOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 6), /* the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits */
     WASMOS_ERR_DL_NOT_LIBRARY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 7), /* a NEEDED name or a dl_load buffer holds a package that is not a library package */
-    WASMOS_ERR_DL_RUNTIME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 8), /* the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table */
+    WASMOS_ERR_DL_RUNTIME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 8), /* deprecated, returned by nothing: the WASM runtime loads every link set; the runtime that refused one was removed (#516) */
     WASMOS_ERR_DL_INSTANTIATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 9), /* the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module */
     WASMOS_ERR_DL_NOT_LINK_SET = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 10), /* dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join */
     WASMOS_ERR_DL_BAD_HANDLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 11), /* dl_sym names a handle no library of the calling program's link set has */
@@ -620,7 +620,7 @@ enum {
     WASMOS_ERR_CRYPTO_BAD_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 4), /* a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse */
     WASMOS_ERR_CRYPTO_AUTH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 5), /* a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification */
     WASMOS_ERR_CRYPTO_SIGNATURE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 6), /* a signature does not verify under the key and message */
-    WASMOS_ERR_CRYPTO_NO_ENTROPY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 7), /* no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction */
+    WASMOS_ERR_CRYPTO_NO_ENTROPY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 7), /* no randomness: the CPU has no random-number instruction */
     WASMOS_ERR_CRYPTO_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 8), /* the library's heap could not grow for the operation */
     WASMOS_ERR_CRYPTO_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 9), /* the crypto core failed for a reason none of the other codes names */
     WASMOS_ERR_CRYPTO_WEAK_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 10), /* a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A) */
@@ -1730,7 +1730,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_DL_SIGNATURE: return "a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type";
     case WASMOS_ERR_DL_LAYOUT: return "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits";
     case WASMOS_ERR_DL_NOT_LIBRARY: return "a NEEDED name or a dl_load buffer holds a package that is not a library package";
-    case WASMOS_ERR_DL_RUNTIME: return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table";
+    case WASMOS_ERR_DL_RUNTIME: return "deprecated, returned by nothing: the WASM runtime loads every link set; the runtime that refused one was removed (#516)";
     case WASMOS_ERR_DL_INSTANTIATE: return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module";
     case WASMOS_ERR_DL_NOT_LINK_SET: return "dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join";
     case WASMOS_ERR_DL_BAD_HANDLE: return "dl_sym names a handle no library of the calling program's link set has";
@@ -1791,7 +1791,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_CRYPTO_BAD_KEY: return "a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse";
     case WASMOS_ERR_CRYPTO_AUTH: return "a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification";
     case WASMOS_ERR_CRYPTO_SIGNATURE: return "a signature does not verify under the key and message";
-    case WASMOS_ERR_CRYPTO_NO_ENTROPY: return "no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction";
+    case WASMOS_ERR_CRYPTO_NO_ENTROPY: return "no randomness: the CPU has no random-number instruction";
     case WASMOS_ERR_CRYPTO_NO_MEMORY: return "the library's heap could not grow for the operation";
     case WASMOS_ERR_CRYPTO_FAILED: return "the crypto core failed for a reason none of the other codes names";
     case WASMOS_ERR_CRYPTO_WEAK_KEY: return "a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)";

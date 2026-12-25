@@ -1,7 +1,7 @@
 /* uacpi_atomic.h - uACPI's atomic helpers for acpi-bus (UACPI_OVERRIDE_ATOMIC).
  *
  * uACPI's own definitions (libs/uacpi/include/uacpi/platform/atomic.h) use
- * read-modify-write atomics, which neither wasm3 nor WARP implements: the
+ * read-modify-write atomics, which WARP does not implement: the
  * sanctioned threads-proposal support covers atomic loads, stores and fences
  * only (AGENTS.md), and a module containing i32.atomic.rmw fails to load.
  * uACPI runs on acpi-bus's one thread (acpi_enum.c), so nothing observes an

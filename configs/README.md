@@ -1,17 +1,16 @@
 # Build configurations
 
-Kconfig defconfigs for the supported (architecture × WASM runtime × CPU
-topology) build combinations, named `<arch>_<runtime>_<single|smp>_defconfig`.
-WARP builds always execute through the ring-3 path; that mode is not separately
-configurable.
+Kconfig defconfigs for the supported (architecture × CPU topology) build
+combinations, named `<arch>_warp_<single|smp>_defconfig`. WARP is the WASM
+runtime of every build; its guests always execute through the ring-3 path, and
+that mode is not separately configurable.
 
-| defconfig                        | arch    | runtime | CPUs   |
-|----------------------------------|---------|---------|--------|
-| `x86_64_wasm3_single_defconfig`  | x86_64  | wasm3   | single |
-| `x86_64_wasm3_smp_defconfig`     | x86_64  | wasm3   | SMP    |
-| `x86_64_warp_single_defconfig`   | x86_64  | WARP    | single |
-| `x86_64_warp_smp_defconfig`      | x86_64  | WARP    | SMP    |
-| `aarch64_wasm3_single_defconfig` | aarch64 | wasm3   | single |
+| defconfig                        | arch    | CPUs   |
+|----------------------------------|---------|--------|
+| `x86_64_warp_single_defconfig`   | x86_64  | single |
+| `x86_64_warp_smp_defconfig`      | x86_64  | SMP    |
+| `aarch64_warp_single_defconfig`  | aarch64 | single |
+| `aarch64_warp_smp_defconfig`     | aarch64 | SMP    |
 
 `wasmos_defconfig` is the shared base (language toolchains, IRQ mode, etc.).
 
@@ -32,8 +31,8 @@ seeded once from the defconfig. Use the helper:
 
 ```sh
 scripts/run_config.sh x86_64_warp_smp               # boot + halt test, WARP+SMP
-scripts/run_config.sh x86_64_wasm3_smp run-qemu     # boot wasm3+SMP to the CLI
-scripts/run_config.sh x86_64_wasm3_single kernel    # just build the kernel
+scripts/run_config.sh x86_64_warp_smp run-qemu      # boot WARP+SMP to the CLI
+scripts/run_config.sh x86_64_warp_single kernel     # just build the kernel
 ```
 
 or drive `configure` and `ninja` directly:

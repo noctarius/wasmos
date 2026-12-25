@@ -167,8 +167,9 @@ ARCHES = {
         efi_boot_name="BOOTAA64.EFI",
         # The small model reaches symbols through ADRP (+/-4 GiB PC-relative),
         # which holds for a kernel linked anywhere in the TTBR1 half. AAPCS64
-        # has no red zone. Kernel code may use FP/SIMD registers, as wasm3's
-        # float opcodes do, so entry must enable them (CPACR_EL1.FPEN).
+        # has no red zone. The kernel does not build with -mgeneral-regs-only,
+        # so its code may use FP/SIMD registers and entry must enable them
+        # (CPACR_EL1.FPEN).
         kernel_flags=("-mcmodel=small",),
         native_flags=("-mcmodel=small",),
         zig_target="aarch64-freestanding",
@@ -530,8 +531,6 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
     if lld_link_dir != str(Path(clang).parent):
         efi_ld.append(f"-B{lld_link_dir}")
 
-    warp = cfg.WASMOS_WASM_RUNTIME_WARP
-    runtime_inc = srcdir / ("libs/warp" if warp else "libs/wasm3")
     kernel = common + [
         "-target",
         target.triple,
@@ -541,7 +540,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         # host keeps the headers it tests.
         f"-DWASMOS_ARCH_{target.name.upper()}=1",
         "-fno-jump-tables",
-        f"-I{runtime_inc}",
+        f"-I{srcdir / 'libs/warp'}",
         f"-I{srcdir / 'src/kernel'}",
         f"-I{srcdir / 'src/kernel/include'}",
         f"-I{srcdir / 'src/shared'}",
@@ -550,7 +549,6 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-B{lld_dir}",
         "-DWASMOS_ENABLE_PREEMPT_GUARD=1",
         "-DWASMOS_ENABLE_SAFEPOINT=1",
-        f"-DWASMOS_WASM_RUNTIME={1 if warp else 0}",
         "-include",
         cast_h,
         "-fno-omit-frame-pointer",
@@ -570,8 +568,6 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
     kernel.append(
         f"-DWASMOS_WARP_RUNTIME_LOAD_AOT={cfg.flag('WASMOS_WARP_RUNTIME_LOAD_AOT')}"
     )
-    if warp:
-        kernel.append("-DWASMOS_WASM_RUNTIME_WARP")
     kernel.append("-Wno-unused-parameter")
 
     # WARP is C++14 with exceptions and RTTI on (it uses both internally), and
@@ -624,15 +620,15 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
     wasm32 = [
         "--target=wasm32-unknown-unknown",
         "-Oz",
-        # Threads-proposal atomics (both runtimes execute the load/store/fence
-        # subset): guest acquire/release accesses become sequentially consistent
-        # atomic accesses instead of plain ones that order nothing on a weakly
-        # ordered CPU. Atomic read-modify-write ops are NOT executed by either
-        # runtime; a module that emits one fails to compile when spawned.
+        # Threads-proposal atomics (WARP executes the load/store/fence subset):
+        # guest acquire/release accesses become sequentially consistent atomic
+        # accesses instead of plain ones that order nothing on a weakly ordered
+        # CPU. Atomic read-modify-write ops are NOT executed; a module that
+        # emits one fails to compile when spawned.
         "-matomics",
         # Without the saturating float-to-int conversions (0xFC 0x00..0x07,
         # on in clang's default wasm CPU) clang emits the trapping
-        # i32/i64.trunc forms. Both runtimes execute both; the trapping form
+        # i32/i64.trunc forms. WARP executes both; the trapping form
         # is chosen because C leaves an out-of-range conversion undefined, and
         # a trap surfaces that bug where saturation would hide it.
         "-mno-nontrapping-fptoint",

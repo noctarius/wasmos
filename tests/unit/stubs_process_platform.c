@@ -14,7 +14,7 @@
  *   - Paging/mm/pfa: report success and hand back plausible non-zero values, so
  *     a spawn does not fail for want of an address space. Nothing here records
  *     mappings, so no test may assert on them.
- *   - Runtime teardown hooks (warp/wasm3/xfer_buffer/msi/irq/subsystem/the
+ *   - Runtime teardown hooks (warp/xfer_buffer/msi/irq/subsystem/the
  *     console ring): a reap calls all of them; none has state a lifecycle test
  *     observes.
  *   - The owed-message calls (ipc_owed_post / _cancel) and a pid the inert
@@ -200,15 +200,12 @@ void cpu_set_user_fp_area(uint8_t* fp_state) {
     g_stub_user_fp_area = fp_state;
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* No ring-3 linear-memory window to publish: nothing here maps anything. */
 int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root) {
     (void)pid;
     (void)user_root;
     return 0;
 }
-
-#endif
 
 uint32_t g_stub_released_apps;
 uint32_t g_stub_last_released_app_pid;
@@ -307,9 +304,6 @@ void ipc_owed_cancel(ipc_owed_t* owed) {
 void warp_release_pid(uint32_t pid) {
     (void)pid;
 }
-void wasm3_release_pid(uint32_t pid) {
-    (void)pid;
-}
 void wasm_xfer_windows_release_pid(uint32_t pid) {
     (void)pid;
 }
@@ -319,9 +313,6 @@ void native_driver_heap_release(uint32_t pid) {
 uint64_t native_driver_heap_committed_bytes(uint32_t pid) {
     (void)pid;
     return 0;
-}
-void wasm3_heap_release(uint32_t pid) {
-    (void)pid;
 }
 uint64_t pm_app_image_bytes(uint32_t pid) {
     (void)pid;

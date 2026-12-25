@@ -5,8 +5,8 @@
  * guest's wasmos_ipc_message_t (src/libc/include/wasmos/api.h): eight 32-bit
  * words in the order type, request_id, arg0, arg1, arg2, arg3, source,
  * destination. The kernel's ipc_message_t orders its fields differently, so a
- * message is converted word by word, never copied as a struct. Both runtimes'
- * host-call bodies use this one definition. */
+ * message is converted word by word, never copied as a struct. The host-call
+ * bodies use this one definition. */
 #ifndef WASMOS_IPC_GUEST_MESSAGE_H
 #define WASMOS_IPC_GUEST_MESSAGE_H
 

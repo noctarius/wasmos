@@ -24,12 +24,10 @@
 #include "user_mutex.h"
 #include "sync/spinlock.h"
 #include "frame_violation.h"
-#ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_ring3.h"
 #include "cpu_local.h"
 extern uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t basedata_len,
                                       uint64_t original_linmem_user_va);
-#endif
 
 static uint8_t g_ring3_syscall_logged;
 static uint8_t g_ring3_stress_ok_logged;
@@ -499,7 +497,7 @@ static void syscall_trace_ring3_stress(syscall_frame_t* frame) {
  * ring-3 register snapshot at the top exists for exactly that: a blocking call
  * must resume at the post-syscall RIP, not re-enter the trap.
  *
- * Under WARP three ranges are intercepted before the switch — the return
+ * Three ranges are intercepted before the switch — the return
  * trampoline, the memory helper, and a syscall number in [WARP_HC_SYSCALL_BASE,
  * +WARP_HC_MAX), which is forwarded to warp_ring3_dispatch for its own
  * validation. The memory helper and the host-call range are served only for a
@@ -526,7 +524,6 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         return (uint64_t)(int64_t)WASMOS_ERR_KERNEL_UNKNOWN_SYSCALL;
     }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
     /* WARP ring-3 return: the return trampoline fires this after the JIT
      * wrapper returns. Syscall argument 0 holds the wrapper's raw return
      * register (trap code or return value). With no ring-3 call in flight on
@@ -573,7 +570,6 @@ static uint64_t syscall_dispatch_call(syscall_frame_t* frame) {
         arch_syscall_set_result(frame, (uint64_t)warp_ring3_dispatch(hc_id, (void*)frame));
         return arch_syscall_result(frame);
     }
-#endif
 
     switch ((uint32_t)arch_syscall_number(frame)) {
     case WASMOS_SYSCALL_NOP:

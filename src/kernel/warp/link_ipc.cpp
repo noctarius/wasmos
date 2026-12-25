@@ -69,10 +69,9 @@ uint32_t warp_ipc_peer_await(uint32_t waiter, uint32_t awaited, void* ctx_) {
     return (uint32_t)ipc_peer_await(context_id, waiter, awaited);
 }
 
-/* Negative handles are rejected before the cast, matching wasm3. Casting first
- * turned a malformed argument into IPC_ENDPOINT_NONE and reported whatever the
- * transport then said about it -- a different code for the same guest mistake
- * depending on which runtime the app happened to run under. */
+/* Negative handles are rejected before the cast. Casting first would turn a
+ * malformed argument into IPC_ENDPOINT_NONE and report whatever the transport
+ * then said about it. */
 uint32_t warp_ipc_send(uint32_t dest, uint32_t src, uint32_t type, uint32_t req_id, uint32_t a0,
                        uint32_t a1, uint32_t a2, uint32_t a3, void* ctx_) {
     (void)ctx_;

@@ -1,12 +1,6 @@
-/* wasm_driver.h - WASM module loader and driver/service instance runner.
- *
- * Supports two runtime backends selected at compile time via WASMOS_WASM_RUNTIME:
- *   0 = wasm3 interpreter (default)
- *   1 = WARP single-pass JIT compiler
- *
- * The public API is identical for both backends.  Internal fields of
- * wasm_driver_t differ but are opaque to callers outside wasm_driver.c /
- * warp_driver.cpp. */
+/* wasm_driver.h - WASM module loader and driver/service instance runner,
+ * backed by the WARP single-pass compiler (warp_driver.cpp).  The fields of
+ * wasm_driver_t are opaque to callers outside warp_driver.cpp. */
 #ifndef WASMOS_WASM_DRIVER_H
 #define WASMOS_WASM_DRIVER_H
 
@@ -54,8 +48,6 @@ typedef struct {
     uint32_t library_count;
 } wasm_driver_manifest_t;
 
-#if WASMOS_WASM_RUNTIME == 1 /* WARP JIT backend */
-
 /* Live WASM driver instance backed by vb::WasmModule (C++ object).
  * wasm_module is a heap-allocated vb::WasmModule * cast to void *. */
 typedef struct {
@@ -72,45 +64,21 @@ typedef struct {
     /* 1 once the start function trapped or could not be run: every later call
      * is refused (WASMOS_ERR_APP_ENTRY_START_FUNCTION), never run without it. */
     uint8_t start_failed;
-#ifdef WASMOS_WASM_RUNTIME_WARP
     uint64_t r3_user_root;   /* per-module user CR3 for ring-3 execution */
     uint64_t r3_stack_phys;  /* per-module ring-3 stack physical base */
     uint64_t r3_linmem_base; /* per-module user VA for WARP linMem register */
-#endif
     /* The link set the module runs in (warp_driver.cpp, WarpLinkSet), NULL for
      * a module without dylink.0; one with an empty NEEDED list has a link set
      * of itself alone. */
     void* link_set;
 } wasm_driver_t;
 
-#else /* wasm3 interpreter backend (default) */
-
-#include "wasm3.h"
-
-/* Live WASM driver instance backed by the wasm3 interpreter. */
-typedef struct {
-    wasm_driver_manifest_t manifest;
-    IM3Environment env;
-    IM3Runtime runtime;
-    IM3Module module;
-    uint32_t owner_pid;
-    uint32_t owner_context_id;
-    uint32_t endpoint;  /* IPC endpoint for service requests */
-    ksync_mutex_t lock; /* serializes wasm3 runtime entry for this driver */
-    uint8_t active;
-    /* 1 once the start function failed (wasm_driver_run_start): every later
-     * call is refused, never run without it. */
-    uint8_t start_failed;
-} wasm_driver_t;
-
-#endif /* WASMOS_WASM_RUNTIME */
-
 /* Kernel bring-up hook of the WASM driver subsystem; called once during kernel startup,
- * before any wasm_driver_start.  Neither runtime keeps kernel-global driver state, so it
- * prepares nothing and creates no runtime. */
+ * before any wasm_driver_start.  WARP keeps no kernel-global driver state, so it
+ * prepares nothing. */
 void wasm_driver_init(void);
 
-/* Instantiate the configured runtime backend and load the WASM module described
+/* Instantiate WARP for the WASM module described
  * by manifest, registering all host-call imports before returning. The manifest
  * is copied into *driver, but the pointers it holds (name, module_bytes) are
  * borrowed and must outlive the driver. Returns 0 on success or a negative packed code, which the
@@ -124,10 +92,10 @@ void wasm_driver_init(void);
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                       uint32_t owner_context_id);
 
-/* Whether the configured runtime provides the function import module.name: non-zero
+/* Whether WARP provides the function import module.name: non-zero
  * when it links that host call, 0 when a module importing it would hold an unlinked
- * import. Answered from the same table the runtime links modules against (WARP: the
- * ring-3 symbol table; wasm3: its generated link table plus its "env" links), so
+ * import. Answered from the same table the runtime links modules against (the
+ * ring-3 symbol table), so
  * spawn admission refuses exactly what the runtime would leave unlinked. The names
  * are borrowed and length-counted. */
 int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
@@ -141,18 +109,15 @@ void wasm_driver_stop(wasm_driver_t* driver);
 
 /* Call an arbitrary export by name with argc i32 arguments from argv,
  * serializing per-driver execution. Returns 0 when the call completed, else a
- * packed app_entry code (abi/errors.yaml).
- * FIXME: the wasm3 backend marshals through a fixed 4-slot argument array and
- * does not bounds-check argc, so an argc above 4 reads past that array. Keep argc <= 4 and make
- * argv 4 elements wide. */
+ * packed app_entry code (abi/errors.yaml). */
 int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t argc, uint32_t* argv);
 
 /* Same as wasm_driver_call but bypasses the per-driver execution lock.
  * Callers must provide equivalent higher-level serialization if needed.
  * `out_result` (optional) receives the export's i32 result when the call
  * completed. Entry exports declare one; an export without a result reads 0 on
- * wasm3 and on WARP's ring-3 path, and is refused (TRAPPED) on WARP's ring-0
- * path, whose call is typed for one result. */
+ * the ring-3 path, and is refused (TRAPPED) on the ring-0 path, whose call is
+ * typed for one result. */
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, uint32_t argc,
                               uint32_t* argv, int32_t* out_result);
 

@@ -27,7 +27,6 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import (
     QemuSession,
-    build_config_enabled,
     default_config,
     requires_package,
 )
@@ -38,10 +37,6 @@ ROUNDS = 300
 
 
 @requires_package("examples/fp_preempt.wap")
-@unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-    "only WARP runs guests in ring 3, where the timer preempts them",
-)
 class FpPreemptTest(unittest.TestCase):
     session = None
 

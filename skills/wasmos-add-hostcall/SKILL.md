@@ -1,6 +1,6 @@
 ---
 name: wasmos-add-hostcall
-description: Add a new WASM host call (wasmos.* / wasi / env import) to WASMOS and regenerate the ABI. Covers the single-source-of-truth IDL (abi/hostcalls.yaml), the generator (scripts/gen_abi_hostcalls.py), the parts that are generated (the kernel tables + the C/Rust/Go/Zig/AS guest bindings + docs) vs. still hand-written (the two kernel wrapper bodies), and how to validate on both runtimes. Use whenever adding, changing, or retiring a wasmos host call.
+description: Add a new WASM host call (wasmos.* / wasi / env import) to WASMOS and regenerate the ABI. Covers the single-source-of-truth IDL (abi/hostcalls.yaml), the generator (scripts/gen_abi_hostcalls.py), the parts that are generated (the kernel tables + the C/Rust/Go/Zig/AS guest bindings + docs) vs. still hand-written (the WARP kernel wrapper body), and how to validate it with a WARP boot. Use whenever adding, changing, or retiring a wasmos host call.
 ---
 
 # WASMOS: Add a Host Call
@@ -10,12 +10,12 @@ description: Add a new WASM host call (wasmos.* / wasi / env import) to WASMOS a
 A "host call" is a function the kernel exports to WASM guests (module `wasmos`,
 plus a couple of `wasi_snapshot_preview1` / `env` imports). Historically each new
 host call meant editing 5–8 places in lock-step (the `HC_*` enum, the WARP
-`WASMOS_SYMBOLS` table, the WARP ring-3 dispatch, the WARP AOT symbol table, the
-wasm3 link table + m3 signature string, and per-language client stubs).
+`WASMOS_SYMBOLS` table, the WARP ring-3 dispatch, the WARP AOT symbol table, and
+per-language client stubs).
 
 **Those surfaces are now generated from one file, `abi/hostcalls.yaml`.** You edit
-the IDL, regenerate, and write only the two kernel wrapper *bodies* (WARP + wasm3)
-and the user-space client binding. See
+the IDL, regenerate, and write only the WARP kernel wrapper *body* and the
+user-space client binding. See
 `docs/architecture/34-abi-idl-and-error-model.md` for the design.
 
 Generated from the IDL (do **not** hand-edit — they carry a `GENERATED` banner):
@@ -24,7 +24,6 @@ Generated from the IDL (do **not** hand-edit — they carry a `GENERATED` banner
 |---|---|
 | `wasmos_hostcall_ids.h` (`HC_*` enum) | `src/kernel/include/warp_ring3.h` |
 | `wasmos_symbols_warp.inc` (`WASMOS_SYMBOLS`) | `src/kernel/warp/link.cpp` |
-| `wasmos_link_wasm3.inc` (`WASMOS_WASM3_LINKS`) | `src/kernel/wasm3/link.c` |
 | `wasmos_ring3_dispatch.inc` (`warp_ring3_dispatch_table`) | `src/kernel/warp/link.cpp` |
 | `wasmos_symbols_aot.inc` (`WASMOS_AOT_SYMBOLS`) | `src/tools/warp_aot/warp_aot.cpp` |
 
@@ -40,8 +39,7 @@ Also generated — the guest import bindings for all five languages (one entry p
 | `abi/generated/assemblyscript/wasmos_imports.ts` | `@external("wasmos", …)` |
 
 Still hand-written (the generator emits references/decls; you supply the logic):
-- the WARP wrapper body `warp_<name>(...)` in `src/kernel/warp/link.cpp`;
-- the wasm3 wrapper body `wasmos_<name>(...)` in `src/kernel/wasm3/link.c`.
+the WARP wrapper body `warp_<name>(...)` in `src/kernel/warp/link.cpp`.
 
 The C client is generated too: `src/libc/include/wasmos/api.h` is now its struct
 typedefs + `#define`s + the two native-only `mutex_*` decls + a relative
@@ -53,9 +51,9 @@ still hand-written under `src/libc`/`src/libsys` against IDL drift.
 
 1. Add the entry to `abi/hostcalls.yaml`.
 2. Regenerate and verify.
-3. Write the two kernel wrapper bodies (WARP + wasm3).
+3. Write the WARP kernel wrapper body.
 4. (Optional) add an ergonomic libc/libsys wrapper around the generated import.
-5. Build and boot both runtimes.
+5. Build and boot.
 
 ## Step 1: Add the entry to `abi/hostcalls.yaml`
 
@@ -93,7 +91,7 @@ Param `kind`:
 - `out` — a `(ptr, len)` the call WRITES; `len` names the bound. An `out` with
   no length param gives a fixed size instead: `bytes: N`. One of the two is
   required (the generator refuses neither). The extent is load-bearing: the
-  generated dispatch of both runtimes refuses the call with
+  generated dispatch refuses the call with
   `WASMOS_ERR_KERNEL_BAD_POINTER` when it overlaps one of the caller's read-only
   borrow windows, before your body runs (docs/architecture/12, "Read-only
   windows"). A body that writes more than the declared extent writes past the
@@ -105,15 +103,11 @@ Notes:
 - `doc:` is expected on every host call — it is the single source for the
   documentation emitted into all five language stubs; do not duplicate it in api.h.
 - `module` defaults to `wasmos`; set `env` or `wasi_snapshot_preview1` for those.
-- `runtimes` defaults to `[warp, wasm3]`; set `[warp]` for a WARP-only call.
 - Alias of an existing call: `{ name: my_alias, alias_of: my_call }` (it takes a position like any entry).
 - `c_type:` on a param overrides the C client stub's type (default `int32_t`);
   use it to keep an ergonomic typed signature — `const char*`, `uint64_t*`, or a
   struct pointer whose typedef `api.h` declares before the generated `#include`
   (e.g. `wasmos_physmem_stats_t*`).
-- Rare: if the wasm3 wrapper takes a pointer param as a raw `i32` offset
-  (resolved by hand) instead of an m3-translated `*`, mark that param
-  `wasm3: i32` so the generated m3 signature matches.
 
 ## Step 2: Regenerate and verify
 
@@ -129,11 +123,10 @@ both wired into the `quality` lint target, so a stale checked-in generated file 
 or a C `api.h` decl that names a non-existent host call or has the wrong arity —
 fails CI. Commit the regenerated `abi/generated/` files alongside the IDL.
 
-## Step 3: Write the two kernel wrapper bodies
+## Step 3: Write the kernel wrapper body
 
-The generated tables reference `warp_<name>` and `wasmos_<name>`; if either body
-is missing or has the wrong arity, the kernel build fails (that mismatch is the
-drift guard).
+The generated tables reference `warp_<name>`; if the body is missing or has the
+wrong arity, the kernel build fails (that mismatch is the drift guard).
 
 WARP — `src/kernel/warp/link.cpp`. Signature is `N` `uint32_t` params + a trailing
 `void* ctx_`. Resolve any linmem pointer/`buf`/`out` param with
@@ -148,25 +141,7 @@ static uint32_t warp_my_call(uint32_t endpoint, uint32_t buf, uint32_t len, void
 }
 ```
 
-wasm3 — `src/kernel/wasm3/link.c`. Use the m3 raw-function convention; m3 translates
-`*` pointer args to host pointers for you.
-
-```c
-m3ApiRawFunction(wasmos_my_call) {
-    m3ApiReturnType(uint32_t);
-    m3ApiGetArg(uint32_t, endpoint);
-    m3ApiGetArgMem(uint8_t*, buf);
-    m3ApiGetArg(uint32_t, len);
-    /* ... */
-    m3ApiReturn(0);
-}
-```
-
-Do NOT touch the link tables/dispatch by hand — they are regenerated. Every
-wasm3 "wasmos" host call is linked through `wasm3_hostcall_trampoline`
-(`m3_LinkRawFunctionEx`, the table entry as userdata), which checks the `out`
-ranges and marks the thread as inside a host call (`wasm3_trap.h`); a body must
-not depend on `_ctx->userdata`. The
+Do NOT touch the symbol tables/dispatch by hand — they are regenerated. The
 `ctx`/register placement in the ring-3 dispatch is computed by the generator.
 
 ## Step 4: (Optional) add an ergonomic wrapper
@@ -178,19 +153,15 @@ raw import (e.g. packing a struct, a `(ptr, len)` convenience, ret/errno mapping
 If so, add it in the libc header and keep the per-runtime libsys variants in sync
 (repo rule) — but the import declaration itself is not hand-written anymore.
 
-## Step 5: Build and boot both runtimes
+## Step 5: Build and boot
 
 ```sh
 ./configure out/warp-smp configs/x86_64_warp_smp_defconfig && \
-  ninja -C out/warp-smp run-qemu-test                   # WARP
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig && \
-  ninja -C out/wasm3-smp run-qemu-test                  # wasm3
+  ninja -C out/warp-smp run-qemu-test
 ```
 
-Each runtime has its own build directory; `configure` seeds `.config` once, so an
-existing directory keeps its runtime and the second run is just `ninja`.
-
-A boot-to-`halt` on both backends exercises the generated tables and dispatch.
+`configure` seeds `.config` once, so on an existing directory the run is just
+`ninja`. A boot-to-`halt` exercises the generated tables and dispatch.
 Also run `ninja -C out/warp-smp run-kernel-unit-tests`. Remove any debug
 markers and commit the IDL + regenerated files + wrapper bodies together.
 
@@ -198,7 +169,7 @@ markers and commit the IDL + regenerated files + wrapper bodies together.
 
 - Never hand-edit `abi/generated/c/*` — regenerate from `abi/hostcalls.yaml`.
 - Never reorder the list: ids are positions. Append new calls; a removal renumbers everything after it.
-- Never modify `libs/warp` or `libs/wasm3`.
+- Never modify `libs/warp`.
 - The error/status vocabulary has its own IDL (`abi/errors.yaml`,
   `scripts/gen_abi_errors.py`); use `wasmos_status_t` / packed domain codes for
   return values rather than bare `-1`.

@@ -49,10 +49,7 @@ is `static` to its file unless it is a struct member.
 
 | Lock                         | Location                 | Purpose                                                              |
 |------------------------------|--------------------------|----------------------------------------------------------------------|
-| `wasm_driver_t.lock`         | `wasm3/`, `warp/`        | Per-driver state; a `ksync_mutex_t` under wasm3, a spinlock under WARP |
-| `g_wasm3_heap_lock`          | `wasm3/shim.c`           | wasm3 per-process heaps                                              |
-| `g_wasm_side_table_lock`     | `wasm3/link.c`           | Per-process side tables of the host calls                            |
-| `g_wasm_window_lock`         | `wasm3/link.c`           | Transfer-buffer windows in a guest                                   |
+| `wasm_driver_t.lock`         | `warp_driver.cpp`        | Per-driver state; a spinlock guarding WARP module re-entrancy        |
 | `g_warp_small_lock`          | `warp/shim.cpp`          | WARP small-object heap                                               |
 | `g_pid_config_lock`          | `warp/shim.cpp`          | Per-process WARP configuration                                       |
 | `g_member_alias_lock`        | `warp/shim.cpp`          | Aliases of a linear memory shared by several roots                   |
@@ -159,19 +156,6 @@ pins a frame under `regions_lock` → `g_paging_lock` → `g_pfa_lock`
 ### Runtime group
 
 ```
-wasm3:
-g_arena_lock
-  └─ g_wasm_window_lock
-       ├─ g_wasm3_heap_lock
-       │    ├─ g_linmem_slot_lock
-       │    └─ g_contexts_lock → regions_lock → g_paging_lock → g_pfa_lock
-       └─ g_xfer_lock              (xfer_buffer_cpu_authorized)
-
-g_wasm_side_table_lock
-  ├─ g_slab_lock
-  └─ g_pfa_lock
-
-WARP:
 g_arena_lock
   └─ g_overlay_lock
        ├─ g_linmem_slot_lock
@@ -188,7 +172,7 @@ g_pid_maps_lock / g_warp_small_lock
 ```
 
 - The accept callback of `linmem_arena_find` runs under `g_arena_lock` and may
-  take only the window-table lock of its runtime.
+  take only `g_overlay_lock`.
 - Page tables are changed under `g_member_alias_lock`, never under
   `g_pid_config_lock`.
 - `Ring3LinmemMapState.lock` is never taken while `g_ring3_linmem_lock` is held.
@@ -250,10 +234,9 @@ Before adding a `spinlock_lock` call, answer:
 
 ## Known exceptions and notes
 
-- `g_thread_table_lock`, `g_contexts_lock`, and `g_wasm3_heap_lock` are not leaf
-  locks. Each nests the locks its tree above records (the ready-queue lock; the
-  region, paging, slab and frame-allocator locks; the linear-memory slot and
-  memory-context locks), and those nestings are acyclic. No leaf rule applies
+- `g_thread_table_lock` and `g_contexts_lock` are not leaf locks. Each nests
+  the locks its tree above records (the ready-queue lock; the region, paging,
+  slab and frame-allocator locks), and those nestings are acyclic. No leaf rule applies
   to them.
 
 - `g_endpoint_table_lock → ep->lock`: the table lock is held while acquiring

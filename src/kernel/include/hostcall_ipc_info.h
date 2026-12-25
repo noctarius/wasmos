@@ -5,8 +5,8 @@
 
 /*
  * hostcall_ipc_info.h — the bodies of the ipc_endpoint_next and
- * ipc_endpoint_contacts host calls (abi/hostcalls.yaml), shared by the WARP and
- * wasm3 wrappers, which only resolve guest pointers.
+ * ipc_endpoint_contacts host calls (abi/hostcalls.yaml), behind the WARP
+ * wrappers, which only resolve guest pointers.
  */
 
 /* The guest record wasmos_ipc_endpoint_info_t (src/libc/include/wasmos/api.h),

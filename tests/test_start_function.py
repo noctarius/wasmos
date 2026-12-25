@@ -1,9 +1,8 @@
 """A module's wasm start function is guest code: a trap in it ends its process.
 
 The start function is the module's own bytecode, run before its entry; nothing
-restricts it to the `__wasm_init_memory` a toolchain emits. Under WARP it runs
-in ring 3 like every other guest call, under wasm3 in the interpreter before the
-first export call, so `unreachable`, an integer division by zero and unbounded
+restricts it to the `__wasm_init_memory` a toolchain emits. It runs in ring 3
+like every other guest call, so `unreachable`, an integer division by zero and unbounded
 recursion there each end the process with the start failure as its exit status,
 and the system goes on answering: the shell, `ps`, and a module whose start
 function returns, whose entry sees what it stored.
@@ -143,37 +142,21 @@ class StartFunctionTest(unittest.TestCase):
     def test_unbounded_recursion_in_the_start_function(self) -> None:
         self._assert_start_trap_ends_process("startfn_probe_recurse", START_FUNCTION)
 
-    @unittest.skipUnless(
-        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-        "the tree does not run link sets",
-    )
     def test_unreachable_in_a_link_set_start_function(self) -> None:
         self._assert_start_trap_ends_process("startfn_pie_unreachable", DL_INSTANTIATE)
 
-    @unittest.skipUnless(
-        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-        "the tree does not run link sets",
-    )
     def test_division_by_zero_in_a_link_set_start_function(self) -> None:
         # As for a single module: a check on aarch64, #DE on x86_64.
         self._assert_start_trap_ends_process(
             "startfn_pie_divide", DL_INSTANTIATE, USER_FAULT
         )
 
-    @unittest.skipUnless(
-        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-        "the tree does not run link sets",
-    )
     def test_unbounded_recursion_in_a_link_set_start_function(self) -> None:
         self._assert_start_trap_ends_process("startfn_pie_recurse", DL_INSTANTIATE)
 
     def _dlopen(self, library: str) -> str:
         return f"startfn_dlopen /boot/examples/{library}.wlp"
 
-    @unittest.skipUnless(
-        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-        "the tree does not run link sets",
-    )
     def test_dlopen_runs_a_library_start_function_before_its_constructors(
         self,
     ) -> None:
@@ -185,29 +168,17 @@ class StartFunctionTest(unittest.TestCase):
                 self.assertEqual(status, 0, f"dlopen {library}")
                 self.assertIn(DLOPEN_OK_MARKER, bytes(self.session.buf[start:]))
 
-    @unittest.skipUnless(
-        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-        "the tree does not run link sets",
-    )
     def test_unreachable_in_a_dlopen_library_start_function(self) -> None:
         self._assert_start_trap_ends_process(
             self._dlopen("libstartfn_unreachable"), TRAPPED
         )
 
-    @unittest.skipUnless(
-        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-        "the tree does not run link sets",
-    )
     def test_division_by_zero_in_a_dlopen_library_start_function(self) -> None:
         # As for a module's own start function: a check on aarch64, #DE on x86_64.
         self._assert_start_trap_ends_process(
             self._dlopen("libstartfn_divide"), TRAPPED, USER_FAULT
         )
 
-    @unittest.skipUnless(
-        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-        "the tree does not run link sets",
-    )
     def test_unbounded_recursion_in_a_dlopen_library_start_function(self) -> None:
         self._assert_start_trap_ends_process(
             self._dlopen("libstartfn_recurse"), TRAPPED

@@ -36,7 +36,7 @@
 //!
 //! A decoder renders through the same renderer as the tone: each announcement
 //! decodes only the frames that refill the ring to its target, about one
-//! device period, so a decoder slower than real time (TCG, wasm3) still
+//! device period, so a decoder slower than real time (TCG) still
 //! returns to the loop after every announcement instead of chasing a ring
 //! that never fills.
 const std = @import("std");

@@ -1,6 +1,6 @@
 /* builtin_bad - a fixture behind tests/test_unknown_hostcall.py.
  *
- * Imports a "builtin" function neither runtime provides. Every kernel refuses
+ * Imports a "builtin" function WARP does not provide. The kernel refuses
  * the package at spawn, so the line below is never printed. */
 #include <stdint.h>
 

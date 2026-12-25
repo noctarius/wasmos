@@ -6,8 +6,7 @@
  * at compile time. Each line prints the operation, the input's bit pattern and
  * the result's, and tests/test_trunc_sat.py compares them with the
  * specification's values: NaN gives 0, values beyond the destination's range
- * give its nearest limit, everything else truncates toward zero. WARP and
- * wasm3 must agree. */
+ * give its nearest limit, everything else truncates toward zero. */
 
 #include <stdint.h>
 

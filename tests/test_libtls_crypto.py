@@ -164,8 +164,7 @@ AOT_MEMBER = "[warp-driver] link set: using AOT binary for libtls.wlp"
 
 
 @unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
-    and build_config_enabled("WASMOS_PROBE_LIBTLS_PROBE"),
+    build_config_enabled("WASMOS_PROBE_LIBTLS_PROBE"),
     "the tree does not run link sets or does not build libtls_probe",
 )
 class LibtlsCryptoTest(unittest.TestCase):
@@ -240,10 +239,6 @@ class LibtlsCryptoTest(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
-    "the tree does not run link sets",
-)
 class LibtlsLanguagesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -286,8 +281,7 @@ class LibtlsLanguagesTest(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
-    and build_config_enabled("WASMOS_PROBE_LIBTLS_PROBE"),
+    build_config_enabled("WASMOS_PROBE_LIBTLS_PROBE"),
     "the tree does not run link sets or does not build libtls_probe",
 )
 class LibtlsNoEntropyTest(unittest.TestCase):

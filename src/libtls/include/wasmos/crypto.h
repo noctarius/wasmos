@@ -8,8 +8,7 @@
  * 41-dynamic-libraries.md, "Native-Backed Libraries"): its wasm facade calls
  * mbedTLS 3.6 compiled as native code of the same package, through the PSA
  * Crypto API. Native code keeps constant-time code constant-time, which a JIT
- * does not promise. The library loads under WARP only; wasm3 refuses a module
- * that needs it (WASMOS_ERR_DL_RUNTIME).
+ * does not promise.
  *
  * A -pie C module links it as libtls.wlp, a fixed-layout main module in
  * another language names libtls.wlp in its manifest's [libraries] needed and
@@ -79,7 +78,8 @@ extern "C" {
 #endif
 
 /* Fills `len` bytes at `out` from the kernel's entropy (random_get). Returns
- * 0, or WASMOS_ERR_CRYPTO_NO_ENTROPY when the runtime or the CPU has none. */
+ * 0, or WASMOS_ERR_CRYPTO_NO_ENTROPY when the CPU has no random-number
+ * instruction. */
 int32_t wasmos_crypto_random(void* out, uint32_t len);
 
 /* Writes the digest of `in_len` bytes at `in` under hash `alg` to `out`.

@@ -66,8 +66,8 @@ static uintptr_t futex_uaddr_to_paddr(uint32_t uaddr, uint32_t context_id) {
     }
     /* uaddr is an offset into WASM linear memory.
      * TODO(#840): phys_base + uaddr assumes contiguous backing as large as the
-     * region; wasm3 linear memory past its 64 KiB placeholder, and WARP's region,
-     * which is never rebound, resolve to a word other than the guest's. */
+     * region; WARP's region, which is never rebound, keeps the 64 KiB
+     * placeholder, so the word resolved is not the guest's. */
     if ((uint64_t)uaddr + sizeof(uint32_t) > wasm_region.size) {
         return 0;
     }

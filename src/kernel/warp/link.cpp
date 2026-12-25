@@ -4,17 +4,13 @@
  *   ReturnType fn(TypedArgs..., void *ctx)
  * where ctx → WarpCallContext (module pointer + pid + boot_info).
  *
- * Memory pointer args: unlike wasm3's automatic `*` translation, WARP passes
- * raw i32 offsets.  Wrappers call ctx->module->getLinearMemoryRegion(off, n)
- * to bounds-check and get the host-side pointer.
+ * Memory pointer args: WARP passes raw i32 offsets.  Wrappers call
+ * ctx->module->getLinearMemoryRegion(off, n) to bounds-check and get the host-side pointer.
  *
- * The per-pid IPC/FS side tables are owned here and are a separate copy from the
- * equivalent tables in wasm3/link.c; only one runtime is compiled into a kernel.
+ * The per-pid IPC/FS side tables are owned here.
  *
  * The symbol table is generated from abi/hostcalls.yaml, so it carries every
- * host call whose `runtimes` list includes warp.  `env.strlen` is wasm3-only and
- * has no counterpart here; `wasi_snapshot_preview1.{proc_exit,random_get}` are
- * WARP-only and have no counterpart in wasm3/link.c.
+ * host call the IDL declares.
  */
 
 /* The WASMOS_SYMBOLS macro references static host functions by taking their
@@ -90,12 +86,10 @@ extern "C" {
 #include "src/core/common/Span.hpp"
 #include "src/core/common/function_traits.hpp"
 #include "link.h"
-#ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_ring3.h"
 #include "syscall.h"
 extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linmem_kernel_ptr);
 extern "C" uint64_t warp_mem_alias_phys(uint64_t virt);
-#endif
 
 // ---------------------------------------------------------------------------
 // Call context
@@ -111,10 +105,8 @@ struct WarpCallContext {
 };
 
 static int warp_require_system_control_capability(uint32_t context_id);
-#ifdef WASMOS_WASM_RUNTIME_WARP
 static int warp_ring3_sync_user_range(WarpCallContext* ctx, uint32_t wasm_off, uint32_t size);
 static int warp_ring3_sync_linmem_user_window(uint8_t* linmem_base);
-#endif
 
 // Per-process WARP call contexts, keyed by pid.  Backed by a growable hashmap
 // (no fixed process-count bound): an entry is created when a process's module
@@ -219,7 +211,6 @@ static inline uint8_t* warp_mem(WarpCallContext* ctx, uint32_t offset, uint32_t 
      * committed) without zeroing it again. */
     if (!ctx || !ctx->module)
         return nullptr;
-#ifdef WASMOS_WASM_RUNTIME_WARP
     uint8_t* ptr = size ? warp_linmem_probe(ctx, offset, size)
                         : ctx->module->getLinearMemoryRegion(offset, size);
     uint8_t* base = ptr ? ctx->module->getLinearMemoryRegion(0, 0) : nullptr;
@@ -227,10 +218,6 @@ static inline uint8_t* warp_mem(WarpCallContext* ctx, uint32_t offset, uint32_t 
         return nullptr;
     }
     return ptr;
-#else
-    return size ? warp_linmem_probe(ctx, offset, size)
-                : ctx->module->getLinearMemoryRegion(offset, size);
-#endif
 }
 
 /* Kernel-side pointer for a range that is already committed, bounded by the module's
@@ -279,7 +266,7 @@ static inline WarpCallContext* warp_call_ctx(void* ctx_) {
 static int warp_require_io_capability(uint32_t context_id, uint16_t port, uint32_t width);
 
 // ---------------------------------------------------------------------------
-// Per-PID IPC last-message slots (mirrors wasm3/link.c state)
+// Per-PID IPC last-message slots
 // ---------------------------------------------------------------------------
 
 /* Per-pid IPC last-message slots, keyed by pid in a growable hashmap (no fixed
@@ -319,8 +306,7 @@ WarpFsPeerSlot* warp_fs_peer_slot_for_pid(uint32_t pid) {
     return slot;
 }
 
-/* Counterpart of wasm3/link.c's current_process_context(): 0 with *out set to
- * the calling process's context id, or -1 when there is no current process. */
+/* 0 with *out set to the calling process's context id, or -1 when there is no current process. */
 int warp_current_context_id(uint32_t* out) {
     uint32_t pid = process_current_pid();
     process_t* proc = process_get(pid);
@@ -422,8 +408,7 @@ static uint32_t warp_proc_exit_reason(uint32_t code, uint32_t reason, void* ctx_
     return 0;
 }
 
-/* wasi_snapshot_preview1.proc_exit — registered under WARP only; wasm3 links no WASI
- * imports.  Same effect as warp_proc_exit with a void WASM signature. */
+/* wasi_snapshot_preview1.proc_exit.  Same effect as warp_proc_exit with a void WASM signature. */
 static void warp_wasi_proc_exit(uint32_t code, void* ctx_) {
     (void)warp_proc_exit(code, ctx_);
 }
@@ -552,11 +537,9 @@ static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }
     __builtin_memcpy(req_g, &req, sizeof(req));
-#ifdef WASMOS_WASM_RUNTIME_WARP
     if (warp_ring3_sync_user_range(ctx, req_off, sizeof(req)) != 0) {
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }
-#endif
     return 0;
 }
 
@@ -591,11 +574,9 @@ static uint32_t warp_dl_sym(uint32_t handle, uint32_t name_off, uint32_t name_le
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }
     __builtin_memcpy(out_g, &value, 4u);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     if (warp_ring3_sync_user_range(ctx, out_off, 4u) != 0) {
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }
-#endif
     return 0;
 }
 
@@ -675,8 +656,7 @@ static uint32_t warp_xfer_buffer_read(uint32_t buffer_id, uint32_t ptr_off, uint
     if ((int32_t)buffer_id <= 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
     /* A zero-length transfer is a no-op success; there is nothing to move, so
-     * there is nothing to fail. The checks run in wasm3's order (link.c), so a
-     * bad call gets the same code from either runtime. */
+     * there is nothing to fail. */
     if (!len)
         return 0;
     if (warp_current_context_id(&context_id) != 0)
@@ -702,10 +682,8 @@ static uint32_t warp_xfer_buffer_read(uint32_t buffer_id, uint32_t ptr_off, uint
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
     const uint8_t* src = static_cast<const uint8_t*>(phys_to_virt(phys));
     __builtin_memcpy(wasm_ptr, src + offset, len);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     if (warp_ring3_sync_user_range(ctx, ptr_off, len) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_RANGE;
-#endif
     return (uint32_t)WASMOS_ERR_NONE;
 }
 
@@ -721,8 +699,7 @@ static uint32_t warp_xfer_buffer_write(uint32_t buffer_id, uint32_t ptr_off, uin
     if ((int32_t)buffer_id <= 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
     /* A zero-length transfer is a no-op success; there is nothing to move, so
-     * there is nothing to fail. The checks run in wasm3's order (link.c), so a
-     * bad call gets the same code from either runtime. */
+     * there is nothing to fail. */
     if (!len)
         return 0;
     if (warp_current_context_id(&context_id) != 0)
@@ -750,14 +727,13 @@ static uint32_t warp_xfer_buffer_write(uint32_t buffer_id, uint32_t ptr_off, uin
 }
 
 // ---------------------------------------------------------------------------
-// Generic shared buffer acquire/borrow/release/unborrow (stateless id ABI,
-// mirroring wasm3 link.c)
+// Generic shared buffer acquire/borrow/release/unborrow (stateless id ABI)
 // ---------------------------------------------------------------------------
 
 /* Whether the calling context may own/lend transfer buffers. Owning a transfer
  * buffer is like opening a file descriptor: any real process may acquire, borrow
  * and release one. DMA is gated separately at dma_map_borrow
- * (warp_require_dma_capability); mirrors wasm3's wasm_buffer_role_allowed. */
+ * (warp_require_dma_capability). */
 static int warp_buffer_role_allowed(uint32_t context_id, process_t* proc) {
     (void)context_id;
     return proc != nullptr;
@@ -789,7 +765,7 @@ static uint32_t warp_buffer_acquire(uint32_t kind, uint32_t minimum_size, void* 
 
 /* Owner-driven grant: the caller must own buffer_id and names the grantee by an
  * endpoint it owns. Assigns the grantee `flags` rights and returns the borrow_id
- * (the grantee's handle). Mirrors wasm3's wasm_buffer_borrow_impl. */
+ * (the grantee's handle). */
 static uint32_t warp_buffer_borrow(uint32_t kind, uint32_t grantee_ep, uint32_t buffer_id,
                                    uint32_t flags, void* ctx_) {
     (void)ctx_;
@@ -820,8 +796,7 @@ static uint32_t warp_buffer_borrow(uint32_t kind, uint32_t grantee_ep, uint32_t 
 }
 
 /* reborrow: a current borrower extends a rights-narrowed sub-grant of its own
- * borrow (borrow_id) to the context that owns grantee_ep. Mirrors wasm3's
- * wasm_buffer_reborrow_impl. */
+ * borrow (borrow_id) to the context that owns grantee_ep. */
 static uint32_t warp_buffer_reborrow(uint32_t kind, uint32_t grantee_ep, uint32_t borrow_id,
                                      uint32_t flags, void* ctx_) {
     (void)ctx_;
@@ -872,7 +847,7 @@ static uint32_t warp_buffer_release(uint32_t kind, uint32_t buffer_id, void* ctx
 }
 
 /* unborrow: the GRANTOR (lender) of a (re)borrow drops it (owner-push) — resolved
- * via get_lent, not get_borrowed. Mirrors wasm3's wasm_buffer_unborrow_impl. */
+ * via get_lent, not get_borrowed. */
 static uint32_t warp_buffer_unborrow(uint32_t borrow_id, void* ctx_) {
     (void)ctx_;
     uint32_t context_id = 0;
@@ -949,9 +924,8 @@ static void warp_block_unpin(uint64_t phys) {
 
 /* hostcalls.yaml `block_buffer_phys`: physical base of this process's private 8 KiB
  * block buffer, allocated on first call and freed by warp_release_pid.  This backend
- * allocates below WARP_BLOCK_BUF_PHYS_LIMIT (512 MiB on x86_64, inside ATA's 32-bit DMA
- * range); the wasm3 backend uses BLOCK_BUFFER_PHYS_LIMIT (2 GiB), so a guest cannot
- * assume the address is in the low 512 MiB.
+ * allocates below WARP_BLOCK_BUF_PHYS_LIMIT (BLOCK_BUFFER_PHYS_LIMIT, 2 GiB: inside
+ * ATA's 32-bit DMA range, with bit 31 clear).
  * Returns the address as a u32 — it shares one signed i32 with the error codes, which
  * is why block_buffer_check_phys asserts bit 31 stays clear instead of trusting the
  * allocator's pool.  Errors are WASMOS_ERR_BLOCK_NO_SLOT / NO_BACKING / ABOVE_4G. */
@@ -1096,13 +1070,13 @@ static uint32_t warp_io_region_out32(uint32_t region, uint32_t offset, uint32_t 
     return warp_io_region_write(region, offset, value, 4u);
 }
 
-/* See the wasm3 shims: the whole port-read family reports its value through
- * `out` and its outcome through the return. */
+/* The whole port-read family reports its value through `out` and its outcome
+ * through the return. */
 static uint32_t warp_io_in8(uint32_t port, uint32_t out_off, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     uint32_t context_id = 0;
-    /* Split from the capability check so a guest gets the same code here
-     * as from wasm3: an out-of-range port is BAD_PORT, not "not authorized". */
+    /* Split from the capability check: an out-of-range port is BAD_PORT,
+     * not "not authorized". */
     if (port > 0xFFFF) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
@@ -1122,8 +1096,8 @@ static uint32_t warp_io_in8(uint32_t port, uint32_t out_off, void* ctx_) {
 static uint32_t warp_io_in16(uint32_t port, uint32_t out_off, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     uint32_t context_id = 0;
-    /* Split from the capability check so a guest gets the same code here
-     * as from wasm3: an out-of-range port is BAD_PORT, not "not authorized". */
+    /* Split from the capability check: an out-of-range port is BAD_PORT,
+     * not "not authorized". */
     if (port > 0xFFFF) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
@@ -1143,8 +1117,8 @@ static uint32_t warp_io_in16(uint32_t port, uint32_t out_off, void* ctx_) {
 static uint32_t warp_io_in32(uint32_t port, uint32_t out_off, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     uint32_t context_id = 0;
-    /* Split from the capability check so a guest gets the same code here
-     * as from wasm3: an out-of-range port is BAD_PORT, not "not authorized". */
+    /* Split from the capability check: an out-of-range port is BAD_PORT,
+     * not "not authorized". */
     if (port > 0xFFFF) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
@@ -1220,7 +1194,7 @@ static uint32_t warp_rtc_efi_set(uint32_t buf, uint32_t len, void* ctx_) {
 
 /* The keyring_* host calls (abi/hostcalls.yaml): the guest buffer is resolved
  * here; authorization, the length check and the copy are
- * wasmos_app_keyring_as's, shared with wasm3. A length no call accepts is
+ * wasmos_app_keyring_as's. A length no call accepts is
  * answered by `as` itself (handed NULL), so it is checked only after
  * authorization. */
 static uint32_t warp_keyring_call(uint32_t ptr, uint32_t len, void* ctx_,
@@ -1314,8 +1288,8 @@ static uint32_t warp_pci_config_write_width(uint32_t bdf, uint32_t reg, uint32_t
 static uint32_t warp_io_out8(uint32_t port, uint32_t val, void* ctx_) {
     (void)ctx_;
     uint32_t context_id = 0;
-    /* Split from the capability check so a guest gets the same code here
-     * as from wasm3: an out-of-range port is BAD_PORT, not "not authorized". */
+    /* Split from the capability check: an out-of-range port is BAD_PORT,
+     * not "not authorized". */
     if (port > 0xFFFF) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
@@ -1331,8 +1305,8 @@ static uint32_t warp_io_out8(uint32_t port, uint32_t val, void* ctx_) {
 static uint32_t warp_io_out16(uint32_t port, uint32_t val, void* ctx_) {
     (void)ctx_;
     uint32_t context_id = 0;
-    /* Split from the capability check so a guest gets the same code here
-     * as from wasm3: an out-of-range port is BAD_PORT, not "not authorized". */
+    /* Split from the capability check: an out-of-range port is BAD_PORT,
+     * not "not authorized". */
     if (port > 0xFFFF) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
@@ -1348,8 +1322,8 @@ static uint32_t warp_io_out16(uint32_t port, uint32_t val, void* ctx_) {
 static uint32_t warp_io_out32(uint32_t port, uint32_t val, void* ctx_) {
     (void)ctx_;
     uint32_t context_id = 0;
-    /* Split from the capability check so a guest gets the same code here
-     * as from wasm3: an out-of-range port is BAD_PORT, not "not authorized". */
+    /* Split from the capability check: an out-of-range port is BAD_PORT,
+     * not "not authorized". */
     if (port > 0xFFFF) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
@@ -1452,7 +1426,7 @@ static uint32_t warp_boot_module_name(uint32_t index, uint32_t out_off, uint32_t
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     __builtin_memcpy(out, mod->name, copy_len);
     out[copy_len] = '\0';
-    /* The TRUE length, matching wasm3, so truncation stays detectable. */
+    /* The TRUE length, so truncation stays detectable. */
     return true_len;
 }
 
@@ -1511,8 +1485,8 @@ static uint32_t warp_system_reboot(void* ctx_) {
 
 static uint32_t warp_sched_ticks(void* ctx_) {
     (void)ctx_;
-    /* See the wasm3 side: positive and wrapping at 2^31, because a negative
-     * return is how this ABI spells "error". */
+    /* Positive and wrapping at 2^31, because a negative return is how this ABI
+     * spells "error". */
     return (uint32_t)hostcall_value_counter(timer_ticks());
 }
 /* hostcalls.yaml `proc_count`: number of processes currently alive.  A snapshot, valid
@@ -1523,7 +1497,7 @@ static uint32_t warp_proc_count(void* ctx_) {
 }
 
 // ---------------------------------------------------------------------------
-// initfs access (mirrors initfs_header_get / initfs_entry_at in wasm3/link.c)
+// initfs access
 // ---------------------------------------------------------------------------
 
 static int warp_initfs_header_get(const wasmos_initfs_header_t** out_hdr,
@@ -1601,7 +1575,7 @@ static uint32_t warp_initfs_entry_name(uint32_t index, uint32_t out_off, uint32_
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     __builtin_memcpy(out, e.path, copy_len);
     out[copy_len] = '\0';
-    /* The TRUE length, matching wasm3: fs_init skips an entry whose reported
+    /* The TRUE length: fs_init skips an entry whose reported
      * length does not fit its buffer, and that test cannot fire if the number
      * reported is the one that was made to fit. */
     return true_len;
@@ -1634,7 +1608,7 @@ static uint32_t warp_initfs_entry_copy(uint32_t index, uint32_t out_off, uint32_
     wasmos_initfs_entry_t e;
     if (warp_initfs_entry_at(index, &e) != 0)
         return (uint32_t)WASMOS_ERR_FS_NOT_FOUND;
-    /* Match wasm3: at/after EOF returns 0, and a trailing chunk longer than the
+    /* At/after EOF returns 0, and a trailing chunk longer than the
      * remainder is clamped and the short count returned (not rejected). */
     if (offset >= e.size)
         return 0;
@@ -1647,12 +1621,12 @@ static uint32_t warp_initfs_entry_copy(uint32_t index, uint32_t out_off, uint32_
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     const uint8_t* src = static_cast<const uint8_t*>(g_warp_boot_info->initfs) + e.offset + offset;
     __builtin_memcpy(out, src, copy_len);
-    return copy_len; /* bytes copied, matches wasm3 which returns (int32_t)copy_len */
+    return copy_len; /* bytes copied */
 }
 
 // ---------------------------------------------------------------------------
-// Environment variables. The store itself is shared with the other runtime
-// (src/kernel/kenv.c); what stays here is the guest-memory plumbing.
+// Environment variables. The store itself is src/kernel/kenv.c; what stays
+// here is the guest-memory plumbing.
 // ---------------------------------------------------------------------------
 
 static uint32_t warp_env_get(uint32_t name_off, uint32_t name_len, uint32_t buf_off,
@@ -1756,7 +1730,7 @@ static int warp_require_system_control_capability(uint32_t context_id) {
 }
 
 // ---------------------------------------------------------------------------
-// Linear-memory overlay tracking — mirrors g_wasm_overlay_maps in wasm3/link.c
+// Linear-memory overlay tracking
 // ---------------------------------------------------------------------------
 
 /* One linear-memory window. An xfer-buffer window (WARP_XFER_OWNER_TAG /
@@ -1987,7 +1961,6 @@ static int warp_restore_linear_window(WarpCallContext* ctx, uint32_t offset, uin
     return 0;
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* Re-publish the whole linear-memory allocation into the user root that is active
  * right now, so a ring-3 guest sees the kernel-side layout after it changed.  A no-op
  * returning 0 when the current root is the kernel root (a ring-0 call), which is what
@@ -2124,7 +2097,6 @@ static int warp_ring3_map_user_window(uint8_t* linmem_base, uint32_t wasm_off, u
     }
     return 0;
 }
-#endif
 
 // ---------------------------------------------------------------------------
 // xfer_buffer_acquire / _borrow / _release / _unborrow (transfer-kind
@@ -2136,7 +2108,7 @@ static uint32_t warp_xfer_buffer_acquire(uint32_t minimum_size, void* ctx_) {
 }
 
 /* spawn_info_buffer: return the calling process's spawn-info buffer_id (0 if
- * none). Mirrors wasm3's wasm_spawn_info_buffer_impl. */
+ * none). */
 static uint32_t warp_spawn_info_buffer(void* ctx_) {
     (void)ctx_;
     process_t* proc = process_get(process_current_pid());
@@ -2347,7 +2319,7 @@ static uint32_t warp_klog_register_ring(uint32_t id, uint32_t notify_endpoint, v
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
     /* Ownership of the transfer buffer and of the doorbell endpoint is enforced
-     * inside klog_register_ring, matching the wasm3 path. */
+     * inside klog_register_ring. */
     uint32_t notify = ((int32_t)notify_endpoint > 0) ? notify_endpoint : 0u;
     return (uint32_t)klog_register_ring(context_id, id, notify);
 }
@@ -2480,7 +2452,7 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
      * what the heap commits). The formal size is then raised to cover the
      * window -- before the commit probe, whose range must lie inside it -- so
      * the guest's bounds checks admit the window and its memory.grow resumes
-     * above it. wasm3 places the same way (wasm_linmem_place_overlay).
+     * above it.
      *
      * Only a block that grows in place can host a window above its formal size:
      * the ceiling is the capacity warp_linmem_reserved_bytes reports, 0 for a
@@ -2562,13 +2534,11 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
         klog_write("[warp] linmem place: no linear-memory base after commit\n");
         return (int64_t)WASMOS_ERR_LINMEM_NO_BASE;
     }
-#ifdef WASMOS_WASM_RUNTIME_WARP
     if (warp_ring3_sync_linmem_user_window(linmem_base) != 0) {
         klog_write("[warp] linmem place: user-window sync failed\n");
         warp_set_formal_pages(linmem_base, formal_pages);
         return (int64_t)WASMOS_ERR_LINMEM_USER_WINDOW;
     }
-#endif
     uint8_t* lmem = linmem_base + found_off;
     if (addr_cast(uint64_t, lmem) & 0xFFF) {
         klog_write("[warp] linmem place: placed offset is not page-aligned\n");
@@ -2577,7 +2547,6 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
     }
 
     uint64_t virt = addr_cast(uint64_t, lmem);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     /* The ring-3 view first, while the slot still maps its own frames: the
      * only step that can fail then comes before anything is freed or pinned.
      * Nothing records the window yet, so a remap left behind by a failure
@@ -2592,7 +2561,6 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
         warp_set_formal_pages(linmem_base, formal_pages);
         return (int64_t)WASMOS_ERR_LINMEM_USER_WINDOW;
     }
-#endif
     for (uint64_t i = 0; i < map_pages; ++i) {
         uint64_t page_virt = virt + i * 0x1000ULL;
         /* Slot-backed linmem: the frame this VA maps belongs to the slot and is
@@ -2789,12 +2757,10 @@ static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
             rc = -1;
         }
     }
-#ifdef WASMOS_WASM_RUNTIME_WARP
     if (slot->user_root != 0 &&
         warp_ring3_detach_pages(slot->user_root, slot->user_va, slot->slot_va, slot->pages) != 0) {
         rc = -1;
     }
-#endif
     if (linmem_slot_contains(slot->slot_va)) {
         warp_linmem_members_follow(slot->slot_va, slot->pages, 1);
     }
@@ -3065,13 +3031,11 @@ static void warp_phys_map_unplace(WarpCallContext* ctx, const phys_map_window_t*
             klog_write("[warp] phys_map unplace: slot page re-commit failed\n");
     }
     warp_linmem_members_follow(window->slot_va, window->pages, 1);
-#ifdef WASMOS_WASM_RUNTIME_WARP
     /* Range detach, not the whole-window sync: that one is incremental and never
      * revisits pages it already published, so the ring-3 alias would keep the
      * firmware frames. */
     if (warp_ring3_detach_user_range(ctx, window->offset, window->pages * 0x1000u) != 0)
         klog_write("[warp] phys_map unplace: ring-3 window page left unmapped\n");
-#endif
     warp_overlay_map_untrack(ctx->pid, WARP_REGION_TRACK_ID(window->offset));
 }
 
@@ -3140,7 +3104,7 @@ static uint32_t warp_phys_map(uint32_t phys_lo, uint32_t phys_hi, uint32_t size,
 // ---------------------------------------------------------------------------
 
 /* The ABI passes the line as i32, so a negative one arrives here above
- * INT32_MAX. Rejecting it first, as wasm3 does, is what keeps a guest from
+ * INT32_MAX. Rejecting it first is what keeps a guest from
  * getting "not authorized" for what is really a malformed line -- and stops
  * 0xFFFFFFFF reaching irq_register/irq_ack as a line number. */
 static bool warp_irq_line_valid(uint32_t irq_line) {
@@ -3382,7 +3346,7 @@ static uint32_t warp_boot_config_size(void* ctx_) {
  * handed over, WASMOS_ERR_KERNEL_BAD_POINTER for a guest range outside linear memory. */
 static uint32_t warp_boot_config_copy(uint32_t buf_off, uint32_t len, uint32_t offset, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
-    /* The size check belongs here, as in wasm3: without it a zero-length boot
+    /* The size check belongs here: without it a zero-length boot
      * config reports success-and-nothing for offset 0 / len 0 instead of
      * "there is no boot config". */
     if (!g_warp_boot_info || !g_warp_boot_info->boot_config || !g_warp_boot_info->boot_config_size)
@@ -3404,8 +3368,8 @@ static uint32_t warp_boot_config_copy(uint32_t buf_off, uint32_t len, uint32_t o
 // initfs_find_path
 // ---------------------------------------------------------------------------
 
-/* ASCII case-insensitive string equality — matches wasm3's strcasecmp-based
- * initfs path matching so both runtimes resolve the same names. */
+/* ASCII case-insensitive string equality: initfs paths match regardless of
+ * case. */
 static bool warp_path_ieq(const char* a, const char* b) {
     for (;; ++a, ++b) {
         char ca = *a, cb = *b;
@@ -3547,8 +3511,8 @@ static uint32_t warp_kmsg_subscribe(uint32_t endpoint, void* ctx_) {
     return (uint32_t)serial_kmsg_subscribe(context_id, endpoint);
 }
 
-/* A mark is dropped: wasm3 implements it and this backend does not.  Reports success so
- * a guest that instruments itself runs identically under both runtimes. */
+/* A mark is dropped.  Reports success so a guest that instruments itself runs
+ * unchanged. */
 static uint32_t warp_debug_mark(uint32_t /*tag*/, void* ctx_) {
     (void)ctx_;
     return 0;
@@ -3569,9 +3533,7 @@ static uint32_t warp_debug_mark(uint32_t /*tag*/, void* ctx_) {
  *
  * The low-slot invariant therefore belongs to the ACTIVE root.  Verifying the context
  * root instead reports a failure on every healthy boot -- that root legitimately keeps
- * its low slot, because no ring-3 code runs against it.  The wasm3 counterpart verifies
- * the context root correctly, because the ring-3 paths it can see (process_set_user_entry
- * and the native user-thread spawn) do run against that root and strip the slot there.
+ * its low slot, because no ring-3 code runs against it.
  *
  * A host call can also arrive with the KERNEL root active, in which case there is no
  * ring-3 root to hold to the invariant and only the dump is produced -- the same guard
@@ -3650,9 +3612,8 @@ static uint32_t warp_kmap_dump_all(void* ctx_) {
     return dumped == 0 ? (uint32_t)WASMOS_ERR_KERNEL_NO_CONTEXT_DUMPED : 0u;
 }
 /* Stub, as recorded in abi/hostcalls.yaml (id 49): reports an empty ready queue
- * rather than the live count wasm3 returns, so a guest cannot use this to size
- * the runqueue under WARP.
- * TODO(warp-sched-stats): return process_ready_count() as the wasm3 side does. */
+ * rather than the live count, so a guest cannot use this to size the runqueue.
+ * TODO(warp-sched-stats): return process_ready_count(). */
 static uint32_t warp_sched_ready_count(void* ctx_) {
     (void)ctx_;
     return 0;
@@ -3662,9 +3623,8 @@ static uint32_t warp_sched_cpu_count(void* ctx_) {
     (void)ctx_;
     return (uint32_t)g_cpu_count;
 }
-/* hostcalls.yaml `kernel_runtime`: which WASM backend the guest is running under.
- * 1 = WARP; the wasm3 build of this call answers differently, and it is the supported
- * way for a guest to tell the two apart at runtime. */
+/* hostcalls.yaml `kernel_runtime`: which WASM backend the guest is running under,
+ * 1 = WARP. */
 static uint32_t warp_kernel_runtime(void* ctx_) {
     (void)ctx_;
     return 1u; /* WARP */
@@ -3883,12 +3843,6 @@ void warp_ctx_release_pid(uint32_t pid) {
     pid_map_remove(&g_ctx_map, pid);
 }
 
-/* Release ALL per-pid WARP state for an exiting process.  Called once from
- * process_reap() (the single funnel, alongside wasm3_heap_release /
- * native_driver_heap_release).  Without this, the per-pid slot pools below
- * accumulate one dead entry per spawn and eventually wedge new spawns.  This
- * only clears bookkeeping (hashmap entry + slot tags); the heavyweight ring-3
- * teardown stays in wasm_driver_stop(), so this path touches no page tables. */
 /* Unmap every firmware table `pid`'s phys_map windows placed in its linear-memory slot.
  * The slot's decommit frees every frame still mapped there, and these frames are the
  * firmware's, so this comes before any decommit: before the module is deleted
@@ -3898,6 +3852,12 @@ extern "C" void warp_phys_map_release_pid(uint32_t pid) {
     phys_map_window_release_pid(pid, warp_phys_map_unmap_slot);
 }
 
+/* Release ALL per-pid WARP state for an exiting process.  Called once from
+ * process_reap() (the single funnel, alongside native_driver_heap_release).
+ * Without this, the per-pid slot pools below accumulate one dead entry per
+ * spawn and eventually wedge new spawns.  This only clears bookkeeping (hashmap
+ * entry + slot tags); the heavyweight ring-3 teardown stays in
+ * wasm_driver_stop(), so this path touches no page tables. */
 extern "C" void warp_release_pid(uint32_t pid) {
     if (pid == 0) {
         return;
@@ -3928,21 +3888,6 @@ extern "C" void warp_release_pid(uint32_t pid) {
     warp_heap_release(pid);
 }
 
-/* process_reap() calls both backends' release hooks unconditionally; in a WARP kernel
- * no wasm3 per-pid state exists, so this one does nothing. */
-/* A WARP guest runs in ring 3 and never faults in kernel mode on its own
- * stores, so there is no wasm3 checkpoint to resume at (wasm3_trap.h). */
-extern "C" uintptr_t wasm3_trap_fault(uint64_t addr, int is_write) {
-    (void)addr;
-    (void)is_write;
-    return 0;
-}
-
-extern "C" void wasm3_release_pid(uint32_t pid) {
-    (void)pid;
-}
-
-#ifdef WASMOS_WASM_RUNTIME_WARP
 // ---------------------------------------------------------------------------
 // Ring-3 DYNAMIC_LINK symbol table — trampoline VAs as function pointers.
 //
@@ -3994,7 +3939,6 @@ vb::Span<vb::NativeSymbol const> warp_wasmos_symbols_ring3(void) {
 extern "C" uint32_t warp_ring3_dispatch(uint32_t hc_id, void* frame_ptr) {
     return warp_ring3_dispatch_table(hc_id, static_cast<const syscall_frame_t*>(frame_ptr));
 }
-#endif /* WASMOS_WASM_RUNTIME_WARP */
 
 // ---------------------------------------------------------------------------
 // Public C API
@@ -4012,7 +3956,6 @@ void warp_link_init(const boot_info_t* boot_info) {
     hashmap_init(&g_ctx_map, sizeof(WarpCallContext), 64);
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
 /* Re-publish `pid`'s whole linear-memory allocation into `user_root`.  Called from the
  * context-switch path so a ring-3 WARP process resuming on any CPU sees a linear memory
  * that grew or was remapped while it was descheduled.  Unlike
@@ -4033,6 +3976,5 @@ int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root) {
     }
     return warp_mem_ring3_map_linmem(user_root, linmem);
 }
-#endif
 
 } // extern "C"

@@ -58,7 +58,7 @@ class BuildConfig(unittest.TestCase):
         for helper in (fw.build_config_enabled, fw.build_config_disabled):
             with self.subTest(helper=helper.__name__):
                 with self.assertRaisesRegex(RuntimeError, re.escape(missing)):
-                    helper("WASMOS_WASM_RUNTIME_WARP")
+                    helper("WASMOS_SMP")
 
     def test_requires_option_refuses_a_tree_without_a_config(self):
         with self.assertRaisesRegex(RuntimeError, "\\.config"):

@@ -48,9 +48,7 @@ Under `src/services/<name>/`. Three flavors (examples cited):
   }
   ```
   The entry takes NO parameters. PM calls every entry with an argument count of
-  zero, and wasm3 rejects a call whose count does not match the declared
-  signature ("argument count mismatch"), which kills the service at spawn under
-  wasm3 even though WARP runs it.
+  zero.
   (`WASMOS_WASM_EXPORT` = `src/libc/include/wasmos/imports.h:13`; endpoint via
   `wasmos_startup_proc_endpoint()`, `src/libc/include/wasmos/startup.h`.)
 
@@ -194,7 +192,7 @@ client. Remove debug markers before committing.
 ## Guardrails
 - Never busy-spin; block on a select set / `ipc_wait`, or yield a coroutine.
 - Keep `libc`/`libsys` and their per-runtime wrappers in sync (repo rule).
-- Never modify `libs/warp` or `libs/wasm3`.
+- Never modify `libs/warp`.
 - Prefer class registration + discovery (`svc.class`) over hardwired names.
 - The wasm libc `printf` has no `%.*s`: it prints the directive literally and
   shifts every later argument. Host tests do not catch it; copy into a

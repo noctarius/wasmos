@@ -1303,11 +1303,8 @@ static void wfs_dispatch(int32_t type, int32_t src, int32_t request_id, int32_t 
 /* The entry the process manager calls, and it takes NO arguments.
  *
  * A path-spawned entry is called with argc 0 (process_manager_spawn.c,
- * wasmos_app.c), and wasm3 refuses argc 0 against a function that declares
- * parameters -- so a four-parameter entry here made this driver fail to start
- * at all under the default runtime, before its first line of output. WARP does
- * not enforce entry arity, which is the only reason it ever ran. fs_fat and
- * fs_init declare it the same way for the same reason.
+ * wasmos_app.c), so the entry declares no parameters, as fs_fat and fs_init
+ * do.
  *
  * Startup values do not arrive as arguments: they come from the spawn-info
  * buffer, read below. */

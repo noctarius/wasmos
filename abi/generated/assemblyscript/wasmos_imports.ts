@@ -55,9 +55,6 @@ export declare function ipc_last_field(a0: i32): i32;
 // A zero `len` is WASMOS_INVAL, not 0: a buffer with no room cannot receive a
 // byte, and reporting "none available" for it would state a different fact and
 // hide the caller's bug.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "console_read")
 export declare function console_read(a0: i32, a1: i32): i32;
 // Write len bytes from guest memory at buf_offset to the caller's controlling
@@ -203,11 +200,6 @@ export declare function block_buffer_phys(): i32;
 // A negative `len` or `offset` arrives zero-extended as a large positive
 // value, which the range check refuses; the check is 64-bit for that reason,
 // since the sum wraps in 32.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
-// into user memory fails after the range was accepted.
 @external("wasmos", "block_buffer_copy")
 export declare function block_buffer_copy(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into the
@@ -221,11 +213,6 @@ export declare function block_buffer_copy(a0: i32, a1: i32, a2: i32, a3: i32): i
 // A negative `len` or `offset` arrives zero-extended as a large positive
 // value, which the range check refuses; the check is 64-bit for that reason,
 // since the sum wraps in 32.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
-// out of user memory fails after the range was accepted.
 @external("wasmos", "block_buffer_write")
 export declare function block_buffer_write(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // Read a byte from x86 I/O port `port` (0..0xFFFF) and store it at `out`.
@@ -303,11 +290,6 @@ export declare function io_wait(): i32;
 // WASMOS_ERR_KERNEL_TOO_LARGE if the blob does not fit in `max_len`, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if either output range lies outside the
 // caller's linear memory.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when a copy
-// into user memory fails after the range was accepted.
 @external("wasmos", "acpi_rsdp_info")
 export declare function acpi_rsdp_info(a0: i32, a1: i32, a2: i32): i32;
 // Copy the NUL-terminated name of boot module `index` into guest memory at
@@ -317,11 +299,6 @@ export declare function acpi_rsdp_info(a0: i32, a1: i32, a2: i32): i32;
 // WASMOS_NOENT if there is no boot info or no module at `index`, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the caller's
 // linear memory.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when a copy
-// into user memory fails after the range was accepted.
 @external("wasmos", "boot_module_name")
 export declare function boot_module_name(a0: i32, a1: i32, a2: i32): i32;
 // Touch `len` bytes of guest linear memory starting at `ptr_off` with volatile
@@ -344,8 +321,7 @@ export declare function sched_ticks(): i32;
 // Returns the number of currently active processes.
 @external("wasmos", "proc_count")
 export declare function proc_count(): i32;
-// Returns the number of processes in the ready queue. (WARP backend returns 0 as
-// a stub; the wasm3 backend returns the live ready count.)
+// Returns the number of processes in the ready queue. (A stub: returns 0.)
 @external("wasmos", "sched_ready_count")
 export declare function sched_ready_count(): i32;
 // Returns the number of scheduler CPUs (SMP core count) baked into the running
@@ -357,12 +333,11 @@ export declare function sched_cpu_count(): i32;
 // on success, -1 if the buffer offset is invalid.
 @external("wasmos", "physmem_stats")
 export declare function physmem_stats(a0: i32): i32;
-// Returns 0=wasm3, 1=WARP. Compile-time constant baked into the kernel.
+// Returns 1 (WARP), the kernel's WASM runtime. 0 is retired.
 @external("wasmos", "kernel_runtime")
 export declare function kernel_runtime(): i32;
 // Emit a debug marker (tag value `tag` plus the current PID) to the kernel trace
-// log. Returns 0. (WARP backend is a no-op stub; the wasm3 backend writes the
-// trace.)
+// log. Returns 0. (A no-op stub: no marker is written.)
 @external("wasmos", "debug_mark")
 export declare function debug_mark(a0: i32): i32;
 // Dump the calling process's user page-table kernel mappings to the kernel log
@@ -371,20 +346,17 @@ export declare function debug_mark(a0: i32): i32;
 // WASMOS_ERR_KERNEL_NO_CALLER when the caller or its root cannot be resolved.
 // Output goes to the kernel log, never to the caller.
 //
-// Both backends dump, and they verify DIFFERENT root tables because a WARP
-// guest does not execute against its process context root -- guest windows are
-// published into the active CR3. WARP therefore verifies the active root and
-// wasm3 the context root, gated on a ring-3 caller. Neither gate is
-// interchangeable with the other.
+// The ACTIVE root is verified, not the context root: a WARP guest does not
+// execute against its process context root -- guest windows are published
+// into the active CR3.
 @external("wasmos", "kmap_dump")
 export declare function kmap_dump(): i32;
 // Dump the user page-table kernel mappings for every active process to the
 // kernel log, each labelled with its pid. A process whose entry, context, or
 // root cannot be resolved is skipped. Under WARP this dumps context roots and
 // verifies nothing, because another process's active root is the CR3 of
-// whichever CPU runs it and is not observable from the caller; wasm3 verifies
-// the context root of each ring-3 process. The log is the record of what was
-// covered.
+// whichever CPU runs it and is not observable from the caller. The log is the
+// record of what was covered.
 @external("wasmos", "kmap_dump_all")
 export declare function kmap_dump_all(): i32;
 // Return the number of entries in the boot initramfs (initfs). Returns the
@@ -400,9 +372,6 @@ export declare function initfs_entry_count(): i32;
 // WASMOS_ERR_FS_NOT_FOUND if there is no entry at `index`, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the caller's
 // linear memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "initfs_entry_name")
 export declare function initfs_entry_name(a0: i32, a1: i32, a2: i32): i32;
 // Return the byte size of initfs entry `index`. Returns the size,
@@ -421,9 +390,6 @@ export declare function initfs_entry_size(a0: i32): i32;
 //
 // A short return is a clamp, not an error: a trailing chunk longer than the
 // remaining bytes copies what is left and reports that count.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "initfs_entry_copy")
 export declare function initfs_entry_copy(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // Maps a `length`-byte, `offset`-based range of the caller's borrowed buffer
@@ -479,13 +445,8 @@ export declare function phys_map(a0: i32, a1: i32, a2: i32): i32;
 // is a position in the process table, not a pid. Returns the process PID, or a
 // negative packed code: WASMOS_INVAL for a non-positive `buf_len`,
 // WASMOS_NOENT when no process is at `index`, WASMOS_ERR_KERNEL_BAD_POINTER
-// when the buffer overlaps one of the caller's read-only windows. WARP also
-// returns WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory and
-// reads `index` unsigned (a negative one is NOENT). wasm3 TRAPS the module for
-// a buffer outside linear memory (no code is returned), returns
-// WASMOS_ERR_KERNEL_BAD_POINTER for an in-bounds buffer the caller cannot
-// write, WASMOS_INVAL for a negative `index`, and
-// WASMOS_ERR_KERNEL_NO_CALLER / WASMOS_ERR_KERNEL_COPY_FAILED.
+// when the buffer overlaps one of the caller's read-only windows or lies outside
+// linear memory. `index` is read unsigned (a negative one is NOENT).
 @external("wasmos", "proc_info")
 export declare function proc_info(a0: i32, a1: i32, a2: i32): i32;
 // Like proc_info but also writes the parent PID as a u32 into `parent_off`.
@@ -518,9 +479,7 @@ export declare function xfer_buffer_release(a0: i32): i32;
 // `cpu_id` (ready_count, running_pid, steal_count, dispatch_count, last_pid).
 // Returns 0, or a negative packed code: WASMOS_INVAL when `cpu_id` names no
 // CPU, WASMOS_ERR_KERNEL_BAD_POINTER when the record overlaps one of the
-// caller's read-only windows. WARP also returns WASMOS_ERR_KERNEL_BAD_POINTER
-// for a record outside linear memory; wasm3 TRAPS the module for one (no code
-// is returned).
+// caller's read-only windows or lies outside linear memory.
 @external("wasmos", "sched_cpu_stats")
 export declare function sched_cpu_stats(a0: i32, a1: i32): i32;
 // Yield the calling thread's CPU (YIELDED state) to the scheduler. Returns 0.
@@ -568,9 +527,6 @@ export declare function input_read(): i32;
 // WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT if no framebuffer was handed over at boot,
 // or WASMOS_ERR_KERNEL_BAD_POINTER if the output range lies outside the
 // caller's linear memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "framebuffer_info")
 export declare function framebuffer_info(a0: i32, a1: i32): i32;
 // Map the GOP framebuffer's physical pages into guest linear memory at wasm_off;
@@ -613,11 +569,6 @@ export declare function boot_config_size(): i32;
 //
 // A negative `len` or `offset` arrives zero-extended as a large positive
 // value and is refused by the range test as WASMOS_INVAL.
-//
-// Under wasm3 two further codes are possible, which WARP folds into
-// BAD_POINTER: WASMOS_ERR_KERNEL_NO_CALLER when the calling process or its
-// context cannot be resolved, and WASMOS_ERR_KERNEL_COPY_FAILED when the copy
-// into user memory fails after the range was accepted.
 @external("wasmos", "boot_config_copy")
 export declare function boot_config_copy(a0: i32, a1: i32, a2: i32): i32;
 // Look up an initfs entry by path at path_off (path_len bytes, < 112), stripping
@@ -629,9 +580,6 @@ export declare function boot_config_copy(a0: i32, a1: i32, a2: i32): i32;
 // invalid, WASMOS_ERR_FS_NOT_FOUND if no entry matches, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if the path range lies outside the caller's
 // linear memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "initfs_find_path")
 export declare function initfs_find_path(a0: i32, a1: i32): i32;
 // Return the number of bytes currently held in the kernel early-log buffer.
@@ -645,9 +593,6 @@ export declare function early_log_size(): i32;
 //
 // A negative `len` or `offset` arrives zero-extended as a large positive value
 // and is refused by the range test as WASMOS_INVAL.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "early_log_copy")
 export declare function early_log_copy(a0: i32, a1: i32, a2: i32): i32;
 // Look up the process-environment variable named by name_off/name_len (name_len
@@ -662,9 +607,6 @@ export declare function early_log_copy(a0: i32, a1: i32, a2: i32): i32;
 // An over-long name is REFUSED, never truncated: truncating it would look up
 // a different variable's value -- one the caller could not have created,
 // since env_set refuses that length too.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "env_get")
 export declare function env_get(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // Set the process-environment variable named by name_off/name_len to the value
@@ -674,9 +616,6 @@ export declare function env_get(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // `val_len` is at or over its maximum, WASMOS_ERR_ENV_TABLE_FULL if there is no
 // free slot for a new variable, or WASMOS_ERR_KERNEL_BAD_POINTER if either
 // range lies outside the caller's linear memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "env_set")
 export declare function env_set(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // Remove the process-environment variable named by name_off/name_len, freeing
@@ -780,15 +719,14 @@ export declare function block_buffer_map(): i32;
 export declare function xfer_buffer_map(a0: i32): i32;
 // Tears down the owner's zero-copy overlay of transfer buffer `buffer_id` from
 // linear memory. On return the window is ordinary linear memory again on every
-// CPU and in every view of it the runtime keeps (the interpreter's, the ring-3
-// alias): a write through the old offset never reaches the buffer. wasm3 gives
-// the window its previous contents back; WARP backs it with zeroed pages. Any
+// CPU and in every view of it the runtime keeps (the kernel's, the ring-3
+// alias): a write through the old offset never reaches the buffer. The window
+// is backed with zeroed pages. Any
 // phys refcount taken at map time is released. Returns 0, also when nothing was
 // mapped; a negative WASMOS_ERR_XFER_BUFFER_* code on an invalid buffer_id or
-// context, or when the window could not be fully restored. WARP then completes
-// the teardown anyway and leaves a page it had no frame for unmapped (a guest
-// access to it traps); wasm3 leaves the window mapped and tracked, and the call
-// may be retried.
+// context, or when the window could not be fully restored. The teardown then
+// completes anyway and leaves a page it had no frame for unmapped (a guest
+// access to it traps).
 @external("wasmos", "xfer_buffer_unmap")
 export declare function xfer_buffer_unmap(a0: i32): i32;
 // Console ring (VT I/O multiplexer): register a BUFFER_KIND_TRANSFER
@@ -938,9 +876,6 @@ export declare function serial_owner_write(a0: i32, a1: i32): i32;
 // for a negative `len` or a sequence number the log never reached, or
 // WASMOS_ERR_KERNEL_BAD_POINTER if either range is not writable linear
 // memory.
-//
-// Under wasm3, WASMOS_ERR_KERNEL_NO_CALLER and WASMOS_ERR_KERNEL_COPY_FAILED
-// are also possible; see the note at the top of this file.
 @external("wasmos", "kmsg_read")
 export declare function kmsg_read(a0: i32, a1: i32, a2: i32): i32;
 // Ask to be woken when kernel log is appended: from now on the kernel sends a
@@ -1031,9 +966,8 @@ export declare function ipc_peer_await(a0: i32, a1: i32): i32;
 // Requires the rtc.efi capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED).
 // Returns 0, WASMOS_ERR_RTC_UNAVAILABLE when the loader handed no runtime
 // services over (only a WASMOS_RTC_EFI build does), WASMOS_ERR_RTC_FIRMWARE
-// when GetTime fails, or WASMOS_INVAL for a `len` below 24. A buffer outside
-// linear memory traps the module under wasm3 and answers
-// WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+// when GetTime fails, WASMOS_INVAL for a `len` below 24, or
+// WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
 @external("wasmos", "rtc_efi_get")
 export declare function rtc_efi_get(a0: i32, a1: i32): i32;
 // Set the firmware clock through the UEFI SetTime runtime service from
@@ -1055,9 +989,8 @@ export declare function rtc_efi_set(a0: i32, a1: i32): i32;
 // 0, also for a key already registered; WASMOS_ERR_KERNEL_SYSTEM_KEY for the
 // system key, which is compiled in and stays the only key that grants
 // privilege; WASMOS_ERR_KERNEL_KEY_UNSUPPORTED for any other key or one
-// over 600 bytes; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full. A buffer
-// outside linear memory traps the module under wasm3 and answers
-// WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+// over 600 bytes; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full;
+// WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
 @external("wasmos", "keyring_register_key")
 export declare function keyring_register_key(a0: i32, a1: i32): i32;
 // Let a package start although its signature is verified by no trusted
@@ -1066,9 +999,8 @@ export declare function keyring_register_key(a0: i32, a1: i32): i32;
 // ipc.basic only (docs/architecture/10, "Signed Packages"). Requires the
 // keyring.register capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0,
 // also for a digest already registered; WASMOS_ERR_KERNEL_BAD_HASH when
-// `len` is not 64; WASMOS_ERR_KERNEL_ALLOWLIST_FULL when the table is full.
-// A buffer outside linear memory traps the module under wasm3 and answers
-// WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+// `len` is not 64; WASMOS_ERR_KERNEL_ALLOWLIST_FULL when the table is full;
+// WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory.
 @external("wasmos", "keyring_allow_package")
 export declare function keyring_allow_package(a0: i32, a1: i32): i32;
 // Withdraw a trusted package-signing key: `id` holds `len` bytes, the

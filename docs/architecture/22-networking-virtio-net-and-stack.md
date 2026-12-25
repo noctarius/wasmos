@@ -638,12 +638,11 @@ address-space rework — see
 [WARP Ring3 Implementation → Linear Memory: Reserve-and-Commit](31-warp-ring3-implementation.md#15--linear-memory-reserve-and-commit-no-relocation)
 and [Memory Management → Pinned VA Arena](06-memory-management.md#pinned-va-arena-buffer-overlays-rings-and-any-stable-mapping).
 The rings are one consumer of that arena, alongside window surfaces. The mapping
-contract is already a validated baseline for both wasm3 and WARP: shared
-buffers remain coherent across app-heap growth, and the fixed mapping is not
-relocated. The implementation anchors are the wasm3 in-place linear-memory
-growth path (`src/kernel/wasm3/shim.c`) and WARP's pinned shared-window mapping
-path (`src/kernel/warp/link.cpp`). Socket-ring work may rely on this baseline;
-it must not reopen it as a prerequisite unless either mapping implementation
+contract is a validated baseline: shared buffers remain coherent across
+app-heap growth, and the fixed mapping is not relocated. The implementation
+anchor is WARP's pinned shared-window mapping path
+(`src/kernel/warp/link.cpp`). Socket-ring work may rely on this baseline; it
+must not reopen it as a prerequisite unless the mapping implementation
 changes.
 
 ### IPC Opcode Allocation

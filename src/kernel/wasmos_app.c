@@ -45,11 +45,7 @@ static wasmos_app_capability_granter_t g_capability_granter;
 static uint8_t g_subsystems_initialized;
 static ksync_spinlock_t g_subsystem_lock; /* zero storage is unlocked; no init */
 
-#if WASMOS_WASM_RUNTIME == 1
 #define WASMOS_ACTIVE_WASM_SUBSYSTEM_TAG WASMOS_SUBSYSTEM_TAG_WARP
-#else
-#define WASMOS_ACTIVE_WASM_SUBSYSTEM_TAG WASMOS_SUBSYSTEM_TAG_WASM3
-#endif
 
 static int wasmos_wasm_subsystem_start(wasmos_app_runtime_state_t* state,
                                        const wasmos_app_start_params_t* params,
@@ -315,12 +311,10 @@ static int wasmos_register_builtin_subsystems(void) {
                                          &g_wasmos_wasm_subsystem_ops) != 0) {
         return -1;
     }
-#if WASMOS_WASM_RUNTIME == 1
     if (wasmos_subsystem_register_locked(
             "WARP+JIT", WASMOS_ACTIVE_WASM_SUBSYSTEM_TAG, &g_wasmos_wasm_subsystem_ops) != 0) {
         return -1;
     }
-#endif
     return 0;
 }
 
@@ -336,9 +330,8 @@ static int wasmos_register_builtin_subsystems_once_locked(void) {
 }
 
 /* Registers the built-in subsystem handlers — the native one, the generic
- * "WASM" tag, and the tag of whichever WASM runtime this build uses (plus
- * "WARP+JIT" on a WARP build).  Idempotent: a second call sees the initialised
- * flag and returns 0 without re-registering.
+ * "WASM" tag, and the WARP tags "WARP" and "WARP+JIT".  Idempotent: a second call sees the
+ * initialised flag and returns 0 without re-registering.
  *
  * Must run before any package is resolved, since wasmos_app_resolve_subsystem
  * fails for a tag with no handler.  Returns 0 on success and -1 if any
@@ -1458,22 +1451,6 @@ int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc) {
         !subsystem.ops->import_known || !subsystem.uses_wasm_payload) {
         return 0;
     }
-#if WASMOS_WASM_RUNTIME != 1
-    /* wasm3 runs one module per process and loads no link set
-     * (docs/architecture/41-dynamic-libraries.md, "Runtimes"): a module that
-     * carries dylink.0, or imports the memory or table a link set would share,
-     * is refused by name rather than failing at its first unresolved import. */
-    dylink_module_t payload;
-    if (dylink_module_parse(desc->wasm_bytes, desc->wasm_size, &payload) == 0 &&
-        (payload.has_dylink || payload.imports_memory || payload.imports_table)) {
-        char refused[64];
-        wasmos_app_log_name(refused, sizeof(refused), desc->name, desc->name_len);
-        klog_printf("[wasmos-app] refused, a dynamically linked module needs the WARP "
-                    "runtime: %s\n",
-                    refused);
-        return WASMOS_ERR_DL_RUNTIME;
-    }
-#else
     /* A link set's main module: its imports are judged over the whole link
      * set, by wasmos_app_check_link_set once its libraries are read. One whose
      * NEEDED list is empty is a link set of the main module alone, loaded as
@@ -1483,7 +1460,6 @@ int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc) {
         payload.has_dylink) {
         return 0;
     }
-#endif
     wasm_import_ref_t unknown;
     if (wasm_imports_find_unknown(
             desc->wasm_bytes, desc->wasm_size, subsystem.ops->import_known, &unknown) !=

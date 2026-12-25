@@ -1,7 +1,7 @@
 /* test_kenv.c — the kernel environment store (src/kernel/kenv.c).
  *
- * One store serves both runtimes; what stays per runtime is only the
- * guest-memory plumbing around it. The lookup contract is what this file pins:
+ * One store serves every caller; the WARP glue adds only the guest-memory
+ * plumbing around it. The lookup contract is what this file pins:
  * a key is either present exactly, or absent -- never nearly. A copy that
  * refused an over-long key on set but TRUNCATED it to KENV_KEY_MAX-1 on get
  * would answer a 40-character name with the value of the 32-character variable

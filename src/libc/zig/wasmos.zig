@@ -442,7 +442,7 @@ pub const stdlib = struct {
     /// Formats into a 256-byte stack buffer and writes the result. A line that
     /// does not fit is refused with Error.BufferTooSmall rather than truncated.
     /// `fmt` is a comptime std.fmt format string, so this pulls in std.fmt,
-    /// which emits bulk-memory opcodes. Both runtimes execute those, so this is
+    /// which emits bulk-memory opcodes. WARP executes those, so this is
     /// usable; `strconv` remains for callers that want formatting without
     /// pulling std.fmt's code size into the module.
     pub fn print(comptime fmt: []const u8, args: anytype) Error!void {
@@ -1008,7 +1008,7 @@ pub const fs = struct {
 // fmt — numeric formatting helpers that avoid std.fmt.
 //
 // std.fmt.bufPrint emits memory.fill / memory.copy (the WASM bulk-memory
-// extension). Both wasm3 and WARP execute those, so std.fmt is usable -- these
+// extension). WARP executes those, so std.fmt is usable -- these
 // helpers are kept because they cost far less code size, not because std.fmt is
 // unavailable.
 //

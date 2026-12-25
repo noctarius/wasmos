@@ -11,8 +11,8 @@
  * The shape recurs across the host-call surface: the kernel holds a bounded,
  * possibly unterminated string, the guest supplies a buffer, and the call must
  * fill it without overrunning either side while still letting the caller tell
- * that truncation happened. Both runtimes share this one arithmetic rather than
- * each writing the bound out by hand.
+ * that truncation happened. Every such host call shares this one arithmetic
+ * rather than writing the bound out by hand.
  *
  * Both lengths are reported because they answer different questions.
  * `copy_len` is how many bytes to move: it is clamped to out_size - 1 so a

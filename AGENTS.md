@@ -1,9 +1,8 @@
 # Agents Guide
 
 Rules for agents working in `/Volumes/git/wasmos`: a minimal x86_64/aarch64 UEFI
-boot + kernel hosting a WASM runtime. Runtimes: **WARP** (`libs/warp`, JIT/AOT,
-primary), **wasm3** (`libs/wasm3`, interpreter, compatibility tier via a
-`*_wasm3_*` defconfig). acpi-bus evaluates ACPI with **uACPI** (`libs/uacpi`),
+boot + kernel hosting a WASM runtime: **WARP** (`libs/warp`, JIT/AOT, guests in
+ring 3). acpi-bus evaluates ACPI with **uACPI** (`libs/uacpi`),
 configured only through compile-time switches and override headers.
 
 ## Skills
@@ -34,7 +33,7 @@ primitives, debugging, GitHub issues.
   asked.
 - Do not break the boot flow or kernel entry contract
   (`skills/wasmos-kernel-internals`).
-- NEVER modify `libs/wasm3`, `libs/warp`, or any other git-subtree dependency,
+- NEVER modify `libs/warp` or any other git-subtree dependency,
   except the patches listed in `libs/SANCTIONED_PATCHES.md`. A new exception
   needs the user's sanction, recorded there first.
 - NEVER return a bare `-1` (or a deliberately unspecific code) across a

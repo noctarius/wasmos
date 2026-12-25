@@ -33,8 +33,7 @@ Before changing kernel/driver/service/build code, read the relevant
 A kernel source appears once, in the list for the configuration that compiles it:
 - `CORE` — every configuration; the list order is the link order (keep
   `arch/x86_64/entry.S` first, the image layout follows it).
-- `WARP_GLUE` / `WARP_LIB` — WARP only (`kernel-warp` toolchain profile).
-- `WASM3_GLUE_KERNEL` / `WASM3_GLUE` / `WASM3_SHIM` / `WASM3_LIB` — wasm3 only.
+- `WARP_GLUE` / `WARP_LIB` — the WARP runtime (`kernel-warp` toolchain profile).
 Each object is its own Ninja edge with a compiler depfile; the two-pass kallsyms
 relink (`kernel.base.elf` → `scripts/gen_kernel_kallsyms.py` → `kernel.elf`) and
 the embedded blobs (`b.exports["kernel.blobs"]`, `RING3_PROBES`) are derived from
@@ -62,8 +61,8 @@ the same manifest, so a new `.c` needs no other edit.
   gets an entry automatically. Guest C sources built by `guest()` are indexed
   against the in-tree headers the SDK sysroot is staged from; host unit-test
   sources are indexed from their `TESTS` entry in `tests/unit/BUILD.py`; the
-  kernel indexes the other runtime's first-party glue so one lint pass covers
-  both runtimes.
+  kernel indexes the other architecture's sources and WARP glue so one lint
+  pass covers both architectures.
 - A source compiled through a wrapper or a multi-source custom command
   (`b.command`) has no automatic entry; the manifest adds one with
   `b.index(source, [compiler, *flags])`, or the file shows up in CLion as "not in
@@ -94,16 +93,14 @@ after the process is gone. Restarting a service is what exposes the order
   `stderr`) in these tests.
 
 ## Runtimes and packaging
-- Two WASM runtimes: WARP (the default and primary runtime, Kconfig
-  `WASMOS_WASM_RUNTIME_WARP=y`, e.g. `configs/x86_64_warp_smp_defconfig`;
-  single-pass JIT/AOT) and wasm3 (interpreter, a compatibility tier). Both run guests under
-  **ring-3 isolation** (the standard execution model — selecting WARP implies
-  ring-3; non-ring3 is unsupported). `libs/wasm3`/`libs/warp` are git subtrees —
-  never edit them.
+- One WASM runtime: WARP (single-pass JIT/AOT, e.g.
+  `configs/x86_64_warp_smp_defconfig`). It runs guests under **ring-3
+  isolation** (the standard execution model; non-ring3 is unsupported).
+  `libs/warp` is a git subtree — never edit it.
 - WASM host calls (`wasmos.*` / `wasi` / `env` imports) are generated from
   `abi/hostcalls.yaml` via `scripts/gen_abi_hostcalls.py` (the `HC_*` enum, the
-  WARP `WASMOS_SYMBOLS` table + ring-3 dispatch, the wasm3 link table, and the
-  AOT symbol table all come from it); only the kernel wrapper bodies stay
+  WARP `WASMOS_SYMBOLS` table + ring-3 dispatch, and the AOT symbol table all
+  come from it); only the kernel wrapper bodies stay
   hand-written. The error/status vocabulary is generated from `abi/errors.yaml`.
   See `skills/wasmos-add-hostcall` and `docs/architecture/34-abi-idl-and-error-model.md`.
 - A component is a native `.wap` ELF vs a WASM app per `native = true|false` in its

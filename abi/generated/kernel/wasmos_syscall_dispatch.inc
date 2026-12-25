@@ -19,10 +19,8 @@
  * WASMOS_ERR_KERNEL_BAD_POINTER for an `out` range the caller's context may
  * not write (mm_user_range_permitted). An `ignored` argument is never
  * read. */
-#ifdef WASMOS_WASM_RUNTIME_WARP
 _Static_assert(WARP_HC_SYSCALL_BASE == 0x100u,
                "abi/syscalls.yaml numbers stay below the WARP host-call range");
-#endif
 static int syscall_native_dispatch(syscall_frame_t* frame, uint32_t number,
                                    uint64_t* out_result) {
     switch (number) {

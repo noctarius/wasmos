@@ -6,7 +6,7 @@
 > search, and link sets with a shared table and cross-instance calls. Step 7 has
 > `libc.wlp` (which carries the service runtime) and `libui.wlp` and `wasmos-clang -pie` for C and
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
-> unless they opt in, and Explorer does under WARP. The Zig, Rust, TinyGo and AssemblyScript drivers build
+> unless they opt in, and Explorer does. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
 > WARP. Step 9 has `libcbor.wlp` and `libvg.wlp` with bindings in every
 > language, and `libtls.wlp`'s crypto API (Native-Backed Libraries). Proposals:
@@ -15,7 +15,7 @@
 > (Library Packages), and `libtls.wlp`'s TLS client API (#835).
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
-container, the runtimes, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
+container, the runtime, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
 [Process and IPC](09-process-and-ipc.md), [Capability and Policy](10-capability-and-policy.md),
 [WARP Ring3 Implementation](31-warp-ring3-implementation.md) (the ring-3
 address space a link set lives in), [ABI IDL and Error Model](34-abi-idl-and-error-model.md),
@@ -41,9 +41,6 @@ architecture like any package, so a consumer pays no JIT cost for it.
 - **Libraries are written in C or C++.** Programs in every supported language
   -- C, C++, Rust, Zig, Go (TinyGo) and AssemblyScript -- can load them
   (Consumers in Other Languages).
-- **Not on wasm3.** wasm3, the deprecated interpreter (#516), refuses a module that
-  carries `dylink.0` with a named error. A package that uses libraries runs on
-  WARP only.
 - **No cross-process sharing.** Every process that loads a library gets its
   own instance and its own copy of the library's code and data; invariant #3
   of [Runtime and Packaging](13-runtime-and-packaging.md) ("No shared runtime
@@ -407,9 +404,6 @@ packed code of the last failure, which `dlerror` formats and
 `wasmos_dlerror_code` returns. `dlclose` only drops the handle; nothing is
 unloaded.
 
-`dl_load` and `dl_sym` exist for WARP only; wasm3 answers
-`WASMOS_ERR_DL_RUNTIME`, as it refuses every link set.
-
 ### WARP: One Instance per Module
 
 WARP keeps every per-instance field (its basedata) at a fixed negative offset
@@ -632,13 +626,6 @@ primitive against its published known-answer vectors, and the `libtls_*`
 examples of the other languages call it through their bindings
 (`tests/test_libtls_crypto.py`). net-stack keeps its own static mbedTLS.
 
-### wasm3
-
-wasm3 does not load link sets. On a wasm3 kernel `wasmos_app_check_imports`
-refuses any module that carries a `dylink.0` section, whether or not it names
-NEEDED libraries, and any module that imports a memory or a table, with
-`WASMOS_ERR_DL_RUNTIME`.
-
 ### Trust and Capabilities
 
 A library runs with the capabilities of the process that loads it and
@@ -660,7 +647,7 @@ Failures are packed codes in the `dl` domain (id 40) of `abi/errors.yaml`,
 | `SIGNATURE`    | a function import binds to a definition of another signature |
 | `LAYOUT`       | the libraries' data, shadow stacks or table entries do not fit |
 | `NOT_LIBRARY`  | the package is not a library package                         |
-| `RUNTIME`      | the runtime does not load link sets (wasm3)                  |
+| `RUNTIME`      | deprecated, returned by nothing (#516)                       |
 | `INSTANTIATE`  | the runtime could not compile or instantiate a member        |
 | `NOT_LINK_SET` | `dl_load` or `dl_sym` from a program that is not a link set  |
 | `BAD_HANDLE`   | `dl_sym` names a handle the link set does not have           |
@@ -735,7 +722,7 @@ None. The two questions the design started with are settled:
    `DL` error domain.
 3. Packaging: the library flag, `kind = "library"`, the `.wlp` build rule
    with per-architecture AOT and signing, staging to `/boot/system/lib`; the process
-   manager collecting the link set; wasm3's refusal; `pkg install` of a
+   manager collecting the link set; `pkg install` of a
    library into `/user/lib`.
 4. WARP frontend and runtime (x86_64): imported memory, table and globals,
    base-relative segments, late-bound imports, canonical signatures, the

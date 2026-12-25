@@ -23,7 +23,7 @@ class WasmAtomicsTest(unittest.TestCase):
     i32.atomic.load/.load8_u/.load16_u; a 4-byte atomic access to an address
     that is not 4-byte aligned must trap.
 
-    Regression: 2026-11-24-wasm-guest-atomics. Neither runtime decoded the 0xFE
+    Regression: 2026-11-24-wasm-guest-atomics. The runtime did not decode the 0xFE
     prefix, so guests were built without atomics and every acquire, release
     and fence in guest code compiled to a plain access -- unordered on aarch64.
     """
@@ -60,8 +60,7 @@ class WasmAtomicsTest(unittest.TestCase):
         mark = self.session.send_command(
             "spawn /boot/examples/atomics_smoke misaligned", timeout_s=30
         )
-        # The trap ends the app's entry with a failure, whichever runtime ran it
-        # (wasm3 names the trap "[trap] unaligned atomic").
+        # The trap ends the app's entry with a failure.
         self.assertTrue(
             self.session.expect_from(mark, b"[pm] app entry failed", timeout_s=30),
             f"the misaligned atomic load did not end the app\n--- tail ---\n"

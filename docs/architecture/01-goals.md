@@ -49,7 +49,7 @@ policy, network protocol state — lives in user space.
 
 **Services and apps are WASM programs.** WASM provides a portable, sandboxed
 execution environment that can be compiled from multiple languages (C, Zig, Go,
-Rust, AssemblyScript). The kernel hosts WASM execution via WARP (primary) or `wasm3` (compatibility tier) and exposes
+Rust, AssemblyScript). The kernel hosts WASM execution via WARP (JIT and AOT) and exposes
 kernel primitives as hostcalls rather than syscalls where WASM can call them
 directly. WASM isolation means a driver or service crash cannot corrupt kernel
 state without a kernel bug.

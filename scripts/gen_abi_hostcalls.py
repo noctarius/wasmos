@@ -4,12 +4,11 @@
 Kernel-side surfaces (into abi/generated/c/):
   - wasmos_hostcall_ids.h    the kernel HC_* id enum
   - wasmos_symbols_warp.inc  the WARP WASMOS_SYMBOLS(LINK) table
-  - wasmos_link_wasm3.inc    the wasm3 link X-macro WASMOS_WASM3_LINKS(X) (m3 sigs)
   - wasmos_symbols_aot.inc   the WARP AOT symbol table WASMOS_AOT_SYMBOLS(LINK)
   - wasmos_ring3_dispatch.inc  warp_ring3_dispatch_table() (arg-unpack switch)
 
-These are all live in the kernel/AOT-tool now (link.cpp/link.c/warp_ring3.h/
-warp_aot.cpp #include them); only the wrapper *bodies* stay hand-written.
+These are all live in the kernel/AOT-tool (link.cpp/warp_ring3.h/warp_aot.cpp
+#include them); only the wrapper *bodies* stay hand-written.
 
 Client-side guest import stubs (into abi/generated/<lang>/wasmos_imports.<ext>):
   - rust/wasmos_imports.rs            #[link(wasm_import_module="wasmos")] extern
@@ -53,7 +52,6 @@ IDL_PATH = os.path.join(REPO_ROOT, "abi", "hostcalls.yaml")
 GEN_DIR = os.path.join(REPO_ROOT, "abi", "generated", "c")
 IDS_OUT = os.path.join(GEN_DIR, "wasmos_hostcall_ids.h")
 WARP_OUT = os.path.join(GEN_DIR, "wasmos_symbols_warp.inc")
-WASM3_OUT = os.path.join(GEN_DIR, "wasmos_link_wasm3.inc")
 AOT_OUT = os.path.join(GEN_DIR, "wasmos_symbols_aot.inc")
 RING3_OUT = os.path.join(GEN_DIR, "wasmos_ring3_dispatch.inc")
 C_IMPORTS_OUT = os.path.join(GEN_DIR, "wasmos_imports.h")
@@ -78,7 +76,6 @@ C_CLIENT_ALLOWLIST = {"mutex_try_lock", "mutex_unlock"}
 
 WARP_RING3_H = os.path.join(REPO_ROOT, "src", "kernel", "include", "warp_ring3.h")
 WARP_LINK_CPP = os.path.join(REPO_ROOT, "src", "kernel", "warp", "link.cpp")
-WASM3_LINK_C = os.path.join(REPO_ROOT, "src", "kernel", "wasm3", "link.c")
 WARP_AOT_CPP = os.path.join(REPO_ROOT, "src", "tools", "warp_aot", "warp_aot.cpp")
 
 # HC_* symbol prefix and warp_/wasmos_ fn prefix, keyed by module.
@@ -118,7 +115,6 @@ class Model:
     def __init__(self, idl):
         self.version = int(idl["abi_version"])
         self.hostcalls = idl["hostcalls"]
-        self.extra = idl.get("extra", []) or []
 
         # The id IS the position: it is the ring-3 syscall number (RAX = 0x100 +
         # id) and the AOT rebind index, and both of those tables are
@@ -184,26 +180,10 @@ class Model:
     def module(self, e):
         return e.get("module", "wasmos")
 
-    def runtimes(self, e):
-        return e.get("runtimes", ["warp", "wasm3"])
-
     def warp_fn(self, e):
         if "alias_of" in e:
             return "warp_" + FN_PREFIX["wasmos"] + e["alias_of"]
         return "warp_" + FN_PREFIX[self.module(e)] + e["name"]
-
-    def wasm3_fn(self, e):
-        if "alias_of" in e:
-            return self.wasm3_fn(self.by_name[e["alias_of"]])
-        if "wasm3_fn" in e:
-            return e["wasm3_fn"]
-        return "wasmos_" + e["name"]
-
-    def wasm3_sig(self, e):
-        t = self._target(e)
-        ret = "v" if t.get("returns") == "void" else "i"
-        chars = "".join(self._sig_char(p) for p in (t.get("params") or []))
-        return f"{ret}({chars})"
 
     def arity(self, e):
         """Number of wasm u32 params (excludes the trailing ctx)."""
@@ -225,9 +205,6 @@ class Model:
                 )
         return out
 
-    def wasm3_outs_name(self, e):
-        return "wasmos_w3_outs_" + self._target(e)["name"]
-
     def ring3_call(self, e):
         """C++ call expr for a ring-3 dispatch case. The wrapper takes N u32
         params + a trailing void* ctx; ring-3 supplies ctx as the (N+1)-th arg.
@@ -240,12 +217,6 @@ class Model:
         args.append(f"reinterpret_cast<void*>(arg({n}))")
         return f"{fn}({', '.join(args)})"
 
-    @staticmethod
-    def _sig_char(p):
-        if p.get("wasm3") == "i32":
-            return "i"
-        return "*" if p["kind"] in ("ptr", "buf", "out") else "i"
-
     def alias_comment(self, e):
         if "alias_of" in e:
             return f" /* alias: {e['name']} → warp_{e['alias_of']} */"
@@ -257,16 +228,10 @@ class Model:
         return [e for e in self.ordered if self.module(e) == "wasmos"]
 
     def client_note(self, e):
-        """A trailing per-symbol note for a client binding: alias target and/or a
-        runtime restriction (a call linked in only one runtime is unresolved if a
-        guest on the other runtime imports it)."""
-        bits = []
+        """A trailing per-symbol note for a client binding: its alias target."""
         if "alias_of" in e:
-            bits.append(f"alias of {e['alias_of']}")
-        rt = self.runtimes(e)
-        if set(rt) != {"warp", "wasm3"}:
-            bits.append(f"{'/'.join(rt)}-only")
-        return f"  // {'; '.join(bits)}" if bits else ""
+            return f"  // alias of {e['alias_of']}"
+        return ""
 
 
 BANNER = [
@@ -331,72 +296,6 @@ def emit_warp_symbols(m):
         mod = m.module(e)
         lines.append(f'    LINK("{mod}", "{e["name"]}", {m.warp_fn(e)})')
     w(" , \\\n".join(lines))
-    w("")
-    return "\n".join(o)
-
-
-def emit_wasm3_links(m):
-    """wasm3 host-call links for module "wasmos" as an X-macro.
-
-    Pure data — no `rc`/`module` in scope, no accumulation policy baked in
-    (mirroring WARP's WASMOS_SYMBOLS(LINK)). The hand-written linker owns the
-    mechanism, e.g.:
-        int rc = 0;
-        #define X(mod, name, sig, fn) rc |= wasm3_link_raw(module, mod, name, sig, fn);
-        WASMOS_WASM3_LINKS(X)
-        #undef X
-        if (rc != 0) { ... }
-    env/wasi links live in separate tables.
-    """
-    o = list(BANNER)
-    w = o.append
-    w('/* wasm3 host-call links for module "wasmos", as an X-macro so the linking')
-    w(" * mechanism (rc accumulation, error check) stays in the hand-written caller:")
-    w(" *   #define X(mod, name, sig, fn, outs, nouts) ...")
-    w(" *   WASMOS_WASM3_LINKS(X)  #undef X")
-    w(" * m3 sig: `*` = m3-translated guest pointer, `i` = raw i32 (incl. wasm3:i32).")
-    w(" * outs/nouts: the guest ranges the call writes (`out` params), which the")
-    w(" * caller checks before the body runs; NULL/0 for a call that writes none.")
-    w(" * Argument i of a raw call is _sp[i + 1] when it returns a value, _sp[i]")
-    w(" * when it returns void (sig[0] == 'v'). */")
-    w("typedef struct {")
-    w("    unsigned char ptr_arg; /* index of the guest offset argument */")
-    w(
-        "    unsigned char len_arg; /* index of its byte length, or WASMOS_W3_FIXED_LEN */"
-    )
-    w("    unsigned int bytes;    /* the length when len_arg is WASMOS_W3_FIXED_LEN */")
-    w("} wasmos_w3_out_range_t;")
-    w("#define WASMOS_W3_FIXED_LEN 0xFFu")
-    selected = [
-        e for e in m.ordered if m.module(e) == "wasmos" and "wasm3" in m.runtimes(e)
-    ]
-    emitted = set()
-    for e in selected:
-        name = m.wasm3_outs_name(e)
-        ranges = m.out_ranges(e)
-        if not ranges or name in emitted:
-            continue
-        emitted.add(name)
-        body = ", ".join(
-            "{%du, %s, %du}"
-            % (
-                ptr_arg,
-                f"{len_arg}u" if len_arg is not None else "WASMOS_W3_FIXED_LEN",
-                fixed,
-            )
-            for ptr_arg, len_arg, fixed in ranges
-        )
-        w(f"static const wasmos_w3_out_range_t {name}[] = {{{body}}};")
-    w("#define WASMOS_WASM3_LINKS(X) \\")
-    lines = []
-    for e in selected:
-        ranges = m.out_ranges(e)
-        outs = m.wasm3_outs_name(e) if ranges else "0"
-        lines.append(
-            f'    X("wasmos", "{e["name"]}", "{m.wasm3_sig(e)}", {m.wasm3_fn(e)}, '
-            f"{outs}, {len(ranges)}u)"
-        )
-    w(" \\\n".join(lines))
     w("")
     return "\n".join(o)
 
@@ -705,7 +604,6 @@ def emit_docs(m):
 OUTPUTS = [
     (IDS_OUT, emit_hostcall_ids),
     (WARP_OUT, emit_warp_symbols),
-    (WASM3_OUT, emit_wasm3_links),
     (AOT_OUT, emit_aot_symbols),
     (RING3_OUT, emit_ring3_dispatch),
     (C_IMPORTS_OUT, emit_c_client),
@@ -763,34 +661,6 @@ def verify_warp(m):
     for i, (s, g) in enumerate(zip(src, gen)):
         if s != g:
             problems.append(f"WARP entry {i} differs: src={s} idl={g}")
-    return problems
-
-
-def verify_wasm3(m):
-    text = _read(WASM3_LINK_C)
-    src = {
-        name: (sig, fn)
-        for name, sig, fn in re.findall(
-            r'wasm3_link_raw\(\s*module\s*,\s*"wasmos"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*(\w+)\s*\)',
-            text,
-        )
-    }
-    if not src:
-        return []  # wasm3 link table already swapped to the generated include
-    gen = {
-        e["name"]: (m.wasm3_sig(e), m.wasm3_fn(e))
-        for e in m.ordered
-        if m.module(e) == "wasmos" and "wasm3" in m.runtimes(e)
-    }
-    problems = []
-    if set(src) != set(gen):
-        problems.append(
-            f"wasm3 name set differs: only-src={sorted(set(src) - set(gen))} "
-            f"only-idl={sorted(set(gen) - set(src))}"
-        )
-    for name in set(src) & set(gen):
-        if src[name] != gen[name]:
-            problems.append(f"wasm3 {name} differs: src={src[name]} idl={gen[name]}")
     return problems
 
 
@@ -905,7 +775,6 @@ def verify_source(m):
     problems = (
         verify_enum(m)
         + verify_warp(m)
-        + verify_wasm3(m)
         + verify_aot(m)
         + verify_ring3(m)
         + verify_c_client(m)

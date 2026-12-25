@@ -513,7 +513,7 @@ channels, a rate outside 8000-48000 Hz) is refused at open with
   A decoder slower than real time therefore falls behind the card (underruns)
   but still returns to its loop after every announcement. On WARP under HVF a
   second of 44.1 kHz stereo costs about 7 ms of CPU (Vorbis), 5 ms (MP3) and
-  2 ms (FLAC); under TCG 50-150 ms; on wasm3 under HVF 130-300 ms.
+  2 ms (FLAC); under TCG 50-150 ms.
 - **Seeking is bounded by the stream, not the distance.**
   `audiocodec_length` reports a stream's frames (Vorbis's last page, FLAC's
   STREAMINFO, MP3's Xing/Info header or a scan of its frame headers) and
@@ -661,8 +661,7 @@ while Doom's own effects stream runs.
   turn. The driver hands each song to its MIDI reader through a file in
   `/tmp` (created at boot by `sysinit.rc`), with stdio on the game loop.
   Nuked-OPL3 costs about 70 ms of CPU per second of music on WARP (Apple
-  M-series, HVF) and over four seconds on wasm3, so a wasm3 kernel plays the
-  OPL device through the midi service, and says so.
+  M-series, HVF).
 - **The midi service.** The port's music module is a client whose engine calls
   do not map one to one onto requests: Doom registers, plays, stops and
   unregisters songs in bursts, and nothing may wait. It records what the

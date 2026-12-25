@@ -7,8 +7,7 @@ This document describes the console I/O path from WASM service to terminal
 output: the `wasmos_console_write` hostcall, its routing through the vt, the
 chardev IPC protocol, and the read path.
 
-**Sources**: `src/kernel/serial.c`, `src/kernel/wasm3/link.c`,
-`src/kernel/warp/link.cpp`, `src/drivers/char/chardev/chardev_server.c`,
+**Sources**: `src/kernel/serial.c`, `src/kernel/warp/link.cpp`, `src/drivers/char/chardev/chardev_server.c`,
 `abi/hostcalls.yaml`, `abi/opcodes.yaml`
 
 ---
@@ -34,8 +33,7 @@ an app's output stays on the slot it was run from.
 
 ### `wasmos_console_write` Hostcall
 
-**Sources**: `src/kernel/wasm3/link.c`, `src/kernel/warp/link.cpp`,
-`src/kernel/native_driver.c`, `src/kernel/serial.c`
+**Sources**: `src/kernel/warp/link.cpp`, `src/kernel/native_driver.c`,, `src/kernel/serial.c`
 
 Parameters (`abi/hostcalls.yaml` `console_write`): a guest buffer and its
 length. Returns 0, including for a zero length; `WASMOS_INVAL` for a negative

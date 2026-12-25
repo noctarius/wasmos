@@ -7,11 +7,10 @@
  * phys_map.h — the windows wasmos_phys_map has mapped into guests.
  *
  * wasmos_phys_map maps firmware ACPI table memory into the caller's linear
- * memory (abi/hostcalls.yaml `phys_map`). Both runtimes place the window with
- * their own overlay mapper; this table is the runtime-neutral record of what
- * each process holds, so a repeated request is answered from an existing
- * window and process teardown can find every window it must unmap. A window
- * lives until its process is reaped; nothing unmaps one earlier.
+ * memory (abi/hostcalls.yaml `phys_map`). The WARP overlay mapper places the
+ * window; this table is the record of what each process holds, so a repeated request is answered
+ * from an existing window and process teardown can find every window it must unmap. A window lives
+ * until its process is reaped; nothing unmaps one earlier.
  *
  * TODO(phys-map-readonly): windows are mapped read-write, so an mmio.map holder
  * can write firmware ACPI memory. WARP's ring-3 republish maps every committed
@@ -28,8 +27,8 @@ typedef struct {
     uint64_t phys;   /* page-aligned physical base */
     uint32_t pages;
     /* Kernel VA of the window's first page in the runtime's linear-memory
-     * slot, or 0 when the runtime maps the window only into the process's own
-     * address space (wasm3). Teardown unmaps a nonzero one before the slot is
+     * slot, or 0 when the window is mapped only into the process's own
+     * address space. Teardown unmaps a nonzero one before the slot is
      * decommitted, which would otherwise free the firmware frames. */
     uint64_t slot_va;
 } phys_map_window_t;

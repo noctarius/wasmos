@@ -17,8 +17,7 @@ extern "C" {
 /* Whether the calling process may call the firmware clock with a buffer of
  * `len` bytes. `len` is the guest's i32 widened to uint32_t. Returns 0,
  * WASMOS_INVAL for a length below EFI_RTC_FIELDS int32 fields, or
- * WASMOS_ERR_KERNEL_NOT_AUTHORIZED without the rtc.efi capability -- the codes
- * the wasm3 host calls return for the same arguments. */
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED without the rtc.efi capability. */
 uint32_t warp_rtc_efi_admit(uint32_t len);
 
 #ifdef __cplusplus

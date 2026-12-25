@@ -2965,6 +2965,12 @@ void Frontend::serializeStartFunctionSection() {
     // NOLINTNEXTLINE(clang-analyzer-core.NonNullParamChecker,clang-analyzer-unix.cstring.NullArg,-warnings-as-errors)
     static_cast<void>(std::memcpy(pSubI(compiler_.output_.ptr(), stepWidth), signature, static_cast<size_t>(signatureLength)));
     compiler_.output_.write<uint32_t>(signatureLength); // OPBVSF5
+    // The start function's body offset from the binary start, for an embedder calling it through a dylink.0 link set's
+    // shared table (Runtime::getStartFunctionBodyOffset); UINT32_MAX for a function without a body here
+    uint32_t const startFunctionIndex{moduleInfo_.startFunctionIndex};
+    uint32_t const bodyOffset{moduleInfo_.functionIsLinked(startFunctionIndex) ? moduleInfo_.wasmFncBodyBinaryPositions[startFunctionIndex]
+                                                                               : 0xFF'FF'FF'FFU};
+    compiler_.output_.write<uint32_t>(bodyOffset); // OPBVSF7
   }
   uint32_t const sectionSize{compiler_.output_.size() - sectionStartSize};
   compiler_.output_.write<uint32_t>(sectionSize); // OPBVSF6

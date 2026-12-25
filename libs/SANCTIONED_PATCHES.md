@@ -88,3 +88,32 @@ and backends that this requires are allowed:
   that switch to the target instance, and the trap path under such a switch.
 
 wasm3 is not patched for this: it refuses a module that carries `dylink.0`.
+
+## Start-function body offset (WARP)
+
+Sanctioned by the user on 2026-12-25, for #841: the start function of a
+library `dlopen` links must not run in ring 0. The kernel cannot run guest
+code in ring 3 while it is inside the `dl_load` host call, so libc's `dlopen`
+calls the start function itself, through a slot of the link set's funcref
+table, as it calls the library's relocations and constructors
+([Dynamic Libraries](../docs/architecture/41-dynamic-libraries.md),
+"dlopen"). A table slot needs the function's body offset, which WARP records
+for exported functions only. Allowed:
+
+- `Frontend::serializeStartFunctionSection` writing, as the last u32 of the
+  start-function section (`OPBVSF7`, inside the section size), the body
+  offset of the start function, by the same rule as an export record's
+  `OPBVEF10` (UINT32_MAX for a function without a body in the module);
+- `BinaryModule::init` reading it into `startFunctionBodyOffset_`, with the
+  getter `getStartFunctionBodyOffset`, and `WasmModule::getStartFunctionBodyOffset`
+  returning it;
+- the binary-module version's WASMOS revision 5, so binaries without the
+  record are refused;
+- the disassembler and `docs/implementation_details/BinaryLayout.md`
+  describing `OPBVSF7`.
+
+The patch is one commit touching only `libs/warp`; on a subtree update,
+reapply it by cherry-picking that commit (`git log --oneline -- libs/warp`,
+subject "warp: record the start function's body offset"), or by hand from the
+bullets above: the writer and the reader of `OPBVSF7` change together with
+the revision.

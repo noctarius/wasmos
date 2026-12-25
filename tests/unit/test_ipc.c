@@ -48,6 +48,17 @@ void* malloc(size_t n) {
     return aligned_alloc(16u, (n + 15u) & ~(size_t)15u);
 }
 
+/* Every kernel allocation of the suite asks the slab first (kmem_alloc through
+ * kalloc_small), so this count of slab requests says whether a call allocated.
+ * It refuses nothing. */
+static int g_slab_requests;
+int stubs_slab_refuse(size_t size);
+int stubs_slab_refuse(size_t size) {
+    (void)size;
+    ++g_slab_requests;
+    return 0;
+}
+
 static int g_failures;
 static int g_checks;
 
@@ -3350,6 +3361,33 @@ static void test_an_await_registered_twice_is_one_record(void) {
     ipc_endpoints_release_owner(client_ctx);
 }
 
+/* A pair already held is found without allocating: every IPC-future send
+ * registers its destination again, so a repeat registration must cost no
+ * kernel allocation, and the first registration's record still reports the
+ * server's end. A refused registration allocates nothing either. */
+static void test_a_repeat_await_allocates_nothing(void) {
+    const uint32_t client_ctx = 114u;
+    const uint32_t server_ctx = 115u;
+    uint32_t reply_ep = 0, server_ep = 0;
+    int before = 0;
+
+    CHECK(ipc_endpoint_create(client_ctx, &reply_ep) == IPC_OK, "the client");
+    CHECK(ipc_endpoint_create(server_ctx, &server_ep) == IPC_OK, "the server");
+    before = g_slab_requests;
+    CHECK(ipc_peer_await(client_ctx, reply_ep, server_ep) == IPC_OK, "the first await");
+    CHECK(g_slab_requests == before + 1, "the first await allocates its record");
+    before = g_slab_requests;
+    for (int i = 0; i < 4; ++i) {
+        CHECK(ipc_peer_await(client_ctx, reply_ep, server_ep) == IPC_OK, "a repeat await");
+    }
+    CHECK(g_slab_requests == before, "a repeat await allocates nothing");
+    CHECK(ipc_peer_await(server_ctx, reply_ep, server_ep) == IPC_ERR_PERM, "a foreign waiter");
+    CHECK(g_slab_requests == before, "a refused await allocates nothing");
+    ipc_endpoints_release_owner(server_ctx);
+    CHECK(drain_hangups(reply_ep, 0, 0) == 1u, "the held record reports the end");
+    ipc_endpoints_release_owner(client_ctx);
+}
+
 /* An await goes with either side: a released waiter is owed nothing, and only
  * the waiter's owner may register on it. */
 static void test_an_await_goes_with_either_side(void) {
@@ -3907,6 +3945,7 @@ int main(void) {
         {"H15 an await registered twice is one record",
          test_an_await_registered_twice_is_one_record},
         {"H16 an await goes with either side", test_an_await_goes_with_either_side},
+        {"H17 a repeat await allocates nothing", test_a_repeat_await_allocates_nothing},
         {"O1 an owed message arrives as reserved, behind earlier traffic",
          test_an_owed_message_arrives_as_reserved_behind_earlier_traffic},
         {"O2 every owed message survives a full queue",

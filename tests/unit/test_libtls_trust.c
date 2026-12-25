@@ -6,14 +6,13 @@
  *
  * The facade is wasm code; it is compiled here for the host with __wasm__
  * defined after wasmos/imports.h, so wasmos/tls.h declares the trust load
- * while the host calls stay plain externs, against stubs of what it calls. The stubs model the contracts the facade relies
- * on: the IPC future record of wasmos/libsys.h (the reply predicate's answer
- * decides the record -- 0 resolves, WASMOS_SYS_IPC_FUTURE_RESENT keeps it
- * waiting, a negative code rejects; a cancel rejects a record in flight and
- * stops its tracking), and the transfer buffers of
- * docs/architecture/12-dma-transfers.md (a release revokes every borrow on
- * the buffer). Each reply the "loop" delivers goes through the predicate
- * only while the record is in flight, as the loop's routing does.
+ * while the host calls stay plain externs, against stubs of what it calls. The stubs model the
+ * contracts the facade relies on: the IPC future record of wasmos/libsys.h (the reply predicate's
+ * answer decides the record -- 0 resolves, WASMOS_SYS_IPC_FUTURE_RESENT keeps it waiting, a
+ * negative code rejects; a cancel rejects a record in flight and stops its tracking), and the
+ * transfer buffers of docs/architecture/12-dma-transfers.md (a release revokes every borrow on the
+ * buffer). Each reply the "loop" delivers goes through the predicate only while the record is in
+ * flight, as the loop's routing does.
  *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <stdbool.h>

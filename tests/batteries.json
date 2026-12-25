@@ -209,9 +209,10 @@
     },
     {
       "name": "networking",
-      "description": "Sockets and protocols end to end: TCP, UDP, HTTP and HTTPS through curl, and name resolution.",
+      "description": "Sockets and protocols end to end: TCP, UDP, HTTP and HTTPS through curl and through libtls.wlp's TLS client, and name resolution.",
       "needs_qemu": true,
       "files": [
+        "test_libtls_client_e2e.py",
         "test_net_stack_curl_e2e.py",
         "test_net_stack_dns_resolve_e2e.py",
         "test_net_stack_https_e2e.py",

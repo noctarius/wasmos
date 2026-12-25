@@ -1,0 +1,3 @@
+config WASMOS_PROBE_LIBTLS_CLIENT
+    bool "libtls_client (HTTPS GET through libtls.wlp's TLS client)"
+    default y

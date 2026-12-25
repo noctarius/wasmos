@@ -209,13 +209,17 @@ Chardev IPC opcodes:
 
 #### `framebuffer` — EFI/VESA Framebuffer Driver (Native)
 
-- **Kind:** native ELF driver; `FLAG_DRIVER|FLAG_NATIVE`
-- **Capabilities:** none declared
+- **Kind:** native ELF driver; `FLAG_DRIVER|FLAG_NATIVE`, built for the
+  ring-3 loader, as the PCI and ramfb variants are
+- **Capabilities:** `mmio.map` (the framebuffer geometry, the
+  `BUFFER_KIND_FRAMEBUFFER` object and the framebuffer controller role, #762)
 - **Registers:** `fb`, as the PCI and ramfb variants do
 
-Probes the EFI framebuffer address provided via `boot_info_t`. Validates
-geometry and maps framebuffer pages into the driver's device virtual region
-through the native-driver API. Serves the fbtext IPC protocol for cell writes,
+Reads the framebuffer the bootloader recorded with the `framebuffer_info`
+system call, validates its geometry, and maps it by acquiring the
+`BUFFER_KIND_FRAMEBUFFER` transfer-buffer object (`xfer_buffer_acquire`), which
+returns a user mapping of the whole framebuffer; it then registers as the
+framebuffer controller (`console_register_fb`). Serves the fbtext IPC protocol for cell writes,
 whole-grid blits, cursor, scrolling, clearing, and mode queries.
 
 Framebuffer text IPC opcodes:
@@ -248,11 +252,14 @@ Package `fbpci`, source `src/drivers/gpu/bochs`.
 - **Kind:** native ELF driver; `FLAG_DRIVER|FLAG_NATIVE`
 - **PCI match:** class `0x03`, subclass `0x00`, prog_if `0x00`
 - **Capabilities:** `io.port` (region 0: the Bochs VBE index/data ports
-  `0x01CE`-`0x01CF`)
+  `0x01CE`-`0x01D0`; the 16-bit data register at `0x01CF` spans `0x01D0`),
+  `mmio.map` (the framebuffer, as `framebuffer`)
 
 PCI VGA variant of the framebuffer driver. Spawned by the boot-FAT rule when a
 matching PCI graphics device is discovered. Changes the mode through the Bochs
-VBE (DISPI) registers; a refused register write fails the `SET_RESOLUTION`.
+VBE (DISPI) registers, written with `io_region_write` at offsets 0 (index) and
+1 (data) of region 0, never with raw port I/O; a refused register write fails
+the `SET_RESOLUTION`.
 
 #### `framebuffer_ramfb` — QEMU ramfb Framebuffer Driver (Native, aarch64)
 

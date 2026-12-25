@@ -10,6 +10,7 @@
 #include "capability.h"
 #include "ipc.h"
 #include "irq.h"
+#include "wasmos_status.h"
 #include "process.h"
 #include "serial.h"
 #include "string.h"
@@ -75,7 +76,8 @@ static const char* policy_action_name(policy_action_t action) {
 }
 
 /* Enforcing form of policy_authorize: on denial it logs the action and the
- * offending process name and terminates that process, so it normally DOES NOT
+ * offending process name and terminates that process (exit status
+ * WASMOS_DENIED, reason PROC_EXIT_REASON_KILLED), so it normally DOES NOT
  * RETURN on the denied path — process_yield(PROCESS_RUN_EXITED) does not come
  * back.  The -1 return is reached only when no process backs the context, or
  * when the yield itself fails to take effect.
@@ -94,7 +96,7 @@ int policy_require(uint32_t context_id, policy_action_t action, uint32_t arg0) {
     serial_write(proc && proc->name ? proc->name : "?");
     serial_write(" — killing process\n");
     if (proc) {
-        process_set_exit(proc, -1, PROC_EXIT_REASON_KILLED);
+        process_set_exit(proc, WASMOS_DENIED, PROC_EXIT_REASON_KILLED);
         process_yield(PROCESS_RUN_EXITED);
     }
     return -1; /* only reached if process could not be killed */
@@ -153,9 +155,10 @@ int policy_authorize_io(uint32_t context_id, uint32_t port, uint32_t width) {
         port + width - 1u > 0xFFFFu) {
         return -1;
     }
-    /* io.port answers for the port an access is addressed to: a device
-     * register is named by its port, as the Bochs VBE data register at 0x1CF
-     * is written 16 bits wide inside a two-port window. */
+    /* io.port answers for the port an access is addressed to; the ports a
+     * wide access covers beyond it are not checked.
+     * TODO(#972): a 16- or 32-bit access at a window's last port reaches up to
+     * three ports past the window. */
     if (capability_has(context_id, CAP_IO_PORT) &&
         (!capability_spawn_profile_configured(context_id) ||
          capability_io_port_allowed(context_id, (uint16_t)port))) {

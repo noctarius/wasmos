@@ -614,6 +614,39 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
  * (the kernel log / its terminal), not to a file descriptor, and every write
  * returns true on success and false when the console host call refused it.
  */
+/**
+ * Comparisons for secrets, the AssemblyScript counterparts of libc's
+ * timingsafe_bcmp and timingsafe_memcmp (string.h), which an AssemblyScript
+ * module does not link: every byte of both ranges is read, with no
+ * data-dependent branch in this code or in WARP's; timing is best effort,
+ * which neither the JIT nor the CPU promises.
+ */
+export namespace timingsafe {
+    /** 0 when the `count` bytes at `a` and `b` are equal, else 1. */
+    export function bcmp(a: usize, b: usize, count: usize): i32 {
+        let diff: u32 = 0;
+        for (let i: usize = 0; i < count; i++) {
+            diff |= <u32>(load<u8>(a + i) ^ load<u8>(b + i));
+        }
+        return <i32>((diff + 0xff) >> 8);
+    }
+
+    /** -1, 0 or 1 as the first differing byte, compared unsigned, orders them. */
+    export function memcmp(a: usize, b: usize, count: usize): i32 {
+        let result: i32 = 0;
+        let done: i32 = 0;
+        for (let i: usize = 0; i < count; i++) {
+            const x = <i32>load<u8>(a + i);
+            const y = <i32>load<u8>(b + i);
+            const lt = (x - y) >> 8;
+            const gt = (y - x) >> 8;
+            result |= (lt - gt) & ~done;
+            done |= lt | gt;
+        }
+        return result;
+    }
+}
+
 export namespace std {
     /** Writes `text` as UTF-8 with no trailing newline and no NUL. */
     export function write(text: string): bool {

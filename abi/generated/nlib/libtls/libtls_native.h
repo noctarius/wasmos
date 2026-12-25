@@ -14,6 +14,7 @@
 int32_t libtls_init(uint32_t random);
 int32_t libtls_hash(uint32_t alg, const void* in, uint32_t in_len, void* out, uint32_t out_cap);
 int32_t libtls_hmac(uint32_t alg, const void* key, uint32_t key_len, const void* in, uint32_t in_len, void* out, uint32_t out_cap);
+int32_t libtls_hmac_verify(uint32_t alg, const void* key, uint32_t key_len, const void* in, uint32_t in_len, const void* tag, uint32_t tag_len);
 int32_t libtls_hkdf_extract(uint32_t alg, const void* salt, uint32_t salt_len, const void* ikm, uint32_t ikm_len, void* prk, uint32_t prk_cap);
 int32_t libtls_hkdf_expand(uint32_t alg, const void* prk, uint32_t prk_len, const void* info, uint32_t info_len, void* out, uint32_t out_len);
 int32_t libtls_aead_seal(uint32_t alg, const void* key, const void* nonce, const void* aad, uint32_t aad_len, const void* in, uint32_t in_len, void* out);

@@ -8,7 +8,10 @@
 //! <last> forged <rc>": SHA-256 of "abc" (FIPS 180-4, its digest's first and
 //! last bytes), the ChaCha20-Poly1305 seal of "wasmos" under RFC 8439 2.8.2's
 //! key, nonce and AAD (the first ciphertext byte and the last tag byte), and
-//! the open of that seal with its last tag byte flipped, which fails.
+//! the open of that seal with its last tag byte flipped, which fails; then
+//! "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
+//! its verification (0), and that of the tag with its first byte flipped
+//! (AUTH).
 #![no_std]
 #![no_main]
 
@@ -67,9 +70,21 @@ fn main(_args: &[&str]) -> i32 {
             opened.as_mut_ptr(),
         )
     };
+    let mut tag = [0u8; 32];
+    let (hmac_rc, good_rc, bad_rc) = unsafe {
+        let abc = b"abc".as_ptr();
+        let hmac_rc =
+            libtls::wasmos_crypto_hmac(libtls::SHA256, abc, 3, abc, 3, tag.as_mut_ptr(), 32);
+        let good_rc =
+            libtls::wasmos_crypto_hmac_verify(libtls::SHA256, abc, 3, abc, 3, tag.as_ptr(), 32);
+        tag[0] ^= 1;
+        let bad_rc =
+            libtls::wasmos_crypto_hmac_verify(libtls::SHA256, abc, 3, abc, 3, tag.as_ptr(), 32);
+        (hmac_rc, good_rc, bad_rc)
+    };
     let _ = wasmos::std::printf(format_args!(
-        "libtls_rust: sha256 {} {} {} chacha {} {} {} forged {}\n",
-        hash_rc, digest[0], digest[31], seal_rc, first, last, open_rc
+        "libtls_rust: sha256 {} {} {} chacha {} {} {} forged {} hmac {} verify {} {}\n",
+        hash_rc, digest[0], digest[31], seal_rc, first, last, open_rc, hmac_rc, good_rc, bad_rc
     ));
     0
 }

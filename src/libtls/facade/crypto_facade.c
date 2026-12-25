@@ -69,6 +69,15 @@ int32_t wasmos_crypto_hmac(uint32_t alg, const void* key, uint32_t key_len, cons
               : answer(libtls_hmac(alg, key, key_len, in, in_len, out, out_cap, &value), value);
 }
 
+int32_t wasmos_crypto_hmac_verify(uint32_t alg, const void* key, uint32_t key_len, const void* in,
+                                  uint32_t in_len, const void* tag, uint32_t tag_len) {
+    int32_t value = 0;
+    int32_t rc = ready();
+    return rc ? rc
+              : answer(libtls_hmac_verify(alg, key, key_len, in, in_len, tag, tag_len, &value),
+                       value);
+}
+
 int32_t wasmos_crypto_hkdf_extract(uint32_t alg, const void* salt, uint32_t salt_len,
                                    const void* ikm, uint32_t ikm_len, void* prk, uint32_t prk_cap) {
     int32_t value = 0;

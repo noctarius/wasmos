@@ -775,10 +775,11 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 |---|---|---|
 | `WASMOS_ERR_CRYPTO_BAD_ARGS` | -0x00300001 | an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range) |
 | `WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL` | -0x00300002 | the output buffer is shorter than the result |
-| `WASMOS_ERR_CRYPTO_UNSUPPORTED` | -0x00300003 | the algorithm is named by the API but not built into the library |
-| `WASMOS_ERR_CRYPTO_BAD_KEY` | -0x00300004 | a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key |
-| `WASMOS_ERR_CRYPTO_AUTH` | -0x00300005 | an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written |
+| `WASMOS_ERR_CRYPTO_UNSUPPORTED` | -0x00300003 | the algorithm is named by the API but not built into the library, or a valid key is larger than the library handles (an RSA modulus over 4096 bits) |
+| `WASMOS_ERR_CRYPTO_BAD_KEY` | -0x00300004 | a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse |
+| `WASMOS_ERR_CRYPTO_AUTH` | -0x00300005 | a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification |
 | `WASMOS_ERR_CRYPTO_SIGNATURE` | -0x00300006 | a signature does not verify under the key and message |
 | `WASMOS_ERR_CRYPTO_NO_ENTROPY` | -0x00300007 | no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction |
 | `WASMOS_ERR_CRYPTO_NO_MEMORY` | -0x00300008 | the library's heap could not grow for the operation |
 | `WASMOS_ERR_CRYPTO_FAILED` | -0x00300009 | the crypto core failed for a reason none of the other codes names |
+| `WASMOS_ERR_CRYPTO_WEAK_KEY` | -0x0030000A | a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A) |

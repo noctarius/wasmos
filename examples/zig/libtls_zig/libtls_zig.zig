@@ -8,7 +8,10 @@
 //! <last> forged <rc>": SHA-256 of "abc" (FIPS 180-4, its digest's first and
 //! last bytes), the ChaCha20-Poly1305 seal of "wasmos" under RFC 8439 2.8.2's
 //! key, nonce and AAD (the first ciphertext byte and the last tag byte), and
-//! the open of that seal with its last tag byte flipped, which fails.
+//! the open of that seal with its last tag byte flipped, which fails; then
+//! "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
+//! its verification (0), and that of the tag with its first byte flipped
+//! (AUTH).
 const wasmos = @import("wasmos.zig");
 const tls = @import("libtls.zig");
 
@@ -28,8 +31,13 @@ pub fn main() u8 {
     const last = sealed[21];
     sealed[21] ^= 1;
     const open_rc = tls.wasmos_crypto_aead_open(tls.chacha20_poly1305, &key, &nonce, &aad, aad.len, &sealed, sealed.len, &opened);
-    _ = wasmos.stdlib.println("libtls_zig: sha256 {d} {d} {d} chacha {d} {d} {d} forged {d}", .{
-        hash_rc, digest[0], digest[31], seal_rc, first, last, open_rc,
+    var tag: [32]u8 = @splat(0);
+    const hmac_rc = tls.wasmos_crypto_hmac(tls.sha256, "abc", 3, "abc", 3, &tag, tag.len);
+    const good_rc = tls.wasmos_crypto_hmac_verify(tls.sha256, "abc", 3, "abc", 3, &tag, tag.len);
+    tag[0] ^= 1;
+    const bad_rc = tls.wasmos_crypto_hmac_verify(tls.sha256, "abc", 3, "abc", 3, &tag, tag.len);
+    _ = wasmos.stdlib.println("libtls_zig: sha256 {d} {d} {d} chacha {d} {d} {d} forged {d} hmac {d} verify {d} {d}", .{
+        hash_rc, digest[0], digest[31], seal_rc, first, last, open_rc, hmac_rc, good_rc, bad_rc,
     }) catch {};
     return 0;
 }

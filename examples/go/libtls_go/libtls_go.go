@@ -8,7 +8,10 @@
 // <last> forged <rc>": SHA-256 of "abc" (FIPS 180-4, its digest's first and
 // last bytes), the ChaCha20-Poly1305 seal of "wasmos" under RFC 8439 2.8.2's
 // key, nonce and AAD (the first ciphertext byte and the last tag byte), and
-// the open of that seal with its last tag byte flipped, which fails.
+// the open of that seal with its last tag byte flipped, which fails; then
+// "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
+// its verification (0), and that of the tag with its first byte flipped
+// (AUTH).
 package main
 
 import "unsafe"
@@ -25,6 +28,7 @@ var (
 	aad    = [12]byte{0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7}
 	sealed [6 + 16]byte
 	opened [6]byte
+	tag    [32]byte
 )
 
 func number(v uintptr) string {
@@ -59,8 +63,14 @@ func Main(args []string) int32 {
 	sealed[21] ^= 1
 	openRC := cryptoAeadOpen(CryptoChacha20Poly1305, unsafe.Pointer(&key[0]), unsafe.Pointer(&nonce[0]),
 		unsafe.Pointer(&aad[0]), 12, unsafe.Pointer(&sealed[0]), 22, unsafe.Pointer(&opened[0]))
+	k := unsafe.Pointer(&abc[0])
+	hmacRC := cryptoHmac(CryptoSha256, k, 3, k, 3, unsafe.Pointer(&tag[0]), 32)
+	goodRC := cryptoHmacVerify(CryptoSha256, k, 3, k, 3, unsafe.Pointer(&tag[0]), 32)
+	tag[0] ^= 1
+	badRC := cryptoHmacVerify(CryptoSha256, k, 3, k, 3, unsafe.Pointer(&tag[0]), 32)
 	_ = std.Puts("libtls_go: sha256 " + signed(hashRC) + " " + number(uintptr(digest[0])) + " " +
 		number(uintptr(digest[31])) + " chacha " + signed(sealRC) + " " + number(uintptr(first)) + " " +
-		number(uintptr(last)) + " forged " + signed(openRC) + "\n")
+		number(uintptr(last)) + " forged " + signed(openRC) + " hmac " + signed(hmacRC) + " verify " +
+		signed(goodRC) + " " + signed(badRC) + "\n")
 	return 0
 }

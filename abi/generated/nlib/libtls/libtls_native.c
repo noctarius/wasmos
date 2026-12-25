@@ -112,6 +112,56 @@ static void thunk_libtls_hmac(const uint8_t* params, uint8_t* results, void* ctx
     *(int32_t*)(void*)results = status;
 }
 
+static uint64_t nlib_len_libtls_hmac_verify_key(uint64_t alg, uint64_t key_len, uint64_t in_len, uint64_t tag_len) {
+    (void)alg;
+    (void)key_len;
+    (void)in_len;
+    (void)tag_len;
+    return (uint64_t)(key_len);
+}
+
+static uint64_t nlib_len_libtls_hmac_verify_in(uint64_t alg, uint64_t key_len, uint64_t in_len, uint64_t tag_len) {
+    (void)alg;
+    (void)key_len;
+    (void)in_len;
+    (void)tag_len;
+    return (uint64_t)(in_len);
+}
+
+static uint64_t nlib_len_libtls_hmac_verify_tag(uint64_t alg, uint64_t key_len, uint64_t in_len, uint64_t tag_len) {
+    (void)alg;
+    (void)key_len;
+    (void)in_len;
+    (void)tag_len;
+    return (uint64_t)(tag_len);
+}
+
+static uint64_t body_libtls_hmac_verify(const uint64_t* a) {
+    return (uint64_t)libtls_hmac_verify((uint32_t)a[0], (const void*)wasmos_nbridge_ptr((uint32_t)a[1]), (uint32_t)a[2], (const void*)wasmos_nbridge_ptr((uint32_t)a[3]), (uint32_t)a[4], (const void*)wasmos_nbridge_ptr((uint32_t)a[5]), (uint32_t)a[6]);
+}
+
+static void thunk_libtls_hmac_verify(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[7] = {0};
+    uint32_t alg = (uint32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)alg;
+    uint32_t key = (uint32_t)slot32(params, 1u);
+    nlib_args[1] = (uint64_t)key;
+    uint32_t key_len = (uint32_t)slot32(params, 2u);
+    nlib_args[2] = (uint64_t)key_len;
+    uint32_t in = (uint32_t)slot32(params, 3u);
+    nlib_args[3] = (uint64_t)in;
+    uint32_t in_len = (uint32_t)slot32(params, 4u);
+    nlib_args[4] = (uint64_t)in_len;
+    uint32_t tag = (uint32_t)slot32(params, 5u);
+    nlib_args[5] = (uint64_t)tag;
+    uint32_t tag_len = (uint32_t)slot32(params, 6u);
+    nlib_args[6] = (uint64_t)tag_len;
+    int32_t status = wasmos_nbridge_range_ok(key, nlib_len_libtls_hmac_verify_key(alg, key_len, in_len, tag_len)) && wasmos_nbridge_range_ok(in, nlib_len_libtls_hmac_verify_in(alg, key_len, in_len, tag_len)) && wasmos_nbridge_range_ok(tag, nlib_len_libtls_hmac_verify_tag(alg, key_len, in_len, tag_len))
+                         ? wasmos_nbridge_enter(body_libtls_hmac_verify, nlib_args, 7u, (uint8_t*)ctx, slot32(params, 7u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
+    *(int32_t*)(void*)results = status;
+}
+
 static uint64_t nlib_len_libtls_hkdf_extract_salt(uint64_t alg, uint64_t salt_len, uint64_t ikm_len, uint64_t prk_cap) {
     (void)alg;
     (void)salt_len;
@@ -572,6 +622,8 @@ static const wasmos_nlib_export_t g_exports[] = {
      (uint64_t)(uintptr_t)thunk_libtls_hash},
     {(uint64_t)(uintptr_t)"libtls_hmac", (uint64_t)(uintptr_t)"(iiiiiiii)i",
      (uint64_t)(uintptr_t)thunk_libtls_hmac},
+    {(uint64_t)(uintptr_t)"libtls_hmac_verify", (uint64_t)(uintptr_t)"(iiiiiiii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_hmac_verify},
     {(uint64_t)(uintptr_t)"libtls_hkdf_extract", (uint64_t)(uintptr_t)"(iiiiiiii)i",
      (uint64_t)(uintptr_t)thunk_libtls_hkdf_extract},
     {(uint64_t)(uintptr_t)"libtls_hkdf_expand", (uint64_t)(uintptr_t)"(iiiiiiii)i",

@@ -1,15 +1,15 @@
 # Sanctioned patches to imported dependencies
 
-Code under `libs/` that is imported via git subtree (`libs/wasm3`, `libs/warp`,
-and every other dependency) is never modified. The patches below are the only
+Code under `libs/` that is imported via git subtree (`libs/warp` and every
+other dependency) is never modified. The patches below are the only
 exceptions. Anything outside them needs its own sanction, recorded here before
 the change is made.
 
-## WebAssembly threads-proposal atomics (wasm3 + WARP)
+## WebAssembly threads-proposal atomics (WARP)
 
-Neither upstream implements them. Sanctioned:
+Upstream does not implement them. Sanctioned:
 
-- decoding the `0xFE` atomic loads, stores and fence in both runtimes;
+- decoding the `0xFE` atomic loads, stores and fence;
 - in WARP's aarch64 backend, the alignment trap and the `DMB ISH` barriers that
   make them sequentially consistent — the `executeAtomicBarrierAfterLoad` /
   `executeAtomicBarrierBeforeStore` backend hooks, implemented by every WARP
@@ -24,26 +24,6 @@ Sanctioned by the user on 2026-12-10. WebAssembly 2.0's `0xFC 0x00..0x07`
 - the x86_64 and AArch64 backend emission (`emitInstrsTruncSatFloatToInt`, the
   `saturating` path of AArch64's `emitInstrsTruncFloatToInt`);
 - TriCore keeps its refusal.
-
-wasm3 implements them upstream.
-
-## Reserved-VA linear memory (wasm3)
-
-wasm3 allocates linear memory with a relocating `m3_Realloc` block. WASMOS
-backs it with a reserved-VA, non-relocating slot instead, so the base stays
-pinned for the process lifetime and growth commits tail pages only
-(docs/architecture/31-warp-ring3-implementation.md §15). Sanctioned, in
-`libs/wasm3/source/m3_env.c` only:
-
-- `ResizeMemory` reserving the slot on first use and growing it in place
-  through `wasm3_linmem_reserve` / `wasm3_linmem_grow`
-  (`src/kernel/wasm3/shim.c`) instead of reallocating (d7f644f02c);
-- `InitMemory` setting `memory.maxPages` to 32768 (2 GiB, the slot size) for
-  every module, whatever maximum the module declares (fbb5b0dc81).
-
-The second edit departs from the WebAssembly spec: a module can grow past its
-declared maximum. With no per-process memory limit, each wasm3 module can also
-commit up to 2 GiB. Both consequences are tracked in #937.
 
 ## Dynamic linking of `dylink.0` modules (WARP)
 
@@ -86,8 +66,6 @@ and backends that this requires are allowed:
 - in the x86_64 and AArch64 backends: `memory.size`/`memory.grow` through a
   memory-size cell shared by the link set, `call_indirect` and direct calls
   that switch to the target instance, and the trap path under such a switch.
-
-wasm3 is not patched for this: it refuses a module that carries `dylink.0`.
 
 ## Start-function body offset (WARP)
 

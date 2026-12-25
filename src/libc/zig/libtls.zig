@@ -70,9 +70,9 @@ pub extern fn wasmos_crypto_rsa_verify(scheme: u32, hash: u32, key: [*]const u8,
 // function): sessions are positive i32 ids, driven by feeding received
 // ciphertext in and draining ciphertext to send out. WANT_READ and
 // WANT_WRITE are WASMOS_ERR_TLS_WANT_READ and WASMOS_ERR_TLS_WANT_WRITE in
-// wasmos_status.zig. The system trust store is loaded through the C event
-// loop's FS future (wasmos_tls_trust_system_async), which this binding does
-// not reach: a caller here reads the bundle itself and passes it to
+// wasmos_status.zig. The system trust store, the keyring's CA roots, is
+// loaded by IPC futures on a C event loop (wasmos_tls_trust_system_async),
+// which this binding does not reach: a caller here reads the bundle itself and passes it to
 // wasmos_tls_trust_pem (#1045).
 
 /// Each direction's ciphertext buffer of a session, and the longest host

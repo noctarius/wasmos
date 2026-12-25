@@ -4,14 +4,16 @@
  * "Native-Backed Libraries").
  *
  * Usage: libtls_client <ipv4> <port> <host> [loop|block]
- *                      [echo <bytes> | pause <seconds>]
+ *                      [echo <bytes> | pause <seconds> | hold <seconds>]
  *
  * It loads the system trust store, the CA roots the keyring answers, on its
  * event loop (wasmos_tls_trust_system_async), as two loads in flight at once,
  * then a third after them, which the process answers from the roots it added
  * without asking the keyring again. With `pause` it then waits <seconds>
  * before it connects, so the keyring can be restarted under a process that
- * holds its trust already. It connects to <ipv4>:<port> and opens a
+ * holds its trust already. With `hold` it waits <seconds> between the first
+ * two loads' answers and their finish, so the keyring can end after it
+ * answered and before the loads take their roots. It connects to <ipv4>:<port> and opens a
  * session for <host>: the name the server's certificate must carry, sent as
  * SNI when it is a DNS name. Then it sends "GET / HTTP/1.0" and prints the
  * response body, or with `echo` sends <bytes> bytes of a fixed pattern
@@ -28,6 +30,7 @@
  *   trust-again <n>                 its result for the load in flight with it
  *   trust-later <n>                 its result for the load after them
  *   paused, resumed                 around the pause, with `pause`
+ *   holding, held                   around the hold, with `hold`
  *   refusals ok|FAIL ...            the session calls' argument refusals
  *   handshake ok <version> <suite>  hex, after a completed handshake, or
  *   handshake <code> <name>         the code that ended it, then
@@ -122,6 +125,10 @@ static uint8_t echo_byte(uint32_t i) {
     return (uint8_t)((i * 2654435761u) >> 24);
 }
 
+/* Seconds the first round of loads waits between its answers and its
+ * finish (`hold`); 0 once it has. */
+static uint32_t g_hold;
+
 /* Starts `count` loads of the system trust store from the keyring on the
  * lookup loop, whose endpoint receives the replies, all in flight at once,
  * waits for each, and finishes them in order: their results in `out`, a load
@@ -137,12 +144,19 @@ static void load_trust(int32_t reply_ep, int count, int32_t* out) {
         }
         for (int i = 0; i < count; ++i) {
             uintptr_t value = 0;
-            if (futures[i] == NULL) {
-                out[i] = WASMOS_ERR_TLS_NO_TRUST;
-                continue;
+            if (futures[i] != NULL) {
+                (void)await_future(futures[i], &value);
             }
-            (void)await_future(futures[i], &value);
-            out[i] = wasmos_tls_trust_system_finish(&loads[i]);
+        }
+        if (g_hold > 0u) {
+            puts("libtls_client: holding");
+            (void)wasmos_sched_sleep_ms((int32_t)(g_hold * 1000u));
+            puts("libtls_client: held");
+            g_hold = 0;
+        }
+        for (int i = 0; i < count; ++i) {
+            out[i] = futures[i] == NULL ? WASMOS_ERR_TLS_NO_TRUST
+                                        : wasmos_tls_trust_system_finish(&loads[i]);
             full |= out[i] == WASMOS_FULL;
         }
         if (!full) {
@@ -446,16 +460,17 @@ int main(int argc, char** argv) {
     uint32_t echo = 0;
     uint32_t pause = 0;
     int block = argc >= 5 && strcmp(argv[4], "block") == 0;
-    if (argc >= 7 && (strcmp(argv[5], "echo") == 0 || strcmp(argv[5], "pause") == 0)) {
+    if (argc >= 7 && (strcmp(argv[5], "echo") == 0 || strcmp(argv[5], "pause") == 0 ||
+                      strcmp(argv[5], "hold") == 0)) {
         uint32_t n = 0;
         for (const char* p = argv[6]; *p >= '0' && *p <= '9'; ++p) {
             n = n * 10u + (uint32_t)(*p - '0');
         }
-        *(argv[5][0] == 'e' ? &echo : &pause) = n;
+        *(argv[5][0] == 'e' ? &echo : argv[5][0] == 'p' ? &pause : &g_hold) = n;
     }
     if (argc < 4 || parse_ipv4(argv[1], &addr) != 0) {
         puts("libtls_client: usage: libtls_client <ipv4> <port> <host> [loop|block] "
-             "[echo <bytes> | pause <seconds>]");
+             "[echo <bytes> | pause <seconds> | hold <seconds>]");
         return 2;
     }
     uint32_t port = 0;

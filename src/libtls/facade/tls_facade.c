@@ -5,6 +5,7 @@
  * owns. */
 #include "wasmos/tls.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "libtls.h"
@@ -103,8 +104,14 @@ static int32_t trust_reply(void* user, const wasmos_ipc_message_t* reply) {
             return WASMOS_ERR_TLS_NO_TRUST; /* no keyring service is registered */
         }
         /* Any process may register the name "keyring" while the keyring is
-         * not running; the keyring's process alone holds keyring.register. */
-        if (wasmos_ipc_endpoint_has_cap(reply->arg0, WASMOS_CAP_KEYRING_REGISTER) != 1) {
+         * not running; the keyring's process alone holds keyring.register. An
+         * endpoint that is gone by now is a keyring that ended: no trust, as
+         * for no keyring at all. */
+        const int32_t cap = wasmos_ipc_endpoint_has_cap(reply->arg0, WASMOS_CAP_KEYRING_REGISTER);
+        if (cap == WASMOS_NOENT) {
+            return WASMOS_ERR_TLS_NO_TRUST;
+        }
+        if (cap != 1) {
             return WASMOS_ERR_TLS_TRUST_SOURCE;
         }
         load->keyring = reply->arg0;
@@ -121,7 +128,7 @@ static int32_t trust_reply(void* user, const wasmos_ipc_message_t* reply) {
     }
     const uint32_t written = (uint32_t)reply->arg1;
     const uint32_t size = (uint32_t)reply->arg2;
-    if (reply->arg1 > 0 && written == size) {
+    if (reply->arg1 > 0 && written == size && written <= load->capacity) {
         return 0;
     }
     if (reply->arg1 == 0 && load->stage == TRUST_ROOTS && size > load->capacity &&
@@ -170,36 +177,55 @@ wasmos_future_t* wasmos_tls_trust_system_async(wasmos_sys_event_loop_t* loop,
 }
 
 /* Adds the roots of the `written` bytes of the store in the load's buffer.
- * The keyring's borrow is revoked first, so the store checked is the store
- * read; the owner's window is mapped only while the roots are added. The
- * native code reads it through the facade's view of linear memory
- * (docs/architecture/41-dynamic-libraries.md, "Memory") and copies each root
- * into the library heap. Returns the roots added, NO_TRUST for none, or the
- * code the buffer or a call failed with. */
+ * The keyring's borrow is revoked first, so no request of the keyring writes
+ * the buffer afterwards; a grant already inactive is one the kernel revoked
+ * when the keyring ended, after its answer, and the store it wrote is whole.
+ * The owner's window is mapped only while the roots are added. The header
+ * and the table are copied out of it once, checked, and the roots read
+ * through that copy: a write that reaches the buffer after the unborrow
+ * (TODO(#1067): the kernel's buffer write does not pin the frames after its
+ * access check) can then change a root's bytes, never where one is read. The
+ * native code reads each root through the facade's view of linear memory
+ * (docs/architecture/41-dynamic-libraries.md, "Memory") and copies it into
+ * the library heap. Returns the roots added, NO_TRUST for none, or the code
+ * the buffer or a call failed with. */
 static int32_t trust_system_add(wasmos_tls_trust_load_t* load, uint32_t written) {
     int32_t rc = wasmos_xfer_buffer_unborrow(load->grant);
-    if (rc != 0) {
+    if (rc != 0 && rc != WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW) {
         return rc;
     }
+    load->grant = -1;
     const int32_t at = wasmos_xfer_buffer_map(load->buffer);
     if (at < 0) {
         return at;
     }
     const uint8_t* store = (const uint8_t*)(uintptr_t)at;
-    const int32_t count = tls_ca_store_check(store, written);
+    wasmos_keyring_ca_store_t header;
+    wasmos_keyring_ca_root_t* roots = NULL;
+    int32_t count = tls_ca_store_header(store, written, &header);
+    if (count > 0) {
+        roots = malloc((size_t)count * sizeof(*roots));
+        if (roots == NULL) {
+            count = WASMOS_ERR_CRYPTO_NO_MEMORY;
+        } else {
+            memcpy(roots, store + sizeof(header), (size_t)count * sizeof(*roots));
+            rc = tls_ca_store_check_table(roots, (uint32_t)count, written);
+            count = rc != 0 ? rc : count;
+        }
+    }
     int32_t added = 0;
     rc = 0;
     for (int32_t i = 0; i < count && rc == 0; ++i) {
-        const wasmos_keyring_ca_root_t root = tls_ca_store_root(store, (uint32_t)i);
         int32_t value = 0;
-        const int32_t one =
-            libtls_answer(libtls_trust_der(store + root.offset, root.length, &value), value);
+        const int32_t one = libtls_answer(
+            libtls_trust_der(store + roots[i].offset, roots[i].length, &value), value);
         if (one > 0) {
             added += one;
         } else if (one != WASMOS_ERR_TLS_NO_TRUST) {
             rc = one;
         }
     }
+    free(roots);
     (void)wasmos_xfer_buffer_unmap(load->buffer);
     if (count < 0) {
         return count;

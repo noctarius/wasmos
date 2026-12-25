@@ -627,6 +627,47 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
         self.assertIn(b"libtls_client: resumed", session.buf[start:])
         self._handshake_ok(start, "0304", SUITES_13)
 
+    def test_p_trust_taken_after_the_keyring_ended(self) -> None:
+        """Regression: #1061 -- a keyring that ended after it answered revoked
+        its borrow of the client's buffer with it, and the load's unborrow
+        failure was its result though the store was written whole: the
+        client had no trust. A client that holds the answered loads while the
+        keyring is killed, then finishes them, has its root and handshakes."""
+        session = self.session
+        srv = self.servers["http13"]
+        srv.drain()
+
+        def keyring_starts() -> int:
+            log = session.buf + session.syslog_tail(1 << 20).encode()
+            return log.count(b"[keyring] ready")
+
+        before = keyring_starts()
+        start = session.send_command(
+            "spawn libtls_client %s %d %s loop hold 20" % (_HOST, srv.port, _HOST),
+            timeout_s=30,
+        )
+        if not session.expect_from(start, re.compile(rb"libtls_client: holding"), 120):
+            self.fail(
+                f"libtls_client's loads were not answered\n--- tail ---\n{session.tail()}\n"
+            )
+        session.send_command("svc kill keyring", timeout_s=30)
+        deadline = time.monotonic() + 60
+        while keyring_starts() <= before and time.monotonic() < deadline:
+            time.sleep(0.5)
+        self.assertGreater(keyring_starts(), before, "the keyring did not start again")
+        if not session.expect_from(start, TRUST_LATER, timeout_s=120):
+            self.fail(
+                f"libtls_client loaded no trust\n--- tail ---\n{session.tail()}\n"
+            )
+        self.assertEqual(int(TRUST.search(session.buf, start).group(1)), 1)
+        self.assertEqual(int(TRUST_AGAIN.search(session.buf, start).group(1)), 1)
+        if ENTROPY.search(session.buf, start).group(1) != b"available":
+            self.skipTest("no entropy: no handshake to make")
+        done = re.compile(rb"libtls_client: (done|connect -?\d+|open -?\d+)")
+        if not session.expect_from(start, done, timeout_s=300):
+            self.fail(f"libtls_client did not finish\n--- tail ---\n{session.tail()}\n")
+        self._handshake_ok(start, "0304", SUITES_13)
+
 
 @requires_package("system/drivers/virtio_net.wap")
 @unittest.skipUnless(

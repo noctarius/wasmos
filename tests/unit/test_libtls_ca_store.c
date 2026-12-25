@@ -1,8 +1,9 @@
 /* test_libtls_ca_store - the check libtls.wlp's system trust load makes of the
  * CA store the keyring writes into the caller's buffer
- * (src/libtls/facade/tls_ca_store.h; #1049): a well-formed store is accepted
- * with its count, and a store whose header or any table entry is out of
- * bounds is refused whole. */
+ * (src/libtls/facade/tls_ca_store.h; #1049, #1061): a well-formed store is
+ * accepted with its count, a store whose header or any table entry is out of
+ * bounds is refused whole, and the roots are read from the checked copy of
+ * the table. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,19 @@ static uint32_t make_store(uint8_t* out) {
     return der + 5u;
 }
 
+/* What the trust load does: copy the header and the table once, check the
+ * copies. Returns the count or NO_TRUST; `out` receives the table. */
+static int32_t check(const uint8_t* store, uint32_t written, wasmos_keyring_ca_root_t* out) {
+    wasmos_keyring_ca_store_t header;
+    const int32_t count = tls_ca_store_header(store, written, &header);
+    if (count < 0) {
+        return count;
+    }
+    memcpy(out, store + sizeof(header), (size_t)count * sizeof(*out));
+    const int32_t rc = tls_ca_store_check_table(out, (uint32_t)count, written);
+    return rc != 0 ? rc : count;
+}
+
 static void set_root(uint8_t* store, uint32_t i, uint32_t offset, uint32_t length) {
     wasmos_keyring_ca_root_t root = {.offset = offset, .length = length};
     memcpy(store + sizeof(wasmos_keyring_ca_store_t) + i * sizeof(root), &root, sizeof(root));
@@ -48,45 +62,46 @@ static void set_header(uint8_t* store, uint32_t version, uint32_t count, uint32_
 
 static void test_a_well_formed_store_is_accepted(void) {
     uint8_t store[64];
+    wasmos_keyring_ca_root_t roots[8];
     const uint32_t len = make_store(store);
-    CHECK(tls_ca_store_check(store, len) == 2, "two roots");
-    wasmos_keyring_ca_root_t second = tls_ca_store_root(store, 1u);
-    CHECK(second.length == 2u && store[second.offset] == 4u, "the second root is where it says");
+    CHECK(check(store, len, roots) == 2, "two roots");
+    CHECK(roots[1].length == 2u && store[roots[1].offset] == 4u,
+          "the second root is where it says");
 }
 
 static void test_a_short_or_foreign_header_is_refused(void) {
     uint8_t store[64];
+    wasmos_keyring_ca_root_t roots[8];
     uint32_t len = make_store(store);
-    CHECK(tls_ca_store_check(NULL, len) == WASMOS_ERR_TLS_NO_TRUST, "no store");
-    CHECK(tls_ca_store_check(store, 15u) == WASMOS_ERR_TLS_NO_TRUST, "shorter than a header");
-    CHECK(tls_ca_store_check(store, len - 1u) == WASMOS_ERR_TLS_NO_TRUST,
+    CHECK(check(NULL, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "no store");
+    CHECK(check(store, 15u, roots) == WASMOS_ERR_TLS_NO_TRUST, "shorter than a header");
+    CHECK(check(store, len - 1u, roots) == WASMOS_ERR_TLS_NO_TRUST,
           "a size other than what was written");
     set_header(store, WASMOS_KEYRING_CA_STORE_VERSION + 1u, 2u, len);
-    CHECK(tls_ca_store_check(store, len) == WASMOS_ERR_TLS_NO_TRUST, "another version");
+    CHECK(check(store, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "another version");
     set_header(store, WASMOS_KEYRING_CA_STORE_VERSION, 0u, len);
-    CHECK(tls_ca_store_check(store, len) == WASMOS_ERR_TLS_NO_TRUST, "no root");
+    CHECK(check(store, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "no root");
     set_header(store, WASMOS_KEYRING_CA_STORE_VERSION, 0x20000000u, len);
-    CHECK(tls_ca_store_check(store, len) == WASMOS_ERR_TLS_NO_TRUST,
-          "a table larger than the store");
+    CHECK(check(store, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "a table larger than the store");
 }
 
 static void test_an_entry_out_of_bounds_refuses_the_store(void) {
     uint8_t store[64];
+    wasmos_keyring_ca_root_t roots[8];
     const uint32_t len = make_store(store);
     const uint32_t der = len - 5u;
     set_root(store, 1u, der + 3u, 3u);
-    CHECK(tls_ca_store_check(store, len) == WASMOS_ERR_TLS_NO_TRUST, "a root past the end");
+    CHECK(check(store, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "a root past the end");
     set_root(store, 1u, len + 1u, 0x7fffffffu);
-    CHECK(tls_ca_store_check(store, len) == WASMOS_ERR_TLS_NO_TRUST, "an offset past the end");
+    CHECK(check(store, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "an offset past the end");
     set_root(store, 1u, 0xfffffff0u, 0x20u);
-    CHECK(tls_ca_store_check(store, len) == WASMOS_ERR_TLS_NO_TRUST, "a sum that wraps");
+    CHECK(check(store, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "a sum that wraps");
     set_root(store, 1u, 4u, 2u);
-    CHECK(tls_ca_store_check(store, len) == WASMOS_ERR_TLS_NO_TRUST,
-          "a root over the header and table");
+    CHECK(check(store, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "a root over the header and table");
     set_root(store, 1u, der + 3u, 0u);
-    CHECK(tls_ca_store_check(store, len) == WASMOS_ERR_TLS_NO_TRUST, "an empty root");
+    CHECK(check(store, len, roots) == WASMOS_ERR_TLS_NO_TRUST, "an empty root");
     set_root(store, 1u, der + 3u, 2u);
-    CHECK(tls_ca_store_check(store, len) == 2, "and restored, it is accepted again");
+    CHECK(check(store, len, roots) == 2, "and restored, it is accepted again");
 }
 
 int main(void) {

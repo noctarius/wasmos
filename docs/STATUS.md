@@ -1669,8 +1669,23 @@ linked feature documents for rationale and rollout plans.
   checks that answer `NO_ENTROPY`. Where `random_get`
   fails (aarch64 HVF on a CPU without `RNDR`) key generation and private-key
   elliptic-curve operations answer `NO_ENTROPY`, with no fallback generator
-  (#649). Not built: the TLS client API (#835). net-stack keeps its static
-  mbedTLS.
+  (#649).
+  The TLS client (`wasmos/tls.h`, error domain `tls`) speaks TLS 1.2 and 1.3
+  as a non-blocking buffer pump: sessions are ids into a payload slot table,
+  the caller feeds received ciphertext in and drains ciphertext out, and calls
+  answer `WANT_READ`/`WANT_WRITE` instead of blocking. Verification is
+  always on (chain to a per-process trust store, the system bundle or PEM the
+  caller supplies; host name required, sent as SNI); certificate dates are
+  not checked (`MBEDTLS_HAVE_TIME` off). `wasmos/tls_net.h` drives a session
+  over a net-stack TCP socket's rings, non-blocking (`wasmos_tls_net_pump`)
+  or blocking, in C only; the other bindings cover the pump.
+  `tests/test_libtls_client_e2e.py` (examples/c/libtls_client) fetches a page
+  from host servers pinned to TLS 1.3 and to TLS 1.2, in event-loop and
+  blocking form, and requires `CERT_UNTRUSTED` for a self-signed chain and
+  `CERT_HOSTNAME` for another host name; under aarch64 HVF without `RNDR` the
+  handshake answers `NO_ENTROPY`. Not built: client certificates, the server
+  role, session resumption, TLS 1.3 KeyUpdate (mbedTLS 3.6), ALPN.
+  net-stack keeps its static mbedTLS (#175).
 - libc has `timingsafe_bcmp` and `timingsafe_memcmp` (`string.h`, best-effort
   constant time: no data-dependent branch in the source or WARP's code), also
   in native services that compile `string.c`; Rust wraps them as

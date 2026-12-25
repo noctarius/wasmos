@@ -1689,6 +1689,53 @@ static void s_a_reap_on_a_processs_behalf_is_kernel_work(void) {
     drop_transition_target(parent_pid);
 }
 
+/* The reap ends a dying context's borrow DMA mappings, freeing their frames,
+ * only when pci_quiesce_context reports the context's device can no longer
+ * master, and does it before xfer_buffer_drop_context, which strands whatever
+ * is left (docs/architecture/12-dma-transfers.md, "Deterministic teardown").
+ * Regression: #850 -- a dying driver's mappings were cleared and their frames
+ * freed with no regard to whether its device was still writing them. */
+static void reap_and_log_dma_teardown(int quiesce_answer, uint32_t* out_context) {
+    uint32_t pid = 0;
+
+    *out_context = 0;
+    if (process_spawn("dma-mapper", idle_main, 0, &pid) != 0) {
+        CHECK(0, "spawned a mapper");
+        return;
+    }
+    *out_context = process_get(pid)->context_id;
+    (void)process_kill(pid, 0);
+    for (uint32_t i = 0; i < 16u; ++i) {
+        (void)process_schedule_once();
+    }
+    g_stub_quiesce_answer = quiesce_answer;
+    g_stub_dma_teardown_count = 0;
+    process_reap_zombie_pid(pid);
+    g_stub_quiesce_answer = 0;
+}
+
+static void s_a_reap_frees_dma_frames_only_after_a_quiesce(void) {
+    uint32_t ctx = 0;
+
+    be_cpu(0);
+    reap_and_log_dma_teardown(1, &ctx);
+    CHECK(ctx != 0u && g_stub_dma_teardown_count == 3u, "quiesced: three teardown steps");
+    CHECK(g_stub_dma_teardown_log[0].step == STUB_DMA_TEARDOWN_QUIESCE &&
+              g_stub_dma_teardown_log[1].step == STUB_DMA_TEARDOWN_RELEASE &&
+              g_stub_dma_teardown_log[2].step == STUB_DMA_TEARDOWN_DROP,
+          "quiesced: quiesce, then the DMA release, then drop_context");
+    CHECK(g_stub_dma_teardown_log[0].context_id == ctx &&
+              g_stub_dma_teardown_log[1].context_id == ctx &&
+              g_stub_dma_teardown_log[2].context_id == ctx,
+          "quiesced: every step names the dying context");
+
+    reap_and_log_dma_teardown(0, &ctx);
+    CHECK(ctx != 0u && g_stub_dma_teardown_count == 2u &&
+              g_stub_dma_teardown_log[0].step == STUB_DMA_TEARDOWN_QUIESCE &&
+              g_stub_dma_teardown_log[1].step == STUB_DMA_TEARDOWN_DROP,
+          "not quiesced: no DMA release, so drop_context strands the mappings");
+}
+
 /* A watched spawn (PROC_IPC_SPAWN_WATCHED) hands process.c two reserved
  * messages. What the spawner receives is decided here: CHILD_READY once, from
  * the READY latch, and never for a child that ended first; CHILD_EXITED at reap,
@@ -2994,6 +3041,7 @@ int main(void) {
     s_a_refused_user_entry_returns_its_reason();
     s_a_child_ending_inside_the_wait_still_wakes_its_parent();
     s_a_reap_on_a_processs_behalf_is_kernel_work();
+    s_a_reap_frees_dma_frames_only_after_a_quiesce();
     s_wait_and_user_thread_spawn_refusals_are_distinct();
     s_a_thread_exiting_inside_the_join_still_wakes_its_joiner();
     s_an_unwatched_process_owes_nothing();

@@ -30,6 +30,10 @@
  *     and it is RUNNING, as it is while that thread executes on target.
  *   - the app release: g_stub_released_apps counts pm_app_release_pid calls
  *     and g_stub_last_released_app_pid holds the last pid released.
+ *   - the reap's DMA teardown: pci_quiesce_context answers
+ *     g_stub_quiesce_answer, and every pci_quiesce_context,
+ *     xfer_buffer_dma_release_context and xfer_buffer_drop_context call is
+ *     logged in order with its context id (g_stub_dma_teardown_log).
  */
 #ifndef WASMOS_TEST_STUBS_PROCESS_PLATFORM_H
 #define WASMOS_TEST_STUBS_PROCESS_PLATFORM_H
@@ -72,6 +76,20 @@ extern uint8_t* g_stub_user_fp_area;
 extern void (*g_stub_switch_hook)(process_context_t* in);
 extern uint32_t g_stub_released_apps;
 extern uint32_t g_stub_last_released_app_pid;
+
+#define STUB_DMA_TEARDOWN_LOG_MAX 8u
+typedef enum {
+    STUB_DMA_TEARDOWN_QUIESCE = 1,
+    STUB_DMA_TEARDOWN_RELEASE = 2, /* xfer_buffer_dma_release_context */
+    STUB_DMA_TEARDOWN_DROP = 3,    /* xfer_buffer_drop_context */
+} stub_dma_teardown_step_t;
+typedef struct {
+    stub_dma_teardown_step_t step;
+    uint32_t context_id;
+} stub_dma_teardown_event_t;
+extern int g_stub_quiesce_answer;
+extern stub_dma_teardown_event_t g_stub_dma_teardown_log[STUB_DMA_TEARDOWN_LOG_MAX];
+extern uint32_t g_stub_dma_teardown_count;
 
 /* What the linked WASM runtime reports holding for one pid: wasm_runtime_mem_usage
  * answers these for g_stub_runtime_mem_pid and zero for every other pid. */

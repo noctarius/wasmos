@@ -264,16 +264,28 @@ void msi_release_context(uint32_t context_id) {
 void capability_release_context(uint32_t context_id) {
     (void)context_id;
 }
+/* stubs_process_platform.h: the reap's DMA teardown, logged in call order. */
+int g_stub_quiesce_answer;
+stub_dma_teardown_event_t g_stub_dma_teardown_log[STUB_DMA_TEARDOWN_LOG_MAX];
+uint32_t g_stub_dma_teardown_count;
+
+static void stub_dma_teardown_record(stub_dma_teardown_step_t step, uint32_t context_id) {
+    if (g_stub_dma_teardown_count < STUB_DMA_TEARDOWN_LOG_MAX) {
+        g_stub_dma_teardown_log[g_stub_dma_teardown_count].step = step;
+        g_stub_dma_teardown_log[g_stub_dma_teardown_count].context_id = context_id;
+    }
+    g_stub_dma_teardown_count++;
+}
 int pci_quiesce_context(uint32_t context_id, uint32_t pid) {
-    (void)context_id;
     (void)pid;
-    return 0;
+    stub_dma_teardown_record(STUB_DMA_TEARDOWN_QUIESCE, context_id);
+    return g_stub_quiesce_answer;
 }
 void xfer_buffer_dma_release_context(uint32_t context_id) {
-    (void)context_id;
+    stub_dma_teardown_record(STUB_DMA_TEARDOWN_RELEASE, context_id);
 }
 void xfer_buffer_drop_context(uint32_t context_id) {
-    (void)context_id;
+    stub_dma_teardown_record(STUB_DMA_TEARDOWN_DROP, context_id);
 }
 void native_driver_release_owner(uint32_t context_id) {
     (void)context_id;

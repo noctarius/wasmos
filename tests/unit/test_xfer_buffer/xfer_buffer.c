@@ -2282,6 +2282,45 @@ static void test_borrow_dma_holds_frames(test_stats_t* stats) {
           "#850 mapper exit: the dead mapper's window cannot be unmapped by anyone");
 }
 
+/* The unborrow refusal reaches any depth: with owner -> A -> B -> C and C's
+ * borrow mapped, the owner's unborrow of A, A's unborrow of B and B's unborrow
+ * of C are all refused, and all succeed once C's mapper unmaps.
+ * Regression: #850 -- only the named borrow's own mapping was checked. */
+static void test_borrow_dma_deep_chain_unborrow_refused(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    xfer_buffer_borrow_t a = {0};
+    xfer_buffer_borrow_t b = {0};
+    xfer_buffer_borrow_t c = {0};
+    xfer_buffer_dma_mapping_t mapping = {0};
+    const uint32_t rw = BUFFER_BORROW_READ | BUFFER_BORROW_WRITE;
+
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 890u, 4096u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 891u, rw, &a) == 0 &&
+              xfer_buffer_reborrow(&a, 892u, rw, &b) == 0 &&
+              xfer_buffer_reborrow(&b, 893u, BUFFER_BORROW_WRITE, &c) == 0 &&
+              xfer_buffer_dma_map_borrow(&c, 0u, 512u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+          "#850 deep chain: owner -> A -> B -> C, C mapped");
+    const uint64_t phys = xfer_buffer_object_phys(&owner.buffer);
+    check(stats,
+          xfer_buffer_unborrow(&a) == WASMOS_ERR_XFER_BUFFER_DMA_MAPPED &&
+              xfer_buffer_unborrow(&b) == WASMOS_ERR_XFER_BUFFER_DMA_MAPPED &&
+              xfer_buffer_unborrow(&c) == WASMOS_ERR_XFER_BUFFER_DMA_MAPPED,
+          "#850 deep chain: every unborrow above the mapping is refused");
+    check(stats,
+          xfer_buffer_can_access(&owner.buffer, 891u, BUFFER_BORROW_READ) &&
+              xfer_buffer_can_access(&owner.buffer, 892u, BUFFER_BORROW_READ) &&
+              xfer_buffer_can_access(&owner.buffer, 893u, BUFFER_BORROW_WRITE),
+          "#850 deep chain: the whole chain survives the refusals");
+    check(stats,
+          xfer_buffer_dma_unmap(&mapping) == 0 && xfer_buffer_unborrow(&a) == 0 &&
+              !xfer_buffer_can_access(&owner.buffer, 893u, BUFFER_BORROW_WRITE),
+          "#850 deep chain: after the unmap the owner's unborrow of A revokes down to C");
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 0u,
+          "#850 deep chain: the release frees the frame");
+}
+
 void stub_pfa_set_refcount(uint64_t phys, uint32_t count);
 
 /* A mapping holds a reference on every frame it covers or on none: a frame in
@@ -2449,6 +2488,7 @@ int main(void) {
     test_borrow_dma_holds_frames(&stats);
     test_borrow_dma_unmap_after_revoke(&stats);
     test_borrow_dma_partial_pin_refused(&stats);
+    test_borrow_dma_deep_chain_unborrow_refused(&stats);
 
     printf("test_xfer_buffer_object: %u passed, %u failed\n", stats.passed, stats.failed);
     return stats.failed == 0 ? 0 : 1;

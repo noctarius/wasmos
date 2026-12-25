@@ -63,6 +63,14 @@ void warp_link_init(const boot_info_t* boot_info);
  * releasing the heap.  Idempotent. */
 void warp_phys_map_release_pid(uint32_t pid);
 
+/* 1 when [offset, offset + size) of `pid`'s linear memory intersects a window
+ * placed there (an xfer-buffer window, read-only or writable, a block-buffer
+ * window, a mapped region or a phys_map window), else 0. Windows are placed
+ * and detached on the process's own thread or detached by a revoke, so a range
+ * the process's thread finds clear stays clear until that thread places a
+ * window. */
+int warp_linmem_window_overlaps(uint32_t pid, uint32_t offset, uint32_t size);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

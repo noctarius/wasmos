@@ -14,6 +14,14 @@ buffer READ to each `ro-peer <ep> <case>`, which stores into its read-only
 window through a library instance; once the harness has seen the peer end,
 `ro-check <ep>` has the owner compare its buffer with what it wrote.
 
+A library's data block is a third writer: dl_load copies the library's data
+segments into the block the caller offers (memory_base) through the library
+instance's view, in the kernel. examples/c/dlopen_probe, run as `window ro
+<ep>` with a borrow from the same owner mapped READ and as `window own` with a
+buffer of its own mapped, offers the window as libdla.wlp's block; dl_load
+refuses it with WASMOS_ERR_DL_BAD_REQUEST, the window keeps its bytes, and
+libdla then loads by dlopen as usual.
+
 Regression: #1054 -- a library instance whose view reached the window's pages
 after the window was placed aliased them read/write, in its kernel alias and
 in ring 3, so libtls's native code wrote a digest into a CA store every TLS
@@ -35,11 +43,13 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, build_config_enabled, default_config
 
 PROBE = "/boot/examples/native_probe"
+DLOPEN_PROBE = "/boot/examples/dlopen_probe"
 # The line end is part of the pattern: `ep=16` of an owner printing `ep=164`
 # would otherwise already match.
 _OWNER_EP = re.compile(rb"\[nb-ro\] owner ep=(\d+)\r?\n")
 _STORE_ENDED = re.compile(rb"user page fault terminate|store DID NOT TRAP")
 _OWNER_VERDICT = re.compile(rb"\[nb-ro\] owner bytes (intact|CHANGED[^\r\n]*)\r?\n")
+_DL_WINDOW = re.compile(rb"\[dl-win\] (ro|own): (refused[^\r\n]*|no [^\r\n]*)\r?\n")
 
 
 @unittest.skipUnless(
@@ -141,6 +151,39 @@ class LibraryReadOnlyWindowTest(unittest.TestCase):
             seen,
             "a library could not read the window, or not write the memory around it",
         )
+
+    def _block_on_window_refused(self, case, args):
+        """dlopen_probe offers a window as libdla's data block; dl_load must
+        refuse it, leave the window's bytes and the kernel alone, and libdla
+        must load by dlopen afterwards."""
+        if not build_config_enabled("WASMOS_PROBE_DLOPEN_PROBE"):
+            self.skipTest("the tree does not build dlopen_probe")
+        mark = self.session.mark()
+        self.session.send(f"spawn {DLOPEN_PROBE} window {case} {args}".rstrip())
+        self._expect(
+            mark,
+            f"[dl-win] {case}: offering the window".encode(),
+            f"{case}: the probe never offered the window",
+        )
+        self._expect(mark, _DL_WINDOW, f"{case}: dl_load never answered (kernel down?)")
+        verdict = _DL_WINDOW.search(self.session.buf[mark:]).group(2).decode()
+        self.assertRegex(
+            verdict,
+            r"^refused 1 rc -?\d+ intact 1 compute 44$",
+            f"{case}: dl_load took a window as a library's data block",
+        )
+        # The kernel still serves the shell.
+        self.session.send_command("echo dl-window-alive", timeout_s=30)
+        self._expect(mark, b"dl-window-alive", f"{case}: the shell stopped answering")
+
+    def test_data_block_on_a_read_only_window(self):
+        """The kernel's copy of the data segments would store through the
+        library instance's read-only view of the window."""
+        self._block_on_window_refused("ro", self.owner_ep)
+
+    def test_data_block_on_a_writable_window(self):
+        """The copy would overwrite the bytes of a buffer mapped writable."""
+        self._block_on_window_refused("own", "")
 
 
 if __name__ == "__main__":

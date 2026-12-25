@@ -277,6 +277,11 @@ A read-only window is read-only to everything that writes guest memory:
   the body runs. A call whose `out` range
   overlaps a read-only window of the caller is answered with
   `WASMOS_ERR_KERNEL_BAD_POINTER`.
+- **The library loader.** `dl_load` copies a library's data segments into the
+  data block its caller offers (`memory_base`), in the kernel, through the
+  library instance's view. A block that overlaps any window of the caller,
+  read-only or writable, is answered with `WASMOS_ERR_DL_BAD_REQUEST` before
+  anything is copied ([Dynamic Libraries](41-dynamic-libraries.md), "dlopen").
 
 ### Copies
 

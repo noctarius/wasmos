@@ -1676,7 +1676,10 @@ linked feature documents for rationale and rollout plans.
   kernel alias), so a read-only transfer-buffer window stays read-only to a
   library's wasm and native code, before and after its view reaches the window
   and across an unmap and re-placement (doc 41, "WARP: One Instance per Module";
-  `tests/test_library_ro_window.py`, `test_linmem_slots`; #1054).
+  `tests/test_library_ro_window.py`, `test_linmem_slots`; #1054). `dl_load`
+  refuses a data block that overlaps a window, read-only or writable, with
+  `WASMOS_ERR_DL_BAD_REQUEST`, since it copies the library's data segments in
+  through that view (doc 41, "dlopen").
 - `libtls.wlp` is mbedTLS 3.6 as a native-backed library (#835, doc 41,
   "Native-Backed Libraries"). Its crypto API (`wasmos/crypto.h`, error domain
   `crypto`) runs through PSA: SHA-2, SHA-3, HMAC of any key length with

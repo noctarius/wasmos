@@ -358,7 +358,12 @@ package, validates it, and answers what is still missing, one item per call:
 - `WASMOS_DL_NEED_MEMORY`, with the size and alignment of the library's data
   block (its data and shadow stack). libc takes the block from `calloc`, zeroed,
   and offers it in the next call. A library stays loaded, so the block is never
-  freed.
+  freed. The kernel copies the library's data segments into the block while it
+  instantiates the library, so the block must lie inside linear memory and
+  clear of every window of the process (an xfer-buffer window, read-only or
+  writable, a block-buffer window, a mapped region): an offered block that is
+  not is answered with `WASMOS_ERR_DL_BAD_REQUEST` and nothing is copied
+  ([Transfer Buffers & DMA](12-dma-transfers.md), "Read-only windows"; #1054).
 - `WASMOS_DL_LOADED`, with the handle and the table slots of the library's
   start function (0 when it has none) and of its `__wasm_apply_data_relocs`
   and `__wasm_call_ctors` (0 when it exports none): `start`, `relocs` and

@@ -1911,6 +1911,11 @@ static uint8_t warp_overlay_map_overlaps(uint32_t pid, uint32_t offset, uint32_t
     return overlaps;
 }
 
+/* Contract on the declaration in warp/link.h. */
+extern "C" int warp_linmem_window_overlaps(uint32_t pid, uint32_t offset, uint32_t size) {
+    return warp_overlay_map_overlaps(pid, offset, size);
+}
+
 /* Undo a window remap: put ordinary backing back under [offset, offset+size) of the
  * caller's linear memory so the guest does not keep reading the unmapped object.  For a
  * dedicated-VA slot the original frames were released when the window was mapped and

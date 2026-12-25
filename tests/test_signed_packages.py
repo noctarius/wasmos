@@ -15,7 +15,9 @@ asks for priv_probe to be spawned; `priv_deputy exit` asks and exits without
 waiting for the answer. The shell holds svc.control, so it may start
 the signed probe; nothing else here may. priv_rsa and priv_rsa_untrusted are
 the probe signed with RSA-PSS keys: one the keyring trusts (rsa-test.pem), one
-it does not.
+it does not. r0unsig and r0pub are the ring-0 native probe (r0probe) unsigned
+and signed with the build's app key: the kernel runs a ring-0 native image only
+when the system key signed it.
 """
 
 import os
@@ -35,6 +37,7 @@ from qemu_test_framework import (
     build_config_enabled,
     default_config,
     requires_build_output,
+    requires_package,
 )
 
 
@@ -60,6 +63,13 @@ SYSTEM_ONLY = (
     b"[pm] refused svc.control to priv-probe: only the system key grants it, "
     b"and the image is a publisher's"
 )
+
+# A ring-0 native image below SYSTEM trust (wasmos_app_refuse_untrusted), and
+# the shell's report of the spawn's answer, proc_spawn.RING0_NOT_SYSTEM
+# (abi/errors.yaml), from wasmos_strerror.
+RING0_REFUSED = b"[wasmos-app] refused, a ring-0 native image not signed with the system key: r0probe"
+RING0_EXEC_REFUSED = b"failed: the package is a native image for the ring-0 loader"
+R0PROBE_RAN = b"[r0probe]"
 
 
 class SignedPackagesTest(unittest.TestCase):
@@ -173,6 +183,38 @@ class SignedPackagesTest(unittest.TestCase):
             f"no prompt after the refused spawn.\n{tail}",
         )
         self.assertFalse(STARTED in self._log_since(start, syslog_start), tail)
+
+    def _ring0_refused(self, image: str) -> None:
+        syslog_start = len(self.session.syslog_tail(1 << 20))
+        command = f"/boot/examples/{image}.wap"
+        start = self.session.send_command(command, timeout_s=20)
+        log = self._wait_for(start, syslog_start, RING0_REFUSED)
+        tail = f"--- tail ---\n{self.session.tail()}\n"
+        self.assertTrue(RING0_REFUSED in log, f"`{command}` was not refused.\n{tail}")
+        self.assertTrue(
+            self.session.expect_from(start, b"wamos> ", timeout_s=20),
+            f"no prompt after `{command}`.\n{tail}",
+        )
+        log = self._log_since(start, syslog_start)
+        self.assertTrue(
+            RING0_EXEC_REFUSED in log, f"the shell did not report the refusal.\n{tail}"
+        )
+        self.assertFalse(R0PROBE_RAN in log, f"`{command}` ran.\n{tail}")
+        self.assertFalse(
+            APP_START_FAILED in log, f"`{command}` created a child.\n{tail}"
+        )
+
+    @requires_package("examples/r0unsig.wap")
+    def test_an_unsigned_ring0_native_image_does_not_start(self):
+        """Regression: #838 -- an unsigned package flagged NATIVE with
+        native_abi 0, spawned by path, ran its image in ring 0 / EL1."""
+        self._ring0_refused("r0unsig")
+
+    @requires_package("examples/r0pub.wap")
+    def test_a_publisher_ring0_native_image_does_not_start(self):
+        """Regression: #838 -- a publisher's signature is not the system
+        key's: its ring-0 native image is refused too."""
+        self._ring0_refused("r0pub")
 
     def test_a_requester_cannot_hand_out_what_it_does_not_hold(self):
         self._run("priv_deputy", REQUESTER, refused=True)

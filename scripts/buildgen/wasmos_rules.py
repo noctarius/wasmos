@@ -174,8 +174,9 @@ def pack(
     The package is signed with one of the build's keys (_signing_seed) when
     `sign` is True, unsigned when it is False, or with the key `sign` names when
     it is a path (str or PathLike) -- an Ed25519 seed file, or an RSA private key
-    when it ends in ".pem": both only a test of the signature policy wants. Any
-    other value stops the generation rather than signing with a build key.
+    when it ends in ".pem": a test of the signature policy, or the system key
+    for a ring-0 native image (native()). Any other value stops the generation
+    rather than signing with a build key.
     `hostcall_abi` (an int) makes the AOT records name another host-call table
     than the tree's: a test fixture for a binary the kernel must not run.
     `native` maps an architecture to the native payload a native-backed
@@ -513,7 +514,11 @@ def native(b, name, objs, entry, manifest=None, image_base=None, elf=None, ring3
     the image is linked at NATIVE_RING3_IMAGE_BASE, and the package is tagged
     with the system-call table it was built against (--native-abi ring3).
     `objs` must be compiled with NATIVE_RING3_CFLAGS. Without it the image is
-    linked at its own addresses and run in ring 0 (#175)."""
+    linked at its own addresses and run in ring 0 (#175), which the kernel
+    allows only a package signed with the system key (#838), so the package is
+    signed with it wherever it lives.
+    TODO(#175): the kernel still has a ring-0 loader, so a ring-0 image must be
+    signed with the system key until P6 removes that loader."""
     manifest = Path(manifest) if manifest else b.src("linker.metadata")
     elf = elf or f"{name}.elf"
     argv = [b.tools["ld.lld"]]
@@ -552,7 +557,13 @@ def native(b, name, objs, entry, manifest=None, image_base=None, elf=None, ring3
     argv += ["-static", *objs, "-o", elf]
     b.command([elf], argv, inputs=objs, description=f"LINK[native] {elf}")
     return pack(
-        b, name, elf, manifest, aot=False, native_abi="ring3" if ring3 else None
+        b,
+        name,
+        elf,
+        manifest,
+        aot=False,
+        native_abi="ring3" if ring3 else None,
+        sign=True if ring3 else b.exports["signing.seed"],
     )
 
 

@@ -2179,8 +2179,9 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
         return WASMOS_ERR_DL_NOT_LIBRARY;
     }
     uint32_t trust = WASMOS_APP_TRUST_INVALID;
-    if (wasmos_app_admit(&desc, &trust) != 0) {
-        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
+    int admit_rc = wasmos_app_admit(&desc, &trust);
+    if (admit_rc != 0) {
+        return admit_rc;
     }
     dylink_module_t module;
     int32_t rc = dylink_module_parse(desc.wasm_bytes, desc.wasm_size, &module);

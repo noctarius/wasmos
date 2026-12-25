@@ -323,6 +323,14 @@ any child exists, and again when the child starts and is granted them):
    unsigned package's anything but `ipc.basic`) is refused at the spawn with
    `CAP_NOT_GRANTABLE`, like one whose requester cannot give a capability.
 
+   A native image built for the ring-0 loader (`native_abi` 0, [Runtime and
+   Packaging](13-runtime-and-packaging.md), "Native Payloads") runs in kernel
+   mode, so only the system key's signature admits one: at any other trust --
+   publisher, unsigned, allowed -- `wasmos_app_admit` and `wasmos_app_start`
+   refuse it with `PROC_SPAWN_RING0_NOT_SYSTEM` (#838). A native image built for
+   the ring-3 loader starts at any trust that admits the package. The ring-0
+   loader, and this rule with it, goes in the last phase of #175.
+
    The app kinds are the ones an app may hold whoever published it:
    `dma.buffer` (an app's own memory for a display surface or a device it
    reaches through a driver). Every other kind is critical -- hardware
@@ -448,9 +456,14 @@ two ever disagree.
 
 The signature also decides whether a package's WARP AOT code may run. AOT code
 executes as native code and skips the checks WARP's compiler emits for the
-bytecode, so it is trusted like a native image: only a system or publisher
-package has it used, and an unsigned one runs from its bytecode
+bytecode, so only a system or publisher package has it used; an unsigned or
+allowed one runs from its bytecode
 ([Runtime and Packaging](13-runtime-and-packaging.md), "AOT Binaries").
+
+A native package's image is decided separately, by its `native_abi`: an image
+built for the ring-3 loader starts at any trust that admits the package, and an
+image built for the ring-0 loader starts only when the system key signed it
+(above, `PROC_SPAWN_RING0_NOT_SYSTEM`).
 
 Consequences for who holds what: the shell (`cli`) holds `svc.control` so the
 console user can run `svc`; the vt, which spawns the shell for each console

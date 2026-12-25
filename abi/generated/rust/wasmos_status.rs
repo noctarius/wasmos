@@ -98,6 +98,7 @@ pub const WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE: i32 = -0x00010019; // the package's
 pub const WASMOS_ERR_PROC_SPAWN_NO_RUNTIME: i32 = -0x0001001A; // the package names a runtime this kernel does not provide; no child was created
 pub const WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: i32 = -0x0001001B; // the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down
 pub const WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: i32 = -0x0001001C; // the reserved lifecycle messages could not be attached to the new child, which was killed before it ran
+pub const WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: i32 = -0x0001001D; // the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created
 pub const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 pub const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 pub const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -704,6 +705,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_PROC_SPAWN_NO_RUNTIME => "the package names a runtime this kernel does not provide; no child was created",
         WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP => "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down",
         WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH => "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran",
+        WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM => "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created",
         WASMOS_ERR_PROC_PM_BUSY => "PM already has an incompatible in-flight operation",
         WASMOS_ERR_PROC_PM_BAD_ENDPOINT => "source endpoint owner lookup failed",
         WASMOS_ERR_PROC_PM_NO_CALLER => "source endpoint owner has no live process",

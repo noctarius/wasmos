@@ -57,6 +57,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_NO_RUNTIME` | -0x0001001A | the package names a runtime this kernel does not provide; no child was created |
 | `WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP` | -0x0001001B | the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down |
 | `WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH` | -0x0001001C | the reserved lifecycle messages could not be attached to the new child, which was killed before it ran |
+| `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM` | -0x0001001D | the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 

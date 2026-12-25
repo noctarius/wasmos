@@ -10,6 +10,9 @@ it names.
   prints the address, and reports after <ms> whether the marker is whole.
 - `block_dma_probe hostcall <phys>` calls block_buffer_copy and
   block_buffer_write on a victim's address.
+- `block_dma_probe lender/identify/xfer/flushvia` play a client that lends
+  its buffers to block servers and an app that names them without being lent
+  them (the role list is in the probe's header).
 - `block_dma_probe dma <phys> <id>...` sends BLOCK_IPC_READ_REQ with a
   block-buffer destination naming a victim's address, to the boot disk's
   driver (ATA on x86_64, virtio-blk on aarch64) and to its first partition
@@ -181,6 +184,148 @@ class BlockBufferAuthorityTest(unittest.TestCase):
             self._verdict(mark, "dma"),
             b"intact",
             f"a block server wrote into the victim's block buffer{self._tail()}",
+        )
+
+    # --- transfer buffers a client lent its servers ------------------------
+
+    def _start_lender(self, tag: str, ids: "list[str]") -> "tuple[int, int, int, dict]":
+        """Start a lender; return (mark, data bid, request bid, {id: borrow})."""
+        assert self.session is not None
+        mark = self.session.mark()
+        self.session.send(
+            f"spawn /boot/examples/block_dma_probe lender {tag} {VICTIM_MS} "
+            + " ".join(ids)
+        )
+        head = re.compile(
+            rb"\[bdp\] lender " + tag.encode() + rb" data=(\d+) req=(\d+)\r?\n"
+        )
+        last = re.compile(
+            rb"\[bdp\] lender "
+            + tag.encode()
+            + rb" id="
+            + re.escape(ids[-1].encode())
+            + rb" borrow=(-?\d+)\r?\n"
+        )
+        if not self.session.expect_from(mark, last, timeout_s=60):
+            self.fail(f"lender {tag} never lent its buffers{self._tail()}")
+        output = bytes(self.session.buf[mark:])
+        found = head.search(output)
+        self.assertIsNotNone(found, f"lender {tag} printed no buffer ids{self._tail()}")
+        borrows = {}
+        for target in ids:
+            line = re.search(
+                rb"\[bdp\] lender "
+                + tag.encode()
+                + rb" id="
+                + re.escape(target.encode())
+                + rb" borrow=(-?\d+)",
+                output,
+            )
+            self.assertIsNotNone(line, f"lender {tag} did not lend to {target}")
+            borrow = int(line.group(1))
+            self.assertGreater(
+                borrow, 0, f"lender {tag} could not lend to {target}{self._tail()}"
+            )
+            borrows[target] = borrow
+        return mark, int(found.group(1)), int(found.group(2)), borrows
+
+    def _lender_verdict(self, mark: int, tag: str) -> bytes:
+        assert self.session is not None
+        pattern = re.compile(
+            rb"\[bdp\] lender " + tag.encode() + rb" (intact|altered[^\r\n]*)"
+        )
+        if not self.session.expect_from(
+            mark, pattern, timeout_s=VICTIM_MS // 1000 + 60
+        ):
+            self.fail(f"lender {tag} never reported its marker{self._tail()}")
+        return pattern.search(self.session.buf[mark:]).group(1)
+
+    def _attack(self, role: str, args: str, targets: "list[str]") -> None:
+        """Run one attacker role and require block_dev.NOT_LENT from every target."""
+        assert self.session is not None
+        mark = self.session.mark()
+        self.session.send(f"spawn /boot/examples/block_dma_probe {role} {args}")
+        done = f"[bdp] {role} done".encode()
+        if not self.session.expect_from(mark, done, timeout_s=60):
+            self.fail(f"the {role} attacker never finished{self._tail()}")
+        output = bytes(self.session.buf[mark:])
+        for target in targets:
+            name = re.escape(target.encode())
+            self.assertNotIn(
+                f"[bdp] {role} id={target} not found".encode(),
+                output,
+                f"{target} is not a block device here{self._tail()}",
+            )
+            refused = re.search(
+                rb"\[bdp\] "
+                + role.encode()
+                + rb" id="
+                + name
+                + rb" refused rc=(-?\d+) (\S+)",
+                output,
+            )
+            self.assertIsNotNone(
+                refused,
+                f"{target} acted on a buffer the sender of {role} did not lend"
+                f"{self._tail()}",
+            )
+            self.assertEqual(
+                refused.group(2),
+                b"block_dev.NOT_LENT",
+                f"{target} refused {role} with {refused.group(2)!r}, not "
+                f"block_dev.NOT_LENT{self._tail()}",
+            )
+
+    def _targets(self) -> "list[str]":
+        layout = storage_layout()
+        return [layout.boot_disk, f"{layout.boot_disk}p1"]
+
+    def test_c_identify_writes_only_into_a_buffer_its_sender_lent(self):
+        """IDENTIFY naming another client's lent buffer is refused, buffer untouched.
+
+        Regression: #1011 -- virtio-blk, ATA and the partition manager wrote the
+        block descriptor into whatever transfer buffer id IDENTIFY named, on the
+        strength of any grant the server held, so an app could overwrite a
+        filesystem's staged block through the staging buffer it lends its server.
+        """
+        targets = self._targets()
+        mark, data_bid, _req_bid, _borrows = self._start_lender("idf", targets)
+        self._attack("identify", f"{data_bid} " + " ".join(targets), targets)
+        self.assertEqual(
+            self._lender_verdict(mark, "idf"),
+            b"intact",
+            f"IDENTIFY wrote into another client's lent buffer{self._tail()}",
+        )
+
+    def test_d_a_request_descriptor_is_read_only_from_its_sender(self):
+        """A FLUSH whose descriptor is in another client's request buffer is refused.
+
+        Regression: #1011 -- block servers read a transfer's descriptor from the
+        buffer id arg0 named on any grant they held, so an app could have a
+        server act on a descriptor another client wrote.
+        """
+        targets = self._targets()
+        mark, _data_bid, req_bid, _borrows = self._start_lender("flv", targets)
+        self._attack("flushvia", f"{req_bid} " + " ".join(targets), targets)
+        self.assertEqual(self._lender_verdict(mark, "flv"), b"intact")
+
+    def test_e_a_transfer_lands_only_in_a_buffer_its_sender_lent(self):
+        """A READ into another client's lent buffer is refused, with any borrow id.
+
+        Regression: #842 -- a server acts with the grant the kernel says the
+        SENDER made (xfer_buffer_lent_borrow), never the dst_borrow_id a request
+        names: neither none (0) nor the victim's own borrow id gets a sector into
+        the victim's buffer.
+        """
+        targets = self._targets()
+        mark, data_bid, _req_bid, borrows = self._start_lender("xfr", targets)
+        for target in targets:
+            self._attack("xfer", f"{data_bid} 0 {target}", [target])
+            self._attack("xfer", f"{data_bid} {borrows[target]} {target}", [target])
+        self.assertEqual(
+            self._lender_verdict(mark, "xfr"),
+            b"intact",
+            f"a block server read a sector into another client's buffer{self._tail()}",
         )
 
 

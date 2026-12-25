@@ -84,8 +84,10 @@ transferable, not reborrowable).
   whose cascade would revoke a reborrow with a live window is refused with
   `DMA_MAPPED`.
 - **A DMA window holds its frames.** `dma_map_borrow` takes one frame reference
-  on every page of the object the mapped range touches (`pfa_pin_pages`), and
-  only the end of the window drops it. Teardowns that cannot wait -- the owner's
+  on every page of the object the mapped range touches, all or none
+  (`pfa_try_pin_page`; a frame that cannot take one refuses the map with
+  `xfer_buffer.FRAME_REFS`, which the host call answers as `DENY`), and only
+  the end of the window drops it. Teardowns that cannot wait -- the owner's
   `release`, the owner's exit, an intermediate lender's exit -- revoke the
   borrow and detach the object from its owner at once: the owner's process is
   reaped and its frame reference goes as usual, never held back by a borrower's

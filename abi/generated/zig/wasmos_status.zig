@@ -345,6 +345,7 @@ pub const WASMOS_ERR_XFER_BUFFER_NOT_LENDER: i32 = -0x000B001A; // the context's
 pub const WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: i32 = -0x000B001B; // the context's borrow on the object lacks an access right the operation needs
 pub const WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: i32 = -0x000B001C; // the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id
 pub const WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: i32 = -0x000B001D; // the context holds no mapping of that borrow, or owns no mapped object with that buffer id
+pub const WASMOS_ERR_XFER_BUFFER_FRAME_REFS: i32 = -0x000B001E; // a frame a DMA mapping must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped
 pub const WASMOS_ERR_KERNEL_NO_CALLER: i32 = -0x00130001; // the calling process or its memory context could not be resolved
 pub const WASMOS_ERR_KERNEL_BAD_POINTER: i32 = -0x00130002; // the guest range is unmapped, or not permitted for this access
 pub const WASMOS_ERR_KERNEL_COPY_FAILED: i32 = -0x00130003; // the copy to or from guest memory failed
@@ -964,6 +965,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS => "xfer_buffer.INSUFFICIENT_RIGHTS",
         WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => "xfer_buffer.ALREADY_MAPPED",
         WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => "xfer_buffer.NOT_MAPPED",
+        WASMOS_ERR_XFER_BUFFER_FRAME_REFS => "xfer_buffer.FRAME_REFS",
         WASMOS_ERR_KERNEL_NO_CALLER => "kernel.NO_CALLER",
         WASMOS_ERR_KERNEL_BAD_POINTER => "kernel.BAD_POINTER",
         WASMOS_ERR_KERNEL_COPY_FAILED => "kernel.COPY_FAILED",
@@ -1504,6 +1506,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS => "the context's borrow on the object lacks an access right the operation needs",
         WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id",
         WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => "the context holds no mapping of that borrow, or owns no mapped object with that buffer id",
+        WASMOS_ERR_XFER_BUFFER_FRAME_REFS => "a frame a DMA mapping must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped",
         WASMOS_ERR_KERNEL_NO_CALLER => "the calling process or its memory context could not be resolved",
         WASMOS_ERR_KERNEL_BAD_POINTER => "the guest range is unmapped, or not permitted for this access",
         WASMOS_ERR_KERNEL_COPY_FAILED => "the copy to or from guest memory failed",
@@ -2791,6 +2794,7 @@ pub const XferBufferError = error{
     XferBufferInsufficientRights,
     XferBufferAlreadyMapped,
     XferBufferNotMapped,
+    XferBufferFrameRefs,
 };
 /// The `XferBufferError` a packed `xfer_buffer` code names, or null for any other code.
 pub fn xferBufferErrorFromCode(c: i32) ?XferBufferError {
@@ -2824,6 +2828,7 @@ pub fn xferBufferErrorFromCode(c: i32) ?XferBufferError {
         WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS => error.XferBufferInsufficientRights,
         WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => error.XferBufferAlreadyMapped,
         WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => error.XferBufferNotMapped,
+        WASMOS_ERR_XFER_BUFFER_FRAME_REFS => error.XferBufferFrameRefs,
         else => null,
     };
 }
@@ -2859,6 +2864,7 @@ pub fn xferBufferErrorCode(e: anyerror) ?i32 {
         error.XferBufferInsufficientRights => WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS,
         error.XferBufferAlreadyMapped => WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED,
         error.XferBufferNotMapped => WASMOS_ERR_XFER_BUFFER_NOT_MAPPED,
+        error.XferBufferFrameRefs => WASMOS_ERR_XFER_BUFFER_FRAME_REFS,
         else => null,
     };
 }

@@ -2282,6 +2282,49 @@ static void test_borrow_dma_holds_frames(test_stats_t* stats) {
           "#850 mapper exit: the dead mapper's window cannot be unmapped by anyone");
 }
 
+void stub_pfa_set_refcount(uint64_t phys, uint32_t count);
+
+/* A mapping holds a reference on every frame it covers or on none: a frame in
+ * the middle of the range whose count is saturated refuses the map with
+ * FRAME_REFS, and the references taken on the frames before it are dropped
+ * again.
+ * Regression: #850 -- the pin stopped at the saturated frame but the mapping
+ * recorded the whole range, so its unmap dropped references it never took and
+ * could free frames the owner still held. */
+static void test_borrow_dma_partial_pin_refused(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    xfer_buffer_borrow_t down = {0};
+    xfer_buffer_dma_mapping_t mapping = {0};
+    const uint64_t orphaned = xfer_buffer_dma_orphaned_pages();
+    const uint64_t violations = g_stub_pfa_violations;
+
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 880u, 3u * 4096u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 881u, BUFFER_BORROW_WRITE, &down) == 0,
+          "#850 partial pin: setup a three-page object and a borrow");
+    const uint64_t phys = xfer_buffer_object_phys(&owner.buffer);
+    stub_pfa_set_refcount(phys + 4096u, 254u);
+    check(stats,
+          xfer_buffer_dma_map_borrow(
+              &down, 0u, 3u * 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) ==
+              WASMOS_ERR_XFER_BUFFER_FRAME_REFS,
+          "#850 partial pin: a saturated frame mid-range refuses the map");
+    check(stats,
+          stub_pfa_refcount(phys) == 1u && stub_pfa_refcount(phys + 4096u) == 254u &&
+              stub_pfa_refcount(phys + 8192u) == 1u,
+          "#850 partial pin: no frame keeps a reference from the refused map");
+    check(stats,
+          xfer_buffer_unborrow(&down) == 0,
+          "#850 partial pin: nothing is mapped, so the borrow unborrows");
+    stub_pfa_set_refcount(phys + 4096u, 1u);
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 0u &&
+              stub_pfa_refcount(phys + 4096u) == 0u && stub_pfa_refcount(phys + 8192u) == 0u &&
+              g_stub_pfa_violations == violations &&
+              xfer_buffer_dma_orphaned_pages() == orphaned,
+          "#850 partial pin: the release frees every frame, once");
+}
+
 /* The two ways a mapper ends a mapping whose borrow may already be gone: the
  * dma_unmap_borrow host call's xfer_buffer_dma_unmap_borrow, authorized by the
  * borrower's context, and the reap of a mapper whose device was quiesced
@@ -2405,6 +2448,7 @@ int main(void) {
     test_cpu_mapping_authority_and_revoke_hook(&stats);
     test_borrow_dma_holds_frames(&stats);
     test_borrow_dma_unmap_after_revoke(&stats);
+    test_borrow_dma_partial_pin_refused(&stats);
 
     printf("test_xfer_buffer_object: %u passed, %u failed\n", stats.passed, stats.failed);
     return stats.failed == 0 ? 0 : 1;

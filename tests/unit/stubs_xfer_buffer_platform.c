@@ -45,6 +45,9 @@ uint64_t g_stub_pinned_pages;
 /* Frees of a frame already at 0 and pins of a free frame, summed over the run. */
 uint64_t g_stub_pfa_violations;
 
+/* The most references a frame carries, as in the real allocator (PFA_REF_MAX). */
+#define STUB_PFA_REF_MAX 254u
+
 /* The count slot of the page holding phys, or NULL for an address the bump
  * allocator never handed out. */
 static uint32_t* refcount_slot(uint64_t phys) {
@@ -111,8 +114,31 @@ void pfa_free_pages(uint64_t base, uint64_t pages) {
     }
 }
 
-/* Takes one reference on each page. A free page is a violation: counted in
- * g_stub_pfa_violations and left free. */
+/* Takes one reference on the page holding phys when it can carry one: 1, or 0
+ * for a free page, a page at STUB_PFA_REF_MAX and an address never handed out,
+ * like the real pfa_try_pin_page. A refusal is not a violation. */
+int pfa_try_pin_page(uint64_t phys) {
+    uint32_t* slot = refcount_slot(phys);
+    if (!slot || *slot == 0u || *slot >= STUB_PFA_REF_MAX) {
+        return 0;
+    }
+    (*slot)++;
+    g_stub_pinned_pages++;
+    return 1;
+}
+
+/* Sets the reference count of the page holding phys, for a case that needs a
+ * frame the allocator would refuse another reference on. */
+void stub_pfa_set_refcount(uint64_t phys, uint32_t count) {
+    uint32_t* slot = refcount_slot(phys);
+    if (slot) {
+        *slot = count;
+    }
+}
+
+/* Takes one reference on each page. A free page and a page at STUB_PFA_REF_MAX
+ * are violations: counted in g_stub_pfa_violations, and the call ends there,
+ * leaving the pages after it alone -- as the real pfa_pin_pages does. */
 void pfa_pin_pages(uint64_t base, uint64_t pages) {
     g_stub_pinned_pages += pages;
     for (uint64_t i = 0; i < pages; i++) {
@@ -120,9 +146,9 @@ void pfa_pin_pages(uint64_t base, uint64_t pages) {
         if (!slot) {
             continue;
         }
-        if (*slot == 0u) {
+        if (*slot == 0u || *slot >= STUB_PFA_REF_MAX) {
             g_stub_pfa_violations++;
-            continue;
+            return;
         }
         (*slot)++;
     }

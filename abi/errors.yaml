@@ -419,6 +419,7 @@ domains:
       - { name: INSUFFICIENT_RIGHTS,    description: "the context's borrow on the object lacks an access right the operation needs" }
       - { name: ALREADY_MAPPED,         description: "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id" }
       - { name: NOT_MAPPED,             description: "the context holds no mapping of that borrow, or owns no mapped object with that buffer id" }
+      - { name: FRAME_REFS,             description: "a frame a DMA mapping must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped" }
 
   kernel:
     id: 19

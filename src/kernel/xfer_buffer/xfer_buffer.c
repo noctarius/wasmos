@@ -267,20 +267,34 @@ static int object_has_active_borrow(uint32_t buffer_id) {
 }
 
 /* Takes the frame reference a borrow-side mapping of [offset, offset+length)
- * holds: one on every page of the object the range touches. A FRAMEBUFFER
- * object's firmware frames are not the allocator's and get none. */
-static void borrow_dma_pin(borrow_slot_t* slot, const object_slot_t* object, uint32_t offset,
-                           uint32_t length) {
+ * holds: one on every page of the object the range touches, all or none. A
+ * frame that cannot take one more (pfa_try_pin_page: its count saturated, #939,
+ * or the frame quarantined) refuses the whole mapping with FRAME_REFS, after
+ * the references already taken are dropped again, so the slot never records a
+ * reference it does not hold. A FRAMEBUFFER object's firmware frames are not
+ * the allocator's and get none. */
+static int borrow_dma_pin(borrow_slot_t* slot, const object_slot_t* object, uint32_t offset,
+                          uint32_t length) {
     slot->dma_pin_base = 0u;
     slot->dma_pin_pages = 0u;
     if (object->kind != BUFFER_KIND_TRANSFER) {
-        return;
+        return WASMOS_ERR_NONE;
     }
     uint32_t first = offset / XFER_PAGE_SIZE;
     uint32_t last = (offset + length - 1u) / XFER_PAGE_SIZE;
-    slot->dma_pin_base = object->phys_base + (uint64_t)first * XFER_PAGE_SIZE;
-    slot->dma_pin_pages = last - first + 1u;
-    pfa_pin_pages(slot->dma_pin_base, slot->dma_pin_pages);
+    uint64_t base = object->phys_base + (uint64_t)first * XFER_PAGE_SIZE;
+    uint32_t pages = last - first + 1u;
+    for (uint32_t i = 0; i < pages; i++) {
+        if (!pfa_try_pin_page(base + (uint64_t)i * XFER_PAGE_SIZE)) {
+            if (i != 0u) {
+                pfa_free_pages(base, i);
+            }
+            return WASMOS_ERR_XFER_BUFFER_FRAME_REFS;
+        }
+    }
+    slot->dma_pin_base = base;
+    slot->dma_pin_pages = pages;
+    return WASMOS_ERR_NONE;
 }
 
 /* Counts a live mapping's pages in g_dma_orphaned_pages, once. */
@@ -1023,7 +1037,10 @@ static int xfer_buffer_dma_map_borrow_locked(const xfer_buffer_borrow_t* borrow,
     if (slot->dma_active) {
         return WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE;
     }
-    borrow_dma_pin(slot, object, offset, length);
+    int pin_rc = borrow_dma_pin(slot, object, offset, length);
+    if (pin_rc != WASMOS_ERR_NONE) {
+        return pin_rc;
+    }
     slot->dma_active = 1u;
     slot->dma_stranded = 0u;
     slot->dma_orphaned = 0u;

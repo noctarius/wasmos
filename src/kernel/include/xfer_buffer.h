@@ -451,6 +451,9 @@ int xfer_buffer_dma_map_owned(const xfer_buffer_owner_t* owner, uint32_t offset,
  *     requests a direction the borrow's rights do not permit.</li>
  * <li>{@code WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE} - this borrow already has an active DMA
  *     mapping.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_FRAME_REFS} - a frame in the range cannot take
+ *     the mapping's reference (count saturated, or quarantined); no reference is
+ *     kept and nothing is mapped.</li>
  * </ul>
  */
 int xfer_buffer_dma_map_borrow(const xfer_buffer_borrow_t* borrow, uint32_t offset, uint32_t length,

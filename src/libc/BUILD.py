@@ -16,6 +16,7 @@ SOURCES = [
     "ctype.c",
     "dlfcn.c",
     "ipc_managed.c",
+    "mem.c",
     "powf.c",
     "process.c",
     "qsort.c",

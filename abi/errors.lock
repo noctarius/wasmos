@@ -450,6 +450,7 @@ code keyring.FULL = 12
 code keyring.NOT_RUNNING = 13
 code keyring.NO_REPLY = 14
 code keyring.CLIENT_START = 15
+code keyring.NO_CA_ROOTS = 16
 code audio.NO_DEVICE = 1
 code audio.BAD_DESCRIPTOR = 2
 code audio.UNSUPPORTED_FORMAT = 3

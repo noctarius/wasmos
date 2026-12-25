@@ -29,6 +29,7 @@ int32_t libtls_ed25519_public(const void* priv, void* pub);
 int32_t libtls_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig);
 int32_t libtls_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len, const void* sig);
 int32_t libtls_trust_pem(const void* pem, uint32_t pem_len);
+int32_t libtls_trust_der_nocopy(const void* der, uint32_t der_len);
 int32_t libtls_tls_open(const void* host, uint32_t host_len);
 int32_t libtls_tls_free(int32_t session);
 int32_t libtls_tls_feed(int32_t session, const void* in, uint32_t in_len);

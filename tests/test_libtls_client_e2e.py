@@ -4,7 +4,10 @@ examples/c/libtls_client talks to TLS servers on the host through libtls.wlp's
 TLS client over a plain net-stack TCP socket: the handshake, the certificate
 verification and the records all run in the guest process's native mbedTLS
 payload, and net-stack carries TCP only. The client loads the system trust
-store asynchronously through fs-manager (wasmos_tls_trust_system_async). Each
+store asynchronously from the keyring, which publishes the CA roots of the
+system bundle (wasmos_tls_trust_system_async; #1049), and maps them read-only
+without copying them; a second load in the same process answers the same
+count without asking the keyring again. Each
 host server speaks one protocol version, so a run says which version it
 exercised, and listens on a port the kernel picks, which the guest is told on
 its command line. The servers record what they saw of each connection -- the
@@ -40,8 +43,8 @@ The client drives the session in both of its modes: as event-loop code
 
 The trust store is hermetic: the session boots a private copy of the ESP
 (QemuConfig.esp_prepare) whose system bundle, system/net/certificates/
-ca-certs.pem, holds the test CA alone, so the tree's own ESP is never
-written.
+ca-certs.pem, holds the test CA alone, so the keyring publishes that one
+root and the tree's own ESP is never written.
 
 A handshake needs randomness from random_get, which an aarch64 host CPU
 under HVF may lack (tests/test_random_get.py; #649). The client then fails
@@ -101,6 +104,7 @@ _RESPONSE = (
 # The client's lines (examples/c/libtls_client/libtls_client.c).
 ENTROPY = re.compile(rb"libtls_client: entropy (available|unavailable)")
 TRUST = re.compile(rb"libtls_client: trust (-?\d+)")
+TRUST_AGAIN = re.compile(rb"libtls_client: trust-again (-?\d+)")
 HANDSHAKE_OK = re.compile(rb"libtls_client: handshake ok ([0-9a-f]{4}) ([0-9a-f]{4})")
 HANDSHAKE_FAIL = re.compile(rb"libtls_client: handshake -?\d+ (\S+)")
 LATCHED = b"libtls_client: latched ok"
@@ -403,6 +407,9 @@ class _ClientSession:
         trust = TRUST.search(session.buf, start)
         self.assertIsNotNone(trust)
         self.assertEqual(int(trust.group(1)), 1, "the test CA is the one trust anchor")
+        again = TRUST_AGAIN.search(session.buf, start)
+        self.assertIsNotNone(again)
+        self.assertEqual(int(again.group(1)), 1, "a second load answers the same count")
         return start, ENTROPY.search(session.buf, start).group(1) == b"available"
 
     def _no_entropy(self, start: int) -> None:

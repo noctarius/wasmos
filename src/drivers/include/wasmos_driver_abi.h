@@ -1768,6 +1768,31 @@ typedef struct {
 _Static_assert(sizeof(wasmos_devmgr_record_entry_t) == 16u + DEVMGR_IDENTITY_MAX,
                "wasmos_devmgr_record_entry_t is part of the DEVMGR_LIST_RECORDS_REQ ABI");
 
+/* The TLS CA roots the keyring publishes (KEYRING_IPC_CA_ROOTS_REQ): one
+ * transfer buffer, read-only to every borrower, laid out as this header, then
+ * `count` wasmos_keyring_ca_root_t entries, then the roots' DER bytes. Every
+ * offset counts from the start of the header; every root lies whole inside
+ * `size`, which is never more than the buffer holds. A reader that finds a
+ * `version` it does not know reads nothing else. */
+#define WASMOS_KEYRING_CA_STORE_VERSION 1u
+typedef struct {
+    uint32_t version;    /* WASMOS_KEYRING_CA_STORE_VERSION */
+    uint32_t generation; /* the load that filled the store, from 1 */
+    uint32_t count;      /* roots, at least 1 */
+    uint32_t size;       /* bytes of header, table and DER */
+} wasmos_keyring_ca_store_t;
+_Static_assert(sizeof(wasmos_keyring_ca_store_t) == 16u,
+               "wasmos_keyring_ca_store_t is part of the KEYRING_IPC_CA_ROOTS_REQ ABI");
+
+/* One root of the store: an X.509 certificate, DER, `length` bytes at
+ * `offset`. */
+typedef struct {
+    uint32_t offset;
+    uint32_t length;
+} wasmos_keyring_ca_root_t;
+_Static_assert(sizeof(wasmos_keyring_ca_root_t) == 8u,
+               "wasmos_keyring_ca_root_t is part of the KEYRING_IPC_CA_ROOTS_REQ ABI");
+
 /* The DMA half of a spawn profile. `direction_flags` is a mask of
  * WASMOS_DMA_DIR_*; `max_bytes` bounds a single mapping; `window_count` is how
  * many wasmos_dma_window_t entries follow the variable-length tail described

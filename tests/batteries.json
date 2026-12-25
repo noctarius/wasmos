@@ -154,6 +154,7 @@
       "needs_qemu": true,
       "files": [
         "test_keyring.py",
+        "test_keyring_ca_roots.py",
         "test_signed_packages.py",
         "test_trust.py"
       ]

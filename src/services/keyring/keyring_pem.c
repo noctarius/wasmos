@@ -28,6 +28,15 @@ static int32_t find(const char* hay, uint32_t len, uint32_t from, const char* ne
     return -1;
 }
 
+static int same(const char* a, const char* b, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        if (a[i] != b[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int b64_value(char c) {
     if (c >= 'A' && c <= 'Z') {
         return c - 'A';
@@ -47,24 +56,16 @@ static int b64_value(char c) {
     return -1;
 }
 
-int32_t keyring_pem_to_der(const char* pem, uint32_t len, uint8_t* der, uint32_t cap) {
-    if (!pem || !der) {
-        return -1;
-    }
-    int32_t begin = find(pem, len, 0, k_begin, (uint32_t)(sizeof(k_begin) - 1u));
-    if (begin < 0) {
-        return -1;
-    }
-    uint32_t body = (uint32_t)begin + (uint32_t)(sizeof(k_begin) - 1u);
-    int32_t end = find(pem, len, body, k_end, (uint32_t)(sizeof(k_end) - 1u));
-    if (end < 0) {
-        return -1;
-    }
+/* Decode the base64 of pem[from, to) -- line breaks and blanks skipped,
+ * '=' padding only at the end -- into `der`, at most `cap` bytes; with `der`
+ * NULL, only count the bytes. Returns the decoded length (> 0), or -1 when the
+ * text is not base64, decodes to nothing, or does not fit `cap`. */
+static int32_t b64_decode(const char* pem, uint32_t from, uint32_t to, uint8_t* der, uint32_t cap) {
     uint32_t acc = 0;
     uint32_t bits = 0;
     uint32_t out = 0;
     uint32_t pad = 0;
-    for (uint32_t i = body; i < (uint32_t)end; ++i) {
+    for (uint32_t i = from; i < to; ++i) {
         char c = pem[i];
         if (c == '\n' || c == '\r' || c == ' ' || c == '\t') {
             continue;
@@ -81,16 +82,85 @@ int32_t keyring_pem_to_der(const char* pem, uint32_t len, uint8_t* der, uint32_t
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            if (out >= cap) {
-                return -1;
+            if (der) {
+                if (out >= cap) {
+                    return -1;
+                }
+                der[out] = (uint8_t)(acc >> bits);
             }
-            der[out++] = (uint8_t)(acc >> bits);
+            ++out;
         }
     }
     if (pad > 2 || out == 0) {
         return -1;
     }
     return (int32_t)out;
+}
+
+int32_t keyring_pem_to_der(const char* pem, uint32_t len, uint8_t* der, uint32_t cap) {
+    if (!pem || !der) {
+        return -1;
+    }
+    int32_t begin = find(pem, len, 0, k_begin, (uint32_t)(sizeof(k_begin) - 1u));
+    if (begin < 0) {
+        return -1;
+    }
+    uint32_t body = (uint32_t)begin + (uint32_t)(sizeof(k_begin) - 1u);
+    int32_t end = find(pem, len, body, k_end, (uint32_t)(sizeof(k_end) - 1u));
+    if (end < 0) {
+        return -1;
+    }
+    return b64_decode(pem, body, (uint32_t)end, der, cap);
+}
+
+int32_t keyring_pem_next_cert(const char* pem, uint32_t len, uint32_t* pos, uint8_t* der,
+                              uint32_t cap) {
+    static const char begin[] = "-----BEGIN ";
+    static const char end[] = "-----END ";
+    static const char dashes[] = "-----";
+    static const char cert[] = "CERTIFICATE";
+    const uint32_t begin_len = (uint32_t)(sizeof(begin) - 1u);
+    const uint32_t end_len = (uint32_t)(sizeof(end) - 1u);
+    const uint32_t dashes_len = (uint32_t)(sizeof(dashes) - 1u);
+    if (!pem || !pos) {
+        return 0;
+    }
+    while (*pos < len) {
+        int32_t at = find(pem, len, *pos, begin, begin_len);
+        if (at < 0) {
+            *pos = len;
+            return 0;
+        }
+        uint32_t label = (uint32_t)at + begin_len;
+        int32_t label_end = find(pem, len, label, dashes, dashes_len);
+        if (label_end < 0) {
+            *pos = len;
+            return 0;
+        }
+        uint32_t label_len = (uint32_t)label_end - label;
+        uint32_t body = (uint32_t)label_end + dashes_len;
+        /* The block ends at "-----END <label>-----"; a block with no end is
+         * not one, and the search goes on after its BEGIN line. */
+        int32_t stop = find(pem, len, body, end, end_len);
+        while (stop >= 0) {
+            uint32_t tail = (uint32_t)stop + end_len;
+            if (tail + label_len + dashes_len <= len && same(pem + tail, pem + label, label_len) &&
+                same(pem + tail + label_len, dashes, dashes_len)) {
+                break;
+            }
+            stop = find(pem, len, tail, end, end_len);
+        }
+        if (stop < 0) {
+            *pos = body;
+            continue;
+        }
+        *pos = (uint32_t)stop + end_len + label_len + dashes_len;
+        if (label_len != (uint32_t)(sizeof(cert) - 1u) || !same(pem + label, cert, label_len)) {
+            continue; /* another kind of block */
+        }
+        return b64_decode(pem, body, (uint32_t)stop, der, cap);
+    }
+    return 0;
 }
 
 int keyring_der_kind(const uint8_t* der, uint32_t len) {

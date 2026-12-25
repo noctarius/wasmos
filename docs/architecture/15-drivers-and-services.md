@@ -1102,11 +1102,34 @@ These have documents of their own or are described in their source.
 | `volume-manager` (Zig) | publishes every filesystem found on a block device as a volume ([Volume Manager](37-volume-manager.md)) | `ipc.basic`, `svc.class`, `inventory.storage` | `volume`, class `volume` |
 | `net-stack` (native) | lwIP network stack ([Networking](22-networking-virtio-net-and-stack.md)) | `ipc.basic` | `net.stack` |
 | `midi` (Zig) | synthesizes MIDI files into an audio stream ([Audio](39-audio.md)) | `ipc.basic`, `svc.class` | class `midi` |
-| `keyring` | loads the trusted package-signing keys ([Capability and Policy](10-capability-and-policy.md)) | `ipc.basic`, `keyring.register` | `keyring` |
+| `keyring` | loads the trusted package-signing keys ([Capability and Policy](10-capability-and-policy.md)) and publishes the TLS CA roots | `ipc.basic`, `keyring.register` | `keyring` |
 | `appreg` | registry of installed applications ([CLI and User Space](23-cli-and-user-space.md)) | `ipc.basic`, `svc.class` | `appreg`, class `apps` |
 | `workbench` (kind `app`) | desktop shell ([Graphics](20-graphics-framebuffer-and-compositor.md)) | see its `linker.metadata` | `workbench` |
 | `filechooser` (kind `app`) | system file chooser ([Graphics](20-graphics-framebuffer-and-compositor.md)) | see its `linker.metadata` | `filechooser` |
 | `script-broker` | subsystem broker for `#!` scripts | `subsystem.register` | nothing |
+
+**The keyring's TLS CA roots.** The keyring is the system's trust authority
+for TLS too. Before it registers its name it reads the CA bundle
+`/boot/system/net/certificates/ca-certs.pem` (one `FS_IPC_READ_PATH_REQ` into
+a 1 MiB transfer buffer it owns and lends fs-manager), decodes each
+`CERTIFICATE` block to DER (`keyring_pem_next_cert`; blocks of other labels
+and blocks whose base64 does not decode are passed over), and publishes the
+roots in a second transfer buffer it owns: a `wasmos_keyring_ca_store_t`
+header (format version, generation, count, size), a table of
+`wasmos_keyring_ca_root_t` offset/length entries, then the DER, in bundle
+order (`wasmos_driver_abi.h`). `KEYRING_IPC_CA_ROOTS_REQ` (no arguments) lends
+the requesting process a READ borrow on that buffer and answers its id and the
+store's size; the process maps it read-only with `xfer_buffer_map_borrow`, so
+every process reads the same frames and none can change them (doc 12,
+"Read-only windows"; TODO(#1054): a link-set library instance's view of a
+read-only window is writable). The request needs no capability (doc 10). A
+process holds one borrow per buffer, so a second request from it answers
+`WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED`. The store is loaded once per
+keyring start (generation 1); a bundle that is absent, empty, larger than the
+buffer or without a root that decodes leaves no store, logged with its reason,
+and the request answers `WASMOS_ERR_KEYRING_NO_CA_ROOTS`. libtls.wlp's system
+trust load is the client ([Dynamic Libraries](41-dynamic-libraries.md),
+"Native-Backed Libraries"); net-stack still reads the bundle itself (#175 P4).
 
 ---
 
@@ -1304,7 +1327,7 @@ which may have many.
 | `gfx`           | `gfx-compositor` | Graphics compositor                        |
 | `vt`            | `vt`             | Virtual terminal multiplexer               |
 | `supervisor`    | `supervisor`     | Unit submission, listing, and control      |
-| `keyring`       | `keyring`        | Trusted package-signing keys               |
+| `keyring`       | `keyring`        | Trusted package-signing keys, TLS CA roots |
 | `appreg`        | `appreg`         | Installed applications                     |
 | `workbench`     | `workbench`      | Application catalog and launch             |
 | `filechooser`   | `filechooser`    | File chooser dialog                        |

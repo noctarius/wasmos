@@ -1,15 +1,17 @@
 /* tls_facade.c - the TLS client of libtls.wlp (wasmos/tls.h): the wasm side,
  * which calls the session functions libtls.nlib.yaml bridges
- * (abi/generated/nlib/libtls/libtls.h) and reads the system trust store
- * through fs-manager on the caller's event loop. */
+ * (abi/generated/nlib/libtls/libtls.h) and loads the system trust store from
+ * the keyring on the caller's event loop. */
 #include "wasmos/tls.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 #include "libtls.h"
 #include "libtls_facade.h"
 #include "wasmos/api.h"
+#include "wasmos/ipc.h"
+#include "wasmos/startup.h"
+#include "wasmos_driver_abi.h"
 #include "wasmos_opcodes.h"
 #include "wasmos_status.h"
 
@@ -23,95 +25,151 @@ int32_t wasmos_tls_trust_pem(const void* pem, uint32_t len) {
     return rc ? rc : libtls_answer(libtls_trust_pem(pem, len, &value), value);
 }
 
+/* The stages of a system trust load (wasmos_tls_trust_load_t.stage). */
+#define TRUST_IDLE 0
+#define TRUST_LOOKUP 1 /* the process manager is asked for the keyring's endpoint */
+#define TRUST_ROOTS 2  /* the keyring is asked for its CA store */
+#define TRUST_LOADED 3 /* answered from the store this process mapped already */
+
+/* The keyring's CA store in this process: whether it is mapped, and how many
+ * of its roots the trust store took. The window and the certificates that
+ * point into it stay for the life of the process; a process holds one borrow
+ * on the store, so it is not asked for again. */
+static int g_system_mapped;
+static int32_t g_system_roots;
+
+/* The reply predicate of a load's record: the process manager's answer sends
+ * the keyring request on the same record, and the keyring's answer settles
+ * it (wasmos/libsys.h, WASMOS_SYS_IPC_FUTURE_RESENT). */
+static int32_t trust_reply(void* user, const wasmos_ipc_message_t* reply) {
+    wasmos_tls_trust_load_t* load = user;
+    if (load->stage == TRUST_LOOKUP) {
+        if (reply->type != SVC_IPC_LOOKUP_RESP || reply->arg0 < 0) {
+            return WASMOS_ERR_TLS_NO_TRUST; /* no keyring service is registered */
+        }
+        const int32_t keyring = reply->arg0;
+        load->stage = TRUST_ROOTS;
+        /* A send that fails rejects the future itself. */
+        (void)wasmos_sys_wasm_ipc_future_send(load->request.loop,
+                                              &load->request,
+                                              keyring,
+                                              load->reply_endpoint,
+                                              KEYRING_IPC_CA_ROOTS_REQ,
+                                              0,
+                                              0,
+                                              0,
+                                              0,
+                                              NULL);
+        return WASMOS_SYS_IPC_FUTURE_RESENT;
+    }
+    if (reply->type == KEYRING_IPC_RESP) {
+        return 0;
+    }
+    return reply->type == KEYRING_IPC_ERROR && reply->arg0 < 0 ? reply->arg0
+                                                               : WASMOS_ERR_KEYRING_NO_REPLY;
+}
+
 wasmos_future_t* wasmos_tls_trust_system_async(wasmos_sys_event_loop_t* loop,
                                                wasmos_tls_trust_load_t* load,
                                                int32_t reply_endpoint) {
-    static const char path[] = WASMOS_TLS_SYSTEM_TRUST;
-    const int32_t path_len = (int32_t)(sizeof(path) - 1u);
-    if (loop == NULL || load == NULL || load->buffer_id > 0) {
+    if (loop == NULL || load == NULL || load->stage != TRUST_IDLE || reply_endpoint < 0) {
         return NULL;
     }
-    const int32_t fs_endpoint = wasmos_fs_endpoint();
-    if (fs_endpoint < 0 || reply_endpoint < 0) {
-        return NULL;
+    wasmos_sys_wasm_ipc_future_init(&load->request, trust_reply, load);
+    load->reply_endpoint = reply_endpoint;
+    if (g_system_mapped) {
+        load->stage = TRUST_LOADED;
+        (void)wasmos_promise_resolve(&load->request.promise, 0);
+        return &load->request.future;
     }
-    /* TODO(#1049): every process reads the whole bundle through fs-manager and
-     * parses it itself, until keyring publishes the CA roots as a read-only
-     * shared store that a process maps and parses in place. */
-    /* The exchange is this process's request, so this process owns the
-     * buffer: it lends fs-manager read and write over it, the path goes in
-     * and the bundle comes back in the same object, fs-manager returns its
-     * grant before it answers, and wasmos_tls_trust_system_finish releases it
-     * (docs/architecture/12-dma-transfers.md, "The object / owner / borrow
-     * model"). */
-    const int32_t bid = wasmos_xfer_buffer_acquire((int32_t)WASMOS_TLS_TRUST_LOAD_CAP);
-    if (bid < 0) {
-        return NULL;
+    int32_t name[4];
+    wasmos_ipc_pack_name16("keyring", name);
+    load->stage = TRUST_LOOKUP;
+    return wasmos_sys_wasm_ipc_future_send(loop,
+                                           &load->request,
+                                           wasmos_startup_proc_endpoint(),
+                                           reply_endpoint,
+                                           SVC_IPC_LOOKUP_REQ,
+                                           name[0],
+                                           name[1],
+                                           name[2],
+                                           name[3],
+                                           NULL);
+}
+
+/* Maps the keyring's CA store, `size` bytes behind READ borrow `borrow`,
+ * read-only into linear memory and adds every root of its table
+ * (wasmos_keyring_ca_store_t) to the trust store where it lies. The native
+ * code reads the window through the facade's view of linear memory
+ * (docs/architecture/41-dynamic-libraries.md, "Memory"), which each call
+ * extends over the root it is given. A root that lies outside the store or
+ * does not parse is skipped. Returns the roots added, NO_TRUST for none, or
+ * the code the mapping or a call failed with. */
+static int32_t trust_system_add(int32_t borrow, uint32_t size) {
+    const int32_t at = wasmos_xfer_buffer_map_borrow(borrow, WASMOS_BUFFER_GRANT_READ);
+    if (at < 0) {
+        return at;
     }
-    int32_t grant = -1;
-    if (wasmos_xfer_buffer_write(bid, path, path_len, 0) != 0 ||
-        (grant = wasmos_xfer_buffer_borrow(
-             fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE)) < 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        return NULL;
+    g_system_mapped = 1;
+    const uint8_t* store = (const uint8_t*)(uintptr_t)at;
+    wasmos_keyring_ca_store_t header;
+    if (size < sizeof(header)) {
+        return WASMOS_ERR_TLS_NO_TRUST;
     }
-    load->buffer_id = bid;
-    wasmos_sys_wasm_fs_request_init(&load->request);
-    wasmos_future_t* future = wasmos_sys_wasm_fs_request_send(loop,
-                                                              &load->request,
-                                                              fs_endpoint,
-                                                              reply_endpoint,
-                                                              FS_IPC_READ_PATH_REQ,
-                                                              path_len,
-                                                              (int32_t)WASMOS_TLS_TRUST_LOAD_CAP,
-                                                              bid,
-                                                              grant,
-                                                              NULL);
-    if (future == NULL) {
-        (void)wasmos_xfer_buffer_release(bid);
-        load->buffer_id = 0;
+    memcpy(&header, store, sizeof(header));
+    const uint32_t table = (uint32_t)sizeof(header);
+    if (header.version != WASMOS_KEYRING_CA_STORE_VERSION || header.size > size ||
+        header.size < table ||
+        header.count > (header.size - table) / (uint32_t)sizeof(wasmos_keyring_ca_root_t)) {
+        return WASMOS_ERR_TLS_NO_TRUST;
     }
-    return future;
+    const uint32_t der_from = table + header.count * (uint32_t)sizeof(wasmos_keyring_ca_root_t);
+    for (uint32_t i = 0; i < header.count; ++i) {
+        wasmos_keyring_ca_root_t root;
+        memcpy(&root, store + table + i * (uint32_t)sizeof(root), sizeof(root));
+        if (root.length == 0u || root.offset < der_from || root.offset > header.size ||
+            root.length > header.size - root.offset) {
+            continue;
+        }
+        int32_t value = 0;
+        const int32_t rc =
+            libtls_answer(libtls_trust_der_nocopy(store + root.offset, root.length, &value), value);
+        if (rc > 0) {
+            g_system_roots += rc;
+        } else if (rc != WASMOS_ERR_TLS_NO_TRUST) {
+            return rc;
+        }
+    }
+    return g_system_roots > 0 ? g_system_roots : WASMOS_ERR_TLS_NO_TRUST;
 }
 
 int32_t wasmos_tls_trust_system_finish(wasmos_tls_trust_load_t* load) {
     int32_t status = 0;
     uintptr_t value = 0;
-    if (load == NULL || load->buffer_id <= 0) {
+    if (load == NULL || load->stage == TRUST_IDLE ||
+        !wasmos_future_poll(&load->request.future, &status, &value)) {
+        /* Not settled: the request stays in flight. */
         return WASMOS_ERR_CRYPTO_BAD_ARGS;
     }
-    const int32_t bid = load->buffer_id;
-    int32_t rc;
-    if (!wasmos_future_poll(&load->request.ipc.future, &status, &value)) {
-        /* Not settled: the request stays in flight and the buffer lent. */
-        return WASMOS_ERR_CRYPTO_BAD_ARGS;
+    const int32_t stage = load->stage;
+    load->stage = TRUST_IDLE;
+    if (stage == TRUST_LOADED) {
+        return g_system_roots > 0 ? g_system_roots : WASMOS_ERR_TLS_NO_TRUST;
     }
-    const int32_t len =
-        status == 0 ? (int32_t)wasmos_sys_wasm_fs_request_reply(&load->request)->arg0 : 0;
+    if (status == WASMOS_ERR_KEYRING_NO_CA_ROOTS ||
+        (stage == TRUST_ROOTS && status == WASMOS_PEER_GONE)) {
+        /* The keyring holds no root, or has ended. */
+        return WASMOS_ERR_TLS_NO_TRUST;
+    }
     if (status != 0) {
-        rc = status;
-    } else if (len < 0) {
-        rc = len;
-    } else if (len == 0) {
-        rc = WASMOS_ERR_TLS_NO_TRUST;
-    } else if ((uint32_t)len >= WASMOS_TLS_TRUST_LOAD_CAP) {
-        /* The bundle filled the buffer, so its tail may be cut off. */
-        rc = WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL;
-    } else {
-        uint8_t* pem = malloc((size_t)len);
-        if (pem == NULL) {
-            rc = WASMOS_ERR_CRYPTO_NO_MEMORY;
-        } else {
-            rc = wasmos_xfer_buffer_read(bid, pem, len, 0);
-            if (rc >= 0) {
-                rc = wasmos_tls_trust_pem(pem, (uint32_t)len);
-            }
-            free(pem);
-        }
+        return status;
     }
-    (void)wasmos_xfer_buffer_release(bid);
-    load->buffer_id = 0;
-    return rc;
+    const int32_t rc = libtls_ready();
+    if (rc != 0) {
+        return rc;
+    }
+    const wasmos_ipc_message_t* reply = wasmos_sys_wasm_ipc_future_reply(&load->request);
+    return trust_system_add(reply->arg1, (uint32_t)reply->arg2);
 }
 
 int32_t wasmos_tls_client(const char* host) {

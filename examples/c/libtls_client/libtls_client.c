@@ -5,8 +5,10 @@
  *
  * Usage: libtls_client <ipv4> <port> <host> [loop|block] [echo <bytes>]
  *
- * It loads the system trust store on its event loop
- * (wasmos_tls_trust_system_async), connects to <ipv4>:<port> and opens a
+ * It loads the system trust store, the CA roots the keyring publishes, on its
+ * event loop (wasmos_tls_trust_system_async), and loads it a second time,
+ * which the process answers from the store it holds, without asking the
+ * keyring again. It connects to <ipv4>:<port> and opens a
  * session for <host>: the name the server's certificate must carry, sent as
  * SNI when it is a DNS name. Then it sends "GET / HTTP/1.0" and prints the
  * response body, or with `echo` sends <bytes> bytes of a fixed pattern
@@ -20,6 +22,7 @@
  * It prints, each on a line of its own and prefixed "libtls_client: ":
  *   entropy available|unavailable   whether random_get serves randomness
  *   trust <n>                       wasmos_tls_trust_system_finish's result
+ *   trust-again <n>                 its result for the second load
  *   refusals ok|FAIL ...            the session calls' argument refusals
  *   handshake ok <version> <suite>  hex, after a completed handshake, or
  *   handshake <code> <name>         the code that ended it, then
@@ -50,8 +53,7 @@
  * record (2^14 bytes) and than the session's WASMOS_TLS_BUFFER, so a write
  * answers WANT_WRITE until the ciphertext before it is drained. */
 #define ECHO_CHUNK 32768u
-/* How many times a trust load that found fs-manager's queue full starts
- * again. */
+/* How many times a trust load that found a queue full starts again. */
 #define TRUST_LOAD_TRIES 8
 /* How long net.stack has to register its name, and how often the loop that
  * awaits it wakes to check that deadline. */
@@ -115,8 +117,8 @@ static uint8_t echo_byte(uint32_t i) {
     return (uint8_t)((i * 2654435761u) >> 24);
 }
 
-/* Loads the system trust store through fs-manager on the lookup loop, whose
- * endpoint receives the reply. Returns wasmos_tls_trust_system_finish's
+/* Loads the system trust store from the keyring on the lookup loop, whose
+ * endpoint receives the replies. Returns wasmos_tls_trust_system_finish's
  * result, or WASMOS_ERR_TLS_NO_TRUST when the load cannot start. */
 static int32_t load_trust(int32_t reply_ep) {
     static wasmos_tls_trust_load_t load;
@@ -132,7 +134,8 @@ static int32_t load_trust(int32_t reply_ep) {
         if (rc != WASMOS_FULL) {
             break;
         }
-        /* fs-manager's queue was full: it is given a turn first. */
+        /* The process manager's or the keyring's queue was full: it is given
+         * a turn first. */
         (void)wasmos_sched_yield();
     }
     return rc;
@@ -467,6 +470,7 @@ int main(int argc, char** argv) {
 
     int32_t trust = load_trust(ctl_ep);
     printf("libtls_client: trust %d\n", (int)trust);
+    printf("libtls_client: trust-again %d\n", (int)load_trust(ctl_ep));
     if (check_refusals() != 0 || trust <= 0) {
         return 1;
     }

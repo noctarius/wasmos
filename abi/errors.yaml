@@ -615,6 +615,7 @@ domains:
       - { name: NOT_RUNNING,    description: "no keyring service is registered: the trust utility found nothing to ask" }
       - { name: NO_REPLY,       description: "no answer of the keyring's kind arrived for the request" }
       - { name: CLIENT_START,   description: "the trust utility could not start the task that makes its request" }
+      - { name: NO_CA_ROOTS,    description: "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block" }
 
   audio:
     id: 29

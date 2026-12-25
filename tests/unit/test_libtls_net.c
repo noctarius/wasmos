@@ -32,8 +32,15 @@
  * gone was taken as success.
  * Regression: #1056 -- a reset was reported before the bytes that had
  * already arrived were fed, losing the peer's last data and its
- * close_notify; and a reset net-stack marked on the TX ring alone (a write
- * lwIP refused) left a blocking read waiting for an end that never came.
+ * close_notify. test_i is a contract case, not a regression: it holds the
+ * helpers to ending a blocking read on a reset marked on the TX ring alone.
+ * The #1056 bug on that path -- net-stack marked the TX ring without the
+ * RX_NOTIFY that wakes a parked reader -- lives in net-stack, and no case
+ * here or e2e provokes it: lwIP refuses a TCP write with an error other
+ * than ERR_MEM only for a pcb a local close has already moved out of
+ * ESTABLISHED and CLOSE_WAIT, a peer's RST frees the pcb instead, and on a
+ * TLS socket net-stack terminates the refusal is an mbedTLS record failure
+ * no conforming peer causes.
  * Regression: #1057 -- a client that found its TX ring full waited for a
  * NET_IPC_TX_SPACE_NOTIFY net-stack sent only for a drain that started on a
  * full ring, so a drain already running when the ring filled freed it without

@@ -51,6 +51,14 @@ extern "C" {
 #endif
 
 #define WASMOS_RINGBUF_MAGIC 0x474E5257u /* 'WRNG' (little-endian) */
+/* Version 1 covers the waiter words (space_wanted, space_answered): they
+ * occupy bytes that were reserved padding, which every party zeroes or
+ * ignores, so the layout and every older field are unchanged. A producer
+ * that never arms leaves space_wanted at its initial value, so the consumer
+ * never answers; unequal garbage in the two words costs one spurious
+ * doorbell, never a lost byte. A producer that parks on the wait needs a
+ * consumer that answers it: wasmos/net.h and net-stack, the one pair that
+ * uses the words, ship in the same image. */
 #define WASMOS_RINGBUF_VERSION 1u
 #define WASMOS_RINGBUF_HDR_BYTES 64u
 

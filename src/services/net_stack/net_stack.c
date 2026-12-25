@@ -587,6 +587,12 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
         socket->state != NET_SOCKET_CONNECTED) {
         return;
     }
+    /* A reset ring is never drained again: lwIP refused a write, and the
+     * bytes queued behind it are the client's to drop (doc 22, "Doorbells and
+     * wakeups"). */
+    if ((wasmos_ringbuf_flags(&socket->tx_ring) & WASMOS_RINGBUF_FLAG_RESET) != 0u) {
+        return;
+    }
     pcb = (struct altcp_pcb*)socket->pcb;
     for (;;) {
         uint32_t sndbuf = altcp_sndbuf(pcb);

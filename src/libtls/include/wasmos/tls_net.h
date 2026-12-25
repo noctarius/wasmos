@@ -44,8 +44,9 @@
  * Status convention: as wasmos/tls.h, plus the codes of the socket --
  * WASMOS_ERR_NET_NOT_READY for a socket that is not connected,
  * WASMOS_ERR_NET_RESET once net-stack has reset the connection (it marks
- * both rings WASMOS_RINGBUF_FLAG_RESET and stops draining the TX ring, so
- * nothing queued leaves any more), the code of a TX doorbell net-stack's
+ * both rings WASMOS_RINGBUF_FLAG_RESET, or the TX ring alone when lwIP
+ * refused a write, and never drains a reset TX ring again, so nothing queued
+ * leaves any more), the code of a TX doorbell net-stack's
  * endpoint refused other than WASMOS_FULL (WASMOS_PEER_GONE when net-stack is
  * gone), and the code of a wait on the reply endpoint that failed. A reset
  * is reported only once the bytes that arrived before it have been fed to
@@ -64,30 +65,6 @@
 /* Bytes one bridged feed or drain moves, through a buffer on the caller's
  * stack. */
 #define WASMOS_TLS_NET_CHUNK 2048u
-
-/* Rings net-stack's TX doorbell for socket `s`. Returns 0 when net-stack has
- * it, or when its full queue refused it, which leaves the doorbell owed (see
- * "Doorbells" above); otherwise the send's code, kept in s->tx_error. */
-static inline int32_t wasmos_tls_net__doorbell(wasmos_net_tcp_t* s) {
-    int32_t rc = wasmos_ipc_send(s->stack_ep,
-                                 s->reply_ep,
-                                 NET_IPC_TX_NOTIFY,
-                                 s->request_id++,
-                                 (uint32_t)s->socket_id,
-                                 0,
-                                 0,
-                                 0);
-    if (rc == WASMOS_FULL) {
-        s->tx_doorbell_owed = 1;
-        return 0;
-    }
-    if (rc != 0) {
-        s->tx_error = rc;
-        return rc;
-    }
-    s->tx_doorbell_owed = 0;
-    return 0;
-}
 
 /* Whether net-stack has reset the connection of socket `s`. */
 static inline int wasmos_tls_net__reset(const wasmos_net_tcp_t* s) {
@@ -142,7 +119,7 @@ static inline int32_t wasmos_tls_net__send(int32_t tls, wasmos_net_tcp_t* s) {
         moved += n;
     }
     if (moved > 0 || s->tx_doorbell_owed) {
-        int32_t rc = wasmos_tls_net__doorbell(s);
+        int32_t rc = wasmos_net__tx_doorbell(s);
         if (rc < 0) {
             return rc;
         }
@@ -227,7 +204,7 @@ static inline int32_t wasmos_tls_net_pump(int32_t tls, wasmos_net_tcp_t* s) {
 static inline int32_t wasmos_tls_net__wait(wasmos_net_tcp_t* s) {
     wasmos_ipc_message_t doorbell;
     while (s->tx_doorbell_owed) {
-        int32_t rc = wasmos_tls_net__doorbell(s);
+        int32_t rc = wasmos_net__tx_doorbell(s);
         if (rc < 0) {
             return rc;
         }
@@ -381,10 +358,15 @@ static inline int32_t wasmos_tls_net_write(int32_t tls, wasmos_net_tcp_t* s, con
  * and everything before it out of the TX ring -- the ring goes with the
  * socket when it closes (docs/architecture/22, "Ring lifetime"). The wait is
  * for net-stack's doorbells, with a wait for room armed in the ring, so each
- * drain that frees part of it wakes the close; like the other helpers it has
- * no deadline. Returns 0, or a negative code: WASMOS_ERR_NET_RESET when the
- * connection is reset before net-stack took it, or the socket's. The session
- * and the socket stay the caller's to free and close. */
+ * drain that frees part of it wakes the close. Like a read, the close has no
+ * deadline: it waits for as long as the peer leaves its receive window shut.
+ * It ends when net-stack has taken the last byte, when the connection is
+ * reset -- lwIP aborts a connection whose retransmissions or zero-window
+ * probes go unanswered (lwIP's TCP_MAXRTX) and net-stack marks the rings
+ * reset -- or when net-stack goes away (WASMOS_PEER_GONE). Returns 0, or a
+ * negative code: WASMOS_ERR_NET_RESET when the connection is reset before
+ * net-stack took it, or the socket's. The session and the socket stay the
+ * caller's to free and close. */
 static inline int32_t wasmos_tls_net_close(int32_t tls, wasmos_net_tcp_t* s) {
     if (s == 0) {
         return WASMOS_ERR_NET_INVALID;

@@ -98,9 +98,11 @@ int32_t tnet_reply_ep(void) {
 }
 
 /* Queue `len` bytes to the peer and ring the TX doorbell. Does not return until
- * every byte is in the TX ring: a full ring is retried behind sched_yield, so a
- * peer that stops draining stalls the caller here. The 4 KiB ring holds many
- * gameplay frames, which keeps that path cold in practice. */
+ * every byte is in the TX ring (or the connection is reset): a full ring parks
+ * on the reply endpoint for net-stack's room doorbell, so a peer that stops
+ * draining stalls the caller here, and the RX doorbells that arrive meanwhile
+ * are dropped -- tnet_poll reads the RX ring whatever woke it. The 4 KiB ring
+ * holds many gameplay frames, which keeps that path cold in practice. */
 int32_t tnet_send(const void* data, int32_t len) {
     if (!g_ready) {
         return -1;

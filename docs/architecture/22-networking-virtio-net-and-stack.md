@@ -650,7 +650,11 @@ has one writer, so neither party needs an atomic read-modify-write on it. Both w
 - net-stack wakes the client with `NET_IPC_RX_NOTIFY` whenever it marks a
   ring reset: on lwIP's error callback, and when lwIP refuses a write and
   only the TX ring is marked. A client parked for room or for bytes then
-  sees the flag.
+  sees the flag. A reset TX ring is never drained again.
+- `wasmos_net_tcp_send` (`wasmos/net.h`) and the `wasmos/tls_net.h` helpers
+  are the C clients of this protocol: each arms the wait before it parks on
+  the socket's reply endpoint, and ends with `WASMOS_ERR_NET_RESET` on a
+  reset ring.
 - Edge-triggered with the standard lost-wakeup discipline: the producer
   publishes its index **then** checks was-empty-and-signals; the consumer
   re-checks the index **after** arming its wait.

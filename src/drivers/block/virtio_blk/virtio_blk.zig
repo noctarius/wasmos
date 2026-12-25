@@ -1147,10 +1147,10 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
     // not have to unwind one. A grant the kernel will not map for this device --
     // outside the driver's DMA windows, or above what a device address can
     // carry -- does not refuse the transfer: it moves through the staging region
-    // instead, cut to what that holds.
-    // TODO(#850): the mapping pins no frames. A client that releases the buffer
-    // (or exits) while the chain is on the queue has its frames freed and
-    // reused, and the device still reads or writes them until it completes.
+    // instead, cut to what that holds. The mapping holds the frames it covers
+    // until the unmap at completion, so a client that releases the buffer or
+    // exits while the chain is on the queue leaves them allocated until then
+    // (docs/architecture/12-dma-transfers.md).
     const dir = if (is_write) driver.DMA_DIR_TO_DEVICE else driver.DMA_DIR_FROM_DEVICE;
     var data_phys: u32 = 0;
     var mapped: i32 = 0;

@@ -52,8 +52,11 @@ int pci_function_attach(uint32_t context_id, uint16_t bdf);
  * all under the config lock, so no checked write lands between the quiesce and
  * the retirement. The reap path calls this before it releases the context's
  * DMA regions and borrows, so no frame the device could still write is
- * recycled while it can. */
-void pci_quiesce_context(uint32_t context_id, uint32_t pid);
+ * recycled while it can. Returns 1 when the context drove a function, which
+ * can no longer master: bus mastering is off, or the function is gone from
+ * config space. Returns 0 when it drove none, and then nothing stops a device
+ * it programmed (#785). */
+int pci_quiesce_context(uint32_t context_id, uint32_t pid);
 
 /* The function context_id drives, from its spawn profile: 0 with *out_bdf set,
  * or -1 when it drives none. Kernel-internal; callers report their own code. */

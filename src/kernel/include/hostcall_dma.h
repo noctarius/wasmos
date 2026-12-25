@@ -70,7 +70,9 @@ int32_t hostcall_dma_sync_borrow(int32_t borrow_id, int32_t offset, int32_t leng
 /*
  * Tear down the DMA mapping established for `borrow_id`, after which the device
  * address hostcall_dma_map_borrow returned is no longer valid. Requires
- * POLICY_ACTION_DMA_BUFFER and that the caller is the borrower. Returns
+ * POLICY_ACTION_DMA_BUFFER and that the caller is the borrower. The borrow
+ * need not be active any more: a mapping whose borrow was revoked under it
+ * (xfer_buffer_dma_unmap_borrow) is ended the same way. Returns
  * WASMOS_ERR_NONE, WASMOS_ERR_DMA_INVALID for a non-positive borrow_id, or
  * WASMOS_ERR_DMA_DENY when the borrow or its mapping cannot be resolved or the
  * unmap fails.

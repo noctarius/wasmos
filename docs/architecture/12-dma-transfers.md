@@ -42,14 +42,18 @@ object/handle by id and is re-resolved. There is exactly one model; the old
 only one who tears it down; teardown cascades downstream, never upstream.*
 
 - Owner creates the object → owner `release`s it. `release` is a **transient
-  teardown**: it cascade-revokes every outstanding borrow/reborrow (and clears
-  their DMA) in one sweep. The owner need not wait for borrowers to unborrow.
+  teardown**: it cascade-revokes every outstanding borrow/reborrow in one sweep.
+  The owner need not wait for borrowers to unborrow, and a live DMA window on a
+  borrow does not hold the release back -- the window keeps the frames it
+  covers (see "DMA window ≠ buffer lifecycle").
 - Grantor creates a (re)borrow → grantor `unborrow`s it (authorized by
   `xfer_buffer_get_lent`, which checks the caller is the borrow's *lender*). An
   `unborrow` cascade-revokes only the reborrows **downstream** of it — never the
   grant it came from.
 - Mapper creates a DMA window → mapper `dma_unmap`s it (authorized by
-  `xfer_buffer_get_borrowed`, which checks the caller is the *borrower*).
+  `xfer_buffer_dma_unmap_borrow`, which checks the caller is the *borrower*,
+  and still resolves the window after a release or a lender's exit revoked
+  the borrow under it).
 
 **Rights** are `BUFFER_BORROW_READ (0x1)` / `BUFFER_BORROW_WRITE (0x2)`. A
 `reborrow`'s rights must be a subset of the upstream borrow's
@@ -76,7 +80,20 @@ transferable, not reborrowable).
   programming the device and unmaps it right after the transfer, inside its
   handling of one request. It is the mapper's concern, not the owner's/lender's.
   A borrow **cannot be unborrowed while its DMA is still mapped** — the mapper
-  unmaps first.
+  unmaps first. The same holds for a borrow upstream of it: an `unborrow`
+  whose cascade would revoke a reborrow with a live window is refused with
+  `DMA_MAPPED`.
+- **A DMA window holds its frames.** `dma_map_borrow` takes one frame reference
+  on every page of the object the mapped range touches (`pfa_pin_pages`), and
+  only the end of the window drops it. Teardowns that cannot wait -- the owner's
+  `release`, the owner's exit, an intermediate lender's exit -- revoke the
+  borrow and detach the object from its owner at once: the owner's process is
+  reaped and its frame reference goes as usual, never held back by a borrower's
+  device. Only the mapped frames outlive it, referenced by the window, and the
+  mapper's `dma_unmap_borrow` frees them. A device therefore never transfers
+  into frames the allocator handed out again. The pages held this way after
+  their owner let go are counted (`xfer_buffer_dma_orphaned_pages`); exposing
+  the count is #1051.
 - **No placement guarantee.** An object's frames come from `pfa_alloc_pages` with no
   physical ceiling. A buffer that lands outside the mapper's approved windows
   fails the map with `RANGE`, and one above `0x7FFFFFFF` with `ADDR_TOO_LARGE`.
@@ -84,13 +101,18 @@ transferable, not reborrowable).
   direction flags, a maximum byte count, and an approved physical-address window
   list; no DMA without `CAP_DMA_BUFFER` and a matching window.
 - **Deterministic teardown.** On process exit, `xfer_buffer_drop_context`
-  force-revokes every borrow the context issued or holds (and their DMA), and
-  destroys objects it owned. Before any of that -- and before the spawner
-  hears of the exit -- the kernel quiesces the PCI function the context's spawn
-  profile names (bus mastering, MSI/MSI-X and INTx off; `pci_quiesce_context`),
-  so the device cannot write into frames that are about to be recycled. A
+  force-revokes every borrow the context issued or holds, and destroys objects
+  it owned; a window another context maps on one of those borrows keeps its
+  frames as above. Before any of that -- and before the spawner hears of the
+  exit -- the kernel quiesces the PCI function the context's spawn profile
+  names (bus mastering, MSI/MSI-X and INTx off; `pci_quiesce_context`), so the
+  device cannot write into frames that are about to be recycled. The dying
+  context's own windows as mapper end, and their frames are freed, only when
+  that quiesce reports a function (`xfer_buffer_dma_release_context`). A
   driver whose profile names no function gets no quiesce
-  ([Capability and Policy](10-capability-and-policy.md), "Device Quiesce").
+  ([Capability and Policy](10-capability-and-policy.md), "Device Quiesce"), so
+  its windows are stranded instead: no context can unmap them and their frames
+  stay allocated for good, counted like the orphaned ones (#785).
 - **No IOMMU required.** The baseline uses physical addresses directly; a future
   IOMMU backend would return an IOVA from the DMA-map path while keeping the
   driver-facing ABI unchanged.
@@ -319,8 +341,10 @@ backend(fat_fs/ata)  b2 already granted (R|W) by fs-manager
 fs-manager           unborrow(b2)                                    // DMA already gone
 ```
 
-A borrow can't be unborrowed while its DMA is mapped, so the mapper must unmap
-before its lender tears the borrow down.
+A borrow can't be unborrowed while its DMA is mapped, nor can a borrow upstream
+of it, so the mapper must unmap before its lender tears the borrow down. An
+owner that releases, or a client that exits, mid-transfer does not wait: the
+window keeps the frames it covers until the mapper's unmap frees them.
 
 ---
 
@@ -627,8 +651,12 @@ extern int32_t wasmos_dma_unmap_borrow(int32_t borrow_id)
 ```
 
 Returns `WASMOS_ERR_NONE`, `WASMOS_ERR_DMA_INVALID` for a bad `borrow_id`, or
-`WASMOS_ERR_DMA_DENY` for the same reasons as sync. Clears all DMA metadata on the
-borrow's mapping without releasing the borrow itself.
+`WASMOS_ERR_DMA_DENY` for a missing capability, a borrow the caller does not
+hold, or no live mapping on it. Ends the mapping and drops its frame reference
+without releasing the borrow itself. The kernel calls
+`xfer_buffer_dma_unmap_borrow`, which resolves the mapping by `borrow_id` even
+after a release or a lender's exit revoked the borrow under it, so this is the
+call that frees frames whose owner already let go.
 
 ---
 
@@ -657,7 +685,9 @@ not to a `(kind, context)` slot. Preconditions: the handle is valid, no mapping
 is already active on it, and `offset + length <= object size`
 (page-rounded at acquire; framebuffer size from boot-info). On success the
 mapping records direction/offset/length and the device address
-(`object phys + offset`).
+(`object phys + offset`). A borrow mapping of a TRANSFER object also takes one
+frame reference on every page the range touches, which only the end of the
+mapping drops.
 
 #### `xfer_buffer_dma_sync`
 
@@ -665,18 +695,30 @@ Validates the mapping is active and the requested offset+length falls within the
 originally mapped range. The sync operation itself is a no-op on x86 (no
 explicit cache flush required).
 
-#### `xfer_buffer_dma_unmap`
+#### `xfer_buffer_dma_unmap` / `xfer_buffer_dma_unmap_borrow`
 
-Clears the DMA metadata on the mapping. It does not release the borrow or
-object; those are released via `xfer_buffer_unborrow` / `xfer_buffer_release`.
-What an active mapping does to teardown depends on where it sits:
+End a mapping: `xfer_buffer_dma_unmap` by the mapping a map returned,
+`xfer_buffer_dma_unmap_borrow(borrow_id, context)` by borrow id for the
+borrower's context (the `dma_unmap_borrow` host call). A borrow mapping's
+frame reference is dropped, which frees frames whose owner already released
+the object. Neither releases the borrow or the object; those are released via
+`xfer_buffer_unborrow` / `xfer_buffer_release`. What an active mapping does to
+teardown depends on where it sits:
 
-- `unborrow` of a borrow whose own mapping is active is refused
+- `unborrow` of a borrow whose own mapping is active, or of one upstream of a
+  reborrow whose mapping is active, is refused
   (`WASMOS_ERR_XFER_BUFFER_DMA_MAPPED`).
-- `unborrow` of a borrow further upstream clears the mappings of the reborrows it
-  revokes.
 - `release` is refused (`WASMOS_ERR_XFER_BUFFER_DMA_MAPPED`) while the owner's own
-  mapping is active, and clears every mapping attached to a borrow.
+  mapping is active. A mapping attached to a borrow does not refuse it: the
+  release revokes the borrow, and the mapping lives on with its frame
+  reference until its mapper unmaps it.
+- An owner's or lender's exit revokes the same way. The mapper's own exit ends
+  its mappings and drops their references only when `pci_quiesce_context`
+  reported its function quiesced (`xfer_buffer_dma_release_context`, called by
+  the reap before `xfer_buffer_drop_context`); otherwise `drop_context` strands
+  them and their frames stay allocated (#785).
+- `xfer_buffer_dma_orphaned_pages` counts the pages borrow mappings hold after
+  their owner let go, and those of stranded mappings.
 
 ---
 
@@ -698,10 +740,13 @@ BORROWED ──[owner xfer_buffer_release / grantor xfer_buffer_unborrow]──�
 ```
 
 Constraints:
-- Unborrowing a borrow whose own mapping is active is refused; a release or an
-  upstream unborrow clears the mapping (see the DMA layer above).
-- On process exit, `xfer_buffer_drop_context` force-revokes all of the
-  context's mappings, borrows, and owned objects.
+- Unborrowing a borrow whose own mapping is active, or one upstream of it, is
+  refused; a release or an owner's or lender's exit revokes the borrow, and the
+  mapping outlives it with its frames until the mapper unmaps (see the DMA
+  layer above).
+- On process exit, `xfer_buffer_drop_context` force-revokes the context's
+  borrows and owned objects. Its own mappings end with their frames freed only
+  after its device is quiesced; otherwise they are stranded with their frames.
 - A new spawn receives fresh registry state with no residual mappings
   from a previous driver instance.
 

@@ -206,11 +206,17 @@ static int test_the_reap_quiesces_only_a_driving_context(void) {
     if (pci_function_attach(CTX_DRIVER, BDF_DEV) != 0) {
         return __LINE__;
     }
-    pci_quiesce_context(CTX_OTHER, 40);
+    /* The answer tells the reap whether a device the context programmed can
+     * still master: only then may its DMA frames be freed (#850). */
+    if (pci_quiesce_context(CTX_OTHER, 40) != 0) {
+        return __LINE__;
+    }
     if (g_writes != 0u) {
         return __LINE__;
     }
-    pci_quiesce_context(CTX_DRIVER, 41);
+    if (pci_quiesce_context(CTX_DRIVER, 41) != 1) {
+        return __LINE__;
+    }
     if ((get32(cfg_of(BDF_DEV), 0x04) & (1u << 2)) != 0u) {
         return __LINE__;
     }

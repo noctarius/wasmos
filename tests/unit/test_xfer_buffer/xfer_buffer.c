@@ -2153,6 +2153,7 @@ static void test_borrow_dma_holds_frames(test_stats_t* stats) {
     xfer_buffer_dma_mapping_t current = {0};
     uint64_t phys = 0;
     uint64_t violations = 0;
+    uint64_t orphaned = 0;
 
     /* Upstream unborrow while a downstream reborrow's DMA is mapped. */
     check(stats,
@@ -2170,7 +2171,8 @@ static void test_borrow_dma_holds_frames(test_stats_t* stats) {
           "#850 unborrow: an upstream unborrow is refused while a downstream DMA is mapped");
     check(stats,
           xfer_buffer_get_borrowed(down.borrow_id, 852u, &fetched, &current) == 0 &&
-              current.active == 1u && xfer_buffer_can_access(&owner.buffer, 851u, BUFFER_BORROW_READ),
+              current.active == 1u &&
+              xfer_buffer_can_access(&owner.buffer, 851u, BUFFER_BORROW_READ),
           "#850 unborrow: the refused unborrow leaves both borrows and the mapping in place");
     check(stats,
           xfer_buffer_dma_unmap(&mapping) == 0 && xfer_buffer_unborrow(&up) == 0 &&
@@ -2184,11 +2186,12 @@ static void test_borrow_dma_holds_frames(test_stats_t* stats) {
     check(stats,
           xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 853u, 8192u, &owner) == 0 &&
               xfer_buffer_borrow(&owner, 854u, BUFFER_BORROW_WRITE, &down) == 0 &&
-              xfer_buffer_dma_map_borrow(
-                  &down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+              xfer_buffer_dma_map_borrow(&down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) ==
+                  0,
           "#850 release: setup a borrow mapped for DMA");
     phys = xfer_buffer_object_phys(&owner.buffer);
     violations = g_stub_pfa_violations;
+    orphaned = xfer_buffer_dma_orphaned_pages();
     check(stats,
           xfer_buffer_release_owned(&owner) == 0,
           "#850 release: the owner's release is not held back by the borrower's DMA");
@@ -2199,68 +2202,166 @@ static void test_borrow_dma_holds_frames(test_stats_t* stats) {
           stub_pfa_refcount(phys) == 1u,
           "#850 release: the frame the device may still write stays allocated");
     check(stats,
+          xfer_buffer_dma_orphaned_pages() == orphaned + 1u,
+          "#850 release: the frame is counted as held only by a DMA mapping");
+    check(stats,
           xfer_buffer_dma_unmap(&mapping) == 0,
           "#850 release: the mapper unmaps its window after the release");
     check(stats,
           stub_pfa_refcount(phys) == 0u && stub_pfa_refcount(phys + 4096u) == 0u &&
-              g_stub_pfa_violations == violations,
-          "#850 release: the unmap frees the frames, exactly once");
+              g_stub_pfa_violations == violations && xfer_buffer_dma_orphaned_pages() == orphaned,
+          "#850 release: the unmap frees the frames, exactly once, and uncounts them");
 
     /* The owner's exit while a reborrow's DMA is mapped. */
-    check(stats,
-          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 855u, 8192u, &owner) == 0 &&
-              xfer_buffer_borrow(&owner, 856u, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &up) ==
-                  0 &&
-              xfer_buffer_reborrow(&up, 857u, BUFFER_BORROW_WRITE, &down) == 0 &&
-              xfer_buffer_dma_map_borrow(
-                  &down, 4096u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
-          "#850 owner exit: setup a reborrow mapped for DMA over the second page");
+    check(
+        stats,
+        xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 855u, 8192u, &owner) == 0 &&
+            xfer_buffer_borrow(&owner, 856u, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &up) == 0 &&
+            xfer_buffer_reborrow(&up, 857u, BUFFER_BORROW_WRITE, &down) == 0 &&
+            xfer_buffer_dma_map_borrow(&down, 4096u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) ==
+                0,
+        "#850 owner exit: setup a reborrow mapped for DMA over the second page");
     phys = xfer_buffer_object_phys(&owner.buffer);
     violations = g_stub_pfa_violations;
+    orphaned = xfer_buffer_dma_orphaned_pages();
     xfer_buffer_drop_context(855u);
     check(stats,
-          stub_pfa_refcount(phys + 4096u) == 1u,
-          "#850 owner exit: the mapped frame outlives the owner");
+          stub_pfa_refcount(phys + 4096u) == 1u &&
+              xfer_buffer_dma_orphaned_pages() == orphaned + 1u,
+          "#850 owner exit: the mapped frame outlives the owner, counted as orphaned");
     check(stats,
           xfer_buffer_dma_unmap(&mapping) == 0 && stub_pfa_refcount(phys) == 0u &&
-              stub_pfa_refcount(phys + 4096u) == 0u && g_stub_pfa_violations == violations,
-          "#850 owner exit: the mapper's unmap frees it, exactly once");
+              stub_pfa_refcount(phys + 4096u) == 0u && g_stub_pfa_violations == violations &&
+              xfer_buffer_dma_orphaned_pages() == orphaned,
+          "#850 owner exit: the mapper's unmap frees it, exactly once, and uncounts it");
 
     /* An intermediate lender's exit, then the owner's release. */
-    check(stats,
-          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 858u, 4096u, &owner) == 0 &&
-              xfer_buffer_borrow(&owner, 859u, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &up) ==
-                  0 &&
-              xfer_buffer_reborrow(&up, 860u, BUFFER_BORROW_WRITE, &down) == 0 &&
-              xfer_buffer_dma_map_borrow(
-                  &down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
-          "#850 relay exit: setup owner -> relay -> driver chain mapped for DMA");
+    check(
+        stats,
+        xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 858u, 4096u, &owner) == 0 &&
+            xfer_buffer_borrow(&owner, 859u, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &up) == 0 &&
+            xfer_buffer_reborrow(&up, 860u, BUFFER_BORROW_WRITE, &down) == 0 &&
+            xfer_buffer_dma_map_borrow(&down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+        "#850 relay exit: setup owner -> relay -> driver chain mapped for DMA");
     phys = xfer_buffer_object_phys(&owner.buffer);
     violations = g_stub_pfa_violations;
+    orphaned = xfer_buffer_dma_orphaned_pages();
     xfer_buffer_drop_context(859u);
     check(stats,
-          xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 1u,
+          xfer_buffer_dma_orphaned_pages() == orphaned,
+          "#850 relay exit: the owner still holds the frame, so nothing is orphaned yet");
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 1u &&
+              xfer_buffer_dma_orphaned_pages() == orphaned + 1u,
           "#850 relay exit: the mapped frame outlives the relay and the owner's release");
     check(stats,
           xfer_buffer_dma_unmap(&mapping) == 0 && stub_pfa_refcount(phys) == 0u &&
-              g_stub_pfa_violations == violations,
-          "#850 relay exit: the mapper's unmap frees it, exactly once");
+              g_stub_pfa_violations == violations && xfer_buffer_dma_orphaned_pages() == orphaned,
+          "#850 relay exit: the mapper's unmap frees it, exactly once, and uncounts it");
 
     /* The mapper's exit with nothing reporting its device quiesced. */
     check(stats,
           xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 861u, 4096u, &owner) == 0 &&
               xfer_buffer_borrow(&owner, 862u, BUFFER_BORROW_WRITE, &down) == 0 &&
-              xfer_buffer_dma_map_borrow(
-                  &down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+              xfer_buffer_dma_map_borrow(&down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) ==
+                  0,
           "#850 mapper exit: setup a borrow mapped for DMA");
     phys = xfer_buffer_object_phys(&owner.buffer);
+    orphaned = xfer_buffer_dma_orphaned_pages();
     xfer_buffer_drop_context(862u);
+    check(stats,
+          xfer_buffer_dma_orphaned_pages() == orphaned + 1u,
+          "#850 mapper exit: the stranded mapping's frame is counted");
     check(stats,
           xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 1u,
           "#850 mapper exit: an unquiesced mapper's frame stays allocated past the release");
     check(stats,
-          xfer_buffer_dma_unmap(&mapping) != 0 && stub_pfa_refcount(phys) == 1u,
+          xfer_buffer_dma_unmap(&mapping) != 0 &&
+              xfer_buffer_dma_unmap_borrow(down.borrow_id, 862u) != 0 &&
+              stub_pfa_refcount(phys) == 1u && xfer_buffer_dma_orphaned_pages() == orphaned + 1u,
           "#850 mapper exit: the dead mapper's window cannot be unmapped by anyone");
+}
+
+/* The two ways a mapper ends a mapping whose borrow may already be gone: the
+ * dma_unmap_borrow host call's xfer_buffer_dma_unmap_borrow, authorized by the
+ * borrower's context, and the reap of a mapper whose device was quiesced
+ * (xfer_buffer_dma_release_context). Both drop the mapping's frame reference,
+ * so the frames go back once nothing else holds them.
+ * Regression: #850 -- the host call resolved the mapping through the borrow,
+ * so once a release revoked the borrow the mapper could no longer unmap. */
+static void test_borrow_dma_unmap_after_revoke(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    xfer_buffer_borrow_t down = {0};
+    xfer_buffer_dma_mapping_t mapping = {0};
+    uint64_t phys = 0;
+    const uint64_t orphaned = xfer_buffer_dma_orphaned_pages();
+    const uint64_t violations = g_stub_pfa_violations;
+
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 870u, 4096u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 871u, BUFFER_BORROW_WRITE, &down) == 0,
+          "#850 unmap_borrow: setup a borrow");
+    phys = xfer_buffer_object_phys(&owner.buffer);
+    check(stats,
+          xfer_buffer_dma_unmap_borrow(down.borrow_id, 871u) ==
+              WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING,
+          "#850 unmap_borrow: a borrow with nothing mapped");
+    check(stats,
+          xfer_buffer_dma_map_borrow(&down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0 &&
+              xfer_buffer_release_owned(&owner) == 0,
+          "#850 unmap_borrow: map, then the owner releases");
+    check(stats,
+          xfer_buffer_dma_unmap_borrow(down.borrow_id, 872u) == WASMOS_ERR_XFER_BUFFER_NO_ACCESS &&
+              xfer_buffer_dma_unmap_borrow(down.borrow_id, 0u) ==
+                  WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT &&
+              stub_pfa_refcount(phys) == 1u,
+          "#850 unmap_borrow: only the borrower ends the mapping");
+    check(stats,
+          xfer_buffer_dma_unmap_borrow(down.borrow_id, 871u) == WASMOS_ERR_NONE &&
+              stub_pfa_refcount(phys) == 0u && xfer_buffer_dma_orphaned_pages() == orphaned,
+          "#850 unmap_borrow: the borrower ends it after the release; the frame is free");
+    check(stats,
+          xfer_buffer_dma_unmap_borrow(down.borrow_id, 871u) ==
+                  WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW &&
+              xfer_buffer_dma_unmap(&mapping) != 0,
+          "#850 unmap_borrow: a second unmap, by either path, is refused");
+
+    /* A mapper reaped with its device quiesced, owner still holding. */
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 873u, 4096u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 874u, BUFFER_BORROW_WRITE, &down) == 0 &&
+              xfer_buffer_dma_map_borrow(&down, 0u, 4096u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) ==
+                  0,
+          "#850 quiesced reap: setup a borrow mapped for DMA");
+    phys = xfer_buffer_object_phys(&owner.buffer);
+    xfer_buffer_dma_release_context(874u);
+    xfer_buffer_drop_context(874u);
+    check(stats,
+          stub_pfa_refcount(phys) == 1u && xfer_buffer_dma_orphaned_pages() == orphaned,
+          "#850 quiesced reap: the mapping's reference goes, the owner's stays");
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 0u,
+          "#850 quiesced reap: the owner's release frees the frame");
+
+    /* A mapper reaped with its device quiesced after the owner released. */
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 875u, 8192u, &owner) == 0 &&
+              xfer_buffer_borrow(&owner, 876u, BUFFER_BORROW_WRITE, &down) == 0 &&
+              xfer_buffer_dma_map_borrow(
+                  &down, 100u, 8000u, WASMOS_DMA_DIR_FROM_DEVICE, &mapping) == 0,
+          "#850 quiesced reap after release: setup a mapping over both pages");
+    phys = xfer_buffer_object_phys(&owner.buffer);
+    check(stats,
+          xfer_buffer_release_owned(&owner) == 0 && stub_pfa_refcount(phys) == 1u &&
+              stub_pfa_refcount(phys + 4096u) == 1u &&
+              xfer_buffer_dma_orphaned_pages() == orphaned + 2u,
+          "#850 quiesced reap after release: both mapped frames outlive the release");
+    xfer_buffer_dma_release_context(876u);
+    xfer_buffer_drop_context(876u);
+    check(stats,
+          stub_pfa_refcount(phys) == 0u && stub_pfa_refcount(phys + 4096u) == 0u &&
+              xfer_buffer_dma_orphaned_pages() == orphaned && g_stub_pfa_violations == violations,
+          "#850 quiesced reap after release: the reap frees them, exactly once");
 }
 
 int main(void) {
@@ -2303,6 +2404,7 @@ int main(void) {
     test_copy_range_contract(&stats);
     test_cpu_mapping_authority_and_revoke_hook(&stats);
     test_borrow_dma_holds_frames(&stats);
+    test_borrow_dma_unmap_after_revoke(&stats);
 
     printf("test_xfer_buffer_object: %u passed, %u failed\n", stats.passed, stats.failed);
     return stats.failed == 0 ? 0 : 1;

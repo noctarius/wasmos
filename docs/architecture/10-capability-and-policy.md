@@ -496,6 +496,10 @@ before the context's IRQ routes, MSI vectors, DMA regions and borrows are
 released -- so no frame the device could still write is recycled while it can,
 and no supervisor restarts a driver for a device that is still mastering. It
 logs `[pci] quiesced <bb>:<dd>.<f>: bus mastering and MSI off for pid <n>`.
+It answers whether the context drove a function; only then does the reap end
+the context's borrow DMA windows and free their frames. A context that drove
+none leaves its windows stranded with their frames allocated
+([Transfer Buffers & DMA](12-dma-transfers.md), "Deterministic teardown"; #785).
 
 The device's own state is not reset: its queues still name the old frames, so
 a new driver resets the device before it turns bus mastering on again (an MSI

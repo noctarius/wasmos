@@ -172,6 +172,17 @@ int xfer_buffer_dma_unmap(xfer_buffer_dma_mapping_t* mapping) {
     return WASMOS_ERR_NONE;
 }
 
+/* The mapper's unmap by borrow id: LIVE_BORROW is mapped, every other id names
+ * nothing. */
+int xfer_buffer_dma_unmap_borrow(uint32_t borrow_id, uint32_t context_id) {
+    (void)context_id;
+    if (borrow_id != (uint32_t)LIVE_BORROW) {
+        return WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
+    }
+    g_stub_unmap_calls++;
+    return WASMOS_ERR_NONE;
+}
+
 int xfer_buffer_dma_sync(const xfer_buffer_dma_mapping_t* mapping, uint32_t offset,
                          uint32_t length) {
     (void)mapping;

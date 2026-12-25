@@ -111,8 +111,6 @@ int32_t hostcall_dma_sync_borrow(int32_t borrow_id, int32_t offset, int32_t leng
 
 int32_t hostcall_dma_unmap_borrow(int32_t borrow_id) {
     uint32_t context_id = 0;
-    xfer_buffer_borrow_t borrow;
-    xfer_buffer_dma_mapping_t mapping;
 
     if (borrow_id <= 0) {
         return WASMOS_ERR_DMA_INVALID;
@@ -120,11 +118,10 @@ int32_t hostcall_dma_unmap_borrow(int32_t borrow_id) {
     if (dma_caller_context(&context_id) != 0 || !dma_capability_allows(context_id)) {
         return WASMOS_ERR_DMA_DENY;
     }
-    if (xfer_buffer_get_borrowed((uint32_t)borrow_id, context_id, &borrow, &mapping) !=
-        WASMOS_ERR_NONE) {
-        return WASMOS_ERR_DMA_DENY;
-    }
-    if (xfer_buffer_dma_unmap(&mapping) != WASMOS_ERR_NONE) {
+    /* Resolved by borrow id rather than through xfer_buffer_get_borrowed: the
+     * mapping outlives a borrow its lender or owner revoked while the device
+     * was programmed, and only this unmap ends it. */
+    if (xfer_buffer_dma_unmap_borrow((uint32_t)borrow_id, context_id) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_DMA_DENY;
     }
     return WASMOS_ERR_NONE;

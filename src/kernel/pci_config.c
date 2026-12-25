@@ -190,14 +190,16 @@ int32_t pci_config_write_checked(uint32_t context_id, uint16_t bdf, uint8_t reg,
     return rc;
 }
 
-void pci_quiesce_context(uint32_t context_id, uint32_t pid) {
+int pci_quiesce_context(uint32_t context_id, uint32_t pid) {
     uint16_t bdf = 0;
+    int drove = 0;
     int quiesced = 0;
     ksync_spinlock_lock(&g_pci_config_lock);
     for (uint32_t i = 0; i < PCI_FUNCTIONS_MAX; ++i) {
         pci_function_t* fn = &g_pci_functions[i];
         if (fn->state == PCI_FUNCTION_OWNED && fn->owner_context == context_id) {
             bdf = fn->bdf;
+            drove = 1;
             quiesced = pci_quiesce_function_locked(bdf);
             fn->state = PCI_FUNCTION_RETIRED;
             fn->owner_context = 0;
@@ -212,6 +214,7 @@ void pci_quiesce_context(uint32_t context_id, uint32_t pid) {
                     (unsigned)(bdf & 0x7u),
                     (unsigned)pid);
     }
+    return drove;
 }
 
 int32_t pci_config_guest_read(uint32_t context_id, int holds_pci_config, uint32_t bdf, uint32_t reg,

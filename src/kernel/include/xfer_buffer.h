@@ -209,6 +209,11 @@ int xfer_buffer_get_owned(const xfer_buffer_t* buffer, uint32_t context_id,
  * <li>{@code WASMOS_ERR_XFER_BUFFER_DMA_MAPPED} - owner-side DMA is still mapped on the
  *     object; unmap it first. Only owner-side DMA blocks release.</li>
  * </ul>
+ *
+ * <p>A release revokes every borrow of the object and drops the owner's frame
+ * reference. A borrow-side DMA mapping that is still live keeps its own frame
+ * reference on the pages it covers until its mapper unmaps it, so those frames
+ * are freed by that unmap, not by the release.
  */
 int xfer_buffer_release_owned(const xfer_buffer_owner_t* owner);
 
@@ -308,8 +313,8 @@ int xfer_buffer_reborrow(const xfer_buffer_borrow_t* upstream, uint32_t borrower
  * <li>{@code WASMOS_ERR_XFER_BUFFER_NULL_ARG} - {@code borrow} is NULL.</li>
  * <li>{@code WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW} - the handle is inactive, stale,
  *     forged, or was already cascade-revoked by an upstream unborrow.</li>
- * <li>{@code WASMOS_ERR_XFER_BUFFER_DMA_MAPPED} - this borrow still has DMA mapped;
- *     unmap it first.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_DMA_MAPPED} - this borrow, or a reborrow downstream
+ *     of it, still has DMA mapped; its mapper unmaps it first.</li>
  * </ul>
  */
 int xfer_buffer_unborrow(const xfer_buffer_borrow_t* borrow);
@@ -423,6 +428,14 @@ int xfer_buffer_dma_map_owned(const xfer_buffer_owner_t* owner, uint32_t offset,
  * requirements are derived from the borrow's rights: {@code TO_DEVICE} requires
  * read, {@code FROM_DEVICE} requires write, bidirectional requires both.
  *
+ * <p>The mapping takes one frame reference on every page of a TRANSFER object
+ * that {@code [offset, offset+length)} touches, and holds it until the mapping
+ * is unmapped ({@code xfer_buffer_dma_unmap}, {@code xfer_buffer_dma_unmap_borrow})
+ * or released with its mapper's context ({@code xfer_buffer_dma_release_context}).
+ * Revoking the borrow -- a release, an owner's or lender's context teardown --
+ * ends the borrow's access but not the mapping: the device address stays backed
+ * by allocated frames until then.
+ *
  * @return {@code WASMOS_ERR_NONE} on success. On failure, one of:
  *
  * <ul>
@@ -463,22 +476,67 @@ int xfer_buffer_dma_sync(const xfer_buffer_dma_mapping_t* mapping, uint32_t offs
 /**
  * Remove DMA state from one active mapping. Never destroys the object and never
  * by itself drops the underlying borrow. On success the mapping is marked
- * inactive, so a second unmap of the same mapping is rejected.
+ * inactive, so a second unmap of the same mapping is rejected. A borrow-side
+ * mapping is found whether or not its borrow was revoked since; its frame
+ * reference is dropped, which frees frames whose owner already let go.
  *
  * @return {@code WASMOS_ERR_NONE} on success. On failure, one of:
  *
  * <ul>
  * <li>{@code WASMOS_ERR_XFER_BUFFER_NULL_ARG} - {@code mapping} is NULL.</li>
  * <li>{@code WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING} - the mapping is not active (for
- *     example already unmapped).</li>
+ *     example already unmapped), or it was stranded by its mapper's teardown.</li>
  * </ul>
  */
 int xfer_buffer_dma_unmap(xfer_buffer_dma_mapping_t* mapping);
 
 /**
+ * The mapper's unmap of the DMA mapping on {@code borrow_id}, authorized by
+ * {@code context_id} being that borrow's borrower. Unlike
+ * {@code xfer_buffer_get_borrowed}, it resolves a borrow that a release or a
+ * lender's teardown revoked while the mapping was live: the mapping is the
+ * mapper's to end (docs/architecture/12-dma-transfers.md). Drops the mapping's
+ * frame reference.
+ *
+ * @return {@code WASMOS_ERR_NONE} on success. On failure, one of:
+ *
+ * <ul>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT} - {@code context_id} is zero.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW} - no active borrow and no live
+ *     mapping has that id.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_NO_ACCESS} - the caller is not that borrow's
+ *     borrower.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING} - the borrow has no live mapping,
+ *     or its mapping was stranded.</li>
+ * </ul>
+ */
+int xfer_buffer_dma_unmap_borrow(uint32_t borrow_id, uint32_t context_id);
+
+/**
+ * Ends every borrow-side DMA mapping {@code context_id} holds as mapper and drops
+ * their frame references. Only for a dying context whose device can no longer
+ * master: the reap path calls it after {@code pci_quiesce_context} reported the
+ * context's function quiesced, and before {@code xfer_buffer_drop_context}.
+ */
+void xfer_buffer_dma_release_context(uint32_t context_id);
+
+/**
+ * Frame references, in pages summed over mappings, that borrow-side DMA mappings
+ * hold after their object's owner released it or exited, plus those of mappings
+ * stranded by a mapper that died with no quiesced device. Rises when an owner
+ * lets go under a live mapping or a mapping is stranded; falls at the unmap that
+ * drops the reference. Stranded pages never fall.
+ */
+uint64_t xfer_buffer_dma_orphaned_pages(void);
+
+/**
  * Tear down all xfer-buffer state rooted in one context: destroys owner
  * bindings owned by it, and cascade-revokes borrows it issued or holds
- * (including downstream reborrows and their DMA state).
+ * (including downstream reborrows). A borrow-side DMA mapping on a revoked
+ * borrow outlives the revocation with its frame reference, so frames a device
+ * may still write are never freed here. A mapping the context itself still
+ * holds as mapper -- one {@code xfer_buffer_dma_release_context} did not end --
+ * is stranded: no context can unmap it, and its frames stay allocated.
  */
 void xfer_buffer_drop_context(uint32_t context_id);
 

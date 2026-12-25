@@ -771,7 +771,8 @@ domains:
       - { name: UNEXPECTED_REPLY,     description: "the peer answered with a message type the helper does not accept, carrying no error code of its own" }
       - { name: NOT_REGISTERED,       description: "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked" }
       - { name: PATH_TOO_LONG,        description: "the path does not fit the transfer buffer" }
-      - { name: BAD_FUTURE_STATUS,    description: "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure" }
+      - { name: BAD_FUTURE_STATUS,    description: "a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task" }
+      - { name: CHAIN_NOT_ADOPTED,    description: "a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered" }
 
   app_entry:
     id: 43

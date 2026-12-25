@@ -569,7 +569,8 @@ enum {
     WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 7), /* the peer answered with a message type the helper does not accept, carrying no error code of its own */
     WASMOS_ERR_LIBSYS_NOT_REGISTERED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 8), /* a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked */
     WASMOS_ERR_LIBSYS_PATH_TOO_LONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 9), /* the path does not fit the transfer buffer */
-    WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 10), /* a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure */
+    WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 10), /* a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task */
+    WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 11), /* a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered */
     WASMOS_ERR_APP_ENTRY_NOT_STARTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_ENTRY, 1), /* the instance is not running: it was never started, or it was stopped; no guest code ran */
     WASMOS_ERR_APP_ENTRY_NO_EXPORT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_ENTRY, 2), /* the module exports no function of that name */
     WASMOS_ERR_APP_ENTRY_START_FUNCTION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_ENTRY, 3), /* the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module */
@@ -1186,6 +1187,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_LIBSYS_NOT_REGISTERED: return "libsys.NOT_REGISTERED";
     case WASMOS_ERR_LIBSYS_PATH_TOO_LONG: return "libsys.PATH_TOO_LONG";
     case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: return "libsys.BAD_FUTURE_STATUS";
+    case WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED: return "libsys.CHAIN_NOT_ADOPTED";
     case WASMOS_ERR_APP_ENTRY_NOT_STARTED: return "app_entry.NOT_STARTED";
     case WASMOS_ERR_APP_ENTRY_NO_EXPORT: return "app_entry.NO_EXPORT";
     case WASMOS_ERR_APP_ENTRY_START_FUNCTION: return "app_entry.START_FUNCTION";
@@ -1712,7 +1714,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: return "the peer answered with a message type the helper does not accept, carrying no error code of its own";
     case WASMOS_ERR_LIBSYS_NOT_REGISTERED: return "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked";
     case WASMOS_ERR_LIBSYS_PATH_TOO_LONG: return "the path does not fit the transfer buffer";
-    case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: return "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure";
+    case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: return "a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task";
+    case WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED: return "a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered";
     case WASMOS_ERR_APP_ENTRY_NOT_STARTED: return "the instance is not running: it was never started, or it was stopped; no guest code ran";
     case WASMOS_ERR_APP_ENTRY_NO_EXPORT: return "the module exports no function of that name";
     case WASMOS_ERR_APP_ENTRY_START_FUNCTION: return "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module";

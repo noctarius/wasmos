@@ -11,9 +11,11 @@
 // open of that seal with its last tag byte flipped, which fails; then
 // "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
 // its verification (0), and that of the tag with its first byte flipped
-// (AUTH).
+// (AUTH); then "timingsafe <rc> <rc> <rc> <rc>": wasmos.ts's timingsafe.bcmp
+// of "abc" with itself (0) and with "abd" (1), and timingsafe.memcmp of the
+// same pairs (0, -1).
 
-import {std} from "./wasmos";
+import {std, timingsafe} from "./wasmos";
 import {
     CRYPTO_CHACHA20_POLY1305,
     CRYPTO_SHA256,
@@ -36,6 +38,7 @@ const aad = memory.data<u8>([
     0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
 ]);
 const abc = memory.data<u8>([0x61, 0x62, 0x63]);
+const abd = memory.data<u8>([0x61, 0x62, 0x64]);
 const plain = memory.data<u8>([0x77, 0x61, 0x73, 0x6d, 0x6f, 0x73]);
 
 export function main(args: Array<string>): i32 {
@@ -61,6 +64,10 @@ export function main(args: Array<string>): i32 {
     const goodRc = cryptoHmacVerify(CRYPTO_SHA256, abc, 3, abc, 3, tag, 32);
     store<u8>(tag, load<u8>(tag) ^ 1);
     const badRc = cryptoHmacVerify(CRYPTO_SHA256, abc, 3, abc, 3, tag, 32);
+    const bcmpEq = timingsafe.bcmp(abc, abc, 3);
+    const bcmpNe = timingsafe.bcmp(abc, abd, 3);
+    const memcmpEq = timingsafe.memcmp(abc, abc, 3);
+    const memcmpLt = timingsafe.memcmp(abc, abd, 3);
     std.println(
         "libtls_as: sha256 " +
             hashRc.toString() +
@@ -81,7 +88,15 @@ export function main(args: Array<string>): i32 {
             " verify " +
             goodRc.toString() +
             " " +
-            badRc.toString(),
+            badRc.toString() +
+            " timingsafe " +
+            bcmpEq.toString() +
+            " " +
+            bcmpNe.toString() +
+            " " +
+            memcmpEq.toString() +
+            " " +
+            memcmpLt.toString(),
     );
     return 0;
 }

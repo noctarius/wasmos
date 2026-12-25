@@ -531,6 +531,9 @@ int32_t libtls_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint3
     mbedtls_pk_init(&pk);
     int parse = mbedtls_pk_parse_public_key(&pk, key, key_len);
     int32_t rc = 0;
+    /* PK_ALLOC_FAILED covers only the key context; a failed bignum limb
+     * allocation surfaces as PK_INVALID_PUBKEY (pkparse.c) and maps to
+     * BAD_KEY below. */
     if (parse == MBEDTLS_ERR_PK_ALLOC_FAILED) {
         rc = WASMOS_ERR_CRYPTO_NO_MEMORY;
     } else if (parse != 0 || mbedtls_pk_get_type(&pk) != MBEDTLS_PK_RSA) {

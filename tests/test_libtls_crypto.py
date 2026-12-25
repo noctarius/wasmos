@@ -113,6 +113,7 @@ CHECKS = [
     "rsa-pss-strict-salt20",
     "rsa-pkcs1v15-forged",
     "rsa-weak",
+    "rsa-weak-pkcs1-pss-strict",
     "rsa-too-large",
     "random",
     "x25519-keypair",
@@ -153,6 +154,11 @@ LANGUAGE_TAIL = (
     b": sha256 32 186 173 chacha 22 232 162 forged -3145733"
     b" hmac 32 verify 0 -3145733"
 )
+# The Rust and AssemblyScript probes go on to compare "abc" with itself and
+# with "abd" through their timingsafe wrappers: Rust's eq is a bool (1, 0) and
+# AssemblyScript's bcmp a C-style result (0, 1); both orderings are 0, -1.
+RUST_TIMINGSAFE_TAIL = b" timingsafe 1 0 0 -1"
+AS_TIMINGSAFE_TAIL = b" timingsafe 0 1 0 -1"
 # Kernel log: a link-set member instantiated from its package's AOT binary.
 AOT_MEMBER = "[warp-driver] link set: using AOT binary for libtls.wlp"
 
@@ -252,9 +258,9 @@ class LibtlsLanguagesTest(unittest.TestCase):
             cls.session.send("halt")
             cls.session.close()
 
-    def _runs(self, command: str) -> None:
+    def _runs(self, command: str, tail: bytes = b"") -> None:
         start = self.session.send_command(command, timeout_s=60)
-        line = command.encode() + LANGUAGE_TAIL
+        line = command.encode() + LANGUAGE_TAIL + tail
         if not self.session.expect_from(start, line, timeout_s=60):
             self.fail(f"{command}: no {line!r}\n--- tail ---\n{self.session.tail()}\n")
 
@@ -262,7 +268,7 @@ class LibtlsLanguagesTest(unittest.TestCase):
         build_config_enabled("WASMOS_PROBE_LIBTLS_RUST"), "no libtls_rust"
     )
     def test_rust(self):
-        self._runs("libtls_rust")
+        self._runs("libtls_rust", RUST_TIMINGSAFE_TAIL)
 
     @unittest.skipUnless(build_config_enabled("WASMOS_PROBE_LIBTLS_GO"), "no libtls_go")
     def test_go(self):
@@ -276,7 +282,7 @@ class LibtlsLanguagesTest(unittest.TestCase):
 
     @unittest.skipUnless(build_config_enabled("WASMOS_PROBE_LIBTLS_AS"), "no libtls_as")
     def test_assemblyscript(self):
-        self._runs("libtls_as")
+        self._runs("libtls_as", AS_TIMINGSAFE_TAIL)
 
 
 @unittest.skipUnless(

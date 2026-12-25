@@ -287,18 +287,19 @@ jobs:
             warp-aot-${{ runner.os }}-${{ runner.arch }}-${{ matrix.config }}-
             warp-aot-${{ runner.os }}-${{ runner.arch }}-
 
-      # No games image (WASMOS_GAMES_IMAGE): every run target depends on it,
+      # No games image (the no-games fragment): every run target depends on it,
       # and building it downloads the Doom WAD pack, which no gate here uses.
       - name: Configure (${{ matrix.config }})
         run: |
           if [ "$ARCH" = aarch64 ]; then
-            ./configure "out/${{ matrix.config }}" "configs/${{ matrix.config }}_defconfig"
+            ./configure "out/${{ matrix.config }}" "configs/${{ matrix.config }}_defconfig" \
+              --fragment no-games
           else
             ./configure "out/${{ matrix.config }}" "configs/${{ matrix.config }}_defconfig" \
+              --fragment no-games \
               --ovmf-code="$RUNNER_TEMP/ovmf/OVMF_CODE.fd" \
               --ovmf-vars="$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
           fi
-          ./configure "out/${{ matrix.config }}" --set WASMOS_GAMES_IMAGE=n
 
       # WASMOS_QEMU_TEST_TIMEOUT (job env) sets the halt test's budget.
       - name: Build + boot test (${{ matrix.config }})
@@ -327,7 +328,7 @@ jobs:
       - name: SMP scheduler stress test (${{ matrix.config }})
         if: endsWith(matrix.config, '_smp')
         run: |
-          ./configure "out/${{ matrix.config }}" --set WASMOS_SCHED_SMP_STRESS=y
+          ./configure "out/${{ matrix.config }}" --fragment sched-stress
           ninja -C "out/${{ matrix.config }}" run-qemu-sched-stress-test
 
       # One kernel image drives a GICv3 or a GICv2 (#699). This boots it again
@@ -602,18 +603,19 @@ jobs:
       # from (skills/wasmos-build-and-run).
       - name: Configure (${{ matrix.runtime }})
         run: |
+          # No games image (the no-games fragment), so tests/test_doom.py
+          # skips: building the image downloads the WAD pack, and Doom's
+          # start-up reads ~1,900 lumps, minutes under TCG. It runs locally,
+          # where the run targets attach the image.
           if [ "${{ matrix.arch }}" = aarch64 ]; then
-            ./configure out/build "configs/${{ matrix.runtime }}_defconfig"
+            ./configure out/build "configs/${{ matrix.runtime }}_defconfig" \
+              --fragment no-games
           else
             ./configure out/build "configs/${{ matrix.runtime }}_defconfig" \
+              --fragment no-games \
               --ovmf-code="$RUNNER_TEMP/ovmf/OVMF_CODE.fd" \
               --ovmf-vars="$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
           fi
-          # No games image, so tests/test_doom.py skips: building the image
-          # downloads the WAD pack, and Doom's start-up reads ~1,900 lumps,
-          # minutes under TCG. It runs locally, where the run targets attach
-          # the image.
-          ./configure out/build --set WASMOS_GAMES_IMAGE=n
 
       # Exactly what run-qemu-cli-test depends on, and its command line with
       # the environment it sets, for scripts/ci_battery_handoff.py to replay.

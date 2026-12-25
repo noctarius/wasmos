@@ -89,6 +89,14 @@ the kernel log is the virtio console.
 - `ninja -C <dir> menuconfig` — interactive editor on `<dir>/.config`.
 - `./configure <dir> --set SYMBOL=VALUE` — set one symbol (`y`/`n` for bools),
   e.g. `--set WASMOS_SCHED_SMP_STRESS=y`.
+- `./configure <dir> [<defconfig>] --fragment NAME|PATH` — merge a Kconfig
+  fragment (`configs/fragments/NAME.config` or a file): onto the defconfig when
+  seeding, onto the existing `.config` otherwise. Repeatable, in order, before
+  `--set`. A test configuration that is a defconfig plus a few symbols is a
+  fragment, not a new defconfig; give it its own build directory
+  (`scripts/run_config.sh <config>+<fragment>`). configure refuses an
+  assignment that does not survive Kconfig resolution (unmet dependency,
+  unknown symbol) and leaves `.config` untouched.
 - `./configure <dir> configs/<name>_defconfig --reseed` — back to a defconfig.
 - Editing `<dir>/.config` by hand works too.
 

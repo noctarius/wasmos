@@ -15,6 +15,16 @@ configurable.
 
 `wasmos_defconfig` is the shared base (language toolchains, IRQ mode, etc.).
 
+`fragments/` holds Kconfig fragments, partial `.config` files that combine
+with any defconfig to switch a few symbols for a test or a debugging session
+(`docs/BUILD_SYSTEM.md` Section 2):
+
+```sh
+./configure out/stress configs/x86_64_warp_smp_defconfig \
+    --fragment sched-stress --fragment no-games
+scripts/run_config.sh x86_64_warp_smp+sched-stress run-qemu-sched-stress-test
+```
+
 ## Build and run
 
 Each config builds into its own `out/<config>` directory, whose `.config` is
@@ -45,7 +55,7 @@ stress test is a separate target on an SMP build with the Kconfig symbol
 
 ```sh
 ./configure out/x86_64_warp_smp configs/x86_64_warp_smp_defconfig
-./configure out/x86_64_warp_smp --set WASMOS_SCHED_SMP_STRESS=y
+./configure out/x86_64_warp_smp --fragment sched-stress
 ninja -C out/x86_64_warp_smp run-qemu-sched-stress-test
 ```
 

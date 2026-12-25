@@ -80,6 +80,11 @@ class Config:
             {str((srctree / f).resolve()) for f in kconf.kconfig_filenames}
         )
 
+    @property
+    def kconf(self):
+        """The resolved kconfiglib.Kconfig behind this view."""
+        return self._kconf
+
     def get(self, name: str, default=None):
         sym = self._kconf.syms.get(name)
         if sym is None or sym.orig_type == 0:

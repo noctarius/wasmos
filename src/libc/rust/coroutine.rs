@@ -558,10 +558,11 @@ impl FutureGroup {
     /// own work continues and their results are discarded.
     ///
     /// `None` unless `inputs` and `continuations` are non-empty and equal in
-    /// length, every continuation unused, and every input either unowned or
-    /// owned by `runtime`. The input pointers are read during this call only,
-    /// but the futures themselves and both slices must stay live until the
-    /// returned future settles.
+    /// length, the group is not still active from an earlier unsettled call,
+    /// every continuation unused, and every input either unowned or owned by
+    /// `runtime`; a `None` leaves no continuation registered. The input
+    /// pointers are read during this call only, but the futures themselves and
+    /// both slices must stay live until the returned future settles.
     pub fn race<'a>(
         &'a mut self,
         runtime: &mut Runtime,
@@ -697,7 +698,8 @@ impl IpcFuture {
         unsafe { future.as_mut().map(|future| (future, request_id)) }
     }
     /// Stops tracking an in-flight request and rejects its future with `status`
-    /// (a non-negative status becomes -1). Only local tracking stops: a late
+    /// (a non-negative status becomes `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS`).
+    /// Only local tracking stops: a late
     /// reply from the peer is then dispatched as an ordinary message.
     pub fn cancel(&mut self, status: i32) {
         unsafe { wasmos_sys_wasm_ipc_future_cancel(self, status) }

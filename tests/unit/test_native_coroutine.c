@@ -23,7 +23,6 @@
 #include <stdio.h>
 
 #include "wasmos/coroutine_native.h"
-#include "../../abi/generated/c/wasmos_status.h"
 
 typedef struct {
     wasmos_native_coroutine_runtime_t runtime;
@@ -1039,8 +1038,8 @@ static int test_group_partial_registration_unlinks(void) {
         first.continuations != NULL || second.continuations != NULL) {
         return __LINE__;
     }
-    if (!wasmos_promise_resolve(&first_promise, 5u) ||
-        wasmos_native_coroutine_run(&runtime) != 0 || runtime.continuation_head != NULL) {
+    if (!wasmos_promise_resolve(&first_promise, 5u) || wasmos_native_coroutine_run(&runtime) != 0 ||
+        runtime.continuation_head != NULL) {
         return __LINE__;
     }
     child = wasmos_future_then(&runtime, &first, &continuations[0], increment_callback, NULL, NULL);
@@ -1084,8 +1083,8 @@ static int test_positive_callback_status_is_named(void) {
     wasmos_native_coroutine_runtime_init(&runtime);
     wasmos_future_init(&resolved, &resolved_promise);
     wasmos_future_init(&rejected, &rejected_promise);
-    success_child = wasmos_future_then(
-        &runtime, &resolved, &on_success, positive_success_callback, NULL, NULL);
+    success_child =
+        wasmos_future_then(&runtime, &resolved, &on_success, positive_success_callback, NULL, NULL);
     error_child =
         wasmos_future_then(&runtime, &rejected, &on_error, NULL, positive_error_callback, NULL);
     if (!success_child || !error_child || !wasmos_promise_resolve(&resolved_promise, 1u) ||

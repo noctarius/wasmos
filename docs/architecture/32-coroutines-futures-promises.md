@@ -2483,6 +2483,22 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
   and Go link the WASM C core; AssemblyScript carries a port because `asc` cannot
   link C objects.
 
+  The contract fixes how a failure is signalled. A future resolves with a value
+  and rejects with a negative status, a packed code from `abi/errors.yaml`. A
+  coroutine's completion future follows the same rule in both cores: a task that
+  fails rejects it with its negative status, and a value goes through resolve.
+  `join` therefore returns 0 and writes the value to its out-parameter for a
+  coroutine that finished, and returns the negative status, leaving the
+  out-parameter untouched, for one that failed. A status that names no failure
+  where one is required -- a positive continuation-callback return, or a
+  positive task return other than `YIELDED` -- rejects with
+  `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS`.
+
+  A `race`/`all` registers every source or none. A group record still active from
+  an earlier unsettled call is refused, and a registration that fails after some
+  sources are linked unlinks them again, so a `NULL` return leaves no
+  continuation registered.
+
 - **L2 — Coroutine scheduler (the part that diverges):**
 
   - **Native core.** One stackful implementation in `src/libsys/native` (C plus an
@@ -2568,13 +2584,13 @@ saved. A stack must be at least 1024 bytes.
 | `wasmos_native_coroutine_run_budget(runtime, budget)` / `_run(runtime)` | coroutines resumed, or -1 for invalid or reentrant use |
 | `wasmos_native_coroutine_runtime_has_ready(runtime)` | whether work is queued |
 | `wasmos_native_coroutine_yield()` | |
-| `wasmos_native_coroutine_exit(result)` | does not return; resolves the completion future, also for a negative result |
-| `wasmos_native_coroutine_join(coroutine, &result)` | 0, or a negative status |
+| `wasmos_native_coroutine_exit(result)` | does not return; rejects the completion future with a negative result, resolves it with a non-negative one |
+| `wasmos_native_coroutine_join(coroutine, &result)` | 0 with the exit result written, or the negative exit result (§49.2) |
 | `wasmos_future_init(future, promise)` | |
 | `wasmos_future_poll(future, &status, &value)` | whether it has settled |
 | `wasmos_future_await(future, &value)` | 0 or the rejection status; -1 outside a coroutine |
 | `wasmos_future_then(runtime, future, continuation, on_success, on_error, user)` | child future, or `NULL` |
-| `wasmos_future_race(...)` / `wasmos_future_all(...)` | group future, or `NULL` |
+| `wasmos_future_race(...)` / `wasmos_future_all(...)` | group future, or `NULL` with nothing registered |
 | `wasmos_promise_resolve(promise, value)` / `_reject(promise, status)` | `false` if already settled; a reject status must be negative |
 
 The future/promise core is local and single-worker:
@@ -2585,10 +2601,13 @@ The future/promise core is local and single-worker:
 - caller-owned `future_then` registrations provide separate success/error
   callbacks and return a child future held by the continuation record; a
   callback resolves that child with its output value or rejects it by returning
-  a negative status, while a missing callback forwards the parent outcome;
+  a negative status (a positive return rejects it with
+  `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS`), while a missing callback forwards the
+  parent outcome;
   callbacks are dispatched by `wasmos_native_coroutine_run[_budget]()` and never
   invoked inline by registration or settlement;
-- every coroutine exposes its exit result as a join future.
+- every coroutine exposes its exit result as a join future, rejected for a
+  negative result and resolved for a non-negative one (§49.2).
 
 `wasmos_async_start()` is the native C async-function boundary: it starts a
 caller-owned coroutine and returns that coroutine's completion future. The
@@ -2642,7 +2661,9 @@ join, value-transforming chains, rejection recovery, callback-caused
 rejection, and `wasmos_async_start()` completion-future return on x86-64 and
 AArch64 hosts. It also covers waiter and joiner fan-out, terminal callback
 registration, unchanged-outcome forwarding, re-entrant callback dispatch,
-contract rejection, yield stress, and race/all success and failure paths.
+contract rejection, yield stress, race/all success and failure paths, exit
+polarity, all-or-none group registration, and named rejections for positive
+callback statuses.
 `tests/unit/test_native_coroutine.zig` covers the Zig wrappers.
 
 `tests/unit/test_native_ipc_future.c` validates request construction and reply
@@ -2665,7 +2686,8 @@ counter in caller-owned state. When `wasmos_future_await()` returns
 `WASMOS_WASM_AWAIT_PENDING`, the task is parked and its resume function must
 return `WASMOS_WASM_TASK_YIELDED`; after settlement the scheduler invokes it
 again. A task returns zero with an output value to resolve its completion
-future, or a negative status to reject it. This is the portable C substrate
+future, or a negative status to reject it (§49.2); any other positive return
+rejects it with `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS`. This is the portable C substrate
 that language wrappers bind directly while retaining their own task-state
 machines.
 
@@ -2686,7 +2708,7 @@ unlinks the sources that are still pending.
 | Await | `wasmos_future_await` returns `WASMOS_WASM_AWAIT_PENDING` (1) after parking the task |
 | Start | `wasmos_async_start(runtime, coroutine, resume, user)`; there is no `spawn`, stack, or `exit` |
 | Run | `wasmos_wasm_coroutine_run_budget`, `wasmos_wasm_coroutine_run` |
-| Flat chaining | `wasmos_future_then_flat` takes a second continuation; a success callback returns `WASMOS_FUTURE_CHAIN_NEXT` (2) with the next future as its value, and the child adopts that future's outcome |
+| Flat chaining | `wasmos_future_then_flat` takes a second continuation; a success callback returns `WASMOS_FUTURE_CHAIN_NEXT` (2) with the next future as its value, and the child adopts that future's outcome; with no future, or one the second continuation cannot register on, the child rejects with `WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED` |
 
 `service_runtime_wasm.c` supplies the async entry points. `async_initialize`
 (drivers and services) runs the global `wasmos_async_service` configuration and
@@ -2698,7 +2720,9 @@ set.
 `tests/unit/test_wasm_coroutine.c` runs the C core as host code and validates
 cooperative yield order, plain pending-future runtime binding, parking/wakeup,
 completion join, duplicate settlement rejection, deferred `then` callbacks,
-value and error propagation, and race/all success and failure behavior. The
+value and error propagation, race/all success and failure behavior, completion
+polarity, refusal of an active group record, all-or-none group registration,
+and named chain rejections. The
 `test_warp_wasm_coroutine` suite, built on x86-64 hosts in WARP configurations,
 additionally compiles
 `tests/unit/wasm_coroutine_warp_fixture.c` to wasm32 and executes it through

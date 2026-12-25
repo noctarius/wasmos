@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../../../../abi/generated/c/wasmos_status.h" /* packed codes a future rejects with */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -35,11 +37,14 @@ typedef enum {
     WASMOS_WASM_COROUTINE_DEAD,
 } wasmos_wasm_coroutine_state_t;
 
-/* Return protocol of a wasmos_wasm_task_resume_fn.  TASK_COMPLETE (0) resolves
- * the task's completion future with *out_value; TASK_YIELDED asks to be resumed
- * again; any other value is a negative status that rejects the completion
- * future.  CHAIN_NEXT is not a task return: it is the then_flat() success-
- * callback signal described at wasmos_future_then_flat(). */
+/* Return protocol of a wasmos_wasm_task_resume_fn, the completion contract both
+ * coroutine cores share (docs/architecture/32-coroutines-futures-promises.md
+ * §49.2).  TASK_COMPLETE (0) resolves the task's completion future with
+ * *out_value; TASK_YIELDED asks to be resumed again; a negative status rejects
+ * the completion future with that status.  Any other positive value names no
+ * failure and rejects it with WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS.  CHAIN_NEXT is
+ * not a task return: it is the then_flat() success-callback signal described at
+ * wasmos_future_then_flat(). */
 enum {
     WASMOS_WASM_TASK_COMPLETE = 0,
     WASMOS_WASM_TASK_YIELDED = 1,
@@ -62,9 +67,9 @@ typedef struct wasmos_future_group wasmos_future_group_t;
  * TASK_COMPLETE, the completion value through out_value. */
 typedef int32_t (*wasmos_wasm_task_resume_fn)(void* user, uintptr_t* out_value);
 /* Continuation callbacks.  Both return 0 to resolve the chained child future
- * with *out_value, or a negative status to reject it; a non-negative non-zero
- * return is normalised to -1 (except WASMOS_FUTURE_CHAIN_NEXT from a
- * then_flat() success callback). */
+ * with *out_value, or a negative status to reject it; any positive return
+ * rejects it with WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS (except
+ * WASMOS_FUTURE_CHAIN_NEXT from a then_flat() success callback). */
 typedef int32_t (*wasmos_future_success_fn_t)(void* user, uintptr_t value, uintptr_t* out_value);
 typedef int32_t (*wasmos_future_error_fn_t)(void* user, int32_t status, uintptr_t* out_value);
 
@@ -181,8 +186,9 @@ int wasmos_wasm_coroutine_yield(void);
  * contract: from inside a running task on an unfinished coroutine it parks the
  * caller and returns WASMOS_WASM_AWAIT_PENDING, so the caller must return
  * TASK_YIELDED; called outside a task it returns -1 unless the coroutine has
- * already finished.  On a zero status it writes the task's completion value to
- * out_result. */
+ * already finished.  A task that completed yields 0 and writes its completion
+ * value to out_result; a task that failed yields its negative status and leaves
+ * out_result untouched. */
 int wasmos_wasm_coroutine_join(wasmos_wasm_coroutine_t* coroutine, int32_t* out_result);
 
 /* Reset `future` to PENDING and bind `promise` to it.  Both pointers are
@@ -226,7 +232,8 @@ wasmos_future_t* wasmos_future_then(wasmos_wasm_runtime_t* runtime, wasmos_futur
  * `continuation`, inactive, and live until the child settles.  Returns NULL on
  * the same conditions as wasmos_future_then(), or when adopt_continuation is
  * NULL.  If the callback signals CHAIN_NEXT with a NULL or unregisterable next
- * future, the child is rejected with -1.  Has no native counterpart. */
+ * future, the child is rejected with WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED.  Has no
+ * native counterpart. */
 wasmos_future_t* wasmos_future_then_flat(wasmos_wasm_runtime_t* runtime, wasmos_future_t* future,
                                          wasmos_future_continuation_t* continuation,
                                          wasmos_future_continuation_t* adopt_continuation,
@@ -237,9 +244,11 @@ wasmos_future_t* wasmos_future_then_flat(wasmos_wasm_runtime_t* runtime, wasmos_
  * settles.  race() settles from the first source outcome; all() additionally
  * needs `values[count]` and resolves with that array (as a uintptr_t) once every
  * source resolves, or rejects with the first failure status.  Both return the
- * group's future, or NULL when an argument is NULL, count is 0, all() has no
- * values array, an input is NULL or pinned to another runtime, or a
- * continuation is already active. */
+ * group's future, or NULL when an argument is NULL, count is 0, the group is
+ * still active from an earlier unsettled call, all() has no values array, an
+ * input is NULL or pinned to another runtime, or a continuation is already
+ * active.  Every source is registered or none is: a NULL return leaves no
+ * continuation linked and an active group untouched. */
 wasmos_future_t* wasmos_future_race(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
                                     wasmos_future_t* const* inputs, size_t count,
                                     wasmos_future_continuation_t* continuations);

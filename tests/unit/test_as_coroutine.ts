@@ -33,7 +33,10 @@ import {
     TASK_YIELDED,
 } from "./coroutine";
 import {runShuffled, TestCase} from "./shuffle";
-import {WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS, WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED} from "./wasmos_status";
+import {
+    WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS,
+    WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED,
+} from "./wasmos_status";
 
 // ------------------------------------------------------------- case 1 tasks
 
@@ -907,7 +910,10 @@ function testGroupPartialRegistrationUnlinks(): i32 {
     const shared = new Continuation();
     const continuations = StaticArray.fromArray<Continuation>([shared, shared]);
     const group = new FutureGroup();
-    if (runtime.raceInto(group, StaticArray.fromArray<Future>([first, second]), continuations) !== null) {
+    if (
+        runtime.raceInto(group, StaticArray.fromArray<Future>([first, second]), continuations) !==
+        null
+    ) {
         return 3910;
     }
     if (group.active) return 3911;

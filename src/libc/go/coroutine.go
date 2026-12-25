@@ -900,10 +900,12 @@ func (fsAPI) StatAsync(path string) *AsyncFSOperation {
 }
 
 // Race settles with the first input result, success or failure. inputs and
-// continuations must have identical non-zero lengths; the group storage,
-// including this slice pair, must stay live until the returned future settles,
-// at which point the runtime releases the continuations still registered on the
-// losing inputs (see wasmos_future_group in coroutine_wasm.h).
+// continuations must have identical non-zero lengths and g must not still be
+// active from an earlier unsettled call; otherwise Race returns nil with no
+// continuation registered. The group storage, including this slice pair, must
+// stay live until the returned future settles, at which point the runtime
+// releases the continuations still registered on the losing inputs (see
+// wasmos_future_group in coroutine_wasm.h).
 func (g *FutureGroup) Race(runtime *Runtime, inputs []*Future, continuations []Continuation) *Future {
 	if runtime == nil || len(inputs) == 0 || len(inputs) != len(continuations) {
 		return nil

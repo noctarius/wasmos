@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../../../../abi/generated/c/wasmos_status.h" /* packed codes a future rejects with */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -124,7 +126,8 @@ struct wasmos_future_group {
 };
 
 /* Body of a coroutine. Returning from it exits the coroutine with result 0,
- * exactly as if it had called wasmos_native_coroutine_exit(0). */
+ * exactly as if it had called wasmos_native_coroutine_exit(0), which resolves
+ * its completion future with 0. */
 typedef void (*wasmos_native_coroutine_entry_t)(void* arg);
 
 /* Caller-owned continuation registration. A registration may be active on one
@@ -213,15 +216,20 @@ bool wasmos_native_coroutine_runtime_has_ready(const wasmos_native_coroutine_run
  * when there is no running coroutine, so it must not be called from the
  * scheduler stack (a service idle hook) or from a continuation callback. */
 void wasmos_native_coroutine_yield(void);
-/* Terminate the running coroutine, marking it DEAD and RESOLVING its completion
- * future with `result` - a negative result is still a resolve, not a reject, so
- * join() reports it through out_result and not as a status. Traps when there is
- * no running coroutine. Its stack may be reused once it is DEAD. */
+/* Terminate the running coroutine, marking it DEAD and settling its completion
+ * future by the contract both coroutine cores share
+ * (docs/architecture/32-coroutines-futures-promises.md §49.2): a negative
+ * `result` is a failure and REJECTS the future with that status; a non-negative
+ * one RESOLVES it with `result` as the value. Traps when there is no running
+ * coroutine. Its stack may be reused once it is DEAD. */
 void wasmos_native_coroutine_exit(int32_t result) __attribute__((noreturn));
 /* Await a coroutine's completion future. Stackful, so from another coroutine
- * this suspends until the target finishes and then returns 0, writing the exit
- * result to out_result. Returns -1 without suspending when called outside a
- * running coroutine on a coroutine that has not finished yet. */
+ * this suspends until the target finishes. A target that exited with a
+ * non-negative result (or returned from its entry) yields 0 and writes that
+ * result to out_result; one that exited with a negative result yields that
+ * status and leaves out_result untouched. Returns -1 without suspending when
+ * called outside a running coroutine on a coroutine that has not finished
+ * yet. */
 int wasmos_native_coroutine_join(wasmos_native_coroutine_t* coroutine, int32_t* out_result);
 
 /* Reset `future` to PENDING and bind `promise` to it. Both pointers are
@@ -240,10 +248,10 @@ bool wasmos_future_poll(const wasmos_future_t* future, int32_t* out_status, uint
 int wasmos_future_await(wasmos_future_t* future, uintptr_t* out_value);
 /* Registers a scheduled transformation and returns its child future, or NULL
  * on invalid input. A missing success/error callback forwards that outcome.
- * A callback's non-zero return rejects the child, with a non-negative status
- * normalised to -1. There is no native then_flat: the WASM-only
- * WASMOS_FUTURE_CHAIN_NEXT protocol has no counterpart here, and a stackful
- * coroutine chains by awaiting the next future directly. */
+ * A callback's non-zero return rejects the child: a negative one with itself,
+ * a positive one with WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. There is no native then_flat: the
+ * WASM-only WASMOS_FUTURE_CHAIN_NEXT protocol has no counterpart here, and a stackful coroutine
+ * chains by awaiting the next future directly. */
 wasmos_future_t* wasmos_future_then(wasmos_native_coroutine_runtime_t* runtime,
                                     wasmos_future_t* future,
                                     wasmos_future_continuation_t* continuation,
@@ -258,7 +266,8 @@ wasmos_future_t* wasmos_future_then(wasmos_native_coroutine_runtime_t* runtime,
 /* Both return NULL without touching the group when an argument is NULL, count
  * is 0, the group is still active from an earlier unsettled call, all() has no
  * values array, or an input is NULL, pinned to another runtime, or paired with
- * an already-active continuation. */
+ * an already-active continuation. Every source is registered or none is: a
+ * NULL return leaves no continuation linked. */
 wasmos_future_t* wasmos_future_race(wasmos_native_coroutine_runtime_t* runtime,
                                     wasmos_future_group_t* group, wasmos_future_t* const* inputs,
                                     size_t count, wasmos_future_continuation_t* continuations);

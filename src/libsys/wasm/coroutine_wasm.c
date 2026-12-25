@@ -127,6 +127,10 @@ bool wasmos_future_poll(const wasmos_future_t* future, int32_t* out_status, uint
     return true;
 }
 
+/* TODO(#664): wasmos_future_await, wasmos_wasm_coroutine_join and
+ * wasmos_wasm_coroutine_run_budget refuse misuse (no future, no running task,
+ * another runtime, re-entry) with a bare -1, which a caller cannot tell from a
+ * future rejected with -1. */
 int wasmos_future_await(wasmos_future_t* future, uintptr_t* out_value) {
     wasmos_wasm_runtime_t* runtime;
     wasmos_wasm_coroutine_t* coroutine;
@@ -196,11 +200,13 @@ static void continuation_dispatch(wasmos_future_continuation_t* continuation) {
                                          flat_forward_success,
                                          flat_forward_error,
                                          &continuation->child_promise))
-            (void)wasmos_promise_reject(&continuation->child_promise, -1);
+            (void)wasmos_promise_reject(&continuation->child_promise,
+                                        WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED);
     } else if (status == 0)
         (void)wasmos_promise_resolve(&continuation->child_promise, value);
     else
-        (void)wasmos_promise_reject(&continuation->child_promise, status < 0 ? status : -1);
+        (void)wasmos_promise_reject(&continuation->child_promise,
+                                    status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
 }
 
 int wasmos_wasm_coroutine_run_budget(wasmos_wasm_runtime_t* runtime, size_t budget) {
@@ -227,12 +233,18 @@ int wasmos_wasm_coroutine_run_budget(wasmos_wasm_runtime_t* runtime, size_t budg
                     coroutine_enqueue(runtime, coroutine);
                 }
             } else {
+                /* COMPLETE resolves with the output value; a negative status
+                 * rejects with itself, and a positive one other than YIELDED
+                 * names no failure, so it rejects with BAD_FUTURE_STATUS rather
+                 * than leaving the completion PENDING behind a DEAD task. */
                 coroutine->result = status;
                 coroutine->state = WASMOS_WASM_COROUTINE_DEAD;
-                if (status == 0)
+                if (status == WASMOS_WASM_TASK_COMPLETE)
                     (void)wasmos_promise_resolve(&coroutine->completion_promise, value);
                 else
-                    (void)wasmos_promise_reject(&coroutine->completion_promise, status);
+                    (void)wasmos_promise_reject(&coroutine->completion_promise,
+                                                status < 0 ? status
+                                                           : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
             }
             continue;
         }
@@ -400,11 +412,17 @@ static int32_t group_error(void* user, int32_t status, uintptr_t* out_value) {
     return status;
 }
 
+/* Registers every source or none. A record whose group is still active is
+ * refused: resetting it would leave the live group's continuations pointing at
+ * a record that now describes another group. A registration that fails after
+ * some sources are linked -- possible only when linking rewrites caller storage
+ * the validation pass already read -- unlinks those sources again, so a NULL
+ * return leaves no continuation registered. */
 static wasmos_future_t*
 future_group_start(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
                    wasmos_future_t* const* inputs, size_t count, uintptr_t* values,
                    wasmos_future_continuation_t* continuations, wasmos_future_group_kind_t kind) {
-    if (!runtime || !group || !inputs || !continuations || count == 0 ||
+    if (!runtime || !group || group->active || !inputs || !continuations || count == 0 ||
         (kind == WASMOS_FUTURE_GROUP_ALL && !values))
         return NULL;
     for (size_t i = 0; i < count; ++i) {
@@ -428,6 +446,8 @@ future_group_start(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
                                               group_success,
                                               group_error,
                                               &continuations[i])) {
+            for (size_t linked = 0; linked < i; ++linked)
+                continuation_cancel(runtime, &continuations[linked]);
             group->active = false;
             return NULL;
         }

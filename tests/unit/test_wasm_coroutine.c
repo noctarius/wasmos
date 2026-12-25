@@ -1459,8 +1459,8 @@ static int test_task_completion_polarity(void) {
         !wasmos_future_poll(&positive.completion, &status, &value) ||
         status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS)
         return __LINE__;
-    if (join_ok_state.status != 0 || join_ok_state.result != 31 || join_failed_state.status != -77 ||
-        join_failed_state.result != 1234)
+    if (join_ok_state.status != 0 || join_ok_state.result != 31 ||
+        join_failed_state.status != -77 || join_failed_state.result != 1234)
         return __LINE__;
     return 0;
 }

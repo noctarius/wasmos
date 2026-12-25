@@ -389,6 +389,44 @@ static void test_an_alias_keeps_a_read_only_page_read_only(void) {
     g_alias_mode = 0;
 }
 
+/* An alias already on the right frame still takes the access its source grants
+ * now: aliasing again, or re-pointing at the same frame, maps the page anew with
+ * that access, and the frame's reference count stays as it was. A same-frame
+ * skip that compared only the frame would leave a page writable after its
+ * source turned read-only.
+ * Regression: #1054 */
+static void test_an_alias_on_the_same_frame_takes_the_new_access(void) {
+    alias_reset();
+    memset(g_refs, 0, sizeof(g_refs));
+    uint64_t src = linmem_slot_va(2);
+    uint64_t dst = linmem_slot_va(3);
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    const uint64_t owned = OWNED_PHYS + 3 * PAGE;
+    g_refs[3] = 1u;
+    alias_put_access(src + 2 * PAGE, owned, rw);
+    CHECK(linmem_slot_alias(dst, 5, 6, src, 2) == 0 && access_of(dst + 5 * PAGE) == rw &&
+              g_refs[3] == 2u,
+          "a writable source page is aliased writable, with a reference");
+    g_alias_flags[alias_find(src + 2 * PAGE)] = MEM_REGION_FLAG_READ;
+    CHECK(linmem_slot_alias(dst, 5, 6, src, 2) == 0, "the page is aliased again");
+    CHECK(access_of(dst + 5 * PAGE) == MEM_REGION_FLAG_READ,
+          "the alias of the same frame turns read-only with its source");
+    CHECK(g_refs[3] == 2u, "aliasing the same frame again takes no second reference");
+
+    linmem_slot_alias_put(linmem_slot_alias_set(dst, 5, owned, 1));
+    CHECK(access_of(dst + 5 * PAGE) == rw && g_refs[3] == 2u,
+          "re-pointing at the same frame writable makes it writable, references unchanged");
+    linmem_slot_alias_put(linmem_slot_alias_set(dst, 5, owned, 0));
+    CHECK(access_of(dst + 5 * PAGE) == MEM_REGION_FLAG_READ && g_refs[3] == 2u,
+          "re-pointing at the same frame read-only makes it read-only, references unchanged");
+    unsigned maps = g_map_calls;
+    CHECK(linmem_slot_alias_set(dst, 5, owned, 0) == 0 && g_map_calls == maps,
+          "re-pointing at the same frame with the same access maps nothing");
+    linmem_slot_unmap(dst, 5, 6);
+    CHECK(g_refs[3] == 1u, "unmap drops the alias's one reference");
+    g_alias_mode = 0;
+}
+
 /* The main module's slot of a link set has pages committed through another
  * instance's slot before its own grow reaches them. */
 static void test_commit_keeps_a_page_that_is_already_mapped(void) {
@@ -577,6 +615,7 @@ int main(void) {
     test_alias_maps_the_source_frames_at_the_destination();
     test_an_alias_holds_a_reference_on_an_allocated_frame();
     test_an_alias_keeps_a_read_only_page_read_only();
+    test_an_alias_on_the_same_frame_takes_the_new_access();
     test_repointing_an_alias_moves_its_reference();
     test_commit_keeps_a_page_that_is_already_mapped();
     printf("test_linmem_slots: %d checks, %d failures\n", g_checks, g_failures);

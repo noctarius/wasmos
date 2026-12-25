@@ -266,7 +266,8 @@ static void alias_ref_drop(uint64_t phys) {
  * read-only transfer-buffer window, docs/architecture/12 "Read-only windows")
  * is aliased read-only, and the ring-3 window published from the destination
  * slot copies that access in turn. A destination page already mapped to the
- * same frame is skipped. Returns 0, or -1 when a source page is not
+ * same frame keeps it and its reference and takes the source page's access.
+ * Returns 0, or -1 when a source page is not
  * committed, a destination page is mapped to another frame, or a mapping fails;
  * pages aliased before the failure stay mapped. Each alias of a frame the
  * allocator handed out holds a reference of its own on it, so the frame stays
@@ -284,8 +285,17 @@ int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page
         if (phys == 0) {
             return -1;
         }
-        uint64_t held = paging_virt_to_phys(dst_va) & ~0xFFFULL;
+        uint32_t held_access = 0;
+        uint64_t held = paging_virt_to_phys_access(dst_va, &held_access) & ~0xFFFULL;
+        const uint64_t flags = MEM_REGION_FLAG_READ | (access & MEM_REGION_FLAG_WRITE);
         if (held == phys) {
+            /* Already on this frame, with its reference: only the access may
+             * differ, and paging_map_4k drops the old translation on every CPU
+             * before it returns. */
+            if ((held_access & MEM_REGION_FLAG_WRITE) != (access & MEM_REGION_FLAG_WRITE) &&
+                paging_map_4k(dst_va, phys, flags) != 0) {
+                return -1;
+            }
             continue;
         }
         if (held != 0) {
@@ -293,7 +303,6 @@ int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page
         }
         /* The page was absent: no CPU holds a translation of it (see
          * linmem_slot_commit). */
-        const uint64_t flags = MEM_REGION_FLAG_READ | (access & MEM_REGION_FLAG_WRITE);
         if (paging_map_4k(dst_va, phys, flags) != 0) {
             return -1;
         }
@@ -305,14 +314,18 @@ int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page
 /* linmem_slots.h */
 uint64_t linmem_slot_alias_set(uint64_t va_base, uint64_t page, uint64_t phys, int writable) {
     const uint64_t va = va_base + page * LINMEM_PAGE_SIZE;
-    const uint64_t held = paging_virt_to_phys(va) & ~0xFFFULL;
+    uint32_t held_access = 0;
+    const uint64_t held = paging_virt_to_phys_access(va, &held_access) & ~0xFFFULL;
     phys &= ~0xFFFULL;
-    if (held == phys) {
+    if (held == phys &&
+        (held == 0 || ((held_access & MEM_REGION_FLAG_WRITE) != 0) == (writable != 0))) {
         return 0;
     }
     /* The reference on the new frame is taken before any CPU can reach it
      * through this page; paging_map_4k and the unmap below drop the old
-     * translation on every CPU before they return. */
+     * translation on every CPU before they return. The same frame with
+     * another access is mapped anew the same way: it gains a reference here
+     * and the caller's put of the frame returned drops the one it held. */
     alias_ref_take(phys);
     if (phys == 0 ||
         paging_map_4k(va, phys, MEM_REGION_FLAG_READ | (writable ? MEM_REGION_FLAG_WRITE : 0u)) !=

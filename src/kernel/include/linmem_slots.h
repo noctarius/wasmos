@@ -67,7 +67,9 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page);
  * through the slots of several WARP instances (a dylink.0 link set,
  * docs/architecture/41-dynamic-libraries.md).  Each alias grants the access its
  * source page grants, so a page the source maps read-only is aliased read-only
- * (paging_virt_to_phys_access).  Each alias holds a reference of
+ * (paging_virt_to_phys_access); a page already aliased to the same frame keeps
+ * its frame and reference and takes the source page's access.  Each alias
+ * holds a reference of
  * its own on a frame the allocator handed out (pfa_page_in_use), so the frame
  * stays allocated while the alias maps it, whatever the source slot does with
  * it; a firmware frame is aliased without one.  Returns 0, or -1 when a source
@@ -81,7 +83,10 @@ int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page
  * it returns.  Returns the frame the page held, its reference still held, so a
  * caller that also maps it elsewhere (a ring-3 window) drops that mapping first
  * and then the reference with linmem_slot_alias_put; 0 when the page held none
- * or already held `phys`.  A mapping that fails leaves the page unmapped. */
+ * or already held `phys` with that access.  The same frame with the other
+ * access is mapped anew and returned like another frame, so the caller's put
+ * leaves its reference count as it was.  A mapping that fails leaves the page
+ * unmapped. */
 uint64_t linmem_slot_alias_set(uint64_t va_base, uint64_t page, uint64_t phys, int writable);
 
 /* Drop the reference linmem_slot_alias_set returned with a frame (nothing for a

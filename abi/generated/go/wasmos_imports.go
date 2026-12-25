@@ -1353,8 +1353,9 @@ func IpcSelectWaitRecv(a0 int32, a1 int32, a2 int32, a3 int32, a4 int32) int32
 // Link the library package held in the caller's transfer buffer
 // `buffer_id` (its first `size` bytes) into the caller's link set
 // (docs/architecture/41-dynamic-libraries.md, "dlopen"), as the soname the
-// wasmos_dl_load_t at `req` names. The caller owns the buffer; the kernel
-// copies the package. A soname already loaded answers its handle without
+// wasmos_dl_load_t at `req` names. The caller owns the buffer or holds it
+// lent with READ; the kernel copies the package, holding the buffer's
+// frames for the copy. A soname already loaded answers its handle without
 // reading the buffer. With buffer_id 0 the call only asks: a soname not
 // loaded answers WASMOS_DL_NEED_LIBRARY naming itself. Otherwise the
 // answer's `status` says what is missing: WASMOS_DL_NEED_LIBRARY with the first NEEDED
@@ -1366,7 +1367,14 @@ func IpcSelectWaitRecv(a0 int32, a1 int32, a2 int32, a3 int32, a4 int32) int32
 // __wasm_apply_data_relocs and its __wasm_call_ctors are the caller's to
 // call, in that order, through the function pointers `start`, `relocs` and
 // `ctors` (0 for one it does not have), so they run in ring 3.
-// Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
+// Returns 0 with the answer written, or a negative packed code:
+// WASMOS_ERR_KERNEL_BAD_POINTER for a `req` outside linear memory; a
+// WASMOS_ERR_DL_* code for the request or the link; for the buffer,
+// WASMOS_ERR_XFER_BUFFER_NOT_FOUND (also buffer_id < 0 or size 0),
+// INVALID_CONTEXT, NO_ACCESS (neither owner nor READ borrower), RANGE
+// (`size` past the buffer), NO_BACKING or FRAME_REFS (a page of the buffer
+// cannot take a reference: its count is saturated, #939, or it is
+// quarantined); or WASMOS_NOMEM when the kernel copy cannot be allocated.
 //go:wasmimport wasmos dl_load
 func DlLoad(a0 int32, a1 int32, a2 int32) int32
 

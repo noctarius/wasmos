@@ -419,6 +419,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_BLOCK_NO_BACKING` | -0x00140002 | no physical backing could be obtained for the buffer |
 | `WASMOS_ERR_BLOCK_ABOVE_4G` | -0x00140003 | the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address |
 | `WASMOS_ERR_BLOCK_RANGE` | -0x00140004 | the requested offset/length lies outside the buffer |
+| `WASMOS_ERR_BLOCK_NOT_OWNER` | -0x00140005 | the physical address names no block buffer of the calling process; a block buffer is reachable only by the process it belongs to, and knowing another's address grants nothing |
 
 ### `thread` (domain 21) — guest thread creation and lifetime host calls
 
@@ -489,6 +490,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR` | -0x0019000A | the device has no descriptor to report, so it cannot be identified |
 | `WASMOS_ERR_BLOCK_DEV_QUEUE_FULL` | -0x0019000B | a service in front of the device has no free slot to accept this request; retryable once an in-flight one completes. Distinct from NOT_READY, which is about the device, and from UNIT_CLAIMED, which is about another client holding it |
 | `WASMOS_ERR_BLOCK_DEV_GONE` | -0x0019000C | the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered |
+| `WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND` | -0x0019000D | the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names |
+| `WASMOS_ERR_BLOCK_DEV_NOT_LENT` | -0x0019000E | the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names |
 
 ### `supervisor` (domain 26) — Supervisor refusals of a request, as a SUPERVISOR_IPC_ERROR reply's arg0. A refused submission recorded no unit and spawned nothing; a refused kill killed nothing.
 

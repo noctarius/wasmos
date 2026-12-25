@@ -369,6 +369,7 @@ pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block s
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address
 pub const WASMOS_ERR_BLOCK_RANGE: i32 = -0x00140004; // the requested offset/length lies outside the buffer
+pub const WASMOS_ERR_BLOCK_NOT_OWNER: i32 = -0x00140005; // the physical address names no block buffer of the calling process; a block buffer is reachable only by the process it belongs to, and knowing another's address grants nothing
 pub const WASMOS_ERR_THREAD_BAD_ENTRY: i32 = -0x00150001; // the entry token is not a NUL-terminated name inside the guest's linear memory
 pub const WASMOS_ERR_THREAD_SPAWN_FAILED: i32 = -0x00150002; // the VM thread could not be created
 pub const WASMOS_ERR_THREAD_JOIN_FAILED: i32 = -0x00150003; // the thread cannot be joined because it was detached
@@ -409,6 +410,8 @@ pub const WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED: i32 = -0x00190009; // a blo
 pub const WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR: i32 = -0x0019000A; // the device has no descriptor to report, so it cannot be identified
 pub const WASMOS_ERR_BLOCK_DEV_QUEUE_FULL: i32 = -0x0019000B; // a service in front of the device has no free slot to accept this request; retryable once an in-flight one completes. Distinct from NOT_READY, which is about the device, and from UNIT_CLAIMED, which is about another client holding it
 pub const WASMOS_ERR_BLOCK_DEV_GONE: i32 = -0x0019000C; // the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered
+pub const WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND: i32 = -0x0019000D; // the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names
+pub const WASMOS_ERR_BLOCK_DEV_NOT_LENT: i32 = -0x0019000E; // the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names
 pub const WASMOS_ERR_SUPERVISOR_BAD_DESC: i32 = -0x001A0001; // the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor
 pub const WASMOS_ERR_SUPERVISOR_BAD_SPEC: i32 = -0x001A0002; // the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option
 pub const WASMOS_ERR_SUPERVISOR_EXISTS: i32 = -0x001A0003; // a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed
@@ -974,6 +977,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_NO_BACKING => "block.NO_BACKING",
         WASMOS_ERR_BLOCK_ABOVE_4G => "block.ABOVE_4G",
         WASMOS_ERR_BLOCK_RANGE => "block.RANGE",
+        WASMOS_ERR_BLOCK_NOT_OWNER => "block.NOT_OWNER",
         WASMOS_ERR_THREAD_BAD_ENTRY => "thread.BAD_ENTRY",
         WASMOS_ERR_THREAD_SPAWN_FAILED => "thread.SPAWN_FAILED",
         WASMOS_ERR_THREAD_JOIN_FAILED => "thread.JOIN_FAILED",
@@ -1014,6 +1018,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR => "block_dev.NO_DESCRIPTOR",
         WASMOS_ERR_BLOCK_DEV_QUEUE_FULL => "block_dev.QUEUE_FULL",
         WASMOS_ERR_BLOCK_DEV_GONE => "block_dev.GONE",
+        WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => "block_dev.DESTINATION_KIND",
+        WASMOS_ERR_BLOCK_DEV_NOT_LENT => "block_dev.NOT_LENT",
         WASMOS_ERR_SUPERVISOR_BAD_DESC => "supervisor.BAD_DESC",
         WASMOS_ERR_SUPERVISOR_BAD_SPEC => "supervisor.BAD_SPEC",
         WASMOS_ERR_SUPERVISOR_EXISTS => "supervisor.EXISTS",
@@ -1500,6 +1506,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
         WASMOS_ERR_BLOCK_ABOVE_4G => "the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address",
         WASMOS_ERR_BLOCK_RANGE => "the requested offset/length lies outside the buffer",
+        WASMOS_ERR_BLOCK_NOT_OWNER => "the physical address names no block buffer of the calling process; a block buffer is reachable only by the process it belongs to, and knowing another's address grants nothing",
         WASMOS_ERR_THREAD_BAD_ENTRY => "the entry token is not a NUL-terminated name inside the guest's linear memory",
         WASMOS_ERR_THREAD_SPAWN_FAILED => "the VM thread could not be created",
         WASMOS_ERR_THREAD_JOIN_FAILED => "the thread cannot be joined because it was detached",
@@ -1540,6 +1547,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR => "the device has no descriptor to report, so it cannot be identified",
         WASMOS_ERR_BLOCK_DEV_QUEUE_FULL => "a service in front of the device has no free slot to accept this request; retryable once an in-flight one completes. Distinct from NOT_READY, which is about the device, and from UNIT_CLAIMED, which is about another client holding it",
         WASMOS_ERR_BLOCK_DEV_GONE => "the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered",
+        WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => "the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names",
+        WASMOS_ERR_BLOCK_DEV_NOT_LENT => "the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names",
         WASMOS_ERR_SUPERVISOR_BAD_DESC => "the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor",
         WASMOS_ERR_SUPERVISOR_BAD_SPEC => "the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option",
         WASMOS_ERR_SUPERVISOR_EXISTS => "a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed",
@@ -2903,6 +2912,7 @@ pub const BlockError = error{
     BlockNoBacking,
     BlockAbove4g,
     BlockRange,
+    BlockNotOwner,
 };
 /// The `BlockError` a packed `block` code names, or null for any other code.
 pub fn blockErrorFromCode(c: i32) ?BlockError {
@@ -2911,6 +2921,7 @@ pub fn blockErrorFromCode(c: i32) ?BlockError {
         WASMOS_ERR_BLOCK_NO_BACKING => error.BlockNoBacking,
         WASMOS_ERR_BLOCK_ABOVE_4G => error.BlockAbove4g,
         WASMOS_ERR_BLOCK_RANGE => error.BlockRange,
+        WASMOS_ERR_BLOCK_NOT_OWNER => error.BlockNotOwner,
         else => null,
     };
 }
@@ -2921,6 +2932,7 @@ pub fn blockErrorCode(e: anyerror) ?i32 {
         error.BlockNoBacking => WASMOS_ERR_BLOCK_NO_BACKING,
         error.BlockAbove4g => WASMOS_ERR_BLOCK_ABOVE_4G,
         error.BlockRange => WASMOS_ERR_BLOCK_RANGE,
+        error.BlockNotOwner => WASMOS_ERR_BLOCK_NOT_OWNER,
         else => null,
     };
 }
@@ -3103,6 +3115,8 @@ pub const BlockDevError = error{
     BlockDevNoDescriptor,
     BlockDevQueueFull,
     BlockDevGone,
+    BlockDevDestinationKind,
+    BlockDevNotLent,
 };
 /// The `BlockDevError` a packed `block_dev` code names, or null for any other code.
 pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
@@ -3119,6 +3133,8 @@ pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
         WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR => error.BlockDevNoDescriptor,
         WASMOS_ERR_BLOCK_DEV_QUEUE_FULL => error.BlockDevQueueFull,
         WASMOS_ERR_BLOCK_DEV_GONE => error.BlockDevGone,
+        WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => error.BlockDevDestinationKind,
+        WASMOS_ERR_BLOCK_DEV_NOT_LENT => error.BlockDevNotLent,
         else => null,
     };
 }
@@ -3137,6 +3153,8 @@ pub fn blockDevErrorCode(e: anyerror) ?i32 {
         error.BlockDevNoDescriptor => WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR,
         error.BlockDevQueueFull => WASMOS_ERR_BLOCK_DEV_QUEUE_FULL,
         error.BlockDevGone => WASMOS_ERR_BLOCK_DEV_GONE,
+        error.BlockDevDestinationKind => WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND,
+        error.BlockDevNotLent => WASMOS_ERR_BLOCK_DEV_NOT_LENT,
         else => null,
     };
 }

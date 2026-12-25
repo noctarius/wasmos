@@ -547,10 +547,11 @@ pub const WASMOS_ERR_DL_RUNTIME: i32 = -0x00280008; // deprecated, returned by n
 pub const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module
 pub const WASMOS_ERR_DL_NOT_LINK_SET: i32 = -0x0028000A; // dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join
 pub const WASMOS_ERR_DL_BAD_HANDLE: i32 = -0x0028000B; // dl_sym names a handle no library of the calling program's link set has
-pub const WASMOS_ERR_DL_BAD_REQUEST: i32 = -0x0028000C; // the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library
+pub const WASMOS_ERR_DL_BAD_REQUEST: i32 = -0x0028000C; // the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, overlaps a window mapped there, or is too small or misaligned for the library
 pub const WASMOS_ERR_DL_NEEDED_CYCLE: i32 = -0x0028000D; // dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only
 pub const WASMOS_ERR_DL_NATIVE_ABSENT: i32 = -0x0028000E; // a library imports from wasmos:native and its package carries no native payload this kernel runs: none for the architecture, one built against another WASMOS_NLIB_ABI_VERSION, or the package is not signed by a trusted key (native code has no bytecode to fall back to)
 pub const WASMOS_ERR_DL_NATIVE_IMAGE: i32 = -0x0028000F; // a library's native payload is not a loadable image: not an ELF64 shared object of the architecture, a segment outside the file or writable and executable, an undefined symbol, a relocation other than the relative one, no wasmos_nlib_descriptor or one outside its bounds (wasmos_native_lib.h)
+pub const WASMOS_ERR_DL_DATA_SEGMENT: i32 = -0x00280010; // a position-independent module has a data segment outside its data block: an offset other than global.get of its env.__memory_base import, or an end past the data size its dylink.0 MEM_INFO declares
 pub const WASMOS_ERR_APP_START_BAD_NAME: i32 = -0x00290001; // the package's name or entry export does not fit the kernel's instance record
 pub const WASMOS_ERR_APP_START_CAP_GRANT: i32 = -0x00290002; // a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it
 pub const WASMOS_ERR_APP_START_NO_SUBSYSTEM: i32 = -0x00290003; // no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem
@@ -1188,6 +1189,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_DL_NEEDED_CYCLE => "dl.NEEDED_CYCLE",
         WASMOS_ERR_DL_NATIVE_ABSENT => "dl.NATIVE_ABSENT",
         WASMOS_ERR_DL_NATIVE_IMAGE => "dl.NATIVE_IMAGE",
+        WASMOS_ERR_DL_DATA_SEGMENT => "dl.DATA_SEGMENT",
         WASMOS_ERR_APP_START_BAD_NAME => "app_start.BAD_NAME",
         WASMOS_ERR_APP_START_CAP_GRANT => "app_start.CAP_GRANT",
         WASMOS_ERR_APP_START_NO_SUBSYSTEM => "app_start.NO_SUBSYSTEM",
@@ -1741,10 +1743,11 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_DL_INSTANTIATE => "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module",
         WASMOS_ERR_DL_NOT_LINK_SET => "dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join",
         WASMOS_ERR_DL_BAD_HANDLE => "dl_sym names a handle no library of the calling program's link set has",
-        WASMOS_ERR_DL_BAD_REQUEST => "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library",
+        WASMOS_ERR_DL_BAD_REQUEST => "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, overlaps a window mapped there, or is too small or misaligned for the library",
         WASMOS_ERR_DL_NEEDED_CYCLE => "dlopen of a library whose NEEDED list leads back to a library dlopen is still loading: dl_load links a library only once every library it needs is loaded, so a NEEDED cycle loads at spawn only",
         WASMOS_ERR_DL_NATIVE_ABSENT => "a library imports from wasmos:native and its package carries no native payload this kernel runs: none for the architecture, one built against another WASMOS_NLIB_ABI_VERSION, or the package is not signed by a trusted key (native code has no bytecode to fall back to)",
         WASMOS_ERR_DL_NATIVE_IMAGE => "a library's native payload is not a loadable image: not an ELF64 shared object of the architecture, a segment outside the file or writable and executable, an undefined symbol, a relocation other than the relative one, no wasmos_nlib_descriptor or one outside its bounds (wasmos_native_lib.h)",
+        WASMOS_ERR_DL_DATA_SEGMENT => "a position-independent module has a data segment outside its data block: an offset other than global.get of its env.__memory_base import, or an end past the data size its dylink.0 MEM_INFO declares",
         WASMOS_ERR_APP_START_BAD_NAME => "the package's name or entry export does not fit the kernel's instance record",
         WASMOS_ERR_APP_START_CAP_GRANT => "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it",
         WASMOS_ERR_APP_START_NO_SUBSYSTEM => "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem",
@@ -3855,6 +3858,7 @@ pub const DlError = error{
     DlNeededCycle,
     DlNativeAbsent,
     DlNativeImage,
+    DlDataSegment,
 };
 /// The `DlError` a packed `dl` code names, or null for any other code.
 pub fn dlErrorFromCode(c: i32) ?DlError {
@@ -3874,6 +3878,7 @@ pub fn dlErrorFromCode(c: i32) ?DlError {
         WASMOS_ERR_DL_NEEDED_CYCLE => error.DlNeededCycle,
         WASMOS_ERR_DL_NATIVE_ABSENT => error.DlNativeAbsent,
         WASMOS_ERR_DL_NATIVE_IMAGE => error.DlNativeImage,
+        WASMOS_ERR_DL_DATA_SEGMENT => error.DlDataSegment,
         else => null,
     };
 }
@@ -3895,6 +3900,7 @@ pub fn dlErrorCode(e: anyerror) ?i32 {
         error.DlNeededCycle => WASMOS_ERR_DL_NEEDED_CYCLE,
         error.DlNativeAbsent => WASMOS_ERR_DL_NATIVE_ABSENT,
         error.DlNativeImage => WASMOS_ERR_DL_NATIVE_IMAGE,
+        error.DlDataSegment => WASMOS_ERR_DL_DATA_SEGMENT,
         else => null,
     };
 }

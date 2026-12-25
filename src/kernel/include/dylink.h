@@ -68,6 +68,8 @@ typedef struct {
     const uint8_t* globals_end;
     const uint8_t* exports;
     const uint8_t* exports_end;
+    const uint8_t* datas; /* the data section body: the count, then the segments */
+    const uint8_t* datas_end;
 
     uint32_t type_count;
     uint32_t import_count;
@@ -225,7 +227,11 @@ int dylink_main_is_fixed(const dylink_member_t* members);
 /* Checks every member's role (doc 41, "The Link-Set Profile"): a library
  * carries dylink.0, imports the memory and the table and defines neither; a
  * position-independent main module imports both; a fixed-layout main module
- * defines both. Returns 0 or WASMOS_ERR_DL_UNSUPPORTED. */
+ * defines both. The data segments of every member but a fixed-layout main
+ * module lie in its own data block: each one's offset is `global.get` of its
+ * env.__memory_base import and its bytes end within the MEM_INFO size, since
+ * the runtime copies them in the kernel where they say. Returns 0,
+ * WASMOS_ERR_DL_UNSUPPORTED, or WASMOS_ERR_DL_DATA_SEGMENT. */
 int32_t dylink_check_roles(const dylink_member_t* members, uint32_t count);
 
 /* Places each member's data, shadow stack and table elements (doc 41, "Memory

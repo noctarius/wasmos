@@ -17,13 +17,17 @@ buffer READ to each `ro-peer <ep> <case>`, which stores into its read-only
 window through a library instance; once the harness has seen the peer end,
 `ro-check <ep>` has the owner compare its buffer with what it wrote.
 
-A library's data block is a third writer: dl_load copies the library's data
-segments into the block the caller offers (memory_base) through the library
-instance's view, in the kernel. examples/c/dlopen_probe, run as `window ro
-<ep>` with a borrow from the same owner mapped READ and as `window own` with a
-buffer of its own mapped, offers the window as libdla.wlp's block; dl_load
-refuses it with WASMOS_ERR_DL_BAD_REQUEST, the window keeps its bytes, and
-libdla then loads by dlopen as usual.
+A library's data segments are a third writer: dl_load copies them, in the
+kernel, through the library instance's view, into the block the caller offers
+(memory_base) at the offsets the library names. examples/c/dlopen_probe, run as
+`window ro <ep>` with a borrow from the same owner mapped READ and as `window
+own` with a buffer of its own mapped, offers the window as libdla.wlp's block;
+dl_load refuses it with WASMOS_ERR_DL_BAD_REQUEST. Run as `window abs <ep>` and
+`window long <ep>` it offers a valid block to a crafted library
+(make_bad_library.py) whose segment is at the window's absolute offset, or
+runs from just below the window into it; dl_load refuses the library with
+WASMOS_ERR_DL_DATA_SEGMENT. Each time the window keeps its bytes, and libdla
+then loads by dlopen as usual.
 
 Regression: #1054 -- a library instance whose view reached the window's pages
 after the window was placed aliased them read/write, in its kernel alias and
@@ -60,14 +64,39 @@ _FAULT_LINE = re.compile(
     rb"\[cpu\] user page fault terminate pid=(\d+) "
     rb"(?:err=([0-9a-f]+) cr2=([0-9a-f]+)|ec=[0-9a-f]+ esr=([0-9a-f]+) far=([0-9a-f]+))"
 )
-# The ring-3 layout of a link set's library instances (warp_ring3.h): library
-# k (1..WARP_R3_MEMBER_MAX) has its linear memory at
-# MEMBER_BASE + (k - 1) * MEMBER_STRIDE + MEMBER_LINMEM_OFFSET plus the linear
-# memory base's sub-page offset, and wasm offset `off` at that plus `off`.
-MEMBER_BASE = 0x00C000000000
-MEMBER_STRIDE = 0x200000000
-MEMBER_LINMEM_OFFSET = 0x100000000
-MEMBER_MAX = 32
+
+
+def _ring3_layout():
+    """The ring-3 layout of a link set's library instances, as the kernel the
+    test boots was built with (src/kernel/include/warp_ring3.h): library k
+    (1..WARP_R3_MEMBER_MAX) has its linear memory at WARP_R3_MEMBER_BASE +
+    (k - 1) * WARP_R3_MEMBER_STRIDE + WARP_R3_MEMBER_LINMEM_OFFSET plus the
+    linear memory base's sub-page offset, and wasm offset `off` at that plus
+    `off`. Each macro is an integer literal or a sum of earlier macros and
+    literals."""
+    values = {}
+    header = os.path.join(ROOT, "src/kernel/include/warp_ring3.h")
+    with open(header, encoding="utf-8") as f:
+        for name, expr in re.findall(
+            r"^#define (\w+) \(?([\w +]+?)\)?$", f.read(), re.M
+        ):
+            terms = [t.strip() for t in expr.split("+")]
+            try:
+                values[name] = sum(
+                    values[t] if t in values else int(re.sub(r"[uUlL]+$", "", t), 0)
+                    for t in terms
+                )
+            except (KeyError, ValueError):
+                continue
+    return (
+        values["WARP_R3_MEMBER_BASE"],
+        values["WARP_R3_MEMBER_STRIDE"],
+        values["WARP_R3_MEMBER_LINMEM_OFFSET"],
+        values["WARP_R3_MEMBER_MAX"],
+    )
+
+
+MEMBER_BASE, MEMBER_STRIDE, MEMBER_LINMEM_OFFSET, MEMBER_MAX = _ring3_layout()
 PAGE = 4096
 # native_probe's RO_BYTES: the window's size.
 WINDOW_BYTES = 14 * PAGE
@@ -77,7 +106,9 @@ PF_PRESENT, PF_WRITE, PF_USER = 1 << 0, 1 << 1, 1 << 2
 # 0b0011xx (a permission fault, levels 0-3).
 ESR_EC_DABT_LOWER = 0x24
 ESR_WNR = 1 << 6
-_DL_WINDOW = re.compile(rb"\[dl-win\] (ro|own): (refused[^\r\n]*|no [^\r\n]*)\r?\n")
+_DL_WINDOW = re.compile(
+    rb"\[dl-win\] (ro|own|abs|long): (refused[^\r\n]*|no [^\r\n]*)\r?\n"
+)
 
 
 @unittest.skipUnless(
@@ -243,11 +274,6 @@ class LibraryReadOnlyWindowTest(unittest.TestCase):
             self.skipTest("the tree does not build dlopen_probe")
         mark = self.session.mark()
         self.session.send(f"spawn {DLOPEN_PROBE} window {case} {args}".rstrip())
-        self._expect(
-            mark,
-            f"[dl-win] {case}: offering the window".encode(),
-            f"{case}: the probe never offered the window",
-        )
         self._expect(mark, _DL_WINDOW, f"{case}: dl_load never answered (kernel down?)")
         verdict = _DL_WINDOW.search(self.session.buf[mark:]).group(2).decode()
         self.assertRegex(
@@ -267,6 +293,17 @@ class LibraryReadOnlyWindowTest(unittest.TestCase):
     def test_data_block_on_a_writable_window(self):
         """The copy would overwrite the bytes of a buffer mapped writable."""
         self._block_on_window_refused("own", "")
+
+    def test_data_segment_at_an_absolute_offset(self):
+        """A library's segment at `i32.const <window offset>`, its block a
+        valid one: the copy would store into the read-only window."""
+        self._block_on_window_refused("abs", self.owner_ep)
+
+    def test_data_segment_longer_than_its_block(self):
+        """A library's segment at __memory_base but longer than MEM_INFO
+        declares, its block one page below the window: the copy would run on
+        into the window."""
+        self._block_on_window_refused("long", self.owner_ep)
 
 
 if __name__ == "__main__":

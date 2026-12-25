@@ -1679,7 +1679,10 @@ linked feature documents for rationale and rollout plans.
   `tests/test_library_ro_window.py`, `test_linmem_slots`; #1054). `dl_load`
   refuses a data block that overlaps a window, read-only or writable, with
   `WASMOS_ERR_DL_BAD_REQUEST`, since it copies the library's data segments in
-  through that view (doc 41, "dlopen").
+  through that view (doc 41, "dlopen"), and a position-independent module whose
+  data segments do not lie in its own block (an offset other than
+  `__memory_base`, or past its MEM_INFO size) with `WASMOS_ERR_DL_DATA_SEGMENT`
+  (doc 41, "The Link-Set Profile"; `test_dylink`).
 - `libtls.wlp` is mbedTLS 3.6 as a native-backed library (#835, doc 41,
   "Native-Backed Libraries"). Its crypto API (`wasmos/crypto.h`, error domain
   `crypto`) runs through PSA: SHA-2, SHA-3, HMAC of any key length with

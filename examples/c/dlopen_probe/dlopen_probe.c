@@ -48,13 +48,26 @@ static int32_t failure(const char* what) {
  * with WASMOS_ERR_DL_BAD_REQUEST: the copy would write a read-only window
  * through a read-only view, or a writable one over the lender's bytes.
  *
- * `dlopen_probe window ro <ep>` asks `native_probe ro-owner` at endpoint <ep>
- * for a borrow and maps it READ; `dlopen_probe window own` maps a buffer of
- * its own. Either way it offers the window as libdla.wlp's data block, then
- * checks the window kept its bytes and libdla still loads by dlopen. One line:
+ * The library itself chooses where its segments go, so a crafted library could
+ * aim one at a window from inside a valid block; dl_load refuses a library
+ * whose segment is not at its __memory_base or runs past its MEM_INFO size
+ * with WASMOS_ERR_DL_DATA_SEGMENT.
+ *
+ * `dlopen_probe window <case> [<ep>]`, with <ep> the endpoint of a
+ * `native_probe ro-owner` to borrow a buffer from and map READ:
+ *   ro <ep>     offers the read-only window as libdla.wlp's data block;
+ *   own         the same with a buffer of its own, mapped writable;
+ *   abs <ep>    offers libdlabs.wlp a block of its own heap; the library's
+ *               segment is at an absolute offset, which the probe sets to the
+ *               window's (and its memory minimum to the current size, which
+ *               covers the window) before it hands the package over;
+ *   long <ep>   offers libdllong.wlp the block that ends one page below the
+ *               window; its segment, at __memory_base, runs 8 KiB past it.
+ * Then it checks the window kept its bytes and libdla still loads by dlopen.
+ * One line:
  *   [dl-win] <case>: refused <0|1> rc <code> intact <0|1> compute <n>
- * refused 1 when dl_load answered WASMOS_ERR_DL_BAD_REQUEST, intact 1 when the
- * window holds what its owner wrote, compute 44 as in the main run.
+ * refused 1 when dl_load answered the case's code, intact 1 when the window
+ * holds what its owner wrote, compute 44 as in the main run.
  * Regression: #1054 */
 
 /* The protocol of native_probe's ro-owner: HELLO asks it for a borrow, MAP
@@ -66,10 +79,42 @@ static int32_t failure(const char* what) {
 #define WIN_BYTES (14 * 4096)
 #define WIN_FILL 0xE5u
 #define WIN_LIBDLA "/boot/examples/libdla.wlp"
+/* make_bad_library.py's PLACEHOLDER, the absolute offset of libdlabs.wlp's
+ * segment (`i32.const`, a five-byte signed LEB128), and PAGES_PLACEHOLDER, its
+ * memory import's minimum (after the import's kind and flags, a five-byte
+ * unsigned LEB128, the same bytes). */
+#define WIN_PLACEHOLDER 0x0FED1054u
+#define WIN_PAGES_PLACEHOLDER 0x0FED1055u
 
-/* The package at `path` in a new transfer buffer this process owns; the
- * buffer id with *out_size set, or a negative code. */
-static int32_t win_read_package(const char* path, uint32_t* out_size) {
+/* `value` (below 2^31) as a five-byte signed LEB128 at `out`. */
+static void win_sleb5(uint8_t* out, uint32_t value) {
+    for (uint32_t i = 0; i < 5u; ++i) {
+        out[i] = (uint8_t)((value >> (7u * i)) & 0x7Fu) | (i < 4u ? 0x80u : 0u);
+    }
+}
+
+/* Replaces the five-byte LEB128 of `placeholder` that follows the
+ * `prefix_len` bytes at `prefix` in the `len` bytes at `bytes` with one of
+ * `value`; 1 when it was there. */
+static int win_patch(uint8_t* bytes, uint32_t len, const uint8_t* prefix, uint32_t prefix_len,
+                     uint32_t placeholder, uint32_t value) {
+    uint8_t want[8];
+    memcpy(want, prefix, prefix_len);
+    win_sleb5(want + prefix_len, placeholder);
+    const uint32_t want_len = prefix_len + 5u;
+    for (uint32_t i = 0; i + want_len <= len; ++i) {
+        if (memcmp(bytes + i, want, want_len) == 0) {
+            win_sleb5(bytes + i + prefix_len, value);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The package at `path` in a new transfer buffer this process owns, with its
+ * placeholder offset set to `patch` when that is not 0; the buffer id with
+ * *out_size set, or a negative code. */
+static int32_t win_read_package(const char* path, uint32_t patch, uint32_t* out_size) {
     struct stat st;
     if (stat(path, &st) != 0 || st.st_size == 0u) {
         return WASMOS_ERR_DL_NOT_FOUND;
@@ -85,7 +130,14 @@ static int32_t win_read_package(const char* path, uint32_t* out_size) {
             done += got > 0 ? (uint32_t)got : 0u;
         }
         (void)close(fd);
-        bid = done == st.st_size ? wasmos_xfer_buffer_acquire((int32_t)done) : WASMOS_ERR_FS_IO;
+        static const uint8_t k_i32_const[] = {0x41u};
+        static const uint8_t k_memory_limits[] = {0x02u, 0x00u};
+        const uint32_t pages = (uint32_t)__builtin_wasm_memory_size(0);
+        int patched = patch == 0u ||
+                      (win_patch(bytes, done, k_i32_const, 1u, WIN_PLACEHOLDER, patch) &&
+                       win_patch(bytes, done, k_memory_limits, 2u, WIN_PAGES_PLACEHOLDER, pages));
+        bid = done == st.st_size && patched ? wasmos_xfer_buffer_acquire((int32_t)done)
+                                            : WASMOS_ERR_FS_IO;
         if (bid > 0 && wasmos_xfer_buffer_write(bid, bytes, (int32_t)done, 0) != 0) {
             (void)wasmos_xfer_buffer_release(bid);
             bid = WASMOS_ERR_FS_BUFFER;
@@ -119,33 +171,48 @@ static int32_t win_map(int32_t owner_ep) {
 }
 
 static int run_window(const char* which, int32_t owner_ep) {
+    const int abs = strcmp(which, "abs") == 0;
+    const int lng = strcmp(which, "long") == 0;
+    const char* soname = abs ? "libdlabs.wlp" : lng ? "libdllong.wlp" : "libdla.wlp";
+    char path[64];
+    (void)snprintf(path, sizeof(path), "/boot/examples/%s", soname);
     /* libdla needs libdlb: loaded first, so dl_load asks libdla only for its
      * data block. */
     void* dlb = dlopen("/boot/examples/libdlb.wlp", RTLD_NOW);
+    int32_t off = dlb ? win_map(owner_ep) : WASMOS_ERR_DL_NOT_FOUND;
     uint32_t size = 0;
-    int32_t bid = dlb ? win_read_package(WIN_LIBDLA, &size) : WASMOS_ERR_DL_NOT_FOUND;
-    int32_t off = bid > 0 ? win_map(owner_ep) : bid;
-    if (off < 0) {
-        printf("[dl-win] %s: no window rc %d\n", which, (int)off);
+    int32_t bid = off >= 0 ? win_read_package(path, abs ? (uint32_t)off : 0u, &size) : off;
+    if (off < 0 || bid <= 0) {
+        printf("[dl-win] %s: no window rc %d package %d\n", which, (int)off, (int)bid);
         return 1;
     }
     wasmos_dl_load_t req;
     memset(&req, 0, sizeof(req));
     req.version = WASMOS_DL_LOAD_VERSION;
-    memcpy(req.soname, "libdla.wlp", 10u);
-    req.soname_len = 10u;
+    req.soname_len = (uint32_t)strlen(soname);
+    memcpy(req.soname, soname, req.soname_len);
+    /* A library whose segments lie outside its block is refused already
+     * when dl_load first reads it, before it asks for memory. */
     int32_t rc = wasmos_dl_load(bid, (int32_t)size, &req);
-    if (rc != 0 || req.status != WASMOS_DL_NEED_MEMORY || req.memory_align == 0u) {
-        printf("[dl-win] %s: no memory request rc %d status %u\n",
-               which,
-               (int)rc,
-               (unsigned)req.status);
+    if (rc == 0 && (req.status != WASMOS_DL_NEED_MEMORY || req.memory_align == 0u)) {
+        printf("[dl-win] %s: no memory request status %u\n", which, (unsigned)req.status);
         return 1;
     }
-    req.memory_base = ((uint32_t)off + req.memory_align - 1u) & ~(req.memory_align - 1u);
-    req.status = WASMOS_DL_LOADED;
-    printf("[dl-win] %s: offering the window\n", which);
-    rc = wasmos_dl_load(bid, (int32_t)size, &req);
+    if (rc == 0) {
+        const uint32_t mask = ~(req.memory_align - 1u);
+        if (abs) {
+            void* block = calloc(1u, (size_t)req.memory_size + req.memory_align);
+            req.memory_base =
+                block ? ((uint32_t)(uintptr_t)block + req.memory_align - 1u) & mask : 0u;
+        } else if (lng) {
+            req.memory_base = ((uint32_t)off - 4096u) & mask;
+        } else {
+            req.memory_base = ((uint32_t)off + req.memory_align - 1u) & mask;
+        }
+        req.status = WASMOS_DL_LOADED;
+        printf("[dl-win] %s: offering the block\n", which);
+        rc = wasmos_dl_load(bid, (int32_t)size, &req);
+    }
     (void)wasmos_xfer_buffer_release(bid);
     const uint8_t* window = (const uint8_t*)(uintptr_t)off;
     int intact = window[WIN_BYTES - 1] == 0;
@@ -156,7 +223,7 @@ static int run_window(const char* which, int32_t owner_ep) {
     int (*compute)(int) = dla ? (int (*)(int))dlsym(dla, "dla_compute") : NULL;
     printf("[dl-win] %s: refused %d rc %d intact %d compute %d\n",
            which,
-           rc == WASMOS_ERR_DL_BAD_REQUEST,
+           rc == (abs || lng ? WASMOS_ERR_DL_DATA_SEGMENT : WASMOS_ERR_DL_BAD_REQUEST),
            (int)rc,
            intact,
            compute ? compute(1) : -1);

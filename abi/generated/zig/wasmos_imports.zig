@@ -1071,6 +1071,11 @@ pub extern "wasmos" fn ipc_select_wait_recv(a0: i32, a1: i32, a2: i32, a3: i32, 
 /// __wasm_apply_data_relocs and its __wasm_call_ctors are the caller's to
 /// call, in that order, through the function pointers `start`, `relocs` and
 /// `ctors` (0 for one it does not have), so they run in ring 3.
+/// The kernel copies the library's data segments into the block, so it
+/// refuses a block that overlaps a window mapped in linear memory
+/// (WASMOS_ERR_DL_BAD_REQUEST) and a library whose data segments do not lie
+/// in its block: an offset other than its env.__memory_base, or an end past
+/// its MEM_INFO size (WASMOS_ERR_DL_DATA_SEGMENT).
 /// Returns 0 with the answer written, or a negative packed code:
 /// WASMOS_ERR_KERNEL_BAD_POINTER for a `req` outside linear memory; a
 /// WASMOS_ERR_DL_* code for the request or the link; for the buffer,

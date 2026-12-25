@@ -605,6 +605,10 @@ TESTS = [
     # The check libtls.wlp's system trust load makes of the keyring's CA store.
     (CC, 'test_libtls_ca_store', [*C11, "-I" + R('src/libtls/facade'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_libtls_ca_store.c')]),
     (RUN, 'test_libtls_ca_store', []),
+    # libtls.wlp's system trust load (tls_facade.c) against stubs of the IPC
+    # future record and transfer buffers: PENDING, and cancel at every stage.
+    (CC, 'test_libtls_trust', [*C11, '-fno-builtin', "-I" + R('src/libtls/include'), "-I" + R('src/libtls/facade'), "-I" + R('abi/generated/nlib/libtls'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_libtls_trust.c')]),
+    (RUN, 'test_libtls_trust', []),
     # unistd.c with its POSIX names renamed, so the harness keeps the host's own;
     # the libsys event loop and FS request future it waits on, compiled for the
     # host.

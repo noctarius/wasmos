@@ -1729,7 +1729,10 @@ linked feature documents for rationale and rollout plans.
   `tests/unit/test_libtls_tls.c` and `test_libtls_net.c` cover the session
   table, the status mapping and the socket helper's reset, doorbell and
   room waits; `tests/unit/test_ringbuf.c` parks a producer thread on the
-  room wait against a consumer thread.
+  room wait against a consumer thread; `tests/unit/test_libtls_trust.c`
+  runs the facade's trust load against stubs and holds
+  `wasmos_tls_trust_system_cancel` to returning the keyring's grant, the
+  buffer and the load record at every stage.
   `tests/test_libtls_client_e2e.py` also uploads 2 MiB to a server that
   reads nothing for 3 s, which completes only through
   `NET_IPC_TX_SPACE_NOTIFY`. `wasmos_net_tcp_send` waits for room the same

@@ -690,9 +690,9 @@ namespace {
  * upward and everything else from WASMOS_BUFFER_PHYS_LIMIT upward, so a linear-memory
  * commit's zero-fill cannot land on JIT code.  The zone is an argument because
  * vb::MemUtils' own signatures carry none.  The tracking entry is claimed and filled in
- * one g_mmap_lock section; a JIT allocation's alias is then made executable.  Returns the
- * physmap alias, or nullptr when no frames, no tracking entry or no executable alias is
- * available; nothing stays allocated on failure. */
+ * one g_mmap_lock section.  Returns the physmap alias, read/write and never executable
+ * whatever `type` is, or nullptr when no frames or no tracking entry are available;
+ * nothing stays allocated on failure. */
 uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
     uint64_t pages = round_up_page(static_cast<uint64_t>(size)) / kPageSize;
 #ifdef WASMOS_WASM_RUNTIME_WARP

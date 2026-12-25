@@ -70,14 +70,21 @@ static void log_wasm3_error(const char* prefix, const char* error, IM3Runtime ru
     }
 }
 
-/* Runs the module's start function, once, before its first export call: m3_RunStart
- * under a trap checkpoint, as wasm_driver_m3_call runs a call. wasm3 would otherwise
- * run it inside m3_FindFunction, which reports a trap in it as a failed lookup.
- * Returns 0 when it ran or there is none (a no-op after it ran), and
- * WASMOS_ERR_APP_ENTRY_START_FUNCTION when it trapped (logged). */
+/* Runs the module's start function before its first export call: m3_RunStart under
+ * a trap checkpoint, as wasm_driver_m3_call runs a call. wasm3 would otherwise run it
+ * inside m3_FindFunction, which reports a trap in it as a failed lookup. m3_RunStart
+ * clears the module's start function before running it and restores it when it
+ * returns an error, but not when a store fault longjmps out of it, so a failure is
+ * recorded in driver->start_failed instead: a start function runs once, and a driver
+ * whose start function failed is refused from then on. Returns 0 when it ran now or
+ * before, or there is none, and WASMOS_ERR_APP_ENTRY_START_FUNCTION when it failed,
+ * now (logged) or before. */
 static int wasm_driver_run_start(wasm_driver_t* driver) {
     wasm3_trap_ckpt_t ckpt;
     M3Result res;
+    if (driver->start_failed) {
+        return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
+    }
     wasm3_trap_push(&ckpt);
     if (warp_setjmp(ckpt.jbuf) == 0) {
         res = m3_RunStart(driver->module);
@@ -89,6 +96,7 @@ static int wasm_driver_run_start(wasm_driver_t* driver) {
     wasm3_trap_pop(&ckpt);
     if (res) {
         log_wasm3_error("[wasm-driver] start function failed: ", res, driver->runtime);
+        driver->start_failed = 1;
         return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
     }
     return 0;
@@ -105,6 +113,7 @@ static void wasm_driver_reset(wasm_driver_t* driver) {
     driver->owner_context_id = 0;
     driver->endpoint = IPC_ENDPOINT_NONE;
     driver->active = 0;
+    driver->start_failed = 0;
 }
 
 static uint32_t wasm_driver_enter_runtime(const wasm_driver_t* driver) {

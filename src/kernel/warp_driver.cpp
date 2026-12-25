@@ -185,20 +185,30 @@ static KernelLogger g_logger;
  * code, or as a CPU exception the process's user-exception handler ends the process
  * for; the kernel stack and page-table root are never the guest's. Runs on the
  * process's thread with no spinlock held, as any ring-3 call does: the start function
- * can block in a host call. Returns 0 when the driver is started,
- * WASMOS_ERR_APP_ENTRY_NOT_STARTED for an inactive driver or one without a ring-3
- * root, and WASMOS_ERR_APP_ENTRY_START_FUNCTION when the linear memory could not be
- * mapped or the start function trapped. */
+ * can block in a host call. The driver is started (driver->started) only once the
+ * start function returned; once it trapped, or its wrapper lies outside the compiled
+ * binary, the driver is marked failed (driver->start_failed) and every later call
+ * answers START_FUNCTION, because WARP counts the start function as taken
+ * (warp_r3_take_start) and would not run it again. Returns 0 when the driver is
+ * started, WASMOS_ERR_APP_ENTRY_NOT_STARTED for an inactive driver or one without a
+ * ring-3 root, and WASMOS_ERR_APP_ENTRY_START_FUNCTION when the linear memory could
+ * not be mapped or the start function failed, now or before. */
 static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
                                       uint64_t stack_phys) {
     if (!driver || !driver->active || !driver->wasm_module || !user_root) {
         return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
     }
+    if (driver->start_failed) {
+        return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
+    }
     if (driver->started) {
         return 0;
     }
     /* The ring-0 part runs bound to the owner's WARP heap (warp_runtime_enter), as
-     * every ring-0 WARP call does; the ring-3 call does not hold the binding. */
+     * every ring-0 WARP call does, and leaves that binding before the ring-3 call,
+     * which runs with the binding its caller holds, as the export after it does:
+     * none from wasm_driver_call's ring-3 branch, which leaves it first, the
+     * owner's from wasm_driver_call_unlocked. */
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
     vb::WasmModule* mod = module_of(driver);
     vb::Span<uint8_t const> compiled = mod->getCompiledBinary();
@@ -226,9 +236,9 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
     warp_runtime_leave(prev);
     if (!taken) {
         klog_write("[warp-driver] start function outside the compiled binary\n");
+        driver->start_failed = 1;
         return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
     }
-    driver->started = 1;
     if (start_va != 0 && warp_r3_call_wrapper("start function",
                                               start_va,
                                               0,
@@ -237,8 +247,10 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
                                               stack_phys,
                                               driver->r3_linmem_base,
                                               nullptr) != 0) {
+        driver->start_failed = 1;
         return WASMOS_ERR_APP_ENTRY_START_FUNCTION;
     }
+    driver->started = 1;
     return 0;
 }
 
@@ -2118,7 +2130,10 @@ int32_t warp_link_own_export_slot(WarpLinkSet* ls, uint32_t k, const char* fn, u
     return warp_link_func_slot(ls, k, exp.index, want.bytes, want.len, user_root, out_slot);
 }
 
-/* The slot of member `k`'s start function, 0 when it has none. */
+/* The slot of member `k`'s start function, 0 when it has none. A start function
+ * without a body in the module (an import named as the start function) has no
+ * body offset (WasmModule::getStartFunctionBodyOffset answers UINT32_MAX) and is
+ * not supported: WASMOS_ERR_DL_UNRESOLVED. */
 int32_t warp_link_start_slot(WarpLinkSet* ls, uint32_t k, uint64_t user_root, uint32_t* out_slot) {
     const dylink_module_t& module = ls->members[k].module;
     *out_slot = 0;
@@ -2505,6 +2520,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     driver->owner_context_id = owner_context_id;
     driver->active = 0;
     driver->started = 0;
+    driver->start_failed = 0;
     driver->link_set = nullptr;
     /* The library array is borrowed for this call only (wasm_driver_manifest_t). */
     driver->manifest.libraries = nullptr;
@@ -2717,6 +2733,7 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     warp_runtime_leave(prev);
     driver->active = 0;
     driver->started = 0;
+    driver->start_failed = 0;
 #ifdef WASMOS_WASM_RUNTIME_WARP
     if (driver->r3_user_root) {
         /* The root's publication state goes before the root: its frame is reused

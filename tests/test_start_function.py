@@ -150,6 +150,23 @@ class StartFunctionTest(unittest.TestCase):
     def test_unreachable_in_a_link_set_start_function(self) -> None:
         self._assert_start_trap_ends_process("startfn_pie_unreachable", DL_INSTANTIATE)
 
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
+        "the tree does not run link sets",
+    )
+    def test_division_by_zero_in_a_link_set_start_function(self) -> None:
+        # As for a single module: a check on aarch64, #DE on x86_64.
+        self._assert_start_trap_ends_process(
+            "startfn_pie_divide", DL_INSTANTIATE, USER_FAULT
+        )
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
+        "the tree does not run link sets",
+    )
+    def test_unbounded_recursion_in_a_link_set_start_function(self) -> None:
+        self._assert_start_trap_ends_process("startfn_pie_recurse", DL_INSTANTIATE)
+
     def _dlopen(self, library: str) -> str:
         return f"startfn_dlopen /boot/examples/{library}.wlp"
 

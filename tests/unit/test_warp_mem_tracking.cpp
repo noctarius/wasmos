@@ -50,7 +50,6 @@ constexpr uint64_t kPhysWindow = 1ULL << 30;
 std::atomic<uint64_t> g_next_phys{0};
 thread_local uint64_t t_last_floor = 0;
 std::atomic<int> g_untracked_logs{0};
-std::atomic<int> g_alias_remaps{0};
 std::atomic<int> g_frees{0};
 
 /* Called from paging_map_4k_in_root when set: the hook a case uses to act at
@@ -97,7 +96,6 @@ extern "C" void pfa_free_pages(uint64_t, uint64_t) {
 }
 
 extern "C" int paging_map_4k(uint64_t, uint64_t, uint64_t) {
-    g_alias_remaps.fetch_add(1);
     sched_yield();
     return 0;
 }
@@ -249,13 +247,14 @@ static void test_concurrent_allocations_keep_their_zone(void) {
     }
 }
 
-/* Review of PR #93 -- an allocation finding no tracking entry split and remapped its
- * kernel alias before discovering there was none, consuming page-table frames and
- * leaving 2 MiB pages split, then failed anyway. The table has no capacity, so the
- * case runs out of the allocator behind it: registrations fill every free entry until
- * one needs a new chunk the allocator refuses, and the JIT allocation after them must
- * fail without touching a page table. */
-static void test_an_untrackable_allocation_fails_before_touching_page_tables(void) {
+/* Review of PR #93 -- an allocation finding no tracking entry did its page-table work
+ * before discovering there was none, then failed anyway. A JIT allocation does no
+ * page-table work: its physmap alias stays as it is, read/write and not executable.
+ * What its failure must still do is give its frames back. The table has no capacity,
+ * so the case runs out of the allocator behind it: registrations fill every free
+ * entry until one needs a new chunk the allocator refuses, and the JIT allocation
+ * after them must fail, throwing, with its frames freed. */
+static void test_an_untrackable_allocation_fails_and_frees_its_frames(void) {
     const uint64_t base = 0x7000000ULL;
     g_container_alloc_fails.store(true);
     g_untracked_registers.store(0);
@@ -264,24 +263,24 @@ static void test_an_untrackable_allocation_fails_before_touching_page_tables(voi
         warp_mem_kmalloc_register(base + registered * kPage, 1, 0);
         ++registered;
     }
-    g_alias_remaps.store(0);
+    const int frees_before = g_frees.load();
     bool threw = false;
     try {
         (void)vb::MemUtils::mapRXMemory(4 * kPage, 0);
     } catch (const std::bad_alloc&) {
         threw = true;
     }
-    const int remaps = g_alias_remaps.load();
+    const int frees = g_frees.load() - frees_before;
     g_container_alloc_fails.store(false);
     for (uint64_t i = 0; i < registered; ++i) {
         warp_mem_kmalloc_unregister(base + i * kPage);
     }
-    if (g_untracked_registers.load() == 0 || !threw || remaps != 0) {
+    if (g_untracked_registers.load() == 0 || !threw || frees != 1) {
         std::fprintf(stderr,
-                     "untrackable allocation: refused=%d threw=%d, %d alias pages remapped\n",
+                     "untrackable allocation: refused=%d threw=%d, %d frees of its frames\n",
                      g_untracked_registers.load(),
                      threw,
-                     remaps);
+                     frees);
         std::abort();
     }
 }
@@ -569,7 +568,7 @@ int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_concurrent_allocations_stay_resolvable),
         WASMOS_TEST_CASE(test_concurrent_allocations_keep_their_zone),
-        WASMOS_TEST_CASE(test_an_untrackable_allocation_fails_before_touching_page_tables),
+        WASMOS_TEST_CASE(test_an_untrackable_allocation_fails_and_frees_its_frames),
         WASMOS_TEST_CASE(test_a_block_is_not_freed_while_it_is_published),
         WASMOS_TEST_CASE(test_different_roots_publish_concurrently),
         WASMOS_TEST_CASE(test_released_roots_leave_live_roots_their_state),

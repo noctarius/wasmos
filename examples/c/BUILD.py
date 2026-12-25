@@ -669,13 +669,13 @@ def _startfn_probe(b):
     # Packages whose wasm start function is one of startfn_probe.c's exports
     # (tests/test_start_function.py): a static module per start function, and
     # a position-independent main module, which starts as a dylink.0 link set,
-    # with the trapping one. The start section is written after the link
+    # per trapping one. The start section is written after the link
     # (scripts/wasm_set_start.py); the packages run from JIT code.
     set_start = b.root / "scripts/wasm_set_start.py"
     manifest = b.src("startfn_probe/linker.metadata")
     variants = (
         ("startfn_probe", False, ("unreachable", "divide", "recurse", "ok")),
-        ("startfn_pie", True, ("unreachable",)),
+        ("startfn_pie", True, ("unreachable", "divide", "recurse")),
     )
     for core, pie, starts in variants:
         if (

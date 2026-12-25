@@ -675,7 +675,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DL_NOT_FOUND` | -0x00280001 | a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/' |
 | `WASMOS_ERR_DL_BAD_FORMAT` | -0x00280002 | a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes |
 | `WASMOS_ERR_DL_UNSUPPORTED` | -0x00280003 | a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table |
-| `WASMOS_ERR_DL_UNRESOLVED` | -0x00280004 | a non-weak import is defined by no module of the link set and is no host call |
+| `WASMOS_ERR_DL_UNRESOLVED` | -0x00280004 | a non-weak import is defined by no module of the link set and is no host call, or a library dlopen loads names an import as its start function, which is not supported |
 | `WASMOS_ERR_DL_SIGNATURE` | -0x00280005 | a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type |
 | `WASMOS_ERR_DL_LAYOUT` | -0x00280006 | the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits |
 | `WASMOS_ERR_DL_NOT_LIBRARY` | -0x00280007 | a NEEDED name or a dl_load buffer holds a package that is not a library package |

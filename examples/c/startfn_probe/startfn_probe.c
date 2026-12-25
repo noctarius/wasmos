@@ -5,12 +5,11 @@
  * untrusted module does.
  *
  * startfn_unreachable executes `unreachable`, startfn_divide an i32.div_s by
- * zero, and startfn_recurse recurses through a function pointer until the
- * stack runs out; each must end the process and nothing else. startfn_ok
- * stores a value the entry prints, so a start function that runs is seen to
- * have run, before the entry and in the module's own memory. The operands are
- * volatile and the recursion indirect, so none of it is folded or turned
- * into a loop at compile time. */
+ * zero, and startfn_recurse recurses until the stack runs out; each must end
+ * the process and nothing else. startfn_ok stores a value the entry prints, so
+ * a start function that runs is seen to have run, before the entry and in the
+ * module's own memory. The operands are volatile, so none of it is folded at
+ * compile time. */
 #include <stdint.h>
 
 #include "stdio.h"
@@ -19,12 +18,18 @@ static volatile int32_t g_divisor;
 static volatile int32_t g_started;
 static volatile int32_t g_depth;
 
-static int32_t recurse(int32_t n);
-static int32_t (*volatile g_next)(int32_t) = recurse;
-
+/* Calls itself until the native stack runs out: a direct call, which needs no
+ * table entry or relocation, so it runs the same before a link set's
+ * relocations as after. Nothing lives on the shadow stack in linear memory,
+ * so it is the native stack the recursion exhausts; the volatile read after
+ * the call keeps the call out of tail position, so the compiler cannot turn
+ * it into a loop. */
 static int32_t recurse(int32_t n) {
     g_depth = n;
-    return g_next(n + 1) + 1;
+    if (n < 0) {
+        return 0;
+    }
+    return recurse(n + 1) + g_depth;
 }
 
 __attribute__((export_name("startfn_unreachable"))) void startfn_unreachable(void) {

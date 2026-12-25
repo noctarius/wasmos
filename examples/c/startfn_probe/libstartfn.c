@@ -14,11 +14,19 @@ static volatile int32_t g_divisor;
 static volatile int32_t g_started;
 static volatile int32_t g_ctor_saw;
 static volatile int32_t g_depth;
-static int32_t (*volatile g_next)(int32_t);
 
+/* Calls itself until the native stack runs out: a direct call, which needs no
+ * table entry or relocation, so it runs the same before a link set's
+ * relocations as after. Nothing lives on the shadow stack in linear memory,
+ * so it is the native stack the recursion exhausts; the volatile read after
+ * the call keeps the call out of tail position, so the compiler cannot turn
+ * it into a loop. */
 static int32_t recurse(int32_t n) {
     g_depth = n;
-    return g_next(n + 1) + 1;
+    if (n < 0) {
+        return 0;
+    }
+    return recurse(n + 1) + g_depth;
 }
 
 __attribute__((export_name("startfn_lib_unreachable"))) void startfn_lib_unreachable(void) {
@@ -30,7 +38,6 @@ __attribute__((export_name("startfn_lib_divide"))) void startfn_lib_divide(void)
 }
 
 __attribute__((export_name("startfn_lib_recurse"))) void startfn_lib_recurse(void) {
-    g_next = recurse;
     g_started = recurse(0);
 }
 

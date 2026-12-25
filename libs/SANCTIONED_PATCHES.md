@@ -112,8 +112,8 @@ for exported functions only. Allowed:
 - the disassembler and `docs/implementation_details/BinaryLayout.md`
   describing `OPBVSF7`.
 
-The patch is one commit touching only `libs/warp`; on a subtree update,
-reapply it by cherry-picking that commit (`git log --oneline -- libs/warp`,
-subject "warp: record the start function's body offset"), or by hand from the
-bullets above: the writer and the reader of `OPBVSF7` change together with
-the revision.
+The patch is one commit (subject "warp: record the start function's body
+offset", `git log --oneline -- libs/warp`) that changes `libs/warp` and adds
+this entry, nothing else. On a subtree update, reapply its `libs/warp` part
+by cherry-picking that commit, or by hand from the bullets above: the writer
+and the reader of `OPBVSF7` change together with the revision.

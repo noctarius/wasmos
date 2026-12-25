@@ -733,7 +733,7 @@ domains:
       - { name: NOT_FOUND,     description: "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'" }
       - { name: BAD_FORMAT,    description: "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes" }
       - { name: UNSUPPORTED,   description: "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table" }
-      - { name: UNRESOLVED,    description: "a non-weak import is defined by no module of the link set and is no host call" }
+      - { name: UNRESOLVED,    description: "a non-weak import is defined by no module of the link set and is no host call, or a library dlopen loads names an import as its start function, which is not supported" }
       - { name: SIGNATURE,     description: "a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type" }
       - { name: LAYOUT,        description: "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits" }
       - { name: NOT_LIBRARY,   description: "a NEEDED name or a dl_load buffer holds a package that is not a library package" }

@@ -372,7 +372,9 @@ package, validates it, and answers what is still missing, one item per call:
   the process. The start function's slot is a table slot like a GOT.func
   entry's, found by the body offset the compiled binary records for the start
   function (`WasmModule::getStartFunctionBodyOffset`,
-  `libs/SANCTIONED_PATCHES.md`).
+  `libs/SANCTIONED_PATCHES.md`). A library whose start function is an import
+  rather than a function it defines has no such offset and is not supported:
+  `dl_load` fails with `WASMOS_ERR_DL_UNRESOLVED`.
 
 Linking appends the library to the running link set as one more member: its
 own member window, call stubs, GOT and table entries appended in load order,

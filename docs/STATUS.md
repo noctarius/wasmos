@@ -1481,9 +1481,10 @@ linked feature documents for rationale and rollout plans.
   (top-level index 510, NX, both architectures; `physmap.h`, #711), so kernel
   stacks, page tables, slab, kmem and runtime allocations take any frame.
   Guests with more RAM than the image window (512 MiB x86_64, 4 GiB aarch64)
-  boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). WARP JIT
-  allocations keep an executable physmap alias for their lifetime. The
-  aarch64 physmap's 4 KiB tables all come from below 4 GiB (#712).
+  boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). The physmap
+  alias of WARP JIT allocations is read/write and not executable, like every
+  other (#841). The aarch64 physmap's 4 KiB tables all come from below 4 GiB
+  (#712).
 - Kernel access to user memory goes through the physmap (#175 phase P1a-0):
   `mm_user_access` checks a `(context, range, access)` against the context's
   regions, demand-maps and pins each page's frame under the page-table lock

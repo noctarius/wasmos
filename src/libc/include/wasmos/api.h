@@ -182,7 +182,9 @@ typedef struct {
  * Out: status (WASMOS_DL_*); handle, when LOADED, with start, relocs and
  * ctors, the function pointers of the library's wasm start function (0 when it
  * has none) and of its own __wasm_apply_data_relocs and __wasm_call_ctors (0
- * when it exports none), which the caller calls in that order; memory_size and memory_align, the
+ * when it exports none), which the caller calls in that order (a start
+ * function the library imports rather than defines is not supported: the
+ * call fails with WASMOS_ERR_DL_UNRESOLVED); memory_size and memory_align, the
  * block the library needs, when NEED_MEMORY; needed/needed_len, the NEEDED soname to load first,
  * when NEED_LIBRARY. */
 #define WASMOS_DL_LOAD_VERSION 2u

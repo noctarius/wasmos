@@ -471,6 +471,7 @@ const (
 	WASMOS_ERR_KEYRING_NOT_RUNNING int32 = -0x001C000D // no keyring service is registered: the trust utility found nothing to ask
 	WASMOS_ERR_KEYRING_NO_REPLY int32 = -0x001C000E // no answer of the keyring's kind arrived for the request
 	WASMOS_ERR_KEYRING_CLIENT_START int32 = -0x001C000F // the trust utility could not start the task that makes its request
+	WASMOS_ERR_KEYRING_NO_CA_ROOTS int32 = -0x001C0010 // the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block
 	WASMOS_ERR_AUDIO_NO_DEVICE int32 = -0x001D0001 // no pcm device is present
 	WASMOS_ERR_AUDIO_BAD_DESCRIPTOR int32 = -0x001D0002 // a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer
 	WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT int32 = -0x001D0003 // the sample format, channel count or rate is not supported
@@ -1560,6 +1561,8 @@ func WasmosStrerror(c int32) string {
 		return "no answer of the keyring's kind arrived for the request"
 	case WASMOS_ERR_KEYRING_CLIENT_START:
 		return "the trust utility could not start the task that makes its request"
+	case WASMOS_ERR_KEYRING_NO_CA_ROOTS:
+		return "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block"
 	case WASMOS_ERR_AUDIO_NO_DEVICE:
 		return "no pcm device is present"
 	case WASMOS_ERR_AUDIO_BAD_DESCRIPTOR:

@@ -460,6 +460,7 @@ pub const WASMOS_ERR_KEYRING_FULL: i32 = -0x001C000C; // the keyring tracks as m
 pub const WASMOS_ERR_KEYRING_NOT_RUNNING: i32 = -0x001C000D; // no keyring service is registered: the trust utility found nothing to ask
 pub const WASMOS_ERR_KEYRING_NO_REPLY: i32 = -0x001C000E; // no answer of the keyring's kind arrived for the request
 pub const WASMOS_ERR_KEYRING_CLIENT_START: i32 = -0x001C000F; // the trust utility could not start the task that makes its request
+pub const WASMOS_ERR_KEYRING_NO_CA_ROOTS: i32 = -0x001C0010; // the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block
 pub const WASMOS_ERR_AUDIO_NO_DEVICE: i32 = -0x001D0001; // no pcm device is present
 pub const WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: i32 = -0x001D0002; // a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer
 pub const WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: i32 = -0x001D0003; // the sample format, channel count or rate is not supported
@@ -1096,6 +1097,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_KEYRING_NOT_RUNNING => "no keyring service is registered: the trust utility found nothing to ask",
         WASMOS_ERR_KEYRING_NO_REPLY => "no answer of the keyring's kind arrived for the request",
         WASMOS_ERR_KEYRING_CLIENT_START => "the trust utility could not start the task that makes its request",
+        WASMOS_ERR_KEYRING_NO_CA_ROOTS => "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block",
         WASMOS_ERR_AUDIO_NO_DEVICE => "no pcm device is present",
         WASMOS_ERR_AUDIO_BAD_DESCRIPTOR => "a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer",
         WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT => "the sample format, channel count or rate is not supported",

@@ -1,9 +1,11 @@
 /* test_keyring_pem.c - the keyring's pure helpers (src/services/keyring/
  * keyring_pem.c): reading a PEM public key, recognising its algorithm,
  * deriving its key id as the kernel and the packer do, picking key files out
- * of a directory listing, and reading and writing the package allowlist.
+ * of a directory listing, reading and writing the package allowlist, and
+ * decoding the certificates of a PEM bundle.
  * Regression: 2026-11-28-keyring (the service that makes publisher keys
- * trusted); 2026-11-28-start-anyway (the allowlist). */
+ * trusted); 2026-11-28-start-anyway (the allowlist); #1049 (the TLS CA roots
+ * the keyring publishes). */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -224,6 +226,66 @@ static void test_a_cut_listing_drops_its_partial_entry(void) {
           "a cut listing without a newline has no whole entry");
 }
 
+/* A bundle as a CA bundle file may hold it: certificates between blocks of
+ * other labels, a certificate whose base64 is broken, and a BEGIN line with
+ * no END line. */
+static const char k_bundle[] = "Some CA\n"
+                               "-----BEGIN CERTIFICATE-----\n"
+                               "AAEC\r\nAw==\n"
+                               "-----END CERTIFICATE-----\n"
+                               "-----BEGIN PRIVATE KEY-----\n"
+                               "BQYH\n"
+                               "-----END PRIVATE KEY-----\n"
+                               "-----BEGIN TRUSTED CERTIFICATE-----\n"
+                               "CAkK\n"
+                               "-----END TRUSTED CERTIFICATE-----\n"
+                               "-----BEGIN CERTIFICATE-----\n"
+                               "A*AA\n"
+                               "-----END CERTIFICATE-----\n"
+                               "-----BEGIN CERTIFICATE-----\n"
+                               "BAUG\n"
+                               "BwgJ\n"
+                               "-----END CERTIFICATE-----\n"
+                               "-----BEGIN CERTIFICATE-----\n"
+                               "CgsM\n";
+
+static void test_a_bundle_yields_its_certificate_blocks_only(void) {
+    const uint32_t len = (uint32_t)strlen(k_bundle);
+    static const uint8_t first[] = {0, 1, 2, 3};
+    static const uint8_t second[] = {4, 5, 6, 7, 8, 9};
+    uint8_t der[16];
+    uint32_t pos = 0;
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == 4,
+          "the first certificate decodes to its 4 bytes");
+    CHECK(memcmp(der, first, sizeof(first)) == 0, "with its bytes");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == -1,
+          "a certificate whose base64 is broken is reported, the private key and the "
+          "TRUSTED CERTIFICATE passed over");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == 6,
+          "the certificate after it decodes across its lines");
+    CHECK(memcmp(der, second, sizeof(second)) == 0, "with its bytes");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == 0,
+          "a BEGIN line with no END line is no block, and the bundle ends");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == 0, "and stays ended");
+}
+
+static void test_a_bundle_measures_as_it_decodes(void) {
+    const uint32_t len = (uint32_t)strlen(k_bundle);
+    uint32_t pos = 0;
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == 4, "measured without a buffer");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == -1, "the broken one too");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == 6, "and the last whole one");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == 0, "then the end");
+    uint8_t small[5];
+    pos = 0;
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, small, sizeof(small)) == 4, "4 bytes fit 5");
+    (void)keyring_pem_next_cert(k_bundle, len, &pos, small, sizeof(small));
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, small, sizeof(small)) == -1,
+          "6 bytes do not fit 5");
+    pos = 0;
+    CHECK(keyring_pem_next_cert("no PEM here", 11u, &pos, NULL, 0) == 0, "no block at all");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_an_ed25519_key_reads_as_the_packer_wrote_it),
@@ -237,6 +299,8 @@ int main(void) {
 
         WASMOS_TEST_CASE(test_a_cut_listing_drops_its_partial_entry),
         WASMOS_TEST_CASE(test_a_rewrite_keeps_the_lines_the_keyring_does_not_own),
+        WASMOS_TEST_CASE(test_a_bundle_yields_its_certificate_blocks_only),
+        WASMOS_TEST_CASE(test_a_bundle_measures_as_it_decodes),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_keyring_pem: ok\n");

@@ -735,8 +735,14 @@ linked feature documents for rationale and rollout plans.
   publisher's key at run time; `trust list` shows both, and `trust disallow` /
   `trust remove-key` withdraw them by leading hex digits (the system key
   excepted). Changes need `keyring.admin`, held by the console shell
-  (`test_trust.py`). A package signed by a key the keyring registered is a
-  publisher's and gets `dma.buffer` at most. The build signs the `examples/`
+  (`test_trust.py`). The keyring also publishes the TLS CA roots of
+  `/boot/system/net/certificates/ca-certs.pem`: each CERTIFICATE block as DER
+  in a transfer buffer it owns (header, offset/length table, DER), lent READ
+  to any process that sends `KEYRING_IPC_CA_ROOTS_REQ`; an absent or
+  certificate-less bundle publishes none (`keyring.NO_CA_ROOTS`)
+  (`test_keyring_ca_roots.py`, `test_keyring_pem`). A link-set library's view
+  of such a read-only window is still writable (#1054). A package signed by a
+  key the keyring registered is a publisher's and gets `dma.buffer` at most. The build signs the `examples/`
   apps that need nothing else with its app key. A manifest
   capability beyond `ipc.basic` is granted only to a package that verifies;
   a kind that acts on requests also needs the requester to hold it or
@@ -1684,12 +1690,13 @@ linked feature documents for rationale and rollout plans.
   as a non-blocking buffer pump: sessions are ids into a payload slot table,
   the caller feeds received ciphertext in and drains ciphertext out, and calls
   answer `WANT_READ`/`WANT_WRITE` instead of blocking. Verification is
-  always on (chain to a per-process trust store, the system bundle read
-  asynchronously through fs-manager or PEM the caller supplies; host name
+  always on (chain to a per-process trust store, the keyring's CA roots
+  mapped read-only and parsed in place, loaded asynchronously, or PEM the
+  caller supplies; host name
   required, a DNS name sent as SNI, an IPv4 literal matched against iPAddress
   subjectAltNames with no SNI); certificate dates are not checked
-  (`MBEDTLS_HAVE_TIME` off). Each process reads and parses the whole system
-  bundle (#1049). `wasmos/tls_net.h` drives a session over a net-stack TCP
+  (`MBEDTLS_HAVE_TIME` off). Without a keyring store the system load answers
+  `NO_TRUST` (`test_keyring_ca_roots.py`). `wasmos/tls_net.h` drives a session over a net-stack TCP
   socket's rings, non-blocking (`wasmos_tls_net_pump`) or blocking, in C
   only, and answers `WASMOS_ERR_NET_RESET` after a TCP reset; the other
   bindings cover the pump and load trust from PEM only (#1045).

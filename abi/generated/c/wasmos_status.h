@@ -481,6 +481,7 @@ enum {
     WASMOS_ERR_KEYRING_NOT_RUNNING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 13), /* no keyring service is registered: the trust utility found nothing to ask */
     WASMOS_ERR_KEYRING_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 14), /* no answer of the keyring's kind arrived for the request */
     WASMOS_ERR_KEYRING_CLIENT_START = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 15), /* the trust utility could not start the task that makes its request */
+    WASMOS_ERR_KEYRING_NO_CA_ROOTS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 16), /* the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block */
     WASMOS_ERR_AUDIO_NO_DEVICE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 1), /* no pcm device is present */
     WASMOS_ERR_AUDIO_BAD_DESCRIPTOR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 2), /* a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer */
     WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 3), /* the sample format, channel count or rate is not supported */
@@ -1126,6 +1127,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_NOT_RUNNING: return "keyring.NOT_RUNNING";
     case WASMOS_ERR_KEYRING_NO_REPLY: return "keyring.NO_REPLY";
     case WASMOS_ERR_KEYRING_CLIENT_START: return "keyring.CLIENT_START";
+    case WASMOS_ERR_KEYRING_NO_CA_ROOTS: return "keyring.NO_CA_ROOTS";
     case WASMOS_ERR_AUDIO_NO_DEVICE: return "audio.NO_DEVICE";
     case WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: return "audio.BAD_DESCRIPTOR";
     case WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: return "audio.UNSUPPORTED_FORMAT";
@@ -1681,6 +1683,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_NOT_RUNNING: return "no keyring service is registered: the trust utility found nothing to ask";
     case WASMOS_ERR_KEYRING_NO_REPLY: return "no answer of the keyring's kind arrived for the request";
     case WASMOS_ERR_KEYRING_CLIENT_START: return "the trust utility could not start the task that makes its request";
+    case WASMOS_ERR_KEYRING_NO_CA_ROOTS: return "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block";
     case WASMOS_ERR_AUDIO_NO_DEVICE: return "no pcm device is present";
     case WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: return "a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer";
     case WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: return "the sample format, channel count or rate is not supported";

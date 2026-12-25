@@ -1730,6 +1730,19 @@ pub const KEYRING_IPC_REMOVE_KEY_REQ: i32 = 0x1203;
 /// Requires keyring.admin. The digest is withdrawn from the kernel and
 /// allow.lst rewritten before the answer.
 pub const KEYRING_IPC_DISALLOW_REQ: i32 = 0x1204;
+/// Lend the caller the system's TLS CA roots: the CERTIFICATE blocks of
+/// /boot/system/net/certificates/ca-certs.pem as DER, read once at the
+/// keyring's start into a transfer buffer the keyring owns
+/// (wasmos_keyring_ca_store_t, wasmos_driver_abi.h). No arguments.
+/// Needs no capability: the roots are public, and the grant is READ
+/// only. The answer is KEYRING_IPC_RESP with arg1 = the id of a READ
+/// borrow on that buffer, granted to the caller's process, and arg2 =
+/// the store's size in bytes; the caller maps it with
+/// xfer_buffer_map_borrow. A process holds one borrow per buffer, so it
+/// asks once: a second request answers the borrow's
+/// WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED. WASMOS_ERR_KEYRING_NO_CA_ROOTS
+/// when the keyring holds no root.
+pub const KEYRING_IPC_CA_ROOTS_REQ: i32 = 0x1205;
 /// arg0 = 0: the change is in force and recorded; the payload buffer is the caller's again.
 pub const KEYRING_IPC_RESP: i32 = 0x1280;
 /// arg0 = packed WASMOS_ERR_KEYRING_* code, or the kernel's WASMOS_ERR_KERNEL_* refusal; the payload buffer is the caller's again.

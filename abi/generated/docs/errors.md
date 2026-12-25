@@ -554,6 +554,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KEYRING_NOT_RUNNING` | -0x001C000D | no keyring service is registered: the trust utility found nothing to ask |
 | `WASMOS_ERR_KEYRING_NO_REPLY` | -0x001C000E | no answer of the keyring's kind arrived for the request |
 | `WASMOS_ERR_KEYRING_CLIENT_START` | -0x001C000F | the trust utility could not start the task that makes its request |
+| `WASMOS_ERR_KEYRING_NO_CA_ROOTS` | -0x001C0010 | the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block |
 
 ### `audio` (domain 29) — audio service and pcm driver failures (AUDIO_IPC_*, PCM_IPC_*; docs/architecture/39-audio.md)
 

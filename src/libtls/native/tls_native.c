@@ -61,7 +61,9 @@ typedef struct {
 
 /* The configuration every session uses, set up by the first call that needs
  * it, and the trust store it verifies against: the first certificate lies
- * here, the rest of the chain in the library heap. */
+ * here, the rest of the chain in the library heap. A certificate added by
+ * libtls_trust_der_nocopy points at DER outside the heap: the keyring's CA
+ * store, mapped read-only for the life of the process. */
 static mbedtls_ssl_config g_conf;
 static mbedtls_x509_crt g_trust;
 static int g_conf_ready;
@@ -257,6 +259,28 @@ int32_t libtls_trust_pem(const void* pem, uint32_t pem_len) {
         return WASMOS_ERR_CRYPTO_NO_MEMORY;
     }
     return after > before ? (int32_t)(after - before) : WASMOS_ERR_TLS_NO_TRUST;
+}
+
+int32_t libtls_trust_der_nocopy(const void* der, uint32_t der_len) {
+    if (der == NULL || der_len == 0u) {
+        return WASMOS_ERR_CRYPTO_BAD_ARGS;
+    }
+    int32_t rc = tls_config();
+    if (rc != 0) {
+        return rc;
+    }
+    /* The certificate keeps pointing at `der` (raw.p): the caller's bytes
+     * stay mapped and unchanged as long as the trust store lives. A
+     * certificate that does not parse leaves the store as it was. */
+    int parsed = mbedtls_x509_crt_parse_der_nocopy(&g_trust, der, der_len);
+    if (parsed == MBEDTLS_ERR_X509_ALLOC_FAILED) {
+        return WASMOS_ERR_CRYPTO_NO_MEMORY;
+    }
+    if (parsed != 0) {
+        return WASMOS_ERR_TLS_NO_TRUST;
+    }
+    ++g_trust_count;
+    return 1;
 }
 
 int32_t libtls_tls_open(const void* host, uint32_t host_len) {

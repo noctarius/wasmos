@@ -460,6 +460,7 @@ export const WASMOS_ERR_KEYRING_FULL: i32 = -0x001C000C; // the keyring tracks a
 export const WASMOS_ERR_KEYRING_NOT_RUNNING: i32 = -0x001C000D; // no keyring service is registered: the trust utility found nothing to ask
 export const WASMOS_ERR_KEYRING_NO_REPLY: i32 = -0x001C000E; // no answer of the keyring's kind arrived for the request
 export const WASMOS_ERR_KEYRING_CLIENT_START: i32 = -0x001C000F; // the trust utility could not start the task that makes its request
+export const WASMOS_ERR_KEYRING_NO_CA_ROOTS: i32 = -0x001C0010; // the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block
 export const WASMOS_ERR_AUDIO_NO_DEVICE: i32 = -0x001D0001; // no pcm device is present
 export const WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: i32 = -0x001D0002; // a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer
 export const WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: i32 = -0x001D0003; // the sample format, channel count or rate is not supported
@@ -1089,6 +1090,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KEYRING_NOT_RUNNING: return "no keyring service is registered: the trust utility found nothing to ask";
     case WASMOS_ERR_KEYRING_NO_REPLY: return "no answer of the keyring's kind arrived for the request";
     case WASMOS_ERR_KEYRING_CLIENT_START: return "the trust utility could not start the task that makes its request";
+    case WASMOS_ERR_KEYRING_NO_CA_ROOTS: return "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block";
     case WASMOS_ERR_AUDIO_NO_DEVICE: return "no pcm device is present";
     case WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: return "a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer";
     case WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: return "the sample format, channel count or rate is not supported";

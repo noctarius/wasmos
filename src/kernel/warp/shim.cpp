@@ -710,7 +710,11 @@ static WarpMemberSlot* member_slot_find(WarpPidConfig* cfg, uint64_t va_base) {
 /* Back member pages [from, to) of `m`: its own pages below page0 are committed
  * in its slot; its linear-memory pages are committed in the main block's slot
  * (pages already there keep their frames) and aliased into the member's.
- * Caller holds g_member_alias_lock. */
+ * Caller holds g_member_alias_lock.
+ * TODO(#1054): the alias, and the member's ring-3 publication of it, is
+ * writable even over a read-only window of the main slot, so a library
+ * instance that reaches such a window after it was placed can store into a
+ * buffer its process was lent READ only. */
 static int member_commit(WarpPidConfig* cfg, WarpMemberSlot* m, uint64_t from, uint64_t to) {
     uint64_t own_to = to < m->page0 ? to : m->page0;
     if (from < own_to && linmem_slot_commit(m->va_base, from, own_to) != 0) {

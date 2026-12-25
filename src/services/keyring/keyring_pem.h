@@ -1,7 +1,8 @@
 /* keyring_pem.h - the keyring's pure helpers: reading a PEM public key,
  * recognising its algorithm, deriving its key id, picking key files out of a
- * directory listing, and reading and writing the package allowlist. No IPC and no global state, so
- * they are host-tested (tests/unit/test_keyring_pem.c). */
+ * directory listing, reading and writing the package allowlist, and decoding
+ * the certificates of a PEM bundle. No IPC and no global state, so they are
+ * host-tested (tests/unit/test_keyring_pem.c). */
 #ifndef WASMOS_KEYRING_PEM_H
 #define WASMOS_KEYRING_PEM_H
 
@@ -21,6 +22,17 @@
  * length, or -1 when there is no complete block, its base64 is malformed, or it
  * does not fit `cap`. */
 int32_t keyring_pem_to_der(const char* pem, uint32_t len, uint8_t* der, uint32_t cap);
+
+/* Decode the next "CERTIFICATE" PEM block (RFC 7468, 5) of a bundle (`len`
+ * bytes at `pem`, not necessarily NUL-terminated) at or after *pos into its DER
+ * bytes at `der`, at most `cap`; with `der` NULL, only measure it. Blocks of
+ * any other label ("TRUSTED CERTIFICATE", "PRIVATE KEY", ...) and a BEGIN line
+ * with no matching END line are passed over. *pos moves past the block
+ * returned. Returns the DER length (> 0); -1 for a CERTIFICATE block whose
+ * base64 is malformed or does not fit `cap`, which the caller skips by calling
+ * again; 0 when no CERTIFICATE block is left. */
+int32_t keyring_pem_next_cert(const char* pem, uint32_t len, uint32_t* pos, uint8_t* der,
+                              uint32_t cap);
 
 /* KEYRING_KEY_ED25519 for the RFC 8410 Ed25519 SubjectPublicKeyInfo (44 bytes,
  * fixed prefix), KEYRING_KEY_RSA for an rsaEncryption one (OID

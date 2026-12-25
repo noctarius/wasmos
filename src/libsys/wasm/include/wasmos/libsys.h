@@ -129,9 +129,10 @@ typedef struct {
  * The reply is copied into the record before settlement, so the pointer the
  * future resolves with stays valid for the record's lifetime. reply_status
  * returns zero to resolve, a negative status to reject with it, or
- * WASMOS_SYS_IPC_FUTURE_RESENT when it has sent the request again on the same
- * record (wasmos_sys_wasm_ipc_future_send): that reply settles nothing and the
- * future waits for the next one. Any other value -- RESENT with no request in
+ * WASMOS_SYS_IPC_FUTURE_RESENT when it has sent a request on the same record
+ * (wasmos_sys_wasm_ipc_future_send) -- the same one again, or the next of an
+ * exchange the record carries from start to end: that reply settles nothing
+ * and the future waits for the next one. Any other value -- RESENT with no request in
  * flight included -- rejects.
  * Cancellation only stops local reply tracking; transport work may still
  * complete, and a late reply then falls through to the loop's type handler or

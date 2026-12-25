@@ -53,6 +53,30 @@ class MatrixCells(unittest.TestCase):
             cells_of(manifest([], [CORE, HEAVY])), {("core", None), ("heavy", None)}
         )
 
+    def test_qemu_cells_are_listed_architecture_by_architecture(self):
+        """CI queues cells in matrix order; the first-listed architecture's
+        cells all come before the next one's, so the slow architecture,
+        listed first in the manifest, starts first when runners run short."""
+        m = {
+            "arches": [
+                {"name": "aarch64", "runtimes": ["aarch64_warp_smp"]},
+                {"name": "x86_64", "runtimes": [WARP]},
+            ],
+            "batteries": [CORE, HOST, HEAVY],
+        }
+        qemu = [
+            (c["arch"], c["battery"]) for c in suite.matrix_cells(m) if c["needs_qemu"]
+        ]
+        self.assertEqual(
+            qemu,
+            [
+                ("aarch64", "core"),
+                ("aarch64", "heavy"),
+                ("x86_64", "core"),
+                ("x86_64", "heavy"),
+            ],
+        )
+
 
 A64_WARP = "aarch64_warp_smp"
 

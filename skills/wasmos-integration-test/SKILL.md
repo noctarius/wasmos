@@ -24,17 +24,33 @@ runs once PER RUNTIME CONFIGURATION of each architecture — so a CI runner is a
 
 | Battery | What it covers | Runtimes |
 | --- | --- | --- |
-| `boot-and-init` | Boot chain, init, CLI, panic decoding, device manager | WARP |
-| `packages-and-services` | Packages, signatures and trust, app registry, supervisor | WARP |
-| `scheduler` | Scheduler, preemption, threading, timers, TLB shootdowns | WARP |
-| `ipc-and-memory` | IPC wakeup, buffer borrows and maps, linear memory, host-call bounds | WARP |
-| `networking` | virtio-net, net-stack, sockets, DNS, TLS | WARP |
-| `graphics-and-input` | Display drivers, compositor, fonts, graphical apps, hardware input | WARP |
-| `desktop-and-vt` | Console ownership, terminals, desktop shell and windows, virtual terminals | WARP |
-| `filesystem` | VFS, FAT and WFS reads and writes, mounts, symlinks, sysfs | WARP |
-| `block-devices` | Disk drivers, partitions, volumes, block buffers, mkfs/fsck | WARP |
+| `boot-and-init` | Boot chain, firmware tables, init, device manager | WARP |
+| `cli-and-logs` | CLI and scripts, dmesg, logger, kernel log port | WARP |
+| `processes-and-faults` | Spawn, entry, teardown, ring-3 native, fault and panic reports | WARP |
+| `packages` | Package verification and install, app registry and catalog | WARP |
+| `package-trust` | Signed packages, keyring, trust store | WARP |
+| `supervisor` | Service supervisor | WARP |
+| `scheduler` | Scheduler, preemption, FP state, sleep, process churn | WARP |
+| `smp-and-ipc` | IPC wakeup, lsipc, threading, timers, TLB shootdowns, work stealing | WARP |
+| `memory-and-transfers` | Linear memory, physical maps, transfer buffers, host-call bounds | WARP |
+| `networking` | Sockets and protocols: TCP, UDP, HTTP(S), name resolution | WARP |
+| `net-stack` | virtio-net driver, link, addresses, ARP, DHCP, DNS config | WARP |
+| `display` | Display drivers, compositor, framebuffer gate | WARP |
+| `graphical-apps` | Doom, Explorer | WARP |
+| `fonts-and-surfaces` | Font service, window surfaces | WARP |
+| `input-and-terminal` | Hardware input routing, graphical terminal | WARP |
+| `workbench` | Workbench launcher, libui input, app assets | WARP |
+| `desktop` | Desktop shell, windows, Spaces, file chooser | WARP |
+| `virtual-terminals` | Console ownership, virtual terminals, serial binding | WARP |
+| `filesystem` | Filesystem services, open files, FAT shutdown, sysfs | WARP |
+| `vfs-mounts` | VFS root and mount table | WARP |
+| `wfs-and-symlinks` | WFS format/check/mount/shutdown, symlinks | WARP |
+| `block-devices` | ATA and virtio-blk drivers, block-buffer authority | WARP |
+| `partitions-and-volumes` | Partition manager, volume manager | WARP |
 | `audio` | Audio service, pcm drivers, play | WARP |
-| `language-runtimes` | One guest per supported source language | WARP |
+| `language-runtimes` | One guest per supported source language, SDK guests | WARP |
+| `native-libraries` | Native-backed shared libraries, dlopen | WARP |
+| `runtime-and-dylink` | WARP AOT, host-call binding, atomics, dynamic linking | WARP |
 | `host-tools` | Host tools only — boots nothing, needs no emulation | (host) |
 
 `tests/batteries.json` is the single source for EVERY axis — the `batteries`
@@ -89,7 +105,9 @@ keeps whatever runtime it was seeded with (or later edited to), and an ESP can
 serve a kernel older than the tree it was built from.
 
 Batteries are **semantic, not duration-balanced** — sizes differ and the
-largest sets the critical path, deliberately. A red job named `networking`
+largest sets the critical path, deliberately. Each is sized to about 10
+minutes for its aarch64 TCG cell; one that outgrows that is split along a
+subsystem seam, never into i-of-N shards. A red job named `networking`
 says what broke without opening a log, and membership stays stable as tests are
 added, so a battery's history stays comparable run to run. An i-of-N shard has
 neither property: adding one test reshuffles every partition.

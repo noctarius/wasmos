@@ -709,7 +709,8 @@ id, fault containment, and the release of a process's memory at exit.
 `tests/test_font_service_ring3.py` checks that font-service runs at ring 3 and
 that its measure and raster answers are the known-good ones;
 `tests/test_gfx_compositor_ring3.py` checks that gfx-compositor runs at ring 3,
-and the graphics-and-input and desktop-and-vt batteries what it composites;
+and the graphics tests (`tests/test_native_borrow_revoke.py`,
+`tests/test_gfx_surface_recycle.py` among them) check what it composites;
 `tests/test_gpu_drivers_ring3.py` checks that the framebuffer driver serving
 each display (bochs on x86_64 standard VGA, framebuffer on the virtio-gpu
 scanout, ramfb) runs at ring 3, and `tests/test_vt_mode_regrid.py` and

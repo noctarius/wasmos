@@ -132,20 +132,28 @@ def matrix_cells(manifest):
 
     A host battery boots nothing, so it has neither axis and appears once, as
     does a QEMU battery of a manifest without runtimes.
+
+    QEMU cells are listed architecture by architecture, in the manifest's
+    `arches` order and then battery order. CI queues them in this order, so
+    when the matrix exceeds the runners available, the architecture listed
+    first (the slowest one, aarch64 under TCG) starts first.
     """
     arches = load_arches(manifest)
     self_hosted = {
         (c.get("battery"), c.get("runtime")) for c in load_self_hosted(manifest)
     }
     cells = []
+    qemu = []
     for b in manifest["batteries"]:
         if not b["needs_qemu"] or not any(a["runtimes"] for a in arches):
             cells.append({"battery": b["name"], "needs_qemu": b["needs_qemu"]})
-            continue
-        for a in arches:
-            for r in a["runtimes"]:
-                if "invalid" in r:
-                    continue  # refused by verify_axes
+        else:
+            qemu.append(b)
+    for a in arches:
+        for r in a["runtimes"]:
+            if "invalid" in r:
+                continue  # refused by verify_axes
+            for b in qemu:
                 cells.append(
                     {
                         "battery": b["name"],

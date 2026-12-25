@@ -82,9 +82,10 @@ int32_t appreg_catalog_parse(appreg_catalog_t* c, uint8_t* payload, uint32_t siz
     }
     for (uint32_t i = 0; i < h.dir_count; ++i) {
         uint16_t len = 0;
-        const char* dir = NULL;
-        if (!take(&r, &len, sizeof(len)) || (dir = (const char*)skip(&r, len)) == NULL ||
-            !path_ok(dir, len))
+        if (!take(&r, &len, sizeof(len)))
+            goto bad;
+        const char* dir = (const char*)skip(&r, len);
+        if (!dir || !path_ok(dir, len))
             goto bad;
         c->dirs[i] = dir;
         c->dir_lens[i] = len;

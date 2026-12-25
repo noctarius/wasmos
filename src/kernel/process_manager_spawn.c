@@ -1911,7 +1911,7 @@ static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* jo
     return 0;
 }
 
-/* FIXME: the two PROC_IPC_ERROR replies below carry bare -1 (deadline expired)
+/* FIXME(#985): the two PROC_IPC_ERROR replies below carry bare -1 (deadline expired)
  * and -2 (child died before READY) in arg1 rather than packed codes from
  * abi/errors.yaml, so a caller cannot decode either against the shared error
  * taxonomy. */

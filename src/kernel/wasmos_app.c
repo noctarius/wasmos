@@ -461,22 +461,6 @@ static int dep_record_valid(const wasmos_app_dep_record_t* dep) {
     return (dep->name_len == 0u || dep->name_len > max_len) ? -1 : 0;
 }
 
-/* Parses a WASMOS-APP container header into *out_desc.  Only the current version
- * is accepted: every package is repacked from source on each build, so a
- * container at any other version is one this kernel cannot have produced.
- *
- * NOTHING IS COPIED: the descriptor's name, entry export, capability names,
- * payload and compiled-code pointers all point INTO `blob`, which is borrowed.
- * The descriptor is valid only while that blob stays mapped and unmodified, and
- * the caller must not free it while a descriptor refers to it.
- *
- * Every variable-length field is bounds-checked against blob_size, and counts
- * above the descriptor's fixed array sizes are refused, so a malformed or
- * hostile package is rejected rather than parsed off the end.
- *
- * Returns 0 on success and -1 for a NULL argument, a blob too short to hold a
- * header, a version outside [WASMOS_APP_VERSION_MIN, WASMOS_APP_VERSION], or
- * any field that fails validation. */
 /* A signature record (WASMOS_APP_SIG_*) and what it signs: the bytes before it.
  * The one shape a package and a signed file (wasmos_signed_file_format.h)
  * share, so both are checked by the same verify core. */
@@ -525,6 +509,22 @@ static int wasmos_sig_record_parse(const uint8_t* blob, uint32_t signed_size, ui
     return 0;
 }
 
+/* Parses a WASMOS-APP container header into *out_desc.  Only the current version
+ * is accepted: every package is repacked from source on each build, so a
+ * container at any other version is one this kernel cannot have produced.
+ *
+ * NOTHING IS COPIED: the descriptor's name, entry export, capability names,
+ * payload and compiled-code pointers all point INTO `blob`, which is borrowed.
+ * The descriptor is valid only while that blob stays mapped and unmodified, and
+ * the caller must not free it while a descriptor refers to it.
+ *
+ * Every variable-length field is bounds-checked against blob_size, and counts
+ * above the descriptor's fixed array sizes are refused, so a malformed or
+ * hostile package is rejected rather than parsed off the end.
+ *
+ * Returns 0 on success and -1 for a NULL argument, a blob too short to hold a
+ * header, a version outside [WASMOS_APP_VERSION_MIN, WASMOS_APP_VERSION], or
+ * any field that fails validation. */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc) {
     if (!blob || !out_desc || blob_size < wasmos_app_header_size(WASMOS_APP_VERSION_MIN)) {
         return -1;

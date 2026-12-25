@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 #include "acpi_aarch64.h"
+#include "diag_cpus.h"
 #include "arch/arch_cpu.h"
 #include "arch/vm_layout.h"
 #include "gic_aarch64.h"
@@ -238,6 +239,17 @@ void smp_cpus_up(void) {
  * of DAIF.I) would reach it. */
 void arch_stop_other_cpus(void) {
     gic_send_stop_others();
+}
+
+/* A diagnosis round's signal: the diagnosis SGI to every other CPU, an FIQ
+ * where the stop is one. The SGI says what it is, so no accounting is needed;
+ * a CPU the round did not ask finds nothing owed.
+ * TODO(#382): where Group 0 is the secure world's the SGI is an ordinary IRQ,
+ * and a CPU with IRQs masked does not answer; its slot is printed as
+ * unanswered. */
+void arch_diag_signal_others(uint32_t targets) {
+    (void)targets;
+    gic_send_diag_others();
 }
 
 #endif /* WASMOS_SMP */

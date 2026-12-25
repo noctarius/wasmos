@@ -14,6 +14,7 @@
 #include "arch/arch_cpu.h"
 #include "cpu_local.h"
 #include "arch/arch_context.h"
+#include "diag_cpus.h"
 
 extern char __kernel_start[];
 extern char __kernel_end[];
@@ -151,12 +152,22 @@ static const char* diag_block_reason_name(thread_block_reason_t reason) {
     }
 }
 
+/* panic_ptr_ok, and the frame record at `fp` (two words) is mapped in this
+ * CPU's live root. A diagnosis runs while the machine goes on: a blocked
+ * thread can exit and have its stack unmapped while its saved frame pointer is
+ * being followed. The walk takes no lock (paging_virt_to_phys), so an unmap
+ * between this check and the read can still fault; the window is the read's. */
+static int diag_frame_ok(uint64_t fp) {
+    return panic_ptr_ok(fp) && paging_virt_to_phys(fp) != 0u &&
+           paging_virt_to_phys(fp + sizeof(uint64_t)) != 0u;
+}
+
 /* Up to `frames` return addresses from a saved frame pointer, on one line.
- * Shares panic_ptr_ok's conservative screen: a wedged machine is exactly where a
- * bad frame pointer would turn a diagnostic into a second fault. */
+ * Screened by diag_frame_ok: a wedged machine is exactly where a bad frame
+ * pointer would turn a diagnostic into a second fault. */
 static void diag_print_backtrace(uint64_t fp, int frames) {
     for (int i = 0; i < frames; ++i) {
-        if (!panic_ptr_ok(fp)) {
+        if (!diag_frame_ok(fp)) {
             return;
         }
         const uint64_t* frame = ptr_cast(uint64_t, fp);
@@ -458,12 +469,138 @@ void diag_dump_sched_counters(void) {
     serial_printf_unlocked("\n");
 }
 
+/* The calling CPU's interrupted state as a diagnosis answer: the five values,
+ * the pid and tid it runs, and up to DIAG_CPU_FRAMES return addresses from `fp`,
+ * screened like panic_backtrace's so a bad frame pointer ends the walk rather
+ * than faulting inside an FIQ or NMI. */
+static void diag_fill_state(diag_cpu_state_t* st, uint64_t pc, uint64_t sp, uint64_t fp,
+                            uint64_t flags, uint64_t mode) {
+    st->pc = pc;
+    st->sp = sp;
+    st->fp = fp;
+    st->flags = flags;
+    st->mode = mode;
+    process_t* proc = __atomic_load_n(&cpu_local()->current_process, __ATOMIC_ACQUIRE);
+    thread_t* thread = cpu_local()->current_thread;
+    st->pid = proc ? proc->pid : 0u;
+    st->tid = thread ? thread->tid : 0u;
+    st->frames = 0;
+    for (uint32_t i = 0; i < DIAG_CPU_FRAMES; ++i) {
+        if (!diag_frame_ok(fp)) {
+            break;
+        }
+        const uint64_t* frame = ptr_cast(uint64_t, fp);
+        uint64_t next = frame[0];
+        if (frame[1] == 0u) {
+            break; /* the outermost frame: a thread's first frame links to 0 */
+        }
+        st->ret[st->frames++] = frame[1];
+        if (next <= fp) {
+            break;
+        }
+        fp = next;
+    }
+}
+
+int kpanic_diag_answer(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode) {
+    uint32_t self = cpu_local()->cpu_id;
+    if (!diag_cpus_owed(self)) {
+        return 0;
+    }
+    diag_cpu_state_t st;
+    diag_fill_state(&st, pc, sp, fp, flags, mode);
+    return diag_cpus_answer(self, &st);
+}
+
+/* One `[diag] cpu backtraces` block: every CPU `round` asked, in CPU order. A
+ * return address is named at ret - 1 for the reason panic_backtrace gives. */
+static void diag_print_cpus(uint32_t round, uint32_t asked, uint32_t missing, uint32_t self) {
+    uint32_t total = 0;
+    for (uint32_t cpu = 0; cpu < WASMOS_MAX_CPUS; ++cpu) {
+        total += (asked >> cpu) & 1u;
+    }
+    uint32_t answered = total;
+    for (uint32_t cpu = 0; cpu < WASMOS_MAX_CPUS; ++cpu) {
+        answered -= (missing >> cpu) & 1u;
+    }
+    serial_printf_unlocked("[diag] cpu backtraces round=%u receiver=%u cpus=%u answered=%u\n",
+                           (unsigned)round,
+                           (unsigned)self,
+                           (unsigned)total,
+                           (unsigned)answered);
+    for (uint32_t cpu = 0; cpu < WASMOS_MAX_CPUS; ++cpu) {
+        if (((asked >> cpu) & 1u) == 0u) {
+            continue;
+        }
+        const diag_cpu_state_t* st = diag_cpus_answer_of(cpu, round);
+        if (!st) {
+            serial_printf_unlocked("[diag] bt cpu=%u no answer (offline, the diagnosis signal "
+                                   "masked or held back)\n",
+                                   (unsigned)cpu);
+            continue;
+        }
+        serial_printf_unlocked("[diag] bt cpu=%u pid=%u tid=%u pc=%016llx",
+                               (unsigned)cpu,
+                               (unsigned)st->pid,
+                               (unsigned)st->tid,
+                               (unsigned long long)st->pc);
+        panic_print_symbol(st->pc);
+        serial_printf_unlocked(" sp=%016llx fp=%016llx flags=%016llx mode=%llx\n",
+                               (unsigned long long)st->sp,
+                               (unsigned long long)st->fp,
+                               (unsigned long long)st->flags,
+                               (unsigned long long)st->mode);
+        for (uint32_t i = 0; i < st->frames; ++i) {
+            serial_printf_unlocked(
+                "[diag] bt   [%u] %016llx", (unsigned)i, (unsigned long long)st->ret[i]);
+            panic_print_symbol(st->ret[i] - 1u);
+            serial_printf_unlocked("\n");
+        }
+    }
+    serial_printf_unlocked("[diag] cpu backtraces end\n");
+}
+
+void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags,
+                         uint64_t mode) {
+    uint32_t self = cpu_local()->cpu_id;
+    serial_printf_unlocked("[nmi] %s cpu=%u rip=%016llx\n",
+                           source ? source : "diagnosis request",
+                           (unsigned)self,
+                           (unsigned long long)pc);
+    uint32_t asked = 0;
+    uint32_t cpu_count = g_cpu_count > WASMOS_MAX_CPUS ? WASMOS_MAX_CPUS : g_cpu_count;
+    for (uint32_t cpu = 0; cpu < cpu_count; ++cpu) {
+        if (cpu == self || __atomic_load_n(&g_cpus[cpu].started, __ATOMIC_ACQUIRE)) {
+            asked |= 1u << cpu;
+        }
+    }
+    /* One block at a time: a second request, on this CPU or another, would
+     * interleave its block with the first. */
+    uint32_t round = diag_cpus_begin(asked);
+    if (round == 0u) {
+        return;
+    }
+    diag_cpu_state_t st;
+    diag_fill_state(&st, pc, sp, fp, flags, mode);
+    (void)diag_cpus_answer(self, &st);
+#if WASMOS_SMP
+    if ((asked & ~(1u << self)) != 0u) {
+        arch_diag_signal_others(asked & ~(1u << self));
+    }
+#endif
+    uint32_t missing = diag_cpus_wait(round, asked, DIAG_CPUS_WAIT_SPINS);
+    diag_print_cpus(round, asked, missing, self);
+    diag_dump_threads(source);
+    diag_cpus_end();
+}
+
 /* NMI vector, with two entirely different behaviours depending on whether a
  * panic is in progress.
  *
- * Outside a panic the NMI was not ours: it is logged through the UNLOCKED serial
- * writer (an NMI can interrupt a CPU holding the serial lock) and the handler
- * RETURNS, resuming the interrupted code.
+ * Outside a panic the NMI is a diagnosis request (kpanic_diag_request): logged
+ * and answered through the UNLOCKED serial writer (an NMI can interrupt a CPU
+ * holding the serial lock), and the handler RETURNS, resuming the interrupted
+ * code.
  *
  * During a panic the NMI is the panicking CPU's stop signal.  This CPU publishes
  * its register frame into its per-CPU panic slot so the dump can include it, and
@@ -477,22 +614,13 @@ int kpanic_in_progress(void) {
 
 void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode) {
     if (!__atomic_load_n(&g_panicking, __ATOMIC_ACQUIRE)) {
-        /* Not a panic stop — an NMI the kernel did not initiate, which is how a
-         * diagnosis is requested from outside: the test framework injects one
-         * over the QEMU monitor when a command stalls. The thread table is what
-         * that asks for, since the wedge it chases leaves every CPU idle and the
-         * question is which threads are waiting and on what.
-         *
-         * Only the first CPU to arrive dumps. QEMU delivers the NMI to every
-         * vCPU, and four interleaved copies of one table are worse than one. */
-        serial_printf_unlocked("[nmi] unexpected NMI cpu=%u rip=%016llx\n",
-                               (unsigned)cpu_local()->cpu_id,
-                               (unsigned long long)pc);
-        static volatile uint32_t nmi_diag_busy;
-        if (__atomic_exchange_n(&nmi_diag_busy, 1u, __ATOMIC_ACQ_REL) == 0u) {
-            diag_dump_threads("unexpected NMI");
-            __atomic_store_n(&nmi_diag_busy, 0u, __ATOMIC_RELEASE);
-        }
+        /* Not a panic stop -- an NMI the kernel did not initiate, which is how a
+         * diagnosis is requested from outside on x86_64: the test framework
+         * injects one over the QEMU monitor when a command stalls, and QEMU
+         * delivers it through LINT1, which only the boot CPU has set up as NMI
+         * (by the firmware; lapic.c programs LINT0 only), so it reaches CPU 0.
+         * The request asks the other CPUs itself. */
+        kpanic_diag_request("unexpected NMI", pc, sp, fp, flags, mode);
         return;
     }
 

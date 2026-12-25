@@ -6,6 +6,7 @@
 #include "arch/x86_64/cpu_x86_64.h"
 #include "arch/x86_64/msr.h"
 #include "cpu_local.h"
+#include "diag_cpus.h"
 #include "kpanic.h"
 #include "serial.h"
 #include "klog.h"
@@ -1019,17 +1020,31 @@ void arch_spin_masked_poll(void) {
 }
 
 /* C side of isr_nmi. The NMI carries a TLB shootdown signal
- * (tlb_shootdown.h), kpanic's stop, or a diagnosis request injected from
- * outside. A pending shootdown request is serviced first, whatever the NMI was.
- * An NMI accounted to shootdown signals returns here; every other one, and
- * every NMI during a panic, goes to kpanic_nmi, which halts during a panic and
- * otherwise logs and dumps the thread table. regs is borrowed for the call. */
+ * (tlb_shootdown.h), kpanic's stop, a diagnosis round's question to this CPU
+ * (diag_cpus.h), or a diagnosis request injected from outside.
+ *
+ * A pending shootdown request is serviced first, whatever the NMI was, and its
+ * accounting runs exactly as for any other NMI. During a panic every NMI goes
+ * to kpanic_nmi, which halts. Otherwise a diagnosis round that asks this CPU is
+ * answered, also whatever the NMI was, and the NMI is then accounted: to the
+ * shootdown when tlb_shootdown_service took it, to a diagnosis signal when one
+ * is counted outstanding (diag_cpus_signal_take), and either returns here.
+ * Anything else is foreign and goes to kpanic_nmi, which answers it as a
+ * diagnosis request. regs is borrowed for the call. */
 void x86_nmi_handler(uint64_t* regs) {
+    uint32_t self = cpu_local()->cpu_id;
     cpu_local_irq_handler_enter();
-    int serviced = tlb_shootdown_service(cpu_local()->cpu_id);
+    int serviced = tlb_shootdown_service(self);
     cpu_local_irq_handler_leave();
-    if (serviced && !kpanic_in_progress()) {
-        return;
+    if (!kpanic_in_progress()) {
+        (void)kpanic_diag_answer(regs[NMI_REG_RIP],
+                                 regs[NMI_REG_RSP],
+                                 regs[NMI_REG_RBP],
+                                 regs[NMI_REG_RFLAGS],
+                                 regs[NMI_REG_CS]);
+        if (diag_cpus_signal_take(self, serviced) || serviced) {
+            return;
+        }
     }
     kpanic_nmi(regs[NMI_REG_RIP],
                regs[NMI_REG_RSP],

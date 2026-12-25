@@ -70,6 +70,7 @@ ARCH = {
             "arch/aarch64/msi_aarch64.c",
             "arch/aarch64/platform_aarch64.c",
             "arch/aarch64/smp_aarch64.c",
+            "arch/aarch64/diag_doorbell_aarch64.c",
             "arch/aarch64/serror_aarch64.c",
             "arch/aarch64/ring3_probes_aarch64.S",
             "arch/aarch64/user_enter_aarch64.c",
@@ -99,6 +100,8 @@ ARCH = {
 CORE = [
     "kernel.c",
     "kpanic.c",
+    "diag_cpus.c",
+    "diag_doorbell.c",
     "kallsyms.c",
     "kernel_boot_runtime.c",
     "kernel_init_runtime.c",

@@ -296,6 +296,21 @@ void lapic_send_nmi(uint32_t apic_id) {
         ;
 }
 
+/* The ICR is two registers and a send is two writes, destination first; an NMI
+ * handler sending between them would leave the interrupted send its own
+ * destination. Waiting for idle covers a send interrupted after its command
+ * write, restoring ICR_HI one interrupted between the two. */
+void lapic_send_nmi_reentrant(uint32_t apic_id) {
+    while (lapic_read(LAPIC_REG_ICR_LO) & LAPIC_ICR_SEND_PENDING)
+        ;
+    uint32_t saved_hi = lapic_read(LAPIC_REG_ICR_HI);
+    lapic_write(LAPIC_REG_ICR_HI, apic_id << 24);
+    lapic_write(LAPIC_REG_ICR_LO, LAPIC_ICR_LEVEL_ASSERT | LAPIC_ICR_DELIVERY_NMI);
+    while (lapic_read(LAPIC_REG_ICR_LO) & LAPIC_ICR_SEND_PENDING)
+        ;
+    lapic_write(LAPIC_REG_ICR_HI, saved_hi);
+}
+
 /* Send an NMI to every CPU except this one. Used by kpanic() to stop the world;
  * NMI is chosen because it is delivered even to CPUs running with interrupts
  * disabled (cli). No-op in practice on a single-CPU machine. */

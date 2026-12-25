@@ -5,6 +5,7 @@
 #include "serial.h"
 #include "paging.h"
 #include "tlb_shootdown.h"
+#include "diag_cpus.h"
 #include "memory.h"
 #include "kernel_boot_runtime.h"
 
@@ -251,6 +252,21 @@ void smp_cpus_up(void) {
  * to kpanic_nmi through x86_nmi_handler. */
 void arch_stop_other_cpus(void) {
     lapic_send_nmi_allbutself();
+}
+
+/* A diagnosis round's signal: an NMI to each CPU the round asks, counted
+ * before it is sent (diag_cpus_signal_sent) so the target's handler tells it
+ * from a shootdown's or a foreign one. Sent from the receiver's NMI handler,
+ * which may have interrupted an ICR write (lapic_send_nmi_reentrant). */
+void arch_diag_signal_others(uint32_t targets) {
+    uint32_t self = cpu_local()->cpu_id;
+    for (uint32_t cpu = 0; cpu < WASMOS_MAX_CPUS; ++cpu) {
+        if (cpu == self || ((targets >> cpu) & 1u) == 0u) {
+            continue;
+        }
+        diag_cpus_signal_sent(cpu);
+        lapic_send_nmi_reentrant(g_cpus[cpu].arch.apic_id);
+    }
 }
 
 #endif /* WASMOS_SMP */

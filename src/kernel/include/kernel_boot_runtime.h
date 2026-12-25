@@ -37,6 +37,24 @@ void kernel_boot_run_scheduler_loop(void);
  * CPU only, after smp_cpus_up. */
 void kernel_boot_kpanic_stop_test(void);
 
+/* With the boot option debug.diag_spin_test=1, once CPU 1 has answered a first
+ * diagnosis round (diag_cpus.h), make its idle thread spin with interrupts
+ * masked until it has answered the next one and that round has closed, then
+ * log "[diag-spin-test] cpu 1 answered round <n> while masked; resuming" and go
+ * back to scheduling, so a
+ * test can ask for a diagnosis twice (the doorbell, or the x86_64 NMI) and
+ * check that the second dump captured a CPU no ordinary interrupt reaches and
+ * that the machine runs on afterwards. Logs "[diag-spin-test] cpu 1 spinning
+ * masked" before it spins, once. Does nothing
+ * without the option; without a second online CPU it logs that and returns.
+ * Boot CPU only, after smp_cpus_up. */
+void kernel_boot_diag_spin_test(void);
+
+/* The idle thread's hook for debug.diag_spin_test: on CPU 1, while the test is
+ * armed and once CPU 1 has answered a round, runs the spin described above;
+ * otherwise returns at once. */
+void kernel_boot_diag_spin_test_idle(void);
+
 /* With the boot option debug.exception_test=<vector>, raise that CPU exception
  * in ring 0 from a rip and rsp logged beforehand, so a test can check the
  * exception dump against them. x86_64 only, vectors 1 (#DB) and 5; for any

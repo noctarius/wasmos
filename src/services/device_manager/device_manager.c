@@ -2976,8 +2976,15 @@ static void consume_pci_inventory(void) {
  * A mount completion is DEFERRED: the request is sent from the spawn phase and
  * this runs later, from poll_mount_request_async, so nothing between the two may
  * assume the armed slot has already been retired. */
-/* Record that the armed spawn will not be retried, and say so. `declined` says
- * the driver ended cleanly before READY (dm_on_child_exited) rather than failing.
+/* Why an armed spawn is given up on (give_up_on_active_spawn). */
+#define DM_GIVE_UP_FAILED 0       /* it never became ready, retries spent */
+#define DM_GIVE_UP_DECLINED 1     /* it ended cleanly before READY */
+#define DM_GIVE_UP_KERNEL_OWNED 2 /* the kernel owns the device */
+
+/* Record that the armed spawn will not be retried, and say so. `why` is a
+ * DM_GIVE_UP_* reason: the driver failed, ended cleanly before READY
+ * (dm_on_child_exited), or was refused because the kernel owns its device
+ * (KERNEL_OWNED_DEVICE, dm_on_watch_spawn_reply).
  *
  * A PCI- or ACPI-matched device is marked given up on its rule, which both queue
  * walks skip. Without that mark the next walk re-armed the same device with a
@@ -2985,7 +2992,7 @@ static void consume_pci_inventory(void) {
  * that could never start held the slot for every rule behind it -- the boot never
  * reached the drivers or the CLI. The other kinds need no mark: a block rule is
  * unqueued below, and an always-spawn rule was unqueued on its first failure. */
-static void give_up_on_active_spawn(int declined) {
+static void give_up_on_active_spawn(int why) {
     dm_record_t* record = dm_record_get(g_dm.active_rule_spawn_generation);
     int32_t ri = g_dm.active_rule_spawn_index;
     if (record && ri >= 0) {
@@ -3000,9 +3007,12 @@ static void give_up_on_active_spawn(int declined) {
     char line[160];
     (void)snprintf(line,
                    sizeof(line),
-                   declined ? "[device-manager] %s declined the device: it found nothing to "
-                              "drive\n"
-                            : "[device-manager] gave up on %s: it never became ready\n",
+                   why == DM_GIVE_UP_DECLINED
+                       ? "[device-manager] %s declined the device: it found nothing to drive\n"
+                   : why == DM_GIVE_UP_KERNEL_OWNED
+                       ? "[device-manager] not driving the device of %s: it belongs to the "
+                         "kernel\n"
+                       : "[device-manager] gave up on %s: it never became ready\n",
                    g_dm.rule_spawn_path);
     console_write(line);
 }
@@ -3010,8 +3020,8 @@ static void give_up_on_active_spawn(int declined) {
 /* Retires the armed rule without spawning it again: its device is marked given
  * up (give_up_on_active_spawn), the rule's tracking is cleared and the queue is
  * re-driven, as for a spawn that succeeded. */
-static void rule_spawn_give_up(int declined) {
-    give_up_on_active_spawn(declined);
+static void rule_spawn_give_up(int why) {
+    give_up_on_active_spawn(why);
     g_dm.rule_spawn_pending = 0;
     if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS) {
         if (g_dm.active_rule_spawn_index >= 0 &&
@@ -3390,7 +3400,7 @@ static void rule_spawn_complete(int32_t ok) {
         }
         g_dm.rule_spawn_retries++;
         if (g_dm.rule_spawn_retries > 8) {
-            rule_spawn_give_up(0);
+            rule_spawn_give_up(DM_GIVE_UP_FAILED);
         }
     }
 }
@@ -3684,7 +3694,8 @@ static void dm_log_spawn_cause(int32_t code) {
  * the reply fields -- or, on a refusal, the cause chain -- before answering, so
  * the buffer is read for a refusal's cause and then released, which also
  * revokes its loan. Success names the child, which is still to latch READY; the
- * deadline for that starts now. */
+ * deadline for that starts now. A refusal because the kernel owns the device
+ * gives the rule up at once; any other goes through its retry policy. */
 static void dm_on_watch_spawn_reply(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     const int refused = msg->type != PROC_IPC_RESP || msg->arg0 <= 0;
@@ -3706,6 +3717,14 @@ static void dm_on_watch_spawn_reply(void* user, const wasmos_ipc_message_t* msg)
         }
         dm_disarm_armed("stopping", "its device was removed while it started");
         dm_pump_driver_stops();
+        return;
+    }
+    if (refused && msg->arg1 == WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE) {
+        /* The kernel keeps the device for itself (the diagnosis doorbell
+         * UART): a retry would be refused the same way. */
+        g_dm.watch_spawn_pending = 0;
+        g_dm.watch_spawn_pid = 0;
+        rule_spawn_give_up(DM_GIVE_UP_KERNEL_OWNED);
         return;
     }
     if (refused) {
@@ -3740,7 +3759,7 @@ static void dm_on_child_exited(void* user, const wasmos_ipc_message_t* msg) {
         if (msg->arg1 == 0) {
             g_dm.watch_spawn_pending = 0;
             g_dm.watch_spawn_pid = 0;
-            rule_spawn_give_up(1);
+            rule_spawn_give_up(DM_GIVE_UP_DECLINED);
             return;
         }
         (void)printf("[device-manager] %s exited before ready status=%d\n",
@@ -3765,7 +3784,7 @@ static void dm_watch_spawn_check_deadline(void) {
     dm_remember_armed_driver(g_dm.watch_spawn_pid, 0);
     g_dm.watch_spawn_pending = 0;
     g_dm.watch_spawn_pid = 0;
-    rule_spawn_give_up(0);
+    rule_spawn_give_up(DM_GIVE_UP_FAILED);
 }
 
 /* Spawns the armed rule's driver from `path` with its startup args and every

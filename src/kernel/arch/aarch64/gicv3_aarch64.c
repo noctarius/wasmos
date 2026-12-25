@@ -2,13 +2,14 @@
  * each CPU's redistributor, and the system-register CPU interface (ARM IHI
  * 0069). The front end (gic_aarch64.c) owns the distributor's common part.
  *
- * Every interrupt is Group 1 with affinity routing, except the stop SGI. The
+ * Every interrupt is Group 1 with affinity routing, except the stop SGI, the
+ * diagnosis SGI and the diagnosis doorbell SPI (gic_spi_configure_diag). The
  * machine has one security state (QEMU virt without secure=on reports
  * GICD_CTLR.DS = 1), so the non-secure view is the whole controller -- and
- * Group 0 is then signalled to EL1 as an FIQ. The stop SGI is Group 0 on such a
- * controller: the kernel masks only PSTATE.I, so the stop reaches a CPU that
- * spins with interrupts masked. With two security states Group 0 belongs to the
- * secure world and the stop stays an ordinary Group 1 SGI.
+ * Group 0 is then signalled to EL1 as an FIQ. Those three are Group 0 on such a
+ * controller: the kernel masks only PSTATE.I, so they reach a CPU that spins
+ * with interrupts masked. With two security states Group 0 belongs to the
+ * secure world and they stay ordinary Group 1 interrupts (#382).
  *
  * Each CPU has its own redistributor; gic_cpu_init finds it -- in the MADT's
  * GICR discovery ranges, or, where it has none, at the frame the CPU's GICC
@@ -186,7 +187,7 @@ static int gicv3_cpu_init(void) {
         arch_cpu_relax();
     }
     arch_mmio_write32((uintptr_t)(GICR_SGI_BASE + GICR_ICENABLER0), 0xFFFFFFFFu);
-    uint32_t group1 = g_gic_stop_fiq ? ~(1u << GIC_SGI_STOP) : 0xFFFFFFFFu;
+    uint32_t group1 = g_gic_stop_fiq ? ~((1u << GIC_SGI_STOP) | (1u << GIC_SGI_DIAG)) : 0xFFFFFFFFu;
     arch_mmio_write32((uintptr_t)(GICR_SGI_BASE + GICR_IGROUPR0), group1);
 
     /* CPU interface through system registers (ICC_SRE_EL1.SRE). */
@@ -201,12 +202,16 @@ static int gicv3_cpu_init(void) {
                      "isb" ::"r"((uint64_t)GIC_PMR_ALL),
                      "r"((uint64_t)1)
                      : "memory");
-    /* The stop request every CPU must be able to take. As Group 0 it arrives
-     * as an FIQ, which this CPU takes from here on: PSTATE.F stays clear
-     * outside the exception entry and exit (aarch64_exception). */
+    /* The stop request and the diagnosis request every CPU must be able to
+     * take. As Group 0 they arrive as FIQs, which this CPU takes from here on:
+     * PSTATE.F stays clear outside the exception entry and exit
+     * (aarch64_exception). */
     arch_mmio_write8((uintptr_t)(GICR_SGI_BASE + GICR_IPRIORITYR + GIC_SGI_STOP),
                      GIC_STOP_PRIORITY);
-    arch_mmio_write32((uintptr_t)(GICR_SGI_BASE + GICR_ISENABLER0), 1u << GIC_SGI_STOP);
+    arch_mmio_write8((uintptr_t)(GICR_SGI_BASE + GICR_IPRIORITYR + GIC_SGI_DIAG),
+                     GIC_DIAG_PRIORITY);
+    arch_mmio_write32((uintptr_t)(GICR_SGI_BASE + GICR_ISENABLER0),
+                      (1u << GIC_SGI_STOP) | (1u << GIC_SGI_DIAG));
     if (g_gic_stop_fiq) {
         __asm__ volatile("msr icc_bpr0_el1, xzr\n"
                          "msr icc_igrpen0_el1, %0\n"
@@ -222,9 +227,9 @@ static void gicv3_enable_ppi(uint32_t intid) {
     arch_mmio_write32((uintptr_t)(GICR_SGI_BASE + GICR_ISENABLER0), 1u << intid);
 }
 
-static void gicv3_send_stop_fiq_others(void) {
+static void gicv3_send_fiq_sgi_others(uint32_t intid) {
     /* ICC_SGI0R_EL1, laid out as ICC_SGI1R_EL1: a Group 0 SGI. */
-    uint64_t value = ((uint64_t)GIC_SGI_STOP << 24) | (1ULL << 40);
+    uint64_t value = ((uint64_t)(intid & 0xFu) << 24) | (1ULL << 40);
     __asm__ volatile("dsb ishst\n"
                      "msr icc_sgi0r_el1, %0\n"
                      "isb" ::"r"(value)
@@ -322,7 +327,7 @@ const gic_backend_t gic_v3_backend = {
     .enable_ppi = gicv3_enable_ppi,
     .spi_route = gicv3_spi_route,
     .send_sgi_others = gicv3_send_sgi_others,
-    .send_stop_fiq_others = gicv3_send_stop_fiq_others,
+    .send_fiq_sgi_others = gicv3_send_fiq_sgi_others,
     .ack = gicv3_ack,
     .eoi = gicv3_eoi,
     .fiq_ack = gicv3_fiq_ack,

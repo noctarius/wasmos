@@ -41,6 +41,12 @@ void lapic_send_sipi(uint32_t apic_id, uint8_t vector);
 /* Send an NMI to one CPU by physical APIC ID and wait for the ICR to accept it
  * (used by the TLB shootdown). */
 void lapic_send_nmi(uint32_t apic_id);
+/* lapic_send_nmi for a caller that may have interrupted another ICR write on
+ * this CPU -- an NMI handler (the diagnosis round, diag_cpus.h). It waits for an
+ * interrupted send to be accepted, and restores the destination register after
+ * its own send, so an interrupted sender that has written the destination and
+ * not yet the command still sends to the CPU it chose. */
+void lapic_send_nmi_reentrant(uint32_t apic_id);
 /* Send an NMI to all CPUs except the caller (used by kpanic to stop the world). */
 void lapic_send_nmi_allbutself(void);
 /* Enable and configure the LAPIC timer on an AP (LAPIC already mapped by BSP).  Called by

@@ -2,12 +2,14 @@
  * (src/kernel/process_manager_caps.c): a wasmos_spawn_caps_v2_t header followed
  * by region_count region grants, dma.window_count DMA windows and irq_count
  * interrupt identifiers, sized exactly by its counts. Also who may put such grants on a child at
- * all (pm_caps_grant_allowed), against a stubbed capability table.
+ * all (pm_caps_grant_allowed), against a stubbed capability table, and which grants name a
+ * device the kernel owns itself (pm_caps_kernel_owned, the diagnosis doorbell).
  *
  * Each case returns 0 to pass or __LINE__ to fail, and wasmos_test_run_all stops
  * at the first failure (test_shuffle.h). */
 
 #include "capability.h"
+#include "diag_doorbell.h"
 #include "process_manager_internal.h"
 
 #include <stdint.h>
@@ -271,6 +273,57 @@ static int test_a_spawn_without_grants_is_open_to_everyone(void) {
     return 0;
 }
 
+/* Once the kernel claims the doorbell UART, a grant of any part of its page or of
+ * its interrupt is the kernel's device; a grant beside it, or an I/O window at the
+ * same number, is not. The claim lasts the process, as it lasts the boot. */
+static int test_a_grant_of_the_kernels_doorbell_is_kernel_owned(void) {
+    diag_doorbell_claim(0x09040000u, 40u);
+    memset(&g_caps, 0, sizeof(g_caps));
+    if (pm_caps_kernel_owned(&g_caps) != 0) {
+        return __LINE__; /* no caps */
+    }
+    g_caps.valid = 1;
+    g_caps.cap_flags = DEVMGR_CAP_MMIO_MAP | DEVMGR_CAP_IRQ;
+    g_caps.region_count = 1;
+    g_caps.regions[0].kind = WASMOS_REGION_GRANT_MMIO;
+    g_caps.regions[0].base = 0x09040000u;
+    g_caps.regions[0].length = 0x1000u;
+    if (pm_caps_kernel_owned(&g_caps) != 1) {
+        return __LINE__; /* the page itself */
+    }
+    g_caps.regions[0].base = 0x09030000u;
+    g_caps.regions[0].length = 0x20000u;
+    if (pm_caps_kernel_owned(&g_caps) != 1) {
+        return __LINE__; /* a larger window around it */
+    }
+    g_caps.regions[0].base = 0x09000000u;
+    g_caps.regions[0].length = 0x1000u;
+    if (pm_caps_kernel_owned(&g_caps) != 0) {
+        return __LINE__; /* the console UART beside it */
+    }
+    g_caps.regions[0].base = 0x09041000u;
+    if (pm_caps_kernel_owned(&g_caps) != 0) {
+        return __LINE__; /* the page after it */
+    }
+    g_caps.regions[0].kind = WASMOS_REGION_GRANT_IO;
+    g_caps.regions[0].base = 0x09040000u;
+    if (pm_caps_kernel_owned(&g_caps) != 0) {
+        return __LINE__; /* an I/O window is no memory-mapped page */
+    }
+    g_caps.region_count = 0;
+    g_caps.irq_count = 2;
+    g_caps.irqs[0] = 33u;
+    g_caps.irqs[1] = 40u;
+    if (pm_caps_kernel_owned(&g_caps) != 1) {
+        return __LINE__; /* its interrupt */
+    }
+    g_caps.irqs[1] = 41u;
+    if (pm_caps_kernel_owned(&g_caps) != 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_single_window_and_an_irq),
@@ -284,6 +337,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_grant_from_a_requester_without_spawn_grant_is_refused),
         WASMOS_TEST_CASE(test_a_holder_of_spawn_grant_may_grant),
         WASMOS_TEST_CASE(test_a_spawn_without_grants_is_open_to_everyone),
+        WASMOS_TEST_CASE(test_a_grant_of_the_kernels_doorbell_is_kernel_owned),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

@@ -25,6 +25,10 @@ void aarch64_irq(irq_frame_t* frame);
 /* Handles interrupt `intid`, which the FIQ path acknowledged, as an IRQ:
  * dispatched and ended by the IRQ path's code (irq_aarch64.c). */
 void aarch64_irq_from_fiq(irq_frame_t* frame, uint32_t intid);
+/* The diagnosis doorbell (diag_doorbell_aarch64.c): whether `intid` is its
+ * SPI, and draining its UART so the level interrupt drops before its end. */
+int aarch64_diag_doorbell_is(uint32_t intid);
+void aarch64_diag_doorbell_drain(void);
 
 /* g_cpus[0] is the boot CPU. Only one CPU runs until PSCI CPU_ON bring-up
  * exists. */
@@ -142,31 +146,50 @@ int cpu_random_fill(uint8_t* buf, uint64_t len) {
     return 0;
 }
 
-/* An FIQ is kpanic's stop request (gic_send_stop_others): capture the
- * interrupted state and halt, the interrupt ended first, since a panicking
- * capture does not return. A GICv2 with both groups enabled acknowledges
- * either group here (GICC_CTLR.AckCtl): the IRQ path can take the stop SGI
- * first, and the FIQ it latched then acknowledges a pending Group 1 interrupt
- * instead. That one is not lost: it goes to the IRQ dispatch where the
- * interrupted context had IRQs unmasked, and is made pending again for the IRQ
- * path where it had them masked (SPSR_EL1.I), since IRQ handlers take locks
- * that context may hold. With nothing pending the acknowledge reads a special
- * INTID. */
+/* An FIQ is one of the kernel's Group 0 interrupts, told apart by INTID:
+ *   GIC_SGI_STOP  kpanic's stop request (gic_send_stop_others): capture the
+ *                 interrupted state and halt, the interrupt ended first, since
+ *                 a panicking capture does not return;
+ *   GIC_SGI_DIAG  a diagnosis round asks this CPU for its state
+ *                 (gic_send_diag_others): record it and return;
+ *   the doorbell  the diagnosis doorbell UART received a byte (boot CPU only):
+ *                 drain it and answer the request (kpanic_diag_request).
+ * The last two end the interrupt before the work, which takes no lock and
+ * returns, and runs with FIQs masked, so neither nests.
+ *
+ * A GICv2 with both groups enabled acknowledges either group here
+ * (GICC_CTLR.AckCtl): the IRQ path can take a Group 0 interrupt first, and the
+ * FIQ it latched then acknowledges a pending Group 1 interrupt instead. That
+ * one is not lost: it goes to the IRQ dispatch where the interrupted context
+ * had IRQs unmasked, and is made pending again for the IRQ path where it had
+ * them masked (SPSR_EL1.I), since IRQ handlers take locks that context may
+ * hold. With nothing pending the acknowledge reads a special INTID. */
 static void aarch64_fiq(irq_frame_t* frame) {
     uint32_t intid = gic_fiq_ack();
     if (intid >= GIC_INTID_SPECIAL_FIRST) {
         return;
     }
-    if (intid != GIC_SGI_STOP) {
-        if (frame->spsr & SPSR_I) {
-            gic_fiq_repend(intid);
-        } else {
-            aarch64_irq_from_fiq(frame, intid);
-        }
+    if (intid == GIC_SGI_STOP) {
+        gic_fiq_eoi(intid);
+        kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
         return;
     }
-    gic_fiq_eoi(intid);
-    kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+    if (intid == GIC_SGI_DIAG) {
+        gic_fiq_eoi(intid);
+        (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        return;
+    }
+    if (aarch64_diag_doorbell_is(intid)) {
+        aarch64_diag_doorbell_drain();
+        gic_fiq_eoi(intid);
+        kpanic_diag_request("diag doorbell", frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        return;
+    }
+    if (frame->spsr & SPSR_I) {
+        gic_fiq_repend(intid);
+    } else {
+        aarch64_irq_from_fiq(frame, intid);
+    }
 }
 
 /* ESR_EL1 exception classes and abort fields (ARM ARM D17.2.37). */
@@ -343,10 +366,11 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
         return;
     }
     /* Taking the exception masked FIQs along with everything else. An FIQ is
-     * the stop request, which never returns, or a Group 1 interrupt that runs
-     * IRQ code only where the interrupted context had IRQs unmasked
-     * (aarch64_fiq), so unmasking here is safe at any depth -- and it is what
-     * lets the stop reach a CPU spinning inside a handler, a syscall or the
+     * the stop request, which never returns; a diagnosis request or answer,
+     * which takes no lock and returns; or a Group 1 interrupt that runs IRQ code
+     * only where the interrupted context had IRQs unmasked (aarch64_fiq). So
+     * unmasking here is safe at any depth -- and it is what lets the stop and
+     * the diagnosis reach a CPU spinning inside a handler, a syscall or the
      * kernel code they call. */
     if (kind == VECTOR_EL1_SYNC || kind == VECTOR_EL0_SYNC || kind == VECTOR_EL1_IRQ ||
         kind == VECTOR_EL0_IRQ) {

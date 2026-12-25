@@ -13,8 +13,9 @@
  *
  * OWNED: GICD_IGROUPRn take the kernel's writes -- a GIC without the Security
  *   Extensions (QEMU virt's, KVM's virtual GICv2) or the Secure view of one
- *   with them. Every interrupt is Group 1 but the stop SGI, which is Group 0
- *   and signalled as an FIQ (GICC_CTLR.FIQEn).
+ *   with them. Every interrupt is Group 1 but the stop SGI, the diagnosis SGI
+ *   and the diagnosis doorbell SPI, which are Group 0 and signalled as FIQs
+ *   (GICC_CTLR.FIQEn).
  * ALL_GROUP1: the groups are fixed and every interrupt is Group 1, in a view
  *   that has both groups (a GIC without the Security Extensions whose
  *   GICD_IGROUPRn are read-only). Both groups are enabled; the stop is an IRQ.
@@ -30,8 +31,8 @@ typedef enum {
 } gicv2_groups_t;
 
 /* The value the boot CPU writes to its banked GICD_IGROUPR0 to probe, and the
- * one it keeps in OWNED: Group 1 but the stop SGI. */
-#define GICV2_IGROUPR0_PROBE (~(1u << GIC_SGI_STOP))
+ * one it keeps in OWNED: Group 1 but the stop SGI and the diagnosis SGI. */
+#define GICV2_IGROUPR0_PROBE (~((1u << GIC_SGI_STOP) | (1u << GIC_SGI_DIAG)))
 
 /* The decision from what GICD_IGROUPR0 reads back after the probe write. Only
  * SGI bits are looked at: every SGI is implemented, while an unimplemented PPI

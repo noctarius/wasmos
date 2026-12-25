@@ -11,8 +11,8 @@
  *
  * kpanic_nmi() is what the arch NMI entry calls with the interrupted register
  * state (x86_64: isr_nmi -> x86_nmi_handler). During a panic it performs the
- * per-CPU capture; outside a panic an NMI is unexpected and it just logs and
- * returns.
+ * per-CPU capture; outside a panic the NMI is a request for a diagnosis dump
+ * (kpanic_diag_request), which returns.
  */
 #pragma once
 
@@ -43,8 +43,29 @@ int kpanic_in_progress(void);
 
 /* NMI handler body, called by the arch NMI entry with the interrupted state (same five
  * values as kpanic_capture_origin).  During a panic it captures this CPU and halts
- * forever; otherwise it logs the unexpected NMI, dumps the thread table and returns. */
+ * forever; otherwise it is a diagnosis request (kpanic_diag_request with the source
+ * "unexpected NMI") and returns. */
 void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode);
+
+/* Answer a diagnosis request from outside, on the CPU it reached, from that CPU's FIQ
+ * or NMI handler with its interrupted state (the five values of kpanic_capture_origin):
+ * the aarch64 doorbell UART, the x86_64 monitor NMI.  Logs `[nmi] <source> cpu=N rip=`,
+ * asks every other online CPU for its own state (diag_cpus.h), records this CPU's,
+ * waits a bounded time for the answers and prints them as one `[diag] cpu backtraces`
+ * block -- each CPU's pc, sp, fp, pid, tid and frame-pointer backtrace, or a line
+ * naming a CPU that did not answer -- and then the thread table (diag_dump_threads).
+ * Only one request is answered at a time; one arriving meanwhile logs its `[nmi]` line
+ * and returns.  Takes no lock and writes through the unlocked serial printers; returns
+ * to the interrupted code. */
+void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags,
+                         uint64_t mode);
+
+/* Answer the diagnosis round that asks the calling CPU, if one does, with the
+ * interrupted state (the five values of kpanic_capture_origin) and a frame-pointer
+ * backtrace from `fp`, then return.  Called from the diagnosis signal's handler (the
+ * aarch64 diagnosis SGI, the x86_64 NMI).  Returns 1 when it answered, 0 when nothing
+ * was owed.  Takes no lock. */
+int kpanic_diag_answer(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode);
 
 /* One line per live thread -- state, block reason, run-queue membership and the
  * wake handshake flags -- written with the UNLOCKED serial writer and taking no

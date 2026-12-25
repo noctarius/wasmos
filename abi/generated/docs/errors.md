@@ -58,6 +58,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP` | -0x0001001B | the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down |
 | `WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH` | -0x0001001C | the reserved lifecycle messages could not be attached to the new child, which was killed before it ran |
 | `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM` | -0x0001001D | the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created |
+| `WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE` | -0x0001001E | the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 
@@ -100,17 +101,18 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY` | -0x00020023 | the process manager answered a service-watch request with neither its response nor a packed error |
 | `WASMOS_ERR_PROC_PM_KILL_NOT_CHILD` | -0x00020024 | the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself |
 | `WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED` | -0x00020025 | the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created |
-| `WASMOS_ERR_PROC_PM_META_BAD_DESC` | -0x00020026 | a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names |
-| `WASMOS_ERR_PROC_PM_ASSET_BAD_DESC` | -0x00020027 | a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region |
-| `WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE` | -0x00020028 | the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package |
-| `WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND` | -0x00020029 | the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name |
-| `WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE` | -0x0002002A | the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written |
-| `WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY` | -0x0002002B | the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for |
-| `WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC` | -0x0002002C | the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region |
-| `WASMOS_ERR_PROC_PM_VERIFY_READ` | -0x0002002D | the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager |
-| `WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE` | -0x0002002E | the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse |
-| `WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY` | -0x0002002F | the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR |
-| `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020030 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
+| `WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE` | -0x00020026 | the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created |
+| `WASMOS_ERR_PROC_PM_META_BAD_DESC` | -0x00020027 | a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names |
+| `WASMOS_ERR_PROC_PM_ASSET_BAD_DESC` | -0x00020028 | a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region |
+| `WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE` | -0x00020029 | the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package |
+| `WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND` | -0x0002002A | the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name |
+| `WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE` | -0x0002002B | the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written |
+| `WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY` | -0x0002002C | the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for |
+| `WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC` | -0x0002002D | the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region |
+| `WASMOS_ERR_PROC_PM_VERIFY_READ` | -0x0002002E | the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager |
+| `WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE` | -0x0002002F | the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse |
+| `WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY` | -0x00020030 | the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR |
+| `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020031 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 
@@ -288,6 +290,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_IRQ_BAD_ENDPOINT` | -0x00100003 | target endpoint is invalid or not owned by the caller |
 | `WASMOS_ERR_IRQ_LINE_FULL` | -0x00100004 | the line already has the maximum number of registered sharers |
 | `WASMOS_ERR_IRQ_NOT_A_SHARER` | -0x00100005 | caller has no registered handler on this line |
+| `WASMOS_ERR_IRQ_KERNEL_OWNED` | -0x00100006 | the line is one the kernel handles itself (the diagnosis doorbell, debug.diag_doorbell) and is never routed to a driver or reconfigured |
 
 ### `msi` (domain 17) — message-signalled interrupt failures (kernel vector allocation + pci-bus device programming)
 

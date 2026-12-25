@@ -30,7 +30,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, flaky, requires_package
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 # FILL_PIXEL 0xFF1EE5A0 of surface_revoke.c, as RGB.
 SURFACE_RGB = bytes((0x1E, 0xE5, 0xA0))
@@ -38,6 +38,9 @@ SURFACE_RGB = bytes((0x1E, 0xE5, 0xA0))
 SHOWN_MIN = 2000
 # A handful of stray pixels may match by accident; a visible surface cannot.
 GONE_MAX = 50
+# How long the compositor gets to put a frame on screen after the marker
+# that asked for it, scaled like every other harness deadline.
+COMPOSITE_S = 30 * float(os.environ.get("WASMOS_TEST_TIMEOUT_SCALE", "1") or "1")
 
 
 def read_ppm(path):
@@ -89,20 +92,34 @@ class NativeBorrowRevokeTest(unittest.TestCase):
         _w, _h, pixels = read_ppm(path)
         return count_rgb(pixels, SURFACE_RGB)
 
+    def _await_surface_pixels(self, name, done):
+        """Screendump until done(count) holds or COMPOSITE_S passes; the last
+        count. The compositor composites on its own schedule after the marker
+        that asked for a frame, so one dump at a fixed delay can catch the
+        frame before it."""
+        deadline = time.time() + COMPOSITE_S
+        while True:
+            count = self._surface_pixels(name)
+            if done(count) or time.time() >= deadline:
+                return count
+            # Keep reading the console between dumps.
+            self.session._pump(0.25)
+
     def _expect(self, mark, needle, why):
         self.assertTrue(
             self.session.expect_from(mark, needle, timeout_s=90),
             f"{why}\n--- tail ---\n{self.session.tail()}\n",
         )
 
-    @flaky(issue=460)
     def test_a_released_surface_leaves_the_compositor(self):
         """After the release, the compositor composites zeros, not the surface."""
         mark = self.session.mark()
         self.session.send("spawn /boot/examples/surface_revoke")
         self._expect(mark, b"[surface-revoke] shown", "the window never came up")
-        time.sleep(1.5)
-        shown = self._surface_pixels("shown.ppm")
+        # Regression: #460 -- one dump a fixed 1.5 s after the marker found
+        # 960 of the window's pixels under TCG: the compositor had not drawn
+        # the window yet, and the precondition failed with nothing wrong.
+        shown = self._await_surface_pixels("shown.ppm", lambda n: n >= SHOWN_MIN)
         self.assertGreaterEqual(
             shown,
             SHOWN_MIN,
@@ -114,8 +131,7 @@ class NativeBorrowRevokeTest(unittest.TestCase):
             b"[surface-revoke] refocused",
             "the window was not re-composited after the release",
         )
-        time.sleep(1.5)
-        after = self._surface_pixels("after.ppm")
+        after = self._await_surface_pixels("after.ppm", lambda n: n <= GONE_MAX)
         self.assertLessEqual(
             after,
             GONE_MAX,

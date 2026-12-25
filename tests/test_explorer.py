@@ -34,7 +34,6 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import (
     QemuSession,
     default_config,
-    flaky,
     requires_package,
     switched_off_packages,
 )
@@ -205,7 +204,6 @@ class ExplorerTest(unittest.TestCase):
             f"--- tail ---\n{self.session.tail()}\n",
         )
 
-    @flaky(issue=505)
     def test_a_deep_directory_does_not_overflow_the_stack(self):
         """Regression: 2026-12-06-explorer-tree-walk-stack-overflow -- explorer
         ran on the toolchain's default 4 KiB shadow stack, and its folder-tree

@@ -14,7 +14,8 @@ the display in a machine configuration reports ring 3 in /sys/proc/<pid>/ring:
 - aarch64 with ramfb: fbramfb, which changes modes through fw_cfg DMA
   (test_ramfb_mode.py checks the scanout follows).
 
-What each draws is checked by the graphics-and-vt battery.
+What each draws is checked by the graphics-and-input and desktop-and-vt
+batteries.
 """
 
 import os

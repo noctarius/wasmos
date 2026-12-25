@@ -5,7 +5,7 @@
     "files from it and .github/workflows/ci.yml builds its matrix from it, so a",
     "battery is added in one place and both follow.",
     "",
-    "Batteries are semantic, not duration-balanced: 'networking' is far the largest and",
+    "Batteries are semantic, not duration-balanced: sizes differ and the largest",
     "sets the critical path. That is deliberate. A red job named 'networking' says what",
     "broke without opening a log, and membership stays stable as tests are added,",
     "so a battery's history stays comparable run to run \u2014 neither of which is true",
@@ -49,9 +49,11 @@
     "that names no aarch64 cell of the matrix.",
     "The list is empty while the runners are offline and their user cannot",
     "open /dev/kvm (#747). Once they serve KVM it takes the aarch64 cells whose",
-    "TCG run is 25 minutes or more, longest first (minutes under KVM on the Pi):",
-    "graphics-and-vt/aarch64_warp_smp (19), filesystem/aarch64_warp_smp (17),",
-    "boot-and-init/aarch64_warp_smp (17), scheduler-and-ipc/aarch64_warp_smp (8)."
+    "TCG run is 25 minutes or more, longest first.",
+    "",
+    "A battery whose aarch64 TCG run exceeds about 20 minutes is split in two",
+    "along a subsystem seam, so that no single cell sets a critical path far",
+    "longer than the rest."
   ],
   "hosts": [
     {
@@ -85,15 +87,11 @@
   "batteries": [
     {
       "name": "boot-and-init",
-      "description": "Boot chain, init, CLI and panic decoding: the system comes up and is usable.",
+      "description": "Boot chain, init, CLI, panic decoding and process bring-up: the system comes up and is usable.",
       "needs_qemu": true,
       "files": [
         "test_aarch64_firmware_discovery.py",
         "test_acpi_scan_off_boot_path.py",
-        "test_app_verify.py",
-        "test_app_registry.py",
-        "test_app_catalog.py",
-        "test_pkg_install.py",
         "test_boot_smoke.py",
         "test_cli.py",
         "test_decode_kernel_panic.py",
@@ -105,7 +103,6 @@
         "test_el0_faults.py",
         "test_exception_dump.py",
         "test_init_smoke.py",
-        "test_keyring.py",
         "test_kpanic_stop.py",
         "test_large_ram_boot.py",
         "test_logger.py",
@@ -115,36 +112,55 @@
         "test_ring3_smoke_target.py",
         "test_rtc_range.py",
         "test_serial_second_uart.py",
-        "test_signed_packages.py",
         "test_spawn_refusal.py",
         "test_start_function.py",
         "test_entry_status.py",
-        "test_supervisor.py",
         "test_syslog_port.py",
         "test_teardown_leaks.py",
-        "test_trust.py",
         "test_vt_restart_shell_input.py"
       ]
     },
     {
-      "name": "scheduler-and-ipc",
-      "description": "Scheduler, preemption, threading, IPC wakeup and shared-memory grants.",
+      "name": "packages-and-services",
+      "description": "Packages, signatures and trust, the app registry, and the service supervisor.",
+      "needs_qemu": true,
+      "files": [
+        "test_app_verify.py",
+        "test_app_registry.py",
+        "test_app_catalog.py",
+        "test_pkg_install.py",
+        "test_keyring.py",
+        "test_signed_packages.py",
+        "test_supervisor.py",
+        "test_trust.py"
+      ]
+    },
+    {
+      "name": "scheduler",
+      "description": "Scheduler, preemption, threading, timers and cross-CPU work: TLB shootdowns and work stealing.",
       "needs_qemu": true,
       "files": [
         "test_app_churn.py",
-        "test_linmem_slots.py",
-        "test_linmem_host_write.py",
-        "test_phys_map.py",
         "test_chardev_preempt.py",
         "test_fp_preempt.py",
-        "test_ipc_wakeup.py",
         "test_sched_sleep.py",
-        "test_lsipc.py",
         "test_preempt_smoke.py",
         "test_threading_ipc_stress.py",
         "test_timer_tick.py",
         "test_tlb_shootdown.py",
-        "test_work_stealing.py",
+        "test_work_stealing.py"
+      ]
+    },
+    {
+      "name": "ipc-and-memory",
+      "description": "IPC wakeup and introspection, transfer-buffer borrows and maps, linear memory, physical maps and host-call boundaries.",
+      "needs_qemu": true,
+      "files": [
+        "test_linmem_slots.py",
+        "test_linmem_host_write.py",
+        "test_phys_map.py",
+        "test_ipc_wakeup.py",
+        "test_lsipc.py",
         "test_xfer_borrow.py",
         "test_xfer_map_alias.py",
         "test_xfer_map_churn.py",
@@ -175,20 +191,15 @@
       ]
     },
     {
-      "name": "graphics-and-vt",
-      "description": "Graphics, virtual terminals and hardware input routing.",
+      "name": "graphics-and-input",
+      "description": "Display drivers, the compositor, fonts, graphical apps and hardware input routing.",
       "needs_qemu": true,
       "files": [
-        "test_console_claim.py",
-        "test_console_flood.py",
         "test_ramfb_mode.py",
         "test_virtio_gpu.py",
         "test_gfx_keyboard.py",
         "test_doom.py",
         "test_explorer.py",
-        "test_terminal.py",
-        "test_terminal_resize.py",
-        "test_window_resize_churn.py",
         "test_font_handle_reclaim.py",
         "test_font_service_large_font.py",
         "test_font_service_ring3.py",
@@ -200,7 +211,19 @@
         "test_irq_input.py",
         "test_virtio_input.py",
         "test_virtio_input_declined.py",
-        "test_irq_route_capability.py",
+        "test_irq_route_capability.py"
+      ]
+    },
+    {
+      "name": "desktop-and-vt",
+      "description": "Console ownership, terminals, the desktop shell and its windows, and virtual terminals.",
+      "needs_qemu": true,
+      "files": [
+        "test_console_claim.py",
+        "test_console_flood.py",
+        "test_terminal.py",
+        "test_terminal_resize.py",
+        "test_window_resize_churn.py",
         "test_libui_click.py",
         "test_workbench_title.py",
         "test_workbench_apps.py",
@@ -224,31 +247,38 @@
     },
     {
       "name": "filesystem",
-      "description": "Filesystem reads and writes through the FAT and WFS backends, and the block devices underneath them.",
+      "description": "Filesystem reads and writes through the VFS and the FAT and WFS backends: mounts, symlinks, sysfs and open files.",
       "needs_qemu": true,
       "files": [
-        "test_ata_restart.py",
         "test_fs_backend_supervision.py",
         "test_fs_open_smoke.py",
         "test_lsof.py",
         "test_init_sysinit_giveup.py",
-        "test_fat_virtio_blk.py",
         "test_fat_shutdown.py",
         "test_fs_write_smoke.py",
+        "test_vfs_root_mount.py",
+        "test_wfs_clean_unmount.py",
+        "test_wfs_mount_read.py",
+        "test_spawn_large_module.py",
+        "test_symlinks.py",
+        "test_sysfs.py",
+        "test_wfs_symlinks.py"
+      ]
+    },
+    {
+      "name": "block-devices",
+      "description": "The block devices beneath the filesystems: disk drivers and their restarts, partitions, volumes, block-buffer authority and on-disk formatting.",
+      "needs_qemu": true,
+      "files": [
+        "test_ata_restart.py",
+        "test_fat_virtio_blk.py",
         "test_fsck_wfs_claim.py",
         "test_mkfs_wfs.py",
         "test_partition_manager_disk_arrival.py",
         "test_partition_rescan.py",
-        "test_vfs_root_mount.py",
         "test_virtio_blk.py",
         "test_volume_manager.py",
-        "test_wfs_clean_unmount.py",
-        "test_wfs_mount_read.py",
         "test_wfs_virtio_blk.py",
-        "test_spawn_large_module.py",
-        "test_symlinks.py",
-        "test_sysfs.py",
-        "test_wfs_symlinks.py",
         "test_block_buffer_authority.py"
       ]
     },

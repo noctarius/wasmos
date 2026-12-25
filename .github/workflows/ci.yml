@@ -701,7 +701,7 @@ jobs:
           && fromJSON('["self-hosted", "Linux", "ARM64"]')
           || (matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     # Bounds a wedged battery, which on a self-hosted runner has no other limit
-    # than GitHub's six hours; the longest battery takes ~45 min under TCG.
+    # than GitHub's six hours; the longest battery takes ~30 min under TCG.
     timeout-minutes: 90
     strategy:
       # One cell's failure must not cancel the others: the whole point is to

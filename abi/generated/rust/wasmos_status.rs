@@ -525,7 +525,7 @@ pub const WASMOS_ERR_DL_SIGNATURE: i32 = -0x00280005; // a function import binds
 pub const WASMOS_ERR_DL_LAYOUT: i32 = -0x00280006; // the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits
 pub const WASMOS_ERR_DL_NOT_LIBRARY: i32 = -0x00280007; // a NEEDED name or a dl_load buffer holds a package that is not a library package
 pub const WASMOS_ERR_DL_RUNTIME: i32 = -0x00280008; // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
-pub const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
+pub const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module
 pub const WASMOS_ERR_DL_NOT_LINK_SET: i32 = -0x0028000A; // dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join
 pub const WASMOS_ERR_DL_BAD_HANDLE: i32 = -0x0028000B; // dl_sym names a handle no library of the calling program's link set has
 pub const WASMOS_ERR_DL_BAD_REQUEST: i32 = -0x0028000C; // the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library
@@ -1130,7 +1130,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_DL_LAYOUT => "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits",
         WASMOS_ERR_DL_NOT_LIBRARY => "a NEEDED name or a dl_load buffer holds a package that is not a library package",
         WASMOS_ERR_DL_RUNTIME => "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table",
-        WASMOS_ERR_DL_INSTANTIATE => "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module",
+        WASMOS_ERR_DL_INSTANTIATE => "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module",
         WASMOS_ERR_DL_NOT_LINK_SET => "dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join",
         WASMOS_ERR_DL_BAD_HANDLE => "dl_sym names a handle no library of the calling program's link set has",
         WASMOS_ERR_DL_BAD_REQUEST => "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library",

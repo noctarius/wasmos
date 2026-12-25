@@ -4,10 +4,10 @@
  * All JIT code pages are allocated from the kernel physical frame allocator
  * and written through the physmap: virt = phys_to_virt(phys) (physmap.h).
  * A JIT allocation's physmap alias is made read/write/execute for as long as
- * it is allocated (mm_physmap_set_exec): start functions and JIT wrappers run
- * in ring 0 through it, everything else in ring 3 through the user mapping
- * warp_mem_ring3_map_jit installs. Every other allocation's alias stays
- * non-executable.
+ * it is allocated (mm_physmap_set_exec): the start function of a library
+ * dl_load links runs in ring 0 through it (warp_driver_start_module), every
+ * other guest call in ring 3 through the user mapping warp_mem_ring3_map_jit
+ * installs. Every other allocation's alias stays non-executable.
  *
  * W^X is not enforced on the kernel alias: a JIT page stays RWX (see
  * setPermissionRX below, which is deliberately left undefined). */

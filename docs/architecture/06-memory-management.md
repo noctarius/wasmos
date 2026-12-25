@@ -196,8 +196,9 @@ linear memory from `WASMOS_BUFFER_PHYS_LIMIT` (64 MiB) up, and WARP JIT code fro
 `WARP_JIT_PHYS_MIN` (256 MiB) up. Transfer-buffer backing has neither. wasm3
 heaps prefer frames below 4 GiB and fall back to any. Device memory is not in the physmap.
 `mm_physmap_set_exec` makes a run of the physmap executable (4 KiB, RWX) and
-back; WARP JIT allocations hold it for their lifetime, because start
-functions and JIT wrappers run in ring 0 through the kernel alias.
+back; WARP JIT allocations hold it for their lifetime, because the start
+function of a library `dlopen` links runs in ring 0 through the kernel alias
+(#841); every other guest call runs in ring 3 through the user mapping.
 
 **Image window.** `KERNEL_HIGHER_HALF_BASE = 0xFFFFFFFF80000000` is the
 kernel's link base: the kernel image and its statics live here, and the first

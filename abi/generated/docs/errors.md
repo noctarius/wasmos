@@ -680,7 +680,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DL_LAYOUT` | -0x00280006 | the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits |
 | `WASMOS_ERR_DL_NOT_LIBRARY` | -0x00280007 | a NEEDED name or a dl_load buffer holds a package that is not a library package |
 | `WASMOS_ERR_DL_RUNTIME` | -0x00280008 | the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table |
-| `WASMOS_ERR_DL_INSTANTIATE` | -0x00280009 | the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module |
+| `WASMOS_ERR_DL_INSTANTIATE` | -0x00280009 | the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module |
 | `WASMOS_ERR_DL_NOT_LINK_SET` | -0x0028000A | dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join |
 | `WASMOS_ERR_DL_BAD_HANDLE` | -0x0028000B | dl_sym names a handle no library of the calling program's link set has |
 | `WASMOS_ERR_DL_BAD_REQUEST` | -0x0028000C | the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library |

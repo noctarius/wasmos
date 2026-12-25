@@ -318,6 +318,8 @@ def build(b):
         _aot_probe(c)
     with b.component(switch("unknown_hostcall")) as c:
         _unknown_hostcall(c)
+    with b.component(switch("startfn_probe")) as c:
+        _startfn_probe(c)
     with b.component(switch("builtin_probe")) as c:
         _builtin_probe(c)
     with b.component(switch("big_probe")) as c:
@@ -661,6 +663,50 @@ def _unknown_hostcall(b):
         aot=False,
     )
     install(b, "examples/badimprt.wap", wap)
+
+
+def _startfn_probe(b):
+    # Packages whose wasm start function is one of startfn_probe.c's exports
+    # (tests/test_start_function.py): a static module per start function, and
+    # a position-independent main module, which starts as a dylink.0 link set,
+    # with the trapping one. The start section is written after the link
+    # (scripts/wasm_set_start.py); the packages run from JIT code.
+    set_start = b.root / "scripts/wasm_set_start.py"
+    manifest = b.src("startfn_probe/linker.metadata")
+    variants = (
+        ("startfn_probe", False, ("unreachable", "divide", "recurse", "ok")),
+        ("startfn_pie", True, ("unreachable",)),
+    )
+    for core, pie, starts in variants:
+        if (
+            guest(
+                b,
+                core,
+                [b.src("startfn_probe/startfn_probe.c")],
+                manifest=manifest,
+                aot=False,
+                pie=pie,
+            )
+            is None
+        ):
+            return
+        for start in starts:
+            name = f"{core}_{start}"
+            b.command(
+                [f"{name}.wasm"],
+                [
+                    b.tools["python"],
+                    set_start,
+                    f"{core}.wasm",
+                    f"{name}.wasm",
+                    f"startfn_{start}",
+                ],
+                inputs=[f"{core}.wasm"],
+                implicit=[set_start],
+                description=f"START {name}.wasm",
+            )
+            wap = pack(b, name, f"{name}.wasm", manifest, aot=False)
+            install(b, f"examples/{name}.wap", wap)
 
 
 def _builtin_probe(b):

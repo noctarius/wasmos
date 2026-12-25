@@ -1572,6 +1572,22 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- A WARP module's wasm start function runs in ring 3, as the first ring-3
+  call into the module (#841, docs 31 and 41): a single module's before its
+  entry export, a spawned link set's in initialisation order before the
+  relocations and constructors, against the ring-3 stack fence and with the
+  root restored by the ring-3 return path. A trap in it ends the process with
+  `app_entry.START_FUNCTION` (a link set's with `dl.INSTANTIATE`), and a CPU
+  exception in it (x86_64's `#DE` for a division by zero, which WARP's x86_64
+  code leaves to the CPU) ends the process through the user-exception handler
+  with -11. `tests/test_start_function.py`
+  (examples/c/startfn_probe, start sections set by
+  `scripts/wasm_set_start.py`) covers `unreachable`, division by zero and
+  unbounded recursion in a start function, a link-set start function, and a
+  start function that returns before the entry. Open (#841): the start
+  function of a library `dlopen` links still runs in ring 0 inside the
+  `dl_load` host call, with the stack check off, because a ring-3 call cannot
+  nest in a host call; the previous root is restored on every exit there.
 - The wasm service runtime of `src/libsys/wasm` (coroutines, IPC futures, the
   service runtime, service-class watches, the sysfs owner helper) is part of
   libc (#810, docs 14 and 41): it builds into `libc.a` and `libc.wlp`, and

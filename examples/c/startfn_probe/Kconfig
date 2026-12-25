@@ -1,0 +1,3 @@
+config WASMOS_PROBE_STARTFN_PROBE
+    bool "startfn_probe"
+    default y

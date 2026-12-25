@@ -364,8 +364,9 @@ package, validates it, and answers what is still missing, one item per call:
   freed.
 - `WASMOS_DL_LOADED`, with the handle and the table slots of the library's
   `__wasm_apply_data_relocs` and `__wasm_call_ctors` (0 when it exports none).
-  The kernel has run the library's start function; libc calls the two
-  functions, in that order, through those function pointers.
+  The kernel has run the library's start function, in ring 0 inside the host
+  call (#841); libc calls the two functions, in that order, through those
+  function pointers.
 
 Linking appends the library to the running link set as one more member: its
 own member window, call stubs, GOT and table entries appended in load order,
@@ -460,8 +461,13 @@ frame, in each member slot and its ring-3 window, before the replaced frame is
 freed (`warp_linmem_members_follow`, serialised with member growth and release
 by `g_member_alias_lock`). An alias left on a frame the main slot gave up
 reaches that frame after the allocator hands it out again (#694). The windows
-are published once, after the start functions, as for a single module; the
-start functions run in ring 0 through the kernel aliases.
+are published once, before any guest code of the link set runs. The start
+functions run in ring 3, in initialisation order, once the windows, the stubs,
+the table and the memory size are in place, so a start function's import calls
+and `memory.size` reach what every other ring-3 call reaches; a trap in one ends
+the spawn with `WASMOS_ERR_DL_INSTANTIATE`. The start function of a library
+`dlopen` links runs in ring 0 inside the `dl_load` host call instead, through
+the kernel aliases, because a ring-3 call cannot nest in a host call (#841).
 
 ### Native-Backed Libraries
 

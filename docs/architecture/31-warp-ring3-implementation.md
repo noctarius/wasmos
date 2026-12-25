@@ -17,9 +17,12 @@ Every WARP service, driver, and utility runs through this path:
 
 - WARP exports execute from per-module user mappings with a dedicated user
   page-table root, ring-3 stack pages, and user-visible JIT/linear-memory
-  aliases. A module's WASM start function still runs in ring 0, through the
-  executable physmap alias of its JIT code, with the user root loaded so its
-  host-call pointers resolve (`warp_driver_start_module`).
+  aliases. A module's WASM start function runs there too, as the first ring-3
+  call into the module (`warp_r3_take_start`): before the entry export of a
+  single module, and before the relocations and constructors of a link set.
+  The one exception is the start function of a library `dlopen` links, which
+  runs in ring 0 inside the `dl_load` host call (#841; see
+  [Dynamic Libraries](41-dynamic-libraries.md), "dlopen").
 - Hostcalls and export returns use ring-3 trampoline pages that raise a
   syscall back into the kernel (`int 0x80` on x86_64, `svc #0` with the number
   in `x8` on aarch64, where the entry is an `ERET` with the return trampoline
@@ -90,9 +93,10 @@ Ring 0  (load, wasm_driver_start):
   warp_mem_ring3_map_linmem → linear-memory frames at WARP_R3_LINMEM_BASE, RW- user
 
 Ring 0  (first call, warp_driver_ensure_started):
-  WASM start function, republish linear memory, warp_r3_patch_basedata
+  republish linear memory, warp_r3_patch_basedata,
+  warp_r3_take_start → the start function's wrapper VA
 
-Ring 3  (warp_r3_call_export):
+Ring 3  (warp_r3_call_wrapper: the start function, then warp_r3_call_export):
   arch_warp_r3_enter → entry stub → JIT wrapper at user VA
   Host call   → stub N → syscall 0x100 + N → warp_ring3_dispatch → back to ring 3
   Memory grow → memory-helper stub → syscall 17 → warp_r3_memory_helper
@@ -336,10 +340,14 @@ down when the process is reaped.
 
 A WASM trap (bounds check, `unreachable`, stack fence) is not a CPU exception. The
 JIT writes its code to the frame's trap slot and returns through the return stub;
-`warp_r3_call_export` logs `[warp] trap in <export>: ...` and returns
-`WASMOS_ERR_APP_ENTRY_TRAPPED`. The C++ exception checkpoint
+`warp_r3_call_wrapper` logs `[warp] trap in <export>: ...` (`start function` for
+a start function) and returns `WASMOS_ERR_APP_ENTRY_TRAPPED`. A trap in a single
+module's start function ends the process with `WASMOS_ERR_APP_ENTRY_START_FUNCTION`,
+one in a link-set module's with `WASMOS_ERR_DL_INSTANTIATE`; a CPU exception in
+a start function ends the process with -11 like any other ring-3 fault
+(`tests/test_start_function.py`). The C++ exception checkpoint
 (`warp_exception.h`) covers only WARP code running in ring 0: compilation, module
-setup, the start function, and export lookup.
+setup, export lookup, and the start function of a library `dlopen` links.
 
 ---
 
@@ -488,8 +496,10 @@ this is why `warp_wasmos_symbols_ring3()` carries stub VAs (§8).
 `k_stack_fence = 0xFFFF800000000000` lies below every kernel stack under both
 backends' comparisons: x86_64 compares the stack pointer against it signed,
 aarch64 unsigned, so a fence must be below kernel stacks in both orders. It
-disables the check for the ring-0 start function. Ring-3 code runs against the
-fence `warp_r3_patch_basedata` writes, inside the user stack.
+disables the check for the one guest function that runs in ring 0, the start
+function of a library `dlopen` links (#841). Ring-3 code, every other start
+function included, runs against the fence `warp_r3_patch_basedata` writes,
+inside the user stack.
 
 ### 13.4  Guest memory in hostcalls
 

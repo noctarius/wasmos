@@ -230,7 +230,8 @@ export const PROC_BROKER_IPC_SPAWN_PLAN_ERROR: i32 = 0x2E3;
 export const SVC_IPC_REGISTER_REQ: i32 = 0x220;
 export const SVC_IPC_LOOKUP_REQ: i32 = 0x221;
 // Descriptor-based register: the request payload is a svc_register_desc_t
-// placed by the caller at FS-buffer offset 0; arg0=offset(0), arg1=byte len.
+// placed by the caller at offset 0 of its own transfer buffer; arg0=0,
+// arg1=byte len (at most the buffer's size), arg2=buffer_id.
 // msg->source is a DEDICATED reply endpoint (not the service endpoint), so
 // the SVC_IPC_REGISTER_RESP cannot collide with serve traffic on the service
 // endpoint.  This replaces the arg-packed SVC_IPC_REGISTER_REQ, whose 16-byte
@@ -241,9 +242,9 @@ export const SVC_IPC_REGISTER_DESC_REQ: i32 = 0x222;
 // LOOKUP_CLASS: enumerate every provider registered under a virtual class.
 // req  arg0=buffer_id (class name NUL-terminated at offset 0 on input;
 // PM overwrites it with a svc_class_entry_t[] on output),
-// arg1=max_entries the buffer can hold;
-// resp SVC_IPC_LOOKUP_CLASS_RESP arg0=provider count (may exceed
-// max_entries; only min(count,max_entries) entries are written).
+// arg1=max_entries to write;
+// resp SVC_IPC_LOOKUP_CLASS_RESP arg0=provider count (may exceed what was
+// written; PM writes min(count, max_entries, buffer size / 12) entries).
 // SUBSCRIBE_CLASS: receive existence events for a class.
 // req  arg0=notify_endpoint (where SVC_IPC_CLASS_EVENT is delivered),
 // arg1=buffer_id (class name NUL-terminated at offset 0);

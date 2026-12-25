@@ -119,30 +119,6 @@ static void pm_xfer_release(xfer_buffer_owner_t* owner) {
     }
 }
 
-/* Kernel VA of a transfer buffer named by `buffer_id` (as carried over IPC)
- * that `owner_context` owns or borrows (xfer_buffer_describe). PM reads it
- * directly (it is kernel). It neither checks that the context lent the buffer
- * to PM nor holds the frames: a request that WRITES into a client's buffer, or
- * reads it after its reply, uses pm_lent_region_pin instead. Returns 0 on any
- * failure; fills *out_size when non-NULL. */
-const uint8_t* pm_foreign_xfer_ptr(uint32_t buffer_id, uint32_t owner_context, uint32_t* out_size) {
-    xfer_buffer_t desc = {0};
-    uint64_t phys = 0u;
-
-    if (xfer_buffer_describe(buffer_id, BUFFER_KIND_TRANSFER, owner_context, &desc) !=
-        WASMOS_ERR_NONE) {
-        return 0;
-    }
-    phys = xfer_buffer_object_phys(&desc);
-    if (phys == 0u) {
-        return 0;
-    }
-    if (out_size) {
-        *out_size = desc.size_bytes;
-    }
-    return ptr_cast(uint8_t, phys_to_virt(phys));
-}
-
 int pm_lent_region_pin(uint32_t pm_context_id, uint32_t client_context, uint32_t buffer_id,
                        uint32_t flags, uint32_t off, uint32_t size, pm_lent_region_t* out) {
     uint32_t borrow_id = 0;
@@ -1801,7 +1777,6 @@ int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg) 
     uint32_t caller_buffer_id = (uint32_t)msg->arg1 >> 12;
     uint32_t args_len = (uint32_t)msg->arg2;
     uint32_t timeout_ms = (uint32_t)msg->arg3;
-    const uint8_t* caller_fs_buf = 0;
     char path[256];
     char args[256];
     pm_path_job_t* job = 0;
@@ -1822,17 +1797,15 @@ int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg) 
         args_len >= sizeof(args)) {
         return WASMOS_ERR_PROC_PM_BAD_PATH;
     }
-    caller_fs_buf = pm_foreign_xfer_ptr(caller_buffer_id, owner_context, 0);
-    if (!caller_fs_buf || path_len + args_len >= xfer_buffer_size(BUFFER_KIND_TRANSFER)) {
+    /* The path and, right after it, the arguments, copied out of the caller's
+     * buffer (pm_client_buffer_read). */
+    if (pm_client_buffer_read(owner_context, caller_buffer_id, 0u, path_len, path) !=
+            WASMOS_ERR_NONE ||
+        pm_client_buffer_read(owner_context, caller_buffer_id, path_len, args_len, args) !=
+            WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    for (uint32_t i = 0; i < path_len; ++i) {
-        path[i] = (char)caller_fs_buf[i];
-    }
     path[path_len] = '\0';
-    for (uint32_t i = 0; i < args_len; ++i) {
-        args[i] = (char)caller_fs_buf[path_len + i];
-    }
     args[args_len] = '\0';
     job = pm_path_job_new();
     if (!job) {
@@ -2223,8 +2196,9 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t parent_pid = 0;
     uint32_t pid = 0;
     uint32_t payload_size = 0;
-    const uint8_t* caps_payload = 0;
-    uint32_t caps_buffer_size = 0;
+    /* The largest payload pm_caps_from_v2 accepts: every tail at its limit. */
+    uint8_t caps_payload[WASMOS_SPAWN_CAPS_V2_SIZE(
+        WASMOS_REGION_LIMIT, PM_DMA_WINDOW_LIMIT, WASMOS_IRQ_GRANT_LIMIT)];
     uint32_t timeout_ms = (uint32_t)msg->arg3;
 
     if (timeout_ms > 0 && g_pm.spawn.in_use) {
@@ -2246,11 +2220,12 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
      * unrelated memory instead of failing.  The xfer-buffer object resolves
      * through its backing pages, which is what every descriptor path here uses. */
     payload_size = (uint32_t)msg->arg2;
-    if (msg->arg1 == 0 || payload_size < (uint32_t)sizeof(wasmos_spawn_caps_v2_t)) {
+    if (msg->arg1 == 0 || payload_size < (uint32_t)sizeof(wasmos_spawn_caps_v2_t) ||
+        payload_size > (uint32_t)sizeof(caps_payload)) {
         return WASMOS_ERR_PROC_PM_BAD_CAPS;
     }
-    caps_payload = pm_foreign_xfer_ptr((uint32_t)msg->arg1, owner_context, &caps_buffer_size);
-    if (!caps_payload || payload_size > caps_buffer_size) {
+    if (pm_client_buffer_read(owner_context, (uint32_t)msg->arg1, 0u, payload_size, caps_payload) !=
+        WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
     int caps_rc = pm_caps_from_v2(caps_payload, payload_size, &caps);
@@ -2326,7 +2301,6 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t path_len = (uint32_t)msg->arg1 & 0xFFFu;
     uint32_t caller_buffer_id = (uint32_t)msg->arg1 >> 12;
     uint32_t args_len = (uint32_t)msg->arg2;
-    const uint8_t* caller_fs_buf = 0;
     char path[256];
     char cli_args[256];
     uint32_t spawn_req_flags = (uint32_t)msg->arg0;
@@ -2344,28 +2318,21 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     if (g_pm.fs_endpoint == IPC_ENDPOINT_NONE || path_len == 0 || path_len >= sizeof(path)) {
         return WASMOS_ERR_PROC_SPAWN_BAD_PATH;
     }
-    caller_fs_buf = pm_foreign_xfer_ptr(caller_buffer_id, owner_context, 0);
-    if (!caller_fs_buf || path_len >= xfer_buffer_size(BUFFER_KIND_TRANSFER)) {
+    /* The path, and the arguments one byte past its end, copied out of the
+     * caller's buffer (pm_client_buffer_read). */
+    if (pm_client_buffer_read(owner_context, caller_buffer_id, 0u, path_len, path) !=
+        WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_SPAWN_CALLER_FSBUF;
     }
-    for (uint32_t i = 0; i < path_len; ++i) {
-        path[i] = (char)caller_fs_buf[i];
-    }
     path[path_len] = '\0';
-    if (args_len > 0u) {
-        uint32_t fs_buf_size = xfer_buffer_size(BUFFER_KIND_TRANSFER);
-        uint32_t args_off = path_len + 1u;
-        if (args_len >= sizeof(cli_args) || args_off >= fs_buf_size ||
-            args_len > (fs_buf_size - args_off)) {
-            return WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG;
-        }
-        for (uint32_t i = 0; i < args_len; ++i) {
-            cli_args[i] = (char)caller_fs_buf[args_off + i];
-        }
-        cli_args[args_len] = '\0';
-    } else {
-        cli_args[0] = '\0';
+    if (args_len >= sizeof(cli_args)) {
+        return WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG;
     }
+    if (pm_client_buffer_read(owner_context, caller_buffer_id, path_len + 1u, args_len, cli_args) !=
+        WASMOS_ERR_NONE) {
+        return WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG;
+    }
+    cli_args[args_len] = '\0';
     job = pm_path_job_new();
     if (!job) {
         return WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF;
@@ -2898,9 +2865,7 @@ int pm_handle_module_meta_desc(uint32_t pm_context_id, const ipc_message_t* msg)
     process_t* caller = 0;
     wasmos_app_desc_t desc;
     wasmos_module_meta_desc_t out;
-    uint32_t buffer_size = 0;
     uint32_t offset = (uint32_t)msg->arg3;
-    const uint8_t* buf = 0;
     ipc_message_t resp;
 
     if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK) {
@@ -2917,13 +2882,14 @@ int pm_handle_module_meta_desc(uint32_t pm_context_id, const ipc_message_t* msg)
         return WASMOS_ERR_PROC_PM_META_NOT_DRIVER;
     }
 
-    buf = pm_foreign_xfer_ptr((uint32_t)msg->arg2, owner_context, &buffer_size);
-    if (!buf || (uint64_t)offset + sizeof(out) > (uint64_t)buffer_size) {
+    pm_module_meta_fill(&desc, &out);
+    /* The caller's buffer (arg2) receives the record at `offset`; the caller
+     * must own it or hold WRITE on it (pm_client_buffer_write). */
+    if (pm_client_buffer_write(
+            owner_context, (uint32_t)msg->arg2, offset, (uint32_t)sizeof(out), &out) !=
+        WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-
-    pm_module_meta_fill(&desc, &out);
-    __builtin_memcpy((uint8_t*)(uintptr_t)buf + offset, &out, sizeof(out));
 
     resp.type = PROC_IPC_RESP;
     resp.source = g_pm.proc_endpoint;
@@ -2951,7 +2917,6 @@ int pm_handle_module_meta_desc(uint32_t pm_context_id, const ipc_message_t* msg)
 int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
     process_t* caller = 0;
-    const uint8_t* caller_fs_buf = 0;
     char path[96];
     uint32_t path_ptr = (uint32_t)msg->arg0;
     uint32_t path_len = (uint32_t)msg->arg1 & 0xFFFu;
@@ -2973,12 +2938,9 @@ int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg)
         return WASMOS_ERR_PROC_PM_BAD_PATH;
     }
     if (path_ptr == 0) {
-        caller_fs_buf = pm_foreign_xfer_ptr(caller_buffer_id, owner_context, 0);
-        if (!caller_fs_buf || path_len >= xfer_buffer_size(BUFFER_KIND_TRANSFER)) {
+        if (pm_client_buffer_read(owner_context, caller_buffer_id, 0u, path_len, path) !=
+            WASMOS_ERR_NONE) {
             return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
-        }
-        for (uint32_t i = 0; i < path_len; ++i) {
-            path[i] = (char)caller_fs_buf[i];
         }
     } else {
         if (mm_user_read(owner_context, path, (uint64_t)path_ptr, path_len) != 0) {

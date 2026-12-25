@@ -155,6 +155,30 @@ static int test_lookup_truncates_but_reports_total(void) {
     return 0;
 }
 
+/* lookup_from writes the window [first, first + max) of the ascending order
+ * and still reports the total; a window past the end writes nothing. */
+static int test_lookup_from_writes_a_window_of_the_order(void) {
+    fresh();
+    for (uint32_t i = 0; i < 5; ++i) {
+        if (service_class_registry_add("c", 10 + i, 200 + i, 1, i) != 0)
+            return __LINE__;
+    }
+    service_class_provider_t out[2];
+    out[0].instance = out[1].instance = 0xFFFFFFFF;
+    if (service_class_registry_lookup_from("c", 3, out, 2) != 5)
+        return __LINE__;
+    if (out[0].instance != 13 || out[1].instance != 14)
+        return __LINE__;
+    out[0].instance = out[1].instance = 0xFFFFFFFF;
+    if (service_class_registry_lookup_from("c", 4, out, 2) != 5)
+        return __LINE__;
+    if (out[0].instance != 14 || out[1].instance != 0xFFFFFFFF)
+        return __LINE__; /* one provider left at position 4 */
+    if (service_class_registry_lookup_from("c", 9, out, 2) != 5 || out[1].instance != 0xFFFFFFFF)
+        return __LINE__;
+    return 0;
+}
+
 static int test_provided_by_sees_every_provider(void) {
     fresh();
     /* Twelve instances held by one process, then one by another: the second is
@@ -663,6 +687,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_add_and_lookup),
         WASMOS_TEST_CASE(test_lookup_unknown_and_empty),
         WASMOS_TEST_CASE(test_lookup_truncates_but_reports_total),
+        WASMOS_TEST_CASE(test_lookup_from_writes_a_window_of_the_order),
         WASMOS_TEST_CASE(test_provided_by_sees_every_provider),
         WASMOS_TEST_CASE(test_reregister_updates_no_event),
         WASMOS_TEST_CASE(test_antispoof),

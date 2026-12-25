@@ -309,9 +309,18 @@ Kernel code that reaches an object's frames through `xfer_buffer_object_phys`
 holds no reference by doing so. It does so only for an object nothing else can
 end while it looks -- one it owns, whose context does not release it
 concurrently -- or under a pin of its own (a CPU window, a DMA mapping, a copy).
-Two holders do neither: the process manager reads client buffers through
-`pm_foreign_xfer_ptr` without a reference (#852), and the kernel log writes
-into the vt's console ring for as long as it is registered (#949).
+One holder does neither: the kernel log writes into the vt's console ring for
+as long as it is registered (#949).
+
+The process manager reaches a transfer buffer a request names through the
+same core: `pm_client_buffer_read` / `pm_client_buffer_write`
+(`src/kernel/process_manager_client_buffer.c`) copy with the requesting
+client's context as `context_id`, so PM acts with exactly the authority the
+client's own `xfer_buffer_read` / `xfer_buffer_write` would have -- the owner,
+or a borrower holding the right -- within the object's own size, never the
+default capacity `xfer_buffer_size` reports. A descriptor is copied into PM's
+memory before it is checked, so the caller cannot change it between the check
+and its use; a reply is staged in PM's memory and copied in.
 
 ### Usage examples
 
@@ -376,10 +385,13 @@ A per-process block buffer (`block_buffer_phys`) is its owner's alone:
 buffer and answer `block.NOT_OWNER` for any other address, so a physical
 address learned from another process grants nothing.
 
-**Path ops (open/stat/unlink/…), owner + kernel-read.** For spawn paths and
-service-register descriptors the *kernel* (PM) reads the caller's buffer directly
-by ownership (`pm_foreign_xfer_ptr`) — no grant needed. The owner just
-`acquire` → write path → send `buffer_id` → `release`.
+**Requests to the process manager, owner + kernel copy.** For spawn paths,
+service-register and subscription descriptors and the class-lookup result the
+*kernel* (PM) copies to or from the caller's buffer with the caller's own
+authority (`pm_client_buffer_read` / `pm_client_buffer_write`, see "Copies") --
+no grant needed. The owner just `acquire` → write the request → send
+`buffer_id` → read any reply → `release`. Whether these requests should also
+take a grant to PM is #1071.
 
 **Disk DMA (driver, transient window).** Only the driver may map:
 

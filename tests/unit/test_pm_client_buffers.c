@@ -36,7 +36,7 @@ extern uint64_t g_stub_pfa_violations;
 
 #define PAGE 4096u
 #define STUB_PHYS_FIRST 0x00100000ULL
-#define ARENA_BYTES (4u * 1024u * 1024u)
+#define ARENA_BYTES 0x400000u /* 4 MiB */
 
 /* The process manager's own context and endpoint, the client's, and a second
  * process's. */
@@ -87,28 +87,6 @@ void xfer_buffer_test_copy_seam(void) {
         g_seam_release = 0;
         (void)xfer_buffer_release_owned(&g_seam_owner);
     }
-}
-
-/* The resolve pm_foreign_xfer_ptr makes (xfer_buffer_describe, then
- * xfer_buffer_object_phys and the kernel alias of the frames), with the window
- * a release on another CPU has between that resolve and the handler's access
- * marked by the copy seam. */
-const uint8_t* pm_foreign_xfer_ptr(uint32_t buffer_id, uint32_t owner_context, uint32_t* out_size) {
-    xfer_buffer_t desc = {0};
-    uint64_t phys;
-    if (xfer_buffer_describe(buffer_id, BUFFER_KIND_TRANSFER, owner_context, &desc) !=
-        WASMOS_ERR_NONE) {
-        return 0;
-    }
-    phys = xfer_buffer_object_phys(&desc);
-    if (phys == 0u) {
-        return 0;
-    }
-    if (out_size) {
-        *out_size = desc.size_bytes;
-    }
-    xfer_buffer_test_copy_seam();
-    return (const uint8_t*)xfer_buffer_test_phys_ptr(phys, desc.size_bytes);
 }
 
 int capability_has(uint32_t context_id, uint32_t capability) {

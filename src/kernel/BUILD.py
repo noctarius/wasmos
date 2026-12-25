@@ -168,6 +168,7 @@ CORE = [
     "xfer_buffer/xfer_buffer.c",
     "warp_driver_ring3_call_policy.c",
     "process_manager_services.c",
+    "process_manager_client_buffer.c",
     "process_manager_sysfs.c",
     "pm_sysfs_format.c",
     "process_manager_spawn.c",

@@ -24,6 +24,7 @@
 
 #include "capability.h"
 #include "klog.h"
+#include "physmap.h"
 #include "pm_sysfs_format.h"
 #include "process_manager_internal.h"
 #include "service_class_registry.h"
@@ -723,6 +724,7 @@ static void pmsys_register(uint32_t pm_ctx) {
     wasmos_sysfs_register_header_t h = {WASMOS_SYSFS_REGISTER_VERSION, 3u};
     uint32_t size = 0;
     uint32_t pos = sizeof(h);
+    uint64_t phys = 0;
     uint8_t* buf = 0;
 
     pmsys_end_lend();
@@ -734,7 +736,12 @@ static void pmsys_register(uint32_t pm_ctx) {
         }
         g_have_buffer = 1;
     }
-    buf = (uint8_t*)pm_foreign_xfer_ptr(g_buffer.buffer.buffer_id, pm_ctx, &size);
+    /* The PM owns the buffer and never releases it, so its frames stay
+     * allocated while the PM fills it (docs/architecture/12-dma-transfers.md,
+     * "Copies"); sysfs's borrow of it was revoked above. */
+    phys = xfer_buffer_object_phys(&g_buffer.buffer);
+    buf = phys != 0u ? (uint8_t*)phys_to_virt(phys) : 0;
+    size = g_buffer.buffer.size_bytes;
     if (!buf || size < PMSYS_REGISTER_BYTES) {
         pmsys_register_failed();
         return;

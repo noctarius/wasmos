@@ -424,15 +424,37 @@ void pm_pack_name_args(const char* name, uint32_t out[4]);
  * tty 0 is never handed out, and an out-of-range cursor folds back to 1. */
 uint32_t pm_alloc_cli_tty(void);
 
-/* Kernel VA of a transfer buffer owned by `owner_context` and named by
- * `buffer_id` (as carried over IPC), or 0 if no such object is owned by that
- * context. Fills *out_size with that object's own size when non-NULL. Used to
- * read a caller-owned buffer that PM does not own. The pointer is a kernel
- * higher-half alias of the object's physical pages: it stays valid while that
- * context owns the buffer, and the PM may write through it (dropping const)
- * only for the request kinds whose contract says the caller supplied the buffer
- * as an output area. */
-const uint8_t* pm_foreign_xfer_ptr(uint32_t buffer_id, uint32_t owner_context, uint32_t* out_size);
+/* Access to a transfer buffer a client names in a request
+ * (process_manager_client_buffer.c). PM acts with the client's own authority:
+ * `client_context` owns buffer `buffer_id`, or holds a borrow on it with READ
+ * (to read) or WRITE (to write) -- the authority of the client's own
+ * xfer_buffer_read / xfer_buffer_write (docs/architecture/12-dma-transfers.md,
+ * "Copies"). Every range is bounded by the object's own size, never by the
+ * default capacity xfer_buffer_size reports, and each copy holds a frame
+ * reference on the pages it touches for its duration (xfer_buffer_copy_out /
+ * xfer_buffer_copy_in), so a release or the client's exit meanwhile cannot
+ * hand those frames to anyone else under PM's copy. Each returns
+ * WASMOS_ERR_NONE or the packed xfer_buffer.* code of the refusal; nothing is
+ * copied on a refusal.
+ *
+ * TODO(#1071): no request requires the client to lend its buffer to PM, so
+ * PM's access rests on the client's own authority rather than on a grant the
+ * client made for the request (pm_lent_region_pin); whether to require one is
+ * an open decision. */
+
+/* The size of the client's buffer, in bytes. */
+int pm_client_buffer_size(uint32_t client_context, uint32_t buffer_id, uint32_t* out_size);
+/* Copy `len` bytes at `offset` of the client's buffer into `dst`. */
+int pm_client_buffer_read(uint32_t client_context, uint32_t buffer_id, uint32_t offset,
+                          uint32_t len, void* dst);
+/* Copy `len` bytes from `src` into the client's buffer at `offset`. */
+int pm_client_buffer_write(uint32_t client_context, uint32_t buffer_id, uint32_t offset,
+                           uint32_t len, const void* src);
+/* The string at offset 0 of the client's buffer into out[out_len], cut at
+ * out_len - 1 bytes or at the end of the buffer and always NUL-terminated
+ * (out[0] is NUL on a refusal). */
+int pm_client_buffer_read_string(uint32_t client_context, uint32_t buffer_id, char* out,
+                                 uint32_t out_len);
 
 /* A region of a transfer buffer a client lent PM, pinned for PM to touch from
  * the kernel (doc 12, "Buffer ownership"): `ptr` is its kernel VA. */

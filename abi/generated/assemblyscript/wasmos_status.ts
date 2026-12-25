@@ -99,6 +99,7 @@ export const WASMOS_ERR_PROC_SPAWN_NO_RUNTIME: i32 = -0x0001001A; // the package
 export const WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: i32 = -0x0001001B; // the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down
 export const WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: i32 = -0x0001001C; // the reserved lifecycle messages could not be attached to the new child, which was killed before it ran
 export const WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: i32 = -0x0001001D; // the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created
+export const WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: i32 = -0x0001001E; // the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created
 export const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 export const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 export const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -147,6 +148,11 @@ export const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002D; // the file name
 export const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002E; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
 export const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x0002002F; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
 export const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC: i32 = -0x00020031; // the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_READ: i32 = -0x00020032; // the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: i32 = -0x00020033; // the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: i32 = -0x00020034; // the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: i32 = -0x00020035; // the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for
 export const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 export const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 export const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -506,6 +512,7 @@ export const WASMOS_ERR_APPREG_ALTERED: i32 = -0x00250005; // the package is sig
 export const WASMOS_ERR_APPREG_NOT_INSTALLED: i32 = -0x00250006; // no package of that file name is in the install directory
 export const WASMOS_ERR_APPREG_NOT_A_PACKAGE: i32 = -0x00250007; // the path cannot be opened or read, or does not hold a package whose header and asset table parse
 export const WASMOS_ERR_APPREG_BUSY: i32 = -0x00250008; // the sender already has a describe that has not been answered; send the next once it has (retryable)
+export const WASMOS_ERR_APPREG_BAD_CATALOG: i32 = -0x00250009; // the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry
 export const WASMOS_ERR_PROCESS_TABLE_FULL: i32 = -0x00260001; // every slot of the process table is in use and no memory is left to grow it
 export const WASMOS_ERR_PROCESS_ADDRESS_SPACE: i32 = -0x00260002; // the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table
 export const WASMOS_ERR_PROCESS_NAME_TOO_LONG: i32 = -0x00260003; // the process name does not fit PROCESS_NAME_MAX
@@ -700,6 +707,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: return "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down";
     case WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: return "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran";
     case WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: return "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created";
+    case WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: return "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created";
     case WASMOS_ERR_PROC_PM_BUSY: return "PM already has an incompatible in-flight operation";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "source endpoint owner lookup failed";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "source endpoint owner has no live process";
@@ -748,6 +756,11 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: return "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse";
     case WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: return "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR";
     case WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: return "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC: return "the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_READ: return "the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: return "the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: return "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: return "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";
@@ -1107,6 +1120,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_APPREG_NOT_INSTALLED: return "no package of that file name is in the install directory";
     case WASMOS_ERR_APPREG_NOT_A_PACKAGE: return "the path cannot be opened or read, or does not hold a package whose header and asset table parse";
     case WASMOS_ERR_APPREG_BUSY: return "the sender already has a describe that has not been answered; send the next once it has (retryable)";
+    case WASMOS_ERR_APPREG_BAD_CATALOG: return "the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry";
     case WASMOS_ERR_PROCESS_TABLE_FULL: return "every slot of the process table is in use and no memory is left to grow it";
     case WASMOS_ERR_PROCESS_ADDRESS_SPACE: return "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table";
     case WASMOS_ERR_PROCESS_NAME_TOO_LONG: return "the process name does not fit PROCESS_NAME_MAX";

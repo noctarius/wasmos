@@ -379,6 +379,16 @@ pub const APP_TRUST_ALLOWED: i32 = 4;
 /// Current wasmos_app_verify_desc_t layout.
 pub const APP_VERIFY_DESC_VERSION: i32 = 1;
 
+// signed_file_desc
+/// Version of wasmos_signed_file_desc_t, the request and reply record of
+/// PROC_IPC_SIGNED_FILE_READ, declared in
+/// src/drivers/include/wasmos_driver_abi.h; the path and the data area
+/// follow it in the caller's buffer at the offsets it names.
+///
+/// A reader MUST reject a descriptor whose version it does not know.
+/// Current wasmos_signed_file_desc_t layout.
+pub const SIGNED_FILE_DESC_VERSION: i32 = 1;
+
 // spawn_watch_desc
 /// Version and size ceilings of wasmos_spawn_watch_desc_t, the request and
 /// reply record of PROC_IPC_SPAWN_WATCHED. The struct is declared in
@@ -400,6 +410,15 @@ pub const SPAWN_WATCH_FLAG_MODULE: i32 = 1;
 /// passes that set, so a package put in its place before the spawn
 /// reads cannot start with more. Without the flag cap_limit must be 0.
 pub const SPAWN_WATCH_FLAG_CAP_LIMIT: i32 = 2;
+/// The spawner showed the user this package as verified (signed by the
+/// system key or a trusted publisher's). The process manager decides the
+/// package's trust on the bytes it read, as every start does, and
+/// refuses one that is not APP_TRUST_SYSTEM or APP_TRUST_PUBLISHER with
+/// WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED, creating no child, so a package
+/// that changed after it was listed never starts under the trust the
+/// user saw. The spawner then asks the user again with the trust the
+/// package has now.
+pub const SPAWN_WATCH_FLAG_VERIFIED: i32 = 4;
 /// Dependency records the reply can carry, the same ceiling as a .wap
 /// v10 dependency table (WASMOS_APP_MAX_DEPS), so none is ever cut off.
 pub const SPAWN_WATCH_DEPS_MAX: i32 = 16;

@@ -93,9 +93,12 @@ typedef void (*cli_file_reply_fn)(void* user, const wasmos_ipc_message_t* reply)
 
 /* Send one of the shell's own filesystem commands (cd, ls, readlink) to
  * fs-manager at `endpoint`, from the bound reply endpoint, as an intent of the
- * bound loop: `on_reply` runs once with fs-manager's answer. A full queue is
- * retried, a yield apart, CLI_REQ_SEND_RETRIES times. The shell has one such
- * command in flight at a time. Returns 0, or the send's status. */
+ * bound loop: `on_reply` runs once with fs-manager's answer. If fs-manager ends
+ * first (its hangup, owed because cli_file_fs_endpoint awaited it), `on_reply`
+ * runs once instead with an FS_IPC_ERROR carrying WASMOS_PEER_GONE, so the
+ * command completes either way. A full queue is retried, a yield apart,
+ * CLI_REQ_SEND_RETRIES times. The shell has one such command in flight at a
+ * time. Returns 0, or the send's status. */
 int32_t cli_file_fs_send(int32_t endpoint, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
                          int32_t arg3, cli_file_reply_fn on_reply);
 

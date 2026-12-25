@@ -2379,11 +2379,29 @@ static void cli_fail_and_stall(const char* msg) {
 /* fs-manager's answer to the filesystem command in flight (g_pending_kind): a
  * chunk of a listing, a link's target, or the directory a `cd` settled on. A
  * listing asks for its next chunk or link target from here and stays in flight;
- * everything else ends the command. */
+ * everything else ends the command, fs-manager's end (WASMOS_PEER_GONE, from
+ * cli_file_fs_send) included. */
 static void cli_on_fs_reply(void* user, const wasmos_ipc_message_t* reply) {
     (void)user;
     const int32_t resp_type = (int32_t)reply->type;
     const int32_t resp_status = (int32_t)reply->arg0;
+    if (resp_type == FS_IPC_ERROR && resp_status == WASMOS_PEER_GONE) {
+        /* fs-manager ended with the command in flight (cli_file_fs_send): no
+         * further request can be answered, so whatever the command is -- a cd,
+         * a listing or one of its link targets -- it ends here, and the buffer
+         * lent to the ended fs-manager is released. */
+        if (g_pending_kind == PENDING_LS_LINK) {
+            console_write("\n");
+        }
+        console_write("fs failed: ");
+        console_write(wasmos_strerror(resp_status));
+        console_write("\n");
+        cli_ls_reset();
+        cli_fs_release_buffer();
+        g_pending_kind = PENDING_NONE;
+        cli_command_done();
+        return;
+    }
     if (g_pending_kind == PENDING_LS_LINK) {
         /* A link's target, arg0 bytes at the start of the listing buffer. A
          * refused READLINK prints the entry without one. */

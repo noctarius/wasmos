@@ -30,17 +30,54 @@ int32_t cli_file_fs_endpoint(void) {
     return endpoint;
 }
 
+/* The shell's one command in flight through cli_file_fs_send: where it went
+ * and who takes its answer, for the reject callback. */
+static int32_t g_fs_command_endpoint = -1;
+static cli_file_reply_fn g_fs_command_reply;
+
+/* The loop's reject callback of that command: fs-manager ended before it
+ * answered (WASMOS_IPC_HANGUP). The command completes with an FS_IPC_ERROR
+ * carrying `status` (WASMOS_PEER_GONE), as if fs-manager had refused it. */
+static void cli_file_fs_command_gone(void* user, int32_t status) {
+    wasmos_ipc_message_t reply;
+    memset(&reply, 0, sizeof(reply));
+    reply.type = FS_IPC_ERROR;
+    reply.arg0 = (uint32_t)status;
+    reply.source = (uint32_t)g_fs_command_endpoint;
+    reply.destination = (uint32_t)g_reply_endpoint;
+    if (g_fs_command_reply) {
+        g_fs_command_reply(user, &reply);
+    }
+}
+
 int32_t cli_file_fs_send(int32_t endpoint, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
                          int32_t arg3, cli_file_reply_fn on_reply) {
     int32_t rc;
+    int32_t request_id = 0;
     for (int32_t tries = 0;;) {
-        rc = wasmos_sys_intent_send(
-            g_loop, endpoint, g_reply_endpoint, type, arg0, arg1, arg2, arg3, on_reply, 0, 0);
+        rc = wasmos_sys_intent_send(g_loop,
+                                    endpoint,
+                                    g_reply_endpoint,
+                                    type,
+                                    arg0,
+                                    arg1,
+                                    arg2,
+                                    arg3,
+                                    on_reply,
+                                    0,
+                                    &request_id);
         if (rc != WASMOS_FULL || ++tries >= CLI_REQ_SEND_RETRIES) {
-            return rc;
+            break;
         }
         (void)wasmos_sched_yield();
     }
+    if (rc != 0) {
+        return rc;
+    }
+    g_fs_command_endpoint = endpoint;
+    g_fs_command_reply = on_reply;
+    (void)wasmos_sys_intent_on_reject(g_loop, request_id, cli_file_fs_command_gone);
+    return 0;
 }
 
 int32_t cli_file_open(cli_file_job_t* job, const char* path, const cli_file_ops_t* ops,

@@ -617,7 +617,7 @@ enum {
     WASMOS_ERR_CRYPTO_BAD_ARGS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 1), /* an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range) */
     WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 2), /* the output buffer is shorter than the result */
     WASMOS_ERR_CRYPTO_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 3), /* the algorithm is named by the API but not built into the library, or a valid key is larger than the library handles (an RSA modulus over 4096 bits) */
-    WASMOS_ERR_CRYPTO_BAD_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 4), /* a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse */
+    WASMOS_ERR_CRYPTO_BAD_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 4), /* a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse. An Ed25519 public key that decodes to no point is SIGNATURE instead: RFC 8032 (5.1.7) makes it an invalid signature */
     WASMOS_ERR_CRYPTO_AUTH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 5), /* a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification */
     WASMOS_ERR_CRYPTO_SIGNATURE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 6), /* a signature does not verify under the key and message */
     WASMOS_ERR_CRYPTO_NO_ENTROPY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 7), /* no randomness: the CPU has no random-number instruction */
@@ -1788,7 +1788,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_CRYPTO_BAD_ARGS: return "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)";
     case WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL: return "the output buffer is shorter than the result";
     case WASMOS_ERR_CRYPTO_UNSUPPORTED: return "the algorithm is named by the API but not built into the library, or a valid key is larger than the library handles (an RSA modulus over 4096 bits)";
-    case WASMOS_ERR_CRYPTO_BAD_KEY: return "a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse";
+    case WASMOS_ERR_CRYPTO_BAD_KEY: return "a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse. An Ed25519 public key that decodes to no point is SIGNATURE instead: RFC 8032 (5.1.7) makes it an invalid signature";
     case WASMOS_ERR_CRYPTO_AUTH: return "a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification";
     case WASMOS_ERR_CRYPTO_SIGNATURE: return "a signature does not verify under the key and message";
     case WASMOS_ERR_CRYPTO_NO_ENTROPY: return "no randomness: the CPU has no random-number instruction";

@@ -35,6 +35,11 @@ pub const p256_public: u32 = 65;
 pub const ecdh_shared: u32 = 32;
 pub const ecdsa_sig: u32 = 64;
 
+/// Ed25519 (RFC 8032) key and signature sizes, in bytes.
+pub const ed25519_private: u32 = 32;
+pub const ed25519_public: u32 = 32;
+pub const ed25519_sig: u32 = 64;
+
 /// RSA signature schemes (RFC 8017).
 pub const rsa_pkcs1_v15: u32 = 1;
 pub const rsa_pss: u32 = 2;
@@ -54,4 +59,8 @@ pub extern fn wasmos_crypto_ec_public(curve: u32, priv: [*]const u8, pub_key: [*
 pub extern fn wasmos_crypto_ecdh(curve: u32, priv: [*]const u8, peer: [*]const u8, shared: [*]u8) callconv(.c) i32;
 pub extern fn wasmos_crypto_ecdsa_sign(hash: u32, priv: [*]const u8, msg: ?[*]const u8, msg_len: u32, sig: [*]u8) callconv(.c) i32;
 pub extern fn wasmos_crypto_ecdsa_verify(hash: u32, pub_key: [*]const u8, msg: ?[*]const u8, msg_len: u32, sig: [*]const u8) callconv(.c) i32;
+pub extern fn wasmos_crypto_ed25519_keypair(priv: [*]u8, pub_key: [*]u8) callconv(.c) i32;
+pub extern fn wasmos_crypto_ed25519_public(priv: [*]const u8, pub_key: [*]u8) callconv(.c) i32;
+pub extern fn wasmos_crypto_ed25519_sign(priv: [*]const u8, msg: ?[*]const u8, msg_len: u32, sig: [*]u8) callconv(.c) i32;
+pub extern fn wasmos_crypto_ed25519_verify(pub_key: [*]const u8, msg: ?[*]const u8, msg_len: u32, sig: [*]const u8) callconv(.c) i32;
 pub extern fn wasmos_crypto_rsa_verify(scheme: u32, hash: u32, key: [*]const u8, key_len: u32, msg: ?[*]const u8, msg_len: u32, sig: [*]const u8, sig_len: u32) callconv(.c) i32;

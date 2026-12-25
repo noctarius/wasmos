@@ -586,12 +586,14 @@ bindings for the other languages call its exported functions.
 `examples/c/native_probe` is the reference library and consumer.
 
 **`libtls.wlp`.** mbedTLS 3.6 (`libs/mbedtls`, unmodified) as a native-backed
-library, in `src/libtls`. Its crypto API, `wasmos/crypto.h`, is SHA-256/384/512
-and SHA3-256/384/512, HMAC, HKDF, AES-128/256-GCM and ChaCha20-Poly1305, X25519
-and P-256 key pairs and key agreement, deterministic ECDSA P-256 (RFC 6979),
+library, in `src/libtls`, with Ed25519 from Monocypher 4.0.3
+(`libs/monocypher`, unmodified). Its crypto API, `wasmos/crypto.h`, is
+SHA-256/384/512 and SHA3-256/384/512, HMAC, HKDF, AES-128/256-GCM and
+ChaCha20-Poly1305, X25519 and P-256 key pairs and key agreement, deterministic
+ECDSA P-256 (RFC 6979), Ed25519 key pairs, signing and verification (RFC 8032),
 RSA PKCS#1 v1.5 and PSS verification (any salt, or the hash-length salt TLS
 1.3 requires) for moduli of 2048 to 4096 bits, constant-time HMAC
-verification, and random bytes. The payload runs it
+verification, and random bytes. The payload runs all but Ed25519
 through the PSA Crypto API (`native/crypto_native.c`), built from
 `native/libtls_mbedtls_config.h`:
 
@@ -615,8 +617,26 @@ through the PSA Crypto API (`native/crypto_native.c`), built from
 - the payload is `-mgeneral-regs-only` like every payload, so it uses neither
   AES-NI nor the Armv8 cryptographic extension: mbedTLS's table-free C AES and
   bignum code;
-- mbedTLS 3.6 has no Ed25519, so the signature algorithm is ECDSA P-256;
 - `MBEDTLS_HAVE_TIME` is off: the library reads no clock.
+
+mbedTLS 3.6 has no Ed25519, so the payload runs it through Monocypher's RFC
+8032 variant, with SHA-512 (`src/optional/monocypher-ed25519.c`, the code the
+kernel checks package signatures with), compiled under the payload's flags
+and called from `native/crypto_native.c` without PSA:
+
+- the private key is RFC 8032's 32-byte seed in a caller-owned buffer; each
+  call copies it to its fiber's stack, because Monocypher's key expansion
+  wipes the seed it is given, expands it into Monocypher's 64-byte secret key
+  there, and wipes that key (`crypto_wipe`) before it returns. No handle or
+  native pointer outlives the call or crosses the bridge;
+- signing is deterministic and draws no randomness, so only key generation,
+  which the facade makes from `random_get` bytes, needs entropy, and a key
+  pair that cannot get it leaves its private-key buffer zeroed;
+- verification is RFC 8032's cofactorless equation (5.1.7): it refuses an S
+  at or above the group order and accepts an A or R of small order. A public
+  key that decodes to no point answers `WASMOS_ERR_CRYPTO_SIGNATURE`, as RFC
+  8032 makes it an invalid signature, where ECDSA's off-curve point is
+  `WASMOS_ERR_CRYPTO_BAD_KEY`.
 
 The facade (`facade/crypto_facade.c`) initialises the PSA core on its first
 call. Bindings: `libtls.rs` (`wasmos::libtls`), `libtls.zig`, and the Go and

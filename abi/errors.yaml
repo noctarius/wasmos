@@ -849,7 +849,7 @@ domains:
       - { name: BAD_ARGS,         description: "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)" }
       - { name: BUFFER_TOO_SMALL, description: "the output buffer is shorter than the result" }
       - { name: UNSUPPORTED,      description: "the algorithm is named by the API but not built into the library, or a valid key is larger than the library handles (an RSA modulus over 4096 bits)" }
-      - { name: BAD_KEY,          description: "a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse" }
+      - { name: BAD_KEY,          description: "a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse. An Ed25519 public key that decodes to no point is SIGNATURE instead: RFC 8032 (5.1.7) makes it an invalid signature" }
       - { name: AUTH,             description: "a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification" }
       - { name: SIGNATURE,        description: "a signature does not verify under the key and message" }
       - { name: NO_ENTROPY,       description: "no randomness: the CPU has no random-number instruction" }

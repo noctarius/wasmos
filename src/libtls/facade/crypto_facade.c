@@ -178,3 +178,39 @@ int32_t wasmos_crypto_rsa_verify(uint32_t scheme, uint32_t hash, const void* key
                            scheme, hash, key, key_len, msg, msg_len, sig, sig_len, &value),
                        value);
 }
+
+int32_t wasmos_crypto_ed25519_keypair(void* priv, void* pub) {
+    if (priv == NULL || pub == NULL) {
+        return WASMOS_ERR_CRYPTO_BAD_ARGS;
+    }
+    /* RFC 8032, 5.1.5: the private key is 32 random bytes. */
+    int32_t rc = wasmos_crypto_random(priv, WASMOS_CRYPTO_ED25519_PRIVATE);
+    if (rc == 0) {
+        rc = wasmos_crypto_ed25519_public(priv, pub);
+    }
+    if (rc != 0) {
+        for (uint32_t i = 0; i < WASMOS_CRYPTO_ED25519_PRIVATE; ++i) {
+            ((volatile uint8_t*)priv)[i] = 0;
+        }
+    }
+    return rc;
+}
+
+int32_t wasmos_crypto_ed25519_public(const void* priv, void* pub) {
+    int32_t value = 0;
+    int32_t rc = ready();
+    return rc ? rc : answer(libtls_ed25519_public(priv, pub, &value), value);
+}
+
+int32_t wasmos_crypto_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig) {
+    int32_t value = 0;
+    int32_t rc = ready();
+    return rc ? rc : answer(libtls_ed25519_sign(priv, msg, msg_len, sig, &value), value);
+}
+
+int32_t wasmos_crypto_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len,
+                                     const void* sig) {
+    int32_t value = 0;
+    int32_t rc = ready();
+    return rc ? rc : answer(libtls_ed25519_verify(pub, msg, msg_len, sig, &value), value);
+}

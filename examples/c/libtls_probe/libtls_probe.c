@@ -589,6 +589,136 @@ static void check_ecdsa(void) {
     }
 }
 
+/* RFC 8032, 7.1: Ed25519 TEST 1 (the empty message), TEST 2, TEST 3 and
+ * TEST SHA(abc) (the message is SHA-512 of "abc"). Each private key gives the
+ * published public key, signs its message into the published signature, and
+ * that signature verifies. */
+static const struct {
+    const char* priv;
+    const char* pub;
+    const char* msg;
+    const char* sig;
+} k_ed25519[] = {
+    {"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+     "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+     "",
+     "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+     "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"},
+    {"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+     "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+     "72",
+     "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+     "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"},
+    {"c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+     "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+     "af82",
+     "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+     "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"},
+    {"833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42",
+     "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+     "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+     "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+     "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b589"
+     "09351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704"},
+};
+
+/* The RFC 8032 vectors, then the refusals of TEST 3's signature altered: its
+ * message with a bit flipped, a bit of R, a bit of S, S + L (the group order,
+ * RFC 8032, 5.1.7: S must be below it, or every signature had a twin), the
+ * signature under TEST 2's public key, and under a public key that decodes to
+ * no point (y = 2: (y^2 - 1) / (d y^2 + 1) has no square root mod p, RFC
+ * 8032, 5.1.3), which is SIGNATURE too; and NULL buffers (BAD_ARGS). None
+ * draws randomness. TEST 1's empty message is passed as NULL. */
+static void check_ed25519(void) {
+    /* L = 2^252 + 27742317777372353535851937790883648493, little-endian. */
+    static const uint8_t order[32] = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
+                                      0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+                                      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10};
+    uint8_t priv[32];
+    uint8_t pub[32];
+    uint8_t msg[64];
+    uint8_t sig[64];
+    uint32_t msg_len = 0;
+    for (uint32_t i = 0; i < sizeof(k_ed25519) / sizeof(k_ed25519[0]); ++i) {
+        (void)unhex(k_ed25519[i].priv, priv);
+        msg_len = unhex(k_ed25519[i].msg, msg);
+        const uint8_t* m = msg_len ? msg : NULL;
+        check("ed25519-public",
+              wasmos_crypto_ed25519_public(priv, pub),
+              0,
+              pub,
+              sizeof(pub),
+              k_ed25519[i].pub);
+        check("ed25519-sign",
+              wasmos_crypto_ed25519_sign(priv, m, msg_len, sig),
+              0,
+              sig,
+              sizeof(sig),
+              k_ed25519[i].sig);
+        (void)unhex(k_ed25519[i].pub, pub);
+        (void)unhex(k_ed25519[i].sig, sig);
+        check("ed25519-verify",
+              wasmos_crypto_ed25519_verify(pub, m, msg_len, sig),
+              0,
+              NULL,
+              0u,
+              NULL);
+    }
+    static const char* const tamper[] = {"ed25519-tampered-msg",
+                                         "ed25519-tampered-r",
+                                         "ed25519-tampered-s",
+                                         "ed25519-s-plus-order",
+                                         "ed25519-other-key",
+                                         "ed25519-pub-not-on-curve"};
+    for (uint32_t i = 0; i < sizeof(tamper) / sizeof(tamper[0]); ++i) {
+        (void)unhex(k_ed25519[2].pub, pub);
+        msg_len = unhex(k_ed25519[2].msg, msg);
+        (void)unhex(k_ed25519[2].sig, sig);
+        if (i == 0u) {
+            msg[1] ^= 0x01u;
+        } else if (i == 1u) {
+            sig[5] ^= 0x01u;
+        } else if (i == 2u) {
+            sig[40] ^= 0x01u;
+        } else if (i == 3u) {
+            /* S < L < 2^253, so S + L fits the 32 bytes. */
+            uint32_t carry = 0;
+            for (uint32_t j = 0; j < 32u; ++j) {
+                carry += (uint32_t)sig[32u + j] + order[j];
+                sig[32u + j] = (uint8_t)carry;
+                carry >>= 8;
+            }
+        } else if (i == 4u) {
+            (void)unhex(k_ed25519[1].pub, pub);
+        } else {
+            memset(pub, 0, sizeof(pub));
+            pub[0] = 2u;
+        }
+        check(tamper[i],
+              wasmos_crypto_ed25519_verify(pub, msg, msg_len, sig),
+              WASMOS_ERR_CRYPTO_SIGNATURE,
+              NULL,
+              0u,
+              NULL);
+    }
+    (void)unhex(k_ed25519[2].pub, pub);
+    (void)unhex(k_ed25519[2].sig, sig);
+    const struct {
+        const char* name;
+        int32_t rc;
+    } null_args[] = {
+        {"ed25519-null-sig", wasmos_crypto_ed25519_sign(priv, msg, msg_len, NULL)},
+        {"ed25519-verify-null-pub", wasmos_crypto_ed25519_verify(NULL, msg, msg_len, sig)},
+        {"ed25519-verify-null-sig", wasmos_crypto_ed25519_verify(pub, msg, msg_len, NULL)},
+        {"ed25519-public-null-priv", wasmos_crypto_ed25519_public(NULL, pub)},
+        {"ed25519-public-null-pub", wasmos_crypto_ed25519_public(priv, NULL)},
+    };
+    for (uint32_t i = 0; i < sizeof(null_args) / sizeof(null_args[0]); ++i) {
+        check(null_args[i].name, null_args[i].rc, WASMOS_ERR_CRYPTO_BAD_ARGS, NULL, 0u, NULL);
+    }
+}
+
 /* An RSA-2048 key (SubjectPublicKeyInfo; its PKCS#1 RSAPublicKey starts at
  * byte 24) and its signatures of "wasmos libtls rsa" under SHA-256: PKCS#1
  * v1.5, and PSS with a 32-byte salt. */
@@ -816,8 +946,8 @@ static void check_rsa(void) {
 }
 
 /* Randomness and fresh keys: two draws differ; two X25519 and two P-256 key
- * pairs agree on their shared secrets; a fresh P-256 key signs and
- * verifies. */
+ * pairs agree on their shared secrets; a fresh P-256 key and a fresh Ed25519
+ * key sign and verify. */
 static void check_random(void) {
     uint8_t a[32];
     uint8_t b[32];
@@ -861,6 +991,48 @@ static void check_random(void) {
             check_ent("ecdsa-fresh", rc, 0, NULL, 0u, NULL);
         }
     }
+    /* A fresh Ed25519 key pair: the public key is the private key's, and a
+     * signature under it verifies. `ed_priv` starts as a fill of 0xa5. */
+    uint8_t ed_priv[32];
+    uint8_t ed_pub[32];
+    uint8_t ed_pub2[32];
+    uint8_t ed_sig[64];
+    memset(ed_priv, 0xa5, sizeof(ed_priv));
+    rc = wasmos_crypto_ed25519_keypair(ed_priv, ed_pub);
+    /* What the key pair left in `ed_priv`: with entropy a key in place of the
+     * fill; without, zeros, so no part of a key outlives the failed call. */
+    int32_t keypair_rc = rc;
+    uint8_t ed_priv_after[32];
+    memcpy(ed_priv_after, ed_priv, sizeof(ed_priv));
+    if (rc == 0) {
+        rc = wasmos_crypto_ed25519_public(ed_priv, ed_pub2);
+    }
+    if (rc == 0 && memcmp(ed_pub, ed_pub2, sizeof(ed_pub)) != 0) {
+        rc = 1;
+    }
+    if (rc == 0) {
+        rc = wasmos_crypto_ed25519_sign(ed_priv, k_abc, 3u, ed_sig);
+    }
+    if (rc == 0) {
+        rc = wasmos_crypto_ed25519_verify(ed_pub, k_abc, 3u, ed_sig);
+    }
+    check_ent("ed25519-keypair", rc, 0, NULL, 0u, NULL);
+    if (g_entropy) {
+        int filled = 1;
+        for (uint32_t i = 0; i < sizeof(ed_priv_after); ++i) {
+            filled &= ed_priv_after[i] == 0xa5u;
+        }
+        check("ed25519-keypair-priv", keypair_rc == 0 && !filled ? 0 : 1, 0, NULL, 0u, NULL);
+    } else {
+        g_ok_suffix = " no-entropy";
+        check("ed25519-keypair-priv",
+              keypair_rc,
+              WASMOS_ERR_CRYPTO_NO_ENTROPY,
+              ed_priv_after,
+              sizeof(ed_priv_after),
+              "0000000000000000000000000000000000000000000000000000000000000000");
+        g_ok_suffix = "";
+    }
 }
 
 int main(void) {
@@ -873,6 +1045,7 @@ int main(void) {
     check_aeads();
     check_ecdh();
     check_ecdsa();
+    check_ed25519();
     check_rsa();
     check_rsa_policy();
     check_random();

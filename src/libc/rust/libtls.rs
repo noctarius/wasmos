@@ -31,6 +31,11 @@ pub const P256_PUBLIC: u32 = 65;
 pub const ECDH_SHARED: u32 = 32;
 pub const ECDSA_SIG: u32 = 64;
 
+/// Ed25519 (RFC 8032) key and signature sizes, in bytes.
+pub const ED25519_PRIVATE: u32 = 32;
+pub const ED25519_PUBLIC: u32 = 32;
+pub const ED25519_SIG: u32 = 64;
+
 /// RSA signature schemes (RFC 8017).
 pub const RSA_PKCS1_V15: u32 = 1;
 pub const RSA_PSS: u32 = 2;
@@ -129,6 +134,20 @@ unsafe extern "C" {
     ) -> i32;
     pub fn wasmos_crypto_ecdsa_verify(
         hash: u32,
+        public: *const u8,
+        msg: *const u8,
+        msg_len: u32,
+        sig: *const u8,
+    ) -> i32;
+    pub fn wasmos_crypto_ed25519_keypair(private: *mut u8, public: *mut u8) -> i32;
+    pub fn wasmos_crypto_ed25519_public(private: *const u8, public: *mut u8) -> i32;
+    pub fn wasmos_crypto_ed25519_sign(
+        private: *const u8,
+        msg: *const u8,
+        msg_len: u32,
+        sig: *mut u8,
+    ) -> i32;
+    pub fn wasmos_crypto_ed25519_verify(
         public: *const u8,
         msg: *const u8,
         msg_len: u32,

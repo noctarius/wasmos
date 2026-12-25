@@ -11,13 +11,23 @@
 //! the open of that seal with its last tag byte flipped, which fails; then
 //! "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
 //! its verification (0), and that of the tag with its first byte flipped
-//! (AUTH).
+//! (AUTH); then "ed25519 <rc> <first> <rc> <first> <last> verify <rc> <rc>":
+//! Ed25519 under RFC 8032 7.1's TEST 3, the public key of its private key (the
+//! first byte), the signature of its message 0xaf 0x82 (the first and last
+//! bytes), its verification (0), and that of the signature with its first byte
+//! flipped (SIGNATURE).
 const wasmos = @import("wasmos.zig");
 const tls = @import("libtls.zig");
 
 /// RFC 8439, 2.8.2: the key is 0x80..0x9f.
 const nonce = [12]u8{ 0x07, 0, 0, 0, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47 };
 const aad = [12]u8{ 0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7 };
+/// RFC 8032, 7.1, TEST 3: the private key and the message.
+const ed_priv = [32]u8{
+    0xc5, 0xaa, 0x8d, 0xf4, 0x3f, 0x9f, 0x83, 0x7b, 0xed, 0xb7, 0x44, 0x2f, 0x31, 0xdc, 0xb7, 0xb1,
+    0x66, 0xd3, 0x85, 0x35, 0x07, 0x6f, 0x09, 0x4b, 0x85, 0xce, 0x3a, 0x2e, 0x0b, 0x44, 0x58, 0xf7,
+};
+const ed_msg = [2]u8{ 0xaf, 0x82 };
 
 pub fn main() u8 {
     var digest: [32]u8 = @splat(0);
@@ -36,8 +46,18 @@ pub fn main() u8 {
     const good_rc = tls.wasmos_crypto_hmac_verify(tls.sha256, "abc", 3, "abc", 3, &tag, tag.len);
     tag[0] ^= 1;
     const bad_rc = tls.wasmos_crypto_hmac_verify(tls.sha256, "abc", 3, "abc", 3, &tag, tag.len);
-    _ = wasmos.stdlib.println("libtls_zig: sha256 {d} {d} {d} chacha {d} {d} {d} forged {d} hmac {d} verify {d} {d}", .{
-        hash_rc, digest[0], digest[31], seal_rc, first, last, open_rc, hmac_rc, good_rc, bad_rc,
+    var ed_pub: [32]u8 = @splat(0);
+    var ed_sig: [64]u8 = @splat(0);
+    const ed_pub_rc = tls.wasmos_crypto_ed25519_public(&ed_priv, &ed_pub);
+    const ed_sign_rc = tls.wasmos_crypto_ed25519_sign(&ed_priv, &ed_msg, ed_msg.len, &ed_sig);
+    const ed_first = ed_sig[0];
+    const ed_last = ed_sig[63];
+    const ed_good_rc = tls.wasmos_crypto_ed25519_verify(&ed_pub, &ed_msg, ed_msg.len, &ed_sig);
+    ed_sig[0] ^= 1;
+    const ed_bad_rc = tls.wasmos_crypto_ed25519_verify(&ed_pub, &ed_msg, ed_msg.len, &ed_sig);
+    _ = wasmos.stdlib.println("libtls_zig: sha256 {d} {d} {d} chacha {d} {d} {d} forged {d} hmac {d} verify {d} {d} ed25519 {d} {d} {d} {d} {d} verify {d} {d}", .{
+        hash_rc,   digest[0], digest[31], seal_rc,  first,   last,       open_rc,   hmac_rc, good_rc, bad_rc,
+        ed_pub_rc, ed_pub[0], ed_sign_rc, ed_first, ed_last, ed_good_rc, ed_bad_rc,
     }) catch {};
     return 0;
 }

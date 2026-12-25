@@ -1,11 +1,11 @@
 """libtls.wlp: mbedTLS 3.6 (libs/mbedtls) as a native-backed shared library
 (docs/architecture/41-dynamic-libraries.md, "Native-Backed Libraries") with
-the crypto API of wasmos/crypto.h. The native payload is mbedTLS, the bridge
-runtime and the library's native functions; the facade is the generated
-bridge (abi/generated/nlib/libtls) under the hand-written C API. The facade
-module is staged in the sysroot beside libc.wlp, so the SDK drivers read
-its NEEDED list; scripts/sdk/BUILD.py packs it with the payload into
-/boot/system/lib."""
+the crypto API of wasmos/crypto.h. The native payload is mbedTLS, Monocypher's
+Ed25519 (libs/monocypher), the bridge runtime and the library's native
+functions; the facade is the generated bridge (abi/generated/nlib/libtls)
+under the hand-written C API. The facade module is staged in the sysroot
+beside libc.wlp, so the SDK drivers read its NEEDED list; scripts/sdk/BUILD.py
+packs it with the payload into /boot/system/lib."""
 
 from wasmos_rules import NATIVE_PAYLOAD_CFLAGS, native_payload
 
@@ -19,7 +19,7 @@ SHARED = [
     "--strip-debug",
 ]
 
-# mbedTLS is a vendored subtree, compiled as it is.
+# mbedTLS and Monocypher are vendored subtrees, compiled as they are.
 VENDOR_WARN = [
     "-Wno-error",
     "-Wno-unused-parameter",
@@ -32,6 +32,7 @@ def build(b):
     root = b.root
     mbedtls = root / "libs/mbedtls"
     gen = root / "abi/generated/nlib/libtls"
+    mono = b.exports["monocypher"]
     config = '-DMBEDTLS_CONFIG_FILE="libtls_mbedtls_config.h"'
     includes = [
         "-nostdlibinc",
@@ -43,6 +44,7 @@ def build(b):
         f"-I{root / 'src/drivers/include'}",
         f"-I{root / 'abi/generated/c'}",
         f"-I{root / 'src/libc/include'}",
+        *mono["include"],
         config,
     ]
     native = b.toolchain("native")
@@ -50,6 +52,13 @@ def build(b):
         b.glob("library/*.c", root=mbedtls),
         cflags=[*NATIVE_PAYLOAD_CFLAGS, *includes, *VENDOR_WARN],
         subdir="obj/native-payload/libtls-mbedtls",
+    )
+    # Ed25519 (RFC 8032) with SHA-512: src/optional/monocypher-ed25519.c and
+    # the core it builds on.
+    vendor += native.compile(
+        mono["sources"],
+        cflags=[*NATIVE_PAYLOAD_CFLAGS, *includes, *VENDOR_WARN],
+        subdir="obj/native-payload/libtls-monocypher",
     )
     payload = native_payload(
         b,

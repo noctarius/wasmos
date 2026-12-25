@@ -11,9 +11,13 @@
 // open of that seal with its last tag byte flipped, which fails; then
 // "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
 // its verification (0), and that of the tag with its first byte flipped
-// (AUTH); then "timingsafe <rc> <rc> <rc> <rc>": wasmos.ts's timingsafe.bcmp
-// of "abc" with itself (0) and with "abd" (1), and timingsafe.memcmp of the
-// same pairs (0, -1).
+// (AUTH); then "ed25519 <rc> <first> <rc> <first> <last> verify <rc> <rc>":
+// Ed25519 under RFC 8032 7.1's TEST 3, the public key of its private key (the
+// first byte), the signature of its message 0xaf 0x82 (the first and last
+// bytes), its verification (0), and that of the signature with its first byte
+// flipped (SIGNATURE); then "timingsafe <rc> <rc> <rc> <rc>": wasmos.ts's
+// timingsafe.bcmp of "abc" with itself (0) and with "abd" (1), and
+// timingsafe.memcmp of the same pairs (0, -1).
 
 import {std, timingsafe} from "./wasmos";
 import {
@@ -21,6 +25,9 @@ import {
     CRYPTO_SHA256,
     cryptoAeadOpen,
     cryptoAeadSeal,
+    cryptoEd25519Public,
+    cryptoEd25519Sign,
+    cryptoEd25519Verify,
     cryptoHash,
     cryptoHmac,
     cryptoHmacVerify,
@@ -40,6 +47,14 @@ const aad = memory.data<u8>([
 const abc = memory.data<u8>([0x61, 0x62, 0x63]);
 const abd = memory.data<u8>([0x61, 0x62, 0x64]);
 const plain = memory.data<u8>([0x77, 0x61, 0x73, 0x6d, 0x6f, 0x73]);
+// RFC 8032, 7.1, TEST 3: the private key and the message.
+const edPriv = memory.data<u8>([
+    0xc5, 0xaa, 0x8d, 0xf4, 0x3f, 0x9f, 0x83, 0x7b, 0xed, 0xb7, 0x44, 0x2f, 0x31, 0xdc, 0xb7, 0xb1,
+    0x66, 0xd3, 0x85, 0x35, 0x07, 0x6f, 0x09, 0x4b, 0x85, 0xce, 0x3a, 0x2e, 0x0b, 0x44, 0x58, 0xf7,
+]);
+const edMsg = memory.data<u8>([0xaf, 0x82]);
+const edPub = memory.data(32);
+const edSig = memory.data(64);
 
 export function main(args: Array<string>): i32 {
     const hashRc = cryptoHash(CRYPTO_SHA256, abc, 3, digest, 32);
@@ -64,6 +79,13 @@ export function main(args: Array<string>): i32 {
     const goodRc = cryptoHmacVerify(CRYPTO_SHA256, abc, 3, abc, 3, tag, 32);
     store<u8>(tag, load<u8>(tag) ^ 1);
     const badRc = cryptoHmacVerify(CRYPTO_SHA256, abc, 3, abc, 3, tag, 32);
+    const edPubRc = cryptoEd25519Public(edPriv, edPub);
+    const edSignRc = cryptoEd25519Sign(edPriv, edMsg, 2, edSig);
+    const edFirst = load<u8>(edSig);
+    const edLast = load<u8>(edSig + 63);
+    const edGoodRc = cryptoEd25519Verify(edPub, edMsg, 2, edSig);
+    store<u8>(edSig, edFirst ^ 1);
+    const edBadRc = cryptoEd25519Verify(edPub, edMsg, 2, edSig);
     const bcmpEq = timingsafe.bcmp(abc, abc, 3);
     const bcmpNe = timingsafe.bcmp(abc, abd, 3);
     const memcmpEq = timingsafe.memcmp(abc, abc, 3);
@@ -89,6 +111,20 @@ export function main(args: Array<string>): i32 {
             goodRc.toString() +
             " " +
             badRc.toString() +
+            " ed25519 " +
+            edPubRc.toString() +
+            " " +
+            load<u8>(edPub).toString() +
+            " " +
+            edSignRc.toString() +
+            " " +
+            edFirst.toString() +
+            " " +
+            edLast.toString() +
+            " verify " +
+            edGoodRc.toString() +
+            " " +
+            edBadRc.toString() +
             " timingsafe " +
             bcmpEq.toString() +
             " " +

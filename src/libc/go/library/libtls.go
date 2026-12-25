@@ -42,6 +42,13 @@ const (
 	CryptoEcdsaSig     uint32 = 64
 )
 
+// Ed25519 (RFC 8032) key and signature sizes, in bytes.
+const (
+	CryptoEd25519Private uint32 = 32
+	CryptoEd25519Public  uint32 = 32
+	CryptoEd25519Sig     uint32 = 64
+)
+
 // RSA signature schemes (RFC 8017).
 const (
 	CryptoRsaPkcs1V15  uint32 = 1
@@ -90,6 +97,18 @@ func cryptoEcdsaSign(hash uint32, priv unsafe.Pointer, msg unsafe.Pointer, msgLe
 
 //export wasmos_crypto_ecdsa_verify
 func cryptoEcdsaVerify(hash uint32, pub unsafe.Pointer, msg unsafe.Pointer, msgLen uint32, sig unsafe.Pointer) int32
+
+//export wasmos_crypto_ed25519_keypair
+func cryptoEd25519Keypair(priv unsafe.Pointer, pub unsafe.Pointer) int32
+
+//export wasmos_crypto_ed25519_public
+func cryptoEd25519Public(priv unsafe.Pointer, pub unsafe.Pointer) int32
+
+//export wasmos_crypto_ed25519_sign
+func cryptoEd25519Sign(priv unsafe.Pointer, msg unsafe.Pointer, msgLen uint32, sig unsafe.Pointer) int32
+
+//export wasmos_crypto_ed25519_verify
+func cryptoEd25519Verify(pub unsafe.Pointer, msg unsafe.Pointer, msgLen uint32, sig unsafe.Pointer) int32
 
 //export wasmos_crypto_rsa_verify
 func cryptoRsaVerify(scheme uint32, hash uint32, key unsafe.Pointer, keyLen uint32, msg unsafe.Pointer, msgLen uint32, sig unsafe.Pointer, sigLen uint32) int32

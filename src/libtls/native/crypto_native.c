@@ -1,18 +1,20 @@
 /* crypto_native.c - the crypto API of libtls.wlp on the PSA Crypto API of
- * mbedTLS 3.6: the native side of the functions libtls.nlib.yaml bridges
- * (wasmos/crypto.h documents each; docs/architecture/41-dynamic-libraries.md,
- * "Native-Backed Libraries").
+ * mbedTLS 3.6, and Ed25519 from Monocypher 4.0.3: the native side of the
+ * functions libtls.nlib.yaml bridges (wasmos/crypto.h documents each;
+ * docs/architecture/41-dynamic-libraries.md, "Native-Backed Libraries").
  *
  * Every function runs on a fiber of the bridge (wasmos/nbridge.h). Its pointer
  * arguments address the facade's linear memory, over exactly the ranges the
  * interface file declares. Keys arrive as bytes in caller-owned buffers: each
- * call imports them as volatile PSA keys and destroys them before it returns,
- * so no key outlives the call that used it and no handle to native memory
- * crosses the bridge. */
+ * call imports them as volatile PSA keys and destroys them before it returns
+ * (an Ed25519 call wipes the key it derives on its stack instead), so no key
+ * outlives the call that used it and no handle to native memory crosses the
+ * bridge. */
 #include <string.h>
 
 #include "libtls_native.h"
 #include "mbedtls/pk.h"
+#include "monocypher-ed25519.h"
 #include "psa/crypto.h"
 #include "wasmos/crypto.h"
 #include "wasmos_status.h"
@@ -565,4 +567,51 @@ int32_t libtls_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint3
     psa_status_t status = psa_verify_message(id, alg, msg, msg_len, sig, sig_len);
     psa_destroy_key(id);
     return crypto_status(status, WASMOS_ERR_CRYPTO_SIGNATURE);
+}
+
+/* Ed25519 (RFC 8032, 5.1) is Monocypher's SHA-512 variant
+ * (libs/monocypher, src/optional/monocypher-ed25519.c); mbedTLS 3.6 has none.
+ * The private key is RFC 8032's 32-byte seed (5.1.5). Monocypher signs with
+ * a 64-byte secret key, the seed then the public key, which each call
+ * derives on its fiber's stack and wipes (crypto_wipe) before it returns.
+ * Signing is deterministic and draws no randomness. */
+
+/* Derives Monocypher's secret key and the public key from the seed `priv`.
+ * crypto_ed25519_key_pair wipes the seed it is given, so it gets a copy:
+ * the caller's buffer is const. */
+static void ed25519_expand(const void* priv, uint8_t secret[64], uint8_t pub[32]) {
+    uint8_t seed[WASMOS_CRYPTO_ED25519_PRIVATE];
+    memcpy(seed, priv, sizeof(seed));
+    crypto_ed25519_key_pair(secret, pub, seed);
+}
+
+int32_t libtls_ed25519_public(const void* priv, void* pub) {
+    uint8_t secret[64];
+    if (priv == NULL || pub == NULL) {
+        return WASMOS_ERR_CRYPTO_BAD_ARGS;
+    }
+    ed25519_expand(priv, secret, pub);
+    crypto_wipe(secret, sizeof(secret));
+    return 0;
+}
+
+int32_t libtls_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig) {
+    uint8_t secret[64];
+    uint8_t pub[WASMOS_CRYPTO_ED25519_PUBLIC];
+    if (priv == NULL || !buffer_ok(msg, msg_len) || sig == NULL) {
+        return WASMOS_ERR_CRYPTO_BAD_ARGS;
+    }
+    ed25519_expand(priv, secret, pub);
+    crypto_ed25519_sign(sig, secret, msg, msg_len);
+    crypto_wipe(secret, sizeof(secret));
+    return 0;
+}
+
+int32_t libtls_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len, const void* sig) {
+    if (pub == NULL || !buffer_ok(msg, msg_len) || sig == NULL) {
+        return WASMOS_ERR_CRYPTO_BAD_ARGS;
+    }
+    /* Refuses an S of at least the group order L (RFC 8032, 5.1.7) and a
+     * public key or R that does not decode to a point of the curve. */
+    return crypto_ed25519_check(sig, pub, msg, msg_len) == 0 ? 0 : WASMOS_ERR_CRYPTO_SIGNATURE;
 }

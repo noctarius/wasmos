@@ -11,9 +11,14 @@
 //! the open of that seal with its last tag byte flipped, which fails; then
 //! "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
 //! its verification (0), and that of the tag with its first byte flipped
-//! (AUTH); then "timingsafe <eq> <eq> <cmp> <cmp>": wasmos::timingsafe::eq of
-//! "abc" with itself (1) and with "abd" (0), and timingsafe::cmp of the same
-//! pairs (0, -1), over libc's timingsafe_bcmp and timingsafe_memcmp.
+//! (AUTH); then "ed25519 <rc> <first> <rc> <first> <last> verify <rc> <rc>":
+//! Ed25519 under RFC 8032 7.1's TEST 3, the public key of its private key (the
+//! first byte), the signature of its message 0xaf 0x82 (the first and last
+//! bytes), its verification (0), and that of the signature with its first byte
+//! flipped (SIGNATURE); then "timingsafe <eq> <eq> <cmp> <cmp>":
+//! wasmos::timingsafe::eq of "abc" with itself (1) and with "abd" (0), and
+//! timingsafe::cmp of the same pairs (0, -1), over libc's timingsafe_bcmp and
+//! timingsafe_memcmp.
 #![no_std]
 #![no_main]
 
@@ -34,6 +39,12 @@ const NONCE: [u8; 12] = [
 const AAD: [u8; 12] = [
     0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
 ];
+/// RFC 8032, 7.1, TEST 3: the private key and the message.
+const ED_PRIV: [u8; 32] = [
+    0xc5, 0xaa, 0x8d, 0xf4, 0x3f, 0x9f, 0x83, 0x7b, 0xed, 0xb7, 0x44, 0x2f, 0x31, 0xdc, 0xb7, 0xb1,
+    0x66, 0xd3, 0x85, 0x35, 0x07, 0x6f, 0x09, 0x4b, 0x85, 0xce, 0x3a, 0x2e, 0x0b, 0x44, 0x58, 0xf7,
+];
+const ED_MSG: [u8; 2] = [0xaf, 0x82];
 
 fn main(_args: &[&str]) -> i32 {
     let mut digest = [0u8; 32];
@@ -84,12 +95,38 @@ fn main(_args: &[&str]) -> i32 {
             libtls::wasmos_crypto_hmac_verify(libtls::SHA256, abc, 3, abc, 3, tag.as_ptr(), 32);
         (hmac_rc, good_rc, bad_rc)
     };
+    let mut ed_pub = [0u8; 32];
+    let mut ed_sig = [0u8; 64];
+    let (ed_pub_rc, ed_sign_rc, ed_good_rc, ed_bad_rc, ed_sig_first, ed_sig_last) = unsafe {
+        let pub_rc = libtls::wasmos_crypto_ed25519_public(ED_PRIV.as_ptr(), ed_pub.as_mut_ptr());
+        let sign_rc = libtls::wasmos_crypto_ed25519_sign(
+            ED_PRIV.as_ptr(),
+            ED_MSG.as_ptr(),
+            2,
+            ed_sig.as_mut_ptr(),
+        );
+        let (first, last) = (ed_sig[0], ed_sig[63]);
+        let good_rc = libtls::wasmos_crypto_ed25519_verify(
+            ed_pub.as_ptr(),
+            ED_MSG.as_ptr(),
+            2,
+            ed_sig.as_ptr(),
+        );
+        ed_sig[0] ^= 1;
+        let bad_rc = libtls::wasmos_crypto_ed25519_verify(
+            ed_pub.as_ptr(),
+            ED_MSG.as_ptr(),
+            2,
+            ed_sig.as_ptr(),
+        );
+        (pub_rc, sign_rc, good_rc, bad_rc, first, last)
+    };
     let eq_same = wasmos::timingsafe::eq(b"abc", b"abc") as i32;
     let eq_diff = wasmos::timingsafe::eq(b"abc", b"abd") as i32;
     let cmp_same = wasmos::timingsafe::cmp(b"abc", b"abc").unwrap_or(2);
     let cmp_diff = wasmos::timingsafe::cmp(b"abc", b"abd").unwrap_or(2);
     let _ = wasmos::std::printf(format_args!(
-        "libtls_rust: sha256 {} {} {} chacha {} {} {} forged {} hmac {} verify {} {} timingsafe {} {} {} {}\n",
+        "libtls_rust: sha256 {} {} {} chacha {} {} {} forged {} hmac {} verify {} {} ed25519 {} {} {} {} {} verify {} {} timingsafe {} {} {} {}\n",
         hash_rc,
         digest[0],
         digest[31],
@@ -100,6 +137,13 @@ fn main(_args: &[&str]) -> i32 {
         hmac_rc,
         good_rc,
         bad_rc,
+        ed_pub_rc,
+        ed_pub[0],
+        ed_sign_rc,
+        ed_sig_first,
+        ed_sig_last,
+        ed_good_rc,
+        ed_bad_rc,
         eq_same,
         eq_diff,
         cmp_same,

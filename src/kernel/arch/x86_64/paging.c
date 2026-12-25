@@ -984,8 +984,14 @@ int paging_map_4k_in_root(uint64_t root_table, uint64_t virt, uint64_t phys, uin
  * 1 GiB / 2 MiB large pages.  Masks the phys field explicitly (bits 12..51) so
  * a set NX/high bit on a data PTE cannot leak into the result.  Used by the
  * WARP linmem chokepoint to recover scattered physical pages from a dedicated-
- * VA pointer without maintaining a per-page phys list. */
-uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
+ * VA pointer without maintaining a per-page phys list.  A non-null out_access
+ * receives the access the walk grants (paging_virt_to_phys_access): stores are
+ * permitted only when every entry of it carries R/W (Intel SDM Vol. 3A 4.6.1,
+ * CR0.WP set), and it is 0 when unmapped. */
+static uint64_t virt_lookup(uint64_t root_table, uint64_t virt, uint32_t* out_access) {
+    if (out_access) {
+        *out_access = 0;
+    }
     if (root_table == 0) {
         /* Under SMP the current root must come from this CPU's live CR3, not
          * the last writer to the shared g_current_pml4_phys mirror.  WARP's
@@ -1008,28 +1014,43 @@ uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
         (!is_linmem_top_index(pml4_idx) || sync_linmem_top(pml4, pml4_idx, 0) != 0)) {
         return 0;
     }
+    uint64_t write = pml4[pml4_idx] & PT_FLAG_WRITE;
     volatile uint64_t* pdpt = table_ptr(pml4[pml4_idx] & PHYS_MASK);
     uint64_t pdpte = pdpt[pdpt_idx];
+    uint64_t phys = 0;
     if (!(pdpte & PT_FLAG_PRESENT)) {
         return 0;
     }
+    write &= pdpte;
     if (pdpte & PT_FLAG_LARGE_PAGE) { /* 1 GiB page */
-        return (pdpte & 0x000FFFFFC0000000ULL) | (virt & 0x3FFFFFFFULL);
+        phys = (pdpte & 0x000FFFFFC0000000ULL) | (virt & 0x3FFFFFFFULL);
+    } else {
+        volatile uint64_t* pd = table_ptr(pdpte & PHYS_MASK);
+        uint64_t pde = pd[pd_idx];
+        if (!(pde & PT_FLAG_PRESENT)) {
+            return 0;
+        }
+        write &= pde;
+        if (pde & PT_FLAG_LARGE_PAGE) { /* 2 MiB page */
+            phys = (pde & 0x000FFFFFFFE00000ULL) | (virt & 0x1FFFFFULL);
+        } else {
+            volatile uint64_t* pt = table_ptr(pde & PHYS_MASK);
+            uint64_t pte = pt[pt_idx];
+            if (!(pte & PT_FLAG_PRESENT)) {
+                return 0;
+            }
+            write &= pte;
+            phys = (pte & PHYS_MASK) | (virt & 0xFFFULL);
+        }
     }
-    volatile uint64_t* pd = table_ptr(pdpte & PHYS_MASK);
-    uint64_t pde = pd[pd_idx];
-    if (!(pde & PT_FLAG_PRESENT)) {
-        return 0;
+    if (out_access) {
+        *out_access = MEM_REGION_FLAG_READ | (write ? MEM_REGION_FLAG_WRITE : 0u);
     }
-    if (pde & PT_FLAG_LARGE_PAGE) { /* 2 MiB page */
-        return (pde & 0x000FFFFFFFE00000ULL) | (virt & 0x1FFFFFULL);
-    }
-    volatile uint64_t* pt = table_ptr(pde & PHYS_MASK);
-    uint64_t pte = pt[pt_idx];
-    if (!(pte & PT_FLAG_PRESENT)) {
-        return 0;
-    }
-    return (pte & PHYS_MASK) | (virt & 0xFFFULL);
+    return phys;
+}
+
+uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
+    return virt_lookup(root_table, virt, 0);
 }
 
 paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t virt,
@@ -1066,7 +1087,6 @@ paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t v
     return result;
 }
 
-/* paging_virt_to_phys_in_root against the executing CPU's live CR3. */
 /* x86_64 replaces a present entry in place (paging_map_4k_in_root), so a remap
  * never leaves a translation gap to wait out. */
 int paging_fault_retry_after_remap(uint64_t virt) {
@@ -1074,8 +1094,13 @@ int paging_fault_retry_after_remap(uint64_t virt) {
     return 0;
 }
 
+/* paging_virt_to_phys_in_root against the executing CPU's live CR3. */
 uint64_t paging_virt_to_phys(uint64_t virt) {
-    return paging_virt_to_phys_in_root(0, virt);
+    return virt_lookup(0, virt, 0);
+}
+
+uint64_t paging_virt_to_phys_access(uint64_t virt, uint32_t* out_access) {
+    return virt_lookup(0, virt, out_access);
 }
 
 /* Removes the low identity slot (PML4 index 0) from a user root and, when that

@@ -265,7 +265,11 @@ and came back is no longer authorized.
 A read-only window is read-only to everything that writes guest memory:
 
 - **Guest stores.** The guest runs in ring 3 against a read-only user page; a
-  store faults and ends the process.
+  store faults and ends the process. In a link set every library instance's
+  view of the window is read-only too, so a store from a library's wasm code or
+  from the native code of a native-backed library ends the process the same
+  way ([Dynamic Libraries](41-dynamic-libraries.md), "WARP: One Instance per
+  Module").
 - **Host calls.** Host-call bodies write through the kernel alias, which a
   read-only window leaves read-only too. Every range a host call writes is
   declared in `abi/hostcalls.yaml` (an `out` param, with `len:` or a fixed

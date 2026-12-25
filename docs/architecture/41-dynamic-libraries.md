@@ -462,7 +462,14 @@ transfer-buffer, block-buffer, DMA or `phys_map` window placed or detached,
 frame, in each member slot and its ring-3 window, before the replaced frame is
 freed (`warp_linmem_members_follow`, serialised with member growth and release
 by `g_member_alias_lock`). An alias left on a frame the main slot gave up
-reaches that frame after the allocator hands it out again (#694). The windows
+reaches that frame after the allocator hands it out again (#694). An alias
+grants the access of the main-slot page it aliases, in the member's kernel
+alias and in its ring-3 window: a page under a read-only window is read-only to
+every instance, whether the instance's view reached it before or after the
+window was placed, and a store into it from a library instance, its wasm code
+or the native code of a native-backed library, ends the process as a store from
+the main module does (#1054). Once the window is detached the page is ordinary,
+writable linear memory again in every view. The windows
 are published once, before any guest code of the link set runs. The start
 functions run in ring 3, in initialisation order, once the windows, the stubs,
 the table and the memory size are in place, so a start function's import calls

@@ -421,6 +421,7 @@
       "needs_qemu": true,
       "files": [
         "test_dlopen_probe.py",
+        "test_library_ro_window.py",
         "test_native_backed_probe.py"
       ]
     },

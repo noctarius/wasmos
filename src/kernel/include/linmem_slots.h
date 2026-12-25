@@ -65,7 +65,9 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page);
 /* Map the committed frames of another slot's pages, starting at src_from_page,
  * into pages [from,to) of the slot at dst_va_base: one linear memory seen
  * through the slots of several WARP instances (a dylink.0 link set,
- * docs/architecture/41-dynamic-libraries.md).  Each alias holds a reference of
+ * docs/architecture/41-dynamic-libraries.md).  Each alias grants the access its
+ * source page grants, so a page the source maps read-only is aliased read-only
+ * (paging_virt_to_phys_access).  Each alias holds a reference of
  * its own on a frame the allocator handed out (pfa_page_in_use), so the frame
  * stays allocated while the alias maps it, whatever the source slot does with
  * it; a firmware frame is aliased without one.  Returns 0, or -1 when a source

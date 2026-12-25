@@ -263,6 +263,14 @@ paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t v
  * is indistinguishable from a legitimate mapping of physical frame 0. */
 uint64_t paging_virt_to_phys(uint64_t virt);
 
+/* paging_virt_to_phys, also answering the access the translation grants, from one
+ * walk: *out_access is MEM_REGION_FLAG_READ, with MEM_REGION_FLAG_WRITE when a store
+ * through `virt` is permitted (x86_64: the R/W bit of every entry of the walk, with
+ * CR0.WP set; AArch64: AP[2] clear in the leaf, the kernel sets no APTable
+ * restriction), and 0 when `virt` is not mapped.  A linear-memory alias copies a
+ * page's access with it (linmem_slot_alias). */
+uint64_t paging_virt_to_phys_access(uint64_t virt, uint32_t* out_access);
+
 /* After a translation fault at `virt` on this CPU's live root: wait out a remap
  * of a live page that another CPU has in progress -- aarch64 replaces a valid
  * leaf entry break-before-make, so it is invalid for a moment -- and answer 1

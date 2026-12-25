@@ -168,6 +168,8 @@ void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
 static int g_alias_mode;
 static uint64_t g_alias_va[ALIAS_ENTRIES];
 static uint64_t g_alias_phys[ALIAS_ENTRIES];
+/* The MEM_REGION_FLAG_READ / _WRITE access each entry grants. */
+static uint64_t g_alias_flags[ALIAS_ENTRIES];
 
 static int alias_find(uint64_t virt) {
     for (unsigned i = 0; i < ALIAS_ENTRIES; ++i) {
@@ -178,19 +180,23 @@ static int alias_find(uint64_t virt) {
     return -1;
 }
 
-static int alias_put(uint64_t virt, uint64_t phys) {
+static int alias_put_access(uint64_t virt, uint64_t phys, uint64_t flags) {
     for (unsigned i = 0; i < ALIAS_ENTRIES; ++i) {
         if (g_alias_phys[i] == 0) {
             g_alias_va[i] = virt & ~(PAGE - 1u);
             g_alias_phys[i] = phys;
+            g_alias_flags[i] = flags & (MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE);
             return 0;
         }
     }
     return -1;
 }
 
+static int alias_put(uint64_t virt, uint64_t phys) {
+    return alias_put_access(virt, phys, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE);
+}
+
 int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
-    (void)flags;
     g_map_calls++;
     g_offered_phys = phys;
     if (g_alias_mode) {
@@ -198,9 +204,10 @@ int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
         int a = alias_find(virt);
         if (a >= 0) {
             g_alias_phys[a] = phys;
+            g_alias_flags[a] = flags & (MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE);
             return 0;
         }
-        return alias_put(virt, phys);
+        return alias_put_access(virt, phys, flags);
     }
     return -1;
 }
@@ -240,6 +247,21 @@ uint64_t paging_virt_to_phys(uint64_t virt) {
     }
     int a = alias_find(virt);
     return a >= 0 ? g_alias_phys[a] + (virt & (PAGE - 1u)) : 0;
+}
+
+uint64_t paging_virt_to_phys_access(uint64_t virt, uint32_t* out_access) {
+    int a = alias_find(virt);
+    uint64_t phys = paging_virt_to_phys(virt);
+    *out_access = phys == 0 ? 0u
+                  : a >= 0  ? (uint32_t)g_alias_flags[a]
+                            : MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    return phys;
+}
+
+static uint32_t access_of(uint64_t virt) {
+    uint32_t access = 0;
+    (void)paging_virt_to_phys_access(virt, &access);
+    return access;
 }
 
 static void alias_reset(void) {
@@ -340,6 +362,30 @@ static void test_repointing_an_alias_moves_its_reference(void) {
     linmem_slot_alias_put(linmem_slot_alias_set(dst, 4, 0, 1));
     CHECK(paging_virt_to_phys(dst + 4 * PAGE) == 0 && g_refs[2] == 1u,
           "re-pointing at no frame unmaps the page and drops its reference");
+    g_alias_mode = 0;
+}
+
+/* An alias grants what its source page grants: a page the main module's slot
+ * maps read-only, under a read-only transfer-buffer window, is aliased
+ * read-only into a library instance's slot, and its neighbours stay writable.
+ * Regression: #1054 -- every alias was mapped read/write, so a library
+ * instance whose view reached a read-only window after it was placed (the
+ * facade's wasmos_nlib_touch over a pointer parameter) stored into a buffer
+ * another process lent read-only. */
+static void test_an_alias_keeps_a_read_only_page_read_only(void) {
+    alias_reset();
+    uint64_t src = linmem_slot_va(2);
+    uint64_t dst = linmem_slot_va(3);
+    const uint32_t rw = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    alias_put_access(src + 2 * PAGE, 0xA000000ull, rw);
+    alias_put_access(src + 3 * PAGE, 0xB000000ull, MEM_REGION_FLAG_READ);
+    alias_put_access(src + 4 * PAGE, 0xC000000ull, rw);
+    CHECK(linmem_slot_alias(dst, 5, 8, src, 2) == 0, "three source pages are aliased");
+    CHECK(access_of(dst + 6 * PAGE) == MEM_REGION_FLAG_READ,
+          "the page under the read-only window is aliased read-only");
+    CHECK(access_of(dst + 5 * PAGE) == rw && access_of(dst + 7 * PAGE) == rw,
+          "the pages on either side stay writable");
+    linmem_slot_unmap(dst, 5, 8);
     g_alias_mode = 0;
 }
 
@@ -530,6 +576,7 @@ int main(void) {
     test_decommit_frees_a_frame_only_after_every_cpu_dropped_it();
     test_alias_maps_the_source_frames_at_the_destination();
     test_an_alias_holds_a_reference_on_an_allocated_frame();
+    test_an_alias_keeps_a_read_only_page_read_only();
     test_repointing_an_alias_moves_its_reference();
     test_commit_keeps_a_page_that_is_already_mapped();
     printf("test_linmem_slots: %d checks, %d failures\n", g_checks, g_failures);

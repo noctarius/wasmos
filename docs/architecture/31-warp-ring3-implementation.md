@@ -651,8 +651,11 @@ by the mapper, `warp_linmem_place_phys`; the grow path does not touch them.
 This is what makes a persistent shared mapping safe: the overlay never moves and
 has a single PTE owner, so the app and its peer reference the same physical pages.
 In a dylink.0 link set the library instances' windows alias the
-main slot's frames; placing or detaching a window re-points them too
+main slot's frames with the main slot's access, page by page; placing or
+detaching a window re-points them too
 ([Dynamic Libraries → WARP: One Instance per Module](41-dynamic-libraries.md#warp-one-instance-per-module)).
+A slot is published into ring 3 with the access its kernel alias grants, so a
+read-only window is read-only in every ring-3 view of it.
 The constraint behind the design is that a WASM app
 can only dereference addresses inside its own linear memory, so windows must
 live inside it (native peers have a normal address space

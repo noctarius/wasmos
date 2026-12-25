@@ -19,6 +19,13 @@ Usage:
       --lang     restrict to one language (c|rust|go|zig|assemblyscript)
       --check    fail (exit 2) if any on-disk file differs from the IDL;
                  skips (exit 0) when PyYAML is unavailable
+
+Assigned numbers are permanent. abi/errors.lock records every transport value,
+domain id and local code the IDL has ever assigned; every run (regenerate and
+--check) refuses an IDL that gives a recorded name another number or drops it,
+which is what inserting, reordering or deleting a code does. A run that passes
+the guard rewrites the lock with the IDL's current assignments, so appended
+codes join it.
 """
 
 import argparse
@@ -28,6 +35,7 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IDL_PATH = os.path.join(REPO_ROOT, "abi", "errors.yaml")
 GEN_ROOT = os.path.join(REPO_ROOT, "abi", "generated")
+LOCK_PATH = os.path.join(REPO_ROOT, "abi", "errors.lock")
 
 CHAIN_DEPTH = 4
 ERROR_OBJ_BYTES = 4 + 4 + CHAIN_DEPTH * 8  # transport + flags + chain[4]
@@ -108,6 +116,77 @@ class Model:
                         "packed": (did << 16) | local,
                     }
                 )
+
+
+# ------------------------------------------------------------------ number lock
+
+
+def assigned_numbers(model):
+    """Every number the IDL assigns, keyed `transport NAME`, `domain NAME` and
+    `code DOMAIN.NAME`, in IDL order."""
+    out = []
+    for t in model.transport:
+        out.append((f"transport {t['name']}", int(t["value"])))
+    for name, d in model.domains.items():
+        out.append((f"domain {name}", int(d["id"])))
+    for p in model.packed:
+        out.append((f"code {p['label']}", p["local"]))
+    return out
+
+
+def emit_lock(model):
+    lines = [
+        f"# {BANNER}",
+        "# Every number abi/errors.yaml has assigned: transport values, domain ids",
+        "# and local codes. Guests carry these numbers compiled in, so the generator",
+        "# refuses an IDL that renumbers or drops any of them; append new codes.",
+    ]
+    lines += [f"{key} = {value}" for key, value in assigned_numbers(model)]
+    return "\n".join(lines) + "\n"
+
+
+def parse_lock(text):
+    locked = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.rpartition(" = ")
+        if not sep:
+            die(f"malformed line in {os.path.relpath(LOCK_PATH, REPO_ROOT)}: {raw!r}")
+        locked[key] = int(value)
+    return locked
+
+
+def lock_violations(model, locked):
+    """One message per recorded number the model no longer assigns to the same
+    name. Empty when the model only adds."""
+    current = dict(assigned_numbers(model))
+    problems = []
+    for key, value in locked.items():
+        if key not in current:
+            problems.append(
+                f"{key} was assigned {value} and is gone from the IDL; retire it by "
+                "leaving it in place, marked deprecated in its description"
+            )
+        elif current[key] != value:
+            problems.append(
+                f"{key} was assigned {value}, the IDL now gives it {current[key]}; "
+                "a code is numbered by its position, so append new codes at the end "
+                "of their domain instead of inserting or reordering"
+            )
+    return problems
+
+
+def check_lock(model, locked):
+    problems = lock_violations(model, locked)
+    if problems:
+        for msg in problems:
+            print(f"gen_abi_errors: {msg}", file=sys.stderr)
+        die(
+            f"the IDL renumbers {len(problems)} assigned number(s) recorded in "
+            f"{os.path.relpath(LOCK_PATH, REPO_ROOT)}"
+        )
 
 
 # --------------------------------------------------------------------------- C
@@ -1213,10 +1292,17 @@ def main():
             return
         die(str(exc))
 
+    # Without a lock on disk there is nothing to hold the IDL to; the run
+    # records the IDL's numbers as the lock (and --check reports it missing).
+    if os.path.exists(LOCK_PATH):
+        with open(LOCK_PATH, "r", encoding="utf-8") as f:
+            check_lock(model, parse_lock(f.read()))
+
     langs = [args.lang] if args.lang else list(EMITTERS)
     outputs = [EMITTERS[lang] for lang in langs]
     if not args.lang:
         outputs += EXTRA_OUTPUTS  # docs/errors.md on a full run
+    outputs.append((LOCK_PATH, emit_lock))  # absolute: outside GEN_ROOT
     stale = False
     for rel, emit in outputs:
         text = emit(model)

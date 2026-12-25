@@ -452,9 +452,10 @@ jobs:
             src/shared/nanosvg/nanosvg_impl.c \
             src/shared/tinyvg/tinyvg_decode.c src/shared/tinyvg/tinyvg_encode.c -lm \
             $(python3 scripts/buildgen/mbedtls_modules.py packer)
-      # buildgen's Kconfig view (tests/test_buildgen_component_switch.py).
-      - name: Install kconfiglib
-        run: python3 -m pip install --user kconfiglib
+      # buildgen's Kconfig view (tests/test_buildgen_component_switch.py) and
+      # the checked-in error IDL (tests/test_gen_abi_errors.py).
+      - name: Install kconfiglib and PyYAML
+        run: python3 -m pip install --user kconfiglib PyYAML
       # The step's outcome is not the job's: the report below decides, from
       # the results file, whether a failure is a broken test (red) or a known
       # flaky one (a warning on its issue).

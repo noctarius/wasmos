@@ -138,23 +138,23 @@ pub const WASMOS_ERR_PROC_PM_SVC_WATCH_NO_BUFFER: i32 = -0x00020022; // a servic
 pub const WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY: i32 = -0x00020023; // the process manager answered a service-watch request with neither its response nor a packed error
 pub const WASMOS_ERR_PROC_PM_KILL_NOT_CHILD: i32 = -0x00020024; // the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself
 pub const WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED: i32 = -0x00020025; // the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created
-pub const WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: i32 = -0x00020026; // the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
-pub const WASMOS_ERR_PROC_PM_META_BAD_DESC: i32 = -0x00020027; // a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names
-pub const WASMOS_ERR_PROC_PM_ASSET_BAD_DESC: i32 = -0x00020028; // a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region
-pub const WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE: i32 = -0x00020029; // the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package
-pub const WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND: i32 = -0x0002002A; // the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name
-pub const WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE: i32 = -0x0002002B; // the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written
-pub const WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY: i32 = -0x0002002C; // the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for
-pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC: i32 = -0x0002002D; // the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region
-pub const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002E; // the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager
-pub const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002F; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
-pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x00020030; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
-pub const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020031; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
-pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC: i32 = -0x00020032; // the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region
-pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_READ: i32 = -0x00020033; // the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager
-pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: i32 = -0x00020034; // the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse
-pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: i32 = -0x00020035; // the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written
-pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: i32 = -0x00020036; // the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for
+pub const WASMOS_ERR_PROC_PM_META_BAD_DESC: i32 = -0x00020026; // a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names
+pub const WASMOS_ERR_PROC_PM_ASSET_BAD_DESC: i32 = -0x00020027; // a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region
+pub const WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE: i32 = -0x00020028; // the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package
+pub const WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND: i32 = -0x00020029; // the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name
+pub const WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE: i32 = -0x0002002A; // the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written
+pub const WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY: i32 = -0x0002002B; // the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for
+pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC: i32 = -0x0002002C; // the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region
+pub const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002D; // the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager
+pub const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002E; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
+pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x0002002F; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
+pub const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC: i32 = -0x00020031; // the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_READ: i32 = -0x00020032; // the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: i32 = -0x00020033; // the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: i32 = -0x00020034; // the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: i32 = -0x00020035; // the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for
+pub const WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: i32 = -0x00020036; // the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
 pub const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 pub const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 pub const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -757,7 +757,6 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY => "proc_pm.SVC_WATCH_BAD_REPLY",
         WASMOS_ERR_PROC_PM_KILL_NOT_CHILD => "proc_pm.KILL_NOT_CHILD",
         WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED => "proc_pm.GRANT_NOT_AUTHORIZED",
-        WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => "proc_pm.KERNEL_OWNED_DEVICE",
         WASMOS_ERR_PROC_PM_META_BAD_DESC => "proc_pm.META_BAD_DESC",
         WASMOS_ERR_PROC_PM_ASSET_BAD_DESC => "proc_pm.ASSET_BAD_DESC",
         WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE => "proc_pm.ASSET_NO_PACKAGE",
@@ -774,6 +773,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT => "proc_pm.SIGNED_FILE_BAD_FORMAT",
         WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => "proc_pm.SIGNED_FILE_TOO_LARGE",
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => "proc_pm.SIGNED_FILE_BAD_REPLY",
+        WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => "proc_pm.KERNEL_OWNED_DEVICE",
         WASMOS_ERR_LINMEM_NO_WINDOW => "linmem.NO_WINDOW",
         WASMOS_ERR_LINMEM_MAP => "linmem.MAP",
         WASMOS_ERR_LINMEM_NO_BASE => "linmem.NO_BASE",
@@ -1297,7 +1297,6 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY => "the process manager answered a service-watch request with neither its response nor a packed error",
         WASMOS_ERR_PROC_PM_KILL_NOT_CHILD => "the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself",
         WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED => "the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created",
-        WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created",
         WASMOS_ERR_PROC_PM_META_BAD_DESC => "a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names",
         WASMOS_ERR_PROC_PM_ASSET_BAD_DESC => "a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region",
         WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE => "the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package",
@@ -1314,6 +1313,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT => "the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse",
         WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written",
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for",
+        WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created",
         WASMOS_ERR_LINMEM_NO_WINDOW => "no free page-aligned window fits in linear memory",
         WASMOS_ERR_LINMEM_MAP => "paging/linear-memory mapping step failed",
         WASMOS_ERR_LINMEM_NO_BASE => "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it",
@@ -1914,7 +1914,6 @@ pub const ProcPmError = error{
     ProcPmSvcWatchBadReply,
     ProcPmKillNotChild,
     ProcPmGrantNotAuthorized,
-    ProcPmKernelOwnedDevice,
     ProcPmMetaBadDesc,
     ProcPmAssetBadDesc,
     ProcPmAssetNoPackage,
@@ -1931,6 +1930,7 @@ pub const ProcPmError = error{
     ProcPmSignedFileBadFormat,
     ProcPmSignedFileTooLarge,
     ProcPmSignedFileBadReply,
+    ProcPmKernelOwnedDevice,
 };
 /// The `ProcPmError` a packed `proc_pm` code names, or null for any other code.
 pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
@@ -1972,7 +1972,6 @@ pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
         WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY => error.ProcPmSvcWatchBadReply,
         WASMOS_ERR_PROC_PM_KILL_NOT_CHILD => error.ProcPmKillNotChild,
         WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED => error.ProcPmGrantNotAuthorized,
-        WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => error.ProcPmKernelOwnedDevice,
         WASMOS_ERR_PROC_PM_META_BAD_DESC => error.ProcPmMetaBadDesc,
         WASMOS_ERR_PROC_PM_ASSET_BAD_DESC => error.ProcPmAssetBadDesc,
         WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE => error.ProcPmAssetNoPackage,
@@ -1989,6 +1988,7 @@ pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT => error.ProcPmSignedFileBadFormat,
         WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => error.ProcPmSignedFileTooLarge,
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => error.ProcPmSignedFileBadReply,
+        WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => error.ProcPmKernelOwnedDevice,
         else => null,
     };
 }
@@ -2032,7 +2032,6 @@ pub fn procPmErrorCode(e: anyerror) ?i32 {
         error.ProcPmSvcWatchBadReply => WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY,
         error.ProcPmKillNotChild => WASMOS_ERR_PROC_PM_KILL_NOT_CHILD,
         error.ProcPmGrantNotAuthorized => WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED,
-        error.ProcPmKernelOwnedDevice => WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE,
         error.ProcPmMetaBadDesc => WASMOS_ERR_PROC_PM_META_BAD_DESC,
         error.ProcPmAssetBadDesc => WASMOS_ERR_PROC_PM_ASSET_BAD_DESC,
         error.ProcPmAssetNoPackage => WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE,
@@ -2049,6 +2048,7 @@ pub fn procPmErrorCode(e: anyerror) ?i32 {
         error.ProcPmSignedFileBadFormat => WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT,
         error.ProcPmSignedFileTooLarge => WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE,
         error.ProcPmSignedFileBadReply => WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY,
+        error.ProcPmKernelOwnedDevice => WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE,
         else => null,
     };
 }

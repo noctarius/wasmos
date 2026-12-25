@@ -15,6 +15,7 @@
 #define GICD_IGROUPR 0x0080u
 #define GICD_ISENABLER 0x0100u
 #define GICD_ICENABLER 0x0180u
+#define GICD_ISPENDR 0x0200u
 #define GICD_IPRIORITYR 0x0400u
 #define GICD_ICFGR 0x0C00u
 /* GICv3 only: the group modifier (IHI 0069 12.9.15); RAZ/WI with GICD_CTLR.DS

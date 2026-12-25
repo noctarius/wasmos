@@ -43,8 +43,9 @@ int kpanic_in_progress(void);
 
 /* NMI handler body, called by the arch NMI entry with the interrupted state (same five
  * values as kpanic_capture_origin).  During a panic it captures this CPU and halts
- * forever; otherwise it is a diagnosis request (kpanic_diag_request with the source
- * "unexpected NMI") and returns. */
+ * forever, except on the panicking CPU, which returns to its dump (the NMI counted as
+ * an ignored diagnosis request); otherwise it is a diagnosis request
+ * (kpanic_diag_request with the source "unexpected NMI") and returns. */
 void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode);
 
 /* Answer a diagnosis request from outside, on the CPU it reached, from that CPU's FIQ
@@ -55,8 +56,10 @@ void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t 
  * block -- each CPU's pc, sp, fp, pid, tid and frame-pointer backtrace, or a line
  * naming a CPU that did not answer -- and then the thread table (diag_dump_threads).
  * Only one request is answered at a time; one arriving meanwhile logs its `[nmi]` line
- * and returns.  Takes no lock and writes through the unlocked serial printers; returns
- * to the interrupted code. */
+ * and returns.  During a panic (kpanic_in_progress) it prints nothing and returns at
+ * once, and the panic dump reports the request as ignored; the caller drains and ends
+ * the request's interrupt either way.  Takes no lock and writes through the unlocked
+ * serial printers; returns to the interrupted code. */
 void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags,
                          uint64_t mode);
 

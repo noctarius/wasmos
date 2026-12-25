@@ -268,6 +268,13 @@ service-runtime concern.
 are appended; inserting one renumbers every code after it. Domain ids are written
 explicitly and are stable.
 
+`abi/errors.lock` records every number the IDL has assigned: each transport
+value, domain id and local code. Every generator run, `--check` included, refuses
+an IDL that gives a recorded name a different number or drops it, naming each
+such code; a run that passes rewrites the lock with the IDL's assignments, so an
+appended code joins it. `--check` also reports a lock that lags the IDL as stale.
+`tests/test_gen_abi_errors.py` exercises the guard.
+
 ## ABI version
 
 Each IDL carries `abi_version: 1`. Of these only the error version reaches the

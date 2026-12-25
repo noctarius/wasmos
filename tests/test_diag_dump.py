@@ -58,6 +58,10 @@ CPU1_ANSWER = re.compile(
 SPIN_SYMBOL = re.compile(
     rb"\((?:diag_spin_test_spin|kernel_boot_diag_spin_test_idle)\)"
 )
+# A frame of a backtrace, and the idle thread's loop that runs the spin: the
+# walk from wherever in the spin CPU 1 was interrupted always reaches it.
+FRAME = re.compile(rb"\[diag\] bt   \[\d+\] [0-9a-f]{16}")
+PAST_SPIN = re.compile(rb"\[diag\] bt   \[\d+\] [0-9a-f]{16} \(idle_entry\)")
 NO_ANSWER = re.compile(rb"\[diag\] bt cpu=(\d+) no answer")
 DOORBELL_DRIVER = re.compile(rb"\[serial\] driver ready pl011 mmio=0x9040000")
 KERNEL_OWNED = re.compile(
@@ -137,6 +141,15 @@ class DiagDumpTest(unittest.TestCase):
             cls.mark = len(s.buf)
             s.request_guest_diagnosis()
             cls.requested = True
+        elif _nmi_held_back() and 1 in {
+            int(c) for c in NO_ANSWER.findall(bytes(s.buf[first:]))
+        }:
+            # CPU 1 starts spinning only after it answered the first round; the
+            # first dump says it did not, because its diagnosis NMI was held.
+            cls.skip_reason = (
+                "x86_64 under TCG on an arm64 host: QEMU held CPU 1's diagnosis NMI "
+                "back (#796), so it never answered the first round and never spun"
+            )
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -200,10 +213,23 @@ class DiagDumpTest(unittest.TestCase):
             f"--- dump ---\n{dump.decode('utf-8', 'replace')[:8000]}\n",
         )
         self.assertEqual(int(answered), s.cfg.smp_count)
+        answers = [m.group(0) for m in CPU1_ANSWER.finditer(dump)]
         self.assertTrue(
-            any(SPIN_SYMBOL.search(m.group(0)) for m in CPU1_ANSWER.finditer(dump)),
+            any(SPIN_SYMBOL.search(a) for a in answers),
             f"CPU 1's answer does not show it inside the masked spin.\n--- dump ---\n"
             f"{dump.decode('utf-8', 'replace')[:8000]}\n",
+        )
+        # Its own frame-pointer walk, not only the interrupted pc: a walk that
+        # fails leaves the pc line alone.
+        self.assertTrue(
+            any(FRAME.search(a) for a in answers),
+            f"CPU 1's answer carries no backtrace frame.\n--- dump ---\n"
+            f"{dump.decode('utf-8', 'replace')[:8000]}\n",
+        )
+        self.assertTrue(
+            any(PAST_SPIN.search(a) for a in answers),
+            f"CPU 1's backtrace does not reach the idle loop that runs the spin.\n"
+            f"--- dump ---\n{dump.decode('utf-8', 'replace')[:8000]}\n",
         )
         self.assertLess(
             header.start(),

@@ -134,6 +134,11 @@ void gic_spi_disable(uint32_t intid);
 /* Whether SPI `intid` is enabled at the distributor. */
 int gic_spi_enabled(uint32_t intid);
 
+/* Make SPI `intid` pending at the distributor (GICD_ISPENDR), as its device
+ * asserting the line would. A level-sensitive SPI set pending this way stays
+ * pending until a CPU acknowledges it (IHI 0069 4.1, IHI 0048B 3.2.4). */
+void gic_spi_set_pending(uint32_t intid);
+
 /* The backend for one GIC architecture number (ACPI_GIC_VERSION_*, which
  * GICD_PIDR2.ArchRev shares: 1 GICv1, 2 GICv2, 3 GICv3, 4 GICv4; IHI 0048B
  * 4.3.26, IHI 0069 12.1.13): 2 for a GICv1 or GICv2, 3 for a GICv3 or GICv4,

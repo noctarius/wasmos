@@ -25,6 +25,7 @@
 #include "gic_aarch64.h"
 #include "kernel_boot_runtime.h"
 #include "klog.h"
+#include "kpanic.h"
 #include "paging.h"
 #include "process.h"
 
@@ -243,12 +244,17 @@ void arch_stop_other_cpus(void) {
 
 /* A diagnosis round's signal: the diagnosis SGI to every other CPU, an FIQ
  * where the stop is one. The SGI says what it is, so no accounting is needed;
- * a CPU the round did not ask finds nothing owed.
+ * a CPU the round did not ask finds nothing owed. Once a panic is in progress
+ * it is not sent: the panic stops every CPU, and the receiver's wait reports
+ * them as not answering.
  * TODO(#382): where Group 0 is the secure world's the SGI is an ordinary IRQ,
  * and a CPU with IRQs masked does not answer; its slot is printed as
  * unanswered. */
 void arch_diag_signal_others(uint32_t targets) {
     (void)targets;
+    if (kpanic_in_progress()) {
+        return;
+    }
     gic_send_diag_others();
 }
 

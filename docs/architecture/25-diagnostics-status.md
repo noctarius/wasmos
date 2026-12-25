@@ -298,7 +298,8 @@ external abort it catches, and boots without a doorbell
 there the harness adds neither the option nor the socket (doc 27) and a
 diagnosis has no aarch64 trigger (#1026). The kernel owns the UART from the
 claim on: the process manager refuses a driver grant of its register page or its
-interrupt (`KERNEL_OWNED_DEVICE`, `pm_caps_kernel_owned`), `irq_register` and
+interrupt (`KERNEL_OWNED_DEVICE`, `pm_caps_refusal`; a requester without
+`spawn.grant` is refused `GRANT_NOT_AUTHORIZED` first, whatever it names), `irq_register` and
 `irq_configure` refuse its line (`WASMOS_ERR_IRQ_KERNEL_OWNED`), and
 device-manager logs `not driving the device of ...: it belongs to the kernel`
 and gives the rule up.
@@ -329,7 +330,14 @@ table:
 waits on and a backtrace, then the scheduler's event counters, as `[diag]`
 lines. A line marked `[diag]!` is a scheduler anomaly: a READY thread on no run
 queue, or a BLOCKED one with an unconsumed wake. One request is answered at a
-time; a second one meanwhile prints only its `[nmi]` line. Everything takes no
+time; a second one meanwhile prints only its `[nmi]` line. During a panic a
+request is ignored: the CPU it reaches drains and ends the doorbell, prints
+nothing and goes back to the panic, whose dump reports `diagnosis requests
+ignored during the panic: <n>` (`kpanic_diag_request`). On x86_64 an NMI that
+reaches the panicking CPU returns to its dump instead of stopping it as it stops
+every other CPU (`kpanic_nmi`), and no round's signal is sent once a panic is in
+progress (`arch_diag_signal_others`). `debug.kpanic_stop_test=3` raises a
+request at the panicking CPU (`tests/test_kpanic_stop.py`). Everything takes no
 lock and goes through the unlocked serial printers. The test harness sends the
 request when a command stalls (doc 27); `debug.diag_spin_test=1` parks CPU 1 with
 IRQs masked until a dump has captured it, which `tests/test_diag_dump.py` uses.
@@ -342,6 +350,12 @@ signal only when the shootdown did not take it (`diag_cpus_signal_take`). A
 diagnosis NMI delivered as part of a shootdown's leaves its count outstanding
 until the next foreign NMI on that CPU, which it takes; foreign NMIs reach only
 CPU 0, which is asked only by a round another CPU opened.
+
+A CPU answers from one handler at a time. On aarch64 the FIQ path runs with FIQs
+masked, and the IRQ path, which takes the diagnosis SGI where it is Group 1 or
+where a GICv2 acknowledges Group 0 on the IRQ path (AckCtl), masks them for the
+answer, so a later round's SGI is not taken inside an answer still writing its
+slot.
 
 Limits: where Group 0 is the secure world's (two security states, or a GICv2's
 Non-secure view; #382) the doorbell and the diagnosis SGI are Group 1 IRQs, the

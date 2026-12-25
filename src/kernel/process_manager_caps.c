@@ -126,3 +126,13 @@ int pm_caps_grant_allowed(uint32_t requester_context, const pm_spawn_caps_t* cap
     }
     return capability_has(requester_context, CAP_SPAWN_GRANT) ? 1 : 0;
 }
+
+pm_caps_refusal_t pm_caps_refusal(uint32_t requester_context, const pm_spawn_caps_t* caps) {
+    if (!pm_caps_grant_allowed(requester_context, caps)) {
+        return PM_CAPS_NOT_AUTHORIZED;
+    }
+    if (pm_caps_kernel_owned(caps)) {
+        return PM_CAPS_KERNEL_OWNED;
+    }
+    return PM_CAPS_ADMITTED;
+}

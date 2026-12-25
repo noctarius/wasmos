@@ -1,4 +1,6 @@
 #include "cpu_local.h"
+#include "arch/arch_cpu.h"
+#include "kpanic.h"
 #include "smp.h"
 #include "process.h"
 #include "arch/x86_64/cpu_x86_64.h"
@@ -257,15 +259,36 @@ void arch_stop_other_cpus(void) {
 /* A diagnosis round's signal: an NMI to each CPU the round asks, counted
  * before it is sent (diag_cpus_signal_sent) so the target's handler tells it
  * from a shootdown's or a foreign one. Sent from the receiver's NMI handler,
- * which may have interrupted an ICR write (lapic_send_nmi_reentrant). */
+ * which may have interrupted an ICR write (lapic_send_nmi_reentrant). Once a
+ * panic is in progress nothing more is sent: the panic stops every CPU, and
+ * the receiver's wait reports the rest as not answering. */
 void arch_diag_signal_others(uint32_t targets) {
     uint32_t self = cpu_local()->cpu_id;
     for (uint32_t cpu = 0; cpu < WASMOS_MAX_CPUS; ++cpu) {
         if (cpu == self || ((targets >> cpu) & 1u) == 0u) {
             continue;
         }
+        if (kpanic_in_progress()) {
+            return;
+        }
         diag_cpus_signal_sent(cpu);
         lapic_send_nmi_reentrant(g_cpus[cpu].arch.apic_id);
+    }
+}
+
+int arch_diag_test_request_possible(void) {
+    return 1;
+}
+
+void arch_diag_test_request_during_panic(uint32_t* masked) {
+    arch_irq_disable();
+    __atomic_store_n(masked, 1u, __ATOMIC_RELEASE);
+    while (!kpanic_in_progress()) {
+        arch_cpu_relax();
+    }
+    lapic_send_nmi_reentrant(g_cpus[0].arch.apic_id);
+    for (;;) {
+        arch_cpu_relax();
     }
 }
 

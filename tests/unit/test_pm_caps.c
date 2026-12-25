@@ -324,8 +324,37 @@ static int test_a_grant_of_the_kernels_doorbell_is_kernel_owned(void) {
     return 0;
 }
 
+/* Regression: #1038 -- the spawn paths checked for a kernel-owned device before
+ * checking spawn.grant, so a requester without spawn.grant that named the
+ * doorbell UART got KERNEL_OWNED_DEVICE: told which device the kernel holds
+ * rather than that it may not grant devices at all. */
+static int test_authorization_is_decided_before_kernel_ownership(void) {
+    diag_doorbell_claim(0x09040000u, 40u);
+    memset(&g_caps, 0, sizeof(g_caps));
+    g_caps.valid = 1;
+    g_caps.cap_flags = DEVMGR_CAP_IRQ;
+    g_caps.irq_count = 1;
+    g_caps.irqs[0] = 40u;
+    if (pm_caps_refusal(REQUESTER, &g_caps) != PM_CAPS_NOT_AUTHORIZED) {
+        return __LINE__;
+    }
+    if (pm_caps_refusal(GRANT_HOLDER, &g_caps) != PM_CAPS_KERNEL_OWNED) {
+        return __LINE__;
+    }
+    g_caps.irqs[0] = 41u;
+    if (pm_caps_refusal(GRANT_HOLDER, &g_caps) != PM_CAPS_ADMITTED) {
+        return __LINE__;
+    }
+    if (pm_caps_refusal(REQUESTER, &g_caps) != PM_CAPS_NOT_AUTHORIZED) {
+        return __LINE__;
+    }
+    memset(&g_caps, 0, sizeof(g_caps));
+    return pm_caps_refusal(REQUESTER, &g_caps) == PM_CAPS_ADMITTED ? 0 : __LINE__;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
+        WASMOS_TEST_CASE(test_authorization_is_decided_before_kernel_ownership),
         WASMOS_TEST_CASE(test_a_single_window_and_an_irq),
         WASMOS_TEST_CASE(test_an_interrupt_identifier_above_line_15_is_carried),
         WASMOS_TEST_CASE(test_interrupts_need_their_bit_and_fit_the_limit),

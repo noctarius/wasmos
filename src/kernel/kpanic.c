@@ -30,7 +30,11 @@ typedef struct {
 } panic_cpu_ctx_t;
 
 static panic_cpu_ctx_t g_panic_ctx[WASMOS_MAX_CPUS];
-static volatile uint32_t g_panicking; /* 0 until the first CPU wins the panic  */
+/* 0 until the first CPU wins the panic, then that CPU's id + 1. */
+static volatile uint32_t g_panicking;
+/* Diagnosis requests that reached the panicking CPU and were ignored
+ * (kpanic_diag_request, kpanic_nmi); the dump reports them. */
+static uint32_t g_diag_ignored;
 
 /* Names an address, or says why it has no name.  Only kernel-image addresses are
  * looked up: kallsyms answers with the nearest preceding symbol whatever it is
@@ -562,6 +566,13 @@ static void diag_print_cpus(uint32_t round, uint32_t asked, uint32_t missing, ui
 
 void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags,
                          uint64_t mode) {
+    /* During a panic the request is ignored: a round would wait on CPUs the
+     * panic stops and print its block into the panic dump. The caller has
+     * already drained and ended the request's interrupt. */
+    if (kpanic_in_progress()) {
+        __atomic_fetch_add(&g_diag_ignored, 1u, __ATOMIC_RELAXED);
+        return;
+    }
     uint32_t self = cpu_local()->cpu_id;
     serial_printf_unlocked("[nmi] %s cpu=%u rip=%016llx\n",
                            source ? source : "diagnosis request",
@@ -604,7 +615,10 @@ void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t 
  *
  * During a panic the NMI is the panicking CPU's stop signal.  This CPU publishes
  * its register frame into its per-CPU panic slot so the dump can include it, and
- * then HALTS FOREVER with interrupts masked — this path does not return.
+ * then HALTS FOREVER with interrupts masked — this path does not return.  The
+ * exception is the panicking CPU itself, which kpanic never signals: an NMI
+ * that reaches it (a diagnosis request, a round's signal, a shootdown's) is no
+ * stop, and it returns to its dump, counted as an ignored request.
  *
  * The arch NMI entry (x86_nmi_handler on x86_64) decodes the interrupted
  * register state and passes it here. */
@@ -625,6 +639,10 @@ void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t 
     }
 
     uint32_t id = cpu_local()->cpu_id;
+    if (__atomic_load_n(&g_panicking, __ATOMIC_ACQUIRE) == id + 1u) {
+        __atomic_fetch_add(&g_diag_ignored, 1u, __ATOMIC_RELAXED);
+        return;
+    }
     if (id < WASMOS_MAX_CPUS) {
         panic_cpu_ctx_t* c = &g_panic_ctx[id];
         c->pc = pc;
@@ -660,13 +678,14 @@ void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t 
 __attribute__((noreturn)) void kpanic(const char* reason, uint64_t a, uint64_t b) {
     arch_irq_disable();
 
-    /* First CPU to panic wins; any later panicker (including an NMI'd CPU that
-     * then also called kpanic) just halts so the dump isn't interleaved. */
-    if (__atomic_exchange_n(&g_panicking, 1u, __ATOMIC_ACQ_REL) != 0u) {
+    uint32_t self = cpu_local()->cpu_id;
+
+    /* First CPU to panic wins and records itself; any later panicker
+     * (including an NMI'd CPU that then also called kpanic) just halts so the
+     * dump isn't interleaved. */
+    if (__atomic_exchange_n(&g_panicking, self + 1u, __ATOMIC_ACQ_REL) != 0u) {
         arch_halt_forever();
     }
-
-    uint32_t self = cpu_local()->cpu_id;
 
     /* Capture this CPU's own context directly. */
     if (self < WASMOS_MAX_CPUS) {
@@ -711,6 +730,11 @@ __attribute__((noreturn)) void kpanic(const char* reason, uint64_t a, uint64_t b
     serial_printf_unlocked("reason : %s\n", reason ? reason : "(none)");
     serial_printf_unlocked("a=%016llx b=%016llx\n", (unsigned long long)a, (unsigned long long)b);
     serial_printf_unlocked("cpus=%u  panicking_cpu=%u\n", (unsigned)g_cpu_count, (unsigned)self);
+    uint32_t ignored = __atomic_load_n(&g_diag_ignored, __ATOMIC_RELAXED);
+    if (ignored != 0u) {
+        serial_printf_unlocked("diagnosis requests ignored during the panic: %u\n",
+                               (unsigned)ignored);
+    }
 
     for (uint32_t i = 0; i < g_cpu_count && i < WASMOS_MAX_CPUS; ++i) {
         panic_cpu_ctx_t* c = &g_panic_ctx[i];

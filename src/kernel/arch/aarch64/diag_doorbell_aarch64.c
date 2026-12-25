@@ -22,12 +22,15 @@
  * instead is not caught; QEMU's TCG, KVM and HVF report it synchronously. */
 #include <stdint.h>
 
+#include "arch/arch_cpu.h"
 #include "arch/arch_mmio.h"
 #include "arch/vm_layout.h"
+#include "diag_cpus.h"
 #include "diag_doorbell.h"
 #include "gic_aarch64.h"
 #include "kenv.h"
 #include "klog.h"
+#include "kpanic.h"
 #include "wasmos_status.h"
 
 int aarch64_msi_owns_spi(uint32_t intid);
@@ -60,6 +63,8 @@ int aarch64_msi_owns_spi(uint32_t intid);
  * before any other CPU starts. */
 static uintptr_t g_uart;
 static uint32_t g_intid;
+/* 1 when the doorbell's SPI is Group 0, taken as an FIQ (gic_spi_configure_diag). */
+static uint32_t g_fiq;
 
 /* Set around probe_read32's one load; boot CPU only, before any other CPU
  * starts, so a plain flag suffices. */
@@ -159,6 +164,7 @@ void aarch64_diag_doorbell_init(void) {
     g_uart = uart;
     g_intid = intid;
     int fiq = gic_spi_configure_diag(intid, 1);
+    g_fiq = fiq ? 1u : 0u;
     gic_spi_enable(intid);
     klog_printf("[diag] doorbell pl011 mmio=%016llx intid=%u as %s\n",
                 (unsigned long long)base,
@@ -181,4 +187,20 @@ void aarch64_diag_doorbell_drain(void) {
         (void)arch_mmio_read32(g_uart + PL011_DR);
     }
     arch_mmio_write32(g_uart + PL011_ICR, PL011_ICR_ALL);
+}
+
+int arch_diag_test_request_possible(void) {
+    return g_uart != 0u && g_fiq != 0u;
+}
+
+void arch_diag_test_request_during_panic(uint32_t* masked) {
+    __asm__ volatile("msr daifset, #3" ::: "memory"); /* I and F */
+    __atomic_store_n(masked, 1u, __ATOMIC_RELEASE);
+    while (!kpanic_in_progress()) {
+        arch_cpu_relax();
+    }
+    gic_spi_set_pending(g_intid);
+    for (;;) {
+        arch_cpu_relax();
+    }
 }

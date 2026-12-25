@@ -1285,6 +1285,13 @@ linked feature documents for rationale and rollout plans.
   the kernel boots without a doorbell when none answers, the harness probes the
   binary and leaves it out, and `test_diag_dump` skips there -- in every hosted
   aarch64 CI job (#1026).
+- A diagnosis request that reaches the panicking CPU is ignored and counted in
+  the dump (`diagnosis requests ignored during the panic`); on x86_64 such an
+  NMI returns the panicker to its dump (#1037,
+  `debug.kpanic_stop_test=3`). A spawn whose grants name the doorbell is refused
+  `GRANT_NOT_AUTHORIZED` before `KERNEL_OWNED_DEVICE` (#1038).
+  `proc_pm.KERNEL_OWNED_DEVICE` is code 54, appended; the generator refuses an
+  IDL that renumbers an assigned code (`abi/errors.lock`, #1036).
 - Under HVF the GICv3 redistributor's `GICR_TYPER` is read with one 64-bit
   access: 32-bit halves read 0 there, so no secondary CPU started and every HVF
   SMP boot ran on one CPU (#998).

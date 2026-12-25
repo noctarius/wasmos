@@ -115,4 +115,21 @@ int diag_cpus_signal_take(uint32_t self, int shootdown_signal);
  * ignores it. */
 void arch_diag_signal_others(uint32_t targets);
 
+/* Test hooks of debug.kpanic_stop_test=3 (kernel_boot_runtime.c), which raises
+ * a diagnosis request at the boot CPU while it panics. */
+
+/* Whether another CPU can raise a diagnosis request that reaches the boot CPU
+ * while it has IRQs masked: always on x86_64 (an NMI), on aarch64 only with a
+ * diagnosis doorbell taken as an FIQ. */
+int arch_diag_test_request_possible(void);
+
+/* On the calling CPU (not the boot CPU): mask every interrupt it can mask --
+ * IRQs, and FIQs on aarch64, so kpanic's stop does not reach it there -- store
+ * 1 to *masked (release), wait until a panic is in progress, raise a diagnosis
+ * request at the boot CPU the way one arrives from outside (an NMI on x86_64;
+ * on aarch64 the doorbell's SPI made pending at the distributor, as a received
+ * byte makes it) and spin. Never returns; on x86_64 kpanic's stop NMI captures
+ * the CPU inside the spin. */
+__attribute__((noreturn)) void arch_diag_test_request_during_panic(uint32_t* masked);
+
 #endif

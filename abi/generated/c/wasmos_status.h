@@ -159,23 +159,23 @@ enum {
     WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 35), /* the process manager answered a service-watch request with neither its response nor a packed error */
     WASMOS_ERR_PROC_PM_KILL_NOT_CHILD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 36), /* the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself */
     WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 37), /* the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created */
-    WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 38), /* the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created */
-    WASMOS_ERR_PROC_PM_META_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 39), /* a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names */
-    WASMOS_ERR_PROC_PM_ASSET_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 40), /* a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region */
-    WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 41), /* the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package */
-    WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 42), /* the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name */
-    WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 43), /* the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written */
-    WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 44), /* the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for */
-    WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 45), /* the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region */
-    WASMOS_ERR_PROC_PM_VERIFY_READ = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 46), /* the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager */
-    WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 47), /* the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse */
-    WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 48), /* the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR */
-    WASMOS_ERR_PROC_PM_BAD_EXIT_REASON = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 49), /* the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) */
-    WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 50), /* the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region */
-    WASMOS_ERR_PROC_PM_SIGNED_FILE_READ = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 51), /* the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager */
-    WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 52), /* the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse */
-    WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 53), /* the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written */
-    WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 54), /* the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for */
+    WASMOS_ERR_PROC_PM_META_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 38), /* a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names */
+    WASMOS_ERR_PROC_PM_ASSET_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 39), /* a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region */
+    WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 40), /* the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package */
+    WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 41), /* the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name */
+    WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 42), /* the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written */
+    WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 43), /* the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for */
+    WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 44), /* the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region */
+    WASMOS_ERR_PROC_PM_VERIFY_READ = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 45), /* the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager */
+    WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 46), /* the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse */
+    WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 47), /* the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR */
+    WASMOS_ERR_PROC_PM_BAD_EXIT_REASON = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 48), /* the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) */
+    WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 49), /* the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region */
+    WASMOS_ERR_PROC_PM_SIGNED_FILE_READ = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 50), /* the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager */
+    WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 51), /* the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse */
+    WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 52), /* the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written */
+    WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 53), /* the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for */
+    WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 54), /* the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created */
     WASMOS_ERR_LINMEM_NO_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 1), /* no free page-aligned window fits in linear memory */
     WASMOS_ERR_LINMEM_MAP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 2), /* paging/linear-memory mapping step failed */
     WASMOS_ERR_LINMEM_NO_BASE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 3), /* the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it */
@@ -789,7 +789,6 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY: return "proc_pm.SVC_WATCH_BAD_REPLY";
     case WASMOS_ERR_PROC_PM_KILL_NOT_CHILD: return "proc_pm.KILL_NOT_CHILD";
     case WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED: return "proc_pm.GRANT_NOT_AUTHORIZED";
-    case WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: return "proc_pm.KERNEL_OWNED_DEVICE";
     case WASMOS_ERR_PROC_PM_META_BAD_DESC: return "proc_pm.META_BAD_DESC";
     case WASMOS_ERR_PROC_PM_ASSET_BAD_DESC: return "proc_pm.ASSET_BAD_DESC";
     case WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE: return "proc_pm.ASSET_NO_PACKAGE";
@@ -806,6 +805,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: return "proc_pm.SIGNED_FILE_BAD_FORMAT";
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: return "proc_pm.SIGNED_FILE_TOO_LARGE";
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: return "proc_pm.SIGNED_FILE_BAD_REPLY";
+    case WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: return "proc_pm.KERNEL_OWNED_DEVICE";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "linmem.NO_WINDOW";
     case WASMOS_ERR_LINMEM_MAP: return "linmem.MAP";
     case WASMOS_ERR_LINMEM_NO_BASE: return "linmem.NO_BASE";
@@ -1330,7 +1330,6 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY: return "the process manager answered a service-watch request with neither its response nor a packed error";
     case WASMOS_ERR_PROC_PM_KILL_NOT_CHILD: return "the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself";
     case WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED: return "the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created";
-    case WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: return "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created";
     case WASMOS_ERR_PROC_PM_META_BAD_DESC: return "a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names";
     case WASMOS_ERR_PROC_PM_ASSET_BAD_DESC: return "a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region";
     case WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE: return "the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package";
@@ -1347,6 +1346,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: return "the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse";
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: return "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written";
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: return "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for";
+    case WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: return "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";

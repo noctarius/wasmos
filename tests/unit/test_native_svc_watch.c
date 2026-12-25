@@ -279,6 +279,26 @@ static int test_argument_refusals_are_named(void) {
     return 0;
 }
 
+/* Regression: #798 -- a native watch whose request to the process manager was
+ * outstanding when the process manager ended waited forever: the hangup
+ * naming the process manager fails it with WASMOS_PEER_GONE, stops it and
+ * releases its descriptor buffer, and the hangup still reaches the owner. */
+static int test_the_pms_hangup_fails_a_pending_watch(void) {
+    fresh();
+    obs_t o = {0};
+    wasmos_sys_native_svc_watch_t w = {0};
+    wasmos_sys_native_svc_watch_start(&g_set, &w, "kbd", 0, on_bind, on_fail, &o);
+    push(WASMOS_IPC_HANGUP, 0, PROC_EP, 0, 0);
+    g_inbox[(g_inbox_head + g_inbox_count - 1) % INBOX_MAX].source =
+        WASMOS_SYS_NATIVE_ENDPOINT_NONE;
+    (void)wasmos_sys_native_event_loop_poll(&g_loop, 4u);
+    if (o.fails != 1 || o.status != WASMOS_PEER_GONE)
+        return __LINE__;
+    if (w.active || g_buf_live)
+        return __LINE__;
+    return g_default_hits == 1 ? 0 : __LINE__;
+}
+
 static int test_stop_with_subscribe_in_flight(void) {
     fresh();
     obs_t o = {0};
@@ -341,6 +361,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_refused_subscribe_carries_the_pm_code),
         WASMOS_TEST_CASE(test_argument_refusals_are_named),
         WASMOS_TEST_CASE(test_stop_with_subscribe_in_flight),
+        WASMOS_TEST_CASE(test_the_pms_hangup_fails_a_pending_watch),
         WASMOS_TEST_CASE(test_await_resolves),
         WASMOS_TEST_CASE(test_await_timeout_is_wrap_safe),
         WASMOS_TEST_CASE(test_forget_reports_a_rebind_to_the_same_endpoint),

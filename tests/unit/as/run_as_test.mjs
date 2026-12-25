@@ -85,8 +85,9 @@ let fsHeld = null;
 let fsEnded = false;
 /* The fake has sent to the guest's reply endpoint, so its end is owed there. */
 let fsSentBefore = false;
-/* waiter -> awaited (ipc_peer_await), and what the call answers (0 = accept). */
-const peerAwaits = new Map();
+/* The (waiter, awaited) pairs registered with ipc_peer_await, as "waiter:awaited"
+   keys, and what the call answers (0 = accept). */
+const peerAwaits = new Set();
 let peerAwaitRc = 0;
 /* Blocking receives (ipc_recv_messages) since the last reset. */
 let blockingRecvs = 0;
@@ -146,7 +147,7 @@ function guestWaits() {
     plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, fsReplyArg0, 0, 0, 0);
   } else if (fsMode === FS_MODE_ENDS && fsSends > 0 && !fsEnded) {
     fsEnded = true;
-    if (peerAwaits.get(FS_REPLY_ENDPOINT) === FS_ENDPOINT || fsSentBefore) {
+    if (peerAwaits.has(`${FS_REPLY_ENDPOINT}:${FS_ENDPOINT}`) || fsSentBefore) {
       plant(FS_REPLY_ENDPOINT, WASMOS_IPC_HANGUP, 0, -1, FS_ENDPOINT, 0, 0, 0);
     }
   }
@@ -242,11 +243,11 @@ const wasmos = {
     const n = take(endpoint, out, len);
     return n === 0 ? WASMOS_NOENT : n;
   },
-  /* One await per waiter, replaced by the next (doc 09); a refusal the test
-     scripted is answered instead. */
+  /* One await per (waiter, awaited) pair, registering a pair again holds the
+     one record (doc 09); a refusal the test scripted is answered instead. */
   ipc_peer_await: (waiter, awaited) => {
     if (peerAwaitRc !== 0) return peerAwaitRc;
-    peerAwaits.set(waiter, awaited);
+    peerAwaits.add(`${waiter}:${awaited}`);
     return 0;
   },
   ipc_try_recv_messages: take,
@@ -388,6 +389,8 @@ const harness = {
   },
   /* Blocking receives (ipc_recv_messages) since the last reset. */
   blockingRecvs: () => blockingRecvs,
+  /* 1 when `waiter` awaits `awaited` (ipc_peer_await) since the last reset. */
+  awaits: (waiter, awaited) => (peerAwaits.has(`${waiter}:${awaited}`) ? 1 : 0),
   /* arg0 of the fake fs-manager's responses from here on. */
   fsReplyArg0: (value) => {
     fsReplyArg0 = value;

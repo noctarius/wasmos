@@ -34,6 +34,8 @@ static nd_ipc_message_t sent_message;
 static nd_ipc_message_t queued_reply;
 static int32_t send_status;
 static uint8_t reply_queued;
+/* Sends made since reset_transport(). */
+static uint32_t send_count;
 /* Set by a case that must not wait: an empty endpoint then reports a transport
  * error instead of "empty", so a caller that would park returns. */
 static uint8_t empty_is_error;
@@ -49,6 +51,7 @@ static int fake_ipc_send(uint32_t sender_context_id, uint32_t endpoint,
     (void)sender_context_id;
     (void)endpoint;
     sent_message = *message;
+    send_count++;
     return send_status;
 }
 
@@ -69,6 +72,26 @@ static int fake_ipc_recv(uint32_t receiver_context_id, uint32_t endpoint,
     }
     reply_queued = 0u;
     return 0;
+}
+
+/* The awaits the bridge registered (api->ipc_peer_await): the last caller,
+ * waiter and awaited endpoint, how many, the sends made before the last one,
+ * and what the next one answers (0, or WASMOS_NOENT for an endpoint with no
+ * owner). reset_transport() clears them. */
+static uint32_t await_caller;
+static uint32_t await_waiter;
+static uint32_t await_awaited;
+static uint32_t await_count;
+static uint32_t await_sends_before;
+static int await_status;
+
+static int fake_peer_await(uint32_t caller_context_id, uint32_t waiter, uint32_t awaited) {
+    await_caller = caller_context_id;
+    await_waiter = waiter;
+    await_awaited = awaited;
+    await_sends_before = send_count;
+    await_count++;
+    return await_status;
 }
 
 /* A fixed caller context. The loop reads it once per send and once per poll and
@@ -115,6 +138,9 @@ static void reset_transport(void) {
     queued_reply = (nd_ipc_message_t){0};
     send_status = 0;
     reply_queued = 0u;
+    await_caller = await_waiter = await_awaited = 0u;
+    await_count = await_sends_before = send_count = 0u;
+    await_status = 0;
 }
 
 static int test_resolve_and_copy_reply(void) {
@@ -457,6 +483,100 @@ static int test_a_call_whose_server_hangs_up_ends(void) {
     return rc == WASMOS_PEER_GONE ? 0 : __LINE__;
 }
 
+
+static uint32_t g_native_hangups;
+static uint32_t g_native_hangup_arg0;
+static void on_native_hangup(void* user, const nd_ipc_message_t* msg) {
+    (void)user;
+    g_native_hangups++;
+    g_native_hangup_arg0 = msg->arg0;
+}
+
+/* Regression: #798 -- the native IPC-future bridge followed no server: a
+ * server that ended with a request outstanding left that request's future
+ * pending forever. Its hangup rejects the futures addressed to it with
+ * WASMOS_PEER_GONE, leaves another server's future pending, and still reaches
+ * the owner's HANGUP handler (#155). */
+static int test_a_servers_hangup_rejects_its_future(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_ipc_future_t first;
+    wasmos_sys_native_ipc_future_t second;
+    wasmos_future_t* first_future;
+    wasmos_future_t* second_future;
+    int32_t status = 0;
+    uintptr_t value = 0u;
+
+    reset_transport();
+    g_native_hangups = 0u;
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    api.ipc_peer_await = fake_peer_await;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 900u);
+    if (wasmos_sys_native_event_register(&loop, WASMOS_IPC_HANGUP, on_native_hangup, NULL) != 0) {
+        return __LINE__;
+    }
+    wasmos_sys_native_ipc_future_init(&first, NULL, NULL);
+    wasmos_sys_native_ipc_future_init(&second, NULL, NULL);
+    first_future = wasmos_sys_native_ipc_future_send(&loop, &first, 44u, 55u, 1u, 0, 0, 0, 0, NULL);
+    second_future =
+        wasmos_sys_native_ipc_future_send(&loop, &second, 46u, 55u, 1u, 0, 0, 0, 0, NULL);
+    if (!first_future || !second_future) {
+        return __LINE__;
+    }
+    queued_reply = (nd_ipc_message_t){.type = WASMOS_IPC_HANGUP,
+                                      .source = WASMOS_SYS_NATIVE_ENDPOINT_NONE,
+                                      .destination = 55u,
+                                      .request_id = 0u,
+                                      .arg0 = 44u,
+                                      .arg1 = 0x77u};
+    reply_queued = 1u;
+    (void)wasmos_sys_native_event_loop_poll(&loop, 1u);
+    if (!wasmos_future_poll(first_future, &status, &value) || status != WASMOS_PEER_GONE) {
+        return __LINE__; /* the request to the ended server stays pending */
+    }
+    if (first.active || wasmos_future_poll(second_future, &status, &value)) {
+        return __LINE__;
+    }
+    return g_native_hangups == 1u && g_native_hangup_arg0 == 44u ? 0 : __LINE__;
+}
+
+/* Regression: #798 -- a server that ends before it ever answered owes the
+ * reply endpoint no hangup of its own, so the native bridge awaits the
+ * destination before every send; a destination with no owner left rejects
+ * the future with WASMOS_PEER_GONE and nothing is sent. */
+static int test_a_send_awaits_its_destination(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_ipc_future_t operation;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0u;
+
+    reset_transport();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    api.ipc_peer_await = fake_peer_await;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 950u);
+    wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
+    future = wasmos_sys_native_ipc_future_send(&loop, &operation, 44u, 55u, 1u, 0, 0, 0, 0, NULL);
+    if (!future || await_count != 1u || await_caller != 9u || await_waiter != 55u ||
+        await_awaited != 44u || await_sends_before != 0u || send_count != 1u) {
+        return __LINE__; /* the destination was not awaited before the send */
+    }
+    wasmos_sys_native_ipc_future_cancel(&operation, WASMOS_ERR_LIBSYS_BAD_ARGS);
+
+    await_status = WASMOS_NOENT;
+    wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
+    future = wasmos_sys_native_ipc_future_send(&loop, &operation, 47u, 55u, 1u, 0, 0, 0, 0, NULL);
+    if (!future || !wasmos_future_poll(future, &status, &value) || status != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    return send_count == 1u && !operation.active ? 0 : __LINE__;
+}
+
 static int g_foreign_handled;
 static void on_foreign(void* user, const nd_ipc_message_t* msg) {
     (void)user;
@@ -599,6 +719,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_call_whose_server_hangs_up_ends),
         WASMOS_TEST_CASE(test_another_peers_id_is_not_the_reply),
         WASMOS_TEST_CASE(test_a_loop_takes_from_its_added_endpoints),
+        WASMOS_TEST_CASE(test_a_servers_hangup_rejects_its_future),
+        WASMOS_TEST_CASE(test_a_send_awaits_its_destination),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

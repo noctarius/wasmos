@@ -93,6 +93,25 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
     return send_status;
 }
 
+/* The awaits the bridge registered (wasmos_ipc_peer_await): the last waiter
+ * and awaited endpoint, how many there were, and what the next one answers --
+ * 0, or WASMOS_NOENT for an awaited endpoint with no owner. A case that relies
+ * on them arms them itself. */
+static int32_t await_waiter;
+static int32_t await_awaited;
+static int await_count;
+static int await_status;
+/* The send counter at the last await, so a case can tell the await came first. */
+static int await_send_count;
+
+int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
+    await_waiter = waiter;
+    await_awaited = awaited;
+    ++await_count;
+    await_send_count = send_count;
+    return await_status;
+}
+
 /* Hands over the one armed reply and disarms it: 1 when queued_message becomes
  * the last-received message, 0 when nothing is armed. `endpoint` is ignored --
  * a single queue serves every endpoint -- so the kernel shim's IPC_ERR_NOENT
@@ -483,6 +502,158 @@ static int test_ipc_future(void) {
         return __LINE__;
     }
     send_status = 0;
+    return 0;
+}
+
+
+/* The kernel's hangup of `dead`, delivered on `endpoint`: request id 0, from no
+ * endpoint, arg0 naming the endpoint that was the peer (doc 09, "Peer Hangup"). */
+static wasmos_ipc_message_t hangup_of(int32_t dead, int32_t endpoint) {
+    return (wasmos_ipc_message_t){.type = WASMOS_IPC_HANGUP,
+                                  .request_id = 0,
+                                  .source = UINT32_MAX,
+                                  .destination = (uint32_t)endpoint,
+                                  .arg0 = (uint32_t)dead,
+                                  .arg1 = 0x77u};
+}
+
+static int g_hangups_seen;
+static int32_t g_hangup_arg0;
+static void count_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    ++g_hangups_seen;
+    g_hangup_arg0 = (int32_t)msg->arg0;
+}
+
+/* Regression: #798 -- the IPC-future bridge followed no server: a server that
+ * ended with a request outstanding left that request's future pending forever,
+ * so every future-based client registered an await and rejected its own
+ * futures by hand. Its hangup rejects the future addressed to it with
+ * WASMOS_PEER_GONE, and the hangup still reaches the owner's handler (#155:
+ * no receive path discards a hangup). */
+static int test_a_servers_hangup_rejects_its_future(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_ipc_future_t operation;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    send_status = 0;
+    queued_reply = 0;
+    await_status = 0;
+    g_hangups_seen = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 1300);
+    if (wasmos_sys_event_register(&loop, WASMOS_IPC_HANGUP, count_hangup, NULL) != 0) {
+        return __LINE__;
+    }
+    wasmos_sys_wasm_ipc_future_init(&operation, NULL, NULL);
+    future = wasmos_sys_wasm_ipc_future_send(&loop, &operation, 44, 55, 0x123, 0, 0, 0, 0, NULL);
+    if (!future || wasmos_future_poll(future, &status, &value)) {
+        return __LINE__;
+    }
+    queued_message = hangup_of(44, 55);
+    queued_reply = 1;
+    if (wasmos_sys_event_loop_poll(&loop, 1) != 1) {
+        return __LINE__;
+    }
+    if (!wasmos_future_poll(future, &status, &value) || status != WASMOS_PEER_GONE) {
+        return __LINE__; /* the request to the ended server stays pending */
+    }
+    if (operation.active) {
+        return __LINE__;
+    }
+    if (g_hangups_seen != 1 || g_hangup_arg0 != 44) {
+        return __LINE__; /* the owner's handler did not hear of the end */
+    }
+    return 0;
+}
+
+/* Regression: #798 -- a hangup rejects only the futures addressed to the
+ * server that ended: with requests outstanding to two servers from one reply
+ * endpoint, the other one's future still settles on its reply. */
+static int test_a_hangup_rejects_only_its_servers_futures(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_ipc_future_t first;
+    wasmos_sys_wasm_ipc_future_t second;
+    wasmos_future_t* first_future;
+    wasmos_future_t* second_future;
+    int32_t first_request = 0;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    send_status = 0;
+    queued_reply = 0;
+    await_status = 0;
+    g_hangups_seen = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 1400);
+    (void)wasmos_sys_event_register(&loop, WASMOS_IPC_HANGUP, count_hangup, NULL);
+    wasmos_sys_wasm_ipc_future_init(&first, NULL, NULL);
+    wasmos_sys_wasm_ipc_future_init(&second, NULL, NULL);
+    first_future =
+        wasmos_sys_wasm_ipc_future_send(&loop, &first, 44, 55, 0x123, 0, 0, 0, 0, &first_request);
+    second_future = wasmos_sys_wasm_ipc_future_send(&loop, &second, 46, 55, 0x124, 0, 0, 0, 0, NULL);
+    if (!first_future || !second_future) {
+        return __LINE__;
+    }
+    queued_message = hangup_of(46, 55);
+    queued_reply = 1;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    if (!wasmos_future_poll(second_future, &status, &value) || status != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    if (wasmos_future_poll(first_future, &status, &value)) {
+        return __LINE__; /* the live server's request was settled by another's end */
+    }
+    queued_message = (wasmos_ipc_message_t){
+        .type = 0x280, .request_id = first_request, .arg0 = 5, .source = 44, .destination = 55};
+    queued_reply = 1;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    if (!wasmos_future_poll(first_future, &status, &value) || status != 0) {
+        return __LINE__;
+    }
+    return g_hangups_seen == 1 ? 0 : __LINE__;
+}
+
+/* Regression: #798 -- a server that ends before it ever answered owes the
+ * reply endpoint no hangup of its own (doc 09, "Peer Hangup"), so the bridge
+ * awaits the destination on every send, before the send; a destination with
+ * no owner left rejects the future with WASMOS_PEER_GONE and nothing is sent. */
+static int test_a_send_awaits_its_destination(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_ipc_future_t operation;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+    int sends_before;
+
+    send_status = 0;
+    queued_reply = 0;
+    await_status = 0;
+    await_count = 0;
+    await_waiter = await_awaited = -1;
+    wasmos_sys_event_loop_init(&loop, 55, 1500);
+    wasmos_sys_wasm_ipc_future_init(&operation, NULL, NULL);
+    sends_before = send_count;
+    future = wasmos_sys_wasm_ipc_future_send(&loop, &operation, 44, 55, 0x123, 0, 0, 0, 0, NULL);
+    if (!future || await_count != 1 || await_waiter != 55 || await_awaited != 44) {
+        return __LINE__; /* the destination was not awaited */
+    }
+    if (await_send_count != sends_before) {
+        return __LINE__; /* the await came after the send */
+    }
+    wasmos_sys_wasm_ipc_future_cancel(&operation, WASMOS_ERR_LIBSYS_BAD_ARGS);
+
+    await_status = WASMOS_NOENT;
+    sends_before = send_count;
+    wasmos_sys_wasm_ipc_future_init(&operation, NULL, NULL);
+    future = wasmos_sys_wasm_ipc_future_send(&loop, &operation, 47, 55, 0x123, 0, 0, 0, 0, NULL);
+    await_status = 0;
+    if (!future || !wasmos_future_poll(future, &status, &value) || status != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    if (send_count != sends_before || operation.active) {
+        return __LINE__; /* a request went to an endpoint with no owner */
+    }
     return 0;
 }
 
@@ -1543,6 +1714,9 @@ static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_race_and_all),
     WASMOS_TEST_CASE(test_contracts),
     WASMOS_TEST_CASE(test_ipc_future),
+    WASMOS_TEST_CASE(test_a_servers_hangup_rejects_its_future),
+    WASMOS_TEST_CASE(test_a_hangup_rejects_only_its_servers_futures),
+    WASMOS_TEST_CASE(test_a_send_awaits_its_destination),
     WASMOS_TEST_CASE(test_a_non_negative_rejection_is_named),
     WASMOS_TEST_CASE(test_exported_loop_calls),
     WASMOS_TEST_CASE(test_fs_request_future),

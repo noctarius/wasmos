@@ -244,6 +244,48 @@ pub fn svcAwaitStart(set: *NativeSvcWatchSet, await_rec: *NativeSvcAwait, name: 
     return c.wasmos_sys_native_svc_await_start(set, await_rec, name, timeout_ms);
 }
 
+/// One sysfs owner (`wasmos_sys_native_sysfs_owner_t`). Contract: "sysfs
+/// owners" in wasmos/libsys_native.h -- LEAF renders only, bound to a loop that
+/// serves nothing but the owner; implemented by sysfs_owner_native.c, which a
+/// service using these must compile in.
+pub const NativeSysfsOwner = c.wasmos_sys_native_sysfs_owner_t;
+/// Writes the value of the node a token names into `out` and returns its
+/// length, or a negative packed code (WASMOS_ERR_SYSFS_NODE_GONE).
+pub const NativeSysfsRenderFn = c.wasmos_sys_native_sysfs_render_fn;
+/// A sysfs appeared: add the whole tree with `sysfsOwnerAdd`.
+pub const NativeSysfsReplayFn = c.wasmos_sys_native_sysfs_replay_fn;
+/// A request was not applied: its packed code and, for a REGISTER, the entry.
+pub const NativeSysfsRefusedFn = c.wasmos_sys_native_sysfs_refused_fn;
+/// The most bytes one render writes (WASMOS_SYS_NATIVE_SYSFS_RENDER_MAX).
+pub const SYSFS_RENDER_MAX: u32 = c.WASMOS_SYS_NATIVE_SYSFS_RENDER_MAX;
+
+/// Bind `owner` to `loop` (initialised, its own endpoint, a non-zero request
+/// id base), install its handlers and start finding sysfs. Returns 0, or
+/// WASMOS_ERR_LIBSYS_BAD_ARGS, WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL,
+/// WASMOS_NOMEM or the status of a subscription not sent. Pass-through.
+pub fn sysfsOwnerInit(owner: *NativeSysfsOwner, loop: *NativeEventLoop, proc_endpoint: u32, on_render: NativeSysfsRenderFn, on_replay: NativeSysfsReplayFn, on_refused: NativeSysfsRefusedFn, user: ?*anyopaque) i32 {
+    return c.wasmos_sys_native_sysfs_owner_init(owner, loop, proc_endpoint, on_render, on_replay, on_refused, user);
+}
+
+/// Queue one node (`kind` a SYSFS_NODE_*; `target` only for a LINK). Returns
+/// 0, also when no sysfs is known and the node is dropped;
+/// WASMOS_ERR_LIBSYS_BAD_ARGS for a malformed entry; WASMOS_NOMEM when the
+/// queue could not grow. Pass-through.
+pub fn sysfsOwnerAdd(owner: *NativeSysfsOwner, parent_token: u64, token: u64, kind: u8, name: [*:0]const u8, target: ?[*:0]const u8) i32 {
+    return c.wasmos_sys_native_sysfs_owner_add(owner, parent_token, token, kind, name, target);
+}
+
+/// Queue the removal of the node `token` names and everything below it.
+/// Returns as `sysfsOwnerAdd`. Pass-through.
+pub fn sysfsOwnerUnregister(owner: *NativeSysfsOwner, token: u64) i32 {
+    return c.wasmos_sys_native_sysfs_owner_unregister(owner, token);
+}
+
+/// Send the next queued request if none is in flight. Pass-through.
+pub fn sysfsOwnerFlush(owner: *NativeSysfsOwner) void {
+    c.wasmos_sys_native_sysfs_owner_flush(owner);
+}
+
 /// Zero a service record and record `root_stack` as the root coroutine's stack.
 /// The slice is borrowed for the whole run. Passes it as the C pointer/length
 /// pair.

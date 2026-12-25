@@ -488,6 +488,150 @@ wasmos_future_t* wasmos_sys_native_svc_await_start(wasmos_sys_native_svc_watch_s
                                                    wasmos_sys_native_svc_await_t* await,
                                                    const char* name, int32_t timeout_ms);
 
+/* ------------------------------------------------------------ sysfs owners
+ *
+ * The native variant of the WASM sysfs owner helper in wasmos/libsys.h
+ * ("sysfs owners"; docs/architecture/40-sysfs.md): the same mechanism,
+ * batching, replay, refusal reporting and lifetimes, over a native event loop.
+ * It finds sysfs through the `sysfs` class (subscribe first, enumerate on the
+ * subscription's answer), sends the owner's registrations and unregistrations
+ * one at a time in the order they were made, registers everything again
+ * whenever a sysfs appears, and answers SYSFS_RENDER_REQ by calling the owner's
+ * render function with the node's token. Every request is a loop intent or a
+ * handler on the owner's loop: nothing blocks, and answers and renders are
+ * served from wasmos_sys_native_event_loop_poll().
+ *
+ * Buffers. Requests waiting to be sent are held in a transfer buffer the
+ * helper acquires, writes through its mapping and never lends; it grows as
+ * needed, so the helper needs no heap. Each REGISTER descriptor is a buffer
+ * the owner acquires and lends READ to sysfs, released when sysfs answers
+ * (docs/architecture/12-dma-transfers.md). A render maps the buffer sysfs lent
+ * READ|WRITE (xfer_buffer_lent_borrow on the request's source, then
+ * xfer_buffer_map_borrowed), reads and writes only within the size of that
+ * mapping, and unmaps it before answering, on every path.
+ *
+ * Differences from the WASM helper: the native helper serves LEAF renders
+ * only -- it installs no STREAM handlers, so an owner using it registers no
+ * STREAM and no LISTED_DIR (SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ are answered
+ * WASMOS_ERR_SYSFS_BAD_REQUEST); its queue and each descriptor are bounded by
+ * WASMOS_SYS_NATIVE_SYSFS_BUFFER_MAX, since the driver API reports no
+ * transfer-buffer capacity; and every refusal is a packed code.
+ *
+ * The owner's loop. The loop the owner is bound to serves nothing but the
+ * owner: its handlers take every SVC_IPC_CLASS_EVENT, SYSFS_RENDER_REQ,
+ * SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ the loop receives, and its receiver
+ * endpoint is the one requests go out from and answers come back to -- the
+ * endpoint sysfs records as the owner's and sends renders to. Its request_id
+ * base is non-zero. A native service with a main loop of its own gives the
+ * owner a second endpoint (api->ipc_create_endpoint) and a second
+ * wasmos_sys_native_event_loop_t on it, with a request_id range disjoint from
+ * the main loop's, and polls both on every pass. Neither loop blocks, so the
+ * service sleeps at idle on a select set watching both endpoints
+ * (api->ipc_select_listen once, then api->ipc_select_wait with its idle
+ * timeout) rather than on api->ipc_wait over its main endpoint alone, which
+ * would leave a render waiting until that timeout. A sysfs's end is reported
+ * on the owner's endpoint, the one it sent to, so the owner's loop sees it. */
+
+/* The most bytes one render writes; on_render gets a buffer of at most this
+ * many, on the stack of the loop's poll. */
+#define WASMOS_SYS_NATIVE_SYSFS_RENDER_MAX 512u
+/* The most bytes of unsent requests the helper holds, and the largest REGISTER
+ * descriptor it builds: below the transfer capacity up to which sysfs accepts a
+ * descriptor (the kernel's xfer_buffer_size for TRANSFER, 2 MiB). */
+#define WASMOS_SYS_NATIVE_SYSFS_BUFFER_MAX 65536u
+
+typedef struct wasmos_sys_native_sysfs_owner wasmos_sys_native_sysfs_owner_t;
+/* Write the value of the node `token` names, newline-terminated, into `out`
+ * (`cap` bytes) and return its length; or return a negative packed code,
+ * WASMOS_ERR_SYSFS_NODE_GONE for a token the owner no longer knows. */
+typedef int32_t (*wasmos_sys_native_sysfs_render_fn)(void* user, uint64_t token, char* out,
+                                                     uint32_t cap);
+/* A sysfs appeared: add the whole tree (wasmos_sys_native_sysfs_owner_add).
+ * The helper flushes when this returns. */
+typedef void (*wasmos_sys_native_sysfs_replay_fn)(void* user,
+                                                  wasmos_sys_native_sysfs_owner_t* owner);
+/* A request was not applied: sysfs refused it (`status` its packed code,
+ * `index` the entry it refused for a REGISTER, 0 for an UNREGISTER), it could
+ * not be sent (WASMOS_ERR_SYSFS_BAD_REQUEST, index 0), or the peer it went to
+ * ended before answering (WASMOS_PEER_GONE, index 0: sysfs for a REGISTER or
+ * UNREGISTER, the process manager for the class subscription or lookup). None
+ * of the request's entries are registered. The requests after it are still
+ * sent; after a WASMOS_TIMEOUT -- sysfs could not settle the owner's
+ * entitlement in time -- the queue is dropped and on_replay runs again
+ * instead. */
+typedef void (*wasmos_sys_native_sysfs_refused_fn)(void* user, int32_t status, int32_t index);
+
+/* Caller-owned state of one owner. Runtime state; set up by
+ * wasmos_sys_native_sysfs_owner_init(), not by hand. Buffer ids are
+ * meaningful only while their has_* flag is set. */
+struct wasmos_sys_native_sysfs_owner {
+    wasmos_sys_native_event_loop_t* loop;
+    uint32_t proc_endpoint;
+    /* The sysfs registrations go to; WASMOS_SYS_NATIVE_ENDPOINT_NONE when none
+     * is known. */
+    uint32_t sysfs_endpoint;
+    wasmos_sys_native_sysfs_render_fn on_render;
+    wasmos_sys_native_sysfs_replay_fn on_replay;
+    wasmos_sys_native_sysfs_refused_fn on_refused;
+    void* user;
+    /* Class-name buffers, each held until its answer; lookup_buf maps the
+     * lookup's, which the answer's entry is read from. */
+    uint32_t subscribe_bid;
+    uint32_t lookup_bid;
+    uint8_t* lookup_buf;
+    /* Requests not yet sent, in order: [queue_head, queue_len) of the
+     * queue_cap bytes `queue` maps. */
+    uint8_t* queue;
+    uint32_t queue_bid;
+    uint32_t queue_cap;
+    uint32_t queue_len;
+    uint32_t queue_head;
+    uint32_t sent_bid;     /* the REGISTER descriptor in flight */
+    uint32_t sent_request; /* the intent of the request in flight */
+    uint8_t has_subscribe;
+    uint8_t has_lookup;
+    uint8_t has_queue;
+    uint8_t has_sent;
+    uint8_t in_flight; /* a REGISTER or UNREGISTER awaits its answer */
+};
+
+/* Bind an owner to `loop` (initialised, its api table set, serving nothing but
+ * this owner; see "The owner's loop" above), install its handlers, and start
+ * finding sysfs. on_refused may be NULL. Returns 0;
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL argument, a loop whose api table lacks
+ * an entry the helper calls, or proc_endpoint WASMOS_SYS_NATIVE_ENDPOINT_NONE;
+ * WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL; WASMOS_NOMEM when the class name could
+ * not be staged; or the status of a subscription that could not be sent. */
+int32_t wasmos_sys_native_sysfs_owner_init(wasmos_sys_native_sysfs_owner_t* owner,
+                                           wasmos_sys_native_event_loop_t* loop,
+                                           uint32_t proc_endpoint,
+                                           wasmos_sys_native_sysfs_render_fn on_render,
+                                           wasmos_sys_native_sysfs_replay_fn on_replay,
+                                           wasmos_sys_native_sysfs_refused_fn on_refused,
+                                           void* user);
+
+/* Queue one node for registration (the wasmos_sysfs_entry_t fields; `target`
+ * is the LINK target, NULL otherwise). parent_token 0 makes `name` a path from
+ * /sys. Sent at the next flush. Returns 0, also when no sysfs is known and the
+ * node is dropped; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL or uninitialised
+ * owner or a malformed entry (token 0, an empty or over-long name, a target on
+ * anything but a LINK or a LINK without one); WASMOS_NOMEM when the queue
+ * could not grow. */
+int32_t wasmos_sys_native_sysfs_owner_add(wasmos_sys_native_sysfs_owner_t* owner,
+                                          uint64_t parent_token, uint64_t token, uint8_t kind,
+                                          const char* name, const char* target);
+
+/* Queue the removal of the node `token` names and everything below it. Sent at
+ * the next flush, after every request queued before it. Returns as _add;
+ * token 0 is WASMOS_ERR_LIBSYS_BAD_ARGS. */
+int32_t wasmos_sys_native_sysfs_owner_unregister(wasmos_sys_native_sysfs_owner_t* owner,
+                                                 uint64_t token);
+
+/* Send the next queued request if none is in flight; the rest follow, one per
+ * answer, in the order they were made. One REGISTER carries one subtree: a
+ * queued add and the adds after it whose parent is a node of that request. */
+void wasmos_sys_native_sysfs_owner_flush(wasmos_sys_native_sysfs_owner_t* owner);
+
 /* Zero the record and put its future back in the pending state, with
  * `reply_status` (optional; NULL accepts every reply) as the resolve/reject
  * decision. Required before the first send and before every reuse. */

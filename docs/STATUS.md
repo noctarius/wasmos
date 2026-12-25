@@ -2469,11 +2469,14 @@ linked feature documents for rationale and rollout plans.
   `HRNG_IPC_GET_BYTES_REQ` to the `hrng` provider per READ, found by an async
   class subscribe + enumerate; `HRNG_NOT_READY` without one), all `S_IFCHR`
   size 0. `sysinit.rc` links `/dev -> /sys/devices/char`. Owner helper in
-  libsys (`src/libsys/wasm/sysfs_owner_wasm.c`, WASM only): class subscribe +
+  libsys (`src/libsys/wasm/sysfs_owner_wasm.c`): class subscribe +
   enumerate, one request in flight with the rest queued in order in an
   owner-owned transfer buffer, one subtree per REGISTER (a refusal costs that
   record alone), replay on every sysfs ADD and after an entitlement timeout,
-  LEAF renders by token (LIST/LOOKUP refused). device-manager (`device_manager_sysfs.c`,
+  LEAF renders by token (LIST/LOOKUP refused). Its native counterpart
+  (`src/libsys/native/sysfs_owner_native.c`, #1070) keeps that contract on a
+  native event loop of its own, maps each render buffer only for the render,
+  serves no streams and returns packed codes. device-manager (`device_manager_sysfs.c`,
   `sysfs.register`) registers `devices/{pci,acpi,block,volume}` from its record
   tables -- pci `0000:BB:DD.F` (vendor device class subclass prog_if irq bars),
   acpi `HID.n` (hid class irq windows), block and volume by canonical id (size

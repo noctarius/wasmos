@@ -753,8 +753,9 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
  * The helper serves LEAF renders and, once wasmos_sys_sysfs_owner_serve_streams
  * is called, STREAM requests (40-sysfs.md, "Owner Streams"). It answers
  * SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ with WASMOS_ERR_SYSFS_BAD_REQUEST, so an
- * owner using it registers no LISTED_DIR. WASM services only: no sysfs owner
- * is native. */
+ * owner using it registers no LISTED_DIR. Native services use its native
+ * counterpart, wasmos_sys_native_sysfs_owner_* in wasmos/libsys_native.h,
+ * which serves LEAF renders only. */
 
 /* The most bytes one render writes; on_render gets a buffer of at most this
  * many, on the stack of the loop's poll. */

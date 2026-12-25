@@ -9,7 +9,7 @@ from scripts.qemu_test_framework import default_build_dir
 
 
 class Ring3SmokeTargetTests(unittest.TestCase):
-    # The target configures and builds a wasm3 shadow tree beside this one, so
+    # The target configures and builds a shadow tree beside this one, so
     # it needs the build toolchain at run time. A battery run from a tree built
     # on another machine (scripts/ci_battery_handoff.py) has none; CI runs this
     # test in a job that has one instead (.github/workflows/ci.yml, the

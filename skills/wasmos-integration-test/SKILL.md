@@ -44,7 +44,8 @@ and neither enumerates any axis itself:
 - `.github/workflows/ci.yml` consumes exactly those outputs.
 
 **Runtimes.** Every QEMU battery runs under every runtime listed for an
-architecture; today that is the WARP SMP configuration of each. wasm3 is deprecated and leaves the tree with #516; CI neither builds nor tests it.
+architecture; today that is the WARP SMP configuration of each. wasm3 is
+deprecated and leaves the tree with #516; CI boots and tests no wasm3 kernel.
 `--verify-batteries` refuses a runtime that is not a bare defconfig name, one
 without its `configs/<defconfig>_defconfig` or of another architecture, and an
 unknown battery key (`tests/test_battery_matrix.py` pins these rules).

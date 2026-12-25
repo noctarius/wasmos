@@ -18,11 +18,12 @@ build directory's `.config` (seeded from a defconfig, e.g.
 | Backend             | Kconfig symbol                    | Character                                           |
 |---------------------|-----------------------------------|-----------------------------------------------------|
 | **WARP** (default)  | `WASMOS_WASM_RUNTIME_WARP=y`      | Single-pass JIT/AOT compiler (x86_64, aarch64); near-native speed; primary runtime |
-| **wasm3**           | `WASMOS_WASM_RUNTIME_WASM3=y`     | Tree-walking interpreter; pure C; minimal footprint; compatibility tier |
+| **wasm3**           | `WASMOS_WASM_RUNTIME_WASM3=y`     | Tree-walking interpreter; pure C; deprecated (#516) |
 
 Both backends implement the same `wasm_driver_t` API and pass `run-qemu-test`.
 WARP is the default on every architecture and runs every integration battery.
-wasm3 is deprecated and leaves the tree with #516; CI neither builds nor tests it.
+wasm3 is deprecated and leaves the tree with #516; CI boots and tests no
+wasm3 kernel.
 
 ---
 

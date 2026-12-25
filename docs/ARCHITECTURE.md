@@ -64,7 +64,7 @@ in-kernel scheduler rather than an optional mode.
   kernel's `WASMOS_ARCH_<ARCH>` define; neutral code never includes an arch
   directory. Per-architecture build and QEMU values live in `ARCHES`
   (`scripts/buildgen/toolchains.py`). Targets: x86_64, and aarch64 on QEMU
-  `virt` (single core or SMP, both runtimes), which runs the same QEMU batteries; its open work carries
+  `virt` (single core or SMP), which runs the same QEMU batteries; its open work carries
   the `arch:aarch64` issue label.
 - [Memory Management](architecture/06-memory-management.md)
 - [Scheduling and Preemption](architecture/07-scheduling-and-preemption.md)

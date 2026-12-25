@@ -117,9 +117,10 @@ jobs:
 
   defconfig:
     name: ${{ matrix.config }} (build + boot)
-    # Every WARP configuration in configs/, built in full and booted on its own
-    # architecture's runner: an aarch64 configuration on an arm64 runner, whose
-    # guest is native to the host's ISA (TCG still, see env below).
+    # The per-architecture WARP configurations in configs/, built in full and
+    # booted on their own architecture's runner: an aarch64 configuration on an
+    # arm64 runner, whose guest is native to the host's ISA (TCG still, see env
+    # below).
     runs-on: ${{ startsWith(matrix.config, 'aarch64_') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false

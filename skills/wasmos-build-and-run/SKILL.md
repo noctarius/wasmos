@@ -15,8 +15,9 @@ thread, while the wasm3 interpreter -- the only runtime component at CPL=0 --
 executes its guest in a kernel-mode frame, so a wasm3 guest is never
 timer-preempted (see `docs/architecture/11`), and it is much slower.
 
-wasm3 is deprecated and leaves the tree with #516; CI neither builds nor tests it. Its defconfigs still configure and build locally until then.
-Validate on WARP; do day-to-day work in a WARP tree.
+wasm3 is deprecated and leaves the tree with #516; CI boots and tests no wasm3
+kernel. Its defconfigs still configure and build locally until then. Validate
+on WARP; do day-to-day work in a WARP tree.
 
 `./configure <dir> <defconfig>` copies the defconfig to `<dir>/.config` once.
 After that the directory's `.config` is the only input: re-running `configure`
@@ -34,10 +35,6 @@ Give each configuration its own directory, mirroring CI:
 # WARP (JIT/AOT): the primary runtime
 ./configure out/warp-smp configs/x86_64_warp_smp_defconfig
 ninja -C out/warp-smp run-qemu-test
-
-# wasm3 (interpreter): the compatibility tier
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig
-ninja -C out/wasm3-smp run-qemu-test
 ```
 
 `*_single` vs `*_smp` selects UP vs SMP (SMP is where scheduler/IPC races
@@ -81,8 +78,7 @@ All of it comes from `ARCHES` in `scripts/buildgen/toolchains.py`.
 WARP, AOT and JIT (`warp_aot` compiles for the tree's architecture), gated by
 `run-qemu-test` and the QEMU batteries like an x86_64 tree (tests that need x86
 hardware or topology skip with `requires_arch`).
-`configs/aarch64_wasm3_{single,smp}_defconfig` are its compatibility-tier
-wasm3 trees. Batteries run on the SMP trees.
+Batteries run on the SMP tree.
 `run-qemu-bringup-test` (boot to `[test] preempt ok`) is the gate for an
 architecture whose kernel cannot reach the CLI yet. An aarch64 guest runs under HVF on Apple Silicon, KVM on
 an aarch64 Linux host that has it, TCG elsewhere. aarch64 has no COM2:
@@ -122,21 +118,20 @@ QEMU (need OVMF; **never run two in parallel** — they share `<dir>/esp/`):
   `WASMOS_SCHED_SMP_STRESS=y`.
 - `run-qemu-ring3-test` / `-ring3-threading-test` / `-ring3-fault-storm-test` —
   ring-3 marker tests. Each configures its **own tree** under `<dir>/ring3*/`
-  (wasm3, `WASMOS_RING3_SMOKE`, `WASMOS_PM_TEST_HOOKS`, the parent's
-  `WASMOS_TRACE`) and runs its `run-qemu-ring3*-check` there.
+  (WARP from `configs/wasmos_defconfig`, `WASMOS_RING3_SMOKE`,
+  `WASMOS_PM_TEST_HOOKS`, the parent's `WASMOS_TRACE`) and runs its
+  `run-qemu-ring3*-check` there. The fault-storm check reads the kernel log on
+  COM2, so it runs on x86_64 only.
 - `strict-ring3` — `run-qemu-test` + `run-qemu-ring3-test` in sequence.
 
 ## Pre-commit checklist for a runtime-affecting change
 
-Mirror the CI matrix — boot **both** runtimes (wasm3 must still boot), then
-the unit tests:
+Boot a WARP tree, then run the unit tests:
 ```sh
-./configure out/warp-smp  configs/x86_64_warp_smp_defconfig  && ninja -C out/warp-smp  run-qemu-test
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig && ninja -C out/wasm3-smp run-qemu-test
+./configure out/warp-smp configs/x86_64_warp_smp_defconfig && ninja -C out/warp-smp run-qemu-test
 ninja -C out/warp-smp run-kernel-unit-tests
 ```
-A client-side or docs-only change that cannot differ per runtime can be gated on
-one runtime; state which you ran.
+A kernel change boots both architectures; state which you ran.
 
 ## Gotchas
 

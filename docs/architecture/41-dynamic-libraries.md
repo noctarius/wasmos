@@ -41,7 +41,7 @@ architecture like any package, so a consumer pays no JIT cost for it.
 - **Libraries are written in C or C++.** Programs in every supported language
   -- C, C++, Rust, Zig, Go (TinyGo) and AssemblyScript -- can load them
   (Consumers in Other Languages).
-- **Not on wasm3.** wasm3, the compatibility tier, refuses a module that
+- **Not on wasm3.** wasm3, the deprecated interpreter (#516), refuses a module that
   carries `dylink.0` with a named error. A package that uses libraries runs on
   WARP only.
 - **No cross-process sharing.** Every process that loads a library gets its

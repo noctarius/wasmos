@@ -55,7 +55,8 @@ def load_batteries():
 def load_arches(manifest=None):
     """The target architectures, each with the runtimes its QEMU batteries run
     under, every runtime as {"defconfig": NAME}; the manifest lists each as a
-    bare defconfig name.
+    bare defconfig name. An entry that is not a string comes back as
+    {"invalid": ENTRY}: matrix_cells skips it and verify_axes refuses it.
 
     A manifest that predates the architecture axis lists its runtimes at the
     top level; they are x86_64's. One that predates the runtime axis too means

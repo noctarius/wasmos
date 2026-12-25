@@ -33,6 +33,12 @@ __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_ecd
 int32_t libtls_import_libtls_ecdsa_verify(uint32_t hash, const void* pub, const void* msg, uint32_t msg_len, const void* sig, wasmos_nlib_reply_t* reply);
 __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_rsa_verify")))
 int32_t libtls_import_libtls_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint32_t key_len, const void* msg, uint32_t msg_len, const void* sig, uint32_t sig_len, wasmos_nlib_reply_t* reply);
+__attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_ed25519_public")))
+int32_t libtls_import_libtls_ed25519_public(const void* priv, void* pub, wasmos_nlib_reply_t* reply);
+__attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_ed25519_sign")))
+int32_t libtls_import_libtls_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig, wasmos_nlib_reply_t* reply);
+__attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_ed25519_verify")))
+int32_t libtls_import_libtls_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len, const void* sig, wasmos_nlib_reply_t* reply);
 
 /* Runs the callback the native code asks for: args[0] is the function
  * pointer the caller passed, the rest its arguments. */
@@ -673,6 +679,117 @@ __attribute__((visibility("hidden"))) int32_t libtls_rsa_verify(uint32_t scheme,
     }
     wasmos_nlib_touch(sig, (uint32_t)nlib_sig_len);
     int32_t status = wasmos_nlib_drive(libtls_import_libtls_rsa_verify(scheme, hash, key, key_len, msg, msg_len, sig, sig_len, &reply),
+                                       &reply, libtls_dispatch);
+    if (status == WASMOS_NLIB_DONE && result) {
+        *result = (int32_t)reply.value;
+    }
+    return status;
+}
+
+static uint64_t nlib_len_libtls_ed25519_public_priv(void) {
+    return (uint64_t)(32);
+}
+
+static uint64_t nlib_len_libtls_ed25519_public_pub(void) {
+    return (uint64_t)(32);
+}
+
+__attribute__((visibility("hidden"))) int32_t libtls_ed25519_public(const void* priv, void* pub, int32_t* result) {
+    wasmos_nlib_reply_t reply;
+    wasmos_nlib_touch(&reply, sizeof(reply));
+    uint64_t nlib_priv_len = nlib_len_libtls_ed25519_public_priv();
+    if (nlib_priv_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(priv, (uint32_t)nlib_priv_len);
+    uint64_t nlib_pub_len = nlib_len_libtls_ed25519_public_pub();
+    if (nlib_pub_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(pub, (uint32_t)nlib_pub_len);
+    int32_t status = wasmos_nlib_drive(libtls_import_libtls_ed25519_public(priv, pub, &reply),
+                                       &reply, libtls_dispatch);
+    if (status == WASMOS_NLIB_DONE && result) {
+        *result = (int32_t)reply.value;
+    }
+    return status;
+}
+
+static uint64_t nlib_len_libtls_ed25519_sign_priv(uint64_t msg_len) {
+    (void)msg_len;
+    return (uint64_t)(32);
+}
+
+static uint64_t nlib_len_libtls_ed25519_sign_msg(uint64_t msg_len) {
+    (void)msg_len;
+    return (uint64_t)(msg_len);
+}
+
+static uint64_t nlib_len_libtls_ed25519_sign_sig(uint64_t msg_len) {
+    (void)msg_len;
+    return (uint64_t)(64);
+}
+
+__attribute__((visibility("hidden"))) int32_t libtls_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig, int32_t* result) {
+    wasmos_nlib_reply_t reply;
+    wasmos_nlib_touch(&reply, sizeof(reply));
+    uint64_t nlib_priv_len = nlib_len_libtls_ed25519_sign_priv(msg_len);
+    if (nlib_priv_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(priv, (uint32_t)nlib_priv_len);
+    uint64_t nlib_msg_len = nlib_len_libtls_ed25519_sign_msg(msg_len);
+    if (nlib_msg_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(msg, (uint32_t)nlib_msg_len);
+    uint64_t nlib_sig_len = nlib_len_libtls_ed25519_sign_sig(msg_len);
+    if (nlib_sig_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(sig, (uint32_t)nlib_sig_len);
+    int32_t status = wasmos_nlib_drive(libtls_import_libtls_ed25519_sign(priv, msg, msg_len, sig, &reply),
+                                       &reply, libtls_dispatch);
+    if (status == WASMOS_NLIB_DONE && result) {
+        *result = (int32_t)reply.value;
+    }
+    return status;
+}
+
+static uint64_t nlib_len_libtls_ed25519_verify_pub(uint64_t msg_len) {
+    (void)msg_len;
+    return (uint64_t)(32);
+}
+
+static uint64_t nlib_len_libtls_ed25519_verify_msg(uint64_t msg_len) {
+    (void)msg_len;
+    return (uint64_t)(msg_len);
+}
+
+static uint64_t nlib_len_libtls_ed25519_verify_sig(uint64_t msg_len) {
+    (void)msg_len;
+    return (uint64_t)(64);
+}
+
+__attribute__((visibility("hidden"))) int32_t libtls_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len, const void* sig, int32_t* result) {
+    wasmos_nlib_reply_t reply;
+    wasmos_nlib_touch(&reply, sizeof(reply));
+    uint64_t nlib_pub_len = nlib_len_libtls_ed25519_verify_pub(msg_len);
+    if (nlib_pub_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(pub, (uint32_t)nlib_pub_len);
+    uint64_t nlib_msg_len = nlib_len_libtls_ed25519_verify_msg(msg_len);
+    if (nlib_msg_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(msg, (uint32_t)nlib_msg_len);
+    uint64_t nlib_sig_len = nlib_len_libtls_ed25519_verify_sig(msg_len);
+    if (nlib_sig_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(sig, (uint32_t)nlib_sig_len);
+    int32_t status = wasmos_nlib_drive(libtls_import_libtls_ed25519_verify(pub, msg, msg_len, sig, &reply),
                                        &reply, libtls_dispatch);
     if (status == WASMOS_NLIB_DONE && result) {
         *result = (int32_t)reply.value;

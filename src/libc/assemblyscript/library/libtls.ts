@@ -32,6 +32,11 @@ export const CRYPTO_P256_PUBLIC: u32 = 65;
 export const CRYPTO_ECDH_SHARED: u32 = 32;
 export const CRYPTO_ECDSA_SIG: u32 = 64;
 
+// Ed25519 (RFC 8032) key and signature sizes, in bytes.
+export const CRYPTO_ED25519_PRIVATE: u32 = 32;
+export const CRYPTO_ED25519_PUBLIC: u32 = 32;
+export const CRYPTO_ED25519_SIG: u32 = 64;
+
 // RSA signature schemes (RFC 8017).
 export const CRYPTO_RSA_PKCS1_V15: u32 = 1;
 export const CRYPTO_RSA_PSS: u32 = 2;
@@ -170,6 +175,22 @@ export declare function cryptoEcdsaVerify(
     msgLen: u32,
     sig: usize,
 ): i32;
+
+
+@external("env", "wasmos_crypto_ed25519_keypair")
+export declare function cryptoEd25519Keypair(priv: usize, pub: usize): i32;
+
+
+@external("env", "wasmos_crypto_ed25519_public")
+export declare function cryptoEd25519Public(priv: usize, pub: usize): i32;
+
+
+@external("env", "wasmos_crypto_ed25519_sign")
+export declare function cryptoEd25519Sign(priv: usize, msg: usize, msgLen: u32, sig: usize): i32;
+
+
+@external("env", "wasmos_crypto_ed25519_verify")
+export declare function cryptoEd25519Verify(pub: usize, msg: usize, msgLen: u32, sig: usize): i32;
 
 
 @external("env", "wasmos_crypto_rsa_verify")

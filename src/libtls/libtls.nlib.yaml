@@ -1,16 +1,16 @@
 # The bridged interface of libtls.wlp (scripts/gen_native_lib.py): the calls
-# its facade makes into the mbedTLS payload. The library's C API
-# (wasmos/crypto.h) is the hand-written facade in facade/, which calls these;
-# they are not exported (hidden). Every function returns 0 or a byte count
-# (>= 0), or a negative packed code (abi/errors.yaml, domain crypto). The
-# lengths below are the bytes the native code addresses, so the facade makes
-# exactly those ranges addressable; the algorithm constants they name are
-# those of wasmos/crypto.h.
+# its facade makes into the native payload, mbedTLS and Monocypher. The
+# library's C API (wasmos/crypto.h) is the hand-written facade in facade/,
+# which calls these; they are not exported (hidden). Every function returns 0
+# or a byte count (>= 0), or a negative packed code (abi/errors.yaml, domain
+# crypto). The lengths below are the bytes the native code addresses, so the
+# facade makes exactly those ranges addressable; the algorithm constants they
+# name are those of wasmos/crypto.h.
 library: libtls
 hidden: true
 fibers: 4
 # An RSA verification and an ECDSA signature keep their bignums on the stack
-# of the call that runs them.
+# of the call that runs them, and an Ed25519 call its points.
 fiber_stack: 0x20000
 callbacks:
   # Fills `len` bytes at `buf` from the kernel's entropy: 0, or
@@ -147,4 +147,25 @@ functions:
       - {name: msg_len, type: u32}
       - {name: sig, type: ptr, const: true, len: "sig_len"}
       - {name: sig_len, type: u32}
+    returns: i32
+  # Ed25519 (RFC 8032), from Monocypher: a 32-byte private key (the seed), a
+  # 32-byte public key, a 64-byte signature.
+  - name: libtls_ed25519_public
+    params:
+      - {name: priv, type: ptr, const: true, len: "32"}
+      - {name: pub, type: ptr, len: "32"}
+    returns: i32
+  - name: libtls_ed25519_sign
+    params:
+      - {name: priv, type: ptr, const: true, len: "32"}
+      - {name: msg, type: ptr, const: true, len: "msg_len"}
+      - {name: msg_len, type: u32}
+      - {name: sig, type: ptr, len: "64"}
+    returns: i32
+  - name: libtls_ed25519_verify
+    params:
+      - {name: pub, type: ptr, const: true, len: "32"}
+      - {name: msg, type: ptr, const: true, len: "msg_len"}
+      - {name: msg_len, type: u32}
+      - {name: sig, type: ptr, const: true, len: "64"}
     returns: i32

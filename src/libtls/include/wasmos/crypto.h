@@ -2,13 +2,14 @@
 #define WASMOS_CRYPTO_H
 
 /* crypto.h - the crypto API of libtls.wlp: hashes, HMAC, HKDF, AEAD, ECDH,
- * ECDSA and RSA verification, and random bytes from the kernel's entropy.
+ * ECDSA, Ed25519, RSA verification, and random bytes from the kernel's
+ * entropy.
  *
  * libtls.wlp is a native-backed library (docs/architecture/
  * 41-dynamic-libraries.md, "Native-Backed Libraries"): its wasm facade calls
- * mbedTLS 3.6 compiled as native code of the same package, through the PSA
- * Crypto API. Native code keeps constant-time code constant-time, which a JIT
- * does not promise.
+ * mbedTLS 3.6, through the PSA Crypto API, and Monocypher 4.0.3, for
+ * Ed25519, compiled as native code of the same package. Native code keeps
+ * constant-time code constant-time, which a JIT does not promise.
  *
  * A -pie C module links it as libtls.wlp, a fixed-layout main module in
  * another language names libtls.wlp in its manifest's [libraries] needed and
@@ -28,8 +29,8 @@
  * (ec_public, ecdh, ecdsa_sign: mbedTLS blinds the scalar multiplication with
  * random values), draws on the kernel's entropy. Where the CPU has no
  * random-number instruction (an aarch64 host CPU under HVF may lack one)
- * these return WASMOS_ERR_CRYPTO_NO_ENTROPY; hashes, HMAC, HKDF, AEAD and
- * signature verification need none. */
+ * these return WASMOS_ERR_CRYPTO_NO_ENTROPY; hashes, HMAC, HKDF, AEAD,
+ * signature verification, and Ed25519 other than key generation need none. */
 
 #include <stdint.h>
 
@@ -65,6 +66,13 @@
 #define WASMOS_CRYPTO_ECDH_SHARED 32u
 /* An ECDSA P-256 signature: r then s, 32 bytes each, big-endian. */
 #define WASMOS_CRYPTO_ECDSA_SIG 64u
+
+/* Ed25519 (RFC 8032, 5.1): a private key is the 32-byte seed RFC 8032 calls
+ * the private key (5.1.5), a public key the 32-byte encoded point A, and a
+ * signature R then S, 64 bytes. */
+#define WASMOS_CRYPTO_ED25519_PRIVATE 32u
+#define WASMOS_CRYPTO_ED25519_PUBLIC 32u
+#define WASMOS_CRYPTO_ED25519_SIG 64u
 
 /* RSA signature schemes (RFC 8017): RSASSA-PKCS1-v1_5; RSASSA-PSS with MGF1
  * over the message's hash and any salt length; and RSASSA-PSS whose salt is
@@ -161,6 +169,29 @@ int32_t wasmos_crypto_ecdsa_sign(uint32_t hash, const void* priv, const void* ms
  * curve. */
 int32_t wasmos_crypto_ecdsa_verify(uint32_t hash, const void* pub, const void* msg,
                                    uint32_t msg_len, const void* sig);
+
+/* Writes a new Ed25519 key pair: a private key of random bytes from the
+ * kernel's entropy to `priv` and its public key to `pub`. Returns 0, or
+ * WASMOS_ERR_CRYPTO_NO_ENTROPY, with `priv` cleared, when there is no
+ * entropy. */
+int32_t wasmos_crypto_ed25519_keypair(void* priv, void* pub);
+
+/* Writes the public key of Ed25519 private key `priv` to `pub` (RFC 8032,
+ * 5.1.5). Returns 0; every 32 bytes are a private key. */
+int32_t wasmos_crypto_ed25519_public(const void* priv, void* pub);
+
+/* Ed25519 (pure, RFC 8032, 5.1.6): writes the signature of the `msg_len`
+ * bytes at `msg` under private key `priv` to `sig`. Deterministic: the same
+ * key and message always give the same signature. Returns 0. */
+int32_t wasmos_crypto_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig);
+
+/* Verifies Ed25519 signature `sig` of the message under public key `pub`
+ * (RFC 8032, 5.1.7). Returns 0, or WASMOS_ERR_CRYPTO_SIGNATURE when it does
+ * not verify, which includes an S not below the group order L (so a valid
+ * signature cannot be altered into another) and a public key or R that does
+ * not decode to a point of the curve. */
+int32_t wasmos_crypto_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len,
+                                     const void* sig);
 
 /* Verifies the `sig_len`-byte RSA signature `sig` of the message, hashed with
  * SHA-2 `hash`, under scheme `scheme` and the `key_len`-byte public key `key`:

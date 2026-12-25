@@ -11,7 +11,11 @@
 // the open of that seal with its last tag byte flipped, which fails; then
 // "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
 // its verification (0), and that of the tag with its first byte flipped
-// (AUTH).
+// (AUTH); then "ed25519 <rc> <first> <rc> <first> <last> verify <rc> <rc>":
+// Ed25519 under RFC 8032 7.1's TEST 3, the public key of its private key (the
+// first byte), the signature of its message 0xaf 0x82 (the first and last
+// bytes), its verification (0), and that of the signature with its first byte
+// flipped (SIGNATURE).
 package main
 
 import "unsafe"
@@ -29,6 +33,12 @@ var (
 	sealed [6 + 16]byte
 	opened [6]byte
 	tag    [32]byte
+	// RFC 8032, 7.1, TEST 3: the private key and the message.
+	edPriv = [32]byte{0xc5, 0xaa, 0x8d, 0xf4, 0x3f, 0x9f, 0x83, 0x7b, 0xed, 0xb7, 0x44, 0x2f, 0x31, 0xdc, 0xb7, 0xb1,
+		0x66, 0xd3, 0x85, 0x35, 0x07, 0x6f, 0x09, 0x4b, 0x85, 0xce, 0x3a, 0x2e, 0x0b, 0x44, 0x58, 0xf7}
+	edMsg = [2]byte{0xaf, 0x82}
+	edPub [32]byte
+	edSig [64]byte
 )
 
 func number(v uintptr) string {
@@ -68,9 +78,17 @@ func Main(args []string) int32 {
 	goodRC := cryptoHmacVerify(CryptoSha256, k, 3, k, 3, unsafe.Pointer(&tag[0]), 32)
 	tag[0] ^= 1
 	badRC := cryptoHmacVerify(CryptoSha256, k, 3, k, 3, unsafe.Pointer(&tag[0]), 32)
+	edPubRC := cryptoEd25519Public(unsafe.Pointer(&edPriv[0]), unsafe.Pointer(&edPub[0]))
+	edSignRC := cryptoEd25519Sign(unsafe.Pointer(&edPriv[0]), unsafe.Pointer(&edMsg[0]), 2, unsafe.Pointer(&edSig[0]))
+	edFirst, edLast := edSig[0], edSig[63]
+	edGoodRC := cryptoEd25519Verify(unsafe.Pointer(&edPub[0]), unsafe.Pointer(&edMsg[0]), 2, unsafe.Pointer(&edSig[0]))
+	edSig[0] ^= 1
+	edBadRC := cryptoEd25519Verify(unsafe.Pointer(&edPub[0]), unsafe.Pointer(&edMsg[0]), 2, unsafe.Pointer(&edSig[0]))
 	_ = std.Puts("libtls_go: sha256 " + signed(hashRC) + " " + number(uintptr(digest[0])) + " " +
 		number(uintptr(digest[31])) + " chacha " + signed(sealRC) + " " + number(uintptr(first)) + " " +
 		number(uintptr(last)) + " forged " + signed(openRC) + " hmac " + signed(hmacRC) + " verify " +
-		signed(goodRC) + " " + signed(badRC) + "\n")
+		signed(goodRC) + " " + signed(badRC) + " ed25519 " + signed(edPubRC) + " " +
+		number(uintptr(edPub[0])) + " " + signed(edSignRC) + " " + number(uintptr(edFirst)) + " " +
+		number(uintptr(edLast)) + " verify " + signed(edGoodRC) + " " + signed(edBadRC) + "\n")
 	return 0
 }

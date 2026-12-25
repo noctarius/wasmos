@@ -25,6 +25,9 @@ int32_t libtls_ecdh(uint32_t curve, const void* priv, const void* peer, void* sh
 int32_t libtls_ecdsa_sign(uint32_t hash, const void* priv, const void* msg, uint32_t msg_len, void* sig);
 int32_t libtls_ecdsa_verify(uint32_t hash, const void* pub, const void* msg, uint32_t msg_len, const void* sig);
 int32_t libtls_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint32_t key_len, const void* msg, uint32_t msg_len, const void* sig, uint32_t sig_len);
+int32_t libtls_ed25519_public(const void* priv, void* pub);
+int32_t libtls_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig);
+int32_t libtls_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len, const void* sig);
 
 int32_t libtls_call_random(uint32_t fn, void* buf, uint32_t len);
 

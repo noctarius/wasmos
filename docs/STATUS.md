@@ -1651,19 +1651,25 @@ linked feature documents for rationale and rollout plans.
   order peers refused) and P-256 ECDH, deterministic ECDSA P-256, RSA PKCS#1
   v1.5 and PSS verification (any salt, or the hash-length salt of RFC 8446)
   for 2048- to 4096-bit moduli (`WEAK_KEY` below, `UNSUPPORTED` above), and
-  random bytes from WASI `random_get` through a facade callback. Keys are
-  caller-owned bytes imported per call; mbedTLS allocates from the bridge
-  heap. Bound for C (`-ltls`), Rust, Go, Zig and AssemblyScript.
+  random bytes from WASI `random_get` through a facade callback. Ed25519
+  (RFC 8032: key pair, public key of a seed, deterministic signing,
+  verification refusing S at or above the group order) comes from
+  Monocypher 4.0.3's SHA-512 variant (`libs/monocypher`,
+  `src/optional/monocypher-ed25519.c`) in the same payload; signing and
+  verification need no entropy. Keys are caller-owned bytes imported per
+  call, an Ed25519 call wiping the secret key it expands; mbedTLS allocates
+  from the bridge heap. Bound for C (`-ltls`), Rust, Go, Zig and
+  AssemblyScript.
   `tests/test_libtls_crypto.py` checks every primitive against published
   vectors or, where none is published (HMAC-SHA3, 8 KiB HMAC keys, HKDF with
   SHA-384 and SHA3-256), independently computed ones (examples/c/libtls_probe),
-  plus the refusals of tampered ECDSA, RSA and AEAD inputs, a probe in each
-  other language, and the fail-closed path on an x86_64 CPU without RDRAND,
+  plus the refusals of tampered ECDSA, Ed25519, RSA and AEAD inputs, a probe
+  in each other language (Ed25519 against RFC 8032 7.1's TEST 3), and the fail-closed path on an x86_64 CPU without RDRAND,
   by the names of the checks that answer `NO_ENTROPY`. Where `random_get`
   fails (aarch64 HVF on a CPU without `RNDR`) key generation and private-key
   elliptic-curve operations answer `NO_ENTROPY`, with no fallback generator
-  (#649). Not built: the TLS client API (#835); Ed25519, which mbedTLS 3.6
-  lacks. net-stack keeps its static mbedTLS.
+  (#649). Not built: the TLS client API (#835). net-stack keeps its static
+  mbedTLS.
 - libc has `timingsafe_bcmp` and `timingsafe_memcmp` (`string.h`, best-effort
   constant time: no data-dependent branch in the source or WARP's code), also
   in native services that compile `string.c`; Rust wraps them as

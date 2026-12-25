@@ -2497,7 +2497,12 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
   A `race`/`all` registers every source or none. A group record still active from
   an earlier unsettled call is refused, and a registration that fails after some
   sources are linked unlinks them again, so a `NULL` return leaves no
-  continuation registered.
+  continuation registered and no input bound to a runtime it did not have.
+  Settlement alone does not make a record reusable: starting a new group resets
+  the group future, so a record is reused only after every consumer of its
+  previous group future has run. A continuation chained on the old future that is
+  still queued at reuse is stranded or receives the next group's result; the
+  runtime does not refuse that reuse (#989).
 
 - **L2 — Coroutine scheduler (the part that diverges):**
 

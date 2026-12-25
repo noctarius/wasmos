@@ -267,7 +267,11 @@ wasmos_future_t* wasmos_future_then(wasmos_native_coroutine_runtime_t* runtime,
  * is 0, the group is still active from an earlier unsettled call, all() has no
  * values array, or an input is NULL, pinned to another runtime, or paired with
  * an already-active continuation. Every source is registered or none is: a
- * NULL return leaves no continuation linked. */
+ * NULL return leaves no continuation linked and no input bound to a runtime it
+ * did not have. Reuse a group only after every consumer of its previous group
+ * future has run: starting a group resets that future, so a continuation still
+ * chained on it is stranded or receives the new group's result, and the
+ * runtime does not refuse that reuse (#989). */
 wasmos_future_t* wasmos_future_race(wasmos_native_coroutine_runtime_t* runtime,
                                     wasmos_future_group_t* group, wasmos_future_t* const* inputs,
                                     size_t count, wasmos_future_continuation_t* continuations);

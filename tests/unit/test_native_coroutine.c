@@ -1036,8 +1036,8 @@ static int test_group_partial_registration_unlinks(void) {
         return __LINE__;
     }
     if (group.active || continuations[0].active || continuations[1].active ||
-        first.continuations != NULL || second.continuations != NULL ||
-        first.runtime != NULL || second.runtime != NULL) {
+        first.continuations != NULL || second.continuations != NULL || first.runtime != NULL ||
+        second.runtime != NULL) {
         return __LINE__;
     }
     if (!wasmos_promise_resolve(&first_promise, 5u) || wasmos_native_coroutine_run(&runtime) != 0 ||

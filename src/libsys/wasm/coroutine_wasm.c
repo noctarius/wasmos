@@ -417,7 +417,13 @@ static int32_t group_error(void* user, int32_t status, uintptr_t* out_value) {
  * a record that now describes another group. A registration that fails after
  * some sources are linked -- possible only when linking rewrites caller storage
  * the validation pass already read -- unlinks those sources again, so a NULL
- * return leaves no continuation registered. */
+ * return leaves no continuation registered. A source that had no runtime takes
+ * the binding only once every source is linked, so a NULL return also leaves
+ * it unbound.
+ *
+ * TODO(#989): a record whose group future has settled is accepted again even
+ * while a continuation chained on that future is still queued; resetting the
+ * future strands that continuation or hands it the next group's result. */
 static wasmos_future_t*
 future_group_start(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
                    wasmos_future_t* const* inputs, size_t count, uintptr_t* values,
@@ -440,20 +446,25 @@ future_group_start(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
     wasmos_future_init(&group->future, &group->promise);
     group->future.runtime = runtime;
     for (size_t i = 0; i < count; ++i) {
-        if (!inputs[i] || !wasmos_future_then(runtime,
-                                              inputs[i],
-                                              &continuations[i],
-                                              group_success,
-                                              group_error,
-                                              &continuations[i])) {
+        wasmos_future_t* input = inputs[i];
+        bool unbound = input && !input->runtime;
+        if (!input ||
+            !wasmos_future_then(
+                runtime, input, &continuations[i], group_success, group_error, &continuations[i])) {
             for (size_t linked = 0; linked < i; ++linked)
                 continuation_cancel(runtime, &continuations[linked]);
             group->active = false;
             return NULL;
         }
+        /* Nothing settles or dispatches while sources are linked, so an unbound
+         * source can stay unbound until the loop below binds every source. */
+        if (unbound)
+            input->runtime = NULL;
         continuations[i].group = group;
         continuations[i].group_index = i;
     }
+    for (size_t i = 0; i < count; ++i)
+        continuations[i].future->runtime = runtime;
     return &group->future;
 }
 

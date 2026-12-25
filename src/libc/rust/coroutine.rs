@@ -562,7 +562,10 @@ impl FutureGroup {
     /// every continuation unused, and every input either unowned or owned by
     /// `runtime`; a `None` leaves no continuation registered. The input
     /// pointers are read during this call only, but the futures themselves and
-    /// both slices must stay live until the returned future settles.
+    /// both slices must stay live until the returned future settles. Reuse the
+    /// group only after every consumer of its previous future has run: a new
+    /// start resets that future, stranding a continuation still chained on it
+    /// or handing it the new result (#989).
     pub fn race<'a>(
         &'a mut self,
         runtime: &mut Runtime,

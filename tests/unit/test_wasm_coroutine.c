@@ -1398,8 +1398,8 @@ static int test_group_partial_registration_unlinks(void) {
     if (wasmos_future_race(&runtime, &group, inputs, 2u, continuations))
         return __LINE__;
     if (group.active || continuations[0].active || continuations[1].active ||
-        first.continuations != NULL || second.continuations != NULL ||
-        first.runtime != NULL || second.runtime != NULL)
+        first.continuations != NULL || second.continuations != NULL || first.runtime != NULL ||
+        second.runtime != NULL)
         return __LINE__;
     /* Settling the source dispatches nothing that belonged to the failed group,
      * and the record takes a fresh registration. */

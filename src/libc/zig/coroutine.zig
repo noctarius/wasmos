@@ -235,7 +235,10 @@ pub const FutureGroup = extern struct {
     /// continuation unused, and every input either unowned or owned by
     /// `runtime`; otherwise null, with no continuation registered. The input
     /// pointers are read during this call only, but the futures themselves and
-    /// both arrays must stay live until the returned future settles.
+    /// both arrays must stay live until the returned future settles. Reuse the
+    /// group only after every consumer of its previous future has run: a new
+    /// start resets that future, stranding a continuation still chained on it
+    /// or handing it the new result (#989).
     pub fn race(self: *FutureGroup, runtime: *Runtime, inputs: []const *Future, continuations: []Continuation) ?*Future {
         if (inputs.len == 0 or inputs.len != continuations.len) return null;
         return wasmos_future_race(runtime, self, @ptrCast(inputs.ptr), inputs.len, continuations.ptr);

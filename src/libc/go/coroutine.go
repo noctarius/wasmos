@@ -596,8 +596,9 @@ func (op *IPCFuture) Send(loop *EventLoop, destination, source, msgType, arg0, a
 }
 
 // Cancel stops tracking an in-flight request and rejects its future with status
-// (a non-negative status becomes -1). Only local tracking stops: a late reply
-// from the peer is then dispatched as an ordinary message.
+// (a non-negative status becomes WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS). Only
+// local tracking stops: a late reply from the peer is then dispatched as an
+// ordinary message.
 func (op *IPCFuture) Cancel(status int32) {
 	if op != nil {
 		wasmIPCFutureCancel(op, status)
@@ -905,7 +906,9 @@ func (fsAPI) StatAsync(path string) *AsyncFSOperation {
 // continuation registered. The group storage, including this slice pair, must
 // stay live until the returned future settles, at which point the runtime
 // releases the continuations still registered on the losing inputs (see
-// wasmos_future_group in coroutine_wasm.h).
+// wasmos_future_group in coroutine_wasm.h). Reuse g only after every consumer
+// of its previous future has run: a new start resets that future, stranding a
+// continuation still chained on it or handing it the new result (#989).
 func (g *FutureGroup) Race(runtime *Runtime, inputs []*Future, continuations []Continuation) *Future {
 	if runtime == nil || len(inputs) == 0 || len(inputs) != len(continuations) {
 		return nil

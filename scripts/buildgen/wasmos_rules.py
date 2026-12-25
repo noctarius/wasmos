@@ -400,8 +400,10 @@ def guest(
 
 # A native payload (src/drivers/include/wasmos_native_lib.h): position-
 # independent freestanding code with nothing exported but what a source marks,
-# and no floating-point or vector register use -- the kernel does not preserve
-# those of ring-3 code across preemption.
+# and no floating-point or vector register use. TODO(#821): the kernel
+# preserves those of ring-3 code across every kernel entry (docs/architecture/
+# 08, "FP/SIMD state"); the flag stays until the native-backed libraries are
+# checked without it.
 NATIVE_PAYLOAD_CFLAGS = [
     "-std=c11",
     "-O2",

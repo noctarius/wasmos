@@ -45,6 +45,17 @@ static inline void arch_cpu_relax(void) {
 #endif
 }
 
+/* Run the work this CPU owes other CPUs while it waits for a spinlock: a TLB
+ * shootdown request addressed to it (tlb_shootdown_poll). spinlock_lock calls
+ * it on each failed attempt, with interrupts masked and preemption disabled,
+ * so the CPU id it acts for is the one it runs on. The request's NMI reaches a
+ * masked CPU, but the poll answers it without the NMI too, so a signal held
+ * back cannot deadlock a sender waiting on a CPU that waits on a lock the
+ * sender holds. QEMU TCG on an arm64 host holds it back: it keeps a CPU
+ * NMI-blocked past its handler's iretq until the next iret (#796).
+ * Implemented in arch/x86_64/cpu_x86_64.c. */
+void arch_spin_masked_poll(void);
+
 /* Return the current interrupt state and mask interrupts. The read and the mask
  * are one uninterruptible sequence from the caller's point of view: no
  * interrupt is taken between them on this CPU. */

@@ -9,9 +9,11 @@
  * and returns to the facade, which runs the callback and resumes the fiber.
  *
  * One process thread runs wasm code at a time, so nothing here locks.
- * Native code is compiled for the general-purpose registers only: the kernel
- * does not preserve floating-point and vector registers of ring-3 code across
- * preemption. */
+ * Native code is compiled for the general-purpose registers only.
+ * TODO(#821): the kernel preserves the floating-point and vector registers of
+ * ring-3 code across every kernel entry (docs/architecture/08, "FP/SIMD
+ * state"); the flag stays until the native-backed libraries are checked
+ * without it. */
 #ifndef WASMOS_NBRIDGE_H
 #define WASMOS_NBRIDGE_H
 

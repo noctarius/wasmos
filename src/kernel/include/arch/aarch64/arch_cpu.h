@@ -59,6 +59,10 @@ static inline void arch_wait_for_interrupt(void) {
                          : "memory");
 }
 
+/* A spinning CPU owes other CPUs nothing: TLB invalidation is broadcast in
+ * hardware (TLBI ...IS), with no request to answer. */
+static inline void arch_spin_masked_poll(void) {}
+
 /* Ask every other online CPU to stop (SGI-based on aarch64). SMP builds only;
  * implemented out of line. */
 void arch_stop_other_cpus(void);

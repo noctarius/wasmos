@@ -93,7 +93,8 @@
 .endm
 
 # USER_FP_SAVE / USER_FP_RESTORE - the x87/SSE state of interrupted ring-3
-# code across the timer stub's C handler (isr_irq_0). cs_off is the offset of
+# code across the C handler of every stub that can return to ring 3: the
+# timer, device IRQ, MSI, NMI, #PF and int 0x80. cs_off is the offset of
 # the CPU-pushed CS from %rsp once PUSH_REGS has run. Only an entry from ring 3
 # (CS.RPL 3) is handled: the state goes to the FXSAVE64 image
 # cpu_local_t.arch.user_fp_state points at, the dispatched thread's
@@ -128,12 +129,17 @@
 # context. Saves all GPRs so x86_nmi_handler can read rbp (for a backtrace) and
 # the iret frame (rip/cs/rflags/rsp). In the panic case x86_nmi_handler never
 # returns (it halts this CPU); for an unexpected NMI it returns and this iretqs.
+# TODO(#968): an NMI taken in a stub entered from ring 3, before its
+# USER_FP_SAVE or after its USER_FP_RESTORE, sees CS=0x08 and saves nothing,
+# so SSE code in x86_nmi_handler can change the ring-3 thread's XMM registers.
 .extern x86_nmi_handler
 .global isr_nmi
 isr_nmi:
     PUSH_REGS
+    USER_FP_SAVE 128
     movq %rsp, %rdi          # arg0 = pointer to saved register frame
     CALL_C_ALIGNED x86_nmi_handler
+    USER_FP_RESTORE 128
     POP_REGS
     iretq
 
@@ -357,9 +363,11 @@ isr_exception_13:
 isr_exception_14:
     # #PF is the only exception whose handler can return to the faulting
     # instruction (page mapped on demand, or a stale-TLB retry), so the full
-    # register set is saved and restored around the call. arg0 = error code,
+    # register set, x87/SSE state included, is saved and restored around the
+    # call. arg0 = error code,
     # arg1 = the CPU frame it heads.
     PUSH_REGS
+    USER_FP_SAVE 136
     mov 120(%rsp), %rdi
     leaq 120(%rsp), %rsi
     subq $8, %rsp
@@ -371,6 +379,7 @@ isr_exception_14:
     mov $14, %rdi
     CALL_C_ALIGNED x86_exception_panic_frame
 2:
+    USER_FP_RESTORE 136
     POP_REGS
     add $8, %rsp
     iretq
@@ -503,8 +512,10 @@ isr_irq_0:
 .global isr_irq_\num
 isr_irq_\num:
     PUSH_REGS
+    USER_FP_SAVE 128
     mov $\vec, %rdi
     CALL_C_ALIGNED x86_irq_handler
+    USER_FP_RESTORE 128
     POP_REGS
     iretq
 .endm
@@ -519,8 +530,10 @@ isr_irq_\num:
 .global isr_msi_\num
 isr_msi_\num:
     PUSH_REGS
+    USER_FP_SAVE 128
     mov $\vec, %rdi
     CALL_C_ALIGNED x86_msi_handler
+    USER_FP_RESTORE 128
     POP_REGS
     iretq
 .endm
@@ -571,19 +584,17 @@ isr_lapic_spurious:
 isr_syscall_128:
     # Syscall boundary (int 0x80). The C handler receives a pointer to the
     # saved register frame and returns the syscall result in RAX. Every
-    # general-purpose register but RAX comes back as it was. XMM0-XMM15 follow
-    # a SysV call: they are not preserved, and the native wrappers
-    # (wasmos/syscall_x86_64.h) declare them clobbered. FCW and MXCSR are not
-    # preserved across a syscall that blocks: this stub loads no vector state,
-    # so the thread gets those of the ring-3 context last restored on the CPU.
-    # TODO(#796): the vector registers of the trapping thread are not restored
-    # here, nor by the device IRQ, MSI, NMI and #PF stubs, so kernel C that
-    # uses SSE on those paths clobbers them; restoring them at those exits
-    # wedges the SMP boot in a TLB-shootdown wait with every CPU NMI-blocked.
+    # general-purpose register but RAX comes back as it was, and so does the
+    # x87/SSE state (USER_FP_SAVE / USER_FP_RESTORE), blocking or not: a call
+    # that blocks returns here once its thread is dispatched again, and
+    # dispatch points %gs:user_fp_state at that thread's image. WARP_RETURN
+    # leaves by a longjmp and never reaches the restore.
     PUSH_REGS
+    USER_FP_SAVE 128
     mov %rsp, %rdi
     CALL_C_ALIGNED syscall_dispatch
     movq %rax, 112(%rsp)
+    USER_FP_RESTORE 128
     POP_REGS
     iretq
 

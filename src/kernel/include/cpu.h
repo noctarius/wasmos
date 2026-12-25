@@ -25,10 +25,11 @@ void cpu_relocate_tables_high(void);
 void cpu_set_kernel_stack(uint64_t rsp0);
 
 /* Name the FP/SIMD save area (process_context_t.fp_state) of the thread the
- * calling CPU is about to run, so a timer interrupt from that thread's user
- * mode saves its FP/SIMD state there. Called by the scheduler on every
- * dispatch, next to cpu_set_kernel_stack. x86_64: cpu_local_t.arch.
- * user_fp_state, which the timer stub reads (cpu_isr.S USER_FP_SAVE).
+ * calling CPU is about to run, so a kernel entry from that thread's user mode
+ * saves its FP/SIMD state there and a return to user mode loads it back.
+ * Called by the scheduler on every dispatch, next to cpu_set_kernel_stack.
+ * x86_64: cpu_local_t.arch.user_fp_state, which the trap stubs read (cpu_isr.S
+ * USER_FP_SAVE / USER_FP_RESTORE).
  * aarch64: no effect; its exception vectors save the FP/SIMD registers on the
  * kernel stack. */
 void cpu_set_user_fp_area(uint8_t* fp_state);

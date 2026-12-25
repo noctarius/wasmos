@@ -11,6 +11,8 @@ system-call wrappers, and its argument selects what it does.
 - Through the table it reaches every family of native call, and a context id
   it names that is not its own changes nothing.
 - The anonymous memory it maps is given back when it exits.
+- Its vector registers and FP control registers come back unchanged from a
+  page fault the kernel resolves and from a system call.
 - /sys/proc/<pid>/ring reads 3 for it and 0 for the same probe built for the
   ring-0 loader (examples/r0probe.wap), which the ring-0 loader runs until
   #175 removes it.
@@ -178,6 +180,18 @@ class NativeRing3Test(unittest.TestCase):
             f"{MEM_RUNS} exited probes kept {(before - after) >> 10} KiB "
             f"(free {before >> 10} KiB before, {after >> 10} KiB after)",
         )
+
+    def test_f_vector_state_survives_a_kernel_entry(self):
+        """Regression: #796
+
+        A kernel entry from ring 3 that returns to the interrupted code hands
+        it back every vector register and the FP control registers as they
+        were, although the kernel's C is free to use SSE: the first touch of a
+        vm_map page, resolved by the #PF handler, and on x86_64 an int-0x80
+        xfer_buffer_acquire, whose kernel C copies with SSE."""
+        out, status = self._probe("fp")
+        self.assertIn(b"[r3probe] fp ok", out, f"\n{out.decode('utf-8', 'replace')}")
+        self.assertEqual(status, 0)
 
     def test_e_an_abi_refusal_ends_start_failed(self):
         """The start file ends an entry's -2 START_FAILED with

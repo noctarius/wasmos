@@ -34,10 +34,30 @@ int kpanic_in_progress(void) {
     return (int)__atomic_load_n(&g_panicking, __ATOMIC_ACQUIRE);
 }
 
+/* Set while a thread runs tlb_shootdown_poll on behalf of its CPU. */
+static _Thread_local int t_polling;
+/* One-shot: the next invalidation CPU 1 makes from tlb_shootdown_poll is
+ * interrupted by CPU 1's signal handler, and does not resume until a second
+ * request has marked and signalled CPU 1. */
+static uint32_t g_interrupt_poll_once;
+static uint64_t g_watch_va;       /* the second request's range */
+static uint32_t g_cpu1_saw_watch; /* CPU 1 invalidated g_watch_va */
+
+static void pause_us(long us);
+static int wait_until_at_least(const uint32_t* word, uint32_t value, long timeout_us);
+
 void arch_tlb_invalidate_local(uint64_t va, uint64_t len) {
     (void)len;
     __atomic_store_n(&g_last_va[t_cpu], va, __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_invalidations[t_cpu], 1u, __ATOMIC_ACQ_REL);
+    if (t_cpu == 1u && va == __atomic_load_n(&g_watch_va, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&g_cpu1_saw_watch, 1u, __ATOMIC_RELEASE);
+    }
+    if (t_cpu == 1u && t_polling &&
+        __atomic_exchange_n(&g_interrupt_poll_once, 0u, __ATOMIC_ACQ_REL)) {
+        (void)tlb_shootdown_service(1u);
+        (void)wait_until_at_least(&g_signalled[1], 2u, 2000000L);
+    }
 }
 
 /* When the signal for g_foreign_after goes out, a foreign NMI is delivered to
@@ -69,6 +89,17 @@ uint32_t arch_tlb_shootdown_self(void) {
 static void pause_us(long us) {
     struct timespec ts = {0, us * 1000L};
     nanosleep(&ts, 0);
+}
+
+/* 1 once *word >= value, 0 after timeout_us without it. */
+static int wait_until_at_least(const uint32_t* word, uint32_t value, long timeout_us) {
+    for (long waited = 0; waited < timeout_us; waited += 100) {
+        if (__atomic_load_n(word, __ATOMIC_ACQUIRE) >= value) {
+            return 1;
+        }
+        pause_us(100);
+    }
+    return __atomic_load_n(word, __ATOMIC_ACQUIRE) >= value;
 }
 
 /* The NMI of CPU `arg`: services a signal as soon as it is raised. */
@@ -312,6 +343,204 @@ static int test_a_panic_releases_a_waiting_sender(void) {
     return rc;
 }
 
+static uint32_t g_spin_stop;
+static uint32_t g_sender_a_done;
+static uint32_t g_sender_b_done;
+static uint32_t g_b_saw_at_return;
+
+/* CPU 1 spinning with interrupts masked: polls for a request addressed to it
+ * until told to stop, as spinlock_lock's retry loop does. */
+static void* masked_spinner_thread(void* arg) {
+    (void)arg;
+    t_cpu = 1u;
+    t_polling = 1;
+    while (!__atomic_load_n(&g_spin_stop, __ATOMIC_ACQUIRE)) {
+        tlb_shootdown_poll(1u);
+    }
+    return 0;
+}
+
+static void* sender_a_thread(void* arg) {
+    t_cpu = 0u;
+    tlb_shootdown_range((uint64_t)(uintptr_t)arg, 0x1000ull);
+    __atomic_store_n(&g_sender_a_done, 1u, __ATOMIC_RELEASE);
+    return 0;
+}
+
+/* CPU 2 sends the watched request once CPU 0's has completed, and records
+ * whether CPU 1 had invalidated it by the time the call returned. */
+static void* sender_b_thread(void* arg) {
+    (void)arg;
+    t_cpu = 2u;
+    (void)wait_until_at_least(&g_sender_a_done, 1u, 4000000L);
+    tlb_shootdown_range(__atomic_load_n(&g_watch_va, __ATOMIC_ACQUIRE), 0x1000ull);
+    __atomic_store_n(
+        &g_b_saw_at_return, __atomic_load_n(&g_cpu1_saw_watch, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sender_b_done, 1u, __ATOMIC_RELEASE);
+    return 0;
+}
+
+/* Delivers signals to CPU 1 until one is foreign, so a case starts with
+ * nothing owed or counted ahead there whatever ran before it. */
+static void drain_cpu1(void) {
+    uint32_t saved = t_cpu;
+    t_cpu = 1u;
+    for (int i = 0; i < 8 && tlb_shootdown_service(1u) != 0; ++i) {
+    }
+    t_cpu = saved;
+}
+
+/* Lets a CPU 1 the test made deaf answer again, and re-raises its signal, so a
+ * sender a failed case left waiting completes. */
+static void undeafen_cpu1(void) {
+    __atomic_store_n(&g_deaf[1], 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_signal_pending[1], 1u, __ATOMIC_RELEASE);
+}
+
+/* Regression: #796 -- under QEMU TCG on an arm64 host a CPU stays NMI-blocked
+ * after its NMI handler's iretq, so it never takes the next shootdown signal.
+ * Spinning with interrupts masked on g_paging_lock, held by the sender waiting
+ * on it, it deadlocked the machine. A CPU whose signal never arrives answers
+ * the request from its spin loop, and the signal that arrives late still
+ * counts as the request's, not as a foreign NMI. */
+static int test_a_masked_spinner_answers_with_its_signal_held_back(void) {
+    pthread_t spinner;
+    pthread_t sender;
+    int rc = 0;
+    start_cpus();
+    drain_cpu1();
+    __atomic_store_n(&g_deaf[1], 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_spin_stop, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sender_a_done, 0u, __ATOMIC_RELEASE);
+    pthread_create(&spinner, 0, masked_spinner_thread, 0);
+    pthread_create(&sender, 0, sender_a_thread, (void*)(uintptr_t)0xA000u);
+    if (!wait_until_at_least(&g_sender_a_done, 1u, 2000000L)) {
+        rc = __LINE__; /* the sender waits on CPU 1 forever */
+        undeafen_cpu1();
+    }
+    pthread_join(sender, 0);
+    __atomic_store_n(&g_spin_stop, 1u, __ATOMIC_RELEASE);
+    pthread_join(spinner, 0);
+    if (rc == 0 && (g_invalidations[1] != 1u || g_last_va[1] != 0xA000ull)) {
+        rc = __LINE__;
+    }
+    /* The held-back signal arrives. */
+    t_cpu = 1u;
+    if (rc == 0 && tlb_shootdown_service(1u) != 1) {
+        rc = __LINE__; /* taken as a foreign NMI */
+    }
+    if (rc == 0 && g_invalidations[1] != 1u) {
+        rc = __LINE__; /* the request was serviced twice */
+    }
+    t_cpu = 0u;
+    __atomic_store_n(&g_deaf[1], 0u, __ATOMIC_RELEASE);
+    stop_cpus();
+    return rc;
+}
+
+/* Regression: #796 -- the signal handler can interrupt the poll between its
+ * invalidation and its acknowledgement, acknowledge the same request itself,
+ * and the next request can mark the CPU before the poll resumes. The resumed
+ * poll's acknowledgement belongs to the first request: it must not clear the
+ * second one's mark before the CPU has invalidated that range. */
+static int test_an_interrupted_poll_does_not_acknowledge_the_next_request(void) {
+    pthread_t spinner;
+    pthread_t sender_a;
+    pthread_t sender_b;
+    int rc = 0;
+    start_cpus();
+    drain_cpu1();
+    __atomic_store_n(&g_deaf[1], 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_spin_stop, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sender_a_done, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sender_b_done, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_b_saw_at_return, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_cpu1_saw_watch, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_watch_va, 0xB000ull, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_interrupt_poll_once, 1u, __ATOMIC_RELEASE);
+    pthread_create(&spinner, 0, masked_spinner_thread, 0);
+    pthread_create(&sender_b, 0, sender_b_thread, 0);
+    pthread_create(&sender_a, 0, sender_a_thread, (void*)(uintptr_t)0xA000u);
+    if (!wait_until_at_least(&g_sender_b_done, 1u, 4000000L)) {
+        rc = __LINE__; /* a sender waits on CPU 1 forever */
+        undeafen_cpu1();
+        __atomic_store_n(&g_interrupt_poll_once, 0u, __ATOMIC_RELEASE);
+    }
+    pthread_join(sender_a, 0);
+    pthread_join(sender_b, 0);
+    __atomic_store_n(&g_spin_stop, 1u, __ATOMIC_RELEASE);
+    pthread_join(spinner, 0);
+    if (rc == 0 && __atomic_load_n(&g_b_saw_at_return, __ATOMIC_ACQUIRE) != 1u) {
+        rc = __LINE__; /* the second request returned before CPU 1 invalidated it */
+    }
+    __atomic_store_n(&g_watch_va, 0ull, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_deaf[1], 0u, __ATOMIC_RELEASE);
+    /* The second request's held-back signal arrives, and whatever the case's
+     * stand-in NMI left counted ahead. */
+    drain_cpu1();
+    stop_cpus();
+    return rc;
+}
+
+/* Regression: #796 -- under KVM a CPU spinning for a lock answered request A
+ * from its poll before A's NMI arrived; request B then marked and signalled
+ * it, and A's late NMI serviced B and caught the accounting up past B's
+ * signal. B's NMI found nothing owed, was taken as a diagnosis NMI, and the
+ * thread dump it ran inside the NMI faulted (boot-and-init, x86_64 KVM). A
+ * late signal of an answered request and the signal it caught up past both
+ * count as shootdown signals; the next NMI with nothing owed is foreign. */
+static int test_a_late_signal_after_a_polled_answer_is_not_foreign(void) {
+    pthread_t spinner;
+    pthread_t sender;
+    int rc = 0;
+    start_cpus();
+    drain_cpu1();
+    __atomic_store_n(&g_deaf[1], 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_spin_stop, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sender_a_done, 0u, __ATOMIC_RELEASE);
+    /* Request A is answered by CPU 1's poll; its signal is held back. */
+    pthread_create(&spinner, 0, masked_spinner_thread, 0);
+    pthread_create(&sender, 0, sender_a_thread, (void*)(uintptr_t)0xC000u);
+    if (!wait_until_at_least(&g_sender_a_done, 1u, 2000000L)) {
+        rc = __LINE__;
+        undeafen_cpu1();
+    }
+    pthread_join(sender, 0);
+    __atomic_store_n(&g_spin_stop, 1u, __ATOMIC_RELEASE);
+    pthread_join(spinner, 0);
+    /* Request B marks and signals CPU 1, which no longer polls. */
+    __atomic_store_n(&g_sender_a_done, 0u, __ATOMIC_RELEASE);
+    pthread_create(&sender, 0, sender_a_thread, (void*)(uintptr_t)0xD000u);
+    (void)wait_until_at_least(&g_signalled[1], 2u, 2000000L);
+    /* A's held-back signal arrives and services B. */
+    t_cpu = 1u;
+    if (rc == 0 && tlb_shootdown_service(1u) != 1) {
+        rc = __LINE__;
+    }
+    t_cpu = 0u;
+    if (!wait_until_at_least(&g_sender_a_done, 1u, 2000000L)) {
+        rc = rc ? rc : __LINE__;
+        undeafen_cpu1();
+    }
+    pthread_join(sender, 0);
+    t_cpu = 1u;
+    if (rc == 0 && g_last_va[1] != 0xD000ull) {
+        rc = __LINE__; /* B was not serviced */
+    }
+    /* B's signal arrives: a shootdown's, not a diagnosis. */
+    if (rc == 0 && tlb_shootdown_service(1u) != 1) {
+        rc = __LINE__;
+    }
+    /* Nothing is owed any more: the next NMI is foreign. */
+    if (rc == 0 && tlb_shootdown_service(1u) != 0) {
+        rc = __LINE__;
+    }
+    t_cpu = 0u;
+    __atomic_store_n(&g_deaf[1], 0u, __ATOMIC_RELEASE);
+    stop_cpus();
+    return rc;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_every_online_cpu_has_invalidated_on_return),
@@ -321,6 +550,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_foreign_signal_before_the_real_one_stays_foreign),
         WASMOS_TEST_CASE(test_concurrent_senders_all_complete),
         WASMOS_TEST_CASE(test_a_panic_releases_a_waiting_sender),
+        WASMOS_TEST_CASE(test_a_masked_spinner_answers_with_its_signal_held_back),
+        WASMOS_TEST_CASE(test_an_interrupted_poll_does_not_acknowledge_the_next_request),
+        WASMOS_TEST_CASE(test_a_late_signal_after_a_polled_answer_is_not_foreign),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

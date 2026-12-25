@@ -203,19 +203,19 @@ int32_t wasmos_crypto_ed25519_keypair(void* priv, void* pub) {
 
 int32_t wasmos_crypto_ed25519_public(const void* priv, void* pub) {
     int32_t value = 0;
-    int32_t rc = ready();
-    return rc ? rc : answer(libtls_ed25519_public(priv, pub, &value), value);
+    int32_t rc = libtls_ready();
+    return rc ? rc : libtls_answer(libtls_ed25519_public(priv, pub, &value), value);
 }
 
 int32_t wasmos_crypto_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig) {
     int32_t value = 0;
-    int32_t rc = ready();
-    return rc ? rc : answer(libtls_ed25519_sign(priv, msg, msg_len, sig, &value), value);
+    int32_t rc = libtls_ready();
+    return rc ? rc : libtls_answer(libtls_ed25519_sign(priv, msg, msg_len, sig, &value), value);
 }
 
 int32_t wasmos_crypto_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len,
                                      const void* sig) {
     int32_t value = 0;
-    int32_t rc = ready();
-    return rc ? rc : answer(libtls_ed25519_verify(pub, msg, msg_len, sig, &value), value);
+    int32_t rc = libtls_ready();
+    return rc ? rc : libtls_answer(libtls_ed25519_verify(pub, msg, msg_len, sig, &value), value);
 }

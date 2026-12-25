@@ -16,6 +16,14 @@
 //! first byte), the signature of its message 0xaf 0x82 (the first and last
 //! bytes), its verification (0), and that of the signature with its first byte
 //! flipped (SIGNATURE).
+//!
+//! Then it opens a TLS session without a peer (wasmos/tls.h) and prints
+//! "libtls_zig: tls untrusted <rc> trust <ok> bad <rc> open <id> version <v>
+//! free <rc> <rc>": a session before any trust anchor is loaded (NO_TRUST),
+//! whether the system trust store loaded (1), a session for an empty host
+//! (the crypto domain's BAD_ARGS), the first session's id (0x10001), its
+//! version before a handshake (0), and freeing it twice (0, then
+//! BAD_SESSION).
 const wasmos = @import("wasmos.zig");
 const tls = @import("libtls.zig");
 
@@ -58,6 +66,16 @@ pub fn main() u8 {
     _ = wasmos.stdlib.println("libtls_zig: sha256 {d} {d} {d} chacha {d} {d} {d} forged {d} hmac {d} verify {d} {d} ed25519 {d} {d} {d} {d} {d} verify {d} {d}", .{
         hash_rc,   digest[0], digest[31], seal_rc,  first,   last,       open_rc,   hmac_rc, good_rc, bad_rc,
         ed_pub_rc, ed_pub[0], ed_sign_rc, ed_first, ed_last, ed_good_rc, ed_bad_rc,
+    }) catch {};
+    const untrusted = tls.wasmos_tls_client("example.com");
+    const trust: i32 = if (tls.wasmos_tls_trust_system() > 0) 1 else 0;
+    const bad = tls.wasmos_tls_client("");
+    const open = tls.wasmos_tls_client("example.com");
+    const version = tls.wasmos_tls_version(open);
+    const freed = tls.wasmos_tls_free(open);
+    const again = tls.wasmos_tls_free(open);
+    _ = wasmos.stdlib.println("libtls_zig: tls untrusted {d} trust {d} bad {d} open {d} version {d} free {d} {d}", .{
+        untrusted, trust, bad, open, version, freed, again,
     }) catch {};
     return 0;
 }

@@ -21,7 +21,9 @@ binding: SHA-256 of "abc", a ChaCha20-Poly1305 seal under RFC 8439 2.8.2's
 key, nonce and AAD, the refused open of that seal with a flipped tag byte,
 HMAC, and Ed25519 under RFC 8032's TEST 3: the public key, the signature,
 its verification, and the refused verification of that signature with a
-flipped byte.
+flipped byte; then the TLS client's binding (wasmos/tls.h), with a session
+that never meets a peer: the refusals before a trust anchor and of an empty
+host, the system trust store, and a session's id, version and free.
 
 Every check that draws randomness -- key generation, and the blinding mbedTLS
 applies to every elliptic-curve scalar multiplication -- needs random_get
@@ -186,6 +188,17 @@ LANGUAGE_TAIL = (
 # with "abd" through their timingsafe wrappers: Rust's eq is a bool (1, 0) and
 # AssemblyScript's bcmp a C-style result (0, 1); both orderings are 0, -1.
 RUST_TIMINGSAFE_TAIL = b" timingsafe 1 0 0 -1"
+# Then every language probe opens a TLS session without a peer
+# (wasmos/tls.h): one before any trust anchor is loaded
+# (WASMOS_ERR_TLS_NO_TRUST, -0x00310004), whether the system trust store
+# loaded (1), one for an empty host (WASMOS_ERR_CRYPTO_BAD_ARGS,
+# -0x00300001), the process's first session id (generation 1, slot 1:
+# 0x10001), its version before a handshake (0), and freeing it twice (0, then
+# WASMOS_ERR_TLS_BAD_SESSION, -0x00310003). None of it needs randomness.
+TLS_TAIL = (
+    b": tls untrusted -3211268 trust 1 bad -3145729 open 65537 version 0"
+    b" free 0 -3211267"
+)
 AS_TIMINGSAFE_TAIL = b" timingsafe 0 1 0 -1"
 # Kernel log: a link-set member instantiated from its package's AOT binary.
 AOT_MEMBER = "[warp-driver] link set: using AOT binary for libtls.wlp"
@@ -283,9 +296,14 @@ class LibtlsLanguagesTest(unittest.TestCase):
 
     def _runs(self, command: str, tail: bytes = b"") -> None:
         start = self.session.send_command(command, timeout_s=60)
-        line = command.encode() + LANGUAGE_TAIL + tail
-        if not self.session.expect_from(start, line, timeout_s=60):
-            self.fail(f"{command}: no {line!r}\n--- tail ---\n{self.session.tail()}\n")
+        for line in (
+            command.encode() + LANGUAGE_TAIL + tail,
+            command.encode() + TLS_TAIL,
+        ):
+            if not self.session.expect_from(start, line, timeout_s=60):
+                self.fail(
+                    f"{command}: no {line!r}\n--- tail ---\n{self.session.tail()}\n"
+                )
 
     @unittest.skipUnless(
         build_config_enabled("WASMOS_PROBE_LIBTLS_RUST"), "no libtls_rust"

@@ -16,6 +16,13 @@
 // first byte), the signature of its message 0xaf 0x82 (the first and last
 // bytes), its verification (0), and that of the signature with its first byte
 // flipped (SIGNATURE).
+//
+// Then it opens a TLS session without a peer (wasmos/tls.h) and prints
+// "libtls_go: tls untrusted <rc> trust <ok> bad <rc> open <id> version <v>
+// free <rc> <rc>": a session before any trust anchor is loaded (NO_TRUST),
+// whether the system trust store loaded (1), a session for an empty host (the
+// crypto domain's BAD_ARGS), the first session's id (0x10001), its version
+// before a handshake (0), and freeing it twice (0, then BAD_SESSION).
 package main
 
 import "unsafe"
@@ -39,6 +46,8 @@ var (
 	edMsg = [2]byte{0xaf, 0x82}
 	edPub [32]byte
 	edSig [64]byte
+	host   = [12]byte{'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm', 0}
+	empty  = [1]byte{0}
 )
 
 func number(v uintptr) string {
@@ -90,5 +99,18 @@ func Main(args []string) int32 {
 		signed(goodRC) + " " + signed(badRC) + " ed25519 " + signed(edPubRC) + " " +
 		number(uintptr(edPub[0])) + " " + signed(edSignRC) + " " + number(uintptr(edFirst)) + " " +
 		number(uintptr(edLast)) + " verify " + signed(edGoodRC) + " " + signed(edBadRC) + "\n")
+	untrusted := tlsClient(unsafe.Pointer(&host[0]))
+	trust := int32(0)
+	if tlsTrustSystem() > 0 {
+		trust = 1
+	}
+	bad := tlsClient(unsafe.Pointer(&empty[0]))
+	open := tlsClient(unsafe.Pointer(&host[0]))
+	version := tlsVersion(open)
+	freed := tlsFree(open)
+	again := tlsFree(open)
+	_ = std.Puts("libtls_go: tls untrusted " + signed(untrusted) + " trust " + signed(trust) + " bad " +
+		signed(bad) + " open " + signed(open) + " version " + signed(version) + " free " + signed(freed) +
+		" " + signed(again) + "\n")
 	return 0
 }

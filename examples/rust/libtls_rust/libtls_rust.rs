@@ -19,6 +19,14 @@
 //! wasmos::timingsafe::eq of "abc" with itself (1) and with "abd" (0), and
 //! timingsafe::cmp of the same pairs (0, -1), over libc's timingsafe_bcmp and
 //! timingsafe_memcmp.
+//!
+//! Then it opens a TLS session without a peer (wasmos/tls.h) and prints
+//! "libtls_rust: tls untrusted <rc> trust <ok> bad <rc> open <id> version
+//! <v> free <rc> <rc>": a session before any trust anchor is loaded
+//! (NO_TRUST), whether the system trust store loaded (1), a session for an
+//! empty host (the crypto domain's BAD_ARGS), the first session's id
+//! (0x10001), its version before a handshake (0), and freeing it twice (0,
+//! then BAD_SESSION).
 #![no_std]
 #![no_main]
 
@@ -148,6 +156,21 @@ fn main(_args: &[&str]) -> i32 {
         eq_diff,
         cmp_same,
         cmp_diff
+    ));
+    let (untrusted, trust, bad, open, version, freed, again) = unsafe {
+        let host = b"example.com\0".as_ptr();
+        let untrusted = libtls::wasmos_tls_client(host);
+        let trust = (libtls::wasmos_tls_trust_system() > 0) as i32;
+        let bad = libtls::wasmos_tls_client(b"\0".as_ptr());
+        let open = libtls::wasmos_tls_client(host);
+        let version = libtls::wasmos_tls_version(open);
+        let freed = libtls::wasmos_tls_free(open);
+        let again = libtls::wasmos_tls_free(open);
+        (untrusted, trust, bad, open, version, freed, again)
+    };
+    let _ = wasmos::std::printf(format_args!(
+        "libtls_rust: tls untrusted {} trust {} bad {} open {} version {} free {} {}\n",
+        untrusted, trust, bad, open, version, freed, again
     ));
     0
 }

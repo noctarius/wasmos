@@ -1,4 +1,5 @@
-//! libtls.zig - the crypto API of libtls.wlp (wasmos/crypto.h) for a Zig
+//! libtls.zig - the crypto API (wasmos/crypto.h) and the TLS client
+//! (wasmos/tls.h) of libtls.wlp for a Zig
 //! fixed-layout main module that names libtls.wlp in its manifest's
 //! [libraries] needed (docs/architecture/41-dynamic-libraries.md, "Consumers
 //! in Other Languages"). The functions are `env` imports the link set binds to
@@ -64,3 +65,31 @@ pub extern fn wasmos_crypto_ed25519_public(priv: [*]const u8, pub_key: [*]u8) ca
 pub extern fn wasmos_crypto_ed25519_sign(priv: [*]const u8, msg: ?[*]const u8, msg_len: u32, sig: [*]u8) callconv(.c) i32;
 pub extern fn wasmos_crypto_ed25519_verify(pub_key: [*]const u8, msg: ?[*]const u8, msg_len: u32, sig: [*]const u8) callconv(.c) i32;
 pub extern fn wasmos_crypto_rsa_verify(scheme: u32, hash: u32, key: [*]const u8, key_len: u32, msg: ?[*]const u8, msg_len: u32, sig: [*]const u8, sig_len: u32) callconv(.c) i32;
+
+// The TLS client of libtls.wlp (wasmos/tls.h, which documents each
+// function): sessions are positive i32 ids, driven by feeding received
+// ciphertext in and draining ciphertext to send out. WANT_READ and
+// WANT_WRITE are WASMOS_ERR_TLS_WANT_READ and WASMOS_ERR_TLS_WANT_WRITE in
+// wasmos_status.zig.
+
+/// Each direction's ciphertext buffer of a session, and the longest host
+/// name a session takes, in bytes.
+pub const tls_buffer: u32 = 18432;
+pub const tls_host_max: u32 = 255;
+/// Protocol versions, as wasmos_tls_version reports them.
+pub const tls_version_1_2: i32 = 0x0303;
+pub const tls_version_1_3: i32 = 0x0304;
+
+pub extern fn wasmos_tls_trust_pem(pem: [*]const u8, len: u32) callconv(.c) i32;
+pub extern fn wasmos_tls_trust_system() callconv(.c) i32;
+pub extern fn wasmos_tls_client(host: [*:0]const u8) callconv(.c) i32;
+pub extern fn wasmos_tls_free(tls: i32) callconv(.c) i32;
+pub extern fn wasmos_tls_feed(tls: i32, in: ?[*]const u8, len: u32) callconv(.c) i32;
+pub extern fn wasmos_tls_drain(tls: i32, out: ?[*]u8, cap: u32) callconv(.c) i32;
+pub extern fn wasmos_tls_pending(tls: i32) callconv(.c) i32;
+pub extern fn wasmos_tls_handshake(tls: i32) callconv(.c) i32;
+pub extern fn wasmos_tls_read(tls: i32, out: [*]u8, cap: u32) callconv(.c) i32;
+pub extern fn wasmos_tls_write(tls: i32, in: ?[*]const u8, len: u32) callconv(.c) i32;
+pub extern fn wasmos_tls_close_notify(tls: i32) callconv(.c) i32;
+pub extern fn wasmos_tls_version(tls: i32) callconv(.c) i32;
+pub extern fn wasmos_tls_ciphersuite(tls: i32) callconv(.c) i32;

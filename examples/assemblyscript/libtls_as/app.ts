@@ -18,6 +18,13 @@
 // flipped (SIGNATURE); then "timingsafe <rc> <rc> <rc> <rc>": wasmos.ts's
 // timingsafe.bcmp of "abc" with itself (0) and with "abd" (1), and
 // timingsafe.memcmp of the same pairs (0, -1).
+//
+// Then it opens a TLS session without a peer (wasmos/tls.h) and prints
+// "libtls_as: tls untrusted <rc> trust <ok> bad <rc> open <id> version <v>
+// free <rc> <rc>": a session before any trust anchor is loaded (NO_TRUST),
+// whether the system trust store loaded (1), a session for an empty host (the
+// crypto domain's BAD_ARGS), the first session's id (0x10001), its version
+// before a handshake (0), and freeing it twice (0, then BAD_SESSION).
 
 import {std, timingsafe} from "./wasmos";
 import {
@@ -31,6 +38,10 @@ import {
     cryptoHash,
     cryptoHmac,
     cryptoHmacVerify,
+    tlsClient,
+    tlsFree,
+    tlsTrustSystem,
+    tlsVersion,
 } from "./libtls";
 
 // Static buffers in this module's data, so their addresses are fixed.
@@ -55,6 +66,11 @@ const edPriv = memory.data<u8>([
 const edMsg = memory.data<u8>([0xaf, 0x82]);
 const edPub = memory.data(32);
 const edSig = memory.data(64);
+// "example.com" and "", NUL-terminated.
+const host = memory.data<u8>([
+    0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d, 0x00,
+]);
+const empty = memory.data<u8>([0x00]);
 
 export function main(args: Array<string>): i32 {
     const hashRc = cryptoHash(CRYPTO_SHA256, abc, 3, digest, 32);
@@ -133,6 +149,29 @@ export function main(args: Array<string>): i32 {
             memcmpEq.toString() +
             " " +
             memcmpLt.toString(),
+    );
+    const untrusted = tlsClient(host);
+    const trust: i32 = tlsTrustSystem() > 0 ? 1 : 0;
+    const bad = tlsClient(empty);
+    const open = tlsClient(host);
+    const version = tlsVersion(open);
+    const freed = tlsFree(open);
+    const again = tlsFree(open);
+    std.println(
+        "libtls_as: tls untrusted " +
+            untrusted.toString() +
+            " trust " +
+            trust.toString() +
+            " bad " +
+            bad.toString() +
+            " open " +
+            open.toString() +
+            " version " +
+            version.toString() +
+            " free " +
+            freed.toString() +
+            " " +
+            again.toString(),
     );
     return 0;
 }

@@ -1,4 +1,5 @@
-//! The crypto API of libtls.wlp (wasmos/crypto.h) for a Rust fixed-layout
+//! The crypto API (wasmos/crypto.h) and the TLS client (wasmos/tls.h) of
+//! libtls.wlp for a Rust fixed-layout
 //! main module that names libtls.wlp in its manifest's [libraries] needed
 //! (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
 //! Languages"). The functions are `env` imports the link set binds to the
@@ -163,4 +164,35 @@ unsafe extern "C" {
         sig: *const u8,
         sig_len: u32,
     ) -> i32;
+}
+
+/// The TLS client of libtls.wlp (wasmos/tls.h, which documents each
+/// function): sessions are positive i32 ids, driven by feeding received
+/// ciphertext in and draining ciphertext to send out. A host is a
+/// NUL-terminated byte string. WANT_READ and WANT_WRITE are
+/// WASMOS_ERR_TLS_WANT_READ and WASMOS_ERR_TLS_WANT_WRITE in
+/// wasmos_status.rs.
+///
+/// Each direction's ciphertext buffer of a session, in bytes.
+pub const TLS_BUFFER: u32 = 18432;
+/// The longest host name a session takes, in bytes.
+pub const TLS_HOST_MAX: u32 = 255;
+/// Protocol versions, as wasmos_tls_version reports them.
+pub const TLS_VERSION_1_2: i32 = 0x0303;
+pub const TLS_VERSION_1_3: i32 = 0x0304;
+
+unsafe extern "C" {
+    pub fn wasmos_tls_trust_pem(pem: *const u8, len: u32) -> i32;
+    pub fn wasmos_tls_trust_system() -> i32;
+    pub fn wasmos_tls_client(host: *const u8) -> i32;
+    pub fn wasmos_tls_free(tls: i32) -> i32;
+    pub fn wasmos_tls_feed(tls: i32, input: *const u8, len: u32) -> i32;
+    pub fn wasmos_tls_drain(tls: i32, out: *mut u8, cap: u32) -> i32;
+    pub fn wasmos_tls_pending(tls: i32) -> i32;
+    pub fn wasmos_tls_handshake(tls: i32) -> i32;
+    pub fn wasmos_tls_read(tls: i32, out: *mut u8, cap: u32) -> i32;
+    pub fn wasmos_tls_write(tls: i32, input: *const u8, len: u32) -> i32;
+    pub fn wasmos_tls_close_notify(tls: i32) -> i32;
+    pub fn wasmos_tls_version(tls: i32) -> i32;
+    pub fn wasmos_tls_ciphersuite(tls: i32) -> i32;
 }

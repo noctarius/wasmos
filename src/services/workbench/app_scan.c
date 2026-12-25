@@ -39,6 +39,8 @@ struct app_scan {
     int32_t fs_endpoint;
     app_scan_done_fn done;
     void* user;
+    app_scan_lookup_fn lookup; /* NULL: every package is read */
+    void* lookup_user;
 
     scan_step_t step;
     int32_t request_id;   /* the intent in flight, 0 for none */
@@ -84,12 +86,23 @@ app_scan_t* app_scan_create(void) {
     return s;
 }
 
+int32_t app_scan_set_lookup(app_scan_t* scan, app_scan_lookup_fn lookup, void* user) {
+    if (!scan)
+        return WASMOS_INVAL;
+    if (scan->step != SCAN_IDLE)
+        return WASMOS_AGAIN;
+    scan->lookup = lookup;
+    scan->lookup_user = user;
+    return WASMOS_ERR_NONE;
+}
+
 int app_scan_busy(const app_scan_t* scan) {
     return scan && scan->step != SCAN_IDLE;
 }
 
 static void on_reply(void* user, const wasmos_ipc_message_t* msg);
 static void next_package(app_scan_t* s);
+static void package_add(app_scan_t* s, const uint8_t* prefix, uint32_t len);
 static void next_link(app_scan_t* s);
 static void next_directory(app_scan_t* s);
 
@@ -359,6 +372,13 @@ static void next_package(app_scan_t* s) {
         const int n = snprintf(s->file, sizeof(s->file), "%s/%s", s->dir, name);
         if (n <= 0 || (size_t)n >= sizeof(s->file))
             continue; /* a path this long is not a package to list */
+        const uint8_t* known = NULL;
+        uint32_t known_len = 0;
+        if (s->lookup && !s->in_desktop && s->lookup(s->lookup_user, s->file, &known, &known_len)) {
+            if (known_len > 0)
+                package_add(s, known, known_len);
+            continue;
+        }
         s->prefix_len = 0;
         s->header_read = 0;
         s->need = (uint32_t)sizeof(wasmos_app_header_t);
@@ -417,26 +437,32 @@ static void close_package(app_scan_t* s) {
         fail(s, rc);
 }
 
+/* Catalog the package s->file from `len` bytes of its prefix, when they hold
+ * its whole asset table. A malformed package is skipped like an unreadable
+ * one. */
+static void package_add(app_scan_t* s, const uint8_t* prefix, uint32_t len) {
+    wasmos_wap_info_t info;
+    if (wasmos_wap_read_header(prefix, len, &info) != WASMOS_ERR_NONE || info.asset_count == 0 ||
+        info.asset_offset > SCAN_MAX_ASSET_OFFSET || info.asset_size > WASMOS_APP_MAX_ASSET_BYTES ||
+        len < info.asset_offset + info.asset_size)
+        return;
+    app_catalog_t* catalog = s->in_desktop ? &s->desktop.packages : &s->catalog;
+    const uint32_t first = catalog->count;
+    (void)app_catalog_add_package(
+        catalog, s->file, prefix + info.asset_offset, info.asset_size, info.asset_count);
+    /* The capability records precede the asset table, so the prefix holds
+     * them: what the workbench decides a launch by (#557). */
+    uint32_t mask = 0;
+    const int known = wasmos_wap_cap_mask(prefix, len, &mask, NULL) == WASMOS_ERR_NONE;
+    for (uint32_t i = first; i < catalog->count; ++i) {
+        catalog->items[i].cap_mask = mask;
+        catalog->items[i].caps_known = (uint8_t)known;
+    }
+}
+
 /* The package open has its whole prefix: catalog it and close it. */
 static void package_read(app_scan_t* s) {
-    wasmos_wap_info_t info;
-    if (wasmos_wap_read_header(s->prefix, s->prefix_len, &info) == WASMOS_ERR_NONE &&
-        info.asset_count > 0 && s->prefix_len >= info.asset_offset + info.asset_size) {
-        app_catalog_t* catalog = s->in_desktop ? &s->desktop.packages : &s->catalog;
-        const uint32_t first = catalog->count;
-        /* A malformed package is skipped like an unreadable one. */
-        (void)app_catalog_add_package(
-            catalog, s->file, s->prefix + info.asset_offset, info.asset_size, info.asset_count);
-        /* The capability records precede the asset table, so the prefix holds
-         * them: what the workbench decides a launch by (#557). */
-        uint32_t mask = 0;
-        const int known =
-            wasmos_wap_cap_mask(s->prefix, s->prefix_len, &mask, NULL) == WASMOS_ERR_NONE;
-        for (uint32_t i = first; i < catalog->count; ++i) {
-            catalog->items[i].cap_mask = mask;
-            catalog->items[i].caps_known = (uint8_t)known;
-        }
-    }
+    package_add(s, s->prefix, s->prefix_len);
     close_package(s);
 }
 

@@ -1608,12 +1608,16 @@ class QemuSession:
         when the line runs a package the tree switched off
         (skip_if_switched_off): the command's subject is absent, not broken."""
         skip_if_switched_off(line)
+        self.send_keys(line.encode("utf-8") + b"\r\n")
+
+    def send_keys(self, keys: bytes) -> None:
+        """Type `keys` as they are, with no Enter after them."""
         if not self.proc or not self.proc.stdin:
             raise RuntimeError("QEMU process not running")
         if self.proc.poll() is not None:
             return
         try:
-            self.proc.stdin.write(line.encode("utf-8") + b"\r\n")
+            self.proc.stdin.write(keys)
             self.proc.stdin.flush()
         except BrokenPipeError:
             return
@@ -1981,9 +1985,9 @@ class QemuSession:
         found after 'ls'" when nothing was wrong with ls.
 
         Rather than have every test remember to settle, the primitive stops
-        reporting the prompt as found until the console is usable. Only the first
-        match settles: later prompts are a command completing, where waiting for
-        silence would be wrong as well as slow.
+        reporting the prompt as found until typed keys reach the shell (settle).
+        Only the first match settles: a later prompt is a command completing,
+        which the shell could only have done with the input path live.
         """
         if self._cli_settled or CLI_PROMPT not in needle:
             return True
@@ -2095,31 +2099,42 @@ class QemuSession:
                 return end
             self._pump(0.2)
 
-    def settle(self, probe_s: int = 3, timeout_s: int = 30) -> bool:
-        """Wait until the CLI answers promptly, i.e. it is usable.
+    def settle(self, timeout_s: int = 30) -> bool:
+        """Wait until typed keys reach the shell; True once they do.
 
-        Readiness is a PROBE, not silence. An earlier version of this waited for
-        the console to go quiet first, which is wrong twice: a system running the
-        gfx demos or a vt never goes quiet, so it burned its whole budget and
-        made every battery minutes slower; and startup has natural gaps, so on a
-        quiet system the window lands in one and proves nothing.
+        The proof is an echo. The shell reads its slot raw and echoes every key
+        itself (src/services/cli/cli.c, cli_input_char), so a probe word typed
+        without Enter comes back only once the whole input path carries keys:
+        the serial driver device-manager starts, the vt it feeds, and the shell
+        reading the vt. A prompt proves none of that: the vt repaints the open
+        prompt line after every log line (src/services/vt/vt_outmux.c), and
+        device-manager keeps starting drivers after the first prompt, the serial
+        driver among them. Console silence proves nothing either: a system
+        running the gfx demos or a vt never goes quiet.
 
-        Sending an empty line and requiring the prompt back within probe_s tests
-        exactly the property a caller needs -- that a command completes quickly --
-        and is unaffected by whatever else is printing.
+        Keys typed before the serial driver runs are delivered late, not lost:
+        they wait in the UART, and the driver drains it when it starts
+        (src/drivers/tty/serial/serial_core.ts). So the probe is typed once and
+        waited on; typed again it would pile up on the shell's line. Once it is
+        echoed, as many backspaces take it off the line again, so the line is
+        empty and nothing was submitted.
 
-        An unanswered probe is the condition being waited out, not a dead VM,
-        which is why the probes go through expect_from -- it does not stop the
-        machine on a timeout.
-
-        Returns True once a probe is answered, False if none is within timeout_s.
+        A probe still unechoed is the condition being waited out, not a dead
+        VM, so a timeout does not stop the machine. Returns False, after a stall
+        dump, when no echo arrives within timeout_s.
         """
+        probe = f"settle{os.getpid() % 1000}x{int(time.time() * 1000) % 100000}"
+        mark = self.mark()
+        self.send_keys(probe.encode("ascii"))
         deadline = time.time() + timeout_s * _TIMEOUT_SCALE
         while time.time() < deadline:
-            mark = self.mark()
-            self.send("")
-            if self.expect_from(mark, CLI_PROMPT, timeout_s=probe_s):
+            if find_echo(self.buf, mark, probe):
+                self.send_keys(b"\b" * len(probe))
                 return True
+            self._pump(0.2)
+        self.dump_stall_state(
+            f"settle: the probe {probe!r} typed at the prompt was never echoed"
+        )
         return False
 
     def await_output(self, needle: bytes, timeout_s: int = 120, count: int = 1) -> bool:
@@ -2367,13 +2382,16 @@ class QemuSession:
         """Type `halt` at the CLI and wait for QEMU to exit; None on success,
         otherwise why it failed.
 
-        The CLI has to be answering first (settle): a prompt seen during boot is
-        no proof the shell is reading, and a command typed before it is lost
-        without an echo. The power-off follows the shutdown sequence, which
+        Typed keys have to reach the shell first (settle): a prompt seen during
+        boot is no proof of that, and a command typed before the serial driver
+        runs waits unechoed until it does, past the echo deadline when bring-up
+        is slow. The power-off follows the shutdown sequence, which
         waits on each participant, so it gets the same budget a test of that
         sequence does rather than a fixed few seconds."""
         if not self.settle():
-            return "the CLI never answered a probe"
+            return (
+                "typed keys never reached the shell (the settle probe was never echoed)"
+            )
         mark = self.mark()
         self.send("halt")
         if self.expect_echo(mark, "halt", timeout_s=20) is None:

@@ -148,14 +148,16 @@ Points that repeatedly matter:
   False on timeout; give the assertion a message naming what the absence implies,
   because that message is the whole failure report in CI.
 - **The first `wamos> ` is handled for you.** It does not mean the CLI is usable
-  -- services keep starting behind it -- so on the first prompt match `expect()`
-  probes the console (sends an empty line, requires the prompt back promptly)
-  and reports the prompt found only once it answers. Later matches do not probe,
-  since those are a command completing. You do not need to call `settle()`
-  yourself; it is public for a test with an unusual boot.
-  Readiness is deliberately a probe and NOT console silence: a system running the
-  gfx demos or a vt never goes quiet, so waiting for silence there burns the whole
-  budget and makes every battery minutes slower.
+  -- services keep starting behind it, the serial driver that carries your
+  keystrokes among them -- so on the first prompt match `expect()` probes the
+  console (types a word without Enter, waits for the shell to echo it, erases
+  it) and reports the prompt found only once the echo arrives. Later matches do
+  not probe, since those are a command completing. You do not need to call
+  `settle()` yourself; it is public for a test with an unusual boot.
+  Readiness is deliberately an echo, NOT a prompt and NOT console silence: the
+  vt repaints the prompt after every log line, so a prompt arrives while typed
+  keys still wait for the serial driver; and a system running the gfx demos or
+  a vt never goes quiet.
 - **Do not raise a timeout to fix a CI-only failure.** `WASMOS_TEST_TIMEOUT_SCALE`
   multiplies every deadline and CI sets it to 3 under TCG (2 for the KVM
   cells on the self-hosted runners), so a slow runner is already

@@ -353,6 +353,53 @@ support is an mbedTLS subset (`scripts/packer_mbedtls_config.h`); the kernel
 verifies with its own (`src/kernel/crypto/kernel_mbedtls_config.h`), which
 accepts a salt of any length.
 
+#### Signed Files
+
+A file the build produces for the system to rely on, other than a package, is
+a signed file (`src/drivers/include/wasmos_signed_file_format.h`):
+
+```
+u8   magic[8]        "WASMOSSF"
+u16  version         1
+u16  header_size     20
+u32  kind            what the payload is: 1 = app catalog
+u32  payload_size    at most WASMOS_SIGNED_FILE_MAX_PAYLOAD (16 MiB)
+u32  signature_size  the signature record's length, 0 for an unsigned file
+     payload
+     signature record   as a package's ("Signature" above), over every byte
+                        before it
+```
+
+The sizes add up to the file; nothing follows the record. The kernel verifies a
+signed file with the keys it checks packages with (`wasmos_signed_file_verify`)
+and hands the payload to a client only through `PROC_IPC_SIGNED_FILE_READ`
+(doc 09, "Signed File Read"), which copies it out of the bytes it verified;
+what a trust level earns is the reader's to decide.
+
+**The app catalog** (kind 1) is the build's record of the packages it installs
+in the app registry's search path, `/boot/system/apps.catalog` (doc 23, "App
+Registry"). Its payload, all little-endian:
+
+```
+u32  version         1
+u32  dir_count       at most 16
+u32  entry_count     at most 4096
+u32  reserved        0
+dir_count x   { u16 length, bytes }     absolute, no trailing '/', sorted
+entry_count x { u16 path_len, u16 reserved (0), u32 size, u32 trust,
+                u8 key_id[16], u32 prefix_len,
+                path_len bytes of path,  prefix_len bytes of prefix }
+```
+
+Each entry is a package directly in one of the directories, sorted by path,
+each path once (at most 255 bytes): its size, the key id its signature record
+names (zero for an unsigned package), its trust as the kernel judges it with
+the keys the build installs (`APP_TRUST_SYSTEM`, `_PUBLISHER`, `_UNSIGNED` or
+`_INVALID`; never `_ALLOWED`, which is the running system's allowlist), and its
+prefix: its bytes from the start through the end of its asset table, at most 2
+MiB, none for a package without assets. The registry's reader
+(`src/services/appreg/appreg_catalog.c`) refuses anything else.
+
 #### Flag Bits
 
 | Flag                                | Value    | Meaning                                                        |
@@ -588,6 +635,20 @@ as `<build dir>/signing/dev-seed.hex`), and `make_wasmos_app --pubkey-c
 <seed.hex> <out.c>` writes the matching public key as the C definition the
 kernel compiles in. A kernel built with one key refuses privilege to packages
 signed with another.
+
+**Catalog mode** writes the build's app catalog ("Signed Files" above):
+```
+make_wasmos_app --catalog --sign <seed.hex> --out <file> [--key <key.pem>]...
+                [--dir <abs dir>]... [--entry <abs path>=<file.wap>]...
+```
+Each entry's trust is decided as the kernel decides it with the system key the
+seed gives and exactly the `--key` keys (Ed25519 or RSA public keys in PEM); an
+entry that does not lie directly in a `--dir` is refused. Directories and
+entries are sorted, so the same inputs give the same bytes; the catalog is
+signed with the seed. The build runs it once over every package the ESP
+installs in `apps/`, `examples/` and `system/utils/` with the keys it installs
+in `system/keys/`, and stages the result at `system/apps.catalog`
+(`scripts/system/BUILD.py`).
 
 The manifest is a TOML-like file parsed from a `linker.metadata` file
 colocated with each component's source directory. Sections:

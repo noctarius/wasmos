@@ -58,6 +58,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP` | -0x0001001B | the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down |
 | `WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH` | -0x0001001C | the reserved lifecycle messages could not be attached to the new child, which was killed before it ran |
 | `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM` | -0x0001001D | the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created |
+| `WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED` | -0x0001001E | the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 
@@ -111,6 +112,11 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE` | -0x0002002E | the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse |
 | `WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY` | -0x0002002F | the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR |
 | `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020030 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC` | -0x00020031 | the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_READ` | -0x00020032 | the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT` | -0x00020033 | the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE` | -0x00020034 | the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY` | -0x00020035 | the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 
@@ -649,6 +655,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_APPREG_NOT_INSTALLED` | -0x00250006 | no package of that file name is in the install directory |
 | `WASMOS_ERR_APPREG_NOT_A_PACKAGE` | -0x00250007 | the path cannot be opened or read, or does not hold a package whose header and asset table parse |
 | `WASMOS_ERR_APPREG_BUSY` | -0x00250008 | the sender already has a describe that has not been answered; send the next once it has (retryable) |
+| `WASMOS_ERR_APPREG_BAD_CATALOG` | -0x00250009 | the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry |
 
 ### `process` (domain 38) — the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED
 

@@ -411,6 +411,17 @@ groups:
     constants:
       - { symbol: APP_VERIFY_DESC_VERSION, value: 1, doc: "Current wasmos_app_verify_desc_t layout." }
 
+  - name: signed_file_desc
+    doc: |
+      Version of wasmos_signed_file_desc_t, the request and reply record of
+      PROC_IPC_SIGNED_FILE_READ, declared in
+      src/drivers/include/wasmos_driver_abi.h; the path and the data area
+      follow it in the caller's buffer at the offsets it names.
+
+      A reader MUST reject a descriptor whose version it does not know.
+    constants:
+      - { symbol: SIGNED_FILE_DESC_VERSION, value: 1, doc: "Current wasmos_signed_file_desc_t layout." }
+
   - name: spawn_watch_desc
     doc: |
       Version and size ceilings of wasmos_spawn_watch_desc_t, the request and
@@ -437,6 +448,17 @@ groups:
           spawner that read what a package declares (and had it approved)
           passes that set, so a package put in its place before the spawn
           reads cannot start with more. Without the flag cap_limit must be 0.
+      - symbol: SPAWN_WATCH_FLAG_VERIFIED
+        value: 0x4
+        doc: |
+          The spawner showed the user this package as verified (signed by the
+          system key or a trusted publisher's). The process manager decides the
+          package's trust on the bytes it read, as every start does, and
+          refuses one that is not APP_TRUST_SYSTEM or APP_TRUST_PUBLISHER with
+          WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED, creating no child, so a package
+          that changed after it was listed never starts under the trust the
+          user saw. The spawner then asks the user again with the trust the
+          package has now.
       - symbol: SPAWN_WATCH_DEPS_MAX
         value: 16
         doc: |

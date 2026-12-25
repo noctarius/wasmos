@@ -7,6 +7,7 @@
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
 
+#include "make_wasmos_app_catalog.h"
 #include "make_wasmos_app_rsa.h"
 
 /* The container layout -- magic, version, header, every record, flags and
@@ -979,6 +980,10 @@ static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
  *       dylink.0 NEEDED subsection (wap_set_needed), for a fixed-layout main
  *       module; <in.wasm> and <out.wasm> may be the same file.
  *
+ *   --catalog --sign <seed.hex> [--key <pem>]... [--dir <dir>]...
+ *             [--entry <path>=<file>]... --out <file>
+ *       Writes the build's signed app catalog (wap_catalog_main).
+ *
  *   --svg2tvg <in.svg> <out.tvg>
  *       Converts an SVG icon to TinyVG (wap_svg_to_tvg), for icons a build
  *       compiles in.
@@ -1012,6 +1017,9 @@ int main(int argc, char** argv) {
     }
     if (argc == 4 && strcmp(argv[1], "--rsa-pubkey-pem") == 0) {
         return rsa_pubkey_pem(argv[2], argv[3]) == 0 ? 0 : 1;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--catalog") == 0) {
+        return wap_catalog_main(argc - 2, argv + 2, load_key_pair);
     }
     if (argc == 4 && strcmp(argv[1], "--svg2tvg") == 0) {
         return wap_svg_to_tvg(argv[2], argv[3]);

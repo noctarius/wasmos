@@ -441,6 +441,7 @@ jobs:
             '-DMBEDTLS_CONFIG_FILE="packer_mbedtls_config.h"' \
             -o out/default/make_wasmos_app scripts/make_wasmos_app.c \
             scripts/make_wasmos_app_manifest.c scripts/make_wasmos_app_rsa.c \
+            scripts/make_wasmos_app_catalog.c \
             scripts/make_wasmos_app_needed.c src/kernel/native_lib.c \
             libs/tinycbor/src/cborparser.c libs/tinycbor/src/cborencoder.c \
             libs/tinycbor/src/cborencoder_close_container_checked.c \

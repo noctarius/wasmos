@@ -22,6 +22,7 @@
 /* The on-wire layout -- magic, version, header and record structs, flags, asset
  * bounds -- is shared with the packer and the guest-side reader. */
 #include "../../drivers/include/wasmos_wap_format.h"
+#include "../../drivers/include/wasmos_signed_file_format.h"
 
 /* Subsystem tags.  A package requests a tag; the registry maps that request to the
  * runtime tag this build actually provides — "WASM" resolves to "WARP" in a WARP build
@@ -404,6 +405,28 @@ int32_t wasmos_app_check_link_set(const wasmos_app_desc_t* desc, const wasmos_ap
  * over the DER SubjectPublicKeyInfo of the compiled-in public key, derived from
  * it on each call. */
 void wasmos_app_system_key_id(uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]);
+
+/* A signed file (wasmos_signed_file_format.h) as wasmos_signed_file_verify
+ * judged it: its payload, pointing into the file's bytes, how far the kernel
+ * trusts it and the key id its signature record names (zero when unsigned). */
+typedef struct {
+    const uint8_t* payload;
+    uint32_t payload_size;
+    uint32_t trust; /* WASMOS_APP_TRUST_SYSTEM, _PUBLISHER, _UNSIGNED or _INVALID */
+    uint8_t key_id[WASMOS_APP_SIG_KEY_ID_LEN];
+} wasmos_signed_file_view_t;
+
+/* Checks the `blob_size`-byte signed file at `blob`: its magic, version and
+ * header size, that it is of `kind` (WASMOS_SIGNED_FILE_KIND_*), that header,
+ * payload (at most WASMOS_SIGNED_FILE_MAX_PAYLOAD bytes) and signature record
+ * add up to the file exactly, and that the record parses as a package's does;
+ * then verifies the signature over every byte before the record with the same
+ * core and keys as a package's signature (wasmos_app_trust without the
+ * allowlist, which names packages by digest). Returns 0 with *out filled, or
+ * WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT for a file of another shape. A
+ * signature that does not verify is not a failure: it is trust INVALID. */
+int wasmos_signed_file_verify(const uint8_t* blob, uint32_t blob_size, uint32_t kind,
+                              wasmos_signed_file_view_t* out);
 
 /* 1 when wasmos_app_trust is WASMOS_APP_TRUST_SYSTEM: signed with the build's system
  * key, the only signature that lets a manifest grant itself privilege. */

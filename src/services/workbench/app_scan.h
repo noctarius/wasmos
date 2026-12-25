@@ -31,7 +31,13 @@
  * skipped. A request a backend refuses as WASMOS_ERR_FS_BUSY is sent again
  * after a pause (app_scan_tick), a bounded number of times; past that, and on
  * any other failure of the filesystem, the scan fails. A failing scan still
- * moves the working directory back to the root when the filesystem answers. */
+ * moves the working directory back to the root when the filesystem answers.
+ *
+ * A scan with a lookup (app_scan_set_lookup) asks it about every `*.wap` entry
+ * of the search path, by absolute path, before opening the package: a package
+ * the lookup knows is cataloged from the prefix it supplies, and never opened
+ * (the app registry's boot pass, docs/architecture/23-cli-and-user-space.md,
+ * "App Registry"). The desktop directory is always read. */
 
 #include <stdint.h>
 
@@ -90,6 +96,18 @@ app_scan_t* app_scan_create(void);
 int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
                        int32_t fs_endpoint, uint32_t what, const char* app_path,
                        const char* desktop_dir, app_scan_done_fn done, void* user);
+
+/* What a scan knows of the package at absolute `path` without reading it:
+ * 1 with `*prefix` and `*prefix_len` set to the package's bytes from its start
+ * through the end of its asset table (0 bytes for a package without assets,
+ * which is not listed), or 0 to read the package. The prefix must stay valid
+ * until the lookup is next asked or the scan ends. */
+typedef int (*app_scan_lookup_fn)(void* user, const char* path, const uint8_t** prefix,
+                                  uint32_t* prefix_len);
+
+/* Set the lookup the scans of `scan` from now on ask (NULL for none, the
+ * default). Not while a scan is in flight: WASMOS_AGAIN then. */
+int32_t app_scan_set_lookup(app_scan_t* scan, app_scan_lookup_fn lookup, void* user);
 
 /* Whether a scan is in flight. */
 int app_scan_busy(const app_scan_t* scan);

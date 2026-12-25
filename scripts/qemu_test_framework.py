@@ -96,7 +96,11 @@ class QemuConfig:
     # session adds that UART as the second `-serial`, backed by a Unix socket
     # (diag_doorbell_socket, created by QemuSession.start), and names it to the
     # kernel with `debug.diag_doorbell=0x9040000,40` -- the address and INTID
-    # virt gives its second UART. Ignored on x86_64, whose stall dump sends the
+    # virt gives its second UART. The option travels in the ESP copy's
+    # kernel.cmdline, so a session gets the doorbell only when its ESP is copied
+    # anyway (isolate_esp, kernel_options or esp_prepare, as under the run
+    # targets): a test that keeps its ESP across sessions (isolate_esp=False)
+    # still sees its own writes. Ignored on x86_64, whose stall dump sends the
     # monitor NMI, and with klog_port "com2". WASMOS_QEMU_DIAG_DOORBELL=0 turns
     # it off.
     diag_doorbell: bool = True
@@ -1544,6 +1548,11 @@ class QemuSession:
             and runtime_cfg.klog_port != "com2"
             and os.environ.get("WASMOS_QEMU_DIAG_DOORBELL", "1") != "0"
             and not runtime_cfg.diag_doorbell_socket
+            and (
+                runtime_cfg.isolate_esp
+                or runtime_cfg.kernel_options
+                or runtime_cfg.esp_prepare
+            )
         ):
             # /tmp keeps the path under the 104-byte Unix socket limit, as for
             # the QMP socket below.

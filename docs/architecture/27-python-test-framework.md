@@ -180,8 +180,11 @@ aarch64, whose `virt` machine has no NMI, it is a byte written to the diagnosis
 doorbell (`ring_diag_doorbell()`): `start()` adds a second `-serial` on a Unix
 socket and the boot option `debug.diag_doorbell=0x9040000,40` naming it, unless
 `QemuConfig.diag_doorbell` is false, `WASMOS_QEMU_DIAG_DOORBELL=0`, or the
-kernel log takes the second UART. The boot option makes the session boot an
-isolated copy of the ESP. `has_diag_doorbell()` says whether the session has one.
+kernel log takes the second UART. The option travels in the ESP copy's
+`kernel.cmdline`, so only a session whose ESP is copied anyway gets it
+(`isolate_esp`, `kernel_options` or `esp_prepare`, as under the run targets); a
+session that keeps its ESP across boots has no doorbell. `has_diag_doorbell()`
+says whether the session has one.
 
 Output reading raises `GuestPanicked` once a complete panic dump has arrived
 (unless `panic_is_fatal=False`) and `GuestRestarted` when the firmware banner

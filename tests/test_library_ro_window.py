@@ -8,6 +8,9 @@ instance sees that memory through a view of its own
 and those views carry the access of the main module's: a store into the window
 from native code of a native-backed library or from wasm code of a library
 instance ends the process, and the owner's bytes stay what the owner wrote.
+The fault that ends it is the peer's own, a ring-3 write to a present page the
+view maps read-only, at an address inside the window as the library instance
+sees it.
 
 Three instances of examples/c/native_probe play it: `ro-owner` lends a fresh
 buffer READ to each `ro-peer <ep> <case>`, which stores into its read-only
@@ -49,6 +52,31 @@ DLOPEN_PROBE = "/boot/examples/dlopen_probe"
 _OWNER_EP = re.compile(rb"\[nb-ro\] owner ep=(\d+)\r?\n")
 _STORE_ENDED = re.compile(rb"user page fault terminate|store DID NOT TRAP")
 _OWNER_VERDICT = re.compile(rb"\[nb-ro\] owner bytes (intact|CHANGED[^\r\n]*)\r?\n")
+_PEER_WINDOW = re.compile(rb"\[nb-ro\] [a-z-]+: pid (\d+) window (\d+)\r?\n")
+# The user-fault line of each architecture (cpu_x86_64.c, cpu_aarch64.c
+# terminate_el0): x86_64 names the #PF error code and CR2, aarch64 the ESR and
+# FAR.
+_FAULT_LINE = re.compile(
+    rb"\[cpu\] user page fault terminate pid=(\d+) "
+    rb"(?:err=([0-9a-f]+) cr2=([0-9a-f]+)|ec=[0-9a-f]+ esr=([0-9a-f]+) far=([0-9a-f]+))"
+)
+# The ring-3 layout of a link set's library instances (warp_ring3.h): library
+# k (1..WARP_R3_MEMBER_MAX) has its linear memory at
+# MEMBER_BASE + (k - 1) * MEMBER_STRIDE + MEMBER_LINMEM_OFFSET plus the linear
+# memory base's sub-page offset, and wasm offset `off` at that plus `off`.
+MEMBER_BASE = 0x00C000000000
+MEMBER_STRIDE = 0x200000000
+MEMBER_LINMEM_OFFSET = 0x100000000
+MEMBER_MAX = 32
+PAGE = 4096
+# native_probe's RO_BYTES: the window's size.
+WINDOW_BYTES = 14 * PAGE
+# x86_64 #PF error code: P (a present page), W/R (a write), U/S (from ring 3).
+PF_PRESENT, PF_WRITE, PF_USER = 1 << 0, 1 << 1, 1 << 2
+# AArch64 ESR_EL1: EC 0x24 (a data abort from EL0), ISS.WnR (a write), DFSC
+# 0b0011xx (a permission fault, levels 0-3).
+ESR_EC_DABT_LOWER = 0x24
+ESR_WNR = 1 << 6
 _DL_WINDOW = re.compile(rb"\[dl-win\] (ro|own): (refused[^\r\n]*|no [^\r\n]*)\r?\n")
 
 
@@ -114,12 +142,56 @@ class LibraryReadOnlyWindowTest(unittest.TestCase):
             seen,
             f"{case}: the store into the read-only window went through",
         )
-        self.assertRegex(
-            seen,
-            rb"user page fault terminate",
-            f"{case}: the store into the read-only window did not end the process",
-        )
+        self._assert_window_write_fault(case, seen)
         return seen
+
+    def _assert_window_write_fault(self, case, seen):
+        """The peer ended on a write-permission fault on a present page, from
+        ring 3, at an address inside its window as a library instance sees it."""
+        window = _PEER_WINDOW.search(seen)
+        self.assertIsNotNone(window, f"{case}: the peer never named its window")
+        pid, offset = int(window.group(1)), int(window.group(2))
+        faults = [m for m in _FAULT_LINE.finditer(seen) if int(m.group(1)) == pid]
+        self.assertTrue(
+            faults,
+            f"{case}: no user page fault ended pid {pid}\n--- seen ---\n{seen[-3000:]!r}",
+        )
+        fault = faults[0]
+        if fault.group(2) is not None:
+            err, address = int(fault.group(2), 16), int(fault.group(3), 16)
+            kind = PF_PRESENT | PF_WRITE | PF_USER
+            self.assertEqual(
+                err & kind,
+                kind,
+                f"{case}: err={err:#x} is not a user write to a present page",
+            )
+        else:
+            esr, address = int(fault.group(4), 16), int(fault.group(5), 16)
+            self.assertEqual(
+                esr >> 26 & 0x3F,
+                ESR_EC_DABT_LOWER,
+                f"{case}: esr={esr:#x} is not an EL0 data abort",
+            )
+            self.assertTrue(esr & ESR_WNR, f"{case}: esr={esr:#x} is not a write")
+            self.assertEqual(
+                esr & 0x3C, 0x0C, f"{case}: esr={esr:#x} is not a permission fault"
+            )
+        # The window's host address is page-aligned in every view, so the
+        # linear memory base's sub-page offset is what makes offset + it a
+        # page multiple.
+        rel = address - MEMBER_BASE
+        member = rel // MEMBER_STRIDE + 1 if rel >= 0 else 0
+        self.assertTrue(
+            1 <= member <= MEMBER_MAX and rel % MEMBER_STRIDE >= MEMBER_LINMEM_OFFSET,
+            f"{case}: the fault at {address:#x} is not in a library instance's linear memory",
+        )
+        sub = -offset % PAGE
+        at = rel % MEMBER_STRIDE - MEMBER_LINMEM_OFFSET - sub
+        self.assertTrue(
+            offset <= at < offset + WINDOW_BYTES,
+            f"{case}: the fault at {address:#x} (offset {at:#x} of library {member}) "
+            f"is outside the window [{offset:#x}, {offset + WINDOW_BYTES:#x})",
+        )
 
     def test_native_code_placed_first(self):
         """nb_fill extends the facade's view over a window placed before."""

@@ -351,6 +351,9 @@ static int run_ro_peer(int32_t owner_ep, const char* which) {
     }
     uint8_t* window = (uint8_t*)(uintptr_t)off;
     uint8_t* last = window + RO_BYTES - RO_PAGE;
+    /* The harness finds this process's fault line by pid and checks that the
+     * faulting address lies in the window. */
+    printf("[nb-ro] %s: pid %d window %d\n", which, (int)wasmos_sched_current_pid(), (int)off);
     if (before) {
         printf("[nb-ro] %s: placed where the library reached %d\n", which, off == first);
     }

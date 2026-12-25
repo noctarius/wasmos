@@ -263,10 +263,12 @@ static int32_t trust_system_add(trust_lent_t* load, uint32_t written) {
 int32_t wasmos_tls_trust_system_finish(wasmos_tls_trust_load_t* load) {
     int32_t status = 0;
     uintptr_t value = 0;
-    if (load == NULL || load->stage == TRUST_IDLE ||
-        !wasmos_future_poll(&load->request.future, &status, &value)) {
-        /* Not settled: the request stays in flight. */
+    if (load == NULL || load->stage == TRUST_IDLE) {
         return WASMOS_ERR_CRYPTO_BAD_ARGS;
+    }
+    if (!wasmos_future_poll(&load->request.future, &status, &value)) {
+        /* Not settled: the request stays in flight. */
+        return WASMOS_ERR_TLS_PENDING;
     }
     const int32_t stage = load->stage;
     trust_lent_t* lent = load->request.user;
@@ -288,6 +290,34 @@ int32_t wasmos_tls_trust_system_finish(wasmos_tls_trust_load_t* load) {
     trust_unlend(lent);
     free(lent);
     return rc;
+}
+
+void wasmos_tls_trust_system_cancel(wasmos_tls_trust_load_t* load) {
+    if (load == NULL || load->stage == TRUST_IDLE) {
+        return;
+    }
+    trust_lent_t* lent = load->request.user;
+    /* The record stops tracking the answer before what it names is freed, so
+     * trust_reply never runs again for it: a late answer goes to the loop's
+     * default handler (wasmos/libsys.h, wasmos_sys_wasm_ipc_future_cancel). A
+     * record whose future settled already keeps its result. */
+    wasmos_sys_wasm_ipc_future_cancel(&load->request, WASMOS_ERR_TLS_CANCELLED);
+    load->request.user = NULL;
+    load->stage = TRUST_IDLE;
+    if (lent == NULL) {
+        return; /* answered from an earlier load, or the record was never allocated */
+    }
+    /* The keyring's borrow is taken back before the buffer goes. An unborrow
+     * refused as WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW names a grant the
+     * kernel revoked when the keyring ended; the release revokes any borrow
+     * still on the buffer in every case (docs/architecture/12-dma-transfers.md,
+     * "release"). */
+    if (lent->grant >= 0) {
+        (void)wasmos_xfer_buffer_unborrow(lent->grant);
+        lent->grant = -1;
+    }
+    trust_unlend(lent);
+    free(lent);
 }
 
 int32_t wasmos_tls_client(const char* host) {

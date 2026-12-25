@@ -23,7 +23,8 @@ HMAC, and Ed25519 under RFC 8032's TEST 3: the public key, the signature,
 its verification, and the refused verification of that signature with a
 flipped byte; then the TLS client's binding (wasmos/tls.h), with a session
 that never meets a peer: the refusals before a trust anchor and of an empty
-host, the system trust store, and a session's id, version and free.
+host, a trust anchor added from PEM (wasmos_tls_trust_pem of an embedded
+ISRG Root X2), and a session's id, version and free.
 
 Every check that draws randomness -- key generation, and the blinding mbedTLS
 applies to every elliptic-curve scalar multiplication -- needs random_get
@@ -190,8 +191,8 @@ LANGUAGE_TAIL = (
 RUST_TIMINGSAFE_TAIL = b" timingsafe 1 0 0 -1"
 # Then every language probe opens a TLS session without a peer
 # (wasmos/tls.h): one before any trust anchor is loaded
-# (WASMOS_ERR_TLS_NO_TRUST, -0x00310004), whether the system trust store
-# loaded (1), one for an empty host (WASMOS_ERR_CRYPTO_BAD_ARGS,
+# (WASMOS_ERR_TLS_NO_TRUST, -0x00310004), the anchors wasmos_tls_trust_pem
+# added from the probe's embedded ISRG Root X2 (1), one for an empty host (WASMOS_ERR_CRYPTO_BAD_ARGS,
 # -0x00300001), the process's first session id (generation 1, slot 1:
 # 0x10001), its version before a handshake (0), and freeing it twice (0, then
 # WASMOS_ERR_TLS_BAD_SESSION, -0x00310003). None of it needs randomness.

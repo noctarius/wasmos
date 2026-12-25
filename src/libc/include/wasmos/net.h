@@ -156,6 +156,11 @@ typedef struct {
     uint32_t hs_cap;  /* per-direction data-ring capacity */
     uint32_t hs_port; /* bind (passive) / connect (active) port */
     uint32_t hs_addr; /* connect address, network order (active) */
+    /* 1 while a TX doorbell is owed: the last NET_IPC_TX_NOTIFY found
+     * net-stack's queue full (WASMOS_FULL), so bytes may sit in the TX ring
+     * that net-stack has not been told of. A sender rings again before it
+     * waits (wasmos/tls_net.h). */
+    int32_t tx_doorbell_owed;
 } wasmos_net_tcp_t;
 
 /* Handshake states for wasmos_net_tcp_advance (see wasmos_net_tcp_connect_begin /
@@ -351,6 +356,7 @@ static inline void wasmos_net__reset(wasmos_net_tcp_t* s, int32_t stack_ep, int3
     s->hs_cap = 0u;
     s->hs_port = 0u;
     s->hs_addr = 0u;
+    s->tx_doorbell_owed = 0;
 }
 
 /* Release every resource a socket holds. Safe to call on a partially-set-up

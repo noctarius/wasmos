@@ -114,8 +114,9 @@ typedef struct {
  * wasmos_tls_trust_system_finish, which releases the buffer. Once a load has
  * added roots, the future returned is settled already. Returns NULL, with
  * nothing in flight, for a NULL argument, a negative `reply_endpoint` or a
- * `load` already in flight. A `load` abandoned before its finish keeps its
- * buffer for the life of the process. */
+ * `load` already in flight. A `load` abandoned without its finish or
+ * wasmos_tls_trust_system_cancel keeps its buffer for the life of the
+ * process. */
 wasmos_future_t* wasmos_tls_trust_system_async(wasmos_sys_event_loop_t* loop,
                                                wasmos_tls_trust_load_t* load,
                                                int32_t reply_endpoint);
@@ -132,13 +133,23 @@ wasmos_future_t* wasmos_tls_trust_system_async(wasmos_sys_event_loop_t* loop,
  * process registered as the keyring does not hold keyring.register;
  * WASMOS_FULL when the process manager's or the keyring's queue was full
  * (start again on a later turn of the loop); the code a request, the buffer
- * or the library failed with; or WASMOS_ERR_CRYPTO_BAD_ARGS for a `load` not
- * in flight or whose future has not settled, which leaves it as it was. Only
+ * or the library failed with; WASMOS_ERR_TLS_PENDING, leaving `load` as it
+ * was, while the future has not settled; or WASMOS_ERR_CRYPTO_BAD_ARGS for a
+ * NULL `load` or one not in flight. Only
  * a load that adds a root counts as loaded: after any other answer a later
  * load asks the keyring again. A load the library heap ends part way
  * (WASMOS_ERR_CRYPTO_NO_MEMORY) keeps the roots it added, and a later load
  * adds the whole store again. */
 int32_t wasmos_tls_trust_system_finish(wasmos_tls_trust_load_t* load);
+
+/* Abandons a load whose answer is not wanted or does not come: takes the
+ * keyring's write access to the buffer back, releases the buffer and what the
+ * library holds for the load, and leaves `load` idle. A future not settled
+ * yet rejects with WASMOS_ERR_TLS_CANCELLED; one settled already keeps its
+ * result, and nothing is added from it. An answer that arrives later goes to
+ * the loop's default handler, and a keyring still writing finds its borrow
+ * revoked. Does nothing for a NULL or idle `load`. */
+void wasmos_tls_trust_system_cancel(wasmos_tls_trust_load_t* load);
 #endif
 
 /* Opens a client session for server `host`, NUL-terminated: a DNS name, or

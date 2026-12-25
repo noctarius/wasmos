@@ -672,7 +672,8 @@ a buffer pump, with no I/O and no callbacks into the caller:
 - verification is always on and needs a host, which the server's
   certificate must name and which must chain to a trust anchor. A DNS name
   is sent as SNI (RFC 6066, 3) and matched by mbedTLS against the DNS
-  subjectAltNames, else the common name. An IPv4 literal is sent as no SNI,
+  subjectAltNames, else the common name. An IPv4 literal (decimal octets,
+  no leading zero) is sent as no SNI,
   which RFC 6066 forbids for an address; mbedTLS 3.6 sends one for any host
   it checks, so the session turns its name check off and a verify callback
   of its own requires an iPAddress subjectAltName equal to the address. An
@@ -699,7 +700,13 @@ a buffer pump, with no I/O and no callbacks into the caller:
   `libtls_trust_der`, which copies it into the library heap with
   `mbedtls_x509_crt_parse_der`, and releases the buffer. A root mbedTLS cannot
   parse is skipped. Only a load that adds a root marks the process loaded; a
-  later load then answers the same count without asking. When no keyring is
+  later load then answers the same count without asking, with a future
+  settled when it is returned. `wasmos_tls_trust_system_finish` answers
+  `WASMOS_ERR_TLS_PENDING` before the future settled.
+  `wasmos_tls_trust_system_cancel` abandons a load whose answer does not
+  come: the future stops tracking the reply and rejects with
+  `WASMOS_ERR_TLS_CANCELLED`, the keyring's grant is unborrowed and the
+  buffer released, and the library's record of the load is freed. When no keyring is
   registered, it has ended, its store is malformed or it holds no root, the
   load answers `WASMOS_ERR_TLS_NO_TRUST`; nothing falls back to reading the
   bundle in the process. The other languages' bindings do not reach the C event
@@ -719,7 +726,13 @@ and the socket's rings without waiting or dequeuing a message, for event-loop
 code that waits on the socket's endpoint itself; `wasmos_tls_net_handshake`,
 `_read`, `_write` and `_close` loop over the pump and wait on the socket's
 reply endpoint. Each answers `WASMOS_ERR_NET_RESET` once net-stack has reset
-the connection, since a reset ring is never drained again. The bindings of
+the connection, since a reset ring is never drained again -- but only after
+the bytes that arrived before the reset were fed to the session, so the
+peer's last data, close_notify or alert decides the result. A full TX ring
+is waited on through net-stack's `NET_IPC_TX_SPACE_NOTIFY`, and a TX doorbell
+refused with `WASMOS_FULL` is owed and rung again before any wait
+([Networking](22-networking-virtio-net-and-stack.md), "Doorbells and
+wakeups"); any other refusal is returned. The bindings of
 the other languages cover `wasmos/tls.h`. `examples/c/libtls_client` fetches
 a page and runs an echo through both forms, and
 `tests/test_libtls_client_e2e.py` runs it against host servers pinned to TLS

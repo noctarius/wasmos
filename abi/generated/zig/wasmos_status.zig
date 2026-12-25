@@ -621,6 +621,8 @@ pub const WASMOS_ERR_TLS_PROTOCOL: i32 = -0x0031000A; // the peer broke the prot
 pub const WASMOS_ERR_TLS_CLOSED: i32 = -0x0031000B; // the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify
 pub const WASMOS_ERR_TLS_EOF: i32 = -0x0031000C; // the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated
 pub const WASMOS_ERR_TLS_TRUST_SOURCE: i32 = -0x0031000D; // the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted
+pub const WASMOS_ERR_TLS_PENDING: i32 = -0x0031000E; // a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled
+pub const WASMOS_ERR_TLS_CANCELLED: i32 = -0x0031000F; // a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -1258,6 +1260,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_TLS_CLOSED => "tls.CLOSED",
         WASMOS_ERR_TLS_EOF => "tls.EOF",
         WASMOS_ERR_TLS_TRUST_SOURCE => "tls.TRUST_SOURCE",
+        WASMOS_ERR_TLS_PENDING => "tls.PENDING",
+        WASMOS_ERR_TLS_CANCELLED => "tls.CANCELLED",
         else => "unknown",
     };
 }
@@ -1815,6 +1819,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_TLS_CLOSED => "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify",
         WASMOS_ERR_TLS_EOF => "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated",
         WASMOS_ERR_TLS_TRUST_SOURCE => "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted",
+        WASMOS_ERR_TLS_PENDING => "a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled",
+        WASMOS_ERR_TLS_CANCELLED => "a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code",
         else => "unknown error",
     };
 }
@@ -4213,6 +4219,8 @@ pub const TlsError = error{
     TlsClosed,
     TlsEof,
     TlsTrustSource,
+    TlsPending,
+    TlsCancelled,
 };
 /// The `TlsError` a packed `tls` code names, or null for any other code.
 pub fn tlsErrorFromCode(c: i32) ?TlsError {
@@ -4230,6 +4238,8 @@ pub fn tlsErrorFromCode(c: i32) ?TlsError {
         WASMOS_ERR_TLS_CLOSED => error.TlsClosed,
         WASMOS_ERR_TLS_EOF => error.TlsEof,
         WASMOS_ERR_TLS_TRUST_SOURCE => error.TlsTrustSource,
+        WASMOS_ERR_TLS_PENDING => error.TlsPending,
+        WASMOS_ERR_TLS_CANCELLED => error.TlsCancelled,
         else => null,
     };
 }
@@ -4249,6 +4259,8 @@ pub fn tlsErrorCode(e: anyerror) ?i32 {
         error.TlsClosed => WASMOS_ERR_TLS_CLOSED,
         error.TlsEof => WASMOS_ERR_TLS_EOF,
         error.TlsTrustSource => WASMOS_ERR_TLS_TRUST_SOURCE,
+        error.TlsPending => WASMOS_ERR_TLS_PENDING,
+        error.TlsCancelled => WASMOS_ERR_TLS_CANCELLED,
         else => null,
     };
 }

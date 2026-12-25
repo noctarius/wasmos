@@ -600,7 +600,7 @@ TESTS = [
     (RUN, 'test_libtls_net', []),
     # libtls.wlp's session table and status mapping, against mbedTLS's headers
     # and the payload's configuration.
-    (CC, 'test_libtls_tls', [*C11, "-I" + R('src/libtls/native'), "-I" + R('src/libtls/include'), "-I" + R('libs/mbedtls/include'), "-I" + R('src/libnbridge/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-DMBEDTLS_CONFIG_FILE="libtls_mbedtls_config.h"', '-iquote', R('tests/unit'), R('tests/unit/test_libtls_tls.c'), R('src/libtls/native/tls_table.c'), R('src/libtls/native/tls_status.c')]),
+    (CC, 'test_libtls_tls', [*C11, "-I" + R('src/libtls/native'), "-I" + R('src/libtls/include'), "-I" + R('libs/mbedtls/include'), "-I" + R('src/libnbridge/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-DMBEDTLS_CONFIG_FILE="libtls_mbedtls_config.h"', '-iquote', R('tests/unit'), R('tests/unit/test_libtls_tls.c'), R('src/libtls/native/tls_table.c'), R('src/libtls/native/tls_status.c'), R('src/libtls/native/tls_host.c')]),
     (RUN, 'test_libtls_tls', []),
     # The check libtls.wlp's system trust load makes of the keyring's CA store.
     (CC, 'test_libtls_ca_store', [*C11, "-I" + R('src/libtls/facade'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_libtls_ca_store.c')]),

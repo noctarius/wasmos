@@ -23,7 +23,8 @@ that record too:
   (WASMOS_ERR_TLS_CERT_HOSTNAME), and a server whose certificate names
   tls.wasmos.test only, with CN=10.0.2.2, for a client asking for the
   address: an address matches iPAddress subjectAltNames only, so it fails the
-  same way;
+  same way -- as it does against a certificate with no subjectAltName at all
+  and CN=10.0.2.2, which mbedTLS's own name check would accept;
 - servers with a self-signed ("rogue") certificate: the chain leads to no
   trust anchor (WASMOS_ERR_TLS_CERT_UNTRUSTED), and every later session call
   answers that latched code;
@@ -36,7 +37,12 @@ that record too:
 - reset servers: after the handshake they read nothing, then close with
   SO_LINGER 0 -- a TCP reset -- while the client has more queued than its TX
   ring holds. The client ends with WASMOS_ERR_NET_RESET instead of waiting
-  for ring space that never comes.
+  for ring space that never comes;
+- "last word" servers (Regression: #1056): they answer the request, send
+  close_notify, and reset the connection, all before the client (run with
+  `late`) reads. The client still gets the body and WASMOS_ERR_TLS_CLOSED:
+  what arrived before a reset reaches the session before the reset is
+  reported.
 
 The client drives the session in both of its modes: as event-loop code
 (wasmos_tls_net_pump) and through the blocking helpers of wasmos/tls_net.h.
@@ -93,6 +99,9 @@ _ECHO_BYTES = 256 * 1024
 _RESET_BYTES = 4 * 1024 * 1024
 # How long a reset server lets the client fill its TX ring before the reset.
 _RESET_AFTER_S = 3.0
+# How long a "last word" server lets its response and close_notify reach the
+# guest before the reset; well inside the client's `late` wait (LATE_MS).
+_LASTWORD_RESET_S = 0.5
 _BODY = b"wasmos-libtls-body-7"
 _RESPONSE = (
     b"HTTP/1.0 200 OK\r\n"
@@ -104,8 +113,9 @@ _RESPONSE = (
 # The client's lines (examples/c/libtls_client/libtls_client.c).
 ENTROPY = re.compile(rb"libtls_client: entropy (available|unavailable)")
 TRUST = re.compile(rb"libtls_client: trust (-?\d+)")
-TRUST_LATER = re.compile(rb"libtls_client: trust-later (-?\d+)")
+TRUST_LATER = re.compile(rb"libtls_client: trust-later (-?\d+) (settled|asked)")
 TRUST_AGAIN = re.compile(rb"libtls_client: trust-again (-?\d+)")
+TRUST_API = b"libtls_client: trust-api ok"
 HANDSHAKE_OK = re.compile(rb"libtls_client: handshake ok ([0-9a-f]{4}) ([0-9a-f]{4})")
 HANDSHAKE_FAIL = re.compile(rb"libtls_client: handshake -?\d+ (\S+)")
 LATCHED = b"libtls_client: latched ok"
@@ -145,13 +155,15 @@ def _openssl(args: list) -> None:
 def _gen_pki(d: str) -> dict:
     """A test CA; a server certificate it signs for subjectAltName
     IP:10.0.2.2 and DNS:tls.wasmos.test; one it signs for DNS:tls.wasmos.test
-    alone, with CN=10.0.2.2; and a self-signed certificate for the address.
-    Raises on any openssl failure."""
+    alone, with CN=10.0.2.2; one it signs with no subjectAltName and
+    CN=10.0.2.2; and a self-signed certificate for the address. Raises on any
+    openssl failure."""
     p = {
         name: os.path.join(d, name)
         for name in (
             "ca.key", "ca.pem", "srv.key", "srv.csr", "srv.pem", "srv.cnf",
-            "dns.key", "dns.csr", "dns.pem", "dns.cnf", "rogue.key", "rogue.pem",
+            "dns.key", "dns.csr", "dns.pem", "dns.cnf", "cn.key", "cn.csr", "cn.pem",
+            "cn.cnf", "rogue.key", "rogue.pem",
         )
     }  # fmt: skip
     usage = (
@@ -162,6 +174,8 @@ def _gen_pki(d: str) -> dict:
         fh.write("subjectAltName=IP:%s,DNS:%s\n" % (_HOST, _NAME) + usage)
     with open(p["dns.cnf"], "w") as fh:
         fh.write("subjectAltName=DNS:%s\n" % _NAME + usage)
+    with open(p["cn.cnf"], "w") as fh:
+        fh.write(usage)
     _openssl(
         [
             "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -171,7 +185,11 @@ def _gen_pki(d: str) -> dict:
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
         ]
     )  # fmt: skip
-    for leaf, cn in (("srv", "WASMOS libtls test server"), ("dns", _HOST)):
+    for leaf, cn in (
+        ("srv", "WASMOS libtls test server"),
+        ("dns", _HOST),
+        ("cn", _HOST),
+    ):
         _openssl(
             [
                 "req", "-newkey", "rsa:2048", "-nodes", "-keyout", p[leaf + ".key"],
@@ -208,7 +226,10 @@ class _Server:
       checking it against the echo pattern ("echo": the count, "mismatch":
       the first wrong offset), then answers with its own ("close_notify");
     - "reset": reads nothing, and after _RESET_AFTER_S closes with SO_LINGER
-      0, a TCP reset ("reset": True)."""
+      0, a TCP reset ("reset": True);
+    - "lastword": answers one request with _RESPONSE, sends its close_notify
+      without waiting for the client's, and after _LASTWORD_RESET_S closes
+      with SO_LINGER 0 ("reset": True)."""
 
     def __init__(self, cert: str, key: str, version: ssl.TLSVersion, mode: str) -> None:
         self.mode = mode
@@ -316,6 +337,18 @@ class _Server:
         except OSError as exc:
             record["close_notify"] = repr(exc)
 
+    def _lastword(self, tls, record: dict) -> None:
+        tls.recv(2048)
+        tls.sendall(_RESPONSE)
+        tls.setblocking(False)
+        try:
+            tls.unwrap()
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+            pass  # ours is sent; the client's is not awaited
+        time.sleep(_LASTWORD_RESET_S)
+        tls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        record["reset"] = True
+
     def _reset(self, tls, record: dict) -> None:
         time.sleep(_RESET_AFTER_S)
         tls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -386,7 +419,9 @@ class _ClientSession:
             cls.tmpdir.cleanup()
             cls.tmpdir = None
 
-    def run_client(self, server: str, host: str, mode: str, echo: int = 0) -> tuple:
+    def run_client(
+        self, server: str, host: str, mode: str, echo: int = 0, late: bool = False
+    ) -> tuple:
         """Runs the client against server `server` to its last line; returns
         (start, entropy)."""
         session = self.session
@@ -395,6 +430,8 @@ class _ClientSession:
         command = "libtls_client %s %d %s %s" % (_HOST, srv.port, host, mode)
         if echo:
             command += " echo %d" % echo
+        elif late:
+            command += " late"
         start = session.send_command(command, timeout_s=30)
         if not session.expect_from(start, ENTROPY, timeout_s=60):
             self.fail(f"libtls_client did not start\n--- tail ---\n{session.tail()}\n")
@@ -419,6 +456,10 @@ class _ClientSession:
         later = TRUST_LATER.search(session.buf, start)
         self.assertIsNotNone(later)
         self.assertEqual(int(later.group(1)), 1, "a load after them, the same count")
+        # Regression: #1058 -- a load after an earlier one added roots asked
+        # the keyring for the store again.
+        self.assertEqual(later.group(2), b"settled", "a later load asks the keyring nothing")
+        self.assertIn(TRUST_API, session.buf[start:], "PENDING, cancel")
         return start, ENTROPY.search(session.buf, start).group(1) == b"available"
 
     def _no_entropy(self, start: int) -> None:
@@ -434,12 +475,15 @@ _E2E_SERVERS = {
     "http13": ("srv", V13, "http"),
     "http12": ("srv", V12, "http"),
     "dns13": ("dns", V13, "http"),
+    "cn13": ("cn", V13, "http"),
     "rogue13": ("rogue", V13, "http"),
     "rogue12": ("rogue", V12, "http"),
     "echo13": ("srv", V13, "echo"),
     "echo12": ("srv", V12, "echo"),
     "reset13": ("srv", V13, "reset"),
     "reset12": ("srv", V12, "reset"),
+    "lastword13": ("srv", V13, "lastword"),
+    "lastword12": ("srv", V12, "lastword"),
 }
 
 
@@ -546,6 +590,24 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
             self.servers[server].result().get("reset"), "the server reset it"
         )
 
+    def _lastword(self, server: str, mode: str) -> None:
+        start, entropy = self.run_client(server, _HOST, mode, late=True)
+        if not entropy:
+            self._no_entropy(start)
+            return
+        buf = self.session.buf
+        self.assertIn(
+            b"libtls_client: body " + _BODY, buf[start:], "the data before the reset"
+        )
+        end = END.search(buf, start)
+        self.assertIsNotNone(end, f"no end\n{self.session.tail()}")
+        self.assertEqual(
+            end.group(1), b"tls.CLOSED", "the close_notify before the reset"
+        )
+        self.assertTrue(
+            self.servers[server].result().get("reset"), "the server reset it"
+        )
+
     def test_a_entropy_is_served_where_the_cpu_has_it(self) -> None:
         start, entropy = self.run_client("http13", _HOST, "loop")
         if _requires_entropy(self.cfg):
@@ -577,6 +639,9 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
 
     def test_j_address_needs_an_ip_subject_alt_name(self) -> None:
         self._negative("dns13", _HOST, "loop", b"tls.CERT_HOSTNAME")
+
+    def test_j2_address_is_not_matched_against_the_common_name(self) -> None:
+        self._negative("cn13", _HOST, "block", b"tls.CERT_HOSTNAME")
 
     def test_k_tls13_echo_event_loop(self) -> None:
         self._echo("echo13", "loop", "0304", SUITES_13)
@@ -667,6 +732,12 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
         if not session.expect_from(start, done, timeout_s=300):
             self.fail(f"libtls_client did not finish\n--- tail ---\n{session.tail()}\n")
         self._handshake_ok(start, "0304", SUITES_13)
+
+    def test_q_tls13_data_before_a_reset_event_loop(self) -> None:
+        self._lastword("lastword13", "loop")
+
+    def test_r_tls12_data_before_a_reset_blocking(self) -> None:
+        self._lastword("lastword12", "block")
 
 
 @requires_package("system/drivers/virtio_net.wap")

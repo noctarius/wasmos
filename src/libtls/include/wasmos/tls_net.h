@@ -13,24 +13,36 @@
  * the caller's (wasmos_net_tcp_close), as does freeing the session.
  *
  * wasmos_tls_net_pump never blocks and dequeues no message: an event-loop
- * caller runs it when its loop delivers the socket's NET_IPC_RX_NOTIFY and
- * after each session call, and calls the session functions themselves. The
- * other functions are for a program with nothing else to serve: they run a
- * session call to completion, sending what it leaves and waiting for what it
- * needs. While one of them runs, the messages that arrive on the socket's
- * reply endpoint are taken as net-stack's doorbells and dropped, as
- * wasmos_net_tcp_recv does, so the endpoint serves this socket alone. They
- * wait without a deadline: a peer that stops sending keeps a read waiting.
+ * caller runs it when its loop delivers one of the socket's doorbells --
+ * NET_IPC_RX_NOTIFY (bytes arrived) or NET_IPC_TX_SPACE_NOTIFY (a full TX
+ * ring has room again) -- and after each session call, and calls the session
+ * functions themselves. The other functions are for a program with nothing
+ * else to serve: they run a session call to completion, sending what it
+ * leaves and waiting for what it needs. While one of them runs, the messages
+ * that arrive on the socket's reply endpoint are taken as net-stack's
+ * doorbells and dropped, as wasmos_net_tcp_recv does, so the endpoint serves
+ * this socket alone. They wait without a deadline: a peer that stops sending
+ * keeps a read waiting.
+ *
+ * Doorbells: net-stack drains a TX ring only when it is told of new bytes
+ * (NET_IPC_TX_NOTIFY) or when bytes it sent are acknowledged; it has no
+ * timer. A doorbell net-stack's full queue refuses (WASMOS_FULL) is
+ * therefore owed (wasmos_net_tcp_t.tx_doorbell_owed): the next pump rings it
+ * again, and no helper waits while it is owed. A caller that parks on the
+ * socket's endpoint itself parks only after a pump that left no doorbell
+ * owed; otherwise it pumps again on a later turn. Any other refusal of a
+ * doorbell is returned.
  *
  * Status convention: as wasmos/tls.h, plus the codes of the socket --
  * WASMOS_ERR_NET_NOT_READY for a socket that is not connected,
  * WASMOS_ERR_NET_RESET once net-stack has reset the connection (it marks
  * both rings WASMOS_RINGBUF_FLAG_RESET and stops draining the TX ring, so
- * nothing queued leaves any more), and the code of a wait on the reply
- * endpoint that failed. A TX doorbell that cannot be queued is not a
- * failure: its ciphertext is in the ring already, and net-stack takes it at
- * the next doorbell or when the bytes it sent before are acknowledged
- * (net_stack_drain_tcp_tx).
+ * nothing queued leaves any more), the code of a TX doorbell net-stack's
+ * endpoint refused other than WASMOS_FULL (WASMOS_PEER_GONE when net-stack is
+ * gone), and the code of a wait on the reply endpoint that failed. A reset
+ * is reported only once the bytes that arrived before it have been fed to
+ * the session, so the peer's last data, close_notify or alert decides the
+ * session's result first.
  *
  * TODO(#1045): this helper is C only; a Rust, Go, Zig or AssemblyScript
  * consumer moves ciphertext between wasmos_tls_feed/drain and its socket's
@@ -49,17 +61,27 @@
  * take the close_notify out of the TX ring. */
 #define WASMOS_TLS_NET_CLOSE_YIELDS 100000
 
-/* Rings net-stack's TX doorbell for socket `s`. A refused send is dropped
- * (see the status convention above). */
-static inline void wasmos_tls_net__doorbell(wasmos_net_tcp_t* s) {
-    (void)wasmos_ipc_send(s->stack_ep,
-                          s->reply_ep,
-                          NET_IPC_TX_NOTIFY,
-                          s->request_id++,
-                          (uint32_t)s->socket_id,
-                          0,
-                          0,
-                          0);
+/* Rings net-stack's TX doorbell for socket `s`. Returns 0 when net-stack has
+ * it, or when its full queue refused it, which leaves the doorbell owed (see
+ * "Doorbells" above); otherwise the send's code. */
+static inline int32_t wasmos_tls_net__doorbell(wasmos_net_tcp_t* s) {
+    int32_t rc = wasmos_ipc_send(s->stack_ep,
+                                 s->reply_ep,
+                                 NET_IPC_TX_NOTIFY,
+                                 s->request_id++,
+                                 (uint32_t)s->socket_id,
+                                 0,
+                                 0,
+                                 0);
+    if (rc == WASMOS_FULL) {
+        s->tx_doorbell_owed = 1;
+        return 0;
+    }
+    if (rc != 0) {
+        return rc;
+    }
+    s->tx_doorbell_owed = 0;
+    return 0;
 }
 
 /* Whether net-stack has reset the connection of socket `s`. */
@@ -69,9 +91,11 @@ static inline int wasmos_tls_net__reset(const wasmos_net_tcp_t* s) {
 }
 
 /* Moves the session's outgoing ciphertext into the TX ring, as far as the ring
- * has room, ringing net-stack's TX doorbell when it wrote any. Returns the
- * count moved, or a negative code: WASMOS_ERR_NET_RESET for a connection
- * net-stack has reset. */
+ * has room, ringing net-stack's TX doorbell when it wrote any or one is owed.
+ * It stops only at a full ring or an empty session, so ciphertext left in the
+ * session means a full ring. Returns the count moved, or a negative code:
+ * WASMOS_ERR_NET_RESET for a connection net-stack has reset, or a refused
+ * doorbell's. */
 static inline int32_t wasmos_tls_net__send(int32_t tls, wasmos_net_tcp_t* s) {
     uint8_t chunk[WASMOS_TLS_NET_CHUNK];
     int32_t moved = 0;
@@ -98,8 +122,11 @@ static inline int32_t wasmos_tls_net__send(int32_t tls, wasmos_net_tcp_t* s) {
         (void)wasmos_ringbuf_write(&s->tx, chunk, (uint32_t)n);
         moved += n;
     }
-    if (moved > 0) {
-        wasmos_tls_net__doorbell(s);
+    if (moved > 0 || s->tx_doorbell_owed) {
+        int32_t rc = wasmos_tls_net__doorbell(s);
+        if (rc < 0) {
+            return rc;
+        }
     }
     return moved;
 }
@@ -142,7 +169,9 @@ static inline int32_t wasmos_tls_net__recv(int32_t tls, wasmos_net_tcp_t* s) {
 
 /* Moves ciphertext both ways between session `tls` and connected socket `s`
  * without blocking: wasmos_tls_net__send, then wasmos_tls_net__recv. Returns
- * the count moved (>= 0), or a negative code. */
+ * the count moved (>= 0), or a negative code. After a reset it feeds what
+ * the RX ring still holds and answers WASMOS_ERR_NET_RESET only once that
+ * ring is empty. */
 static inline int32_t wasmos_tls_net_pump(int32_t tls, wasmos_net_tcp_t* s) {
     if (s == 0) {
         return WASMOS_ERR_NET_INVALID;
@@ -151,17 +180,45 @@ static inline int32_t wasmos_tls_net_pump(int32_t tls, wasmos_net_tcp_t* s) {
         return WASMOS_ERR_NET_NOT_READY;
     }
     int32_t sent = wasmos_tls_net__send(tls, s);
-    if (sent < 0) {
+    if (sent < 0 && sent != WASMOS_ERR_NET_RESET) {
         return sent;
     }
     int32_t fed = wasmos_tls_net__recv(tls, s);
-    return fed < 0 ? fed : sent + fed;
+    if (fed < 0) {
+        return fed;
+    }
+    if (sent < 0) {
+        /* Reset: what arrived goes to the session first. */
+        return wasmos_ringbuf_is_empty(&s->rx) && fed == 0 ? sent : fed;
+    }
+    return sent + fed;
 }
 
-/* Sends everything the session has queued, yielding while the TX ring is
- * full until net-stack takes enough of it. Each wait rings the doorbell again,
- * so one that could not be queued does not leave the ring waiting. Returns 0
- * or a negative code (WASMOS_ERR_NET_RESET once the connection is reset). */
+/* Waits for one message on the socket's reply endpoint -- a doorbell of
+ * net-stack's -- after ringing an owed TX doorbell: with bytes in the TX
+ * ring net-stack was not told of and nothing else in flight, no message
+ * would come. While net-stack's queue stays full it is given turns until it
+ * takes the doorbell. Returns 0, a refused doorbell's code, or the wait's. */
+static inline int32_t wasmos_tls_net__wait(wasmos_net_tcp_t* s) {
+    wasmos_ipc_message_t doorbell;
+    while (s->tx_doorbell_owed) {
+        int32_t rc = wasmos_tls_net__doorbell(s);
+        if (rc < 0) {
+            return rc;
+        }
+        if (s->tx_doorbell_owed) {
+            (void)wasmos_sched_yield();
+        }
+    }
+    return wasmos_net__recv_on(s->reply_ep, &doorbell);
+}
+
+/* Sends everything the session has queued. While the TX ring is full it waits
+ * for net-stack's doorbell: a drain that starts on a full ring and frees part
+ * of it sends NET_IPC_TX_SPACE_NOTIFY (net_stack_drain_tcp_tx), and the
+ * doorbell rung after the ring filled starts such a drain, so the wait
+ * cannot miss it. Returns 0 or a negative code (WASMOS_ERR_NET_RESET once the
+ * connection is reset). */
 static inline int32_t wasmos_tls_net__flush(int32_t tls, wasmos_net_tcp_t* s) {
     for (;;) {
         int32_t rc = wasmos_tls_net__send(tls, s);
@@ -173,9 +230,11 @@ static inline int32_t wasmos_tls_net__flush(int32_t tls, wasmos_net_tcp_t* s) {
             return left;
         }
         if (rc == 0) {
-            wasmos_tls_net__doorbell(s);
+            rc = wasmos_tls_net__wait(s);
+            if (rc < 0) {
+                return rc;
+            }
         }
-        (void)wasmos_sched_yield();
     }
 }
 
@@ -183,7 +242,6 @@ static inline int32_t wasmos_tls_net__flush(int32_t tls, wasmos_net_tcp_t* s) {
  * net-stack's RX doorbell while the ring is empty. Returns 0 or a negative
  * code. */
 static inline int32_t wasmos_tls_net__fill(int32_t tls, wasmos_net_tcp_t* s) {
-    wasmos_ipc_message_t doorbell;
     for (;;) {
         int32_t rc = wasmos_tls_net__recv(tls, s);
         if (rc != 0) {
@@ -191,7 +249,7 @@ static inline int32_t wasmos_tls_net__fill(int32_t tls, wasmos_net_tcp_t* s) {
         }
         /* The doorbell is edge-triggered, but one that races this check is
          * queued on the endpoint, so the wait returns at once. */
-        rc = wasmos_net__recv_on(s->reply_ep, &doorbell);
+        rc = wasmos_tls_net__wait(s);
         if (rc != 0) {
             return rc;
         }
@@ -201,7 +259,9 @@ static inline int32_t wasmos_tls_net__fill(int32_t tls, wasmos_net_tcp_t* s) {
 /* After session call result `rc`: sends what the call queued and, for
  * WANT_READ, waits for more ciphertext. Returns 1 when the call is to be made
  * again, else the call's final result -- or the code of the socket's failure
- * when the call itself needs more I/O. */
+ * when the call itself needs more I/O. A reset does not end a WANT_READ while
+ * the RX ring still holds bytes: those are fed and the call made again, so
+ * the session reaches what the peer sent last. */
 static inline int32_t wasmos_tls_net__settle(int32_t tls, wasmos_net_tcp_t* s, int32_t rc) {
     int32_t io = wasmos_tls_net__flush(tls, s);
     if (rc != WASMOS_ERR_TLS_WANT_READ && rc != WASMOS_ERR_TLS_WANT_WRITE) {
@@ -209,7 +269,7 @@ static inline int32_t wasmos_tls_net__settle(int32_t tls, wasmos_net_tcp_t* s, i
          * does not replace it. */
         return rc;
     }
-    if (io == 0 && rc == WASMOS_ERR_TLS_WANT_READ) {
+    if (rc == WASMOS_ERR_TLS_WANT_READ && (io == 0 || io == WASMOS_ERR_NET_RESET)) {
         io = wasmos_tls_net__fill(tls, s);
     }
     return io < 0 ? io : 1;
@@ -248,9 +308,11 @@ static inline int32_t wasmos_tls_net_read(int32_t tls, wasmos_net_tcp_t* s, void
         int32_t n = wasmos_tls_read(tls, buf, cap);
         if (n > 0) {
             /* Reading can queue ciphertext too: the no_renegotiation alert
-             * that answers a TLS 1.2 server's HelloRequest. */
-            int32_t io = wasmos_tls_net__flush(tls, s);
-            return io < 0 ? io : n;
+             * that answers a TLS 1.2 server's HelloRequest. The plaintext
+             * read is returned even when that send fails; the next call
+             * reports the failure. */
+            (void)wasmos_tls_net__flush(tls, s);
+            return n;
         }
         rc = wasmos_tls_net__settle(tls, s, n);
     } while (rc == 1);

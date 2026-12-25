@@ -1710,14 +1710,18 @@ linked feature documents for rationale and rollout plans.
   (`MBEDTLS_HAVE_TIME` off). Without a keyring store the system load answers
   `NO_TRUST` (`test_keyring_ca_roots.py`). `wasmos/tls_net.h` drives a session over a net-stack TCP
   socket's rings, non-blocking (`wasmos_tls_net_pump`) or blocking, in C
-  only, and answers `WASMOS_ERR_NET_RESET` after a TCP reset; the other
+  only, and answers `WASMOS_ERR_NET_RESET` after a TCP reset (once what
+  arrived before it reached the session), waiting on net-stack's
+  `NET_IPC_TX_SPACE_NOTIFY` while the TX ring is full; the other
   bindings cover the pump and load trust from PEM only (#1045).
   `tests/test_libtls_client_e2e.py` (examples/c/libtls_client) runs host
   servers pinned to TLS 1.3 and to TLS 1.2, in event-loop and blocking form:
   pages by address and by DNS name, a 256 KiB echo checked on both ends with
   close_notify verified by the server, a reset mid-transfer (`NET_RESET`),
+  data and close_notify sent just before a reset (still delivered),
   `CERT_UNTRUSTED` for a self-signed chain and `CERT_HOSTNAME` for another
-  DNS name or an address the certificate names only as a DNS name; under
+  DNS name or an address the certificate names only as a DNS name or only
+  in its common name; under
   aarch64 HVF without `RNDR` the handshake answers `NO_ENTROPY`.
   `tests/unit/test_libtls_tls.c` and `test_libtls_net.c` cover the session
   table, the status mapping and the socket helper's reset handling.

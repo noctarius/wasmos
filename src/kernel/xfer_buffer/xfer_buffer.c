@@ -1523,58 +1523,80 @@ static int copy_pin_locked(const object_slot_t* object, uint32_t offset, uint32_
     return WASMOS_ERR_NONE;
 }
 
-/* The copy behind xfer_buffer_copy_out (`rights` READ: object to `kernel`) and
- * xfer_buffer_copy_in (`rights` WRITE: `kernel` to object). The frame
- * references are taken together with the authority check under g_xfer_lock, so
- * no release or owner exit fits between the two. The copy runs after the lock
- * is dropped: `kernel` may be a guest's linear memory, whose access can take a
- * page fault (paging_sync_linmem_window), and a copy of up to a whole object
- * under the registry lock would stall every transfer-buffer operation on every
- * CPU. The references are dropped after the copy: a release or an owner exit
- * during it leaves the frames allocated until that drop, which frees them. */
+/* The copy behind xfer_buffer_copy_out (`rights` READ: object to the kernel
+ * side) and xfer_buffer_copy_in (`rights` WRITE: kernel side to object).
+ *
+ * The kernel side is resolved only once the copy is authorized, with no lock
+ * held: resolving a guest range can commit linear memory, which a refused call
+ * must not do, and the authorized range bounds `len` by the object's size.
+ * The authority check runs again under g_xfer_lock together with the frame
+ * references, so no release or owner exit fits between the check that counts
+ * and the pin; one that ran while the kernel side was resolved is reported as
+ * that check's code. The copy runs after the lock is dropped: the kernel side
+ * may be a guest's linear memory, whose access can take a page fault
+ * (paging_sync_linmem_window), and a copy of up to a whole object under the
+ * registry lock would stall every transfer-buffer operation on every CPU. The
+ * references are dropped after the copy: a release or an owner exit during it
+ * leaves the frames allocated until that drop, which frees them. */
 static int xfer_buffer_copy(uint32_t buffer_id, uint32_t context_id, uint32_t rights,
-                            int32_t offset, int32_t len, void* kernel) {
+                            int32_t offset, int32_t len, xfer_buffer_copy_resolve_t resolve,
+                            void* arg) {
     const object_slot_t* object = 0;
-    uint64_t phys = 0u;
     uint64_t pin_base = 0u;
     uint32_t pin_pages = 0u;
 
+    if (!resolve) {
+        return WASMOS_ERR_XFER_BUFFER_NULL_ARG;
+    }
     ksync_spinlock_lock(&g_xfer_lock);
     int rc = copy_authorize_locked(buffer_id, context_id, rights, offset, len, &object);
-    if (rc == WASMOS_ERR_NONE && !kernel) {
-        rc = WASMOS_ERR_XFER_BUFFER_RANGE;
-    }
-    if (rc == WASMOS_ERR_NONE && len != 0) {
-        phys = object->phys_base + (uint64_t)(uint32_t)offset;
-        rc = copy_pin_locked(object, (uint32_t)offset, (uint32_t)len, &pin_base, &pin_pages);
-    }
     ksync_spinlock_unlock(&g_xfer_lock);
     if (rc != WASMOS_ERR_NONE || len == 0) {
+        return rc;
+    }
+    uint8_t* kernel = (uint8_t*)resolve(arg, (uint32_t)len);
+    if (!kernel) {
+        return WASMOS_ERR_XFER_BUFFER_RANGE;
+    }
+    ksync_spinlock_lock(&g_xfer_lock);
+    rc = copy_authorize_locked(buffer_id, context_id, rights, offset, len, &object);
+    if (rc == WASMOS_ERR_NONE) {
+        rc = copy_pin_locked(object, (uint32_t)offset, (uint32_t)len, &pin_base, &pin_pages);
+    }
+    const uint64_t phys =
+        rc == WASMOS_ERR_NONE ? object->phys_base + (uint64_t)(uint32_t)offset : 0u;
+    ksync_spinlock_unlock(&g_xfer_lock);
+    if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
 #ifdef WASMOS_XFER_BUFFER_TEST_SEAMS
     xfer_buffer_test_copy_seam();
 #endif
+    /* Two aliases of the same frames -- the kernel side being a guest window
+     * of this very object -- copy in no specified byte order, so the bytes in
+     * the overlap are unspecified. Only bytes the caller may write anyway are
+     * affected: its own memory for a read, an object it holds WRITE on for a
+     * write. */
     uint8_t* frames = copy_frame_ptr(phys, (uint32_t)len);
     if (rights == BUFFER_BORROW_READ) {
-        memmove(kernel, frames, (size_t)len);
+        memcpy(kernel, frames, (size_t)len);
     } else {
-        memmove(frames, kernel, (size_t)len);
+        memcpy(frames, kernel, (size_t)len);
     }
     pfa_free_pages(pin_base, pin_pages);
     return WASMOS_ERR_NONE;
 }
 
 int xfer_buffer_copy_out(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
-                         void* dst) {
-    return xfer_buffer_copy(buffer_id, context_id, BUFFER_BORROW_READ, offset, len, dst);
+                         xfer_buffer_copy_resolve_t resolve_dst, void* arg) {
+    return xfer_buffer_copy(
+        buffer_id, context_id, BUFFER_BORROW_READ, offset, len, resolve_dst, arg);
 }
 
 int xfer_buffer_copy_in(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
-                        const void* src) {
-    /* The buffer is the destination; `src` is only read. */
+                        xfer_buffer_copy_resolve_t resolve_src, void* arg) {
     return xfer_buffer_copy(
-        buffer_id, context_id, BUFFER_BORROW_WRITE, offset, len, (void*)(uintptr_t)src);
+        buffer_id, context_id, BUFFER_BORROW_WRITE, offset, len, resolve_src, arg);
 }
 
 void xfer_buffer_set_revoke_hook(xfer_buffer_revoke_hook_t hook) {

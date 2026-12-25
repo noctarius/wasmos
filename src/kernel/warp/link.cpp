@@ -466,6 +466,28 @@ static uint32_t warp_sched_sleep_ms(uint32_t ms, void* ctx_) {
     return 0;
 }
 
+/* The guest side of a transfer-buffer copy (xfer_buffer_copy_resolve_t): the
+ * caller's linear memory at `offset`. */
+struct WarpCopyGuestRange {
+    WarpCallContext* ctx;
+    uint32_t offset;
+};
+
+/* xfer_buffer_copy_resolve_t over a WarpCopyGuestRange: the kernel alias of
+ * the guest's [offset, offset+len), committing it if it lies past the live
+ * size (warp_mem), or NULL when it leaves linear memory. */
+static void* warp_copy_guest_range(void* arg, uint32_t len) {
+    auto* range = static_cast<WarpCopyGuestRange*>(arg);
+    return warp_mem(range->ctx, range->offset, len);
+}
+
+/* xfer_buffer_copy_resolve_t for a kernel side the caller already holds:
+ * `arg` itself. */
+static void* warp_copy_kernel_ptr(void* arg, uint32_t len) {
+    (void)len;
+    return arg;
+}
+
 /* hostcalls.yaml `dl_load` (docs/architecture/41-dynamic-libraries.md,
  * "dlopen"): the request at `req_off` is read once into kernel memory; a
  * library the link set has loaded is answered by handle, one asked about with
@@ -521,7 +543,8 @@ static uint32_t warp_dl_load(uint32_t buffer_id, uint32_t size, uint32_t req_off
         if (rc == 0) {
             /* Checked again by the copy, which holds the object's frames
              * while it reads them (xfer_buffer_copy_out). */
-            rc = xfer_buffer_copy_out(buffer_id, context_id, 0, (int32_t)size, phys_to_virt(phys));
+            rc = xfer_buffer_copy_out(
+                buffer_id, context_id, 0, (int32_t)size, warp_copy_kernel_ptr, phys_to_virt(phys));
             if (rc != 0) {
                 pfa_free_pages(phys, pages);
             }
@@ -665,12 +688,13 @@ static uint32_t warp_xfer_buffer_read(uint32_t buffer_id, uint32_t ptr_off, uint
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     /* The guest's i32 arguments arrive as raw words; reinterpreting them
-     * signed is what makes offset -1 a refusal rather than 0xFFFFFFFF. A
-     * guest range warp_mem refuses is passed as NULL, which the copy answers
-     * with RANGE after its own checks. The copy holds the object's frames for
-     * its duration (xfer_buffer_copy_out). */
-    uint8_t* wasm_ptr = warp_mem(ctx, ptr_off, len);
-    int rc = xfer_buffer_copy_out(buffer_id, context_id, (int32_t)offset, (int32_t)len, wasm_ptr);
+     * signed is what makes offset -1 a refusal rather than 0xFFFFFFFF. The
+     * guest range is resolved only once the copy is authorized, and a range
+     * warp_mem refuses is RANGE; the copy holds the object's frames for its
+     * duration (xfer_buffer_copy_out). */
+    WarpCopyGuestRange guest = {ctx, ptr_off};
+    int rc = xfer_buffer_copy_out(
+        buffer_id, context_id, (int32_t)offset, (int32_t)len, warp_copy_guest_range, &guest);
     if (rc != WASMOS_ERR_NONE)
         return (uint32_t)rc;
     if (warp_ring3_sync_user_range(ctx, ptr_off, len) != 0)
@@ -697,9 +721,9 @@ static uint32_t warp_xfer_buffer_write(uint32_t buffer_id, uint32_t ptr_off, uin
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     /* Argument words, guest range and frame lifetime as in
      * warp_xfer_buffer_read. */
-    const uint8_t* wasm_ptr = warp_mem(ctx, ptr_off, len);
+    WarpCopyGuestRange guest = {ctx, ptr_off};
     return (uint32_t)xfer_buffer_copy_in(
-        buffer_id, context_id, (int32_t)offset, (int32_t)len, wasm_ptr);
+        buffer_id, context_id, (int32_t)offset, (int32_t)len, warp_copy_guest_range, &guest);
 }
 
 // ---------------------------------------------------------------------------

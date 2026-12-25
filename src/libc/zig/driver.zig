@@ -968,9 +968,12 @@ pub fn bufferLentBy(buffer_id: i32, requester_endpoint: i32, flags: i32) bool {
 
 /// The borrow this process holds on `buffer_id` when the owner of
 /// `requester_endpoint` granted it with at least `flags` -- the kernel's answer
-/// (`xfer_buffer_lent_borrow`), never an id the requester named -- or the packed
-/// XFER_BUFFER code saying why not. A server maps or reborrows exactly this
-/// borrow, so one client cannot have it act on another client's grant.
+/// (`xfer_buffer_lent_borrow`), never an id the requester named -- or
+/// `error.NotLent` when it did not: a non-positive id, an endpoint with no
+/// owner, or any refusal of the kernel's. A server maps or reborrows exactly
+/// this borrow, so one client cannot have it act on another client's grant.
+/// Every caller answers the refusal with its own domain's code
+/// (`block_dev.NOT_LENT`), so the kernel's reason is not passed through.
 pub fn bufferLentBorrow(buffer_id: i32, requester_endpoint: i32, flags: i32) error{NotLent}!i32 {
     if (buffer_id <= 0) return error.NotLent;
     const ctx = endpointOwner(requester_endpoint);

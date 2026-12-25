@@ -6,7 +6,7 @@ signature, then drives the whole path from the CLI: the device-manager rule
 spawns the driver, the driver negotiates the device and registers under the
 "block" class, and `blkinfo` moves sectors through BLOCK_IPC_READ_REQ and
 BLOCK_IPC_WRITE_REQ. Data coming back is what proves the virtqueue data path --
-a three-descriptor chain landing in the caller's block buffer -- and not merely
+a three-descriptor chain landing in the caller's transfer buffer -- and not merely
 that the device was probed. Both directions are covered, because they differ in
 exactly one descriptor flag and a driver can get one right while the other moves
 nothing.
@@ -497,7 +497,7 @@ class VirtioBlkTest(unittest.TestCase):
         self.assertTrue(
             self.session.expect(DISK_SIGNATURE.hex().upper().encode(), timeout_s=60),
             "sector 0 did not come back with the signature written to the disk — the "
-            "virtqueue request chain did not deliver data into the caller's block buffer",
+            "virtqueue request chain did not deliver data into the caller's transfer buffer",
         )
 
 

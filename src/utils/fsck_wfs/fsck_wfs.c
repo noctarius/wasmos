@@ -195,6 +195,9 @@ static wasmos_error_code_t submit(int32_t type, uint64_t offset, uint32_t len,
     if (g_req_bid < 0 || wasmos_xfer_buffer_write(g_req_bid, &req, (int32_t)sizeof(req), 0) != 0) {
         return WASMOS_ERR_FS_BUFFER;
     }
+    /* TODO(#139): a synchronous call; while it waits nothing else this process
+     * owes is served, and a provider that never answers hangs the tool. It
+     * belongs on an IPC future. */
     if (wasmos_ipc_call(g_endpoint,
                         g_reply_endpoint,
                         type,

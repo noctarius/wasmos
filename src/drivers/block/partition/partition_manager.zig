@@ -477,6 +477,9 @@ fn readSectors(disk: *const Disk, lba: u64, count: u32, out: []u8) bool {
     if (!driver.bufferWrite(g_probe_req_bid, raw[0..@sizeOf(driver.BlockRequest)], 0)) return false;
 
     const req_id = nextRequestId();
+    // TODO(#139): this read blocks the whole service until the device answers;
+    // a device that needs this service to answer first (or never answers) stalls
+    // every request queued behind it. It belongs on a future, not driver.call.
     const reply = driver.call(
         disk.endpoint,
         driver.privateReplyEndpoint(),
@@ -1484,6 +1487,12 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
         return;
     }
+    // Only a buffer the SENDER lent: the kernel would admit the write on any
+    // WRITE grant this driver holds, a filesystem's staging buffer among them.
+    _ = driver.bufferLentBorrow(msg.arg1, msg.source, driver.BUFFER_GRANT_WRITE) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return;
+    };
     const raw: [*]const u8 = @ptrCast(&part.desc);
     if (!driver.bufferWrite(msg.arg1, raw[0..@sizeOf(driver.BlockDescriptor)], 0)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR);
@@ -1532,9 +1541,19 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     const is_flush = msg.type == op.BLOCK_IPC_FLUSH_REQ;
     var req = driver.BlockRequest{};
     if (msg.arg0 <= 0 or msg.arg1 < 0 or
-        msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))) or
-        !driver.bufferRead(msg.arg0, &req, msg.arg1))
+        msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))))
     {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
+        return;
+    }
+    // The descriptor is read only from a buffer the sender lent READ: the kernel
+    // would admit the read on any grant this driver holds, so without the check
+    // one client could have this driver forward a descriptor another wrote.
+    _ = driver.bufferLentBorrow(msg.arg0, msg.source, driver.BUFFER_GRANT_READ) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return;
+    };
+    if (!driver.bufferRead(msg.arg0, &req, msg.arg1)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
         return;
     }

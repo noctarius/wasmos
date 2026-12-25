@@ -1099,6 +1099,13 @@ static int ata_handle_ipc(int32_t type, int32_t source, int32_t req_id, int32_t 
             ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
             return 0;
         }
+        /* Only a buffer the SENDER lent: the kernel would admit the write on any
+         * WRITE grant this driver holds, a filesystem's staging buffer among
+         * them. */
+        if (ata_lent_borrow(source, arg1, WASMOS_BUFFER_GRANT_WRITE) <= 0) {
+            ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NOT_LENT, 0);
+            return 0;
+        }
         if (wasmos_xfer_buffer_write(
                 arg1, &g_unit_desc[want], (int32_t)sizeof(g_unit_desc[want]), 0) != 0) {
             ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR, 0);
@@ -1128,10 +1135,19 @@ static int ata_handle_ipc(int32_t type, int32_t source, int32_t req_id, int32_t 
      * arg0 = buffer_id, arg1 = byte offset, arg2 = size. Every value the driver
      * needs is a field -- including which drive it addresses, which used to be
      * inferred from the sender's endpoint because no argument word was left to
-     * name it. */
+     * name it. The buffer must be one the sender lent READ: the kernel would
+     * admit the read on any grant this driver holds, so without the check one
+     * client could have this driver act on a descriptor another client wrote. */
     wasmos_block_request_t req;
-    if (arg2 < (int32_t)sizeof(req) || arg0 <= 0 || arg1 < 0 ||
-        wasmos_xfer_buffer_read(arg0, &req, (int32_t)sizeof(req), arg1) != 0) {
+    if (arg2 < (int32_t)sizeof(req) || arg0 <= 0 || arg1 < 0) {
+        ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
+        return 0;
+    }
+    if (ata_lent_borrow(source, arg0, WASMOS_BUFFER_GRANT_READ) <= 0) {
+        ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NOT_LENT, 0);
+        return 0;
+    }
+    if (wasmos_xfer_buffer_read(arg0, &req, (int32_t)sizeof(req), arg1) != 0) {
         ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
         return 0;
     }

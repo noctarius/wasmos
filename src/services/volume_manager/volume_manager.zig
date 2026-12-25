@@ -228,6 +228,9 @@ fn readPrefix(endpoint_id: i32, instance: u32, sectors_available: u64) bool {
         driver.bufferUnborrow(borrow);
         return false;
     }
+    // TODO(#139): this read blocks the whole service until the device answers;
+    // a device that needs this service to answer first (or never answers) stalls
+    // every request queued behind it. It belongs on a future, not driver.call.
     const reply = driver.call(
         endpoint_id,
         driver.privateReplyEndpoint(),
@@ -638,6 +641,13 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
         return;
     }
+    // Only a buffer the SENDER lent: the kernel would admit the write on any
+    // WRITE grant this service holds, so a buffer id alone would let one client
+    // overwrite another's.
+    _ = driver.bufferLentBorrow(msg.arg1, msg.source, driver.BUFFER_GRANT_WRITE) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return;
+    };
     const raw: [*]const u8 = @ptrCast(&vol.desc);
     if (!driver.bufferWrite(msg.arg1, raw[0..@sizeOf(driver.VolumeDescriptor)], 0)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR);

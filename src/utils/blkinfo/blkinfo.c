@@ -80,6 +80,9 @@ static int32_t block_transfer(int32_t endpoint, int32_t req_type, const wasmos_b
         g_req_bid = -1;
         return 0;
     }
+    /* TODO(#139): a synchronous call; while it waits nothing else this process
+     * owes is served, and a provider that never answers hangs the tool. It
+     * belongs on an IPC future. */
     rc = wasmos_ipc_call(endpoint,
                          g_reply_endpoint,
                          req_type,

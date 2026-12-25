@@ -962,6 +962,23 @@ fn checkRange(lba: i32, count: i32, max_sectors: u32) i32 {
     return 0;
 }
 
+/// Whether a request's descriptor buffer (arg0) is one its sender lent this
+/// driver READ, answering BAD_REQUEST or NOT_LENT when it is not. The kernel
+/// would admit the read on any READ grant this driver holds, so without the
+/// check one client could have this driver act on a descriptor another client
+/// wrote.
+fn requestLent(msg: *const co.IpcMessage) bool {
+    if (msg.arg0 <= 0) {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
+        return false;
+    }
+    _ = driver.bufferLentBorrow(msg.arg0, msg.source, driver.BUFFER_GRANT_READ) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return false;
+    };
+    return true;
+}
+
 /// BLOCK_IPC_IDENTIFY_REQ: describe this disk. The answer is a block descriptor
 /// in a transfer buffer lent to the caller READ-only -- arg1 the buffer id, arg2
 /// the byte offset, arg3 the size -- rather than geometry packed into the
@@ -977,12 +994,19 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
         return;
     }
     // Write into the CLIENT's buffer, which it acquired and lent with WRITE for
-    // this request and releases afterwards. This driver lends nothing.
+    // this request and releases afterwards. This driver lends nothing. The
+    // buffer must be one the SENDER lent: the kernel would admit the write on
+    // any WRITE grant this driver holds, and a filesystem's staging buffer is
+    // one, so a buffer id alone would let any app overwrite a staged block.
     const client_bid = msg.arg1;
     if (client_bid <= 0) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
         return;
     }
+    _ = driver.bufferLentBorrow(client_bid, msg.source, driver.BUFFER_GRANT_WRITE) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return;
+    };
     if (!driver.bufferWrite(client_bid, descBytes(), 0)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR);
         return;
@@ -1016,8 +1040,10 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
 ///
 /// The request descriptor is not read: it exists to name a target device, and
 /// this backend serves exactly one disk -- the same reason it ignores the unit
-/// in an IDENTIFY.
+/// in an IDENTIFY. It must still be in a buffer the sender lent
+/// (`requestLent`), as every request's is.
 fn acceptFlush(msg: *const co.IpcMessage) void {
+    if (!requestLent(msg)) return;
     if (!g_dev.flush_supported) {
         _ = driver.send(msg.source, endpoint(), op.BLOCK_IPC_FLUSH_RESP, msg.request_id, 0, 0, 0, 0);
         return;
@@ -1059,8 +1085,9 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_READ_ONLY);
         return;
     }
+    if (!requestLent(msg)) return;
     var req: driver.BlockRequest = .{};
-    if (msg.arg0 <= 0 or msg.arg1 < 0 or msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))) or
+    if (msg.arg1 < 0 or msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))) or
         !driver.bufferRead(msg.arg0, &req, msg.arg1))
     {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
@@ -1121,6 +1148,9 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
     // outside the driver's DMA windows, or above what a device address can
     // carry -- does not refuse the transfer: it moves through the staging region
     // instead, cut to what that holds.
+    // TODO(#850): the mapping pins no frames. A client that releases the buffer
+    // (or exits) while the chain is on the queue has its frames freed and
+    // reused, and the device still reads or writes them until it completes.
     const dir = if (is_write) driver.DMA_DIR_TO_DEVICE else driver.DMA_DIR_FROM_DEVICE;
     var data_phys: u32 = 0;
     var mapped: i32 = 0;

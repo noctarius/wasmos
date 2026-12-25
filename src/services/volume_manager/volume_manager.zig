@@ -135,8 +135,13 @@ var g_req_bid: i32 = -1;
 /// refused at the read while class registration still succeeded -- so it looked
 /// cosmetic while every rule addressed an empty registry.
 var g_publish_bid: i32 = -1;
-/// Physical address of this process's block buffer, where probe reads land.
-var g_block_phys: u32 = 0;
+/// Buffer a prefix read lands in, PREFIX_BYTES long. Lent WRITE to the endpoint
+/// being read for that one read and revoked after it (readPrefix), not once per
+/// backend like the request buffers: a borrower holds one borrow per object, and
+/// the partition manager reborrows a partition read's destination to the disk
+/// beneath it -- a disk already holding its own grant of this buffer would
+/// refuse that reborrow.
+var g_prefix_bid: i32 = -1;
 
 /// The prefix every recogniser shares, read once per device. Static rather than
 /// a stack local: the Zig shadow stack is 8 KiB (see scripts/sdk/BUILD.py)
@@ -204,7 +209,7 @@ fn identifyDevice(endpoint_id: i32, instance: u32, out: *driver.BlockDescriptor)
 /// says where the volume SITS and is never an address a client sends. Seeking to
 /// it here would read past the superblock this is looking for.
 fn readPrefix(endpoint_id: i32, instance: u32, sectors_available: u64) bool {
-    if (g_req_bid < 0 or g_block_phys == 0) return false;
+    if (g_req_bid < 0 or g_prefix_bid < 0) return false;
     const want: u32 = @intCast(rec.PREFIX_BYTES / SECTOR_BYTES);
     const count: u32 = if (sectors_available < want) @intCast(sectors_available) else want;
     if (count == 0) return false;
@@ -213,12 +218,16 @@ fn readPrefix(endpoint_id: i32, instance: u32, sectors_available: u64) bool {
     req.target = instance;
     req.lba = 0;
     req.sector_count = count;
-    req.dst_kind = driver.BLOCK_DST_BLOCK_BUFFER;
-    req.dst_phys = g_block_phys;
+    req.dst_kind = driver.BLOCK_DST_XFER_BUFFER;
+    req.dst_buffer_id = g_prefix_bid;
 
     const raw: [*]const u8 = @ptrCast(&req);
-    if (!driver.bufferWrite(g_req_bid, raw[0..@sizeOf(driver.BlockRequest)], 0)) return false;
-
+    const borrow = driver.bufferBorrow(endpoint_id, g_prefix_bid, driver.BUFFER_GRANT_WRITE) orelse return false;
+    req.dst_borrow_id = borrow;
+    if (!driver.bufferWrite(g_req_bid, raw[0..@sizeOf(driver.BlockRequest)], 0)) {
+        driver.bufferUnborrow(borrow);
+        return false;
+    }
     const reply = driver.call(
         endpoint_id,
         driver.privateReplyEndpoint(),
@@ -228,11 +237,17 @@ fn readPrefix(endpoint_id: i32, instance: u32, sectors_available: u64) bool {
         0,
         @intCast(@sizeOf(driver.BlockRequest)),
         0,
-    ) orelse return false;
-    if (reply.type != op.BLOCK_IPC_READ_RESP or reply.arg0 != 0) return false;
+    );
+    driver.bufferUnborrow(borrow);
+    const r = reply orelse return false;
+    if (r.type != op.BLOCK_IPC_READ_RESP or r.arg0 != 0) return false;
+    // A server may move fewer sectors than asked and say so; the prefix then
+    // ends where the data does, and the rest stays zero.
+    if (r.arg1 <= 0 or r.arg1 > @as(i32, @intCast(count))) return false;
+    const moved: u32 = @intCast(r.arg1);
 
     for (&g_prefix) |*b| b.* = 0;
-    return driver.blockBufferCopy(g_block_phys, g_prefix[0 .. count * SECTOR_BYTES], 0);
+    return driver.bufferReadBytes(g_prefix_bid, g_prefix[0 .. moved * SECTOR_BYTES], 0);
 }
 
 // --- publishing --------------------------------------------------------------
@@ -762,8 +777,8 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     loop().default_on_message = @ptrCast(&onMessage);
     g_proc_endpoint = driver.procEndpoint();
 
-    g_block_phys = driver.blockBufferPhys() orelse {
-        log.err("no block buffer; cannot read a superblock", .{});
+    g_prefix_bid = driver.bufferAcquire(rec.PREFIX_BYTES) orelse {
+        log.err("prefix buffer unavailable; cannot read a superblock", .{});
         return;
     };
     g_ident_bid = driver.bufferAcquire(@sizeOf(driver.BlockDescriptor)) orelse {

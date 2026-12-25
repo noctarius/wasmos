@@ -60,7 +60,9 @@ static void expect(int cond, const char* what) {
 #define QUEUE_MAX 32
 #define SENT_MAX 96
 #define BUFFER_MAX 24
-#define BUFFER_BYTES 512
+/* Large enough for the block layer's staging buffer (one sector of the largest
+ * size FAT permits), the biggest object the driver acquires. */
+#define BUFFER_BYTES ((int32_t)FAT_MAX_SECTOR_BYTES)
 #define GRANT_MAX 48
 #define WORK_MAX 16
 #define SYNC_WAIT_MAX 16
@@ -135,8 +137,6 @@ static int g_volume_enumerations;
 
 /* The disk: sector 0 and nothing else. */
 static uint8_t g_boot_sector[FAT_SECTOR_SIZE];
-/* The shared block buffer the server lands a staged read in. */
-static uint8_t g_block_buffer[FAT_MAX_SECTOR_BYTES];
 
 /* The process manager's records. */
 static int32_t g_follow_endpoint = -1;
@@ -320,9 +320,16 @@ static int server_serve(const wasmos_ipc_message_t* req) {
             return 1;
         }
         memcpy(&desc, b->bytes, sizeof(desc));
-        memset(g_block_buffer, 0, sizeof(g_block_buffer));
+        /* A read lands in the transfer buffer the client lent WRITE; any other
+         * destination is refused, as a real server refuses it. */
+        buffer_t* dst = desc.dst_kind == BLOCK_DST_XFER_BUFFER ? buffer_of(desc.dst_buffer_id) : 0;
+        if (!dst || !granted(desc.dst_buffer_id, server, WASMOS_BUFFER_GRANT_WRITE)) {
+            answer(req, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NOT_LENT, 0);
+            return 1;
+        }
+        memset(dst->bytes, 0, sizeof(dst->bytes));
         if (desc.lba == 0u) {
-            memcpy(g_block_buffer, g_boot_sector, sizeof(g_boot_sector));
+            memcpy(dst->bytes, g_boot_sector, sizeof(g_boot_sector));
         }
         answer(req, BLOCK_IPC_READ_RESP, 0, 1);
         return 1;
@@ -720,38 +727,6 @@ int32_t wasmos_xfer_buffer_lent_by(int32_t buffer_id, int32_t lender_context, in
     return WASMOS_INVAL;
 }
 
-int32_t wasmos_block_buffer_phys(void) {
-    return 0x1000;
-}
-
-/* A guest address is 32 bits; on the host the driver's cast keeps the low half
- * of a pointer into its own image. The high half is that of any other object
- * in the image, corrected for one that straddles a 4 GiB boundary. */
-static uint8_t* host_pointer(int32_t guest) {
-    const uintptr_t anchor = (uintptr_t)&g_block_buffer;
-    uintptr_t p = (anchor & ~(uintptr_t)0xFFFFFFFFu) | (uintptr_t)(uint32_t)guest;
-    if (p > anchor && p - anchor > (uintptr_t)0x80000000u) {
-        p -= (uintptr_t)0x100000000u;
-    } else if (anchor > p && anchor - p > (uintptr_t)0x80000000u) {
-        p += (uintptr_t)0x100000000u;
-    }
-    return (uint8_t*)p;
-}
-
-int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t offset) {
-    (void)phys;
-    if (len < 0 || offset < 0 || (size_t)offset + (size_t)len > sizeof(g_block_buffer)) {
-        return WASMOS_INVAL;
-    }
-    memcpy(host_pointer(dst), g_block_buffer + offset, (size_t)len);
-    return 0;
-}
-
-int32_t wasmos_block_buffer_write(int32_t phys, int32_t src, int32_t len, int32_t offset) {
-    (void)phys, (void)src, (void)len, (void)offset;
-    return 0;
-}
-
 /* --- fixture --------------------------------------------------------------- */
 
 /* A FAT16 volume's boot sector: 512-byte sectors, one per cluster, 20000 of
@@ -887,7 +862,8 @@ static void test_bring_up_waits_for_no_answer_on_one_endpoint(void) {
     expect((int32_t)g_sent[identify].destination == SERVER_EP &&
                (uint32_t)g_sent[identify].arg0 == wasmos_block_fingerprint(k_device_id),
            "IDENTIFY names the disk by its class instance");
-    expect(live_driver_buffers() == 1, "only the block request buffer outlives bring-up");
+    expect(live_driver_buffers() == 2,
+           "only the block request and staging buffers outlive bring-up");
 }
 
 static int script_restart_then_pull(int step) {
@@ -984,7 +960,7 @@ static void test_a_server_named_by_its_add_and_the_enumeration_is_bound_once(voi
     expect_brought_up();
     expect(sent_count_of(BLOCK_IPC_IDENTIFY_REQ) == 1, "the device is identified once");
     expect(sent_count_of(BLOCK_IPC_READ_REQ) == 1, "and its boot sector read once");
-    expect(live_driver_buffers() == 1, "only the request buffer is kept");
+    expect(live_driver_buffers() == 2, "only the request and staging buffers are kept");
 }
 
 static int script_successor_then_pull(int step) {

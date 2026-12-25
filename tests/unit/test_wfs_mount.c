@@ -598,8 +598,8 @@ static void test_the_highest_generation_is_preferred(void) {
 
 /* Regression: 2026-08-26-wfs-block-write-unstaged
  *
- * A write request names the SERVER's block buffer, so the staged block has to be
- * copied into that buffer before the request goes out — the reverse of what
+ * A write request names the client's staging buffer, so the staged block has
+ * to be copied into that buffer before the request goes out — the reverse of what
  * wfs_block_take does for a read. wfs_block_write_begin submitted the request
  * without staging anything, so a write persisted whatever the shared buffer
  * happened to hold. Nothing had exercised the write path yet, which is why it

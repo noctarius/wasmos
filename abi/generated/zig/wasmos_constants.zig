@@ -74,22 +74,27 @@ pub const BLOCK_DESCRIPTOR_ID_MAX: i32 = 64;
 /// transfer zero-copy.
 /// Current wasmos_block_request_t layout.
 pub const BLOCK_REQUEST_VERSION: i32 = 1;
-/// Destination is the caller's per-process block buffer, named by the
-/// physical address wasmos_block_buffer_phys() returns. The backend moves
-/// bytes straight there, so neither side copies.
-pub const BLOCK_DST_BLOCK_BUFFER: i32 = 0;
-/// Destination is a transfer buffer the caller owns and has reborrowed to
-/// the backend. The request names it TWICE because the two ways a backend
-/// can reach it are addressed differently: dst_buffer_id names the OBJECT,
-/// which xfer_buffer read/write take (the kernel admits the owner or any
-/// grantee), and dst_borrow_id names the GRANT, which dma_map_borrow
-/// takes, and which is what lets a bus-master device write the caller's
-/// pages directly. A backend that cannot do DMA ignores the borrow and
-/// writes through the object.
+/// Destination (for a write, the source) is a transfer buffer the
+/// request's sender lent the backend -- its own, or one lent to it and
+/// reborrowed on. It is the only destination kind. The value 0 named the
+/// sender's per-process block buffer by physical address; it is retired,
+/// and a backend refuses it with WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND,
+/// because an address is not an authorization: a backend that pointed its
+/// device at whatever address a request named wrote, and read, any
+/// physical memory a client chose.
+///
+/// dst_buffer_id names the OBJECT, which xfer_buffer read/write take.
+/// The backend acts on it only once xfer_buffer_lent_borrow says the
+/// sender lent it -- WRITE for a read, READ for a write -- and maps for
+/// device DMA the borrow that call answers, never a borrow id the request
+/// names: dst_borrow_id is the sender's record of the same grant, and a
+/// backend that mapped it would let one client name another client's
+/// grant. A backend that cannot map the grant (no DMA, or the buffer lies
+/// outside its DMA windows) moves the bytes through the object instead.
 ///
 /// Only WHOLE sectors may be requested: a partial sector would overwrite
 /// bytes around it that the caller did not ask for, so callers stage head
-/// and tail remainders through a block-buffer destination.
+/// and tail remainders through a buffer of their own.
 pub const BLOCK_DST_XFER_BUFFER: i32 = 1;
 
 // block_hold

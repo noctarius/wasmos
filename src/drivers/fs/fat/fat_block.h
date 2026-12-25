@@ -1,9 +1,9 @@
 /* fat_block.h - block-I/O layer for the FAT reactor.
  *
  * fs_fat is a pure block CLIENT: it finds its disk's server, asks it what the
- * device is (BLOCK_IPC_IDENTIFY_REQ), stages sectors in a dedicated buffer and
- * sends BLOCK_IPC_READ/WRITE requests.  Whether the block server services them
- * via PIO or DMA is its decision and opaque here.  The buffer holds METADATA
+ * device is (BLOCK_IPC_IDENTIFY_REQ), stages sectors in a transfer buffer it
+ * owns and lends the server, and sends BLOCK_IPC_READ/WRITE requests.  Whether the block server
+ * services them via PIO or DMA is its decision and opaque here.  The buffer holds METADATA
  * (FAT-table sectors, directory sectors, the boot sector) and bounces client
  * I/O.  Only the READ path can bypass it: whole sectors of a client read go
  * through the zero-copy borrow passthrough (fat_block_read_direct, the server
@@ -71,7 +71,13 @@ typedef struct {
     uint8_t bound;
     /* The server's grant of req_bid, revoked when the layer rebinds. */
     int32_t req_borrow;
-    int32_t buf_phys; /* dedicated block buffer physical handle */
+    /* Transfer buffer a staged sector moves through (FAT_MAX_SECTOR_BYTES):
+     * this layer owns it and lends it READ|WRITE to each server instance it
+     * binds, revoking the previous grant first (stage_borrow). The server reads
+     * a write's data from it and lands a read's there; the layer copies between
+     * it and `sector`. */
+    int32_t stage_bid;
+    int32_t stage_borrow;
     int32_t next_req_id;
 
     /* Transfer buffer holding the wasmos_block_request_t of the outstanding

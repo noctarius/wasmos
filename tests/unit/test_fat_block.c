@@ -185,20 +185,6 @@ int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
     return awaited == g_live_server ? 0 : WASMOS_NOENT;
 }
 
-int32_t wasmos_block_buffer_phys(void) {
-    return 0x1000;
-}
-
-int32_t wasmos_block_buffer_write(int32_t phys, int32_t src, int32_t len, int32_t offset) {
-    (void)phys, (void)src, (void)len, (void)offset;
-    return 0;
-}
-
-int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t offset) {
-    (void)phys, (void)dst, (void)len, (void)offset;
-    return 0;
-}
-
 int32_t wasmos_xfer_buffer_size(void) {
     return 4096;
 }
@@ -234,9 +220,18 @@ int32_t wasmos_xfer_buffer_release(int32_t buffer) {
     return 0;
 }
 
+/* The layer under test, defined with the fixture below. */
+static fat_block_t g_blk;
+
 int32_t wasmos_xfer_buffer_read(int32_t buffer, void* dst, int32_t len, int32_t offset) {
     if (!buffer_live(buffer)) {
         return WASMOS_INVAL;
+    }
+    /* The staging buffer: what a server landed a read in. The cases assert on
+     * the protocol, not the data, so it holds zeros. */
+    if (buffer == g_blk.stage_bid && len > 0 && offset == 0) {
+        memset(dst, 0, (size_t)len);
+        return 0;
     }
     if (len == (int32_t)sizeof(g_identity) && offset == 0) {
         memcpy(dst, &g_identity, sizeof(g_identity));
@@ -420,8 +415,8 @@ static void following_fixture(void) {
     pm_answers_follow();
     expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
     expect(fat_block_event(&g_blk, &ok) == 0, "nor does an enumeration naming the bound server");
-    expect(g_sent_count == 2 && g_grant_count == 1, "...which changes nothing");
-    expect(live_buffers() == 1, "only the request buffer is kept");
+    expect(g_sent_count == 2 && g_grant_count == 2, "...which changes nothing");
+    expect(live_buffers() == 2, "only the request and staging buffers are kept");
     g_sent_count = 0;
 }
 
@@ -434,7 +429,7 @@ static void unbound_fixture(void) {
     g_grant_count = 0;
     fat_block_configure(&g_blk, -1, REPLY_EP, TARGET);
     expect(fat_block_setup(&g_blk) == 0, "a layer without a server sets up");
-    expect(g_grant_count == 0, "...lending its request buffer to nobody");
+    expect(g_grant_count == 0, "...lending its request and staging buffers to nobody");
     fat_block_set_owner(&g_blk, &g_op);
     follow();
 }
@@ -471,8 +466,9 @@ static void test_the_successor_is_lent_the_request_buffer_and_served(void) {
     expect(fat_block_event(&g_blk, &ok) == 0, "a REMOVE with nothing in flight fails nothing");
     successor_registers();
     expect(fat_block_event(&g_blk, &ok) == 0, "the successor's ADD fails nothing");
-    expect(g_grant_count == 2 && g_grants[1] == SUCCESSOR_EP,
-           "the successor is lent the request buffer");
+    expect(g_grant_count == 4 && lent_to(FIRST_BUFFER, SUCCESSOR_EP) &&
+               lent_to(FIRST_BUFFER + 1, SUCCESSOR_EP),
+           "the successor is lent the request and staging buffers");
     expect(fat_need_sector(&g_blk, 5u) == FAT_R_WAIT, "a read is submitted");
     expect(g_sent_count == 1 && (int32_t)g_sent[0].destination == SUCCESSOR_EP,
            "...to the successor");
@@ -900,7 +896,7 @@ static void test_a_request_before_the_server_is_known_waits_for_the_enumeration(
     expect(g_sent_count == 3 && g_sent[2].type == BLOCK_IPC_IDENTIFY_REQ &&
                (int32_t)g_sent[2].destination == SERVER_EP,
            "and the IDENTIFY is sent to it");
-    expect(live_buffers() == 2, "the enumeration's buffer is given back");
+    expect(live_buffers() == 3, "the enumeration's buffer is given back");
     queue(REPLY_EP,
           BLOCK_IPC_IDENTIFY_RESP,
           (int32_t)g_sent[2].request_id,
@@ -962,7 +958,7 @@ static void test_an_enumeration_naming_the_bound_server_sends_nothing_twice(void
     expect(g_sent_count == 3, "...and sends the IDENTIFY");
     expect(fat_block_event(&g_blk, &ok) == 0, "the subscription's answer fails nothing");
     expect(fat_block_event(&g_blk, &ok) == 0, "nor does the enumeration's");
-    expect(g_sent_count == 3 && g_grant_count == 2, "nothing is sent or lent again");
+    expect(g_sent_count == 3 && g_grant_count == 3, "nothing is sent or lent again");
 }
 
 /* With the subscription refused no later registration is announced, so an
@@ -1008,7 +1004,7 @@ static void test_a_disk_that_can_never_be_found_fails_the_waiting_request(void) 
     expect(fat_block_event(&g_blk, &ok) == &g_op && ok == 0,
            "a refused enumeration fails the request");
     expect(g_op.err == WASMOS_ERR_PROC_PM_CALLER_FSBUF, "...with the process manager's code");
-    expect(live_buffers() == 1, "only the request buffer is kept");
+    expect(live_buffers() == 2, "only the request and staging buffers are kept");
 }
 
 /* Regression: #673 -- the process manager's refusal reached a request only
@@ -1033,7 +1029,7 @@ static void test_a_refusal_before_any_request_fails_the_next_one_with_its_code(v
     expect(fat_block_event(&g_blk, &ok) == 0, "nor does the enumeration, with nothing waiting");
     expect(fat_block_identify(&g_blk, &desc) == FAT_R_ERR, "an IDENTIFY begun then fails at once");
     expect(g_op.err == WASMOS_ERR_PROC_PM_NOT_AUTHORIZED, "...with the process manager's code");
-    expect(live_buffers() == 1 && g_sent_count == 2, "nothing is sent and nothing is kept");
+    expect(live_buffers() == 2 && g_sent_count == 2, "nothing is sent and nothing is kept");
 
     unbound_fixture();
     queue(FOLLOW_EP, SVC_IPC_SUBSCRIBE_CLASS_RESP, (int32_t)g_sent[0].request_id, PROC_EP, 0, 0, 0);

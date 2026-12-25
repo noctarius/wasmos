@@ -656,27 +656,40 @@ a buffer pump, with no I/O and no callbacks into the caller:
   payload maps ids to sessions in a slot table grown in the bridge heap;
   each id carries its slot's generation, so a freed id stays refused. The
   session state, its two ciphertext buffers (`WASMOS_TLS_BUFFER` bytes each,
-  one TLS record with its expansion) and every key and secret live in the
-  bridge heap and never cross the bridge;
+  TLS 1.2's largest record fragment, RFC 5246 6.2.3) and every key and secret
+  live in the bridge heap and never cross the bridge. A slot whose generation
+  is spent is retired rather than wrapped, so no id is handed out twice;
 - the caller moves ciphertext: `wasmos_tls_feed` copies what the transport
   received into the session (a zero length is the transport's end) and
   `wasmos_tls_drain` copies out what the session wrote, which the caller
   sends. `wasmos_tls_handshake`, `wasmos_tls_read`, `wasmos_tls_write` and
   `wasmos_tls_close_notify` run mbedTLS over those buffers and answer
   `WASMOS_ERR_TLS_WANT_READ` or `WANT_WRITE` instead of blocking; the caller
-  drains after every call. A fatal code latches: every later call on the
-  session answers it;
-- verification is always on and needs a host: the session sends it as SNI
-  (RFC 6066, 3) and requires the server's certificate to name it (a DNS name
-  or an IPv4 literal, which matches an IP subjectAltName) and to chain to a
-  trust anchor. An empty or over-long host is refused. `MBEDTLS_HAVE_TIME`
-  is off, so no certificate date is checked (#254);
+  drains after every call. A fatal code latches: every later handshake, read,
+  write and close_notify answers it, while feed and drain go on so that a
+  queued alert still leaves. After this side's close_notify, a write and a
+  second close_notify answer `WASMOS_ERR_TLS_CLOSED`;
+- verification is always on and needs a host, which the server's
+  certificate must name and which must chain to a trust anchor. A DNS name
+  is sent as SNI (RFC 6066, 3) and matched by mbedTLS against the DNS
+  subjectAltNames, else the common name. An IPv4 literal is sent as no SNI,
+  which RFC 6066 forbids for an address; mbedTLS 3.6 sends one for any host
+  it checks, so the session turns its name check off and a verify callback
+  of its own requires an iPAddress subjectAltName equal to the address. An
+  empty, over-long or IPv6 host is refused. `MBEDTLS_HAVE_TIME` is off, so
+  no certificate date is checked (#254);
 - the trust store is per process and starts empty, so a session opened
   before any anchor is loaded answers `WASMOS_ERR_TLS_NO_TRUST`.
-  `wasmos_tls_trust_pem` adds a PEM bundle or one DER certificate;
-  `wasmos_tls_trust_system` reads the system bundle,
-  `/boot/system/net/certificates/ca-certs.pem`, with blocking libc stdio.
-  mbedTLS parses a bundle certificate by certificate and keeps every one it
+  `wasmos_tls_trust_pem` adds a PEM bundle or one DER certificate.
+  `wasmos_tls_trust_system_async` reads the system bundle,
+  `/boot/system/net/certificates/ca-certs.pem`, without blocking: one
+  `FS_IPC_READ_PATH_REQ` into a transfer buffer the caller's process owns,
+  answered on the caller's event loop as an FS future (`wasmos/libsys.h`),
+  as net-stack loads the same bundle; `wasmos_tls_trust_system_finish` adds
+  what arrived and releases the buffer. Each process reads and parses the
+  whole bundle until keyring publishes the roots as a shared store (#1049).
+  The other languages' bindings do not reach the C event loop, so their
+  callers pass a bundle to `wasmos_tls_trust_pem` (#1045). mbedTLS parses a bundle certificate by certificate and keeps every one it
   can parse, which is the filtering net-stack applies before lwIP sees the
   bundle (`net_stack_filter_ca_pem`);
 - neither session tickets nor renegotiation are built: a TLS 1.3
@@ -690,10 +703,14 @@ a buffer pump, with no I/O and no callbacks into the caller:
 and the socket's rings without waiting or dequeuing a message, for event-loop
 code that waits on the socket's endpoint itself; `wasmos_tls_net_handshake`,
 `_read`, `_write` and `_close` loop over the pump and wait on the socket's
-reply endpoint. The bindings of the other languages cover `wasmos/tls.h`.
-`examples/c/libtls_client` fetches a page through both forms, and
+reply endpoint. Each answers `WASMOS_ERR_NET_RESET` once net-stack has reset
+the connection, since a reset ring is never drained again. The bindings of
+the other languages cover `wasmos/tls.h`. `examples/c/libtls_client` fetches
+a page and runs an echo through both forms, and
 `tests/test_libtls_client_e2e.py` runs it against host servers pinned to TLS
-1.2 and to TLS 1.3, with an untrusted chain and a mismatched host. A
+1.2 and to TLS 1.3: by address and by DNS name, with an untrusted chain and
+mismatched names, a 256 KiB echo checked on both ends, and a server that
+resets the connection mid-transfer. A
 handshake draws randomness, so where `random_get` fails it answers
 `WASMOS_ERR_CRYPTO_NO_ENTROPY`. A TLS 1.3 handshake with an RSA-2048 server
 uses about 4 KiB of its fiber's stack, TLS 1.2 about 2 KiB.

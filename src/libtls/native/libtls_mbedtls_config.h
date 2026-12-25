@@ -107,13 +107,15 @@ int libtls_snprintf(char* buf, size_t size, const char* fmt, ...);
 
 /* --- TLS client ---------------------------------------------------------------
  * TLS 1.2 and TLS 1.3, client role only (no MBEDTLS_SSL_SRV_C). TLS 1.2 key
- * exchanges are forward-secret ECDHE with an RSA or ECDSA certificate, with
- * the extended master secret (RFC 7627); TLS 1.3 uses (EC)DHE only, no
+ * exchanges are forward-secret ECDHE with an RSA or ECDSA certificate. The
+ * client offers the extended master secret (RFC 7627) and uses it when the
+ * server agrees, but does not require it: mbedTLS 3.6 has no setting that
+ * refuses a TLS 1.2 server without it. TLS 1.3 uses (EC)DHE only, no
  * pre-shared keys, in middlebox compatibility mode (RFC 8446, D.4), and needs
- * the peer certificate kept for its CertificateVerify. The client sends the
- * host as SNI (RFC 6066, 3). Neither renegotiation nor session tickets are
- * built: a session is one handshake, and a TLS 1.3 NewSessionTicket is read
- * and dropped. */
+ * the peer certificate kept for its CertificateVerify. The client sends a DNS
+ * host name as SNI (RFC 6066, 3; tls_native.c). Neither renegotiation nor
+ * session tickets are built: a session is one handshake, and a TLS 1.3
+ * NewSessionTicket is read and dropped. */
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_PROTO_TLS1_2

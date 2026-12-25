@@ -130,10 +130,9 @@ static int test_status_codes(void) {
     }
     /* Verification: an untrusted chain first, then the name, then the rest. */
     int verify = MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
-    if (tls_status_code(verify,
-                        MBEDTLS_X509_BADCERT_NOT_TRUSTED | MBEDTLS_X509_BADCERT_CN_MISMATCH,
-                        0,
-                        0) != WASMOS_ERR_TLS_CERT_UNTRUSTED ||
+    if (tls_status_code(
+            verify, MBEDTLS_X509_BADCERT_NOT_TRUSTED | MBEDTLS_X509_BADCERT_CN_MISMATCH, 0, 0) !=
+            WASMOS_ERR_TLS_CERT_UNTRUSTED ||
         tls_status_code(verify, MBEDTLS_X509_BADCERT_CN_MISMATCH, 0, 0) !=
             WASMOS_ERR_TLS_CERT_HOSTNAME ||
         tls_status_code(verify, MBEDTLS_X509_BADCERT_KEY_USAGE, 0, 0) !=
@@ -152,10 +151,9 @@ static int test_status_codes(void) {
     if (tls_status_code(MBEDTLS_ERR_SSL_ALLOC_FAILED, 0, 0, 0) != WASMOS_ERR_CRYPTO_NO_MEMORY ||
         tls_status_code(MBEDTLS_ERR_X509_INVALID_FORMAT + MBEDTLS_ERR_ASN1_ALLOC_FAILED, 0, 0, 0) !=
             WASMOS_ERR_CRYPTO_NO_MEMORY ||
-        tls_status_code(MBEDTLS_ERR_X509_INVALID_EXTENSIONS + MBEDTLS_ERR_MPI_ALLOC_FAILED,
-                        0,
-                        0,
-                        0) != WASMOS_ERR_CRYPTO_NO_MEMORY ||
+        tls_status_code(
+            MBEDTLS_ERR_X509_INVALID_EXTENSIONS + MBEDTLS_ERR_MPI_ALLOC_FAILED, 0, 0, 0) !=
+            WASMOS_ERR_CRYPTO_NO_MEMORY ||
         tls_status_code(MBEDTLS_ERR_X509_INVALID_FORMAT + MBEDTLS_ERR_ASN1_OUT_OF_DATA, 0, 0, 0) !=
             WASMOS_ERR_TLS_CERT_INVALID) {
         return __LINE__;

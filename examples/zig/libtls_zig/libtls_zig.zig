@@ -18,9 +18,9 @@
 //! flipped (SIGNATURE).
 //!
 //! Then it opens a TLS session without a peer (wasmos/tls.h) and prints
-//! "libtls_zig: tls untrusted <rc> trust <ok> bad <rc> open <id> version <v>
+//! "libtls_zig: tls untrusted <rc> trust <n> bad <rc> open <id> version <v>
 //! free <rc> <rc>": a session before any trust anchor is loaded (NO_TRUST),
-//! whether the system trust store loaded (1), a session for an empty host
+//! the anchors an embedded certificate added (1), a session for an empty host
 //! (the crypto domain's BAD_ARGS), the first session's id (0x10001), its
 //! version before a handshake (0), and freeing it twice (0, then
 //! BAD_SESSION).
@@ -36,6 +36,21 @@ const ed_priv = [32]u8{
     0x66, 0xd3, 0x85, 0x35, 0x07, 0x6f, 0x09, 0x4b, 0x85, 0xce, 0x3a, 0x2e, 0x0b, 0x44, 0x58, 0xf7,
 };
 const ed_msg = [2]u8{ 0xaf, 0x82 };
+
+/// A trust anchor for the probe: ISRG Root X2, from the system bundle.
+const trust_anchor =
+    "-----BEGIN CERTIFICATE-----\n" ++
+    "MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJV\n" ++
+    "UzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElT\n" ++
+    "UkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVT\n" ++
+    "MSkwJwYDVQQKEyBJbnRlcm5ldCBTZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNS\n" ++
+    "RyBSb290IFgyMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0H\n" ++
+    "ttwW+1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9ItgKbppb\n" ++
+    "d9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAdBgNV\n" ++
+    "HQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZIzj0EAwMDaAAwZQIwe3lORlCEwkSHRhtF\n" ++
+    "cP9Ymd70/aTSVaYgLXTWNLxBo1BfASdWtL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5\n" ++
+    "U6VR5CmD1/iQMVtCnwr1/q4AaOeMSQ+2b1tbFfLn\n" ++
+    "-----END CERTIFICATE-----\n";
 
 pub fn main() u8 {
     var digest: [32]u8 = @splat(0);
@@ -68,7 +83,7 @@ pub fn main() u8 {
         ed_pub_rc, ed_pub[0], ed_sign_rc, ed_first, ed_last, ed_good_rc, ed_bad_rc,
     }) catch {};
     const untrusted = tls.wasmos_tls_client("example.com");
-    const trust: i32 = if (tls.wasmos_tls_trust_system() > 0) 1 else 0;
+    const trust = tls.wasmos_tls_trust_pem(trust_anchor.ptr, @intCast(trust_anchor.len));
     const bad = tls.wasmos_tls_client("");
     const open = tls.wasmos_tls_client("example.com");
     const version = tls.wasmos_tls_version(open);

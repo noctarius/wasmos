@@ -47,6 +47,16 @@ typedef struct {
     int eof;
     /* The code that ended the session, 0 while it runs. */
     int32_t error;
+    /* This side's close_notify was asked for (closing) and is queued whole
+     * (close_sent): writes answer CLOSED from the first, close_notify from
+     * the second. */
+    int closing;
+    int close_sent;
+    /* The IPv4 address the session was opened for, in network order, when
+     * the host is an address literal (is_ip): the certificate must name it in
+     * an iPAddress subjectAltName (RFC 5280, 4.2.1.6). */
+    int is_ip;
+    uint8_t ip[4];
 } tls_session_t;
 
 /* The configuration every session uses, set up by the first call that needs
@@ -76,6 +86,56 @@ static int32_t tls_config(void) {
     mbedtls_ssl_conf_rng(&g_conf, mbedtls_psa_get_random, MBEDTLS_PSA_RANDOM_STATE);
     mbedtls_ssl_conf_ca_chain(&g_conf, &g_trust, NULL);
     g_conf_ready = 1;
+    return 0;
+}
+
+/* Whether `host` is an IPv4 literal: four decimal octets of at most three
+ * digits each, separated by dots, each at most 255. Its address goes to
+ * `ip` in network order. */
+static int tls_parse_ipv4(const char* host, uint8_t ip[4]) {
+    for (int part = 0; part < 4; ++part) {
+        uint32_t value = 0;
+        int digits = 0;
+        while (*host >= '0' && *host <= '9' && digits < 4) {
+            value = value * 10u + (uint32_t)(*host++ - '0');
+            ++digits;
+        }
+        if (digits == 0 || digits > 3 || value > 255u) {
+            return 0;
+        }
+        ip[part] = (uint8_t)value;
+        if (part < 3 && *host++ != '.') {
+            return 0;
+        }
+    }
+    return *host == '\0';
+}
+
+/* mbedTLS's per-certificate verify callback of a session opened for an IPv4
+ * literal: the server's certificate (depth 0) must carry an iPAddress
+ * subjectAltName equal to the address, else the chain fails with
+ * MBEDTLS_X509_BADCERT_CN_MISMATCH -- the flag mbedTLS's own name check
+ * sets, which such a session turns off (mbedtls_ssl_set_hostname(NULL)) so
+ * that no SNI carries the address. */
+static int tls_verify_ip(void* ctx, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
+    const tls_session_t* s = ctx;
+    if (depth != 0) {
+        return 0;
+    }
+    int match = 0;
+    for (const mbedtls_x509_sequence* cur = &crt->subject_alt_names; cur != NULL && !match;
+         cur = cur->next) {
+        mbedtls_x509_subject_alternative_name san;
+        if (cur->buf.p == NULL || mbedtls_x509_parse_subject_alt_name(&cur->buf, &san) != 0) {
+            continue;
+        }
+        match = san.type == MBEDTLS_X509_SAN_IP_ADDRESS && san.san.unstructured_name.len == 4u &&
+                memcmp(san.san.unstructured_name.p, s->ip, 4u) == 0;
+        mbedtls_x509_free_subject_alt_name(&san);
+    }
+    if (!match) {
+        *flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
+    }
     return 0;
 }
 
@@ -209,6 +269,11 @@ int32_t libtls_tls_open(const void* host, uint32_t host_len) {
     if (strlen(name) != host_len) {
         return WASMOS_ERR_CRYPTO_BAD_ARGS;
     }
+    for (uint32_t i = 0; i < host_len; ++i) {
+        if (name[i] == ':') {
+            return WASMOS_ERR_CRYPTO_BAD_ARGS;
+        }
+    }
     int32_t rc = tls_config();
     if (rc != 0) {
         return rc;
@@ -228,12 +293,16 @@ int32_t libtls_tls_open(const void* host, uint32_t host_len) {
     if (s->in == NULL || s->out == NULL) {
         rc = WASMOS_ERR_CRYPTO_NO_MEMORY;
     } else if ((ssl_rc = mbedtls_ssl_setup(&s->ssl, &g_conf)) != 0 ||
-               (ssl_rc = mbedtls_ssl_set_hostname(&s->ssl, name)) != 0) {
+               (s->is_ip = tls_parse_ipv4(name, s->ip),
+                ssl_rc = mbedtls_ssl_set_hostname(&s->ssl, s->is_ip ? NULL : name)) != 0) {
         rc = ssl_rc == MBEDTLS_ERR_SSL_ALLOC_FAILED     ? WASMOS_ERR_CRYPTO_NO_MEMORY
              : ssl_rc == MBEDTLS_ERR_SSL_BAD_INPUT_DATA ? WASMOS_ERR_CRYPTO_BAD_ARGS
                                                         : WASMOS_ERR_CRYPTO_FAILED;
     } else {
         mbedtls_ssl_set_bio(&s->ssl, s, tls_bio_send, tls_bio_recv, NULL);
+        if (s->is_ip) {
+            mbedtls_ssl_set_verify(&s->ssl, tls_verify_ip, s);
+        }
         rc = tls_table_take(s);
     }
     if (rc < 0) {
@@ -351,6 +420,9 @@ int32_t libtls_tls_write(int32_t session, const void* in, uint32_t in_len) {
     if (s == NULL) {
         return rc;
     }
+    if (s->closing) {
+        return WASMOS_ERR_TLS_CLOSED;
+    }
     int ssl_rc = mbedtls_ssl_write(&s->ssl, in, in_len);
     return ssl_rc >= 0 ? ssl_rc : tls_status(s, ssl_rc);
 }
@@ -369,9 +441,16 @@ int32_t libtls_tls_close_notify(int32_t session) {
     if (s == NULL) {
         return rc;
     }
-    int ssl_rc = mbedtls_ssl_close_notify(&s->ssl);
-    rc = ssl_rc == 0 ? 0 : tls_status(s, ssl_rc);
-    if (peer_closed && (rc == 0 || rc == WASMOS_ERR_TLS_WANT_WRITE)) {
+    if (s->close_sent) {
+        rc = WASMOS_ERR_TLS_CLOSED;
+    } else {
+        s->closing = 1;
+        int ssl_rc = mbedtls_ssl_close_notify(&s->ssl);
+        rc = ssl_rc == 0 ? 0 : tls_status(s, ssl_rc);
+        s->close_sent = rc == 0;
+    }
+    if (peer_closed &&
+        (rc == 0 || rc == WASMOS_ERR_TLS_WANT_WRITE || rc == WASMOS_ERR_TLS_CLOSED)) {
         s->error = WASMOS_ERR_TLS_CLOSED;
     }
     return rc;

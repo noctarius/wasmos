@@ -21,9 +21,9 @@
 //! timingsafe_memcmp.
 //!
 //! Then it opens a TLS session without a peer (wasmos/tls.h) and prints
-//! "libtls_rust: tls untrusted <rc> trust <ok> bad <rc> open <id> version
+//! "libtls_rust: tls untrusted <rc> trust <n> bad <rc> open <id> version
 //! <v> free <rc> <rc>": a session before any trust anchor is loaded
-//! (NO_TRUST), whether the system trust store loaded (1), a session for an
+//! (NO_TRUST), the anchors an embedded certificate added (1), a session for an
 //! empty host (the crypto domain's BAD_ARGS), the first session's id
 //! (0x10001), its version before a handshake (0), and freeing it twice (0,
 //! then BAD_SESSION).
@@ -34,6 +34,21 @@ use core::panic::PanicInfo;
 mod wasmos;
 
 use wasmos::libtls;
+
+/// A trust anchor for the probe: ISRG Root X2, from the system bundle.
+const TRUST_ANCHOR: &[u8] = b"\
+    -----BEGIN CERTIFICATE-----\n\
+    MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJV\n\
+    UzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElT\n\
+    UkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVT\n\
+    MSkwJwYDVQQKEyBJbnRlcm5ldCBTZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNS\n\
+    RyBSb290IFgyMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0H\n\
+    ttwW+1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9ItgKbppb\n\
+    d9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAdBgNV\n\
+    HQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZIzj0EAwMDaAAwZQIwe3lORlCEwkSHRhtF\n\
+    cP9Ymd70/aTSVaYgLXTWNLxBo1BfASdWtL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5\n\
+    U6VR5CmD1/iQMVtCnwr1/q4AaOeMSQ+2b1tbFfLn\n\
+    -----END CERTIFICATE-----\n";
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
@@ -160,7 +175,7 @@ fn main(_args: &[&str]) -> i32 {
     let (untrusted, trust, bad, open, version, freed, again) = unsafe {
         let host = b"example.com\0".as_ptr();
         let untrusted = libtls::wasmos_tls_client(host);
-        let trust = (libtls::wasmos_tls_trust_system() > 0) as i32;
+        let trust = libtls::wasmos_tls_trust_pem(TRUST_ANCHOR.as_ptr(), TRUST_ANCHOR.len() as u32);
         let bad = libtls::wasmos_tls_client(b"\0".as_ptr());
         let open = libtls::wasmos_tls_client(host);
         let version = libtls::wasmos_tls_version(open);

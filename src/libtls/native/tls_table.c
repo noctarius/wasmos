@@ -81,7 +81,7 @@ void* tls_table_release(int32_t id) {
     slot->session = NULL;
     /* The last generation retires the slot: wrapping would hand out its first
      * id again. */
-    slot->generation = slot->generation == TLS_TABLE_GENERATION_LIMIT ? TLS_TABLE_RETIRED
-                                                                       : slot->generation + 1u;
+    slot->generation =
+        slot->generation == TLS_TABLE_GENERATION_LIMIT ? TLS_TABLE_RETIRED : slot->generation + 1u;
     return session;
 }

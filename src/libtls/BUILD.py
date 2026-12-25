@@ -1,12 +1,11 @@
 """libtls.wlp: mbedTLS 3.6 (libs/mbedtls) as a native-backed shared library
 (docs/architecture/41-dynamic-libraries.md, "Native-Backed Libraries") with
 the crypto API of wasmos/crypto.h and the TLS client of wasmos/tls.h. The
-native payload is mbedTLS, Monocypher's Ed25519 (libs/monocypher), the
-bridge runtime and the library's native functions; the facade is the
-generated bridge (abi/generated/nlib/libtls) under the hand-written C API.
-The facade module is staged in the sysroot beside libc.wlp, so the SDK
-drivers read its NEEDED list; scripts/sdk/BUILD.py packs it with the payload
-into /boot/system/lib."""
+native payload is mbedTLS, Monocypher's Ed25519 (libs/monocypher), the bridge
+runtime and the library's native functions; the facade is the generated bridge
+(abi/generated/nlib/libtls) under the hand-written C API. The facade module is
+staged in the sysroot beside libc.wlp, so the SDK drivers read its NEEDED
+list; scripts/sdk/BUILD.py packs it with the payload into /boot/system/lib."""
 
 from wasmos_rules import NATIVE_PAYLOAD_CFLAGS, native_payload
 

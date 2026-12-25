@@ -1674,16 +1674,25 @@ linked feature documents for rationale and rollout plans.
   as a non-blocking buffer pump: sessions are ids into a payload slot table,
   the caller feeds received ciphertext in and drains ciphertext out, and calls
   answer `WANT_READ`/`WANT_WRITE` instead of blocking. Verification is
-  always on (chain to a per-process trust store, the system bundle or PEM the
-  caller supplies; host name required, sent as SNI); certificate dates are
-  not checked (`MBEDTLS_HAVE_TIME` off). `wasmos/tls_net.h` drives a session
-  over a net-stack TCP socket's rings, non-blocking (`wasmos_tls_net_pump`)
-  or blocking, in C only; the other bindings cover the pump.
-  `tests/test_libtls_client_e2e.py` (examples/c/libtls_client) fetches a page
-  from host servers pinned to TLS 1.3 and to TLS 1.2, in event-loop and
-  blocking form, and requires `CERT_UNTRUSTED` for a self-signed chain and
-  `CERT_HOSTNAME` for another host name; under aarch64 HVF without `RNDR` the
-  handshake answers `NO_ENTROPY`. Not built: client certificates, the server
+  always on (chain to a per-process trust store, the system bundle read
+  asynchronously through fs-manager or PEM the caller supplies; host name
+  required, a DNS name sent as SNI, an IPv4 literal matched against iPAddress
+  subjectAltNames with no SNI); certificate dates are not checked
+  (`MBEDTLS_HAVE_TIME` off). Each process reads and parses the whole system
+  bundle (#1049). `wasmos/tls_net.h` drives a session over a net-stack TCP
+  socket's rings, non-blocking (`wasmos_tls_net_pump`) or blocking, in C
+  only, and answers `WASMOS_ERR_NET_RESET` after a TCP reset; the other
+  bindings cover the pump and load trust from PEM only (#1045).
+  `tests/test_libtls_client_e2e.py` (examples/c/libtls_client) runs host
+  servers pinned to TLS 1.3 and to TLS 1.2, in event-loop and blocking form:
+  pages by address and by DNS name, a 256 KiB echo checked on both ends with
+  close_notify verified by the server, a reset mid-transfer (`NET_RESET`),
+  `CERT_UNTRUSTED` for a self-signed chain and `CERT_HOSTNAME` for another
+  DNS name or an address the certificate names only as a DNS name; under
+  aarch64 HVF without `RNDR` the handshake answers `NO_ENTROPY`.
+  `tests/unit/test_libtls_tls.c` and `test_libtls_net.c` cover the session
+  table, the status mapping and the socket helper's reset handling.
+  `wasmos_net_tcp_send` still waits forever after a reset (#1050). Not built: client certificates, the server
   role, session resumption, TLS 1.3 KeyUpdate (mbedTLS 3.6), ALPN.
   net-stack keeps its static mbedTLS (#175).
 - libc has `timingsafe_bcmp` and `timingsafe_memcmp` (`string.h`, best-effort

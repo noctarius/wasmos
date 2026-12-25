@@ -171,7 +171,10 @@ unsafe extern "C" {
 /// ciphertext in and draining ciphertext to send out. A host is a
 /// NUL-terminated byte string. WANT_READ and WANT_WRITE are
 /// WASMOS_ERR_TLS_WANT_READ and WASMOS_ERR_TLS_WANT_WRITE in
-/// wasmos_status.rs.
+/// wasmos_status.rs. The system trust store is loaded through the C event
+/// loop's FS future (wasmos_tls_trust_system_async), which this binding does
+/// not reach: a caller here reads the bundle itself and passes it to
+/// wasmos_tls_trust_pem (#1045).
 ///
 /// Each direction's ciphertext buffer of a session, in bytes.
 pub const TLS_BUFFER: u32 = 18432;
@@ -183,7 +186,6 @@ pub const TLS_VERSION_1_3: i32 = 0x0304;
 
 unsafe extern "C" {
     pub fn wasmos_tls_trust_pem(pem: *const u8, len: u32) -> i32;
-    pub fn wasmos_tls_trust_system() -> i32;
     pub fn wasmos_tls_client(host: *const u8) -> i32;
     pub fn wasmos_tls_free(tls: i32) -> i32;
     pub fn wasmos_tls_feed(tls: i32, input: *const u8, len: u32) -> i32;

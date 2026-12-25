@@ -1,21 +1,39 @@
 """The TLS client of libtls.wlp (wasmos/tls.h; docs/architecture/41-dynamic-libraries.md, "Native-Backed Libraries").
 
-examples/c/libtls_client fetches https://10.0.2.2:<port>/ through
-libtls.wlp's TLS client over a plain net-stack TCP socket: the handshake,
-the certificate verification and the records all run in the guest process's
-native mbedTLS payload, and net-stack carries TCP only. The host runs four
-Python TLS servers, each pinned to one protocol version, so a run says which
-version it exercised:
+examples/c/libtls_client talks to TLS servers on the host through libtls.wlp's
+TLS client over a plain net-stack TCP socket: the handshake, the certificate
+verification and the records all run in the guest process's native mbedTLS
+payload, and net-stack carries TCP only. The client loads the system trust
+store asynchronously through fs-manager (wasmos_tls_trust_system_async). Each
+host server speaks one protocol version, so a run says which version it
+exercised, and listens on a port the kernel picks, which the guest is told on
+its command line. The servers record what they saw of each connection -- the
+SNI, the client's close_notify, the bytes of an echo -- and the tests check
+that record too:
 
-- a TLS 1.3 and a TLS 1.2 server whose certificate a test CA signed, for
-  subjectAltName IP:10.0.2.2: the client verifies the chain and the name,
-  negotiates that version, and prints the body. The servers end with a
-  close_notify, which the client answers with its own;
-- a TLS 1.3 and a TLS 1.2 server with a self-signed ("rogue") certificate for
-  the same name: the chain leads to no trust anchor, so the handshake fails
-  with WASMOS_ERR_TLS_CERT_UNTRUSTED and no body is printed;
-- the first two servers again, with the client asking for another host
-  name: the chain verifies, the name does not (WASMOS_ERR_TLS_CERT_HOSTNAME).
+- HTTP servers (TLS 1.3 and 1.2) whose certificate a test CA signed for
+  subjectAltName IP:10.0.2.2 and DNS:tls.wasmos.test: the client verifies the
+  chain and the name -- as the address, with no SNI (RFC 6066, 3), or as the
+  DNS name, sent as SNI -- negotiates that version, and prints the body. The
+  servers end with a close_notify, which the client answers with its own;
+- the same servers with the client asking for another DNS name
+  (WASMOS_ERR_TLS_CERT_HOSTNAME), and a server whose certificate names
+  tls.wasmos.test only, with CN=10.0.2.2, for a client asking for the
+  address: an address matches iPAddress subjectAltNames only, so it fails the
+  same way;
+- servers with a self-signed ("rogue") certificate: the chain leads to no
+  trust anchor (WASMOS_ERR_TLS_CERT_UNTRUSTED), and every later session call
+  answers that latched code;
+- echo servers: the client sends 256 KiB of a fixed pattern -- far more than
+  the session's 18 KiB buffers and the socket's 16 KiB rings, so writes
+  answer WANT_WRITE and the pump moves partial chunks both ways -- checks
+  every byte that comes back, and closes with its own close_notify, after
+  which a write and a second close_notify answer WASMOS_ERR_TLS_CLOSED. The
+  server checks every byte it received;
+- reset servers: after the handshake they read nothing, then close with
+  SO_LINGER 0 -- a TCP reset -- while the client has more queued than its TX
+  ring holds. The client ends with WASMOS_ERR_NET_RESET instead of waiting
+  for ring space that never comes.
 
 The client drives the session in both of its modes: as event-loop code
 (wasmos_tls_net_pump) and through the blocking helpers of wasmos/tls_net.h.
@@ -35,14 +53,17 @@ with RDRAND turned off.
 """
 
 import os
+import queue
 import re
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from dataclasses import replace
 
@@ -63,10 +84,12 @@ from qemu_test_framework import (  # noqa: E402
 )
 
 _HOST = "10.0.2.2"
-_PORT_OK13 = 5590
-_PORT_OK12 = 5591
-_PORT_ROGUE13 = 5592
-_PORT_ROGUE12 = 5593
+_NAME = "tls.wasmos.test"
+_ECHO_BYTES = 256 * 1024
+# What the client offers a reset server: it never all fits.
+_RESET_BYTES = 4 * 1024 * 1024
+# How long a reset server lets the client fill its TX ring before the reset.
+_RESET_AFTER_S = 3.0
 _BODY = b"wasmos-libtls-body-7"
 _RESPONSE = (
     b"HTTP/1.0 200 OK\r\n"
@@ -80,14 +103,29 @@ ENTROPY = re.compile(rb"libtls_client: entropy (available|unavailable)")
 TRUST = re.compile(rb"libtls_client: trust (-?\d+)")
 HANDSHAKE_OK = re.compile(rb"libtls_client: handshake ok ([0-9a-f]{4}) ([0-9a-f]{4})")
 HANDSHAKE_FAIL = re.compile(rb"libtls_client: handshake -?\d+ (\S+)")
+LATCHED = b"libtls_client: latched ok"
 END = re.compile(rb"libtls_client: end -?\d+ (\S+)")
+ECHO = re.compile(rb"libtls_client: echo (ok \d+|mismatch \d+|-?\d+ \S+)")
 CLOSE = re.compile(rb"libtls_client: close (-?\d+)")
+AFTER_CLOSE = re.compile(rb"libtls_client: after-close (-?\d+) (-?\d+)")
 DONE = b"libtls_client: done"
 REFUSALS = b"libtls_client: refusals ok"
+# WASMOS_ERR_TLS_CLOSED (abi/errors.yaml: domain tls 49, code 11).
+TLS_CLOSED = -((49 << 16) | 11)
 # The cipher suites a TLS 1.3 and a TLS 1.2 session may agree on with
 # OpenSSL's defaults (RFC 8446, B.4; RFC 8422, RFC 5289, RFC 7905).
 SUITES_13 = {"1301", "1302", "1303"}
 SUITES_12 = {"c02f", "c030", "cca8"}
+V13 = ssl.TLSVersion.TLSv1_3
+V12 = ssl.TLSVersion.TLSv1_2
+
+
+def _echo_bytes(offset: int, count: int) -> bytes:
+    """Bytes [offset, offset+count) of the client's echo pattern
+    (echo_byte in libtls_client.c)."""
+    return bytes(
+        ((i * 2654435761) & 0xFFFFFFFF) >> 24 for i in range(offset, offset + count)
+    )
 
 
 def _openssl(args: list) -> None:
@@ -100,28 +138,25 @@ def _openssl(args: list) -> None:
 
 
 def _gen_pki(d: str) -> dict:
-    """A test CA, a server certificate it signs for subjectAltName
-    IP:10.0.2.2, and a self-signed certificate for the same name. Raises on
-    any openssl failure."""
+    """A test CA; a server certificate it signs for subjectAltName
+    IP:10.0.2.2 and DNS:tls.wasmos.test; one it signs for DNS:tls.wasmos.test
+    alone, with CN=10.0.2.2; and a self-signed certificate for the address.
+    Raises on any openssl failure."""
     p = {
         name: os.path.join(d, name)
         for name in (
-            "ca.key",
-            "ca.pem",
-            "srv.key",
-            "srv.csr",
-            "srv.pem",
-            "rogue.key",
-            "rogue.pem",
-            "ext.cnf",
+            "ca.key", "ca.pem", "srv.key", "srv.csr", "srv.pem", "srv.cnf",
+            "dns.key", "dns.csr", "dns.pem", "dns.cnf", "rogue.key", "rogue.pem",
         )
-    }
-    with open(p["ext.cnf"], "w") as fh:
-        fh.write(
-            "subjectAltName=IP:10.0.2.2\n"
-            "keyUsage=critical,digitalSignature,keyEncipherment\n"
-            "extendedKeyUsage=serverAuth\n"
-        )
+    }  # fmt: skip
+    usage = (
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+    )
+    with open(p["srv.cnf"], "w") as fh:
+        fh.write("subjectAltName=IP:%s,DNS:%s\n" % (_HOST, _NAME) + usage)
+    with open(p["dns.cnf"], "w") as fh:
+        fh.write("subjectAltName=DNS:%s\n" % _NAME + usage)
     _openssl(
         [
             "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -131,67 +166,155 @@ def _gen_pki(d: str) -> dict:
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
         ]
     )  # fmt: skip
-    _openssl(
-        [
-            "req", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", p["srv.key"], "-out", p["srv.csr"], "-subj", "/CN=10.0.2.2",
-        ]
-    )  # fmt: skip
-    _openssl(
-        [
-            "x509", "-req", "-in", p["srv.csr"], "-CA", p["ca.pem"],
-            "-CAkey", p["ca.key"], "-CAcreateserial", "-out", p["srv.pem"],
-            "-days", "1", "-extfile", p["ext.cnf"],
-        ]
-    )  # fmt: skip
+    for leaf, cn in (("srv", "WASMOS libtls test server"), ("dns", _HOST)):
+        _openssl(
+            [
+                "req", "-newkey", "rsa:2048", "-nodes", "-keyout", p[leaf + ".key"],
+                "-out", p[leaf + ".csr"], "-subj", "/CN=" + cn,
+            ]
+        )  # fmt: skip
+        _openssl(
+            [
+                "x509", "-req", "-in", p[leaf + ".csr"], "-CA", p["ca.pem"],
+                "-CAkey", p["ca.key"], "-CAcreateserial", "-out", p[leaf + ".pem"],
+                "-days", "1", "-extfile", p[leaf + ".cnf"],
+            ]
+        )  # fmt: skip
     _openssl(
         [
             "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-keyout", p["rogue.key"], "-out", p["rogue.pem"], "-subj", "/CN=10.0.2.2",
-            "-addext", "subjectAltName=IP:10.0.2.2",
+            "-keyout", p["rogue.key"], "-out", p["rogue.pem"], "-subj", "/CN=" + _HOST,
+            "-addext", "subjectAltName=IP:" + _HOST,
         ]
     )  # fmt: skip
     return p
 
 
-def _serve(cert: str, key: str, port: int, version: ssl.TLSVersion) -> socket.socket:
-    """A TLS server that speaks only `version`: it answers each request with
-    _RESPONSE and ends the session with a close_notify."""
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version = version
-    ctx.maximum_version = version
-    ctx.load_cert_chain(certfile=cert, keyfile=key)
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", port))
-    srv.listen(4)
+class _Server:
+    """A TLS server on a port the kernel picks, speaking only `version`, run
+    on a thread until stop(). Each connection it serves puts one record on
+    `results`: the SNI the client sent ("sni", None for none), the handshake
+    error if any ("handshake"), and per `mode`:
 
-    def run() -> None:
-        while True:
+    - "http": answers one request with _RESPONSE, then ends the session with
+      a close_notify and waits for the client's ("close_notify": "ok" or the
+      error);
+    - "echo": sends back what it receives until the client's close_notify,
+      checking it against the echo pattern ("echo": the count, "mismatch":
+      the first wrong offset), then answers with its own ("close_notify");
+    - "reset": reads nothing, and after _RESET_AFTER_S closes with SO_LINGER
+      0, a TCP reset ("reset": True)."""
+
+    def __init__(self, cert: str, key: str, version: ssl.TLSVersion, mode: str) -> None:
+        self.mode = mode
+        self.results: queue.Queue = queue.Queue()
+        self._stop = threading.Event()
+        self._sni = [None]
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = version
+        ctx.maximum_version = version
+        ctx.load_cert_chain(certfile=cert, keyfile=key)
+
+        def on_sni(sslobj, name, sslctx) -> None:
+            self._sni[0] = name
+
+        ctx.sni_callback = on_sni
+        self._ctx = ctx
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if mode == "reset":
+            # A small receive buffer, inherited by the accepted socket, so
+            # the client's ciphertext backs up into its TX ring.
+            self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        self._srv.bind(("0.0.0.0", 0))
+        self._srv.listen(4)
+        # accept() wakes every so often to see stop(): closing a socket that
+        # another thread is blocked accepting on does not free its port on
+        # every host.
+        self._srv.settimeout(0.2)
+        self.port = self._srv.getsockname()[1]
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=30)
+        self._srv.close()
+
+    def drain(self) -> None:
+        """Drops the records of earlier connections."""
+        while not self.results.empty():
+            self.results.get_nowait()
+
+    def result(self, timeout_s: float = 30.0) -> dict:
+        return self.results.get(timeout=timeout_s)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
             try:
-                conn, _ = srv.accept()
+                conn, _ = self._srv.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
-            with conn:
-                conn.settimeout(30)
-                try:
-                    tls = ctx.wrap_socket(conn, server_side=True)
-                except OSError as exc:
-                    # A client that refuses the certificate ends here; the
-                    # reason goes to the log for a handshake that should not.
-                    sys.stderr.write("[tls-server %d] handshake: %r\n" % (port, exc))
-                    continue
-                try:
-                    tls.recv(2048)
-                    tls.sendall(_RESPONSE)
-                    tls.unwrap()
-                except OSError:
-                    pass
-                finally:
-                    tls.close()
+            conn.settimeout(60)
+            self._sni[0] = None
+            record = {}
+            try:
+                tls = self._ctx.wrap_socket(conn, server_side=True)
+            except OSError as exc:
+                record["handshake"] = repr(exc)
+                record["sni"] = self._sni[0]
+                sys.stderr.write("[tls-server %d] handshake: %r\n" % (self.port, exc))
+                conn.close()
+                self.results.put(record)
+                continue
+            record["sni"] = self._sni[0]
+            try:
+                getattr(self, "_" + self.mode)(tls, record)
+            except OSError as exc:
+                record.setdefault("error", repr(exc))
+                sys.stderr.write(
+                    "[tls-server %d] %s: %r\n" % (self.port, self.mode, exc)
+                )
+            finally:
+                tls.close()
+                self.results.put(record)
 
-    threading.Thread(target=run, daemon=True).start()
-    return srv
+    def _http(self, tls, record: dict) -> None:
+        tls.recv(2048)
+        tls.sendall(_RESPONSE)
+        record["close_notify"] = "pending"
+        try:
+            tls.unwrap()
+            record["close_notify"] = "ok"
+        except OSError as exc:
+            record["close_notify"] = repr(exc)
+
+    def _echo(self, tls, record: dict) -> None:
+        count = 0
+        while True:
+            data = tls.recv(65536)
+            if not data:
+                break  # the client's close_notify
+            if "mismatch" not in record and data != _echo_bytes(count, len(data)):
+                expect = _echo_bytes(count, len(data))
+                record["mismatch"] = count + next(
+                    i for i in range(len(data)) if data[i] != expect[i]
+                )
+            tls.sendall(data)
+            count += len(data)
+        record["echo"] = count
+        try:
+            tls.unwrap()
+            record["close_notify"] = "ok"
+        except OSError as exc:
+            record["close_notify"] = repr(exc)
+
+    def _reset(self, tls, record: dict) -> None:
+        time.sleep(_RESET_AFTER_S)
+        tls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        record["reset"] = True
 
 
 def _requires_entropy(cfg) -> bool:
@@ -202,14 +325,17 @@ def _requires_entropy(cfg) -> bool:
 
 
 class _ClientSession:
-    """A booted guest with the test's trust store in place."""
+    """A booted guest with the test's trust store in place, and the host's
+    servers, keyed by name."""
 
     session = None
     tmpdir = None
-    servers: list = []
+    servers: dict = {}
 
     @classmethod
-    def boot(cls, cfg) -> None:
+    def boot(cls, cfg, servers: dict) -> None:
+        """`servers` maps a name to (certificate, version, mode), the
+        certificate one of _gen_pki's "srv", "dns" or "rogue"."""
         if shutil.which("openssl") is None:
             raise unittest.SkipTest("openssl not available to generate test certs")
         skip_unless_built(
@@ -228,14 +354,11 @@ class _ClientSession:
             os.makedirs(ca_dir, exist_ok=True)
             shutil.copyfile(pki["ca.pem"], os.path.join(ca_dir, "ca-certs.pem"))
 
-        v13 = ssl.TLSVersion.TLSv1_3
-        v12 = ssl.TLSVersion.TLSv1_2
-        cls.servers = [
-            _serve(pki["srv.pem"], pki["srv.key"], _PORT_OK13, v13),
-            _serve(pki["srv.pem"], pki["srv.key"], _PORT_OK12, v12),
-            _serve(pki["rogue.pem"], pki["rogue.key"], _PORT_ROGUE13, v13),
-            _serve(pki["rogue.pem"], pki["rogue.key"], _PORT_ROGUE12, v12),
-        ]
+        cls.servers = {}
+        for name, (cert, version, mode) in servers.items():
+            cls.servers[name] = _Server(
+                pki[cert + ".pem"], pki[cert + ".key"], version, mode
+            )
         cls.session = QemuSession(
             replace(cfg, esp_prepare=install_ca), timeout_s=180, echo=True
         )
@@ -247,9 +370,9 @@ class _ClientSession:
 
     @classmethod
     def shutdown(cls) -> None:
-        for srv in cls.servers:
-            srv.close()
-        cls.servers = []
+        for srv in cls.servers.values():
+            srv.stop()
+        cls.servers = {}
         if cls.session:
             cls.session.force_stop()
             cls.session.close()
@@ -258,25 +381,50 @@ class _ClientSession:
             cls.tmpdir.cleanup()
             cls.tmpdir = None
 
-    def run_client(self, port: int, host: str, mode: str) -> tuple:
-        """Runs the client to its last line; returns (start, entropy)."""
+    def run_client(self, server: str, host: str, mode: str, echo: int = 0) -> tuple:
+        """Runs the client against server `server` to its last line; returns
+        (start, entropy)."""
         session = self.session
-        start = session.send_command(
-            "libtls_client %s %d %s %s" % (_HOST, port, host, mode), timeout_s=30
-        )
+        srv = self.servers[server]
+        srv.drain()
+        command = "libtls_client %s %d %s %s" % (_HOST, srv.port, host, mode)
+        if echo:
+            command += " echo %d" % echo
+        start = session.send_command(command, timeout_s=30)
         if not session.expect_from(start, ENTROPY, timeout_s=60):
             self.fail(f"libtls_client did not start\n--- tail ---\n{session.tail()}\n")
         done = re.compile(
-            rb"libtls_client: (done|handshake -?\d+ \S+|setup failed|no net.stack"
-            rb"|connect -?\d+|open -?\d+|write -?\d+|refusals FAIL)"
+            rb"libtls_client: (done|setup failed|no net.stack"
+            rb"|connect -?\d+|open -?\d+|refusals FAIL)"
         )
-        if not session.expect_from(start, done, timeout_s=180):
+        if not session.expect_from(start, done, timeout_s=300):
             self.fail(f"libtls_client did not finish\n--- tail ---\n{session.tail()}\n")
         self.assertIn(REFUSALS, session.buf[start:], "argument refusals")
         trust = TRUST.search(session.buf, start)
         self.assertIsNotNone(trust)
         self.assertEqual(int(trust.group(1)), 1, "the test CA is the one trust anchor")
         return start, ENTROPY.search(session.buf, start).group(1) == b"available"
+
+    def _no_entropy(self, start: int) -> None:
+        self.assertFalse(_requires_entropy(self.cfg), "random_get unserved")
+        fail = HANDSHAKE_FAIL.search(self.session.buf, start)
+        self.assertIsNotNone(fail, "no handshake result")
+        self.assertEqual(fail.group(1), b"crypto.NO_ENTROPY", "fails closed")
+        self.assertIn(LATCHED, self.session.buf[start:], "the code is latched")
+        self.assertNotIn(_BODY, self.session.buf[start:])
+
+
+_E2E_SERVERS = {
+    "http13": ("srv", V13, "http"),
+    "http12": ("srv", V12, "http"),
+    "dns13": ("dns", V13, "http"),
+    "rogue13": ("rogue", V13, "http"),
+    "rogue12": ("rogue", V12, "http"),
+    "echo13": ("srv", V13, "echo"),
+    "echo12": ("srv", V12, "echo"),
+    "reset13": ("srv", V13, "reset"),
+    "reset12": ("srv", V12, "reset"),
+}
 
 
 @requires_package("system/drivers/virtio_net.wap")
@@ -289,7 +437,7 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.cfg = default_config()
         try:
-            cls.boot(cls.cfg)
+            cls.boot(cls.cfg, _E2E_SERVERS)
         except Exception:
             cls.shutdown()
             raise
@@ -298,69 +446,133 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.shutdown()
 
-    def _no_entropy(self, start: int) -> None:
-        self.assertFalse(_requires_entropy(self.cfg), "random_get unserved")
-        fail = HANDSHAKE_FAIL.search(self.session.buf, start)
-        self.assertIsNotNone(fail, "no handshake result")
-        self.assertEqual(fail.group(1), b"crypto.NO_ENTROPY", "fails closed")
-        self.assertNotIn(_BODY, self.session.buf[start:])
-
-    def _positive(self, port: int, mode: str, version: str, suites: set) -> None:
-        start, entropy = self.run_client(port, _HOST, mode)
-        if not entropy:
-            self._no_entropy(start)
-            return
-        buf = self.session.buf
-        ok = HANDSHAKE_OK.search(buf, start)
+    def _handshake_ok(self, start: int, version: str, suites: set) -> None:
+        ok = HANDSHAKE_OK.search(self.session.buf, start)
         self.assertIsNotNone(
             ok, f"handshake failed\n--- tail ---\n{self.session.tail()}\n"
         )
         self.assertEqual(ok.group(1).decode(), version, "negotiated version")
         self.assertIn(ok.group(2).decode(), suites, "negotiated cipher suite")
+
+    def _sni(self, record: dict, host: str) -> None:
+        """A DNS name goes out as SNI; an address does not (RFC 6066, 3)."""
+        expect = None if host == _HOST else host
+        self.assertEqual(record.get("sni"), expect, "SNI")
+
+    def _positive(
+        self, server: str, host: str, mode: str, version: str, suites: set
+    ) -> None:
+        start, entropy = self.run_client(server, host, mode)
+        if not entropy:
+            self._no_entropy(start)
+            return
+        buf = self.session.buf
+        self._handshake_ok(start, version, suites)
         self.assertIn(b"libtls_client: body " + _BODY, buf[start:], "response body")
         end = END.search(buf, start)
         self.assertEqual(end.group(1), b"tls.CLOSED", "the server's close_notify")
         self.assertEqual(int(CLOSE.search(buf, start).group(1)), 0, "close_notify sent")
         self.assertIn(DONE, buf[start:])
+        record = self.servers[server].result()
+        self._sni(record, host)
+        self.assertEqual(
+            record.get("close_notify"), "ok", "the server got ours: %r" % record
+        )
 
-    def _negative(self, port: int, host: str, mode: str, code: bytes) -> None:
-        start, entropy = self.run_client(port, host, mode)
+    def _negative(self, server: str, host: str, mode: str, code: bytes) -> None:
+        start, entropy = self.run_client(server, host, mode)
         if not entropy:
             self._no_entropy(start)
             return
         fail = HANDSHAKE_FAIL.search(self.session.buf, start)
         self.assertIsNotNone(fail, f"handshake did not fail\n{self.session.tail()}")
         self.assertEqual(fail.group(1), code)
+        self.assertIn(LATCHED, self.session.buf[start:], "later calls answer the code")
         self.assertNotIn(_BODY, self.session.buf[start:], "body of a refused server")
+        self._sni(self.servers[server].result(), host)
+
+    def _echo(self, server: str, mode: str, version: str, suites: set) -> None:
+        start, entropy = self.run_client(server, _HOST, mode, echo=_ECHO_BYTES)
+        if not entropy:
+            self._no_entropy(start)
+            return
+        buf = self.session.buf
+        self._handshake_ok(start, version, suites)
+        echo = ECHO.search(buf, start)
+        self.assertIsNotNone(echo, f"no echo result\n{self.session.tail()}")
+        self.assertEqual(
+            echo.group(1), b"ok %d" % _ECHO_BYTES, "the echo came back whole"
+        )
+        self.assertEqual(int(CLOSE.search(buf, start).group(1)), 0, "close_notify sent")
+        after = AFTER_CLOSE.search(buf, start)
+        self.assertIsNotNone(after)
+        self.assertEqual(
+            (int(after.group(1)), int(after.group(2))),
+            (TLS_CLOSED, TLS_CLOSED),
+            "a write and a second close_notify after ours",
+        )
+        record = self.servers[server].result()
+        self.assertNotIn("mismatch", record, "the server's check of what it received")
+        self.assertEqual(record.get("echo"), _ECHO_BYTES, "bytes the server received")
+        self.assertEqual(record.get("close_notify"), "ok", "the client's close_notify")
+
+    def _reset(self, server: str, mode: str) -> None:
+        start, entropy = self.run_client(server, _HOST, mode, echo=_RESET_BYTES)
+        if not entropy:
+            self._no_entropy(start)
+            return
+        echo = ECHO.search(self.session.buf, start)
+        self.assertIsNotNone(echo, f"no echo result\n{self.session.tail()}")
+        self.assertRegex(
+            echo.group(1), rb"^-\d+ net\.RESET$", "the reset ends the transfer"
+        )
+        self.assertTrue(
+            self.servers[server].result().get("reset"), "the server reset it"
+        )
 
     def test_a_entropy_is_served_where_the_cpu_has_it(self) -> None:
-        start, entropy = self.run_client(_PORT_OK13, _HOST, "loop")
+        start, entropy = self.run_client("http13", _HOST, "loop")
         if _requires_entropy(self.cfg):
             self.assertTrue(entropy, "random_get")
 
-    def test_b_tls13_verified_event_loop(self) -> None:
-        self._positive(_PORT_OK13, "loop", "0304", SUITES_13)
+    def test_b_tls13_address_event_loop(self) -> None:
+        self._positive("http13", _HOST, "loop", "0304", SUITES_13)
 
-    def test_c_tls13_verified_blocking(self) -> None:
-        self._positive(_PORT_OK13, "block", "0304", SUITES_13)
+    def test_c_tls13_dns_name_blocking(self) -> None:
+        self._positive("http13", _NAME, "block", "0304", SUITES_13)
 
-    def test_d_tls12_verified_event_loop(self) -> None:
-        self._positive(_PORT_OK12, "loop", "0303", SUITES_12)
+    def test_d_tls12_dns_name_event_loop(self) -> None:
+        self._positive("http12", _NAME, "loop", "0303", SUITES_12)
 
-    def test_e_tls12_verified_blocking(self) -> None:
-        self._positive(_PORT_OK12, "block", "0303", SUITES_12)
+    def test_e_tls12_address_blocking(self) -> None:
+        self._positive("http12", _HOST, "block", "0303", SUITES_12)
 
     def test_f_tls13_rogue_certificate_is_untrusted(self) -> None:
-        self._negative(_PORT_ROGUE13, _HOST, "loop", b"tls.CERT_UNTRUSTED")
+        self._negative("rogue13", _HOST, "loop", b"tls.CERT_UNTRUSTED")
 
     def test_g_tls12_rogue_certificate_is_untrusted(self) -> None:
-        self._negative(_PORT_ROGUE12, _HOST, "block", b"tls.CERT_UNTRUSTED")
+        self._negative("rogue12", _HOST, "block", b"tls.CERT_UNTRUSTED")
 
-    def test_h_tls13_other_host_name_is_refused(self) -> None:
-        self._negative(_PORT_OK13, "wrong.example", "loop", b"tls.CERT_HOSTNAME")
+    def test_h_tls13_other_dns_name_is_refused(self) -> None:
+        self._negative("http13", "wrong.example", "loop", b"tls.CERT_HOSTNAME")
 
-    def test_i_tls12_other_host_name_is_refused(self) -> None:
-        self._negative(_PORT_OK12, "wrong.example", "block", b"tls.CERT_HOSTNAME")
+    def test_i_tls12_other_dns_name_is_refused(self) -> None:
+        self._negative("http12", "wrong.example", "block", b"tls.CERT_HOSTNAME")
+
+    def test_j_address_needs_an_ip_subject_alt_name(self) -> None:
+        self._negative("dns13", _HOST, "loop", b"tls.CERT_HOSTNAME")
+
+    def test_k_tls13_echo_event_loop(self) -> None:
+        self._echo("echo13", "loop", "0304", SUITES_13)
+
+    def test_l_tls12_echo_blocking(self) -> None:
+        self._echo("echo12", "block", "0303", SUITES_12)
+
+    def test_m_tls13_reset_ends_the_event_loop(self) -> None:
+        self._reset("reset13", "loop")
+
+    def test_n_tls12_reset_ends_the_blocking_write(self) -> None:
+        self._reset("reset12", "block")
 
 
 @requires_package("system/drivers/virtio_net.wap")
@@ -385,7 +597,7 @@ class LibtlsClientNoEntropyTest(_ClientSession, unittest.TestCase):
             )
         cls.cfg = replace(cfg, cpu_props="rdrand=off")
         try:
-            cls.boot(cls.cfg)
+            cls.boot(cls.cfg, {"http13": ("srv", V13, "http")})
         except Exception:
             cls.shutdown()
             raise
@@ -395,11 +607,12 @@ class LibtlsClientNoEntropyTest(_ClientSession, unittest.TestCase):
         cls.shutdown()
 
     def test_handshake_fails_closed_with_a_named_error(self) -> None:
-        start, entropy = self.run_client(_PORT_OK13, _HOST, "block")
+        start, entropy = self.run_client("http13", _HOST, "block")
         self.assertFalse(entropy, "random_get served without RDRAND")
         fail = HANDSHAKE_FAIL.search(self.session.buf, start)
         self.assertIsNotNone(fail)
         self.assertEqual(fail.group(1), b"crypto.NO_ENTROPY")
+        self.assertIn(LATCHED, self.session.buf[start:], "the code is latched")
         self.assertNotIn(_BODY, self.session.buf[start:])
 
 

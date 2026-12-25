@@ -3,25 +3,34 @@
  * carries plain TCP (docs/architecture/41-dynamic-libraries.md,
  * "Native-Backed Libraries").
  *
- * Usage: libtls_client <ipv4> <port> <host> [loop|block]
+ * Usage: libtls_client <ipv4> <port> <host> [loop|block] [echo <bytes>]
  *
- * It loads the system trust store, connects to <ipv4>:<port>, opens a session
- * for <host> (the name the server's certificate must carry, and the SNI),
- * sends "GET / HTTP/1.0" and prints the response body. In `loop` mode, the
- * default, it drives the session as event-loop code does: it calls the
- * session functions, moves ciphertext with wasmos_tls_net_pump, and parks on
- * a select set over the socket's endpoint when the session waits for the
- * peer. In `block` mode it uses the blocking helpers of wasmos/tls_net.h.
+ * It loads the system trust store on its event loop
+ * (wasmos_tls_trust_system_async), connects to <ipv4>:<port> and opens a
+ * session for <host>: the name the server's certificate must carry, sent as
+ * SNI when it is a DNS name. Then it sends "GET / HTTP/1.0" and prints the
+ * response body, or with `echo` sends <bytes> bytes of a fixed pattern
+ * (echo_byte), reads as many back, checks them, and closes the session with
+ * its own close_notify. In `loop` mode, the default, it drives the session as
+ * event-loop code does: it calls the session functions, moves ciphertext with
+ * wasmos_tls_net_pump, and parks on a select set over the socket's endpoint
+ * when the session waits for the peer. In `block` mode it uses the blocking
+ * helpers of wasmos/tls_net.h.
  *
  * It prints, each on a line of its own and prefixed "libtls_client: ":
  *   entropy available|unavailable   whether random_get serves randomness
- *   trust <n>                       wasmos_tls_trust_system's result
+ *   trust <n>                       wasmos_tls_trust_system_finish's result
  *   refusals ok|FAIL ...            the session calls' argument refusals
  *   handshake ok <version> <suite>  hex, after a completed handshake, or
- *   handshake <code> <name>         the code that ended it
+ *   handshake <code> <name>         the code that ended it, then
+ *   latched ok|FAIL ...             whether later calls answer that code
  *   body <text>                     the response body
  *   end <code> <name>               how the stream ended
- *   close <code>                    after answering the peer's close_notify
+ *   echo ok <n>                     the echo came back whole, or
+ *   echo mismatch <offset>          its first wrong byte, or
+ *   echo <code> <name>              the code that ended it
+ *   close <code>                    after this side's close_notify went out
+ *   after-close <write> <close>     a write and a second close_notify then
  *   done                            after the session is freed */
 #include <stdint.h>
 #include <stdio.h>
@@ -37,6 +46,13 @@
 #include "wasmos/tls_net.h"
 
 #define RING_CAP 16384u
+/* The plaintext one wasmos_tls_write is offered in echo mode: more than one
+ * record (2^14 bytes) and than the session's WASMOS_TLS_BUFFER, so a write
+ * answers WANT_WRITE until the ciphertext before it is drained. */
+#define ECHO_CHUNK 32768u
+/* How many times a trust load that found fs-manager's queue full starts
+ * again. */
+#define TRUST_LOAD_TRIES 8
 /* How long net.stack has to register its name, and how often the loop that
  * awaits it wakes to check that deadline. */
 #define STACK_NAME_TIMEOUT_MS 10000
@@ -93,6 +109,35 @@ static int32_t await_future(wasmos_future_t* future, uintptr_t* value) {
     return status;
 }
 
+/* Byte `i` of the echo pattern; tests/test_libtls_client_e2e.py computes the
+ * same. */
+static uint8_t echo_byte(uint32_t i) {
+    return (uint8_t)((i * 2654435761u) >> 24);
+}
+
+/* Loads the system trust store through fs-manager on the lookup loop, whose
+ * endpoint receives the reply. Returns wasmos_tls_trust_system_finish's
+ * result, or WASMOS_ERR_TLS_NO_TRUST when the load cannot start. */
+static int32_t load_trust(int32_t reply_ep) {
+    static wasmos_tls_trust_load_t load;
+    int32_t rc = WASMOS_ERR_TLS_NO_TRUST;
+    for (int tries = 0; tries < TRUST_LOAD_TRIES; ++tries) {
+        uintptr_t value = 0;
+        wasmos_future_t* future = wasmos_tls_trust_system_async(&g_loop, &load, reply_ep);
+        if (future == NULL) {
+            return WASMOS_ERR_TLS_NO_TRUST;
+        }
+        (void)await_future(future, &value);
+        rc = wasmos_tls_trust_system_finish(&load);
+        if (rc != WASMOS_FULL) {
+            break;
+        }
+        /* fs-manager's queue was full: it is given a turn first. */
+        (void)wasmos_sched_yield();
+    }
+    return rc;
+}
+
 /* Parks until a message is queued on the socket's endpoint. */
 static void wait_socket(void) {
     (void)wasmos_ipc_select_wait(g_select);
@@ -131,9 +176,12 @@ static int32_t loop_call(int32_t tls, session_call_t call, void* buf, uint32_t l
         int32_t rc = call(tls, buf, len);
         int32_t moved = wasmos_tls_net_pump(tls, &g_sock);
         if (rc != WASMOS_ERR_TLS_WANT_READ && rc != WASMOS_ERR_TLS_WANT_WRITE) {
-            /* Whatever the call left, an alert included, goes out. */
-            while (moved > 0 && wasmos_tls_pending(tls) > 0) {
-                (void)wasmos_sched_yield();
+            /* Whatever the call left, an alert included, goes out, until the
+             * pump fails: a reset or closed socket takes nothing more. */
+            while (moved >= 0 && wasmos_tls_pending(tls) > 0) {
+                if (moved == 0) {
+                    (void)wasmos_sched_yield();
+                }
                 moved = wasmos_tls_net_pump(tls, &g_sock);
             }
             return rc;
@@ -142,8 +190,11 @@ static int32_t loop_call(int32_t tls, session_call_t call, void* buf, uint32_t l
             return moved;
         }
         if (moved == 0) {
-            if (rc == WASMOS_ERR_TLS_WANT_WRITE) {
-                /* The TX ring is full: net-stack frees it without a doorbell. */
+            if (wasmos_tls_pending(tls) > 0) {
+                /* The TX ring is full. net-stack frees it as the peer
+                 * acknowledges, without a doorbell, so the wait is a yield;
+                 * the pump ends it with WASMOS_ERR_NET_RESET once the
+                 * connection is reset. */
                 (void)wasmos_sched_yield();
                 continue;
             }
@@ -172,25 +223,138 @@ static int32_t loop_write_all(int32_t tls, const char* data, uint32_t len) {
     return (int32_t)len;
 }
 
-/* The session calls' refusals of bad arguments, which need no peer. */
+/* Echo mode as event-loop code: writes go out and reads come in
+ * interleaved, so neither direction waits for the other to finish. Returns
+ * `total`, the code that ended it, or -1 after printing the first wrong
+ * byte. */
+static int32_t loop_echo(int32_t tls, uint32_t total) {
+    static uint8_t out[ECHO_CHUNK];
+    static uint8_t in[ECHO_CHUNK];
+    uint32_t sent = 0;
+    uint32_t got = 0;
+    while (got < total) {
+        int progress = 0;
+        if (sent < total) {
+            /* After WANT_READ or WANT_WRITE the same bytes are offered again,
+             * as wasmos_tls_write requires. */
+            uint32_t len = total - sent < ECHO_CHUNK ? total - sent : ECHO_CHUNK;
+            for (uint32_t i = 0; i < len; ++i) {
+                out[i] = echo_byte(sent + i);
+            }
+            int32_t n = wasmos_tls_write(tls, out, len);
+            if (n > 0) {
+                sent += (uint32_t)n;
+                progress = 1;
+            } else if (n != WASMOS_ERR_TLS_WANT_READ && n != WASMOS_ERR_TLS_WANT_WRITE) {
+                return n;
+            }
+        }
+        for (;;) {
+            int32_t n = wasmos_tls_read(tls, in, sizeof(in));
+            if (n == WASMOS_ERR_TLS_WANT_READ || n == WASMOS_ERR_TLS_WANT_WRITE) {
+                break;
+            }
+            if (n < 0) {
+                return n;
+            }
+            for (int32_t i = 0; i < n; ++i) {
+                if (in[i] != echo_byte(got + (uint32_t)i)) {
+                    printf("libtls_client: echo mismatch %u\n", (unsigned)(got + (uint32_t)i));
+                    return -1;
+                }
+            }
+            got += (uint32_t)n;
+            progress = 1;
+        }
+        int32_t moved = wasmos_tls_net_pump(tls, &g_sock);
+        if (moved < 0) {
+            return moved;
+        }
+        if (moved > 0 || progress) {
+            continue;
+        }
+        if (wasmos_tls_pending(tls) > 0) {
+            /* The TX ring is full; see loop_call. */
+            (void)wasmos_sched_yield();
+            continue;
+        }
+        drop_doorbells();
+        moved = wasmos_tls_net_pump(tls, &g_sock);
+        if (moved < 0) {
+            return moved;
+        }
+        if (moved == 0) {
+            wait_socket();
+        }
+    }
+    return (int32_t)total;
+}
+
+/* Echo mode through the blocking helpers: each chunk is written whole, then
+ * read back whole. Returns as loop_echo. */
+static int32_t block_echo(int32_t tls, uint32_t total) {
+    static uint8_t out[ECHO_CHUNK];
+    static uint8_t in[ECHO_CHUNK];
+    uint32_t done = 0;
+    while (done < total) {
+        uint32_t len = total - done < ECHO_CHUNK ? total - done : ECHO_CHUNK;
+        for (uint32_t i = 0; i < len; ++i) {
+            out[i] = echo_byte(done + i);
+        }
+        int32_t rc = wasmos_tls_net_write(tls, &g_sock, out, len);
+        if (rc < 0) {
+            return rc;
+        }
+        for (uint32_t got = 0; got < len;) {
+            rc = wasmos_tls_net_read(tls, &g_sock, in + got, len - got);
+            if (rc < 0) {
+                return rc;
+            }
+            got += (uint32_t)rc;
+        }
+        for (uint32_t i = 0; i < len; ++i) {
+            if (in[i] != out[i]) {
+                printf("libtls_client: echo mismatch %u\n", (unsigned)(done + i));
+                return -1;
+            }
+        }
+        done += len;
+    }
+    return (int32_t)total;
+}
+
+/* The session calls' refusals of bad arguments, which need no peer, and of a
+ * freed session's id once another session took its slot. */
 static int check_refusals(void) {
     char longname[WASMOS_TLS_HOST_MAX + 2u];
     memset(longname, 'a', sizeof(longname) - 1u);
     longname[sizeof(longname) - 1u] = '\0';
     int32_t empty = wasmos_tls_client("");
     int32_t toolong = wasmos_tls_client(longname);
+    int32_t ipv6 = wasmos_tls_client("fe80::1");
     int32_t badfree = wasmos_tls_free(0x7FFF0001);
     int32_t badfeed = wasmos_tls_feed(1, 0, 1u);
+    int32_t first = wasmos_tls_client("first.example");
+    (void)wasmos_tls_free(first);
+    int32_t second = wasmos_tls_client("second.example");
+    int32_t stale = wasmos_tls_handshake(first);
+    (void)wasmos_tls_free(second);
     if (empty == WASMOS_ERR_CRYPTO_BAD_ARGS && toolong == WASMOS_ERR_CRYPTO_BAD_ARGS &&
-        badfree == WASMOS_ERR_TLS_BAD_SESSION && badfeed == WASMOS_ERR_TLS_BAD_SESSION) {
+        ipv6 == WASMOS_ERR_CRYPTO_BAD_ARGS && badfree == WASMOS_ERR_TLS_BAD_SESSION &&
+        badfeed == WASMOS_ERR_TLS_BAD_SESSION && first > 0 && second > 0 && second != first &&
+        stale == WASMOS_ERR_TLS_BAD_SESSION) {
         puts("libtls_client: refusals ok");
         return 0;
     }
-    printf("libtls_client: refusals FAIL %d %d %d %d\n",
+    printf("libtls_client: refusals FAIL %d %d %d %d %d %d %d %d\n",
            (int)empty,
            (int)toolong,
+           (int)ipv6,
            (int)badfree,
-           (int)badfeed);
+           (int)badfeed,
+           (int)first,
+           (int)second,
+           (int)stale);
     return -1;
 }
 
@@ -210,13 +374,69 @@ static void print_body(const char* response, uint32_t len) {
     printf("libtls_client: body %.*s\n", (int)(response + len - body), body);
 }
 
-int main(int argc, char** argv) {
+/* The HTTP exchange: a GET, the response body, and the answer to the
+ * server's close_notify. */
+static void run_get(int32_t tls, int block, const char* host) {
     static char response[4096];
     uint32_t got = 0;
+    char request[WASMOS_TLS_HOST_MAX + 64u];
+    int len = snprintf(
+        request, sizeof(request), "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", host);
+    int32_t rc = block ? wasmos_tls_net_write(tls, &g_sock, request, (uint32_t)len)
+                       : loop_write_all(tls, request, (uint32_t)len);
+    if (rc != len) {
+        print_code("write", rc);
+        return;
+    }
+    for (;;) {
+        if (got == sizeof(response)) {
+            break;
+        }
+        rc = block ? wasmos_tls_net_read(tls, &g_sock, response + got, sizeof(response) - got)
+                   : loop_call(tls, call_read, response + got, sizeof(response) - got);
+        if (rc <= 0) {
+            break;
+        }
+        got += (uint32_t)rc;
+    }
+    print_body(response, got);
+    print_code("end", rc);
+    if (rc == WASMOS_ERR_TLS_CLOSED) {
+        /* Answer the peer's close_notify with ours, and wait until net-stack
+         * took it out of the TX ring before the socket closes. */
+        printf("libtls_client: close %d\n", (int)wasmos_tls_net_close(tls, &g_sock));
+    }
+}
+
+/* The echo exchange, ended by this side's close_notify. */
+static void run_echo(int32_t tls, int block, uint32_t total) {
+    int32_t rc = block ? block_echo(tls, total) : loop_echo(tls, total);
+    if (rc == (int32_t)total) {
+        printf("libtls_client: echo ok %u\n", (unsigned)total);
+    } else if (rc != -1) {
+        print_code("echo", rc);
+        return;
+    } else {
+        return;
+    }
+    printf("libtls_client: close %d\n", (int)wasmos_tls_net_close(tls, &g_sock));
+    int32_t write = wasmos_tls_write(tls, "x", 1u);
+    int32_t again = wasmos_tls_close_notify(tls);
+    printf("libtls_client: after-close %d %d\n", (int)write, (int)again);
+}
+
+int main(int argc, char** argv) {
     uint32_t addr = 0;
+    uint32_t echo = 0;
     int block = argc >= 5 && strcmp(argv[4], "block") == 0;
+    if (argc >= 7 && strcmp(argv[5], "echo") == 0) {
+        for (const char* p = argv[6]; *p >= '0' && *p <= '9'; ++p) {
+            echo = echo * 10u + (uint32_t)(*p - '0');
+        }
+    }
     if (argc < 4 || parse_ipv4(argv[1], &addr) != 0) {
-        puts("libtls_client: usage: libtls_client <ipv4> <port> <host> [loop|block]");
+        puts(
+            "libtls_client: usage: libtls_client <ipv4> <port> <host> [loop|block] [echo <bytes>]");
         return 2;
     }
     uint32_t port = 0;
@@ -228,11 +448,6 @@ int main(int argc, char** argv) {
     uint8_t probe = 0;
     printf("libtls_client: entropy %s\n",
            wasmos_crypto_random(&probe, 1u) == 0 ? "available" : "unavailable");
-    int32_t trust = wasmos_tls_trust_system();
-    printf("libtls_client: trust %d\n", (int)trust);
-    if (check_refusals() != 0 || trust <= 0) {
-        return 1;
-    }
 
     int32_t proc_ep = wasmos_startup_arg(0);
     int32_t ctl_ep = wasmos_ipc_create_endpoint();
@@ -245,10 +460,20 @@ int main(int argc, char** argv) {
     }
     wasmos_sys_event_loop_init(&g_loop, ctl_ep, 1);
     g_loop.poll_timeout_ms = STACK_POLL_MS;
+    if (wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_ep) != 0) {
+        puts("libtls_client: setup failed");
+        return 1;
+    }
+
+    int32_t trust = load_trust(ctl_ep);
+    printf("libtls_client: trust %d\n", (int)trust);
+    if (check_refusals() != 0 || trust <= 0) {
+        return 1;
+    }
+
     static wasmos_sys_svc_await_t stack_await;
     uintptr_t stack_ep = 0;
-    if (wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_ep) != 0 ||
-        await_future(wasmos_sys_svc_await_start(
+    if (await_future(wasmos_sys_svc_await_start(
                          &g_watches, &stack_await, "net.stack", STACK_NAME_TIMEOUT_MS),
                      &stack_ep) != 0) {
         puts("libtls_client: no net.stack");
@@ -278,45 +503,26 @@ int main(int argc, char** argv) {
     rc = block ? wasmos_tls_net_handshake(tls, &g_sock) : loop_call(tls, call_handshake, 0, 0u);
     if (rc != 0) {
         print_code("handshake", rc);
-        (void)wasmos_tls_free(tls);
-        wasmos_net_tcp_close(&g_sock);
-        return 1;
-    }
-    printf("libtls_client: handshake ok %04x %04x\n",
-           (unsigned)wasmos_tls_version(tls),
-           (unsigned)wasmos_tls_ciphersuite(tls));
-
-    char request[WASMOS_TLS_HOST_MAX + 64u];
-    int len = snprintf(
-        request, sizeof(request), "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", host);
-    rc = block ? wasmos_tls_net_write(tls, &g_sock, request, (uint32_t)len)
-               : loop_write_all(tls, request, (uint32_t)len);
-    if (rc != len) {
-        print_code("write", rc);
-        (void)wasmos_tls_free(tls);
-        wasmos_net_tcp_close(&g_sock);
-        return 1;
-    }
-    for (;;) {
-        if (got == sizeof(response)) {
-            break;
+        /* The code is latched: later calls answer it too. */
+        int32_t again = wasmos_tls_handshake(tls);
+        int32_t write = wasmos_tls_write(tls, "x", 1u);
+        if (again == rc && write == rc) {
+            puts("libtls_client: latched ok");
+        } else {
+            printf("libtls_client: latched FAIL %d %d\n", (int)again, (int)write);
         }
-        rc = block ? wasmos_tls_net_read(tls, &g_sock, response + got, sizeof(response) - got)
-                   : loop_call(tls, call_read, response + got, sizeof(response) - got);
-        if (rc <= 0) {
-            break;
+    } else {
+        printf("libtls_client: handshake ok %04x %04x\n",
+               (unsigned)wasmos_tls_version(tls),
+               (unsigned)wasmos_tls_ciphersuite(tls));
+        if (echo > 0u) {
+            run_echo(tls, block, echo);
+        } else {
+            run_get(tls, block, host);
         }
-        got += (uint32_t)rc;
-    }
-    print_body(response, got);
-    print_code("end", rc);
-    if (rc == WASMOS_ERR_TLS_CLOSED) {
-        /* Answer the peer's close_notify with ours, and wait until net-stack
-         * took it out of the TX ring before the socket closes. */
-        printf("libtls_client: close %d\n", (int)wasmos_tls_net_close(tls, &g_sock));
     }
     (void)wasmos_tls_free(tls);
     wasmos_net_tcp_close(&g_sock);
     puts("libtls_client: done");
-    return 0;
+    return rc == 0 ? 0 : 1;
 }

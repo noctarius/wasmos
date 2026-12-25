@@ -330,7 +330,10 @@ static int run_ro_peer(int32_t owner_ep, const char* which) {
         printf("[nb-ro] peer has no endpoint\n");
         return 1;
     }
-    if (before && (first = ro_reach_first(native)) < 0) {
+    if (before) {
+        first = ro_reach_first(native);
+    }
+    if (before && first < 0) {
         printf(
             "[nb-ro] %s: the library did not reach a writable window rc=%d\n", which, (int)first);
         return 1;
@@ -382,10 +385,10 @@ int main(int argc, char** argv) {
         return run_ro_owner();
     }
     if (argc > 3 && strcmp(argv[1], "ro-peer") == 0) {
-        return run_ro_peer(atoi(argv[2]), argv[3]);
+        return run_ro_peer((int32_t)strtol(argv[2], NULL, 10), argv[3]);
     }
     if (argc > 2 && strcmp(argv[1], "ro-check") == 0) {
-        return run_ro_check(atoi(argv[2]));
+        return run_ro_check((int32_t)strtol(argv[2], NULL, 10));
     }
     if (argc > 1 && strcmp(argv[1], "trap") == 0) {
         int32_t values[2] = {2, 1};

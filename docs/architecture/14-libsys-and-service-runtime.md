@@ -77,6 +77,7 @@ typedef struct {
     int32_t extra_endpoints[WASMOS_SYS_LOOP_EXTRA_ENDPOINTS]; // add_endpoint, up to 7
     int32_t extra_count;
     int32_t take_cursor;                                     // round robin over the endpoints
+    wasmos_sys_intent_reject_fn intent_on_reject[WASMOS_SYS_INTENT_MAX]; // run when an intent's peer ends
 } wasmos_sys_event_loop_t;
 ```
 
@@ -151,6 +152,17 @@ its answer (#554).
 - Drops the local tracking. The request is not recalled: a late reply matches no
   intent and goes to the type handler or the default handler.
 
+`wasmos_sys_intent_on_reject(loop, request_id, on_reject)`:
+- Gives a pending intent a reject callback, `on_reject(user, status)`. It runs
+  instead of `on_resolve`, with `WASMOS_PEER_GONE`, when a `WASMOS_IPC_HANGUP`
+  names the endpoint the request was sent to; the slot is freed first.
+- Returns 0, `WASMOS_ERR_LIBSYS_BAD_ARGS` (a NULL loop or an id of 0 or below),
+  or `WASMOS_NOENT` for an id that is not pending.
+- An intent without one is released by the hangup with no callback. The kernel
+  sends that hangup only if the source endpoint awaits the destination
+  (`ipc_peer_await`, doc 09 "Peer Hangup") or has already been answered by it;
+  the IPC-future bridge registers the await on every send (doc 32 §51).
+
 #### Polling
 
 `wasmos_sys_event_loop_poll(loop, budget)`:
@@ -167,11 +179,15 @@ its answer (#554).
      same, so the answer means "this loop is turning" for every service on
      one; a supervisor probes the endpoint a unit names in its READY
      (`PROC_READY_FLAG_LIVENESS`).
-  2. Checks the intent table: if `msg.request_id` matches a pending intent and
+  2. A `WASMOS_IPC_HANGUP` releases every pending intent whose request went to
+     the endpoint named in `msg.arg0`, running each one's reject callback with
+     `WASMOS_PEER_GONE`, and then continues to step 3: the loop never discards
+     a hangup.
+  3. Checks the intent table: if `msg.request_id` matches a pending intent and
      `msg.source` is the endpoint that intent's request was sent to, fires the
      one-shot callback and removes the entry.
-  3. Otherwise checks the handler table by `msg.type`.
-  4. Falls through to the default handler if no type match.
+  4. Otherwise checks the handler table by `msg.type`.
+  5. Falls through to the default handler if no type match.
 - Returns the number of messages processed.
 
 `budget = 0` is treated as `budget = 1`. Without a select set the whole poll is a
@@ -230,7 +246,8 @@ them are libc's own filesystem client:
   on the loop's select set until a message arrives. A call is a request and
   its wait, one at a time; a call that needs several requests (a multi-chunk
   `read`) makes them in turn.
-- Before each request the endpoint awaits fs-manager (`wasmos_ipc_peer_await`).
+- Before each request the endpoint awaits fs-manager (`wasmos_ipc_peer_await`,
+  registered by the IPC-future bridge on every send; doc 32 §51).
   fs-manager's end (`WASMOS_IPC_HANGUP` naming it) rejects the request in
   flight with `WASMOS_PEER_GONE`; an fs-manager already gone is reported as
   `WASMOS_PEER_GONE` before anything is sent, and one that ends between the
@@ -273,8 +290,11 @@ makes no libc file call. The AssemblyScript `File`/`fs` binding
 - A watch outlives its provider: on `WASMOS_IPC_HANGUP` from it the client
   drops the peer and calls `wasmos_sys_svc_watch_forget`, because a restarted
   provider may come back on a reused endpoint id, and the next bind rebinds it.
+- The process manager's end while a watch's subscribe or lookup is pending
+  fails the watch with `WASMOS_PEER_GONE` (the intents' reject callbacks).
 - `wasmos_sys_svc_await_start` is the one-shot form, a future that resolves
-  with the endpoint or rejects with `WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT`.
+  with the endpoint or rejects with `WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT`
+  (or the watch's failure).
   Deadlines are enforced by `wasmos_sys_svc_watch_set_expire`, which the
   owner calls from its loop: a loop has one timeout hook, and it is the
   owner's.
@@ -379,7 +399,8 @@ callback receives a status after a successful start. Helpers never issue
 synchronous request/reply waits.
 Statuses are the packed `hrng` domain. A provider's code (`INVALID`, `NOT_READY`,
 `IO_ERROR`, or `TIMEOUT`) is preserved; a malformed reply is
-`WASMOS_ERR_HRNG_PROTOCOL`.
+`WASMOS_ERR_HRNG_PROTOCOL`. The provider's end while a chunk is outstanding
+completes the request with `WASMOS_PEER_GONE`.
 
 ---
 

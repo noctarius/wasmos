@@ -629,7 +629,8 @@ pub fn send(dest: i32, src: i32, msg_type: i32, request_id: i32, arg0: i32, arg1
 
 /// Register that the end of whoever owns `awaited` now is owed to `waiter`, as a
 /// WASMOS_IPC_HANGUP naming `awaited` in arg0 (docs/architecture/09, "Peer
-/// Hangup"). One record per waiter, replaced by the next registration. Returns
+/// Hangup"). One record per (waiter, awaited) pair; registering it again
+/// changes nothing. Returns
 /// 0, or WASMOS_NOENT when `awaited` has no live owner -- an end whose hangup
 /// may still be queued -- so a caller learns the peer is gone before it sends to
 /// an endpoint id someone else may own next. The `ipc_peer_await` host call,

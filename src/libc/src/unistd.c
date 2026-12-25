@@ -24,25 +24,15 @@
 /* libc's filesystem client (docs/architecture/14-libsys-and-service-runtime.md,
  * "libc File Calls"): an endpoint libc owns, the libsys event loop over it, and
  * the one FS request in flight. The endpoint is libc's alone, so the loop
- * receives nothing but fs-manager's answers and the kernel's hangup of it: a
- * message for any other purpose arrives on an endpoint of the caller's and is
- * never taken here. */
+ * receives nothing but fs-manager's answers and the kernel's hangup of it,
+ * which rejects the request in flight with WASMOS_PEER_GONE (the IPC-future
+ * bridge, docs/architecture/32-coroutines-futures-promises.md §51): a message
+ * for any other purpose arrives on an endpoint of the caller's and is never
+ * taken here. */
 static int32_t g_fs_reply_endpoint = -1;
 static wasmos_sys_event_loop_t g_fs_loop;
 static uint8_t g_fs_loop_ready;
 static wasmos_sys_wasm_fs_request_t g_fs_request;
-/* &g_fs_request while a call waits for its answer, NULL between calls. */
-static wasmos_sys_wasm_fs_request_t* g_fs_in_flight;
-
-/* fs-manager ended (WASMOS_IPC_HANGUP naming it in arg0, from the kernel): the
- * request waiting on it is rejected with WASMOS_PEER_GONE, as its answer cannot
- * come. A hangup delivered between calls finds nothing in flight. */
-static void libc_fs_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    if (g_fs_in_flight && (int32_t)msg->arg0 == g_fs_in_flight->fs_endpoint) {
-        wasmos_sys_wasm_ipc_future_cancel(&g_fs_in_flight->ipc, WASMOS_PEER_GONE);
-    }
-}
 
 /* Create the endpoint and the loop on first use. Returns 0, or
  * WASMOS_ERR_FS_NOT_READY when the endpoint or the loop's select set cannot be
@@ -60,8 +50,7 @@ static int32_t libc_fs_client_ready(void) {
         }
     }
     wasmos_sys_event_loop_init(&g_fs_loop, g_fs_reply_endpoint, 1);
-    if (g_fs_loop.select_id <= 0 ||
-        wasmos_sys_event_register(&g_fs_loop, WASMOS_IPC_HANGUP, libc_fs_on_hangup, 0) != 0) {
+    if (g_fs_loop.select_id <= 0) {
         return WASMOS_ERR_FS_NOT_READY;
     }
     g_fs_loop_ready = 1;
@@ -134,7 +123,7 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
  * this wait loop, a yield apart -- never from inside a loop callback -- up to
  * WASMOS_SYS_FS_SEND_RETRY_LIMIT sends.
  *
- * Before each send the endpoint awaits fs-manager (wasmos_ipc_peer_await), so
+ * Each send awaits fs-manager first (the bridge's wasmos_ipc_peer_await), so
  * the kernel reports fs-manager's end even when it never answered this
  * endpoint (docs/architecture/09-process-and-ipc.md, "Peer Hangup").
  *
@@ -166,9 +155,6 @@ static int libc_fs_exchange(int32_t type, int32_t arg0, int32_t arg1, int32_t ar
      * it. */
     while (wasmos_sys_event_loop_drain(&g_fs_loop, 8) > 0) {
     }
-    if (wasmos_ipc_peer_await(g_fs_reply_endpoint, fs_endpoint) == WASMOS_NOENT) {
-        return WASMOS_PEER_GONE;
-    }
     for (int32_t sends = 1;; ++sends) {
         wasmos_sys_wasm_fs_request_init(&g_fs_request);
         future = wasmos_sys_wasm_fs_request_send(&g_fs_loop,
@@ -184,11 +170,9 @@ static int libc_fs_exchange(int32_t type, int32_t arg0, int32_t arg1, int32_t ar
         if (!future) {
             return WASMOS_ERR_FS_BACKEND_IPC;
         }
-        g_fs_in_flight = &g_fs_request;
         while (!wasmos_future_poll(future, &status, &value)) {
             (void)wasmos_sys_event_loop_poll(&g_fs_loop, 1);
         }
-        g_fs_in_flight = 0;
         if (status != WASMOS_FULL) {
             break;
         }

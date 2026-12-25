@@ -468,6 +468,25 @@ static int test_deadline_is_wrap_safe(void) {
     return 0;
 }
 
+/* Regression: #798 -- a watch whose request to the process manager was
+ * outstanding when the process manager ended waited forever: the hangup
+ * naming the process manager fails the watch with WASMOS_PEER_GONE, stops it
+ * and releases its descriptor buffer. */
+static int test_the_pms_hangup_fails_a_pending_watch(void) {
+    fresh();
+    wasmos_sys_svc_watch_t w = {0};
+    wasmos_sys_svc_watch_start(&g_set, &w, "kbd", 0, on_bind, on_fail, &g_obs);
+    push(WASMOS_IPC_HANGUP, 0, PROC_EP, 0, 0, 0);
+    g_inbox[(g_inbox_head + g_inbox_count - 1) % INBOX_MAX].source = UINT32_MAX;
+    wasmos_sys_event_loop_poll(&g_loop, 4);
+    CHECK(g_obs.fails == 1 && g_obs.last_status == WASMOS_PEER_GONE,
+          "the watch fails with WASMOS_PEER_GONE");
+    CHECK(!w.active, "and is stopped");
+    CHECK(live_buffers() == 0, "its descriptor buffer is released");
+    CHECK(g_default_hits == 1, "the hangup still reaches the owner's handling");
+    return 0;
+}
+
 /* Stopping a watch whose subscribe is still in flight releases its buffer,
  * sends the unsubscribe, and runs no callback when the late reply lands. */
 static int test_stop_with_a_request_in_flight(void) {
@@ -585,6 +604,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_deadline_is_wrap_safe),
         WASMOS_TEST_CASE(test_stop_with_a_request_in_flight),
         WASMOS_TEST_CASE(test_start_failures),
+        WASMOS_TEST_CASE(test_the_pms_hangup_fails_a_pending_watch),
         WASMOS_TEST_CASE(test_two_watches_share_one_loop),
         WASMOS_TEST_CASE(test_forget_reports_a_rebind_to_the_same_endpoint),
     };

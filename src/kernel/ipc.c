@@ -120,9 +120,12 @@ static ksync_spinlock_t g_endpoint_table_lock;
  * (ipc_context_watch). Protected by g_endpoint_table_lock, under which
  * ipc_endpoints_release_owner already runs. */
 static ipc_owed_t* g_context_watches;
-/* Callers' awaits (ipc_peer_await): one record per waiter endpoint, its
- * destination the waiter and its owner_context_id the awaited endpoint's
- * owner. Protected by g_endpoint_table_lock. */
+/* Callers' awaits (ipc_peer_await): one record per (waiter, awaited endpoint)
+ * pair, its destination the waiter, arg0 the awaited endpoint and
+ * owner_context_id that endpoint's owner. It grows with the pairs whose two
+ * sides both live, as the contact lists grow with live destinations: the
+ * release of either side takes the record out. Protected by
+ * g_endpoint_table_lock. */
 static ipc_owed_t* g_peer_awaits;
 
 /* Describe the wait a blocked thread is sitting in, from its event alone.
@@ -1222,56 +1225,63 @@ int ipc_context_watch(uint32_t context_id, uint32_t destination) {
 
 int ipc_peer_await(uint32_t caller_context, uint32_t waiter, uint32_t awaited) {
     ipc_owed_t* record = 0;
-    ipc_owed_t* previous = 0;
-    const ipc_endpoint_t* w = 0;
-    const ipc_endpoint_t* a = 0;
-    uint32_t owner = 0;
 
     if (caller_context == IPC_CONTEXT_KERNEL || waiter == IPC_ENDPOINT_NONE ||
         awaited == IPC_ENDPOINT_NONE) {
         return IPC_ERR_INVALID;
     }
-    record = (ipc_owed_t*)kmem_alloc(sizeof(*record));
-    if (!record) {
-        return IPC_ERR_FULL;
-    }
-    ksync_spinlock_lock(&g_endpoint_table_lock);
-    w = (const ipc_endpoint_t*)idtable_get(&g_endpoint_table, waiter);
-    a = (const ipc_endpoint_t*)idtable_get(&g_endpoint_table, awaited);
-    if (!w || w->type != IPC_ENDPOINT_TYPE_MESSAGE) {
+    /* A pair already held is the common case (every IPC-future send registers
+     * again), so the checks and the scan run first and the record is allocated
+     * only on a miss. The allocation happens outside the table lock, so the
+     * second pass repeats everything: either endpoint, or the pair, may have
+     * changed meanwhile. */
+    for (;;) {
+        const ipc_endpoint_t* w = 0;
+        const ipc_endpoint_t* a = 0;
+        uint32_t owner = 0;
+        int rc = IPC_OK;
+        int done = 0;
+
+        ksync_spinlock_lock(&g_endpoint_table_lock);
+        w = (const ipc_endpoint_t*)idtable_get(&g_endpoint_table, waiter);
+        a = (const ipc_endpoint_t*)idtable_get(&g_endpoint_table, awaited);
+        if (!w || w->type != IPC_ENDPOINT_TYPE_MESSAGE) {
+            rc = w ? IPC_ERR_INVALID : IPC_ERR_NOENT;
+            done = 1;
+        } else if (w->header.owner_context_id != caller_context) {
+            rc = IPC_ERR_PERM;
+            done = 1;
+        } else if (!a) {
+            rc = IPC_ERR_NOENT;
+            done = 1;
+        } else {
+            owner = a->header.owner_context_id;
+            done = owner == IPC_CONTEXT_KERNEL;
+            /* Endpoints are released only with their owner, and that release
+             * takes the pair's record out, so a record already held names
+             * awaited's owner now. */
+            for (const ipc_owed_t* held = g_peer_awaits; held && !done; held = held->next) {
+                done = held->destination == waiter && held->arg0 == awaited;
+            }
+            if (!done && record) {
+                ipc_owed_init_hangup(record, waiter, awaited, owner);
+                record->destination_owner = caller_context;
+                record->next = g_peer_awaits;
+                g_peer_awaits = record;
+                record = 0;
+                done = 1;
+            }
+        }
         ksync_spinlock_unlock(&g_endpoint_table_lock);
-        kmem_free(record);
-        return w ? IPC_ERR_INVALID : IPC_ERR_NOENT;
-    }
-    if (w->header.owner_context_id != caller_context) {
-        ksync_spinlock_unlock(&g_endpoint_table_lock);
-        kmem_free(record);
-        return IPC_ERR_PERM;
-    }
-    if (!a) {
-        ksync_spinlock_unlock(&g_endpoint_table_lock);
-        kmem_free(record);
-        return IPC_ERR_NOENT;
-    }
-    owner = a->header.owner_context_id;
-    for (ipc_owed_t** link = &g_peer_awaits; *link; link = &(*link)->next) {
-        if ((*link)->destination == waiter) {
-            previous = *link;
-            *link = previous->next;
-            break;
+        if (done) {
+            kmem_free(record);
+            return rc;
+        }
+        record = (ipc_owed_t*)kmem_alloc(sizeof(*record));
+        if (!record) {
+            return IPC_ERR_FULL;
         }
     }
-    if (owner != IPC_CONTEXT_KERNEL) {
-        ipc_owed_init_hangup(record, waiter, awaited, owner);
-        record->destination_owner = caller_context;
-        record->next = g_peer_awaits;
-        g_peer_awaits = record;
-        record = 0;
-    }
-    ksync_spinlock_unlock(&g_endpoint_table_lock);
-    kmem_free(previous);
-    kmem_free(record);
-    return IPC_OK;
 }
 
 int ipc_owed_reserve(uint32_t destination, uint32_t source, uint32_t type, ipc_owed_t** out_owed) {

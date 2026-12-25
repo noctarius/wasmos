@@ -45,6 +45,13 @@ typedef struct {
     void* user;
 } wasmos_sys_intent_t;
 
+/* Runs instead of on_resolve when an intent's reply can no longer come: the
+ * kernel reported the end of the endpoint its request was sent to
+ * (WASMOS_IPC_HANGUP naming it in arg0), and `status` is WASMOS_PEER_GONE. The
+ * slot is freed before it runs, as for on_resolve. Registered per intent with
+ * wasmos_sys_intent_on_reject. */
+typedef void (*wasmos_sys_intent_reject_fn)(void* user, int32_t status);
+
 /* Dispatch entry for unsolicited messages of one `msg_type`; unlike an intent
  * it stays registered across deliveries. */
 typedef struct {
@@ -65,6 +72,11 @@ typedef struct {
  * peer's request that happens to carry the same id (its own counter, a fixed
  * id) is a message for a handler, never the answer this loop is waiting for
  * (#554).
+ * A WASMOS_IPC_HANGUP releases every intent whose request went to the endpoint
+ * it names in arg0 -- running the intent's reject callback, if it has one,
+ * with WASMOS_PEER_GONE -- and then goes to the HANGUP handler or the default
+ * handler like any message: no hangup is discarded (docs/architecture/09,
+ * "Peer Hangup").
  * next_request_id is a per-loop counter handed out by intent_send(), which
  * keeps every id positive.
  *
@@ -108,6 +120,9 @@ typedef struct {
     int32_t extra_endpoints[WASMOS_SYS_LOOP_EXTRA_ENDPOINTS];
     int32_t extra_count;
     int32_t take_cursor;
+    /* Each intent's reject callback (wasmos_sys_intent_on_reject), NULL for
+     * none; parallel to `intents` and appended last, like intent_destination. */
+    wasmos_sys_intent_reject_fn intent_on_reject[WASMOS_SYS_INTENT_MAX];
 } wasmos_sys_event_loop_t;
 
 /* Caller-owned bridge between one non-blocking IPC intent and a local future.
@@ -120,7 +135,15 @@ typedef struct {
  * flight included -- rejects.
  * Cancellation only stops local reply tracking; transport work may still
  * complete, and a late reply then falls through to the loop's type handler or
- * default handler like any unsolicited message. */
+ * default handler like any unsolicited message.
+ *
+ * The bridge follows the server it sends to: every send first awaits the
+ * destination (wasmos_ipc_peer_await on the source endpoint), so the kernel
+ * reports the server's end on the source endpoint even if it never answered,
+ * and that hangup rejects every future addressed to it with WASMOS_PEER_GONE.
+ * A destination with no owner left rejects the future with WASMOS_PEER_GONE
+ * and nothing is sent. The source endpoint must be one of the loop's
+ * endpoints, as for any intent whose reply the loop is to deliver. */
 typedef int32_t (*wasmos_sys_wasm_ipc_future_reply_status_fn)(void* user,
                                                               const wasmos_ipc_message_t* reply);
 #define WASMOS_SYS_IPC_FUTURE_RESENT 1
@@ -312,6 +335,7 @@ static inline void wasmos_sys_event_loop_init(wasmos_sys_event_loop_t* loop,
         loop->intents[i].on_resolve = 0;
         loop->intents[i].user = 0;
         loop->intent_destination[i] = -1;
+        loop->intent_on_reject[i] = 0;
     }
     for (int32_t i = 0; i < WASMOS_SYS_LOOP_EXTRA_ENDPOINTS; ++i) {
         loop->extra_endpoints[i] = -1;
@@ -462,6 +486,7 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
             loop->intents[i].on_resolve = on_resolve;
             loop->intents[i].user = user;
             loop->intent_destination[i] = destination_endpoint;
+            loop->intent_on_reject[i] = 0;
             const int32_t rc = wasmos_ipc_send(
                 destination_endpoint, source_endpoint, type, request_id, arg0, arg1, arg2, arg3);
             if (rc != 0) {
@@ -507,6 +532,7 @@ static inline int32_t wasmos_sys_intent_send_with_request_id(
             loop->intents[i].on_resolve = on_resolve;
             loop->intents[i].user = user;
             loop->intent_destination[i] = destination_endpoint;
+            loop->intent_on_reject[i] = 0;
             const int32_t rc = wasmos_ipc_send(
                 destination_endpoint, source_endpoint, type, request_id, arg0, arg1, arg2, arg3);
             if (rc != 0) {
@@ -537,9 +563,31 @@ static inline void wasmos_sys_intent_cancel(wasmos_sys_event_loop_t* loop, int32
             loop->intents[i].request_id = 0;
             loop->intents[i].on_resolve = 0;
             loop->intents[i].user = 0;
+            loop->intent_on_reject[i] = 0;
             return;
         }
     }
+}
+
+/* Give the pending intent `request_id` a reject callback: it runs, with
+ * WASMOS_PEER_GONE, instead of on_resolve when the kernel reports the end of
+ * the endpoint the request was sent to, and receives the intent's user
+ * pointer. An intent without one is released by that hangup with no callback.
+ * Call it right after the send, before the loop is polled again. Returns 0;
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or a non-positive id; WASMOS_NOENT
+ * for an id that is not pending. */
+static inline int32_t wasmos_sys_intent_on_reject(wasmos_sys_event_loop_t* loop, int32_t request_id,
+                                                  wasmos_sys_intent_reject_fn on_reject) {
+    if (!loop || request_id <= 0) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
+        if (loop->intents[i].in_use && loop->intents[i].request_id == request_id) {
+            loop->intent_on_reject[i] = on_reject;
+            return 0;
+        }
+    }
+    return WASMOS_NOENT;
 }
 
 /* ---------------------------------------------------- service-name watches
@@ -567,8 +615,9 @@ typedef struct wasmos_sys_svc_watch wasmos_sys_svc_watch_t;
  * last one reported. */
 typedef void (*wasmos_sys_svc_bind_fn)(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint);
 /* Runs once when a watch ends on its own: its deadline passed before a bind
- * (WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT), or a request to the process manager
- * failed. The watch is already stopped when this runs, so the record is the
+ * (WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT), a request to the process manager
+ * failed, or the process manager ended with one outstanding
+ * (WASMOS_PEER_GONE). The watch is already stopped when this runs, so the record is the
  * caller's again and may be restarted from inside the callback. */
 typedef void (*wasmos_sys_svc_fail_fn)(void* user, wasmos_sys_svc_watch_t* watch, int32_t status);
 
@@ -694,8 +743,11 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
  * through the class lookup or an SVC_CLASS_EVENT_ADD, the queue is dropped and
  * on_replay runs, in which the owner adds its whole tree again from its own
  * tables. While no sysfs is known, adds and unregisters are dropped: the next
- * replay restates the tree. When the sysfs goes (SVC_CLASS_EVENT_REMOVE), what
- * was lent to it is released and the queue dropped.
+ * replay restates the tree. When the sysfs goes (SVC_CLASS_EVENT_REMOVE, or
+ * its hangup while a request to it is in flight), what was lent to it is
+ * released and the queue dropped. The process manager's end while the class
+ * subscription or lookup is outstanding releases the class name staged for it
+ * and is reported through on_refused; no sysfs is found after that.
  *
  * The helper serves LEAF renders and, once wasmos_sys_sysfs_owner_serve_streams
  * is called, STREAM requests (40-sysfs.md, "Owner Streams"). It answers
@@ -716,9 +768,11 @@ typedef int32_t (*wasmos_sys_sysfs_render_fn)(void* user, uint64_t token, char* 
  * helper flushes when this returns. */
 typedef void (*wasmos_sys_sysfs_replay_fn)(void* user, wasmos_sys_sysfs_owner_t* owner);
 /* A request was not applied: sysfs refused it (`status` its packed code,
- * `index` the entry it refused for a REGISTER, 0 for an UNREGISTER), or it
- * could not be sent (WASMOS_ERR_SYSFS_BAD_REQUEST, index 0). None of the
- * request's entries are registered. The requests after it are still sent;
+ * `index` the entry it refused for a REGISTER, 0 for an UNREGISTER), it could
+ * not be sent (WASMOS_ERR_SYSFS_BAD_REQUEST, index 0), or the peer it went to
+ * ended before answering (WASMOS_PEER_GONE, index 0: sysfs for a REGISTER or
+ * UNREGISTER, the process manager for the class subscription or lookup). None
+ * of the request's entries are registered. The requests after it are still sent;
  * after a WASMOS_TIMEOUT -- sysfs could not settle the owner's entitlement in
  * time -- the queue is dropped and on_replay runs again instead. */
 typedef void (*wasmos_sys_sysfs_refused_fn)(void* user, int32_t status, int32_t index);
@@ -836,6 +890,8 @@ int32_t wasmos_sys_wasm_intent_send(wasmos_sys_event_loop_t* loop, int32_t desti
                                     void (*on_resolve)(void* user, const wasmos_ipc_message_t* msg),
                                     void* user, int32_t* out_request_id);
 void wasmos_sys_wasm_intent_cancel(wasmos_sys_event_loop_t* loop, int32_t request_id);
+int32_t wasmos_sys_wasm_intent_on_reject(wasmos_sys_event_loop_t* loop, int32_t request_id,
+                                         wasmos_sys_intent_reject_fn on_reject);
 
 /* Zero the record and put its future back in the pending state, with
  * `reply_status` (optional; NULL accepts every reply) as the resolve/reject
@@ -943,12 +999,36 @@ int32_t wasmos_sys_wasm_fs_operation_finish(wasmos_sys_wasm_fs_operation_t* oper
                                             void* read_dst, int32_t read_capacity,
                                             wasmos_ipc_message_t* out_reply);
 
+/* Release every intent whose request went to `dead`, the endpoint a
+ * WASMOS_IPC_HANGUP names in arg0: its reply can no longer come. Each slot is
+ * freed before its reject callback runs with WASMOS_PEER_GONE, so the callback
+ * may send again through the table. */
+static inline void wasmos_sys_event_loop_reject_peer(wasmos_sys_event_loop_t* loop, int32_t dead) {
+    for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
+        if (!loop->intents[j].in_use || loop->intent_destination[j] != dead) {
+            continue;
+        }
+        wasmos_sys_intent_reject_fn on_reject = loop->intent_on_reject[j];
+        void* cb_user = loop->intents[j].user;
+        loop->intents[j].in_use = 0;
+        loop->intents[j].request_id = 0;
+        loop->intents[j].on_resolve = 0;
+        loop->intents[j].user = 0;
+        loop->intent_on_reject[j] = 0;
+        if (on_reject) {
+            on_reject(cb_user, WASMOS_PEER_GONE);
+        }
+    }
+}
+
 /* Deliver one received message: a WASMOS_IPC_HEALTH_REQ liveness probe is
  * answered here, with WASMOS_IPC_HEALTH_RESP from the loop's endpoint, and
- * reaches no intent or handler (the answer means this loop is turning). Every
- * other message goes to the intent waiting for its request_id from its source,
- * else the handler for its type, else the default handler; a message matching
- * none of those is dropped. */
+ * reaches no intent or handler (the answer means this loop is turning). A
+ * WASMOS_IPC_HANGUP first releases the intents addressed to the endpoint it
+ * names (wasmos_sys_event_loop_reject_peer). Every message other than a probe
+ * then goes to the intent waiting for its request_id from its source, else the
+ * handler for its type, else the default handler; a message matching none of
+ * those is dropped. */
 static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
                                                   const wasmos_ipc_message_t* msg) {
     /* Before the intents: a probe's request_id is the prober's and may equal
@@ -966,6 +1046,9 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
                               0);
         return;
     }
+    if (msg->type == WASMOS_IPC_HANGUP) {
+        wasmos_sys_event_loop_reject_peer(loop, (int32_t)msg->arg0);
+    }
     for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
         if (loop->intents[j].in_use && loop->intents[j].request_id == msg->request_id &&
             (int32_t)msg->source == loop->intent_destination[j]) {
@@ -975,6 +1058,7 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
             loop->intents[j].request_id = 0;
             loop->intents[j].on_resolve = 0;
             loop->intents[j].user = 0;
+            loop->intent_on_reject[j] = 0;
             cb(cb_user, msg);
             return;
         }
@@ -1456,13 +1540,23 @@ static inline void wasmos_sys_random_reply(void* user, const wasmos_ipc_message_
     }
 }
 
+/* Reject callback of an outstanding chunk: the provider ended, so the request
+ * finishes with `status` (WASMOS_PEER_GONE). Registered by
+ * wasmos_sys_random_issue(); not called directly. */
+static inline void wasmos_sys_random_rejected(void* user, int32_t status) {
+    wasmos_sys_random_finish((wasmos_sys_random_request_t*)user, status);
+}
+
 /* Send the next chunk of an entropy request as a loop intent, capped at
- * chunk_max. Returns 0 on success, WASMOS_ERR_HRNG_INVALID for a request that
- * has no loop or is already complete, or wasmos_sys_intent_send's status when
- * the intent could not be sent.
+ * chunk_max, whose provider's end finishes the request with WASMOS_PEER_GONE.
+ * Returns 0 on success, WASMOS_ERR_HRNG_INVALID for a request that has no loop
+ * or is already complete, or wasmos_sys_intent_send's status when the intent
+ * could not be sent.
  * Internal to the random helpers. */
 static inline int32_t wasmos_sys_random_issue(wasmos_sys_random_request_t* request) {
     int32_t chunk;
+    int32_t request_id = 0;
+    int32_t rc;
     if (!request || !request->loop || request->done >= request->len) {
         return WASMOS_ERR_HRNG_INVALID;
     }
@@ -1470,17 +1564,21 @@ static inline int32_t wasmos_sys_random_issue(wasmos_sys_random_request_t* reque
     if (chunk > request->chunk_max) {
         chunk = request->chunk_max;
     }
-    return wasmos_sys_intent_send(request->loop,
-                                  request->hrng_endpoint,
-                                  request->loop->receiver_endpoint,
-                                  HRNG_IPC_GET_BYTES_REQ,
-                                  request->buffer_id,
-                                  chunk,
-                                  0,
-                                  0,
-                                  wasmos_sys_random_reply,
-                                  request,
-                                  0);
+    rc = wasmos_sys_intent_send(request->loop,
+                                request->hrng_endpoint,
+                                request->loop->receiver_endpoint,
+                                HRNG_IPC_GET_BYTES_REQ,
+                                request->buffer_id,
+                                chunk,
+                                0,
+                                0,
+                                wasmos_sys_random_reply,
+                                request,
+                                &request_id);
+    if (rc == 0) {
+        (void)wasmos_sys_intent_on_reject(request->loop, request_id, wasmos_sys_random_rejected);
+    }
+    return rc;
 }
 
 /* Start a non-blocking entropy request. Callers retain `request` and `out`
@@ -1488,7 +1586,8 @@ static inline int32_t wasmos_sys_random_issue(wasmos_sys_random_request_t* reque
  * Gathers `len` bytes into `out` as one or more chunks of at most
  * min(xfer_buffer_size, HRNG_MAX_BYTES_PER_REQ) bytes. Returns 0 once the first
  * chunk is on the wire, after which the outcome is reported only through
- * on_complete; a negative packed WASMOS_ERR_HRNG_* means nothing was started and
+ * on_complete, which a provider that ends first finishes with WASMOS_PEER_GONE;
+ * a negative packed WASMOS_ERR_HRNG_* means nothing was started and
  * on_complete will NOT run: INVALID for a rejected argument, NOT_READY when no
  * usable transfer buffer could be acquired or granted, IO_ERROR when the first
  * intent could not be sent. */

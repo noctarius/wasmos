@@ -25,11 +25,6 @@ int32_t stub_hangup_type(void) {
 int32_t wasmos_ipc_create_endpoint(void) {
     return STUB_UI_ENDPOINT;
 }
-int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
-    (void)waiter;
-    (void)awaited;
-    return -1;
-}
 int32_t wasmos_ipc_select_one(int32_t endpoint) {
     (void)endpoint;
     return -1;

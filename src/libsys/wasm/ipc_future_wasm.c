@@ -53,6 +53,10 @@ int32_t wasmos_sys_wasm_intent_send(wasmos_sys_event_loop_t* loop, int32_t desti
 void wasmos_sys_wasm_intent_cancel(wasmos_sys_event_loop_t* loop, int32_t request_id) {
     wasmos_sys_intent_cancel(loop, request_id);
 }
+int32_t wasmos_sys_wasm_intent_on_reject(wasmos_sys_event_loop_t* loop, int32_t request_id,
+                                         wasmos_sys_intent_reject_fn on_reject) {
+    return wasmos_sys_intent_on_reject(loop, request_id, on_reject);
+}
 
 static void ipc_future_reply(void* user, const wasmos_ipc_message_t* reply) {
     wasmos_sys_wasm_ipc_future_t* operation = user;
@@ -92,29 +96,56 @@ void wasmos_sys_wasm_ipc_future_init(wasmos_sys_wasm_ipc_future_t* operation,
     operation->user = user;
 }
 
+/* The loop's reject callback for the record's intent: the kernel reported the
+ * end of the server the request went to, so the future rejects with `status`
+ * (WASMOS_PEER_GONE). */
+static void ipc_future_rejected(void* user, int32_t status) {
+    wasmos_sys_wasm_ipc_future_t* operation = user;
+
+    if (!operation) {
+        return;
+    }
+    operation->active = 0u;
+    operation->request_id = 0;
+    (void)wasmos_promise_reject(&operation->promise, ipc_future_status(status));
+}
+
 /* Posts one request for a pending, inactive record and arms the record for its
- * reply. Returns the intent's status; the record is left untouched when the
- * post fails, so the caller chooses what the future rejects with. */
+ * reply. The destination is awaited first (doc 09, "Peer Hangup"), so its end
+ * reaches the source endpoint as a hangup even if it never answers, and the
+ * loop then rejects the record through ipc_future_rejected. Returns 0;
+ * WASMOS_PEER_GONE when the destination has no owner left, with nothing sent;
+ * the await's other refusal; or the intent's status. The record is left
+ * untouched when the post fails, so the caller chooses what the future rejects
+ * with. */
 static int32_t ipc_future_post(wasmos_sys_event_loop_t* loop,
                                wasmos_sys_wasm_ipc_future_t* operation,
                                int32_t destination_endpoint, int32_t source_endpoint,
                                int32_t msg_type, int32_t arg0, int32_t arg1, int32_t arg2,
                                int32_t arg3, int32_t* out_request_id) {
     int32_t request_id = 0;
-    int32_t status = wasmos_sys_intent_send(loop,
-                                            destination_endpoint,
-                                            source_endpoint,
-                                            msg_type,
-                                            arg0,
-                                            arg1,
-                                            arg2,
-                                            arg3,
-                                            ipc_future_reply,
-                                            operation,
-                                            &request_id);
+    int32_t status = wasmos_ipc_peer_await(source_endpoint, destination_endpoint);
+    if (status == WASMOS_NOENT) {
+        return WASMOS_PEER_GONE;
+    }
+    if (status < 0) {
+        return status;
+    }
+    status = wasmos_sys_intent_send(loop,
+                                    destination_endpoint,
+                                    source_endpoint,
+                                    msg_type,
+                                    arg0,
+                                    arg1,
+                                    arg2,
+                                    arg3,
+                                    ipc_future_reply,
+                                    operation,
+                                    &request_id);
     if (status != 0) {
         return status;
     }
+    (void)wasmos_sys_intent_on_reject(loop, request_id, ipc_future_rejected);
     operation->loop = loop;
     operation->request_id = request_id;
     operation->active = 1u;

@@ -46,6 +46,13 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
                                     .destination = destination};
     return 0;
 }
+/* Every awaited endpoint has a live owner: the IPC-future bridge awaits the
+ * destination before each send, and these tests never end a server. */
+int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
+    (void)waiter;
+    (void)awaited;
+    return 0;
+}
 int32_t wasmos_ipc_drain(int32_t endpoint) {
     (void)endpoint;
     if (!g_armed) {

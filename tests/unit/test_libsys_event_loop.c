@@ -1326,6 +1326,67 @@ static void test_request_ids_stay_positive(void) {
           "a loop seeded at 0 hands out 1 first");
 }
 
+/* The kernel's hangup of `dead`: request id 0, from no endpoint (doc 09,
+ * "Peer Hangup"), queued on every endpoint. */
+static void inbox_push_hangup(int32_t dead) {
+    inbox_push_from((int32_t)UINT32_MAX, WASMOS_IPC_HANGUP, 0, dead);
+}
+
+/* Regression: #798 -- a hangup settled no intent: an intent whose server ended
+ * held its slot for the life of the loop, though its reply could never come,
+ * and a loop that lost sixteen servers could send nothing more. The hangup
+ * releases every intent addressed to the ended endpoint, leaves the others,
+ * never calls on_resolve with the hangup, and still reaches the owner's
+ * HANGUP handler (#155). */
+static void test_a_hangup_releases_its_servers_intents(void) {
+    wasmos_sys_event_loop_t loop;
+    reset();
+    wasmos_sys_event_loop_init(&loop, 1, 10);
+    (void)wasmos_sys_event_register(&loop, WASMOS_IPC_HANGUP, on_handler, (void*)"hangup");
+    CHECK(wasmos_sys_intent_send(&loop, PEER_EP, 1, 0x60, 0, 0, 0, 0, on_intent, 0, 0) == 0 &&
+              wasmos_sys_intent_send(&loop, PEER_EP, 1, 0x61, 0, 0, 0, 0, on_intent, 0, 0) == 0 &&
+              wasmos_sys_intent_send(&loop, 12, 1, 0x62, 0, 0, 0, 0, on_intent, 0, 0) == 0,
+          "three requests, two to the server that will end");
+    inbox_push_hangup(PEER_EP);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "the hangup is delivered");
+    CHECK(intents_in_use(&loop) == 1, "the ended server's intents are released");
+    CHECK(!traced("intent"), "no on_resolve runs with a hangup");
+    CHECK(traced("hangup"), "the owner's HANGUP handler hears of the end");
+}
+
+static int g_random_done;
+static int32_t g_random_status;
+static void on_random_done(void* user, int32_t status) {
+    (void)user;
+    g_random_done++;
+    g_random_status = status;
+}
+
+/* Regression: #798 -- the entropy helpers' outstanding chunk waited forever on
+ * a provider that ended: the provider's hangup finishes the request with
+ * WASMOS_PEER_GONE, releasing its transfer buffer, rather than leaving
+ * on_complete never to run. */
+static void test_a_providers_hangup_finishes_a_random_request(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_random_request_t request;
+    uint32_t value = 0;
+    reset();
+    g_xfer_size = 64;
+    g_xfer_acquire_result = 3;
+    g_xfer_borrow_result = 1;
+    g_random_done = 0;
+    g_random_status = 0;
+    wasmos_sys_event_loop_init(&loop, 1, 10);
+    CHECK(wasmos_sys_random_int_async(&loop, PEER_EP, &value, &request, on_random_done, 0) == 0,
+          "the request is on the wire");
+    inbox_push_hangup(PEER_EP);
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    CHECK(g_random_done == 1, "on_complete runs once the provider has ended");
+    CHECK(g_random_status == WASMOS_PEER_GONE, "with WASMOS_PEER_GONE");
+    CHECK(g_xfer_releases == 1, "and the transfer buffer is released");
+    CHECK(intents_in_use(&loop) == 0, "no intent is left behind");
+}
+
 int main(void) {
     struct {
         const char* name;
@@ -1368,6 +1429,9 @@ int main(void) {
          test_a_probe_on_an_added_endpoint_is_answered_from_it},
         {"L26 add_endpoint refusals", test_add_endpoint_refusals},
         {"L37 request ids stay positive", test_request_ids_stay_positive},
+        {"L38 a hangup releases its server's intents", test_a_hangup_releases_its_servers_intents},
+        {"L39 a provider's hangup finishes a random request",
+         test_a_providers_hangup_finishes_a_random_request},
         {"L27 recv_matching names a failed receive", test_recv_matching_names_a_failed_receive},
         {"L28 await_reply names each failure", test_await_reply_names_each_failure},
         {"L29 spawn_sync reports the PM code", test_spawn_sync_reports_the_pm_code},

@@ -980,8 +980,11 @@ AssemblyScript `ipc.call`): it registers an await on the server first
 (`ipc_peer_await`, [Process Model and IPC](09-process-and-ipc.md), "Peer
 Hangup"), so the server's end is reported on the reply endpoint even if it
 never answered, and the call stops on that hangup instead of discarding it
-with the other stray messages. A client of a restarted provider cannot hang on
-its last request.
+with the other stray messages. An IPC future on a libsys event loop is
+rejected with `WASMOS_PEER_GONE` the same way: its send registers the await,
+and the loop's dispatch rejects every future addressed to the server whose
+hangup it receives ([doc 32 §51](32-coroutines-futures-promises.md)). A client
+of a restarted provider cannot hang on its last request.
 
 What each client of a supervised provider does when it restarts:
 

@@ -417,7 +417,8 @@ WASMOS_NOENT (no allocation with that address and size).
 
 Asks that `waiter`, a message endpoint the calling process owns, receive
 WASMOS_IPC_HANGUP when the process that owns `awaited` ends
-(ipc_peer_await, src/kernel/include/ipc.h). One await per waiter.
+(ipc_peer_await, src/kernel/include/ipc.h). One await per (waiter,
+awaited) pair; registering a pair again changes nothing.
 Returns 0, IPC_ERR_NOENT (`awaited` has no live owner), IPC_ERR_PERM,
 IPC_ERR_INVALID or IPC_ERR_FULL.
 

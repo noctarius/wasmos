@@ -48,6 +48,17 @@ void* malloc(size_t n) {
     return aligned_alloc(16u, (n + 15u) & ~(size_t)15u);
 }
 
+/* Every kernel allocation of the suite asks the slab first (kmem_alloc through
+ * kalloc_small), so this count of slab requests says whether a call allocated.
+ * It refuses nothing. */
+static int g_slab_requests;
+int stubs_slab_refuse(size_t size);
+int stubs_slab_refuse(size_t size) {
+    (void)size;
+    ++g_slab_requests;
+    return 0;
+}
+
 static int g_failures;
 static int g_checks;
 
@@ -3279,12 +3290,110 @@ static void test_an_await_hears_of_a_server_that_never_answered(void) {
     ipc_endpoints_release_owner(client_ctx);
 }
 
-/* An await is per waiter and replaced by the next one, and it goes with
- * either side, so registering before every call accumulates nothing. */
-static void test_an_await_is_replaced_and_goes_with_either_side(void) {
+/* Regression: #798 -- an await was one record per waiter, replaced by the
+ * next registration, so a reply endpoint with requests outstanding to two
+ * servers awaited only the last one: the first server ending before it ever
+ * answered owed the endpoint nothing, and the request addressed to it stayed
+ * pending forever. Each (waiter, awaited endpoint) pair is its own record. */
+static void test_one_waiter_awaits_several_servers(void) {
     const uint32_t client_ctx = 103u;
     const uint32_t first_ctx = 104u;
     const uint32_t second_ctx = 105u;
+    uint32_t reply_ep = 0, first_ep = 0, second_ep = 0;
+    uint32_t dead_ep = 0, owner = 0;
+
+    CHECK(ipc_endpoint_create(client_ctx, &reply_ep) == IPC_OK, "the client");
+    CHECK(ipc_endpoint_create(first_ctx, &first_ep) == IPC_OK, "a first server");
+    CHECK(ipc_endpoint_create(second_ctx, &second_ep) == IPC_OK, "a second server");
+    CHECK(ipc_peer_await(client_ctx, reply_ep, first_ep) == IPC_OK, "awaits the first");
+    CHECK(ipc_peer_await(client_ctx, reply_ep, second_ep) == IPC_OK, "and the second");
+
+    ipc_endpoints_release_owner(first_ctx);
+    CHECK(drain_hangups(reply_ep, &dead_ep, &owner) == 1u,
+          "the first server's end is reported though a second await followed it");
+    CHECK(dead_ep == first_ep && owner == first_ctx, "naming the first server");
+
+    ipc_endpoints_release_owner(second_ctx);
+    CHECK(drain_hangups(reply_ep, &dead_ep, &owner) == 1u, "so is the second's");
+    CHECK(dead_ep == second_ep && owner == second_ctx, "naming the second server");
+    ipc_endpoints_release_owner(client_ctx);
+}
+
+/* Regression: #798 -- the second server of two awaited on one endpoint ends
+ * first: its hangup arrives, and the first await is still held. */
+static void test_the_later_of_two_awaits_ends_first(void) {
+    const uint32_t client_ctx = 106u;
+    const uint32_t first_ctx = 107u;
+    const uint32_t second_ctx = 108u;
+    uint32_t reply_ep = 0, first_ep = 0, second_ep = 0;
+    uint32_t dead_ep = 0, owner = 0;
+
+    CHECK(ipc_endpoint_create(client_ctx, &reply_ep) == IPC_OK, "the client");
+    CHECK(ipc_endpoint_create(first_ctx, &first_ep) == IPC_OK, "a first server");
+    CHECK(ipc_endpoint_create(second_ctx, &second_ep) == IPC_OK, "a second server");
+    CHECK(ipc_peer_await(client_ctx, reply_ep, first_ep) == IPC_OK, "awaits the first");
+    CHECK(ipc_peer_await(client_ctx, reply_ep, second_ep) == IPC_OK, "and the second");
+
+    ipc_endpoints_release_owner(second_ctx);
+    CHECK(drain_hangups(reply_ep, &dead_ep, &owner) == 1u, "the second's end is reported");
+    CHECK(dead_ep == second_ep && owner == second_ctx, "naming the second server");
+    ipc_endpoints_release_owner(first_ctx);
+    CHECK(drain_hangups(reply_ep, &dead_ep, &owner) == 1u, "the first await is still held");
+    CHECK(dead_ep == first_ep && owner == first_ctx, "naming the first server");
+    ipc_endpoints_release_owner(client_ctx);
+}
+
+/* Registering the same (waiter, awaited) pair again holds one record, so a
+ * caller that awaits before every request accumulates nothing and hears of
+ * the server's end once. */
+static void test_an_await_registered_twice_is_one_record(void) {
+    const uint32_t client_ctx = 109u;
+    const uint32_t server_ctx = 110u;
+    uint32_t reply_ep = 0, server_ep = 0;
+
+    CHECK(ipc_endpoint_create(client_ctx, &reply_ep) == IPC_OK, "the client");
+    CHECK(ipc_endpoint_create(server_ctx, &server_ep) == IPC_OK, "the server");
+    for (int i = 0; i < 8; ++i) {
+        CHECK(ipc_peer_await(client_ctx, reply_ep, server_ep) == IPC_OK, "awaits again");
+    }
+    ipc_endpoints_release_owner(server_ctx);
+    CHECK(drain_hangups(reply_ep, 0, 0) == 1u, "one hangup, not one per registration");
+    ipc_endpoints_release_owner(client_ctx);
+}
+
+/* A pair already held is found without allocating: every IPC-future send
+ * registers its destination again, so a repeat registration must cost no
+ * kernel allocation, and the first registration's record still reports the
+ * server's end. A refused registration allocates nothing either. */
+static void test_a_repeat_await_allocates_nothing(void) {
+    const uint32_t client_ctx = 114u;
+    const uint32_t server_ctx = 115u;
+    uint32_t reply_ep = 0, server_ep = 0;
+    int before = 0;
+
+    CHECK(ipc_endpoint_create(client_ctx, &reply_ep) == IPC_OK, "the client");
+    CHECK(ipc_endpoint_create(server_ctx, &server_ep) == IPC_OK, "the server");
+    before = g_slab_requests;
+    CHECK(ipc_peer_await(client_ctx, reply_ep, server_ep) == IPC_OK, "the first await");
+    CHECK(g_slab_requests == before + 1, "the first await allocates its record");
+    before = g_slab_requests;
+    for (int i = 0; i < 4; ++i) {
+        CHECK(ipc_peer_await(client_ctx, reply_ep, server_ep) == IPC_OK, "a repeat await");
+    }
+    CHECK(g_slab_requests == before, "a repeat await allocates nothing");
+    CHECK(ipc_peer_await(server_ctx, reply_ep, server_ep) == IPC_ERR_PERM, "a foreign waiter");
+    CHECK(g_slab_requests == before, "a refused await allocates nothing");
+    ipc_endpoints_release_owner(server_ctx);
+    CHECK(drain_hangups(reply_ep, 0, 0) == 1u, "the held record reports the end");
+    ipc_endpoints_release_owner(client_ctx);
+}
+
+/* An await goes with either side: a released waiter is owed nothing, and only
+ * the waiter's owner may register on it. */
+static void test_an_await_goes_with_either_side(void) {
+    const uint32_t client_ctx = 111u;
+    const uint32_t first_ctx = 112u;
+    const uint32_t second_ctx = 113u;
     uint32_t reply_ep = 0, first_ep = 0, second_ep = 0, other_ep = 0;
 
     CHECK(ipc_endpoint_create(client_ctx, &reply_ep) == IPC_OK, "the client");
@@ -3292,13 +3401,12 @@ static void test_an_await_is_replaced_and_goes_with_either_side(void) {
     CHECK(ipc_endpoint_create(second_ctx, &second_ep) == IPC_OK, "a second server");
     CHECK(ipc_endpoint_create(second_ctx, &other_ep) == IPC_OK, "another endpoint");
     CHECK(ipc_peer_await(client_ctx, reply_ep, first_ep) == IPC_OK, "awaits the first");
-    CHECK(ipc_peer_await(client_ctx, reply_ep, second_ep) == IPC_OK, "then the second");
-    ipc_endpoints_release_owner(first_ctx);
-    CHECK(drain_hangups(reply_ep, 0, 0) == 0u, "the replaced await is gone");
+    CHECK(ipc_peer_await(client_ctx, reply_ep, second_ep) == IPC_OK, "and the second");
     CHECK(ipc_peer_await(second_ctx, reply_ep, first_ep) == IPC_ERR_PERM,
           "only the waiter's owner may register on it");
 
     ipc_endpoints_release_owner(client_ctx); /* the waiter goes first */
+    ipc_endpoints_release_owner(first_ctx);
     ipc_endpoints_release_owner(second_ctx);
     CHECK(drain_hangups(other_ep, 0, 0) == 0u, "nothing is owed to a released waiter");
 }
@@ -3832,8 +3940,12 @@ int main(void) {
         {"H8 a hangup wakes a parked receiver", test_a_hangup_wakes_a_parked_receiver},
         {"H11 an await hears of a server that never answered",
          test_an_await_hears_of_a_server_that_never_answered},
-        {"H12 an await is replaced and goes with either side",
-         test_an_await_is_replaced_and_goes_with_either_side},
+        {"H13 one waiter awaits several servers", test_one_waiter_awaits_several_servers},
+        {"H14 the later of two awaits ends first", test_the_later_of_two_awaits_ends_first},
+        {"H15 an await registered twice is one record",
+         test_an_await_registered_twice_is_one_record},
+        {"H16 an await goes with either side", test_an_await_goes_with_either_side},
+        {"H17 a repeat await allocates nothing", test_a_repeat_await_allocates_nothing},
         {"O1 an owed message arrives as reserved, behind earlier traffic",
          test_an_owed_message_arrives_as_reserved_behind_earlier_traffic},
         {"O2 every owed message survives a full queue",

@@ -78,13 +78,29 @@ void cli_file_bind(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint);
 /* fs-manager's endpoint for a new job or shell command, resolved afresh each
  * time: a restarted fs-manager registers a new endpoint, and one kept from an
  * earlier resolution names a process that has ended. The shell's reply
- * endpoint is made to await the endpoint returned (ipc_peer_await, one await
- * per waiter, replaced by the next; docs/architecture/09-process-and-ipc.md,
- * "Peer Hangup"), so its end reaches the shell as WASMOS_IPC_HANGUP even
- * before it answers. Returns the endpoint, WASMOS_ERR_FS_NOT_READY when no
- * fs-manager is registered, or WASMOS_PEER_GONE when the registered one has
- * ended. */
+ * endpoint is made to await the endpoint returned (ipc_peer_await, one record
+ * per awaited endpoint; docs/architecture/09-process-and-ipc.md,
+ * "Peer Hangup"): the shell's own cd/ls/readlink requests are raw intents,
+ * which the IPC-future bridge does not await, and the await's refusal tells an
+ * ended fs-manager from a live one before anything is sent. A job's futures
+ * are awaited by the bridge as well, and its hangup rejects them (doc 32 §51).
+ * Returns the endpoint, WASMOS_ERR_FS_NOT_READY when no fs-manager is
+ * registered, or WASMOS_PEER_GONE when the registered one has ended. */
 int32_t cli_file_fs_endpoint(void);
+
+/* fs-manager's answer to a request sent with cli_file_fs_send. */
+typedef void (*cli_file_reply_fn)(void* user, const wasmos_ipc_message_t* reply);
+
+/* Send one of the shell's own filesystem commands (cd, ls, readlink) to
+ * fs-manager at `endpoint`, from the bound reply endpoint, as an intent of the
+ * bound loop: `on_reply` runs once with fs-manager's answer. If fs-manager ends
+ * first (its hangup, owed because cli_file_fs_endpoint awaited it), `on_reply`
+ * runs once instead with an FS_IPC_ERROR carrying WASMOS_PEER_GONE, so the
+ * command completes either way. A full queue is retried, a yield apart,
+ * CLI_REQ_SEND_RETRIES times. The shell has one such command in flight at a
+ * time. Returns 0, or the send's status. */
+int32_t cli_file_fs_send(int32_t endpoint, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
+                         int32_t arg3, cli_file_reply_fn on_reply);
 
 /* Open `path` read-only on an idle `job`. Returns 0 once the open is in flight
  * -- ops->opened then runs exactly once, from cli_file_step -- or, with nothing
@@ -107,10 +123,6 @@ void cli_file_close(cli_file_job_t* job);
 /* Report what settled since the last call. Returns 1 when the job moved, so
  * the shell steps again before it parks; 0 while it waits or is idle. */
 int cli_file_step(cli_file_job_t* job);
-
-/* The process behind `endpoint` has ended (WASMOS_IPC_HANGUP): a job whose
- * requests go to it has them rejected with WASMOS_PEER_GONE. */
-void cli_file_peer_gone(cli_file_job_t* job, int32_t endpoint);
 
 /* A PATH lookup: a bare command name looked for in each $PATH directory in
  * order, then in the working directory, by opening each candidate. The first

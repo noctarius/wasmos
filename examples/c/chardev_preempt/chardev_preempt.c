@@ -11,10 +11,11 @@
  * this probe's write and read would fail its read check.
  *
  * As in chardev_client, the driver's name is awaited and each request sent as
- * an IPC future on the loop, which main() runs until that future settles. A
- * HANGUP of the driver rejects an outstanding request with WASMOS_PEER_GONE,
- * and a reply from the driver that matches no outstanding request (another
- * request id) rejects it with WASMOS_ERR_CHARDEV_BAD_REPLY.
+ * an IPC future on the loop, which main() runs until that future settles. The
+ * driver's end rejects an outstanding request with WASMOS_PEER_GONE (the
+ * IPC-future bridge awaits the server it sends to,
+ * docs/architecture/32-coroutines-futures-promises.md §51), and a reply from the driver that
+ * matches no outstanding request (another request id) rejects it with WASMOS_ERR_CHARDEV_BAD_REPLY.
  *
  * Returns 0 on success, otherwise the packed code of the first failed step (as
  * chardev_client documents them).
@@ -54,13 +55,6 @@ static void preempt_on_unclaimed(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if ((int32_t)msg->source == g_chardev_endpoint && g_in_flight) {
         wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_ERR_CHARDEV_BAD_REPLY);
-    }
-}
-
-static void preempt_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    if ((int32_t)msg->arg0 == g_chardev_endpoint && g_in_flight) {
-        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
     }
 }
 
@@ -122,10 +116,7 @@ int main(int argc, char** argv) {
     }
     wasmos_sys_event_loop_init(&g_loop, reply_endpoint, PREEMPT_REQUEST_ID_BASE);
     g_loop.poll_timeout_ms = PREEMPT_POLL_MS;
-    int32_t status = wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, preempt_on_hangup, 0);
-    if (status == 0) {
-        status = wasmos_sys_event_set_default(&g_loop, preempt_on_unclaimed, 0);
-    }
+    int32_t status = wasmos_sys_event_set_default(&g_loop, preempt_on_unclaimed, 0);
     if (status == 0) {
         status = wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_endpoint);
     }
@@ -143,9 +134,6 @@ int main(int argc, char** argv) {
     }
     g_chardev_endpoint = (int32_t)endpoint;
     g_loop.poll_timeout_ms = 0;
-    if (wasmos_ipc_peer_await(reply_endpoint, g_chardev_endpoint) == WASMOS_NOENT) {
-        return WASMOS_PEER_GONE;
-    }
 
     const int32_t write_value = 0x5A;
     const preempt_expect_t write_reply = {WASM_CHARDEV_IPC_WRITE_RESP, write_value};

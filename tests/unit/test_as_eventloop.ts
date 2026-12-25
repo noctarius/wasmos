@@ -53,6 +53,9 @@
  *                     select set and cannot park; the kernel reaches that state
  *                     when the select table is exhausted.
  *   sendCount         ipc_send calls so far, failed ones included.
+ *   awaits            1 when the guest registered ipc_peer_await(waiter,
+ *                     awaited) since the last reset.
+ *   peerAwaitRc       what ipc_peer_await answers from here on (0 accepts).
  *   reset             clear the whole fabric: every queue and select set, all
  *                     counters, the armed delivery and
  *                     both failure switches.
@@ -78,6 +81,8 @@ import {
     WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL,
     WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
     WASMOS_FULL,
+    WASMOS_NOENT,
+    WASMOS_PEER_GONE,
 } from "./wasmos_status";
 import {runShuffled, TestCase} from "./shuffle";
 
@@ -137,6 +142,12 @@ declare function peek(endpoint: i32, index: i32, field: i32): i32;
 
 
 @external("harness", "reset") declare function reset(): i32;
+
+
+@external("harness", "awaits") declare function awaits(waiter: i32, awaited: i32): i32;
+
+
+@external("harness", "peerAwaitRc") declare function peerAwaitRc(rc: i32): i32;
 
 /* The loop's own receiver endpoint and the peer it talks to. Endpoint ids are
  * queue keys in the fabric and nothing validates them, so these only have to
@@ -1179,6 +1190,61 @@ function testTheParkTakesTurns(): i32 {
     return 0;
 }
 
+// ------------------------------------------------- server hangups (#798)
+
+/* abi/opcodes.yaml system band; the kernel's hangup comes from no endpoint. */
+const HANGUP: i32 = 0xff03;
+const ENDPOINT_NONE: i32 = -1;
+
+/**
+ * Regression: #798 -- the AS IpcFuture followed no server: a server that ended
+ * with a request outstanding left the future pending forever. Its hangup
+ * rejects the futures addressed to it with WASMOS_PEER_GONE, leaves another
+ * server's future pending, and still reaches the owner's HANGUP handler (#155).
+ */
+function testAServersHangupRejectsItsFuture(): i32 {
+    const loop = freshLoop();
+    const hangups = new Recorder();
+    loop.register(HANGUP, hangups);
+    const first = new IpcFuture(null);
+    const second = new IpcFuture(null);
+    const firstFuture = first.send(loop, PEER, SELF, TYPE_REQ, 0, 0, 0, 0);
+    const secondFuture = second.send(loop, OTHER_PEER, SELF, TYPE_REQ, 0, 0, 0, 0);
+    if (firstFuture === null || secondFuture === null) return 2601;
+    plant(SELF, HANGUP, 0, ENDPOINT_NONE, PEER, 0x77, 0, 0);
+    loop.poll(1);
+    if (firstFuture.state != FutureState.Failed) return 2602;
+    if (firstFuture.status != WASMOS_PEER_GONE) return 2603;
+    if (first.active) return 2604;
+    if (secondFuture.state != FutureState.Pending) return 2605;
+    if (hangups.calls != 1 || hangups.lastArg0 != PEER) return 2606;
+    return 0;
+}
+
+/**
+ * Regression: #798 -- a server that ends before it ever answered owes the reply
+ * endpoint no hangup of its own, so IpcFuture awaits the destination before
+ * every send; a destination with no owner left rejects the future with
+ * WASMOS_PEER_GONE and nothing is sent.
+ */
+function testASendAwaitsItsDestination(): i32 {
+    const loop = freshLoop();
+    const operation = new IpcFuture(null);
+    if (operation.send(loop, PEER, SELF, TYPE_REQ, 0, 0, 0, 0) === null) return 2701;
+    if (awaits(SELF, PEER) != 1) return 2702;
+    operation.cancel(WASMOS_ERR_LIBSYS_BAD_ARGS);
+
+    peerAwaitRc(WASMOS_NOENT);
+    const sends = sendCount();
+    operation.init(null);
+    const future = operation.send(loop, OTHER_PEER, SELF, TYPE_REQ, 0, 0, 0, 0);
+    peerAwaitRc(0);
+    if (future === null) return 2703;
+    if (future.state != FutureState.Failed || future.status != WASMOS_PEER_GONE) return 2704;
+    if (sendCount() != sends || operation.active) return 2705;
+    return 0;
+}
+
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
      * its neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1209,6 +1275,8 @@ export function runTests(): i32 {
         testAWakeForAnotherLoopEndpointIsTaken,
         testTheParkTakesTurns,
         testRequestIdsStayPositive,
+        testAServersHangupRejectsItsFuture,
+        testASendAwaitsItsDestination,
     ];
     return runShuffled(cases);
 }

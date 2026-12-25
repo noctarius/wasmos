@@ -28,6 +28,19 @@ static void native_ipc_future_reply(void* user, const nd_ipc_message_t* reply) {
     }
 }
 
+/* The loop's reject callback for the record's intent: the kernel reported the
+ * end of the server the request went to (WASMOS_PEER_GONE). */
+static void native_ipc_future_rejected(void* user, int32_t status) {
+    wasmos_sys_native_ipc_future_t* operation = (wasmos_sys_native_ipc_future_t*)user;
+
+    if (!operation) {
+        return;
+    }
+    operation->active = 0u;
+    operation->request_id = 0u;
+    (void)wasmos_promise_reject(&operation->promise, native_ipc_future_status(status));
+}
+
 void wasmos_sys_native_ipc_future_init(wasmos_sys_native_ipc_future_t* operation,
                                        wasmos_sys_native_ipc_future_reply_status_fn reply_status,
                                        void* user) {
@@ -56,6 +69,19 @@ wasmos_future_t* wasmos_sys_native_ipc_future_send(wasmos_sys_native_event_loop_
         operation->future.state != WASMOS_FUTURE_PENDING) {
         return 0;
     }
+    /* Awaited before the send (doc 09, "Peer Hangup"): a server that ends
+     * before it ever answers owes the source endpoint no hangup of its own. */
+    if (loop->api && loop->api->ipc_peer_await && loop->api->sched_current_pid) {
+        status = loop->api->ipc_peer_await(
+            loop->api->sched_current_pid(), source_endpoint, destination_endpoint);
+        if (status == WASMOS_NOENT) {
+            status = WASMOS_PEER_GONE;
+        }
+        if (status < 0) {
+            (void)wasmos_promise_reject(&operation->promise, status);
+            return &operation->future;
+        }
+    }
     status = wasmos_sys_native_intent_send(loop,
                                            destination_endpoint,
                                            source_endpoint,
@@ -71,6 +97,7 @@ wasmos_future_t* wasmos_sys_native_ipc_future_send(wasmos_sys_native_event_loop_
         (void)wasmos_promise_reject(&operation->promise, native_ipc_future_status(status));
         return &operation->future;
     }
+    (void)wasmos_sys_native_intent_on_reject(loop, request_id, native_ipc_future_rejected);
     operation->loop = loop;
     operation->request_id = request_id;
     operation->active = 1u;

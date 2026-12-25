@@ -187,24 +187,14 @@ static uint32_t name_to_index(const char* name) {
 #define IP_POLL_MS 100
 
 /* Every reply reaches ip on one endpoint, routed by one event loop: a reply
- * settles the IPC future of its request, and the kernel's HANGUP for net.stack
- * reaches its handler. */
+ * settles the IPC future of its request, and net.stack's end rejects the
+ * outstanding one with WASMOS_PEER_GONE (the IPC-future bridge follows the
+ * server it sends to, docs/architecture/32-coroutines-futures-promises.md
+ * §51). */
 static wasmos_sys_event_loop_t g_loop;
 static wasmos_sys_svc_watch_set_t g_watches;
 static int32_t g_reply_ep = -1;
 static int32_t g_stack_ep = -1;
-/* The request whose reply is outstanding, NULL between requests. */
-static wasmos_sys_wasm_ipc_future_t* g_in_flight;
-
-/* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, registered with
- * wasmos_ipc_peer_await) rejects the outstanding request with
- * WASMOS_PEER_GONE. */
-static void ip_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    if ((int32_t)msg->arg0 == g_stack_ep && g_in_flight) {
-        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
-    }
-}
 
 /* Reply-status callback of every request: a NET_IPC_RESP resolves (its arg0 is
  * the request's result, checked by the caller where the request defines one);
@@ -246,12 +236,10 @@ static int32_t ip_request(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2
                           wasmos_ipc_message_t* out) {
     static wasmos_sys_wasm_ipc_future_t request;
     wasmos_sys_wasm_ipc_future_init(&request, ip_reply_status, 0);
-    g_in_flight = &request;
     int32_t status =
         ip_await(wasmos_sys_wasm_ipc_future_send(
                      &g_loop, &request, g_stack_ep, g_reply_ep, type, arg0, arg1, arg2, arg3, 0),
                  0);
-    g_in_flight = 0;
     if (status == 0) {
         *out = *wasmos_sys_wasm_ipc_future_reply(&request);
     }
@@ -522,8 +510,7 @@ int main(int argc, char** argv) {
     g_reply_ep = reply_ep;
     wasmos_sys_event_loop_init(&g_loop, reply_ep, 1);
     g_loop.poll_timeout_ms = IP_POLL_MS;
-    if (wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, ip_on_hangup, 0) != 0 ||
-        wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_ep) != 0) {
+    if (wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_ep) != 0) {
         puts("[ip] setup failed");
         return 1;
     }
@@ -538,10 +525,6 @@ int main(int argc, char** argv) {
     g_stack_ep = (int32_t)endpoint;
     /* Nothing is left to time out: from here a poll parks until a message. */
     g_loop.poll_timeout_ms = 0;
-    if (wasmos_ipc_peer_await(reply_ep, g_stack_ep) == WASMOS_NOENT) {
-        puts("[ip] no net.stack");
-        return 1;
-    }
 
     if (str_eq(tok[0], "dev")) {
         if (n >= 3 && str_eq(tok[2], "up"))

@@ -10,6 +10,9 @@
  * (wasmos_sys_svc_await_start), each request -- the deferred ACCEPT among them,
  * whose reply comes only once a peer connects -- is an IPC future settled by
  * its reply, and the RX doorbell and net.stack's HANGUP are loop handlers.
+ * net.stack's end rejects an outstanding request with WASMOS_PEER_GONE without
+ * help from the server: the IPC-future bridge awaits the endpoint each request
+ * goes to (docs/architecture/32-coroutines-futures-promises.md §51).
  * While any of them is outstanding the server is parked on the loop's select
  * set, never in a receive on one reply.
  *
@@ -69,8 +72,6 @@ static void put_u16(uint8_t* out, uint32_t offset, uint16_t value) {
 static wasmos_sys_event_loop_t g_loop;
 static wasmos_sys_svc_watch_set_t g_watches;
 static int32_t g_stack_ep = -1;
-/* The request whose reply is outstanding, NULL between requests. */
-static wasmos_sys_wasm_ipc_future_t* g_in_flight;
 /* The accepted socket, -1 before the accept; its NET_IPC_RX_NOTIFY sets
  * g_rx_ready. */
 static int32_t g_rx_socket = -1;
@@ -82,17 +83,13 @@ static int32_t g_tx_error;
 /* Set once the echo is in the TX ring and its doorbell rung. */
 static int g_echoed;
 
-/* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, registered with
- * wasmos_ipc_peer_await) rejects the outstanding request with WASMOS_PEER_GONE
- * and ends every wait. */
+/* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, owed to the reply
+ * endpoint since the first request awaited it) ends the waits for a doorbell;
+ * the loop has already rejected the outstanding request by then. */
 static void srv_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    if ((int32_t)msg->arg0 != g_stack_ep) {
-        return;
-    }
-    g_stack_gone = 1;
-    if (g_in_flight) {
-        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
+    if ((int32_t)msg->arg0 == g_stack_ep) {
+        g_stack_gone = 1;
     }
 }
 
@@ -160,9 +157,7 @@ static wasmos_future_t* srv_send(wasmos_sys_wasm_ipc_future_t* request, int32_t 
  * rejected with. */
 static int32_t srv_finish(wasmos_sys_wasm_ipc_future_t* request, wasmos_future_t* future,
                           wasmos_ipc_message_t* out) {
-    g_in_flight = request;
     int32_t status = srv_await(future, 0);
-    g_in_flight = 0;
     if (status == 0) {
         *out = *wasmos_sys_wasm_ipc_future_reply(request);
     }
@@ -253,10 +248,6 @@ int main(int argc, char** argv) {
     g_stack_ep = (int32_t)endpoint;
     /* Nothing is left to time out: from here a poll parks until a message. */
     g_loop.poll_timeout_ms = 0;
-    if (wasmos_ipc_peer_await(reply_ep, g_stack_ep) == WASMOS_NOENT) {
-        puts("[net-tcp-srv] no net.stack");
-        return 1;
-    }
     const int32_t stack_ep = g_stack_ep;
 
     if (prepare_bufs(stack_ep, &listen_bufs) != 0) {

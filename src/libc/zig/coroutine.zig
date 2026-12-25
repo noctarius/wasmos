@@ -315,6 +315,10 @@ pub const EventLoop = extern struct {
     extra_endpoints: [7]i32 = @splat(-1),
     extra_count: i32 = 0,
     take_cursor: i32 = 0,
+    /// Each intent's reject callback (`intentOnReject`), parallel to
+    /// `intents`: it runs with WASMOS_PEER_GONE when the kernel reports the
+    /// end of the endpoint the request went to.
+    intent_on_reject: [16]?*const anyopaque = @splat(null),
 
     /// Binds the loop to `receiver_endpoint` and seeds its request ids at
     /// `request_id_base`, clearing both tables. Also creates a select set over
@@ -357,6 +361,14 @@ pub const EventLoop = extern struct {
     pub fn intentCancel(self: *EventLoop, request_id: i32) void {
         wasmos_sys_wasm_intent_cancel(self, request_id);
     }
+    /// Gives the pending request `request_id` a reject callback, which runs
+    /// with WASMOS_PEER_GONE and the intent's user pointer instead of its
+    /// resolve callback when the kernel reports the end of the endpoint the
+    /// request went to. Returns 0, WASMOS_ERR_LIBSYS_BAD_ARGS, or WASMOS_NOENT
+    /// for an id that is not pending.
+    pub fn intentOnReject(self: *EventLoop, request_id: i32, on_reject: RejectFn) i32 {
+        return wasmos_sys_wasm_intent_on_reject(self, request_id, on_reject);
+    }
     /// Takes messages from `endpoint` as well: it joins the loop's select set,
     /// `poll` parks until any of the loop's endpoints has a message, and a
     /// handler tells them apart by `msg.destination`. At most seven besides the
@@ -370,6 +382,8 @@ pub const EventLoop = extern struct {
 /// A loop handler: `user` as registered, and the message. Runs from
 /// `EventLoop.poll`/`drain` on the caller's stack.
 pub const MessageFn = *const fn (?*anyopaque, *const IpcMessage) callconv(.c) void;
+/// An intent's reject callback: the intent's user pointer and WASMOS_PEER_GONE.
+pub const RejectFn = *const fn (?*anyopaque, i32) callconv(.c) void;
 
 /// One in-flight request exposed as a future. Caller-owned and reusable: `init`
 /// re-arms it, `send` refuses while the previous round trip is live, and the
@@ -514,6 +528,7 @@ extern fn wasmos_sys_wasm_event_loop_add_endpoint(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_register(*EventLoop, i32, MessageFn, ?*anyopaque) i32;
 extern fn wasmos_sys_wasm_intent_send(*EventLoop, i32, i32, i32, i32, i32, i32, i32, MessageFn, ?*anyopaque, ?*i32) i32;
 extern fn wasmos_sys_wasm_intent_cancel(*EventLoop, i32) void;
+extern fn wasmos_sys_wasm_intent_on_reject(*EventLoop, i32, RejectFn) i32;
 extern fn wasmos_sys_wasm_ipc_future_init(*IpcFuture, ?IpcReplyStatus, ?*anyopaque) void;
 extern fn wasmos_sys_wasm_ipc_future_send(*EventLoop, *IpcFuture, i32, i32, i32, i32, i32, i32, i32, *i32) ?*Future;
 extern fn wasmos_sys_wasm_ipc_future_cancel(*IpcFuture, i32) void;

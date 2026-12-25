@@ -61,9 +61,21 @@ CHECKS = [
     "hmac-sha256",
     "hmac-sha512",
     "hmac-empty",
+    "hmac-sha384",
+    "hmac-sha3-256",
+    "hmac-longkey",
+    "hmac-longkey-sha512",
+    "hmac-8k",
+    "hmac-8k-sha3-512",
+    "hmac-verify",
+    "hmac-verify-short",
+    "hmac-verify-forged",
+    "hmac-verify-8k",
     "hkdf-extract",
     "hkdf-expand",
     "hkdf-empty",
+    "hkdf-sha384",
+    "hkdf-sha3-256",
     "aes128-gcm",
     "aes128-gcm-open",
     "aes128-gcm-forged",
@@ -82,14 +94,26 @@ CHECKS = [
     "p256-ecdh",
     "p256-ecdh",
     "p256-ecdh-offcurve",
+    "x25519-low-order-0",
+    "x25519-low-order-1",
     "ecdsa-sign",
     "ecdsa-verify",
     "ecdsa-verify-other",
+    "ecdsa-tampered-r",
+    "ecdsa-tampered-s",
+    "ecdsa-r-zero",
+    "ecdsa-s-order",
     "rsa-pkcs1v15",
     "rsa-pkcs1v15-rsapublickey",
     "rsa-pss",
     "rsa-pss-forged",
     "rsa-badkey",
+    "rsa-pss-strict",
+    "rsa-pss-salt20",
+    "rsa-pss-strict-salt20",
+    "rsa-pkcs1v15-forged",
+    "rsa-weak",
+    "rsa-too-large",
     "random",
     "x25519-keypair",
     "p256-keypair",
@@ -97,12 +121,38 @@ CHECKS = [
 ]
 ENTROPY = re.compile(rb"libtls_probe: entropy (available|unavailable)")
 SUMMARY = re.compile(rb"libtls_probe: (\d+) passed (\d+) failed")
+# A check that passed by answering WASMOS_ERR_CRYPTO_NO_ENTROPY.
+NO_ENTROPY_RESULT = re.compile(rb"libtls_probe: (\S+) ok no-entropy")
+# The checks that draw randomness, in the order the probe makes them: key
+# generation, and every elliptic-curve operation with a private key (mbedTLS
+# blinds the scalar multiplication). Without entropy each must answer
+# WASMOS_ERR_CRYPTO_NO_ENTROPY and nothing else may.
+ENTROPY_CHECKS = [
+    "x25519-public",
+    "x25519-public",
+    "x25519",
+    "x25519",
+    "p256-ecdh-public",
+    "p256-ecdh-public",
+    "p256-ecdh",
+    "p256-ecdh",
+    "ecdsa-sign",
+    "random",
+    "x25519-keypair",
+    "p256-keypair",
+    "ecdsa-fresh",
+]
 RESULT = re.compile(rb"libtls_probe: (\S+) (ok|FAIL[^\r\n]*)")
 # What every language probe prints after its name: SHA-256 of "abc" (32
 # bytes; first 0xba, last 0xad), the seal of "wasmos" (22 bytes; first
 # ciphertext byte 0xe8, last tag byte 0xa2, computed with Python's
 # cryptography package), and WASMOS_ERR_CRYPTO_AUTH (-0x00300005).
-LANGUAGE_TAIL = b": sha256 32 186 173 chacha 22 232 162 forged -3145733"
+# Then HMAC-SHA-256 of "abc" under the key "abc" (32 bytes), its
+# verification (0) and that of a forged tag (AUTH again).
+LANGUAGE_TAIL = (
+    b": sha256 32 186 173 chacha 22 232 162 forged -3145733"
+    b" hmac 32 verify 0 -3145733"
+)
 # Kernel log: a link-set member instantiated from its package's AOT binary.
 AOT_MEMBER = "[warp-driver] link set: using AOT binary for libtls.wlp"
 
@@ -154,6 +204,9 @@ class LibtlsCryptoTest(unittest.TestCase):
         ]
         self.assertEqual(failed, [], "known-answer checks failed")
         self.assertEqual(names, CHECKS, "the probe did not make every check")
+        named = [n.decode() for n in NO_ENTROPY_RESULT.findall(self.session.buf, start)]
+        want = ENTROPY_CHECKS if entropy.group(1) == b"unavailable" else []
+        self.assertEqual(named, want, "the checks answering NO_ENTROPY")
         self.assertEqual(
             (int(summary.group(1)), int(summary.group(2))), (len(CHECKS), 0), "summary"
         )
@@ -276,6 +329,8 @@ class LibtlsNoEntropyTest(unittest.TestCase):
             if v != b"ok"
         ]
         self.assertEqual(failed, [], "checks failed without entropy")
+        named = [n.decode() for n in NO_ENTROPY_RESULT.findall(self.session.buf, start)]
+        self.assertEqual(named, ENTROPY_CHECKS, "the checks answering NO_ENTROPY")
         summary = SUMMARY.search(self.session.buf, start)
         self.assertEqual(
             (int(summary.group(1)), int(summary.group(2))), (len(CHECKS), 0)

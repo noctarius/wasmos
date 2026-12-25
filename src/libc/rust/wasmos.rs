@@ -541,6 +541,33 @@ fn fs_request(
     Ok((words[0], words[1]))
 }
 
+unsafe extern "C" {
+    fn timingsafe_bcmp(lhs: *const u8, rhs: *const u8, count: usize) -> i32;
+    fn timingsafe_memcmp(lhs: *const u8, rhs: *const u8, count: usize) -> i32;
+}
+
+/// Comparisons for secrets, over libc's `timingsafe_bcmp` and
+/// `timingsafe_memcmp` (string.h): every byte of both slices is read with no
+/// data-dependent branch in libc's code or in WARP's; timing is best effort,
+/// which neither the JIT nor the CPU promises. The lengths are not secret.
+pub mod timingsafe {
+    /// Whether `a` and `b` hold the same bytes; slices of different lengths
+    /// are unequal, answered without reading them.
+    pub fn eq(a: &[u8], b: &[u8]) -> bool {
+        a.len() == b.len()
+            && unsafe { super::timingsafe_bcmp(a.as_ptr(), b.as_ptr(), a.len()) } == 0
+    }
+
+    /// Orders `a` and `b` (equal lengths) by their first differing byte,
+    /// compared unsigned: -1, 0 or 1; `None` for slices of different lengths.
+    pub fn cmp(a: &[u8], b: &[u8]) -> Option<i32> {
+        if a.len() != b.len() {
+            return None;
+        }
+        Some(unsafe { super::timingsafe_memcmp(a.as_ptr(), b.as_ptr(), a.len()) })
+    }
+}
+
 /// Console output and line input. Everything here goes to the process's console
 /// (the kernel log / its terminal), not to a file descriptor.
 pub mod std {

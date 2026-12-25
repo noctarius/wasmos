@@ -3,13 +3,15 @@
  * "Native-Backed Libraries"): a position-independent main module whose
  * crypto runs in the library's native payload.
  *
- * Prints "libtls_probe: <name> ok" for each check that matched its published
+ * Prints "libtls_probe: <name> ok" for each check that matched its expected
  * answer, "libtls_probe: <name> FAIL rc <code> <hex>" with what it got for one
  * that did not, and then "libtls_probe: <passed> passed <failed> failed". The
- * vectors are the ones the standards publish, cited at each; the RSA
- * signatures were made once with OpenSSL from the key below. The first line,
- * "libtls_probe: entropy available|unavailable", says whether the checks that
- * draw randomness ran or expected WASMOS_ERR_CRYPTO_NO_ENTROPY. */
+ * vectors are the ones the standards publish where they exist, cited at each,
+ * and otherwise computed independently, as each says; the RSA signatures were
+ * made once with OpenSSL from the keys below. The first line, "libtls_probe:
+ * entropy available|unavailable", says whether the checks that draw
+ * randomness ran or expected WASMOS_ERR_CRYPTO_NO_ENTROPY; such a check that
+ * got it prints "ok no-entropy". */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,6 +21,9 @@
 
 static int g_passed;
 static int g_failed;
+/* Printed after "ok": " no-entropy" for a check that passed by answering
+ * WASMOS_ERR_CRYPTO_NO_ENTROPY (check_ent), else empty. */
+static const char* g_ok_suffix = "";
 
 /* Decodes the hex string `hex` into `out`; returns the byte count. */
 static uint32_t unhex(const char* hex, uint8_t* out) {
@@ -45,7 +50,7 @@ static void check(const char* name, int32_t rc, int32_t want_rc, const uint8_t* 
     }
     if (ok) {
         ++g_passed;
-        printf("libtls_probe: %s ok\n", name);
+        printf("libtls_probe: %s ok%s\n", name, g_ok_suffix);
         return;
     }
     ++g_failed;
@@ -69,7 +74,9 @@ static void check_ent(const char* name, int32_t rc, int32_t want_rc, const uint8
     if (g_entropy) {
         check(name, rc, want_rc, got, len, want_hex);
     } else {
+        g_ok_suffix = " no-entropy";
         check(name, rc, WASMOS_ERR_CRYPTO_NO_ENTROPY, NULL, 0u, NULL);
+        g_ok_suffix = "";
     }
 }
 
@@ -126,8 +133,16 @@ static void check_hashes(void) {
           NULL);
 }
 
-/* RFC 4231, 4.3 (test case 2), and HMAC-SHA-256 of the empty message under
- * the empty key. */
+/* An 8200-byte HMAC key, longer than PSA imports as is (PSA_MAX_KEY_BITS):
+ * byte i is (7 i + 3) mod 256. */
+static uint8_t g_big_key[8200];
+
+/* RFC 4231, 4.3 (test case 2) under SHA-256, SHA-384 and SHA-512, and test
+ * cases 6 and 7 (keys longer than the block); HMAC-SHA-256 of the empty
+ * message under the empty key. HMAC-SHA3-256 of test case 2's inputs and
+ * HMAC-SHA-256 and HMAC-SHA3-512 of "abc" under g_big_key are computed with
+ * Python's hmac and hashlib, no published vector covering them. Then
+ * hmac_verify. */
 static void check_hmac(void) {
     static const char key[] = "Jefe";
     static const char data[] = "what do ya want for nothing?";
@@ -156,10 +171,118 @@ static void check_hmac(void) {
           out,
           32u,
           "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad");
+    rc = wasmos_crypto_hmac(
+        WASMOS_CRYPTO_SHA384, key, 4u, data, (uint32_t)strlen(data), out, sizeof(out));
+    check("hmac-sha384",
+          rc,
+          48,
+          out,
+          48u,
+          "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e"
+          "8e2240ca5e69e2c78b3239ecfab21649");
+    rc = wasmos_crypto_hmac(
+        WASMOS_CRYPTO_SHA3_256, key, 4u, data, (uint32_t)strlen(data), out, sizeof(out));
+    check("hmac-sha3-256",
+          rc,
+          32,
+          out,
+          32u,
+          "c7d4072e788877ae3596bbb0da73b887c9171f93095b294ae857fbe2645e1ba5");
+
+    static const char tc6[] = "Test Using Larger Than Block-Size Key - Hash Key First";
+    static const char tc7[] =
+        "This is a test using a larger than block-size key and a larger than block-size data. "
+        "The key needs to be hashed before being used by the HMAC algorithm.";
+    uint8_t long_key[131];
+    memset(long_key, 0xaa, sizeof(long_key));
+    rc = wasmos_crypto_hmac(WASMOS_CRYPTO_SHA256,
+                            long_key,
+                            sizeof(long_key),
+                            tc6,
+                            (uint32_t)strlen(tc6),
+                            out,
+                            sizeof(out));
+    check("hmac-longkey",
+          rc,
+          32,
+          out,
+          32u,
+          "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    rc = wasmos_crypto_hmac(WASMOS_CRYPTO_SHA512,
+                            long_key,
+                            sizeof(long_key),
+                            tc7,
+                            (uint32_t)strlen(tc7),
+                            out,
+                            sizeof(out));
+    check("hmac-longkey-sha512",
+          rc,
+          64,
+          out,
+          64u,
+          "e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944"
+          "b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58");
+    for (uint32_t i = 0; i < sizeof(g_big_key); ++i) {
+        g_big_key[i] = (uint8_t)(i * 7u + 3u);
+    }
+    rc = wasmos_crypto_hmac(
+        WASMOS_CRYPTO_SHA256, g_big_key, sizeof(g_big_key), k_abc, 3u, out, sizeof(out));
+    check("hmac-8k",
+          rc,
+          32,
+          out,
+          32u,
+          "79dc7581d12328d7ae897e5e58b37a9c499cf9dec18d1cbebec5f2f6a07299ab");
+    rc = wasmos_crypto_hmac(
+        WASMOS_CRYPTO_SHA3_512, g_big_key, sizeof(g_big_key), k_abc, 3u, out, sizeof(out));
+    check("hmac-8k-sha3-512",
+          rc,
+          64,
+          out,
+          64u,
+          "bd7241cc9d695520c7d4c193dff86b05210dc3d9afe97c1918765d4c3845714e"
+          "00a3491868d9915be7ba74ef7ca445616a8bef1de088af0070d90732dc642f36");
+
+    uint8_t tag[32];
+    (void)unhex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", tag);
+    check("hmac-verify",
+          wasmos_crypto_hmac_verify(
+              WASMOS_CRYPTO_SHA256, key, 4u, data, (uint32_t)strlen(data), tag, sizeof(tag)),
+          0,
+          NULL,
+          0u,
+          NULL);
+    check("hmac-verify-short",
+          wasmos_crypto_hmac_verify(
+              WASMOS_CRYPTO_SHA256, key, 4u, data, (uint32_t)strlen(data), tag, 31u),
+          WASMOS_ERR_CRYPTO_BAD_ARGS,
+          NULL,
+          0u,
+          NULL);
+    uint8_t other[32];
+    memcpy(other, tag, sizeof(tag));
+    other[31] ^= 0x80u;
+    check("hmac-verify-forged",
+          wasmos_crypto_hmac_verify(
+              WASMOS_CRYPTO_SHA256, key, 4u, data, (uint32_t)strlen(data), other, sizeof(other)),
+          WASMOS_ERR_CRYPTO_AUTH,
+          NULL,
+          0u,
+          NULL);
+    (void)unhex("79dc7581d12328d7ae897e5e58b37a9c499cf9dec18d1cbebec5f2f6a07299ab", other);
+    check("hmac-verify-8k",
+          wasmos_crypto_hmac_verify(
+              WASMOS_CRYPTO_SHA256, g_big_key, sizeof(g_big_key), k_abc, 3u, other, sizeof(other)),
+          0,
+          NULL,
+          0u,
+          NULL);
 }
 
 /* RFC 5869, A.1 (test case 1) step by step, and A.3 (test case 3: empty salt
- * and info) in one call. */
+ * and info) in one call; test case 1's inputs under SHA-384 and SHA3-256,
+ * computed with Python's cryptography package (RFC 5869 publishes SHA-256
+ * and SHA-1 vectors only). */
 static void check_hkdf(void) {
     uint8_t ikm[22];
     uint8_t salt[13];
@@ -199,6 +322,38 @@ static void check_hkdf(void) {
           sizeof(okm),
           "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d"
           "9d201395faa4b61a96c8");
+    rc = wasmos_crypto_hkdf(WASMOS_CRYPTO_SHA384,
+                            salt,
+                            sizeof(salt),
+                            ikm,
+                            sizeof(ikm),
+                            info,
+                            sizeof(info),
+                            okm,
+                            sizeof(okm));
+    check("hkdf-sha384",
+          rc,
+          0,
+          okm,
+          sizeof(okm),
+          "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f7"
+          "48b6457763e4f0204fc5");
+    rc = wasmos_crypto_hkdf(WASMOS_CRYPTO_SHA3_256,
+                            salt,
+                            sizeof(salt),
+                            ikm,
+                            sizeof(ikm),
+                            info,
+                            sizeof(info),
+                            okm,
+                            sizeof(okm));
+    check("hkdf-sha3-256",
+          rc,
+          0,
+          okm,
+          sizeof(okm),
+          "0c5160501d65021deaf2c14f5abce04c5bd2635abceeba61c2edb6e8ed726749"
+          "00557728f2c9f2c4c179");
 }
 
 /* One AEAD vector: seals `pt` and compares ciphertext and tag with `want`,
@@ -225,11 +380,22 @@ static void check_aead(const char* name, uint32_t alg, const char* key_hex, cons
           NULL,
           0u,
           NULL);
+    /* The forged open releases nothing: the output, filled beforehand, is
+     * all zero afterwards. */
     sealed[pt_len + 15u] ^= 1u;
-    memset(opened, 0, sizeof(opened));
+    memset(opened, 0xa5, sizeof(opened));
     rc = wasmos_crypto_aead_open(alg, key, nonce, aad, aad_len, sealed, pt_len + 16u, opened);
+    int zero = 1;
+    for (uint32_t i = 0; i < pt_len; ++i) {
+        zero &= opened[i] == 0u;
+    }
     snprintf(label, sizeof(label), "%s-forged", name);
-    check(label, rc, WASMOS_ERR_CRYPTO_AUTH, NULL, 0u, NULL);
+    check(label,
+          rc == WASMOS_ERR_CRYPTO_AUTH && !zero ? 1 : rc,
+          WASMOS_ERR_CRYPTO_AUTH,
+          opened,
+          zero ? 0u : pt_len,
+          NULL);
 }
 
 /* "The Galois/Counter Mode of Operation (GCM)", McGrew and Viega, test cases
@@ -347,6 +513,25 @@ static void check_ecdh(void) {
           NULL,
           0u,
           NULL);
+    /* X25519 peer keys of low order, u = 0 and u = 1: the shared secret is
+     * zero, which RFC 7748 (6.1) and RFC 8446 (7.4.2) refuse. The refusal
+     * needs no randomness. */
+    uint8_t low[32];
+    (void)unhex(k[0].a_priv, priv);
+    memset(low, 0, sizeof(low));
+    check("x25519-low-order-0",
+          wasmos_crypto_ecdh(WASMOS_CRYPTO_X25519, priv, low, shared),
+          WASMOS_ERR_CRYPTO_BAD_KEY,
+          NULL,
+          0u,
+          NULL);
+    low[0] = 1u;
+    check("x25519-low-order-1",
+          wasmos_crypto_ecdh(WASMOS_CRYPTO_X25519, priv, low, shared),
+          WASMOS_ERR_CRYPTO_BAD_KEY,
+          NULL,
+          0u,
+          NULL);
 }
 
 /* RFC 6979, A.2.5: ECDSA P-256 with SHA-256 over "sample", the signature
@@ -378,6 +563,30 @@ static void check_ecdsa(void) {
           NULL,
           0u,
           NULL);
+    /* Altered signatures: a bit of r, a bit of s, r = 0, and s = n, the
+     * group order (FIPS 186-4, 6.4.2: r and s must lie in [1, n - 1]). */
+    static const char n_hex[] = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+    static const char* const tamper[] = {
+        "ecdsa-tampered-r", "ecdsa-tampered-s", "ecdsa-r-zero", "ecdsa-s-order"};
+    for (uint32_t i = 0; i < sizeof(tamper) / sizeof(tamper[0]); ++i) {
+        uint8_t bad[64];
+        (void)unhex(want, bad);
+        if (i == 0u) {
+            bad[5] ^= 0x01u;
+        } else if (i == 1u) {
+            bad[40] ^= 0x01u;
+        } else if (i == 2u) {
+            memset(bad, 0, 32);
+        } else {
+            (void)unhex(n_hex, bad + 32);
+        }
+        check(tamper[i],
+              wasmos_crypto_ecdsa_verify(WASMOS_CRYPTO_SHA256, pub, msg, 6u, bad),
+              WASMOS_ERR_CRYPTO_SIGNATURE,
+              NULL,
+              0u,
+              NULL);
+    }
 }
 
 /* An RSA-2048 key (SubjectPublicKeyInfo; its PKCS#1 RSAPublicKey starts at
@@ -409,6 +618,116 @@ static const char k_rsa_pss[] = "515a45553149aff6cd1da1521ac1646779cff9faf9f1087
                                 "b4bf9c61f16165476f5fa3cc51e1c3788b73f3bc37bfabd7d44b768b3371c27c"
                                 "933a3a5f18d94206ed4d4679e077eeb15986cbd5daf84a51792f64cb158cd9f8"
                                 "c5cc9390e90ab34d40c2e5bca84ff4464448bee9e9edcf778f871655e43dfc4c";
+
+static const char k_rsa_pss20[] =
+    "832435898af9c0e16c589497e68639c6f42b44c7ea5d75acbe3ac815ac1cd71c"
+    "d86a4a733d9db9e51a31e7588f696fd0d1cbcd17a5c4a6ab13f8d0c628a56feb"
+    "131578d7b8af18338164ce542c213254ee86f7ffb8d5407d5b3ac1f89de5ff06"
+    "8bdb1b6ba718272d0d7d4a6a34a006afdca5142a7a704ca4576d9f820b9811f9"
+    "943b33fc1b9ea224bba16c4cf22dd45d9efa2c4a037e84e47521737fdb00bdb5"
+    "8614f1e003ff887d60d4703b0905b593107636b2da338c283866b055f4297a9f"
+    "0f9c6255b2af42cee3af248b228f2aabc633c0991371775d246ac58ed952e7eb"
+    "164f2a9adf489bb7479f00dd5cdb550293104b4d08b587737c2103813afb555f";
+static const char k_rsa1024_spki[] =
+    "30819f300d06092a864886f70d010101050003818d0030818902818100ce87a9"
+    "02cf1f3ff07643d1a745d02e12dc033cd89a4fd2905e9f5ba5f854389cb62414"
+    "82618fc5b2a2842b22fb984cc1db63ee08239cabdea8dc43d7d2e00c23da6514"
+    "a379103b676dc50d36884c9289b2b4ddb03b47b9019a0da0a9da9e0a3d4777bc"
+    "71f5c225c357aca0d0b2eb36fccd85046a0e0f42618c45757e21ee642d020301"
+    "0001";
+static const char k_rsa8192_spki[] =
+    "30820422300d06092a864886f70d01010105000382040f003082040a02820401"
+    "00829dca4bd048cf8d0f1af3d2faea331b54de5ddcc26db3cbb4b6b41e6ccc90"
+    "646336ab97ba0b929b33456fbe3b004f12739e40e1dc6295dbe0cb66818cc508"
+    "cf32a5b3cc518fc85185b4dfeeebe877cdaedab3b94c294da873fafa9aec6647"
+    "11479146e6a5305d23b4dc99073b9c8f875ba637d490dc4316d65d3068cd8939"
+    "8a2ae0165ab33dfdb5a5becfe5e5f6d5966a65e6d98478700520c27e69a19eda"
+    "9c124ad1d3213772c22e36d1bbb55089078fd696aad33b9ad217fdd4be12deae"
+    "88a73d54b5324f724d0fd424661dd8d398797e80a4f7c29eb57299d6bfd654a4"
+    "ceb8ca173df39eba913de4b3b14abee13339bbf6810558b932114c81cdb4ed3a"
+    "a5b86de291497f0a7639f113128b4c8d64c68e417bb48d7723f3f2691e97a013"
+    "65a240a0c7f299447e3ea39c3cde3e8f13e0f93862ab7d22c15597eec4035633"
+    "e43d6a83312e56a38da8fa5a63cb423e98f678aaa9ec9940839917d63551e416"
+    "b7a52ce87c4769e0b6b3d20b9b049a363727466fca09b1383d2c8b5f3437b3ba"
+    "d40e995b15f0a70a0a6437880860e67da9b4f170e591b480739bbfb87aa4a5fe"
+    "f1c75277ee7881e7daa3539eefa2532f3fdf6bc468d66c41e6aead2a107c368c"
+    "b1219663341d2cd1022f58f77431a64fbb1d5baf8c1c2d231085dceaf4af51e7"
+    "52da559e5209094148edfdf67561333e9fa5e49a16132a551b4dbd3ff36c0941"
+    "9189548de7eb8f09c29d30b1e03584410c6740272b13deda79e8b10d2e886749"
+    "1829ecd13baa67a611650373dbde87a2a6ad9d443532ca9e2fe0c7f283f12b77"
+    "3f6831602dda0dfd975240d77facb1f3574e35deca070a1dabfcec50cdd4aa8f"
+    "9d46d239691d9754a485a005b9c1af73ceb5729e43838413a01dc7827756d1df"
+    "9b22c550ab541bb054199955b9d6ab4c8bd7e5b33c458cb71d51d8daeb0e8688"
+    "49ec9d1db1e244e09dd5e5a0f88aa56a4ac1e5afd008b92cf720aea63aff1812"
+    "21b8f7a1ea6bba523f0c0d99a30b3e6618a972d25210023e9e974860873b19de"
+    "21fc6e02f6ff2474b348b09cfda1bc69703945386ea1dc8841a967d0ae705366"
+    "020fa11243263a63d2f13751986175203dc63397ecbe4b2c2ea3454b0b040d83"
+    "5f43852ef60495f287c717b7727f78ed003d4a41ebb52ad796724a90f27db9ff"
+    "2a70fbf6b826e82f3fee7811d6be7233d056b00270d4c316ec85254bbbffc566"
+    "d85ddba91f20b1ba371a0de9515b278d57f64cf2465dea4474ed0c5f3269c525"
+    "119f0ec1f487605e01dfe4cb7ac7a260d19c039626e9cae7278a638f936775c9"
+    "c959004de0c94c418b74610ebeb8a234971d5d3ea5c91370772e019968c3a428"
+    "3a8505a52421706419cfd81e8f46b9a052b7f057fc92e36029ef26735d987d7b"
+    "8b6d2b4cebccb1004820cb51fec4fc02d4ca4a7992838fb503d7e9230606f4b8"
+    "250203010001";
+
+/* rsa_verify of "wasmos libtls rsa" under `scheme`, SHA-256, `key` and
+ * `sig`. */
+static int32_t rsa(uint32_t scheme, const uint8_t* key, uint32_t key_len, const uint8_t* sig,
+                   uint32_t sig_len) {
+    static const char msg[] = "wasmos libtls rsa";
+    return wasmos_crypto_rsa_verify(
+        scheme, WASMOS_CRYPTO_SHA256, key, key_len, msg, (uint32_t)strlen(msg), sig, sig_len);
+}
+
+/* The strict PSS scheme, a forged PKCS#1 v1.5 signature, and the moduli the
+ * API refuses: 1024 bits (WEAK_KEY) and 8192 bits (UNSUPPORTED). k_rsa_pss20
+ * is a PSS signature with a 20-byte salt, made with OpenSSL like the others,
+ * which only the any-salt scheme accepts. */
+static void check_rsa_policy(void) {
+    static uint8_t big[1062];
+    uint8_t key[294];
+    uint8_t sig[256];
+    uint8_t weak[162];
+    uint32_t key_len = unhex(k_rsa_spki, key);
+    (void)unhex(k_rsa_pss, sig);
+    check("rsa-pss-strict",
+          rsa(WASMOS_CRYPTO_RSA_PSS_STRICT, key, key_len, sig, 256u),
+          0,
+          NULL,
+          0u,
+          NULL);
+    (void)unhex(k_rsa_pss20, sig);
+    check("rsa-pss-salt20", rsa(WASMOS_CRYPTO_RSA_PSS, key, key_len, sig, 256u), 0, NULL, 0u, NULL);
+    check("rsa-pss-strict-salt20",
+          rsa(WASMOS_CRYPTO_RSA_PSS_STRICT, key, key_len, sig, 256u),
+          WASMOS_ERR_CRYPTO_SIGNATURE,
+          NULL,
+          0u,
+          NULL);
+    (void)unhex(k_rsa_v15, sig);
+    sig[200] ^= 0x04u;
+    check("rsa-pkcs1v15-forged",
+          rsa(WASMOS_CRYPTO_RSA_PKCS1_V15, key, key_len, sig, 256u),
+          WASMOS_ERR_CRYPTO_SIGNATURE,
+          NULL,
+          0u,
+          NULL);
+    uint32_t weak_len = unhex(k_rsa1024_spki, weak);
+    check("rsa-weak",
+          rsa(WASMOS_CRYPTO_RSA_PKCS1_V15, weak, weak_len, sig, 128u),
+          WASMOS_ERR_CRYPTO_WEAK_KEY,
+          NULL,
+          0u,
+          NULL);
+    uint32_t big_len = unhex(k_rsa8192_spki, big);
+    check("rsa-too-large",
+          rsa(WASMOS_CRYPTO_RSA_PKCS1_V15, big, big_len, sig, 256u),
+          WASMOS_ERR_CRYPTO_UNSUPPORTED,
+          NULL,
+          0u,
+          NULL);
+}
 
 static void check_rsa(void) {
     static const char msg[] = "wasmos libtls rsa";
@@ -546,6 +865,7 @@ int main(void) {
     check_ecdh();
     check_ecdsa();
     check_rsa();
+    check_rsa_policy();
     check_random();
     printf("libtls_probe: %d passed %d failed\n", g_passed, g_failed);
     return g_failed != 0;

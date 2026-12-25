@@ -67,10 +67,12 @@
 /* An ECDSA P-256 signature: r then s, 32 bytes each, big-endian. */
 #define WASMOS_CRYPTO_ECDSA_SIG 64u
 
-/* RSA signature schemes (RFC 8017): RSASSA-PKCS1-v1_5, and RSASSA-PSS with
- * MGF1 over the message's hash and any salt length. */
+/* RSA signature schemes (RFC 8017): RSASSA-PKCS1-v1_5; RSASSA-PSS with MGF1
+ * over the message's hash and any salt length; and RSASSA-PSS whose salt is
+ * exactly as long as the hash, as TLS 1.3 requires (RFC 8446, 4.2.3). */
 #define WASMOS_CRYPTO_RSA_PKCS1_V15 1u
 #define WASMOS_CRYPTO_RSA_PSS 2u
+#define WASMOS_CRYPTO_RSA_PSS_STRICT 3u
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,10 +89,19 @@ int32_t wasmos_crypto_hash(uint32_t alg, const void* in, uint32_t in_len, void* 
                            uint32_t out_cap);
 
 /* Writes HMAC (RFC 2104) of `in_len` bytes at `in` under hash `alg` and the
- * `key_len`-byte key, which may be empty, to `out`. Returns the MAC's length,
- * the hash's. */
+ * `key_len`-byte key, which may be empty or of any length (a key longer than
+ * the hash's block is hashed first, RFC 2104, 2), to `out`. Returns the MAC's
+ * length, the hash's. */
 int32_t wasmos_crypto_hmac(uint32_t alg, const void* key, uint32_t key_len, const void* in,
                            uint32_t in_len, void* out, uint32_t out_cap);
+
+/* Checks the `tag_len`-byte HMAC `tag` of the message under hash `alg` and the
+ * key; the payload compares the tags in constant time (psa_mac_verify).
+ * Returns 0, WASMOS_ERR_CRYPTO_AUTH when the
+ * tag does not authenticate the message, or WASMOS_ERR_CRYPTO_BAD_ARGS when
+ * `tag_len` is not the hash's length. */
+int32_t wasmos_crypto_hmac_verify(uint32_t alg, const void* key, uint32_t key_len, const void* in,
+                                  uint32_t in_len, const void* tag, uint32_t tag_len);
 
 /* HKDF (RFC 5869) under hash `alg`. extract writes the pseudorandom key of
  * the input keying material and the salt, which may be empty, and returns its
@@ -132,8 +143,10 @@ int32_t wasmos_crypto_ec_public(uint32_t curve, const void* priv, void* pub);
 
 /* Key agreement: writes the shared secret of private key `priv` and the
  * peer's public key `peer`, both of `curve`, to `shared`. Returns 0, or
- * WASMOS_ERR_CRYPTO_BAD_KEY for a peer key that is not a point of the
- * curve. The secret is raw: derive keys from it (wasmos_crypto_hkdf). */
+ * WASMOS_ERR_CRYPTO_BAD_KEY for a peer key that is not a point of the curve
+ * or an X25519 peer key of low order, whose shared secret is zero (RFC 7748,
+ * 6.1; RFC 8446, 7.4.2). The secret is raw: derive keys from it
+ * (wasmos_crypto_hkdf). */
 int32_t wasmos_crypto_ecdh(uint32_t curve, const void* priv, const void* peer, void* shared);
 
 /* ECDSA over P-256 with a deterministic nonce (RFC 6979): writes the
@@ -152,8 +165,14 @@ int32_t wasmos_crypto_ecdsa_verify(uint32_t hash, const void* pub, const void* m
 /* Verifies the `sig_len`-byte RSA signature `sig` of the message, hashed with
  * SHA-2 `hash`, under scheme `scheme` and the `key_len`-byte public key `key`:
  * DER, a SubjectPublicKeyInfo (RFC 5280, 4.1) or a PKCS#1 RSAPublicKey
- * (RFC 8017, A.1.1). Returns 0, WASMOS_ERR_CRYPTO_SIGNATURE when it does not
- * verify, or WASMOS_ERR_CRYPTO_BAD_KEY for a key that does not parse. */
+ * (RFC 8017, A.1.1), with a modulus of 2048 to 4096 bits. Returns 0, or:
+ * - WASMOS_ERR_CRYPTO_SIGNATURE when the signature does not verify;
+ * - WASMOS_ERR_CRYPTO_WEAK_KEY for a modulus under 2048 bits (NIST SP
+ *   800-131A);
+ * - WASMOS_ERR_CRYPTO_UNSUPPORTED for a valid key over 4096 bits;
+ * - WASMOS_ERR_CRYPTO_BAD_KEY for a key that does not parse (also one over
+ *   8192 bits, the parser's limit);
+ * - WASMOS_ERR_CRYPTO_NO_MEMORY when the library's heap cannot hold it. */
 int32_t wasmos_crypto_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint32_t key_len,
                                  const void* msg, uint32_t msg_len, const void* sig,
                                  uint32_t sig_len);

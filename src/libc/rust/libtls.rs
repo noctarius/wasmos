@@ -34,6 +34,7 @@ pub const ECDSA_SIG: u32 = 64;
 /// RSA signature schemes (RFC 8017).
 pub const RSA_PKCS1_V15: u32 = 1;
 pub const RSA_PSS: u32 = 2;
+pub const RSA_PSS_STRICT: u32 = 3;
 
 unsafe extern "C" {
     pub fn wasmos_crypto_random(out: *mut u8, len: u32) -> i32;
@@ -52,6 +53,15 @@ unsafe extern "C" {
         in_len: u32,
         out: *mut u8,
         out_cap: u32,
+    ) -> i32;
+    pub fn wasmos_crypto_hmac_verify(
+        alg: u32,
+        key: *const u8,
+        key_len: u32,
+        input: *const u8,
+        in_len: u32,
+        tag: *const u8,
+        tag_len: u32,
     ) -> i32;
     pub fn wasmos_crypto_hkdf_extract(
         alg: u32,

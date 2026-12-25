@@ -71,6 +71,17 @@ void* memset(void* dest, int value, size_t count);
  * chars, or 0 when the ranges are equal, `count` is 0, or both pointers are the
  * same address. */
 int memcmp(const void* lhs, const void* rhs, size_t count);
+/* Comparisons for secrets (OpenBSD's timingsafe_bcmp(3)): each reads all
+ * `count` bytes of both ranges, whatever they hold, with no data-dependent
+ * branch in the source and none in the code WARP compiles from it; the
+ * accumulator is volatile, so clang cannot fold the loop back into an early
+ * exit. That is best effort: neither the JIT nor the CPU promises timing.
+ * A NULL range is read like memcmp's when `count` is non-zero.
+ * timingsafe_bcmp returns 0 when the ranges are equal, else 1;
+ * timingsafe_memcmp returns -1, 0 or 1 as the first differing byte, compared
+ * as unsigned chars, orders them. */
+int timingsafe_bcmp(const void* lhs, const void* rhs, size_t count);
+int timingsafe_memcmp(const void* lhs, const void* rhs, size_t count);
 
 #ifdef __cplusplus
 }

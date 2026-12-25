@@ -544,6 +544,10 @@ window over the range; a range outside the linear memory traps there. The
 library's native heap (`wasmos_nbridge_malloc`) lives in linear memory too: it
 sub-allocates arenas the facade takes from the link set's allocator through a
 reserved callback, so a block native code returns is addressable by wasm code.
+The payload's heap blocks therefore lie in the facade's linear memory, and
+wasm code that runs during a callback can reach the native payload's in-heap
+data, such as mbedTLS's bignum limbs; that is within the privilege of the
+process, which its native code already has.
 
 **Building one.** A library's interface is a `<name>.nlib.yaml` file;
 `scripts/gen_native_lib.py` generates the facade (imports, exported wrappers,
@@ -559,7 +563,9 @@ bindings for the other languages call its exported functions.
 library, in `src/libtls`. Its crypto API, `wasmos/crypto.h`, is SHA-256/384/512
 and SHA3-256/384/512, HMAC, HKDF, AES-128/256-GCM and ChaCha20-Poly1305, X25519
 and P-256 key pairs and key agreement, deterministic ECDSA P-256 (RFC 6979),
-RSA PKCS#1 v1.5 and PSS verification, and random bytes. The payload runs it
+RSA PKCS#1 v1.5 and PSS verification (any salt, or the hash-length salt TLS
+1.3 requires) for moduli of 2048 to 4096 bits, constant-time HMAC
+verification, and random bytes. The payload runs it
 through the PSA Crypto API (`native/crypto_native.c`), built from
 `native/libtls_mbedtls_config.h`:
 
@@ -641,9 +647,10 @@ have).
 
 `libtls.wlp`'s crypto API answers packed codes in the `crypto` domain (id 48),
 `WASMOS_ERR_CRYPTO_<name>`: `BAD_ARGS`, `BUFFER_TOO_SMALL`, `UNSUPPORTED`,
-`BAD_KEY` (a key that does not import), `AUTH` (an AEAD tag that does not
-authenticate; no plaintext is written), `SIGNATURE`, `NO_ENTROPY`,
-`NO_MEMORY` and `FAILED`.
+`BAD_KEY` (a key that does not import), `AUTH` (an AEAD or HMAC tag that
+does not authenticate; an AEAD open writes no plaintext), `SIGNATURE`,
+`NO_ENTROPY`, `NO_MEMORY`, `FAILED` and `WEAK_KEY` (an RSA modulus under
+2048 bits).
 
 ### ABI
 

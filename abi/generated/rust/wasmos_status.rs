@@ -580,13 +580,14 @@ pub const WASMOS_ERR_SCRIPT_EXPAND: i32 = -0x002F0006; // the text cannot be exp
 pub const WASMOS_ERR_SCRIPT_NOT_LOADING: i32 = -0x002F0007; // text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed
 pub const WASMOS_ERR_CRYPTO_BAD_ARGS: i32 = -0x00300001; // an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)
 pub const WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL: i32 = -0x00300002; // the output buffer is shorter than the result
-pub const WASMOS_ERR_CRYPTO_UNSUPPORTED: i32 = -0x00300003; // the algorithm is named by the API but not built into the library
-pub const WASMOS_ERR_CRYPTO_BAD_KEY: i32 = -0x00300004; // a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key
-pub const WASMOS_ERR_CRYPTO_AUTH: i32 = -0x00300005; // an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written
+pub const WASMOS_ERR_CRYPTO_UNSUPPORTED: i32 = -0x00300003; // the algorithm is named by the API but not built into the library, or a valid key is larger than the library handles (an RSA modulus over 4096 bits)
+pub const WASMOS_ERR_CRYPTO_BAD_KEY: i32 = -0x00300004; // a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse
+pub const WASMOS_ERR_CRYPTO_AUTH: i32 = -0x00300005; // a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification
 pub const WASMOS_ERR_CRYPTO_SIGNATURE: i32 = -0x00300006; // a signature does not verify under the key and message
 pub const WASMOS_ERR_CRYPTO_NO_ENTROPY: i32 = -0x00300007; // no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction
 pub const WASMOS_ERR_CRYPTO_NO_MEMORY: i32 = -0x00300008; // the library's heap could not grow for the operation
 pub const WASMOS_ERR_CRYPTO_FAILED: i32 = -0x00300009; // the crypto core failed for a reason none of the other codes names
+pub const WASMOS_ERR_CRYPTO_WEAK_KEY: i32 = -0x0030000A; // a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -1185,13 +1186,14 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_SCRIPT_NOT_LOADING => "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed",
         WASMOS_ERR_CRYPTO_BAD_ARGS => "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)",
         WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL => "the output buffer is shorter than the result",
-        WASMOS_ERR_CRYPTO_UNSUPPORTED => "the algorithm is named by the API but not built into the library",
-        WASMOS_ERR_CRYPTO_BAD_KEY => "a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key",
-        WASMOS_ERR_CRYPTO_AUTH => "an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written",
+        WASMOS_ERR_CRYPTO_UNSUPPORTED => "the algorithm is named by the API but not built into the library, or a valid key is larger than the library handles (an RSA modulus over 4096 bits)",
+        WASMOS_ERR_CRYPTO_BAD_KEY => "a key does not import: a private scalar out of range for its curve, a public point not on the curve, an X25519 peer key of low order (the shared secret is zero), or an RSA public key that does not parse",
+        WASMOS_ERR_CRYPTO_AUTH => "a tag does not authenticate its data: an AEAD open (no plaintext is written) or an HMAC verification",
         WASMOS_ERR_CRYPTO_SIGNATURE => "a signature does not verify under the key and message",
         WASMOS_ERR_CRYPTO_NO_ENTROPY => "no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction",
         WASMOS_ERR_CRYPTO_NO_MEMORY => "the library's heap could not grow for the operation",
         WASMOS_ERR_CRYPTO_FAILED => "the crypto core failed for a reason none of the other codes names",
+        WASMOS_ERR_CRYPTO_WEAK_KEY => "a well-formed key the API refuses as too weak: an RSA modulus under 2048 bits (NIST SP 800-131A)",
         _ => "unknown error",
     }
 }

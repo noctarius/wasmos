@@ -5,6 +5,10 @@
 //! the library; wasmos/crypto.h documents each. Every i32 result is a byte
 //! count (>= 0) or a negative packed code (WASMOS_ERR_CRYPTO_* in
 //! wasmos_status.zig).
+//!
+//! A buffer the C API lets be empty -- every input with a length, and the
+//! output of aead_open and random -- is an optional pointer, null only with
+//! a zero length; a buffer of fixed or nonzero size is a plain pointer.
 
 /// Hash algorithms (FIPS 180-4, FIPS 202) and the longest digest, in bytes.
 pub const sha256: u32 = 1;
@@ -34,13 +38,15 @@ pub const ecdsa_sig: u32 = 64;
 /// RSA signature schemes (RFC 8017).
 pub const rsa_pkcs1_v15: u32 = 1;
 pub const rsa_pss: u32 = 2;
+pub const rsa_pss_strict: u32 = 3;
 
-pub extern fn wasmos_crypto_random(out: [*]u8, len: u32) callconv(.c) i32;
-pub extern fn wasmos_crypto_hash(alg: u32, in: [*]const u8, in_len: u32, out: [*]u8, out_cap: u32) callconv(.c) i32;
+pub extern fn wasmos_crypto_random(out: ?[*]u8, len: u32) callconv(.c) i32;
+pub extern fn wasmos_crypto_hash(alg: u32, in: ?[*]const u8, in_len: u32, out: [*]u8, out_cap: u32) callconv(.c) i32;
 pub extern fn wasmos_crypto_hmac(alg: u32, key: ?[*]const u8, key_len: u32, in: ?[*]const u8, in_len: u32, out: [*]u8, out_cap: u32) callconv(.c) i32;
-pub extern fn wasmos_crypto_hkdf_extract(alg: u32, salt: ?[*]const u8, salt_len: u32, ikm: [*]const u8, ikm_len: u32, prk: [*]u8, prk_cap: u32) callconv(.c) i32;
+pub extern fn wasmos_crypto_hmac_verify(alg: u32, key: ?[*]const u8, key_len: u32, in: ?[*]const u8, in_len: u32, tag: [*]const u8, tag_len: u32) callconv(.c) i32;
+pub extern fn wasmos_crypto_hkdf_extract(alg: u32, salt: ?[*]const u8, salt_len: u32, ikm: ?[*]const u8, ikm_len: u32, prk: [*]u8, prk_cap: u32) callconv(.c) i32;
 pub extern fn wasmos_crypto_hkdf_expand(alg: u32, prk: [*]const u8, prk_len: u32, info: ?[*]const u8, info_len: u32, out: [*]u8, out_len: u32) callconv(.c) i32;
-pub extern fn wasmos_crypto_hkdf(alg: u32, salt: ?[*]const u8, salt_len: u32, ikm: [*]const u8, ikm_len: u32, info: ?[*]const u8, info_len: u32, out: [*]u8, out_len: u32) callconv(.c) i32;
+pub extern fn wasmos_crypto_hkdf(alg: u32, salt: ?[*]const u8, salt_len: u32, ikm: ?[*]const u8, ikm_len: u32, info: ?[*]const u8, info_len: u32, out: [*]u8, out_len: u32) callconv(.c) i32;
 pub extern fn wasmos_crypto_aead_seal(alg: u32, key: [*]const u8, nonce: [*]const u8, aad: ?[*]const u8, aad_len: u32, in: ?[*]const u8, in_len: u32, out: [*]u8) callconv(.c) i32;
 pub extern fn wasmos_crypto_aead_open(alg: u32, key: [*]const u8, nonce: [*]const u8, aad: ?[*]const u8, aad_len: u32, in: [*]const u8, in_len: u32, out: ?[*]u8) callconv(.c) i32;
 pub extern fn wasmos_crypto_ec_keypair(curve: u32, priv: [*]u8, pub_key: [*]u8) callconv(.c) i32;

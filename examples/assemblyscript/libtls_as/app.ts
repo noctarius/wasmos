@@ -8,7 +8,10 @@
 // forged <rc>": SHA-256 of "abc" (FIPS 180-4, its digest's first and last
 // bytes), the ChaCha20-Poly1305 seal of "wasmos" under RFC 8439 2.8.2's key,
 // nonce and AAD (the first ciphertext byte and the last tag byte), and the
-// open of that seal with its last tag byte flipped, which fails.
+// open of that seal with its last tag byte flipped, which fails; then
+// "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
+// its verification (0), and that of the tag with its first byte flipped
+// (AUTH).
 
 import {std} from "./wasmos";
 import {
@@ -17,6 +20,8 @@ import {
     cryptoAeadOpen,
     cryptoAeadSeal,
     cryptoHash,
+    cryptoHmac,
+    cryptoHmacVerify,
 } from "./libtls";
 
 // Static buffers in this module's data, so their addresses are fixed.
@@ -24,6 +29,7 @@ const digest = memory.data(32);
 const key = memory.data(32);
 const sealed = memory.data(6 + 16);
 const opened = memory.data(6);
+const tag = memory.data(32);
 // RFC 8439, 2.8.2: the key is 0x80..0x9f.
 const nonce = memory.data<u8>([0x07, 0, 0, 0, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]);
 const aad = memory.data<u8>([
@@ -51,6 +57,10 @@ export function main(args: Array<string>): i32 {
         22,
         opened,
     );
+    const hmacRc = cryptoHmac(CRYPTO_SHA256, abc, 3, abc, 3, tag, 32);
+    const goodRc = cryptoHmacVerify(CRYPTO_SHA256, abc, 3, abc, 3, tag, 32);
+    store<u8>(tag, load<u8>(tag) ^ 1);
+    const badRc = cryptoHmacVerify(CRYPTO_SHA256, abc, 3, abc, 3, tag, 32);
     std.println(
         "libtls_as: sha256 " +
             hashRc.toString() +
@@ -65,7 +75,13 @@ export function main(args: Array<string>): i32 {
             " " +
             last.toString() +
             " forged " +
-            openRc.toString(),
+            openRc.toString() +
+            " hmac " +
+            hmacRc.toString() +
+            " verify " +
+            goodRc.toString() +
+            " " +
+            badRc.toString(),
     );
     return 0;
 }

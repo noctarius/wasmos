@@ -1,4 +1,5 @@
-/* test_libc_string.c - unit tests for the wasmos libc memcmp guards.
+/* test_libc_string.c - unit tests for the wasmos libc memcmp guards and the
+ * timingsafe comparisons.
  * Compiled against the real string.c on the host.
  *
  * memcmp is the entry point in string.c that did NOT guard its arguments: every
@@ -17,6 +18,50 @@
 
 int memcmp(const void* lhs, const void* rhs, size_t count);
 int strncasecmp(const char* lhs, const char* rhs, size_t count);
+int timingsafe_bcmp(const void* lhs, const void* rhs, size_t count);
+int timingsafe_memcmp(const void* lhs, const void* rhs, size_t count);
+
+/* timingsafe_bcmp: 0 for equal ranges and for a zero count (NULL included),
+ * exactly 1 when they differ at the first or the last byte. */
+static int test_timingsafe_bcmp(void) {
+    const unsigned char a[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    unsigned char b[16];
+    for (int i = 0; i < 16; ++i) {
+        b[i] = a[i];
+    }
+    if (timingsafe_bcmp(a, b, sizeof(a)) != 0)
+        return __LINE__;
+    if (timingsafe_bcmp(NULL, NULL, 0) != 0 || timingsafe_bcmp(a, NULL, 0) != 0)
+        return __LINE__;
+    b[0] ^= 0x80u;
+    if (timingsafe_bcmp(a, b, sizeof(a)) != 1)
+        return __LINE__;
+    b[0] = a[0];
+    b[15] ^= 0x01u;
+    if (timingsafe_bcmp(a, b, sizeof(a)) != 1)
+        return __LINE__;
+    return 0;
+}
+
+/* timingsafe_memcmp: -1, 0 or 1 by the FIRST differing byte as unsigned
+ * chars, even when a later byte orders the other way. */
+static int test_timingsafe_memcmp(void) {
+    const unsigned char lo[4] = {0x10, 0x20, 0xff, 0xff};
+    const unsigned char hi[4] = {0x10, 0x21, 0x00, 0x00};
+    const unsigned char top[4] = {0xff, 0x00, 0x00, 0x00};
+    const unsigned char last[4] = {0x10, 0x20, 0xff, 0xfe};
+    if (timingsafe_memcmp(lo, lo, 4) != 0 || timingsafe_memcmp(NULL, NULL, 0) != 0)
+        return __LINE__;
+    if (timingsafe_memcmp(lo, hi, 4) != -1 || timingsafe_memcmp(hi, lo, 4) != 1)
+        return __LINE__;
+    /* The first byte, compared unsigned: 0xff orders above 0x10. */
+    if (timingsafe_memcmp(top, lo, 4) != 1 || timingsafe_memcmp(lo, top, 4) != -1)
+        return __LINE__;
+    /* Differing at the last byte only. */
+    if (timingsafe_memcmp(lo, last, 4) != 1 || timingsafe_memcmp(last, lo, 4) != -1)
+        return __LINE__;
+    return 0;
+}
 
 /* A NULL operand with a non-zero count must be answered, not dereferenced. The
  * non-NULL side is defined to compare greater, so the result is a usable
@@ -105,6 +150,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_memcmp_ordering),
         WASMOS_TEST_CASE(test_memcmp_equal_contents),
         WASMOS_TEST_CASE(test_strncasecmp),
+        WASMOS_TEST_CASE(test_timingsafe_bcmp),
+        WASMOS_TEST_CASE(test_timingsafe_memcmp),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

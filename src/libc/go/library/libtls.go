@@ -44,8 +44,9 @@ const (
 
 // RSA signature schemes (RFC 8017).
 const (
-	CryptoRsaPkcs1V15 uint32 = 1
-	CryptoRsaPss      uint32 = 2
+	CryptoRsaPkcs1V15  uint32 = 1
+	CryptoRsaPss       uint32 = 2
+	CryptoRsaPssStrict uint32 = 3
 )
 
 //export wasmos_crypto_random
@@ -56,6 +57,9 @@ func cryptoHash(alg uint32, in unsafe.Pointer, inLen uint32, out unsafe.Pointer,
 
 //export wasmos_crypto_hmac
 func cryptoHmac(alg uint32, key unsafe.Pointer, keyLen uint32, in unsafe.Pointer, inLen uint32, out unsafe.Pointer, outCap uint32) int32
+
+//export wasmos_crypto_hmac_verify
+func cryptoHmacVerify(alg uint32, key unsafe.Pointer, keyLen uint32, in unsafe.Pointer, inLen uint32, tag unsafe.Pointer, tagLen uint32) int32
 
 //export wasmos_crypto_hkdf_extract
 func cryptoHkdfExtract(alg uint32, salt unsafe.Pointer, saltLen uint32, ikm unsafe.Pointer, ikmLen uint32, prk unsafe.Pointer, prkCap uint32) int32

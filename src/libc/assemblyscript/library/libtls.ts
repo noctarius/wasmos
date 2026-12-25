@@ -35,6 +35,7 @@ export const CRYPTO_ECDSA_SIG: u32 = 64;
 // RSA signature schemes (RFC 8017).
 export const CRYPTO_RSA_PKCS1_V15: u32 = 1;
 export const CRYPTO_RSA_PSS: u32 = 2;
+export const CRYPTO_RSA_PSS_STRICT: u32 = 3;
 
 
 @external("env", "wasmos_crypto_random")
@@ -60,6 +61,18 @@ export declare function cryptoHmac(
     inLen: u32,
     out: usize,
     outCap: u32,
+): i32;
+
+
+@external("env", "wasmos_crypto_hmac_verify")
+export declare function cryptoHmacVerify(
+    alg: u32,
+    key: usize,
+    keyLen: u32,
+    input: usize,
+    inLen: u32,
+    tag: usize,
+    tagLen: u32,
 ): i32;
 
 

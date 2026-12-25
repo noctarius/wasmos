@@ -44,6 +44,17 @@ functions:
       - {name: out, type: ptr, len: "out_cap"}
       - {name: out_cap, type: u32}
     returns: i32
+  # Constant-time HMAC verification: a tag exactly the hash's length.
+  - name: libtls_hmac_verify
+    params:
+      - {name: alg, type: u32}
+      - {name: key, type: ptr, const: true, len: "key_len"}
+      - {name: key_len, type: u32}
+      - {name: in, type: ptr, const: true, len: "in_len"}
+      - {name: in_len, type: u32}
+      - {name: tag, type: ptr, const: true, len: "tag_len"}
+      - {name: tag_len, type: u32}
+    returns: i32
   - name: libtls_hkdf_extract
     params:
       - {name: alg, type: u32}

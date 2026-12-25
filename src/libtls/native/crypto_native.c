@@ -135,13 +135,40 @@ int32_t libtls_hash(uint32_t alg, const void* in, uint32_t in_len, void* out, ui
     return status == PSA_SUCCESS ? (int32_t)len : crypto_status(status, WASMOS_ERR_CRYPTO_FAILED);
 }
 
+/* Imports the HMAC key of `key_len` bytes at `key` under hash `h` for `usage`;
+ * on success the caller destroys *id. HMAC pads a key shorter than the hash's
+ * block with zero bytes and first hashes a longer one (RFC 2104, 2): the
+ * empty key, which PSA does not import, is therefore the one zero byte, and
+ * a key over the block is imported as its digest, so a key of any length
+ * imports (PSA refuses keys over PSA_MAX_KEY_BITS). */
+static int32_t hmac_import(psa_algorithm_t h, const void* key, uint32_t key_len,
+                           psa_key_usage_t usage, mbedtls_svc_key_id_t* id) {
+    static const uint8_t zero_key[1] = {0};
+    uint8_t digest[PSA_HASH_MAX_SIZE];
+    size_t digest_len = 0;
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    psa_status_t status = PSA_SUCCESS;
+    if (key_len == 0u) {
+        key = zero_key;
+        key_len = sizeof(zero_key);
+    } else if (key_len > PSA_HASH_BLOCK_LENGTH(h)) {
+        status = psa_hash_compute(h, key, key_len, digest, sizeof(digest), &digest_len);
+        key = digest;
+        key_len = (uint32_t)digest_len;
+    }
+    if (status == PSA_SUCCESS) {
+        psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
+        psa_set_key_usage_flags(&attr, usage);
+        psa_set_key_algorithm(&attr, PSA_ALG_HMAC(h));
+        status = psa_import_key(&attr, key, key_len, id);
+    }
+    mbedtls_platform_zeroize(digest, sizeof(digest));
+    return crypto_status(status, WASMOS_ERR_CRYPTO_FAILED);
+}
+
 int32_t libtls_hmac(uint32_t alg, const void* key, uint32_t key_len, const void* in,
                     uint32_t in_len, void* out, uint32_t out_cap) {
-    /* HMAC pads its key with zero bytes to the hash's block (RFC 2104, 2),
-     * so the empty key, which PSA does not import, is the one zero byte. */
-    static const uint8_t zero_key[1] = {0};
     psa_algorithm_t h = hash_alg(alg);
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
     size_t len = 0;
     if (h == 0 || !buffer_ok(key, key_len) || !buffer_ok(in, in_len) || !buffer_ok(out, out_cap)) {
@@ -150,19 +177,31 @@ int32_t libtls_hmac(uint32_t alg, const void* key, uint32_t key_len, const void*
     if (out_cap < PSA_HASH_LENGTH(h)) {
         return WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL;
     }
-    if (key_len == 0u) {
-        key = zero_key;
-        key_len = sizeof(zero_key);
+    int32_t rc = hmac_import(h, key, key_len, PSA_KEY_USAGE_SIGN_MESSAGE, &id);
+    if (rc != 0) {
+        return rc;
     }
-    psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
-    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
-    psa_set_key_algorithm(&attr, PSA_ALG_HMAC(h));
-    psa_status_t status = psa_import_key(&attr, key, key_len, &id);
-    if (status == PSA_SUCCESS) {
-        status = psa_mac_compute(id, PSA_ALG_HMAC(h), in, in_len, out, out_cap, &len);
-        psa_destroy_key(id);
-    }
+    psa_status_t status = psa_mac_compute(id, PSA_ALG_HMAC(h), in, in_len, out, out_cap, &len);
+    psa_destroy_key(id);
     return status == PSA_SUCCESS ? (int32_t)len : crypto_status(status, WASMOS_ERR_CRYPTO_FAILED);
+}
+
+int32_t libtls_hmac_verify(uint32_t alg, const void* key, uint32_t key_len, const void* in,
+                           uint32_t in_len, const void* tag, uint32_t tag_len) {
+    psa_algorithm_t h = hash_alg(alg);
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    if (h == 0 || !buffer_ok(key, key_len) || !buffer_ok(in, in_len) || tag == NULL ||
+        tag_len != PSA_HASH_LENGTH(h)) {
+        return WASMOS_ERR_CRYPTO_BAD_ARGS;
+    }
+    int32_t rc = hmac_import(h, key, key_len, PSA_KEY_USAGE_VERIFY_MESSAGE, &id);
+    if (rc != 0) {
+        return rc;
+    }
+    /* psa_mac_verify compares the tags in constant time (mbedtls_ct_memcmp). */
+    psa_status_t status = psa_mac_verify(id, PSA_ALG_HMAC(h), in, in_len, tag, tag_len);
+    psa_destroy_key(id);
+    return crypto_status(status, WASMOS_ERR_CRYPTO_AUTH);
 }
 
 /* One HKDF step (RFC 5869, 2.2 and 2.3) as a PSA key derivation: `secret`
@@ -462,6 +501,10 @@ int32_t libtls_ecdsa_verify(uint32_t hash, const void* pub, const void* msg, uin
     return crypto_status(status, WASMOS_ERR_CRYPTO_SIGNATURE);
 }
 
+/* The RSA moduli the API verifies under: at least 2048 bits (NIST SP
+ * 800-131A, "Transitions"), at most PSA's 4096 (PSA_VENDOR_RSA_MAX_KEY_BITS). */
+enum { RSA_MIN_BITS = 2048, RSA_MAX_BITS = 4096 };
+
 int32_t libtls_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint32_t key_len,
                           const void* msg, uint32_t msg_len, const void* sig, uint32_t sig_len) {
     psa_algorithm_t h = hash_alg(hash);
@@ -477,21 +520,44 @@ int32_t libtls_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint3
         alg = PSA_ALG_RSA_PKCS1V15_SIGN(h);
     } else if (scheme == WASMOS_CRYPTO_RSA_PSS) {
         alg = PSA_ALG_RSA_PSS_ANY_SALT(h);
+    } else if (scheme == WASMOS_CRYPTO_RSA_PSS_STRICT) {
+        /* The salt is as long as the hash for every modulus the API takes
+         * (PSA: the longest salt up to the hash length the modulus has room
+         * for; 2048 bits leaves room for a SHA-512 one). */
+        alg = PSA_ALG_RSA_PSS(h);
     } else {
         return WASMOS_ERR_CRYPTO_BAD_ARGS;
     }
     mbedtls_pk_init(&pk);
-    if (mbedtls_pk_parse_public_key(&pk, key, key_len) != 0 ||
-        mbedtls_pk_get_type(&pk) != MBEDTLS_PK_RSA ||
-        mbedtls_pk_get_psa_attributes(&pk, PSA_KEY_USAGE_VERIFY_MESSAGE, &attr) != 0) {
-        mbedtls_pk_free(&pk);
-        return WASMOS_ERR_CRYPTO_BAD_KEY;
+    int parse = mbedtls_pk_parse_public_key(&pk, key, key_len);
+    int32_t rc = 0;
+    if (parse == MBEDTLS_ERR_PK_ALLOC_FAILED) {
+        rc = WASMOS_ERR_CRYPTO_NO_MEMORY;
+    } else if (parse != 0 || mbedtls_pk_get_type(&pk) != MBEDTLS_PK_RSA) {
+        /* A modulus over MBEDTLS_MPI_MAX_SIZE (8192 bits) does not parse
+         * either. */
+        rc = WASMOS_ERR_CRYPTO_BAD_KEY;
+    } else if (mbedtls_pk_get_bitlen(&pk) < RSA_MIN_BITS) {
+        rc = WASMOS_ERR_CRYPTO_WEAK_KEY;
+    } else if (mbedtls_pk_get_bitlen(&pk) > RSA_MAX_BITS) {
+        rc = WASMOS_ERR_CRYPTO_UNSUPPORTED;
+    } else if (mbedtls_pk_get_psa_attributes(&pk, PSA_KEY_USAGE_VERIFY_MESSAGE, &attr) != 0) {
+        rc = WASMOS_ERR_CRYPTO_BAD_KEY;
+    } else {
+        psa_set_key_algorithm(&attr, alg);
+        /* PK error codes (PSA_PK_TO_MBEDTLS_ERR of the import's status). */
+        int import = mbedtls_pk_import_into_psa(&pk, &attr, &id);
+        if (import == MBEDTLS_ERR_PK_ALLOC_FAILED) {
+            rc = WASMOS_ERR_CRYPTO_NO_MEMORY;
+        } else if (import == MBEDTLS_ERR_PK_FEATURE_UNAVAILABLE) {
+            rc = WASMOS_ERR_CRYPTO_UNSUPPORTED;
+        } else if (import != 0) {
+            rc = WASMOS_ERR_CRYPTO_BAD_KEY;
+        }
     }
-    psa_set_key_algorithm(&attr, alg);
-    int import = mbedtls_pk_import_into_psa(&pk, &attr, &id);
     mbedtls_pk_free(&pk);
-    if (import != 0) {
-        return WASMOS_ERR_CRYPTO_BAD_KEY;
+    if (rc != 0) {
+        return rc;
     }
     psa_status_t status = psa_verify_message(id, alg, msg, msg_len, sig, sig_len);
     psa_destroy_key(id);

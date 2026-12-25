@@ -11,6 +11,8 @@ __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_has
 int32_t libtls_import_libtls_hash(uint32_t alg, const void* in, uint32_t in_len, void* out, uint32_t out_cap, wasmos_nlib_reply_t* reply);
 __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_hmac")))
 int32_t libtls_import_libtls_hmac(uint32_t alg, const void* key, uint32_t key_len, const void* in, uint32_t in_len, void* out, uint32_t out_cap, wasmos_nlib_reply_t* reply);
+__attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_hmac_verify")))
+int32_t libtls_import_libtls_hmac_verify(uint32_t alg, const void* key, uint32_t key_len, const void* in, uint32_t in_len, const void* tag, uint32_t tag_len, wasmos_nlib_reply_t* reply);
 __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_hkdf_extract")))
 int32_t libtls_import_libtls_hkdf_extract(uint32_t alg, const void* salt, uint32_t salt_len, const void* ikm, uint32_t ikm_len, void* prk, uint32_t prk_cap, wasmos_nlib_reply_t* reply);
 __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_hkdf_expand")))
@@ -135,6 +137,56 @@ __attribute__((visibility("hidden"))) int32_t libtls_hmac(uint32_t alg, const vo
     }
     wasmos_nlib_touch(out, (uint32_t)nlib_out_len);
     int32_t status = wasmos_nlib_drive(libtls_import_libtls_hmac(alg, key, key_len, in, in_len, out, out_cap, &reply),
+                                       &reply, libtls_dispatch);
+    if (status == WASMOS_NLIB_DONE && result) {
+        *result = (int32_t)reply.value;
+    }
+    return status;
+}
+
+static uint64_t nlib_len_libtls_hmac_verify_key(uint64_t alg, uint64_t key_len, uint64_t in_len, uint64_t tag_len) {
+    (void)alg;
+    (void)key_len;
+    (void)in_len;
+    (void)tag_len;
+    return (uint64_t)(key_len);
+}
+
+static uint64_t nlib_len_libtls_hmac_verify_in(uint64_t alg, uint64_t key_len, uint64_t in_len, uint64_t tag_len) {
+    (void)alg;
+    (void)key_len;
+    (void)in_len;
+    (void)tag_len;
+    return (uint64_t)(in_len);
+}
+
+static uint64_t nlib_len_libtls_hmac_verify_tag(uint64_t alg, uint64_t key_len, uint64_t in_len, uint64_t tag_len) {
+    (void)alg;
+    (void)key_len;
+    (void)in_len;
+    (void)tag_len;
+    return (uint64_t)(tag_len);
+}
+
+__attribute__((visibility("hidden"))) int32_t libtls_hmac_verify(uint32_t alg, const void* key, uint32_t key_len, const void* in, uint32_t in_len, const void* tag, uint32_t tag_len, int32_t* result) {
+    wasmos_nlib_reply_t reply;
+    wasmos_nlib_touch(&reply, sizeof(reply));
+    uint64_t nlib_key_len = nlib_len_libtls_hmac_verify_key(alg, key_len, in_len, tag_len);
+    if (nlib_key_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(key, (uint32_t)nlib_key_len);
+    uint64_t nlib_in_len = nlib_len_libtls_hmac_verify_in(alg, key_len, in_len, tag_len);
+    if (nlib_in_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(in, (uint32_t)nlib_in_len);
+    uint64_t nlib_tag_len = nlib_len_libtls_hmac_verify_tag(alg, key_len, in_len, tag_len);
+    if (nlib_tag_len > WASMOS_NLIB_LINMEM_LIMIT) {
+        return WASMOS_ERR_NLIB_BAD_POINTER;
+    }
+    wasmos_nlib_touch(tag, (uint32_t)nlib_tag_len);
+    int32_t status = wasmos_nlib_drive(libtls_import_libtls_hmac_verify(alg, key, key_len, in, in_len, tag, tag_len, &reply),
                                        &reply, libtls_dispatch);
     if (status == WASMOS_NLIB_DONE && result) {
         *result = (int32_t)reply.value;

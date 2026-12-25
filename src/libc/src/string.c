@@ -386,3 +386,33 @@ int memcmp(const void* lhs, const void* rhs, size_t count) {
     }
     return 0;
 }
+
+int timingsafe_bcmp(const void* lhs, const void* rhs, size_t count) {
+    const unsigned char* a = (const unsigned char*)lhs;
+    const unsigned char* b = (const unsigned char*)rhs;
+    /* Every byte's difference is ORed in; the volatile accumulator keeps the
+     * compiler from ending the loop at the first nonzero one. */
+    volatile unsigned char diff = 0;
+    for (size_t i = 0; i < count; ++i) {
+        diff = (unsigned char)(diff | (a[i] ^ b[i]));
+    }
+    return diff != 0;
+}
+
+int timingsafe_memcmp(const void* lhs, const void* rhs, size_t count) {
+    const unsigned char* a = (const unsigned char*)lhs;
+    const unsigned char* b = (const unsigned char*)rhs;
+    /* Per byte, lt and gt are -1 when a < b, resp. a > b, else 0 (the sign of
+     * a difference of two bytes, shifted down). The first byte that differs
+     * sets `done`, which masks out every later byte's verdict. */
+    volatile int result = 0;
+    volatile int done = 0;
+    for (size_t i = 0; i < count; ++i) {
+        int lt = ((int)a[i] - (int)b[i]) >> 8;
+        int gt = ((int)b[i] - (int)a[i]) >> 8;
+        int cmp = lt - gt;
+        result = result | (cmp & ~done);
+        done = done | lt | gt;
+    }
+    return result;
+}

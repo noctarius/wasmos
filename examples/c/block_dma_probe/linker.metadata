@@ -1,0 +1,14 @@
+version = 1
+
+[package]
+name = "block-dma-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# No capabilities: the probe plays an ordinary application reaching for another
+# process's block buffer (tests/test_block_buffer_authority.py).

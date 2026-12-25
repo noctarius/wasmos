@@ -15,6 +15,7 @@ from wasmos_rules import (
 
 # Examples laid out as <name>/<name>.c with <name>/linker.metadata.
 SIMPLE = [
+    "block_dma_probe",
     "chardev_preempt",
     "console_flood",
     "console_claim_deny",

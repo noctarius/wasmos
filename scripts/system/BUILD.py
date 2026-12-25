@@ -602,6 +602,50 @@ def soundfont(b):
     ]
 
 
+# The ESP directories of the app registry's default search path
+# (APPREG_DEFAULT_PATH in src/services/appreg/appreg.c), which the app catalog
+# covers. ESP path X is guest path /boot/X.
+APP_CATALOG_DIRS = ("apps", "examples", "system/utils")
+
+
+def app_catalog(b, files):
+    """The build's signed app catalog (make_wasmos_app --catalog;
+    docs/architecture/23-cli-and-user-space.md, "App Registry"): every package
+    `files` (the ESP's (dest, src) pairs) installs directly in
+    APP_CATALOG_DIRS, with the trust the kernel will give it, judged with the
+    system key and the PEM keys installed in system/keys -- the keys the
+    keyring registers at boot. Signed with the system seed. Returns the build
+    output, which esp() stages at system/apps.catalog."""
+    staged = dict(files)  # a later entry for one dest replaces an earlier one
+    packages = sorted(
+        (dest, src)
+        for dest, src in staged.items()
+        if dest.endswith(".wap") and dest.rsplit("/", 1)[0] in APP_CATALOG_DIRS
+    )
+    keys = sorted(
+        (dest, src)
+        for dest, src in staged.items()
+        if dest.startswith("system/keys/") and dest.endswith(".pem")
+    )
+    packer, seed = b.exports["packer"], b.exports["signing.seed"]
+    out = "apps.catalog"
+    cmd = [f"./{packer}", "--catalog", "--sign", seed, "--out", out]
+    for d in APP_CATALOG_DIRS:
+        cmd += ["--dir", f"/boot/{d}"]
+    for _, src in keys:
+        cmd += ["--key", src]
+    for dest, src in packages:
+        cmd += ["--entry", f"/boot/{dest}={src}"]
+    b.command(
+        [out],
+        cmd,
+        inputs=[src for _, src in packages] + [src for _, src in keys],
+        implicit=[packer, seed],
+        description=f"CATALOG {out} ({len(packages)} packages)",
+    )
+    return out
+
+
 def esp(b, initfs_img):
     root, system = b.root, b.dir
     files = [
@@ -621,6 +665,8 @@ def esp(b, initfs_img):
         ("startup.nsh", root / "scripts/startup.nsh"),
         *b.exports.get("esp.files", []),
     ]
+    if b.cfg.WASMOS_SVC_APPREG:
+        files.append(("system/apps.catalog", app_catalog(b, files)))
     trees = [
         ("system/keymaps", system / "keymaps"),
     ]
@@ -634,6 +680,8 @@ def esp(b, initfs_img):
     remove += b.exports.get("esp.files.off", [])
     if not any(b.cfg.get(sym) for sym in SOUNDFONTS):
         remove += ["system/sounds/gm.sf2", "system/sounds/gm.sf2.license"]
+    if not b.cfg.WASMOS_SVC_APPREG:
+        remove.append("system/apps.catalog")
     # The TLS trust store: the downloaded bundle, or, in an offline build, a
     # bundle placed in the source tree, else an empty placeholder (net-stack
     # then reports no CA store and refuses TLS).

@@ -461,6 +461,7 @@ pub const WASMOS_ERR_KEYRING_NOT_RUNNING: i32 = -0x001C000D; // no keyring servi
 pub const WASMOS_ERR_KEYRING_NO_REPLY: i32 = -0x001C000E; // no answer of the keyring's kind arrived for the request
 pub const WASMOS_ERR_KEYRING_CLIENT_START: i32 = -0x001C000F; // the trust utility could not start the task that makes its request
 pub const WASMOS_ERR_KEYRING_NO_CA_ROOTS: i32 = -0x001C0010; // the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block
+pub const WASMOS_ERR_KEYRING_NO_MEMORY: i32 = -0x001C0011; // the keyring cannot allocate the memory the TLS CA store built from the bundle needs
 pub const WASMOS_ERR_AUDIO_NO_DEVICE: i32 = -0x001D0001; // no pcm device is present
 pub const WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: i32 = -0x001D0002; // a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer
 pub const WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: i32 = -0x001D0003; // the sample format, channel count or rate is not supported
@@ -619,6 +620,7 @@ pub const WASMOS_ERR_TLS_ALERT: i32 = -0x00310009; // the peer ended the session
 pub const WASMOS_ERR_TLS_PROTOCOL: i32 = -0x0031000A; // the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect
 pub const WASMOS_ERR_TLS_CLOSED: i32 = -0x0031000B; // the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify
 pub const WASMOS_ERR_TLS_EOF: i32 = -0x0031000C; // the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated
+pub const WASMOS_ERR_TLS_TRUST_SOURCE: i32 = -0x0031000D; // the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -1096,6 +1098,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_KEYRING_NO_REPLY => "keyring.NO_REPLY",
         WASMOS_ERR_KEYRING_CLIENT_START => "keyring.CLIENT_START",
         WASMOS_ERR_KEYRING_NO_CA_ROOTS => "keyring.NO_CA_ROOTS",
+        WASMOS_ERR_KEYRING_NO_MEMORY => "keyring.NO_MEMORY",
         WASMOS_ERR_AUDIO_NO_DEVICE => "audio.NO_DEVICE",
         WASMOS_ERR_AUDIO_BAD_DESCRIPTOR => "audio.BAD_DESCRIPTOR",
         WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT => "audio.UNSUPPORTED_FORMAT",
@@ -1254,6 +1257,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_TLS_PROTOCOL => "tls.PROTOCOL",
         WASMOS_ERR_TLS_CLOSED => "tls.CLOSED",
         WASMOS_ERR_TLS_EOF => "tls.EOF",
+        WASMOS_ERR_TLS_TRUST_SOURCE => "tls.TRUST_SOURCE",
         else => "unknown",
     };
 }
@@ -1651,6 +1655,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_KEYRING_NO_REPLY => "no answer of the keyring's kind arrived for the request",
         WASMOS_ERR_KEYRING_CLIENT_START => "the trust utility could not start the task that makes its request",
         WASMOS_ERR_KEYRING_NO_CA_ROOTS => "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block",
+        WASMOS_ERR_KEYRING_NO_MEMORY => "the keyring cannot allocate the memory the TLS CA store built from the bundle needs",
         WASMOS_ERR_AUDIO_NO_DEVICE => "no pcm device is present",
         WASMOS_ERR_AUDIO_BAD_DESCRIPTOR => "a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer",
         WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT => "the sample format, channel count or rate is not supported",
@@ -1809,6 +1814,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_TLS_PROTOCOL => "the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect",
         WASMOS_ERR_TLS_CLOSED => "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify",
         WASMOS_ERR_TLS_EOF => "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated",
+        WASMOS_ERR_TLS_TRUST_SOURCE => "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted",
         else => "unknown error",
     };
 }
@@ -3385,6 +3391,7 @@ pub const KeyringError = error{
     KeyringNoReply,
     KeyringClientStart,
     KeyringNoCaRoots,
+    KeyringNoMemory,
 };
 /// The `KeyringError` a packed `keyring` code names, or null for any other code.
 pub fn keyringErrorFromCode(c: i32) ?KeyringError {
@@ -3405,6 +3412,7 @@ pub fn keyringErrorFromCode(c: i32) ?KeyringError {
         WASMOS_ERR_KEYRING_NO_REPLY => error.KeyringNoReply,
         WASMOS_ERR_KEYRING_CLIENT_START => error.KeyringClientStart,
         WASMOS_ERR_KEYRING_NO_CA_ROOTS => error.KeyringNoCaRoots,
+        WASMOS_ERR_KEYRING_NO_MEMORY => error.KeyringNoMemory,
         else => null,
     };
 }
@@ -3427,6 +3435,7 @@ pub fn keyringErrorCode(e: anyerror) ?i32 {
         error.KeyringNoReply => WASMOS_ERR_KEYRING_NO_REPLY,
         error.KeyringClientStart => WASMOS_ERR_KEYRING_CLIENT_START,
         error.KeyringNoCaRoots => WASMOS_ERR_KEYRING_NO_CA_ROOTS,
+        error.KeyringNoMemory => WASMOS_ERR_KEYRING_NO_MEMORY,
         else => null,
     };
 }
@@ -4203,6 +4212,7 @@ pub const TlsError = error{
     TlsProtocol,
     TlsClosed,
     TlsEof,
+    TlsTrustSource,
 };
 /// The `TlsError` a packed `tls` code names, or null for any other code.
 pub fn tlsErrorFromCode(c: i32) ?TlsError {
@@ -4219,6 +4229,7 @@ pub fn tlsErrorFromCode(c: i32) ?TlsError {
         WASMOS_ERR_TLS_PROTOCOL => error.TlsProtocol,
         WASMOS_ERR_TLS_CLOSED => error.TlsClosed,
         WASMOS_ERR_TLS_EOF => error.TlsEof,
+        WASMOS_ERR_TLS_TRUST_SOURCE => error.TlsTrustSource,
         else => null,
     };
 }
@@ -4237,6 +4248,7 @@ pub fn tlsErrorCode(e: anyerror) ?i32 {
         error.TlsProtocol => WASMOS_ERR_TLS_PROTOCOL,
         error.TlsClosed => WASMOS_ERR_TLS_CLOSED,
         error.TlsEof => WASMOS_ERR_TLS_EOF,
+        error.TlsTrustSource => WASMOS_ERR_TLS_TRUST_SOURCE,
         else => null,
     };
 }

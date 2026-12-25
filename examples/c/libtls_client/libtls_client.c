@@ -3,12 +3,17 @@
  * carries plain TCP (docs/architecture/41-dynamic-libraries.md,
  * "Native-Backed Libraries").
  *
- * Usage: libtls_client <ipv4> <port> <host> [loop|block] [echo <bytes>]
+ * Usage: libtls_client <ipv4> <port> <host> [loop|block]
+ *                      [echo <bytes> | pause <seconds> | hold <seconds>]
  *
- * It loads the system trust store, the CA roots the keyring publishes, on its
- * event loop (wasmos_tls_trust_system_async), and loads it a second time,
- * which the process answers from the store it holds, without asking the
- * keyring again. It connects to <ipv4>:<port> and opens a
+ * It loads the system trust store, the CA roots the keyring answers, on its
+ * event loop (wasmos_tls_trust_system_async), as two loads in flight at once,
+ * then a third after them, which the process answers from the roots it added
+ * without asking the keyring again. With `pause` it then waits <seconds>
+ * before it connects, so the keyring can be restarted under a process that
+ * holds its trust already. With `hold` it waits <seconds> between the first
+ * two loads' answers and their finish, so the keyring can end after it
+ * answered and before the loads take their roots. It connects to <ipv4>:<port> and opens a
  * session for <host>: the name the server's certificate must carry, sent as
  * SNI when it is a DNS name. Then it sends "GET / HTTP/1.0" and prints the
  * response body, or with `echo` sends <bytes> bytes of a fixed pattern
@@ -22,7 +27,10 @@
  * It prints, each on a line of its own and prefixed "libtls_client: ":
  *   entropy available|unavailable   whether random_get serves randomness
  *   trust <n>                       wasmos_tls_trust_system_finish's result
- *   trust-again <n>                 its result for the second load
+ *   trust-again <n>                 its result for the load in flight with it
+ *   trust-later <n>                 its result for the load after them
+ *   paused, resumed                 around the pause, with `pause`
+ *   holding, held                   around the hold, with `hold`
  *   refusals ok|FAIL ...            the session calls' argument refusals
  *   handshake ok <version> <suite>  hex, after a completed handshake, or
  *   handshake <code> <name>         the code that ended it, then
@@ -117,28 +125,47 @@ static uint8_t echo_byte(uint32_t i) {
     return (uint8_t)((i * 2654435761u) >> 24);
 }
 
-/* Loads the system trust store from the keyring on the lookup loop, whose
- * endpoint receives the replies. Returns wasmos_tls_trust_system_finish's
- * result, or WASMOS_ERR_TLS_NO_TRUST when the load cannot start. */
-static int32_t load_trust(int32_t reply_ep) {
-    static wasmos_tls_trust_load_t load;
-    int32_t rc = WASMOS_ERR_TLS_NO_TRUST;
+/* Seconds the first round of loads waits between its answers and its
+ * finish (`hold`); 0 once it has. */
+static uint32_t g_hold;
+
+/* Starts `count` loads of the system trust store from the keyring on the
+ * lookup loop, whose endpoint receives the replies, all in flight at once,
+ * waits for each, and finishes them in order: their results in `out`, a load
+ * that cannot start answering WASMOS_ERR_TLS_NO_TRUST. A round in which a
+ * load found a queue full starts again, after a yield. */
+static void load_trust(int32_t reply_ep, int count, int32_t* out) {
+    static wasmos_tls_trust_load_t loads[2];
     for (int tries = 0; tries < TRUST_LOAD_TRIES; ++tries) {
-        uintptr_t value = 0;
-        wasmos_future_t* future = wasmos_tls_trust_system_async(&g_loop, &load, reply_ep);
-        if (future == NULL) {
-            return WASMOS_ERR_TLS_NO_TRUST;
+        wasmos_future_t* futures[2] = {NULL, NULL};
+        int full = 0;
+        for (int i = 0; i < count; ++i) {
+            futures[i] = wasmos_tls_trust_system_async(&g_loop, &loads[i], reply_ep);
         }
-        (void)await_future(future, &value);
-        rc = wasmos_tls_trust_system_finish(&load);
-        if (rc != WASMOS_FULL) {
-            break;
+        for (int i = 0; i < count; ++i) {
+            uintptr_t value = 0;
+            if (futures[i] != NULL) {
+                (void)await_future(futures[i], &value);
+            }
+        }
+        if (g_hold > 0u) {
+            puts("libtls_client: holding");
+            (void)wasmos_sched_sleep_ms((int32_t)(g_hold * 1000u));
+            puts("libtls_client: held");
+            g_hold = 0;
+        }
+        for (int i = 0; i < count; ++i) {
+            out[i] = futures[i] == NULL ? WASMOS_ERR_TLS_NO_TRUST
+                                        : wasmos_tls_trust_system_finish(&loads[i]);
+            full |= out[i] == WASMOS_FULL;
+        }
+        if (!full) {
+            return;
         }
         /* The process manager's or the keyring's queue was full: it is given
          * a turn first. */
         (void)wasmos_sched_yield();
     }
-    return rc;
 }
 
 /* Parks until a message is queued on the socket's endpoint. */
@@ -431,15 +458,19 @@ static void run_echo(int32_t tls, int block, uint32_t total) {
 int main(int argc, char** argv) {
     uint32_t addr = 0;
     uint32_t echo = 0;
+    uint32_t pause = 0;
     int block = argc >= 5 && strcmp(argv[4], "block") == 0;
-    if (argc >= 7 && strcmp(argv[5], "echo") == 0) {
+    if (argc >= 7 && (strcmp(argv[5], "echo") == 0 || strcmp(argv[5], "pause") == 0 ||
+                      strcmp(argv[5], "hold") == 0)) {
+        uint32_t n = 0;
         for (const char* p = argv[6]; *p >= '0' && *p <= '9'; ++p) {
-            echo = echo * 10u + (uint32_t)(*p - '0');
+            n = n * 10u + (uint32_t)(*p - '0');
         }
+        *(argv[5][0] == 'e' ? &echo : argv[5][0] == 'p' ? &pause : &g_hold) = n;
     }
     if (argc < 4 || parse_ipv4(argv[1], &addr) != 0) {
-        puts(
-            "libtls_client: usage: libtls_client <ipv4> <port> <host> [loop|block] [echo <bytes>]");
+        puts("libtls_client: usage: libtls_client <ipv4> <port> <host> [loop|block] "
+             "[echo <bytes> | pause <seconds> | hold <seconds>]");
         return 2;
     }
     uint32_t port = 0;
@@ -468,11 +499,20 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    int32_t trust = load_trust(ctl_ep);
-    printf("libtls_client: trust %d\n", (int)trust);
-    printf("libtls_client: trust-again %d\n", (int)load_trust(ctl_ep));
-    if (check_refusals() != 0 || trust <= 0) {
+    int32_t pair[2];
+    int32_t later = 0;
+    load_trust(ctl_ep, 2, pair);
+    load_trust(ctl_ep, 1, &later);
+    printf("libtls_client: trust %d\n", (int)pair[0]);
+    printf("libtls_client: trust-again %d\n", (int)pair[1]);
+    printf("libtls_client: trust-later %d\n", (int)later);
+    if (check_refusals() != 0 || pair[0] <= 0) {
         return 1;
+    }
+    if (pause > 0u) {
+        puts("libtls_client: paused");
+        (void)wasmos_sched_sleep_ms((int32_t)(pause * 1000u));
+        puts("libtls_client: resumed");
     }
 
     static wasmos_sys_svc_await_t stack_await;

@@ -104,6 +104,7 @@ _RESPONSE = (
 # The client's lines (examples/c/libtls_client/libtls_client.c).
 ENTROPY = re.compile(rb"libtls_client: entropy (available|unavailable)")
 TRUST = re.compile(rb"libtls_client: trust (-?\d+)")
+TRUST_LATER = re.compile(rb"libtls_client: trust-later (-?\d+)")
 TRUST_AGAIN = re.compile(rb"libtls_client: trust-again (-?\d+)")
 HANDSHAKE_OK = re.compile(rb"libtls_client: handshake ok ([0-9a-f]{4}) ([0-9a-f]{4})")
 HANDSHAKE_FAIL = re.compile(rb"libtls_client: handshake -?\d+ (\S+)")
@@ -407,9 +408,17 @@ class _ClientSession:
         trust = TRUST.search(session.buf, start)
         self.assertIsNotNone(trust)
         self.assertEqual(int(trust.group(1)), 1, "the test CA is the one trust anchor")
+        # Regression: #1061 -- a load in flight with another was refused
+        # xfer_buffer.ALREADY_BORROWED, the process holding one borrow on a
+        # store the keyring shared.
         again = TRUST_AGAIN.search(session.buf, start)
         self.assertIsNotNone(again)
-        self.assertEqual(int(again.group(1)), 1, "a second load answers the same count")
+        self.assertEqual(
+            int(again.group(1)), 1, "a load in flight with it, the same count"
+        )
+        later = TRUST_LATER.search(session.buf, start)
+        self.assertIsNotNone(later)
+        self.assertEqual(int(later.group(1)), 1, "a load after them, the same count")
         return start, ENTROPY.search(session.buf, start).group(1) == b"available"
 
     def _no_entropy(self, start: int) -> None:
@@ -580,6 +589,84 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
 
     def test_n_tls12_reset_ends_the_blocking_write(self) -> None:
         self._reset("reset12", "block")
+
+    def test_o_trust_outlives_a_keyring_restart(self) -> None:
+        """Regression: #1061 -- trust pointed into the keyring's store, so a
+        keyring that ended took it from every client that had loaded it: the
+        handshake after the restart answered CERT_UNTRUSTED. A client that
+        loaded trust, then waits while the keyring is killed and started
+        again, handshakes."""
+        session = self.session
+        srv = self.servers["http13"]
+        srv.drain()
+
+        def keyring_starts() -> int:
+            log = session.buf + session.syslog_tail(1 << 20).encode()
+            return log.count(b"[keyring] ready")
+
+        before = keyring_starts()
+        start = session.send_command(
+            "spawn libtls_client %s %d %s loop pause 30" % (_HOST, srv.port, _HOST),
+            timeout_s=30,
+        )
+        if not session.expect_from(start, re.compile(rb"libtls_client: paused"), 120):
+            self.fail(
+                f"libtls_client did not load trust\n--- tail ---\n{session.tail()}\n"
+            )
+        self.assertEqual(int(TRUST.search(session.buf, start).group(1)), 1)
+        if ENTROPY.search(session.buf, start).group(1) != b"available":
+            self.skipTest("no entropy: no handshake to make after the restart")
+        session.send_command("svc kill keyring", timeout_s=30)
+        deadline = time.monotonic() + 60
+        while keyring_starts() <= before and time.monotonic() < deadline:
+            time.sleep(0.5)
+        self.assertGreater(keyring_starts(), before, "the keyring did not start again")
+        done = re.compile(rb"libtls_client: (done|connect -?\d+|open -?\d+)")
+        if not session.expect_from(start, done, timeout_s=300):
+            self.fail(f"libtls_client did not finish\n--- tail ---\n{session.tail()}\n")
+        self.assertIn(b"libtls_client: resumed", session.buf[start:])
+        self._handshake_ok(start, "0304", SUITES_13)
+
+    def test_p_trust_taken_after_the_keyring_ended(self) -> None:
+        """Regression: #1061 -- a keyring that ended after it answered revoked
+        its borrow of the client's buffer with it, and the load's unborrow
+        failure was its result though the store was written whole: the
+        client had no trust. A client that holds the answered loads while the
+        keyring is killed, then finishes them, has its root and handshakes."""
+        session = self.session
+        srv = self.servers["http13"]
+        srv.drain()
+
+        def keyring_starts() -> int:
+            log = session.buf + session.syslog_tail(1 << 20).encode()
+            return log.count(b"[keyring] ready")
+
+        before = keyring_starts()
+        start = session.send_command(
+            "spawn libtls_client %s %d %s loop hold 20" % (_HOST, srv.port, _HOST),
+            timeout_s=30,
+        )
+        if not session.expect_from(start, re.compile(rb"libtls_client: holding"), 120):
+            self.fail(
+                f"libtls_client's loads were not answered\n--- tail ---\n{session.tail()}\n"
+            )
+        session.send_command("svc kill keyring", timeout_s=30)
+        deadline = time.monotonic() + 60
+        while keyring_starts() <= before and time.monotonic() < deadline:
+            time.sleep(0.5)
+        self.assertGreater(keyring_starts(), before, "the keyring did not start again")
+        if not session.expect_from(start, TRUST_LATER, timeout_s=120):
+            self.fail(
+                f"libtls_client loaded no trust\n--- tail ---\n{session.tail()}\n"
+            )
+        self.assertEqual(int(TRUST.search(session.buf, start).group(1)), 1)
+        self.assertEqual(int(TRUST_AGAIN.search(session.buf, start).group(1)), 1)
+        if ENTROPY.search(session.buf, start).group(1) != b"available":
+            self.skipTest("no entropy: no handshake to make")
+        done = re.compile(rb"libtls_client: (done|connect -?\d+|open -?\d+)")
+        if not session.expect_from(start, done, timeout_s=300):
+            self.fail(f"libtls_client did not finish\n--- tail ---\n{session.tail()}\n")
+        self._handshake_ok(start, "0304", SUITES_13)
 
 
 @requires_package("system/drivers/virtio_net.wap")

@@ -118,9 +118,9 @@ func cryptoRsaVerify(scheme uint32, hash uint32, key unsafe.Pointer, keyLen uint
 // function): sessions are positive int32 ids, driven by feeding received
 // ciphertext in and draining ciphertext to send out. A host is a pointer to
 // NUL-terminated bytes. WANT_READ and WANT_WRITE are WASMOS_ERR_TLS_WANT_READ
-// and WASMOS_ERR_TLS_WANT_WRITE in wasmos_status.go. The system trust store is
-// loaded through the C event loop's FS future (wasmos_tls_trust_system_async),
-// which this binding does not reach: a caller here reads the bundle itself and
+// and WASMOS_ERR_TLS_WANT_WRITE in wasmos_status.go. The system trust store,
+// the keyring's CA roots, is loaded by IPC futures on a C event loop
+// (wasmos_tls_trust_system_async), which this binding does not reach: a caller here reads the bundle itself and
 // passes it to tlsTrustPem (#1045).
 const (
 	// Each direction's ciphertext buffer of a session, and the longest host

@@ -14,15 +14,16 @@
  * report ready, so `wait-svc keyring` in sysinit means the keys are in force.
  *
  * Before it registers its name it also reads the TLS CA bundle,
- * KEYRING_CA_BUNDLE, decodes each CERTIFICATE block to DER and publishes the
- * roots in a transfer buffer it owns (wasmos_keyring_ca_store_t): a header, an
- * offset/length table, the DER. KEYRING_IPC_CA_ROOTS_REQ lends any process a
- * READ borrow on it, which the process maps read-only (libtls.wlp's system
- * trust load, docs/architecture/41-dynamic-libraries.md); every process reads
- * the same frames, and none can change them. The store is loaded once: a
- * bundle changed later is read at the next start. A bundle that is absent or
- * holds no root that decodes leaves no store, and the request answers
- * WASMOS_ERR_KEYRING_NO_CA_ROOTS.
+ * KEYRING_CA_BUNDLE, and decodes each CERTIFICATE block to DER into a store in
+ * its own memory (wasmos_keyring_ca_store_t): a header, an offset/length
+ * table, the DER. KEYRING_IPC_CA_ROOTS_REQ copies the store into a transfer
+ * buffer the requesting process owns and lends WRITE for the request
+ * (libtls.wlp's system trust load, docs/architecture/41-dynamic-libraries.md),
+ * so each process holds its own copy and nothing is shared between them. A
+ * read that fails for want of a resource is retried a few times, further
+ * apart each time. The store is loaded once: a bundle changed later is read at
+ * the next start. A bundle that is absent or holds no root that decodes leaves
+ * no store, and the request answers WASMOS_ERR_KEYRING_NO_CA_ROOTS.
  *
  * Once ready it serves the KEYRING_IPC_* requests of the trust utility. LIST
  * describes what the keyring holds, from its own table of what it registered,
@@ -38,6 +39,7 @@
  * answers each FS_IPC_READDIR_REQ once, with where the next chunk starts. */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include "fcntl.h"
 #include "stdio.h"
@@ -70,9 +72,19 @@
 #define KEYRING_MAX_ALLOWED 64u
 /* The CA bundle the TLS CA roots come from, and the largest one read: the size
  * of the transfer buffer fs-manager reads it into. A bundle that fills it may
- * be cut short, and publishes no root. */
+ * be cut short, and yields no root. */
 #define KEYRING_CA_BUNDLE "/boot/system/net/certificates/ca-certs.pem"
 #define KEYRING_CA_BUNDLE_MAX (1024u * 1024u)
+/* Reads of the bundle that fail for want of a resource (keyring_ca_transient):
+ * how many are made in all, and the pause before the first retry, doubled for
+ * each one after it. */
+#define KEYRING_CA_TRIES 5u
+#define KEYRING_CA_RETRY_MS 50
+/* With WASMOS_KEYRING_CA_READ_FAULTS (a test build) the answers to this many
+ * first reads of the bundle are replaced with fs.BUSY, so the retry runs. */
+#if KEYRING_CA_READ_FAULTS
+#define KEYRING_CA_FAULTS 2u
+#endif
 
 typedef enum {
     KEYRING_START = 0,
@@ -87,6 +99,7 @@ typedef enum {
     KEYRING_ALLOW_CLOSING,
     KEYRING_CA_START,
     KEYRING_CA_READING,
+    KEYRING_CA_WAITING,
     KEYRING_REGISTERING,
     KEYRING_READYING,
     KEYRING_IDLE,
@@ -185,17 +198,22 @@ typedef struct {
     int32_t list_cap;
     wasmos_future_t idle;
     wasmos_promise_t idle_promise;
-    /* The TLS CA roots (KEYRING_IPC_CA_ROOTS_REQ): the store buffer the keyring
-     * owns and lends READ to each client (wasmos_keyring_ca_store_t), -1 when
-     * no root was loaded; its size in bytes. ca_bundle is the buffer the bundle
-     * is read into, held only while it is read and decoded. */
-    int32_t ca_store;
+    /* The TLS CA roots (KEYRING_IPC_CA_ROOTS_REQ): the store in the keyring's
+     * heap (wasmos_keyring_ca_store_t), NULL when no root was loaded, and its
+     * size in bytes. ca_bundle is the buffer the bundle is read into, held
+     * only while it is read and decoded. ca_tries counts the reads made;
+     * ca_pause and ca_wake are the pause before the next one, which the
+     * event loop's timeout ends. */
+    uint8_t* ca_store;
     uint32_t ca_size;
     int32_t ca_bundle;
+    uint32_t ca_tries;
     wasmos_sys_wasm_fs_request_t ca_read;
+    wasmos_future_t ca_pause;
+    wasmos_promise_t ca_wake;
 } keyring_t;
 
-static keyring_t g_keyring = {.ca_store = -1, .ca_bundle = -1};
+static keyring_t g_keyring = {.ca_bundle = -1};
 
 /* The keyring cannot offer its service: logged, and `rc` (a packed code) ends the
  * task. Only registering the name and reporting ready end it; the keys are
@@ -487,23 +505,31 @@ static void keyring_on_list(keyring_t* kr, const wasmos_ipc_message_t* msg) {
     keyring_reply_args(msg->source, msg->request_id, 0, written, total);
 }
 
-/* KEYRING_IPC_CA_ROOTS_REQ: a READ borrow on the CA store for the caller's
- * process, answered at once with the borrow's id and the store's size. Any
- * process may ask: the roots are public, and the borrow cannot change them. */
+/* KEYRING_IPC_CA_ROOTS_REQ: the store, written whole at offset arg1 of the
+ * transfer buffer arg0 the caller lends WRITE, when it fits the arg2 bytes
+ * there; answered at once with the bytes written and the store's size.
+ * A store that does not fit is not written: written is 0, and the caller asks
+ * again with a buffer of the size answered. Any process may ask: the roots
+ * are public. The keyring keeps nothing of the request. */
 static void keyring_on_ca_roots(const keyring_t* kr, const wasmos_ipc_message_t* msg) {
-    if (kr->ca_store < 0) {
+    if (!kr->ca_store) {
         keyring_reply(msg->source, msg->request_id, WASMOS_ERR_KEYRING_NO_CA_ROOTS);
         return;
     }
-    int32_t borrow = wasmos_xfer_buffer_borrow(msg->source, kr->ca_store, WASMOS_BUFFER_GRANT_READ);
-    if (borrow < 0) {
-        keyring_reply(msg->source, msg->request_id, borrow);
-        return;
+    int32_t written = 0;
+    if ((uint32_t)msg->arg2 >= kr->ca_size) {
+        const int32_t rc =
+            wasmos_xfer_buffer_write(msg->arg0, kr->ca_store, (int32_t)kr->ca_size, msg->arg1);
+        if (rc != 0) {
+            keyring_reply(msg->source, msg->request_id, rc < 0 ? rc : WASMOS_ERR_KEYRING_STAGE);
+            return;
+        }
+        written = (int32_t)kr->ca_size;
     }
-    keyring_reply_args(msg->source, msg->request_id, 0, borrow, (int32_t)kr->ca_size);
+    keyring_reply_args(msg->source, msg->request_id, 0, written, (int32_t)kr->ca_size);
 }
 
-/* No TLS CA root is published: logged; KEYRING_IPC_CA_ROOTS_REQ answers
+/* No TLS CA root is held: logged; KEYRING_IPC_CA_ROOTS_REQ answers
  * WASMOS_ERR_KEYRING_NO_CA_ROOTS. */
 static void keyring_no_ca(const char* what, int32_t rc) {
     printf("[keyring] no TLS CA roots, %s (%s): " KEYRING_CA_BUNDLE "\n",
@@ -513,61 +539,77 @@ static void keyring_no_ca(const char* what, int32_t rc) {
 
 /* Build the CA store from the `len` bytes of the bundle in kr->ca_bundle: each
  * CERTIFICATE block decoded to DER, in bundle order, behind a header and an
- * offset/length table (wasmos_keyring_ca_store_t). Both buffers are mapped
- * only while the store is built. Blocks of other labels are passed over; a
- * CERTIFICATE block whose base64 does not decode is skipped. 0 with kr->ca_store
- * set, or the packed code of the step that failed. */
+ * offset/length table (wasmos_keyring_ca_store_t), in the keyring's heap. The
+ * heap is sized before the bundle is mapped, since a store is never larger
+ * than its bundle and 16 bytes: a block's BEGIN and END lines alone outweigh
+ * its table entry, and base64 is longer than what it decodes to. Blocks of
+ * other labels are passed over; a malformed CERTIFICATE block is skipped. 0
+ * with kr->ca_store set, or the packed code of the step that failed. */
 static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
+    const uint32_t table = (uint32_t)sizeof(wasmos_keyring_ca_store_t);
+    const uint32_t entry = (uint32_t)sizeof(wasmos_keyring_ca_root_t);
+    uint8_t* out = (uint8_t*)malloc(len + table);
+    if (!out) {
+        return WASMOS_ERR_KEYRING_NO_MEMORY;
+    }
     int32_t at = wasmos_xfer_buffer_map(kr->ca_bundle);
     if (at < 0) {
+        free(out);
         return at;
     }
     const char* pem = (const char*)(uintptr_t)at;
     uint32_t pos = 0;
     uint32_t count = 0;
     uint32_t skipped = 0;
-    uint32_t der_total = 0;
     int32_t n;
     while ((n = keyring_pem_next_cert(pem, len, &pos, NULL, 0)) != 0) {
         if (n < 0) {
             ++skipped;
-            continue;
+        } else {
+            ++count;
         }
-        ++count;
-        der_total += (uint32_t)n;
     }
     if (skipped > 0u) {
-        printf("[keyring] skipped %u CERTIFICATE block(s) whose base64 does not "
-               "decode: " KEYRING_CA_BUNDLE "\n",
+        printf("[keyring] skipped %u malformed CERTIFICATE block(s): " KEYRING_CA_BUNDLE "\n",
                (unsigned)skipped);
     }
     if (count == 0u) {
         (void)wasmos_xfer_buffer_unmap(kr->ca_bundle);
+        free(out);
         return WASMOS_ERR_KEYRING_NO_CA_ROOTS;
     }
-    const uint32_t table = (uint32_t)sizeof(wasmos_keyring_ca_store_t);
-    const uint32_t size = table + count * (uint32_t)sizeof(wasmos_keyring_ca_root_t) + der_total;
-    int32_t store = wasmos_xfer_buffer_acquire((int32_t)size);
-    int32_t window = store >= 0 ? wasmos_xfer_buffer_map(store) : store;
-    if (window < 0) {
-        if (store >= 0) {
-            (void)wasmos_xfer_buffer_release(store);
-        }
-        (void)wasmos_xfer_buffer_unmap(kr->ca_bundle);
-        return window;
-    }
-    uint8_t* out = (uint8_t*)(uintptr_t)window;
-    uint32_t used = table + count * (uint32_t)sizeof(wasmos_keyring_ca_root_t);
+    const uint32_t size = len + table;
+    uint32_t used = table + count * entry;
     uint32_t i = 0;
     pos = 0;
-    while (i < count && (n = keyring_pem_next_cert(pem, len, &pos, out + used, size - used)) != 0) {
+    while (i < count && used <= size &&
+           (n = keyring_pem_next_cert(pem, len, &pos, out + used, size - used)) != 0) {
         if (n < 0) {
             continue;
         }
         wasmos_keyring_ca_root_t root = {.offset = used, .length = (uint32_t)n};
-        memcpy(out + table + i * (uint32_t)sizeof(root), &root, sizeof(root));
+        memcpy(out + table + i * entry, &root, sizeof(root));
         used += (uint32_t)n;
         ++i;
+    }
+    (void)wasmos_xfer_buffer_unmap(kr->ca_bundle);
+    if (i < count) {
+        /* The table was sized for `count`: the store holds `i` entries, so
+         * the DER that follows the table moves down over the unused ones. */
+        const uint32_t from = table + count * entry;
+        const uint32_t to = table + i * entry;
+        memmove(out + to, out + from, used - from);
+        for (uint32_t k = 0; k < i; ++k) {
+            wasmos_keyring_ca_root_t root;
+            memcpy(&root, out + table + k * entry, sizeof(root));
+            root.offset -= from - to;
+            memcpy(out + table + k * entry, &root, sizeof(root));
+        }
+        used -= from - to;
+    }
+    if (i == 0u) {
+        free(out);
+        return WASMOS_ERR_KEYRING_NO_CA_ROOTS;
     }
     wasmos_keyring_ca_store_t header = {
         .version = WASMOS_KEYRING_CA_STORE_VERSION,
@@ -576,9 +618,8 @@ static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
         .size = used,
     };
     memcpy(out, &header, sizeof(header));
-    (void)wasmos_xfer_buffer_unmap(store);
-    (void)wasmos_xfer_buffer_unmap(kr->ca_bundle);
-    kr->ca_store = store;
+    uint8_t* fit = (uint8_t*)realloc(out, used);
+    kr->ca_store = fit ? fit : out;
     kr->ca_size = used;
     printf("[keyring] published %u TLS CA root(s), generation %u, %u bytes: " KEYRING_CA_BUNDLE
            "\n",
@@ -586,6 +627,45 @@ static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
            (unsigned)header.generation,
            (unsigned)used);
     return 0;
+}
+
+/* Whether a failure to read the bundle is for want of a resource -- a full
+ * queue, a busy or not yet ready backend, a lost delivery -- that a later read
+ * may have; any other is the bundle's own answer. fs-manager's end is not one:
+ * it is a critical unit of the supervisor's boot chain, whose end halts the
+ * system (src/services/supervisor/supervisor.c), so it is never restarted
+ * under a running keyring. */
+static int keyring_ca_transient(int32_t rc) {
+    return rc == WASMOS_FULL || rc == WASMOS_AGAIN || rc == WASMOS_TIMEOUT ||
+           rc == WASMOS_ERR_FS_BUSY || rc == WASMOS_ERR_FS_NOT_READY ||
+           rc == WASMOS_ERR_FS_NO_CLIENT_SLOT || rc == WASMOS_ERR_FS_BACKEND_IPC ||
+           rc == WASMOS_ERR_FS_REPLY_SEND || rc == WASMOS_ERR_KEYRING_STAGE;
+}
+
+/* The event loop's timeout during a pause between reads of the bundle: it
+ * ends the pause (keyring_t.ca_wake). */
+static void keyring_ca_wake(void* user) {
+    keyring_t* kr = (keyring_t*)user;
+    (void)wasmos_promise_resolve(&kr->ca_wake, 0);
+}
+
+/* A read of the bundle failed with `rc`: logged as the reason there are no
+ * roots, unless it is transient and a try is left, when the next read waits
+ * out a pause on the event loop. The next state. */
+static keyring_state_t keyring_ca_failed(keyring_t* kr, wasmos_sys_event_loop_t* loop,
+                                         const char* what, int32_t rc) {
+    if (!keyring_ca_transient(rc) || kr->ca_tries >= KEYRING_CA_TRIES) {
+        keyring_no_ca(what, rc);
+        return KEYRING_REGISTERING;
+    }
+    printf("[keyring] %s (%s), read again: " KEYRING_CA_BUNDLE "\n",
+           what,
+           wasmos_error_code_name((wasmos_error_code_t)rc));
+    wasmos_future_init(&kr->ca_pause, &kr->ca_wake);
+    loop->poll_timeout_ms = KEYRING_CA_RETRY_MS << (kr->ca_tries - 1u);
+    loop->on_timeout = keyring_ca_wake;
+    loop->timeout_user = kr;
+    return KEYRING_CA_WAITING;
 }
 
 /* The hex digits a withdrawal names, read from the caller's buffer into `hex`
@@ -783,11 +863,30 @@ static int32_t keyring_take_add_key(keyring_t* kr, const wasmos_ipc_message_t* m
     return 0;
 }
 
+/* Whether the buffer a request names (arg0, arg1 offset, arg2 size) is one
+ * its sender lent the keyring with `rights`. The keyring holds borrows of many
+ * processes at once -- every TLS client lends it WRITE until its roots are
+ * written -- and buffer ids are not secret, so a request may reach only a
+ * buffer of its own sender (docs/architecture/12-dma-transfers.md,
+ * xfer_buffer_lent_by). */
+static int keyring_sender_lent(const wasmos_ipc_message_t* msg, int32_t rights) {
+    const int32_t owner = wasmos_ipc_endpoint_owner(msg->source);
+    return msg->arg1 >= 0 && msg->arg2 >= 0 && (int64_t)msg->arg1 + msg->arg2 <= INT32_MAX &&
+           owner > 0 && wasmos_xfer_buffer_lent_by(msg->arg0, owner, rights) == 0;
+}
+
 /* A change request: answered at once when it is refused or already satisfied;
- * otherwise queued to be written down and answered by the task, which is woken. */
+ * otherwise queued to be written down and answered by the task, which is woken.
+ * LIST and CA_ROOTS write into the sender's buffer and need it lent WRITE; a
+ * change reads its payload from it and needs it lent READ. */
 static void keyring_on_request(void* user, const wasmos_ipc_message_t* msg) {
     keyring_t* kr = (keyring_t*)user;
     int32_t rc;
+    const int writes = msg->type == KEYRING_IPC_LIST_REQ || msg->type == KEYRING_IPC_CA_ROOTS_REQ;
+    if (!keyring_sender_lent(msg, writes ? WASMOS_BUFFER_GRANT_WRITE : WASMOS_BUFFER_GRANT_READ)) {
+        keyring_reply(msg->source, msg->request_id, WASMOS_ERR_KEYRING_BAD_REQUEST);
+        return;
+    }
     if (msg->type == KEYRING_IPC_LIST_REQ) {
         keyring_on_list(kr, msg);
         return;
@@ -1222,14 +1321,16 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 keyring_no_ca("no filesystem service", kr->fs_endpoint);
                 break;
             }
+            ++kr->ca_tries;
             kr->ca_bundle = keyring_stage(bundle,
                                           (int32_t)(sizeof(bundle) - 1u),
                                           (int32_t)KEYRING_CA_BUNDLE_MAX,
                                           kr->fs_endpoint,
                                           &grant);
             if (kr->ca_bundle < 0) {
-                keyring_no_ca("cannot stage the bundle's path", kr->ca_bundle);
+                rc = kr->ca_bundle;
                 kr->ca_bundle = -1;
+                kr->state = keyring_ca_failed(kr, loop, "cannot stage the bundle's path", rc);
                 break;
             }
             wasmos_sys_wasm_fs_request_init(&kr->ca_read);
@@ -1246,7 +1347,8 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (!kr->pending) {
                 (void)wasmos_xfer_buffer_release(kr->ca_bundle);
                 kr->ca_bundle = -1;
-                keyring_no_ca("cannot ask for the bundle", WASMOS_ERR_KEYRING_STAGE);
+                kr->state = keyring_ca_failed(
+                    kr, loop, "cannot ask for the bundle", WASMOS_ERR_KEYRING_STAGE);
                 break;
             }
             kr->state = KEYRING_CA_READING;
@@ -1258,11 +1360,17 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
             kr->pending = 0;
+            kr->state = KEYRING_REGISTERING;
             /* An FS_IPC_ERROR rejects the future with the code its reply
              * carries; an answer is the bundle's length. */
             int32_t len = rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->ca_read)->arg0;
+#if KEYRING_CA_READ_FAULTS
+            if (kr->ca_tries <= KEYRING_CA_FAULTS) {
+                len = WASMOS_ERR_FS_BUSY;
+            }
+#endif
             if (len < 0) {
-                keyring_no_ca("cannot read the bundle", len);
+                kr->state = keyring_ca_failed(kr, loop, "cannot read the bundle", len);
             } else if (len == 0) {
                 keyring_no_ca("the bundle is empty", WASMOS_ERR_KEYRING_NO_CA_ROOTS);
             } else if ((uint32_t)len >= KEYRING_CA_BUNDLE_MAX) {
@@ -1276,9 +1384,18 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             }
             (void)wasmos_xfer_buffer_release(kr->ca_bundle);
             kr->ca_bundle = -1;
-            kr->state = KEYRING_REGISTERING;
             break;
         }
+        case KEYRING_CA_WAITING:
+            rc = wasmos_future_await(&kr->ca_pause, &value);
+            if (rc == WASMOS_WASM_AWAIT_PENDING) {
+                return WASMOS_WASM_TASK_YIELDED;
+            }
+            loop->poll_timeout_ms = 0;
+            loop->on_timeout = NULL;
+            loop->timeout_user = NULL;
+            kr->state = KEYRING_CA_START;
+            break;
         case KEYRING_REGISTERING:
             if (!kr->pending) {
                 /* The keys are in force: announce the service, as sysinit's

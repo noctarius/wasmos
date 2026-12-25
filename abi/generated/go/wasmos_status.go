@@ -472,6 +472,7 @@ const (
 	WASMOS_ERR_KEYRING_NO_REPLY int32 = -0x001C000E // no answer of the keyring's kind arrived for the request
 	WASMOS_ERR_KEYRING_CLIENT_START int32 = -0x001C000F // the trust utility could not start the task that makes its request
 	WASMOS_ERR_KEYRING_NO_CA_ROOTS int32 = -0x001C0010 // the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block
+	WASMOS_ERR_KEYRING_NO_MEMORY int32 = -0x001C0011 // the keyring cannot allocate the memory the TLS CA store built from the bundle needs
 	WASMOS_ERR_AUDIO_NO_DEVICE int32 = -0x001D0001 // no pcm device is present
 	WASMOS_ERR_AUDIO_BAD_DESCRIPTOR int32 = -0x001D0002 // a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer
 	WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT int32 = -0x001D0003 // the sample format, channel count or rate is not supported
@@ -630,6 +631,7 @@ const (
 	WASMOS_ERR_TLS_PROTOCOL int32 = -0x0031000A // the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect
 	WASMOS_ERR_TLS_CLOSED int32 = -0x0031000B // the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify
 	WASMOS_ERR_TLS_EOF int32 = -0x0031000C // the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated
+	WASMOS_ERR_TLS_TRUST_SOURCE int32 = -0x0031000D // the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -1563,6 +1565,8 @@ func WasmosStrerror(c int32) string {
 		return "the trust utility could not start the task that makes its request"
 	case WASMOS_ERR_KEYRING_NO_CA_ROOTS:
 		return "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block"
+	case WASMOS_ERR_KEYRING_NO_MEMORY:
+		return "the keyring cannot allocate the memory the TLS CA store built from the bundle needs"
 	case WASMOS_ERR_AUDIO_NO_DEVICE:
 		return "no pcm device is present"
 	case WASMOS_ERR_AUDIO_BAD_DESCRIPTOR:
@@ -1879,6 +1883,8 @@ func WasmosStrerror(c int32) string {
 		return "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify"
 	case WASMOS_ERR_TLS_EOF:
 		return "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated"
+	case WASMOS_ERR_TLS_TRUST_SOURCE:
+		return "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted"
 	default:
 		return "unknown error"
 	}

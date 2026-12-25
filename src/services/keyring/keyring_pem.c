@@ -14,11 +14,21 @@ static const uint8_t k_ed25519_prefix[12] = {
 static const uint8_t k_rsa_oid[11] = {
     0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01};
 
+/* With KEYRING_PEM_COUNT_WORK (tests/unit/test_keyring_pem.c only) every
+ * byte comparison the scan makes is counted, so a test can bound the work a
+ * crafted bundle costs. */
+#ifdef KEYRING_PEM_COUNT_WORK
+uint64_t keyring_pem_work;
+#define KEYRING_PEM_WORK() (++keyring_pem_work)
+#else
+#define KEYRING_PEM_WORK() ((void)0)
+#endif
+
 static int32_t find(const char* hay, uint32_t len, uint32_t from, const char* needle,
                     uint32_t needle_len) {
     for (uint32_t i = from; i + needle_len <= len; ++i) {
         uint32_t j = 0;
-        while (j < needle_len && hay[i + j] == needle[j]) {
+        while (j < needle_len && (KEYRING_PEM_WORK(), hay[i + j] == needle[j])) {
             ++j;
         }
         if (j == needle_len) {
@@ -30,6 +40,7 @@ static int32_t find(const char* hay, uint32_t len, uint32_t from, const char* ne
 
 static int same(const char* a, const char* b, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) {
+        KEYRING_PEM_WORK();
         if (a[i] != b[i]) {
             return 0;
         }
@@ -122,43 +133,62 @@ int32_t keyring_pem_next_cert(const char* pem, uint32_t len, uint32_t* pos, uint
     const uint32_t begin_len = (uint32_t)(sizeof(begin) - 1u);
     const uint32_t end_len = (uint32_t)(sizeof(end) - 1u);
     const uint32_t dashes_len = (uint32_t)(sizeof(dashes) - 1u);
+    const uint32_t cert_len = (uint32_t)(sizeof(cert) - 1u);
     if (!pem || !pos) {
         return 0;
     }
+    /* Every step moves *pos past the bytes it looked at, and each byte is
+     * looked at a bounded number of times: the walk is linear in len. */
     while (*pos < len) {
         int32_t at = find(pem, len, *pos, begin, begin_len);
         if (at < 0) {
             *pos = len;
             return 0;
         }
+        /* The label runs to the "-----" that closes the BEGIN line. */
         uint32_t label = (uint32_t)at + begin_len;
-        int32_t label_end = find(pem, len, label, dashes, dashes_len);
-        if (label_end < 0) {
-            *pos = len;
-            return 0;
+        uint32_t label_end = label;
+        while (label_end < len && pem[label_end] != '-' && pem[label_end] != '\n') {
+            KEYRING_PEM_WORK();
+            ++label_end;
         }
-        uint32_t label_len = (uint32_t)label_end - label;
-        uint32_t body = (uint32_t)label_end + dashes_len;
-        /* The block ends at "-----END <label>-----"; a block with no end is
-         * not one, and the search goes on after its BEGIN line. */
-        int32_t stop = find(pem, len, body, end, end_len);
-        while (stop >= 0) {
-            uint32_t tail = (uint32_t)stop + end_len;
-            if (tail + label_len + dashes_len <= len && same(pem + tail, pem + label, label_len) &&
-                same(pem + tail + label_len, dashes, dashes_len)) {
-                break;
-            }
-            stop = find(pem, len, tail, end, end_len);
-        }
-        if (stop < 0) {
-            *pos = body;
+        if (label_end + dashes_len > len || !same(pem + label_end, dashes, dashes_len)) {
+            *pos = label; /* not a BEGIN line */
             continue;
         }
-        *pos = (uint32_t)stop + end_len + label_len + dashes_len;
-        if (label_len != (uint32_t)(sizeof(cert) - 1u) || !same(pem + label, cert, label_len)) {
+        const uint32_t label_len = label_end - label;
+        const uint32_t body = label_end + dashes_len;
+        const int is_cert = label_len == cert_len && same(pem + label, cert, cert_len);
+        /* The block ends at the first marker after its BEGIN line, which must
+         * be "-----END <label>-----". Any other marker ends it unterminated,
+         * and the walk resumes at that marker, so a BEGIN without an END never
+         * swallows the block after it. */
+        int32_t mark = find(pem, len, body, dashes, dashes_len);
+        if (mark < 0) {
+            *pos = len;
+            return is_cert ? -1 : 0;
+        }
+        if ((uint32_t)mark + end_len > len || !same(pem + mark, end, end_len)) {
+            *pos = (uint32_t)mark;
+            if (is_cert) {
+                return -1;
+            }
+            continue;
+        }
+        const uint32_t tail = (uint32_t)mark + end_len;
+        if (tail + label_len + dashes_len > len || !same(pem + tail, pem + label, label_len) ||
+            !same(pem + tail + label_len, dashes, dashes_len)) {
+            *pos = tail; /* an END line of another label */
+            if (is_cert) {
+                return -1;
+            }
+            continue;
+        }
+        *pos = tail + label_len + dashes_len;
+        if (!is_cert) {
             continue; /* another kind of block */
         }
-        return b64_decode(pem, body, (uint32_t)stop, der, cap);
+        return b64_decode(pem, body, (uint32_t)mark, der, cap);
     }
     return 0;
 }

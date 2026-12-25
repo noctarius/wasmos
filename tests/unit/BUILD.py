@@ -482,7 +482,7 @@ TESTS = [
     (RUN, 'test_warp_r3_hostcall_args', []),
     (CC, 'test_warp_r3_hostcall_args_aarch64', [*C11, '-DWASMOS_ARCH_AARCH64', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-I', R('tests/unit/include'), R('tests/unit/test_warp_r3_hostcall_args.c')]),
     (RUN, 'test_warp_r3_hostcall_args_aarch64', []),
-    (CC, 'test_keyring_pem', [*C11, '-I', R('src/services/keyring'), '-I', R('libs/monocypher/src'), R('tests/unit/test_keyring_pem.c'), R('src/services/keyring/keyring_pem.c'), R('libs/monocypher/src/monocypher.c')]),
+    (CC, 'test_keyring_pem', [*C11, '-DKEYRING_PEM_COUNT_WORK', '-I', R('src/services/keyring'), '-I', R('libs/monocypher/src'), R('tests/unit/test_keyring_pem.c'), R('src/services/keyring/keyring_pem.c'), R('libs/monocypher/src/monocypher.c')]),
     (RUN, 'test_keyring_pem', []),
     (CC, 'test_physmem', [*C11, '-DWASMOS_PHYSMEM_TEST_SEAMS=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_physmem.c'), R('src/kernel/physmem.c'), R('tests/unit/stubs_kpanic.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_physmem', []),
@@ -602,6 +602,9 @@ TESTS = [
     # and the payload's configuration.
     (CC, 'test_libtls_tls', [*C11, "-I" + R('src/libtls/native'), "-I" + R('src/libtls/include'), "-I" + R('libs/mbedtls/include'), "-I" + R('src/libnbridge/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-DMBEDTLS_CONFIG_FILE="libtls_mbedtls_config.h"', '-iquote', R('tests/unit'), R('tests/unit/test_libtls_tls.c'), R('src/libtls/native/tls_table.c'), R('src/libtls/native/tls_status.c')]),
     (RUN, 'test_libtls_tls', []),
+    # The check libtls.wlp's system trust load makes of the keyring's CA store.
+    (CC, 'test_libtls_ca_store', [*C11, "-I" + R('src/libtls/facade'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_libtls_ca_store.c')]),
+    (RUN, 'test_libtls_ca_store', []),
     # unistd.c with its POSIX names renamed, so the harness keeps the host's own;
     # the libsys event loop and FS request future it waits on, compiled for the
     # host.

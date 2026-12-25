@@ -41,8 +41,8 @@ __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_ed2
 int32_t libtls_import_libtls_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len, const void* sig, wasmos_nlib_reply_t* reply);
 __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_trust_pem")))
 int32_t libtls_import_libtls_trust_pem(const void* pem, uint32_t pem_len, wasmos_nlib_reply_t* reply);
-__attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_trust_der_nocopy")))
-int32_t libtls_import_libtls_trust_der_nocopy(const void* der, uint32_t der_len, wasmos_nlib_reply_t* reply);
+__attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_trust_der")))
+int32_t libtls_import_libtls_trust_der(const void* der, uint32_t der_len, wasmos_nlib_reply_t* reply);
 __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_tls_open")))
 int32_t libtls_import_libtls_tls_open(const void* host, uint32_t host_len, wasmos_nlib_reply_t* reply);
 __attribute__((import_module(WASMOS_NLIB_IMPORT_MODULE), import_name("libtls_tls_free")))
@@ -842,20 +842,20 @@ __attribute__((visibility("hidden"))) int32_t libtls_trust_pem(const void* pem, 
     return status;
 }
 
-static uint64_t nlib_len_libtls_trust_der_nocopy_der(uint64_t der_len) {
+static uint64_t nlib_len_libtls_trust_der_der(uint64_t der_len) {
     (void)der_len;
     return (uint64_t)(der_len);
 }
 
-__attribute__((visibility("hidden"))) int32_t libtls_trust_der_nocopy(const void* der, uint32_t der_len, int32_t* result) {
+__attribute__((visibility("hidden"))) int32_t libtls_trust_der(const void* der, uint32_t der_len, int32_t* result) {
     wasmos_nlib_reply_t reply;
     wasmos_nlib_touch(&reply, sizeof(reply));
-    uint64_t nlib_der_len = nlib_len_libtls_trust_der_nocopy_der(der_len);
+    uint64_t nlib_der_len = nlib_len_libtls_trust_der_der(der_len);
     if (nlib_der_len > WASMOS_NLIB_LINMEM_LIMIT) {
         return WASMOS_ERR_NLIB_BAD_POINTER;
     }
     wasmos_nlib_touch(der, (uint32_t)nlib_der_len);
-    int32_t status = wasmos_nlib_drive(libtls_import_libtls_trust_der_nocopy(der, der_len, &reply),
+    int32_t status = wasmos_nlib_drive(libtls_import_libtls_trust_der(der, der_len, &reply),
                                        &reply, libtls_dispatch);
     if (status == WASMOS_NLIB_DONE && result) {
         *result = (int32_t)reply.value;

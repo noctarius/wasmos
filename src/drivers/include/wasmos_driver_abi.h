@@ -1768,12 +1768,12 @@ typedef struct {
 _Static_assert(sizeof(wasmos_devmgr_record_entry_t) == 16u + DEVMGR_IDENTITY_MAX,
                "wasmos_devmgr_record_entry_t is part of the DEVMGR_LIST_RECORDS_REQ ABI");
 
-/* The TLS CA roots the keyring publishes (KEYRING_IPC_CA_ROOTS_REQ): one
- * transfer buffer, read-only to every borrower, laid out as this header, then
- * `count` wasmos_keyring_ca_root_t entries, then the roots' DER bytes. Every
- * offset counts from the start of the header; every root lies whole inside
- * `size`, which is never more than the buffer holds. A reader that finds a
- * `version` it does not know reads nothing else. */
+/* The TLS CA roots the keyring writes into the caller's buffer
+ * (KEYRING_IPC_CA_ROOTS_REQ), laid out as this header, then `count`
+ * wasmos_keyring_ca_root_t entries, then the roots' DER bytes. Every offset
+ * counts from the start of the header; every root lies whole inside `size`,
+ * which is the number of bytes written. A reader that finds a `version` it
+ * does not know reads nothing else. */
 #define WASMOS_KEYRING_CA_STORE_VERSION 1u
 typedef struct {
     uint32_t version;    /* WASMOS_KEYRING_CA_STORE_VERSION */

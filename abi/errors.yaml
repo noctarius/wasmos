@@ -617,6 +617,7 @@ domains:
       - { name: NO_REPLY,       description: "no answer of the keyring's kind arrived for the request" }
       - { name: CLIENT_START,   description: "the trust utility could not start the task that makes its request" }
       - { name: NO_CA_ROOTS,    description: "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block" }
+      - { name: NO_MEMORY,      description: "the keyring cannot allocate the memory the TLS CA store built from the bundle needs" }
 
   audio:
     id: 29
@@ -876,3 +877,4 @@ domains:
       - { name: PROTOCOL,       description: "the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect" }
       - { name: CLOSED,         description: "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify" }
       - { name: EOF,            description: "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated" }
+      - { name: TRUST_SOURCE,   description: "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted" }

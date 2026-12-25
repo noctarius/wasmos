@@ -56,7 +56,7 @@
 #endif
 
 /* The CA bundle the system trust store comes from: the keyring reads it at its
- * start and publishes its roots (KEYRING_IPC_CA_ROOTS_REQ); net-stack verifies
+ * start and answers its roots (KEYRING_IPC_CA_ROOTS_REQ); net-stack verifies
  * against the same file. */
 #define WASMOS_TLS_SYSTEM_TRUST "/boot/system/net/certificates/ca-certs.pem"
 
@@ -92,7 +92,9 @@ int32_t wasmos_tls_trust_pem(const void* pem, uint32_t len);
  * header for the constants above. */
 #if defined(__wasm__)
 /* A load of the system trust store in flight: caller-owned, zeroed before
- * the first start, and kept until wasmos_tls_trust_system_finish. */
+ * the first start, and kept until wasmos_tls_trust_system_finish. Its layout
+ * is part of libtls.wlp's ABI: what else a load holds the library allocates
+ * itself, from the start to the finish. */
 typedef struct {
     wasmos_sys_wasm_ipc_future_t request;
     int32_t reply_endpoint;
@@ -100,30 +102,42 @@ typedef struct {
 } wasmos_tls_trust_load_t;
 
 /* Starts loading the system trust store, the CA roots the keyring service
- * publishes, without blocking: the keyring is looked up through the process
- * manager, then asked for its CA store (KEYRING_IPC_CA_ROOTS_REQ), each a
- * request answered through `loop`, whose endpoint is `reply_endpoint`
- * (wasmos/libsys.h, the IPC futures). Returns the future that settles when
- * the last answer arrives; the caller keeps polling `loop` until it has, then
- * calls wasmos_tls_trust_system_finish. A process asks the keyring once: once
- * its roots are loaded, the future returned is settled already. Returns NULL,
- * with nothing in flight, for a NULL argument, a negative `reply_endpoint` or
- * a `load` already in flight. */
+ * reads from WASMOS_TLS_SYSTEM_TRUST, without blocking: the keyring is looked
+ * up through the process manager, then asked to write its roots into a
+ * transfer buffer this process owns and lends it WRITE for the request
+ * (KEYRING_IPC_CA_ROOTS_REQ), and asked again with a buffer of the size it
+ * answers when the first is too small; each request is answered through
+ * `loop`, whose endpoint is `reply_endpoint` (wasmos/libsys.h, the IPC
+ * futures). Only a keyring endpoint whose process holds keyring.register is
+ * asked. Returns the future that settles when the last answer arrives; the
+ * caller keeps polling `loop` until it has, then calls
+ * wasmos_tls_trust_system_finish, which releases the buffer. Once a load has
+ * added roots, the future returned is settled already. Returns NULL, with
+ * nothing in flight, for a NULL argument, a negative `reply_endpoint` or a
+ * `load` already in flight. A `load` abandoned before its finish keeps its
+ * buffer for the life of the process. */
 wasmos_future_t* wasmos_tls_trust_system_async(wasmos_sys_event_loop_t* loop,
                                                wasmos_tls_trust_load_t* load,
                                                int32_t reply_endpoint);
 
-/* After the future of wasmos_tls_trust_system_async settled: maps the
- * keyring's store read-only into the process and adds each root to the trust
- * store as it lies there, without copying it; a root the library cannot parse
- * (an algorithm it is built without) is skipped. Leaves `load` idle. Returns
- * the number of roots added (> 0), the same number again for a later load in
- * the same process; WASMOS_ERR_TLS_NO_TRUST when no keyring runs, it holds no
- * root, or none parses; WASMOS_FULL when the process manager's or the
- * keyring's queue was full (start again on a later turn of the loop); the
- * code a request or the mapping failed with; or WASMOS_ERR_CRYPTO_BAD_ARGS
- * for a `load` not in flight or whose future has not settled, which leaves it
- * as it was. */
+/* After the future of wasmos_tls_trust_system_async settled: takes the
+ * keyring's write access to the buffer back, checks the store in it whole
+ * (wasmos_keyring_ca_store_t: a store out of bounds anywhere adds nothing),
+ * adds each root to the trust store as a copy in the library heap, and
+ * releases the buffer; a root the library cannot parse (an algorithm it is
+ * built without) is skipped. Leaves `load` idle. Returns the number of roots
+ * added (> 0), the same number again for a later load in the same process;
+ * WASMOS_ERR_TLS_NO_TRUST when no keyring runs, it holds no root, its store
+ * is malformed, or no root parses; WASMOS_ERR_TLS_TRUST_SOURCE when the
+ * process registered as the keyring does not hold keyring.register;
+ * WASMOS_FULL when the process manager's or the keyring's queue was full
+ * (start again on a later turn of the loop); the code a request, the buffer
+ * or the library failed with; or WASMOS_ERR_CRYPTO_BAD_ARGS for a `load` not
+ * in flight or whose future has not settled, which leaves it as it was. Only
+ * a load that adds a root counts as loaded: after any other answer a later
+ * load asks the keyring again. A load the library heap ends part way
+ * (WASMOS_ERR_CRYPTO_NO_MEMORY) keeps the roots it added, and a later load
+ * adds the whole store again. */
 int32_t wasmos_tls_trust_system_finish(wasmos_tls_trust_load_t* load);
 #endif
 

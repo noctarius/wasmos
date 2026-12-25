@@ -11,9 +11,10 @@ aot = true
 stack_pages = 16
 heap_pages = 16
 
-# The certificates parsed from the keyring's CA store live in the library
-# heap, which grows into this module's linear memory; the store itself and the
-# socket rings are windows placed above it.
+# The certificates parsed from the keyring's CA roots live in the library
+# heap, which grows into this module's linear memory; the buffer the roots are
+# written into, while they are added, and the socket rings are windows placed
+# above it.
 [link]
 initial_memory = 4194304
 max_memory = 16777216

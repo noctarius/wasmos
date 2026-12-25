@@ -1,3 +1,3 @@
 config WASMOS_PROBE_KEYRING_CA_PROBE
-    bool "keyring_ca_probe (reads the TLS CA roots the keyring publishes)"
+    bool "keyring_ca_probe (reads the TLS CA roots the keyring answers)"
     default y

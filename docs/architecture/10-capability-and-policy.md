@@ -385,11 +385,13 @@ any child exists, and again when the child starts and is granted them):
    (`abi/opcodes.yaml`, subsystem `keyring`), each request carrying its payload
    in a transfer buffer the sender owns. `KEYRING_IPC_LIST_REQ` describes the
    keys and the allowed packages the keyring registered and needs no
-   capability. Neither does `KEYRING_IPC_CA_ROOTS_REQ`, which lends the
-   requesting process a READ borrow on the TLS CA roots the keyring publishes
+   capability. Neither does `KEYRING_IPC_CA_ROOTS_REQ`, which copies the TLS
+   CA roots the keyring holds into a buffer the requesting process owns
    ([Drivers and Services](15-drivers-and-services.md), "The keyring's TLS CA
-   roots"): the roots are public, and a read-only grant cannot change what
-   any process trusts. The changes need `keyring.admin`: `KEYRING_IPC_ALLOW_REQ` (a
+   roots"): the roots are public, and the copy is the requester's alone. The
+   requester, in turn, asks only a `keyring` endpoint whose process holds
+   `keyring.register` (`ipc_endpoint_has_cap`), since any process may
+   register the name while the keyring is not running. The changes need `keyring.admin`: `KEYRING_IPC_ALLOW_REQ` (a
    digest and the package path), `KEYRING_IPC_ADD_KEY_REQ` (a publisher's PEM
    key), and their withdrawals `KEYRING_IPC_DISALLOW_REQ` and
    `KEYRING_IPC_REMOVE_KEY_REQ`, which name the digest or key id by its

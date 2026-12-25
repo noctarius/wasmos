@@ -1102,7 +1102,7 @@ These have documents of their own or are described in their source.
 | `volume-manager` (Zig) | publishes every filesystem found on a block device as a volume ([Volume Manager](37-volume-manager.md)) | `ipc.basic`, `svc.class`, `inventory.storage` | `volume`, class `volume` |
 | `net-stack` (native) | lwIP network stack ([Networking](22-networking-virtio-net-and-stack.md)) | `ipc.basic` | `net.stack` |
 | `midi` (Zig) | synthesizes MIDI files into an audio stream ([Audio](39-audio.md)) | `ipc.basic`, `svc.class` | class `midi` |
-| `keyring` | loads the trusted package-signing keys ([Capability and Policy](10-capability-and-policy.md)) and publishes the TLS CA roots | `ipc.basic`, `keyring.register` | `keyring` |
+| `keyring` | loads the trusted package-signing keys ([Capability and Policy](10-capability-and-policy.md)) and answers the TLS CA roots | `ipc.basic`, `keyring.register` | `keyring` |
 | `appreg` | registry of installed applications ([CLI and User Space](23-cli-and-user-space.md)) | `ipc.basic`, `svc.class` | `appreg`, class `apps` |
 | `workbench` (kind `app`) | desktop shell ([Graphics](20-graphics-framebuffer-and-compositor.md)) | see its `linker.metadata` | `workbench` |
 | `filechooser` (kind `app`) | system file chooser ([Graphics](20-graphics-framebuffer-and-compositor.md)) | see its `linker.metadata` | `filechooser` |
@@ -1111,25 +1111,37 @@ These have documents of their own or are described in their source.
 **The keyring's TLS CA roots.** The keyring is the system's trust authority
 for TLS too. Before it registers its name it reads the CA bundle
 `/boot/system/net/certificates/ca-certs.pem` (one `FS_IPC_READ_PATH_REQ` into
-a 1 MiB transfer buffer it owns and lends fs-manager), decodes each
-`CERTIFICATE` block to DER (`keyring_pem_next_cert`; blocks of other labels
-and blocks whose base64 does not decode are passed over), and publishes the
-roots in a second transfer buffer it owns: a `wasmos_keyring_ca_store_t`
+a 1 MiB transfer buffer it owns and lends fs-manager; a read that fails for
+want of a resource -- a full queue, a busy or not yet ready backend -- is made
+again up to five times in all, 50 ms apart and doubling, the pause a timeout
+of its event loop), decodes each `CERTIFICATE` block to DER
+(`keyring_pem_next_cert`, linear in the bundle's length; blocks of other
+labels are passed over, malformed `CERTIFICATE` blocks skipped and counted in
+the log) and keeps the roots in its own heap: a `wasmos_keyring_ca_store_t`
 header (format version, generation, count, size), a table of
 `wasmos_keyring_ca_root_t` offset/length entries, then the DER, in bundle
-order (`wasmos_driver_abi.h`). `KEYRING_IPC_CA_ROOTS_REQ` (no arguments) lends
-the requesting process a READ borrow on that buffer and answers its id and the
-store's size; the process maps it read-only with `xfer_buffer_map_borrow`, so
-every process reads the same frames and none can change them (doc 12,
-"Read-only windows"; TODO(#1054): a link-set library instance's view of a
-read-only window is writable). The request needs no capability (doc 10). A
-process holds one borrow per buffer, so a second request from it answers
-`WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED`. The store is loaded once per
-keyring start (generation 1); a bundle that is absent, empty, larger than the
-buffer or without a root that decodes leaves no store, logged with its reason,
-and the request answers `WASMOS_ERR_KEYRING_NO_CA_ROOTS`. libtls.wlp's system
-trust load is the client ([Dynamic Libraries](41-dynamic-libraries.md),
-"Native-Backed Libraries"); net-stack still reads the bundle itself (#175 P4).
+order (`wasmos_driver_abi.h`). `KEYRING_IPC_CA_ROOTS_REQ` names a transfer
+buffer the requesting process owns and lends the keyring WRITE (`arg0` buffer,
+`arg1` offset, `arg2` size, like `KEYRING_IPC_LIST_REQ`); the keyring checks
+the sender lent it (`xfer_buffer_lent_by`) -- as it does for every request
+that names a buffer, WRITE for LIST and CA_ROOTS and READ for a change's
+payload, since it holds borrows of many processes at once and buffer ids are
+not secret -- writes the store whole when it
+fits and nothing otherwise, and answers the bytes written and the store's
+size, so a caller whose buffer was too small asks again with one of that
+size. The keyring keeps nothing of a request, and each process holds its own
+copy: a keyring that ends takes nothing from its clients, and no process can
+change what another trusts. The request needs no capability (doc 10). The
+store is loaded once per keyring start (generation 1). A read that fails for
+want of a resource -- a full queue, a busy or not yet ready filesystem, a lost
+delivery -- is made again after a pause that
+doubles each time, up to five reads in all (the `keyring-ca-faults` config
+fragment makes the first two fail, for the test of it). A bundle that is
+absent, empty, larger than the buffer or without a root that decodes, or
+reads that keep failing, leave no store, logged with the reason, and the
+request answers `WASMOS_ERR_KEYRING_NO_CA_ROOTS`. libtls.wlp's system trust load is the client
+([Dynamic Libraries](41-dynamic-libraries.md), "Native-Backed Libraries");
+net-stack still reads the bundle itself (#175 P4).
 
 ---
 

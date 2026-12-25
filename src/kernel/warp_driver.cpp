@@ -138,15 +138,6 @@ static int warp_r3_call_wrapper(const char* what, uint64_t r3_fn_va, uint32_t ar
 // Helpers
 // ---------------------------------------------------------------------------
 
-/* Stack fence handed to every ring-0 WARP entry point: the bottom of the canonical
- * higher half.  WARP's ACTIVE_STACK_OVERFLOW_CHECK traps when the stack pointer is at
- * or below it, comparing SIGNED on x86_64 (jle) and UNSIGNED on aarch64 (b.ls); every
- * kernel stack is above this address under both comparisons, so it never trips.  It
- * is therefore a disabling value, not a real guard: ring-0 WARP code gets no stack
- * overflow detection.  The ring-3 path replaces it with a genuine fence inside the user
- * stack (see warp_r3_patch_basedata). */
-static const uint8_t* const k_stack_fence = reinterpret_cast<const uint8_t*>(0xFFFF800000000000ULL);
-
 /* The driver's vb::WasmModule, stored type-erased in the C struct.  Undefined for a
  * driver whose wasm_module is null; every caller checks driver->active first. */
 static inline vb::WasmModule* module_of(wasm_driver_t* d) noexcept {
@@ -184,42 +175,6 @@ static KernelLogger g_logger;
 // ---------------------------------------------------------------------------
 // Module start
 // ---------------------------------------------------------------------------
-
-/* Runs `mod`'s wasm start function in ring 0 under an exception checkpoint, with
- * `user_root` loaded for the call when it is non-zero: the start function's import
- * calls go through DYNAMIC_LINK pointers, which are user VAs of that root. The root
- * that was loaded before is loaded again on every exit, the exception landing
- * included. Returns 0, or WASMOS_ERR_DL_INSTANTIATE when WARP threw (logged).
- *
- * Only warp_link_dl_load runs a start function here: it runs inside the dl_load host
- * call, and a ring-3 call cannot nest in a host call (docs/architecture/
- * 41-dynamic-libraries.md, "dlopen"). Every other start function runs in ring 3
- * (warp_r3_take_start).
- * TODO(#841): a dlopened library's start function is guest code running in ring 0
- * with the stack check disabled (k_stack_fence), so unbounded recursion in it
- * overruns the kernel stack and a CPU exception in it is a kernel fault. */
-static int warp_driver_start_module(vb::WasmModule* mod, uint64_t user_root) {
-    const uint64_t old_root = paging_get_current_root_table();
-    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
-    ckpt->active = 1;
-    if (warp_setjmp(ckpt->jbuf) != 0) {
-        ckpt->active = 0;
-        if (user_root) {
-            paging_switch_root(old_root);
-        }
-        klog_write("[warp-driver] exception during start\n");
-        return WASMOS_ERR_DL_INSTANTIATE;
-    }
-    if (user_root) {
-        paging_switch_root(user_root);
-    }
-    mod->start(k_stack_fence);
-    if (user_root) {
-        paging_switch_root(old_root);
-    }
-    ckpt->active = 0;
-    return 0;
-}
 
 /* Readies the driver's single module for ring-3 calls and runs its wasm start
  * function, once per driver: the first WASM page is probed so a ring-3 wrapper does
@@ -291,16 +246,16 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
 // Call helper — invokes an exported function with 0-4 i32 args
 // ---------------------------------------------------------------------------
 
-/* Invoke exported function `name` with `argc` i32 arguments from `argv`.  With a
- * non-zero `user_root` this becomes a ring-3 call via warp_r3_call_export; otherwise the
- * JIT wrapper is called directly in ring 0 under an exception checkpoint.  `argc` above
- * 4 is NOT rejected: the extra arguments are dropped and only argv[0..3] are passed, so
- * `argv` must have at least 4 readable elements whenever argc >= 4.  Returns 0 when the
- * call completed, else warp_r3_call_export's code; a ring-0 call that WARP threw out of
- * returns WASMOS_ERR_APP_ENTRY_TRAPPED, which there also covers a name the module
- * exports no function for. On completion `out_result` (optional) receives the export's
- * i32 result. The ring-0 call is typed for one result, so an export without one is
- * refused there (TRAPPED); the ring-3 frame's zeroed results slot reads 0 for it. */
+/* Invoke exported function `name` with `argc` i32 arguments from `argv` in ring 3
+ * (warp_r3_call_export), with `user_root` and `stack_phys` the module's ring-3 address
+ * space and stack. Guest code never runs in ring 0 (docs/architecture/11-ring3-isolation-
+ * and-separation.md), so a module without a ring-3 root (`user_root` 0) is not called:
+ * WASMOS_ERR_APP_ENTRY_NOT_STARTED. `argc` above 4 is NOT rejected: the extra arguments
+ * are dropped and only argv[0..3] are passed, so `argv` must have at least 4 readable
+ * elements whenever argc >= 4. Returns 0 when the call completed, else
+ * warp_r3_call_export's code. On completion `out_result` (optional) receives the
+ * export's i32 result; the ring-3 frame's zeroed results slot reads 0 for an export
+ * without one. */
 static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
                            const uint32_t* argv, uint64_t user_root = 0, uint64_t stack_phys = 0,
                            int32_t* out_result = nullptr) {
@@ -317,41 +272,15 @@ static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
                 (reinterpret_cast<uint64_t>(mod->getLinearMemoryRegion(0, 0)) & 0xFFFULL),
             out_result);
 #else
+    (void)mod;
+    (void)name;
+    (void)argc;
+    (void)argv;
     (void)user_root;
     (void)stack_phys;
+    (void)out_result;
 #endif
-    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
-    ckpt->active = 1;
-    if (warp_setjmp(ckpt->jbuf)) {
-        klog_write("[warp-driver] exception during export call\n");
-        ckpt->active = 0;
-        return WASMOS_ERR_APP_ENTRY_TRAPPED;
-    }
-    std::array<vb::WasmValue, 1> results{};
-    switch (argc) {
-    case 0:
-        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name);
-        break;
-    case 1:
-        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0]);
-        break;
-    case 2:
-        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0], argv[1]);
-        break;
-    case 3:
-        results =
-            mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0], argv[1], argv[2]);
-        break;
-    default:
-        results = mod->callExportedFunctionWithName<1>(
-            k_stack_fence, name, argv[0], argv[1], argv[2], argv[3]);
-        break;
-    }
-    ckpt->active = 0;
-    if (out_result) {
-        *out_result = results[0].i32;
-    }
-    return 0;
+    return WASMOS_ERR_APP_ENTRY_NOT_STARTED;
 }
 
 /* call_export_mod with the driver's ring-3 root and stack filled in.  Currently
@@ -487,7 +416,9 @@ static uint64_t warp_r3_resolve_export(vb::WasmModule* mod, const char* name,
  * WARP compiles the start function with an export wrapper of its own
  * (Frontend::serializeStartFunctionSection) and records it at
  * Runtime::queuedStartFncOffset_; WasmModule::start would call it in ring 0, so the
- * kernel never calls that and runs the wrapper in ring 3 instead (warp_r3_call_wrapper).
+ * kernel never calls that: it runs the wrapper in ring 3 (warp_r3_call_wrapper), or,
+ * for a library dl_load links, gives the caller the start function's table slot to
+ * call (warp_link_start_slot).
  * Marks the runtime started either way: WARP resolves an export only once its start
  * function has run or been taken (Runtime::checkIsReady), and the export lookups that
  * prepare the ring-3 call come before the call itself. Writes 0 for a module without a
@@ -843,10 +774,12 @@ struct WarpLinkStub {
 };
 
 /* A GOT.func entry's table slot: export `name` (function `index`) of member
- * `member`, in table slot `slot` (doc 41, "Table Layout"). One slot per
- * function, however many modules or dl_sym lookups take its address. `owned`
- * is the copy of the name a dl_sym lookup made, which the link set frees, or
- * nullptr for a name in a member's name storage. */
+ * `member`, in table slot `slot` (doc 41, "Table Layout"), or with `name`
+ * nullptr the member's start function, function `index`, which dl_load gives
+ * its caller to call (doc 41, "dlopen"). One slot per function, however many
+ * modules or dl_sym lookups take its address. `owned` is the copy of the name
+ * a dl_sym lookup made, which the link set frees, or nullptr for a name in a
+ * member's name storage. */
 struct WarpLinkGot {
     uint32_t member;
     uint32_t index;
@@ -1809,7 +1742,8 @@ int32_t warp_link_table_got(WarpLinkSet* ls, uint32_t from) {
         warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
         ckpt->active = 1;
         if (warp_setjmp(ckpt->jbuf) == 0) {
-            body = m.mod->findExportedFunctionBodyOffset(got.name);
+            body = got.name ? m.mod->findExportedFunctionBodyOffset(got.name)
+                            : m.mod->getStartFunctionBodyOffset();
         }
         ckpt->active = 0;
         if (got.slot >= ls->table_size || body == UINT32_MAX ||
@@ -1850,9 +1784,8 @@ int32_t warp_link_table_build(WarpLinkSet* ls, uint64_t user_root) {
  * which the kernel's overlay mapper and warp_link_set_pages read as well, with
  * the main module's maximum as the link set's (doc 41, "WARP: One Instance per
  * Module"). The cell is a ring-3 address: code that reaches it runs in ring 3,
- * as a spawned member's start function does after the binding; a dlopened
- * library's start function runs in ring 0 before it (warp_driver_start_module).
- * Returns 0 or a packed error. */
+ * as every member's start function does, after the binding. Returns 0 or a
+ * packed error. */
 int32_t warp_link_memory_bind_member(WarpLinkSet* ls, uint32_t i) {
     const dylink_module_t& main = ls->members[0].module;
     WarpLinkMember& m = ls->members[i];
@@ -2130,8 +2063,9 @@ namespace {
 const dylink_module_t k_no_module = {};
 
 /* The table slot of member `member`'s function `index`, export `name` (`len`
- * bytes): the slot an earlier GOT.func entry or lookup gave it, else a new one
- * appended to the table, written and published. Returns 0 with *out_slot set,
+ * bytes), or its start function for `name` nullptr (WarpLinkGot): the slot an
+ * earlier GOT.func entry or lookup gave it, else a new one appended to the
+ * table, written and published. Returns 0 with *out_slot set,
  * WASMOS_ERR_DL_LAYOUT when the table cannot grow, or
  * WASMOS_ERR_DL_UNRESOLVED. */
 int32_t warp_link_func_slot(WarpLinkSet* ls, uint32_t member, uint32_t index, const uint8_t* name,
@@ -2146,9 +2080,12 @@ int32_t warp_link_func_slot(WarpLinkSet* ls, uint32_t member, uint32_t index, co
         warp_link_table_reserve(ls, ls->table_size + 1u, user_root) != 0) {
         return WASMOS_ERR_DL_LAYOUT;
     }
-    char* owned = new char[len + 1u];
-    __builtin_memcpy(owned, name, len);
-    owned[len] = '\0';
+    char* owned = nullptr;
+    if (name) {
+        owned = new char[len + 1u];
+        __builtin_memcpy(owned, name, len);
+        owned[len] = '\0';
+    }
     warp_link_reserve(ls->got, ls->got_count, ls->got_cap, ls->got_count + 1u);
     uint32_t g = ls->got_count;
     ls->got[g] = {member, index, owned, ls->table_size, owned};
@@ -2179,6 +2116,16 @@ int32_t warp_link_own_export_slot(WarpLinkSet* ls, uint32_t k, const char* fn, u
         return 0;
     }
     return warp_link_func_slot(ls, k, exp.index, want.bytes, want.len, user_root, out_slot);
+}
+
+/* The slot of member `k`'s start function, 0 when it has none. */
+int32_t warp_link_start_slot(WarpLinkSet* ls, uint32_t k, uint64_t user_root, uint32_t* out_slot) {
+    const dylink_module_t& module = ls->members[k].module;
+    *out_slot = 0;
+    if (!module.has_start) {
+        return 0;
+    }
+    return warp_link_func_slot(ls, k, module.start_func, nullptr, 0u, user_root, out_slot);
 }
 
 /* Frees what binding member `k` allocated and clears it and its plan entry,
@@ -2393,7 +2340,10 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
         rc = warp_link_native_map(m, k, user_root, jit.size());
     }
     if (rc == 0) {
-        rc = warp_driver_start_module(m.mod, user_root);
+        /* The caller runs the start function, through its table slot
+         * (warp_link_start_slot below); the runtime counts it as run. */
+        rc = warp_r3_take_start(m.mod, m.at.jit_user_base, &m.start_va) ? 0
+                                                                        : WASMOS_ERR_DL_INSTANTIATE;
     }
     if (rc == 0) {
         uint8_t* linmem = m.mod->getLinearMemoryRegion(0, 0);
@@ -2431,6 +2381,9 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
                                reinterpret_cast<uint64_t>(m.mod->getContext()),
                                reinterpret_cast<uint64_t>(&m.mod->runtime_));
         warp_link_table_publish(ls);
+        rc = warp_link_start_slot(ls, k, user_root, &req->start);
+    }
+    if (rc == 0) {
         rc = warp_link_own_export_slot(ls, k, "__wasm_apply_data_relocs", user_root, &req->relocs);
     }
     if (rc == 0) {

@@ -5,9 +5,8 @@
  * SMP build allows: warp_runtime_enter does not serialize them. The physical
  * frame allocator and the page-table writers are stubbed. The frame allocator
  * hands out distinct ranges and records the zone floor it was asked for, and
- * paging_map_4k and mm_physmap_set_exec yield the thread, standing in for the
- * page-table work that separates claiming a tracking slot from filling it on
- * target. Pointers are
+ * paging_map_4k yields the thread, standing in for the page-table work that
+ * separates claiming a tracking slot from filling it on target. Pointers are
  * never dereferenced: the cases allocate, resolve and free, and assert on what
  * the table answers. */
 
@@ -99,13 +98,6 @@ extern "C" void pfa_free_pages(uint64_t, uint64_t) {
 
 extern "C" int paging_map_4k(uint64_t, uint64_t, uint64_t) {
     g_alias_remaps.fetch_add(1);
-    sched_yield();
-    return 0;
-}
-
-/* A JIT allocation's physmap alias is made executable page by page. */
-extern "C" int mm_physmap_set_exec(uint64_t, uint64_t pages, int) {
-    g_alias_remaps.fetch_add(static_cast<int>(pages));
     sched_yield();
     return 0;
 }
@@ -259,11 +251,10 @@ static void test_concurrent_allocations_keep_their_zone(void) {
 
 /* Review of PR #93 -- an allocation finding no tracking entry split and remapped its
  * kernel alias before discovering there was none, consuming page-table frames and
- * leaving 2 MiB pages split, then failed anyway. A JIT allocation still remaps its
- * physmap alias (executable). The table has no capacity, so the case runs out of
- * the allocator behind it: registrations fill every free entry until one needs a
- * new chunk the allocator refuses, and the JIT allocation after them must fail
- * without touching a page table. */
+ * leaving 2 MiB pages split, then failed anyway. The table has no capacity, so the
+ * case runs out of the allocator behind it: registrations fill every free entry until
+ * one needs a new chunk the allocator refuses, and the JIT allocation after them must
+ * fail without touching a page table. */
 static void test_an_untrackable_allocation_fails_before_touching_page_tables(void) {
     const uint64_t base = 0x7000000ULL;
     g_container_alloc_fails.store(true);

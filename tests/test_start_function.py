@@ -8,15 +8,23 @@ recursion there each end the process with the start failure as its exit status,
 and the system goes on answering: the shell, `ps`, and a module whose start
 function returns, whose entry sees what it stored.
 
+A library `dlopen` links runs its start function in ring 3 too: libc's dlopen
+calls it through the link set's table, before the library's relocations and
+constructors (docs/architecture/41-dynamic-libraries.md, "dlopen"), so a trap
+there ends the process that called dlopen as a trap in its own code does, and
+a start function that returns has run before the constructors.
+
 The fixtures (examples/c/startfn_probe) are one C module whose start section
 is set after the link (scripts/wasm_set_start.py) to each of its exports; the
 `startfn_pie_*` package is the position-independent build, which starts as a
-dylink.0 link set.
+dylink.0 link set. The `libstartfn_*` libraries are built the same way from
+libstartfn.c, and `startfn_dlopen` loads the one its argument names.
 
 Regression: #841 -- WARP ran a module's start function in ring 0 / EL1 with
 the module's page-table root loaded and no stack fence, and left that root
 loaded when the start function threw: unbounded recursion overran the kernel
 stack, and a trap left the CPU on page tables the process teardown then freed.
+The start function of a library dlopen links ran in ring 0 the same way.
 """
 
 import os
@@ -38,12 +46,16 @@ from qemu_test_framework import QemuSession, build_config_enabled, default_confi
 START_FUNCTION = -((43 << 16) | 3)
 # dl (40).INSTANTIATE (9): a link-set module's initialisation trapped.
 DL_INSTANTIATE = -((40 << 16) | 9)
+# app_entry (43).TRAPPED (4): the guest trapped in its entry, here in the
+# library start function dlopen called.
+TRAPPED = -((43 << 16) | 4)
 # The exit status of a process its user-exception handler ended (a CPU
 # exception in ring 3, PROC_EXIT_REASON_FAULTED; doc 31, section 6.3).
 USER_FAULT = -11
 
 STATUS = re.compile(rb"status=(-?[0-9]+)\.")
 OK_MARKER = b"[startfn] entry ran, start stored 841"
+DLOPEN_OK_MARKER = b"[startfn] dlopen ran start 841, constructor saw 841"
 
 
 @unittest.skipUnless(
@@ -137,6 +149,52 @@ class StartFunctionTest(unittest.TestCase):
     )
     def test_unreachable_in_a_link_set_start_function(self) -> None:
         self._assert_start_trap_ends_process("startfn_pie_unreachable", DL_INSTANTIATE)
+
+    def _dlopen(self, library: str) -> str:
+        return f"startfn_dlopen /boot/examples/{library}.wlp"
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
+        "the tree does not run link sets",
+    )
+    def test_dlopen_runs_a_library_start_function_before_its_constructors(
+        self,
+    ) -> None:
+        assert self.session is not None
+        for library in ("libstartfn_ok", "libstartfn_ok_aot"):
+            with self.subTest(library=library):
+                start = len(self.session.buf)
+                status = self._run(self._dlopen(library))
+                self.assertEqual(status, 0, f"dlopen {library}")
+                self.assertIn(DLOPEN_OK_MARKER, bytes(self.session.buf[start:]))
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
+        "the tree does not run link sets",
+    )
+    def test_unreachable_in_a_dlopen_library_start_function(self) -> None:
+        self._assert_start_trap_ends_process(
+            self._dlopen("libstartfn_unreachable"), TRAPPED
+        )
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
+        "the tree does not run link sets",
+    )
+    def test_division_by_zero_in_a_dlopen_library_start_function(self) -> None:
+        # As for a module's own start function: a check on aarch64, #DE on x86_64.
+        self._assert_start_trap_ends_process(
+            self._dlopen("libstartfn_divide"), TRAPPED, USER_FAULT
+        )
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
+        "the tree does not run link sets",
+    )
+    def test_unbounded_recursion_in_a_dlopen_library_start_function(self) -> None:
+        self._assert_start_trap_ends_process(
+            self._dlopen("libstartfn_recurse"), TRAPPED
+        )
 
 
 if __name__ == "__main__":

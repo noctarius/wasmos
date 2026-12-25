@@ -1,3 +1,7 @@
 config WASMOS_PROBE_STARTFN_PROBE
     bool "startfn_probe"
     default y
+    help
+      Packages and libraries whose wasm start function returns or traps, and
+      startfn_dlopen, which loads such a library with dlopen
+      (tests/test_start_function.py).

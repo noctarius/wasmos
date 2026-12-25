@@ -707,6 +707,49 @@ def _startfn_probe(b):
             )
             wap = pack(b, name, f"{name}.wasm", manifest, aot=False)
             install(b, f"examples/{name}.wap", wap)
+    # A library per start function of libstartfn.c, which startfn_dlopen, a
+    # position-independent main module, loads with dlopen (doc 41, "dlopen"):
+    # JIT code for each, and the returning one also from AOT code.
+    lib_manifest = b.src("startfn_probe/libstartfn.metadata")
+    lib = guest(
+        b,
+        "libstartfn",
+        [b.src("startfn_probe/libstartfn.c")],
+        manifest=lib_manifest,
+        shared=True,
+    )
+    if lib is None:
+        return
+    for start, aot in (
+        ("unreachable", False),
+        ("divide", False),
+        ("recurse", False),
+        ("ok", False),
+        ("ok", True),
+    ):
+        name = f"libstartfn_{start}" + ("_aot" if aot else "")
+        b.command(
+            [f"{name}.wasm"],
+            [
+                b.tools["python"],
+                set_start,
+                library_stub("libstartfn"),
+                f"{name}.wasm",
+                f"startfn_lib_{start}",
+            ],
+            inputs=[library_stub("libstartfn")],
+            implicit=[set_start],
+            description=f"START {name}.wasm",
+        )
+        wlp = pack(b, name, f"{name}.wasm", lib_manifest, aot=aot, ext="wlp")
+        install(b, f"examples/{name}.wlp", wlp)
+    _simple(
+        b,
+        "startfn_dlopen",
+        source="startfn_probe/startfn_dlopen.c",
+        manifest="startfn_probe/startfn_dlopen.metadata",
+        pie=True,
+    )
 
 
 def _builtin_probe(b):

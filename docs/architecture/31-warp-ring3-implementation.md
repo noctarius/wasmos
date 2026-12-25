@@ -20,9 +20,10 @@ Every WARP service, driver, and utility runs through this path:
   aliases. A module's WASM start function runs there too, as the first ring-3
   call into the module (`warp_r3_take_start`): before the entry export of a
   single module, and before the relocations and constructors of a link set.
-  The one exception is the start function of a library `dlopen` links, which
-  runs in ring 0 inside the `dl_load` host call (#841; see
-  [Dynamic Libraries](41-dynamic-libraries.md), "dlopen").
+  The start function of a library `dlopen` links is called by libc's `dlopen`
+  in ring 3, through the slot of the link set's table `dl_load` answers
+  ([Dynamic Libraries](41-dynamic-libraries.md), "dlopen"). No guest code
+  runs in ring 0.
 - Hostcalls and export returns use ring-3 trampoline pages that raise a
   syscall back into the kernel (`int 0x80` on x86_64, `svc #0` with the number
   in `x8` on aarch64, where the entry is an `ERET` with the return trampoline
@@ -174,9 +175,10 @@ fills through the kernel alias (offsets from `WARP_R3_STACK_BASE`):
 The kernel reaches the same frames through its own aliases for as long as the
 WasmModule lives: JIT code through the physmap (`phys_to_virt(phys)`), linear
 memory through its slot in the kernel's linear-memory window (§15), or through
-the physmap while it is still in its initial contiguous block. A JIT allocation's
-physmap alias is read/write/execute (`mm_physmap_set_exec`), because start
-functions run in ring 0 through it; W^X is not enforced on that alias.
+the physmap while it is still in its initial contiguous block. Every physmap alias,
+a JIT allocation's included, is read/write and never executable: the kernel writes
+code through it and runs none of it. JIT code executes only through the user
+mapping, in ring 3.
 
 ### 3.3  Physical zone allocation
 
@@ -343,11 +345,13 @@ JIT writes its code to the frame's trap slot and returns through the return stub
 `warp_r3_call_wrapper` logs `[warp] trap in <export>: ...` (`start function` for
 a start function) and returns `WASMOS_ERR_APP_ENTRY_TRAPPED`. A trap in a single
 module's start function ends the process with `WASMOS_ERR_APP_ENTRY_START_FUNCTION`,
-one in a link-set module's with `WASMOS_ERR_DL_INSTANTIATE`; a CPU exception in
-a start function ends the process with -11 like any other ring-3 fault
+one in a link-set module's with `WASMOS_ERR_DL_INSTANTIATE`; a trap in the start
+function of a library `dlopen` links is a trap in the guest's own call, which
+ends the process with `WASMOS_ERR_APP_ENTRY_TRAPPED`. A CPU exception in a start
+function ends the process with -11 like any other ring-3 fault
 (`tests/test_start_function.py`). The C++ exception checkpoint
 (`warp_exception.h`) covers only WARP code running in ring 0: compilation, module
-setup, export lookup, and the start function of a library `dlopen` links.
+setup and export lookup, none of it guest code.
 
 ---
 
@@ -493,13 +497,10 @@ this is why `warp_wasmos_symbols_ring3()` carries stub VAs (§8).
 
 ### 13.3  Stack fence
 
-`k_stack_fence = 0xFFFF800000000000` lies below every kernel stack under both
-backends' comparisons: x86_64 compares the stack pointer against it signed,
-aarch64 unsigned, so a fence must be below kernel stacks in both orders. It
-disables the check for the one guest function that runs in ring 0, the start
-function of a library `dlopen` links (#841). Ring-3 code, every other start
-function included, runs against the fence `warp_r3_patch_basedata` writes,
-inside the user stack.
+Every guest call, start functions included, runs in ring 3 against the fence
+`warp_r3_patch_basedata` writes, inside the user stack, so unbounded recursion
+ends as WARP's stack-fence trap and never reaches a kernel stack. The kernel
+passes WARP no fence of its own: it calls no guest code in ring 0.
 
 ### 13.4  Guest memory in hostcalls
 

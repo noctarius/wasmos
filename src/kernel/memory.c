@@ -1370,20 +1370,3 @@ int mm_context_map_physical(uint32_t context_id, uint64_t virt, uint64_t phys, u
     }
     return 0;
 }
-
-int mm_physmap_set_exec(uint64_t phys, uint64_t pages, int exec) {
-    if (pages == 0 || phys + pages * PAGE_SIZE > KERNEL_PHYSMAP_BYTES) {
-        return -1;
-    }
-    uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
-    if (exec) {
-        flags |= MEM_REGION_FLAG_EXEC;
-    }
-    for (uint64_t i = 0; i < pages; ++i) {
-        uint64_t page_phys = phys + i * PAGE_SIZE;
-        if (paging_map_4k((uint64_t)(uintptr_t)phys_to_virt(page_phys), page_phys, flags) != 0) {
-            return -1;
-        }
-    }
-    return 0;
-}

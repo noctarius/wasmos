@@ -1405,9 +1405,10 @@ func IpcSelectWaitRecv(a0 int32, a1 int32, a2 int32, a3 int32, a4 int32) int32
 // bytes and alignment of the data block the library needs (its data and
 // shadow stack, zeroed, from the caller's allocator) when `memory_base` is
 // 0 or the block offered does not fit. WASMOS_DL_LOADED means the library
-// is linked, its start function run, and `handle` names it; its
-// __wasm_apply_data_relocs and __wasm_call_ctors are the caller's to call,
-// in that order, through the function pointers `relocs` and `ctors`.
+// is linked and `handle` names it; its wasm start function, its
+// __wasm_apply_data_relocs and its __wasm_call_ctors are the caller's to
+// call, in that order, through the function pointers `start`, `relocs` and
+// `ctors` (0 for one it does not have), so they run in ring 3.
 // Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
 //go:wasmimport wasmos dl_load
 func DlLoad(a0 int32, a1 int32, a2 int32) int32

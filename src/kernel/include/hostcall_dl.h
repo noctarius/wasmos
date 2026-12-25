@@ -23,15 +23,16 @@ typedef struct {
     uint32_t handle;
     uint32_t soname_len;
     uint32_t needed_len;
+    uint32_t start;
     uint32_t relocs;
     uint32_t ctors;
     char soname[64];
     char needed[64];
 } hostcall_dl_load_t;
 
-_Static_assert(sizeof(hostcall_dl_load_t) == 168u, "hostcalls.yaml dl_load.req bytes: 168");
+_Static_assert(sizeof(hostcall_dl_load_t) == 172u, "hostcalls.yaml dl_load.req bytes: 172");
 
-#define HOSTCALL_DL_LOAD_VERSION 1u
+#define HOSTCALL_DL_LOAD_VERSION 2u
 #define HOSTCALL_DL_LOADED 0u
 #define HOSTCALL_DL_NEED_MEMORY 1u
 #define HOSTCALL_DL_NEED_LIBRARY 2u
@@ -54,8 +55,8 @@ int32_t wasm_driver_dl_lookup(wasm_driver_t* driver, const hostcall_dl_load_t* r
 /* Links the library package `package` (`size` bytes of kernel pages starting
  * at physical `package_phys`, `package_pages` of them) into `driver`'s link
  * set as req->soname, on the thread of the process that owns the driver,
- * which is in a host call: req->status is LOADED with req->handle, relocs and
- * ctors set; or NEED_MEMORY or NEED_LIBRARY with the answer's fields set.
+ * which is in a host call: req->status is LOADED with req->handle, start,
+ * relocs and ctors set; or NEED_MEMORY or NEED_LIBRARY with the answer's fields set.
  * Returns 0 or a packed code. The pages are the driver's from the call on,
  * whatever it returns: kept by the link set once the library's instance
  * exists, freed otherwise. */

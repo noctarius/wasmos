@@ -1113,9 +1113,10 @@ unsafe extern "C" {
     /// bytes and alignment of the data block the library needs (its data and
     /// shadow stack, zeroed, from the caller's allocator) when `memory_base` is
     /// 0 or the block offered does not fit. WASMOS_DL_LOADED means the library
-    /// is linked, its start function run, and `handle` names it; its
-    /// __wasm_apply_data_relocs and __wasm_call_ctors are the caller's to call,
-    /// in that order, through the function pointers `relocs` and `ctors`.
+    /// is linked and `handle` names it; its wasm start function, its
+    /// __wasm_apply_data_relocs and its __wasm_call_ctors are the caller's to
+    /// call, in that order, through the function pointers `start`, `relocs` and
+    /// `ctors` (0 for one it does not have), so they run in ring 3.
     /// Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
     pub fn dl_load(a0: i32, a1: i32, a2: i32) -> i32;
     /// Look up the export `name` (`name_len` bytes) of the library `handle`

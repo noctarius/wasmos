@@ -363,10 +363,16 @@ package, validates it, and answers what is still missing, one item per call:
   and offers it in the next call. A library stays loaded, so the block is never
   freed.
 - `WASMOS_DL_LOADED`, with the handle and the table slots of the library's
-  `__wasm_apply_data_relocs` and `__wasm_call_ctors` (0 when it exports none).
-  The kernel has run the library's start function, in ring 0 inside the host
-  call (#841); libc calls the two functions, in that order, through those
-  function pointers.
+  start function (0 when it has none) and of its `__wasm_apply_data_relocs`
+  and `__wasm_call_ctors` (0 when it exports none): `start`, `relocs` and
+  `ctors` of `wasmos_dl_load_t` (request version 2). libc calls the three, in
+  that order, through those function pointers, in ring 3 like any other call
+  of the program: a ring-3 call cannot nest in a host call, and no guest code
+  runs in ring 0. A trap in them is a trap in the program's own call and ends
+  the process. The start function's slot is a table slot like a GOT.func
+  entry's, found by the body offset the compiled binary records for the start
+  function (`WasmModule::getStartFunctionBodyOffset`,
+  `libs/SANCTIONED_PATCHES.md`).
 
 Linking appends the library to the running link set as one more member: its
 own member window, call stubs, GOT and table entries appended in load order,
@@ -466,8 +472,8 @@ functions run in ring 3, in initialisation order, once the windows, the stubs,
 the table and the memory size are in place, so a start function's import calls
 and `memory.size` reach what every other ring-3 call reaches; a trap in one ends
 the spawn with `WASMOS_ERR_DL_INSTANTIATE`. The start function of a library
-`dlopen` links runs in ring 0 inside the `dl_load` host call instead, through
-the kernel aliases, because a ring-3 call cannot nest in a host call (#841).
+`dlopen` links runs in ring 3 too, called by libc's `dlopen` through its table
+slot once `dl_load` has answered `WASMOS_DL_LOADED`.
 
 ### Native-Backed Libraries
 

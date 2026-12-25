@@ -661,6 +661,73 @@ static int test_no_provider_waits_for_the_add(void) {
     return 0;
 }
 
+/* The kernel's report of `dead`'s end (WASMOS_IPC_HANGUP, arg0 = the endpoint). */
+static void push_hangup(int32_t dead) {
+    push((int32_t)0xFFFFFFFFu, WASMOS_IPC_HANGUP, 0, dead, 0, 0, 0);
+}
+
+/* Regression: #798. The process manager ends with the class subscription
+ * outstanding: its answer cannot come, so the staged class name is released
+ * and the failure is reported with WASMOS_PEER_GONE. */
+static int test_the_pms_end_fails_a_pending_subscription(void) {
+    fresh();
+    CHECK(wasmos_sys_sysfs_owner_init(
+              &g_owner, &g_loop, PROC_EP, on_render, on_replay, on_refused, 0) == 0,
+          "init");
+    CHECK(live_buffers() == 1, "the subscription's class name is staged");
+    push_hangup(PROC_EP);
+    poll_all();
+    CHECK(live_buffers() == 0, "the class name is released");
+    CHECK(g_refusals == 1 && g_refused_status == WASMOS_PEER_GONE && g_refused_index == 0,
+          "the failure is reported as WASMOS_PEER_GONE");
+    return 0;
+}
+
+/* Regression: #798. The same while the class lookup is outstanding. */
+static int test_the_pms_end_fails_a_pending_lookup(void) {
+    fresh();
+    CHECK(wasmos_sys_sysfs_owner_init(
+              &g_owner, &g_loop, PROC_EP, on_render, on_replay, on_refused, 0) == 0,
+          "init");
+    int s = sent_of(SVC_IPC_SUBSCRIBE_CLASS_REQ, 0);
+    if (s >= 0) {
+        push(PROC_EP, SVC_IPC_SUBSCRIBE_CLASS_RESP, g_sent[s].request_id, 0, 0, 0, 0);
+    }
+    poll_all();
+    CHECK(sent_of(SVC_IPC_LOOKUP_CLASS_REQ, 0) >= 0 && live_buffers() == 1,
+          "the lookup is outstanding with its buffer");
+    push_hangup(PROC_EP);
+    poll_all();
+    CHECK(live_buffers() == 0, "the lookup's buffer is released");
+    CHECK(g_refusals == 1 && g_refused_status == WASMOS_PEER_GONE,
+          "the failure is reported as WASMOS_PEER_GONE");
+    return 0;
+}
+
+/* Regression: #798. sysfs ends with a REGISTER outstanding: the descriptor
+ * lent to it and the queue are released, the request is reported refused with
+ * WASMOS_PEER_GONE, and adds are dropped until a sysfs appears again, which is
+ * replayed. */
+static int test_sysfs_ending_fails_the_request_in_flight(void) {
+    fresh();
+    start(SYSFS_EP);
+    CHECK(count_of(SYSFS_REGISTER_REQ) == 1, "the replay's REGISTER is in flight");
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 1, 10, SYSFS_NODE_LEAF, "a", 0);
+    push_hangup(SYSFS_EP);
+    poll_all();
+    CHECK(live_buffers() == 0, "the descriptor and the queue are released");
+    CHECK(g_refusals == 1 && g_refused_status == WASMOS_PEER_GONE,
+          "the request is reported refused with WASMOS_PEER_GONE");
+    int before = g_sent_count;
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 1, 11, SYSFS_NODE_LEAF, "b", 0);
+    wasmos_sys_sysfs_owner_flush(&g_owner);
+    CHECK(g_sent_count == before, "nothing is sent to the ended sysfs");
+    push(PROC_EP, SVC_IPC_CLASS_EVENT, 0, SVC_CLASS_EVENT_ADD, 8, SYSFS2_EP, 10);
+    poll_all();
+    CHECK(g_replays == 2 && count_of(SYSFS_REGISTER_REQ) == 2, "a new sysfs is replayed");
+    return 0;
+}
+
 static int test_malformed_adds_are_refused(void) {
     fresh();
     start(SYSFS_EP);
@@ -775,6 +842,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_malformed_adds_are_refused),
         WASMOS_TEST_CASE(test_a_stream_request_reaches_the_owner_and_is_answered_later),
         WASMOS_TEST_CASE(test_stream_requests_are_checked_before_the_owner_sees_them),
+        WASMOS_TEST_CASE(test_the_pms_end_fails_a_pending_subscription),
+        WASMOS_TEST_CASE(test_the_pms_end_fails_a_pending_lookup),
+        WASMOS_TEST_CASE(test_sysfs_ending_fails_the_request_in_flight),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     (void)wasmos_test_run_all(cases, groups);

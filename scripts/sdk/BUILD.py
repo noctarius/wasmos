@@ -54,6 +54,7 @@ def build(b):
         "src/libui/include/wasmos/*.h",
         "src/libcbor/include/wasmos/*.h",
         "src/libvg/include/wasmos/*.h",
+        "src/libtls/include/wasmos/*.h",
         "src/drivers/include/*.h",
         "src/drivers/include/wasmos/*.h",
         "abi/generated/c/*.h",
@@ -80,6 +81,7 @@ def build(b):
         root / "src/libc/assemblyscript/library/dylink.ts",
         root / "src/libc/assemblyscript/library/libcbor.ts",
         root / "src/libc/assemblyscript/library/libvg.ts",
+        root / "src/libc/assemblyscript/library/libtls.ts",
         root / "scripts/wasm_inspect.py",
         root / "scripts/wasm_stack_check.py",
         root / "scripts/sdk_needed.py",
@@ -157,11 +159,15 @@ def build(b):
     }
     b.alias("wasmos-sdk", *deps)
 
-    # The system libraries (sdk.libraries: name, module, manifest), each packed
-    # as <name>.wlp into /boot/system/lib, the first directory the loader
+    # The system libraries (sdk.libraries: name, module, manifest and, for a
+    # native-backed library, the native payloads pack() takes), each packed as
+    # <name>.wlp into /boot/system/lib, the first directory the loader
     # searches (docs/architecture/41-dynamic-libraries.md).
-    for name, module, manifest in b.exports.get("sdk.libraries", []):
-        install(b, f"system/lib/{name}.wlp", pack(b, name, module, manifest, ext="wlp"))
+    for name, module, manifest, *native in b.exports.get("sdk.libraries", []):
+        wlp = pack(
+            b, name, module, manifest, ext="wlp", native=native[0] if native else None
+        )
+        install(b, f"system/lib/{name}.wlp", wlp)
 
     # SDK smoke apps: each wrapper driven end to end from source to .wap with
     # the default manifest, the way an out-of-tree developer uses it.

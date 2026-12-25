@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBTLS_AS
+    bool "libtls_as (an AssemblyScript main module that takes crypto from libtls.wlp)"
+    default y
+    depends on AS_ENABLE

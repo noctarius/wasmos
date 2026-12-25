@@ -826,3 +826,17 @@ domains:
       - { name: HOOK_PENDING,   description: "a hook went pending under wasmos_script_run, which has nothing to complete it with" }
       - { name: EXPAND,         description: "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer" }
       - { name: NOT_LOADING,    description: "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed" }
+
+  crypto:
+    id: 48
+    description: "the crypto API of libtls.wlp (wasmos/crypto.h; docs/architecture/41-dynamic-libraries.md): why a hash, MAC, key derivation, AEAD, key agreement, signature or random-bytes call failed. A failure of the bridge itself is an nlib code"
+    codes:
+      - { name: BAD_ARGS,         description: "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)" }
+      - { name: BUFFER_TOO_SMALL, description: "the output buffer is shorter than the result" }
+      - { name: UNSUPPORTED,      description: "the algorithm is named by the API but not built into the library" }
+      - { name: BAD_KEY,          description: "a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key" }
+      - { name: AUTH,             description: "an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written" }
+      - { name: SIGNATURE,        description: "a signature does not verify under the key and message" }
+      - { name: NO_ENTROPY,       description: "no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction" }
+      - { name: NO_MEMORY,        description: "the library's heap could not grow for the operation" }
+      - { name: FAILED,           description: "the crypto core failed for a reason none of the other codes names" }

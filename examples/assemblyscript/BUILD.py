@@ -38,3 +38,15 @@ def build(b):
             lang="as",
         )
         install(c, "examples/dylink_as.wap", wap)
+    with b.component("WASMOS_PROBE_LIBTLS_AS") as c:
+        # A fixed-layout main module that takes crypto from libtls.wlp, a
+        # native-backed library (docs/architecture/41-dynamic-libraries.md,
+        # "Native-Backed Libraries").
+        wap = guest(
+            c,
+            "libtls_as",
+            [c.src("libtls_as/app.ts")],
+            manifest=c.src("libtls_as/linker.metadata"),
+            lang="as",
+        )
+        install(c, "examples/libtls_as.wap", wap)

@@ -66,6 +66,7 @@ pub const WASMOS_ERR_DOMAIN_CBOR: u16 = 44;
 pub const WASMOS_ERR_DOMAIN_VG: u16 = 45;
 pub const WASMOS_ERR_DOMAIN_NLIB: u16 = 46;
 pub const WASMOS_ERR_DOMAIN_SCRIPT: u16 = 47;
+pub const WASMOS_ERR_DOMAIN_CRYPTO: u16 = 48;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -577,6 +578,15 @@ pub const WASMOS_ERR_SCRIPT_COMMAND_FAILED: i32 = -0x002F0004; // a command fail
 pub const WASMOS_ERR_SCRIPT_HOOK_PENDING: i32 = -0x002F0005; // a hook went pending under wasmos_script_run, which has nothing to complete it with
 pub const WASMOS_ERR_SCRIPT_EXPAND: i32 = -0x002F0006; // the text cannot be expanded: an unterminated quote, or a result longer than the output buffer
 pub const WASMOS_ERR_SCRIPT_NOT_LOADING: i32 = -0x002F0007; // text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed
+pub const WASMOS_ERR_CRYPTO_BAD_ARGS: i32 = -0x00300001; // an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)
+pub const WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL: i32 = -0x00300002; // the output buffer is shorter than the result
+pub const WASMOS_ERR_CRYPTO_UNSUPPORTED: i32 = -0x00300003; // the algorithm is named by the API but not built into the library
+pub const WASMOS_ERR_CRYPTO_BAD_KEY: i32 = -0x00300004; // a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key
+pub const WASMOS_ERR_CRYPTO_AUTH: i32 = -0x00300005; // an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written
+pub const WASMOS_ERR_CRYPTO_SIGNATURE: i32 = -0x00300006; // a signature does not verify under the key and message
+pub const WASMOS_ERR_CRYPTO_NO_ENTROPY: i32 = -0x00300007; // no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction
+pub const WASMOS_ERR_CRYPTO_NO_MEMORY: i32 = -0x00300008; // the library's heap could not grow for the operation
+pub const WASMOS_ERR_CRYPTO_FAILED: i32 = -0x00300009; // the crypto core failed for a reason none of the other codes names
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -654,6 +664,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_VG => "vg",
         WASMOS_ERR_DOMAIN_NLIB => "nlib",
         WASMOS_ERR_DOMAIN_SCRIPT => "script",
+        WASMOS_ERR_DOMAIN_CRYPTO => "crypto",
         else => "unknown",
     };
 }
@@ -1170,6 +1181,15 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_SCRIPT_HOOK_PENDING => "script.HOOK_PENDING",
         WASMOS_ERR_SCRIPT_EXPAND => "script.EXPAND",
         WASMOS_ERR_SCRIPT_NOT_LOADING => "script.NOT_LOADING",
+        WASMOS_ERR_CRYPTO_BAD_ARGS => "crypto.BAD_ARGS",
+        WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL => "crypto.BUFFER_TOO_SMALL",
+        WASMOS_ERR_CRYPTO_UNSUPPORTED => "crypto.UNSUPPORTED",
+        WASMOS_ERR_CRYPTO_BAD_KEY => "crypto.BAD_KEY",
+        WASMOS_ERR_CRYPTO_AUTH => "crypto.AUTH",
+        WASMOS_ERR_CRYPTO_SIGNATURE => "crypto.SIGNATURE",
+        WASMOS_ERR_CRYPTO_NO_ENTROPY => "crypto.NO_ENTROPY",
+        WASMOS_ERR_CRYPTO_NO_MEMORY => "crypto.NO_MEMORY",
+        WASMOS_ERR_CRYPTO_FAILED => "crypto.FAILED",
         else => "unknown",
     };
 }
@@ -1685,6 +1705,15 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_SCRIPT_HOOK_PENDING => "a hook went pending under wasmos_script_run, which has nothing to complete it with",
         WASMOS_ERR_SCRIPT_EXPAND => "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer",
         WASMOS_ERR_SCRIPT_NOT_LOADING => "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed",
+        WASMOS_ERR_CRYPTO_BAD_ARGS => "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)",
+        WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL => "the output buffer is shorter than the result",
+        WASMOS_ERR_CRYPTO_UNSUPPORTED => "the algorithm is named by the API but not built into the library",
+        WASMOS_ERR_CRYPTO_BAD_KEY => "a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key",
+        WASMOS_ERR_CRYPTO_AUTH => "an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written",
+        WASMOS_ERR_CRYPTO_SIGNATURE => "a signature does not verify under the key and message",
+        WASMOS_ERR_CRYPTO_NO_ENTROPY => "no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction",
+        WASMOS_ERR_CRYPTO_NO_MEMORY => "the library's heap could not grow for the operation",
+        WASMOS_ERR_CRYPTO_FAILED => "the crypto core failed for a reason none of the other codes names",
         else => "unknown error",
     };
 }
@@ -3965,8 +3994,51 @@ pub fn scriptErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `crypto` domain's codes as Zig errors, `Crypto<Code>`.
+pub const CryptoError = error{
+    CryptoBadArgs,
+    CryptoBufferTooSmall,
+    CryptoUnsupported,
+    CryptoBadKey,
+    CryptoAuth,
+    CryptoSignature,
+    CryptoNoEntropy,
+    CryptoNoMemory,
+    CryptoFailed,
+};
+/// The `CryptoError` a packed `crypto` code names, or null for any other code.
+pub fn cryptoErrorFromCode(c: i32) ?CryptoError {
+    return switch (c) {
+        WASMOS_ERR_CRYPTO_BAD_ARGS => error.CryptoBadArgs,
+        WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL => error.CryptoBufferTooSmall,
+        WASMOS_ERR_CRYPTO_UNSUPPORTED => error.CryptoUnsupported,
+        WASMOS_ERR_CRYPTO_BAD_KEY => error.CryptoBadKey,
+        WASMOS_ERR_CRYPTO_AUTH => error.CryptoAuth,
+        WASMOS_ERR_CRYPTO_SIGNATURE => error.CryptoSignature,
+        WASMOS_ERR_CRYPTO_NO_ENTROPY => error.CryptoNoEntropy,
+        WASMOS_ERR_CRYPTO_NO_MEMORY => error.CryptoNoMemory,
+        WASMOS_ERR_CRYPTO_FAILED => error.CryptoFailed,
+        else => null,
+    };
+}
+/// The packed code a `CryptoError` stands for, or null for any other error.
+pub fn cryptoErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.CryptoBadArgs => WASMOS_ERR_CRYPTO_BAD_ARGS,
+        error.CryptoBufferTooSmall => WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL,
+        error.CryptoUnsupported => WASMOS_ERR_CRYPTO_UNSUPPORTED,
+        error.CryptoBadKey => WASMOS_ERR_CRYPTO_BAD_KEY,
+        error.CryptoAuth => WASMOS_ERR_CRYPTO_AUTH,
+        error.CryptoSignature => WASMOS_ERR_CRYPTO_SIGNATURE,
+        error.CryptoNoEntropy => WASMOS_ERR_CRYPTO_NO_ENTROPY,
+        error.CryptoNoMemory => WASMOS_ERR_CRYPTO_NO_MEMORY,
+        error.CryptoFailed => WASMOS_ERR_CRYPTO_FAILED,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -4017,6 +4089,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (vgErrorFromCode(c)) |e| return e;
     if (nlibErrorFromCode(c)) |e| return e;
     if (scriptErrorFromCode(c)) |e| return e;
+    if (cryptoErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -4068,6 +4141,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (vgErrorCode(e)) |c| return c;
     if (nlibErrorCode(e)) |c| return c;
     if (scriptErrorCode(e)) |c| return c;
+    if (cryptoErrorCode(e)) |c| return c;
     return null;
 }
 

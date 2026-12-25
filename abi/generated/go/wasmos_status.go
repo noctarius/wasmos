@@ -74,6 +74,7 @@ const (
 	WASMOS_ERR_DOMAIN_VG uint16 = 45
 	WASMOS_ERR_DOMAIN_NLIB uint16 = 46
 	WASMOS_ERR_DOMAIN_SCRIPT uint16 = 47
+	WASMOS_ERR_DOMAIN_CRYPTO uint16 = 48
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -588,6 +589,15 @@ const (
 	WASMOS_ERR_SCRIPT_HOOK_PENDING int32 = -0x002F0005 // a hook went pending under wasmos_script_run, which has nothing to complete it with
 	WASMOS_ERR_SCRIPT_EXPAND int32 = -0x002F0006 // the text cannot be expanded: an unterminated quote, or a result longer than the output buffer
 	WASMOS_ERR_SCRIPT_NOT_LOADING int32 = -0x002F0007 // text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed
+	WASMOS_ERR_CRYPTO_BAD_ARGS int32 = -0x00300001 // an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)
+	WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL int32 = -0x00300002 // the output buffer is shorter than the result
+	WASMOS_ERR_CRYPTO_UNSUPPORTED int32 = -0x00300003 // the algorithm is named by the API but not built into the library
+	WASMOS_ERR_CRYPTO_BAD_KEY int32 = -0x00300004 // a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key
+	WASMOS_ERR_CRYPTO_AUTH int32 = -0x00300005 // an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written
+	WASMOS_ERR_CRYPTO_SIGNATURE int32 = -0x00300006 // a signature does not verify under the key and message
+	WASMOS_ERR_CRYPTO_NO_ENTROPY int32 = -0x00300007 // no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction
+	WASMOS_ERR_CRYPTO_NO_MEMORY int32 = -0x00300008 // the library's heap could not grow for the operation
+	WASMOS_ERR_CRYPTO_FAILED int32 = -0x00300009 // the crypto core failed for a reason none of the other codes names
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -728,6 +738,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "nlib"
 	case WASMOS_ERR_DOMAIN_SCRIPT:
 		return "script"
+	case WASMOS_ERR_DOMAIN_CRYPTO:
+		return "crypto"
 	default:
 		return "unknown"
 	}
@@ -1753,6 +1765,24 @@ func WasmosStrerror(c int32) string {
 		return "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer"
 	case WASMOS_ERR_SCRIPT_NOT_LOADING:
 		return "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed"
+	case WASMOS_ERR_CRYPTO_BAD_ARGS:
+		return "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)"
+	case WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL:
+		return "the output buffer is shorter than the result"
+	case WASMOS_ERR_CRYPTO_UNSUPPORTED:
+		return "the algorithm is named by the API but not built into the library"
+	case WASMOS_ERR_CRYPTO_BAD_KEY:
+		return "a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key"
+	case WASMOS_ERR_CRYPTO_AUTH:
+		return "an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written"
+	case WASMOS_ERR_CRYPTO_SIGNATURE:
+		return "a signature does not verify under the key and message"
+	case WASMOS_ERR_CRYPTO_NO_ENTROPY:
+		return "no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction"
+	case WASMOS_ERR_CRYPTO_NO_MEMORY:
+		return "the library's heap could not grow for the operation"
+	case WASMOS_ERR_CRYPTO_FAILED:
+		return "the crypto core failed for a reason none of the other codes names"
 	default:
 		return "unknown error"
 	}

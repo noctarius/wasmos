@@ -234,7 +234,8 @@ mkdir -p "$stage"
 cp "$source" "$stage/$(basename "$source")"
 cp "$godir"/*.go "$stage/"
 if [ -n "$library_ldflags" ]; then
-    cp "$godir/library/app_heap.go" "$godir/library/libcbor.go" "$godir/library/libvg.go" "$stage/"
+    cp "$godir/library/app_heap.go" "$godir/library/libcbor.go" "$godir/library/libvg.go" \
+        "$godir/library/libtls.go" "$stage/"
 fi
 for f in $extra; do
     case $f in

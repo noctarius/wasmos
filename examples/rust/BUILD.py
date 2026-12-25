@@ -29,3 +29,15 @@ def build(b):
             lang="rust",
         )
         install(c, "examples/dylink_rust.wap", wap)
+    with b.component("WASMOS_PROBE_LIBTLS_RUST") as c:
+        # A fixed-layout main module that takes crypto from libtls.wlp, a
+        # native-backed library (docs/architecture/41-dynamic-libraries.md,
+        # "Native-Backed Libraries").
+        wap = guest(
+            c,
+            "libtls_rust",
+            [c.src("libtls_rust/libtls_rust.rs")],
+            manifest=c.src("libtls_rust/linker.metadata"),
+            lang="rust",
+        )
+        install(c, "examples/libtls_rust.wap", wap)

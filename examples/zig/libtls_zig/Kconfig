@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBTLS_ZIG
+    bool "libtls_zig (a Zig main module that takes crypto from libtls.wlp)"
+    default y
+    depends on ZIG_ENABLE

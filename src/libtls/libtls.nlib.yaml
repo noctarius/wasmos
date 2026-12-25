@@ -1,0 +1,139 @@
+# The bridged interface of libtls.wlp (scripts/gen_native_lib.py): the calls
+# its facade makes into the mbedTLS payload. The library's C API
+# (wasmos/crypto.h) is the hand-written facade in facade/, which calls these;
+# they are not exported (hidden). Every function returns 0 or a byte count
+# (>= 0), or a negative packed code (abi/errors.yaml, domain crypto). The
+# lengths below are the bytes the native code addresses, so the facade makes
+# exactly those ranges addressable; the algorithm constants they name are
+# those of wasmos/crypto.h.
+library: libtls
+hidden: true
+fibers: 4
+# An RSA verification and an ECDSA signature keep their bignums on the stack
+# of the call that runs them.
+fiber_stack: 0x20000
+callbacks:
+  # Fills `len` bytes at `buf` from the kernel's entropy: 0, or
+  # WASMOS_ERR_CRYPTO_NO_ENTROPY.
+  - name: random
+    params:
+      - {name: buf, type: ptr}
+      - {name: len, type: u32}
+    returns: i32
+functions:
+  # Starts the crypto core and records the callback that supplies randomness.
+  - name: libtls_init
+    params:
+      - {name: random, type: funcref}
+    returns: i32
+  - name: libtls_hash
+    params:
+      - {name: alg, type: u32}
+      - {name: in, type: ptr, const: true, len: "in_len"}
+      - {name: in_len, type: u32}
+      - {name: out, type: ptr, len: "out_cap"}
+      - {name: out_cap, type: u32}
+    returns: i32
+  - name: libtls_hmac
+    params:
+      - {name: alg, type: u32}
+      - {name: key, type: ptr, const: true, len: "key_len"}
+      - {name: key_len, type: u32}
+      - {name: in, type: ptr, const: true, len: "in_len"}
+      - {name: in_len, type: u32}
+      - {name: out, type: ptr, len: "out_cap"}
+      - {name: out_cap, type: u32}
+    returns: i32
+  - name: libtls_hkdf_extract
+    params:
+      - {name: alg, type: u32}
+      - {name: salt, type: ptr, const: true, len: "salt_len"}
+      - {name: salt_len, type: u32}
+      - {name: ikm, type: ptr, const: true, len: "ikm_len"}
+      - {name: ikm_len, type: u32}
+      - {name: prk, type: ptr, len: "prk_cap"}
+      - {name: prk_cap, type: u32}
+    returns: i32
+  - name: libtls_hkdf_expand
+    params:
+      - {name: alg, type: u32}
+      - {name: prk, type: ptr, const: true, len: "prk_len"}
+      - {name: prk_len, type: u32}
+      - {name: info, type: ptr, const: true, len: "info_len"}
+      - {name: info_len, type: u32}
+      - {name: out, type: ptr, len: "out_len"}
+      - {name: out_len, type: u32}
+    returns: i32
+  # AEAD: a 16-byte key for WASMOS_CRYPTO_AES_128_GCM (1), else 32; a 12-byte
+  # nonce; a 16-byte tag after the ciphertext.
+  - name: libtls_aead_seal
+    params:
+      - {name: alg, type: u32}
+      - {name: key, type: ptr, const: true, len: "alg == 1 ? 16 : 32"}
+      - {name: nonce, type: ptr, const: true, len: "12"}
+      - {name: aad, type: ptr, const: true, len: "aad_len"}
+      - {name: aad_len, type: u32}
+      - {name: in, type: ptr, const: true, len: "in_len"}
+      - {name: in_len, type: u32}
+      - {name: out, type: ptr, len: "in_len + 16"}
+    returns: i32
+  - name: libtls_aead_open
+    params:
+      - {name: alg, type: u32}
+      - {name: key, type: ptr, const: true, len: "alg == 1 ? 16 : 32"}
+      - {name: nonce, type: ptr, const: true, len: "12"}
+      - {name: aad, type: ptr, const: true, len: "aad_len"}
+      - {name: aad_len, type: u32}
+      - {name: in, type: ptr, const: true, len: "in_len"}
+      - {name: in_len, type: u32}
+      - {name: out, type: ptr, len: "in_len - 16"}
+    returns: i32
+  # Elliptic curves: a 32-byte private key; a public key of 32 bytes for
+  # WASMOS_CRYPTO_X25519 (1), else 65 (an uncompressed P-256 point).
+  - name: libtls_ec_keypair
+    params:
+      - {name: curve, type: u32}
+      - {name: priv, type: ptr, len: "32"}
+      - {name: pub, type: ptr, len: "curve == 1 ? 32 : 65"}
+    returns: i32
+  - name: libtls_ec_public
+    params:
+      - {name: curve, type: u32}
+      - {name: priv, type: ptr, const: true, len: "32"}
+      - {name: pub, type: ptr, len: "curve == 1 ? 32 : 65"}
+    returns: i32
+  - name: libtls_ecdh
+    params:
+      - {name: curve, type: u32}
+      - {name: priv, type: ptr, const: true, len: "32"}
+      - {name: peer, type: ptr, const: true, len: "curve == 1 ? 32 : 65"}
+      - {name: shared, type: ptr, len: "32"}
+    returns: i32
+  # ECDSA over P-256: a 64-byte signature, r then s.
+  - name: libtls_ecdsa_sign
+    params:
+      - {name: hash, type: u32}
+      - {name: priv, type: ptr, const: true, len: "32"}
+      - {name: msg, type: ptr, const: true, len: "msg_len"}
+      - {name: msg_len, type: u32}
+      - {name: sig, type: ptr, len: "64"}
+    returns: i32
+  - name: libtls_ecdsa_verify
+    params:
+      - {name: hash, type: u32}
+      - {name: pub, type: ptr, const: true, len: "65"}
+      - {name: msg, type: ptr, const: true, len: "msg_len"}
+      - {name: msg_len, type: u32}
+      - {name: sig, type: ptr, const: true, len: "64"}
+    returns: i32
+  - name: libtls_rsa_verify
+    params:
+      - {name: scheme, type: u32}
+      - {name: hash, type: u32}
+      - {name: key, type: ptr, const: true, len: "key_len"}
+      - {name: key_len, type: u32}
+      - {name: msg, type: ptr, const: true, len: "msg_len"}
+      - {name: msg_len, type: u32}
+      - {name: sig, type: ptr, const: true, len: "sig_len"}
+      - {name: sig_len, type: u32}
+    returns: i32

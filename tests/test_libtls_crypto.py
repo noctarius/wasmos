@@ -1,0 +1,286 @@
+"""The crypto API of libtls.wlp (wasmos/crypto.h; docs/architecture/41-dynamic-libraries.md, "Native-Backed Libraries").
+
+examples/c/libtls_probe is a position-independent main module that needs
+libtls.wlp from /boot/system/lib, a native-backed library whose native payload
+is mbedTLS 3.6 behind the PSA Crypto API. The probe runs the published
+known-answer vector of every primitive -- the FIPS 180-4 and FIPS 202 hashes,
+HMAC (RFC 4231), HKDF (RFC 5869), AES-GCM (the GCM specification's test cases
+4 and 16), ChaCha20-Poly1305 (RFC 8439), X25519 (RFC 7748), P-256 ECDH
+(RFC 5903), deterministic ECDSA (RFC 6979) -- plus RSA signatures OpenSSL made,
+the refusals of a forged tag, signature, off-curve point and malformed key, and
+randomness from the kernel's entropy through the facade. Each check prints a
+line of its own, so a failure names the primitive and what it computed.
+
+A fixed-layout main module in each other language (examples/rust/libtls_rust,
+examples/go/libtls_go, examples/zig/libtls_zig,
+examples/assemblyscript/libtls_as) takes the library through the SDK's
+binding: SHA-256 of "abc", a ChaCha20-Poly1305 seal under RFC 8439 2.8.2's
+key, nonce and AAD, and the refused open of that seal with a flipped tag
+byte.
+
+Every check that draws randomness -- key generation, and the blinding mbedTLS
+applies to every elliptic-curve scalar multiplication -- needs random_get,
+which an aarch64 host CPU under HVF may lack (tests/test_random_get.py). The
+probe then expects those checks to fail with WASMOS_ERR_CRYPTO_NO_ENTROPY;
+where the CPU model has the instruction (x86_64, aarch64 under TCG) the test
+requires the entropy and the answers.
+"""
+
+import os
+from dataclasses import replace
+import re
+import sys
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import (
+    QemuSession,
+    build_config_enabled,
+    default_accel,
+    default_config,
+)
+
+# Every check the probe makes, in the order it prints them. A name printed
+# twice is a check made twice (both public keys, both sides of a key
+# agreement).
+CHECKS = [
+    "sha256",
+    "sha384",
+    "sha512",
+    "sha3-256",
+    "sha3-384",
+    "sha3-512",
+    "hash-short",
+    "hash-alg",
+    "hmac-sha256",
+    "hmac-sha512",
+    "hmac-empty",
+    "hkdf-extract",
+    "hkdf-expand",
+    "hkdf-empty",
+    "aes128-gcm",
+    "aes128-gcm-open",
+    "aes128-gcm-forged",
+    "aes256-gcm",
+    "aes256-gcm-open",
+    "aes256-gcm-forged",
+    "chacha20-poly1305",
+    "chacha20-poly1305-open",
+    "chacha20-poly1305-forged",
+    "x25519-public",
+    "x25519-public",
+    "x25519",
+    "x25519",
+    "p256-ecdh-public",
+    "p256-ecdh-public",
+    "p256-ecdh",
+    "p256-ecdh",
+    "p256-ecdh-offcurve",
+    "ecdsa-sign",
+    "ecdsa-verify",
+    "ecdsa-verify-other",
+    "rsa-pkcs1v15",
+    "rsa-pkcs1v15-rsapublickey",
+    "rsa-pss",
+    "rsa-pss-forged",
+    "rsa-badkey",
+    "random",
+    "x25519-keypair",
+    "p256-keypair",
+    "ecdsa-fresh",
+]
+ENTROPY = re.compile(rb"libtls_probe: entropy (available|unavailable)")
+SUMMARY = re.compile(rb"libtls_probe: (\d+) passed (\d+) failed")
+RESULT = re.compile(rb"libtls_probe: (\S+) (ok|FAIL[^\r\n]*)")
+# What every language probe prints after its name: SHA-256 of "abc" (32
+# bytes; first 0xba, last 0xad), the seal of "wasmos" (22 bytes; first
+# ciphertext byte 0xe8, last tag byte 0xa2, computed with Python's
+# cryptography package), and WASMOS_ERR_CRYPTO_AUTH (-0x00300005).
+LANGUAGE_TAIL = b": sha256 32 186 173 chacha 22 232 162 forged -3145733"
+# Kernel log: a link-set member instantiated from its package's AOT binary.
+AOT_MEMBER = "[warp-driver] link set: using AOT binary for libtls.wlp"
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
+    and build_config_enabled("WASMOS_PROBE_LIBTLS_PROBE"),
+    "the tree does not run link sets or does not build libtls_probe",
+)
+class LibtlsCryptoTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg = default_config()
+        cls.session = QemuSession(cls.cfg, timeout_s=120, echo=True)
+        cls.session.start()
+        cls.session.require_prompt()
+        cls.session.send_command("cd /boot/examples", timeout_s=30)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def _run_probe(self) -> None:
+        start = self.session.send_command("libtls_probe", timeout_s=60)
+        if not self.session.expect_from(start, ENTROPY, timeout_s=60):
+            self.fail(
+                f"libtls_probe did not start\n--- tail ---\n{self.session.tail()}\n"
+            )
+        entropy = ENTROPY.search(self.session.buf, start)
+        accel = os.environ.get("WASMOS_QEMU_ACCEL", "").strip() or default_accel(
+            self.cfg.arch
+        )
+        if self.cfg.arch == "x86_64" or accel == "tcg":
+            # The CPU model has the instruction, so random_get must be served.
+            self.assertEqual(entropy.group(1), b"available", "random_get")
+        if not self.session.expect_from(start, SUMMARY, timeout_s=90):
+            self.fail(
+                f"libtls_probe printed no summary\n--- tail ---\n{self.session.tail()}\n"
+            )
+        summary = SUMMARY.search(self.session.buf, start)
+        results = RESULT.findall(self.session.buf, start)
+        names = [name.decode() for name, _ in results]
+        failed = [
+            f"{name.decode()}: {verdict.decode()}"
+            for name, verdict in results
+            if verdict != b"ok"
+        ]
+        self.assertEqual(failed, [], "known-answer checks failed")
+        self.assertEqual(names, CHECKS, "the probe did not make every check")
+        self.assertEqual(
+            (int(summary.group(1)), int(summary.group(2))), (len(CHECKS), 0), "summary"
+        )
+
+    def test_a_every_primitive_matches_its_known_answer(self):
+        self._run_probe()
+
+    def test_b_the_library_loads_again_after_the_process_exits(self):
+        # Each run maps the payload and its fiber stacks and frees them at exit;
+        # the PSA core starts afresh in each process.
+        for _ in range(3):
+            self._run_probe()
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"),
+        "the tree does not load AOT binaries of link sets",
+    )
+    def test_c_the_facade_runs_from_its_aot_binary(self):
+        self._run_probe()
+        log = self.session.syslog_tail(1 << 20)
+        self.assertIn(
+            AOT_MEMBER,
+            log,
+            f"libtls.wlp not from AOT\n--- kernel log ---\n{log[-4096:]}",
+        )
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
+    "the tree does not run link sets",
+)
+class LibtlsLanguagesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
+        cls.session.start()
+        cls.session.require_prompt()
+        cls.session.send_command("cd /boot/examples", timeout_s=30)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def _runs(self, command: str) -> None:
+        start = self.session.send_command(command, timeout_s=60)
+        line = command.encode() + LANGUAGE_TAIL
+        if not self.session.expect_from(start, line, timeout_s=60):
+            self.fail(f"{command}: no {line!r}\n--- tail ---\n{self.session.tail()}\n")
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_PROBE_LIBTLS_RUST"), "no libtls_rust"
+    )
+    def test_rust(self):
+        self._runs("libtls_rust")
+
+    @unittest.skipUnless(build_config_enabled("WASMOS_PROBE_LIBTLS_GO"), "no libtls_go")
+    def test_go(self):
+        self._runs("libtls_go")
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_PROBE_LIBTLS_ZIG"), "no libtls_zig"
+    )
+    def test_zig(self):
+        self._runs("libtls_zig")
+
+    @unittest.skipUnless(build_config_enabled("WASMOS_PROBE_LIBTLS_AS"), "no libtls_as")
+    def test_assemblyscript(self):
+        self._runs("libtls_as")
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
+    and build_config_enabled("WASMOS_PROBE_LIBTLS_PROBE"),
+    "the tree does not run link sets or does not build libtls_probe",
+)
+class LibtlsNoEntropyTest(unittest.TestCase):
+    """On a CPU without a random-number instruction random_get answers
+    UNSUPPORTED, and libtls fails closed: every check that draws randomness
+    answers WASMOS_ERR_CRYPTO_NO_ENTROPY, which the probe requires once it
+    reports "entropy unavailable", while the deterministic checks still
+    match their known answers. The CPU is x86_64's "max" model with RDRAND
+    turned off; QEMU's aarch64 "max" has no property that removes RNDR."""
+
+    @classmethod
+    def setUpClass(cls):
+        cfg = default_config()
+        if cfg.arch != "x86_64":
+            raise unittest.SkipTest(
+                "only an x86_64 CPU model drops its RNG instruction"
+            )
+        cls.session = QemuSession(
+            replace(cfg, cpu_props="rdrand=off"), timeout_s=120, echo=True
+        )
+        cls.session.start()
+        cls.session.require_prompt()
+        cls.session.send_command("cd /boot/examples", timeout_s=30)
+
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls, "session", None):
+            cls.session.send("halt")
+            cls.session.close()
+
+    def test_randomness_fails_closed_with_a_named_error(self):
+        start = self.session.send_command("libtls_probe", timeout_s=60)
+        if not self.session.expect_from(start, SUMMARY, timeout_s=90):
+            self.fail(
+                f"libtls_probe printed no summary\n--- tail ---\n{self.session.tail()}\n"
+            )
+        entropy = ENTROPY.search(self.session.buf, start)
+        self.assertIsNotNone(entropy)
+        self.assertEqual(
+            entropy.group(1), b"unavailable", "random_get served without RDRAND"
+        )
+        failed = [
+            f"{n.decode()}: {v.decode()}"
+            for n, v in RESULT.findall(self.session.buf, start)
+            if v != b"ok"
+        ]
+        self.assertEqual(failed, [], "checks failed without entropy")
+        summary = SUMMARY.search(self.session.buf, start)
+        self.assertEqual(
+            (int(summary.group(1)), int(summary.group(2))), (len(CHECKS), 0)
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

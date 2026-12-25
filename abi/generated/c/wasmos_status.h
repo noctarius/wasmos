@@ -78,6 +78,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_VG = 45, /* libvg (src/libvg, wasmos/libvg.h): SVG and TinyVG images parsed and rasterized, shared as libvg.wlp. A NULL argument is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_NLIB = 46, /* the bridge between a native-backed library's facade and its native code (wasmos_native_lib.h; docs/architecture/41-dynamic-libraries.md): statuses a bridged call returns in place of WASMOS_NLIB_DONE. Loading such a library fails with dl codes */
     WASMOS_ERR_DOMAIN_SCRIPT = 47, /* the .rc script engine of libc (src/libc/src/script.c, wasmos/script.h; docs/SCRIPT_ENGINE.md): why wasmos_script_run, wasmos_script_runner_start, wasmos_script_runner_feed or wasmos_script_echo_expand failed, and the reason a runner records for a script that failed (wasmos_script_runner_t.error). A host's own code, such as a read failure it feeds, is recorded unchanged */
+    WASMOS_ERR_DOMAIN_CRYPTO = 48, /* the crypto API of libtls.wlp (wasmos/crypto.h; docs/architecture/41-dynamic-libraries.md): why a hash, MAC, key derivation, AEAD, key agreement, signature or random-bytes call failed. A failure of the bridge itself is an nlib code */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -598,6 +599,15 @@ enum {
     WASMOS_ERR_SCRIPT_HOOK_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 5), /* a hook went pending under wasmos_script_run, which has nothing to complete it with */
     WASMOS_ERR_SCRIPT_EXPAND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 6), /* the text cannot be expanded: an unterminated quote, or a result longer than the output buffer */
     WASMOS_ERR_SCRIPT_NOT_LOADING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SCRIPT, 7), /* text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed */
+    WASMOS_ERR_CRYPTO_BAD_ARGS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 1), /* an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range) */
+    WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 2), /* the output buffer is shorter than the result */
+    WASMOS_ERR_CRYPTO_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 3), /* the algorithm is named by the API but not built into the library */
+    WASMOS_ERR_CRYPTO_BAD_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 4), /* a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key */
+    WASMOS_ERR_CRYPTO_AUTH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 5), /* an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written */
+    WASMOS_ERR_CRYPTO_SIGNATURE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 6), /* a signature does not verify under the key and message */
+    WASMOS_ERR_CRYPTO_NO_ENTROPY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 7), /* no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction */
+    WASMOS_ERR_CRYPTO_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 8), /* the library's heap could not grow for the operation */
+    WASMOS_ERR_CRYPTO_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CRYPTO, 9), /* the crypto core failed for a reason none of the other codes names */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -686,6 +696,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_VG: return "vg";
     case WASMOS_ERR_DOMAIN_NLIB: return "nlib";
     case WASMOS_ERR_DOMAIN_SCRIPT: return "script";
+    case WASMOS_ERR_DOMAIN_CRYPTO: return "crypto";
     default: return "unknown";
     }
 }
@@ -1202,6 +1213,15 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_SCRIPT_HOOK_PENDING: return "script.HOOK_PENDING";
     case WASMOS_ERR_SCRIPT_EXPAND: return "script.EXPAND";
     case WASMOS_ERR_SCRIPT_NOT_LOADING: return "script.NOT_LOADING";
+    case WASMOS_ERR_CRYPTO_BAD_ARGS: return "crypto.BAD_ARGS";
+    case WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL: return "crypto.BUFFER_TOO_SMALL";
+    case WASMOS_ERR_CRYPTO_UNSUPPORTED: return "crypto.UNSUPPORTED";
+    case WASMOS_ERR_CRYPTO_BAD_KEY: return "crypto.BAD_KEY";
+    case WASMOS_ERR_CRYPTO_AUTH: return "crypto.AUTH";
+    case WASMOS_ERR_CRYPTO_SIGNATURE: return "crypto.SIGNATURE";
+    case WASMOS_ERR_CRYPTO_NO_ENTROPY: return "crypto.NO_ENTROPY";
+    case WASMOS_ERR_CRYPTO_NO_MEMORY: return "crypto.NO_MEMORY";
+    case WASMOS_ERR_CRYPTO_FAILED: return "crypto.FAILED";
     default: return "unknown";
     }
 }
@@ -1718,6 +1738,15 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_SCRIPT_HOOK_PENDING: return "a hook went pending under wasmos_script_run, which has nothing to complete it with";
     case WASMOS_ERR_SCRIPT_EXPAND: return "the text cannot be expanded: an unterminated quote, or a result longer than the output buffer";
     case WASMOS_ERR_SCRIPT_NOT_LOADING: return "text fed with no host-loaded file to take it: no file is open, the newest open file is read by the runner itself (no on_load), or its end was already fed";
+    case WASMOS_ERR_CRYPTO_BAD_ARGS: return "an algorithm, curve or scheme the API does not name, a NULL buffer with a nonzero length, or a length the algorithm refuses (a key, nonce, salt or output length out of range)";
+    case WASMOS_ERR_CRYPTO_BUFFER_TOO_SMALL: return "the output buffer is shorter than the result";
+    case WASMOS_ERR_CRYPTO_UNSUPPORTED: return "the algorithm is named by the API but not built into the library";
+    case WASMOS_ERR_CRYPTO_BAD_KEY: return "a key does not import: a private scalar out of range for its curve, a public point not on the curve, or a malformed RSA public key";
+    case WASMOS_ERR_CRYPTO_AUTH: return "an AEAD open found the tag does not authenticate the ciphertext and associated data; no plaintext is written";
+    case WASMOS_ERR_CRYPTO_SIGNATURE: return "a signature does not verify under the key and message";
+    case WASMOS_ERR_CRYPTO_NO_ENTROPY: return "no randomness: the runtime has no random_get (wasm3) or the CPU no random-number instruction";
+    case WASMOS_ERR_CRYPTO_NO_MEMORY: return "the library's heap could not grow for the operation";
+    case WASMOS_ERR_CRYPTO_FAILED: return "the crypto core failed for a reason none of the other codes names";
     default: return "unknown error";
     }
 }

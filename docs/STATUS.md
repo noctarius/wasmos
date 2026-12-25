@@ -2916,7 +2916,9 @@ linked feature documents for rationale and rollout plans.
   single loadable-keymap decoder, a default-visible system console (vt-1), the
   serial-bound selector (`tty -s N`), lazy per-slot shells, and tty switches that
   repaint with one shared-buffer grid blit. The compositor owns the framebuffer
-  only while vt-0 is visible (`VT_IPC_VIS_NOTIFY`).
+  only while vt-0 is visible (`VT_IPC_VIS_NOTIFY`). It answers a hide with
+  `VT_IPC_VIS_RELEASED`, and the vt repaints its text slot over any frame the
+  compositor composed before the notify arrived (#503).
 - Console output is routed by slot. Every process has a controlling slot
   (`process_t.ctty`): a shell gets the slot it was spawned for, anything else
   inherits its requester's, and services/drivers have none. `wasmos_console_write`

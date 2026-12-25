@@ -816,7 +816,9 @@ pub const VT_IPC_KEY_FORWARD: i32 = 0x782;
 /// vt -> compositor (the vt-0 key sink): the visible slot changed.  The
 /// compositor owns the framebuffer only while vt-0 is visible; on this notify
 /// it resumes/relinquishes drawing.  Fire-and-forget.  arg0=1 if vt-0 is now
-/// the visible slot, 0 otherwise.
+/// the visible slot, 0 otherwise; arg1=the switch generation the change
+/// belongs to (VT_IPC_SWITCH_TTY's RESP arg0).  The compositor answers a 0
+/// with VT_IPC_VIS_RELEASED.
 pub const VT_IPC_VIS_NOTIFY: i32 = 0x783;
 /// kernel -> vt: console records are pending in the ring registered through
 /// wasmos_klog_register_ring.  Fire-and-forget, carries no payload: the vt
@@ -829,6 +831,13 @@ pub const VT_IPC_KLOG_NOTIFY: i32 = 0x784;
 /// VT_PTY_FETCH_REQ.  Fire-and-forget, arg0=slot.  Edge-triggered: sent once,
 /// then not again until the master has fetched.
 pub const VT_PTY_DIRTY: i32 = 0x785;
+/// compositor -> vt: answers VT_IPC_VIS_NOTIFY 0.  The compositor has
+/// stopped drawing, and every frame it composed before reaching the notify
+/// is in the framebuffer.  The vt repaints the visible text slot, since such
+/// a frame can have landed over the repaint it made when switching.
+/// Fire-and-forget.  arg0=the notify's switch generation.  The vt takes it
+/// only from the vt-0 key sink and only for the current generation.
+pub const VT_IPC_VIS_RELEASED: i32 = 0x786;
 pub const VT_IPC_ERROR: i32 = 0x7FF;
 
 // serial (0x500..0x5FF)

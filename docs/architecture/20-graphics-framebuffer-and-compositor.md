@@ -226,7 +226,11 @@ server (`fbtext_server.c`). While locked, `CELL_WRITE`, `CURSOR_SET`, `SCROLL`,
 when the first window presents (`active_presented_window_count() > 0`,
 `sync_console_mode_for_windows` → `try_switch_to_gfx_tty`). After that the VT
 owns the handoff: it drives `g_overlay_locked` from `VT_IPC_VIS_NOTIFY`
-(locked while vt-0 is visible, released when a text slot is shown). The
+(locked while vt-0 is visible, released when a text slot is shown), taken only
+from the bound vt. The compositor answers a hide with `VT_IPC_VIS_RELEASED`
+once it has stopped drawing, and the vt repaints its text slot over any frame
+composed before the notify arrived
+([19-virtual-terminal.md](19-virtual-terminal.md), "Framebuffer ownership"). The
 compositor does not unlock when the window count returns to zero.
 An FBTEXT server clears the whole framebuffer and replays the early log before
 it binds `fb`, and starts unlocked; when `fb` binds while vt-0 is visible, the

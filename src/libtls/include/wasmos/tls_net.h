@@ -115,9 +115,9 @@ static inline int32_t wasmos_tls_net__send(int32_t tls, wasmos_net_tcp_t* s) {
     for (;;) {
         uint32_t room = wasmos_ringbuf_free(&s->tx);
         if (room == 0u) {
-            /* Armed before the ring is read again, so room net-stack frees
-             * after that read is answered (wasmos/ringbuf.h, "waiting for
-             * room"). */
+            /* The wait is armed before the free space is read again, so
+             * either that read sees the room net-stack frees or net-stack
+             * answers the wait (wasmos/ringbuf.h, "waiting for room"). */
             if (wasmos_tls_pending(tls) <= 0) {
                 break;
             }
@@ -401,7 +401,7 @@ static inline int32_t wasmos_tls_net_close(int32_t tls, wasmos_net_tcp_t* s) {
         if (wasmos_tls_net__reset(s)) {
             return WASMOS_ERR_NET_RESET;
         }
-        /* Armed before the ring is read again, as in wasmos_tls_net__send;
+        /* Armed before the ring is read again, as in wasmos_tls_net__send.
          * net-stack's reset wakes the wait too (NET_IPC_RX_NOTIFY). */
         if (wasmos_ringbuf_arm_space(&s->tx) == s->tx.capacity) {
             break;

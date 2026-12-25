@@ -202,8 +202,8 @@ int32_t wasmos_ipc_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, in
         g_stack_answer = 0;
     }
     memset(out, 0, sizeof(*out));
-    out->type = wasmos_ringbuf_space_waiter(g_stack_tx) ? NET_IPC_TX_SPACE_NOTIFY
-                                                        : NET_IPC_RX_NOTIFY;
+    out->type =
+        wasmos_ringbuf_space_waiter(g_stack_tx) ? NET_IPC_TX_SPACE_NOTIFY : NET_IPC_RX_NOTIFY;
     out->arg0 = 3;
     return 1;
 }

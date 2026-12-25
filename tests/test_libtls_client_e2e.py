@@ -458,7 +458,9 @@ class _ClientSession:
         self.assertEqual(int(later.group(1)), 1, "a load after them, the same count")
         # Regression: #1058 -- a load after an earlier one added roots asked
         # the keyring for the store again.
-        self.assertEqual(later.group(2), b"settled", "a later load asks the keyring nothing")
+        self.assertEqual(
+            later.group(2), b"settled", "a later load asks the keyring nothing"
+        )
         self.assertIn(TRUST_API, session.buf[start:], "PENDING, cancel")
         return start, ENTROPY.search(session.buf, start).group(1) == b"available"
 

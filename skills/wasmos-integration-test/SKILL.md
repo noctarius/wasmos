@@ -55,7 +55,7 @@ has one; `--host-matrix` feeds CI's kernel unit-test job with the hosts that
 have a runner. aarch64-darwin has none (macOS runners are scarce and slow) and
 is tested locally.
 
-CI builds each runtime's tree once (`prebuilt-tree` in `ci.yml`) and every
+CI builds each configuration's tree once (`prebuilt-tree` in `ci.yml`) and every
 battery job runs from it through `scripts/ci_battery_handoff.py` with
 `WASMOS_TEST_PREBUILT=1`, without a toolchain. A test that needs the build
 toolchain at run time skips there and runs in a job that has one instead

@@ -1,5 +1,4 @@
-/* warp/linker_stubs.cpp - Linker stubs for symbols required when the WARP
- * backend is selected.
+/* warp/linker_stubs.cpp - Linker stubs for symbols WARP requires.
  *
  * Provides:
  *   - Minimal RTTI typeinfo vtables for __cxxabiv1 — the catch clauses in
@@ -34,7 +33,7 @@ void* malloc(size_t size) {
 }
 
 /* Frees a block from malloc above.  A null pointer is a no-op.  This is also the
- * kernel-wide free() in a WARP build (poll.c calls it). */
+ * kernel-wide free() (poll.c calls it). */
 void free(void* ptr) {
     kfree_small(ptr);
 }

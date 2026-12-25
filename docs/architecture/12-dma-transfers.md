@@ -184,7 +184,7 @@ once, and each window's goes when the window is detached.
 Detach is driven from the registry. Every operation that can end a window's
 authority -- release, ownership transfer, unborrow, context teardown -- calls the
 revoke hook (`xfer_buffer_set_revoke_hook`) with the object's id, after dropping
-the registry lock. The hook belongs to the WASM runtime the kernel is built with.
+the registry lock. The hook belongs to the WARP glue (`src/kernel/warp`).
 It re-checks every window over that object, in any process, with
 `xfer_buffer_cpu_authorized`, and detaches the ones that fail the check. A map
 that races a revoke records its window first and runs the same re-check before

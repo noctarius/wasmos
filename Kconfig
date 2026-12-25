@@ -37,9 +37,9 @@ config WASMOS_WARP_RUNTIME_LOAD_AOT
     default y
     help
       WARP is the WASM runtime: a single-pass compiler (libs/warp)
-      whose guests run at ring 3. When disabled, every WARP app takes the JIT path (initFromBytecode)
-      without changing any packed artifact, so an AOT build and a JIT build
-      differ only in the kernel. The bundled AOT code is compiled for the
+      whose guests run at ring 3. When disabled, every WARP app takes the
+      JIT path (initFromBytecode) without changing any packed artifact, so
+      an AOT build and a JIT build differ only in the kernel. The bundled AOT code is compiled for the
       tree's architecture (src/tools/warp_aot).
 
 choice

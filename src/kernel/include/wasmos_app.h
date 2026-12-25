@@ -391,8 +391,7 @@ typedef struct {
  * WASMOS_APP_FLAG_LIBRARY, a WASMOS_ERR_DL_* code from dylink.h, or
  * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL when the subsystem cannot judge
  * imports; each refusal is logged with the member and, for an import, its
- * name. Independent of the configured runtime: the caller decides whether the
- * runtime loads link sets. */
+ * name. */
 int32_t wasmos_app_check_link_set(const wasmos_app_desc_t* desc, const wasmos_app_library_t* libs,
                                   uint32_t lib_count);
 

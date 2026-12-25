@@ -2478,7 +2478,7 @@ extern "C" {
 
 /* Nothing to initialize under WARP: the only state this owned was the VM
  * thread-slot table, retired with the thread_* host calls. The symbol stays
- * because kernel.c calls it for whichever runtime is built. */
+ * because kernel.c calls it during bring-up (wasm_driver.h). */
 void wasm_driver_init(void) {}
 
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,

@@ -29,7 +29,7 @@
 void warp_release_pid(uint32_t pid);
 
 /* CPU windows a guest holds on transfer buffers (xfer_buffer_map), implemented
- * by whichever WASM runtime the kernel is built with.
+ * by the WARP glue (src/kernel/warp).
  *
  * wasm_xfer_windows_revoked is the xfer_buffer revoke hook (xfer_buffer.h):
  * it detaches every window over `buffer_id` (every object for 0), in any

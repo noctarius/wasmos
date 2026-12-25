@@ -78,7 +78,8 @@ extern "C" {
 #endif
 
 /* Fills `len` bytes at `out` from the kernel's entropy (random_get). Returns
- * 0, or WASMOS_ERR_CRYPTO_NO_ENTROPY when the runtime or the CPU has none. */
+ * 0, or WASMOS_ERR_CRYPTO_NO_ENTROPY when the CPU has no random-number
+ * instruction. */
 int32_t wasmos_crypto_random(void* out, uint32_t len);
 
 /* Writes the digest of `in_len` bytes at `in` under hash `alg` to `out`.

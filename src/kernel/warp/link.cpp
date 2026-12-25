@@ -924,8 +924,8 @@ static void warp_block_unpin(uint64_t phys) {
 
 /* hostcalls.yaml `block_buffer_phys`: physical base of this process's private 8 KiB
  * block buffer, allocated on first call and freed by warp_release_pid.  This backend
- * allocates below WARP_BLOCK_BUF_PHYS_LIMIT (512 MiB on x86_64, inside ATA's 32-bit DMA
- * range).
+ * allocates below WARP_BLOCK_BUF_PHYS_LIMIT (BLOCK_BUFFER_PHYS_LIMIT, 2 GiB: inside
+ * ATA's 32-bit DMA range, with bit 31 clear).
  * Returns the address as a u32 — it shares one signed i32 with the error codes, which
  * is why block_buffer_check_phys asserts bit 31 stays clear instead of trusting the
  * allocator's pool.  Errors are WASMOS_ERR_BLOCK_NO_SLOT / NO_BACKING / ABOVE_4G. */

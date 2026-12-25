@@ -78,7 +78,7 @@ typedef struct {
  * prepares nothing. */
 void wasm_driver_init(void);
 
-/* Instantiate the configured runtime backend and load the WASM module described
+/* Instantiate WARP for the WASM module described
  * by manifest, registering all host-call imports before returning. The manifest
  * is copied into *driver, but the pointers it holds (name, module_bytes) are
  * borrowed and must outlive the driver. Returns 0 on success or a negative packed code, which the
@@ -92,7 +92,7 @@ void wasm_driver_init(void);
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                       uint32_t owner_context_id);
 
-/* Whether the configured runtime provides the function import module.name: non-zero
+/* Whether WARP provides the function import module.name: non-zero
  * when it links that host call, 0 when a module importing it would hold an unlinked
  * import. Answered from the same table the runtime links modules against (the
  * ring-3 symbol table), so

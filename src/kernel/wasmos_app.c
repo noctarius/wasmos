@@ -330,9 +330,8 @@ static int wasmos_register_builtin_subsystems_once_locked(void) {
 }
 
 /* Registers the built-in subsystem handlers — the native one, the generic
- * "WASM" tag, and the tag of whichever WASM runtime this build uses (plus
- * "WARP+JIT" on a WARP build).  Idempotent: a second call sees the initialised
- * flag and returns 0 without re-registering.
+ * "WASM" tag, and the WARP tags "WARP" and "WARP+JIT".  Idempotent: a second call sees the
+ * initialised flag and returns 0 without re-registering.
  *
  * Must run before any package is resolved, since wasmos_app_resolve_subsystem
  * fails for a tag with no handler.  Returns 0 on success and -1 if any

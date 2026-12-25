@@ -1340,7 +1340,8 @@ static int wasmos_app_refuse(const wasmos_app_desc_t* desc, const char* reason, 
  * ring-3 loader runs at any admitted trust (docs/architecture/
  * 11-ring3-isolation-and-separation.md). Each is logged with the package's name;
  * 0 for any other package.
- * TODO(#175): the ring-0 refusal goes with the ring-0 native loader in P6. */
+ * TODO(#175): the ring-0 native loader still runs images in kernel mode, so
+ * this trust check stays until P6 removes that loader. */
 static int wasmos_app_refuse_untrusted(const wasmos_app_desc_t* desc, uint32_t trust) {
     if (trust == WASMOS_APP_TRUST_INVALID) {
         return wasmos_app_refuse(

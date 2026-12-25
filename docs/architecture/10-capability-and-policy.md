@@ -456,9 +456,14 @@ two ever disagree.
 
 The signature also decides whether a package's WARP AOT code may run. AOT code
 executes as native code and skips the checks WARP's compiler emits for the
-bytecode, so it is trusted like a native image: only a system or publisher
-package has it used, and an unsigned one runs from its bytecode
+bytecode, so only a system or publisher package has it used; an unsigned or
+allowed one runs from its bytecode
 ([Runtime and Packaging](13-runtime-and-packaging.md), "AOT Binaries").
+
+A native package's image is decided separately, by its `native_abi`: an image
+built for the ring-3 loader starts at any trust that admits the package, and an
+image built for the ring-0 loader starts only when the system key signed it
+(above, `PROC_SPAWN_RING0_NOT_SYSTEM`).
 
 Consequences for who holds what: the shell (`cli`) holds `svc.control` so the
 console user can run `svc`; the vt, which spawns the shell for each console

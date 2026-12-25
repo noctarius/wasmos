@@ -517,7 +517,8 @@ def native(b, name, objs, entry, manifest=None, image_base=None, elf=None, ring3
     linked at its own addresses and run in ring 0 (#175), which the kernel
     allows only a package signed with the system key (#838), so the package is
     signed with it wherever it lives.
-    TODO(#175): the ring-0 image and its signing go with the ring-0 loader."""
+    TODO(#175): the kernel still has a ring-0 loader, so a ring-0 image must be
+    signed with the system key until P6 removes that loader."""
     manifest = Path(manifest) if manifest else b.src("linker.metadata")
     elf = elf or f"{name}.elf"
     argv = [b.tools["ld.lld"]]

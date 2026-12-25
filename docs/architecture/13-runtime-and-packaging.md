@@ -280,14 +280,16 @@ payload that selects but does not validate as an image is refused with
 
 A NATIVE package (`subsystem_tag` `NATIVE`, its payload an ELF image rather
 than a wasm module) runs where its header's `native_abi` says
-(`wasmos_app_native_privilege`): `WASMOS_NATIVE_SYSCALL_ABI_TAG`
-(`abi/generated/c/wasmos_syscall_ids.h`, a hash of the system-call table of
-`abi/syscalls.yaml`) is an image built for ring 3 against that table, 0 an
-image the ring-0 loader runs -- only for a package the system key signed; any
-other is refused with `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM`
-([Capability and Policy](10-capability-and-policy.md), "Signed Packages") --
-and any other value is refused with `WASMOS_ERR_DRIVER_ABI_MISMATCH`. A ring-3 image is a static `ET_EXEC`
-linked at `MM_USER_IMAGE_BASE` (0x88_0000_0000) whose ELF entry is the
+(`wasmos_app_native_privilege`). The value
+`WASMOS_NATIVE_SYSCALL_ABI_TAG` (`abi/generated/c/wasmos_syscall_ids.h`, a
+hash of the system-call table of `abi/syscalls.yaml`) marks an image built for
+ring 3 against that table. The value 0 marks an image the ring-0 loader runs;
+such a package starts only when the system key signed it, and at any other
+trust it is refused with `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM`
+([Capability and Policy](10-capability-and-policy.md), "Signed Packages").
+Every other `native_abi` value is refused with
+`WASMOS_ERR_DRIVER_ABI_MISMATCH`. A ring-3 image is a static `ET_EXEC` linked
+at `MM_USER_IMAGE_BASE` (0x88_0000_0000) whose ELF entry is the
 libsys_native start file's `_wasmos_native_start`
 (`src/libsys/native/native_start.c`, `native_start_<arch>.S`); the manifest's
 entry is bound to the start file's `wasmos_native_entry`. The build does all
@@ -1024,7 +1026,10 @@ overridden by runtime FAT rules.
    thread.
 
 5. **Native payloads require privilege.** `WASMOS_APP_FLAG_NATIVE` without
-   `WASMOS_APP_FLAG_DRIVER` or `WASMOS_APP_FLAG_SERVICE` is a parse error; the container is rejected before spawn.
+   `WASMOS_APP_FLAG_DRIVER` or `WASMOS_APP_FLAG_SERVICE` is a parse error; the
+   container is rejected before spawn. A native image for the ring-0 loader
+   (`native_abi` 0) is admitted only at system trust; at any other trust
+   admission and start refuse it with `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM`.
 
 ---
 

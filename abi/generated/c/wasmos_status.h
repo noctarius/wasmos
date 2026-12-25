@@ -119,7 +119,7 @@ enum {
     WASMOS_ERR_PROC_SPAWN_NO_RUNTIME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 26), /* the package names a runtime this kernel does not provide; no child was created */
     WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 27), /* the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down */
     WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 28), /* the reserved lifecycle messages could not be attached to the new child, which was killed before it ran */
-    WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 29), /* the package is a native image built for the ring-0 loader (native_abi 0), and only a package signed with the build's system key runs in ring 0; an unsigned, allowed or publisher-signed native package must be built for the native system-call table (ring 3). No child was created */
+    WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 29), /* the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created */
     WASMOS_ERR_PROC_PM_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 1), /* PM already has an incompatible in-flight operation */
     WASMOS_ERR_PROC_PM_BAD_ENDPOINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 2), /* source endpoint owner lookup failed */
     WASMOS_ERR_PROC_PM_NO_CALLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 3), /* source endpoint owner has no live process */
@@ -1260,7 +1260,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_SPAWN_NO_RUNTIME: return "the package names a runtime this kernel does not provide; no child was created";
     case WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: return "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down";
     case WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: return "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran";
-    case WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: return "the package is a native image built for the ring-0 loader (native_abi 0), and only a package signed with the build's system key runs in ring 0; an unsigned, allowed or publisher-signed native package must be built for the native system-call table (ring 3). No child was created";
+    case WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: return "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created";
     case WASMOS_ERR_PROC_PM_BUSY: return "PM already has an incompatible in-flight operation";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "source endpoint owner lookup failed";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "source endpoint owner has no live process";

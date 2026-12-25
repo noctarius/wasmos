@@ -68,9 +68,7 @@ SYSTEM_ONLY = (
 # the shell's report of the spawn's answer, proc_spawn.RING0_NOT_SYSTEM
 # (abi/errors.yaml), from wasmos_strerror.
 RING0_REFUSED = b"[wasmos-app] refused, a ring-0 native image not signed with the system key: r0probe"
-RING0_EXEC_REFUSED = (
-    b"failed: the package is a native image built for the ring-0 loader"
-)
+RING0_EXEC_REFUSED = b"failed: the package is a native image for the ring-0 loader"
 R0PROBE_RAN = b"[r0probe]"
 
 

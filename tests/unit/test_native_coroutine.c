@@ -1003,8 +1003,9 @@ static int test_exit_polarity(void) {
 }
 
 /* Regression: #150 -- a group start that fails after linking some sources
- * unlinks them again and returns NULL, as the WASM runtime does, leaving the
- * continuation records free for reuse.
+ * unlinks them again and returns NULL, as the WASM runtime does, leaving an
+ * input that had no runtime unbound and the continuation records free for
+ * reuse.
  *
  * Validation runs before any source is linked, so the failure it cannot foresee
  * is caller storage that linking itself rewrites: here the inputs array lives in
@@ -1035,7 +1036,8 @@ static int test_group_partial_registration_unlinks(void) {
         return __LINE__;
     }
     if (group.active || continuations[0].active || continuations[1].active ||
-        first.continuations != NULL || second.continuations != NULL) {
+        first.continuations != NULL || second.continuations != NULL ||
+        first.runtime != NULL || second.runtime != NULL) {
         return __LINE__;
     }
     if (!wasmos_promise_resolve(&first_promise, 5u) || wasmos_native_coroutine_run(&runtime) != 0 ||

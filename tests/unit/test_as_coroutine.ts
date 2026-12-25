@@ -892,7 +892,8 @@ function testGroupRefusesAnActiveRecord(): i32 {
 }
 
 /* Regression: #150 -- a group start that fails after linking some sources
- * unlinks them again, so a null return leaves nothing registered. Validation
+ * unlinks them again, so a null return leaves nothing registered and an input
+ * that had no runtime unbound. Validation
  * runs before any source is linked; the failure it cannot foresee here is one
  * Continuation object passed twice, which the first registration makes active
  * before the second is attempted. */
@@ -920,6 +921,8 @@ function testGroupPartialRegistrationUnlinks(): i32 {
     if (shared.active) return 3912;
     if (first.continuations !== null) return 3913;
     if (second.continuations !== null) return 3914;
+    if (first.runtime !== null) return 3924;
+    if (second.runtime !== null) return 3925;
     /* Settling the source dispatches nothing of the failed group, and the record
      * takes a fresh registration. */
     if (!firstPromise.resolve(5)) return 3915;

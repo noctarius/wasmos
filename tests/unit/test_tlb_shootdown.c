@@ -3,6 +3,8 @@
  * Each simulated CPU is two pthreads sharing one CPU id: a worker that sends
  * requests, and a signal thread standing in for the NMI, which interrupts the
  * CPU whatever the worker is doing (including spinning on the request lock).
+ * Cases also deliver a CPU's signal from other threads (take_signal); a CPU
+ * takes one NMI at a time, so every delivery to it holds its g_nmi_lock.
  * The arch hooks record which CPU invalidated which range and how often each
  * CPU was signalled.
  *
@@ -46,6 +48,22 @@ static uint32_t g_cpu1_saw_watch; /* CPU 1 invalidated g_watch_va */
 static void pause_us(long us);
 static int wait_until_at_least(const uint32_t* word, uint32_t value, long timeout_us);
 
+/* Held by whichever thread stands in for a CPU's NMI handler: an NMI does not
+ * nest, so tlb_shootdown_service never runs twice at once for one CPU. */
+static pthread_mutex_t g_nmi_lock[NCPU];
+
+/* Deliver a signal to `cpu` on the calling thread, standing in for that CPU's
+ * NMI handler, and return tlb_shootdown_service's result. */
+static int take_signal(uint32_t cpu) {
+    uint32_t saved = t_cpu;
+    pthread_mutex_lock(&g_nmi_lock[cpu]);
+    t_cpu = cpu;
+    int rc = tlb_shootdown_service(cpu);
+    t_cpu = saved;
+    pthread_mutex_unlock(&g_nmi_lock[cpu]);
+    return rc;
+}
+
 void arch_tlb_invalidate_local(uint64_t va, uint64_t len) {
     (void)len;
     __atomic_store_n(&g_last_va[t_cpu], va, __ATOMIC_RELAXED);
@@ -55,7 +73,7 @@ void arch_tlb_invalidate_local(uint64_t va, uint64_t len) {
     }
     if (t_cpu == 1u && t_polling &&
         __atomic_exchange_n(&g_interrupt_poll_once, 0u, __ATOMIC_ACQ_REL)) {
-        (void)tlb_shootdown_service(1u);
+        (void)take_signal(1u);
         (void)wait_until_at_least(&g_signalled[1], 2u, 2000000L);
     }
 }
@@ -73,10 +91,7 @@ static uint32_t g_real_taken_as_foreign[WASMOS_MAX_CPUS];
 
 void arch_tlb_shootdown_signal(uint32_t cpu) {
     if (cpu == g_foreign_after) {
-        uint32_t sender = t_cpu;
-        t_cpu = g_foreign_cpu;
-        g_foreign_rc = tlb_shootdown_service(g_foreign_cpu);
-        t_cpu = sender;
+        g_foreign_rc = take_signal(g_foreign_cpu);
     }
     __atomic_fetch_add(&g_signalled[cpu], 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&g_signal_pending[cpu], 1u, __ATOMIC_RELEASE);
@@ -108,7 +123,7 @@ static void* signal_thread(void* arg) {
     while (!__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE)) {
         if (__atomic_exchange_n(&g_signal_pending[t_cpu], 0u, __ATOMIC_ACQ_REL) &&
             !__atomic_load_n(&g_deaf[t_cpu], __ATOMIC_ACQUIRE)) {
-            g_signal_rc[t_cpu] = tlb_shootdown_service(t_cpu);
+            g_signal_rc[t_cpu] = take_signal(t_cpu);
             if (g_signal_rc[t_cpu] == 0) {
                 __atomic_fetch_add(&g_real_taken_as_foreign[t_cpu], 1u, __ATOMIC_RELAXED);
             }
@@ -184,8 +199,7 @@ static int test_a_foreign_signal_is_not_taken_as_a_shootdown(void) {
     int rc = 0;
     start_cpus();
     for (uint32_t cpu = 0; cpu < NCPU; ++cpu) {
-        t_cpu = cpu;
-        if (tlb_shootdown_service(cpu) != 0) {
+        if (take_signal(cpu) != 0) {
             rc = __LINE__;
         }
     }
@@ -193,8 +207,7 @@ static int test_a_foreign_signal_is_not_taken_as_a_shootdown(void) {
     tlb_shootdown_range(0x7000ull, 0x1000ull);
     stop_cpus();
     for (uint32_t cpu = 0; cpu < NCPU; ++cpu) {
-        t_cpu = cpu;
-        if (tlb_shootdown_service(cpu) != 0) {
+        if (take_signal(cpu) != 0) {
             rc = __LINE__;
         }
     }
@@ -338,8 +351,7 @@ static int test_a_panic_releases_a_waiting_sender(void) {
     stop_cpus();
     /* CPU 1's mark is left set by the abandoned request; clear it so a later
      * case does not see a stale acknowledgement owed. */
-    t_cpu = 1;
-    (void)tlb_shootdown_service(1);
+    (void)take_signal(1u);
     return rc;
 }
 
@@ -383,11 +395,8 @@ static void* sender_b_thread(void* arg) {
 /* Delivers signals to CPU 1 until one is foreign, so a case starts with
  * nothing owed or counted ahead there whatever ran before it. */
 static void drain_cpu1(void) {
-    uint32_t saved = t_cpu;
-    t_cpu = 1u;
-    for (int i = 0; i < 8 && tlb_shootdown_service(1u) != 0; ++i) {
+    for (int i = 0; i < 8 && take_signal(1u) != 0; ++i) {
     }
-    t_cpu = saved;
 }
 
 /* Lets a CPU 1 the test made deaf answer again, and re-raises its signal, so a
@@ -425,14 +434,12 @@ static int test_a_masked_spinner_answers_with_its_signal_held_back(void) {
         rc = __LINE__;
     }
     /* The held-back signal arrives. */
-    t_cpu = 1u;
-    if (rc == 0 && tlb_shootdown_service(1u) != 1) {
+    if (rc == 0 && take_signal(1u) != 1) {
         rc = __LINE__; /* taken as a foreign NMI */
     }
     if (rc == 0 && g_invalidations[1] != 1u) {
         rc = __LINE__; /* the request was serviced twice */
     }
-    t_cpu = 0u;
     __atomic_store_n(&g_deaf[1], 0u, __ATOMIC_RELEASE);
     stop_cpus();
     return rc;
@@ -513,35 +520,34 @@ static int test_a_late_signal_after_a_polled_answer_is_not_foreign(void) {
     pthread_create(&sender, 0, sender_a_thread, (void*)(uintptr_t)0xD000u);
     (void)wait_until_at_least(&g_signalled[1], 2u, 2000000L);
     /* A's held-back signal arrives and services B. */
-    t_cpu = 1u;
-    if (rc == 0 && tlb_shootdown_service(1u) != 1) {
+    if (rc == 0 && take_signal(1u) != 1) {
         rc = __LINE__;
     }
-    t_cpu = 0u;
     if (!wait_until_at_least(&g_sender_a_done, 1u, 2000000L)) {
         rc = rc ? rc : __LINE__;
         undeafen_cpu1();
     }
     pthread_join(sender, 0);
-    t_cpu = 1u;
     if (rc == 0 && g_last_va[1] != 0xD000ull) {
         rc = __LINE__; /* B was not serviced */
     }
     /* B's signal arrives: a shootdown's, not a diagnosis. */
-    if (rc == 0 && tlb_shootdown_service(1u) != 1) {
+    if (rc == 0 && take_signal(1u) != 1) {
         rc = __LINE__;
     }
     /* Nothing is owed any more: the next NMI is foreign. */
-    if (rc == 0 && tlb_shootdown_service(1u) != 0) {
+    if (rc == 0 && take_signal(1u) != 0) {
         rc = __LINE__;
     }
-    t_cpu = 0u;
     __atomic_store_n(&g_deaf[1], 0u, __ATOMIC_RELEASE);
     stop_cpus();
     return rc;
 }
 
 int main(void) {
+    for (uint32_t cpu = 0; cpu < NCPU; ++cpu) {
+        pthread_mutex_init(&g_nmi_lock[cpu], 0);
+    }
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_every_online_cpu_has_invalidated_on_return),
         WASMOS_TEST_CASE(test_only_other_online_cpus_are_signalled),

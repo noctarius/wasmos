@@ -2757,6 +2757,10 @@ static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
     int rc = 0;
     for (uint32_t i = 0; i < slot->pages; ++i) {
         uint64_t page_virt = slot->slot_va + (uint64_t)i * 0x1000ULL;
+        /* TODO(#1068): the unmap and re-commit are not serialised with a
+         * main-slot commit on another CPU (member growth), so both can find the
+         * page absent and commit a frame each: one frame leaks and a member
+         * alias can be left on it. */
         (void)paging_unmap_4k(page_virt);
         if (linmem_slot_contains(page_virt) && linmem_slot_commit(page_virt, 0, 1) != 0) {
             rc = -1;

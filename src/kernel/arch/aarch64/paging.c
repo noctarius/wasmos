@@ -950,7 +950,10 @@ static uint32_t leaf_access(uint64_t leaf) {
 }
 
 /* paging_virt_to_phys_in_root; a non-null out_access receives the leaf's access
- * (0 when unmapped). */
+ * (0 when unmapped).
+ * TODO(#1069): the walk takes no lock and does not wait out a remap, so a leaf
+ * in the invalid half of a break-before-make on another CPU reads as unmapped
+ * and callers that take 0 as "never committed" fail or commit a second frame. */
 static uint64_t virt_lookup(uint64_t root_table, uint64_t virt, uint32_t* out_access) {
     uint32_t access = 0;
     uint64_t phys = 0;

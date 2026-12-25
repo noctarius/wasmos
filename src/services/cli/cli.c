@@ -984,20 +984,19 @@ static void cli_on_fs_reply(void* user, const wasmos_ipc_message_t* reply);
  * the answer. The shell has one filesystem command in flight at a time, which
  * keeps the state machine small and makes the Python QEMU tests deterministic.
  * Returns 0, WASMOS_ERR_FS_NOT_READY when the command found no fs-manager
- * (g_fs_endpoint negative), or cli_intent_send's code. */
+ * (g_fs_endpoint negative), or cli_file_fs_send's code. */
 static int32_t cli_send_fs(int32_t type, uint32_t arg0, uint32_t arg1, uint32_t arg2,
                            uint32_t arg3) {
     if (g_fs_endpoint < 0) {
         return WASMOS_ERR_FS_NOT_READY;
     }
-    return cli_intent_send(g_fs_endpoint,
-                           type,
-                           (int32_t)arg0,
-                           (int32_t)arg1,
-                           (int32_t)arg2,
-                           (int32_t)arg3,
-                           cli_on_fs_reply,
-                           0);
+    return cli_file_fs_send(g_fs_endpoint,
+                            type,
+                            (int32_t)arg0,
+                            (int32_t)arg1,
+                            (int32_t)arg2,
+                            (int32_t)arg3,
+                            cli_on_fs_reply);
 }
 
 static void cli_trim_name(char* name) {

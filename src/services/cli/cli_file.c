@@ -1,5 +1,6 @@
 /* cli_file.c - the shell's filesystem jobs and its PATH lookup (cli_file.h). */
 #include "cli_file.h"
+#include "cli_types.h"
 
 #include <stdint.h>
 
@@ -27,6 +28,19 @@ int32_t cli_file_fs_endpoint(void) {
         return WASMOS_PEER_GONE;
     }
     return endpoint;
+}
+
+int32_t cli_file_fs_send(int32_t endpoint, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
+                         int32_t arg3, cli_file_reply_fn on_reply) {
+    int32_t rc;
+    for (int32_t tries = 0;;) {
+        rc = wasmos_sys_intent_send(
+            g_loop, endpoint, g_reply_endpoint, type, arg0, arg1, arg2, arg3, on_reply, 0, 0);
+        if (rc != WASMOS_FULL || ++tries >= CLI_REQ_SEND_RETRIES) {
+            return rc;
+        }
+        (void)wasmos_sched_yield();
+    }
 }
 
 int32_t cli_file_open(cli_file_job_t* job, const char* path, const cli_file_ops_t* ops,

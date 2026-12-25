@@ -63,6 +63,9 @@ static int g_opens;
 static int g_reads;
 static int g_closes;
 static int32_t g_last_dest;
+/* The shell's own commands (CHDIR, READDIR) fs-manager has received; it
+ * answers none of them, so each stays in flight. */
+static int g_dir_requests;
 
 /* Transfer buffers: what the shell wrote, and what fs-manager answers with. */
 static struct {
@@ -135,6 +138,7 @@ static void fake_reset(void) {
     memset(g_fds, 0, sizeof(g_fds));
     g_typed_len = 0;
     g_holding_read = 0;
+    g_dir_requests = 0;
     g_full_path[0] = '\0';
     g_full_opens = 0;
     g_full_reads = 0;
@@ -258,6 +262,10 @@ static void fs_serve(const wasmos_ipc_message_t* req) {
         fs_reply(from, FS_IPC_RESP, id, 0);
         return;
     }
+    case FS_IPC_CHDIR_REQ:
+    case FS_IPC_READDIR_REQ:
+        g_dir_requests++;
+        return;
     default:
         fs_reply(from, FS_IPC_ERROR, id, WASMOS_ERR_FS_BAD_ARGS);
     }
@@ -657,6 +665,47 @@ static int test_a_hangup_rejects_the_waiting_read(void) {
     return 0;
 }
 
+/* What fs-manager's answer to one of the shell's own commands carried, as
+ * cli_file_fs_send's on_reply saw it. */
+static struct {
+    int calls;
+    wasmos_ipc_message_t reply;
+} g_dir_reply;
+
+static void on_dir_reply(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    g_dir_reply.calls++;
+    g_dir_reply.reply = *reply;
+}
+
+/* Regression: #798. fs-manager ends while a cd or ls of the shell's own is in
+ * flight: the command's answer cannot come, so it completes as an
+ * FS_IPC_ERROR carrying WASMOS_PEER_GONE, once, and the shell's prompt can
+ * return. */
+static int test_a_hangup_completes_a_shell_command_in_flight(void) {
+    static const int32_t kinds[] = {FS_IPC_CHDIR_REQ, FS_IPC_READDIR_REQ};
+    for (int k = 0; k < 2; ++k) {
+        shell_reset();
+        memset(&g_dir_reply, 0, sizeof(g_dir_reply));
+        const int32_t ep = cli_file_fs_endpoint();
+        if (ep < 0 || cli_file_fs_send(ep, kinds[k], 1, 0, 0, 0, on_dir_reply) != 0 ||
+            g_dir_requests != 1) {
+            return __LINE__;
+        }
+        run_job(&g_job);
+        if (g_dir_reply.calls != 0) {
+            return __LINE__;
+        }
+        fs_end();
+        run_job(&g_job);
+        if (g_dir_reply.calls != 1 || g_dir_reply.reply.type != FS_IPC_ERROR ||
+            (int32_t)g_dir_reply.reply.arg0 != WASMOS_PEER_GONE) {
+            return __LINE__;
+        }
+    }
+    return 0;
+}
+
 /* A hangup of another endpoint changes nothing. */
 static int test_a_hangup_of_another_peer_is_ignored(void) {
     shell_reset();
@@ -892,6 +941,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_close_overtakes_a_waiting_read),
         WASMOS_TEST_CASE(test_a_close_during_the_open_closes_what_opens),
         WASMOS_TEST_CASE(test_a_hangup_rejects_the_waiting_read),
+        WASMOS_TEST_CASE(test_a_hangup_completes_a_shell_command_in_flight),
         WASMOS_TEST_CASE(test_a_hangup_of_another_peer_is_ignored),
         WASMOS_TEST_CASE(test_a_job_after_fs_manager_ended_is_peer_gone),
         WASMOS_TEST_CASE(test_a_job_goes_to_the_current_fs_manager),

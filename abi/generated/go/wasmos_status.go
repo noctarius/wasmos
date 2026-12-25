@@ -559,7 +559,8 @@ const (
 	WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY int32 = -0x002A0007 // the peer answered with a message type the helper does not accept, carrying no error code of its own
 	WASMOS_ERR_LIBSYS_NOT_REGISTERED int32 = -0x002A0008 // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
 	WASMOS_ERR_LIBSYS_PATH_TOO_LONG int32 = -0x002A0009 // the path does not fit the transfer buffer
-	WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS int32 = -0x002A000A // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
+	WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS int32 = -0x002A000A // a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task
+	WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED int32 = -0x002A000B // a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered
 	WASMOS_ERR_APP_ENTRY_NOT_STARTED int32 = -0x002B0001 // the instance is not running: it was never started, or it was stopped; no guest code ran
 	WASMOS_ERR_APP_ENTRY_NO_EXPORT int32 = -0x002B0002 // the module exports no function of that name
 	WASMOS_ERR_APP_ENTRY_START_FUNCTION int32 = -0x002B0003 // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
@@ -1708,7 +1709,9 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_LIBSYS_PATH_TOO_LONG:
 		return "the path does not fit the transfer buffer"
 	case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS:
-		return "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure"
+		return "a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task"
+	case WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED:
+		return "a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered"
 	case WASMOS_ERR_APP_ENTRY_NOT_STARTED:
 		return "the instance is not running: it was never started, or it was stopped; no guest code ran"
 	case WASMOS_ERR_APP_ENTRY_NO_EXPORT:

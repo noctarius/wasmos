@@ -20,6 +20,11 @@
  * call. A long-lived loop uses raceInto/allInto with caller-owned group storage.
  */
 
+import {
+    WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS,
+    WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED,
+} from "./wasmos_status";
+
 /** Terminal and pending states of a future. */
 export enum FutureState {
     Pending = 0,
@@ -301,10 +306,19 @@ export class Runtime {
                             this.enqueue(coroutine);
                         }
                     } else {
+                        /* COMPLETE resolves with the boxed value; a negative
+                         * status rejects with itself, and a positive one other
+                         * than YIELDED names no failure, so it rejects with
+                         * BAD_FUTURE_STATUS rather than leaving the completion
+                         * pending behind a Dead task. */
                         coroutine.result = status;
                         coroutine.state = CoroutineState.Dead;
-                        if (status == 0) coroutine.completionPromise.resolve(box.value);
-                        else coroutine.completionPromise.reject(status);
+                        if (status == TASK_COMPLETE) coroutine.completionPromise.resolve(box.value);
+                        else {
+                            coroutine.completionPromise.reject(
+                                status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS,
+                            );
+                        }
                     }
                     continue;
                 }
@@ -426,8 +440,10 @@ export class Runtime {
 
     /**
      * race/all onto caller-owned group storage, for allocation-free reuse.
-     * The group is reset by the call, so it may be reused once the previous
-     * group future has settled.
+     * The group is reset by the call, so reuse it only after every consumer of
+     * its previous group future has run: a continuation still chained on that
+     * future is stranded or handed the new result, and the call does not refuse
+     * it (#989). A group still active is refused with null.
      */
     raceInto(
         group: FutureGroup,
@@ -486,6 +502,17 @@ export class Runtime {
         return continuation;
     }
 
+    /* Registers every source or none. A group still active is refused: resetting
+     * it would leave the live group's continuations pointing at a record that
+     * now describes another group. A registration that fails after some sources
+     * are linked -- one Continuation passed twice -- unlinks those sources again,
+     * so a null return leaves no continuation registered. A source that had no
+     * runtime takes the binding only once every source is linked, so a null
+     * return also leaves it unbound.
+     *
+     * TODO(#989): a group whose future has settled is accepted again even while
+     * a continuation chained on that future is still queued; resetting the
+     * future strands that continuation or hands it the next group's result. */
     private groupStart(
         inputs: StaticArray<Future>,
         continuations: StaticArray<Continuation>,
@@ -494,7 +521,7 @@ export class Runtime {
         group: FutureGroup,
     ): Future | null {
         const count = inputs.length;
-        if (count == 0 || continuations.length < count) return null;
+        if (group.active || count == 0 || continuations.length < count) return null;
         if (kind == FutureGroupKind.All && (values === null || values.length < count)) {
             return null;
         }
@@ -515,14 +542,26 @@ export class Runtime {
         group.future.init(group.promise);
         group.future.runtime = this;
         for (let i = 0; i < count; ++i) {
+            const input = inputs[i];
+            const unbound = input.runtime === null;
             const onSuccess = new GroupCallback(group, i);
             const onError = new GroupErrorCallback(group);
-            if (this.then(inputs[i], continuations[i], onSuccess, onError) === null) {
+            if (this.then(input, continuations[i], onSuccess, onError) === null) {
+                for (let linked = 0; linked < i; ++linked) {
+                    continuationCancel(this, continuations[linked]);
+                }
                 group.active = false;
                 return null;
             }
+            /* Nothing settles or dispatches while sources are linked, so an
+             * unbound source can stay unbound until the loop below binds them. */
+            if (unbound) input.runtime = null;
             continuations[i].group = group;
             continuations[i].groupIndex = i;
+        }
+        for (let i = 0; i < count; ++i) {
+            const source = continuations[i].future;
+            if (source !== null) source.runtime = this;
         }
         return group.future;
     }
@@ -622,12 +661,12 @@ function continuationDispatch(continuation: Continuation): void {
                 new FlatForwardError(continuation.childPromise),
             ) === null
         ) {
-            continuation.childPromise.reject(-1);
+            continuation.childPromise.reject(WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED);
         }
     } else if (status == 0) {
         continuation.childPromise.resolve(box.value);
     } else {
-        continuation.childPromise.reject(status < 0 ? status : -1);
+        continuation.childPromise.reject(status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
     }
 }
 

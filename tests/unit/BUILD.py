@@ -993,7 +993,12 @@ def build(b):
         steps += as_test(
             b,
             "test_as_coroutine",
-            [as_lib / "coroutine.ts", shuffle, unit / "test_as_coroutine.ts"],
+            [
+                as_lib / "coroutine.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
+                shuffle,
+                unit / "test_as_coroutine.ts",
+            ],
         )
         steps += as_test(
             b,
@@ -1023,7 +1028,12 @@ def build(b):
         steps += as_test(
             b,
             "test_as_coroutine_transform",
-            [as_lib / "coroutine.ts", shuffle, unit / "test_as_coroutine_transform.ts"],
+            [
+                as_lib / "coroutine.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
+                shuffle,
+                unit / "test_as_coroutine_transform.ts",
+            ],
         )
         steps += as_test(
             b,

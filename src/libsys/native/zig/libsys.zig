@@ -98,16 +98,18 @@ pub fn coroutineYield() void {
     c.wasmos_native_coroutine_yield();
 }
 
-/// Terminate the running coroutine, resolving its completion future with
-/// `result` - a negative result still resolves, it does not reject. Traps when
-/// there is no running coroutine. Pass-through.
+/// Terminate the running coroutine, rejecting its completion future with a
+/// negative `result` or resolving it with a non-negative one as the value.
+/// Traps when there is no running coroutine. Pass-through.
 pub fn coroutineExit(result: i32) noreturn {
     c.wasmos_native_coroutine_exit(result);
 }
 
-/// Suspend until `coroutine` finishes, then return 0 and write its exit result
-/// to `out_result`. Returns -1 without suspending when called outside a running
-/// coroutine on one that has not finished. Pass-through.
+/// Suspend until `coroutine` finishes. Returns 0 and writes its exit result to
+/// `out_result` when it exited with a non-negative result; returns the negative
+/// result and leaves `out_result` untouched when it failed. Returns -1 without
+/// suspending when called outside a running coroutine on one that has not
+/// finished. Pass-through.
 pub fn coroutineJoin(coroutine: *NativeCoroutine, out_result: ?*i32) i32 {
     return c.wasmos_native_coroutine_join(coroutine, out_result);
 }

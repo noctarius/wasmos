@@ -713,7 +713,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY` | -0x002A0007 | the peer answered with a message type the helper does not accept, carrying no error code of its own |
 | `WASMOS_ERR_LIBSYS_NOT_REGISTERED` | -0x002A0008 | a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked |
 | `WASMOS_ERR_LIBSYS_PATH_TOO_LONG` | -0x002A0009 | the path does not fit the transfer buffer |
-| `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` | -0x002A000A | a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure |
+| `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` | -0x002A000A | a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task |
+| `WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED` | -0x002A000B | a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered |
 
 ### `app_entry` (domain 43) — calling a started package's entry or another of its exports (wasmos_app_call_entry, wasm_driver_call, wasm_driver_call_unlocked; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process whose entry did not return, PROC_EXIT_REASON_TRAPPED for TRAPPED and PROC_EXIT_REASON_START_FAILED for the others
 

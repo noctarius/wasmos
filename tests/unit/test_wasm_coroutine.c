@@ -1331,10 +1331,213 @@ static int test_race_and_all_every_position(void) {
     return 0;
 }
 
+/* Regression: #150 -- a race/all group record still collecting its sources is
+ * refused as the record of a second group. Accepting it reset the record under
+ * the first group's continuations, which then settled the second group's future
+ * and counted against the second group's sources. */
+static int test_group_refuses_an_active_record(void) {
+    wasmos_wasm_runtime_t runtime = {0};
+    wasmos_future_t first, second, third;
+    wasmos_promise_t first_promise, second_promise, third_promise;
+    wasmos_future_group_t group = {0};
+    wasmos_future_continuation_t live[2] = {0};
+    wasmos_future_continuation_t reused[1] = {0};
+    wasmos_future_t* inputs[1] = {&third};
+    wasmos_future_t* result;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    wasmos_wasm_runtime_init(&runtime);
+    wasmos_future_init(&first, &first_promise);
+    wasmos_future_init(&second, &second_promise);
+    wasmos_future_init(&third, &third_promise);
+    result = WASMOS_FUTURE_RACE(&runtime, &group, live, &first, &second);
+    if (!result || !group.active)
+        return __LINE__;
+    if (wasmos_future_race(&runtime, &group, inputs, 1u, reused))
+        return __LINE__;
+    /* The refused call registered nothing and left the live group intact. */
+    if (reused[0].active || third.continuations != NULL || group.count != 2u ||
+        group.continuations != live || !live[0].active || !live[1].active)
+        return __LINE__;
+    if (!wasmos_promise_resolve(&second_promise, 22u) || wasmos_wasm_coroutine_run(&runtime) != 0 ||
+        !wasmos_future_poll(result, &status, &value) || status != 0 || value != 22u ||
+        group.active || first.continuations != NULL)
+        return __LINE__;
+    return 0;
+}
+
+/* Regression: #150 -- a group start that fails after linking some sources
+ * unlinks them again, so a NULL return leaves nothing registered, an input
+ * that had no runtime is left unbound, and the caller's continuation records
+ * are free for reuse.
+ *
+ * Validation runs before any source is linked, so the failure it cannot foresee
+ * is caller storage that linking itself rewrites: here the inputs array lives in
+ * the child future of the first continuation record, which
+ * wasmos_future_then() reinitializes, so the second input reads back as NULL
+ * after the first source is linked. */
+static int test_group_partial_registration_unlinks(void) {
+    wasmos_wasm_runtime_t runtime = {0};
+    wasmos_future_t first, second;
+    wasmos_promise_t first_promise, second_promise;
+    wasmos_future_group_t group = {0};
+    wasmos_future_continuation_t continuations[2] = {0};
+    wasmos_future_t** inputs = (wasmos_future_t**)(void*)&continuations[0].child;
+    callback_state_t state = {0};
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    _Static_assert(sizeof(continuations[0].child) >= 2u * sizeof(wasmos_future_t*),
+                   "the aliased inputs array must fit the child future");
+    wasmos_wasm_runtime_init(&runtime);
+    wasmos_future_init(&first, &first_promise);
+    wasmos_future_init(&second, &second_promise);
+    inputs[0] = &first;
+    inputs[1] = &second;
+    if (wasmos_future_race(&runtime, &group, inputs, 2u, continuations))
+        return __LINE__;
+    if (group.active || continuations[0].active || continuations[1].active ||
+        first.continuations != NULL || second.continuations != NULL || first.runtime != NULL ||
+        second.runtime != NULL)
+        return __LINE__;
+    /* Settling the source dispatches nothing that belonged to the failed group,
+     * and the record takes a fresh registration. */
+    if (!wasmos_promise_resolve(&first_promise, 5u) || wasmos_wasm_coroutine_run(&runtime) != 0 ||
+        runtime.continuation_head != NULL)
+        return __LINE__;
+    wasmos_future_t* child =
+        wasmos_future_then(&runtime, &first, &continuations[0], increment, NULL, &state);
+    if (!child || wasmos_wasm_coroutine_run(&runtime) != 0 || state.calls != 1u ||
+        !wasmos_future_poll(child, &status, &value) || status != 0 || value != 6u)
+        return __LINE__;
+    return 0;
+}
+
+typedef struct {
+    int32_t status;
+    uintptr_t value;
+} fixed_result_state_t;
+
+static int32_t fixed_result_task(void* user, uintptr_t* out_value) {
+    fixed_result_state_t* state = user;
+    *out_value = state->value;
+    return state->status;
+}
+
+/* Regression: #149 -- a task's completion future resolves with its output value
+ * on WASMOS_WASM_TASK_COMPLETE and rejects with the task's negative status on
+ * failure, so join() reports a failure as its status and leaves the result
+ * untouched. A positive status other than WASMOS_WASM_TASK_YIELDED names no
+ * failure and rejects with WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS; the completion
+ * future never stays PENDING behind a DEAD task. */
+static int test_task_completion_polarity(void) {
+    wasmos_wasm_runtime_t runtime = {0};
+    wasmos_wasm_coroutine_t ok = {0}, failed = {0}, positive = {0};
+    wasmos_wasm_coroutine_t join_ok = {0}, join_failed = {0};
+    fixed_result_state_t ok_state = {.status = WASMOS_WASM_TASK_COMPLETE, .value = 31u};
+    fixed_result_state_t failed_state = {.status = -77, .value = 99u};
+    fixed_result_state_t positive_state = {.status = 2, .value = 99u};
+    joiner_state_t join_ok_state = {.target = &ok, .result = 1234};
+    joiner_state_t join_failed_state = {.target = &failed, .result = 1234};
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    wasmos_wasm_runtime_init(&runtime);
+    if (!wasmos_async_start(&runtime, &join_ok, joiner_task, &join_ok_state) ||
+        !wasmos_async_start(&runtime, &join_failed, joiner_task, &join_failed_state) ||
+        !wasmos_async_start(&runtime, &ok, fixed_result_task, &ok_state) ||
+        !wasmos_async_start(&runtime, &failed, fixed_result_task, &failed_state) ||
+        !wasmos_async_start(&runtime, &positive, fixed_result_task, &positive_state) ||
+        wasmos_wasm_coroutine_run(&runtime) < 0)
+        return __LINE__;
+    if (!wasmos_future_poll(&ok.completion, &status, &value) || status != 0 || value != 31u ||
+        ok.completion.state != WASMOS_FUTURE_READY)
+        return __LINE__;
+    if (!wasmos_future_poll(&failed.completion, &status, &value) || status != -77 ||
+        failed.completion.state != WASMOS_FUTURE_FAILED)
+        return __LINE__;
+    if (positive.state != WASMOS_WASM_COROUTINE_DEAD ||
+        !wasmos_future_poll(&positive.completion, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS)
+        return __LINE__;
+    if (join_ok_state.status != 0 || join_ok_state.result != 31 ||
+        join_failed_state.status != -77 || join_failed_state.result != 1234)
+        return __LINE__;
+    return 0;
+}
+
+static int32_t positive_callback(void* user, uintptr_t value, uintptr_t* out_value) {
+    (void)user;
+    (void)value;
+    *out_value = 0u;
+    return 3;
+}
+
+static int32_t chain_to_nothing(void* user, uintptr_t value, uintptr_t* out_value) {
+    (void)user;
+    (void)value;
+    *out_value = 0u;
+    return WASMOS_FUTURE_CHAIN_NEXT;
+}
+
+static int32_t chain_to_user_future(void* user, uintptr_t value, uintptr_t* out_value) {
+    (void)value;
+    *out_value = (uintptr_t)user;
+    return WASMOS_FUTURE_CHAIN_NEXT;
+}
+
+/* Regression: #664 -- a chain's child future rejects with a named code, never a
+ * bare -1: WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS for a callback status that is
+ * positive (and not a WASMOS_FUTURE_CHAIN_NEXT adoption), and
+ * WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED for an adoption with no future or with a
+ * future of another runtime. */
+static int test_chain_rejections_are_named(void) {
+    wasmos_wasm_runtime_t runtime = {0}, other = {0};
+    wasmos_future_t source, foreign;
+    wasmos_promise_t source_promise, foreign_promise;
+    wasmos_future_continuation_t positive = {0}, empty = {0}, empty_adopt = {0};
+    wasmos_future_continuation_t cross = {0}, cross_adopt = {0}, foreign_holder = {0};
+    wasmos_future_t *positive_child, *empty_child, *cross_child;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    wasmos_wasm_runtime_init(&runtime);
+    wasmos_wasm_runtime_init(&other);
+    wasmos_future_init(&source, &source_promise);
+    wasmos_future_init(&foreign, &foreign_promise);
+    /* Binds `foreign` to the other runtime. */
+    if (!wasmos_future_then(&other, &foreign, &foreign_holder, NULL, NULL, NULL))
+        return __LINE__;
+    positive_child =
+        wasmos_future_then(&runtime, &source, &positive, positive_callback, NULL, NULL);
+    empty_child = wasmos_future_then_flat(
+        &runtime, &source, &empty, &empty_adopt, chain_to_nothing, NULL, NULL);
+    cross_child = wasmos_future_then_flat(
+        &runtime, &source, &cross, &cross_adopt, chain_to_user_future, NULL, &foreign);
+    if (!positive_child || !empty_child || !cross_child ||
+        !wasmos_promise_resolve(&source_promise, 1u) || wasmos_wasm_coroutine_run(&runtime) != 0)
+        return __LINE__;
+    if (!wasmos_future_poll(positive_child, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS)
+        return __LINE__;
+    if (!wasmos_future_poll(empty_child, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED)
+        return __LINE__;
+    if (!wasmos_future_poll(cross_child, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED)
+        return __LINE__;
+    return 0;
+}
+
 /* Randomized order: a case that leaks state must not be able to make its
  * neighbour pass. The seed is printed before the first case runs and repeated
  * on failure; WASMOS_TEST_SEED replays that order. See test_shuffle.h. */
 static const wasmos_test_case_t k_cases[] = {
+    WASMOS_TEST_CASE(test_group_refuses_an_active_record),
+    WASMOS_TEST_CASE(test_group_partial_registration_unlinks),
+    WASMOS_TEST_CASE(test_task_completion_polarity),
+    WASMOS_TEST_CASE(test_chain_rejections_are_named),
     WASMOS_TEST_CASE(test_yield_await_and_join),
     WASMOS_TEST_CASE(test_future_chains_and_deferred_callbacks),
     WASMOS_TEST_CASE(test_race_and_all),

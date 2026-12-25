@@ -548,7 +548,8 @@ pub const WASMOS_ERR_LIBSYS_NO_REPLY: i32 = -0x002A0006; // the awaited reply di
 pub const WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: i32 = -0x002A0007; // the peer answered with a message type the helper does not accept, carrying no error code of its own
 pub const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x002A0008; // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
 pub const WASMOS_ERR_LIBSYS_PATH_TOO_LONG: i32 = -0x002A0009; // the path does not fit the transfer buffer
-pub const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
+pub const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task
+pub const WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED: i32 = -0x002A000B; // a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered
 pub const WASMOS_ERR_APP_ENTRY_NOT_STARTED: i32 = -0x002B0001; // the instance is not running: it was never started, or it was stopped; no guest code ran
 pub const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module exports no function of that name
 pub const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
@@ -1154,6 +1155,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_LIBSYS_NOT_REGISTERED => "libsys.NOT_REGISTERED",
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "libsys.PATH_TOO_LONG",
         WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "libsys.BAD_FUTURE_STATUS",
+        WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED => "libsys.CHAIN_NOT_ADOPTED",
         WASMOS_ERR_APP_ENTRY_NOT_STARTED => "app_entry.NOT_STARTED",
         WASMOS_ERR_APP_ENTRY_NO_EXPORT => "app_entry.NO_EXPORT",
         WASMOS_ERR_APP_ENTRY_START_FUNCTION => "app_entry.START_FUNCTION",
@@ -1679,7 +1681,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY => "the peer answered with a message type the helper does not accept, carrying no error code of its own",
         WASMOS_ERR_LIBSYS_NOT_REGISTERED => "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked",
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "the path does not fit the transfer buffer",
-        WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure",
+        WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task",
+        WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED => "a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered",
         WASMOS_ERR_APP_ENTRY_NOT_STARTED => "the instance is not running: it was never started, or it was stopped; no guest code ran",
         WASMOS_ERR_APP_ENTRY_NO_EXPORT => "the module exports no function of that name",
         WASMOS_ERR_APP_ENTRY_START_FUNCTION => "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module",
@@ -3799,6 +3802,7 @@ pub const LibsysError = error{
     LibsysNotRegistered,
     LibsysPathTooLong,
     LibsysBadFutureStatus,
+    LibsysChainNotAdopted,
 };
 /// The `LibsysError` a packed `libsys` code names, or null for any other code.
 pub fn libsysErrorFromCode(c: i32) ?LibsysError {
@@ -3813,6 +3817,7 @@ pub fn libsysErrorFromCode(c: i32) ?LibsysError {
         WASMOS_ERR_LIBSYS_NOT_REGISTERED => error.LibsysNotRegistered,
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => error.LibsysPathTooLong,
         WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => error.LibsysBadFutureStatus,
+        WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED => error.LibsysChainNotAdopted,
         else => null,
     };
 }
@@ -3829,6 +3834,7 @@ pub fn libsysErrorCode(e: anyerror) ?i32 {
         error.LibsysNotRegistered => WASMOS_ERR_LIBSYS_NOT_REGISTERED,
         error.LibsysPathTooLong => WASMOS_ERR_LIBSYS_PATH_TOO_LONG,
         error.LibsysBadFutureStatus => WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS,
+        error.LibsysChainNotAdopted => WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED,
         else => null,
     };
 }

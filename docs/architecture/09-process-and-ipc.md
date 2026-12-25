@@ -694,6 +694,7 @@ The process manager (PM) runs as a kernel-native C++ service.
 | `PROC_IPC_MODULE_META_FILE`     | `0x216` | request      | Describe the driver package at a path |
 | `PROC_IPC_APP_ASSET`            | `0x217` | request      | An asset of a running process's package |
 | `PROC_IPC_APP_VERIFY`           | `0x218` | request      | How far the kernel trusts the package at a path |
+| `PROC_IPC_SIGNED_FILE_READ`     | `0x219` | request      | The verified payload of a signed file at a path |
 | `PROC_IPC_NOTIFY_READY`         | `0x20C` | request      | Child signals it is ready; acked with RESP |
 | `PROC_IPC_DMA_MAP_BORROW_REQ`   | `0x230` | request      | Map a borrow handle for DMA           |
 | `PROC_IPC_DMA_SYNC_BORROW_REQ`  | `0x231` | request      | Sync a mapped borrow handle           |
@@ -741,8 +742,8 @@ probes go to.
 
 Every request that names a package by path -- `PROC_IPC_SPAWN_PATH`,
 `PROC_IPC_SPAWN_PATH_SYNC`, `PROC_IPC_SPAWN_WATCHED` without
-`SPAWN_WATCH_FLAG_MODULE`, `PROC_IPC_MODULE_META_FILE` and `PROC_IPC_APP_VERIFY`
--- is answered from a
+`SPAWN_WATCH_FLAG_MODULE`, `PROC_IPC_MODULE_META_FILE`, `PROC_IPC_APP_VERIFY`
+and `PROC_IPC_SIGNED_FILE_READ` -- is answered from a
 path job (`pm_path_job_t`, `process_manager_internal.h`). The handler validates
 the request, records what its answer needs and starts the read, then returns to
 the run loop without replying; the PM serves other requests while the package
@@ -857,6 +858,15 @@ a package whose manifest names a capability kind outside that mask (`ipc.basic`
 aside) is refused `WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE`. It is decided on the
 package as the process manager read it, so a spawner that showed the user what a
 package declares cannot start a different package with more.
+`SPAWN_WATCH_FLAG_VERIFIED` says the spawner showed the user the package as
+verified: a package that admission does not judge `SYSTEM` or `PUBLISHER` is
+refused `WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED`, before the trust policy's own
+refusal, and nothing is started. Trust shown from a listing is advisory -- the
+app registry may list a package from the build's catalog without reading it
+(doc 23, "App Registry") -- and the flag makes the start keep the promise the
+listing made; the spawner asks the user again with the package's trust as it
+is now (the workbench, doc 20, "Workbench"). It applies to a package read from
+a path; with `SPAWN_WATCH_FLAG_MODULE` it is `BAD_DESC`.
 
 A refusal is `PROC_IPC_ERROR` with the code in `arg1` and the **cause chain**
 in the descriptor's `error_flags`/`error_chain`, the `{flags, chain}` block of
@@ -947,6 +957,40 @@ unverified or altered before anyone starts it (doc 10, "Signed Packages").
   that does not parse as a package `VERIFY_NOT_PACKAGE`. The path is read
   with the PM's working directory, the root, so it must be absolute.
 - **Anyone may ask.** Any process could learn the same by spawning the path.
+
+#### Signed File Read
+
+`PROC_IPC_SIGNED_FILE_READ` hands over the payload of a signed file at a path
+(doc 13, "Signed Files") once the kernel has checked it, so a service can rely
+on a file the build produced -- the app registry's app catalog -- without
+verifying signatures itself.
+
+- **Verified with the package keys.** The file is read by a path job
+  (Deferred Path Reads) and judged by `wasmos_signed_file_verify`
+  (`wasmos_app.c`), which checks the container (magic, version, header size,
+  the kind the request names, a payload of at most
+  `WASMOS_SIGNED_FILE_MAX_PAYLOAD`, sizes that add up to the file) and the
+  signature record exactly as a package's: the compiled-in system key gives
+  `SYSTEM`, a key the keyring registered `PUBLISHER`, anything else `INVALID`;
+  an unsigned file is `UNSIGNED`. The allowlist does not apply: it names
+  packages.
+- **What the caller reads is what was verified.** The PM copies the payload
+  out of the bytes it judged into the request's data area, and writes the
+  trust level, the payload's size and the signing key id into the
+  descriptor. A container that does not parse is `SIGNED_FILE_BAD_FORMAT` and
+  hands over nothing; a payload larger than the data area is
+  `SIGNED_FILE_TOO_LARGE` with the descriptor's `payload_size` set, so the
+  client asks again with room. Trust is the caller's to judge: the reply
+  carries it in `arg0`, the payload size in `arg1`.
+- **The client owns the buffer.** The request is a `wasmos_signed_file_desc_t`
+  (`wasmos_driver_abi.h`) with the path and a data area in the same region,
+  which the caller lends READ|WRITE, held to the same rules as
+  `PROC_IPC_APP_ASSET`'s data area. libsys `wasmos/signed_file.h` builds and
+  reads it; the caller sends it as an intent. A path the PM cannot read is
+  `SIGNED_FILE_READ`, a descriptor that does not parse `SIGNED_FILE_BAD_DESC`.
+  The path is read with the PM's working directory, the root, so it must be
+  absolute.
+- **Anyone may ask.** A signed file is no secret; any process could read it.
 
 #### Service Registry
 

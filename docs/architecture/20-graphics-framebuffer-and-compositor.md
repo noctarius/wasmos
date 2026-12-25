@@ -705,7 +705,20 @@ policy; the workbench is an app like any other.
   (`SPAWN_WATCH_FLAG_CAP_LIMIT`), so a package put in its place afterwards
   cannot start with more; the child's lifecycle events come to the service
   endpoint and are dropped. Logged as `[workbench] asking: ...`, `confirmed
-  <name>`, `cancelled <name>`. The bar and the question are two windows on one
+  <name>`, `cancelled <name>`.
+- **Verified at start** (#974). The registry's trust is advisory: until a
+  refresh it lists the build's packages from the build's catalog, unread
+  (doc 23, "App Registry"). A start of a package the registry lists as
+  verified (system or publisher), from the menu or for another process,
+  carries `SPAWN_WATCH_FLAG_VERIFIED`, and the process manager refuses it
+  with `proc_spawn.NOT_VERIFIED` when the package no longer verifies so
+  (doc 09, "Watched Spawn"). The workbench then asks the registry about the
+  package afresh (`APPREG_IPC_DESCRIBE_REQ`; while the desktop's describe
+  holds the one slot it waits) and puts the question in the same window,
+  whoever asked: `<package> changed since it was listed.`, with the trust
+  it has now. Start sends it again, carrying the flag only if that trust is
+  verified; a second refusal ends the launch. Logged as `[workbench] <path>
+  is not as listed: now <trust>` and `[workbench] asking again: ...`. The bar and the question are two windows on one
   endpoint and loop (`ui_app_t`, "Event model").
 - **The search path** is `APP_PATH` from the kenv store (doc 24), exported by
   `sysinit.rc` as `/boot/apps:/boot/examples:/boot/system/utils`; the same is the default

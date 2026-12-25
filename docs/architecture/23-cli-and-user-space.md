@@ -566,6 +566,27 @@ listing never shows a trust that a key or allowlist change has made stale
 beyond the next pass. A package that cannot be read is listed `invalid` and
 marked unchecked.
 
+**The app catalog.** The passes before the first refresh take the packages the
+build installed from the build's app catalog, `/boot/system/apps.catalog`
+(doc 13, "Signed Files"), instead of reading and verifying each. The registry
+reads it once, at start, through `PROC_IPC_SIGNED_FILE_READ` (doc 09, "Signed
+File Read") while the first pass waits for `/user`, and uses it only when the
+process manager reports it signed by the system key and it parses
+(`appreg_catalog.c`); otherwise it logs one line naming why and every pass
+reads every package. A pass lists each directory of the search path as
+before; a package the catalog describes, by its absolute path, is cataloged
+from the catalog's prefix with the catalog's trust and key id
+(`app_scan_set_lookup`), neither opened nor verified -- except one the catalog
+calls `invalid`, which is verified as above, so an allowlist entry or a key
+added since the build shows as on a full pass. A package the catalog does not
+describe -- one added since the build, those in `/user/apps` -- is read and
+verified; one it describes that is not on disk is not listed. Such a listing
+says what the build installed, not what is on disk now: a package replaced
+since shows the catalog's trust until the first `APPREG_IPC_REFRESH_REQ`,
+which drops the catalog, so that pass and every later one read and verify
+every package. A launch of a package shown as verified is checked when it
+starts (`SPAWN_WATCH_FLAG_VERIFIED`, doc 09, "Watched Spawn").
+
 **Naming rule** (`src/services/appreg/appreg_names.c`). A verified name is the
 name of an entry, or the app name of a document record, of a package a trusted
 key verified (system or publisher). An entry or document record of a package no
@@ -606,7 +627,9 @@ dropped. Every exchange is an
 intent on the registry's one event loop.
 
 The trust in a listing is for showing packages: the kernel verifies a package
-again on every start, so a stale listing never lets anything start.
+again on every start, so a stale listing never lets anything start, and a
+start that carries the listing's promise (`SPAWN_WATCH_FLAG_VERIFIED`) is
+refused when the package no longer keeps it.
 
 **Describing a package.** `APPREG_IPC_DESCRIBE_REQ` tells of one package file
 at an absolute path, listed or not -- a package on the desktop or in a

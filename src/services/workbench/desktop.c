@@ -464,6 +464,10 @@ static void describe_next(void) {
     }
 }
 
+void desktop_describe_more(void) {
+    describe_next();
+}
+
 /* Log what is shown when it differs from what was last logged. */
 static void items_log(void) {
     uint32_t h = 2166136261u;

@@ -47,30 +47,31 @@
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
 #include "wasmos/startup.h"
-#include "wasmos_cast.h"
 #include "wasmos_driver_abi.h"
 
 #include "wfs_fsck.h"
 
 #define FSCK_MAX_PROVIDERS 8
 #define FSCK_SECTOR_BYTES 512u
-/* The per-process block buffer every transfer goes through is 8 KiB (see the
- * block_buffer_phys host call). It bounds the block size this tool can handle:
- * a 16384-byte volume needs a transfer twice the buffer, and the host call
- * refuses it. Reported as geometry rather than as an I/O error, because it is a
- * limit of the tool and not damage on the disk. */
+/* Every transfer is staged through one 8 KiB transfer buffer (g_data_bid). It
+ * bounds the block size this tool handles: a 16384-byte volume needs a
+ * transfer twice the buffer. Reported as geometry rather than as an I/O error,
+ * because it is a limit of the tool and not damage on the disk.
+ * TODO(#982): 16384-byte WFS volumes cannot be checked or created
+ * from the guest; the staging buffer is the only bound left on that size. */
 #define FSCK_BUFFER_BYTES 8192u
 
 static int32_t g_endpoint = -1;
 static int32_t g_reply_endpoint = -1;
 static int32_t g_request_id = 1;
-static int32_t g_buffer_phys;
-/* The disk every request names, and the buffer the request descriptor travels
- * in -- acquired once and borrowed READ to the block endpoint, which is the
- * direction docs/architecture/12-dma-transfers.md requires: the requester owns
+/* The disk every request names; the buffer the request descriptor travels in,
+ * borrowed READ to the block endpoint; and the buffer a block's data moves
+ * through, borrowed READ|WRITE. Both are acquired once, and the direction is
+ * the one docs/architecture/12-dma-transfers.md requires: the requester owns
  * the object, the backend is a transient grantee. */
 static uint32_t g_target;
 static int32_t g_req_bid = -1;
+static int32_t g_data_bid = -1;
 
 /* Whether a filesystem service holds the volume on `device_id`.
  *
@@ -189,11 +190,14 @@ static wasmos_error_code_t submit(int32_t type, uint64_t offset, uint32_t len,
     req.target = g_target;
     req.lba = offset / FSCK_SECTOR_BYTES;
     req.sector_count = len / FSCK_SECTOR_BYTES;
-    req.dst_kind = (uint32_t)BLOCK_DST_BLOCK_BUFFER;
-    req.dst_phys = (uint32_t)g_buffer_phys;
+    req.dst_kind = (uint32_t)BLOCK_DST_XFER_BUFFER;
+    req.dst_buffer_id = g_data_bid;
     if (g_req_bid < 0 || wasmos_xfer_buffer_write(g_req_bid, &req, (int32_t)sizeof(req), 0) != 0) {
         return WASMOS_ERR_FS_BUFFER;
     }
+    /* TODO(#139): a synchronous call; while it waits nothing else this process
+     * owes is served, and a provider that never answers hangs the tool. It
+     * belongs on an IPC future. */
     if (wasmos_ipc_call(g_endpoint,
                         g_reply_endpoint,
                         type,
@@ -223,10 +227,11 @@ static wasmos_error_code_t io_read(void* user, uint32_t block, void* out, uint32
     if (reply.type == BLOCK_IPC_ERROR) {
         return reply.arg0 ? (wasmos_error_code_t)reply.arg0 : WASMOS_ERR_FS_IO;
     }
-    if (reply.type != BLOCK_IPC_READ_RESP || reply.arg0 != 0) {
+    if (reply.type != BLOCK_IPC_READ_RESP || reply.arg0 != 0 ||
+        reply.arg1 != (int32_t)(len / FSCK_SECTOR_BYTES)) {
         return WASMOS_ERR_FS_IO;
     }
-    if (wasmos_block_buffer_copy(g_buffer_phys, addr_cast(int32_t, out), (int32_t)len, 0) != 0) {
+    if (wasmos_xfer_buffer_read(g_data_bid, out, (int32_t)len, 0) != 0) {
         return WASMOS_ERR_FS_BUFFER;
     }
     return WASMOS_ERR_NONE;
@@ -240,8 +245,7 @@ static wasmos_error_code_t io_write(void* user, uint32_t block, const void* in, 
     if ((len % FSCK_SECTOR_BYTES) != 0u || len > FSCK_BUFFER_BYTES) {
         return WASMOS_ERR_FS_GEOMETRY;
     }
-    if (wasmos_block_buffer_write(
-            g_buffer_phys, addr_cast(int32_t, (void*)(uintptr_t)in), (int32_t)len, 0) != 0) {
+    if (wasmos_xfer_buffer_write(g_data_bid, in, (int32_t)len, 0) != 0) {
         return WASMOS_ERR_FS_BUFFER;
     }
     rc = submit(BLOCK_IPC_WRITE_REQ, (uint64_t)block * len, len, &reply);
@@ -251,8 +255,10 @@ static wasmos_error_code_t io_write(void* user, uint32_t block, const void* in, 
     if (reply.type == BLOCK_IPC_ERROR) {
         return reply.arg0 ? (wasmos_error_code_t)reply.arg0 : WASMOS_ERR_FS_IO;
     }
-    return (reply.type == BLOCK_IPC_WRITE_RESP && reply.arg0 == 0) ? WASMOS_ERR_NONE
-                                                                   : WASMOS_ERR_FS_IO;
+    return (reply.type == BLOCK_IPC_WRITE_RESP && reply.arg0 == 0 &&
+            reply.arg1 == (int32_t)(len / FSCK_SECTOR_BYTES))
+               ? WASMOS_ERR_NONE
+               : WASMOS_ERR_FS_IO;
 }
 
 /* Every finding, as it is found. A checker that printed only totals would say a
@@ -360,18 +366,19 @@ int main(void) {
         (void)printf("[fsck.wfs] no block device with id %s\n", id);
         return 1;
     }
-    g_buffer_phys = wasmos_block_buffer_phys();
-    if (g_buffer_phys < 0) {
-        (void)printf("[fsck.wfs] no block buffer\n");
-        return 1;
-    }
-
-    /* The descriptor buffer is acquired AFTER the endpoint is known, because the
-     * borrow names that endpoint. */
+    /* The buffers are acquired AFTER the endpoint is known, because the borrows
+     * name that endpoint. */
     g_req_bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(wasmos_block_request_t));
     if (g_req_bid < 0 ||
         wasmos_xfer_buffer_borrow(g_endpoint, g_req_bid, WASMOS_BUFFER_GRANT_READ) < 0) {
         (void)printf("[fsck.wfs] no request buffer\n");
+        return 1;
+    }
+    g_data_bid = wasmos_xfer_buffer_acquire((int32_t)FSCK_BUFFER_BYTES);
+    if (g_data_bid < 0 ||
+        wasmos_xfer_buffer_borrow(
+            g_endpoint, g_data_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0) {
+        (void)printf("[fsck.wfs] no data buffer\n");
         return 1;
     }
 
@@ -391,8 +398,8 @@ int main(void) {
         return 1;
     }
     if (rc == WASMOS_ERR_FS_GEOMETRY) {
-        (void)printf("[fsck.wfs] this volume's block size is larger than the %u-byte block "
-                     "buffer a process gets; cannot check it from the guest\n",
+        (void)printf("[fsck.wfs] this volume's block size is larger than the %u-byte "
+                     "transfer this tool stages; cannot check it from the guest\n",
                      (unsigned)FSCK_BUFFER_BYTES);
         return 1;
     }

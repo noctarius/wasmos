@@ -246,7 +246,8 @@
         "test_spawn_large_module.py",
         "test_symlinks.py",
         "test_sysfs.py",
-        "test_wfs_symlinks.py"
+        "test_wfs_symlinks.py",
+        "test_block_buffer_authority.py"
       ]
     },
     {

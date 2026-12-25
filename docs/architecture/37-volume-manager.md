@@ -491,8 +491,9 @@ LATER from a volume than it did from a disk rule, and both pre-existing:
 - The partition proxy forwarded a client's `dst_borrow_id` to the disk backend. A
   borrow is held per CONTEXT, so that id named a grant between the client and the
   proxy and resolved to nothing for the disk. It REBORROWS now. Invisible until a
-  filesystem served FILE reads from a partition, the mount path using the
-  caller's own block buffer.
+  filesystem served FILE reads from a partition. Every transfer names a
+  transfer buffer the client lent, and the proxy reborrows the grant the kernel
+  says the client made ([Partition Manager](36-partition-manager-and-block-identity.md)).
 - Two unbounded waits turned "later" into "never": the kernel's broker self-test
   polled for `font-service` on `PROCESS_RUN_YIELDED`, and `pm_recv_fs_reply`
   blocked with no deadline, so a filesystem that died mid-mount parked the process

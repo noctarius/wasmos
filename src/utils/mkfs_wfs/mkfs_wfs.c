@@ -58,11 +58,12 @@
  *
  * THE BLOCK SIZE IS CAPPED BELOW WHAT THE FORMAT PERMITS
  *
- * WFS allows 4096, 8192 and 16384. The per-process block buffer every transfer
- * passes through is 8 KiB, so a 16384-byte block cannot be moved from a guest
- * and this tool refuses it. That is a limit of the guest transport, not of the
+ * WFS allows 4096, 8192 and 16384. This tool stages at most MKFS_BUFFER_BYTES
+ * per transfer and refuses 16384. That is a limit of the tool, not of the
  * format: the host tool writes such volumes, and fsck.wfs reports the same limit
  * from the reading side.
+ * TODO(#982): 16384-byte WFS volumes cannot be created from the
+ * guest; nothing below this tool bounds a transfer at 8 KiB any more.
  *
  * THE VOLUME MUST NOT BE MOUNTED, AND THIS TOOL IS WHAT CHECKS THAT
  *
@@ -102,7 +103,7 @@
 #include "wfs_super.h"
 
 #define MKFS_MAX_PROVIDERS 8
-/* The per-process block buffer bounds one transfer; see the header. */
+/* The largest block this tool formats; see the header. */
 #define MKFS_BUFFER_BYTES 8192u
 #define MKFS_DEFAULT_BLOCK_SIZE 4096u
 
@@ -631,7 +632,7 @@ int main(void) {
     }
     if (block_size != 4096u && block_size != 8192u) {
         (void)printf("[mkfs.wfs] block size must be 4096 or 8192; 16384 is a valid WFS size but "
-                     "exceeds the %u-byte block buffer a process gets\n",
+                     "exceeds the %u-byte transfer this tool stages\n",
                      (unsigned)MKFS_BUFFER_BYTES);
         return 1;
     }
@@ -685,14 +686,9 @@ int main(void) {
 
     wasmos_wasm_runtime_init(&g_runtime);
     wasmos_sys_event_loop_init(&g_loop, g_reply_endpoint, 0x7000);
-    if (wfs_block_configure(&g_blk,
-                            &g_loop,
-                            block_endpoint,
-                            g_reply_endpoint,
-                            wasmos_block_buffer_phys(),
-                            target) != WASMOS_ERR_NONE ||
-        g_blk.buf_id < 0) {
-        (void)printf("[mkfs.wfs] no block buffer\n");
+    if (wfs_block_configure(&g_blk, &g_loop, block_endpoint, g_reply_endpoint, target) !=
+        WASMOS_ERR_NONE) {
+        (void)printf("[mkfs.wfs] block client buffers unavailable\n");
         return 1;
     }
 

@@ -51,12 +51,11 @@ pub const Inflight = struct {
     /// against what was actually requested.
     sectors: u32 = 0,
     resp_type: i32 = 0,
-    /// The downstream borrow minted for the backing device on a zero-copy
-    /// transfer, or -1 when the destination was the client's own block buffer
-    /// and no grant was needed. Dropped when the reply arrives: a reborrow held
-    /// past its transfer keeps the client's buffer lent to a device that is done
-    /// with it, and the client's next request on the same buffer would be
-    /// refused ALREADY_BORROWED.
+    /// The downstream borrow minted for the backing device on a transfer, or -1
+    /// for a flush, which names no destination and needs no grant. Dropped when
+    /// the reply arrives: a reborrow held past its transfer keeps the client's
+    /// buffer lent to a device that is done with it, and the client's next
+    /// request on the same buffer would be refused ALREADY_BORROWED.
     down_borrow_id: i32 = -1,
     /// Byte offset of this entry's request descriptor in the downstream request
     /// buffer. Assigned once by `Table.init` and never changed, so no two

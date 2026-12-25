@@ -621,8 +621,9 @@ block server writes into the client's buffer through fs-manager's grant,
 re-lent for the READ (see [Transfer Buffers & DMA](12-dma-transfers.md)). A
 partial first or last block, a block read while a journal transaction redirects
 reads, a client that talks to the backend without a grant, and a server that
-refuses the destination all stage through the block buffer instead, one block
-per request. The grant follows a restarted block server like every held
+refuses the destination all stage through fs-wfs's own staging transfer
+buffer instead, one block per request; that buffer is lent to the block server
+like any other destination. The grant follows a restarted block server like every held
 transfer (above).
 
 ---

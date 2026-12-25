@@ -57,8 +57,8 @@ extern uint32_t wfs_stub_stop_after;
 extern uint32_t wfs_stub_flushes;
 /* Non-zero makes wasmos_ipc_send report that failure instead of sending. */
 extern int wfs_stub_send_status;
-/* Fail the next staging copy into the server's block buffer, so a write cannot
- * be sent. Cleared once it fires. */
+/* Fail the next staging copy into the client's staging buffer, so a write
+ * cannot be sent. Cleared once it fires. */
 extern int wfs_stub_fail_stage;
 /* The server dies holding the next transfer, unanswered: the kernel's hangup and
  * the registry's REMOVE land on the reply endpoint, followed by an ADD of a
@@ -108,11 +108,6 @@ extern uint32_t wfs_stub_direct_limit;
 /* A server that refuses every direct read with BLOCK_IPC_ERROR, as virtio-blk
  * refuses one whose buffer it may not map for DMA. */
 extern int wfs_stub_direct_refuse;
-
-/* The driver -> server direction of the block buffer. Declared here because the
- * suites reach it through this fixture rather than through a hostcall header off
- * wasm. */
-int32_t wasmos_block_buffer_write(int32_t phys, int32_t src, int32_t len, int32_t offset);
 
 /* The sink that writes into the fixture's image. Exposed so a test can re-format
  * the volume in place — with a tree, say — after wfs_stub_build_volume has

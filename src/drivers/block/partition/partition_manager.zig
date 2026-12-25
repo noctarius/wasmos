@@ -366,8 +366,10 @@ var g_mounts_borrow: i32 = -1;
 /// silently lose the LAST mounts -- which are the ones most likely to have just
 /// been created.
 const MOUNTS_BYTES: usize = 1024;
-/// Physical address of this process's block buffer, where probe reads land.
-var g_block_phys: u32 = 0;
+/// Buffer a probe read lands in: one sector, lent WRITE to every disk driver
+/// once, with the request buffers (grantBackend). A disk reaches it only through
+/// that grant.
+var g_probe_data_bid: i32 = -1;
 
 /// Probe scratch, deliberately STATIC rather than stack locals.
 ///
@@ -459,21 +461,25 @@ fn identifyDisk(disk_endpoint: i32, instance: u32, out: *driver.BlockDescriptor)
     return driver.bufferRead(g_probe_bid, out, 0);
 }
 
-/// Read `count` sectors from `lba` of `disk` into this process's block buffer,
-/// then copy them out into `out`. Synchronous, for the same reason as above.
+/// Read `count` sectors from `lba` of `disk` into the probe data buffer, then
+/// copy them out into `out`. Synchronous, for the same reason as above.
 fn readSectors(disk: *const Disk, lba: u64, count: u32, out: []u8) bool {
-    if (g_probe_req_bid < 0 or g_block_phys == 0 or disk.endpoint < 0) return false;
+    if (g_probe_req_bid < 0 or g_probe_data_bid < 0 or disk.endpoint < 0) return false;
+    if (count == 0 or count * pt.SECTOR_BYTES > g_sector.len or out.len > count * pt.SECTOR_BYTES) return false;
     var req = driver.BlockRequest{};
     req.target = disk.instance;
     req.lba = lba;
     req.sector_count = count;
-    req.dst_kind = driver.BLOCK_DST_BLOCK_BUFFER;
-    req.dst_phys = g_block_phys;
+    req.dst_kind = driver.BLOCK_DST_XFER_BUFFER;
+    req.dst_buffer_id = g_probe_data_bid;
 
     const raw: [*]const u8 = @ptrCast(&req);
     if (!driver.bufferWrite(g_probe_req_bid, raw[0..@sizeOf(driver.BlockRequest)], 0)) return false;
 
     const req_id = nextRequestId();
+    // TODO(#139): this read blocks the whole service until the device answers;
+    // a device that needs this service to answer first (or never answers) stalls
+    // every request queued behind it. It belongs on a future, not driver.call.
     const reply = driver.call(
         disk.endpoint,
         driver.privateReplyEndpoint(),
@@ -484,8 +490,8 @@ fn readSectors(disk: *const Disk, lba: u64, count: u32, out: []u8) bool {
         @intCast(@sizeOf(driver.BlockRequest)),
         0,
     ) orelse return false;
-    if (reply.type != op.BLOCK_IPC_READ_RESP or reply.arg0 != 0) return false;
-    return driver.blockBufferCopy(g_block_phys, out, 0);
+    if (reply.type != op.BLOCK_IPC_READ_RESP or reply.arg0 != 0 or reply.arg1 != @as(i32, @intCast(count))) return false;
+    return driver.bufferReadBytes(g_probe_data_bid, out, 0);
 }
 
 // --- publishing --------------------------------------------------------------
@@ -1481,6 +1487,12 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
         return;
     }
+    // Only a buffer the SENDER lent: the kernel would admit the write on any
+    // WRITE grant this driver holds, a filesystem's staging buffer among them.
+    _ = driver.bufferLentBorrow(msg.arg1, msg.source, driver.BUFFER_GRANT_WRITE) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return;
+    };
     const raw: [*]const u8 = @ptrCast(&part.desc);
     if (!driver.bufferWrite(msg.arg1, raw[0..@sizeOf(driver.BlockDescriptor)], 0)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR);
@@ -1501,16 +1513,19 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
 /// Forward a transfer to the disk under the addressed partition.
 ///
 /// The client's request is copied with three edits: `target` becomes the DISK's
-/// instance, `lba` is rebased onto the partition's window, and a zero-copy
-/// destination's borrow is REBORROWED to the disk. The client's pages are still
-/// what the device writes — a partition costs an IPC hop, not a copy.
+/// instance, `lba` is rebased onto the partition's window, and the destination's
+/// grant is REBORROWED to the disk. The client's pages are still what the
+/// device writes — a partition costs an IPC hop, not a copy.
 ///
-/// The reborrow is what makes the pass-through legal. A borrow is held per
-/// context, so `dst_borrow_id` as the client sent it names a grant between the
-/// CLIENT and THIS driver; forwarding that id gives the disk a handle nothing
-/// resolves for it, and its write is refused. `bufferReborrow` mints the disk a
-/// handle of its own within the rights this driver was given, and the chain
-/// cascade-revokes: whatever the client drops takes the disk's access with it.
+/// The destination must be a transfer buffer the client lent this driver; the
+/// retired physical-address kind is refused with DESTINATION_KIND, and a buffer
+/// the sender did not lend with NOT_LENT. The grant reborrowed is the one
+/// `bufferLentBorrow` resolves for the sender, never the `dst_borrow_id` the
+/// request names: a borrow is held per context, so that id names a grant
+/// between the CLIENT and THIS driver at best, and another client's grant to
+/// this driver at worst. `bufferReborrow` mints the disk a handle of its own
+/// within the rights this driver was given, and the chain cascade-revokes:
+/// whatever the client drops takes the disk's access with it.
 ///
 /// Rights are narrowed to the direction of the transfer. A read needs WRITE on
 /// the destination and a write needs READ, and granting only that keeps a
@@ -1526,9 +1541,19 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     const is_flush = msg.type == op.BLOCK_IPC_FLUSH_REQ;
     var req = driver.BlockRequest{};
     if (msg.arg0 <= 0 or msg.arg1 < 0 or
-        msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))) or
-        !driver.bufferRead(msg.arg0, &req, msg.arg1))
+        msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))))
     {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
+        return;
+    }
+    // The descriptor is read only from a buffer the sender lent READ: the kernel
+    // would admit the read on any grant this driver holds, so without the check
+    // one client could have this driver forward a descriptor another wrote.
+    _ = driver.bufferLentBorrow(msg.arg0, msg.source, driver.BUFFER_GRANT_READ) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return;
+    };
+    if (!driver.bufferRead(msg.arg0, &req, msg.arg1)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
         return;
     }
@@ -1540,6 +1565,25 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NO_SUCH_UNIT);
         return;
     };
+
+    // A transfer's destination is a transfer buffer the SENDER lent this driver,
+    // with the right the direction needs -- WRITE to land a read, READ to take
+    // a write from -- and the grant reborrowed downstream is the one the kernel
+    // says it made, never a borrow id the request names. A physical address is
+    // refused outright: forwarded, it pointed the disk's device at memory nobody
+    // granted.
+    var up_borrow: i32 = -1;
+    if (!is_flush) {
+        if (req.dst_kind != driver.BLOCK_DST_XFER_BUFFER) {
+            sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND);
+            return;
+        }
+        const right = if (msg.type == op.BLOCK_IPC_WRITE_REQ) driver.BUFFER_GRANT_READ else driver.BUFFER_GRANT_WRITE;
+        up_borrow = driver.bufferLentBorrow(req.dst_buffer_id, msg.source, right) catch {
+            sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+            return;
+        };
+    }
 
     // The bounds clamp. A request starting past the window addresses another
     // volume's sectors, so it is refused rather than truncated; one that merely
@@ -1569,24 +1613,16 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     if (is_flush) {
         req.lba = 0;
         req.sector_count = 0;
-        req.dst_kind = driver.BLOCK_DST_BLOCK_BUFFER;
+        req.dst_buffer_id = 0;
+        req.dst_borrow_id = 0;
     } else {
         req.lba += part.lba_start;
     }
 
-    var up_borrow: i32 = -1;
-    if (req.dst_kind == driver.BLOCK_DST_XFER_BUFFER) {
-        if (req.dst_borrow_id <= 0) {
-            sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
-            return;
-        }
-        up_borrow = req.dst_borrow_id;
-    }
-
     // Staged in this transfer's OWN slot: the disk reads the descriptor when it
     // reaches the message, and other transfers may be forwarded before then.
-    // A zero-copy destination still names the client's grant here; `forward`
-    // replaces it with the disk's.
+    // The destination still names the client's grant here; `forward` replaces
+    // it with the disk's.
     const raw: [*]const u8 = @ptrCast(&req);
     if (g_down_req_bid < 0 or
         !driver.bufferWrite(g_down_req_bid, raw[0..@sizeOf(driver.BlockRequest)], slot.req_offset))
@@ -1980,6 +2016,7 @@ fn grantBackend(ep: i32) void {
         },
     }
     _ = driver.bufferBorrow(ep, g_probe_bid, driver.BUFFER_GRANT_WRITE);
+    _ = driver.bufferBorrow(ep, g_probe_data_bid, driver.BUFFER_GRANT_WRITE);
     _ = driver.bufferBorrow(ep, g_probe_req_bid, driver.BUFFER_GRANT_READ);
     _ = driver.bufferBorrow(ep, g_down_req_bid, driver.BUFFER_GRANT_READ);
 }
@@ -2267,8 +2304,8 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     loop().on_timeout = @ptrCast(&onHoldTimeout);
     g_proc_endpoint = driver.procEndpoint();
 
-    g_block_phys = driver.blockBufferPhys() orelse {
-        driver.log("[partition-manager] no block buffer; cannot read a partition table");
+    g_probe_data_bid = driver.bufferAcquire(g_sector.len) orelse {
+        driver.log("[partition-manager] probe data buffer unavailable; cannot read a partition table");
         return;
     };
     g_probe_bid = driver.bufferAcquire(@sizeOf(driver.BlockDescriptor)) orelse {

@@ -1084,21 +1084,18 @@ typedef struct __attribute__((packed)) {
     wasmos_pci_bar_t bars[WASMOS_PCI_BAR_COUNT];
 } wasmos_pci_device_desc_t;
 
-/* Whole sectors one read into a transfer buffer (BLOCK_DST_XFER_BUFFER) may
- * carry: 64 KiB. A bound is needed because the request names a single
+/* Whole sectors one transfer to or from a transfer buffer (BLOCK_DST_XFER_BUFFER)
+ * may carry: 64 KiB. A bound is needed because the request names a single
  * contiguous run; the server is free to transfer fewer and reports the count it
- * managed in BLOCK_IPC_READ_RESP.arg1, so a server with a smaller limit -- a
- * device's maximum segment size -- stays correct without the client knowing.
+ * managed in the reply's arg1 (BLOCK_IPC_READ_RESP / BLOCK_IPC_WRITE_RESP), so a
+ * server with a smaller limit -- a device's maximum segment size, or a staging
+ * buffer of its own -- stays correct without the client knowing.
  *
  * A transfer buffer is one physically contiguous allocation, so the run is one
  * DMA range: one virtqueue data descriptor, at most two ATA PRD entries (one
  * may not cross a 64 KiB boundary). Mirrored as BLOCK_ZC_MAX_SECTORS in
  * src/libc/zig/driver.zig. */
 #define WASMOS_BLOCK_ZC_MAX_SECTORS 128u
-/* Whole sectors one transfer to or from the requester's BLOCK BUFFER may carry:
- * one 4 KiB filesystem block. The block buffer is a small per-process bounce
- * page, not a bulk path. */
-#define WASMOS_BLOCK_BUFFER_MAX_SECTORS 8u
 
 /* One block transfer, as its requester describes it. Carried in a transfer
  * buffer by BLOCK_IPC_READ_REQ and BLOCK_IPC_WRITE_REQ; see abi/opcodes.yaml for
@@ -1127,15 +1124,20 @@ typedef struct __attribute__((packed)) {
     uint32_t target;
     uint64_t lba;
     uint32_t sector_count;
-    uint32_t dst_kind; /* BLOCK_DST_* */
-    /* BLOCK_DST_BLOCK_BUFFER: the requester's per-process block buffer, by
-     * physical address. Zero for other kinds. */
-    uint32_t dst_phys;
-    /* BLOCK_DST_XFER_BUFFER: the OBJECT id, which xfer_buffer read/write take. */
+    /* BLOCK_DST_XFER_BUFFER, the only kind. The retired kind 0 named a block
+     * buffer by physical address and is refused with
+     * WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND (abi/constants.yaml). */
+    uint32_t dst_kind;
+    /* Zero. The word the retired kind 0 carried its physical address in; no
+     * backend reads it. */
+    uint32_t reserved;
+    /* The OBJECT id, which xfer_buffer read/write take. The backend acts on it
+     * only when xfer_buffer_lent_borrow says the request's sender lent it,
+     * WRITE for a read and READ for a write. */
     int32_t dst_buffer_id;
-    /* BLOCK_DST_XFER_BUFFER: the GRANT, which dma_map_borrow takes, and what
-     * lets a bus-master device write the requester's pages directly. A backend
-     * that cannot do DMA ignores it and goes through the object. */
+    /* The sender's record of its grant. A backend never maps it: it maps the
+     * borrow xfer_buffer_lent_borrow answers, so a client cannot name another
+     * client's grant. */
     int32_t dst_borrow_id;
     /* Byte offset within the destination. The range
      * [dst_offset, dst_offset + sector_count * sector_bytes) must lie inside it. */

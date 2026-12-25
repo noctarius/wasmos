@@ -123,10 +123,9 @@ typedef struct __attribute__((packed)) {
 #define ATA_IRQ_LINE_SECONDARY 15u
 
 /* ATA_SECTOR_SIZE is the fixed 512-byte block this driver assumes throughout.
- * The sectors one request may move depend on its destination:
- * WASMOS_BLOCK_ZC_MAX_SECTORS into a transfer buffer, which the controller
- * reaches with at most ATA_PRD_MAX entries, and WASMOS_BLOCK_BUFFER_MAX_SECTORS
- * to or from the requester's block buffer. ATA_UNIT_COUNT is the four devices
+ * One request moves at most WASMOS_BLOCK_ZC_MAX_SECTORS to or from a transfer
+ * buffer, which the controller reaches with at most ATA_PRD_MAX entries.
+ * ATA_UNIT_COUNT is the four devices
  * the two IDE channels address (master and slave on each), which is a property
  * of the bus, not a local budget: a unit's channel is unit >> 1 and its
  * drive-select bit is unit & 1.
@@ -173,8 +172,6 @@ static uint8_t g_present = 0;
 static uint32_t g_unit_sectors[ATA_UNIT_COUNT];
 static uint8_t g_unit_present[ATA_UNIT_COUNT];
 static uint8_t g_sector_buf[ATA_SECTOR_SIZE];
-static uint8_t g_dma_read_ok_logged = 0;
-static uint8_t g_dma_write_ok_logged = 0;
 static uint8_t g_zc_logged = 0;
 static uint8_t g_zc_dma_logged = 0;
 /* One descriptor per unit: this driver's own record of what its disks are.
@@ -197,8 +194,10 @@ static int32_t g_publish_bid = -1;
 
 /* PRD table. It lives in this process's own block buffer, which is already
  * everything the controller needs -- contiguous, pinned, page-aligned and below
- * 4 GiB -- and which this driver otherwise never uses, since it writes into the
- * CALLER's buffer. region_alloc would be the obvious choice but needs megabytes
+ * 4 GiB -- and which this driver otherwise never uses, since a transfer moves
+ * to or from the CALLER's transfer buffer. Only this process can write it
+ * (block_buffer_write refuses any buffer but the caller's own), so no other
+ * process can redirect the engine. region_alloc would be the obvious choice but needs megabytes
  * of linear-memory headroom to map a window into, and a bootstrap driver has no
  * business carrying that for 16 bytes of descriptor.
  * g_dma_ready gates the whole path: without a bus-master window or a PRD table
@@ -585,26 +584,15 @@ static void ata_publish_block_device(uint8_t unit) {
                           0);
 }
 
-/* Where a read deposits each sector. The block buffer is the caller's own
- * staging area addressed by physical address; the transfer buffer belongs to the
- * original client and reaches this driver as a reborrow, so the kernel admits
- * the write on the strength of that grant. Only the destination differs — the
- * sector loop is identical. */
+/* Where a transfer's sectors go to (a read) or come from (a write): the
+ * transfer buffer the request's sender lent this driver, as the OBJECT id
+ * xfer_buffer read/write take, and the byte offset of sector 0 within it. The
+ * kernel admits the access on the strength of the grant ata_lent_borrow
+ * checked. */
 typedef struct {
-    uint8_t to_xfer;     /* 0 = block buffer (phys), 1 = client transfer buffer */
-    int32_t id;          /* buffer_phys, or the transfer buffer's object id */
-    uint32_t dst_offset; /* byte offset of sector 0 within the destination */
-} ata_sink_t;
-
-static int ata_sink_write(const ata_sink_t* sink, const uint8_t* src, uint32_t len,
-                          uint32_t sector_offset) {
-    uint32_t offset = sink->dst_offset + sector_offset;
-    if (sink->to_xfer) {
-        return wasmos_xfer_buffer_write(sink->id, src, (int32_t)len, (int32_t)offset);
-    }
-    return wasmos_block_buffer_write(
-        sink->id, addr_cast(int32_t, src), (int32_t)len, (int32_t)offset);
-}
+    int32_t buffer_id;
+    uint32_t offset;
+} ata_xfer_t;
 
 /* Bus-master register helpers. Region-addressed like everything else, so a
  * failure here means the window was never granted, not that the address is
@@ -655,10 +643,12 @@ static uint32_t ata_build_prd(uint64_t phys, uint32_t bytes) {
     return used;
 }
 
-/* Read whole sectors straight into physical memory, no CPU copy at all. The
+/* Read whole sectors straight into `dest_phys`, no CPU copy at all. The
  * controller writes the destination itself; the driver only issues the command
- * and waits for the interrupt it already routes. Returns 0, or -1 to fall back
- * to PIO -- every failure here is recoverable that way. */
+ * and waits for the interrupt it already routes. `dest_phys` is only ever a
+ * device address dma_map_borrow returned for a grant (ata_read_zc_dma), never
+ * one a request names. Returns 0, or -1 to fall back to PIO -- every failure
+ * here is recoverable that way. */
 static int ata_read_lba28_dma(uint8_t unit, uint32_t lba, uint8_t count, uint64_t dest_phys) {
     ata_select_channel(unit);
     uint8_t bm_status = 0;
@@ -726,15 +716,14 @@ static int ata_read_lba28_dma(uint8_t unit, uint32_t lba, uint8_t count, uint64_
 
 /* The whole point of the zero-copy path: map the client's own pages for the
  * controller and let it write them directly, so the sectors are never touched by
- * the CPU at all. Without this the "zero-copy" read still costs two copies (port
- * reads into a staging sector, then a copy into the transfer buffer) and only
- * saves the hop through the block buffer.
+ * the CPU at all. Without it a read costs two copies (port reads into a staging
+ * sector, then a copy into the transfer buffer).
  *
- * The borrow is what makes this admissible: it is the client's grant, so mapping
- * it cannot reach memory the client did not offer, and the kernel bounds the
- * range. Returns 0, or -1 to fall back to the copying path -- an old client that
- * sends no borrow, a controller without bus-master, and a mapping refusal all
- * land here, which is why the copy path has to stay. */
+ * The borrow is what makes this admissible: it is the grant the kernel says the
+ * requester made (ata_lent_borrow), so mapping it cannot reach memory the
+ * requester did not offer, and the kernel bounds the range. Returns 0, or -1 to
+ * fall back to the copying path -- a controller without bus-master and a
+ * mapping refusal both land here, which is why the copy path has to stay. */
 static int ata_read_zc_dma(uint8_t unit, uint32_t lba, uint8_t count, int32_t borrow_id,
                            uint32_t dst_offset) {
     uint32_t bytes = (uint32_t)count * ATA_SECTOR_SIZE;
@@ -764,9 +753,9 @@ static int ata_read_zc_dma(uint8_t unit, uint32_t lba, uint8_t count, int32_t bo
     return rc;
 }
 
-static int ata_read_lba28(uint8_t unit, uint32_t lba, uint8_t count, const ata_sink_t* sink) {
+static int ata_read_lba28(uint8_t unit, uint32_t lba, uint8_t count, const ata_xfer_t* dst) {
     ata_select_channel(unit);
-    if (count == 0 || count > WASMOS_BLOCK_ZC_MAX_SECTORS || !sink || sink->id <= 0) {
+    if (count == 0 || count > WASMOS_BLOCK_ZC_MAX_SECTORS || !dst || dst->buffer_id <= 0) {
         return -1;
     }
 
@@ -784,9 +773,8 @@ static int ata_read_lba28(uint8_t unit, uint32_t lba, uint8_t count, const ata_s
     wasmos_io_region_out8(ata_region(), ATA_REG_LBA2, (uint8_t)((lba >> 16) & 0xFF));
     wasmos_io_region_out8(ata_region(), ATA_REG_COMMAND, ATA_CMD_READ_SECTORS);
 
-    /* Reads are staged through a local 512-byte sector buffer and then handed to
-     * the sink, which is either the caller's block buffer or the original
-     * client's transfer buffer. */
+    /* Each sector is read into a local 512-byte buffer and then written into the
+     * requester's transfer buffer. */
     for (uint8_t sector = 0; sector < count; ++sector) {
         if (ata_wait_drq() != 0) {
             return -1;
@@ -795,7 +783,10 @@ static int ata_read_lba28(uint8_t unit, uint32_t lba, uint8_t count, const ata_s
         for (uint32_t i = 0; i < 256; ++i) {
             out[i] = ata_read_data16();
         }
-        if (ata_sink_write(sink, g_sector_buf, ATA_SECTOR_SIZE, sector * ATA_SECTOR_SIZE) != 0) {
+        if (wasmos_xfer_buffer_write(dst->buffer_id,
+                                     g_sector_buf,
+                                     ATA_SECTOR_SIZE,
+                                     (int32_t)(dst->offset + sector * ATA_SECTOR_SIZE)) != 0) {
             return -1;
         }
     }
@@ -803,9 +794,9 @@ static int ata_read_lba28(uint8_t unit, uint32_t lba, uint8_t count, const ata_s
     return 0;
 }
 
-static int ata_write_lba28(uint8_t unit, uint32_t lba, uint8_t count, uint32_t buffer_phys) {
+static int ata_write_lba28(uint8_t unit, uint32_t lba, uint8_t count, const ata_xfer_t* src) {
     ata_select_channel(unit);
-    if (count == 0 || count > WASMOS_BLOCK_BUFFER_MAX_SECTORS || buffer_phys == 0) {
+    if (count == 0 || count > WASMOS_BLOCK_ZC_MAX_SECTORS || !src || src->buffer_id <= 0) {
         return -1;
     }
 
@@ -827,10 +818,10 @@ static int ata_write_lba28(uint8_t unit, uint32_t lba, uint8_t count, uint32_t b
         if (ata_wait_drq() != 0) {
             return -1;
         }
-        if (wasmos_block_buffer_copy((int32_t)buffer_phys,
-                                     addr_cast(int32_t, g_sector_buf),
-                                     ATA_SECTOR_SIZE,
-                                     (int32_t)(sector * ATA_SECTOR_SIZE)) != 0) {
+        if (wasmos_xfer_buffer_read(src->buffer_id,
+                                    g_sector_buf,
+                                    ATA_SECTOR_SIZE,
+                                    (int32_t)(src->offset + sector * ATA_SECTOR_SIZE)) != 0) {
             return -1;
         }
         uint16_t* in = (uint16_t*)g_sector_buf;
@@ -882,27 +873,6 @@ static int ata_flush_unit(uint8_t unit) {
 static void ata_send_resp(int32_t reply_ep, int32_t req_id, int32_t type, int32_t status,
                           int32_t arg1) {
     wasmos_ipc_send(reply_ep, g_block_endpoint, type, req_id, status, arg1, 0, 0);
-}
-
-static void ata_log(const char* s) {
-    if (!s) {
-        return;
-    }
-    (void)printf("%s", s);
-}
-
-static void ata_log_dma_active(uint8_t is_write) {
-    if (is_write) {
-        if (!g_dma_write_ok_logged) {
-            g_dma_write_ok_logged = 1;
-            ata_log("[ata] dma write path active\n");
-        }
-    } else {
-        if (!g_dma_read_ok_logged) {
-            g_dma_read_ok_logged = 1;
-            ata_log("[ata] dma read path active\n");
-        }
-    }
 }
 
 /* Bring up bus-master DMA: a pinned page for the PRD table, and a probe of the
@@ -1079,40 +1049,26 @@ static uint8_t ata_unit_for_instance(uint32_t instance) {
 
 /* Reported once at startup rather than per request. A per-request "dma fallback"
  * line would read like an intermittent runtime failure; the fallback is neither
- * intermittent nor a failure — see ata_dma_prepare. */
+ * intermittent nor a failure. */
 static void ata_log_transfer_mode(void) {
     (void)printf("[ata] transfers: %s\n",
-                 g_dma_capable ? "bus-master DMA into physical or borrowed destinations once "
-                                 "bus mastering is on, else PIO"
+                 g_dma_capable ? "reads by bus-master DMA into the client's buffer once "
+                                 "bus mastering is on, else PIO; writes by PIO"
                                : "PIO only");
 }
 
-/* TODO(zero-copy writes): the read direction maps the client's borrow and lets
- * the controller write those pages directly (ata_read_zc_dma); the write
- * direction still has no equivalent, because there is no zero-copy write opcode
- * for a client to hand its borrow down with. BLOCK_IPC_WRITE_REQ names the
- * driver's own block buffer, so these hooks have nothing to map and deny
- * unconditionally, which sends the transfer through that buffer. Giving writes
- * the same treatment means a WRITE_ZC opcode carrying (buffer_id, borrow_id)
- * and a WASMOS_DMA_DIR_TO_DEVICE mapping. */
-static int ata_dma_prepare(int32_t source_endpoint, uint32_t offset, uint32_t length,
-                           uint32_t direction_flags, int32_t* out_device_addr) {
-    (void)source_endpoint;
-    (void)offset;
-    (void)length;
-    (void)direction_flags;
-    (void)out_device_addr;
-    return WASMOS_ERR_DMA_DENY; /* force PIO fallback */
-}
-
-static int ata_dma_finish(int32_t source_endpoint, uint32_t offset, uint32_t length,
-                          uint32_t direction_flags) {
-    /* Unreachable while ata_dma_prepare always denies (callers guard on OK). */
-    (void)source_endpoint;
-    (void)offset;
-    (void)length;
-    (void)direction_flags;
-    return 0;
+/* The borrow this driver holds on transfer buffer `buffer_id` when the process
+ * that owns `source` -- the request's sender -- lent it with at least
+ * `rights`, or 0 when it did not. The kernel answers (xfer_buffer_lent_borrow);
+ * the borrow id a request names is never used, since a client that named
+ * another client's grant would have this driver act on that client's pages. */
+static int32_t ata_lent_borrow(int32_t source, int32_t buffer_id, int32_t rights) {
+    int32_t context = wasmos_ipc_endpoint_owner(source);
+    if (buffer_id <= 0 || context <= 0) {
+        return 0;
+    }
+    int32_t borrow = wasmos_xfer_buffer_lent_borrow(buffer_id, context, rights);
+    return borrow > 0 ? borrow : 0;
 }
 
 static int ata_handle_ipc(int32_t type, int32_t source, int32_t req_id, int32_t arg0, int32_t arg1,
@@ -1141,6 +1097,13 @@ static int ata_handle_ipc(int32_t type, int32_t source, int32_t req_id, int32_t 
          * release is owner-only and nothing signals when a client is done. */
         if (arg1 <= 0) {
             ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
+            return 0;
+        }
+        /* Only a buffer the SENDER lent: the kernel would admit the write on any
+         * WRITE grant this driver holds, a filesystem's staging buffer among
+         * them. */
+        if (ata_lent_borrow(source, arg1, WASMOS_BUFFER_GRANT_WRITE) <= 0) {
+            ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NOT_LENT, 0);
             return 0;
         }
         if (wasmos_xfer_buffer_write(
@@ -1172,10 +1135,19 @@ static int ata_handle_ipc(int32_t type, int32_t source, int32_t req_id, int32_t 
      * arg0 = buffer_id, arg1 = byte offset, arg2 = size. Every value the driver
      * needs is a field -- including which drive it addresses, which used to be
      * inferred from the sender's endpoint because no argument word was left to
-     * name it. */
+     * name it. The buffer must be one the sender lent READ: the kernel would
+     * admit the read on any grant this driver holds, so without the check one
+     * client could have this driver act on a descriptor another client wrote. */
     wasmos_block_request_t req;
-    if (arg2 < (int32_t)sizeof(req) || arg0 <= 0 || arg1 < 0 ||
-        wasmos_xfer_buffer_read(arg0, &req, (int32_t)sizeof(req), arg1) != 0) {
+    if (arg2 < (int32_t)sizeof(req) || arg0 <= 0 || arg1 < 0) {
+        ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
+        return 0;
+    }
+    if (ata_lent_borrow(source, arg0, WASMOS_BUFFER_GRANT_READ) <= 0) {
+        ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NOT_LENT, 0);
+        return 0;
+    }
+    if (wasmos_xfer_buffer_read(arg0, &req, (int32_t)sizeof(req), arg1) != 0) {
         ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
         return 0;
     }
@@ -1200,13 +1172,14 @@ static int ata_handle_ipc(int32_t type, int32_t source, int32_t req_id, int32_t 
         ata_send_resp(source, req_id, BLOCK_IPC_FLUSH_RESP, 0, 0);
         return 0;
     }
-    /* A read into a transfer buffer may carry a 64 KiB run; anything that
-     * touches the block buffer, one filesystem block. */
-    const uint32_t max_sectors =
-        (type == BLOCK_IPC_READ_REQ && req.dst_kind == (uint32_t)BLOCK_DST_XFER_BUFFER)
-            ? WASMOS_BLOCK_ZC_MAX_SECTORS
-            : WASMOS_BLOCK_BUFFER_MAX_SECTORS;
-    if (req.sector_count == 0u || req.sector_count > max_sectors) {
+    /* The destination (for a write, the source) is a transfer buffer the sender
+     * lent, and nothing else: a physical address names memory without granting
+     * it, and the bus-master engine writes wherever it is pointed. */
+    if (req.dst_kind != (uint32_t)BLOCK_DST_XFER_BUFFER) {
+        ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND, 0);
+        return 0;
+    }
+    if (req.sector_count == 0u || req.sector_count > WASMOS_BLOCK_ZC_MAX_SECTORS) {
         ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
         return 0;
     }
@@ -1217,96 +1190,41 @@ static int ata_handle_ipc(int32_t type, int32_t source, int32_t req_id, int32_t 
         ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
         return 0;
     }
+    /* WRITE to land a read, READ to take a write from. */
+    const int32_t borrow = ata_lent_borrow(source,
+                                           req.dst_buffer_id,
+                                           type == BLOCK_IPC_READ_REQ ? WASMOS_BUFFER_GRANT_WRITE
+                                                                      : WASMOS_BUFFER_GRANT_READ);
+    if (borrow <= 0) {
+        ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NOT_LENT, 0);
+        return 0;
+    }
     const uint32_t lba = (uint32_t)req.lba;
     const uint8_t count = (uint8_t)req.sector_count;
-    const uint32_t byte_count = req.sector_count * ATA_SECTOR_SIZE;
+    const ata_xfer_t xfer = {req.dst_buffer_id, req.dst_offset};
 
     if (type == BLOCK_IPC_READ_REQ) {
-        if (req.dst_kind == (uint32_t)BLOCK_DST_XFER_BUFFER) {
-            /* Land whole sectors straight in the requester's transfer buffer.
-             * It reborrowed the buffer to this driver, so the kernel admits both
-             * routes to it -- the object write and the borrow mapping -- without
-             * the driver ever learning whose buffer it is. */
-            if (req.dst_buffer_id <= 0) {
-                ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
+        /* Straight into the requester's pages by bus-master DMA where the
+         * controller and the mapping allow it, else by PIO through the object. */
+        if (ata_read_zc_dma(unit, lba, count, borrow, req.dst_offset) != 0) {
+            if (!g_zc_logged) {
+                g_zc_logged = 1;
+                (void)printf("[ata] reads: staged copy into client buffer\n");
+            }
+            if (ata_read_lba28(unit, lba, count, &xfer) != 0) {
+                ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_READ_FAILED, 0);
                 return 0;
             }
-            if (ata_read_zc_dma(unit, lba, count, req.dst_borrow_id, req.dst_offset) != 0) {
-                /* Reached the requester's buffer, but by copying into it. Worth
-                 * saying which of the two it is: both are "zero-copy" as far as
-                 * the block buffer is concerned, yet only the DMA one is
-                 * actually copy-free. */
-                ata_sink_t sink = {1u, req.dst_buffer_id, req.dst_offset};
-                if (!g_zc_logged) {
-                    g_zc_logged = 1;
-                    (void)printf("[ata] zero-copy reads: staged copy into client buffer\n");
-                }
-                if (ata_read_lba28(unit, lba, count, &sink) != 0) {
-                    ata_send_resp(
-                        source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_READ_FAILED, 0);
-                    return 0;
-                }
-            }
-            wasmos_ipc_send(source, g_block_endpoint, BLOCK_IPC_READ_RESP, req_id, 0, count, 0, 0);
-            return 0;
-        }
-
-        int32_t dma_rc = WASMOS_ERR_DMA_DENY;
-        int32_t dma_addr = 0;
-        if (req.dst_phys == 0u) {
-            ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
-            return 0;
-        }
-        dma_rc = ata_dma_prepare(source, 0u, byte_count, WASMOS_DMA_DIR_FROM_DEVICE, &dma_addr);
-        if (dma_rc == WASMOS_ERR_NONE) {
-            (void)dma_addr;
-            ata_log_dma_active(0);
-        }
-        /* The block buffer is named by physical address, so the controller can
-         * write it directly -- no CPU copy on either side. PIO remains the
-         * fallback for every case DMA declines. */
-        if (ata_read_lba28_dma(unit, lba, count, req.dst_phys) == 0) {
-            wasmos_ipc_send(source, g_block_endpoint, BLOCK_IPC_READ_RESP, req_id, 0, count, 0, 0);
-            return 0;
-        }
-        ata_sink_t sink = {0u, (int32_t)req.dst_phys, 0u};
-        if (ata_read_lba28(unit, lba, count, &sink) != 0) {
-            if (dma_rc == WASMOS_ERR_NONE) {
-                (void)ata_dma_finish(source, 0u, byte_count, WASMOS_DMA_DIR_FROM_DEVICE);
-            }
-            ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_READ_FAILED, 0);
-            return 0;
-        }
-        if (dma_rc == WASMOS_ERR_NONE &&
-            ata_dma_finish(source, 0u, byte_count, WASMOS_DMA_DIR_FROM_DEVICE) != 0) {
-            ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_READ_FAILED, 0);
-            return 0;
         }
         wasmos_ipc_send(source, g_block_endpoint, BLOCK_IPC_READ_RESP, req_id, 0, count, 0, 0);
         return 0;
     }
 
-    /* WRITE. The destination fields name the SOURCE of the data here.
-     * TODO: only a block-buffer source is served; a transfer-buffer source needs
-     * the WASMOS_DMA_DIR_TO_DEVICE mapping ata_dma_prepare still denies, and
-     * until then a requester must stage writes through its block buffer. */
-    if (req.dst_kind != (uint32_t)BLOCK_DST_BLOCK_BUFFER || req.dst_phys == 0u) {
-        ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
-        return 0;
-    }
-    const int32_t dma_rc = ata_dma_prepare(source, 0u, byte_count, WASMOS_DMA_DIR_TO_DEVICE, 0);
-    if (dma_rc == WASMOS_ERR_NONE) {
-        ata_log_dma_active(1);
-    }
-    if (ata_write_lba28(unit, lba, count, req.dst_phys) != 0) {
-        if (dma_rc == WASMOS_ERR_NONE) {
-            (void)ata_dma_finish(source, 0u, byte_count, WASMOS_DMA_DIR_TO_DEVICE);
-        }
-        ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_WRITE_FAILED, 0);
-        return 0;
-    }
-    if (dma_rc == WASMOS_ERR_NONE &&
-        ata_dma_finish(source, 0u, byte_count, WASMOS_DMA_DIR_TO_DEVICE) != 0) {
+    /* WRITE: by PIO, out of the requester's transfer buffer.
+     * TODO(#981): WRITE DMA from the mapped grant
+     * (WASMOS_DMA_DIR_TO_DEVICE) is not issued, so every write moves through the
+     * CPU one sector at a time. */
+    if (ata_write_lba28(unit, lba, count, &xfer) != 0) {
         ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_WRITE_FAILED, 0);
         return 0;
     }

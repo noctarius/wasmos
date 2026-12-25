@@ -291,7 +291,27 @@ largest single transfer, so a block driver declares at least 16 pages. fs-fat
 (`fat_read_direct_arm`) and fs-wfs (`wfs_block_direct_arm`) both extend the
 chain this way, and both re-lend the grant to a restarted server before
 resending a held read. fs-wfs treats a refused destination as refusing only
-that, and reads the same blocks through its block buffer instead.
+that, and reads the same blocks through its staging buffer instead.
+
+**A block request names only a transfer buffer.** `BLOCK_DST_XFER_BUFFER` is the
+one destination kind; the retired kind 0 (a destination named by physical
+address) is refused with `block_dev.DESTINATION_KIND`. A block server acting on
+a request resolves its own borrow with `xfer_buffer_lent_borrow(dst_buffer_id,
+sender's context, right)` -- WRITE to land a read, READ to take a write from --
+and refuses with `block_dev.NOT_LENT` when the sender did not lend it; the
+`dst_borrow_id` a request carries is never used to map, since a client could
+name another client's grant to the same server. A client that stages through
+its own memory (fs-fat, fs-wfs, the partition and volume managers, blkinfo,
+fsck.wfs, mkfs.wfs) owns a staging transfer buffer and lends it to its server
+like any other destination. A server that cannot map the grant for DMA stages
+through a region it owns (virtio-blk: `region_alloc`) or moves the data by PIO
+(ATA), copying to or from the transfer buffer by its object id; the device is
+never pointed at memory the request merely names.
+
+A per-process block buffer (`block_buffer_phys`) is its owner's alone:
+`block_buffer_copy` and `block_buffer_write` act only on the caller's own
+buffer and answer `block.NOT_OWNER` for any other address, so a physical
+address learned from another process grants nothing.
 
 **Path ops (open/stat/unlink/…), owner + kernel-read.** For spawn paths and
 service-register descriptors the *kernel* (PM) reads the caller's buffer directly
@@ -772,7 +792,8 @@ Design notes:
   PAT/PTE attributes per region.
 - **`block_buffer_phys` is the existing precedent** for handing a driver a
   fixed low-physical DMA buffer (`src/kernel/wasm3/link.c`); the region
-  allocator generalizes it rather than replacing the borrow path.
+  allocator generalizes it rather than replacing the borrow path. Both are
+  their owner's alone: no process reaches another's block buffer or region.
 - **Keep the guards.** `capability_dma_range_allowed` and the low-2GB clamp
   must apply to allocated regions exactly as they do to borrow mappings — a
   general "give me physical memory" primitive without capability gating is a
@@ -789,29 +810,37 @@ Design notes:
 ### ATA Storage Integration
 
 The ATA driver (`src/drivers/block/ata/ata.c`) reads by bus-master DMA where
-the controller and the request allow it, and by PIO otherwise. Writes and
-IDENTIFY always use PIO (the driver issues no WRITE DMA).
+the controller and the mapping allow it, and by PIO otherwise. Writes and
+IDENTIFY always use PIO (the driver issues no WRITE DMA; TODO(#981)).
 
 - **Bring-up** (`ata_dma_setup`). The bus-master register window must have
-  been granted, and the driver's per-process block buffer
-  (`block_buffer_phys`, a pinned low-physical page) holds the PRD table. If
-  either is missing, the driver stays on PIO and logs `[ata] no bus-master
-  window; PIO only` or `[ata] no prd table backing; PIO only`.
-- **Zero-copy read** (`ata_read_zc_dma`). A request that carries the client's
-  borrow (`dst_borrow_id`) is read straight into the client's pages:
-  `dma_map_borrow(borrow, dst_offset, bytes, FROM_DEVICE)` yields the device
-  address, `ata_build_prd` describes it (splitting at 64 KiB), READ DMA runs,
-  and then `dma_sync_borrow(FROM_DEVICE)` and `dma_unmap_borrow` follow. They
-  run on the failure path too, because the controller may have written part
-  of the range. The CPU never touches the sectors. This is the borrower-side
-  DMA lifecycle above, scoped to one request: the mapper maps right before
-  programming the device and unmaps right after.
-- **Fallback.** A request without a borrow, a controller without bus mastering,
-  and a refused mapping each fall back to the copying path. That path is a DMA
-  read into a physical destination the request names, or PIO.
+  been granted, and the driver's own per-process block buffer
+  (`block_buffer_phys`, a pinned low-physical page) holds the PRD table. Only
+  the driver can write it -- `block_buffer_write` refuses any buffer but the
+  caller's own -- so no other process can redirect the engine. If either is
+  missing, the driver stays on PIO and logs `[ata] no bus-master window; PIO
+  only` or `[ata] no prd table backing; PIO only`.
+- **Authority.** A transfer names a transfer buffer and nothing else; any other
+  destination kind is refused with `block_dev.DESTINATION_KIND`. The borrow the
+  driver acts with is the one `xfer_buffer_lent_borrow` resolves for the
+  request's sender (WRITE for a read, READ for a write), else
+  `block_dev.NOT_LENT`.
+- **Zero-copy read** (`ata_read_zc_dma`). The resolved borrow is read straight
+  into the client's pages: `dma_map_borrow(borrow, dst_offset, bytes,
+  FROM_DEVICE)` yields the device address, `ata_build_prd` describes it
+  (splitting at 64 KiB), READ DMA runs, and then `dma_sync_borrow(FROM_DEVICE)`
+  and `dma_unmap_borrow` follow. They run on the failure path too, because the
+  controller may have written part of the range. The CPU never touches the
+  sectors. This is the borrower-side DMA lifecycle above, scoped to one
+  request: the mapper maps right before programming the device and unmaps
+  right after.
+- **Fallback.** A controller without bus mastering and a refused mapping each
+  fall back to PIO, which copies each sector into (or, for a write, out of) the
+  client's transfer buffer by its object id.
 
 Markers: `[ata] bus-master DMA active` (first DMA transfer), `[ata] zero-copy
-reads: direct DMA into client buffer` (first zero-copy read).
+reads: direct DMA into client buffer` (first zero-copy read), `[ata] reads:
+staged copy into client buffer` (first PIO fallback).
 
 ---
 
@@ -837,10 +866,9 @@ reads: direct DMA into client buffer` (first zero-copy read).
    need explicit clean/invalidate here.
    TODO: add explicit flush hooks when targeting a non-coherent platform.
 
-5. **PIO is the fallback, not the path.** ATA reads use bus-master DMA, into
-   the client's borrowed pages when the request carries a borrow, and fall
-   back to PIO only where DMA cannot be used (see "ATA Storage Integration").
-   Writes are PIO.
+5. **PIO is the fallback, not the path.** ATA reads use bus-master DMA into
+   the client's borrowed pages, and fall back to PIO only where DMA cannot be
+   used (see "ATA Storage Integration"). Writes are PIO.
 
 6. **No framebuffer DMA integration.** The framebuffer buffer kind
    (`BUFFER_KIND_FRAMEBUFFER = 2`) can be mapped through

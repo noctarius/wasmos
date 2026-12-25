@@ -132,8 +132,8 @@ static hashmap_t g_ctx_map;
  * lookup is walking. The lock covers the map operation only. A returned value
  * pointer stays valid without it for the pid's OWN use, because nodes never move
  * and a pid's entry is removed only by that pid's own reap (warp_release_pid). A
- * lookup on behalf of another process (warp_block_pin_by_phys) must finish its
- * use under the lock or pin what it needs. Taken before the kmem allocator
+ * lookup that may race that reap (warp_block_pin_own, from another thread of the
+ * process) must finish its use under the lock or pin what it needs. Taken before the kmem allocator
  * (hashmap_put) and the frame allocator (pin/free), neither of which calls back. */
 static ksync_spinlock_t g_pid_maps_lock;
 
@@ -921,28 +921,26 @@ static WarpBlockSlot* warp_block_slot(uint32_t pid) {
         s->pid = pid;
     return s;
 }
-/* Pins the block buffer at `phys` -- which may belong to another process, since
- * block_buffer_copy/write are called by whichever process holds the address --
- * and returns 1, or 0 when no live slot has that buffer. The lookup and the pin
- * happen under g_pid_maps_lock, which warp_release_pid also holds to remove the
- * slot, so the owner's reap either removes the slot first (no pin, NO_SLOT) or
- * drops only its own reference afterwards; the frames then stay allocated until
- * the caller's warp_block_unpin. The caller uses `phys` only, never the slot. */
-static int warp_block_pin_by_phys(uint64_t phys) {
-    hashmap_iter_t it;
-    uint32_t key = 0;
-    int found = 0;
+/* Pins the CALLER's block buffer when `phys` is its address, and returns
+ * WASMOS_OK; WASMOS_ERR_BLOCK_NOT_OWNER otherwise -- whether `phys` names
+ * another process's buffer, no buffer at all, or the caller has none, since an
+ * answer that told those apart would let a caller find other processes'
+ * buffers by probing. A block buffer is reachable only by the process it
+ * belongs to (abi/hostcalls.yaml `block_buffer_copy`); its address is not an
+ * authorization (docs/architecture/12-dma-transfers.md). The pin is taken
+ * under g_pid_maps_lock, which warp_release_pid holds to remove the slot. */
+static wasmos_error_code_t warp_block_pin_own(uint32_t pid, uint64_t phys) {
+    wasmos_error_code_t rc = WASMOS_ERR_BLOCK_NOT_OWNER;
+    if (pid == 0 || phys == 0)
+        return rc;
     ksync_spinlock_lock(&g_pid_maps_lock);
-    for (auto* s = static_cast<WarpBlockSlot*>(hashmap_first(&g_block_map, &it, &key)); s;
-         s = static_cast<WarpBlockSlot*>(hashmap_next(&it, &key))) {
-        if (s->phys != 0 && s->phys == phys) {
-            pfa_pin_pages(phys, WARP_BLOCK_BUF_PAGES);
-            found = 1;
-            break;
-        }
+    auto* s = static_cast<WarpBlockSlot*>(hashmap_get(&g_block_map, pid));
+    if (s && s->phys != 0 && s->phys == phys) {
+        pfa_pin_pages(phys, WARP_BLOCK_BUF_PAGES);
+        rc = WASMOS_OK;
     }
     ksync_spinlock_unlock(&g_pid_maps_lock);
-    return found;
+    return rc;
 }
 
 static void warp_block_unpin(uint64_t phys) {
@@ -974,12 +972,11 @@ static uint32_t warp_block_buffer_phys(void* ctx_) {
     return (uint32_t)slot->phys;
 }
 
-/* hostcalls.yaml `block_buffer_copy`: copy `len` bytes out of the block buffer named by
- * physical address `phys`, from `offset`, into guest memory at `ptr_off`.  `phys` is
- * looked up across ALL processes' slots, so a driver can drain a buffer whose owner is
- * a different process.  Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT for an unknown
- * `phys`, WASMOS_ERR_BLOCK_RANGE when [offset, offset+len) leaves the 8 KiB buffer, or
- * WASMOS_ERR_KERNEL_BAD_POINTER for a guest range outside linear memory. */
+/* hostcalls.yaml `block_buffer_copy`: copy `len` bytes out of the caller's own block
+ * buffer, named by its physical address `phys`, from `offset`, into guest memory at
+ * `ptr_off`.  Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER when `phys` is not the
+ * caller's buffer, WASMOS_ERR_BLOCK_RANGE when [offset, offset+len) leaves the 8 KiB
+ * buffer, or WASMOS_ERR_KERNEL_BAD_POINTER for a guest range outside linear memory. */
 static uint32_t warp_block_buffer_copy(uint32_t phys, uint32_t ptr_off, uint32_t len,
                                        uint32_t offset, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
@@ -992,8 +989,9 @@ static uint32_t warp_block_buffer_copy(uint32_t phys, uint32_t ptr_off, uint32_t
     uint8_t* wasm_ptr = warp_mem(ctx, ptr_off, len);
     if (!wasm_ptr)
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    if (!warp_block_pin_by_phys((uint64_t)phys))
-        return (uint32_t)WASMOS_ERR_BLOCK_NO_SLOT;
+    wasmos_error_code_t own_rc = warp_block_pin_own(process_current_pid(), (uint64_t)phys);
+    if (own_rc != WASMOS_OK)
+        return (uint32_t)own_rc;
     uint8_t* buf = static_cast<uint8_t*>(phys_to_virt((uint64_t)phys));
     __builtin_memcpy(wasm_ptr, buf + offset, len);
     warp_block_unpin((uint64_t)phys);
@@ -1001,7 +999,7 @@ static uint32_t warp_block_buffer_copy(uint32_t phys, uint32_t ptr_off, uint32_t
 }
 
 /* hostcalls.yaml `block_buffer_write`: the reverse direction of warp_block_buffer_copy,
- * with the same lookup, range rules and return codes. */
+ * with the same ownership and range rules and return codes. */
 static uint32_t warp_block_buffer_write(uint32_t phys, uint32_t ptr_off, uint32_t len,
                                         uint32_t offset, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
@@ -1014,8 +1012,9 @@ static uint32_t warp_block_buffer_write(uint32_t phys, uint32_t ptr_off, uint32_
     uint8_t* wasm_ptr = warp_mem(ctx, ptr_off, len);
     if (!wasm_ptr)
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    if (!warp_block_pin_by_phys((uint64_t)phys))
-        return (uint32_t)WASMOS_ERR_BLOCK_NO_SLOT;
+    wasmos_error_code_t own_rc = warp_block_pin_own(process_current_pid(), (uint64_t)phys);
+    if (own_rc != WASMOS_OK)
+        return (uint32_t)own_rc;
     uint8_t* buf = static_cast<uint8_t*>(phys_to_virt((uint64_t)phys));
     __builtin_memcpy(buf + offset, wasm_ptr, len);
     warp_block_unpin((uint64_t)phys);
@@ -3909,8 +3908,8 @@ extern "C" void warp_release_pid(uint32_t pid) {
     /* Reclaim the per-pid block buffer pages before dropping the slot, else the
      * 2 pages leak on every process exit. */
     /* Removed under g_pid_maps_lock before the owner's reference is dropped, so a
-     * concurrent block_buffer_copy/write on another process either finds no slot
-     * or has already pinned the frames (warp_block_pin_by_phys). */
+     * block_buffer_copy/write still running on another thread of the process
+     * either finds no slot or has already pinned the frames (warp_block_pin_own). */
     uint64_t block_phys = 0;
     ksync_spinlock_lock(&g_pid_maps_lock);
     if (auto* bslot = static_cast<WarpBlockSlot*>(hashmap_get(&g_block_map, pid))) {

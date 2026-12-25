@@ -33,7 +33,8 @@ void fat_block_configure(fat_block_t* blk, int32_t block_endpoint, int32_t reply
     blk->req_borrow = -1;
     blk->target = target;
     blk->req_bid = -1;
-    blk->buf_phys = -1;
+    blk->stage_bid = -1;
+    blk->stage_borrow = -1;
     blk->next_req_id = 1;
     blk->cur_req_id = 0;
     blk->wait_lba = 0;
@@ -200,6 +201,10 @@ static fat_op_ctx_t* fat_block_resend(fat_block_t* blk) {
         }
         op->zc_borrow = borrow;
         blk->cur_req.dst_borrow_id = borrow;
+    } else if (blk->cur_req.dst_kind == BLOCK_DST_XFER_BUFFER) {
+        /* A staged transfer names the staging buffer, which the rebind lent the
+         * successor afresh. */
+        blk->cur_req.dst_borrow_id = blk->stage_borrow;
     }
     blk->held = 0u;
     rc = fat_block_submit(blk);
@@ -241,18 +246,30 @@ static fat_op_ctx_t* fat_block_server_gone(fat_block_t* blk) {
     return 0;
 }
 
-/* An instance serves the disk at `endpoint`: lend it the request buffer. The
- * previous grant is revoked first; a buffer is lent to one borrower at a
- * time. Returns 0, or -1 with the layer left without a server when the buffer
- * could not be lent. */
+/* An instance serves the disk at `endpoint`: lend it the request buffer, and
+ * the staging buffer READ|WRITE. The previous grants are revoked first; a
+ * buffer is lent to one borrower at a time. Returns 0, or -1 with the layer
+ * left without a server when a buffer could not be lent. */
 static int fat_block_rebind(fat_block_t* blk, int32_t endpoint) {
     if (blk->req_borrow >= 0) {
         (void)wasmos_xfer_buffer_unborrow(blk->req_borrow);
         blk->req_borrow = -1;
     }
+    if (blk->stage_borrow >= 0) {
+        (void)wasmos_xfer_buffer_unborrow(blk->stage_borrow);
+        blk->stage_borrow = -1;
+    }
     blk->block_endpoint = -1;
     blk->req_borrow = wasmos_xfer_buffer_borrow(endpoint, blk->req_bid, WASMOS_BUFFER_GRANT_READ);
     if (blk->req_borrow < 0) {
+        blk->req_borrow = -1;
+        return -1;
+    }
+    blk->stage_borrow = wasmos_xfer_buffer_borrow(
+        endpoint, blk->stage_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    if (blk->stage_borrow < 0) {
+        blk->stage_borrow = -1;
+        (void)wasmos_xfer_buffer_unborrow(blk->req_borrow);
         blk->req_borrow = -1;
         return -1;
     }
@@ -265,23 +282,28 @@ static int fat_block_rebind(fat_block_t* blk, int32_t endpoint) {
 }
 
 int fat_block_setup(fat_block_t* blk) {
-    blk->buf_phys = wasmos_block_buffer_phys();
-    if (blk->buf_phys < 0) {
-        return -1;
-    }
-    /* Acquired ONCE and lent once per server instance. Doing either per
+    /* Both acquired ONCE and lent once per server instance. Doing either per
      * transfer would be the expensive shape people assume a descriptor forces;
      * it is not the shape the descriptor asks for, and a re-grant would fail
-     * ALREADY_BORROWED anyway. A layer configured without a server lends it
+     * ALREADY_BORROWED anyway. A layer configured without a server lends them
      * when one is bound (fat_block_bind). */
     blk->req_bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(wasmos_block_request_t));
     if (blk->req_bid < 0) {
         blk->req_bid = -1;
         return -1;
     }
+    blk->stage_bid = wasmos_xfer_buffer_acquire((int32_t)FAT_MAX_SECTOR_BYTES);
+    if (blk->stage_bid < 0) {
+        blk->stage_bid = -1;
+        (void)wasmos_xfer_buffer_release(blk->req_bid);
+        blk->req_bid = -1;
+        return -1;
+    }
     if (blk->block_endpoint >= 0 && fat_block_rebind(blk, blk->block_endpoint) != 0) {
         (void)wasmos_xfer_buffer_release(blk->req_bid);
         blk->req_bid = -1;
+        (void)wasmos_xfer_buffer_release(blk->stage_bid);
+        blk->stage_bid = -1;
         return -1;
     }
     return 0;
@@ -570,12 +592,12 @@ int fat_block_set_sector_bytes(fat_block_t* blk, uint32_t bytes) {
 /* Submit one block transfer of blk->sector_bytes (count = 1), or hold it while
  * the disk's driver restarts.  Returns 0; WASMOS_ERR_BLOCK_DEV_GONE when no
  * instance serves the disk and none is waited for; or WASMOS_ERR_FS_IO when the
- * layer is unconfigured, when staging the write into the block buffer failed,
+ * layer is unconfigured, when staging the write into the staging buffer failed,
  * or when the request could not be sent. */
 static int32_t fat_block_start(fat_block_t* blk, uint32_t lba, int rw) {
     int32_t rc;
 
-    if (blk->reply_endpoint < 0 || blk->buf_phys < 0) {
+    if (blk->reply_endpoint < 0 || blk->stage_bid < 0) {
         return WASMOS_ERR_FS_IO;
     }
     rc = fat_block_server_ready(blk);
@@ -583,8 +605,7 @@ static int32_t fat_block_start(fat_block_t* blk, uint32_t lba, int rw) {
         return rc;
     }
     if (rw == 1 /* write */ &&
-        wasmos_block_buffer_write(
-            blk->buf_phys, addr_cast(int32_t, blk->sector), (int32_t)blk->sector_bytes, 0) != 0) {
+        wasmos_xfer_buffer_write(blk->stage_bid, blk->sector, (int32_t)blk->sector_bytes, 0) != 0) {
         return WASMOS_ERR_FS_IO;
     }
 
@@ -599,8 +620,9 @@ static int32_t fat_block_start(fat_block_t* blk, uint32_t lba, int rw) {
     blk->cur_req.target = blk->target;
     blk->cur_req.lba = lba;
     blk->cur_req.sector_count = 1u;
-    blk->cur_req.dst_kind = BLOCK_DST_BLOCK_BUFFER;
-    blk->cur_req.dst_phys = (uint32_t)blk->buf_phys;
+    blk->cur_req.dst_kind = BLOCK_DST_XFER_BUFFER;
+    blk->cur_req.dst_buffer_id = blk->stage_bid;
+    blk->cur_req.dst_borrow_id = blk->stage_borrow;
     return fat_block_dispatch(blk, rc);
 }
 
@@ -883,8 +905,7 @@ fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok) {
         return owner;
     }
     if (blk->copy_into_sector &&
-        wasmos_block_buffer_copy(
-            blk->buf_phys, addr_cast(int32_t, blk->sector), (int32_t)blk->sector_bytes, 0) != 0) {
+        wasmos_xfer_buffer_read(blk->stage_bid, blk->sector, (int32_t)blk->sector_bytes, 0) != 0) {
         blk->loaded_lba = FAT_BLOCK_NO_LBA;
         return owner;
     }

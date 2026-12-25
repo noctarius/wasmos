@@ -159,10 +159,15 @@ unsafe extern "C" {
     /// 31 clear; block_buffer_check_phys asserts that rather than trusting the
     /// allocator's current pool to stay below the limit.
     pub fn block_buffer_phys() -> i32;
-    /// Copies `len` bytes out of the block buffer identified by physical address
-    /// `phys` starting at `offset` into the caller's WASM linear memory at `ptr_off`.
-    /// Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT if `phys` names no live block
-    /// buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
+    /// Copies `len` bytes out of the CALLER's own block buffer, named by the
+    /// physical address `phys` block_buffer_phys returned, starting at `offset`
+    /// into the caller's WASM linear memory at `ptr_off`. A block buffer is
+    /// reachable only by the process it belongs to: knowing another process's
+    /// address grants nothing, and cross-process block data moves through a
+    /// transfer buffer the client lends (docs/architecture/12-dma-transfers.md).
+    /// Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER if `phys` is not the
+    /// caller's block buffer (whatever else it names -- the answer does not tell
+    /// another process's buffer from no buffer), WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
     /// buffer, or WASMOS_ERR_KERNEL_BAD_POINTER if [`ptr_off`, `ptr_off`+`len`) is
     /// not a writable range of the caller's linear memory.
     ///
@@ -176,9 +181,10 @@ unsafe extern "C" {
     /// into user memory fails after the range was accepted.
     pub fn block_buffer_copy(a0: i32, a1: i32, a2: i32, a3: i32) -> i32;
     /// Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into the
-    /// block buffer identified by physical address `phys` starting at `offset`.
-    /// Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT if `phys` names no live block
-    /// buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
+    /// CALLER's own block buffer, named by its physical address `phys`, starting at
+    /// `offset`. Ownership is checked exactly as for block_buffer_copy.
+    /// Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER if `phys` is not the
+    /// caller's block buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
     /// buffer, or WASMOS_ERR_KERNEL_BAD_POINTER if [`ptr_off`, `ptr_off`+`len`) is
     /// not a readable range of the caller's linear memory.
     ///
@@ -662,9 +668,10 @@ unsafe extern "C" {
     /// header + argument list), or 0 if none. The buffer is owned by this process.
     pub fn spawn_info_buffer() -> i32;
     /// Zero-copy: overlay the caller's own 8 KiB block buffer into linear memory and
-    /// return its wasm offset (or -1).  Idempotent.  The mapped bytes alias the same
-    /// physical pages named by wasmos_block_buffer_phys(), so a peer block server
-    /// filling the buffer by phys is visible here without a block_buffer_copy.
+    /// return its wasm offset, or a negative packed code.  Idempotent.  The mapped
+    /// bytes alias the same physical pages named by wasmos_block_buffer_phys(), so a
+    /// device the caller itself points at the buffer (a driver's own staging or
+    /// descriptor memory) is visible here without a block_buffer_copy.
     pub fn block_buffer_map() -> i32;
     /// Overlay an OWNED xfer-buffer's backing into this process's WASM linear memory
     /// (zero-copy, same pinned-window baseline as block_buffer_map). Returns the

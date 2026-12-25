@@ -94,9 +94,9 @@ kernel masked on dispatch. An event that arrives and is never acked leaves the
 line masked permanently.
 
 **Reads are bus-master DMA once bus mastering is on.** The driver programs the
-bus-master IDE engine (BMIDE, a PRD table in its block buffer) into a physical
-destination or a client's borrowed buffer, and falls back to PIO for anything
-it cannot map. It never assumes bus mastering: when a previous driver of the
+bus-master IDE engine (BMIDE, a PRD table in its own block buffer) into the
+client's borrowed transfer buffer, and falls back to PIO for anything it cannot
+map. It never assumes bus mastering: when a previous driver of the
 function ended, the kernel cleared Bus Master Enable ([Capability and
 Policy](10-capability-and-policy.md), "Device Quiesce"), and a bus-master
 transfer programmed then completes at the drive without moving a byte. So on

@@ -191,10 +191,15 @@ extern int32_t wasmos_buffer_release(int32_t kind, int32_t buffer_id) WASMOS_WAS
  * allocator's current pool to stay below the limit.
  */
 extern int32_t wasmos_block_buffer_phys(void) WASMOS_WASM_IMPORT("wasmos", "block_buffer_phys");
-/* Copies `len` bytes out of the block buffer identified by physical address
- * `phys` starting at `offset` into the caller's WASM linear memory at `ptr_off`.
- * Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT if `phys` names no live block
- * buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
+/* Copies `len` bytes out of the CALLER's own block buffer, named by the
+ * physical address `phys` block_buffer_phys returned, starting at `offset`
+ * into the caller's WASM linear memory at `ptr_off`. A block buffer is
+ * reachable only by the process it belongs to: knowing another process's
+ * address grants nothing, and cross-process block data moves through a
+ * transfer buffer the client lends (docs/architecture/12-dma-transfers.md).
+ * Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER if `phys` is not the
+ * caller's block buffer (whatever else it names -- the answer does not tell
+ * another process's buffer from no buffer), WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
  * buffer, or WASMOS_ERR_KERNEL_BAD_POINTER if [`ptr_off`, `ptr_off`+`len`) is
  * not a writable range of the caller's linear memory.
  *
@@ -209,9 +214,10 @@ extern int32_t wasmos_block_buffer_phys(void) WASMOS_WASM_IMPORT("wasmos", "bloc
  */
 extern int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "block_buffer_copy");
 /* Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into the
- * block buffer identified by physical address `phys` starting at `offset`.
- * Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT if `phys` names no live block
- * buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
+ * CALLER's own block buffer, named by its physical address `phys`, starting at
+ * `offset`. Ownership is checked exactly as for block_buffer_copy.
+ * Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER if `phys` is not the
+ * caller's block buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
  * buffer, or WASMOS_ERR_KERNEL_BAD_POINTER if [`ptr_off`, `ptr_off`+`len`) is
  * not a readable range of the caller's linear memory.
  *
@@ -753,9 +759,10 @@ extern int32_t wasmos_buffer_reborrow(int32_t kind, int32_t grantee, int32_t bor
  */
 extern int32_t wasmos_spawn_info_buffer(void) WASMOS_WASM_IMPORT("wasmos", "spawn_info_buffer");
 /* Zero-copy: overlay the caller's own 8 KiB block buffer into linear memory and
- * return its wasm offset (or -1).  Idempotent.  The mapped bytes alias the same
- * physical pages named by wasmos_block_buffer_phys(), so a peer block server
- * filling the buffer by phys is visible here without a block_buffer_copy.
+ * return its wasm offset, or a negative packed code.  Idempotent.  The mapped
+ * bytes alias the same physical pages named by wasmos_block_buffer_phys(), so a
+ * device the caller itself points at the buffer (a driver's own staging or
+ * descriptor memory) is visible here without a block_buffer_copy.
  */
 extern int32_t wasmos_block_buffer_map(void) WASMOS_WASM_IMPORT("wasmos", "block_buffer_map");
 /* Overlay an OWNED xfer-buffer's backing into this process's WASM linear memory

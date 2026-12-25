@@ -97,6 +97,11 @@ static uint32_t g_mode_height = 0;
 static uint8_t g_mode_reply_unsent = 0;
 static nd_ipc_message_t g_mode_reply;
 
+/* The blit client's queue refused the last FBTEXT_IPC_GEOMETRY_CHANGED. The
+ * loop sends it again on every pass until the queue takes it: a vt that misses
+ * it lays its slots out on the old grid while the driver blits at the new one. */
+static uint8_t g_geometry_note_owed = 0;
+
 typedef struct {
     uint16_t width;
     uint16_t height;
@@ -320,6 +325,26 @@ static void retry_mode_reply(wasmos_driver_api_t* api, uint32_t ctx) {
     }
 }
 
+/* Tells the blit client the current text grid (FBTEXT_IPC_GEOMETRY_CHANGED,
+ * arg0=cols, arg1=rows). A full queue leaves the notify owed for the loop to
+ * send again; any other failure means the client is gone, and it is dropped. */
+static void send_geometry_note(wasmos_driver_api_t* api, uint32_t ctx, uint32_t ep) {
+    g_geometry_note_owed = 0u;
+    if (g_blit_client == (uint32_t)~0u) {
+        return;
+    }
+    nd_ipc_message_t note;
+    note.type = FBTEXT_IPC_GEOMETRY_CHANGED;
+    note.source = ep;
+    note.destination = g_blit_client;
+    note.request_id = 0;
+    note.arg0 = g_state.cols;
+    note.arg1 = g_state.rows;
+    note.arg2 = 0;
+    note.arg3 = 0;
+    g_geometry_note_owed = api->ipc_send(ctx, g_blit_client, &note) == ND_IPC_ERR_FULL;
+}
+
 /* FBTEXT_IPC_PRESENTER_REQ, once verified: `presenter` becomes the endpoint damage is reported
  * to. A fresh descriptor buffer is lent to it; releasing the previous one
  * cascade-revokes its loan to an earlier presenter. The whole screen is then
@@ -379,21 +404,7 @@ static int32_t apply_geometry(wasmos_driver_api_t* api, uint32_t ctx, uint32_t e
     fbtext_render_init(&g_state, g_state.fb, width, width, height);
     fbtext_clear(&g_state);
     damage_screen();
-    /* TODO(fbtext-geometry-notify): the notify is sent once; when the vt's
-     * queue is full it is lost and the vt keeps its old grid until the next
-     * framebuffer bind. */
-    if (g_blit_client != (uint32_t)~0u) {
-        nd_ipc_message_t note;
-        note.type = FBTEXT_IPC_GEOMETRY_CHANGED;
-        note.source = ep;
-        note.destination = g_blit_client;
-        note.request_id = 0;
-        note.arg0 = g_state.cols;
-        note.arg1 = g_state.rows;
-        note.arg2 = 0;
-        note.arg3 = 0;
-        (void)api->ipc_send(ctx, g_blit_client, &note);
-    }
+    send_geometry_note(api, ctx, ep);
     return 0;
 }
 
@@ -565,6 +576,9 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
     nd_ipc_message_t msg;
     for (;;) {
         retry_mode_reply(api, ctx);
+        if (g_geometry_note_owed) {
+            send_geometry_note(api, ctx, ep);
+        }
         int rc = api->ipc_recv(ctx, ep, &msg);
         if (rc == ND_IPC_EMPTY) {
             if (api->ipc_wait) {

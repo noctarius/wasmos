@@ -506,6 +506,8 @@ TESTS = [
     (RUN, 'test_io_region', []),
     (CC, 'test_framebuffer_geometry', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_framebuffer_geometry.c'), R('src/kernel/framebuffer.c')]),
     (RUN, 'test_framebuffer_geometry', []),
+    (CC, 'test_fbtext_server', [*C11, '-iquote', R('src/drivers/gpu/framebuffer'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_fbtext_server.c'), R('src/drivers/gpu/framebuffer/fbtext_server.c'), R('src/drivers/gpu/framebuffer/render.c')]),
+    (RUN, 'test_fbtext_server', []),
     (CC, 'test_efi_runtime_map', [*C11, '-iquote', R('src/boot'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_efi_runtime_map.c')]),
     (RUN, 'test_efi_runtime_map', []),
     (CC, 'test_efi_connect', [*C11, '-iquote', R('src/boot'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_efi_connect.c')]),

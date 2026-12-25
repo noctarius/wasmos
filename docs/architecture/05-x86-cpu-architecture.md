@@ -441,9 +441,7 @@ not an arbitrary physical-memory write.
 2. For a not-present supervisor fault in the linear-memory window, copies the
    missing kernel-root entry into the current root
    (`paging_sync_linmem_window`) and retries.
-3. Retries a fault on a stale linear-memory slot page, and lets the wasm3 runtime
-   turn a kernel write into its read-only window into a trap
-   (`wasm3_trap_fault`).
+3. Retries a fault on a stale linear-memory slot page.
 4. Calls `mm_handle_page_fault(context_id, cr2, access, 0)`, with the
    error code translated to `MM_FAULT_*` bits, to attempt demand-paging
    resolution.
@@ -521,10 +519,9 @@ making it callable from ring-3 userspace via `int 0x80`. The handler
 `isr_syscall_128` in `cpu_isr.S` saves the register frame and calls the
 kernel syscall dispatcher in `syscall.c`.
 
-The gate serves the native ring-3 ELF probes (see `ring3_native.ld`) and, on WARP,
-WASM guests: compiled guest code runs in ring 3 and each host-call stub is
-`mov eax, nr; int 0x80; ret` (`arch/x86_64/warp_ring3_arch.h`). wasm3 guests are
-interpreted in ring 0 and do not use the gate.
+The gate serves the native ring-3 ELF probes (see `ring3_native.ld`) and WASM
+guests: compiled guest code runs in ring 3 and each host-call stub is
+`mov eax, nr; int 0x80; ret` (`arch/x86_64/warp_ring3_arch.h`).
 
 ---
 

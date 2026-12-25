@@ -83,8 +83,8 @@ queues and work stealing.
 
 `WASMOS_SMP` is a Kconfig bool (`Kconfig`) that depends on `WASMOS_IRQ_IOAPIC`
 on x86_64 and is always available on aarch64; kconfiglib enforces the
-dependency when it resolves a build directory's `.config`. The four
-`configs/{x86_64,aarch64}_{wasm3,warp}_smp_defconfig` files select it.
+dependency when it resolves a build directory's `.config`. The two
+`configs/{x86_64,aarch64}_warp_smp_defconfig` files select it.
 
 The `kernel` toolchain profile (`scripts/buildgen/toolchains.py`) passes it to
 every kernel object as `-DWASMOS_SMP=<0|1>` alongside the other `WASMOS_*`
@@ -123,7 +123,7 @@ typedef struct cpu_local {
     /* steal_count, dispatch_count, last_dispatched_pid */
     process_context_t  sched_ctx;
     /* need_resched, current_pid, resched watchdog, last_index,
-     * last_run_result, wasm3 heap binding, idle_thread, abort-loop report */
+     * last_run_result, heap binding, idle_thread, abort-loop report */
 } cpu_local_t;
 
 /* x86_64: include/arch/x86_64/cpu_local_arch.h */
@@ -518,8 +518,8 @@ qemu-system-x86_64 ... -smp 2
 
 `configs/wasmos_defconfig` leaves `WASMOS_SMP` off, so a tree seeded from it
 does not exercise the AP bring-up path. CI's `defconfig` job
-(`.github/workflows/ci.yml`) builds and boots every configuration -- the eight
-`{x86_64,aarch64}_{wasm3,warp}_{single,smp}`,
+(`.github/workflows/ci.yml`) builds and boots every configuration -- the four
+`{x86_64,aarch64}_warp_{single,smp}`,
 each on its own architecture's runner -- and runs the SMP scheduler stress test
 (`run-qemu-sched-stress-test`) on the `_smp` ones.
 

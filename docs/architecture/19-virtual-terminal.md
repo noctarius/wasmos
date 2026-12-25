@@ -849,8 +849,9 @@ the select set of the vt's loop, which drains it after every poll.
 
 ### Trace Events
 
-`vt_trace_mark(event, arg0, arg1)` emits a kernel trace via `wasmos_debug_mark`,
-in a `WASMOS_TRACE` build only. The tag is
+`vt_trace_mark(event, arg0, arg1)` calls `wasmos_debug_mark` in a
+`WASMOS_TRACE` build only. Under WARP that host call is a no-op stub, so no
+marker reaches the kernel log. The tag is
 `event << 24 | (arg0 & 0xFFF) << 12 | (arg1 & 0xFFF)`.
 
 | Event                      | Value | Meaning                                             |

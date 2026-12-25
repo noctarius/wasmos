@@ -77,8 +77,8 @@ manifest, a directory a manifest globbed, `configure` or
 `scripts/buildgen/*.py` changes. Re-running `configure` is needed only to change
 tool paths.
 
-One build directory holds one configuration. Two configurations (wasm3 and
-WARP, single and SMP) are two directories; nothing in one can influence the
+One build directory holds one configuration. Two configurations (single and
+SMP, or x86_64 and aarch64) are two directories; nothing in one can influence the
 other.
 
 Every compiled object is its own build edge with a compiler depfile, so header
@@ -197,15 +197,14 @@ build directory.
 ## 4. Configuration (Kconfig)
 
 Every build option is a Kconfig symbol (`Kconfig` at the repository root). The
-tracked defconfigs in `configs/` pin the target architecture, the WASM runtime
-and the CPU topology. `menuconfig` shows the symbols in top-level menus by the
+tracked defconfigs in `configs/` pin the target architecture and the CPU
+topology. `menuconfig` shows the symbols in top-level menus by the
 part of the system they configure; a symbol keeps its name when it moves
 between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 
 | Menu | Symbol | Default | Effect |
 |------|--------|---------|--------|
-| Target | `WASMOS_ARCH_X86_64` / `_AARCH64` | `X86_64` | target architecture: compiler triples, code model, boot file name, QEMU machine and firmware (`ARCHES` in `toolchains.py`). aarch64 runs wasm3 and WARP; the IRQ-mode choice is x86_64-only |
-| Kernel | `WASMOS_WASM_RUNTIME_WASM3` / `_WARP` | `WARP` | kernel runtime; WARP adds the WARP sources, `warp_aot` and AOT packing. wasm3 is a compatibility tier |
+| Target | `WASMOS_ARCH_X86_64` / `_AARCH64` | `X86_64` | target architecture: compiler triples, code model, boot file name, QEMU machine and firmware (`ARCHES` in `toolchains.py`). the IRQ-mode choice is x86_64-only |
 | Kernel | `WASMOS_WARP_RUNTIME_LOAD_AOT` | `y` | load bundled AOT binaries at runtime |
 | Kernel | `WASMOS_IRQ_PIC` / `_LAPIC` / `_IOAPIC` | `IOAPIC` | `-DWASMOS_IRQ_MODE=0/1/2` |
 | Kernel | `WASMOS_SMP` | `n` (on x86_64 depends on `IOAPIC`) | `-DWASMOS_SMP`; QEMU runs with `WASMOS_QEMU_SMP_CPUS` CPUs |
@@ -350,7 +349,7 @@ part only when the other is on.
   A language whose Kconfig switch is off or whose tool is missing returns
   `None` and builds nothing.
 - `pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None,
-  ext="wap")` — pack and sign an image, as `.wap` or `.wlp`; under WARP, a wasm module whose manifest
+  ext="wap")` — pack and sign an image, as `.wap` or `.wlp`; a wasm module whose manifest
   says `aot = true` is compiled by `warp_aot` (through the AOT cache, Section 8)
   and bundled with its `.warpbin`.
 - `native(b, name, objs, entry, manifest=None, image_base=None, elf=None)` and
@@ -369,8 +368,8 @@ part only when the other is on.
 
 ## 8. Artifacts
 
-**Kernel** (`src/kernel/BUILD.py`): `CORE` plus the runtime's sources (wasm3
-glue and vendored wasm3, or WARP glue and vendored WARP), embedded blobs
+**Kernel** (`src/kernel/BUILD.py`): `CORE` plus the runtime's sources (WARP
+glue and vendored WARP), embedded blobs
 (`chardev_client.wasm` and the ring-3 native probes), linked twice: the first
 link's symbols feed `scripts/gen_kernel_kallsyms.py`, whose output links into
 the final `kernel.elf`. The source lists are in link order; the image layout
@@ -399,7 +398,7 @@ gfx-compositor and font-service (Zig + C), net-stack (C with vendored lwIP and
 mbedTLS).
 
 **Host tools**: `make_wasmos_app` (the packer), `mkfs_wfs` (WFS formatter,
-built from the driver's own layout sources), `warp_aot` (WARP trees only).
+built from the driver's own layout sources), `warp_aot`.
 
 **AOT cache** (`scripts/warp_aot_cached.py`): every AOT edge runs `warp_aot`
 through a content-addressed cache in `.cache/warp_aot` of the checkout's main
@@ -469,17 +468,17 @@ targets share the tree's `esp/`; never run two at once.
 | `run-qemu-ui-test` | `scripts/qemu_ui_test.py` |
 | `run-qemu-sched-stress-test` | `scripts/qemu_sched_stress_test.py`; needs `WASMOS_SCHED_SMP_STRESS=y` |
 | `run-qemu-ring3-check`, `-ring3-threading-check`, `-ring3-fault-storm-check` | ring-3 marker tests in a tree configured with the probes |
-| `run-qemu-ring3-test`, `-ring3-threading-test`, `-ring3-fault-storm-test` | configure `<dir>/ring3*` (wasm3, `WASMOS_RING3_SMOKE`, `WASMOS_PM_TEST_HOOKS`, no SoundFont, the parent's architecture, `WASMOS_TRACE` and `WASMOS_TLS_CA_BUNDLE_FETCH`) and run its check |
+| `run-qemu-ring3-test`, `-ring3-threading-test`, `-ring3-fault-storm-test` | configure `<dir>/ring3*` (`WASMOS_RING3_SMOKE`, `WASMOS_PM_TEST_HOOKS`, no SoundFont, the parent's architecture, `WASMOS_TRACE` and `WASMOS_TLS_CA_BUNDLE_FETCH`) and run its check |
 | `strict-ring3` | `run-qemu-test` then `run-qemu-ring3-test` |
 | `run-kernel-unit-tests` | every host unit suite (`tests/unit/BUILD.py`), in order, from the build directory |
 | `run-fat-image-tests` | `scripts/run_fat_image_test.sh` against formatter-built FAT images (skips without a formatter) |
-| `run-bochs` / `run-bochs-ui` / `run-bochs-test` | the ESP under Bochs (`scripts/run_bochs.sh`): interactive with COM1 on the terminal / with an SDL2 display / boot to the CLI and stop. Fetches and builds `WASMOS_BOCHS_COMMIT` into `.cache/bochs` on first use; x86_64 WARP trees only (a wasm3 guest is not preempted, so acpi-bus's AML evaluation outlasts init's `/boot` deadline under Bochs); a manual check, in no battery (`docs/architecture/26-repo-map-and-validation.md`) |
+| `run-bochs` / `run-bochs-ui` / `run-bochs-test` | the ESP under Bochs (`scripts/run_bochs.sh`): interactive with COM1 on the terminal / with an SDL2 display / boot to the CLI and stop. Fetches and builds `WASMOS_BOCHS_COMMIT` into `.cache/bochs` on first use; x86_64 trees only; a manual check, in no battery (`docs/architecture/26-repo-map-and-validation.md`) |
 
 Host unit tests: C/C++ test binaries are build edges (`unit-test-binaries`),
 so they compile in parallel and rebuild only when an input changes; the run
 target executes them, then the AssemblyScript, Go, Rust and Zig suites, and
 stops at the first failure. Sanitizer builds use the platform SDK's clang on
-macOS. The WARP host coroutine test builds on x86_64 hosts of a WARP tree.
+macOS. The WARP host coroutine test builds on x86_64 hosts.
 
 ---
 
@@ -495,9 +494,8 @@ build step that compiles it. Real compile edges record themselves; `b.index`
 adds entries where the real compile is not a plain clang command a tool can
 replay or happens only in another configuration: guest C sources (indexed with
 the `wasm32` flags against the in-tree headers), C sources a Zig/Rust/Go driver
-compiles, each source of a multi-source unit test (with that test's flags), the
-other runtime's kernel glue (with that runtime's flags), libsys entry shims, the
-SDK hello app, `warp_aot` in a wasm3 tree, the WARP host test and the plugin.
+compiles, each source of a multi-source unit test (with that test's flags),
+libsys entry shims, the SDK hello app, the WARP host test and the plugin.
 `skills/wasmos-ide-targets` covers auditing and fixing coverage.
 
 ### IDE Entry Point

@@ -164,8 +164,8 @@ directories, with each sysfs that appears.
   once any thread of the process has been set up to run in user mode (CPL 3 /
   EL0) and `0` otherwise: `process_t.user_mode`, which every entry into user
   mode sets ([Ring 3](11-ring3-isolation-and-separation.md), "User Entry
-  Setup"). A WARP process reads `3` from its first guest call on; a wasm3
-  process and a native service the ring-0 loader runs read `0`. `ps` prints
+  Setup"). A WARP process reads `3` from its first guest call on; a native
+  service the ring-0 loader runs reads `0`. `ps` prints
   the same value (`process_stats_t.ring`) in its `ring` column.
 
 ---

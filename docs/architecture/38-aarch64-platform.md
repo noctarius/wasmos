@@ -24,9 +24,9 @@ under TCG on CI's aarch64-linux runner. Bare-metal hardware is out of scope.
 
 | Aspect | aarch64 | x86_64 for comparison |
 |---|---|---|
-| Configuration | `configs/aarch64_{wasm3,warp}_{single,smp}_defconfig` | four defconfigs |
+| Configuration | `configs/aarch64_warp_{single,smp}_defconfig` | two defconfigs |
 | CPUs | single or SMP (PSCI `CPU_ON`) | single or SMP (INIT-SIPI-SIPI) |
-| WASM runtime | wasm3 or WARP (AOT and JIT) | wasm3 or WARP |
+| WASM runtime | WARP (AOT and JIT) | WARP (AOT and JIT) |
 | Loader | `BOOTAA64.EFI` | `BOOTX64.EFI` |
 | Interrupts | GICv3 + ITS (MSI/MSI-X as LPIs), or GICv2 + GICv2m (MSI/MSI-X as SPIs) | LAPIC/IOAPIC (or PIC) |
 | Timer | EL1 virtual timer | LAPIC timer (or PIT) |
@@ -62,8 +62,7 @@ enables the MMU and calls `kmain`. The kernel runs at EL1 and user space at
 EL0: an `SVC` from EL0 enters `syscall_dispatch` (number in `x8`, result in
 `x0`), and EL0 exceptions land on the per-CPU kernel entry stack
 (`cpu_set_kernel_stack`, the counterpart of x86_64's `TSS.rsp0`). The vectors
-(`vectors.S`) save the FP/SIMD state as well as the general registers, since
-kernel code -- wasm3's float opcodes -- uses FP/SIMD registers, and every
+(`vectors.S`) save the FP/SIMD state as well as the general registers, and every
 context resumes through `ERET` (`context_switch.S`); an EL0 context resumes
 with the whole FP/SIMD register file its preemption recorded
 ([Threading and Lifecycle](08-threading-and-lifecycle.md), "FP/SIMD state"). Loaders of native code sync

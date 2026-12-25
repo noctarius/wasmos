@@ -25,7 +25,7 @@
 >   syscalls are neither present nor required.
 > - **[§49 Wrapper Architecture](#49-wrapper-architecture-one-contract-native-and-wasm-cores)**
 >   explains why one future/promise contract has two coroutine cores: a native
->   stack switch cannot swap a wasm3-interpreted or WARP-JIT guest stack, and the
+>   stack switch cannot swap a WARP-JIT guest stack, and the
 >   per-process `runtime_lock` serializes WASM execution.
 > - **[§50](#50-native-single-worker-baseline-implemented)** and
 >   **[§51](#51-wasm-stackless-c-baseline-implemented)** are the reference for the
@@ -808,7 +808,7 @@ static inline void coroutine_preemption_point(void)
 
 ### 15.3 Safe-point locations
 
-WARP or wasm3 should insert checks at:
+WARP should insert checks at:
 
 - loop back edges;
 - selected function prologues;
@@ -2276,7 +2276,7 @@ Implement:
 
 - worker slice deadlines;
 - cheap monotonic clock reads;
-- WARP/wasm3 safe-point insertion;
+- WARP safe-point insertion;
 - preemption-disable counters;
 - scheduler fairness metrics.
 
@@ -2361,7 +2361,7 @@ This separation provides a generic foundation for IPC, timers, process waits, de
 This section reconciles sections 1–47 with the WASMOS implementation.
 Authoritative sources: `src/kernel/include/{thread,process,sched,sched_event,futex,ipc}.h`,
 `src/kernel/{process,ipc,futex,sched_event,timer}.c`, `src/kernel/syscall.c`,
-`abi/hostcalls.yaml` (host calls), `src/kernel/{wasm3/link.c,warp/link.cpp}`
+`abi/hostcalls.yaml` (host calls), `src/kernel/warp/link.cpp`
 (their implementations), `src/libc/include/wasmos/{api,thread,thread_native,syscall_native,ipc}.h`,
 `src/drivers/include/wasmos_native_driver.h`, and the sibling architecture docs
 [`07-scheduling-and-preemption.md`](07-scheduling-and-preemption.md),
@@ -2375,13 +2375,13 @@ Authoritative sources: `src/kernel/include/{thread,process,sched,sched_event,fut
 |---|---|---|
 | Kernel schedules **threads**, not coroutines (§1, §5) | `thread_t` is the schedulable unit; per-CPU ready queues `cpu_sched_t` with 7 priority levels; work stealing in `cpu_sched_try_steal` (`sched_thread.c`); up to `WASMOS_MAX_CPUS = 16` | **Matches.** |
 | **N worker threads per process** (§6) | `process_t.thread_count`/`live_thread_count`; `process_thread_spawn_worker_internal` and `process_thread_spawn_user_internal` (`process.c`); native code can use the `THREAD_CREATE` syscall (10). WASM guests have no thread-creation host call | **Native only.** |
-| **Parallel** coroutines across CPUs (§6.1) | Threads are scheduled and stolen across all CPUs, but a process with `needs_runtime_lock` (wasm3 and WARP) holds its per-process `runtime_lock` around every entry call (`process_trampoline`). Native processes do not take it | **Split.** Native code could run in parallel; WASM guests get concurrency only. |
+| **Parallel** coroutines across CPUs (§6.1) | Threads are scheduled and stolen across all CPUs, but a process with `needs_runtime_lock` (WARP) holds its per-process `runtime_lock` around every entry call (`process_trampoline`). Native processes do not take it | **Split.** Native code could run in parallel; WASM guests get concurrency only. |
 | `sys_wait_u32` / `sys_wake_u32` for worker parking (§14, §37) | `futex_wait(uaddr, expected, timeout_ms, ctx)` / `futex_wake(uaddr, count, ctx)` (`futex.c`), keyed by **physical** address. Libc exposes the host calls as `wasmos_futex_wait`/`wasmos_futex_wake` through `api.h` | **WASM only.** No native syscall or driver-API entry. The guest mutexes do not use it (`TODO(user-mutex-futex)`). |
 | `sys_thread_yield` (§12.2, §37) | Syscalls `YIELD` (3) and `THREAD_YIELD` (8); host calls `sched_yield` and `thread_yield` | **Matches.** |
 | **Asynchronous IPC** `sys_ipc_submit` + completion tokens (§23, §37) | **Does not exist.** `ipc_send` enqueues and wakes the receiver; the reply is a separate message correlated by `request_id` and drained by the endpoint's pump. The event loop tracks outgoing requests as **intents** (`request_id → on_resolve`), and `wasmos_sys_{native,wasm}_ipc_future_t` turns one intent into a future | **Replaced.** Futures sit on the non-blocking transport; no submit/completion/cancel syscall is needed. |
 | Unified `sys_wait_events` (§24) | `ipc_select_wait` / `ipc_select_wait_timeout` block on up to `IPC_SELECT_EPS_MAX = 8` endpoints; process death and IRQs arrive as messages or notifications | **Maps to select sets.** A worker's wake doorbell would be a notification endpoint or a futex word. |
 | `sys_clock_monotonic`, vDSO time page (§15, §25, §37) | `sched_ticks` → `timer_ticks()`; 250 Hz (4 ms per tick), 32-bit (wraps after about 198 days). No ns clock and no vDSO page. Timeouts are in ms and tick-quantized | **Coarse.** Safe-point deadline checks (§15.2) would pay a host call, and timer granularity is 4 ms. |
-| Stackful `coroutine_switch` swaps `RSP` between coroutine stacks (§9) | `wasmos_native_coroutine_context_switch` (`src/libsys/native/coroutine_native_<arch>.S`) does this for native code | **Native only.** A wasm3 guest runs on an interpreter-managed stack and a WARP guest on JIT code in ring 3; neither stack can be swapped by it. See [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores). |
+| Stackful `coroutine_switch` swaps `RSP` between coroutine stacks (§9) | `wasmos_native_coroutine_context_switch` (`src/libsys/native/coroutine_native_<arch>.S`) does this for native code | **Native only.** A WARP guest runs JIT code in ring 3 on a stack it cannot swap. See [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores). |
 | Guard-page / reserve-then-commit stacks (§8) | The kernel supports guard pages and reserved-VA linear memory. The shipped runtime takes caller-owned stacks and adds neither | **Feasible**, not implemented. |
 | Generic waiter abstraction (§17) | A future holds two lists: waiting coroutines and continuations (`wasmos_future_continuation_t`) | **Implemented** in this simpler form. |
 | Join via internal future (§28) | Every coroutine record embeds a completion future; `join` awaits it | **Implemented.** |
@@ -2402,7 +2402,7 @@ Authoritative sources: `src/kernel/include/{thread,process,sched,sched_event,fut
    [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores).
 
 3. **WASM concurrency is M:1, not M:N.** `runtime_lock` serializes runtime
-   execution within a wasm3/WARP process, so the "one worker per CPU" policy
+   execution within a WARP process, so the "one worker per CPU" policy
    (§6.2) yields no parallelism for WASM. Coroutines still hide IPC and timer
    latency on one worker. WASM parallelism would require reentrant runtime
    instances or one process per parallel lane.
@@ -2431,7 +2431,7 @@ Authoritative sources: `src/kernel/include/{thread,process,sched,sched_event,fut
 5. **vDSO monotonic clock page?** No — only the `sched_ticks` hostcall (4 ms granularity).
 6. **Fixed CPU allocation vs dynamic?** Dynamic. Global scheduling with work-stealing across up to 16 CPUs; **no per-process reservation**.
 7. **Workers share one address space with distinct kernel identities?** Yes — threads share `context_id`/address space and each has its own `tid` and saved `thread->ctx`.
-8. **WASM migration between workers rebuilding CPU-local JIT state?** Constrained. WARP/wasm3 execution is serialized by `runtime_lock` and carries per-thread ring-3 return state; migration is a kernel scheduler decision, but WASM parallel migration across workers is not a supported concurrency model yet.
+8. **WASM migration between workers rebuilding CPU-local JIT state?** Constrained. WARP execution is serialized by `runtime_lock` and carries per-thread ring-3 return state; migration is a kernel scheduler decision, but WASM parallel migration across workers is not a supported concurrency model yet.
 9. **Does TLS identify workers or coroutines?** The kernel identifies the current thread/CPU via `GS`-based per-CPU data (`cpu_local()`); coroutine identity is a user-space runtime concept with no TLS backing.
 10. **User-space pager deadlock on worker exhaustion?** Not a current risk — thread kernel stacks and committed regions are kernel-mapped; there is no user-space pager in the fault path that could deadlock on worker starvation.
 
@@ -2855,11 +2855,11 @@ deferred.
 ### 52.1 What this revisits
 
 §49 concluded that the coroutine context-switch layer cannot be shared because
-the user-space `coroutine_switch` cannot swap a wasm3-interpreted or WARP-JIT
+the user-space `coroutine_switch` cannot swap a WARP-JIT
 **guest** stack, and it therefore adopted the stackless C baseline (§51) for WASM.
 That reasoning holds for `coroutine_switch`. It does not consider a different
 switch that never touches the guest's wasm stack at all: **suspension at the
-host-call boundary.** Both WASM backends already return control to kernel-side
+host-call boundary.** WARP already returns control to kernel-side
 glue on every host call; suspending there is a context switch the system already
 performs. On that mechanism, stackful coroutines are available to WASM guests —
 reopening the door §49 closed.
@@ -2886,9 +2886,9 @@ the guest mutex) are **not** the coroutine API, and the public verb stays
 substrate suspends at the host-call boundary (§52.3) and does not need
 guest-visible thread verbs.
 
-### 52.3 Suspension mechanism, per backend (engines untouched)
+### 52.3 Suspension mechanism (engine untouched)
 
-Both engines treat a host call as an ordinary C call returning a value and cannot
+WARP treats a host call as an ordinary C call returning a value and cannot
 distinguish a suspended host call from a slow one. Suspension is therefore a
 context switch performed in **our** glue at that boundary.
 
@@ -2900,18 +2900,9 @@ context switch performed in **our** glue at that boundary.
   Zero lines in `libs/warp`. Concurrent coroutines of one instance need
   per-coroutine ring-3 stacks (there is one fixed 256 KiB stack, `WARP_R3_STACK_SIZE`, per address space):
   ~100–200 LOC of glue in `ring3_trampolines.c` / `warp_driver.cpp`.
-- **wasm3.** The interpreter runs kernel-side. Run `m3_Call` on a switchable C
-  stack (the existing `coroutine_native` context switch) and yield at the
-  `op_CallRawFunction` host-call seam. The threaded/`musttail` interpreter keeps
-  all hot state (`pc, sp, mem, regs`) in C parameters, not globals, so a C-stack
-  switch preserves a suspended invocation. Zero lines required in `libs/wasm3`;
-  optional ≤10 LOC for a public `m3_SetRuntimeStack()` / a `m3_Yield` weak
-  override. Concurrent coroutines of one instance need a per-coroutine
-  operand-stack buffer with `runtime->stack` repointed at resume.
 
 Per-invocation register/PC state is already carried on the switched stack; the
-only per-instance state that must become per-coroutine is the WARP ring-3 stack
-and the wasm3 operand buffer. Linear memory and WASM globals stay shared — the
+only per-instance state that must become per-coroutine is the WARP ring-3 stack. Linear memory and WASM globals stay shared — the
 same semantics as threads sharing memory, which is safe here because execution is
 cooperative and non-parallel.
 
@@ -2922,13 +2913,12 @@ cooperative and non-parallel.
    route through the scheduler; the OS entity blocks only when all coroutines are
    idle. This is §1's central rule, specialised to M:1.
 2. **Cooperative scheduling needs safepoints.** A compute-bound coroutine that
-   never awaits starves siblings. wasm3 provides a safepoint for free (the weak
-   `m3_Yield` hook fires on every wasm call); WARP relies on explicit yields.
+   never awaits starves siblings. WARP relies on explicit yields.
 
 ### 52.5 Language parity and the AssemblyScript story
 
 The coroutine primitives would be exposed as a generated **host-call family**
-(`abi/hostcalls.yaml`; shared across WARP and wasm3 by construction via the
+(`abi/hostcalls.yaml`; wired by construction via the
 generated dispatch — see doc 34). Every guest language reaches the same surface.
 
 This would replace §51's stackless C baseline as the cross-language story.
@@ -2966,9 +2956,9 @@ stack-switching proposal only if a tracked upstream engine ships it.
 
 ### 52.8 Status and remaining work
 
-Single-invocation suspend/resume already works on both backends (`process_yield`
+Single-invocation suspend/resume already works on WARP (`process_yield`
 / blocking host calls). To realise multi-coroutine-per-instance: the per-coroutine
-stack/buffer isolation (§52.3), the coroutine host-call family (§52.5), and
+stack isolation (§52.3), the coroutine host-call family (§52.5), and
 rebasing the native (§50) and WASM (§51) baselines onto this one mechanism. The
 async runtime is load-bearing (net stack, TLS), so migration must keep those
 green throughout.

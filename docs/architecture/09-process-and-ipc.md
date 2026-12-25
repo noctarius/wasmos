@@ -553,8 +553,7 @@ extern int32_t wasmos_ipc_last_message(wasmos_ipc_message_t* out)
 - The guest layout is `wasmos_ipc_message_t` (`src/libc/include/wasmos/api.h`):
   eight `int32` words, 32 bytes — `type`, `request_id`, `arg0`..`arg3`,
   `source`, `destination`. The kernel writes it from `ipc_message_t` through
-  `ipc_guest_message_write` (`src/kernel/include/ipc_guest_message.h`), shared
-  by both runtimes.
+  `ipc_guest_message_write` (`src/kernel/include/ipc_guest_message.h`).
 - `len` is the array's size in bytes and must be a positive multiple of 32;
   anything else is `WASMOS_INVAL` with nothing dequeued, never a truncated
   message. The extent is the IDL's declared `out` window, so the generated
@@ -571,7 +570,7 @@ extern int32_t wasmos_ipc_last_message(wasmos_ipc_message_t* out)
   takes eight; `WASMOS_NOENT` before the context's first receive. A select-set
   wait dequeues nothing and leaves it unchanged.
 - The destination array is resolved before the receive blocks, so a bad range
-  dequeues nothing. Linear memory never relocates in either runtime (doc 31
+  dequeues nothing. Linear memory never relocates (doc 31
   §15), so the pointer stays valid across the block, but what maps the range can
   change: another WARP thread of the caller may map a read-only window over it
   while the caller waits. The WARP body checks the range again after the wait;
@@ -819,7 +818,7 @@ whoever ends the process, at the point it does so:
 | `DEVICE_GONE`  | a driver whose device is gone, ending itself (`proc_exit_reason`, the native `EXIT_REASON` syscall), or its parent killing it for that (`PROC_IPC_KILL` `arg2`) |
 
 An entry that returns rather than calling the exit host call ends the process
-with what it returned, reason `EXITED`: its i32 result on both runtimes (0 for
+with what it returned, reason `EXITED`: its i32 result (0 for
 an entry without one). A driver whose `initialize()` fails returns its packed
 failure code -- the async service runtime (`wasmos_sys_wasm_async_run`) and the
 AssemblyScript `coroutineMain` pass a rejected root task's code through, and

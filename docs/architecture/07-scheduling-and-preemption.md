@@ -546,8 +546,7 @@ decrements `ticks_remaining`, sets `need_resched = 1` at zero.
 | Invalid frame               | `rip == 0`, wrong selectors, missing user_rsp |
 
 Because a kernel-origin frame is refused, ring-0 code runs until it yields or
-blocks.  That includes a wasm3 guest, which executes in the ring-0 interpreter; WARP
-guest code in ring 3 and native ring-3 code are preemptible.
+blocks.  WARP guest code in ring 3 and native ring-3 code are preemptible.
 
 `in_scheduler` is set by the dispatcher once a thread's run has ended, and by
 `process_trampoline`'s hand-back. The dispatcher clears it immediately before
@@ -580,8 +579,7 @@ The counters below are per-CPU fields of `cpu_local_t`.
 hardware interrupts.  It belongs to the CPU, not the thread: a level held when a
 thread switches away stays on the CPU, and every thread resumed there inherits
 it.  No level is held across a switch: `process_trampoline`'s hand-back unwinds
-to 0, and the wasm runtime regions (`wasm3_runtime_enter`, `warp_runtime_enter`)
-only bind the heap.
+to 0, and the wasm runtime region (`warp_runtime_enter`) only binds the heap.
 
 **`irq_disable_depth` + `irq_saved_flags`** — managed by spinlocks
 (`sync/spinlock.h`).  `ksync_spinlock_lock` saves RFLAGS, issues `cli`, increments the

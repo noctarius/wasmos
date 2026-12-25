@@ -23,7 +23,7 @@ architectural contract that all other design decisions extend from.
 - IPC endpoint table and message routing.
 - Interrupt and exception dispatch; IRQ routing to registered endpoints.
 - Capability grant table and enforcement at every hostcall/syscall boundary.
-- WASM runtime hosting (WARP, wasm3) and native ELF loading via the WASMOS-APP hook.
+- WASM runtime hosting (WARP) and native ELF loading via the WASMOS-APP hook.
 
 **What the kernel will never own:**
 - Device identification or driver matching policy.
@@ -110,8 +110,8 @@ wakeup) are future work once the basic model is exercised across more subsystems
 
 ### Privilege and Isolation Model
 
-Ring3 execution is fully implemented. On WARP, the default runtime, WASM guest
-code runs in ring 3; wasm3 interprets guests in ring 0. The privilege hierarchy is:
+Ring3 execution is fully implemented. WASM guest code runs in ring 3 under
+WARP. The privilege hierarchy is:
 
 **CPL0 — kernel.** Scheduler, memory manager, interrupt handlers,
 hostcall/syscall dispatch. Kernel code runs with full hardware access.
@@ -122,9 +122,9 @@ They are trusted-but-structured: same privilege level as the kernel, but invoked
 only through declared entry points. Native is the escape hatch for hardware
 access that WASM cannot express — not a general privileged-execution model.
 
-**CPL3 — WASM services and drivers (WASM sandbox + capabilities).** Under WARP,
-WASM processes execute in user space. Compiled code runs in ring 3 and WASM
-semantics enforce memory safety; under wasm3 the interpreter alone does. The capability system enforces hardware access. A WASM driver can hold
+**CPL3 — WASM services and drivers (WASM sandbox + capabilities).** WASM
+processes execute in user space. Compiled code runs in ring 3 and WASM
+semantics enforce memory safety. The capability system enforces hardware access. A WASM driver can hold
 `io.port`, `irq.route`, and `dma.buffer` capabilities and perform real hardware
 I/O while still being sandboxed at the language level.
 
@@ -253,8 +253,8 @@ does not need to change when IOMMU is enabled.
 
 ### Runtime and Packaging Direction
 
-**WARP is the primary runtime; wasm3 is the compatibility tier.** Kconfig selects
-one per build. The integration model is process-local instances whose linear memory
+**WARP is the WASM runtime**, compiling modules with its JIT or loading their
+AOT binaries. The integration model is process-local instances whose linear memory
 and runtime state the kernel owns. Runtime
 instances are created and destroyed with processes; there is no shared runtime
 state between processes.
@@ -341,7 +341,7 @@ into the kernel's direct user-space launch path; all other runtimes move toward
 native ring-3 subsystem components. Shipped so far are the subsystem and
 executable-format registry in the kernel (`subsystem_registry.c`,
 `wasmos_exec_format.c`) and one broker, `wasmos_script_broker`, for shebang
-scripts; WARP and wasm3 are built into the kernel.
+scripts; WARP is built into the kernel.
 
 The intended layering is:
 
@@ -352,7 +352,7 @@ The intended layering is:
   understands a subsystem tag plus any broker-registered executable formats
   (for example `.jar`, `.lua`, or shebang scripts), validates packages/files,
   and decides what execution environment should realise the workload.
-- **Execution engines own guest runtime state.** `wasm3-host`, `warp-host`,
+- **Execution engines own guest runtime state.** `warp-host`,
   JVM hosts, Lua hosts, and similar binaries are normal native ring-3
   processes, not kernel runtime personalities.
 

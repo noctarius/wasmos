@@ -15,8 +15,7 @@ Three recurring costs, all rooted in hand-maintained mirrors of one logical
 contract, led to this design. They describe the state before it:
 
 - **N-site host-call edits.** A new `wasmos.*` host call had to be added, in
-  sync, to the wasm3 link table (`src/kernel/wasm3/link.c`), the WARP symbol
-  table (`src/kernel/warp/link.cpp`), the ring-3 numbered dispatch
+  sync, to the WARP symbol table (`src/kernel/warp/link.cpp`), the ring-3 numbered dispatch
   (`warp_ring3_dispatch`), the WARP AOT symbol table (`src/tools/warp_aot`), and
   the per-language stubs (C, Rust, Go, Zig, AssemblyScript).
 - **ABI/opcode drift.** IPC opcodes lived in
@@ -54,15 +53,13 @@ quality workflow installs it.
 ### `abi/hostcalls.yaml`
 
 Each entry declares `name`, `returns`, `params`, and `doc`, with optional
-`module` (default `wasmos`), `runtimes` (default `[warp, wasm3]`), `alias_of`,
-and `wasm3_fn` (the wasm3 body's name where it differs). There is no `id` key:
+`module` (default `wasmos`) and `alias_of`. There is no `id` key:
 **an entry's position in the list is its id**, the ring-3 syscall number
 (`0x100 + id`), and its AOT rebind index, and the generator refuses an explicit
 id. Order is therefore the ABI. A new call is appended; removing one shifts every
 later id and requires rebuilding every guest. The AOT cache needs no clearing:
 `warp_aot` embeds the table, so its binary and with it every `.cache/warp_aot`
-key changes (`docs/BUILD_SYSTEM.md`, Section 8). The
-`extra:` list holds links outside the id space (the wasm3-only `env.strlen`).
+key changes (`docs/BUILD_SYSTEM.md`, Section 8).
 
 Generated into `abi/generated/`:
 
@@ -71,16 +68,14 @@ Generated into `abi/generated/`:
 | `c/wasmos_hostcall_ids.h`       | the `HC_*` id enum, `HC_COUNT`, and `WASMOS_HOSTCALL_ABI_TAG` | `warp_ring3.h`, `wasmos_app.c`, `warp_aot.cpp` |
 | `c/wasmos_symbols_warp.inc`     | the `WASMOS_SYMBOLS(LINK)` table | `src/kernel/warp/link.cpp` |
 | `c/wasmos_ring3_dispatch.inc`   | `warp_ring3_dispatch_table()`, the argument-unpacking switch over the ids | `src/kernel/warp/link.cpp` |
-| `c/wasmos_link_wasm3.inc`       | `WASMOS_WASM3_LINKS(X)`, with the m3 signature strings and the `out` ranges of each call | `src/kernel/wasm3/link.c` |
 | `c/wasmos_symbols_aot.inc`      | `WASMOS_AOT_SYMBOLS(LINK)`, an arity-matched stub per call | `src/tools/warp_aot/warp_aot.cpp` |
 | `c/wasmos_imports.h` and `{rust,go,zig,assemblyscript}/wasmos_imports.*` | the guest import declarations, with `doc:` as a comment | `src/libc/include/wasmos/api.h` (C); the other languages per app |
 | `docs/hostcalls.md`             | the host-call reference table | - |
 
-The two **wrapper bodies** of a call (`warp_<name>` and the wasm3 `wasmos_<name>`)
-are hand-written; the generated tables name them, so a missing body or a wrong
-arity fails the build. Only `wasmos`-module calls get a client declaration;
-`wasi_snapshot_preview1` and `env` imports are supplied by the toolchains. A call
-restricted by `runtimes` is linked in that runtime only.
+The **wrapper body** of a call (`warp_<name>`) is hand-written; the generated
+tables name it, so a missing body or a wrong arity fails the build. Only
+`wasmos`-module calls get a client declaration; `wasi_snapshot_preview1` and
+`env` imports are supplied by the toolchains.
 
 The C declarations keep ergonomic typed signatures (`const char*`, `uint64_t*`,
 struct pointers) via a per-param `c_type:` override; the default is `int32_t`,
@@ -107,17 +102,14 @@ or floating-point value. The kinds:
   `len:` (a parameter name) or `bytes:` (a fixed size); the generator refuses an
   `out` with neither or both.
 
-A parameter may also carry `c_type:` (above) and `wasm3: i32`, which passes a
-pointer to the wasm3 body as a raw offset instead of a translated pointer.
+A parameter may also carry `c_type:` (above).
 
-What the kinds generate is one check: before the body runs, the dispatch of both
-runtimes refuses a call whose `out` range overlaps one of the caller's read-only
+What the kinds generate is one check: before the body runs, the dispatch
+refuses a call whose `out` range overlaps one of the caller's read-only
 windows, with `WASMOS_ERR_KERNEL_BAD_POINTER`
-([DMA Transfers](12-dma-transfers.md)). On wasm3 they also select `*` or `i` in
-the m3 signature. **Resolving and bounds-checking the pointer stays in the
-hand-written body**: `warp_mem(ctx, off, len)` on WARP, and `m3ApiCheckMem` plus
-the permission check on wasm3. A range outside linear memory is
-`BAD_POINTER` under WARP and traps the module under wasm3. Generating that step,
+([DMA Transfers](12-dma-transfers.md)). **Resolving and bounds-checking the
+pointer stays in the hand-written body**: `warp_mem(ctx, off, len)`. A range
+outside linear memory is `BAD_POINTER`. Generating that step,
 so a body receives validated host pointers, is a proposal.
 
 `returns` is `status` (0 or a negative code), `value` (a datum `>= 0`, or a
@@ -560,8 +552,7 @@ Open:
 
 ## Guardrails
 
-- The generators target only first-party emission sites, never `libs/warp` or
-  `libs/wasm3`.
+- The generators target only first-party emission sites, never `libs/warp`.
 - Ring-3 is the assumed execution model, not a configuration choice: the WARP
   emission targets the ring-3 path (numbered `warp_ring3_dispatch`) only. There
   is no non-ring3 emission path, and none should be added.

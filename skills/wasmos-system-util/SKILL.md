@@ -137,5 +137,5 @@ Confirm the tool's output and exit; remove debug markers before committing.
 - A util is a **client**: never `wasmos_svc_register`; never run a forever loop —
   do the work and `return`.
 - Keep `libc`/`libsys` and their wrappers in sync (repo rule).
-- Never modify `libs/warp` or `libs/wasm3`.
+- Never modify `libs/warp`.
 - Use distinct/named error codes and a meaningful non-zero exit on failure.

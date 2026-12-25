@@ -141,34 +141,16 @@ Everything else executes at CPL=0.
 | native ring-3 probes | 3 | `process_set_user_entry` (`src/kernel/process.c`), called only from `kernel_ring3_smoke_runtime.c` and `kernel_ring3_probe_runtime.c` |
 | native ring-3 threads | 3 | `process_thread_spawn_user_internal` (`src/kernel/process.c`), called only from the `THREAD_CREATE` case in `syscall.c` |
 | native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` (font-service, gfx-compositor, the GPU drivers framebuffer, bochs and ramfb, the test probe) | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
-| **the wasm3 interpreter** — the only runtime executing guest code at CPL=0 | **0** | `process_trampoline` → `entry_fn(...)` (`src/kernel/process.c`) — no ring transition occurs |
 | untagged native `.wap` images (net-stack, and `examples/r0probe.wap`, the test probe built for ring 0) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
 
-`src/kernel/wasm3/` contains no ring-3 code. The interpreter loop executing a guest is
-ordinary kernel code on the process's kernel thread.
+**A WARP guest is preempted normally**, because it is interrupted at CPL=3.
+Ring-0 code is not: `process_preempt_from_irq` (`src/kernel/process.c`) returns 0
+for a frame whose origin is `ARCH_IRQ_FRAME_KERNEL`, whatever
+`preempt_is_enabled()` answers.
 
-A GUEST MODULE HAS NO CPL OF ITS OWN. It is bytecode, never native instructions,
-so the privilege level in effect while its semantics execute is the
-interpreter's. The ring-0 row above names the interpreter, not the application:
-a wasm3 process owns a context and user-VA mappings exactly as a WARP one does,
-and nothing about its address space may be inferred from this row. Reading the
-row as "a wasm3 app is a ring-0 app" is the specific error this section exists to
-prevent.
-
-Two consequences follow, and both are load-bearing:
-
-- **A wasm3 guest is never timer-preempted**, because the frame the timer
-  interrupts belongs to the interpreter and is kernel-mode. `process_preempt_from_irq`
-  (`src/kernel/process.c`) returns 0 for a frame whose origin is
-  `ARCH_IRQ_FRAME_KERNEL`, whatever `preempt_is_enabled()` answers. A
-  guest loop that makes no host call therefore holds its CPU until it returns.
-  No preemption level is held for it; the privilege level alone makes it
-  non-preemptible.
-- **A WARP guest is preempted normally**, because it is interrupted at CPL=3.
-
-The wasm3 subsystem additionally holds a per-process `runtime_lock` across the
-whole timeslice (`process_trampoline` in `src/kernel/process.c`; set by
-`needs_runtime_lock` in `src/kernel/wasmos_app.c`), serialising re-entry into one runtime.
+The WASM subsystem holds a per-process `runtime_lock` around every entry call
+(`process_trampoline` in `src/kernel/process.c`; set by `needs_runtime_lock` in
+`src/kernel/wasmos_app.c`), serialising re-entry into one runtime instance.
 
 #### A WARP Guest Runs Against the Active Root, Not the Context Root
 
@@ -185,14 +167,10 @@ for the lifetime of the process. Measured on a booted CLI via `kmaps`:
 
 The low-slot invariant belongs to the **active** root. The context root keeps its
 low slot legitimately, because no ring-3 code runs against it; verifying that root
-under WARP reports a failure on every healthy boot. `wasmos_kmap_dump` verifies
-accordingly: the WARP backend checks the active root, the wasm3 backend checks the
-context root gated on a ring-3 caller — which is correct there, because the two
-ring-3 paths wasm3 can see (`process_set_user_entry`, the native user-thread
-spawn) do run against the context root and strip the slot in it. The two gates are
-not interchangeable.
+reports a failure on every healthy boot. `wasmos_kmap_dump` verifies
+accordingly: it checks the active root.
 
-`kmap_dump_all` verifies nothing under WARP: another process's active root is the
+`kmap_dump_all` verifies nothing: another process's active root is the
 CR3 of whichever CPU is running it, which the caller cannot observe.
 
 #### Low-Slot Policy
@@ -517,7 +495,7 @@ moves, or its owner dies. The object model is in
 
 #### `run-qemu-ring3-test` / `strict-ring3`
 
-`run-qemu-ring3-test` configures a wasm3 test tree at `out/<dir>/ring3`
+`run-qemu-ring3-test` configures a test tree at `out/<dir>/ring3`
 (`WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y`) and runs
 `scripts/qemu_ring3_halt_test.py` against it; `ninja -C out/<dir> strict-ring3`
 runs `run-qemu-test` and then `run-qemu-ring3-test` (`scripts/system/BUILD.py`). Markers in the serial output (x86_64 set):

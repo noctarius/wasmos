@@ -221,7 +221,7 @@ liveness test must compare against the individual states.
 #### WASM Reentrancy Guard
 
 A runtime whose process entry must be single-threaded registers its subsystem with
-`needs_runtime_lock`; the wasm3 and WARP handlers declare it in `wasmos_app.c`.  For
+`needs_runtime_lock`; the WASM handler declares it in `wasmos_app.c`.  For
 such a process `process_trampoline` takes `runtime_lock` around every entry call, with
 the `_noirq` spinlock variant so device interrupts stay enabled.  The lock is not
 recursive.  `runtime_lock_owner` records the holder's TID for diagnostics.  Kernel
@@ -257,16 +257,12 @@ typedef struct thread {
     uint8_t  detached;
     uint8_t  collected;               /* exit taken by a joiner or a detach */
     int32_t  exit_status;
-    uint32_t wasm3_heap_bound_pid;    /* CPU heap binding saved across a block */
-    struct wasm3_trap_ckpt* wasm3_trap_ckpt;
-    uint32_t wasm3_hostcall_depth;
-#ifdef WASMOS_WASM_RUNTIME_WARP
+    uint32_t heap_bound_pid;          /* CPU heap binding saved across a block */
     uint64_t warp_r3_old_cr3;         /* root to restore after a ring-3 call */
     uint8_t  warp_r3_active;
     warp_jmp_buf_t warp_r3_jbuf;
     uintptr_t warp_r3_entry_sp;       /* kernel entry sp inside a ring-3 call */
     warp_exception_checkpoint_t warp_exc_ckpt;
-#endif
     char     name_storage[THREAD_NAME_MAX];
     const char* name;
     uint64_t ctx_canary_pre;          /* == PROCESS_CTX_CANARY_VALUE */
@@ -475,8 +471,7 @@ continue at the correct post-syscall instruction.
 
 ### WASM Runtime Thread Mapping
 
-Source: `src/kernel/warp_driver.cpp`, `src/kernel/wasm_driver.c`,
-`src/kernel/wasm3/shim.c`
+Source: `src/kernel/warp_driver.cpp`, `src/kernel/warp/shim.cpp`
 
 A WASM process runs its guest on its main thread.  The process owns one
 `wasm_driver_t`, which holds one runtime instance; no host call creates a further
@@ -485,15 +480,12 @@ guest thread.
 - **WARP**: `wasm_driver_t.wasm_module` is one `vb::WasmModule`.  Guest code runs in
   ring 3 on the process's own page tables and is timer-preemptible.  The state of a
   ring-3 call (`warp_r3_*`) and the C++ exception checkpoint live in `thread_t`, so a
-  call that blocks in a host call can resume on another CPU.
-- **wasm3**: one `IM3Environment`, `IM3Runtime`, and `IM3Module`.
-  `wasm_driver_t.lock` (a `ksync_mutex_t`) serializes calls into the instance.  Guest
-  code is interpreted in ring 0, where the preemption path refuses to switch.  The
-  runtime heap is selected per CPU by `wasm3_heap_bind_pid(pid)`, keyed by PID, not
-  TID.
+  call that blocks in a host call can resume on another CPU.  The module allocator
+  charges each block to the pid bound to the CPU (`heap_bound_pid`, set by
+  `warp_runtime_enter`), keyed by PID, not TID.
 
-`in_hostcall` is set only while a blocking IPC receive host call is in progress, in
-both runtimes; the preemption path skips a process with this flag set.
+`in_hostcall` is set only while a blocking IPC receive host call is in progress;
+the preemption path skips a process with this flag set.
 
 ---
 

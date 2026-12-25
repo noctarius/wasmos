@@ -465,7 +465,7 @@ The whole link set lives in the main module's memory, bounded by its
 module's shadow stack (`[resources] stack_pages`), a 64 KiB shadow stack per
 library and the initial memory, and a `-pie` module without a manifest of its
 own may grow to 16 MiB. `wasmos-clang -fPIC -shared` builds a library package
-(`.wlp`) of one's own. A link set runs on WARP only, each member from its
+(`.wlp`) of one's own. A link set runs each member from its
 package's AOT binary when the manifest sets `aot = true`.
 
 `wasmos-clang` without `-pie` builds a fixed-layout main module that loads
@@ -531,7 +531,7 @@ header that answers "what went wrong".
 
 Every C guest is compiled with `-mno-nontrapping-fptoint`, so a float-to-int
 conversion is the trapping `i32/i64.trunc` form rather than the saturating
-`0xFC 0x00..0x07` one clang's default wasm CPU emits. Both runtimes execute both
+`0xFC 0x00..0x07` one clang's default wasm CPU emits. WARP executes both
 forms (WARP's saturating forms are a sanctioned patch, AGENTS.md); the trapping
 one is chosen because C leaves an out-of-range conversion undefined, and a trap
 surfaces that bug where saturation would hide it. The flag is set in both
@@ -790,5 +790,5 @@ wasmos-inspect hello.wap        # container header, then the module
 `wasmos.*` name declared in `abi/hostcalls.yaml`, exports must be exactly `memory`
 plus the entry, and a C module must reach no WASI import. The allowlist is
 deliberate rather than a blanket "no WASI" rule — `abi/hostcalls.yaml` declares two
-`wasi_snapshot_preview1` calls on purpose, WARP-only — so the property worth
+`wasi_snapshot_preview1` calls on purpose — so the property worth
 guarding is that nothing *outside* the declared ABI appears.

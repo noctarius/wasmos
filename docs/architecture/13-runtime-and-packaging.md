@@ -1,129 +1,24 @@
 ## Runtime Hosting and WASMOS-APP Format
 
 > **Documentation status: Mixed reference and proposal.** Package loading,
-> wasm3/WARP hosting, AOT loading, library packages, and the broker path for
+> WARP hosting, AOT loading, library packages, and the broker path for
 > executable formats are implemented. "Target Subsystem Delegation Model" is a
 > proposal, as is any broker plan kind other than `WAP_PATH`.
 
 This document describes how WASMOS loads, instantiates, and runs code: the
-WASM runtime integration (wasm3 or WARP), the WASMOS-APP binary container
+WASM runtime integration (WARP), the WASMOS-APP binary container
 format, the `make_wasmos_app` packaging tool, and the language-shim ABI that
 lets C, Rust, Go, Zig, and AssemblyScript programs share a single
 kernel-facing entry point.
 
-Two WASM runtime backends are available, selected by the Kconfig choice in a
-build directory's `.config` (seeded from a defconfig, e.g.
-`configs/x86_64_warp_smp_defconfig`):
+WARP is the WASM runtime of every build: a single-pass JIT/AOT compiler for
+x86_64 and aarch64 whose guests run in ring 3 ("WARP JIT Runtime Integration"
+below). It implements the `wasm_driver_t` API and runs every integration
+battery.
 
-| Backend             | Kconfig symbol                    | Character                                           |
-|---------------------|-----------------------------------|-----------------------------------------------------|
-| **WARP** (default)  | `WASMOS_WASM_RUNTIME_WARP=y`      | Single-pass JIT/AOT compiler (x86_64, aarch64); near-native speed; primary runtime |
-| **wasm3**           | `WASMOS_WASM_RUNTIME_WASM3=y`     | Tree-walking interpreter; pure C; deprecated (#516) |
-
-Both backends implement the same `wasm_driver_t` API and pass `run-qemu-test`.
-WARP is the default on every architecture and runs every integration battery.
-wasm3 is deprecated and leaves the tree with #516; CI boots and tests no
-wasm3 kernel.
-
----
-
-### wasm3 Runtime Integration
-
-The kernel hosts wasm3 directly in
-`src/kernel/wasm_driver.c` and `src/kernel/wasm3/` (`shim.c`: the heap; `link*.c`:
-the host calls; `trap.c`: the fault checkpoint). There is no shared
-runtime state between processes; every process that runs WASM gets its own
-`IM3Environment`, `IM3Runtime`, and `IM3Module`.
-
-#### Heap Model
-
-The wasm3 heap allocator is a chunked bump allocator defined in
-`wasm3/shim.c`. Key constants:
-
-| Constant                   | Value    | Meaning                                   |
-|----------------------------|----------|-------------------------------------------|
-| `WASM3_HEAP_DEFAULT_PAGES` | 1024     | Default preferred chunk size (4 MB)       |
-| `WASM3_HEAP_MIN_PAGES`     | 32       | Minimum chunk size (128 KB)               |
-| `WASM3_HEAP_MAX_CHUNKS`    | 64       | Maximum number of heap chunks per process |
-| `WASM3_HEAP_ALIGN`         | 16 bytes | Allocation alignment                      |
-| `WASM3_HEAP_MAX_BYTES`     | 2 GB     | Hard cap on runtime heap per process      |
-
-Each process has a `wasm3_heap_slot_t` identified by PID:
-
-```c
-typedef struct {
-    uint32_t pid;
-    size_t preferred_chunk_size;    /* set by wasm3_heap_configure() */
-    size_t max_size;                /* 2 GB ceiling */
-    size_t committed_size;          /* sum of allocated chunks */
-    uint32_t chunk_count;
-    uint32_t linmem_slot;           /* reserved-VA slot of the linear memory */
-    uint64_t linmem_va_base;
-    uint64_t linmem_block;          /* the M3MemoryHeader's address */
-    uint64_t linmem_committed_pages;
-    uint64_t linmem_max_pages;
-    wasm3_heap_chunk_t chunks[WASM3_HEAP_MAX_CHUNKS];
-} wasm3_heap_slot_t;
-```
-
-Linear memory does not come from the chunks: it lives in a reserved-VA slot and
-grows by committing tail pages, so its base never moves
-([Memory Management](06-memory-management.md)).
-
-The allocator grows by appending chunks. Each new allocation advances the
-tail chunk offset; once the chunk is exhausted a new physical-memory chunk is
-appended. Freeing and in-place `realloc` are only optimized for tail
-allocations — non-tail frees are silently accepted but the memory is not
-reclaimed until the whole runtime is torn down at process exit. A tail chunk that
-becomes empty goes back to the frame allocator at once, except the first.
-
-#### Preemption Guard
-
-Every wasm3 entry point (`wasm_driver_start`, `wasm_driver_stop`,
-`wasm_driver_call`, `wasm_driver_call_unlocked`)
-brackets its `m3_*` calls with `wasm3_runtime_enter(pid)` and
-`wasm3_runtime_leave(previous_pid)`, which bind this CPU's heap to the process and
-restore the previous binding.
-
-There is no global runtime lock: one held across `m3_Call` would deadlock when a
-WASM process blocks on another. Shared tables have their own locks
-(`g_wasm3_heap_lock`). Entry into one driver is serialised by its `driver->lock`;
-`wasm_driver_call_unlocked` skips it for a caller already inside that driver.
-
-#### PID Binding
-
-The heap is keyed by PID, not context ID. Before a wasm3 operation the caller
-calls `wasm3_heap_bind_pid(pid)` to pin the heap lookup to the owner process,
-even when the call originates from a different kernel context. The previous PID
-is saved and restored via `wasm3_heap_restore_pid(previous_pid)`. This allows
-the process manager (running as its own process) to start a new driver's
-runtime under the driver's PID.
-
-#### VM Thread Support
-
-A WASM guest has one thread under either backend; there is no host call that
-creates another. Concurrency inside a guest is cooperative
+A WASM guest has one thread; there is no host call that creates another.
+Concurrency inside a guest is cooperative
 ([Coroutines, Futures, and Promises](32-coroutines-futures-promises.md)).
-
-#### Startup Sequence
-
-`wasm_driver_start()` follows this order:
-
-1. `wasm3_heap_configure()` — registers the PID/heap slot with the manifest's heap
-   size (`heap_pages_hint * 4096`, 64 KB when the hint is zero) as the preferred
-   chunk size, raised to the 128 KB minimum.
-2. `wasm3_runtime_enter()` — bind the heap.
-3. `m3_NewEnvironment()` → `m3_NewRuntime(env, stack_size, NULL)` →
-   `m3_ParseModule()` → `m3_LoadModule()`. The load runs on the owner's page
-   tables, because linear memory lives in the owner's user address window.
-4. `wasm3_link_wasmos(module)` and `wasm3_link_env(module)` — bind all WASMOS
-   host imports and WASI-compatible env imports.
-5. `ipc_endpoint_create()` — allocate the driver's IPC endpoint.
-6. Mark the driver active and call `wasm3_runtime_leave()`.
-
-On teardown, `wasm_driver_stop()` calls `m3_FreeRuntime()` and
-`m3_FreeEnvironment()` and resets the driver struct. It does not destroy the IPC
-endpoint.
 
 ---
 
@@ -234,7 +129,7 @@ service or utility needs since it ships with the kernel that runs it;
 `aot = "all"` every architecture, a "fat" package for apps that travel between
 systems (the `examples/` demo apps). The build refuses an `aot` key outside
 `[package]` instead of reading it as "no AOT code".
-A WARP tree builds one `warp_aot-<arch>` tool per target architecture and
+A tree builds one `warp_aot-<arch>` tool per target architecture and
 only the ones its packages use.
 
 An AOT binary rebinds its imports by POSITION in the host-call table
@@ -303,13 +198,13 @@ kernel loads and enters it is
 
 A package whose bytecode imports a function its runtime does not provide is
 refused at spawn admission, after the signature check and before a process
-exists (`wasmos_app_check_imports`). Both runtimes would otherwise leave such an
+exists (`wasmos_app_check_imports`). WARP would otherwise leave such an
 import unlinked and start the guest, which traps only when it reaches the call.
 The check walks the module's import section (`wasm_imports_find_unknown`,
 `src/kernel/wasm_imports.c`; table, memory and global imports are skipped) and
 asks the runtime the package resolves to through its subsystem's `import_known`
-hook, answered from the table that runtime links (WARP: the ring-3 symbol table;
-wasm3: its generated link table plus its `env` links), so a package is judged
+hook, answered from the table that runtime links (WARP: the ring-3 symbol
+table), so a package is judged
 against exactly what would run it. The spawner is answered
 `proc_spawn.UNKNOWN_HOSTCALL` and the kernel logs the first unknown import:
 `[wasmos-app] refused, imports a host call this kernel does not provide
@@ -755,9 +650,8 @@ Subsystem tags are uppercase ASCII, at most 8 bytes, and are part of the
 package ABI. Current in-tree tags:
 
 - `WASM` — generic alias resolved to the kernel's built-in WASM backend
-- `WASM3` — require the wasm3 backend
 - `WARP` — require the WARP backend
-- `WARP+JIT` — accepted as an alias for `WARP` on a WARP build
+- `WARP+JIT` — accepted as an alias for `WARP`
 - `NATIVE` — native ELF payload
 
 **Positional mode:** accepted for callers without a manifest; the build system does
@@ -772,7 +666,7 @@ module), `--svg2tvg`, `--print-app-manifest`, `--pubkey-c`, `--pubkey-pem`,
 - Each component's `BUILD.py` packs its module through `guest()` / `pack()` /
   `native()` in `scripts/buildgen/wasmos_rules.py`, which run
   `make_wasmos_app --manifest <linker.metadata> --in <image>` as a build edge
-  to produce the `.wap` artifact; under WARP a module whose manifest says
+  to produce the `.wap` artifact; a module whose manifest says
   `aot = true` (or `"all"`) is compiled by `warp_aot-<arch>` first and bundled
   with its `.warpbin`s, tagged by architecture ("AOT Binaries" above);
   `warp_aot-<arch>` is a host tool built with one architecture's code
@@ -793,11 +687,7 @@ Each language shim exports `wasmos_main` and translates it into the language's
 native call convention. The export takes **no parameters**: the process
 manager calls every entry with an
 argument count of zero (`pm_app_entry` in
-`src/kernel/process_manager_spawn.c`). The arity is binding, not cosmetic —
-wasm3 validates a call against the declared signature and refuses a mismatch
-with `argument count mismatch`, killing the process at spawn, whereas WARP
-calls whatever it is handed without checking. A parameterised entry therefore
-fails under one backend and not the other. Applications read their startup
+`src/kernel/process_manager_spawn.c`). Applications read their startup
 values from the spawn-info buffer via the `wasmos_startup_*()` accessors (see
 *Startup Contract (spawn-info)* above).
 
@@ -1001,7 +891,7 @@ Broker and handler registration is capability-gated and owner-scoped:
 This section is a proposal.
 
 The long-term direction is to make `NATIVE` the only kernel-built-in
-user-space execution path. All other runtimes (`WASM3`, `WARP`, `JVM`, `LUA`,
+user-space execution path. All other runtimes (`WARP`, `JVM`, `LUA`,
 `BEAM`, and similar environments) move out of the kernel and become native
 ring-3 subsystem components.
 
@@ -1074,14 +964,12 @@ overridden by runtime FAT rules.
    unknown capability names, and the kernel refuses a package that declares one.
 
 3. **No shared runtime state.** Runtime instances are process-local. There is
-   no global environment or cross-process module sharing regardless of backend. The
+   no global environment or cross-process module sharing. The
    modules of one process's link set share one linear memory and table.
 
-4. **A runtime region does not hold preemption.** wasm3 runs in ring 0, which the
-   timer never preempts (11-ring3-isolation-and-separation.md); the per-CPU heap
-   binding is saved with a thread that yields and restored where it resumes. WARP
-   guest code in ring 3 is preemptible, and WARP keeps its state per process or
-   thread.
+4. **A runtime region does not hold preemption.** WARP guest code in ring 3 is
+   preemptible, and WARP keeps its state per process or thread; the per-CPU heap
+   binding is saved with a thread that yields and restored where it resumes.
 
 5. **Native payloads require privilege.** `WASMOS_APP_FLAG_NATIVE` without
    `WASMOS_APP_FLAG_DRIVER` or `WASMOS_APP_FLAG_SERVICE` is a parse error; the
@@ -1095,8 +983,7 @@ overridden by runtime FAT rules.
 
 WARP (WebAssembly Resource-Efficient Processor, Apache-2.0 / BMW AG) is a
 single-pass compiler for x86_64 and aarch64 that compiles WASM bytecode to native
-machine code before first execution.  It is enabled with
-`WASMOS_WASM_RUNTIME_WARP=y` (Kconfig) and lives in `libs/warp/` (git subtree).
+machine code before first execution.  It lives in `libs/warp/` (git subtree).
 
 #### Kernel porting layer
 
@@ -1112,7 +999,7 @@ layer in `src/kernel/warp/`:
 | `exception_checkpoint.c`, `cxa_guard.h` | The per-thread checkpoint and the function-local static guards                                   |
 | `shim.cpp`             | Two-tier kernel allocator (slab ≤ 112 bytes, page allocator for larger blocks), `operator new/delete`            |
 | `mem_utils_kernel.cpp` | `vb::MemUtils` + `ExecutableMemory` backed by the physical frame allocator — no `<iostream>` or pthreads                    |
-| `linker_stubs.cpp`     | `malloc`, `free`, `memchr`, wasm3 symbol stubs, RTTI vtables; no other POSIX function is defined                 |
+| `linker_stubs.cpp`     | `malloc`, `free`, `memchr`, RTTI vtables; no other POSIX function is defined                 |
 
 `src/kernel/warp_driver.cpp` implements the full `wasm_driver_t` API using
 `vb::WasmModule` as the backing runtime.
@@ -1165,8 +1052,7 @@ Host functions follow WARP's V1 import convention — `ReturnType fn(Args..., vo
 
 #### Known gaps
 
-- `wasmos.console_read` polls the serial source and returns without waiting, under
-  both backends.
+- `wasmos.console_read` polls the serial source and returns without waiting.
 - Refinement TODOs remain in `src/kernel/warp/link.cpp` (window contents on place,
   write-combining framebuffer mappings, a separate `irq.configure` capability).
 - A guest cannot create threads.

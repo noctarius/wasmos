@@ -1,29 +1,22 @@
 ---
 name: wasmos-build-and-run
-description: Configure, build and run WASMOS QEMU/test targets with the right runtime (wasm3 vs WARP) via configs/*_defconfig and a build directory's .config. Explains the one-build-dir-per-config rule, how a build directory is seeded and edited, how to tell what a tree is configured as and what it actually booted, and the full run-target list. Use before running run-qemu-test / run-qemu-cli-test / run-kernel-unit-tests or when a build boots the wrong runtime.
+description: Configure, build and run WASMOS QEMU/test targets via configs/*_defconfig and a build directory's .config (architecture x86_64/aarch64, single CPU vs SMP; WARP is the only WASM runtime). Explains the one-build-dir-per-config rule, how a build directory is seeded and edited, how to tell what a tree is configured as and what it actually booted, and the full run-target list. Use before running run-qemu-test / run-qemu-cli-test / run-kernel-unit-tests or when a test boots the wrong kernel.
 ---
 
-# WASMOS: Build & Run Targets (runtime selection)
+# WASMOS: Build & Run Targets
 
 ## Why this exists
 
-The WASM runtime (wasm3 interpreter vs WARP JIT/AOT) is a Kconfig choice
-(`WASMOS_WASM_RUNTIME_WASM3` / `WASMOS_WASM_RUNTIME_WARP`) baked into a build
-directory's `.config`. WARP is the Kconfig default on every architecture and
-the primary runtime: its guests run at CPL=3 and are preempted like any other
-thread, while the wasm3 interpreter -- the only runtime component at CPL=0 --
-executes its guest in a kernel-mode frame, so a wasm3 guest is never
-timer-preempted (see `docs/architecture/11`), and it is much slower.
-
-wasm3 is deprecated and leaves the tree with #516; CI boots and tests no wasm3
-kernel. Its defconfigs still configure and build locally until then. Validate
-on WARP; do day-to-day work in a WARP tree.
+A build directory's `.config` selects the target architecture (x86_64 or
+aarch64) and the CPU topology (single or SMP), plus the component and
+diagnostic switches. The WASM runtime is always WARP (JIT/AOT): its guests run
+at CPL=3 and are preempted like any other thread (see `docs/architecture/11`).
 
 `./configure <dir> <defconfig>` copies the defconfig to `<dir>/.config` once.
 After that the directory's `.config` is the only input: re-running `configure`
 with a different defconfig keeps the existing file (it says so) unless
 `--reseed` is given. The tracked defconfigs
-`configs/<arch>_{warp,wasm3}_{single,smp}_defconfig` are the source-of-truth
+`configs/<arch>_warp_{single,smp}_defconfig` are the source-of-truth
 configurations CI's matrix uses; `x86_64_warp_smp` (or `aarch64_warp_smp` on an
 arm64 host) is the one for day-to-day work.
 
@@ -32,7 +25,6 @@ arm64 host) is the one for day-to-day work.
 Give each configuration its own directory, mirroring CI:
 
 ```sh
-# WARP (JIT/AOT): the primary runtime
 ./configure out/warp-smp configs/x86_64_warp_smp_defconfig
 ninja -C out/warp-smp run-qemu-test
 ```
@@ -41,18 +33,11 @@ ninja -C out/warp-smp run-qemu-test
 surface — prefer it for boot smokes). `scripts/run_config.sh <config> [target]`
 does both steps with `out/<config>`.
 
-## Which runtime is a build dir?
+## What did a build dir boot?
 
-```sh
-grep RUNTIME <dir>/.config     # CONFIG_WASMOS_WASM_RUNTIME_WARP=y → WARP
-```
-At boot the log also tells you: `[warp-driver] ... using AOT binary` ⇒ WARP; no
-AOT/`warp-driver` lines ⇒ wasm3.
-
-The load-bearing marker is `[subsystem] register request=WASM runtime=WASM3|WARP`.
-Prefer it over the driver prefixes: it names the runtime the kernel actually
-registered, so it distinguishes a mis-configured tree from a correctly
-configured one that booted somebody else's kernel image.
+The load-bearing boot marker is `[subsystem] register request=WASM runtime=WARP`:
+it names the runtime the kernel actually registered. `[warp-driver] ... using
+AOT binary` lines show modules loaded from their bundled AOT binaries.
 
 `.config` describes what was CONFIGURED; the ESP is what was BOOTED. Compare
 them directly when it matters:
@@ -70,7 +55,7 @@ check is how you prove it.
 ```sh
 grep ARCH <dir>/.config     # CONFIG_WASMOS_ARCH_AARCH64=y → aarch64
 ```
-The architecture is a Kconfig choice like the runtime. It selects the compiler
+The architecture is a Kconfig choice. It selects the compiler
 triples, `BOOTX64.EFI` vs `BOOTAA64.EFI`, and the QEMU machine every run target
 and the harness boot (`qemu-system-aarch64 -M virt` + edk2 aarch64 firmware).
 All of it comes from `ARCHES` in `scripts/buildgen/toolchains.py`.

@@ -21,15 +21,11 @@ drivers for hardware paths that benefit from native execution. Both
 architectures run under QEMU; on Apple Silicon the aarch64 build runs natively
 through Hypervisor.framework.
 
-Two WASM runtime backends are available (select at build time):
-- **WARP** (default) — single-pass JIT/AOT compiler (BMW AG, Apache-2.0),
-  near-native execution speed, on x86_64 and aarch64. Its guests execute in ring 3 and are
-  preempted like any other thread. It is the primary runtime: every test runs on it.
-- **wasm3** — tree-walking interpreter, pure C, minimal footprint. Runs in the
-  kernel, so a guest loop that makes no host call is not preempted. Deprecated
-  and untested in CI; its removal is #516.
-  WARP-loaded services, drivers, and utilities execute through the ring-3
-  isolation path, with kernel-managed hostcall and linear-memory trampolines.
+The WASM runtime is **WARP** — a single-pass JIT/AOT compiler (BMW AG,
+Apache-2.0), near-native execution speed, on x86_64 and aarch64. Its guests
+execute in ring 3 and are preempted like any other thread. WARP-loaded
+services, drivers, and utilities execute through the ring-3 isolation path,
+with kernel-managed hostcall and linear-memory trampolines.
 
 It is designed for experimentation, not production use.
 
@@ -72,35 +68,30 @@ macOS note:
 ### Configure
 
 A build directory holds one configuration. Each defconfig in `configs/` selects
-a WASM runtime and a CPU topology; `./configure` seeds the directory's `.config`
+an architecture and a CPU topology; `./configure` seeds the directory's `.config`
 from it once, and that copy is authoritative afterwards:
 
 ```sh
 ./configure out/warp-smp configs/x86_64_warp_smp_defconfig
 ```
 
-Without a defconfig the shared base `configs/wasmos_defconfig` applies, and the
-runtime takes the Kconfig default (WARP).
+Without a defconfig the shared base `configs/wasmos_defconfig` applies.
 
-#### Choosing a WASM runtime
+#### Choosing a configuration
 
-| defconfig                        | arch    | runtime | CPUs   |
-|----------------------------------|---------|---------|--------|
-| `x86_64_wasm3_single_defconfig`  | x86_64  | wasm3   | single |
-| `x86_64_wasm3_smp_defconfig`     | x86_64  | wasm3   | SMP    |
-| `x86_64_warp_single_defconfig`   | x86_64  | WARP    | single |
-| `x86_64_warp_smp_defconfig`      | x86_64  | WARP    | SMP    |
-| `aarch64_wasm3_single_defconfig` | aarch64 | wasm3   | single |
-| `aarch64_wasm3_smp_defconfig`    | aarch64 | wasm3   | SMP    |
-| `aarch64_warp_single_defconfig`  | aarch64 | WARP    | single |
-| `aarch64_warp_smp_defconfig`     | aarch64 | WARP    | SMP    |
+| defconfig                        | arch    | CPUs   |
+|----------------------------------|---------|--------|
+| `x86_64_warp_single_defconfig`   | x86_64  | single |
+| `x86_64_warp_smp_defconfig`      | x86_64  | SMP    |
+| `aarch64_warp_single_defconfig`  | aarch64 | single |
+| `aarch64_warp_smp_defconfig`     | aarch64 | SMP    |
 
 Give each configuration its own directory, so switching never means
 reconfiguring:
 
 ```sh
-./configure out/warp-smp  configs/x86_64_warp_smp_defconfig
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig
+./configure out/warp-smp    configs/x86_64_warp_smp_defconfig
+./configure out/warp-single configs/x86_64_warp_single_defconfig
 ninja -C out/warp-smp run-qemu-test
 ```
 
@@ -108,8 +99,8 @@ or via the helper, which derives the build directory from the config name:
 
 ```sh
 scripts/run_config.sh x86_64_warp_smp run-qemu      # boot WARP + SMP to the CLI
-scripts/run_config.sh x86_64_wasm3_smp              # boot + halt test, wasm3 + SMP
-scripts/run_config.sh x86_64_wasm3_single kernel    # just build the kernel
+scripts/run_config.sh x86_64_warp_single           # boot + halt test, WARP + single CPU
+scripts/run_config.sh x86_64_warp_single kernel     # just build the kernel
 ```
 
 Editing the configuration:
@@ -249,16 +240,12 @@ Key policy/runtime notes:
 - GitHub issues: active and planned work (`docs/TASKS.md` maps the former task list to issue numbers)
 - `AGENTS.md`: contributor/agent workflow and repository rules
 
-## WASM Runtime Backends
+## WASM Runtime
 
-Two backends are available, selected per build directory:
+WARP is the WASM runtime: a single-pass JIT/AOT compiler whose guests run in
+ring 3 and are preempted like any other thread.
 
-| Backend        | Pin with                             | Character                                          |
-|----------------|--------------------------------------|----------------------------------------------------|
-| WARP (default) | `configs/x86_64_warp_smp_defconfig`  | Single-pass JIT/AOT, ring-3 guests, preemptible; primary |
-| wasm3          | `configs/x86_64_wasm3_smp_defconfig` | Tree-walking interpreter, in-kernel, not preempted; deprecated (#516) |
-
-To build and run with WARP:
+To build and run:
 ```sh
 ./configure out/warp-smp configs/x86_64_warp_smp_defconfig
 ninja -C out/warp-smp run-qemu-test
@@ -283,7 +270,7 @@ test targets ignore this menu: each test attaches the devices it needs.
 ## Runtime Model (Brief)
 - Process manager loads WASMOS-APP payloads
 - Payloads can be WASM apps/services or native driver payloads
-- Each process gets its own isolated runtime instance (interpreter or JIT module)
+- Each process gets its own isolated runtime instance (a WARP JIT/AOT module)
 
 For the complete ABI/runtime contract and subsystem details, use the
 architecture docs under `docs/architecture/`.

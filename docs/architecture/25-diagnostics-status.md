@@ -164,7 +164,6 @@ The `kernel` toolchain profile (`scripts/buildgen/toolchains.py`) passes it as
 
 When `WASMOS_TRACE=1`:
 - `[init]` process manager and boot-module spawn progress
-- `[wasm] debug_mark tag=...` from WASM-level `wasmos_debug_mark()` calls (wasm3)
 - Timer tick progress markers (timer.c)
 - IPC ownership and scheduler transition traces throughout the kernel
 
@@ -446,11 +445,9 @@ in this order:
 | `write_violation`     | Write to read-only page                      |
 | `protection`          | Other protection fault                       |
 
-Three kernel-mode faults are resolved first: a linear-memory window entry the
+Two kernel-mode faults are resolved first: a linear-memory window entry the
 current root lacks is copied from the kernel root (`paging_sync_linmem_window`),
-a linear-memory page another CPU has just committed is retried, and a wasm3 guest
-store into a read-only window resumes at the guest's trap checkpoint
-(`wasm3_trap_fault`). The handler then calls `mm_handle_page_fault()` to
+and a linear-memory page another CPU has just committed is retried. The handler then calls `mm_handle_page_fault()` to
 demand-page the address. If that returns non-zero and
 the fault came from user space:
 
@@ -492,21 +489,13 @@ bring-up from service startup.
 #### `wasmos_debug_mark(tag)`
 
 WASM host import (`"wasmos"/"debug_mark"`, signature `i(i)`), implemented in
-`src/kernel/wasm3/link.c`; WARP's (`src/kernel/warp/link.cpp`) is a stub that
-prints nothing. Callable from any WASM module:
+`src/kernel/warp/link.cpp` as a stub that prints nothing and returns 0.
+Callable from any WASM module:
 
 ```c
 extern int32_t wasmos_debug_mark(int32_t tag)
     WASMOS_WASM_IMPORT("wasmos", "debug_mark");
 ```
-
-Emits (only when `WASMOS_TRACE=1`):
-```
-[wasm] debug_mark tag=<hex16>
-[wasm] debug_mark pid=<hex16>
-```
-
-No-op in production builds. Returns 0.
 
 #### `wasmos_kmap_dump()` and `wasmos_kmap_dump_all()`
 
@@ -519,17 +508,15 @@ extern int32_t wasmos_kmap_dump_all(void) WASMOS_WASM_IMPORT("wasmos", "kmap_dum
 
 `wasmos_kmap_dump()` dumps the calling process's user root kernel mappings to the
 kernel log via `paging_dump_user_root_kernel_mappings()` and verifies that the
-root has no low PML4 slot (user-to-kernel isolation check). wasm3 checks the
-context's root, for a ring-3 caller; WARP checks the active root, which is the
-one its guest runs on. Returns 0, `WASMOS_ERR_KERNEL_LOW_SLOT_PRESENT`, or
+root has no low PML4 slot (user-to-kernel isolation check). It checks the
+active root, which is the one the guest runs on. Returns 0, `WASMOS_ERR_KERNEL_LOW_SLOT_PRESENT`, or
 `WASMOS_ERR_KERNEL_NO_CALLER`.
 
 `wasmos_kmap_dump_all()` dumps every active process's context root, each under a
 `[kmap] pid=... name=...` line, between `[kmap] contexts begin` and `[kmap]
 contexts end count=<n>`. Returns 0, `WASMOS_ERR_KERNEL_NO_CONTEXT_DUMPED` when it
-covered no process, or, on wasm3 only, `WASMOS_ERR_KERNEL_LOW_SLOT_PRESENT` when a
-ring-3 process fails the low-slot check. WARP verifies nothing here: another
-process's active root is not observable from the caller.
+covered no process. It verifies no low slot: another process's active root is
+not observable from the caller.
 
 Both are unconditionally available, `WASMOS_TRACE` or not.
 
@@ -618,9 +605,8 @@ its `out/<dir>/esp` artifacts. All targets are run as `ninja -C out/<dir> <targe
 
 The `*-check` targets assert markers only a ring-3 test configuration emits
 (`WASMOS_RING3_SMOKE`, `WASMOS_PM_TEST_HOOKS`). The `*-test` wrappers configure
-a wasm3 tree beside the current one (`configure --reseed` from
-`configs/wasmos_defconfig` with `--set WASMOS_WASM_RUNTIME_WASM3=y`,
-`WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y`, the current architecture,
+a test tree beside the current one (`configure --reseed` from
+`configs/wasmos_defconfig` with `--set WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y`, the current architecture,
 `WASMOS_TRACE` and `WASMOS_TLS_CA_BUNDLE_FETCH`, no SoundFont, and
 `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE=y` for the threading tree) and run the
 matching check there.

@@ -16,7 +16,6 @@ wasmos/
 │   ├── boot/               UEFI bootloader (boot.c, its headers, BUILD.py)
 │   ├── kernel/             Kernel: scheduler, IPC, memory, process manager
 │   │   ├── warp/           WARP hosting: host calls, ring-3 trampolines, compat headers
-│   │   ├── wasm3/          wasm3 hosting: host calls, traps
 │   │   ├── xfer_buffer/    Transfer buffers
 │   │   ├── crypto/         The kernel's mbedTLS configuration (RSA package signatures)
 │   │   ├── arch/x86_64/    CPU init, ISR stubs, context-switch, IRQ, syscall
@@ -97,7 +96,6 @@ wasmos/
 │   └── assemblyscript/     hello, minesweeper
 ├── libs/                   Third-party dependencies (do not modify, except the
 │                           patches in SANCTIONED_PATCHES.md; list abridged)
-│   ├── wasm3/              wasm3 interpreter (git subtree)
 │   ├── warp/               WARP single-pass JIT runtime (git subtree)
 │   ├── stb/                stb_truetype for font rendering
 │   ├── lwip/               lwIP TCP/IP stack
@@ -345,7 +343,7 @@ build toolchain: `save` stores the target's command and environment in
 `<dir>/run-env.json` with repository paths relative, `run` replays it in
 another checkout, where a non-empty variable of the running host (its
 firmware, its emulator) wins, and refuses a tree that lacks a stored path,
-`.config` or `esp-plan.json`. CI builds each runtime's tree once and runs every
+`.config` or `esp-plan.json`. CI builds each architecture's tree once and runs every
 QEMU battery from it this way; the cells `self_hosted` lists in
 `tests/batteries.json` run on a self-hosted arm64 runner (Raspberry Pi 4) under
 KVM on a GICv2 guest, except for a pull request from a fork.
@@ -384,7 +382,7 @@ ninja -C out/<dir> strict-ring3
 ```
 
 Runs `run-qemu-test` followed by `run-qemu-ring3-test`. The ring3 test
-configures a wasm3 tree at `out/<dir>/ring3` (`configure --reseed` from
+configures a test tree at `out/<dir>/ring3` (`configure --reseed` from
 `configs/wasmos_defconfig` with `--set WASMOS_RING3_SMOKE=y`,
 `--set WASMOS_PM_TEST_HOOKS=y` and the parent tree's architecture) and runs its
 marker check there. The ring3 test asserts serial markers covering ABI
@@ -396,7 +394,7 @@ correctness, syscall enforcement, IPC permissions and fault isolation. See `25-d
 ninja -C out/<dir> run-qemu-ring3-fault-storm-test
 ```
 
-Configures a wasm3 test tree at `out/<dir>/ring3-fault-storm` the same way and
+Configures a test tree at `out/<dir>/ring3-fault-storm` the same way and
 runs `scripts/qemu_ring3_fault_storm_test.py` there with up to 3 retry attempts.
 Asserts scheduler liveness under sustained concurrent fault load and checks
 that no forbidden error markers appear.
@@ -434,11 +432,8 @@ appears on the serial console. In `run-bochs` and `run-bochs-ui`, COM1 is
 served on a loopback socket that the script connects the terminal to: Ctrl-C
 and Ctrl-Z reach the guest, and Ctrl-] ends the session, as does a guest
 poweroff (Bochs exits on an ACPI soft-off). The targets
-run on x86_64 WARP trees only: on aarch64 they report that Bochs emulates x86
-only, and on a wasm3 tree that it cannot boot there. wasm3 never preempts a
-guest ([Ring-3 Isolation](11-ring3-isolation-and-separation.md)), so
-acpi-bus's AML evaluation holds its CPU until it ends, and interpreted inside
-an interpreted machine that is longer than init waits for `/boot`.
+run on x86_64 trees only: on aarch64 they report that Bochs emulates x86
+only.
 
 Bochs is not vendored. On first use the script fetches the commit named by
 `WASMOS_BOCHS_COMMIT` from `WASMOS_BOCHS_REPO` (Kconfig, menu "Emulation

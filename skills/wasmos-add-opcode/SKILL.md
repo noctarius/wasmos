@@ -43,7 +43,7 @@ lookup is subsystem-scoped so it stays exact.
 1. Add the entry to the right subsystem in `abi/opcodes.yaml`.
 2. Regenerate and verify.
 3. Handle the message (send/reply/dispatch) in the driver/service.
-4. Build and boot both runtimes.
+4. Build and boot.
 
 ## Step 0: Decide the message shape (do this first)
 
@@ -172,16 +172,14 @@ libc/libsys IPC wrappers (`wasmos_ipc_send`/`wasmos_ipc_call`, see
 `skills/wasmos-add-hostcall` and `wasmos/ipc.h`) and add the `case` in the
 service's message loop. Reply with `RESP`/`ERROR`.
 
-## Step 4: Build and boot both runtimes
+## Step 4: Build and boot
 
-Opcodes drive all IPC, so a boot smoke exercises them. Use the per-runtime build
-dirs (see `skills/wasmos-build-and-run`):
+Opcodes drive all IPC, so a boot smoke exercises them (see
+`skills/wasmos-build-and-run`):
 
 ```sh
-./configure out/warp-smp  configs/x86_64_warp_smp_defconfig  && \
-  ninja -C out/warp-smp  run-qemu-test
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig && \
-  ninja -C out/wasm3-smp run-qemu-test
+./configure out/warp-smp configs/x86_64_warp_smp_defconfig && \
+  ninja -C out/warp-smp run-qemu-test
 ```
 
 ## Guardrails

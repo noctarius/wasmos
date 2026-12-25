@@ -214,7 +214,8 @@ call and which refuses a geometry that does not fit
 (`framebuffer.GEOMETRY_TOO_LARGE`). The compositor's `GFX_IPC_SET_DISPLAY_MODE`
 then remaps from the kernel's framebuffer info, so the compositor, the panic
 writer and the scanout agree on the geometry. The driver also sends
-`FBTEXT_IPC_GEOMETRY_CHANGED` to the endpoint that attached the blit grid, and
+`FBTEXT_IPC_GEOMETRY_CHANGED` to the endpoint that attached the blit grid,
+again from its loop for as long as that endpoint's queue refuses it, and
 `vt` re-lays its text slots out for the new grid
 ([19-virtual-terminal.md](19-virtual-terminal.md)).
 

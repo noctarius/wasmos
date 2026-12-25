@@ -810,7 +810,9 @@ enum {
      * SET_RESOLUTION changed the text geometry.  arg0=cols arg1=rows, as a
      * GEOMETRY_REQ would now answer.  Fire-and-forget (request_id 0); the
      * driver renders BLIT_GRID at the new column count from then on, so the
-     * receiver re-lays its grids out before its next blit.
+     * receiver re-lays its grids out before its next blit.  A full receiver
+     * queue does not lose it: the driver sends it again from its loop until
+     * the queue takes it.
      */
     FBTEXT_IPC_GEOMETRY_CHANGED = 0x60C,
     /* display presenter -> driver: the sender presents the scanout and must

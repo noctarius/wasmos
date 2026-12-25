@@ -98,6 +98,7 @@ Read by the harness itself rather than into the configuration:
 | `WASMOS_QEMU_ACCEL` | `-accel` value; unset, KVM or HVF is picked for a host-native guest, else TCG |
 | `WASMOS_QEMU_SYSLOG_DIR` | Where per-session kernel-log captures go (default: the temp directory) |
 | `WASMOS_QEMU_STALL_DUMP`, `WASMOS_QEMU_STALL_DUMP_MAX` | `0` disables the stall dump; at most this many per session (2) |
+| `WASMOS_QEMU_DIAG_DOORBELL` | `0` boots aarch64 sessions without the diagnosis doorbell |
 | `WASMOS_TEST_TIMEOUT_SCALE` | Multiplies every wait's budget |
 | `WASMOS_TEST_PREBUILT` | `1` when the tree was built on another host (`scripts/ci_battery_handoff.py`); a test that needs the build toolchain skips, and a missing build output fails instead of skipping |
 
@@ -172,8 +173,15 @@ stop the VM.  The first `expect` that matches the CLI prompt also runs
 `settle()`, because the prompt appears while services are still starting.
 
 The stall dump prints what every vCPU executes, symbolised against the tree's
-kernel, and injects an NMI that makes the guest print its thread table (doc 25,
-"Stopping the Other CPUs and the Thread Table").
+kernel, and asks the guest for a diagnosis (`request_guest_diagnosis()`), which
+prints every CPU's frame and backtrace and the thread table (doc 25, "Diagnosis
+Requests and the Per-CPU Block"). On x86_64 that is the monitor's `nmi`. On
+aarch64, whose `virt` machine has no NMI, it is a byte written to the diagnosis
+doorbell (`ring_diag_doorbell()`): `start()` adds a second `-serial` on a Unix
+socket and the boot option `debug.diag_doorbell=0x9040000,40` naming it, unless
+`QemuConfig.diag_doorbell` is false, `WASMOS_QEMU_DIAG_DOORBELL=0`, or the
+kernel log takes the second UART. The boot option makes the session boot an
+isolated copy of the ESP. `has_diag_doorbell()` says whether the session has one.
 
 Output reading raises `GuestPanicked` once a complete panic dump has arrived
 (unless `panic_is_fatal=False`) and `GuestRestarted` when the firmware banner

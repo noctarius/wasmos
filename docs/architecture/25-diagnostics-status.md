@@ -276,13 +276,74 @@ stops the others (an NMI on x86_64), waits a bounded time for each to record its
 registers, and prints every CPU's frame and a backtrace of at most 16 frames. A
 CPU that recorded nothing prints `<no NMI capture ...>`.
 
-An NMI outside a panic is a request for a diagnosis, and the machine goes on:
-`kpanic_nmi()` prints `[nmi] unexpected NMI cpu=...` and `diag_dump_threads()`
-prints each live thread's state, block reason, what it waits on and a backtrace,
-then the scheduler's event counters, as `[diag]` lines. A line marked `[diag]!`
-is a scheduler anomaly: a READY thread on no run queue, or a BLOCKED one with an
-unconsumed wake. The test harness injects such an NMI when a command stalls
-(doc 27).
+#### Diagnosis Requests and the Per-CPU Block
+
+A diagnosis request from outside dumps where every CPU is and what every thread
+waits on, and the machine goes on. It arrives as:
+
+| Architecture | Request | Reaches |
+|---|---|---|
+| x86_64 | the QEMU monitor's `nmi`; an NMI outside a panic is foreign to the kernel (`kpanic_nmi`) | CPU 0: QEMU delivers it through each CPU's LAPIC LINT1, and only the boot CPU's LINT1 is NMI (set by the firmware; `lapic.c` programs LINT0 only) |
+| aarch64 | a byte on the **diagnosis doorbell**: a second PL011 the kernel owns (`diag_doorbell.h`, `diag_doorbell_aarch64.c`), named by `debug.diag_doorbell=<base>,<gsi>`; its receive interrupt is a Group 0 SPI, taken as an FIQ | the boot CPU, even with IRQs masked or inside an IRQ handler |
+
+QEMU's aarch64 `virt` machine has no NMI for the monitor to raise (`Error:
+machine does not provide NMIs`, QEMU 10.0 and 11.2, KVM, HVF and TCG, GICv2 and
+GICv3), hence the doorbell. The firmware cannot name the doorbell UART: QEMU's
+DBG2 lists only the console UART (checked on QEMU 11.2 with and without a second
+`-serial`), and the DSDT that describes the second one is evaluated in user
+space; the boot option names it instead. The kernel owns the UART from the
+claim on: the process manager refuses a driver grant of its register page or its
+interrupt (`KERNEL_OWNED_DEVICE`, `pm_caps_kernel_owned`), `irq_register` and
+`irq_configure` refuse its line (`WASMOS_ERR_IRQ_KERNEL_OWNED`), and
+device-manager logs `not driving the device of ...: it belongs to the kernel`
+and gives the rule up.
+
+The receiving CPU runs `kpanic_diag_request()` (`kpanic.c`) from its FIQ or NMI
+handler. It prints `[nmi] <source> cpu=N rip=...` (`unexpected NMI` on x86_64,
+`diag doorbell` on aarch64), opens a round (`diag_cpus.h`) asking every online
+CPU, records its own state, and signals the others: the dedicated diagnosis SGI
+(`GIC_SGI_DIAG`, Group 0 at `GIC_DIAG_PRIORITY`) on aarch64, an NMI to each
+target on x86_64. Each asked CPU records its interrupted pc, sp, fp, flags, mode,
+pid, tid and a frame-pointer backtrace of at most 16 frames into its own slot
+(`kpanic_diag_answer`) and returns; it never forwards. The receiver waits a
+bounded time (`DIAG_CPUS_WAIT_SPINS`) and prints one block, then the thread
+table:
+
+```
+[nmi] diag doorbell cpu=0 rip=<pc>
+[diag] cpu backtraces round=<n> receiver=<cpu> cpus=<asked> answered=<n>
+[diag] bt cpu=<n> pid=<pid> tid=<tid> pc=<pc> (<symbol>) sp=<sp> fp=<fp> flags=<flags> mode=<mode>
+[diag] bt   [<i>] <return address> (<symbol>)
+[diag] bt cpu=<n> no answer (offline, the diagnosis signal masked or held back)
+[diag] cpu backtraces end
+[diag] thread table (<source>)
+...
+```
+
+`diag_dump_threads()` prints each live thread's state, block reason, what it
+waits on and a backtrace, then the scheduler's event counters, as `[diag]`
+lines. A line marked `[diag]!` is a scheduler anomaly: a READY thread on no run
+queue, or a BLOCKED one with an unconsumed wake. One request is answered at a
+time; a second one meanwhile prints only its `[nmi]` line. Everything takes no
+lock and goes through the unlocked serial printers. The test harness sends the
+request when a command stalls (doc 27); `debug.diag_spin_test=1` parks CPU 1 with
+IRQs masked until a dump has captured it, which `tests/test_diag_dump.py` uses.
+
+On x86_64 the diagnosis NMI shares the vector with the TLB shootdown signal and
+kpanic's stop (doc 28, MM/TLB Safety Contract). `x86_nmi_handler` runs the
+shootdown's service and accounting first, unchanged; outside a panic it then
+answers an owed round whatever the NMI was, and accounts the NMI to a diagnosis
+signal only when the shootdown did not take it (`diag_cpus_signal_take`). A
+diagnosis NMI delivered as part of a shootdown's leaves its count outstanding
+until the next foreign NMI on that CPU, which it takes; foreign NMIs reach only
+CPU 0, which is asked only by a round another CPU opened.
+
+Limits: where Group 0 is the secure world's (two security states, or a GICv2's
+Non-secure view; #382) the doorbell and the diagnosis SGI are Group 1 IRQs, the
+kernel logs `as IRQ (Group 1 ...)`, and a CPU with IRQs masked is printed as not
+answering. The doorbell is a QEMU hook: a real board has no second debug UART in
+this role. An x86_64 CPU whose NMI the emulator holds back (QEMU TCG on an arm64
+host, #796) answers late or not at all.
 
 #### Host-side File/Line Decoding
 

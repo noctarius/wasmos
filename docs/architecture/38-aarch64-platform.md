@@ -154,10 +154,11 @@ A GICv2's interrupt groups depend on the view the kernel has
 reads back the SGI bits alone, since an unimplemented PPI reads as zero (a
 GIC-400 has none of PPIs 16..24). Where the writes stick (no Security
 Extensions, as QEMU `virt`'s and KVM's virtual GICv2, or the Secure view) every
-interrupt is Group 1 but the stop SGI. Where every interrupt stays Group 1 the
-stop is an IRQ. In both, both groups are enabled with `GICC_CTLR.AckCtl`, so
-`GICC_IAR` acknowledges either group on either path: the IRQ path handles the
-stop SGI, and a Group 1 interrupt the FIQ path acknowledged goes to the IRQ
+interrupt is Group 1 but the stop SGI, the diagnosis SGI and the diagnosis
+doorbell SPI. Where every interrupt stays Group 1 they are IRQs. In both, both
+groups are enabled with `GICC_CTLR.AckCtl`, so `GICC_IAR` acknowledges either
+group on either path: the IRQ path handles the stop and diagnosis interrupts,
+and a Group 1 interrupt the FIQ path acknowledged goes to the IRQ
 dispatch, or is made pending again where the interrupted context masked IRQs.
 Where the kernel sees one group it cannot change (the Non-secure view of a
 GIC-400 behind TF-A, `GICD_IGROUPRn` RAZ/WI), bit 0 of `GICD_CTLR` and
@@ -237,6 +238,13 @@ is [28-smp.md](28-smp.md).
   ordinary Group 1 SGI, masked with IRQs; a GICv2 seen from the Non-secure
   side (`GICD_IGROUPRn` RAZ/WI) gets the same fallback, with the one group it
   exposes enabled through bit 0 of `GICD_CTLR` and `GICC_CTLR`.
+- **Diagnosis.** A diagnosis request (doc 25, "Diagnosis Requests and the
+  Per-CPU Block") reaches the boot CPU through the diagnosis doorbell and the
+  other CPUs through SGI 2 (`GIC_SGI_DIAG`), each of which records its own
+  frame and backtrace and returns. Both are configured as the stop SGI is:
+  Group 0, an FIQ, where the kernel owns the groups, at priority 0x60 -- below
+  the stop's, so a panic's stop preempts a diagnosis, and above every IRQ's --
+  and Group 1 where it does not.
 - **TLB.** Every invalidation is broadcast (`TLBI ...IS`), so
   `paging_invalidate_range_all` needs no shootdown request
   ([28-smp.md](28-smp.md), MM/TLB Safety Contract).
@@ -292,6 +300,26 @@ over; user-space console I/O is the
 `pl011` driver's. The kernel log goes to the virtio console port
 (`char/virtio_serial`), which the harness captures as `syslog.log`; x86_64's
 `log.serial=com2` has no aarch64 counterpart.
+
+### Diagnosis Doorbell
+
+QEMU's `virt` machine has no NMI for its monitor to raise, so a diagnosis is
+requested through a second PL011 the kernel owns: the harness adds it as the
+second `-serial` (a socket chardev) at 0x09040000, INTID 40, and names it with
+`debug.diag_doorbell=0x9040000,40` (doc 25). `aarch64_diag_doorbell_init`
+(`diag_doorbell_aarch64.c`, from `irq_late_init`) checks the window lies in the
+device direct map and the line is a valid SPI that is not an MSI frame's, claims
+both (`diag_doorbell_claim`), programs the UART for receive interrupts with no
+FIFO, and configures the SPI through `gic_spi_configure_diag`: level-triggered,
+routed to the boot CPU, Group 0 where the kernel owns the groups. The FIQ handler
+(`aarch64_fiq`) alone touches the UART -- it drains the receive register,
+clears the interrupt and ends it -- so no lock guards it. The byte's value is
+ignored.
+
+The DSDT lists the second UART as another `ARMH0011`, and acpi-bus publishes
+it like the first. The kernel refuses a driver's grant of its page or line, so
+device-manager logs `not driving the device of ...: it belongs to the kernel`
+and leaves it alone; QEMU's DBG2 names only the console UART.
 
 ### Display and Input
 

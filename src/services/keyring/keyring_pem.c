@@ -14,11 +14,21 @@ static const uint8_t k_ed25519_prefix[12] = {
 static const uint8_t k_rsa_oid[11] = {
     0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01};
 
+/* With KEYRING_PEM_COUNT_WORK (tests/unit/test_keyring_pem.c only) every
+ * byte comparison the scan makes is counted, so a test can bound the work a
+ * crafted bundle costs. */
+#ifdef KEYRING_PEM_COUNT_WORK
+uint64_t keyring_pem_work;
+#define KEYRING_PEM_WORK() (++keyring_pem_work)
+#else
+#define KEYRING_PEM_WORK() ((void)0)
+#endif
+
 static int32_t find(const char* hay, uint32_t len, uint32_t from, const char* needle,
                     uint32_t needle_len) {
     for (uint32_t i = from; i + needle_len <= len; ++i) {
         uint32_t j = 0;
-        while (j < needle_len && hay[i + j] == needle[j]) {
+        while (j < needle_len && (KEYRING_PEM_WORK(), hay[i + j] == needle[j])) {
             ++j;
         }
         if (j == needle_len) {
@@ -30,6 +40,7 @@ static int32_t find(const char* hay, uint32_t len, uint32_t from, const char* ne
 
 static int same(const char* a, const char* b, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) {
+        KEYRING_PEM_WORK();
         if (a[i] != b[i]) {
             return 0;
         }
@@ -138,6 +149,7 @@ int32_t keyring_pem_next_cert(const char* pem, uint32_t len, uint32_t* pos, uint
         uint32_t label = (uint32_t)at + begin_len;
         uint32_t label_end = label;
         while (label_end < len && pem[label_end] != '-' && pem[label_end] != '\n') {
+            KEYRING_PEM_WORK();
             ++label_end;
         }
         if (label_end + dashes_len > len || !same(pem + label_end, dashes, dashes_len)) {

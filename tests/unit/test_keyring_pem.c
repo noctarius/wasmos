@@ -329,28 +329,49 @@ static void test_a_mismatched_end_label_is_malformed(void) {
     CHECK(keyring_pem_next_cert(bundle, len, &pos, der, sizeof(der)) == 0, "then the end");
 }
 
-/* Many BEGIN lines without an END: each step moves past what it looked at, so
- * the walk ends after one step per block (#1061: the scan is linear in the
- * bundle's length). */
-static void test_a_crafted_bundle_is_walked_in_linear_steps(void) {
+/* The byte comparisons the scan made (keyring_pem.c, KEYRING_PEM_COUNT_WORK). */
+extern uint64_t keyring_pem_work;
+
+/* Walks `bundle` to its end: the blocks found and the comparisons made. */
+static uint32_t walk(const char* bundle, uint32_t len, uint64_t* work) {
+    uint32_t pos = 0;
+    uint32_t blocks = 0;
+    keyring_pem_work = 0;
+    while (keyring_pem_next_cert(bundle, len, &pos, NULL, 0) != 0 && blocks <= len) {
+        ++blocks;
+    }
+    *work = keyring_pem_work;
+    return blocks;
+}
+
+/* Crafted bundles cost work linear in their length: each byte is compared a
+ * bounded number of times however the markers are arranged. Regression:
+ * #1061 -- a BEGIN without its END restarted the scan just after itself and
+ * searched to the end of the bundle for an END, so BEGIN lines alone, or a
+ * BEGIN followed by END lines of other labels, cost quadratic work at the
+ * keyring's start. */
+static void test_a_crafted_bundle_costs_linear_work(void) {
     static char bundle[4096u * 28u + 64u];
+    const uint32_t blocks = 4096u;
     uint32_t len = 0;
-    for (uint32_t i = 0; i < 4096u; ++i) {
+    uint64_t work = 0;
+    for (uint32_t i = 0; i < blocks; ++i) {
         memcpy(bundle + len, "-----BEGIN CERTIFICATE-----\n", 28u);
         len += 28u;
     }
-    uint32_t pos = 0;
-    uint32_t steps = 0;
-    int32_t n;
-    while ((n = keyring_pem_next_cert(bundle, len, &pos, NULL, 0)) != 0) {
-        CHECK(n == -1, "every block is malformed");
-        ++steps;
-        if (steps > 4097u) {
-            break;
-        }
+    const uint32_t found = walk(bundle, len, &work);
+    CHECK(work <= 64u * (uint64_t)len, "BEGIN lines alone: linear work");
+    CHECK(found == blocks, "BEGIN lines alone: one malformed block each");
+
+    len = 0;
+    memcpy(bundle, "-----BEGIN CERTIFICATE-----\n", 28u);
+    len = 28u;
+    while (len + 26u <= sizeof(bundle) - 1u) {
+        memcpy(bundle + len, "-----END PRIVATE KEY-----\n", 26u);
+        len += 26u;
     }
-    CHECK(steps == 4096u, "one step per BEGIN line");
-    CHECK(pos == len, "and the walk ends at the end");
+    (void)walk(bundle, len, &work);
+    CHECK(work <= 64u * (uint64_t)len, "END lines of another label: linear work");
 }
 
 int main(void) {
@@ -370,7 +391,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_bundle_measures_as_it_decodes),
         WASMOS_TEST_CASE(test_an_unterminated_block_does_not_hide_the_next),
         WASMOS_TEST_CASE(test_a_mismatched_end_label_is_malformed),
-        WASMOS_TEST_CASE(test_a_crafted_bundle_is_walked_in_linear_steps),
+        WASMOS_TEST_CASE(test_a_crafted_bundle_costs_linear_work),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_keyring_pem: ok\n");

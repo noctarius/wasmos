@@ -14,6 +14,12 @@
  * buffer). Each reply the "loop" delivers goes through the predicate only while the record is in
  * flight, as the loop's routing does.
  *
+ * Regression: #1058 -- a system trust load whose answer did not come could
+ * not be abandoned: nothing stopped its tracking or returned the keyring's
+ * grant, the buffer and the library's record of it.
+ * Regression: #1060 review -- a retry whose buffer could not be acquired kept
+ * the id of the grant the release had revoked, and the cancel unborrowed it.
+ *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <stdbool.h>
 #include <stdint.h>
@@ -56,6 +62,8 @@ static wasmos_sys_wasm_ipc_future_t* g_record; /* the last record a send used */
 static int g_sends;
 static int32_t g_last_send_type;
 static int32_t g_last_send_dest;
+static int g_fail_send_at;     /* the send of this number (1-based) fails, 0 for none */
+static int32_t g_fail_send_rc; /* and rejects its record with this code */
 
 bool wasmos_future_poll(const wasmos_future_t* future, int32_t* out_status, uintptr_t* out_value) {
     if (future->state == WASMOS_FUTURE_PENDING) {
@@ -114,11 +122,16 @@ wasmos_future_t* wasmos_sys_wasm_ipc_future_send(wasmos_sys_event_loop_t* loop,
         *out_request_id = 0;
     }
     operation->loop = loop;
-    operation->active = 1;
     g_record = operation;
     ++g_sends;
     g_last_send_type = msg_type;
     g_last_send_dest = destination_endpoint;
+    if (g_sends == g_fail_send_at) {
+        /* A failed send returns the future already rejected (wasmos/libsys.h). */
+        (void)wasmos_promise_reject(&operation->promise, g_fail_send_rc);
+        return &operation->future;
+    }
+    operation->active = 1;
     return &operation->future;
 }
 
@@ -163,12 +176,19 @@ static int deliver(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2) {
     return 0;
 }
 
+/* The keyring ends while the record waits for it: the hangup rejects the
+ * record with WASMOS_PEER_GONE (wasmos/libsys.h), and the kernel revokes the
+ * keyring's grants, so an unborrow of one answers INACTIVE_BORROW. */
+static void keyring_ends(void);
+
 /* --- transfer buffers (docs/architecture/12-dma-transfers.md) --- */
 
 #define MAX_IDS 16
 static bool g_buffer_live[MAX_IDS];
 static int32_t g_grant_buffer[MAX_IDS]; /* buffer of each live grant, -1 for none */
 static int g_unborrows;
+static int g_acquires;
+static int g_fail_acquire_at;     /* the acquire of this number (1-based) fails, 0 for none */
 static int32_t g_unborrow_answer; /* what the next unborrow answers */
 
 static int live_buffers(void) {
@@ -189,6 +209,9 @@ static int live_grants(void) {
 
 int32_t wasmos_xfer_buffer_acquire(int32_t minimum_size) {
     (void)minimum_size;
+    if (++g_acquires == g_fail_acquire_at) {
+        return WASMOS_ERR_XFER_BUFFER_CAPACITY_EXCEEDED;
+    }
     for (int32_t i = 1; i < MAX_IDS; ++i) {
         if (!g_buffer_live[i]) {
             g_buffer_live[i] = true;
@@ -230,6 +253,17 @@ int32_t wasmos_xfer_buffer_release(int32_t buffer_id) {
         }
     }
     return 0;
+}
+
+static void keyring_ends(void) {
+    if (g_record != NULL && g_record->active) {
+        g_record->active = 0;
+        (void)wasmos_promise_reject(&g_record->promise, WASMOS_PEER_GONE);
+    }
+    for (int i = 0; i < MAX_IDS; ++i) {
+        g_grant_buffer[i] = -1;
+    }
+    g_unborrow_answer = WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
 }
 
 int32_t wasmos_xfer_buffer_map(int32_t buffer_id) {
@@ -346,6 +380,10 @@ static void reset(void) {
     g_last_send_dest = 0;
     g_unborrows = 0;
     g_unborrow_answer = 0;
+    g_acquires = 0;
+    g_fail_acquire_at = 0;
+    g_fail_send_at = 0;
+    g_fail_send_rc = 0;
     g_trust_der_calls = 0;
     g_system_roots = 0;
     memset(g_buffer_live, 0, sizeof(g_buffer_live));
@@ -386,7 +424,7 @@ static int test_finish_before_the_answer_is_pending(void) {
         return __LINE__;
     }
     wasmos_tls_trust_system_cancel(&g_load);
-    return all_returned() ? 0 : __LINE__;
+    return g_unborrows == 1 && all_returned() ? 0 : __LINE__;
 }
 
 static int test_cancel_during_the_lookup(void) {
@@ -401,7 +439,7 @@ static int test_cancel_during_the_lookup(void) {
         return __LINE__;
     }
     /* The lookup's late answer reaches no predicate, so no buffer is lent. */
-    if (deliver(SVC_IPC_LOOKUP_RESP, KEYRING_EP, 0, 0) != 1 || g_sends != 1) {
+    if (deliver(SVC_IPC_LOOKUP_RESP, KEYRING_EP, 0, 0) != 1 || g_sends != 1 || g_unborrows != 0) {
         return __LINE__;
     }
     return all_returned() ? 0 : __LINE__;
@@ -427,16 +465,95 @@ static int test_cancel_while_the_keyring_is_asked(void) {
     return all_returned() ? 0 : __LINE__;
 }
 
-/* A grant the kernel revoked already (the keyring ended) answers the unborrow
- * INACTIVE_BORROW; the buffer is released all the same. */
-static int test_cancel_after_the_keyring_ended(void) {
+/* A grant the kernel revoked already answers the unborrow INACTIVE_BORROW;
+ * the buffer is released all the same. */
+static int test_cancel_of_a_revoked_grant(void) {
     reset();
     if (start_asked() == NULL) {
         return __LINE__;
     }
     g_unborrow_answer = WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
     wasmos_tls_trust_system_cancel(&g_load);
+    return g_unborrows == 1 && all_returned() ? 0 : __LINE__;
+}
+
+/* The keyring ended while asked: its hangup rejected the future with
+ * PEER_GONE before the cancel, which keeps that result and returns the
+ * buffer and the record. */
+static int test_cancel_after_the_keyring_ended(void) {
+    reset();
+    wasmos_future_t* future = start_asked();
+    int32_t status = 0;
+    if (future == NULL) {
+        return __LINE__;
+    }
+    keyring_ends();
+    if (!wasmos_future_poll(future, &status, NULL) || status != WASMOS_PEER_GONE) {
+        return __LINE__;
+    }
+    wasmos_tls_trust_system_cancel(&g_load);
+    if (!wasmos_future_poll(future, &status, NULL) || status != WASMOS_PEER_GONE ||
+        g_unborrows != 1) {
+        return __LINE__;
+    }
     return all_returned() ? 0 : __LINE__;
+}
+
+/* The keyring request could not be sent: the record is rejected with the
+ * send's code at once, and the lent buffer is still returned. */
+static int test_cancel_after_a_failed_send(void) {
+    reset();
+    g_fail_send_at = 2; /* the lookup goes out, the keyring request does not */
+    g_fail_send_rc = WASMOS_FULL;
+    wasmos_future_t* future = start_asked();
+    int32_t status = 0;
+    if (future == NULL || !wasmos_future_poll(future, &status, NULL) || status != WASMOS_FULL ||
+        live_buffers() != 1) {
+        return __LINE__;
+    }
+    wasmos_tls_trust_system_cancel(&g_load);
+    return g_unborrows == 1 && all_returned() ? 0 : __LINE__;
+}
+
+/* The retry's larger buffer could not be acquired: the first buffer is
+ * released, which revoked its grant, and the load fails with the acquire's
+ * code. The cancel then holds no grant to unborrow. */
+static int test_cancel_after_a_failed_retry_acquire(void) {
+    reset();
+    g_fail_acquire_at = 2;
+    wasmos_future_t* future = start_asked();
+    int32_t status = 0;
+    if (future == NULL ||
+        deliver(KEYRING_IPC_RESP, 0, 0, (int32_t)(TRUST_FIRST_CAPACITY + 1u)) != 0 ||
+        !wasmos_future_poll(future, &status, NULL) ||
+        status != WASMOS_ERR_XFER_BUFFER_CAPACITY_EXCEEDED || live_buffers() != 0) {
+        return __LINE__;
+    }
+    wasmos_tls_trust_system_cancel(&g_load);
+    return g_unborrows == 0 && all_returned() ? 0 : __LINE__;
+}
+
+/* A finished load is idle: a cancel after it does nothing more. */
+static int test_cancel_after_the_finish(void) {
+    reset();
+    if (start_asked() == NULL || deliver(KEYRING_IPC_RESP, 0, 64, 64) != 0 ||
+        wasmos_tls_trust_system_finish(&g_load) >= 0 || g_unborrows != 1 ||
+        g_load.request.user != NULL) {
+        return __LINE__;
+    }
+    wasmos_tls_trust_system_cancel(&g_load);
+    return g_unborrows == 1 && all_returned() ? 0 : __LINE__;
+}
+
+/* A second cancel finds the load idle. */
+static int test_cancel_twice(void) {
+    reset();
+    if (start_asked() == NULL) {
+        return __LINE__;
+    }
+    wasmos_tls_trust_system_cancel(&g_load);
+    wasmos_tls_trust_system_cancel(&g_load);
+    return g_unborrows == 1 && all_returned() ? 0 : __LINE__;
 }
 
 /* The keyring answered that the store is larger: the load lends a buffer of
@@ -449,7 +566,7 @@ static int test_cancel_during_the_retry(void) {
         return __LINE__;
     }
     wasmos_tls_trust_system_cancel(&g_load);
-    return all_returned() ? 0 : __LINE__;
+    return g_unborrows == 1 && all_returned() ? 0 : __LINE__;
 }
 
 /* A load whose future settled keeps its result, and its cancel returns what
@@ -464,7 +581,7 @@ static int test_cancel_after_the_answer(void) {
     }
     wasmos_tls_trust_system_cancel(&g_load);
     if (!wasmos_future_poll(future, &status, NULL) || status != 0 || g_trust_der_calls != 0 ||
-        g_system_roots != 0) {
+        g_system_roots != 0 || g_unborrows != 1) {
         return __LINE__;
     }
     return all_returned() ? 0 : __LINE__;
@@ -479,7 +596,7 @@ static int test_cancel_a_load_answered_at_once(void) {
         return __LINE__;
     }
     wasmos_tls_trust_system_cancel(&g_load);
-    return all_returned() ? 0 : __LINE__;
+    return g_unborrows == 0 && all_returned() ? 0 : __LINE__;
 }
 
 static int test_cancel_of_nothing_does_nothing(void) {
@@ -494,7 +611,12 @@ int main(void) {
         WASMOS_TEST_CASE(test_finish_before_the_answer_is_pending),
         WASMOS_TEST_CASE(test_cancel_during_the_lookup),
         WASMOS_TEST_CASE(test_cancel_while_the_keyring_is_asked),
+        WASMOS_TEST_CASE(test_cancel_of_a_revoked_grant),
         WASMOS_TEST_CASE(test_cancel_after_the_keyring_ended),
+        WASMOS_TEST_CASE(test_cancel_after_a_failed_send),
+        WASMOS_TEST_CASE(test_cancel_after_a_failed_retry_acquire),
+        WASMOS_TEST_CASE(test_cancel_after_the_finish),
+        WASMOS_TEST_CASE(test_cancel_twice),
         WASMOS_TEST_CASE(test_cancel_during_the_retry),
         WASMOS_TEST_CASE(test_cancel_after_the_answer),
         WASMOS_TEST_CASE(test_cancel_a_load_answered_at_once),

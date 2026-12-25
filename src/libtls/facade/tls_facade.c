@@ -81,11 +81,13 @@ static int32_t trust_lend(trust_lent_t* load, uint32_t capacity) {
     return 0;
 }
 
-/* Releases a load's buffer, which revokes the keyring's borrow with it. */
+/* Releases a load's buffer, which revokes the keyring's borrow with it, so
+ * the load holds no grant afterwards either. */
 static void trust_unlend(trust_lent_t* load) {
     if (load != NULL && load->buffer >= 0) {
         (void)wasmos_xfer_buffer_release(load->buffer);
         load->buffer = -1;
+        load->grant = -1;
     }
 }
 
@@ -202,9 +204,10 @@ wasmos_future_t* wasmos_tls_trust_system_async(wasmos_sys_event_loop_t* loop,
  * when the keyring ended, after its answer, and the store it wrote is whole.
  * The owner's window is mapped only while the roots are added. The header
  * and the table are copied out of it once, checked, and the roots read
- * through that copy: a write that reaches the buffer after the unborrow
- * (TODO(#1067): the kernel's buffer write does not pin the frames after its
- * access check) can then change a root's bytes, never where one is read. The
+ * through that copy: a keyring write already past its access check when the
+ * unborrow runs still completes into the buffer, into frames the kernel holds
+ * for the copy (docs/architecture/12-dma-transfers.md, xfer_buffer_write),
+ * and can then change a root's bytes, never where one is read. The
  * native code reads each root through the facade's view of linear memory
  * (docs/architecture/41-dynamic-libraries.md, "Memory") and copies it into
  * the library heap. Returns the roots added, NO_TRUST for none, or the code
@@ -289,6 +292,7 @@ int32_t wasmos_tls_trust_system_finish(wasmos_tls_trust_load_t* load) {
     }
     trust_unlend(lent);
     free(lent);
+    load->request.user = NULL;
     return rc;
 }
 
@@ -299,7 +303,8 @@ void wasmos_tls_trust_system_cancel(wasmos_tls_trust_load_t* load) {
     trust_lent_t* lent = load->request.user;
     /* The record stops tracking the answer before what it names is freed, so
      * trust_reply never runs again for it: a late answer goes to the loop's
-     * default handler (wasmos/libsys.h, wasmos_sys_wasm_ipc_future_cancel). A
+     * handler for its type, or to its default handler when none is
+     * registered (wasmos/libsys.h, wasmos_sys_wasm_ipc_future_cancel). A
      * record whose future settled already keeps its result. */
     wasmos_sys_wasm_ipc_future_cancel(&load->request, WASMOS_ERR_TLS_CANCELLED);
     load->request.user = NULL;

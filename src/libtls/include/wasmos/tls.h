@@ -147,7 +147,8 @@ int32_t wasmos_tls_trust_system_finish(wasmos_tls_trust_load_t* load);
  * library holds for the load, and leaves `load` idle. A future not settled
  * yet rejects with WASMOS_ERR_TLS_CANCELLED; one settled already keeps its
  * result, and nothing is added from it. An answer that arrives later goes to
- * the loop's default handler, and a keyring still writing finds its borrow
+ * the loop's handler for its type, or to its default handler when none is
+ * registered, and a keyring still writing finds its borrow
  * revoked. Does nothing for a NULL or idle `load`. */
 void wasmos_tls_trust_system_cancel(wasmos_tls_trust_load_t* load);
 #endif

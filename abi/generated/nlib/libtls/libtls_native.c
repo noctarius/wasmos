@@ -708,6 +708,206 @@ static void thunk_libtls_ed25519_verify(const uint8_t* params, uint8_t* results,
     *(int32_t*)(void*)results = status;
 }
 
+static uint64_t nlib_len_libtls_trust_pem_pem(uint64_t pem_len) {
+    (void)pem_len;
+    return (uint64_t)(pem_len);
+}
+
+static uint64_t body_libtls_trust_pem(const uint64_t* a) {
+    return (uint64_t)libtls_trust_pem((const void*)wasmos_nbridge_ptr((uint32_t)a[0]), (uint32_t)a[1]);
+}
+
+static void thunk_libtls_trust_pem(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[2] = {0};
+    uint32_t pem = (uint32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)pem;
+    uint32_t pem_len = (uint32_t)slot32(params, 1u);
+    nlib_args[1] = (uint64_t)pem_len;
+    int32_t status = wasmos_nbridge_range_ok(pem, nlib_len_libtls_trust_pem_pem(pem_len))
+                         ? wasmos_nbridge_enter(body_libtls_trust_pem, nlib_args, 2u, (uint8_t*)ctx, slot32(params, 2u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t nlib_len_libtls_tls_open_host(uint64_t host_len) {
+    (void)host_len;
+    return (uint64_t)(host_len);
+}
+
+static uint64_t body_libtls_tls_open(const uint64_t* a) {
+    return (uint64_t)libtls_tls_open((const void*)wasmos_nbridge_ptr((uint32_t)a[0]), (uint32_t)a[1]);
+}
+
+static void thunk_libtls_tls_open(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[2] = {0};
+    uint32_t host = (uint32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)host;
+    uint32_t host_len = (uint32_t)slot32(params, 1u);
+    nlib_args[1] = (uint64_t)host_len;
+    int32_t status = wasmos_nbridge_range_ok(host, nlib_len_libtls_tls_open_host(host_len))
+                         ? wasmos_nbridge_enter(body_libtls_tls_open, nlib_args, 2u, (uint8_t*)ctx, slot32(params, 2u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t body_libtls_tls_free(const uint64_t* a) {
+    return (uint64_t)libtls_tls_free((int32_t)a[0]);
+}
+
+static void thunk_libtls_tls_free(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[1] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    int32_t status = wasmos_nbridge_enter(body_libtls_tls_free, nlib_args, 1u, (uint8_t*)ctx, slot32(params, 1u));
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t nlib_len_libtls_tls_feed_in(int64_t session, uint64_t in_len) {
+    (void)session;
+    (void)in_len;
+    return (uint64_t)(in_len);
+}
+
+static uint64_t body_libtls_tls_feed(const uint64_t* a) {
+    return (uint64_t)libtls_tls_feed((int32_t)a[0], (const void*)wasmos_nbridge_ptr((uint32_t)a[1]), (uint32_t)a[2]);
+}
+
+static void thunk_libtls_tls_feed(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[3] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    uint32_t in = (uint32_t)slot32(params, 1u);
+    nlib_args[1] = (uint64_t)in;
+    uint32_t in_len = (uint32_t)slot32(params, 2u);
+    nlib_args[2] = (uint64_t)in_len;
+    int32_t status = wasmos_nbridge_range_ok(in, nlib_len_libtls_tls_feed_in(session, in_len))
+                         ? wasmos_nbridge_enter(body_libtls_tls_feed, nlib_args, 3u, (uint8_t*)ctx, slot32(params, 3u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t nlib_len_libtls_tls_drain_out(int64_t session, uint64_t out_cap) {
+    (void)session;
+    (void)out_cap;
+    return (uint64_t)(out_cap);
+}
+
+static uint64_t body_libtls_tls_drain(const uint64_t* a) {
+    return (uint64_t)libtls_tls_drain((int32_t)a[0], (void*)wasmos_nbridge_ptr((uint32_t)a[1]), (uint32_t)a[2]);
+}
+
+static void thunk_libtls_tls_drain(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[3] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    uint32_t out = (uint32_t)slot32(params, 1u);
+    nlib_args[1] = (uint64_t)out;
+    uint32_t out_cap = (uint32_t)slot32(params, 2u);
+    nlib_args[2] = (uint64_t)out_cap;
+    int32_t status = wasmos_nbridge_range_ok(out, nlib_len_libtls_tls_drain_out(session, out_cap))
+                         ? wasmos_nbridge_enter(body_libtls_tls_drain, nlib_args, 3u, (uint8_t*)ctx, slot32(params, 3u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t body_libtls_tls_pending(const uint64_t* a) {
+    return (uint64_t)libtls_tls_pending((int32_t)a[0]);
+}
+
+static void thunk_libtls_tls_pending(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[1] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    int32_t status = wasmos_nbridge_enter(body_libtls_tls_pending, nlib_args, 1u, (uint8_t*)ctx, slot32(params, 1u));
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t body_libtls_tls_handshake(const uint64_t* a) {
+    return (uint64_t)libtls_tls_handshake((int32_t)a[0]);
+}
+
+static void thunk_libtls_tls_handshake(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[1] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    int32_t status = wasmos_nbridge_enter(body_libtls_tls_handshake, nlib_args, 1u, (uint8_t*)ctx, slot32(params, 1u));
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t nlib_len_libtls_tls_read_out(int64_t session, uint64_t out_cap) {
+    (void)session;
+    (void)out_cap;
+    return (uint64_t)(out_cap);
+}
+
+static uint64_t body_libtls_tls_read(const uint64_t* a) {
+    return (uint64_t)libtls_tls_read((int32_t)a[0], (void*)wasmos_nbridge_ptr((uint32_t)a[1]), (uint32_t)a[2]);
+}
+
+static void thunk_libtls_tls_read(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[3] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    uint32_t out = (uint32_t)slot32(params, 1u);
+    nlib_args[1] = (uint64_t)out;
+    uint32_t out_cap = (uint32_t)slot32(params, 2u);
+    nlib_args[2] = (uint64_t)out_cap;
+    int32_t status = wasmos_nbridge_range_ok(out, nlib_len_libtls_tls_read_out(session, out_cap))
+                         ? wasmos_nbridge_enter(body_libtls_tls_read, nlib_args, 3u, (uint8_t*)ctx, slot32(params, 3u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t nlib_len_libtls_tls_write_in(int64_t session, uint64_t in_len) {
+    (void)session;
+    (void)in_len;
+    return (uint64_t)(in_len);
+}
+
+static uint64_t body_libtls_tls_write(const uint64_t* a) {
+    return (uint64_t)libtls_tls_write((int32_t)a[0], (const void*)wasmos_nbridge_ptr((uint32_t)a[1]), (uint32_t)a[2]);
+}
+
+static void thunk_libtls_tls_write(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[3] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    uint32_t in = (uint32_t)slot32(params, 1u);
+    nlib_args[1] = (uint64_t)in;
+    uint32_t in_len = (uint32_t)slot32(params, 2u);
+    nlib_args[2] = (uint64_t)in_len;
+    int32_t status = wasmos_nbridge_range_ok(in, nlib_len_libtls_tls_write_in(session, in_len))
+                         ? wasmos_nbridge_enter(body_libtls_tls_write, nlib_args, 3u, (uint8_t*)ctx, slot32(params, 3u))
+                         : WASMOS_ERR_NLIB_BAD_POINTER;
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t body_libtls_tls_close_notify(const uint64_t* a) {
+    return (uint64_t)libtls_tls_close_notify((int32_t)a[0]);
+}
+
+static void thunk_libtls_tls_close_notify(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[1] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    int32_t status = wasmos_nbridge_enter(body_libtls_tls_close_notify, nlib_args, 1u, (uint8_t*)ctx, slot32(params, 1u));
+    *(int32_t*)(void*)results = status;
+}
+
+static uint64_t body_libtls_tls_info(const uint64_t* a) {
+    return (uint64_t)libtls_tls_info((int32_t)a[0], (uint32_t)a[1]);
+}
+
+static void thunk_libtls_tls_info(const uint8_t* params, uint8_t* results, void* ctx) {
+    uint64_t nlib_args[2] = {0};
+    int32_t session = (int32_t)slot32(params, 0u);
+    nlib_args[0] = (uint64_t)session;
+    uint32_t item = (uint32_t)slot32(params, 1u);
+    nlib_args[1] = (uint64_t)item;
+    int32_t status = wasmos_nbridge_enter(body_libtls_tls_info, nlib_args, 2u, (uint8_t*)ctx, slot32(params, 2u));
+    *(int32_t*)(void*)results = status;
+}
+
 /* The export table the loader binds the facade's imports to. */
 static const wasmos_nlib_export_t g_exports[] = {
     {(uint64_t)(uintptr_t)"libtls_init", (uint64_t)(uintptr_t)"(ii)i",
@@ -744,6 +944,28 @@ static const wasmos_nlib_export_t g_exports[] = {
      (uint64_t)(uintptr_t)thunk_libtls_ed25519_sign},
     {(uint64_t)(uintptr_t)"libtls_ed25519_verify", (uint64_t)(uintptr_t)"(iiiii)i",
      (uint64_t)(uintptr_t)thunk_libtls_ed25519_verify},
+    {(uint64_t)(uintptr_t)"libtls_trust_pem", (uint64_t)(uintptr_t)"(iii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_trust_pem},
+    {(uint64_t)(uintptr_t)"libtls_tls_open", (uint64_t)(uintptr_t)"(iii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_open},
+    {(uint64_t)(uintptr_t)"libtls_tls_free", (uint64_t)(uintptr_t)"(ii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_free},
+    {(uint64_t)(uintptr_t)"libtls_tls_feed", (uint64_t)(uintptr_t)"(iiii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_feed},
+    {(uint64_t)(uintptr_t)"libtls_tls_drain", (uint64_t)(uintptr_t)"(iiii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_drain},
+    {(uint64_t)(uintptr_t)"libtls_tls_pending", (uint64_t)(uintptr_t)"(ii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_pending},
+    {(uint64_t)(uintptr_t)"libtls_tls_handshake", (uint64_t)(uintptr_t)"(ii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_handshake},
+    {(uint64_t)(uintptr_t)"libtls_tls_read", (uint64_t)(uintptr_t)"(iiii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_read},
+    {(uint64_t)(uintptr_t)"libtls_tls_write", (uint64_t)(uintptr_t)"(iiii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_write},
+    {(uint64_t)(uintptr_t)"libtls_tls_close_notify", (uint64_t)(uintptr_t)"(ii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_close_notify},
+    {(uint64_t)(uintptr_t)"libtls_tls_info", (uint64_t)(uintptr_t)"(iii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_tls_info},
     {(uint64_t)(uintptr_t)WASMOS_NLIB_RESUME_NAME,
      (uint64_t)(uintptr_t)WASMOS_NLIB_RESUME_SIGNATURE,
      (uint64_t)(uintptr_t)wasmos_nbridge_resume_v2},

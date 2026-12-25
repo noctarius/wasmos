@@ -1,0 +1,23 @@
+version = 1
+
+[package]
+name = "libtls-client"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# The trust store's bundle, read whole, and the certificates parsed from it
+# live in the library heap, which grows into this module's linear memory, as
+# do the socket rings wasmos_xfer_buffer_map overlays.
+[link]
+initial_memory = 4194304
+max_memory = 16777216
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

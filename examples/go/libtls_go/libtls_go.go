@@ -16,12 +16,34 @@
 // first byte), the signature of its message 0xaf 0x82 (the first and last
 // bytes), its verification (0), and that of the signature with its first byte
 // flipped (SIGNATURE).
+//
+// Then it opens a TLS session without a peer (wasmos/tls.h) and prints
+// "libtls_go: tls untrusted <rc> trust <n> bad <rc> open <id> version <v>
+// free <rc> <rc>": a session before any trust anchor is loaded (NO_TRUST),
+// the anchors an embedded certificate added (1), a session for an empty host (the
+// crypto domain's BAD_ARGS), the first session's id (0x10001), its version
+// before a handshake (0), and freeing it twice (0, then BAD_SESSION).
 package main
 
 import "unsafe"
 
 // The bytes handed to the library are package-level: TinyGo hands C a pointer
 // into a fixed array, never into a heap slice.
+// A trust anchor for the probe: ISRG Root X2, from the system bundle.
+var trustAnchor = []byte(
+	"-----BEGIN CERTIFICATE-----\n" +
+		"MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJV\n" +
+		"UzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElT\n" +
+		"UkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVT\n" +
+		"MSkwJwYDVQQKEyBJbnRlcm5ldCBTZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNS\n" +
+		"RyBSb290IFgyMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0H\n" +
+		"ttwW+1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9ItgKbppb\n" +
+		"d9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAdBgNV\n" +
+		"HQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZIzj0EAwMDaAAwZQIwe3lORlCEwkSHRhtF\n" +
+		"cP9Ymd70/aTSVaYgLXTWNLxBo1BfASdWtL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5\n" +
+		"U6VR5CmD1/iQMVtCnwr1/q4AaOeMSQ+2b1tbFfLn\n" +
+		"-----END CERTIFICATE-----\n")
+
 var (
 	abc    = [3]byte{'a', 'b', 'c'}
 	plain  = [6]byte{'w', 'a', 's', 'm', 'o', 's'}
@@ -39,6 +61,8 @@ var (
 	edMsg = [2]byte{0xaf, 0x82}
 	edPub [32]byte
 	edSig [64]byte
+	host  = [12]byte{'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm', 0}
+	empty = [1]byte{0}
 )
 
 func number(v uintptr) string {
@@ -90,5 +114,15 @@ func Main(args []string) int32 {
 		signed(goodRC) + " " + signed(badRC) + " ed25519 " + signed(edPubRC) + " " +
 		number(uintptr(edPub[0])) + " " + signed(edSignRC) + " " + number(uintptr(edFirst)) + " " +
 		number(uintptr(edLast)) + " verify " + signed(edGoodRC) + " " + signed(edBadRC) + "\n")
+	untrusted := tlsClient(unsafe.Pointer(&host[0]))
+	trust := tlsTrustPem(unsafe.Pointer(&trustAnchor[0]), uint32(len(trustAnchor)))
+	bad := tlsClient(unsafe.Pointer(&empty[0]))
+	open := tlsClient(unsafe.Pointer(&host[0]))
+	version := tlsVersion(open)
+	freed := tlsFree(open)
+	again := tlsFree(open)
+	_ = std.Puts("libtls_go: tls untrusted " + signed(untrusted) + " trust " + signed(trust) + " bad " +
+		signed(bad) + " open " + signed(open) + " version " + signed(version) + " free " + signed(freed) +
+		" " + signed(again) + "\n")
 	return 0
 }

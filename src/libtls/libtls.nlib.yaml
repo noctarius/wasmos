@@ -1,16 +1,20 @@
 # The bridged interface of libtls.wlp (scripts/gen_native_lib.py): the calls
 # its facade makes into the native payload, mbedTLS and Monocypher. The
-# library's C API (wasmos/crypto.h) is the hand-written facade in facade/,
-# which calls these; they are not exported (hidden). Every function returns 0
-# or a byte count (>= 0), or a negative packed code (abi/errors.yaml, domain
-# crypto). The lengths below are the bytes the native code addresses, so the
-# facade makes exactly those ranges addressable; the algorithm constants they
-# name are those of wasmos/crypto.h.
+# library's C API (wasmos/crypto.h, wasmos/tls.h) is the hand-written facade
+# in facade/, which calls these; they are not exported (hidden). Every
+# function returns 0, a byte count or a session id (>= 0), or a negative
+# packed code (abi/errors.yaml, domains crypto and tls). The lengths below
+# are the bytes the native code addresses, so the facade makes exactly those
+# ranges addressable; the algorithm constants they name are those of
+# wasmos/crypto.h.
 library: libtls
 hidden: true
 fibers: 4
 # An RSA verification and an ECDSA signature keep their bignums on the stack
-# of the call that runs them, and an Ed25519 call its points.
+# of the call that runs them, and an Ed25519 call its points. A TLS
+# handshake call uses about 4 KiB of it (TLS 1.3 with an RSA-2048 server;
+# TLS 1.2 about 2 KiB): mbedTLS keeps its bignums and handshake state in the
+# heap.
 fiber_stack: 0x20000
 callbacks:
   # Fills `len` bytes at `buf` from the kernel's entropy: 0, or
@@ -168,4 +172,63 @@ functions:
       - {name: msg, type: ptr, const: true, len: "msg_len"}
       - {name: msg_len, type: u32}
       - {name: sig, type: ptr, const: true, len: "64"}
+    returns: i32
+  # The TLS client (wasmos/tls.h): a session is the positive id
+  # libtls_tls_open returns, its state native. The trust store is the
+  # process's, shared by every session.
+  - name: libtls_trust_pem
+    params:
+      - {name: pem, type: ptr, const: true, len: "pem_len"}
+      - {name: pem_len, type: u32}
+    returns: i32
+  - name: libtls_tls_open
+    params:
+      - {name: host, type: ptr, const: true, len: "host_len"}
+      - {name: host_len, type: u32}
+    returns: i32
+  - name: libtls_tls_free
+    params:
+      - {name: session, type: i32}
+    returns: i32
+  - name: libtls_tls_feed
+    params:
+      - {name: session, type: i32}
+      - {name: in, type: ptr, const: true, len: "in_len"}
+      - {name: in_len, type: u32}
+    returns: i32
+  - name: libtls_tls_drain
+    params:
+      - {name: session, type: i32}
+      - {name: out, type: ptr, len: "out_cap"}
+      - {name: out_cap, type: u32}
+    returns: i32
+  - name: libtls_tls_pending
+    params:
+      - {name: session, type: i32}
+    returns: i32
+  - name: libtls_tls_handshake
+    params:
+      - {name: session, type: i32}
+    returns: i32
+  - name: libtls_tls_read
+    params:
+      - {name: session, type: i32}
+      - {name: out, type: ptr, len: "out_cap"}
+      - {name: out_cap, type: u32}
+    returns: i32
+  - name: libtls_tls_write
+    params:
+      - {name: session, type: i32}
+      - {name: in, type: ptr, const: true, len: "in_len"}
+      - {name: in_len, type: u32}
+    returns: i32
+  - name: libtls_tls_close_notify
+    params:
+      - {name: session, type: i32}
+    returns: i32
+  # 1: the negotiated protocol version; 2: the cipher suite's IANA number.
+  - name: libtls_tls_info
+    params:
+      - {name: session, type: i32}
+      - {name: item, type: u32}
     returns: i32

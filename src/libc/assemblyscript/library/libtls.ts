@@ -1,4 +1,5 @@
-// libtls.ts - the crypto API of libtls.wlp (wasmos/crypto.h) for an
+// libtls.ts - the crypto API (wasmos/crypto.h) and the TLS client
+// (wasmos/tls.h) of libtls.wlp for an
 // AssemblyScript fixed-layout main module that names libtls.wlp in its
 // manifest's [libraries] needed (docs/architecture/41-dynamic-libraries.md,
 // "Consumers in Other Languages"). wasmos-asc stages it only for such a
@@ -204,3 +205,69 @@ export declare function cryptoRsaVerify(
     sig: usize,
     sigLen: u32,
 ): i32;
+
+// The TLS client of libtls.wlp (wasmos/tls.h, which documents each
+// function): sessions are positive i32 ids, driven by feeding received
+// ciphertext in and draining ciphertext to send out. A host is the address of
+// NUL-terminated bytes (String.UTF8.encode(host, true)). WANT_READ and
+// WANT_WRITE are WASMOS_ERR_TLS_WANT_READ and WASMOS_ERR_TLS_WANT_WRITE in
+// wasmos_status.ts. The system trust store is loaded through the C event
+// loop's FS future (wasmos_tls_trust_system_async), which this binding does
+// not reach: a caller here reads the bundle itself and passes it to
+// tlsTrustPem (#1045).
+
+// Each direction's ciphertext buffer of a session, and the longest host name
+// a session takes, in bytes.
+export const TLS_BUFFER: u32 = 18432;
+export const TLS_HOST_MAX: u32 = 255;
+// Protocol versions, as wasmos_tls_version reports them.
+export const TLS_VERSION_1_2: i32 = 0x0303;
+export const TLS_VERSION_1_3: i32 = 0x0304;
+
+
+@external("env", "wasmos_tls_trust_pem")
+export declare function tlsTrustPem(pem: usize, len: u32): i32;
+
+
+@external("env", "wasmos_tls_client")
+export declare function tlsClient(host: usize): i32;
+
+
+@external("env", "wasmos_tls_free")
+export declare function tlsFree(tls: i32): i32;
+
+
+@external("env", "wasmos_tls_feed")
+export declare function tlsFeed(tls: i32, input: usize, len: u32): i32;
+
+
+@external("env", "wasmos_tls_drain")
+export declare function tlsDrain(tls: i32, out: usize, cap: u32): i32;
+
+
+@external("env", "wasmos_tls_pending")
+export declare function tlsPending(tls: i32): i32;
+
+
+@external("env", "wasmos_tls_handshake")
+export declare function tlsHandshake(tls: i32): i32;
+
+
+@external("env", "wasmos_tls_read")
+export declare function tlsRead(tls: i32, out: usize, cap: u32): i32;
+
+
+@external("env", "wasmos_tls_write")
+export declare function tlsWrite(tls: i32, input: usize, len: u32): i32;
+
+
+@external("env", "wasmos_tls_close_notify")
+export declare function tlsCloseNotify(tls: i32): i32;
+
+
+@external("env", "wasmos_tls_version")
+export declare function tlsVersion(tls: i32): i32;
+
+
+@external("env", "wasmos_tls_ciphersuite")
+export declare function tlsCiphersuite(tls: i32): i32;

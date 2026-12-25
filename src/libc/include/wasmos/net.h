@@ -1007,6 +1007,10 @@ static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
  * are queued. Returns the count sent (== len), WASMOS_ERR_NET_INVALID for a
  * NULL socket or a negative `len`, or WASMOS_ERR_NET_NOT_READY for a socket that
  * is not open. */
+/* TODO(#1050): the ring-full wait does not check WASMOS_RINGBUF_FLAG_RESET, so
+ * once net-stack resets the connection and stops draining the TX ring, a send
+ * with more left than the ring holds yields forever instead of returning
+ * WASMOS_ERR_NET_RESET. */
 static inline int32_t wasmos_net_tcp_send(wasmos_net_tcp_t* s, const void* data, int32_t len) {
     const uint8_t* p = (const uint8_t*)data;
     int32_t done = 0;

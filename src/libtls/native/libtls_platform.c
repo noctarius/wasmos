@@ -1,7 +1,8 @@
 /* libtls_platform.c - what mbedTLS calls of a C library, for libtls.wlp's
  * freestanding native payload, which links none (libtls_mbedtls_config.h).
- * The memory functions are libc's (src/libc/src/mem.c); calloc and
- * free are its allocator, bound by the configuration's *_MACRO forms. */
+ * The memory, string and character functions are libc's (src/libc/src/mem.c,
+ * string.c, ctype.c, compiled into the payload); calloc and free are its
+ * allocator, bound by the configuration's *_MACRO forms. */
 #include <stddef.h>
 
 /* MBEDTLS_PLATFORM_SNPRINTF_MACRO: reached only from the string renderers of
@@ -13,20 +14,4 @@ int libtls_snprintf(char* buf, size_t size, const char* fmt, ...) {
         buf[0] = '\0';
     }
     return 0;
-}
-
-size_t strlen(const char* s) {
-    size_t n = 0;
-    while (s[n] != '\0') {
-        ++n;
-    }
-    return n;
-}
-
-int strcmp(const char* a, const char* b) {
-    while (*a != '\0' && *a == *b) {
-        ++a;
-        ++b;
-    }
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }

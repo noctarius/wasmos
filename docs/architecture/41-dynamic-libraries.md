@@ -9,10 +9,10 @@
 > unless they opt in, and Explorer does. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
 > WARP. Step 9 has `libcbor.wlp` and `libvg.wlp` with bindings in every
-> language, and `libtls.wlp`'s crypto API (Native-Backed Libraries). Proposals:
-> `pkg install` of a library into `/user/lib` and the app registry's `library`
-> kind (Naming and Search), a per-library shadow-stack size and library assets
-> (Library Packages), and `libtls.wlp`'s TLS client API (#835).
+> language, and `libtls.wlp`'s crypto API and TLS client (Native-Backed
+> Libraries). Proposals: `pkg install` of a library into `/user/lib` and the
+> app registry's `library` kind (Naming and Search), and a per-library
+> shadow-stack size and library assets (Library Packages).
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
 container, the runtime, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
@@ -602,8 +602,9 @@ through the PSA Crypto API (`native/crypto_native.c`), built from
   pointer outlives a call or crosses the bridge;
 - mbedTLS allocates from the bridge heap through the compile-time
   `MBEDTLS_PLATFORM_CALLOC_MACRO` / `FREE_MACRO` (`wasmos_nbridge_calloc`,
-  `wasmos_nbridge_free`), and links no C library: `native/libtls_platform.c`
-  holds the few C functions it calls;
+  `wasmos_nbridge_free`); of the C library it links libc's freestanding
+  `mem.c`, `string.c` and `ctype.c`, and `native/libtls_platform.c` holds
+  the `snprintf` it calls;
 - randomness is `MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG`: the payload's
   `mbedtls_psa_external_get_random` calls back into the facade, whose
   callback reads WASI `random_get` (the kernel's CPU entropy) into a heap
@@ -644,7 +645,77 @@ AssemblyScript files the drivers stage for a module that names libtls.wlp; a
 `-pie` C module links it with `-ltls`. `examples/c/libtls_probe` checks every
 primitive against its published known-answer vectors, and the `libtls_*`
 examples of the other languages call it through their bindings
-(`tests/test_libtls_crypto.py`). net-stack keeps its own static mbedTLS.
+(`tests/test_libtls_crypto.py`).
+
+The TLS client, `wasmos/tls.h` (`native/tls_native.c`,
+`facade/tls_facade.c`), is mbedTLS's TLS 1.2 and 1.3 client role over the same
+PSA core; a session negotiates TLS 1.3 when the server offers it. A session is
+a buffer pump, with no I/O and no callbacks into the caller:
+
+- `wasmos_tls_client(host)` opens a session and answers a positive id. The
+  payload maps ids to sessions in a slot table grown in the bridge heap;
+  each id carries its slot's generation, so a freed id stays refused. The
+  session state, its two ciphertext buffers (`WASMOS_TLS_BUFFER` bytes each,
+  TLS 1.2's largest record fragment, RFC 5246 6.2.3) and every key and secret
+  live in the bridge heap and never cross the bridge. A slot whose generation
+  is spent is retired rather than wrapped, so no id is handed out twice;
+- the caller moves ciphertext: `wasmos_tls_feed` copies what the transport
+  received into the session (a zero length is the transport's end) and
+  `wasmos_tls_drain` copies out what the session wrote, which the caller
+  sends. `wasmos_tls_handshake`, `wasmos_tls_read`, `wasmos_tls_write` and
+  `wasmos_tls_close_notify` run mbedTLS over those buffers and answer
+  `WASMOS_ERR_TLS_WANT_READ` or `WANT_WRITE` instead of blocking; the caller
+  drains after every call. A fatal code latches: every later handshake, read,
+  write and close_notify answers it, while feed and drain go on so that a
+  queued alert still leaves. After this side's close_notify, a write and a
+  second close_notify answer `WASMOS_ERR_TLS_CLOSED`;
+- verification is always on and needs a host, which the server's
+  certificate must name and which must chain to a trust anchor. A DNS name
+  is sent as SNI (RFC 6066, 3) and matched by mbedTLS against the DNS
+  subjectAltNames, else the common name. An IPv4 literal is sent as no SNI,
+  which RFC 6066 forbids for an address; mbedTLS 3.6 sends one for any host
+  it checks, so the session turns its name check off and a verify callback
+  of its own requires an iPAddress subjectAltName equal to the address. An
+  empty, over-long or IPv6 host is refused. `MBEDTLS_HAVE_TIME` is off, so
+  no certificate date is checked (#254);
+- the trust store is per process and starts empty, so a session opened
+  before any anchor is loaded answers `WASMOS_ERR_TLS_NO_TRUST`.
+  `wasmos_tls_trust_pem` adds a PEM bundle or one DER certificate.
+  `wasmos_tls_trust_system_async` reads the system bundle,
+  `/boot/system/net/certificates/ca-certs.pem`, without blocking: one
+  `FS_IPC_READ_PATH_REQ` into a transfer buffer the caller's process owns,
+  answered on the caller's event loop as an FS future (`wasmos/libsys.h`),
+  as net-stack loads the same bundle; `wasmos_tls_trust_system_finish` adds
+  what arrived and releases the buffer. Each process reads and parses the
+  whole bundle until keyring publishes the roots as a shared store (#1049).
+  The other languages' bindings do not reach the C event loop, so their
+  callers pass a bundle to `wasmos_tls_trust_pem` (#1045). mbedTLS parses a bundle certificate by certificate and keeps every one it
+  can parse, which is the filtering net-stack applies before lwIP sees the
+  bundle (`net_stack_filter_ca_pem`);
+- neither session tickets nor renegotiation are built: a TLS 1.3
+  NewSessionTicket is read and dropped, and a TLS 1.3 KeyUpdate from the
+  server ends the session (`WASMOS_ERR_TLS_PROTOCOL`), which mbedTLS 3.6 does
+  not implement. There is no client certificate and no server role.
+
+`wasmos/tls_net.h` drives a session over a connected net-stack TCP socket
+(`wasmos/net.h`, [Networking](22-networking-virtio-net-and-stack.md)), C only
+(static inline): `wasmos_tls_net_pump` moves ciphertext between the session
+and the socket's rings without waiting or dequeuing a message, for event-loop
+code that waits on the socket's endpoint itself; `wasmos_tls_net_handshake`,
+`_read`, `_write` and `_close` loop over the pump and wait on the socket's
+reply endpoint. Each answers `WASMOS_ERR_NET_RESET` once net-stack has reset
+the connection, since a reset ring is never drained again. The bindings of
+the other languages cover `wasmos/tls.h`. `examples/c/libtls_client` fetches
+a page and runs an echo through both forms, and
+`tests/test_libtls_client_e2e.py` runs it against host servers pinned to TLS
+1.2 and to TLS 1.3: by address and by DNS name, with an untrusted chain and
+mismatched names, a 256 KiB echo checked on both ends, and a server that
+resets the connection mid-transfer. A
+handshake draws randomness, so where `random_get` fails it answers
+`WASMOS_ERR_CRYPTO_NO_ENTROPY`. A TLS 1.3 handshake with an RSA-2048 server
+uses about 4 KiB of its fiber's stack, TLS 1.2 about 2 KiB.
+
+net-stack keeps its own static mbedTLS.
 
 ### Trust and Capabilities
 
@@ -688,7 +759,13 @@ have).
 `BAD_KEY` (a key that does not import), `AUTH` (an AEAD or HMAC tag that
 does not authenticate; an AEAD open writes no plaintext), `SIGNATURE`,
 `NO_ENTROPY`, `NO_MEMORY`, `FAILED` and `WEAK_KEY` (an RSA modulus under
-2048 bits).
+2048 bits). Its TLS client answers those four library-wide conditions with
+the same crypto codes, and the rest in the `tls` domain (id 49),
+`WASMOS_ERR_TLS_<name>`: `WANT_READ` and `WANT_WRITE` (not failures: the
+session waits for ciphertext or for room to write it), `BAD_SESSION`,
+`NO_TRUST`, `CERT_UNTRUSTED`, `CERT_HOSTNAME`, `CERT_INVALID`, `HANDSHAKE`,
+`ALERT` (the peer's fatal alert), `PROTOCOL`, `CLOSED` (the peer's
+close_notify) and `EOF` (the transport ended without one).
 
 ### ABI
 

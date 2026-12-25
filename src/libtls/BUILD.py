@@ -1,11 +1,11 @@
 """libtls.wlp: mbedTLS 3.6 (libs/mbedtls) as a native-backed shared library
 (docs/architecture/41-dynamic-libraries.md, "Native-Backed Libraries") with
-the crypto API of wasmos/crypto.h. The native payload is mbedTLS, Monocypher's
-Ed25519 (libs/monocypher), the bridge runtime and the library's native
-functions; the facade is the generated bridge (abi/generated/nlib/libtls)
-under the hand-written C API. The facade module is staged in the sysroot
-beside libc.wlp, so the SDK drivers read its NEEDED list; scripts/sdk/BUILD.py
-packs it with the payload into /boot/system/lib."""
+the crypto API of wasmos/crypto.h and the TLS client of wasmos/tls.h. The
+native payload is mbedTLS, Monocypher's Ed25519 (libs/monocypher), the bridge
+runtime and the library's native functions; the facade is the generated bridge
+(abi/generated/nlib/libtls) under the hand-written C API. The facade module is
+staged in the sysroot beside libc.wlp, so the SDK drivers read its NEEDED
+list; scripts/sdk/BUILD.py packs it with the payload into /boot/system/lib."""
 
 from wasmos_rules import NATIVE_PAYLOAD_CFLAGS, native_payload
 
@@ -60,16 +60,27 @@ def build(b):
         cflags=[*NATIVE_PAYLOAD_CFLAGS, *includes, *VENDOR_WARN],
         subdir="obj/native-payload/libtls-monocypher",
     )
+    # The string functions mbedTLS calls are libc's, which use the
+    # general-purpose registers only, as mem.c does (native_payload()).
+    libc_src = root / "src/libc/src"
+    libc = native.compile(
+        [libc_src / "string.c", libc_src / "ctype.c"],
+        cflags=[*NATIVE_PAYLOAD_CFLAGS, "-iquote", str(root / "src/libc/include")],
+        subdir="obj/native-payload/libtls-libc",
+    )
     payload = native_payload(
         b,
         "libtls",
         [
             b.src("native/crypto_native.c"),
+            b.src("native/tls_native.c"),
+            b.src("native/tls_status.c"),
+            b.src("native/tls_table.c"),
             b.src("native/libtls_platform.c"),
             gen / "libtls_native.c",
         ],
         flags=[*includes, f"-I{gen}"],
-        objs=vendor,
+        objs=vendor + libc,
     )
 
     wasm32 = b.toolchain("wasm32")
@@ -77,6 +88,7 @@ def build(b):
     objs = wasm32.compile(
         [
             b.src("facade/crypto_facade.c"),
+            b.src("facade/tls_facade.c"),
             gen / "libtls_facade.c",
             root / "src/libnbridge/facade/nlib_facade.c",
         ],

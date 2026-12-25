@@ -12,6 +12,7 @@
  * bridge. */
 #include <string.h>
 
+#include "libtls_internal.h"
 #include "libtls_native.h"
 #include "mbedtls/pk.h"
 #include "monocypher-ed25519.h"
@@ -22,6 +23,8 @@
 /* The facade's randomness callback (libtls_init), as libtls_call_random
  * takes it; 0 until the facade has called libtls_init. */
 static uint32_t g_random_fn;
+
+int libtls_entropy_failed;
 
 /* The packed code of a PSA status other than PSA_SUCCESS (PSA Crypto API 1.1,
  * 4.1 "Status codes"). `invalid_signature` names the failure of the call's
@@ -94,6 +97,7 @@ psa_status_t mbedtls_psa_external_get_random(mbedtls_psa_external_random_context
     (void)context;
     *output_length = 0;
     if (g_random_fn == 0u) {
+        libtls_entropy_failed = 1;
         return PSA_ERROR_INSUFFICIENT_ENTROPY;
     }
     uint8_t* bounce = wasmos_nbridge_malloc(CHUNK);
@@ -105,6 +109,7 @@ psa_status_t mbedtls_psa_external_get_random(mbedtls_psa_external_random_context
     while (done < output_size) {
         uint32_t n = output_size - done < CHUNK ? (uint32_t)(output_size - done) : CHUNK;
         if (libtls_call_random(g_random_fn, bounce, n) != 0) {
+            libtls_entropy_failed = 1;
             status = PSA_ERROR_INSUFFICIENT_ENTROPY;
             break;
         }

@@ -28,6 +28,17 @@ int32_t libtls_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint3
 int32_t libtls_ed25519_public(const void* priv, void* pub);
 int32_t libtls_ed25519_sign(const void* priv, const void* msg, uint32_t msg_len, void* sig);
 int32_t libtls_ed25519_verify(const void* pub, const void* msg, uint32_t msg_len, const void* sig);
+int32_t libtls_trust_pem(const void* pem, uint32_t pem_len);
+int32_t libtls_tls_open(const void* host, uint32_t host_len);
+int32_t libtls_tls_free(int32_t session);
+int32_t libtls_tls_feed(int32_t session, const void* in, uint32_t in_len);
+int32_t libtls_tls_drain(int32_t session, void* out, uint32_t out_cap);
+int32_t libtls_tls_pending(int32_t session);
+int32_t libtls_tls_handshake(int32_t session);
+int32_t libtls_tls_read(int32_t session, void* out, uint32_t out_cap);
+int32_t libtls_tls_write(int32_t session, const void* in, uint32_t in_len);
+int32_t libtls_tls_close_notify(int32_t session);
+int32_t libtls_tls_info(int32_t session, uint32_t item);
 
 int32_t libtls_call_random(uint32_t fn, void* buf, uint32_t len);
 

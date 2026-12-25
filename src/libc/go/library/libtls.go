@@ -1,4 +1,5 @@
-// libtls.go - the crypto API of libtls.wlp (wasmos/crypto.h) for a Go
+// libtls.go - the crypto API (wasmos/crypto.h) and the TLS client
+// (wasmos/tls.h) of libtls.wlp for a Go
 // fixed-layout main module that names libtls.wlp in its manifest's
 // [libraries] needed (docs/architecture/41-dynamic-libraries.md, "Consumers
 // in Other Languages"). wasmos-tinygo stages it only for such a module. Each
@@ -112,3 +113,57 @@ func cryptoEd25519Verify(pub unsafe.Pointer, msg unsafe.Pointer, msgLen uint32, 
 
 //export wasmos_crypto_rsa_verify
 func cryptoRsaVerify(scheme uint32, hash uint32, key unsafe.Pointer, keyLen uint32, msg unsafe.Pointer, msgLen uint32, sig unsafe.Pointer, sigLen uint32) int32
+
+// The TLS client of libtls.wlp (wasmos/tls.h, which documents each
+// function): sessions are positive int32 ids, driven by feeding received
+// ciphertext in and draining ciphertext to send out. A host is a pointer to
+// NUL-terminated bytes. WANT_READ and WANT_WRITE are WASMOS_ERR_TLS_WANT_READ
+// and WASMOS_ERR_TLS_WANT_WRITE in wasmos_status.go. The system trust store is
+// loaded through the C event loop's FS future (wasmos_tls_trust_system_async),
+// which this binding does not reach: a caller here reads the bundle itself and
+// passes it to tlsTrustPem (#1045).
+const (
+	// Each direction's ciphertext buffer of a session, and the longest host
+	// name a session takes, in bytes.
+	TlsBuffer  uint32 = 18432
+	TlsHostMax uint32 = 255
+	// Protocol versions, as wasmos_tls_version reports them.
+	TlsVersion1_2 int32 = 0x0303
+	TlsVersion1_3 int32 = 0x0304
+)
+
+//export wasmos_tls_trust_pem
+func tlsTrustPem(pem unsafe.Pointer, len uint32) int32
+
+//export wasmos_tls_client
+func tlsClient(host unsafe.Pointer) int32
+
+//export wasmos_tls_free
+func tlsFree(tls int32) int32
+
+//export wasmos_tls_feed
+func tlsFeed(tls int32, in unsafe.Pointer, len uint32) int32
+
+//export wasmos_tls_drain
+func tlsDrain(tls int32, out unsafe.Pointer, cap uint32) int32
+
+//export wasmos_tls_pending
+func tlsPending(tls int32) int32
+
+//export wasmos_tls_handshake
+func tlsHandshake(tls int32) int32
+
+//export wasmos_tls_read
+func tlsRead(tls int32, out unsafe.Pointer, cap uint32) int32
+
+//export wasmos_tls_write
+func tlsWrite(tls int32, in unsafe.Pointer, len uint32) int32
+
+//export wasmos_tls_close_notify
+func tlsCloseNotify(tls int32) int32
+
+//export wasmos_tls_version
+func tlsVersion(tls int32) int32
+
+//export wasmos_tls_ciphersuite
+func tlsCiphersuite(tls int32) int32

@@ -440,8 +440,8 @@ run_clang_tidy() {
 
     # The compile DB holds every first-party source with the flags of the
     # build step that compiles it (guest modules with the SDK driver's expanded
-    # flags, unit tests with their test's flags, the other runtime's kernel glue
-    # as index-only entries). A command that selects the host arch with
+    # flags, unit tests with their test's flags, the other architecture's kernel
+    # sources as index-only entries). A command that selects the host arch with
     # "-arch <x>" would make clang-tidy analyze the x86_64 kernel (and its
     # inline asm) as that arch and reject it, and "-arch" conflicts with any
     # injected --target off Darwin. So write a sanitized DB into a temp dir:

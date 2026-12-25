@@ -950,10 +950,8 @@ static music_module_t g_midi_music = {
  * out, so the device is snd_musicdevice's default, the SB, unless the port's
  * argument "-music opl" or "-music midi" names one for the run.
  *
- * OPL emulation renders in real time only under WARP: Nuked-OPL3 costs about
- * 70 ms of CPU per second of music on WARP (Apple M-series, HVF) and over four
- * seconds on wasm3. A wasm3 kernel therefore plays an OPL device through the
- * midi service, and says so. The OPL driver needs the WAD's GENMIDI lump;
+ * Nuked-OPL3 costs about 70 ms of CPU per second of music on WARP (Apple
+ * M-series, HVF). The OPL driver needs the WAD's GENMIDI lump;
  * every IWAD has one, and a WAD without it ends the game in W_CacheLumpName
  * (I_Error) when the driver starts.
  *
@@ -1014,10 +1012,7 @@ static boolean music_init(void) {
     int device = music_device();
     g_music = NULL;
     if (device_in(&music_opl_module, device)) {
-        if (wasmos_kernel_runtime() == 0) {
-            printf("[doom] music: OPL needs WARP (wasm3 renders it slower than real time); "
-                   "playing through the midi service\n");
-        } else if (music_opl_module.Init()) {
+        if (music_opl_module.Init()) {
             g_music = &music_opl_module;
             printf("[doom] music: playing through the OPL emulation\n");
         } else {

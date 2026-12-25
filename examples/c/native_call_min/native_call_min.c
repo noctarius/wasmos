@@ -6,7 +6,7 @@
  * native_call_smoke: if this reaches its marker, the guest-to-host call path
  * works and any failure there is in the IPC layer, not in host calls.
  *
- * No preconditions: no service lookup, no IPC, either runtime. */
+ * No preconditions: no service lookup, no IPC. */
 #include <stdint.h>
 #include "stdio.h"
 #include "wasmos/api.h"

@@ -2,11 +2,9 @@
  *
  * `xfer_buffer_map` overlays an owned buffer's backing into linear memory and
  * promises the bytes are "directly addressable at that offset". Whether that
- * holds for a guest depends on the runtime's linear-memory model, and the two
- * models differ: under WARP the guest's linear memory IS the mapped frames,
- * while the wasm3 interpreter reads and writes linear memory through its own
- * kernel-side buffer, so a mapping that only rewrote the process page tables
- * would be invisible to it.
+ * holds for a guest depends on the runtime's linear-memory model: under WARP
+ * the guest's linear memory IS the mapped frames, through both the kernel
+ * alias and the ring-3 alias the guest runs against.
  *
  * Every graphics client depends on that promise: a surface is rendered through
  * this mapping and read by the compositor through its borrow, with no
@@ -103,9 +101,9 @@ static void check_heap_skips_mapping(uint8_t* mapped, int32_t off) {
  * the old pointer lands in the guest's own pages and never reaches the
  * buffer's frames. Expects the buffer to hold PATTERN_GUEST on entry.
  *
- * Regression: #141 -- xfer_buffer_unmap left the window mapped on both
- * runtimes (wasm3 only dropped its tracking entry; WARP restored its kernel
- * alias but not the ring-3 alias the guest runs against), so the guest kept
+ * Regression: #141 -- xfer_buffer_unmap left the window mapped (the kernel
+ * alias was restored but not the ring-3 alias the guest runs against), so the
+ * guest kept
  * writing into a buffer it had unmapped; after a release those frames are
  * recycled, and the write lands in whatever owns them next. */
 #define PATTERN_AFTER_UNMAP 0x77
@@ -133,10 +131,8 @@ static void check_unmap_detaches(int32_t bid, uint8_t* mapped) {
  * the window shows neither the released buffer's bytes nor those of the next
  * buffer acquired, which may be handed the same frames.
  *
- * Regression: #440 -- release tore the object down but not the window. On
- * wasm3 the map holds no frame reference, so the frames went back to the
- * allocator while the guest still reached them; on WARP the window kept
- * aliasing the released buffer until the process exited. */
+ * Regression: #440 -- release tore the object down but not the window, which
+ * kept aliasing the released buffer until the process exited. */
 #define PATTERN_RELEASED 0x3C
 #define PATTERN_NEXT_OWNER 0xE1
 
@@ -223,7 +219,7 @@ int main(int argc, char** argv) {
     }
 
     /* Range: an offset whose sum with the length leaves the buffer is refused
-     * with xfer_buffer.RANGE by both runtimes and both directions. Offset -1 is
+     * with xfer_buffer.RANGE in both directions. Offset -1 is
      * 0xFFFFFFFF as an unsigned 32-bit value, so a bound computed in 32 bits
      * wraps to len - 1 and passes; the copy then addresses ~4 GiB past the
      * buffer's frames in the kernel's direct map.
@@ -244,11 +240,9 @@ int main(int argc, char** argv) {
     }
 
     /* A call that is wrong twice over -- a buffer id no one holds AND offset -1
-     * -- reports the buffer, because both runtimes check the buffer before the
-     * range. The generated error contract must not depend on the runtime.
-     * Regression: 2026-11-29-xfer-check-order -- wasm3 refused the offset
-     * before looking the buffer up and returned xfer_buffer.RANGE where WARP
-     * returned NOT_FOUND. */
+     * -- reports the buffer, because the buffer is checked before the range.
+     * Regression: 2026-11-29-xfer-check-order -- refusing the offset before
+     * looking the buffer up returned xfer_buffer.RANGE instead of NOT_FOUND. */
     rc = wasmos_xfer_buffer_read(0x7FFFFFF0, seen, 16, -1);
     if (rc == WASMOS_ERR_XFER_BUFFER_NOT_FOUND) {
         putsn("[test] xfer range unknown buffer not found\n", 43);

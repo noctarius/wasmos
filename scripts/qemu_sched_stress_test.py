@@ -3,8 +3,8 @@
 standalone SMP scheduler stress test passes.
 
 This is a runtime-independent scheduler stability gate: it only watches for the
-stress-test markers, so it works on any SMP build (wasm3 or WARP) and does not
-depend on a bootable userspace. A pass requires the "[test] sched smp stress ok"
+stress-test markers, so it works on any SMP build and does not depend on a
+bootable userspace. A pass requires the "[test] sched smp stress ok"
 marker; a stalled ring (RUNNING-orphan / lost wakeup / stranded-ready thread)
 prints "FAIL" and never emits "ok", so it is caught as a timeout/failure."""
 

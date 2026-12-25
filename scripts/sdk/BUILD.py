@@ -19,8 +19,8 @@ SDK_VERSION = "0.1.0-spike"
 # (src/kernel/memory.c) repoint and resize that region to the guest's actual
 # linear memory. Measured on 2026-08-21: a Zig module built with
 # --stack 1048576 (data at 0x100000) executes console_write and reads its
-# spawn-info buffer through xfer_buffer_read, with pointers above 1 MiB, under
-# both runtimes; examples/rust/hello keeps its data at 0x100000 and passes its
+# spawn-info buffer through xfer_buffer_read, with pointers above 1 MiB;
+# examples/rust/hello keeps its data at 0x100000 and passes its
 # guest test.
 #
 # ZIG_VA_LIMIT is the budget scripts/wasm_stack_check.py enforces on stack

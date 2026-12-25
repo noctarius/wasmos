@@ -202,9 +202,9 @@ def default_kernel_path(build_dir: str = "out/default") -> str:
 
     Honours WASMOS_KERNEL, which the run targets set to their own
     <build-dir>/kernel.elf. Without it every test resolved the literal "build"
-    directory, so a suite launched from any other configuration's tree (a wasm3
-    defconfig tree, say) copied the DEFAULT tree's kernel over its ESP and
-    silently tested the wrong runtime -- while reporting a pass.
+    directory, so a suite launched from any other configuration's tree (another
+    architecture's or SMP setting's, say) copied the DEFAULT tree's kernel over
+    its ESP and silently tested the wrong kernel -- while reporting a pass.
     """
     return os.environ.get("WASMOS_KERNEL", os.path.join(build_dir, "kernel.elf"))
 
@@ -2314,8 +2314,8 @@ class QemuSession:
 
         The CLI prompt means the CLI is up and nothing more. The drivers
         device-manager spawns keep coming up after it, at a pace the runtime
-        and the accelerator decide: under wasm3 on TCG the prompt can precede
-        the RTC, display and second-disk drivers by seconds. A test whose subject
+        and the accelerator decide: on TCG the prompt can precede the RTC,
+        display and second-disk drivers by seconds. A test whose subject
         is one of them waits here for that driver's own marker before asserting
         on it or sending a command that needs it.
 

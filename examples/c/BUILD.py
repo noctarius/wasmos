@@ -350,7 +350,7 @@ def build(b):
         install(c, "examples/net_tcp_echo.wap", wap)
     with b.component(switch("atomics_smoke")) as c:
         # Built with the WebAssembly atomics feature: the module exists to run
-        # the 0xFE atomic loads and stores (8, 16 and 32 bit) on both runtimes.
+        # the 0xFE atomic loads and stores (8, 16 and 32 bit).
         _simple(c, "atomics_smoke", flags=["-matomics"])
     with b.component(switch("crypto_smoke")) as c:
         # An app using the SDK's Monocypher library.
@@ -768,8 +768,8 @@ def _startfn_probe(b):
 
 
 def _builtin_probe(b):
-    # WARP's own "builtin" imports: one it provides (admitted on WARP, refused
-    # on wasm3, which has none) and one no runtime provides.
+    # WARP's own "builtin" imports: one it provides (admitted) and one it does
+    # not (refused at spawn).
     for variant, image in (("ok", "bltinok"), ("bad", "bltinbad")):
         wap = guest(
             b,

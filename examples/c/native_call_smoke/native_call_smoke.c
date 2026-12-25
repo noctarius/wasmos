@@ -13,7 +13,7 @@
  * non-zero by construction — this app's exit status is not a pass/fail flag,
  * the printed markers are.
  *
- * No preconditions: no service lookup, either runtime. */
+ * No preconditions: no service lookup. */
 #include <stdint.h>
 #include "stdio.h"
 #include "wasmos/api.h"

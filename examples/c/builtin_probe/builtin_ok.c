@@ -2,8 +2,7 @@
  *
  * Imports one of the functions WARP links itself, builtin.isFunctionLinked
  * ((i32) -> i32: whether the imported function at that index is linked). WARP
- * provides it, so a WARP kernel admits and runs the package; wasm3 links no
- * "builtin" module and refuses it at spawn. */
+ * provides it, so the kernel admits and runs the package. */
 #include <stdint.h>
 
 #include "stdio.h"

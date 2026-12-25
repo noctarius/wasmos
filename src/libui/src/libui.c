@@ -1646,7 +1646,7 @@ void ui_title_pump(ui_context_t* ctx) {
      * the compositor until it answers: the client of an exchange owns the
      * buffer and the server is a transient grantee
      * (docs/architecture/12-dma-transfers.md). No write-back after the copy --
-     * the mapping IS the buffer's frames on both runtimes. */
+     * the mapping IS the buffer's frames. */
     const int32_t buffer_id = wasmos_xfer_buffer_acquire(UI_PAGE_SIZE);
     if (buffer_id <= 0)
         return;
@@ -2894,8 +2894,7 @@ int32_t ui_loop_drain(ui_context_t* ctx) {
 
     /* No write-back before the present: xfer_buffer_map places the surface's own
      * frames in this app's linear memory, so the pixels just rendered ARE what
-     * the compositor reads through its borrow. That holds on both runtimes
-     * (tests/test_xfer_map_alias.py). */
+     * the compositor reads through its borrow (tests/test_xfer_map_alias.py). */
     if (ui_gfx_request(
             ctx, GFX_IPC_PRESENT_WINDOW, ctx->window_id, ctx->buffer_id, 0, 0, ui_on_present) != 0)
         return -1;

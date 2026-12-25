@@ -7,7 +7,7 @@
  * system must keep making progress across them. `sink` is volatile so the loops
  * survive optimisation.
  *
- * No preconditions: no service lookup, no IPC, either runtime. */
+ * No preconditions: no service lookup, no IPC. */
 #include <stdint.h>
 #include "stdio.h"
 #include "wasmos/api.h"

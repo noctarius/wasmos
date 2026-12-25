@@ -15,7 +15,7 @@ heap_pages = 32
 # fs-manager's own bump heap with `memory.grow`, one FS_CLIENT_CHUNK_CAP-slot
 # chunk (about 55 KiB, most of it FSMGR_PATH_MAX working directories) at a
 # time, which the runtime refuses once the declared
-# maximum is reached -- and WARP enforces it, while wasm3 does not. At the
+# maximum is reached. At the
 # toolchain default of one page, min == max, so the table could not grow at all:
 # the first chunk only just fit, and the 33rd concurrent client had none.
 # max_memory MUST exceed initial_memory for the heap to grow.

@@ -377,7 +377,7 @@ void ui_menu_item_popup_present(ui_context_t* ctx, ui_menu_item_data_t* d) {
         d->popup_present_again = 1;
         return;
     }
-    /* No write-back: the mapping IS the surface's frames on both runtimes
+    /* No write-back: the mapping IS the surface's frames
      * (tests/test_xfer_map_alias.py). */
     if (ui_popup_request(d,
                          GFX_IPC_PRESENT_WINDOW,

@@ -14,7 +14,7 @@
  * runnable again, the one unbounded run call resumes it twice and the poll then
  * sees the completed value.
  *
- * No preconditions: no service lookup, no IPC, runs on either runtime. */
+ * No preconditions: no service lookup, no IPC. */
 #include "stdio.h"
 #include "wasmos/coroutine_wasm.h"
 

@@ -22,8 +22,7 @@ heap_pages = 16
 #
 # max_memory MUST exceed initial_memory: the block pool grows with `memory.grow`,
 # which the runtime refuses once the declared maximum is reached, and a module
-# declaring min == max cannot grow at all. Verified to grow under BOTH wasm3 and
-# WARP.
+# declaring min == max cannot grow at all.
 #
 # initial_memory covers only the static tables, the shadow stack and libsys; the
 # pool is not in it, which is what keeps an instance storing nothing cheap.

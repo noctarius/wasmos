@@ -14,7 +14,7 @@ every pointer a host call receives; reserved-VA linmem made that false, because
 mm_context_rebind_wasm_linear and mm_context_bind_wasm_linear_scattered resize
 that region to the guest's real linear memory. Measured on 2026-08-21: a Zig
 module with data at 0x100000 -- which fails this check -- runs console_write and
-xfer_buffer_read successfully under both WARP and wasm3. Whether to relax the
+xfer_buffer_read successfully under WARP. Whether to relax the
 budget is #387."""
 
 import argparse

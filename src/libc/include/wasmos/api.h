@@ -86,8 +86,8 @@ typedef struct {
  * ring: privilege ring the process's code runs in -- 3 once one of its threads
  *     was set up to run at CPL 3 / EL0 (a ring-3 native image; a WARP process
  *     from its first guest call on, so a freshly spawned one can briefly read
- *     0), 0 for code that only runs in the kernel (the wasm3 interpreter's guests,
- *     a ring-0 native image, the kernel's own processes). The same value as
+ *     0), 0 for code that only runs in the kernel (a ring-0 native image, the
+ *     kernel's own processes). The same value as
  *     /sys/proc/<pid>/ring.
  *
  * The record is 80 bytes: `ring` sits in the 4 bytes after `last_cpu` that

@@ -22,7 +22,7 @@
  *   2. acquire a transfer buffer of at least that size, lend it READ to the
  *      compositor, map it, and register it with GFX_IPC_ATTACH_SURFACE;
  *   3. write ARGB32 pixels through that mapping — no write-back call, because
- *      the mapping IS the surface's frames on both runtimes;
+ *      the mapping IS the surface's frames;
  *   4. GFX_IPC_PRESENT_WINDOW to publish the buffer;
  *   5. on a resize event, attach a new surface at the new spec and withdraw the
  *      old one; a borrowed buffer is never mutated in place.

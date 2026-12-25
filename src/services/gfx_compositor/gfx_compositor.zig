@@ -4252,7 +4252,7 @@ fn handle_set_window_title(msg: *const c.nd_ipc_message_t) void {
 // grantee. arg1 names the buffer, arg2 the borrow -- both are needed and neither
 // is derivable here, since xfer_buffer_borrow returns the borrow_id to the owner.
 //
-// No flush follows the copy. The mapping IS the buffer's frames on both runtimes
+// No flush follows the copy. The mapping IS the buffer's frames
 // (tests/test_xfer_map_alias.py pins it), so a write-back would copy those pages
 // onto themselves -- the pattern this path replaces.
 fn handle_get_window_title(msg: *const c.nd_ipc_message_t) void {

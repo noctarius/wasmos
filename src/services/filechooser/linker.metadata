@@ -4,6 +4,10 @@ version = 1
 # workbench, a GUI process belongs in the scheduling band of the apps it
 # serves (src/services/workbench/workbench.c).
 [package]
+# Compiled ahead of time: a boot unit has the supervisor's readiness deadline
+# to send READY in (docs/architecture/14, "Service Lifecycle Utilities"), and
+# compiling it at start under TCG takes longer than that.
+aot = true
 name = "filechooser"
 entry = "wasmos_main"
 kind = "app"

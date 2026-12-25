@@ -139,6 +139,10 @@ class SupervisorTests(unittest.TestCase):
         # the PM gave up, and gfx_smoke never started.
         self.assertEqual(log.count("[init] /boot is mounted; spawning sysinit"), 1)
         self.assertNotIn("[pm] spawn_path fs read failed", log)
+        # Regression: #546 -- under x86_64 TCG the workbench and the file
+        # chooser missed the supervisor's 10 s readiness deadline on every
+        # boot and were killed and restarted: WARP compiled them at start,
+        # with no AOT binary, inside that window.
         for line in log.splitlines():
             if line.startswith("[supervisor] boot complete"):
                 continue

@@ -323,6 +323,14 @@ any child exists, and again when the child starts and is granted them):
    unsigned package's anything but `ipc.basic`) is refused at the spawn with
    `CAP_NOT_GRANTABLE`, like one whose requester cannot give a capability.
 
+   A native image built for the ring-0 loader (`native_abi` 0, [Runtime and
+   Packaging](13-runtime-and-packaging.md), "Native Payloads") runs in kernel
+   mode, so only the system key's signature admits one: at any other trust --
+   publisher, unsigned, allowed -- `wasmos_app_admit` and `wasmos_app_start`
+   refuse it with `PROC_SPAWN_RING0_NOT_SYSTEM` (#838). A native image built for
+   the ring-3 loader starts at any trust that admits the package. The ring-0
+   loader, and this rule with it, goes in the last phase of #175.
+
    The app kinds are the ones an app may hold whoever published it:
    `dma.buffer` (an app's own memory for a display surface or a device it
    reaches through a driver). Every other kind is critical -- hardware

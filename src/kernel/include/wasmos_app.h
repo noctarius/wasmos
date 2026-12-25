@@ -343,9 +343,12 @@ int wasmos_app_allow_unregister_as(uint32_t context_id, const uint8_t* hash, uin
 int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint32_t len);
 
 /* Decide whether the package may be started: 0 with its trust in *out_trust (when
- * not NULL), or -1 (logged) when its signature is verified by no trusted key
- * (WASMOS_APP_TRUST_INVALID).  An unsigned package is admitted: it runs from
- * bytecode with ipc.basic only.  The process manager calls this once per spawn,
+ * not NULL), or a logged refusal: WASMOS_ERR_PROC_SPAWN_UNTRUSTED when its
+ * signature is verified by no trusted key (WASMOS_APP_TRUST_INVALID), or
+ * WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM for a native image built for the ring-0
+ * loader that the system key did not sign.  *out_trust is set in every case.  An
+ * unsigned package is admitted otherwise: it runs from bytecode, or as a ring-3
+ * native image, with ipc.basic only.  The process manager calls this once per spawn,
  * before creating the process, so the requester learns of the refusal, and hands
  * the trust to wasmos_app_start: the package is verified once. */
 int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust);
@@ -558,9 +561,10 @@ int wasmos_app_requires_explicit_ready(const wasmos_app_desc_t* desc);
  * the subsystem, and call its start hook.  `init_argv`
  * supplies the entry-point arguments; at most 4 are kept and init_argc is clamped to 4.
  * `desc` and `init_argv` are borrowed for the call only.  Returns 0 with instance->active
- * set, or -1 on a NULL argument, owner_context_id 0, a name or entry that does not fit
- * the instance's 64-byte fields, an INVALID `trust` (refused and logged as
- * wasmos_app_admit does), a missing policy hook, a refused capability grant, an
+ * set, or a negative packed code (listed in wasmos_app.c) on a NULL argument,
+ * owner_context_id 0, a name or entry that does not fit the instance's 64-byte
+ * fields, a `trust` wasmos_app_admit refuses this package at (refused and logged as
+ * it does), a missing policy hook, a refused capability grant, an
  * unresolved or broker-backed subsystem, or a failing start hook.  The dependency table
  * is not consulted.  On failure the instance is left inactive, but capabilities already
  * granted are not rolled back.

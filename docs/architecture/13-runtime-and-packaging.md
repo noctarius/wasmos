@@ -283,8 +283,10 @@ than a wasm module) runs where its header's `native_abi` says
 (`wasmos_app_native_privilege`): `WASMOS_NATIVE_SYSCALL_ABI_TAG`
 (`abi/generated/c/wasmos_syscall_ids.h`, a hash of the system-call table of
 `abi/syscalls.yaml`) is an image built for ring 3 against that table, 0 an
-image the ring-0 loader runs, and any other value is refused with
-`WASMOS_ERR_DRIVER_ABI_MISMATCH`. A ring-3 image is a static `ET_EXEC`
+image the ring-0 loader runs -- only for a package the system key signed; any
+other is refused with `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM`
+([Capability and Policy](10-capability-and-policy.md), "Signed Packages") --
+and any other value is refused with `WASMOS_ERR_DRIVER_ABI_MISMATCH`. A ring-3 image is a static `ET_EXEC`
 linked at `MM_USER_IMAGE_BASE` (0x88_0000_0000) whose ELF entry is the
 libsys_native start file's `_wasmos_native_start`
 (`src/libsys/native/native_start.c`, `native_start_<arch>.S`); the manifest's

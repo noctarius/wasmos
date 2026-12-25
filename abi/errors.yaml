@@ -73,6 +73,7 @@ domains:
       - { name: NO_RUNTIME,       description: "the package names a runtime this kernel does not provide; no child was created" }
       - { name: RUNTIME_SETUP,    description: "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down" }
       - { name: WATCH_ATTACH,     description: "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran" }
+      - { name: RING0_NOT_SYSTEM, description: "the package is a native image built for the ring-0 loader (native_abi 0), and only a package signed with the build's system key runs in ring 0; an unsigned, allowed or publisher-signed native package must be built for the native system-call table (ring 3). No child was created" }
 
   proc_pm:
     id: 2

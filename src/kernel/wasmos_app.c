@@ -1320,20 +1320,40 @@ uint32_t wasmos_app_trust(const wasmos_app_desc_t* desc) {
     return trust;
 }
 
-/* The refusal of a package no trusted key verifies, as admission and start both
- * make it: logged with the package's name, which ends the line, and
- * WASMOS_ERR_PROC_SPAWN_UNTRUSTED. 0 for any other trust. */
-static int wasmos_app_refuse_untrusted(const wasmos_app_desc_t* desc, uint32_t trust) {
-    if (trust != WASMOS_APP_TRUST_INVALID) {
-        return 0;
-    }
+/* Logs `reason` followed by the package's name, which ends the line, and
+ * returns `code`: a refusal as admission and start both make it. */
+static int wasmos_app_refuse(const wasmos_app_desc_t* desc, const char* reason, int code) {
     char name[64];
     if (str_copy_bytes(name, sizeof(name), desc->name, desc->name_len) != 0) {
         name[0] = '?';
         name[1] = '\0';
     }
-    klog_printf("[wasmos-app] refused, signed but verified by no trusted key: %s\n", name);
-    return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
+    klog_printf("[wasmos-app] refused, %s: %s\n", reason, name);
+    return code;
+}
+
+/* The refusals admission and start both make for a package at `trust`:
+ * WASMOS_ERR_PROC_SPAWN_UNTRUSTED for a signature no trusted key verifies
+ * (INVALID); WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM for a native image built for
+ * the ring-0 loader (wasmos_app_native_privilege) that the system key did not
+ * sign, since that loader runs it in kernel mode. A native image built for the
+ * ring-3 loader runs at any admitted trust (docs/architecture/
+ * 11-ring3-isolation-and-separation.md). Each is logged with the package's name;
+ * 0 for any other package.
+ * TODO(#175): the ring-0 refusal goes with the ring-0 native loader in P6. */
+static int wasmos_app_refuse_untrusted(const wasmos_app_desc_t* desc, uint32_t trust) {
+    if (trust == WASMOS_APP_TRUST_INVALID) {
+        return wasmos_app_refuse(
+            desc, "signed but verified by no trusted key", WASMOS_ERR_PROC_SPAWN_UNTRUSTED);
+    }
+    if ((desc->flags & WASMOS_APP_FLAG_NATIVE) != 0u &&
+        wasmos_app_native_privilege(desc->native_abi) == WASMOS_APP_NATIVE_RING0 &&
+        trust != WASMOS_APP_TRUST_SYSTEM) {
+        return wasmos_app_refuse(desc,
+                                 "a ring-0 native image not signed with the system key",
+                                 WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM);
+    }
+    return 0;
 }
 
 int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust) {
@@ -1552,6 +1572,8 @@ int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
  * WASMOS_INVAL for a NULL instance or desc, a zero owner context, or libraries
  * counted but not given; WASMOS_ERR_APP_START_BAD_NAME for a name or entry that
  * does not fit; WASMOS_ERR_PROC_SPAWN_UNTRUSTED for an INVALID trust;
+ * WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM for a ring-0 native image below SYSTEM
+ * trust;
  * WASMOS_ERR_APP_START_CAP_GRANT for a capability not granted;
  * WASMOS_ERR_APP_START_NO_SUBSYSTEM for a subsystem that does not resolve to an
  * in-kernel one; for a link set WASMOS_NOMEM or WASMOS_ERR_DL_NOT_LIBRARY; else
@@ -1573,7 +1595,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     }
 
     /* `trust` is admission's decision for these bytes (wasmos_app_admit); a
-     * caller that passes INVALID is refused as admission refuses. */
+     * package admission refuses at that trust is refused here the same way. */
     int untrusted = wasmos_app_refuse_untrusted(desc, trust);
     if (untrusted != 0) {
         return untrusted;

@@ -494,6 +494,20 @@ def _native_ring3_probe(b):
         manifest=b.src("native_ring3_probe/r0probe.metadata"),
     )
     install(b, "examples/r0probe.wap", wap)
+    # The same ring-0 image packed unsigned and signed with the build's app key
+    # (a publisher's) for tests/test_signed_packages.py: the kernel runs a
+    # ring-0 native image only when the system key signed it (#838), so both are
+    # refused at spawn.
+    for image, sign in (("r0unsig", False), ("r0pub", b.exports["signing.app_seed"])):
+        wap = pack(
+            b,
+            f"native_ring0_{image}",
+            "native_ring0_probe.elf",
+            b.src("native_ring3_probe/r0probe.metadata"),
+            aot=False,
+            sign=sign,
+        )
+        install(b, f"examples/{image}.wap", wap)
 
 
 def _dylink_probe(b):

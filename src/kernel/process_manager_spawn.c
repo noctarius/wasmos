@@ -760,8 +760,9 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
         return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
     /* Boot-module memory is immutable, so this decision holds for the start. */
-    if (wasmos_app_admit(&desc, &slot->trust) != 0) {
-        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
+    int admit_rc = wasmos_app_admit(&desc, &slot->trust);
+    if (admit_rc != 0) {
+        return admit_rc;
     }
     if (!pm_spawn_caps_grantable(&desc, slot->trust, requester_cap_mask)) {
         return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
@@ -961,9 +962,10 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
         pm_slot_reset(slot);
         return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
-    if (wasmos_app_admit(&owned, &slot->trust) != 0) {
+    int admit_rc = wasmos_app_admit(&owned, &slot->trust);
+    if (admit_rc != 0) {
         pm_slot_reset(slot);
-        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
+        return admit_rc;
     }
     if (!pm_spawn_caps_grantable(&owned, slot->trust, requester_cap_mask)) {
         pm_slot_reset(slot);

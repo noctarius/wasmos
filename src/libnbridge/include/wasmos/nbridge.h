@@ -80,7 +80,9 @@ int wasmos_nbridge_range_ok(uint32_t offset, uint64_t len);
  * address. The heap grows by arenas the facade's allocator provides
  * (WASMOS_NLIB_CB_ARENA) and never returns one. A call that needs a new arena
  * suspends its fiber, so allocation that grows the heap works on a fiber
- * only; elsewhere it answers NULL. */
+ * only; elsewhere it answers NULL. A block header rewritten by wasm code ends
+ * the process or misplaces blocks inside the linear memory, never more
+ * (src/libnbridge/native/nbridge_heap.c). */
 void* wasmos_nbridge_malloc(size_t size);
 void* wasmos_nbridge_calloc(size_t count, size_t size);
 void wasmos_nbridge_free(void* ptr);

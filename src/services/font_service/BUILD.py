@@ -79,6 +79,7 @@ def build(b):
         [
             root / "src/libc/src/ctype.c",
             root / "src/libc/src/string.c",
+            root / "src/libc/src/mem.c",
         ],
         flags=CFLAGS + [f"-I{libc_inc}"],
         subdir="obj/font_service",

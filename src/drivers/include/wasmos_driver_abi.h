@@ -678,6 +678,34 @@ typedef struct __attribute__((packed)) {
     uint8_t key_id[16];
 } wasmos_app_verify_desc_t;
 
+/* Request and reply record of PROC_IPC_SIGNED_FILE_READ, at the start of the
+ * region the caller names in a transfer buffer it owns and lends the process
+ * manager READ|WRITE. The caller fills the request fields; the path is a byte
+ * string (not NUL-terminated) in the same region at path_off from the
+ * descriptor, 1..SPAWN_WATCH_PATH_MAX bytes, absolute; the data area is
+ * data_cap bytes at data_off from the descriptor, also inside the region and
+ * apart from the descriptor. On success the process manager copies the
+ * payload it verified (wasmos_signed_file_format.h) into the data area and
+ * fills the reply fields; for a payload larger than data_cap it fills
+ * payload_size alone (SIGNED_FILE_TOO_LARGE), so the caller can ask again
+ * with room; on any other failure they are untouched. */
+typedef struct __attribute__((packed)) {
+    /* request */
+    uint32_t version; /* = SIGNED_FILE_DESC_VERSION */
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t kind; /* WASMOS_SIGNED_FILE_KIND_* the file must be */
+    uint32_t data_off;
+    uint32_t data_cap;
+    /* reply */
+    /* APP_TRUST_SYSTEM, _PUBLISHER, _UNSIGNED or _INVALID, decided by the keys
+     * packages are checked with; the allowlist does not apply. */
+    uint32_t trust;
+    uint32_t payload_size;
+    /* The key id the signature record names, zero for an unsigned file. */
+    uint8_t key_id[16];
+} wasmos_signed_file_desc_t;
+
 /* One [deps] record of a spawned package as PROC_IPC_SPAWN_WATCHED reports it:
  * strength and kind are WASMOS_APP_DEP_* (src/kernel/include/wasmos_app.h,
  * docs/architecture/13-runtime-and-packaging.md); name is NUL-terminated
@@ -1084,21 +1112,18 @@ typedef struct __attribute__((packed)) {
     wasmos_pci_bar_t bars[WASMOS_PCI_BAR_COUNT];
 } wasmos_pci_device_desc_t;
 
-/* Whole sectors one read into a transfer buffer (BLOCK_DST_XFER_BUFFER) may
- * carry: 64 KiB. A bound is needed because the request names a single
+/* Whole sectors one transfer to or from a transfer buffer (BLOCK_DST_XFER_BUFFER)
+ * may carry: 64 KiB. A bound is needed because the request names a single
  * contiguous run; the server is free to transfer fewer and reports the count it
- * managed in BLOCK_IPC_READ_RESP.arg1, so a server with a smaller limit -- a
- * device's maximum segment size -- stays correct without the client knowing.
+ * managed in the reply's arg1 (BLOCK_IPC_READ_RESP / BLOCK_IPC_WRITE_RESP), so a
+ * server with a smaller limit -- a device's maximum segment size, or a staging
+ * buffer of its own -- stays correct without the client knowing.
  *
  * A transfer buffer is one physically contiguous allocation, so the run is one
  * DMA range: one virtqueue data descriptor, at most two ATA PRD entries (one
  * may not cross a 64 KiB boundary). Mirrored as BLOCK_ZC_MAX_SECTORS in
  * src/libc/zig/driver.zig. */
 #define WASMOS_BLOCK_ZC_MAX_SECTORS 128u
-/* Whole sectors one transfer to or from the requester's BLOCK BUFFER may carry:
- * one 4 KiB filesystem block. The block buffer is a small per-process bounce
- * page, not a bulk path. */
-#define WASMOS_BLOCK_BUFFER_MAX_SECTORS 8u
 
 /* One block transfer, as its requester describes it. Carried in a transfer
  * buffer by BLOCK_IPC_READ_REQ and BLOCK_IPC_WRITE_REQ; see abi/opcodes.yaml for
@@ -1127,15 +1152,20 @@ typedef struct __attribute__((packed)) {
     uint32_t target;
     uint64_t lba;
     uint32_t sector_count;
-    uint32_t dst_kind; /* BLOCK_DST_* */
-    /* BLOCK_DST_BLOCK_BUFFER: the requester's per-process block buffer, by
-     * physical address. Zero for other kinds. */
-    uint32_t dst_phys;
-    /* BLOCK_DST_XFER_BUFFER: the OBJECT id, which xfer_buffer read/write take. */
+    /* BLOCK_DST_XFER_BUFFER, the only kind. The retired kind 0 named a block
+     * buffer by physical address and is refused with
+     * WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND (abi/constants.yaml). */
+    uint32_t dst_kind;
+    /* Zero. The word the retired kind 0 carried its physical address in; no
+     * backend reads it. */
+    uint32_t reserved;
+    /* The OBJECT id, which xfer_buffer read/write take. The backend acts on it
+     * only when xfer_buffer_lent_borrow says the request's sender lent it,
+     * WRITE for a read and READ for a write. */
     int32_t dst_buffer_id;
-    /* BLOCK_DST_XFER_BUFFER: the GRANT, which dma_map_borrow takes, and what
-     * lets a bus-master device write the requester's pages directly. A backend
-     * that cannot do DMA ignores it and goes through the object. */
+    /* The sender's record of its grant. A backend never maps it: it maps the
+     * borrow xfer_buffer_lent_borrow answers, so a client cannot name another
+     * client's grant. */
     int32_t dst_borrow_id;
     /* Byte offset within the destination. The range
      * [dst_offset, dst_offset + sector_count * sector_bytes) must lie inside it. */

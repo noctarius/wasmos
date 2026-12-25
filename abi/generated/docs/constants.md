@@ -69,8 +69,7 @@ transfer zero-copy.
 | Symbol | Value | Meaning |
 | --- | --- | --- |
 | `BLOCK_REQUEST_VERSION` | 1 | Current wasmos_block_request_t layout. |
-| `BLOCK_DST_BLOCK_BUFFER` | 0 | Destination is the caller's per-process block buffer, named by the physical address wasmos_block_buffer_phys() returns. The backend moves bytes straight there, so neither side copies. |
-| `BLOCK_DST_XFER_BUFFER` | 1 | Destination is a transfer buffer the caller owns and has reborrowed to the backend. The request names it TWICE because the two ways a backend can reach it are addressed differently: dst_buffer_id names the OBJECT, which xfer_buffer read/write take (the kernel admits the owner or any grantee), and dst_borrow_id names the GRANT, which dma_map_borrow takes, and which is what lets a bus-master device write the caller's pages directly. A backend that cannot do DMA ignores the borrow and writes through the object. Only WHOLE sectors may be requested: a partial sector would overwrite bytes around it that the caller did not ask for, so callers stage head and tail remainders through a block-buffer destination. |
+| `BLOCK_DST_XFER_BUFFER` | 1 | Destination (for a write, the source) is a transfer buffer the request's sender lent the backend -- its own, or one lent to it and reborrowed on. It is the only destination kind. The value 0 named the sender's per-process block buffer by physical address; it is retired, and a backend refuses it with WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND, because an address is not an authorization: a backend that pointed its device at whatever address a request named wrote, and read, any physical memory a client chose. dst_buffer_id names the OBJECT, which xfer_buffer read/write take. The backend acts on it only once xfer_buffer_lent_borrow says the sender lent it -- WRITE for a read, READ for a write -- and maps for device DMA the borrow that call answers, never a borrow id the request names: dst_borrow_id is the sender's record of the same grant, and a backend that mapped it would let one client name another client's grant. A backend that cannot map the grant (no DMA, or the buffer lies outside its DMA windows) moves the bytes through the object instead. Only WHOLE sectors may be requested: a partial sector would overwrite bytes around it that the caller did not ask for, so callers stage head and tail remainders through a buffer of their own. |
 
 ## block_hold
 
@@ -371,6 +370,19 @@ A reader MUST reject a descriptor whose version it does not know.
 | --- | --- | --- |
 | `APP_VERIFY_DESC_VERSION` | 1 | Current wasmos_app_verify_desc_t layout. |
 
+## signed_file_desc
+
+Version of wasmos_signed_file_desc_t, the request and reply record of
+PROC_IPC_SIGNED_FILE_READ, declared in
+src/drivers/include/wasmos_driver_abi.h; the path and the data area
+follow it in the caller's buffer at the offsets it names.
+
+A reader MUST reject a descriptor whose version it does not know.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `SIGNED_FILE_DESC_VERSION` | 1 | Current wasmos_signed_file_desc_t layout. |
+
 ## spawn_watch_desc
 
 Version and size ceilings of wasmos_spawn_watch_desc_t, the request and
@@ -385,6 +397,7 @@ A reader MUST reject a descriptor whose version it does not know.
 | `SPAWN_WATCH_DESC_VERSION` | 5 | Current wasmos_spawn_watch_desc_t layout (2: caps_off/caps_len; 3: flags; 4: cap_limit; 5: error_flags/error_chain). |
 | `SPAWN_WATCH_FLAG_MODULE` | 1 | The path is the name of a boot module (the app name its .wap embeds), spawned from its in-memory image rather than read through the filesystem, so a watched spawn can start the services the filesystem itself needs. Such a spawn carries no arguments and no tty pin. |
 | `SPAWN_WATCH_FLAG_CAP_LIMIT` | 2 | cap_limit bounds the child: a package whose manifest names a capability kind outside that mask (ipc.basic aside) is refused with WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE, and no child is created. A spawner that read what a package declares (and had it approved) passes that set, so a package put in its place before the spawn reads cannot start with more. Without the flag cap_limit must be 0. |
+| `SPAWN_WATCH_FLAG_VERIFIED` | 4 | The spawner showed the user this package as verified (signed by the system key or a trusted publisher's). The process manager decides the package's trust on the bytes it read, as every start does, and refuses one that is not APP_TRUST_SYSTEM or APP_TRUST_PUBLISHER with WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED, creating no child, so a package that changed after it was listed never starts under the trust the user saw. The spawner then asks the user again with the trust the package has now. |
 | `SPAWN_WATCH_DEPS_MAX` | 16 | Dependency records the reply can carry, the same ceiling as a .wap v10 dependency table (WASMOS_APP_MAX_DEPS), so none is ever cut off. |
 | `SPAWN_WATCH_DEP_NAME_MAX` | 36 | Bytes reserved per dependency name, NUL included: the longest service name is 35 bytes. |
 | `SPAWN_WATCH_PATH_MAX` | 255 | Longest path a watched spawn accepts, NUL excluded. |

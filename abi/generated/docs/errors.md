@@ -58,7 +58,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP` | -0x0001001B | the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down |
 | `WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH` | -0x0001001C | the reserved lifecycle messages could not be attached to the new child, which was killed before it ran |
 | `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM` | -0x0001001D | the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created |
-| `WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE` | -0x0001001E | the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created |
+| `WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED` | -0x0001001E | the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created |
+| `WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE` | -0x0001001F | the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 
@@ -113,6 +114,11 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE` | -0x0002002F | the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse |
 | `WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY` | -0x00020030 | the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR |
 | `WASMOS_ERR_PROC_PM_BAD_EXIT_REASON` | -0x00020031 | the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md) |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC` | -0x00020032 | the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_READ` | -0x00020033 | the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT` | -0x00020034 | the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE` | -0x00020035 | the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written |
+| `WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY` | -0x00020036 | the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 
@@ -422,6 +428,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_BLOCK_NO_BACKING` | -0x00140002 | no physical backing could be obtained for the buffer |
 | `WASMOS_ERR_BLOCK_ABOVE_4G` | -0x00140003 | the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address |
 | `WASMOS_ERR_BLOCK_RANGE` | -0x00140004 | the requested offset/length lies outside the buffer |
+| `WASMOS_ERR_BLOCK_NOT_OWNER` | -0x00140005 | the physical address names no block buffer of the calling process; a block buffer is reachable only by the process it belongs to, and knowing another's address grants nothing |
 
 ### `thread` (domain 21) — guest thread creation and lifetime host calls
 
@@ -492,6 +499,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR` | -0x0019000A | the device has no descriptor to report, so it cannot be identified |
 | `WASMOS_ERR_BLOCK_DEV_QUEUE_FULL` | -0x0019000B | a service in front of the device has no free slot to accept this request; retryable once an in-flight one completes. Distinct from NOT_READY, which is about the device, and from UNIT_CLAIMED, which is about another client holding it |
 | `WASMOS_ERR_BLOCK_DEV_GONE` | -0x0019000C | the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered |
+| `WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND` | -0x0019000D | the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names |
+| `WASMOS_ERR_BLOCK_DEV_NOT_LENT` | -0x0019000E | the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names |
 
 ### `supervisor` (domain 26) — Supervisor refusals of a request, as a SUPERVISOR_IPC_ERROR reply's arg0. A refused submission recorded no unit and spawned nothing; a refused kill killed nothing.
 
@@ -649,6 +658,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_APPREG_NOT_INSTALLED` | -0x00250006 | no package of that file name is in the install directory |
 | `WASMOS_ERR_APPREG_NOT_A_PACKAGE` | -0x00250007 | the path cannot be opened or read, or does not hold a package whose header and asset table parse |
 | `WASMOS_ERR_APPREG_BUSY` | -0x00250008 | the sender already has a describe that has not been answered; send the next once it has (retryable) |
+| `WASMOS_ERR_APPREG_BAD_CATALOG` | -0x00250009 | the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry |
 
 ### `process` (domain 38) — the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED
 
@@ -679,12 +689,12 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DL_NOT_FOUND` | -0x00280001 | a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/' |
 | `WASMOS_ERR_DL_BAD_FORMAT` | -0x00280002 | a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes |
 | `WASMOS_ERR_DL_UNSUPPORTED` | -0x00280003 | a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table |
-| `WASMOS_ERR_DL_UNRESOLVED` | -0x00280004 | a non-weak import is defined by no module of the link set and is no host call |
+| `WASMOS_ERR_DL_UNRESOLVED` | -0x00280004 | a non-weak import is defined by no module of the link set and is no host call, or a library dlopen loads names an import as its start function, which is not supported |
 | `WASMOS_ERR_DL_SIGNATURE` | -0x00280005 | a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type |
 | `WASMOS_ERR_DL_LAYOUT` | -0x00280006 | the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits |
 | `WASMOS_ERR_DL_NOT_LIBRARY` | -0x00280007 | a NEEDED name or a dl_load buffer holds a package that is not a library package |
 | `WASMOS_ERR_DL_RUNTIME` | -0x00280008 | the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table |
-| `WASMOS_ERR_DL_INSTANTIATE` | -0x00280009 | the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module |
+| `WASMOS_ERR_DL_INSTANTIATE` | -0x00280009 | the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module |
 | `WASMOS_ERR_DL_NOT_LINK_SET` | -0x0028000A | dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join |
 | `WASMOS_ERR_DL_BAD_HANDLE` | -0x0028000B | dl_sym names a handle no library of the calling program's link set has |
 | `WASMOS_ERR_DL_BAD_REQUEST` | -0x0028000C | the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library |
@@ -716,7 +726,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY` | -0x002A0007 | the peer answered with a message type the helper does not accept, carrying no error code of its own |
 | `WASMOS_ERR_LIBSYS_NOT_REGISTERED` | -0x002A0008 | a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked |
 | `WASMOS_ERR_LIBSYS_PATH_TOO_LONG` | -0x002A0009 | the path does not fit the transfer buffer |
-| `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` | -0x002A000A | a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure |
+| `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` | -0x002A000A | a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task |
+| `WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED` | -0x002A000B | a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered |
 
 ### `app_entry` (domain 43) — calling a started package's entry or another of its exports (wasmos_app_call_entry, wasm_driver_call, wasm_driver_call_unlocked; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process whose entry did not return, PROC_EXIT_REASON_TRAPPED for TRAPPED and PROC_EXIT_REASON_START_FAILED for the others
 

@@ -195,9 +195,8 @@ remaining limits are ceilings for device reach -- driver DMA regions below 2 GiB
 linear memory from `WASMOS_BUFFER_PHYS_LIMIT` (64 MiB) up, and WARP JIT code from
 `WARP_JIT_PHYS_MIN` (256 MiB) up. Transfer-buffer backing has neither. wasm3
 heaps prefer frames below 4 GiB and fall back to any. Device memory is not in the physmap.
-`mm_physmap_set_exec` makes a run of the physmap executable (4 KiB, RWX) and
-back; WARP JIT allocations hold it for their lifetime, because start
-functions and JIT wrappers run in ring 0 through the kernel alias.
+The physmap is read/write and never executable: WARP writes JIT code through
+it, and the code runs only in ring 3, through the user mapping.
 
 **Image window.** `KERNEL_HIGHER_HALF_BASE = 0xFFFFFFFF80000000` is the
 kernel's link base: the kernel image and its statics live here, and the first
@@ -300,9 +299,8 @@ simultaneously. This is checked at `mm_context_add_region_slot` time and again i
 `mm_context_map_physical`; `paging_map_4k_in_root` refuses the combination too, so
 no writable-executable user mapping can be registered or installed.
 
-The physmap is never executable, except the runs `mm_physmap_set_exec` marks
-for WARP JIT allocations, which are RWX for their lifetime. The image window
-is executable over its whole span.
+The physmap is never executable, WARP JIT allocations included. The image
+window is executable over its whole span.
 
 ---
 

@@ -191,10 +191,15 @@ extern int32_t wasmos_buffer_release(int32_t kind, int32_t buffer_id) WASMOS_WAS
  * allocator's current pool to stay below the limit.
  */
 extern int32_t wasmos_block_buffer_phys(void) WASMOS_WASM_IMPORT("wasmos", "block_buffer_phys");
-/* Copies `len` bytes out of the block buffer identified by physical address
- * `phys` starting at `offset` into the caller's WASM linear memory at `ptr_off`.
- * Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT if `phys` names no live block
- * buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
+/* Copies `len` bytes out of the CALLER's own block buffer, named by the
+ * physical address `phys` block_buffer_phys returned, starting at `offset`
+ * into the caller's WASM linear memory at `ptr_off`. A block buffer is
+ * reachable only by the process it belongs to: knowing another process's
+ * address grants nothing, and cross-process block data moves through a
+ * transfer buffer the client lends (docs/architecture/12-dma-transfers.md).
+ * Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER if `phys` is not the
+ * caller's block buffer (whatever else it names -- the answer does not tell
+ * another process's buffer from no buffer), WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
  * buffer, or WASMOS_ERR_KERNEL_BAD_POINTER if [`ptr_off`, `ptr_off`+`len`) is
  * not a writable range of the caller's linear memory.
  *
@@ -209,9 +214,10 @@ extern int32_t wasmos_block_buffer_phys(void) WASMOS_WASM_IMPORT("wasmos", "bloc
  */
 extern int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t offset) WASMOS_WASM_IMPORT("wasmos", "block_buffer_copy");
 /* Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into the
- * block buffer identified by physical address `phys` starting at `offset`.
- * Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT if `phys` names no live block
- * buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
+ * CALLER's own block buffer, named by its physical address `phys`, starting at
+ * `offset`. Ownership is checked exactly as for block_buffer_copy.
+ * Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER if `phys` is not the
+ * caller's block buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
  * buffer, or WASMOS_ERR_KERNEL_BAD_POINTER if [`ptr_off`, `ptr_off`+`len`) is
  * not a readable range of the caller's linear memory.
  *
@@ -753,9 +759,10 @@ extern int32_t wasmos_buffer_reborrow(int32_t kind, int32_t grantee, int32_t bor
  */
 extern int32_t wasmos_spawn_info_buffer(void) WASMOS_WASM_IMPORT("wasmos", "spawn_info_buffer");
 /* Zero-copy: overlay the caller's own 8 KiB block buffer into linear memory and
- * return its wasm offset (or -1).  Idempotent.  The mapped bytes alias the same
- * physical pages named by wasmos_block_buffer_phys(), so a peer block server
- * filling the buffer by phys is visible here without a block_buffer_copy.
+ * return its wasm offset, or a negative packed code.  Idempotent.  The mapped
+ * bytes alias the same physical pages named by wasmos_block_buffer_phys(), so a
+ * device the caller itself points at the buffer (a driver's own staging or
+ * descriptor memory) is visible here without a block_buffer_copy.
  */
 extern int32_t wasmos_block_buffer_map(void) WASMOS_WASM_IMPORT("wasmos", "block_buffer_map");
 /* Overlay an OWNED xfer-buffer's backing into this process's WASM linear memory
@@ -1261,9 +1268,10 @@ extern int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos
  * bytes and alignment of the data block the library needs (its data and
  * shadow stack, zeroed, from the caller's allocator) when `memory_base` is
  * 0 or the block offered does not fit. WASMOS_DL_LOADED means the library
- * is linked, its start function run, and `handle` names it; its
- * __wasm_apply_data_relocs and __wasm_call_ctors are the caller's to call,
- * in that order, through the function pointers `relocs` and `ctors`.
+ * is linked and `handle` names it; its wasm start function, its
+ * __wasm_apply_data_relocs and its __wasm_call_ctors are the caller's to
+ * call, in that order, through the function pointers `start`, `relocs` and
+ * `ctors` (0 for one it does not have), so they run in ring 3.
  * Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
  */
 extern int32_t wasmos_dl_load(int32_t buffer_id, int32_t size, wasmos_dl_load_t* req) WASMOS_WASM_IMPORT("wasmos", "dl_load");
@@ -1313,7 +1321,7 @@ WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_endpoint_info_t) == 40, "hostcalls.yaml i
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml console_ctty_of.out bytes: 4");
 WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml acpi_rsdp_phys.out bytes: 8");
 WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_message_t) == 32, "hostcalls.yaml ipc_last_message.out bytes: 32");
-WASMOS_IMPORT_EXTENT(sizeof(wasmos_dl_load_t) == 168, "hostcalls.yaml dl_load.req bytes: 168");
+WASMOS_IMPORT_EXTENT(sizeof(wasmos_dl_load_t) == 172, "hostcalls.yaml dl_load.req bytes: 172");
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml dl_sym.out bytes: 4");
 #undef WASMOS_IMPORT_EXTENT
 #endif

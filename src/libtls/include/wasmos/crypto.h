@@ -172,7 +172,10 @@ int32_t wasmos_crypto_ecdsa_verify(uint32_t hash, const void* pub, const void* m
  * - WASMOS_ERR_CRYPTO_UNSUPPORTED for a valid key over 4096 bits;
  * - WASMOS_ERR_CRYPTO_BAD_KEY for a key that does not parse (also one over
  *   8192 bits, the parser's limit);
- * - WASMOS_ERR_CRYPTO_NO_MEMORY when the library's heap cannot hold it. */
+ * - WASMOS_ERR_CRYPTO_NO_MEMORY when the key context (or the key's PSA copy)
+ *   cannot be allocated; an allocation failure inside the key's numbers
+ *   reads as WASMOS_ERR_CRYPTO_BAD_KEY, because the parser reports it as
+ *   an invalid key. */
 int32_t wasmos_crypto_rsa_verify(uint32_t scheme, uint32_t hash, const void* key, uint32_t key_len,
                                  const void* msg, uint32_t msg_len, const void* sig,
                                  uint32_t sig_len);

@@ -57,7 +57,13 @@ typedef struct {
     wasmos_sys_event_loop_t* loop;
     int32_t block_endpoint; /* -1 while no instance of the server is known */
     int32_t reply_endpoint;
-    int32_t buf_id; /* this process's block buffer, by PHYSICAL address */
+    /* Transfer buffer a staged block moves through (WFS_BLOCK_SIZE_MAX bytes):
+     * this client owns it and lends it READ|WRITE to each server instance it
+     * binds, revoking the previous grant first (stage_borrow). The server reads
+     * a write's data from it and lands a read's there; the client copies
+     * between it and `data`. */
+    int32_t stage_bid;
+    int32_t stage_borrow;
 
     /* The disk this client addresses: its `block` class instance, carried in
      * every request. A backend serves several devices on one endpoint, so the
@@ -128,10 +134,10 @@ static inline uint8_t* wfs_block_data(wfs_block_t* b) {
     return b->data;
 }
 
-/* Bind the client to a block endpoint and a disk. `buf_id` is this process's
- * block buffer by physical address; `target` is the disk's `block` class
- * instance. Acquires and borrows the request-descriptor buffer, so it may fail:
- * returns 0, or a packed code when that buffer could not be obtained.
+/* Bind the client to a block endpoint and a disk. `target` is the disk's
+ * `block` class instance. Acquires the request-descriptor and staging buffers
+ * and lends them to the server, so it may fail: returns 0, or a packed code
+ * when a buffer could not be obtained or lent.
  *
  * Takes the loop's WASMOS_IPC_HANGUP and SVC_IPC_CLASS_EVENT handlers, which
  * follow the server across a restart, and its timeout hook (on_timeout,
@@ -139,7 +145,7 @@ static inline uint8_t* wfs_block_data(wfs_block_t* b) {
  * must not install its own. */
 wasmos_error_code_t wfs_block_configure(wfs_block_t* b, wasmos_sys_event_loop_t* loop,
                                         int32_t block_endpoint, int32_t reply_endpoint,
-                                        int32_t buf_id, uint32_t target);
+                                        uint32_t target);
 
 /* Subscribe the reply endpoint to `block` class events through the process
  * manager at `proc_endpoint`, as a loop intent, so a new instance of the
@@ -217,8 +223,8 @@ wasmos_error_code_t wfs_block_take_direct(wfs_block_t* b, uint32_t* out_blocks);
 
 /* Begin writing the staged buffer to `block`.
  *
- * Returns the future to await, or NULL when the block could not be staged into
- * the server's buffer and no request was sent. A NULL means the caller has
+ * Returns the future to await, or NULL when the block could not be copied into
+ * the staging buffer and no request was sent. A NULL means the caller has
  * nothing to await, NOT that the write succeeded: wfs_block_take() reports the
  * failure, so the normal await-then-take sequence is correct either way. */
 wasmos_future_t* wfs_block_write_begin(wfs_block_t* b, uint32_t block);

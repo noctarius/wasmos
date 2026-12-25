@@ -1346,14 +1346,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     wasmos_wasm_runtime_init(&g_runtime);
     wasmos_sys_event_loop_init(&g_loop, g_reply_endpoint, 0x7000);
-    if (wfs_block_configure(&g_blk,
-                            &g_loop,
-                            block_endpoint,
-                            g_reply_endpoint,
-                            wasmos_block_buffer_phys(),
-                            g_requested_instance) != WASMOS_ERR_NONE ||
-        g_blk.buf_id < 0) {
-        wfs_log("[fs-wfs] block buffer missing\n");
+    if (wfs_block_configure(
+            &g_blk, &g_loop, block_endpoint, g_reply_endpoint, g_requested_instance) !=
+        WASMOS_ERR_NONE) {
+        wfs_log("[fs-wfs] block client buffers unavailable\n");
         wfs_stall();
     }
     wfs_fd_table_init(&g_fds);

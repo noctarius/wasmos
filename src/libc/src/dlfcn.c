@@ -5,8 +5,9 @@
  * dlopen reads a library package into a transfer buffer it owns and offers it
  * to dl_load, answering what the kernel says is missing -- a NEEDED library,
  * loaded first by the same steps, or the library's data block, taken from
- * calloc -- until the library is linked. It then calls the library's data
- * relocations and constructors itself, in ring 3; a host call cannot run them.
+ * calloc -- until the library is linked. It then calls the library's start
+ * function, data relocations and constructors itself, in ring 3; a host call
+ * cannot run them.
  * The data block is never freed: a library stays loaded. */
 
 #include <dlfcn.h>
@@ -233,8 +234,11 @@ static int32_t dl_load(const char* file, const char* from_dir, size_t from_dir_l
         free(block);
         return rc < 0 ? rc : WASMOS_ERR_DL_INSTANTIATE;
     }
-    /* Dependencies are initialised, so its own relocations and constructors
-     * run now (doc 41, "Initialisation"). */
+    /* Dependencies are initialised, so its own start function, relocations and
+     * constructors run now, in that order (doc 41, "Initialisation"). */
+    if (req.start != 0u) {
+        ((void (*)(void))(uintptr_t)req.start)();
+    }
     if (req.relocs != 0u) {
         ((void (*)(void))(uintptr_t)req.relocs)();
     }

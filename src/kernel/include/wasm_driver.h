@@ -66,7 +66,12 @@ typedef struct {
     uint32_t endpoint;     /* IPC endpoint for service requests */
     ksync_spinlock_t lock; /* guards WARP module re-entrancy */
     uint8_t active;
+    /* 1 once the module's start function returned, or it has none; set only
+     * then, so a call never runs an export of a module that is not started. */
     uint8_t started;
+    /* 1 once the start function trapped or could not be run: every later call
+     * is refused (WASMOS_ERR_APP_ENTRY_START_FUNCTION), never run without it. */
+    uint8_t start_failed;
 #ifdef WASMOS_WASM_RUNTIME_WARP
     uint64_t r3_user_root;   /* per-module user CR3 for ring-3 execution */
     uint64_t r3_stack_phys;  /* per-module ring-3 stack physical base */
@@ -93,6 +98,9 @@ typedef struct {
     uint32_t endpoint;  /* IPC endpoint for service requests */
     ksync_mutex_t lock; /* serializes wasm3 runtime entry for this driver */
     uint8_t active;
+    /* 1 once the start function failed (wasm_driver_run_start): every later
+     * call is refused, never run without it. */
+    uint8_t start_failed;
 } wasm_driver_t;
 
 #endif /* WASMOS_WASM_RUNTIME */

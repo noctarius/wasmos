@@ -191,20 +191,42 @@ static int wfs_block_direct_relend(wfs_block_t* b, int32_t endpoint) {
     return 0;
 }
 
-/* A new instance serves the disk at `endpoint`: lend it the request buffer and
- * resend what is held. The previous grant is revoked first; a buffer is lent to
- * one borrower at a time. An armed client buffer is re-lent too, and a held
- * direct read is resent naming the new reborrow, since the old one names the
- * dead instance. */
-static void wfs_block_rebind(wfs_block_t* b, int32_t endpoint) {
+/* Lend the request buffer (READ) and the staging buffer (READ|WRITE) to the
+ * server at `endpoint`, revoking the grants to its predecessor first; a buffer
+ * is lent to one borrower at a time. Returns 0, or -1 with neither lent. */
+static int wfs_block_lend(wfs_block_t* b, int32_t endpoint) {
     if (b->req_borrow >= 0) {
         (void)wasmos_xfer_buffer_unborrow(b->req_borrow);
         b->req_borrow = -1;
     }
-    b->block_endpoint = -1;
+    if (b->stage_borrow >= 0) {
+        (void)wasmos_xfer_buffer_unborrow(b->stage_borrow);
+        b->stage_borrow = -1;
+    }
     b->req_borrow = wasmos_xfer_buffer_borrow(endpoint, b->req_bid, WASMOS_BUFFER_GRANT_READ);
     if (b->req_borrow < 0) {
         b->req_borrow = -1;
+        return -1;
+    }
+    b->stage_borrow = wasmos_xfer_buffer_borrow(
+        endpoint, b->stage_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    if (b->stage_borrow < 0) {
+        b->stage_borrow = -1;
+        (void)wasmos_xfer_buffer_unborrow(b->req_borrow);
+        b->req_borrow = -1;
+        return -1;
+    }
+    return 0;
+}
+
+/* A new instance serves the disk at `endpoint`: lend it the request and
+ * staging buffers and resend what is held. An armed client buffer is re-lent
+ * too, and a held direct read is resent naming the new reborrow, since the old
+ * one names the dead instance. A held staged transfer is resent unchanged: the
+ * staging buffer is the same object, lent afresh. */
+static void wfs_block_rebind(wfs_block_t* b, int32_t endpoint) {
+    b->block_endpoint = -1;
+    if (wfs_block_lend(b, endpoint) != 0) {
         return;
     }
     b->block_endpoint = endpoint;
@@ -287,13 +309,14 @@ wasmos_error_code_t wfs_block_follow(wfs_block_t* b, int32_t proc_endpoint) {
 
 wasmos_error_code_t wfs_block_configure(wfs_block_t* b, wasmos_sys_event_loop_t* loop,
                                         int32_t block_endpoint, int32_t reply_endpoint,
-                                        int32_t buf_id, uint32_t target) {
+                                        uint32_t target) {
     b->loop = loop;
     b->block_endpoint = block_endpoint;
     b->reply_endpoint = reply_endpoint;
-    b->buf_id = buf_id;
     b->target = target;
     b->req_bid = -1;
+    b->stage_bid = -1;
+    b->stage_borrow = -1;
     b->block_size = WFS_BLOCK_SIZE_MIN;
     b->staged_block = WFS_BLOCK_NONE;
     b->pending_block = WFS_BLOCK_NONE;
@@ -311,21 +334,26 @@ wasmos_error_code_t wfs_block_configure(wfs_block_t* b, wasmos_sys_event_loop_t*
     b->direct_borrow = 0;
     b->direct_pending = 0u;
 
-    /* The descriptor buffer is the CLIENT's and is borrowed to the server, which
-     * is the direction docs/architecture/12-dma-transfers.md requires: the
-     * requester owns the object and the backend is a transient grantee. READ is
-     * the whole grant it needs -- a backend reads the request and never writes
-     * it. Acquired once here rather than per transfer, because a per-request
-     * acquire is a per-request round trip for a buffer whose contents change but
-     * whose identity does not. */
+    /* The descriptor and staging buffers are the CLIENT's and are borrowed to
+     * the server, which is the direction docs/architecture/12-dma-transfers.md
+     * requires: the requester owns the object and the backend is a transient
+     * grantee. READ is the whole grant the descriptor needs -- a backend reads
+     * the request and never writes it -- and READ|WRITE the staging buffer's,
+     * which a read lands in and a write is taken from. Acquired once here
+     * rather than per transfer, because a per-request acquire is a per-request
+     * round trip for a buffer whose contents change but whose identity does
+     * not. */
     b->req_bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(wasmos_block_request_t));
     if (b->req_bid < 0) {
+        b->req_bid = -1;
         return WASMOS_ERR_FS_BUFFER;
     }
-    b->req_borrow =
-        wasmos_xfer_buffer_borrow(b->block_endpoint, b->req_bid, WASMOS_BUFFER_GRANT_READ);
-    if (b->req_borrow < 0) {
-        b->req_borrow = -1;
+    b->stage_bid = wasmos_xfer_buffer_acquire((int32_t)WFS_BLOCK_SIZE_MAX);
+    if (b->stage_bid < 0 || wfs_block_lend(b, b->block_endpoint) != 0) {
+        if (b->stage_bid >= 0) {
+            (void)wasmos_xfer_buffer_release(b->stage_bid);
+        }
+        b->stage_bid = -1;
         (void)wasmos_xfer_buffer_release(b->req_bid);
         b->req_bid = -1;
         return WASMOS_ERR_FS_BUFFER;
@@ -402,10 +430,12 @@ static wasmos_future_t* submit(wfs_block_t* b, uint32_t block, int write) {
      * rather than by every caller. */
     req.lba = (uint64_t)block * sectors;
     req.sector_count = sectors;
-    /* The payload still lands directly in this process's block buffer; the
-     * descriptor says where it goes, never what goes there. */
-    req.dst_kind = (uint32_t)BLOCK_DST_BLOCK_BUFFER;
-    req.dst_phys = (uint32_t)b->buf_id;
+    /* The payload lands in (or, for a write, is taken from) the staging buffer
+     * this client lent the server; the descriptor says where it goes, never
+     * what goes there. */
+    req.dst_kind = (uint32_t)BLOCK_DST_XFER_BUFFER;
+    req.dst_buffer_id = b->stage_bid;
+    req.dst_borrow_id = b->stage_borrow;
     return send_request(b, write ? BLOCK_IPC_WRITE_REQ : BLOCK_IPC_READ_REQ, &req);
 }
 
@@ -534,13 +564,12 @@ wasmos_future_t* wfs_block_write_begin(wfs_block_t* b, uint32_t block) {
     if (b->in_flight) {
         return 0;
     }
-    /* A write request names the SERVER's buffer, so the staged block has to be
+    /* A write request names the staging buffer, so the staged block has to be
      * copied into it first -- the reverse of the copy wfs_block_take does for a
      * read. Without this the server persists whatever that buffer already held.
      * Refusing here rather than submitting is what keeps a failed stage from
      * writing the wrong bytes to a real block. */
-    if (wasmos_block_buffer_write(
-            b->buf_id, addr_cast(int32_t, b->data), (int32_t)b->block_size, 0) != 0) {
+    if (wasmos_xfer_buffer_write(b->stage_bid, b->data, (int32_t)b->block_size, 0) != 0) {
         b->stage_failed = 1u;
         wfs_block_invalidate(b);
         return 0;
@@ -566,12 +595,18 @@ wasmos_error_code_t wfs_block_take(wfs_block_t* b) {
     }
     reply = &b->reply;
 
-    /* A read lands in the server's buffer; pull it into the staged block. A
-     * write left the buffer holding what was written, so the tag is valid for
-     * the block written exactly as a read's is. */
+    /* A server may move fewer sectors than asked and report the count; a
+     * staged transfer is one whole block, so a short one is a failed one. */
+    if ((reply->type == BLOCK_IPC_READ_RESP || reply->type == BLOCK_IPC_WRITE_RESP) &&
+        reply->arg1 != (int32_t)(b->block_size / WFS_SECTOR_BYTES)) {
+        wfs_block_invalidate(b);
+        return WASMOS_ERR_FS_IO;
+    }
+    /* A read lands in the staging buffer; pull it into the staged block. A
+     * write left `data` holding what was written, so the tag is valid for the
+     * block written exactly as a read's is. */
     if (reply->type == BLOCK_IPC_READ_RESP &&
-        wasmos_block_buffer_copy(
-            b->buf_id, addr_cast(int32_t, b->data), (int32_t)b->block_size, 0) != 0) {
+        wasmos_xfer_buffer_read(b->stage_bid, b->data, (int32_t)b->block_size, 0) != 0) {
         wfs_block_invalidate(b);
         return WASMOS_ERR_FS_BUFFER;
     }

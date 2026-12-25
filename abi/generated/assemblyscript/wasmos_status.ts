@@ -99,7 +99,8 @@ export const WASMOS_ERR_PROC_SPAWN_NO_RUNTIME: i32 = -0x0001001A; // the package
 export const WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: i32 = -0x0001001B; // the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down
 export const WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: i32 = -0x0001001C; // the reserved lifecycle messages could not be attached to the new child, which was killed before it ran
 export const WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: i32 = -0x0001001D; // the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created
-export const WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE: i32 = -0x0001001E; // the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
+export const WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: i32 = -0x0001001E; // the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created
+export const WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE: i32 = -0x0001001F; // the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
 export const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 export const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 export const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -149,6 +150,11 @@ export const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002E; // the file name
 export const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002F; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
 export const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x00020030; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
 export const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020031; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC: i32 = -0x00020032; // the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_READ: i32 = -0x00020033; // the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: i32 = -0x00020034; // the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: i32 = -0x00020035; // the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written
+export const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: i32 = -0x00020036; // the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for
 export const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 export const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 export const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -372,6 +378,7 @@ export const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process bloc
 export const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 export const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address
 export const WASMOS_ERR_BLOCK_RANGE: i32 = -0x00140004; // the requested offset/length lies outside the buffer
+export const WASMOS_ERR_BLOCK_NOT_OWNER: i32 = -0x00140005; // the physical address names no block buffer of the calling process; a block buffer is reachable only by the process it belongs to, and knowing another's address grants nothing
 export const WASMOS_ERR_THREAD_BAD_ENTRY: i32 = -0x00150001; // the entry token is not a NUL-terminated name inside the guest's linear memory
 export const WASMOS_ERR_THREAD_SPAWN_FAILED: i32 = -0x00150002; // the VM thread could not be created
 export const WASMOS_ERR_THREAD_JOIN_FAILED: i32 = -0x00150003; // the thread cannot be joined because it was detached
@@ -412,6 +419,8 @@ export const WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED: i32 = -0x00190009; // a 
 export const WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR: i32 = -0x0019000A; // the device has no descriptor to report, so it cannot be identified
 export const WASMOS_ERR_BLOCK_DEV_QUEUE_FULL: i32 = -0x0019000B; // a service in front of the device has no free slot to accept this request; retryable once an in-flight one completes. Distinct from NOT_READY, which is about the device, and from UNIT_CLAIMED, which is about another client holding it
 export const WASMOS_ERR_BLOCK_DEV_GONE: i32 = -0x0019000C; // the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered
+export const WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND: i32 = -0x0019000D; // the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names
+export const WASMOS_ERR_BLOCK_DEV_NOT_LENT: i32 = -0x0019000E; // the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names
 export const WASMOS_ERR_SUPERVISOR_BAD_DESC: i32 = -0x001A0001; // the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor
 export const WASMOS_ERR_SUPERVISOR_BAD_SPEC: i32 = -0x001A0002; // the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option
 export const WASMOS_ERR_SUPERVISOR_EXISTS: i32 = -0x001A0003; // a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed
@@ -509,6 +518,7 @@ export const WASMOS_ERR_APPREG_ALTERED: i32 = -0x00250005; // the package is sig
 export const WASMOS_ERR_APPREG_NOT_INSTALLED: i32 = -0x00250006; // no package of that file name is in the install directory
 export const WASMOS_ERR_APPREG_NOT_A_PACKAGE: i32 = -0x00250007; // the path cannot be opened or read, or does not hold a package whose header and asset table parse
 export const WASMOS_ERR_APPREG_BUSY: i32 = -0x00250008; // the sender already has a describe that has not been answered; send the next once it has (retryable)
+export const WASMOS_ERR_APPREG_BAD_CATALOG: i32 = -0x00250009; // the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry
 export const WASMOS_ERR_PROCESS_TABLE_FULL: i32 = -0x00260001; // every slot of the process table is in use and no memory is left to grow it
 export const WASMOS_ERR_PROCESS_ADDRESS_SPACE: i32 = -0x00260002; // the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table
 export const WASMOS_ERR_PROCESS_NAME_TOO_LONG: i32 = -0x00260003; // the process name does not fit PROCESS_NAME_MAX
@@ -524,12 +534,12 @@ export const WASMOS_ERR_SYSFS_BAD_REQUEST: i32 = -0x00270006; // the registratio
 export const WASMOS_ERR_DL_NOT_FOUND: i32 = -0x00280001; // a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'
 export const WASMOS_ERR_DL_BAD_FORMAT: i32 = -0x00280002; // a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes
 export const WASMOS_ERR_DL_UNSUPPORTED: i32 = -0x00280003; // a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table
-export const WASMOS_ERR_DL_UNRESOLVED: i32 = -0x00280004; // a non-weak import is defined by no module of the link set and is no host call
+export const WASMOS_ERR_DL_UNRESOLVED: i32 = -0x00280004; // a non-weak import is defined by no module of the link set and is no host call, or a library dlopen loads names an import as its start function, which is not supported
 export const WASMOS_ERR_DL_SIGNATURE: i32 = -0x00280005; // a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type
 export const WASMOS_ERR_DL_LAYOUT: i32 = -0x00280006; // the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits
 export const WASMOS_ERR_DL_NOT_LIBRARY: i32 = -0x00280007; // a NEEDED name or a dl_load buffer holds a package that is not a library package
 export const WASMOS_ERR_DL_RUNTIME: i32 = -0x00280008; // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
-export const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
+export const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module
 export const WASMOS_ERR_DL_NOT_LINK_SET: i32 = -0x0028000A; // dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join
 export const WASMOS_ERR_DL_BAD_HANDLE: i32 = -0x0028000B; // dl_sym names a handle no library of the calling program's link set has
 export const WASMOS_ERR_DL_BAD_REQUEST: i32 = -0x0028000C; // the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library
@@ -551,7 +561,8 @@ export const WASMOS_ERR_LIBSYS_NO_REPLY: i32 = -0x002A0006; // the awaited reply
 export const WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: i32 = -0x002A0007; // the peer answered with a message type the helper does not accept, carrying no error code of its own
 export const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x002A0008; // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
 export const WASMOS_ERR_LIBSYS_PATH_TOO_LONG: i32 = -0x002A0009; // the path does not fit the transfer buffer
-export const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
+export const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task
+export const WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED: i32 = -0x002A000B; // a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered
 export const WASMOS_ERR_APP_ENTRY_NOT_STARTED: i32 = -0x002B0001; // the instance is not running: it was never started, or it was stopped; no guest code ran
 export const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module exports no function of that name
 export const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
@@ -702,6 +713,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: return "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down";
     case WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: return "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran";
     case WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: return "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created";
+    case WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: return "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created";
     case WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE: return "the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created";
     case WASMOS_ERR_PROC_PM_BUSY: return "PM already has an incompatible in-flight operation";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "source endpoint owner lookup failed";
@@ -752,6 +764,11 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: return "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse";
     case WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: return "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR";
     case WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: return "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC: return "the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_READ: return "the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: return "the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: return "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written";
+    case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: return "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";
@@ -975,6 +992,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the block buffer's physical address is at or above 2 GiB, which the i32 return value cannot carry as a non-negative address";
     case WASMOS_ERR_BLOCK_RANGE: return "the requested offset/length lies outside the buffer";
+    case WASMOS_ERR_BLOCK_NOT_OWNER: return "the physical address names no block buffer of the calling process; a block buffer is reachable only by the process it belongs to, and knowing another's address grants nothing";
     case WASMOS_ERR_THREAD_BAD_ENTRY: return "the entry token is not a NUL-terminated name inside the guest's linear memory";
     case WASMOS_ERR_THREAD_SPAWN_FAILED: return "the VM thread could not be created";
     case WASMOS_ERR_THREAD_JOIN_FAILED: return "the thread cannot be joined because it was detached";
@@ -1015,6 +1033,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR: return "the device has no descriptor to report, so it cannot be identified";
     case WASMOS_ERR_BLOCK_DEV_QUEUE_FULL: return "a service in front of the device has no free slot to accept this request; retryable once an in-flight one completes. Distinct from NOT_READY, which is about the device, and from UNIT_CLAIMED, which is about another client holding it";
     case WASMOS_ERR_BLOCK_DEV_GONE: return "the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered";
+    case WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND: return "the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names";
+    case WASMOS_ERR_BLOCK_DEV_NOT_LENT: return "the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names";
     case WASMOS_ERR_SUPERVISOR_BAD_DESC: return "the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor";
     case WASMOS_ERR_SUPERVISOR_BAD_SPEC: return "the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option";
     case WASMOS_ERR_SUPERVISOR_EXISTS: return "a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed";
@@ -1112,6 +1132,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_APPREG_NOT_INSTALLED: return "no package of that file name is in the install directory";
     case WASMOS_ERR_APPREG_NOT_A_PACKAGE: return "the path cannot be opened or read, or does not hold a package whose header and asset table parse";
     case WASMOS_ERR_APPREG_BUSY: return "the sender already has a describe that has not been answered; send the next once it has (retryable)";
+    case WASMOS_ERR_APPREG_BAD_CATALOG: return "the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry";
     case WASMOS_ERR_PROCESS_TABLE_FULL: return "every slot of the process table is in use and no memory is left to grow it";
     case WASMOS_ERR_PROCESS_ADDRESS_SPACE: return "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table";
     case WASMOS_ERR_PROCESS_NAME_TOO_LONG: return "the process name does not fit PROCESS_NAME_MAX";
@@ -1127,12 +1148,12 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_DL_NOT_FOUND: return "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'";
     case WASMOS_ERR_DL_BAD_FORMAT: return "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes";
     case WASMOS_ERR_DL_UNSUPPORTED: return "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table";
-    case WASMOS_ERR_DL_UNRESOLVED: return "a non-weak import is defined by no module of the link set and is no host call";
+    case WASMOS_ERR_DL_UNRESOLVED: return "a non-weak import is defined by no module of the link set and is no host call, or a library dlopen loads names an import as its start function, which is not supported";
     case WASMOS_ERR_DL_SIGNATURE: return "a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type";
     case WASMOS_ERR_DL_LAYOUT: return "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits";
     case WASMOS_ERR_DL_NOT_LIBRARY: return "a NEEDED name or a dl_load buffer holds a package that is not a library package";
     case WASMOS_ERR_DL_RUNTIME: return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table";
-    case WASMOS_ERR_DL_INSTANTIATE: return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module";
+    case WASMOS_ERR_DL_INSTANTIATE: return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; or a module's start function, relocations or constructors trapped; the kernel log names the module";
     case WASMOS_ERR_DL_NOT_LINK_SET: return "dl_load or dl_sym from a program that is not a link set: its main module carries no dylink.0, so it has no shared memory and table a library could join";
     case WASMOS_ERR_DL_BAD_HANDLE: return "dl_sym names a handle no library of the calling program's link set has";
     case WASMOS_ERR_DL_BAD_REQUEST: return "the dl_load request is of another version, names an empty or overlong soname or one containing '/', or offers a data block that is not inside the linear memory, too small or misaligned for the library";
@@ -1154,7 +1175,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: return "the peer answered with a message type the helper does not accept, carrying no error code of its own";
     case WASMOS_ERR_LIBSYS_NOT_REGISTERED: return "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked";
     case WASMOS_ERR_LIBSYS_PATH_TOO_LONG: return "the path does not fit the transfer buffer";
-    case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: return "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure";
+    case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: return "a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task";
+    case WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED: return "a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered";
     case WASMOS_ERR_APP_ENTRY_NOT_STARTED: return "the instance is not running: it was never started, or it was stopped; no guest code ran";
     case WASMOS_ERR_APP_ENTRY_NO_EXPORT: return "the module exports no function of that name";
     case WASMOS_ERR_APP_ENTRY_START_FUNCTION: return "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module";

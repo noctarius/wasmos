@@ -35,7 +35,6 @@
  */
 #include <stdint.h>
 #include "stdio.h"
-#include "wasmos_cast.h"
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h" /* wasmos_sys_streq */
@@ -81,6 +80,9 @@ static int32_t block_transfer(int32_t endpoint, int32_t req_type, const wasmos_b
         g_req_bid = -1;
         return 0;
     }
+    /* TODO(#139): a synchronous call; while it waits nothing else this process
+     * owes is served, and a provider that never answers hangs the tool. It
+     * belongs on an IPC future. */
     rc = wasmos_ipc_call(endpoint,
                          g_reply_endpoint,
                          req_type,
@@ -201,36 +203,53 @@ static int identify(int32_t endpoint, uint32_t instance, wasmos_block_descriptor
     return 0;
 }
 
-/* Read one sector into this process's block buffer and copy its first bytes
- * out. Returns 0, or the provider's packed error code (negative) when the read
- * is refused, or -1 when the exchange itself failed. */
+/* Acquire a one-sector transfer buffer and lend it READ|WRITE to `endpoint`:
+ * the backend lands a read there and takes a write from it. Returns the buffer
+ * id, or a packed error code (negative). The caller releases it, which revokes
+ * the grant. */
+static int32_t sector_buffer(int32_t endpoint) {
+    int32_t bid = wasmos_xfer_buffer_acquire(BLKINFO_SECTOR_BYTES);
+    if (bid < 0) {
+        return WASMOS_ERR_XFER_BUFFER_INTERNAL;
+    }
+    if (wasmos_xfer_buffer_borrow(
+            endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return WASMOS_ERR_XFER_BUFFER_INTERNAL;
+    }
+    return bid;
+}
+
+/* Read one sector into a transfer buffer lent to the provider and copy its
+ * first bytes out. Returns 0, or a packed error code: the provider's own when
+ * it refused the read, a local one naming the step that failed otherwise. */
 static int read_sector(int32_t endpoint, uint32_t instance, uint32_t lba, uint8_t* preview) {
     wasmos_ipc_message_t reply;
     wasmos_block_request_t req = {0};
-    int32_t buffer_phys = wasmos_block_buffer_phys();
-    if (buffer_phys < 0) {
-        return -1;
+    int rc;
+    int32_t bid = sector_buffer(endpoint);
+    if (bid < 0) {
+        return (int)bid;
     }
     req.version = BLOCK_REQUEST_VERSION;
     req.target = instance;
     req.lba = lba;
     req.sector_count = 1u;
-    req.dst_kind = BLOCK_DST_BLOCK_BUFFER;
-    req.dst_phys = (uint32_t)buffer_phys;
+    req.dst_kind = BLOCK_DST_XFER_BUFFER;
+    req.dst_buffer_id = bid;
     if (block_transfer(endpoint, BLOCK_IPC_READ_REQ, &req, &reply) == 0) {
-        return -1;
+        rc = WASMOS_ERR_BLOCK_DEV_NOT_READY;
+    } else if (reply.type == BLOCK_IPC_ERROR) {
+        rc = (int)reply.arg0;
+    } else if (reply.type != BLOCK_IPC_READ_RESP || reply.arg0 != 0 || reply.arg1 != 1) {
+        rc = WASMOS_ERR_BLOCK_DEV_UNSUPPORTED_REQUEST;
+    } else if (wasmos_xfer_buffer_read(bid, preview, BLKINFO_PREVIEW_BYTES, 0) != 0) {
+        rc = WASMOS_ERR_XFER_BUFFER_INTERNAL;
+    } else {
+        rc = 0;
     }
-    if (reply.type == BLOCK_IPC_ERROR) {
-        return (int)reply.arg0;
-    }
-    if (reply.type != BLOCK_IPC_READ_RESP || reply.arg0 != 0) {
-        return -1;
-    }
-    if (wasmos_block_buffer_copy(
-            buffer_phys, addr_cast(int32_t, preview), BLKINFO_PREVIEW_BYTES, 0) != 0) {
-        return -1;
-    }
-    return 0;
+    (void)wasmos_xfer_buffer_release(bid);
+    return rc;
 }
 
 /* Fill one sector with the write pattern for `lba` and hand it to the provider.
@@ -243,12 +262,10 @@ static int write_sector(int32_t endpoint, uint32_t instance, uint32_t lba) {
     wasmos_ipc_message_t reply;
     wasmos_block_request_t req = {0};
     uint8_t sector[BLKINFO_SECTOR_BYTES];
-    int32_t buffer_phys = wasmos_block_buffer_phys();
+    int32_t bid;
+    int rc;
     uint32_t i;
 
-    if (buffer_phys < 0) {
-        return WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR;
-    }
     for (i = 0; i < sizeof(sector); ++i) {
         sector[i] = 0;
     }
@@ -256,31 +273,35 @@ static int write_sector(int32_t endpoint, uint32_t instance, uint32_t lba) {
         sector[i] = (uint8_t)BLKINFO_WRITE_TAG[i];
     }
     sector[i] = (uint8_t)(lba & 0xFFu);
-    if (wasmos_block_buffer_write(
-            buffer_phys, addr_cast(int32_t, sector), (int32_t)sizeof(sector), 0) != 0) {
+    bid = sector_buffer(endpoint);
+    if (bid < 0) {
+        return (int)bid;
+    }
+    if (wasmos_xfer_buffer_write(bid, sector, (int32_t)sizeof(sector), 0) != 0) {
+        (void)wasmos_xfer_buffer_release(bid);
         return WASMOS_ERR_XFER_BUFFER_INTERNAL;
     }
     req.version = BLOCK_REQUEST_VERSION;
     req.target = instance;
     req.lba = lba;
     req.sector_count = 1u;
-    req.dst_kind = BLOCK_DST_BLOCK_BUFFER;
-    req.dst_phys = (uint32_t)buffer_phys;
+    req.dst_kind = BLOCK_DST_XFER_BUFFER;
+    req.dst_buffer_id = bid;
     if (block_transfer(endpoint, BLOCK_IPC_WRITE_REQ, &req, &reply) == 0) {
         /* No reply arrived at all -- the send failed or the provider never
          * answered. Distinct from a provider that answered with a failure. */
-        return WASMOS_ERR_BLOCK_DEV_NOT_READY;
+        rc = WASMOS_ERR_BLOCK_DEV_NOT_READY;
+    } else if (reply.type == BLOCK_IPC_ERROR) {
+        rc = (int)reply.arg0;
+    } else if (reply.type != BLOCK_IPC_WRITE_RESP) {
+        rc = WASMOS_ERR_BLOCK_DEV_UNSUPPORTED_REQUEST;
+    } else {
+        /* A WRITE_RESP carries the provider's status in arg0; a non-zero one IS
+         * the packed code and is returned as it stands. */
+        rc = (int)reply.arg0;
     }
-    if (reply.type == BLOCK_IPC_ERROR) {
-        return (int)reply.arg0;
-    }
-    if (reply.type != BLOCK_IPC_WRITE_RESP) {
-        return WASMOS_ERR_BLOCK_DEV_UNSUPPORTED_REQUEST;
-    }
-    /* A WRITE_RESP carries the provider's status in arg0; a non-zero one IS the
-     * packed code and is returned as it stands. Collapsing it to -1 discarded the
-     * only description of the failure that existed. */
-    return (int)reply.arg0;
+    (void)wasmos_xfer_buffer_release(bid);
+    return rc;
 }
 
 int main(void) {
@@ -352,9 +373,9 @@ int main(void) {
 
     shown = (count < BLKINFO_MAX_PROVIDERS) ? count : BLKINFO_MAX_PROVIDERS;
     for (int32_t i = 0; i < shown; ++i) {
-        /* Zeroed rather than left indeterminate: the block buffer is filled
-         * through an address-as-integer host call, so no analyser (and no
-         * reader) can see that read_sector writes it. */
+        /* Zeroed rather than left indeterminate: read_sector fills it through
+         * wasmos_xfer_buffer_read, an address-as-integer host call whose write
+         * no analyser can see. */
         uint8_t preview[BLKINFO_PREVIEW_BYTES] = {0};
         /* Zeroed for the same reason as `preview` above: identify() fills it
          * through wasmos_xfer_buffer_read, an address-as-integer host call whose

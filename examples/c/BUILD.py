@@ -15,6 +15,7 @@ from wasmos_rules import (
 
 # Examples laid out as <name>/<name>.c with <name>/linker.metadata.
 SIMPLE = [
+    "block_dma_probe",
     "chardev_preempt",
     "console_flood",
     "console_claim_deny",
@@ -318,6 +319,8 @@ def build(b):
         _aot_probe(c)
     with b.component(switch("unknown_hostcall")) as c:
         _unknown_hostcall(c)
+    with b.component(switch("startfn_probe")) as c:
+        _startfn_probe(c)
     with b.component(switch("builtin_probe")) as c:
         _builtin_probe(c)
     with b.component(switch("big_probe")) as c:
@@ -675,6 +678,93 @@ def _unknown_hostcall(b):
         aot=False,
     )
     install(b, "examples/badimprt.wap", wap)
+
+
+def _startfn_probe(b):
+    # Packages whose wasm start function is one of startfn_probe.c's exports
+    # (tests/test_start_function.py): a static module per start function, and
+    # a position-independent main module, which starts as a dylink.0 link set,
+    # per trapping one. The start section is written after the link
+    # (scripts/wasm_set_start.py); the packages run from JIT code.
+    set_start = b.root / "scripts/wasm_set_start.py"
+    manifest = b.src("startfn_probe/linker.metadata")
+    variants = (
+        ("startfn_probe", False, ("unreachable", "divide", "recurse", "ok")),
+        ("startfn_pie", True, ("unreachable", "divide", "recurse")),
+    )
+    for core, pie, starts in variants:
+        if (
+            guest(
+                b,
+                core,
+                [b.src("startfn_probe/startfn_probe.c")],
+                manifest=manifest,
+                aot=False,
+                pie=pie,
+            )
+            is None
+        ):
+            return
+        for start in starts:
+            name = f"{core}_{start}"
+            b.command(
+                [f"{name}.wasm"],
+                [
+                    b.tools["python"],
+                    set_start,
+                    f"{core}.wasm",
+                    f"{name}.wasm",
+                    f"startfn_{start}",
+                ],
+                inputs=[f"{core}.wasm"],
+                implicit=[set_start],
+                description=f"START {name}.wasm",
+            )
+            wap = pack(b, name, f"{name}.wasm", manifest, aot=False)
+            install(b, f"examples/{name}.wap", wap)
+    # A library per start function of libstartfn.c, which startfn_dlopen, a
+    # position-independent main module, loads with dlopen (doc 41, "dlopen"):
+    # JIT code for each, and the returning one also from AOT code.
+    lib_manifest = b.src("startfn_probe/libstartfn.metadata")
+    lib = guest(
+        b,
+        "libstartfn",
+        [b.src("startfn_probe/libstartfn.c")],
+        manifest=lib_manifest,
+        shared=True,
+    )
+    if lib is None:
+        return
+    for start, aot in (
+        ("unreachable", False),
+        ("divide", False),
+        ("recurse", False),
+        ("ok", False),
+        ("ok", True),
+    ):
+        name = f"libstartfn_{start}" + ("_aot" if aot else "")
+        b.command(
+            [f"{name}.wasm"],
+            [
+                b.tools["python"],
+                set_start,
+                library_stub("libstartfn"),
+                f"{name}.wasm",
+                f"startfn_lib_{start}",
+            ],
+            inputs=[library_stub("libstartfn")],
+            implicit=[set_start],
+            description=f"START {name}.wasm",
+        )
+        wlp = pack(b, name, f"{name}.wasm", lib_manifest, aot=aot, ext="wlp")
+        install(b, f"examples/{name}.wlp", wlp)
+    _simple(
+        b,
+        "startfn_dlopen",
+        source="startfn_probe/startfn_dlopen.c",
+        manifest="startfn_probe/startfn_dlopen.metadata",
+        pie=True,
+    )
 
 
 def _builtin_probe(b):

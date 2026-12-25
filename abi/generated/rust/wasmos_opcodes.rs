@@ -186,6 +186,30 @@ pub const PROC_IPC_APP_ASSET: i32 = 0x217;
 /// _VERIFY_READ (the file could not be read), _VERIFY_NOT_PACKAGE,
 /// _CALLER_FSBUF, _FS_UNAVAILABLE, _NO_PM_FSBUF or _BAD_ENDPOINT.
 pub const PROC_IPC_APP_VERIFY: i32 = 0x218;
+/// The payload of the signed file at a filesystem path
+/// (wasmos_signed_file_format.h), once its signature has been checked
+/// with the keys packages are checked with: the build's app catalog
+/// (/boot/system/apps.catalog) is one. The request is a
+/// wasmos_signed_file_desc_t in a transfer buffer the caller owns and
+/// has lent READ|WRITE to the process manager: arg0=buffer_id
+/// arg1=offset arg2=size of the region; the path and the data area lie
+/// in the same region at the offsets the descriptor names. The process
+/// manager reads the file through fs-manager, as it does for a path
+/// spawn, checks its container (magic, version, header size, the kind
+/// the descriptor expects, the sizes) and verifies the trailing
+/// signature record over every byte before it, then copies the payload
+/// it verified into the data area and fills the descriptor's trust
+/// level (APP_TRUST_SYSTEM, _PUBLISHER, _UNSIGNED or _INVALID; the
+/// allowlist does not apply), payload size and signer key id. Answered
+/// once the read completes, so a caller must treat it as a deferred
+/// reply.
+/// On success: PROC_IPC_RESP, arg0=the trust level, arg1=payload bytes.
+/// On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC,
+/// _SIGNED_FILE_READ (the file could not be read), _SIGNED_FILE_BAD_FORMAT,
+/// _SIGNED_FILE_TOO_LARGE (the descriptor's payload_size says how large
+/// the payload is; nothing else was written), _CALLER_FSBUF,
+/// _FS_UNAVAILABLE, _NO_PM_FSBUF or _BAD_ENDPOINT.
+pub const PROC_IPC_SIGNED_FILE_READ: i32 = 0x219;
 pub const PROC_IPC_RESP: i32 = 0x280;
 pub const PROC_IPC_ERROR: i32 = 0x2FF;
 

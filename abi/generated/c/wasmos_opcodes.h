@@ -213,6 +213,31 @@ enum {
      * _CALLER_FSBUF, _FS_UNAVAILABLE, _NO_PM_FSBUF or _BAD_ENDPOINT.
      */
     PROC_IPC_APP_VERIFY = 0x218,
+    /* The payload of the signed file at a filesystem path
+     * (wasmos_signed_file_format.h), once its signature has been checked
+     * with the keys packages are checked with: the build's app catalog
+     * (/boot/system/apps.catalog) is one. The request is a
+     * wasmos_signed_file_desc_t in a transfer buffer the caller owns and
+     * has lent READ|WRITE to the process manager: arg0=buffer_id
+     * arg1=offset arg2=size of the region; the path and the data area lie
+     * in the same region at the offsets the descriptor names. The process
+     * manager reads the file through fs-manager, as it does for a path
+     * spawn, checks its container (magic, version, header size, the kind
+     * the descriptor expects, the sizes) and verifies the trailing
+     * signature record over every byte before it, then copies the payload
+     * it verified into the data area and fills the descriptor's trust
+     * level (APP_TRUST_SYSTEM, _PUBLISHER, _UNSIGNED or _INVALID; the
+     * allowlist does not apply), payload size and signer key id. Answered
+     * once the read completes, so a caller must treat it as a deferred
+     * reply.
+     * On success: PROC_IPC_RESP, arg0=the trust level, arg1=payload bytes.
+     * On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC,
+     * _SIGNED_FILE_READ (the file could not be read), _SIGNED_FILE_BAD_FORMAT,
+     * _SIGNED_FILE_TOO_LARGE (the descriptor's payload_size says how large
+     * the payload is; nothing else was written), _CALLER_FSBUF,
+     * _FS_UNAVAILABLE, _NO_PM_FSBUF or _BAD_ENDPOINT.
+     */
+    PROC_IPC_SIGNED_FILE_READ = 0x219,
     PROC_IPC_RESP = 0x280,
     PROC_IPC_ERROR = 0x2FF,
 };
@@ -2313,6 +2338,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x216: return "PROC_IPC_MODULE_META_FILE";
         case 0x217: return "PROC_IPC_APP_ASSET";
         case 0x218: return "PROC_IPC_APP_VERIFY";
+        case 0x219: return "PROC_IPC_SIGNED_FILE_READ";
         case 0x280: return "PROC_IPC_RESP";
         case 0x2FF: return "PROC_IPC_ERROR";
         default: return "UNKNOWN";

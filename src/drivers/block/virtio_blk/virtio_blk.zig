@@ -285,18 +285,21 @@ const MAX_QUEUE: u16 = 256;
 
 /// Fixed 512-byte sector, which is what the block IPC protocol is defined in.
 const SECTOR_BYTES: u32 = 512;
-/// Sectors one request may move, by destination. A read into a transfer buffer
-/// is one physically contiguous range and one data descriptor, so it may carry
-/// a 64 KiB run; a transfer to or from the requester's block buffer is one
-/// filesystem block. A device that advertises a smaller maximum segment
-/// (VIRTIO_BLK_F_SIZE_MAX) moves fewer and reports the count it moved.
+/// Sectors one request may move. A transfer buffer is one physically
+/// contiguous range, so a run of up to 64 KiB is one data range. A device that
+/// advertises a smaller maximum segment (VIRTIO_BLK_F_SIZE_MAX) moves fewer and
+/// reports the count it moved.
 const XFER_MAX_SECTORS: u32 = driver.BLOCK_ZC_MAX_SECTORS;
-const BLOCK_BUFFER_MAX_SECTORS: u32 = driver.BLOCK_BUFFER_MAX_SECTORS;
 /// Data descriptors one chain may carry, beside its header and status byte.
-/// A transfer is split into segments of at most `size_max` bytes, so a block
-/// buffer's whole block always fits (8 sectors, at worst one per segment) and a
-/// transfer-buffer run is cut to DATA_SEGMENTS_MAX segments.
+/// A transfer is split into segments of at most `size_max` bytes, so a run is
+/// cut to DATA_SEGMENTS_MAX segments.
 const DATA_SEGMENTS_MAX: u32 = vring.MAX_CHAIN - 2;
+/// Pages of the staging region (`g_stage`), and the sectors a staged transfer
+/// may move: one 16 KiB filesystem block, the largest WFS uses. A transfer
+/// whose client buffer this driver cannot map for DMA moves through it, cut to
+/// that many sectors, and the reply reports the count.
+const STAGE_PAGES: u32 = 4;
+const STAGE_SECTORS: u32 = STAGE_PAGES * 4096 / SECTOR_BYTES;
 
 /// Requests that may be on the queue at once. Each holds three descriptors and
 /// one SLOT_STRIDE-byte span of the scratch page, so the ceiling is the scratch
@@ -385,11 +388,19 @@ const Slot = struct {
     /// Decoded request.
     lba: u32 = 0,
     count: u32 = 0,
-    /// Device address of the caller's data buffer.
+    /// Device address of the transfer's data: the client's pages, or the
+    /// staging region for a staged transfer (set when it is submitted).
     data_phys: u64 = 0,
-    /// Borrow to unmap once the transfer is done; 0 for a non-zero-copy request.
+    /// Borrow mapped for DMA, unmapped once the transfer is done; 0 for a
+    /// staged transfer and for a flush.
     borrow: i32 = 0,
     borrow_bytes: u32 = 0,
+    /// The transfer moves through the staging region: the client's transfer
+    /// buffer `buffer_id` at `dst_offset` is copied in before a write is
+    /// submitted and out after a read completes.
+    staged: bool = false,
+    buffer_id: i32 = 0,
+    dst_offset: u32 = 0,
     /// Head descriptor while the chain is on the queue.
     chain_head: u16 = 0,
     /// Idle intervals this request has survived, for the deadline in `rootTask`.
@@ -434,6 +445,13 @@ var g_end_status: i32 = 0;
 /// Pinned region holding each slot's request header and status byte. Everything
 /// else a request touches is the client's memory.
 var g_scratch: driver.Region = undefined;
+/// Staging memory for a transfer whose client buffer cannot be mapped for DMA
+/// -- one outside this driver's DMA windows, or above the 2 GiB a device
+/// address must fit in. It is this driver's own region, so the device is only
+/// ever pointed at memory the driver owns or at a grant the kernel mapped; one
+/// staged transfer holds it at a time (`g_stage_slot`).
+var g_stage: driver.Region = undefined;
+var g_stage_slot: ?usize = null;
 var g_slots: [MAX_INFLIGHT]Slot = @splat(.{});
 
 /// The future the root task parks on when every slot is idle, and the promise
@@ -771,6 +789,7 @@ fn finishDevice() void {
     const qsize = setupQueue() orelse return deviceFailed("queue setup failed");
     // One page of pinned scratch, carved into MAX_INFLIGHT slots.
     g_scratch = driver.regionAlloc(1, driver.REGION_CACHE_WB) orelse return deviceFailed("no memory for the scratch page");
+    g_stage = driver.regionAlloc(STAGE_PAGES, driver.REGION_CACHE_WB) orelse return deviceFailed("no memory for the staging region");
     const capacity = readCapacity() orelse return deviceFailed("device configuration unreadable");
     if (capacity > 0xFFFFFFFF) {
         g_dev.capacity_sectors = 0xFFFFFFFF;
@@ -943,6 +962,23 @@ fn checkRange(lba: i32, count: i32, max_sectors: u32) i32 {
     return 0;
 }
 
+/// Whether a request's descriptor buffer (arg0) is one its sender lent this
+/// driver READ, answering BAD_REQUEST or NOT_LENT when it is not. The kernel
+/// would admit the read on any READ grant this driver holds, so without the
+/// check one client could have this driver act on a descriptor another client
+/// wrote.
+fn requestLent(msg: *const co.IpcMessage) bool {
+    if (msg.arg0 <= 0) {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
+        return false;
+    }
+    _ = driver.bufferLentBorrow(msg.arg0, msg.source, driver.BUFFER_GRANT_READ) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return false;
+    };
+    return true;
+}
+
 /// BLOCK_IPC_IDENTIFY_REQ: describe this disk. The answer is a block descriptor
 /// in a transfer buffer lent to the caller READ-only -- arg1 the buffer id, arg2
 /// the byte offset, arg3 the size -- rather than geometry packed into the
@@ -958,12 +994,19 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
         return;
     }
     // Write into the CLIENT's buffer, which it acquired and lent with WRITE for
-    // this request and releases afterwards. This driver lends nothing.
+    // this request and releases afterwards. This driver lends nothing. The
+    // buffer must be one the SENDER lent: the kernel would admit the write on
+    // any WRITE grant this driver holds, and a filesystem's staging buffer is
+    // one, so a buffer id alone would let any app overwrite a staged block.
     const client_bid = msg.arg1;
     if (client_bid <= 0) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
         return;
     }
+    _ = driver.bufferLentBorrow(client_bid, msg.source, driver.BUFFER_GRANT_WRITE) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return;
+    };
     if (!driver.bufferWrite(client_bid, descBytes(), 0)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR);
         return;
@@ -997,8 +1040,10 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
 ///
 /// The request descriptor is not read: it exists to name a target device, and
 /// this backend serves exactly one disk -- the same reason it ignores the unit
-/// in an IDENTIFY.
+/// in an IDENTIFY. It must still be in a buffer the sender lent
+/// (`requestLent`), as every request's is.
 fn acceptFlush(msg: *const co.IpcMessage) void {
+    if (!requestLent(msg)) return;
     if (!g_dev.flush_supported) {
         _ = driver.send(msg.source, endpoint(), op.BLOCK_IPC_FLUSH_RESP, msg.request_id, 0, 0, 0, 0);
         return;
@@ -1018,6 +1063,9 @@ fn acceptFlush(msg: *const co.IpcMessage) void {
     slot.data_phys = 0;
     slot.borrow = 0;
     slot.borrow_bytes = 0;
+    slot.staged = false;
+    slot.buffer_id = 0;
+    slot.dst_offset = 0;
     slot.result = 0;
     slot.idle_ticks = 0;
     slot.state = .pending;
@@ -1028,18 +1076,18 @@ fn acceptFlush(msg: *const co.IpcMessage) void {
 /// buffer the CALLER owns and has borrowed to this endpoint --
 /// arg0 = buffer_id, arg1 = byte offset, arg2 = size.
 ///
-/// One handler serves both destinations. A transfer-buffer destination used to
-/// be a second opcode purely because it could not be spelled in the argument
-/// words the block-buffer form left over; as a field it is a branch on where the
-/// data goes, which is all it ever was.
+/// The data moves to or from a transfer buffer the sender lent this endpoint
+/// (BLOCK_DST_XFER_BUFFER): straight into its pages by DMA when the kernel maps
+/// the grant for this device, through the staging region otherwise.
 fn acceptTransfer(msg: *const co.IpcMessage) void {
     const is_write = msg.type == op.BLOCK_IPC_WRITE_REQ;
     if (is_write and g_dev.read_only) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_READ_ONLY);
         return;
     }
+    if (!requestLent(msg)) return;
     var req: driver.BlockRequest = .{};
-    if (msg.arg0 <= 0 or msg.arg1 < 0 or msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))) or
+    if (msg.arg1 < 0 or msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))) or
         !driver.bufferRead(msg.arg0, &req, msg.arg1))
     {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
@@ -1066,59 +1114,58 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
         return;
     }
-    const to_xfer = req.dst_kind == driver.BLOCK_DST_XFER_BUFFER;
-    const check = checkRange(
-        @intCast(req.lba),
-        @intCast(req.sector_count),
-        if (to_xfer) XFER_MAX_SECTORS else BLOCK_BUFFER_MAX_SECTORS,
-    );
+    // The destination is a transfer buffer the sender lent, and nothing else:
+    // a physical address names memory without granting it, so a device pointed
+    // at one writes -- or, for a write, reads onto disk -- wherever a client
+    // chose.
+    if (req.dst_kind != driver.BLOCK_DST_XFER_BUFFER) {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND);
+        return;
+    }
+    const check = checkRange(@intCast(req.lba), @intCast(req.sector_count), XFER_MAX_SECTORS);
     if (check != 0) {
         sendError(msg.source, msg.request_id, check);
         return;
     }
+    // The grant the kernel says the SENDER made, with the right this transfer
+    // needs -- WRITE to land a read, READ to take a write from. Never the borrow
+    // id the request names: that would let one client name another's grant.
+    const right = if (is_write) driver.BUFFER_GRANT_READ else driver.BUFFER_GRANT_WRITE;
+    const borrow = driver.bufferLentBorrow(req.dst_buffer_id, msg.source, right) catch {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        return;
+    };
     // The run is split into segments of at most `size_max` (submit), so the
-    // device's bound cuts a transfer-buffer run to DATA_SEGMENTS_MAX of them;
-    // the reply's count says how much moved and the requester continues. A
-    // block-buffer transfer always fits whole and is never cut, since its
-    // requester takes the whole block.
+    // device's bound cuts it to DATA_SEGMENTS_MAX of them; the reply's count
+    // says how much moved and the requester continues.
     var count: u32 = req.sector_count;
-    if (to_xfer and g_dev.max_segment_sectors != 0 and
-        count > g_dev.max_segment_sectors * DATA_SEGMENTS_MAX)
-    {
+    if (g_dev.max_segment_sectors != 0 and count > g_dev.max_segment_sectors * DATA_SEGMENTS_MAX) {
         count = g_dev.max_segment_sectors * DATA_SEGMENTS_MAX;
     }
 
     // Resolve the destination BEFORE claiming a slot, so a refused mapping does
-    // not have to unwind one.
+    // not have to unwind one. A grant the kernel will not map for this device --
+    // outside the driver's DMA windows, or above what a device address can
+    // carry -- does not refuse the transfer: it moves through the staging region
+    // instead, cut to what that holds.
+    // TODO(#850): the mapping pins no frames. A client that releases the buffer
+    // (or exits) while the chain is on the queue has its frames freed and
+    // reused, and the device still reads or writes them until it completes.
+    const dir = if (is_write) driver.DMA_DIR_TO_DEVICE else driver.DMA_DIR_FROM_DEVICE;
     var data_phys: u32 = 0;
-    var borrow: i32 = 0;
+    var mapped: i32 = 0;
     var borrow_bytes: u32 = 0;
-    if (to_xfer) {
-        // The request names the buffer twice; this driver uses only the GRANT,
-        // because mapping it yields a device address the disk is pointed at
-        // directly. Without a borrow there is nothing to map -- there is no
-        // staging path here -- so the request is refused and the caller falls
-        // back to a block-buffer destination.
-        if (req.dst_borrow_id <= 0 or is_write) {
-            sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
-            return;
-        }
-        borrow = req.dst_borrow_id;
+    if (driver.dmaMapBorrow(borrow, req.dst_offset, count * SECTOR_BYTES, dir)) |addr| {
+        data_phys = addr;
+        mapped = borrow;
         borrow_bytes = count * SECTOR_BYTES;
-        data_phys = driver.dmaMapBorrow(borrow, req.dst_offset, borrow_bytes, driver.DMA_DIR_FROM_DEVICE) orelse {
-            sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
-            return;
-        };
-    } else {
-        if (req.dst_phys == 0) {
-            sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
-            return;
-        }
-        data_phys = req.dst_phys;
+        if (is_write) driver.dmaSyncBorrow(borrow, 0, borrow_bytes, driver.DMA_SYNC_TO_DEVICE);
+    } else if (count > STAGE_SECTORS) {
+        count = STAGE_SECTORS;
     }
 
     const index = claimSlot() orelse {
-        if (borrow != 0) driver.dmaUnmapBorrow(borrow);
+        if (mapped != 0) driver.dmaUnmapBorrow(mapped);
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_QUEUE_FULL);
         return;
     };
@@ -1129,8 +1176,11 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
     slot.lba = @intCast(req.lba);
     slot.count = @intCast(count);
     slot.data_phys = data_phys;
-    slot.borrow = borrow;
+    slot.borrow = mapped;
     slot.borrow_bytes = borrow_bytes;
+    slot.staged = mapped == 0;
+    slot.buffer_id = req.dst_buffer_id;
+    slot.dst_offset = req.dst_offset;
 }
 
 /// Service a completion interrupt: ack it where one is owed, then reap every
@@ -1218,11 +1268,38 @@ fn onTimeout(user: ?*anyopaque) callconv(.c) void {
 
 // --- root task -------------------------------------------------------------
 
+/// The first `sectors` sectors of the staging region.
+fn stageBytes(sectors: u32) []u8 {
+    return g_stage.base[0 .. sectors * SECTOR_BYTES];
+}
+
+/// Whether pending slot `index` may be submitted now. A staged slot must hold
+/// the staging region, which one transfer holds at a time, and a staged write
+/// takes its data from the client before the device can read it. A client
+/// buffer that can no longer be read completes the slot with
+/// WASMOS_ERR_BLOCK_DEV_NOT_LENT, which the caller sees as a slot no longer
+/// pending.
+fn stageReady(index: usize) bool {
+    const slot = &g_slots[index];
+    if (!slot.staged) return true;
+    if (g_stage_slot) |holder| return holder == index;
+    g_stage_slot = index;
+    if (slot.msg_type == op.BLOCK_IPC_WRITE_REQ and
+        !driver.bufferReadBytes(slot.buffer_id, stageBytes(slot.count), @intCast(slot.dst_offset)))
+    {
+        slot.result = status.WASMOS_ERR_BLOCK_DEV_NOT_LENT;
+        slot.state = .complete;
+        return false;
+    }
+    return true;
+}
+
 /// Put one pending slot's chain on the queue. Returns false when the ring has no
 /// room, which is ordinary backpressure: the slot stays pending and is retried
 /// after a completion frees descriptors.
 fn submit(index: usize) bool {
     const slot = &g_slots[index];
+    if (slot.staged) slot.data_phys = g_stage.phys;
     const is_flush = slot.msg_type == op.BLOCK_IPC_FLUSH_REQ;
     const is_write = slot.msg_type == op.BLOCK_IPC_WRITE_REQ;
     const req_type: u32 = if (is_flush) REQ_TYPE_FLUSH else if (is_write) REQ_TYPE_OUT else REQ_TYPE_IN;
@@ -1273,8 +1350,20 @@ fn complete(index: usize) void {
         // written part of the range before erroring out. The offset is relative
         // to the MAPPING, which already starts at the destination offset, so
         // passing that again would run off the end.
-        driver.dmaSyncBorrow(slot.borrow, 0, slot.borrow_bytes, driver.DMA_SYNC_FROM_DEVICE);
+        if (slot.msg_type == op.BLOCK_IPC_READ_REQ) {
+            driver.dmaSyncBorrow(slot.borrow, 0, slot.borrow_bytes, driver.DMA_SYNC_FROM_DEVICE);
+        }
         driver.dmaUnmapBorrow(slot.borrow);
+    }
+    if (g_stage_slot == index) {
+        // A staged read reaches the client only now, through the object the
+        // sender lent: copied, because its pages could not be mapped.
+        if (slot.result == 0 and slot.msg_type == op.BLOCK_IPC_READ_REQ and
+            !driver.bufferWrite(slot.buffer_id, stageBytes(slot.count), slot.dst_offset))
+        {
+            slot.result = status.WASMOS_ERR_BLOCK_DEV_NOT_LENT;
+        }
+        g_stage_slot = null;
     }
     if (slot.result != 0) {
         sendError(slot.source, slot.request_id, slot.result);
@@ -1331,8 +1420,10 @@ fn rootTask(user: ?*anyopaque, out_value: *usize) callconv(.c) i32 {
             .pending => {
                 if (slot.idle_ticks >= slotDeadline(slot)) {
                     expired = true;
-                } else if (g_queue_ready and submit(i)) {
+                } else if (g_queue_ready and stageReady(i) and submit(i)) {
                     published = true;
+                    progressed = true;
+                } else if (slot.state == .complete) {
                     progressed = true;
                 }
             },

@@ -900,11 +900,17 @@ static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
  * the caller's head). */
 /* `libs`, when not NULL, holds the libraries of the image's link set
  * (pm_link_lib_t, collected by the path job): on success the slot takes them
- * over and *libs is left empty; on failure they stay the caller's. */
+ * over and *libs is left empty; on failure they stay the caller's.
+ *
+ * `require_verified` is a watched spawn's SPAWN_WATCH_FLAG_VERIFIED: the
+ * package's trust, decided by the admission on the slot's own copy, must be
+ * SYSTEM or PUBLISHER, else the spawn is refused
+ * WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED -- before an INVALID package's
+ * UNTRUSTED, since the spawner's answer to both is to ask the user again. */
 static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask,
                                 const uint8_t* blob, uint32_t blob_size, const char* spawn_cli_args,
                                 uint32_t spawn_cli_args_len, uint32_t requested_tty, list_t* libs,
-                                uint32_t* out_pid) {
+                                int require_verified, uint32_t* out_pid) {
     if (!blob || blob_size == 0 || !out_pid) {
         return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
@@ -962,7 +968,15 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
         pm_slot_reset(slot);
         return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
-    int admit_rc = wasmos_app_admit(&owned, &slot->trust);
+    const int admit_rc = wasmos_app_admit(&owned, &slot->trust);
+    if (require_verified && slot->trust != WASMOS_APP_TRUST_SYSTEM &&
+        slot->trust != WASMOS_APP_TRUST_PUBLISHER) {
+        klog_printf("[pm] spawn refused: %s was shown verified and is not (trust %u)\n",
+                    slot->name,
+                    (unsigned)slot->trust);
+        pm_slot_reset(slot);
+        return WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED;
+    }
     if (admit_rc != 0) {
         pm_slot_reset(slot);
         return admit_rc;
@@ -1524,6 +1538,9 @@ static const char* pm_path_job_label(const pm_path_job_t* job) {
     if (job->kind == PM_PATH_JOB_APP_VERIFY) {
         return "app_verify";
     }
+    if (job->kind == PM_PATH_JOB_SIGNED_FILE) {
+        return "signed_file";
+    }
     return "spawn_path";
 }
 
@@ -1862,6 +1879,7 @@ static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* jo
                                         job->args_len,
                                         PROC_SPAWN_PATH_TTY_OF(job->spawn_flags),
                                         &job->libs,
+                                        0,
                                         &child_pid);
     if (spawn_rc != 0) {
         /* The internal reason, which the packed code cannot carry: several
@@ -1893,7 +1911,7 @@ static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* jo
     return 0;
 }
 
-/* FIXME: the two PROC_IPC_ERROR replies below carry bare -1 (deadline expired)
+/* FIXME(#985): the two PROC_IPC_ERROR replies below carry bare -1 (deadline expired)
  * and -2 (child died before READY) in arg1 rather than packed codes from
  * abi/errors.yaml, so a caller cannot decode either against the shared error
  * taxonomy. */
@@ -2402,6 +2420,7 @@ static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
                                       job->args_len,
                                       PROC_SPAWN_PATH_TTY_OF(spawn_req_flags),
                                       &job->libs,
+                                      0,
                                       &pid);
     if (sfb_rc != 0) {
         /* This reply carries one code, the head: SPAWN_FAILED stands for the
@@ -2571,7 +2590,9 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
  * parked child; the spawner then sees only its CHILD_EXITED, KILLED.
  *
  * A path is read by a deferred path job, and the reply then comes from
- * pm_spawn_watched_complete; a boot module is spawned and answered here.
+ * pm_spawn_watched_complete; a boot module is spawned and answered here. With
+ * SPAWN_WATCH_FLAG_VERIFIED, which only a path spawn takes, the package read
+ * must verify as SYSTEM or PUBLISHER (pm_spawn_from_buffer, NOT_VERIFIED).
  *
  * Returns 0 once the reply is sent or the read has started, or a packed
  * WASMOS_ERR_PROC_SPAWN_* code with no child left behind; a failure with a
@@ -2623,7 +2644,8 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
         (uint64_t)req.path_off + req.path_len > region_size ||
         (uint64_t)req.args_off + req.args_len > region_size || req.caps_len > sizeof(caps_bytes) ||
         (uint64_t)req.caps_off + req.caps_len > region_size ||
-        (req.flags & ~(uint32_t)(SPAWN_WATCH_FLAG_MODULE | SPAWN_WATCH_FLAG_CAP_LIMIT)) != 0u ||
+        (req.flags & ~(uint32_t)(SPAWN_WATCH_FLAG_MODULE | SPAWN_WATCH_FLAG_CAP_LIMIT |
+                                 SPAWN_WATCH_FLAG_VERIFIED)) != 0u ||
         ((req.flags & SPAWN_WATCH_FLAG_CAP_LIMIT) == 0u && req.cap_limit != 0u)) {
         pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
@@ -2641,7 +2663,10 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
      * filesystem: this is how the services the filesystem itself depends on are
      * started. pm_spawn_module takes neither arguments nor a tty pin. */
     from_module = (req.flags & SPAWN_WATCH_FLAG_MODULE) != 0u;
-    if (from_module && (req.args_len != 0u || req.tty != 0u)) {
+    /* VERIFIED guards a package read from a file that may have changed since
+     * it was shown; a boot module is the boot image's and was shown nothing. */
+    if (from_module &&
+        (req.args_len != 0u || req.tty != 0u || (req.flags & SPAWN_WATCH_FLAG_VERIFIED) != 0u)) {
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
     if (!from_module && g_pm.fs_endpoint == IPC_ENDPOINT_NONE) {
@@ -2812,6 +2837,7 @@ static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job)
                                       job->args_len,
                                       job->watch.tty,
                                       &job->libs,
+                                      (job->watch.flags & SPAWN_WATCH_FLAG_VERIFIED) != 0u,
                                       &pid);
     }
     if (sfb_rc != 0) {
@@ -2987,7 +3013,8 @@ int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg)
 }
 
 /* The request fields every path query's descriptor starts with
- * (wasmos_module_meta_file_desc_t, wasmos_app_verify_desc_t). */
+ * (wasmos_module_meta_file_desc_t, wasmos_app_verify_desc_t,
+ * wasmos_signed_file_desc_t, whose fourth word is the kind it expects). */
 typedef struct __attribute__((packed)) {
     uint32_t version;
     uint32_t path_off;
@@ -3005,16 +3032,23 @@ _Static_assert(__builtin_offsetof(wasmos_app_verify_desc_t, version) == 0u &&
                    __builtin_offsetof(wasmos_app_verify_desc_t, path_len) == 8u &&
                    __builtin_offsetof(wasmos_app_verify_desc_t, reserved0) == 12u,
                "wasmos_app_verify_desc_t starts with pm_path_query_head_t");
+_Static_assert(__builtin_offsetof(wasmos_signed_file_desc_t, version) == 0u &&
+                   __builtin_offsetof(wasmos_signed_file_desc_t, path_off) == 4u &&
+                   __builtin_offsetof(wasmos_signed_file_desc_t, path_len) == 8u &&
+                   __builtin_offsetof(wasmos_signed_file_desc_t, kind) == 12u,
+               "wasmos_signed_file_desc_t starts with pm_path_query_head_t");
 
-/* Starts a path query: a request whose answer is about the package at a path
- * (META_FILE, APP_VERIFY), read through fs-manager as a path spawn reads it.
- * Its descriptor of `desc_size` bytes, starting with a pm_path_query_head_t of
- * version `version`, and its path live in the caller's region, which the
- * caller owns and has lent READ|WRITE. The descriptor is copied out once,
- * validated, and that copy is what the job keeps (job->meta or job->verify,
- * by `kind`), so the client cannot change it after the check. Returns 0 once the read is under way,
- * or the code to refuse the request with: `bad_desc` for a descriptor of another version or a path
- * that is empty, too long or outside the region. */
+/* Starts a path query: a request whose answer is about the file at a path
+ * (META_FILE, APP_VERIFY, SIGNED_FILE), read through fs-manager as a path
+ * spawn reads it. Its descriptor of `desc_size` bytes, starting with a
+ * pm_path_query_head_t of version `version`, and its path live in the caller's
+ * region, which the caller owns and has lent READ|WRITE. The descriptor is
+ * copied out once, validated, and that copy is what the job keeps (job->meta,
+ * job->verify or job->signed_file, by `kind`), so the client cannot change it
+ * after the check. Returns 0 once the read is under way, or the code to refuse
+ * the request with: `bad_desc` for a descriptor of another version, a path
+ * that is empty, too long or outside the region, or a SIGNED_FILE data area
+ * that overlaps the descriptor or runs outside the region. */
 static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg, uint8_t kind,
                                uint32_t version, uint32_t desc_size, int bad_desc,
                                int read_failed) {
@@ -3026,6 +3060,7 @@ static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg,
         pm_path_query_head_t head;
         wasmos_module_meta_file_desc_t meta;
         wasmos_app_verify_desc_t verify;
+        wasmos_signed_file_desc_t signed_file;
     } req;
     pm_path_job_t* job = 0;
 
@@ -3054,6 +3089,12 @@ static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg,
         pm_lent_region_unpin(&region);
         return bad_desc;
     }
+    if (kind == PM_PATH_JOB_SIGNED_FILE &&
+        (req.signed_file.data_off < desc_size ||
+         (uint64_t)req.signed_file.data_off + req.signed_file.data_cap > (uint64_t)region_size)) {
+        pm_lent_region_unpin(&region);
+        return bad_desc;
+    }
     if (g_pm.fs_endpoint == IPC_ENDPOINT_NONE) {
         pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_PM_FS_UNAVAILABLE;
@@ -3068,6 +3109,8 @@ static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg,
     job->owner_context = owner_context;
     if (kind == PM_PATH_JOB_META_FILE) {
         job->meta = req.meta;
+    } else if (kind == PM_PATH_JOB_SIGNED_FILE) {
+        job->signed_file = req.signed_file;
     } else {
         job->verify = req.verify;
     }
@@ -3114,6 +3157,24 @@ int pm_handle_app_verify(uint32_t pm_context_id, const ipc_message_t* msg) {
                                (uint32_t)sizeof(wasmos_app_verify_desc_t),
                                WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC,
                                WASMOS_ERR_PROC_PM_VERIFY_READ);
+}
+
+/* The payload of the signed file at a filesystem path
+ * (PROC_IPC_SIGNED_FILE_READ): read through fs-manager as a path spawn reads
+ * it, checked and verified by wasmos_signed_file_verify with the keys packages
+ * are checked with, and copied into the caller's data area, so what the caller
+ * uses is exactly what was verified. Any process may ask about any path: the
+ * file is as readable through fs-manager as the answer says. The descriptor,
+ * its path and its data area live in the caller's buffer, which the caller
+ * owns and has lent READ|WRITE. */
+int pm_handle_signed_file_read(uint32_t pm_context_id, const ipc_message_t* msg) {
+    return pm_path_query_start(pm_context_id,
+                               msg,
+                               PM_PATH_JOB_SIGNED_FILE,
+                               SIGNED_FILE_DESC_VERSION,
+                               (uint32_t)sizeof(wasmos_signed_file_desc_t),
+                               WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC,
+                               WASMOS_ERR_PROC_PM_SIGNED_FILE_READ);
 }
 
 /* An asset of a running process's package (PROC_IPC_APP_ASSET), copied into
@@ -3315,11 +3376,68 @@ static int pm_app_verify_complete(uint32_t pm_context_id, pm_path_job_t* job) {
                : WASMOS_ERR_PROC_PM_REPLY_SEND;
 }
 
-/* 1 for a job that answers a question about a package (META_FILE,
- * APP_VERIFY) rather than spawning it: any live process may ask, and the
- * package is never classified as an executable format. */
+/* Completes a PROC_IPC_SIGNED_FILE_READ once the file is in job->data:
+ * checks and verifies it (wasmos_signed_file_verify), then, in the caller's
+ * region, looked up again because the caller may have released it while the
+ * file was read, copies the verified payload into the data area and the reply
+ * fields into the descriptor, and replies with the trust level and the
+ * payload's size. A payload larger than the data area fills payload_size
+ * alone and fails SIGNED_FILE_TOO_LARGE. */
+static int pm_signed_file_complete(uint32_t pm_context_id, pm_path_job_t* job) {
+    wasmos_signed_file_view_t view;
+    ipc_message_t resp;
+    pm_lent_region_t region;
+    wasmos_signed_file_desc_t* d = &job->signed_file;
+
+    int rc = wasmos_signed_file_verify(job->data, job->size, d->kind, &view);
+    if (rc != 0) {
+        return rc;
+    }
+    if ((uint32_t)job->msg.arg2 < sizeof(*d) ||
+        pm_lent_region_pin(pm_context_id,
+                           job->owner_context,
+                           (uint32_t)job->msg.arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           (uint32_t)job->msg.arg1,
+                           (uint32_t)job->msg.arg2,
+                           &region) != WASMOS_ERR_NONE) {
+        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    }
+    d->payload_size = view.payload_size;
+    if (view.payload_size > d->data_cap) {
+        rc = WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE;
+    } else {
+        d->trust = view.trust;
+        __builtin_memcpy(d->key_id, view.key_id, sizeof(d->key_id));
+        /* data_off and data_cap were checked against the region when the
+         * request arrived (pm_path_query_start). */
+        __builtin_memcpy(region.ptr + d->data_off, view.payload, view.payload_size);
+    }
+    __builtin_memcpy(region.ptr, d, sizeof(*d));
+    pm_lent_region_unpin(&region);
+    if (rc != 0) {
+        return rc;
+    }
+
+    resp.type = PROC_IPC_RESP;
+    resp.source = g_pm.proc_endpoint;
+    resp.destination = job->msg.source;
+    resp.request_id = job->msg.request_id;
+    resp.arg0 = (int32_t)d->trust;
+    resp.arg1 = (int32_t)d->payload_size;
+    resp.arg2 = 0;
+    resp.arg3 = 0;
+    return ipc_send_from(pm_context_id, job->msg.source, &resp) == IPC_OK
+               ? 0
+               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+}
+
+/* 1 for a job that answers a question about a file (META_FILE, APP_VERIFY,
+ * SIGNED_FILE) rather than spawning it: any live process may ask, and the
+ * file is never classified as an executable format. */
 static int pm_path_job_is_query(const pm_path_job_t* job) {
-    return job->kind == PM_PATH_JOB_META_FILE || job->kind == PM_PATH_JOB_APP_VERIFY;
+    return job->kind == PM_PATH_JOB_META_FILE || job->kind == PM_PATH_JOB_APP_VERIFY ||
+           job->kind == PM_PATH_JOB_SIGNED_FILE;
 }
 
 /* The code a failed path resolution answers with: what each request reported
@@ -3334,6 +3452,9 @@ static int pm_path_job_resolve_code(const pm_path_job_t* job, int code) {
     }
     if (job->kind == PM_PATH_JOB_APP_VERIFY) {
         return WASMOS_ERR_PROC_PM_VERIFY_READ;
+    }
+    if (job->kind == PM_PATH_JOB_SIGNED_FILE) {
+        return WASMOS_ERR_PROC_PM_SIGNED_FILE_READ;
     }
     return code;
 }
@@ -3402,6 +3523,9 @@ static void pm_path_job_complete(uint32_t pm_context_id, pm_path_job_t* job) {
         break;
     case PM_PATH_JOB_APP_VERIFY:
         rc = pm_app_verify_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_SIGNED_FILE:
+        rc = pm_signed_file_complete(pm_context_id, job);
         break;
     default:
         rc = WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;

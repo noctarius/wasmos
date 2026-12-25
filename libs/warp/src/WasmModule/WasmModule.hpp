@@ -460,6 +460,11 @@ public:
   inline uint32_t findExportedFunctionBodyOffset(char const *const name, size_t const length = SIZE_MAX) const VB_THROW {
     return runtime_.findExportedFunctionBodyOffset(name, length);
   }
+  /// @brief The start function's body offset from the binary start (OPBVSF7), for an embedder calling it through a link
+  /// set's shared table; UINT32_MAX for a module without a start function or one without a body here
+  inline uint32_t getStartFunctionBodyOffset() const VB_NOEXCEPT {
+    return runtime_.getBinaryModule().getStartFunctionBodyOffset();
+  }
   inline void bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const> const &canonicalSigIds) VB_THROW {
     runtime_.bindLinkSetTable(tableAddress, canonicalSigIds);
   }

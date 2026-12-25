@@ -11,7 +11,9 @@
 //! the open of that seal with its last tag byte flipped, which fails; then
 //! "hmac <rc> verify <rc> <rc>": HMAC-SHA-256 of "abc" under the key "abc",
 //! its verification (0), and that of the tag with its first byte flipped
-//! (AUTH).
+//! (AUTH); then "timingsafe <eq> <eq> <cmp> <cmp>": wasmos::timingsafe::eq of
+//! "abc" with itself (1) and with "abd" (0), and timingsafe::cmp of the same
+//! pairs (0, -1), over libc's timingsafe_bcmp and timingsafe_memcmp.
 #![no_std]
 #![no_main]
 
@@ -82,9 +84,26 @@ fn main(_args: &[&str]) -> i32 {
             libtls::wasmos_crypto_hmac_verify(libtls::SHA256, abc, 3, abc, 3, tag.as_ptr(), 32);
         (hmac_rc, good_rc, bad_rc)
     };
+    let eq_same = wasmos::timingsafe::eq(b"abc", b"abc") as i32;
+    let eq_diff = wasmos::timingsafe::eq(b"abc", b"abd") as i32;
+    let cmp_same = wasmos::timingsafe::cmp(b"abc", b"abc").unwrap_or(2);
+    let cmp_diff = wasmos::timingsafe::cmp(b"abc", b"abd").unwrap_or(2);
     let _ = wasmos::std::printf(format_args!(
-        "libtls_rust: sha256 {} {} {} chacha {} {} {} forged {} hmac {} verify {} {}\n",
-        hash_rc, digest[0], digest[31], seal_rc, first, last, open_rc, hmac_rc, good_rc, bad_rc
+        "libtls_rust: sha256 {} {} {} chacha {} {} {} forged {} hmac {} verify {} {} timingsafe {} {} {} {}\n",
+        hash_rc,
+        digest[0],
+        digest[31],
+        seal_rc,
+        first,
+        last,
+        open_rc,
+        hmac_rc,
+        good_rc,
+        bad_rc,
+        eq_same,
+        eq_diff,
+        cmp_same,
+        cmp_diff
     ));
     0
 }

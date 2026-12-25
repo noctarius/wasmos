@@ -55,6 +55,8 @@ int32_t wasmos_sys_native_service_run(wasmos_sys_native_service_t* service,
             }
         }
     }
+    /* A negative return from main rejects the root's completion future, so it
+     * arrives as join's status; a non-negative one arrives in result. */
     const int32_t status = wasmos_native_coroutine_join(&service->root, &result);
     return status == 0 ? result : status;
 }

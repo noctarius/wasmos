@@ -142,13 +142,21 @@ typedef struct __attribute__((packed)) {
     uint32_t target;        /* the device's class instance; 0 = the only one */
     uint64_t lba;
     uint32_t sector_count;
-    uint32_t dst_kind;      /* BLOCK_DST_BLOCK_BUFFER (0) / _XFER_BUFFER (1) */
-    uint32_t dst_phys;      /* block-buffer destination                      */
-    int32_t  dst_buffer_id; /* transfer-buffer destination: the object       */
-    int32_t  dst_borrow_id; /* transfer-buffer destination: the grant        */
+    uint32_t dst_kind;      /* BLOCK_DST_XFER_BUFFER (1); 0 is refused       */
+    uint32_t reserved;      /* zero                                          */
+    int32_t  dst_buffer_id; /* the destination transfer buffer: the object   */
+    int32_t  dst_borrow_id; /* the client's grant; never mapped by a server  */
     uint32_t dst_offset;
 } wasmos_block_request_t;   /* 40 bytes */
 ```
+
+The destination is always a transfer buffer the sender lent the server, and a
+server acts on it with the borrow `xfer_buffer_lent_borrow` resolves for the
+sender: WRITE to land a read, READ to take a write from. A request naming any
+other kind is refused with `block_dev.DESTINATION_KIND`, and one naming a buffer
+the sender did not lend with `block_dev.NOT_LENT`. Kind 0 once named a
+destination by physical address; a server that honoured it pointed its device
+at memory nobody granted ([DMA Transfers](12-dma-transfers.md)).
 
 What a backend can address is its own limit: ATA uses 28-bit commands and refuses
 an LBA above 0x0FFFFFFF (128 GiB), and virtio-blk handles requests as 32-bit LBAs.
@@ -536,8 +544,8 @@ Per disk, in order:
    exists and the volume manager publishes a volume for it. This is what makes
    partition tables optional and keeps a raw-superblock disk working untouched.
 
-The entry array can reach 128 × 128 bytes = 32 sectors, which does not fit the
-8 KiB block buffer. CRC32 accumulates across chunks, so the array is streamed:
+The entry array can reach 128 × 128 bytes = 32 sectors, more than the one-sector
+probe buffer holds. CRC32 accumulates across chunks, so the array is streamed:
 the CRC is computed over the whole array while only the first
 `MAX_PARTITIONS` (32, `partition_table.zig`) usable entries are retained. Validation is never
 narrowed to the part that happened to fit.
@@ -570,27 +578,30 @@ For each partition the manager serves the full block contract:
 - `BLOCK_IPC_IDENTIFY_REQ` — answered from its own descriptor. Not forwarded;
   the reported capacity is the *partition's*, not the disk's.
 - `BLOCK_IPC_READ_REQ` / `WRITE_REQ` — `lba` becomes `lba + lba_start`, and the
-  destination is carried across by KIND:
-  - `BLOCK_DST_BLOCK_BUFFER` — `dst_phys` (the client's own block-buffer physical
-    address) passes through untouched, so the disk driver still lands bytes
-    directly in the filesystem driver's buffer.
-  - `BLOCK_DST_XFER_BUFFER` — `xfer_buffer_reborrow` sub-grants the client's
-    borrow to the downstream driver's endpoint, narrowed to the transfer's
-    direction (WRITE on a read, READ on a write; rights ⊆ its own). The request
-    carries the downstream borrow id with the buffer id unchanged, and
-    `xfer_buffer_unborrow` releases it when the reply arrives, cascade-revoking
-    the chain.
+  destination is carried across by reborrowing it. The manager resolves the
+  grant the CLIENT made it with `xfer_buffer_lent_borrow(dst_buffer_id,
+  client's context, right)` (WRITE on a read, READ on a write), refusing with
+  `block_dev.NOT_LENT` when there is none and with `block_dev.DESTINATION_KIND`
+  for any kind but `BLOCK_DST_XFER_BUFFER`. `xfer_buffer_reborrow` then
+  sub-grants that borrow to the downstream driver's endpoint, narrowed to the
+  transfer's direction (rights ⊆ its own). The request carries the downstream
+  borrow id with the buffer id unchanged, and `xfer_buffer_unborrow` releases
+  it when the reply arrives, cascade-revoking the chain.
 
   The reborrow is not optional and is not an optimisation. A borrow is held per
   CONTEXT, so forwarding the client's own `dst_borrow_id` hands the disk a handle
   nothing resolves for it: its DMA is refused, its staged fallback writes into a
-  buffer it may not touch and is refused too, and the client sees fs.IO. This was
-  specified for the retired `BLOCK_IPC_READ_ZC_REQ` and lost when zero-copy folded
-  into `dst_kind`; it stayed invisible until `/boot` became the first mount to
-  serve FILE reads from a partition, because the mount path uses the block-buffer
-  kind and never needed a grant.
+  buffer it may not touch and is refused too, and the client sees fs.IO. Nor is
+  the client's `dst_borrow_id` what is reborrowed: it is a number the client
+  wrote, and another client's grant to this manager is one such number.
 
-  Either way the proxy costs one IPC round trip, not a copy.
+  A client lends a destination to the endpoint it sends to and to nothing else
+  beneath it. A borrower holds one borrow per object, so a disk that already
+  held its own grant of a client's buffer refuses the manager's reborrow of it
+  (`ALREADY_BORROWED`); the volume manager therefore lends its prefix buffer to
+  one device for one read.
+
+  The proxy costs one IPC round trip, not a copy.
 - `BLOCK_IPC_FLUSH_REQ` — forwarded to the disk with no address, naming the disk
   as its target.
 - **Bounds clamp** — a request that starts at or past `lba_count`, or moves no

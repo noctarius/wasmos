@@ -65,6 +65,7 @@
 #include <string.h>
 #include "wasmos/api.h"
 #include "wasmos/app_asset.h"
+#include "wasmos/app_verify.h"
 #include "wasmos/gfx_ipc.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
@@ -966,6 +967,16 @@ static icon_cache_t g_icons;
  * (SPAWN_WATCH_FLAG_CAP_LIMIT), so a package swapped in afterwards cannot
  * start with more.
  *
+ * The trust the registry lists is advisory: it may come from the build's app
+ * catalog, unread since the build. A launch of a package shown as verified
+ * (SYSTEM or PUBLISHER) carries SPAWN_WATCH_FLAG_VERIFIED, and the process
+ * manager refuses it with PROC_SPAWN.NOT_VERIFIED when the package no longer
+ * verifies so (docs/architecture/09-process-and-ipc.md, "Watched Spawn").
+ * The workbench then asks the registry about the package afresh
+ * (APPREG_IPC_DESCRIBE_REQ) and puts the question to the user with what it
+ * says now, whoever asked for the launch; Start sends it again, carrying the
+ * flag only if the fresh trust is verified. A second refusal ends the launch.
+ *
  * A process starts in its starter's working directory, which a scan moves
  * (app_scan.c), so a start asked for while a scan runs waits for it to end
  * and leave the root behind. */
@@ -981,7 +992,8 @@ typedef struct launch {
     uint8_t trust;       /* APP_TRUST_* as the app registry lists it, iff trust_known */
     uint8_t trust_flags; /* WASMOS_APPREG_ENTRY_*, iff trust_known */
     int trust_known;
-    int32_t requester;         /* the endpoint that asked, -1 for the user's click */
+    int reasked;       /* refused as no longer verified: the trust above is the registry's anew */
+    int32_t requester; /* the endpoint that asked, -1 for the user's click */
     int32_t requester_context; /* its owner when asked, 0 for the user's click */
     char requester_name[48];
     void (*answer)(void* user, int32_t pid_or_status);
@@ -994,6 +1006,9 @@ typedef struct launch {
 
 static launch_t* g_launch_queue = NULL; /* waiting for a scan to end */
 static launch_t* g_prompt_queue = NULL; /* waiting for the user, first shown */
+/* Refused as no longer verified, waiting for the registry's one describe slot
+ * (appreg_client_describe answers WASMOS_AGAIN while the desktop holds it). */
+static launch_t* g_redescribe_queue = NULL;
 static ui_app_t g_app;
 static ui_context_t g_confirm; /* the prompt's window, while one is shown */
 static int g_confirm_open;
@@ -1056,6 +1071,9 @@ static void launch_log_cause(const launch_t* l, int32_t code) {
     printf("[workbench] launch %s refused: %s\n", l->name, chain);
 }
 
+static void launch_redescribe(launch_t* l);
+static void launch_redescribe_queued(void);
+
 static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
     launch_t* l = (launch_t*)user;
     if (msg->type == PROC_IPC_ERROR && msg->arg1 < 0)
@@ -1067,7 +1085,16 @@ static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
                            : msg->type == PROC_IPC_ERROR && msg->arg1 < 0
                                ? msg->arg1
                                : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+    if (result == WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED && !l->reasked) {
+        launch_redescribe(l);
+        return;
+    }
     launch_end(l, result);
+}
+
+/* Whether the trust `l` carries is one the user was shown as verified. */
+static int launch_shown_verified(const launch_t* l) {
+    return l->trust_known && (l->trust == APP_TRUST_SYSTEM || l->trust == APP_TRUST_PUBLISHER);
 }
 
 /* Send `l`'s watched spawn from the service endpoint, which is also where the
@@ -1092,6 +1119,8 @@ static int32_t launch_send(launch_t* l) {
         desc.flags = SPAWN_WATCH_FLAG_CAP_LIMIT;
         desc.cap_limit = l->cap_mask;
     }
+    if (launch_shown_verified(l))
+        desc.flags |= SPAWN_WATCH_FLAG_VERIFIED;
     const uint32_t total = SPAWN_PATH_OFF + path_len + l->args_len;
     l->buffer = wasmos_xfer_buffer_acquire((int32_t)total);
     if (l->buffer < 0)
@@ -1390,6 +1419,71 @@ static void desktop_open_document(const char* path) {
     desktop_launch(first->path, path, (uint32_t)strlen(path) + 1u);
 }
 
+/* ---- a launch refused as no longer verified ---- */
+
+/* The registry's fresh answer about the package of `user` (a launch_t):
+ * its trust replaces the listed one, and the user is asked, whoever asked for
+ * the launch -- the question bypasses the requester checks of launch_decide,
+ * since the launch was already decided on what the listing said. An answer
+ * that is an error fails closed: unchecked, which the question shows as an
+ * unverified publisher, and the start carries no VERIFIED flag. */
+static void on_launch_described(void* user, const char* path, int32_t status, uint8_t trust,
+                                uint8_t flags, const char* name) {
+    (void)path;
+    (void)name;
+    launch_t* l = (launch_t*)user;
+    l->trust = status == WASMOS_ERR_NONE ? trust : (uint8_t)APP_TRUST_INVALID;
+    l->trust_flags = status == WASMOS_ERR_NONE ? flags : (uint8_t)WASMOS_APPREG_ENTRY_UNCHECKED;
+    l->trust_known = 1;
+    printf("[workbench] %s is not as listed: now %s\n", l->path, wasmos_app_trust_name(l->trust));
+    if (l->requester >= 0)
+        l->requester_context = wasmos_ipc_endpoint_owner(l->requester);
+    launch_t** tail = &g_prompt_queue;
+    while (*tail)
+        tail = &(*tail)->next;
+    l->next = NULL;
+    *tail = l;
+    if (!g_confirm_open)
+        prompt_next();
+    desktop_describe_more(); /* the describe slot is free again */
+    launch_redescribe_queued();
+}
+
+/* Ask the registry about `l`'s package afresh, now or once its describe slot
+ * is free. A launch that cannot be described ends refused as it was. */
+static void launch_redescribe(launch_t* l) {
+    l->reasked = 1;
+    l->next = NULL;
+    if (g_redescribe_queue == NULL) {
+        const int32_t rc = appreg_client_describe(l->path, on_launch_described, l);
+        if (rc == WASMOS_ERR_NONE)
+            return;
+        if (rc != WASMOS_AGAIN) {
+            launch_end(l, WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED);
+            return;
+        }
+    }
+    launch_t** tail = &g_redescribe_queue;
+    while (*tail)
+        tail = &(*tail)->next;
+    *tail = l;
+}
+
+/* Per pass of the main loop, and after each fresh answer: describe the oldest
+ * launch waiting for the slot. */
+static void launch_redescribe_queued(void) {
+    launch_t* l = g_redescribe_queue;
+    if (!l)
+        return;
+    const int32_t rc = appreg_client_describe(l->path, on_launch_described, l);
+    if (rc == WASMOS_AGAIN)
+        return;
+    g_redescribe_queue = l->next;
+    l->next = NULL;
+    if (rc != WASMOS_ERR_NONE)
+        launch_end(l, WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED);
+}
+
 /* ---- the prompt ---- */
 
 /* Enter starts, Esc cancels: the prompt's one canvas has the focus, and takes
@@ -1470,7 +1564,7 @@ static void prompt_on_ready(ui_context_t* ctx, int32_t status, void* user) {
 static void prompt_next(void) {
     launch_t* l;
     /* A requester that has ended has nobody to start anything for. */
-    while ((l = g_prompt_queue) != NULL &&
+    while ((l = g_prompt_queue) != NULL && l->requester >= 0 &&
            wasmos_ipc_endpoint_owner(l->requester) != l->requester_context) {
         g_prompt_queue = l->next;
         launch_end(l, WASMOS_PEER_GONE);
@@ -1492,7 +1586,14 @@ static void prompt_next(void) {
         at += (size_t)w < sizeof(args) - at ? (size_t)w : sizeof(args) - at - 1;
         i += (uint32_t)n + 1u;
     }
-    printf("[workbench] asking: %s wants to start %s (%s)\n", l->requester_name, l->name, caps);
+    if (!l->caps_known)
+        snprintf(caps, sizeof(caps), "not known");
+    else if (caps[0] == '\0')
+        snprintf(caps, sizeof(caps), "nothing beyond any app's");
+    if (l->reasked)
+        printf("[workbench] asking again: %s changed since it was listed (%s)\n", l->name, caps);
+    else
+        printf("[workbench] asking: %s wants to start %s (%s)\n", l->requester_name, l->name, caps);
     if (trust_text(l)[0])
         printf("[workbench] %s is from%s\n", l->name, trust_text(l));
     const int32_t rc = ui_app_open(
@@ -1517,7 +1618,10 @@ static void prompt_next(void) {
     const int32_t keys = ui_component_create_canvas(&g_confirm);
     const int32_t start = ui_component_create_button(&g_confirm);
     const int32_t cancel = ui_component_create_button(&g_confirm);
-    snprintf(line, sizeof(line), "%s wants to start %s.", l->requester_name, l->name);
+    if (l->reasked)
+        snprintf(line, sizeof(line), "%s changed since it was listed.", l->name);
+    else
+        snprintf(line, sizeof(line), "%s wants to start %s.", l->requester_name, l->name);
     ui_component_set_text(&g_confirm, ask, line);
     snprintf(line, sizeof(line), "From: %s%s", l->path, trust_text(l));
     ui_component_set_text(&g_confirm, where, line);
@@ -2207,6 +2311,7 @@ int main(int argc, char** argv) {
         }
 
         applications_tick();
+        launch_redescribe_queued();
         prompt_tick();
         desktop_tick();
         (void)ui_app_pump(&g_app);

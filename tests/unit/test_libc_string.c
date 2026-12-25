@@ -1,6 +1,7 @@
-/* test_libc_string.c - unit tests for the wasmos libc memcmp guards and the
+/* test_libc_string.c - unit tests for the wasmos libc memory functions
+ * (mem.c, which native payloads compile too), the memcmp guards and the
  * timingsafe comparisons.
- * Compiled against the real string.c on the host.
+ * Compiled against the real string.c and mem.c on the host.
  *
  * memcmp is the entry point in string.c that did NOT guard its arguments: every
  * other one rejects a NULL, while memcmp tested only `lhs == rhs || count == 0`
@@ -17,6 +18,9 @@
 #include "test_shuffle.h"
 
 int memcmp(const void* lhs, const void* rhs, size_t count);
+void* memcpy(void* dest, const void* src, size_t count);
+void* memmove(void* dest, const void* src, size_t count);
+void* memset(void* dest, int value, size_t count);
 int strncasecmp(const char* lhs, const char* rhs, size_t count);
 int timingsafe_bcmp(const void* lhs, const void* rhs, size_t count);
 int timingsafe_memcmp(const void* lhs, const void* rhs, size_t count);
@@ -126,6 +130,102 @@ static int test_memcmp_equal_contents(void) {
     return 0;
 }
 
+/* The bytes of `buf` as a function of their index, distinct from any copy. */
+static void pattern(unsigned char* buf, size_t n, unsigned seed) {
+    for (size_t i = 0; i < n; ++i) {
+        buf[i] = (unsigned char)(i * 7u + seed);
+    }
+}
+
+/* memcpy and memset at every alignment of source and destination and every
+ * length through the 32-, 8- and 1-byte steps: exactly the bytes in range
+ * change, to what a byte loop would write. */
+static int test_memcpy_and_memset_at_every_alignment(void) {
+    unsigned char src[160];
+    unsigned char dst[160];
+    unsigned char want[160];
+    pattern(src, sizeof(src), 3u);
+    for (size_t so = 0; so < 8u; ++so) {
+        for (size_t d = 0; d < 8u; ++d) {
+            for (size_t n = 0; n <= 100u; ++n) {
+                pattern(dst, sizeof(dst), 101u);
+                pattern(want, sizeof(want), 101u);
+                for (size_t i = 0; i < n; ++i) {
+                    want[d + i] = src[so + i];
+                }
+                if (memcpy(dst + d, src + so, n) != dst + d || memcmp(dst, want, sizeof(dst)) != 0)
+                    return __LINE__;
+                pattern(want, sizeof(want), 101u);
+                for (size_t i = 0; i < n; ++i) {
+                    want[d + i] = 0xA7u;
+                }
+                pattern(dst, sizeof(dst), 101u);
+                if (memset(dst + d, 0xA7, n) != dst + d || memcmp(dst, want, sizeof(dst)) != 0)
+                    return __LINE__;
+            }
+        }
+    }
+    return 0;
+}
+
+/* memmove over overlapping ranges in both directions, at every distance and
+ * length through the 32-, 8- and 1-byte steps: the result is the source as it
+ * was before the copy. */
+static int test_memmove_overlapping_both_ways(void) {
+    unsigned char buf[200];
+    unsigned char orig[200];
+    pattern(orig, sizeof(orig), 11u);
+    for (size_t dist = 0; dist <= 40u; ++dist) {
+        for (size_t n = 0; n <= 120u; ++n) {
+            /* Destination above the source. */
+            memcpy(buf, orig, sizeof(buf));
+            if (memmove(buf + 20 + dist, buf + 20, n) != buf + 20 + dist)
+                return __LINE__;
+            for (size_t i = 0; i < n; ++i) {
+                if (buf[20 + dist + i] != orig[20 + i])
+                    return __LINE__;
+            }
+            /* Destination below the source. */
+            memcpy(buf, orig, sizeof(buf));
+            memmove(buf + 20, buf + 20 + dist, n);
+            for (size_t i = 0; i < n; ++i) {
+                if (buf[20 + i] != orig[20 + dist + i])
+                    return __LINE__;
+            }
+        }
+    }
+    return 0;
+}
+
+/* memcmp skips equal words: a difference at any position of a long range,
+ * inside or after a word, decides the result by that byte alone, compared
+ * unsigned, whatever the bytes after it hold. */
+static int test_memcmp_finds_the_first_difference_in_a_word(void) {
+    unsigned char a[40];
+    unsigned char b[40];
+    for (size_t at = 0; at < sizeof(a); ++at) {
+        pattern(a, sizeof(a), 5u);
+        pattern(b, sizeof(b), 5u);
+        if (memcmp(a, b, sizeof(a)) != 0)
+            return __LINE__;
+        a[at] = 0x01u;
+        b[at] = 0x80u;
+        /* A later byte that orders the other way does not count. */
+        if (at + 1u < sizeof(a)) {
+            a[at + 1u] = 0xFFu;
+            b[at + 1u] = 0x00u;
+        }
+        if (memcmp(a, b, sizeof(a)) != 0x01 - 0x80 || memcmp(b, a, sizeof(a)) != 0x80 - 0x01)
+            return __LINE__;
+        if (memcmp(a, b, at) != 0)
+            return __LINE__;
+        /* Unaligned starts. */
+        if (at > 0u && memcmp(a + 1, b + 1, sizeof(a) - 1u) >= 0)
+            return __LINE__;
+    }
+    return 0;
+}
+
 /* strncasecmp folds ASCII case and stops after `count` bytes or at a NUL. */
 static int test_strncasecmp(void) {
     if (strncasecmp("DOOM.WAD", "doom.wad", 8) != 0)
@@ -148,6 +248,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_memcmp_null_operand),
         WASMOS_TEST_CASE(test_memcmp_equal_and_empty),
         WASMOS_TEST_CASE(test_memcmp_ordering),
+        WASMOS_TEST_CASE(test_memcpy_and_memset_at_every_alignment),
+        WASMOS_TEST_CASE(test_memmove_overlapping_both_ways),
+        WASMOS_TEST_CASE(test_memcmp_finds_the_first_difference_in_a_word),
         WASMOS_TEST_CASE(test_memcmp_equal_contents),
         WASMOS_TEST_CASE(test_strncasecmp),
         WASMOS_TEST_CASE(test_timingsafe_bcmp),

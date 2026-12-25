@@ -148,6 +148,7 @@ instance.
 | Method                                  | Returns | Description                                                |
 |-----------------------------------------|---------|------------------------------------------------------------|
 | `send(line)`                            | —       | Write `line` and `\r\n` to QEMU's stdin (serial input)     |
+| `send_keys(keys)`                       | —       | Write `keys` as they are, with no Enter                    |
 | `require_prompt(...)`                   | —       | Wait for the first prompt; failure names what boot reached |
 | `send_command(cmd, timeout_s)`          | `int`   | Type a command; returns the offset where its output starts |
 | `expect_echo(start, cmd, timeout_s)`    | `int` or `None` | Offset past the CLI's echo of `cmd`                |
@@ -155,7 +156,7 @@ instance.
 | `expect_from(start, needle, timeout_s)` | `bool`  | Like `expect`, but only searches `buf[start:]`             |
 | `await_output(needle, timeout_s, count)` | `bool` | Wait until all output holds `needle` `count` times         |
 | `await_boot_complete(timeout_s)`        | `str`   | Wait for the supervisor's boot milestone; `""` or why not  |
-| `settle(probe_s=3, timeout_s=30)`       | `bool`  | Send empty lines until the CLI answers one promptly        |
+| `settle(timeout_s=30)`                  | `bool`  | Type a probe word; wait for the shell to echo it, erase it |
 | `mark()`                                | `int`   | Return `len(buf)` — a cursor for later `expect_from` calls |
 | `tail(max_bytes=2048)`                  | `str`   | Last N bytes of output for failure diagnostics             |
 | `syslog_tail(max_bytes)`, `syslog_wait_count(needle, count, timeout_s)` | `str` | Read the captured kernel log |
@@ -170,7 +171,9 @@ misses its deadline it dumps the stall state, and with
 `force_stop_on_timeout=True` (the default) calls `force_stop` before returning
 `False`.  `expect_from`, `expect_echo`, `send_command` and `await_output` never
 stop the VM.  The first `expect` that matches the CLI prompt also runs
-`settle()`, because the prompt appears while services are still starting.
+`settle()`, because the prompt appears while services are still starting -- the
+serial driver that carries keystrokes among them -- and the vt repaints it after
+every log line, so only an echo proves typed keys reach the shell.
 
 The stall dump prints what every vCPU executes, symbolised against the tree's
 kernel, and asks the guest for a diagnosis (`request_guest_diagnosis()`), which

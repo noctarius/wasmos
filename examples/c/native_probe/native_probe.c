@@ -197,8 +197,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (argc > 1 && strcmp(argv[1], "forge-link") == 0) {
-        /* A free block's link rewritten to the ring-3 stack wasm code runs on
-         * (WARP_R3_STACK_BASE): the heap must not follow it. */
+        /* A free block's list link, the first word of its payload, rewritten
+         * to the ring-3 stack wasm code runs on (WARP_R3_STACK_BASE): the next
+         * allocation of its size takes the block off its list and must not
+         * follow the link. */
         void* a = NULL;
         void* b = NULL;
         void* c = NULL;
@@ -207,9 +209,9 @@ int main(int argc, char** argv) {
         (void)nb_alloc(64u, &b);
         (void)nb_free(a);
         if (a) {
-            *(volatile uint64_t*)(void*)((uint8_t*)a - 16) = 0xA080002000ull;
+            *(volatile uint64_t*)a = 0xA080002000ull;
         }
-        (void)nb_alloc(100000u, &c);
+        (void)nb_alloc(64u, &c);
         printf("native_probe: survived the forged link\n");
         return 1;
     }

@@ -1,6 +1,9 @@
-/* nbridge.c - the bridge runtime of a native payload: fibers, the switch into
- * and out of them, and the library heap (wasmos/nbridge.h). */
+/* nbridge.c - the bridge runtime of a native payload: fibers and the switch
+ * into and out of them (wasmos/nbridge.h). The library heap is
+ * nbridge_heap.c. */
 #include "wasmos/nbridge.h"
+
+#include "nbridge_internal.h"
 
 #include "wasmos_status.h"
 
@@ -191,146 +194,10 @@ uint32_t wasmos_nbridge_offset(const void* ptr) {
     return ptr ? (uint32_t)((const uint8_t*)ptr - g_linmem) : 0u;
 }
 
-/* The heap: free blocks in one list in address order, neighbours merged
- * (K&R, 8.7). A block starts with its header; `size` counts the header.
- *
- * Headers lie in the facade's linear memory, which every wasm module of the
- * process can write, so the heap trusts none of them: every block it reads a
- * header of, links to, frees or hands out lies whole inside the linear memory
- * native code may address (WASMOS_NLIB_LINMEM_LIMIT), or the process ends.
- * Rewritten headers can then only misplace blocks inside linear memory, which
- * wasm code can write anyway; they never steer a native write outside it. */
-typedef struct heap_block {
-    struct heap_block* next;
-    uint64_t size;
-} heap_block_t;
-
-#define HEAP_ALIGN 16ull
-#define HEAP_ARENA_BYTES 0x10000u
-
-static heap_block_t* g_heap_free;
-
-/* Ends the process unless `b` is a block wholly inside the linear memory
- * native code may address: 16-byte aligned, past offset 0, at least a header
- * and one aligned unit long. */
-static heap_block_t* heap_checked(heap_block_t* b) {
-    uint64_t at = (uint64_t)((uint8_t*)b - g_linmem);
-    if ((uint8_t*)b < g_linmem + HEAP_ALIGN || (at & (HEAP_ALIGN - 1u)) != 0u ||
-        at > WASMOS_NLIB_LINMEM_LIMIT) {
-        __builtin_trap();
-    }
-    uint64_t size = b->size;
-    if (size < 2u * HEAP_ALIGN || (size & (HEAP_ALIGN - 1u)) != 0u ||
-        size > WASMOS_NLIB_LINMEM_LIMIT - at) {
-        __builtin_trap();
-    }
-    return b;
+uint8_t* wasmos_nbridge_linmem(void) {
+    return g_linmem;
 }
 
-/* The block after `b` in the free list, checked, or NULL; a link must point
- * past the end of `b`, so the list cannot loop. */
-static heap_block_t* heap_next(heap_block_t* b) {
-    heap_block_t* n = b->next;
-    if (!n) {
-        return 0;
-    }
-    if (n < b || (uint8_t*)n - (uint8_t*)b < (int64_t)b->size) {
-        __builtin_trap();
-    }
-    return heap_checked(n);
-}
-
-static void heap_insert(heap_block_t* b) {
-    heap_block_t** link = &g_heap_free;
-    heap_block_t* prev = 0;
-    heap_checked(b);
-    heap_block_t* cur = g_heap_free ? heap_checked(g_heap_free) : 0;
-    while (cur && cur < b) {
-        prev = cur;
-        link = &cur->next;
-        cur = heap_next(cur);
-    }
-    /* A block overlapping a free neighbour is freed twice or forged. */
-    if ((prev && (uint8_t*)prev + prev->size > (uint8_t*)b) ||
-        (cur && (uint8_t*)b + b->size > (uint8_t*)cur)) {
-        __builtin_trap();
-    }
-    b->next = cur;
-    *link = b;
-    if (b->next && (uint8_t*)b + b->size == (uint8_t*)b->next) {
-        b->size += b->next->size;
-        b->next = b->next->next;
-    }
-    if (prev && (uint8_t*)prev + prev->size == (uint8_t*)b) {
-        prev->size += b->size;
-        prev->next = b->next;
-    }
-}
-
-/* First fit; the rest of a larger block stays free when it can hold a block. */
-static void* heap_take(uint64_t need) {
-    heap_block_t** link = &g_heap_free;
-    for (heap_block_t* b = g_heap_free ? heap_checked(g_heap_free) : 0; b;
-         link = &b->next, b = heap_next(b)) {
-        if (b->size < need) {
-            continue;
-        }
-        if (b->size - need >= 2u * HEAP_ALIGN) {
-            heap_block_t* rest = (heap_block_t*)(void*)((uint8_t*)b + need);
-            rest->size = b->size - need;
-            rest->next = b->next;
-            *link = rest;
-            b->size = need;
-        } else {
-            *link = b->next;
-        }
-        b->next = 0;
-        return b + 1;
-    }
-    return 0;
-}
-
-void* wasmos_nbridge_malloc(size_t size) {
-    if (size > WASMOS_NLIB_LINMEM_LIMIT) {
-        return 0;
-    }
-    uint64_t need =
-        (((uint64_t)size + HEAP_ALIGN - 1u) & ~(uint64_t)(HEAP_ALIGN - 1u)) + sizeof(heap_block_t);
-    void* p = heap_take(need);
-    if (p || !g_running) {
-        return p;
-    }
-    uint64_t want = need + HEAP_ALIGN > HEAP_ARENA_BYTES ? need + HEAP_ALIGN : HEAP_ARENA_BYTES;
-    uint64_t arena = wasmos_nbridge_callback(WASMOS_NLIB_CB_ARENA, &want, 1u);
-    uint32_t offset = (uint32_t)arena;
-    uint64_t bytes = arena >> 32;
-    if (offset == 0u || !wasmos_nbridge_range_ok(offset, bytes)) {
-        return 0;
-    }
-    /* A block the facade's allocator aligned for wasm, brought to HEAP_ALIGN. */
-    uint32_t skew = (HEAP_ALIGN - (offset & (HEAP_ALIGN - 1u))) & (HEAP_ALIGN - 1u);
-    if (bytes < skew + need) {
-        return 0;
-    }
-    heap_block_t* b = (heap_block_t*)(void*)(g_linmem + offset + skew);
-    b->size = (bytes - skew) & ~(uint64_t)(HEAP_ALIGN - 1u);
-    heap_insert(b);
-    return heap_take(need);
-}
-
-void* wasmos_nbridge_calloc(size_t count, size_t size) {
-    if (size != 0u && count > WASMOS_NLIB_LINMEM_LIMIT / size) {
-        return 0;
-    }
-    uint8_t* p = wasmos_nbridge_malloc(count * size);
-    for (size_t i = 0; p && i < count * size; ++i) {
-        p[i] = 0;
-    }
-    return p;
-}
-
-void wasmos_nbridge_free(void* ptr) {
-    if (ptr) {
-        heap_insert((heap_block_t*)ptr - 1);
-    }
+int wasmos_nbridge_on_fiber(void) {
+    return g_running != 0;
 }

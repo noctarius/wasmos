@@ -80,6 +80,7 @@ def build(b):
                 b.src("scripts/make_wasmos_app.c"),
                 b.src("scripts/make_wasmos_app_manifest.c"),
                 b.src("scripts/make_wasmos_app_rsa.c"),
+                b.src("scripts/make_wasmos_app_catalog.c"),
                 b.src("scripts/make_wasmos_app_needed.c"),
                 # The kernel's validator of a native payload (--native).
                 b.src("src/kernel/native_lib.c"),

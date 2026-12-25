@@ -58,6 +58,11 @@ void desktop_scan_started(int32_t now_ticks);
  * trust <path>: <trust>[ renamed][ unchecked][ withheld]` when a marked package's look changes. */
 void desktop_registry_listing(uint32_t generation);
 
+/* The registry's one describe slot (appreg_client_describe) is free again
+ * after the workbench used it: the desktop goes on describing the packages it
+ * has not been told about. */
+void desktop_describe_more(void);
+
 /* The app registry ended: its next listing describes every package again. */
 void desktop_registry_gone(void);
 

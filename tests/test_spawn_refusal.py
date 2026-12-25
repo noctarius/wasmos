@@ -80,6 +80,36 @@ class SpawnRefusalTest(unittest.TestCase):
         )
         self.assertEqual(flags, b"0")
 
+    def test_a_spawn_shown_verified_is_refused_when_the_package_is_not(self):
+        """A watched spawn carrying SPAWN_WATCH_FLAG_VERIFIED -- the launch of a
+        package the user was shown as verified -- is refused with
+        proc_spawn.NOT_VERIFIED when the package verifies as neither SYSTEM nor
+        PUBLISHER, and nothing starts (#974). reg_unsigned.wap is the launch
+        probe, unsigned; signed with the build's app key the same probe
+        starts."""
+        before = len(self.session.buf)
+        match = self._refusal("--verified /boot/examples/reg_unsigned.wap")
+        self.assertEqual(match.group(1), b"proc_spawn.NOT_VERIFIED")
+        self.assertEqual(
+            match.group(2).split(b" <- ")[0].partition(b"@")[0],
+            b"proc_spawn.NOT_VERIFIED",
+            "chain[0] is the reply's code",
+        )
+        self.session._pump(2.0)
+        self.assertNotIn(
+            b"[test] launch_probe argv=",
+            bytes(self.session.buf[before:]),
+            "the refused package ran",
+        )
+        start = self.session.send_command(
+            "spawn_refusal --verified /boot/examples/launch_probe.wap", timeout_s=20
+        )
+        self.assertTrue(
+            self.session.expect_from(start, b"[test] launch_probe argv=", timeout_s=30),
+            f"a publisher's package shown verified did not start\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

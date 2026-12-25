@@ -92,6 +92,7 @@
         "test_acpi_scan_off_boot_path.py",
         "test_app_verify.py",
         "test_app_registry.py",
+        "test_app_catalog.py",
         "test_pkg_install.py",
         "test_boot_smoke.py",
         "test_cli.py",
@@ -116,6 +117,7 @@
         "test_serial_second_uart.py",
         "test_signed_packages.py",
         "test_spawn_refusal.py",
+        "test_start_function.py",
         "test_entry_status.py",
         "test_supervisor.py",
         "test_syslog_port.py",
@@ -246,7 +248,8 @@
         "test_spawn_large_module.py",
         "test_symlinks.py",
         "test_sysfs.py",
-        "test_wfs_symlinks.py"
+        "test_wfs_symlinks.py",
+        "test_block_buffer_authority.py"
       ]
     },
     {
@@ -293,6 +296,7 @@
       "files": [
         "test_boot_diagnosis.py",
         "test_cli_echo_match.py",
+        "test_cli_settle_probe.py",
         "test_wasm_inspect.py",
         "test_buildgen_component_switch.py",
         "test_buildgen_ccache.py",
@@ -302,6 +306,7 @@
         "test_display_probe_binary.py",
         "test_make_wasmos_app_capabilities.py",
         "test_make_wasmos_app_manifest.py",
+        "test_make_wasmos_app_catalog.py",
         "test_manifest_aot.py",
         "test_warp_aot_cache.py",
         "test_qemu_gl.py",

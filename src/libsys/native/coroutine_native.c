@@ -146,6 +146,11 @@ void wasmos_future_init(wasmos_future_t* future, wasmos_promise_t* promise) {
     promise->future = future;
 }
 
+/* TODO(#664): wasmos_native_coroutine_spawn, wasmos_native_coroutine_run_budget,
+ * wasmos_future_await and wasmos_native_coroutine_join refuse misuse (a NULL or
+ * undersized argument, a live record, re-entry, no running coroutine, another
+ * runtime) with a bare -1, which a caller of await or join cannot tell from a
+ * future rejected with -1. */
 int wasmos_native_coroutine_spawn(wasmos_native_coroutine_runtime_t* runtime,
                                   wasmos_native_coroutine_t* coroutine, void* stack_base,
                                   size_t stack_size, wasmos_native_coroutine_entry_t entry,
@@ -248,7 +253,8 @@ int wasmos_native_coroutine_run_budget(wasmos_native_coroutine_runtime_t* runtim
                     (void)wasmos_promise_resolve(&continuation->child_promise, value);
                 } else {
                     (void)wasmos_promise_reject(&continuation->child_promise,
-                                                status < 0 ? status : -1);
+                                                status < 0 ? status
+                                                           : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
                 }
             } else {
                 (void)wasmos_promise_resolve(&continuation->child_promise, future->value);
@@ -259,7 +265,9 @@ int wasmos_native_coroutine_run_budget(wasmos_native_coroutine_runtime_t* runtim
             if (status == 0) {
                 (void)wasmos_promise_resolve(&continuation->child_promise, value);
             } else {
-                (void)wasmos_promise_reject(&continuation->child_promise, status < 0 ? status : -1);
+                (void)wasmos_promise_reject(&continuation->child_promise,
+                                            status < 0 ? status
+                                                       : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
             }
         } else {
             (void)wasmos_promise_reject(&continuation->child_promise, future->status);
@@ -300,9 +308,15 @@ void wasmos_native_coroutine_exit(int32_t result) {
     if (!coroutine || coroutine->state != WASMOS_NATIVE_COROUTINE_RUNNING) {
         __builtin_trap();
     }
+    /* The completion contract of the WASM core: a negative result rejects with
+     * itself, a non-negative one resolves with it as the value. */
     coroutine->result = result;
     coroutine->state = WASMOS_NATIVE_COROUTINE_DEAD;
-    (void)wasmos_promise_resolve(&coroutine->completion_promise, (uintptr_t)(intptr_t)result);
+    if (result < 0) {
+        (void)wasmos_promise_reject(&coroutine->completion_promise, result);
+    } else {
+        (void)wasmos_promise_resolve(&coroutine->completion_promise, (uintptr_t)result);
+    }
     wasmos_native_coroutine_context_switch(&coroutine->context, &runtime->scheduler_context);
     __builtin_trap();
 }
@@ -515,7 +529,7 @@ static int32_t future_group_success(void* user, uintptr_t value, uintptr_t* out_
 static int32_t future_group_error(void* user, int32_t status, uintptr_t* out_value) {
     wasmos_future_continuation_t* continuation = user;
     wasmos_future_group_t* group = continuation ? continuation->group : NULL;
-    int32_t error = status < 0 ? status : -1;
+    int32_t error = status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS;
 
     if (!group || !group->active) {
         return -1;
@@ -548,13 +562,23 @@ static bool future_group_inputs_valid(wasmos_native_coroutine_runtime_t* runtime
     return true;
 }
 
+/* Registers every source or none. A record whose group is still active is
+ * refused by future_group_inputs_valid(). A registration that fails after some
+ * sources are linked -- possible only when linking rewrites caller storage the
+ * validation pass already read -- unlinks those sources again, so a NULL return
+ * leaves no continuation registered. A source that had no runtime takes the
+ * binding only once every source is linked, so a NULL return also leaves it
+ * unbound. Once the group settles, future_group_abandon() unlinks the remaining
+ * source continuations, so caller group storage only needs to outlive the
+ * group future, not every source.
+ *
+ * TODO(#989): a record whose group future has settled is accepted again even
+ * while a continuation chained on that future is still queued; resetting the
+ * future strands that continuation or hands it the next group's result. */
 static wasmos_future_t*
 future_group_start(wasmos_native_coroutine_runtime_t* runtime, wasmos_future_group_t* group,
                    wasmos_future_t* const* inputs, size_t count, uintptr_t* values,
                    wasmos_future_continuation_t* continuations, wasmos_future_group_kind_t kind) {
-    /* Once the group settles, future_group_abandon() unlinks the remaining
-     * source continuations, so caller group storage only needs to outlive the
-     * group future, not every source. */
     if (!future_group_inputs_valid(runtime, group, inputs, count, values, continuations, kind)) {
         return NULL;
     }
@@ -570,16 +594,31 @@ future_group_start(wasmos_native_coroutine_runtime_t* runtime, wasmos_future_gro
     group->future.runtime = runtime;
 
     for (size_t i = 0; i < count; ++i) {
+        wasmos_future_t* input = inputs[i];
+        bool unbound = input && !input->runtime;
+
         continuations[i].group = group;
         continuations[i].group_index = i;
         if (!wasmos_future_then(runtime,
-                                inputs[i],
+                                input,
                                 &continuations[i],
                                 future_group_success,
                                 future_group_error,
                                 &continuations[i])) {
-            __builtin_trap();
+            for (size_t linked = 0; linked < i; ++linked) {
+                continuation_cancel(runtime, &continuations[linked]);
+            }
+            group->active = false;
+            return NULL;
         }
+        /* Nothing settles or dispatches while sources are linked, so an unbound
+         * source can stay unbound until the loop below binds every source. */
+        if (unbound) {
+            input->runtime = NULL;
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        continuations[i].future->runtime = runtime;
     }
     return &group->future;
 }

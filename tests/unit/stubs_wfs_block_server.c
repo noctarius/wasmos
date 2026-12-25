@@ -4,12 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "wasmos_cast.h"
 #include "wasmos_driver_abi.h"
 #include "wfs_ops.h"
 #include "stubs_ipc_message.h"
 
 #define WFS_STUB_BUF_ID 7
+/* The staging buffer wfs_block acquires next to the request buffer: a staged
+ * read lands in it and a staged write is taken from it. */
+#define WFS_STUB_STAGE_ID 8
 #define WFS_STUB_BLOCK_ENDPOINT 11
 #define WFS_STUB_REPLY_ENDPOINT 12
 /* The endpoint a replacement server registers on after a death. */
@@ -46,7 +48,6 @@ static wasmos_ipc_message_t g_queue[WFS_STUB_QUEUE_MAX];
 static uint32_t g_queue_head;
 static uint32_t g_queue_len;
 static wasmos_ipc_message_t g_queued;
-static uint32_t g_serving_block;
 
 static void stub_push(const wasmos_ipc_message_t* msg) {
     if (g_queue_len < WFS_STUB_QUEUE_MAX) {
@@ -101,7 +102,10 @@ wfs_block_t* wfs_stub_block(void) {
 /* ---- transfer buffers --------------------------------------------------- */
 
 int32_t wasmos_xfer_buffer_acquire(int32_t size) {
-    return size > 0 ? WFS_STUB_BUF_ID : -1;
+    if (size <= 0) {
+        return -1;
+    }
+    return size == (int32_t)WFS_BLOCK_SIZE_MAX ? WFS_STUB_STAGE_ID : WFS_STUB_BUF_ID;
 }
 uint8_t wfs_stub_client_buf[WFS_STUB_CLIENT_BUF_SIZE];
 uint32_t wfs_stub_reborrows_live;
@@ -153,10 +157,19 @@ int32_t wasmos_xfer_buffer_release(int32_t buffer) {
     (void)buffer;
     return 0;
 }
-/* Backing for the one buffer the client acquires: the slot its block REQUEST
- * descriptor travels in. It used to be a no-op, which was honest while a
- * transfer was four argument words; now the request itself lives here, so the
- * stub has to hold what the driver wrote or it cannot decode what was asked. */
+/* The client's staging buffer as the server sees it: a staged write must be
+ * copied INTO it before the request goes out, and a staged read is landed in it
+ * by the server and copied out by the client.
+ *
+ * Kept separate from the image so a write that never stages anything is VISIBLE:
+ * it persists whatever this holds, not the bytes the driver meant to write. */
+static uint8_t g_srv_buf[WFS_BLOCK_SIZE_MAX];
+
+int wfs_stub_fail_stage;
+
+/* Backing for the request buffer: the slot the client's block REQUEST
+ * descriptor travels in. The stub has to hold what the driver wrote or it
+ * cannot decode what was asked. */
 static uint8_t g_req_buf[128];
 
 int32_t wasmos_xfer_buffer_write(int32_t buffer, const void* ptr, int32_t len, int32_t offset) {
@@ -167,6 +180,17 @@ int32_t wasmos_xfer_buffer_write(int32_t buffer, const void* ptr, int32_t len, i
         memcpy(wfs_stub_client_buf + offset, ptr, (size_t)len);
         return 0;
     }
+    if (buffer == WFS_STUB_STAGE_ID) {
+        if (wfs_stub_fail_stage) {
+            wfs_stub_fail_stage = 0;
+            return -1;
+        }
+        if (len <= 0 || offset < 0 || (size_t)offset + (size_t)len > sizeof(g_srv_buf)) {
+            return -1;
+        }
+        memcpy(g_srv_buf + offset, ptr, (size_t)len);
+        return 0;
+    }
     if (len < 0 || offset < 0 || (size_t)offset + (size_t)len > sizeof(g_req_buf)) {
         return -1;
     }
@@ -174,64 +198,17 @@ int32_t wasmos_xfer_buffer_write(int32_t buffer, const void* ptr, int32_t len, i
     return 0;
 }
 int32_t wasmos_xfer_buffer_read(int32_t buffer, void* ptr, int32_t len, int32_t offset) {
-    (void)buffer;
+    if (buffer == WFS_STUB_STAGE_ID) {
+        if (len <= 0 || offset < 0 || (size_t)offset + (size_t)len > sizeof(g_srv_buf)) {
+            return -1;
+        }
+        memcpy(ptr, g_srv_buf + offset, (size_t)len);
+        return 0;
+    }
     if (len < 0 || offset < 0 || (size_t)offset + (size_t)len > sizeof(g_req_buf)) {
         return -1;
     }
     memcpy(ptr, g_req_buf + offset, (size_t)len);
-    return 0;
-}
-
-/* Serves the requested block out of the image, which is what a real block server
- * would have written into the transfer buffer.
- *
- * `dst` is a guest address and the hostcall ABI carries it as int32_t because a
- * wasm32 pointer IS 32 bits. On a 64-bit host that truncates, so the value
- * cannot be turned back into a pointer. It is still checked against the
- * truncation of the driver's own buffer — which is what verifies the driver
- * passed the buffer it was given — and the copy then goes to the real pointer,
- * of which this fixture has exactly one. */
-int32_t wasmos_block_buffer_copy(int32_t phys, int32_t dst, int32_t len, int32_t offset) {
-    if (phys != WFS_STUB_BUF_ID || offset != 0 || len <= 0) {
-        return -1;
-    }
-    if (dst != addr_cast(int32_t, g_blk.data)) {
-        return -1;
-    }
-    if (g_serving_block >= wfs_stub_blocks) {
-        return -1;
-    }
-    memcpy(g_blk.data, wfs_stub_image + (size_t)g_serving_block * wfs_stub_block_size, (size_t)len);
-    return 0;
-}
-
-/* The server's block buffer, which a write must be staged INTO before the
- * request goes out. Reads bypass it: wasmos_block_buffer_copy above serves them
- * straight out of the image, which is what a real server filling the buffer by
- * physical address looks like from the driver's side.
- *
- * Kept separate from the image so a write that never stages anything is VISIBLE:
- * it persists whatever this holds, not the bytes the driver meant to write. */
-static uint8_t g_srv_buf[WFS_BLOCK_SIZE_MAX];
-
-int wfs_stub_fail_stage;
-
-/* hostcalls.yaml `block_buffer_write`: the caller's linear memory into the block
- * buffer. The reverse of block_buffer_copy, and what stages a write. */
-int32_t wasmos_block_buffer_write(int32_t phys, int32_t src, int32_t len, int32_t offset) {
-    if (wfs_stub_fail_stage) {
-        wfs_stub_fail_stage = 0;
-        return -1;
-    }
-    if (phys != WFS_STUB_BUF_ID || offset != 0 || len <= 0 || (uint32_t)len > sizeof(g_srv_buf)) {
-        return -1;
-    }
-    /* Same truncation argument as block_buffer_copy: the address is checked
-     * against the driver's own buffer, and the copy uses the real pointer. */
-    if (src != addr_cast(int32_t, g_blk.data)) {
-        return -1;
-    }
-    memcpy(g_srv_buf, g_blk.data, (size_t)len);
     return 0;
 }
 
@@ -354,8 +331,16 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
     }
     sectors = req.sector_count;
     wfs_stub_last_sectors = sectors;
-    if (type == BLOCK_IPC_READ_REQ && req.dst_kind == (uint32_t)BLOCK_DST_XFER_BUFFER) {
+    /* Only a transfer buffer is a destination; any other kind is refused, as a
+     * real server refuses it. */
+    if (req.dst_kind != (uint32_t)BLOCK_DST_XFER_BUFFER) {
+        return -1;
+    }
+    if (type == BLOCK_IPC_READ_REQ && req.dst_buffer_id != WFS_STUB_STAGE_ID) {
         return stub_serve_direct(destination, source, request_id, &req);
+    }
+    if (req.dst_buffer_id != WFS_STUB_STAGE_ID || req.dst_offset != 0u) {
+        return -1; /* a staged transfer names the staging buffer, from its start */
     }
     /* Undo the driver's block -> sector scaling. This is the encoding under
      * test: the request must name a whole filesystem block. */
@@ -365,7 +350,6 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
     }
     wfs_stub_req_count++;
     wfs_stub_reads++;
-    g_serving_block = block;
 
     /* The crash model: past `wfs_stub_stop_after` requests the device answers
      * nothing but errors, so the image holds exactly the writes that landed
@@ -401,6 +385,10 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
         g_queued.type = BLOCK_IPC_WRITE_RESP;
         g_queued.arg1 = (int32_t)sectors;
     } else {
+        /* Land the block in the staging buffer, as a real server would. */
+        memcpy(g_srv_buf,
+               wfs_stub_image + (size_t)block * wfs_stub_block_size,
+               (size_t)wfs_stub_block_size);
         g_queued.type = BLOCK_IPC_READ_RESP;
         g_queued.arg1 = (int32_t)sectors;
     }
@@ -576,7 +564,7 @@ int wfs_stub_build_volume(uint64_t size_bytes, uint32_t block_size,
     /* Target 0: "the only device you serve", which is what a single-disk backend
      * may take as read (wasmos_block_request_t). The fixture serves one image. */
     (void)wfs_block_configure(
-        &g_blk, &g_loop, WFS_STUB_BLOCK_ENDPOINT, WFS_STUB_REPLY_ENDPOINT, WFS_STUB_BUF_ID, 0u);
+        &g_blk, &g_loop, WFS_STUB_BLOCK_ENDPOINT, WFS_STUB_REPLY_ENDPOINT, 0u);
     /* Following, as the driver is once mounted: a server that dies is waited
      * for. The subscription goes to an endpoint the fake server does not
      * answer, which leaves it pending, as harmless as a real answer. */

@@ -184,15 +184,14 @@ comptime {
     if (@offsetOf(VolumeDescriptor, "canonical_id") != 120) @compileError("volume id moved");
 }
 
-/// Destination kinds of a block request, matching BLOCK_DST_* in
-/// `abi/constants.yaml`.
-pub const BLOCK_DST_BLOCK_BUFFER: u32 = 0;
+/// The destination kind of a block request, matching BLOCK_DST_XFER_BUFFER in
+/// `abi/constants.yaml`: the only kind. The retired kind 0 named a block buffer
+/// by physical address and is refused with WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND.
 pub const BLOCK_DST_XFER_BUFFER: u32 = 1;
 pub const BLOCK_REQUEST_VERSION: u32 = 1;
-/// Sectors one request may move, by destination: WASMOS_BLOCK_ZC_MAX_SECTORS and
-/// WASMOS_BLOCK_BUFFER_MAX_SECTORS in `src/drivers/include/wasmos_driver_abi.h`.
+/// Sectors one request may move: WASMOS_BLOCK_ZC_MAX_SECTORS in
+/// `src/drivers/include/wasmos_driver_abi.h`.
 pub const BLOCK_ZC_MAX_SECTORS: u32 = 128;
-pub const BLOCK_BUFFER_MAX_SECTORS: u32 = 8;
 
 /// One block transfer, mirroring `wasmos_block_request_t` in
 /// `src/drivers/include/wasmos_driver_abi.h`. Carried in a transfer buffer by
@@ -206,15 +205,15 @@ pub const BlockRequest = extern struct {
     target: u32 = 0,
     lba: u64 = 0,
     sector_count: u32 = 0,
-    /// BLOCK_DST_*
-    dst_kind: u32 = BLOCK_DST_BLOCK_BUFFER,
-    /// Block-buffer destination: the requester's per-process buffer by physical
-    /// address.
-    dst_phys: u32 = 0,
-    /// Transfer-buffer destination: the OBJECT id, for xfer_buffer read/write.
+    /// BLOCK_DST_XFER_BUFFER, the only kind.
+    dst_kind: u32 = BLOCK_DST_XFER_BUFFER,
+    /// Zero: the word the retired kind 0 carried its physical address in.
+    reserved: u32 = 0,
+    /// The OBJECT id, for xfer_buffer read/write. A backend acts on it only
+    /// when `bufferLentBorrow` says the request's sender lent it.
     dst_buffer_id: i32 = 0,
-    /// Transfer-buffer destination: the GRANT, for dma_map_borrow. A backend
-    /// that cannot do DMA ignores it and goes through the object.
+    /// The sender's record of its grant. A backend never maps it: it maps the
+    /// borrow `bufferLentBorrow` answers.
     dst_borrow_id: i32 = 0,
     dst_offset: u32 = 0,
 };
@@ -967,6 +966,23 @@ pub fn bufferLentBy(buffer_id: i32, requester_endpoint: i32, flags: i32) bool {
     return abi.xfer_buffer_lent_by(buffer_id, ctx, flags) == 0;
 }
 
+/// The borrow this process holds on `buffer_id` when the owner of
+/// `requester_endpoint` granted it with at least `flags` -- the kernel's answer
+/// (`xfer_buffer_lent_borrow`), never an id the requester named -- or
+/// `error.NotLent` when it did not: a non-positive id, an endpoint with no
+/// owner, or any refusal of the kernel's. A server maps or reborrows exactly
+/// this borrow, so one client cannot have it act on another client's grant.
+/// Every caller answers the refusal with its own domain's code
+/// (`block_dev.NOT_LENT`), so the kernel's reason is not passed through.
+pub fn bufferLentBorrow(buffer_id: i32, requester_endpoint: i32, flags: i32) error{NotLent}!i32 {
+    if (buffer_id <= 0) return error.NotLent;
+    const ctx = endpointOwner(requester_endpoint);
+    if (ctx <= 0) return error.NotLent;
+    const borrow = abi.xfer_buffer_lent_borrow(buffer_id, ctx, flags);
+    if (borrow <= 0) return error.NotLent;
+    return borrow;
+}
+
 /// A READ|WRITE window on a buffer a requester lent this process.
 pub const LentWindow = struct {
     /// The borrow the kernel resolved (`xfer_buffer_lent_borrow`), never an id
@@ -1153,9 +1169,12 @@ pub fn registerService(proc_endpoint: i32, service_endpoint: i32, name: []const 
 
 // --- block buffer ------------------------------------------------------------
 
-/// Physical address of this process's per-process 8 KiB block buffer, allocated
-/// on first use. It is named by PHYSICAL address because a block backend points
-/// a bus-master device straight at it, so nothing is copied on either side.
+/// Physical address of this process's own 8 KiB block buffer, allocated on first
+/// use below 2 GiB. A driver points its OWN device at it -- staging for a
+/// transfer whose client buffer it cannot map, or descriptor memory -- and
+/// reaches its bytes through `blockBufferMap`. No other process can use it: the
+/// address is not an authorization, and the kernel refuses block_buffer_copy and
+/// block_buffer_write on any buffer but the caller's own.
 ///
 /// Returns null on any of the block_buffer_phys failure codes; the value shares
 /// one signed word with them, so a negative result is never an address.
@@ -1164,17 +1183,12 @@ pub fn blockBufferPhys() ?u32 {
     return if (phys < 0) null else @intCast(phys);
 }
 
-/// Copy `out.len` bytes out of the block buffer at `phys`, starting at `offset`,
-/// into `out`. Needed because a device wrote those bytes by physical address and
-/// this process can only reach them through the host call.
-pub fn blockBufferCopy(phys: u32, out: []u8, offset: u32) bool {
-    if (out.len == 0) return true;
-    return abi.block_buffer_copy(
-        @intCast(phys),
-        @intCast(@intFromPtr(&out[0])),
-        @intCast(out.len),
-        @intCast(offset),
-    ) == 0;
+/// This process's block buffer mapped into its linear memory, zero-copy: the
+/// same pages `blockBufferPhys` names. Null when it could not be mapped.
+pub fn blockBufferMap() ?[*]u8 {
+    const offset = abi.block_buffer_map();
+    if (offset < 0) return null;
+    return @ptrFromInt(@as(usize, @intCast(offset)));
 }
 
 /// One resolved provider of a virtual class, mirroring `svc_class_entry_t` in

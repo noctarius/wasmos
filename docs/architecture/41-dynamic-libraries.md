@@ -363,9 +363,18 @@ package, validates it, and answers what is still missing, one item per call:
   and offers it in the next call. A library stays loaded, so the block is never
   freed.
 - `WASMOS_DL_LOADED`, with the handle and the table slots of the library's
-  `__wasm_apply_data_relocs` and `__wasm_call_ctors` (0 when it exports none).
-  The kernel has run the library's start function; libc calls the two
-  functions, in that order, through those function pointers.
+  start function (0 when it has none) and of its `__wasm_apply_data_relocs`
+  and `__wasm_call_ctors` (0 when it exports none): `start`, `relocs` and
+  `ctors` of `wasmos_dl_load_t` (request version 2). libc calls the three, in
+  that order, through those function pointers, in ring 3 like any other call
+  of the program: a ring-3 call cannot nest in a host call, and no guest code
+  runs in ring 0. A trap in them is a trap in the program's own call and ends
+  the process. The start function's slot is a table slot like a GOT.func
+  entry's, found by the body offset the compiled binary records for the start
+  function (`WasmModule::getStartFunctionBodyOffset`,
+  `libs/SANCTIONED_PATCHES.md`). A library whose start function is an import
+  rather than a function it defines has no such offset and is not supported:
+  `dl_load` fails with `WASMOS_ERR_DL_UNRESOLVED`.
 
 Linking appends the library to the running link set as one more member: its
 own member window, call stubs, GOT and table entries appended in load order,
@@ -460,8 +469,13 @@ frame, in each member slot and its ring-3 window, before the replaced frame is
 freed (`warp_linmem_members_follow`, serialised with member growth and release
 by `g_member_alias_lock`). An alias left on a frame the main slot gave up
 reaches that frame after the allocator hands it out again (#694). The windows
-are published once, after the start functions, as for a single module; the
-start functions run in ring 0 through the kernel aliases.
+are published once, before any guest code of the link set runs. The start
+functions run in ring 3, in initialisation order, once the windows, the stubs,
+the table and the memory size are in place, so a start function's import calls
+and `memory.size` reach what every other ring-3 call reaches; a trap in one ends
+the spawn with `WASMOS_ERR_DL_INSTANTIATE`. The start function of a library
+`dlopen` links runs in ring 3 too, called by libc's `dlopen` through its table
+slot once `dl_load` has answered `WASMOS_DL_LOADED`.
 
 ### Native-Backed Libraries
 
@@ -548,6 +562,24 @@ The payload's heap blocks therefore lie in the facade's linear memory, and
 wasm code that runs during a callback can reach the native payload's in-heap
 data, such as mbedTLS's bignum limbs; that is within the privilege of the
 process, which its native code already has.
+
+**The library heap.** `src/libnbridge/native/nbridge_heap.c` is a two-level
+segregated-fit allocator: free blocks lie in doubly linked lists, one per size
+class (one size per class below 1 KiB, eight classes per power of two above),
+whose heads and a bitmap of the non-empty ones are native state. Allocation
+takes a list head and free merges a block with its free neighbours through
+boundary tags, so neither walks a list. The block headers, boundary tags and
+links lie in linear memory, which any wasm module of the process can write,
+so the heap trusts none of them: every header it reads, links, frees or hands
+out lies whole inside the window up to `WASMOS_NLIB_LINMEM_LIMIT`, aligned,
+with a sane size; a link names a free block that links back, a boundary tag a
+free block of the tagged size, and a freed block is in use. Any other header
+ends the process. Lists are never walked, so a rewritten link cannot loop.
+Every native write the heap makes therefore lands inside the linear memory: a
+rewritten header can misplace blocks there, which wasm code can write anyway,
+and never steer a native write outside it. `tests/unit/test_nbridge_heap.c`
+checks both halves. A payload's memory functions are libc's
+(`src/libc/src/mem.c`), which use the general-purpose registers only.
 
 **Building one.** A library's interface is a `<name>.nlib.yaml` file;
 `scripts/gen_native_lib.py` generates the facade (imports, exported wrappers,

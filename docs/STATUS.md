@@ -256,20 +256,19 @@ linked feature documents for rationale and rollout plans.
   serving PIO until the answer, because the kernel cleared Bus Master Enable
   when the previous instance ended and a bus-master read programmed then moves
   no data.
-- `ata` reads use bus-master IDE DMA when a PRD table can be backed
-  (`wasmos_block_buffer_phys`), and PIO otherwise; the choice is reported once at
+- `ata` reads use bus-master IDE DMA when a PRD table can be backed (its own
+  `wasmos_block_buffer_phys`), and PIO otherwise; the choice is reported once at
   startup rather than per request, because a per-request "dma fallback" line read
   like an intermittent failure when the fallback is neither intermittent nor a
-  failure. The read direction is zero-copy: `BLOCK_IPC_READ_ZC_REQ` carries the
-  client's `borrow_id`, the driver maps it with `dma_map_borrow`
-  (`WASMOS_DMA_DIR_FROM_DEVICE`), lets the controller write those pages, then
-  syncs and unmaps — on the failure path too, since the controller may have
-  written part of the range before erroring out. A borrow that cannot be mapped
-  degrades to a staged copy through the driver's own block buffer, and the two
+  failure. The read direction is zero-copy: the driver resolves its borrow of the
+  request's transfer buffer with `xfer_buffer_lent_borrow`, maps it with
+  `dma_map_borrow` (`WASMOS_DMA_DIR_FROM_DEVICE`), lets the controller write
+  those pages, then syncs and unmaps — on the failure path too, since the
+  controller may have written part of the range before erroring out. A borrow
+  that cannot be mapped degrades to PIO into the client's buffer, and the two
   outcomes log distinguishably ("direct DMA into client buffer" vs "staged copy
   into client buffer") because only one of them is actually copy-free. Writes
-  have no zero-copy path: `BLOCK_IPC_WRITE_REQ` names the driver's own buffer, so
-  there is no client borrow to map (`TODO(zero-copy writes)` in
+  are PIO out of the client's transfer buffer (`TODO(#981)` in
   `src/drivers/block/ata/ata.c`).
 - Validated on `wasmos_defconfig` (WARP+SMP, 9/11 runs), `wasm3_smp_defconfig`,
   and `wasm3_single_defconfig` (3/3). The two failures were a
@@ -1204,6 +1203,21 @@ linked feature documents for rationale and rollout plans.
   (altered)". `open_probe copy` places a package for a test. Test:
   `tests/test_desktop.py` (`test_f`: unsigned+renamed, altered, a file the
   registry cannot describe).
+- App catalog (#974): the build signs a catalog of the packages it installs
+  in `APP_PATH` (`make_wasmos_app --catalog`, `/boot/system/apps.catalog`,
+  kind 1 of the new signed-file container), and the registry's passes before
+  the first refresh list those packages from it -- prefix, trust and key id --
+  without opening or verifying them (catalogued `invalid` packages are still
+  verified). The kernel hands a signed file's verified payload over through
+  `PROC_IPC_SIGNED_FILE_READ`. A start of a package shown as verified carries
+  `SPAWN_WATCH_FLAG_VERIFIED`; the PM refuses it as `proc_spawn.NOT_VERIFIED`
+  when the package no longer verifies as system or publisher, and the
+  workbench describes it afresh and asks the user again. Tests:
+  `test_signed_file`, `test_appreg_catalog`, the lookup case of
+  `test_workbench_scan`, `tests/test_make_wasmos_app_catalog.py`,
+  `tests/test_app_catalog.py` (a package replaced after the build: catalog
+  listing, the workbench asking again, a refresh showing `invalid`),
+  `tests/test_spawn_refusal.py` (`--verified`).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in
@@ -1502,9 +1516,10 @@ linked feature documents for rationale and rollout plans.
   (top-level index 510, NX, both architectures; `physmap.h`, #711), so kernel
   stacks, page tables, slab, kmem and runtime allocations take any frame.
   Guests with more RAM than the image window (512 MiB x86_64, 4 GiB aarch64)
-  boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). WARP JIT
-  allocations keep an executable physmap alias for their lifetime. The
-  aarch64 physmap's 4 KiB tables all come from below 4 GiB (#712).
+  boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). The physmap
+  alias of WARP JIT allocations is read/write and not executable, like every
+  other (#841). The aarch64 physmap's 4 KiB tables all come from below 4 GiB
+  (#712).
 - Kernel access to user memory goes through the physmap (#175 phase P1a-0):
   `mm_user_access` checks a `(context, range, access)` against the context's
   regions, demand-maps and pins each page's frame under the page-table lock
@@ -1593,6 +1608,26 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- No guest code runs in ring 0 under WARP (#841, docs 06, 11, 31 and 41).
+  A module's wasm start function runs in ring 3, as the first ring-3 call into
+  the module: a single module's before its entry export, a spawned link set's
+  in initialisation order before the relocations and constructors, against
+  the ring-3 stack fence. A trap in it ends the process with
+  `app_entry.START_FUNCTION` (a link set's with `dl.INSTANTIATE`). The start
+  function of a library `dlopen` links is called by libc's `dlopen`, before
+  the library's relocations and constructors, through the table slot
+  `dl_load` answers in `wasmos_dl_load_t.start` (request version 2; WARP
+  records the start function's body offset, binary revision 5, a sanctioned
+  patch); a trap in it ends the calling process with `app_entry.TRAPPED`. A
+  CPU exception in any start function (x86_64's `#DE` for a division by
+  zero, which WARP's x86_64 code leaves to the CPU) ends the process through
+  the user-exception handler with -11. The kernel's physmap alias of JIT code
+  is not executable. `tests/test_start_function.py`
+  (examples/c/startfn_probe, start sections set by
+  `scripts/wasm_set_start.py`) covers `unreachable`, division by zero and
+  unbounded recursion in the start function of a module, a link set and a
+  `dlopen`ed library, and start functions that return before the entry or
+  the constructors, from JIT and AOT code.
 - The wasm service runtime of `src/libsys/wasm` (coroutines, IPC futures, the
   service runtime, service-class watches, the sysfs owner helper) is part of
   libc (#810, docs 14 and 41): it builds into `libc.a` and `libc.wlp`, and
@@ -2696,11 +2731,23 @@ linked feature documents for rationale and rollout plans.
   (host under load) to its first frame. `tests/unit/test_wfs_read_direct.c`
   pins the request count, short transfers, the restart re-lend and the
   refusal fallback.
-- Block transfers are capped by destination: 128 sectors (64 KiB) into a
-  transfer buffer (`WASMOS_BLOCK_ZC_MAX_SECTORS`), 8 to or from a block buffer
-  (`WASMOS_BLOCK_BUFFER_MAX_SECTORS`). virtio-blk accepts `VIRTIO_BLK_F_SIZE_MAX`
-  and moves at most `size_max` per request, reporting the count; virtio-blk and
-  ata declare a 16-page `dma.buffer` budget, which bounds one mapping.
+- Block transfers move at most 128 sectors (64 KiB) to or from a transfer
+  buffer (`WASMOS_BLOCK_ZC_MAX_SECTORS`). virtio-blk accepts
+  `VIRTIO_BLK_F_SIZE_MAX` and moves at most `size_max` per request, reporting the
+  count; virtio-blk and ata declare a 16-page `dma.buffer` budget, which bounds
+  one mapping.
+- Block destinations carry authority (#839, #842). A block request names only a
+  transfer buffer the sender lent (`BLOCK_DST_XFER_BUFFER`); the retired
+  physical-address kind is refused with `block_dev.DESTINATION_KIND`, and every
+  server (virtio-blk, ata, the partition proxy) acts with the borrow
+  `xfer_buffer_lent_borrow` resolves for the sender, else `block_dev.NOT_LENT`.
+  virtio-blk stages a grant it cannot map for DMA through a 16 KiB region it
+  owns; ata falls back to PIO. `block_buffer_copy`/`block_buffer_write` act only
+  on the caller's own block buffer (`block.NOT_OWNER` otherwise) on both
+  runtimes. fs-fat, fs-wfs, mkfs.wfs, fsck.wfs, blkinfo and the partition and
+  volume managers stage through transfer buffers they own.
+  `tests/test_block_buffer_authority.py` (probe `examples/c/block_dma_probe`)
+  pins both refusals against a live victim process.
 - WFS, the repository's own on-disk filesystem
   (`docs/WFS_WASMOS_FILE_SYSTEM.md`), has the whole of the spec's PHASE 1 (§23)
   IMPLEMENTED: superblock and byte-offset mount, block-group descriptors, the object
@@ -3083,12 +3130,12 @@ linked feature documents for rationale and rollout plans.
   happened to come in. The root task instead owns a slot table and keeps up to
   eight chains on the queue at once, parking only when every slot is idle.
 - A `virtio-blk` request is a three-descriptor chain (header, data, status byte)
-  whose data descriptor points straight at the CALLER's block buffer or mapped
-  borrow, so no CPU copies the sectors. A chain the device has not reported still
+  whose data descriptor points straight at the CALLER's mapped borrow, or at
+  the driver's own staging region when the grant cannot be mapped. A chain the device has not reported still
   belongs to it and virtio cannot withdraw one, so a lost completion is terminal
   rather than retryable: the driver resets the device and refuses every later
   request with `WASMOS_ERR_VIRTIO_BLK_NOT_READY`, instead of recycling
-  descriptors the device could still complete into a client's block buffer. It
+  descriptors the device could still complete into a client's buffer. It
   registers under the `block` service CLASS with the disk's canonical id
   (`block:virtio-blk:<unit>`) as its concrete name, so every virtio disk's
   instance holds a name of its own; the plain `block` name stays with the ATA

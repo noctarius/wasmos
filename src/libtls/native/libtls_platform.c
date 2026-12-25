@@ -1,6 +1,6 @@
 /* libtls_platform.c - what mbedTLS calls of a C library, for libtls.wlp's
  * freestanding native payload, which links none (libtls_mbedtls_config.h).
- * The memory functions are the bridge runtime's (nbridge_mem.c); calloc and
+ * The memory functions are libc's (src/libc/src/mem.c); calloc and
  * free are its allocator, bound by the configuration's *_MACRO forms. */
 #include <stddef.h>
 

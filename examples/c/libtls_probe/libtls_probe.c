@@ -720,6 +720,15 @@ static void check_rsa_policy(void) {
           NULL,
           0u,
           NULL);
+    /* The same key as a PKCS#1 RSAPublicKey: the SPKI's BIT STRING content,
+     * after its 22-byte prefix (SEQUENCE, AlgorithmIdentifier, BIT STRING
+     * header and unused-bits byte). The size policy precedes the scheme. */
+    check("rsa-weak-pkcs1-pss-strict",
+          rsa(WASMOS_CRYPTO_RSA_PSS_STRICT, weak + 22, weak_len - 22u, sig, 128u),
+          WASMOS_ERR_CRYPTO_WEAK_KEY,
+          NULL,
+          0u,
+          NULL);
     uint32_t big_len = unhex(k_rsa8192_spki, big);
     check("rsa-too-large",
           rsa(WASMOS_CRYPTO_RSA_PKCS1_V15, big, big_len, sig, 256u),

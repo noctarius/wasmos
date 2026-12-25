@@ -1,0 +1,3 @@
+config WASMOS_PROBE_BLOCK_DMA_PROBE
+    bool "block_dma_probe"
+    default y

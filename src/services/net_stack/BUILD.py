@@ -128,7 +128,11 @@ def build(b):
         ],
     )
     objs += cc(
-        [root / "src/libc/src/string.c", root / "src/libc/src/ctype.c"],
+        [
+            root / "src/libc/src/string.c",
+            root / "src/libc/src/mem.c",
+            root / "src/libc/src/ctype.c",
+        ],
         BASE + [f"-I{libc_inc}"],
     )
     native(b, "net_stack", objs, entry="async_initialize")

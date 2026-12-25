@@ -602,8 +602,9 @@ void wasm3_release_pid(uint32_t pid) {
     }
     ksync_spinlock_unlock(&g_wasm_window_lock);
     /* Reclaim the per-pid block buffer.  The slot is cleared under the side-table
-     * lock before the owner's reference is dropped, so a concurrent cross-process
-     * copy either finds no slot or holds its own pin (wasm_block_slot_phys_is_live). */
+     * lock before the owner's reference is dropped, so a copy still running on
+     * another thread of the process either finds no slot or holds its own pin
+     * (wasm_block_slot_own). */
     uint64_t block_phys = 0;
     ksync_spinlock_lock(&g_wasm_side_table_lock);
     list_iter_t side_it;
@@ -705,38 +706,39 @@ static wasm_block_slot_t* wasm_block_slot_for_pid(uint32_t pid) {
     return slot;
 }
 
-/* Report whether phys names the base of a live block buffer owned by ANY pid.
- * copy/write are called cross-process: a block server accesses a client's
- * buffer by the physical address the client handed over via IPC, so the owning
- * slot is usually not the caller's.  Matching phys against a live slot is what
- * bounds the hostcall to real 8 KiB block buffers instead of arbitrary physical
- * memory.  Returns 1 if a live slot matches, 0 otherwise.
+/* Report whether `phys` is the base of the CALLING process's own live block
+ * buffer: WASMOS_OK if it is, WASMOS_ERR_BLOCK_NOT_OWNER otherwise -- whether it
+ * names another process's buffer, no buffer at all, or the caller has none, since
+ * an answer that told those apart would let a caller find other processes'
+ * buffers by probing. A block buffer is reachable only by the process it belongs
+ * to (abi/hostcalls.yaml `block_buffer_copy`); its address is not an
+ * authorization (docs/architecture/12-dma-transfers.md).
  *
  * With `pin` set, a match also takes a frame reference (pfa_pin_pages) under the
- * same lock wasm3_release_pid clears the slot under, so the owner's reap either
- * clears the slot first (no match) or frees only its own reference afterwards;
- * the caller's frames stay allocated until it calls wasm_block_unpin. Lock
- * order: g_wasm_side_table_lock, then the frame allocator's, which never calls
- * back here. */
-static int wasm_block_slot_phys_is_live(uint64_t phys, int pin) {
-    int found = 0;
-    if (phys == 0) {
-        return 0;
+ * same lock wasm3_release_pid clears the slot under, so the frames stay allocated
+ * until the caller's wasm_block_unpin. Lock order: g_wasm_side_table_lock, then
+ * the frame allocator's, which never calls back here. */
+static wasmos_error_code_t wasm_block_slot_own(uint32_t pid, uint64_t phys, int pin) {
+    wasmos_error_code_t rc = WASMOS_ERR_BLOCK_NOT_OWNER;
+    if (pid == 0 || phys == 0) {
+        return rc;
     }
     ksync_spinlock_lock(&g_wasm_side_table_lock);
     list_iter_t it;
     for (wasm_block_slot_t* block = wasm_side_first(&g_wasm_block_slots, &it); block;
          block = wasm_side_next(&it)) {
-        if (block->pid != 0 && block->buffer_phys == phys) {
-            if (pin) {
-                pfa_pin_pages(phys, WASM_BLOCK_BUFFER_PAGES);
+        if (block->pid == pid) {
+            if (block->buffer_phys == phys) {
+                if (pin) {
+                    pfa_pin_pages(phys, WASM_BLOCK_BUFFER_PAGES);
+                }
+                rc = WASMOS_OK;
             }
-            found = 1;
             break;
         }
     }
     ksync_spinlock_unlock(&g_wasm_side_table_lock);
-    return found;
+    return rc;
 }
 
 static void wasm_block_unpin(uint64_t phys) {
@@ -1126,11 +1128,12 @@ m3ApiRawFunction(wasmos_buffer_unborrow) {
 
 static wasmos_error_code_t wasm_block_buffer_validate_args(int32_t phys, int32_t len,
                                                            int32_t offset) {
-    /* phys must name a live block buffer, and the access must stay within that
-     * buffer's fixed 8 KiB window.  Without this a guest could pass an arbitrary
-     * phys and read/write any physical address below 4 GiB. */
-    if (!wasm_block_slot_phys_is_live((uint64_t)(uint32_t)phys, 0)) {
-        return WASMOS_ERR_BLOCK_NO_SLOT;
+    /* phys must name the caller's own block buffer, and the access must stay
+     * within that buffer's fixed 8 KiB window. */
+    wasmos_error_code_t own_rc =
+        wasm_block_slot_own(process_current_pid(), (uint64_t)(uint32_t)phys, 0);
+    if (own_rc != WASMOS_OK) {
+        return own_rc;
     }
     /* The guest's int32 arguments are zero-extended, so a negative length
      * arrives as a large positive one and the range test refuses it. */
@@ -1170,13 +1173,11 @@ m3ApiRawFunction(wasmos_block_buffer_phys) {
     m3ApiReturn((int32_t)slot->buffer_phys);
 }
 
-/* Copy `len` bytes out of the block buffer whose physical base is `phys`, starting at
- * `offset`, into the caller's linear memory at `ptr`.  `phys` may name the block buffer of any
- * live process, which is what lets a block server fill a client's buffer; it is validated
- * against the live slots so it cannot name arbitrary physical memory.  `ptr` is a wasm32
+/* Copy `len` bytes out of the caller's own block buffer, whose physical base is `phys`,
+ * starting at `offset`, into the caller's linear memory at `ptr`.  `ptr` is a wasm32
  * linear-memory offset written by the kernel; a range outside linear memory TRAPS the module
  * via m3ApiCheckMem rather than returning a code.  Returns 0 on success,
- * WASMOS_ERR_BLOCK_NO_SLOT for an unknown `phys`, WASMOS_ERR_BLOCK_RANGE when
+ * WASMOS_ERR_BLOCK_NOT_OWNER when `phys` is not the caller's buffer, WASMOS_ERR_BLOCK_RANGE when
  * [offset, offset+len) leaves the 8 KiB window (a negative `len`/`offset` arrives
  * zero-extended and is refused here), WASMOS_ERR_KERNEL_BAD_POINTER when the destination is
  * not writable by the caller, WASMOS_ERR_KERNEL_NO_CALLER, or
@@ -1206,10 +1207,11 @@ m3ApiRawFunction(wasmos_block_buffer_copy) {
         m3ApiReturn(WASMOS_ERR_KERNEL_BAD_POINTER);
     }
 
-    /* Pinned for the copy: the buffer usually belongs to another process, which
-     * may be reaped meanwhile. */
-    if (!wasm_block_slot_phys_is_live((uint64_t)(uint32_t)phys, 1)) {
-        m3ApiReturn(WASMOS_ERR_BLOCK_NO_SLOT);
+    /* Pinned for the copy, so a reap racing it from another thread of the
+     * process frees the frames only after the copy. */
+    rc = wasm_block_slot_own(proc->pid, (uint64_t)(uint32_t)phys, 1);
+    if (rc != WASMOS_OK) {
+        m3ApiReturn(rc);
     }
     const uint8_t* src = ptr_cast(uint8_t, ((uint32_t)phys + (uint32_t)offset));
     int copy_rc = wasm_copy_to_user_bytes(proc->context_id, ptr_user, src, (uint32_t)len);
@@ -1220,10 +1222,11 @@ m3ApiRawFunction(wasmos_block_buffer_copy) {
     m3ApiReturn(0);
 }
 
-/* Copy `len` bytes from the caller's linear memory at `ptr` into the block buffer whose
- * physical base is `phys`, starting at `offset`.  Mirror of wasmos_block_buffer_copy: same
- * `phys` validation and same trap-on-out-of-range behaviour for `ptr`, except that `ptr` is
- * read (MEM_REGION_FLAG_READ).  Returns 0 on success, else WASMOS_ERR_BLOCK_NO_SLOT,
+/* Copy `len` bytes from the caller's linear memory at `ptr` into the caller's own block
+ * buffer, whose physical base is `phys`, starting at `offset`.  Mirror of
+ * wasmos_block_buffer_copy: same `phys` validation and same trap-on-out-of-range behaviour
+ * for `ptr`, except that `ptr` is read (MEM_REGION_FLAG_READ).  Returns 0 on success, else
+ * WASMOS_ERR_BLOCK_NOT_OWNER,
  * WASMOS_ERR_BLOCK_RANGE, WASMOS_ERR_KERNEL_BAD_POINTER, WASMOS_ERR_KERNEL_NO_CALLER, or
  * WASMOS_ERR_KERNEL_COPY_FAILED. */
 m3ApiRawFunction(wasmos_block_buffer_write) {
@@ -1252,8 +1255,9 @@ m3ApiRawFunction(wasmos_block_buffer_write) {
     }
 
     /* Pinned for the copy, as in wasmos_block_buffer_copy. */
-    if (!wasm_block_slot_phys_is_live((uint64_t)(uint32_t)phys, 1)) {
-        m3ApiReturn(WASMOS_ERR_BLOCK_NO_SLOT);
+    rc = wasm_block_slot_own(proc->pid, (uint64_t)(uint32_t)phys, 1);
+    if (rc != WASMOS_OK) {
+        m3ApiReturn(rc);
     }
     uint8_t* dst = ptr_cast(uint8_t, ((uint32_t)phys + (uint32_t)offset));
     int copy_rc = wasm_copy_from_user_bytes(proc->context_id, ptr_user, dst, (uint32_t)len);

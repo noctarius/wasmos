@@ -188,10 +188,15 @@ export declare function buffer_release(a0: i32, a1: i32): i32;
 // allocator's current pool to stay below the limit.
 @external("wasmos", "block_buffer_phys")
 export declare function block_buffer_phys(): i32;
-// Copies `len` bytes out of the block buffer identified by physical address
-// `phys` starting at `offset` into the caller's WASM linear memory at `ptr_off`.
-// Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT if `phys` names no live block
-// buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
+// Copies `len` bytes out of the CALLER's own block buffer, named by the
+// physical address `phys` block_buffer_phys returned, starting at `offset`
+// into the caller's WASM linear memory at `ptr_off`. A block buffer is
+// reachable only by the process it belongs to: knowing another process's
+// address grants nothing, and cross-process block data moves through a
+// transfer buffer the client lends (docs/architecture/12-dma-transfers.md).
+// Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER if `phys` is not the
+// caller's block buffer (whatever else it names -- the answer does not tell
+// another process's buffer from no buffer), WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
 // buffer, or WASMOS_ERR_KERNEL_BAD_POINTER if [`ptr_off`, `ptr_off`+`len`) is
 // not a writable range of the caller's linear memory.
 //
@@ -206,9 +211,10 @@ export declare function block_buffer_phys(): i32;
 @external("wasmos", "block_buffer_copy")
 export declare function block_buffer_copy(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // Copies `len` bytes from the caller's WASM linear memory at `ptr_off` into the
-// block buffer identified by physical address `phys` starting at `offset`.
-// Returns 0 on success, WASMOS_ERR_BLOCK_NO_SLOT if `phys` names no live block
-// buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
+// CALLER's own block buffer, named by its physical address `phys`, starting at
+// `offset`. Ownership is checked exactly as for block_buffer_copy.
+// Returns 0 on success, WASMOS_ERR_BLOCK_NOT_OWNER if `phys` is not the
+// caller's block buffer, WASMOS_ERR_BLOCK_RANGE if [`offset`, `offset`+`len`) leaves the 8 KiB
 // buffer, or WASMOS_ERR_KERNEL_BAD_POINTER if [`ptr_off`, `ptr_off`+`len`) is
 // not a readable range of the caller's linear memory.
 //
@@ -756,9 +762,10 @@ export declare function buffer_reborrow(a0: i32, a1: i32, a2: i32, a3: i32): i32
 @external("wasmos", "spawn_info_buffer")
 export declare function spawn_info_buffer(): i32;
 // Zero-copy: overlay the caller's own 8 KiB block buffer into linear memory and
-// return its wasm offset (or -1).  Idempotent.  The mapped bytes alias the same
-// physical pages named by wasmos_block_buffer_phys(), so a peer block server
-// filling the buffer by phys is visible here without a block_buffer_copy.
+// return its wasm offset, or a negative packed code.  Idempotent.  The mapped
+// bytes alias the same physical pages named by wasmos_block_buffer_phys(), so a
+// device the caller itself points at the buffer (a driver's own staging or
+// descriptor memory) is visible here without a block_buffer_copy.
 @external("wasmos", "block_buffer_map")
 export declare function block_buffer_map(): i32;
 // Overlay an OWNED xfer-buffer's backing into this process's WASM linear memory
@@ -1264,9 +1271,10 @@ export declare function ipc_select_wait_recv(a0: i32, a1: i32, a2: i32, a3: i32,
 // bytes and alignment of the data block the library needs (its data and
 // shadow stack, zeroed, from the caller's allocator) when `memory_base` is
 // 0 or the block offered does not fit. WASMOS_DL_LOADED means the library
-// is linked, its start function run, and `handle` names it; its
-// __wasm_apply_data_relocs and __wasm_call_ctors are the caller's to call,
-// in that order, through the function pointers `relocs` and `ctors`.
+// is linked and `handle` names it; its wasm start function, its
+// __wasm_apply_data_relocs and its __wasm_call_ctors are the caller's to
+// call, in that order, through the function pointers `start`, `relocs` and
+// `ctors` (0 for one it does not have), so they run in ring 3.
 // Returns 0 with the answer written, or a WASMOS_ERR_DL_* code.
 @external("wasmos", "dl_load")
 export declare function dl_load(a0: i32, a1: i32, a2: i32): i32;

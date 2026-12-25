@@ -610,11 +610,6 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
 }
 
 /**
- * Console output and line input. Everything here goes to the process's console
- * (the kernel log / its terminal), not to a file descriptor, and every write
- * returns true on success and false when the console host call refused it.
- */
-/**
  * Comparisons for secrets, the AssemblyScript counterparts of libc's
  * timingsafe_bcmp and timingsafe_memcmp (string.h), which an AssemblyScript
  * module does not link: every byte of both ranges is read, with no
@@ -647,6 +642,11 @@ export namespace timingsafe {
     }
 }
 
+/**
+ * Console output and line input. Everything here goes to the process's console
+ * (the kernel log / its terminal), not to a file descriptor, and every write
+ * returns true on success and false when the console host call refused it.
+ */
 export namespace std {
     /** Writes `text` as UTF-8 with no trailing newline and no NUL. */
     export function write(text: string): bool {

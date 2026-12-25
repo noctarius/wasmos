@@ -261,6 +261,9 @@ TESTS = [
     (RUN, 'test_native_image', []),
     (SAN, 'test_native_lib_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), "-I" + R('src/drivers/include'), '-iquote', R('src/kernel/include'), R('tests/unit/test_native_lib.c'), R('src/kernel/native_lib.c')]),
     (RUN, 'test_native_lib_asan', []),
+    # gnu11: mmap's MAP_ANON is a POSIX extension glibc hides under -std=c11.
+    (CC, 'test_nbridge_heap', ['-std=gnu11', *C11[1:], '-DWASMOS_NBRIDGE_HEAP_TEST_SEAMS=1', "-I" + R('tests/unit'), "-I" + R('src/libnbridge/include'), '-iquote', R('src/libnbridge/native'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_nbridge_heap.c'), R('src/libnbridge/native/nbridge_heap.c')]),
+    (RUN, 'test_nbridge_heap', []),
     (CC, 'test_wasmos_app_start', [R('tests/unit/test_wasmos_app_start.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_start', []),
     (CC, 'test_wasmos_app_assets', [R('tests/unit/test_wasmos_app_assets.c'), *WASMOS_APP_PARSER]),
@@ -295,6 +298,8 @@ TESTS = [
     (RUN, 'test_wasmos_app_rsa', []),
     (CC, 'test_wasmos_app_allow', [R('tests/unit/test_wasmos_app_allow.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_allow', []),
+    (CC, 'test_signed_file', [R('tests/unit/test_signed_file.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_signed_file', []),
     (CC, 'test_wasmos_app_library', [R('tests/unit/test_wasmos_app_library.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_library', []),
     (CC, 'test_device_manager_rules', [*C11, "-I" + R('src/services/device_manager'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_device_manager_rules.c'), R('src/services/device_manager/device_manager_rules.c'), R('src/libc/src/string.c')]),
@@ -600,7 +605,7 @@ TESTS = [
     # host.
     (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), R('src/libsys/wasm/coroutine_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
     (RUN, 'test_libc_fs', []),
-    (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c'), R('src/libc/src/mem.c')]),
     (RUN, 'test_libc_string', []),
     (CC, 'test_libc_startup_argv', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), "-I" + R('src/drivers/include'), "-I" + R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_startup_argv.c'), R('src/libc/src/spawn_info.c')]),
     (RUN, 'test_libc_startup_argv', []),
@@ -650,6 +655,8 @@ TESTS = [
     (RUN, 'test_libui_style', []),
     (CC, 'test_appreg_names', [*C11, "-I" + R('src/services/appreg'), "-I" + R('src/services/workbench'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_appreg_names.c'), R('src/services/appreg/appreg_names.c')]),
     (RUN, 'test_appreg_names', []),
+    (CC, 'test_appreg_catalog', [*C11, "-I" + R('src/services/appreg'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_appreg_catalog.c'), R('src/services/appreg/appreg_catalog.c')]),
+    (RUN, 'test_appreg_catalog', []),
     (CC, 'test_fs_listing', [*C11, "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_listing.c')]),
     (RUN, 'test_fs_listing', []),
     (CC, 'test_libui_window', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_window.c'), *LIBUI_SOURCES]),
@@ -997,7 +1004,12 @@ def build(b):
         steps += as_test(
             b,
             "test_as_coroutine",
-            [as_lib / "coroutine.ts", shuffle, unit / "test_as_coroutine.ts"],
+            [
+                as_lib / "coroutine.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
+                shuffle,
+                unit / "test_as_coroutine.ts",
+            ],
         )
         steps += as_test(
             b,
@@ -1027,7 +1039,12 @@ def build(b):
         steps += as_test(
             b,
             "test_as_coroutine_transform",
-            [as_lib / "coroutine.ts", shuffle, unit / "test_as_coroutine_transform.ts"],
+            [
+                as_lib / "coroutine.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
+                shuffle,
+                unit / "test_as_coroutine_transform.ts",
+            ],
         )
         steps += as_test(
             b,

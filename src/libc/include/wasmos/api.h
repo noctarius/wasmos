@@ -190,13 +190,15 @@ typedef struct {
  * In: version (WASMOS_DL_LOAD_VERSION); soname/soname_len, the name the library
  * is loaded as (no '/', at most WASMOS_DL_SONAME_MAX bytes); memory_base and
  * memory_size, the zeroed data block offered for the library, or 0.
- * Out: status (WASMOS_DL_*); handle, when LOADED, with relocs and ctors, the
- * function pointers of the library's own __wasm_apply_data_relocs and
- * __wasm_call_ctors (0 when it exports none), which the caller calls in that
- * order; memory_size and memory_align, the block the library needs, when
- * NEED_MEMORY; needed/needed_len, the NEEDED soname to load first, when
- * NEED_LIBRARY. */
-#define WASMOS_DL_LOAD_VERSION 1u
+ * Out: status (WASMOS_DL_*); handle, when LOADED, with start, relocs and
+ * ctors, the function pointers of the library's wasm start function (0 when it
+ * has none) and of its own __wasm_apply_data_relocs and __wasm_call_ctors (0
+ * when it exports none), which the caller calls in that order (a start
+ * function the library imports rather than defines is not supported: the
+ * call fails with WASMOS_ERR_DL_UNRESOLVED); memory_size and memory_align, the
+ * block the library needs, when NEED_MEMORY; needed/needed_len, the NEEDED soname to load first,
+ * when NEED_LIBRARY. */
+#define WASMOS_DL_LOAD_VERSION 2u
 #define WASMOS_DL_SONAME_MAX 64u
 #define WASMOS_DL_LOADED 0u
 #define WASMOS_DL_NEED_MEMORY 1u
@@ -214,6 +216,7 @@ typedef struct {
     uint32_t handle;
     uint32_t soname_len;
     uint32_t needed_len;
+    uint32_t start;
     uint32_t relocs;
     uint32_t ctors;
     char soname[64];

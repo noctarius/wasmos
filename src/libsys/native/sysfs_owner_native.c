@@ -513,7 +513,7 @@ static int32_t native_sysfs_render(const wasmos_sys_native_sysfs_owner_t* owner,
     borrow = api->xfer_buffer_lent_borrow(
         msg->arg0, msg->source, ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE);
     if (borrow <= 0) {
-        return borrow < 0 ? borrow : WASMOS_ERR_SYSFS_BAD_REQUEST;
+        return WASMOS_ERR_SYSFS_BAD_REQUEST;
     }
     mem = (uint8_t*)api->xfer_buffer_map_borrowed(ND_BUFFER_KIND_XFER, msg->arg0, (uint32_t)borrow);
     if (!mem) {
@@ -566,7 +566,9 @@ int32_t wasmos_sys_native_sysfs_owner_init(wasmos_sys_native_sysfs_owner_t* owne
     int32_t rc;
     if (!owner || !loop || !loop->api || !loop->api->xfer_buffer_acquire ||
         !loop->api->xfer_buffer_release || !loop->api->xfer_buffer_borrow || !loop->api->ipc_send ||
-        !loop->api->sched_current_pid || !on_render || !on_replay ||
+        !loop->api->sched_current_pid || !loop->api->xfer_buffer_lent_borrow ||
+        !loop->api->xfer_buffer_map_borrowed || !loop->api->xfer_buffer_unmap_borrowed ||
+        !loop->api->xfer_buffer_borrowed_size || !on_render || !on_replay ||
         proc_endpoint == WASMOS_SYS_NATIVE_ENDPOINT_NONE) {
         return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }

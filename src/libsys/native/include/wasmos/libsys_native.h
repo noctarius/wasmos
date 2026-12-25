@@ -508,7 +508,10 @@ wasmos_future_t* wasmos_sys_native_svc_await_start(wasmos_sys_native_svc_watch_s
  * (docs/architecture/12-dma-transfers.md). A render maps the buffer sysfs lent
  * READ|WRITE (xfer_buffer_lent_borrow on the request's source, then
  * xfer_buffer_map_borrowed), reads and writes only within the size of that
- * mapping, and unmaps it before answering, on every path.
+ * mapping, and unmaps it before answering, on every path. A buffer that is
+ * not the requesting sysfs's own READ|WRITE lend is refused
+ * WASMOS_ERR_SYSFS_BAD_REQUEST without being mapped, as the WASM helper
+ * refuses a request it cannot read.
  *
  * Differences from the WASM helper: the native helper serves LEAF renders
  * only -- it installs no STREAM handlers, so an owner using it registers no

@@ -78,9 +78,15 @@ static uint32_t g_render_lender;
 static uint32_t g_render_rights;
 static int g_render_mapped;
 static int g_render_maps;
+/* Answers to sysfs sent while a render buffer was still mapped: the contract
+ * unmaps before it answers. */
+static int g_answers_while_mapped;
 
 static int fake_ipc_send(uint32_t ctx, uint32_t endpoint, const nd_ipc_message_t* m) {
     (void)ctx;
+    if (g_render_mapped && (m->type == SYSFS_IPC_RESP || m->type == SYSFS_IPC_ERROR)) {
+        g_answers_while_mapped++;
+    }
     if (g_sent_count < SENT_MAX) {
         g_sent[g_sent_count] = *m;
         g_sent[g_sent_count].destination = endpoint;
@@ -267,6 +273,7 @@ static void fresh(void) {
     g_render_lender = SYSFS_EP;
     g_render_rights = ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE;
     g_render_mapped = 0;
+    g_answers_while_mapped = 0;
     g_render_maps = 0;
     memset(g_render, 0, sizeof(g_render));
     g_tree = 3;
@@ -597,6 +604,7 @@ static void test_render_writes_the_value_and_answers_its_length(void) {
           "RESP with the value's length, to sysfs, under its request id");
     CHECK(memcmp(&g_render[64], "value\n", 6) == 0, "the value is in the answer region");
     CHECK(g_render_maps == 1 && !g_render_mapped, "the buffer was mapped and is unmapped");
+    CHECK(g_answers_while_mapped == 0, "before the answer was sent");
 
     push_render(SYSFS_EP, SYSFS_RENDER_REQ, 78, 99u, 64, 128);
     poll_all();
@@ -664,19 +672,31 @@ static void test_render_stays_inside_what_sysfs_lent(void) {
     push_render(SYSFS_EP, SYSFS_RENDER_REQ, 72, 0x1234000000000002ull, 64, 128);
     poll_all();
     CHECK(g_sent[before + 2].type == SYSFS_IPC_ERROR &&
-              g_sent[before + 2].arg0 == (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_LENDER,
-          "a buffer lent without WRITE is refused with the kernel's code");
+              g_sent[before + 2].arg0 == (uint32_t)WASMOS_ERR_SYSFS_BAD_REQUEST,
+          "a buffer lent without WRITE is refused as a bad request, as the WASM helper does");
     CHECK(g_render_maps == maps, "and never mapped");
 
-    /* A request record of another version is refused, the buffer unmapped. */
+    /* A buffer another endpoint lent is not the requesting sysfs's. */
     g_render_rights = ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE;
-    push_render(SYSFS_EP, SYSFS_RENDER_REQ, 73, 0x1234000000000002ull, 64, 128);
-    ((wasmos_sysfs_request_t*)(void*)g_render)->version = WASMOS_SYSFS_REQUEST_VERSION + 1u;
+    g_render_lender = SYSFS_EP + 1u;
+    push_render(SYSFS_EP, SYSFS_RENDER_REQ, 74, 0x1234000000000002ull, 64, 128);
     poll_all();
     CHECK(g_sent[before + 3].type == SYSFS_IPC_ERROR &&
               g_sent[before + 3].arg0 == (uint32_t)WASMOS_ERR_SYSFS_BAD_REQUEST,
+          "a buffer lent by another endpoint is refused");
+    CHECK(g_render_maps == maps, "and never mapped");
+    g_render_lender = SYSFS_EP;
+
+    /* A request record of another version is refused, the buffer unmapped. */
+    g_render_rights = ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE;
+    push_render(SYSFS_EP, SYSFS_RENDER_REQ, 75, 0x1234000000000002ull, 64, 128);
+    ((wasmos_sysfs_request_t*)(void*)g_render)->version = WASMOS_SYSFS_REQUEST_VERSION + 1u;
+    poll_all();
+    CHECK(g_sent[before + 4].type == SYSFS_IPC_ERROR &&
+              g_sent[before + 4].arg0 == (uint32_t)WASMOS_ERR_SYSFS_BAD_REQUEST,
           "a record of another version is refused");
     CHECK(!g_render_mapped, "the buffer is unmapped on every path");
+    CHECK(g_answers_while_mapped == 0, "and before every answer");
 }
 
 static void test_a_new_sysfs_drops_the_queue_and_replays(void) {
@@ -835,6 +855,16 @@ static void test_init_refusals_are_packed_codes(void) {
     g_api.xfer_buffer_borrow = 0;
     CHECK(init_owner() == WASMOS_ERR_LIBSYS_BAD_ARGS, "an api table without borrow");
     CHECK(g_sent_count == 0, "nothing is sent for a refused init");
+
+    /* Every entry a render calls is required too: without one, every render
+     * would be refused and nothing would say why. */
+    fresh();
+    g_api.xfer_buffer_map_borrowed = 0;
+    CHECK(init_owner() == WASMOS_ERR_LIBSYS_BAD_ARGS, "an api table without map_borrowed");
+    fresh();
+    g_api.xfer_buffer_lent_borrow = 0;
+    CHECK(init_owner() == WASMOS_ERR_LIBSYS_BAD_ARGS, "an api table without lent_borrow");
+    CHECK(g_sent_count == 0, "nothing is sent for either");
 
     fresh();
     g_acquires_left = 0;

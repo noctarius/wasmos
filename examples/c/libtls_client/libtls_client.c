@@ -4,7 +4,8 @@
  * "Native-Backed Libraries").
  *
  * Usage: libtls_client <ipv4> <port> <host> [loop|block]
- *                      [echo <bytes> | pause <seconds> | hold <seconds> | late]
+ *                      [echo <bytes> | upload <bytes> | pause <seconds> |
+ *                       hold <seconds> | late]
  *
  * It loads the system trust store, the CA roots the keyring answers, on its
  * event loop (wasmos_tls_trust_system_async), as two loads in flight at once,
@@ -18,7 +19,11 @@
  * SNI when it is a DNS name. Then it sends "GET / HTTP/1.0" and prints the
  * response body, or with `echo` sends <bytes> bytes of a fixed pattern
  * (echo_byte), reads as many back, checks them, and closes the session with
- * its own close_notify. With `late` it waits LATE_MS after sending the GET
+ * its own close_notify. With `upload` it sends <bytes> bytes of the same
+ * pattern while the server sends nothing back, then reads the server's
+ * one-line answer up to its close_notify: only net-stack's
+ * NET_IPC_TX_SPACE_NOTIFY ends a wait for room in the full TX ring then, as
+ * no data arrives to wake it. With `late` it waits LATE_MS after sending the GET
  * before it reads, so whatever the server does in that time -- its response,
  * its close_notify and a reset -- has all arrived before the first read. In
  * `loop` mode, the default, it drives the session as
@@ -48,6 +53,10 @@
  *   echo ok <n>                     the echo came back whole, or
  *   echo mismatch <offset>          its first wrong byte, or
  *   echo <code> <name>              the code that ended it
+ *   upload sent <n>                 an upload's bytes are all in the session
+ *                                   and the TX ring, or
+ *   upload <code> <name>            the code that ended it, then
+ *   upload reply <text>             the server's answer
  *   close <code>                    after this side's close_notify went out
  *   after-close <write> <close>     a write and a second close_notify then
  *   done                            after the session is freed */
@@ -481,6 +490,45 @@ static void run_get(int32_t tls, int block, int late, const char* host) {
     }
 }
 
+/* The upload exchange: `total` bytes of the echo pattern go out while the
+ * server sends nothing back, then its one-line answer is read up to its
+ * close_notify, which ours answers. */
+static void run_upload(int32_t tls, int block, uint32_t total) {
+    static uint8_t out[ECHO_CHUNK];
+    static char reply[64];
+    uint32_t done = 0;
+    while (done < total) {
+        uint32_t len = total - done < ECHO_CHUNK ? total - done : ECHO_CHUNK;
+        for (uint32_t i = 0; i < len; ++i) {
+            out[i] = echo_byte(done + i);
+        }
+        int32_t rc = block ? wasmos_tls_net_write(tls, &g_sock, out, len)
+                           : loop_write_all(tls, (const char*)out, len);
+        if (rc < 0) {
+            print_code("upload", rc);
+            return;
+        }
+        done += len;
+    }
+    printf("libtls_client: upload sent %u\n", (unsigned)total);
+    uint32_t got = 0;
+    int32_t rc = 0;
+    while (got < sizeof(reply) - 1u) {
+        rc = block ? wasmos_tls_net_read(tls, &g_sock, reply + got, sizeof(reply) - 1u - got)
+                   : loop_call(tls, call_read, reply + got, sizeof(reply) - 1u - got);
+        if (rc <= 0) {
+            break;
+        }
+        got += (uint32_t)rc;
+    }
+    reply[got] = '\0';
+    printf("libtls_client: upload reply %s\n", reply);
+    print_code("end", rc);
+    if (rc == WASMOS_ERR_TLS_CLOSED) {
+        printf("libtls_client: close %d\n", (int)wasmos_tls_net_close(tls, &g_sock));
+    }
+}
+
 /* The echo exchange, ended by this side's close_notify. */
 static void run_echo(int32_t tls, int block, uint32_t total) {
     int32_t rc = block ? block_echo(tls, total) : loop_echo(tls, total);
@@ -501,20 +549,28 @@ static void run_echo(int32_t tls, int block, uint32_t total) {
 int main(int argc, char** argv) {
     uint32_t addr = 0;
     uint32_t echo = 0;
+    uint32_t upload = 0;
     uint32_t pause = 0;
     int block = argc >= 5 && strcmp(argv[4], "block") == 0;
     int late = argc >= 6 && strcmp(argv[5], "late") == 0;
-    if (argc >= 7 && (strcmp(argv[5], "echo") == 0 || strcmp(argv[5], "pause") == 0 ||
-                      strcmp(argv[5], "hold") == 0)) {
+    if (argc >= 7) {
         uint32_t n = 0;
         for (const char* p = argv[6]; *p >= '0' && *p <= '9'; ++p) {
             n = n * 10u + (uint32_t)(*p - '0');
         }
-        *(argv[5][0] == 'e' ? &echo : argv[5][0] == 'p' ? &pause : &g_hold) = n;
+        if (strcmp(argv[5], "echo") == 0) {
+            echo = n;
+        } else if (strcmp(argv[5], "upload") == 0) {
+            upload = n;
+        } else if (strcmp(argv[5], "pause") == 0) {
+            pause = n;
+        } else if (strcmp(argv[5], "hold") == 0) {
+            g_hold = n;
+        }
     }
     if (argc < 4 || parse_ipv4(argv[1], &addr) != 0) {
         puts("libtls_client: usage: libtls_client <ipv4> <port> <host> [loop|block] "
-             "[echo <bytes> | pause <seconds> | hold <seconds> | late]");
+             "[echo <bytes> | upload <bytes> | pause <seconds> | hold <seconds> | late]");
         return 2;
     }
     uint32_t port = 0;
@@ -607,6 +663,8 @@ int main(int argc, char** argv) {
                (unsigned)wasmos_tls_ciphersuite(tls));
         if (echo > 0u) {
             run_echo(tls, block, echo);
+        } else if (upload > 0u) {
+            run_upload(tls, block, upload);
         } else {
             run_get(tls, block, late, host);
         }

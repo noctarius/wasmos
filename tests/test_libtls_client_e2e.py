@@ -38,6 +38,13 @@ that record too:
   SO_LINGER 0 -- a TCP reset -- while the client has more queued than its TX
   ring holds. The client ends with WASMOS_ERR_NET_RESET instead of waiting
   for ring space that never comes;
+- upload servers (Regression: #1057): the client sends 2 MiB of the
+  pattern while the server reads nothing for a while -- long enough for the
+  client's TX ring to fill and the client to park -- then reads it all, and
+  sends nothing back until it has; then it answers
+  "got <n>" and its close_notify. With no data arriving, only net-stack's
+  NET_IPC_TX_SPACE_NOTIFY ends the client's waits for room in its full TX
+  ring, so the upload completes only if that wakeup is never lost;
 - "last word" servers (Regression: #1056): they answer the request, send
   close_notify, and reset the connection, all before the client (run with
   `late`) reads. The client still gets the body and WASMOS_ERR_TLS_CLOSED:
@@ -102,6 +109,15 @@ _RESET_AFTER_S = 3.0
 # How long a "last word" server lets its response and close_notify reach the
 # guest before the reset; well inside the client's `late` wait (LATE_MS).
 _LASTWORD_RESET_S = 0.5
+# An upload: many times the 16 KiB TX ring and what the host side buffers.
+_UPLOAD_BYTES = 2 * 1024 * 1024
+# How long an upload server reads nothing first. The guest's TCP peer is
+# QEMU's user-mode network, which acknowledges what the host socket's buffers
+# still take; the stall lets those fill, so the client's TX ring stays full,
+# the client parks, and once the server reads, net-stack frees the ring only
+# from drains that acknowledgements start, never from the client's own
+# doorbells.
+_UPLOAD_STALL_S = 3.0
 _BODY = b"wasmos-libtls-body-7"
 _RESPONSE = (
     b"HTTP/1.0 200 OK\r\n"
@@ -123,6 +139,8 @@ END = re.compile(rb"libtls_client: end -?\d+ (\S+)")
 ECHO = re.compile(rb"libtls_client: echo (ok \d+|mismatch \d+|-?\d+ \S+)")
 CLOSE = re.compile(rb"libtls_client: close (-?\d+)")
 AFTER_CLOSE = re.compile(rb"libtls_client: after-close (-?\d+) (-?\d+)")
+UPLOAD = re.compile(rb"libtls_client: upload (sent \d+|-?\d+ \S+)")
+UPLOAD_REPLY = re.compile(rb"libtls_client: upload reply ([^\r\n]*)")
 DONE = b"libtls_client: done"
 REFUSALS = b"libtls_client: refusals ok"
 # WASMOS_ERR_TLS_CLOSED (abi/errors.yaml: domain tls 49, code 11).
@@ -227,6 +245,10 @@ class _Server:
       the first wrong offset), then answers with its own ("close_notify");
     - "reset": reads nothing, and after _RESET_AFTER_S closes with SO_LINGER
       0, a TCP reset ("reset": True);
+    - "upload": reads nothing for _UPLOAD_STALL_S, then reads _UPLOAD_BYTES,
+      checking them against the echo pattern ("upload": the count,
+      "mismatch": the first wrong offset), and sends nothing until then; answers "got <count>" and ends the session with a
+      close_notify, waiting for the client's ("close_notify");
     - "lastword": answers one request with _RESPONSE, sends its close_notify
       without waiting for the client's, and after _LASTWORD_RESET_S closes
       with SO_LINGER 0 ("reset": True)."""
@@ -248,7 +270,7 @@ class _Server:
         self._ctx = ctx
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if mode == "reset":
+        if mode in ("reset", "upload"):
             # A small receive buffer, inherited by the accepted socket, so
             # the client's ciphertext backs up into its TX ring.
             self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
@@ -331,6 +353,28 @@ class _Server:
             tls.sendall(data)
             count += len(data)
         record["echo"] = count
+        try:
+            tls.unwrap()
+            record["close_notify"] = "ok"
+        except OSError as exc:
+            record["close_notify"] = repr(exc)
+
+    def _upload(self, tls, record: dict) -> None:
+        count = 0
+        time.sleep(_UPLOAD_STALL_S)
+        while count < _UPLOAD_BYTES:
+            data = tls.recv(65536)
+            if not data:
+                break
+            if "mismatch" not in record and data != _echo_bytes(count, len(data)):
+                expect = _echo_bytes(count, len(data))
+                record["mismatch"] = count + next(
+                    i for i in range(len(data)) if data[i] != expect[i]
+                )
+            count += len(data)
+        record["upload"] = count
+        tls.sendall(b"got %d" % count)
+        record["close_notify"] = "pending"
         try:
             tls.unwrap()
             record["close_notify"] = "ok"
@@ -420,7 +464,13 @@ class _ClientSession:
             cls.tmpdir = None
 
     def run_client(
-        self, server: str, host: str, mode: str, echo: int = 0, late: bool = False
+        self,
+        server: str,
+        host: str,
+        mode: str,
+        echo: int = 0,
+        late: bool = False,
+        upload: int = 0,
     ) -> tuple:
         """Runs the client against server `server` to its last line; returns
         (start, entropy)."""
@@ -430,6 +480,8 @@ class _ClientSession:
         command = "libtls_client %s %d %s %s" % (_HOST, srv.port, host, mode)
         if echo:
             command += " echo %d" % echo
+        elif upload:
+            command += " upload %d" % upload
         elif late:
             command += " late"
         start = session.send_command(command, timeout_s=30)
@@ -484,6 +536,8 @@ _E2E_SERVERS = {
     "echo12": ("srv", V12, "echo"),
     "reset13": ("srv", V13, "reset"),
     "reset12": ("srv", V12, "reset"),
+    "upload13": ("srv", V13, "upload"),
+    "upload12": ("srv", V12, "upload"),
     "lastword13": ("srv", V13, "lastword"),
     "lastword12": ("srv", V12, "lastword"),
 }
@@ -591,6 +645,33 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
         self.assertTrue(
             self.servers[server].result().get("reset"), "the server reset it"
         )
+
+    def _upload(self, server: str, mode: str) -> None:
+        start, entropy = self.run_client(server, _HOST, mode, upload=_UPLOAD_BYTES)
+        if not entropy:
+            self._no_entropy(start)
+            return
+        buf = self.session.buf
+        upload = UPLOAD.search(buf, start)
+        self.assertIsNotNone(upload, f"no upload result\n{self.session.tail()}")
+        self.assertEqual(
+            upload.group(1), b"sent %d" % _UPLOAD_BYTES, "the upload went out"
+        )
+        reply = UPLOAD_REPLY.search(buf, start)
+        self.assertIsNotNone(reply, f"no reply\n{self.session.tail()}")
+        self.assertEqual(
+            reply.group(1), b"got %d" % _UPLOAD_BYTES, "the server's answer"
+        )
+        end = END.search(buf, start)
+        self.assertIsNotNone(end, f"no end\n{self.session.tail()}")
+        self.assertEqual(end.group(1), b"tls.CLOSED", "the server's close_notify")
+        self.assertEqual(int(CLOSE.search(buf, start).group(1)), 0, "close_notify sent")
+        record = self.servers[server].result()
+        self.assertNotIn("mismatch", record, "the server's check of what it received")
+        self.assertEqual(
+            record.get("upload"), _UPLOAD_BYTES, "bytes the server received"
+        )
+        self.assertEqual(record.get("close_notify"), "ok", "the client's close_notify")
 
     def _lastword(self, server: str, mode: str) -> None:
         start, entropy = self.run_client(server, _HOST, mode, late=True)
@@ -740,6 +821,12 @@ class LibtlsClientE2ETest(_ClientSession, unittest.TestCase):
 
     def test_r_tls12_data_before_a_reset_blocking(self) -> None:
         self._lastword("lastword12", "block")
+
+    def test_s_tls13_upload_event_loop(self) -> None:
+        self._upload("upload13", "loop")
+
+    def test_t_tls12_upload_blocking(self) -> None:
+        self._upload("upload12", "block")
 
 
 @requires_package("system/drivers/virtio_net.wap")

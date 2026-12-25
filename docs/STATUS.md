@@ -1730,7 +1730,11 @@ linked feature documents for rationale and rollout plans.
   table, the status mapping and the socket helper's reset, doorbell and
   room waits; `tests/unit/test_ringbuf.c` parks a producer thread on the
   room wait against a consumer thread.
-  `wasmos_net_tcp_send` still waits forever after a reset (#1050). Not built: client certificates, the server
+  `tests/test_libtls_client_e2e.py` also uploads 2 MiB to a server that
+  reads nothing for 3 s, which completes only through
+  `NET_IPC_TX_SPACE_NOTIFY`. `wasmos_net_tcp_send` waits for room the same
+  way and ends with `NET_RESET` on a reset ring (#1050). Not built: client
+  certificates, the server
   role, session resumption, TLS 1.3 KeyUpdate (mbedTLS 3.6), ALPN.
   net-stack keeps its static mbedTLS (#175).
 - libc has `timingsafe_bcmp` and `timingsafe_memcmp` (`string.h`, best-effort

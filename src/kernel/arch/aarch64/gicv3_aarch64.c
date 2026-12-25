@@ -96,10 +96,28 @@ static void gicv3_dist_enable(void) {
     }
 }
 
+/* A 64-bit redistributor register (GICR_TYPER, GICR_PROPBASER, GICR_PENDBASER)
+ * is accessed with one 64-bit access, as Linux does (gic_read_typer): QEMU's
+ * HVF GICv3 on Apple silicon answers a 32-bit read of either half of
+ * GICR_TYPER with 0 (#998), which hides every redistributor's affinity. The
+ * barriers are arch_mmio_read32's. */
 static uint64_t gicr_frame_read64(uintptr_t frame, uint32_t reg) {
-    uint64_t lo = arch_mmio_read32(frame + reg);
-    uint64_t hi = arch_mmio_read32(frame + reg + 4u);
-    return lo | (hi << 32);
+    uint64_t value;
+    __asm__ volatile("dmb osh\n"
+                     "ldr %0, [%1]\n"
+                     "dmb osh"
+                     : "=r"(value)
+                     : "r"(frame + reg)
+                     : "memory");
+    return value;
+}
+
+static void gicr_frame_write64(uintptr_t frame, uint32_t reg, uint64_t value) {
+    __asm__ volatile("dmb osh\n"
+                     "str %0, [%1]\n"
+                     "dmb osh" ::"r"(value),
+                     "r"(frame + reg)
+                     : "memory");
 }
 
 /* The redistributor frame in [phys, phys + bytes) whose GICR_TYPER.Affinity_Value
@@ -255,8 +273,7 @@ static uint64_t gicr_read64(uint32_t reg) {
 }
 
 static void gicr_write64(uint32_t reg, uint64_t value) {
-    arch_mmio_write32((uintptr_t)(GICR_BOOT_BASE + reg), (uint32_t)value);
-    arch_mmio_write32((uintptr_t)(GICR_BOOT_BASE + reg + 4u), (uint32_t)(value >> 32));
+    gicr_frame_write64(GICR_BOOT_BASE, reg, value);
 }
 
 uint64_t gic_redistributor_phys(void) {

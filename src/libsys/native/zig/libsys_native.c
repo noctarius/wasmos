@@ -255,6 +255,7 @@ void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,
         loop->intents[i].on_resolve = 0;
         loop->intents[i].user = 0;
         loop->intents[i].destination = (uint32_t)-1; /* none; only in_use slots match */
+        loop->intents[i].on_reject = 0;
     }
     for (i = 0; i < WASMOS_SYS_NATIVE_HANDLER_MAX; ++i) {
         loop->handlers[i].in_use = 0;
@@ -339,6 +340,7 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
     slot->on_resolve = on_resolve;
     slot->user = user;
     slot->destination = destination_endpoint;
+    slot->on_reject = 0;
     if (out_request_id) {
         *out_request_id = req.request_id;
     }
@@ -382,6 +384,7 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
     slot->on_resolve = on_resolve;
     slot->user = user;
     slot->destination = destination_endpoint;
+    slot->on_reject = 0;
     return 0;
 }
 
@@ -394,6 +397,44 @@ void wasmos_sys_native_intent_cancel(wasmos_sys_native_event_loop_t* loop, uint3
     intent->request_id = 0;
     intent->on_resolve = 0;
     intent->user = 0;
+    intent->on_reject = 0;
+}
+
+int32_t wasmos_sys_native_intent_on_reject(wasmos_sys_native_event_loop_t* loop,
+                                           uint32_t request_id,
+                                           wasmos_sys_native_intent_reject_fn on_reject) {
+    wasmos_sys_native_intent_t* intent = 0;
+    if (!loop || request_id == 0u) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    intent = native_intent_find(loop, request_id);
+    if (!intent) {
+        return WASMOS_NOENT;
+    }
+    intent->on_reject = on_reject;
+    return 0;
+}
+
+/* Release every intent whose request went to `dead`, the endpoint a
+ * WASMOS_IPC_HANGUP names in arg0: its reply can no longer come. Each slot is
+ * freed before its reject callback runs with WASMOS_PEER_GONE. */
+static void native_reject_peer(wasmos_sys_native_event_loop_t* loop, uint32_t dead) {
+    for (uint32_t i = 0; i < WASMOS_SYS_NATIVE_INTENT_MAX; ++i) {
+        wasmos_sys_native_intent_t* intent = &loop->intents[i];
+        if (!intent->in_use || intent->destination != dead) {
+            continue;
+        }
+        wasmos_sys_native_intent_reject_fn on_reject = intent->on_reject;
+        void* user = intent->user;
+        intent->in_use = 0;
+        intent->request_id = 0;
+        intent->on_resolve = 0;
+        intent->user = 0;
+        intent->on_reject = 0;
+        if (on_reject) {
+            on_reject(user, WASMOS_PEER_GONE);
+        }
+    }
 }
 
 static void native_random_finish(wasmos_sys_native_random_request_t* request, int32_t status) {
@@ -447,8 +488,16 @@ static void native_random_reply(void* user, const nd_ipc_message_t* reply) {
     }
 }
 
+/* The provider ended with a chunk outstanding: the request finishes with
+ * `status` (WASMOS_PEER_GONE). */
+static void native_random_rejected(void* user, int32_t status) {
+    native_random_finish((wasmos_sys_native_random_request_t*)user, status);
+}
+
 static int32_t native_random_issue(wasmos_sys_native_random_request_t* request) {
     uint32_t chunk;
+    uint32_t request_id = 0u;
+    int32_t rc;
     if (!request || !request->loop || request->done >= request->len) {
         return WASMOS_ERR_HRNG_INVALID;
     }
@@ -456,17 +505,21 @@ static int32_t native_random_issue(wasmos_sys_native_random_request_t* request) 
     if (chunk > request->chunk_max) {
         chunk = request->chunk_max;
     }
-    return wasmos_sys_native_intent_send(request->loop,
-                                         request->hrng_endpoint,
-                                         request->loop->receiver_endpoint,
-                                         HRNG_IPC_GET_BYTES_REQ,
-                                         request->buffer_id,
-                                         chunk,
-                                         0u,
-                                         0u,
-                                         native_random_reply,
-                                         request,
-                                         0);
+    rc = wasmos_sys_native_intent_send(request->loop,
+                                       request->hrng_endpoint,
+                                       request->loop->receiver_endpoint,
+                                       HRNG_IPC_GET_BYTES_REQ,
+                                       request->buffer_id,
+                                       chunk,
+                                       0u,
+                                       0u,
+                                       native_random_reply,
+                                       request,
+                                       &request_id);
+    if (rc == 0) {
+        (void)wasmos_sys_native_intent_on_reject(request->loop, request_id, native_random_rejected);
+    }
+    return rc;
 }
 
 int32_t wasmos_sys_native_random_bytes_async(wasmos_sys_native_event_loop_t* loop,
@@ -638,6 +691,11 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
             native_answer_health(loop, ctx_id, &msg);
             continue;
         }
+        /* A hangup releases the intents addressed to the endpoint it names,
+         * then reaches the handlers like any message (doc 09, "Peer Hangup"). */
+        if (msg.type == WASMOS_IPC_HANGUP) {
+            native_reject_peer(loop, msg.arg0);
+        }
         /* A reply resolves its intent only when it comes from the endpoint the
          * request went to: another peer's message may carry the same id. */
         wasmos_sys_native_intent_t* intent = native_intent_find_reply(loop, &msg);
@@ -648,6 +706,7 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
             intent->request_id = 0;
             intent->on_resolve = 0;
             intent->user = 0;
+            intent->on_reject = 0;
             cb(user, &msg);
             continue;
         }

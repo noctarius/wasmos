@@ -226,6 +226,10 @@ pub struct EventLoop {
     extra_endpoints: [i32; 7],
     extra_count: i32,
     take_cursor: i32,
+    /// Each intent's reject callback, parallel to `intents`: it runs with
+    /// `WASMOS_PEER_GONE` when the kernel reports the end of the endpoint the
+    /// request went to (`wasmos_sys_intent_on_reject`).
+    intent_on_reject: [Option<unsafe extern "C" fn(*mut c_void, i32)>; 16],
 }
 
 /// One in-flight request exposed as a future. Caller-owned and reusable: `init`

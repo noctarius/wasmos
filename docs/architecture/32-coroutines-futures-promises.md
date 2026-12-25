@@ -2638,6 +2638,11 @@ rejection status becomes `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS`. Local
 `wasmos_sys_native_ipc_future_cancel()` removes the intent and rejects it; it
 does not cancel transport work, so a later reply matches no intent and goes to the
 loop's type or default handler.
+The future follows the server it was sent to, as the WASM bridge does
+([§51](#51-wasm-stackless-c-baseline-implemented)): each send first registers
+`api->ipc_peer_await` from the source endpoint on the destination, and the
+loop's hangup for that destination rejects the future with `WASMOS_PEER_GONE`
+through the intent's reject callback (`wasmos_sys_native_intent_on_reject`).
 The C and Zig wrappers expose the same caller-storage contract.
 The native net-stack uses this path for `NETDRV_IPC_LINK_GET`: a coroutine per
 interface awaits the driver's reply before the interface comes up.
@@ -2776,6 +2781,33 @@ dispatch. Rust, Zig, and Go expose the same event-loop and IPC-future storage
 records over that C implementation. An intent matches a reply by `request_id` and by
 the endpoint the request was sent to. A loop holds up to 16 outstanding intents and
 takes messages from its receiver and up to 7 more endpoints.
+
+The bridge follows the server it sends to, with no code in the caller:
+
+- **Every send awaits its destination.** Before the request goes out, the
+  source endpoint registers `ipc_peer_await` on the destination (doc 09, "Peer
+  Hangup"; one kernel record per pair, so a repeated registration costs
+  nothing). A server that ends before it ever answers is still reported to the
+  source endpoint. A destination with no owner left rejects the future with
+  `WASMOS_PEER_GONE`, and nothing is sent.
+- **A hangup rejects every future addressed to the server that ended.** The
+  loop's dispatch matches a `WASMOS_IPC_HANGUP` against each pending intent's
+  destination (`arg0` names the endpoint that ended) and releases every match
+  through its reject callback, which rejects the future with
+  `WASMOS_PEER_GONE`; a hangup never reaches an intent's resolve callback.
+  Raw intents get the same path through `wasmos_sys_intent_on_reject`
+  (`wasmos_sys_native_intent_on_reject`, `EventLoop.intentOnReject` in
+  AssemblyScript and Zig); a raw intent without one is released silently.
+- **The hangup is still dispatched.** After the intents, the hangup goes to the
+  loop's `WASMOS_IPC_HANGUP` handler or default handler, so a service releases
+  a client's state as before and a client may still note the end for waits
+  that are not intents (a doorbell, for instance).
+
+The service-name watch and the random-bytes helpers register reject callbacks
+on their intents: the process manager's end fails a pending watch with
+`WASMOS_PEER_GONE` through its `fail` callback, and the entropy provider's end
+completes a pending random request with that code. The AssemblyScript
+`IpcFuture` follows the same rules.
 
 A protocol callback may also answer `WASMOS_SYS_IPC_FUTURE_RESENT`: it has sent
 the request again on the same record, the reply settles nothing, and the future

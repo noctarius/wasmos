@@ -1190,7 +1190,6 @@ function testTheParkTakesTurns(): i32 {
     return 0;
 }
 
-
 // ------------------------------------------------- server hangups (#798)
 
 /* abi/opcodes.yaml system band; the kernel's hangup comes from no endpoint. */

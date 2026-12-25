@@ -278,11 +278,27 @@ A server that ends before it ever sends to a client owes the client nothing by
 that rule, so a caller about to wait for an answer registers an **await**:
 `ipc_peer_await(caller_context, waiter, awaited)` (host call `ipc_peer_await`) records that the
 end of whoever owns `awaited` now is owed to `waiter`, as a hangup naming
-`awaited` in `arg0`. It is one record per waiter, replaced by the next
-registration and dropped with either side, so registering before every call
-accumulates nothing. An `awaited` with no live owner is refused with
+`awaited` in `arg0`. It is one record per (waiter, awaited endpoint) pair: a
+waiter may await any number of servers at once and hears of each one's end;
+registering a pair that is already held changes nothing, so registering before
+every request accumulates nothing; and the record is dropped when either side
+ends. The records live on a list that grows with the live pairs, as the
+destination lists do. An `awaited` with no live owner is refused with
 `IPC_ERR_NOENT`, since its answer cannot come. The synchronous calls of every
-guest runtime register one before they send; the `IPC_CALL` system call does not.
+guest runtime register one before they send, and so does every IPC-future send
+of the libsys event loops ([doc 32 §51](32-coroutines-futures-promises.md));
+the `IPC_CALL` system call does not.
+
+An endpoint an event loop serves (`wasmos_sys_event_loop_t`,
+`wasmos_sys_native_event_loop_t`, the AssemblyScript `EventLoop`) never has a
+hangup discarded by the loop's dispatch. A hangup first releases every pending
+intent whose request went to the endpoint named in `arg0`, running each
+intent's reject callback with `WASMOS_PEER_GONE` (an IPC future is rejected
+with that code), and is then dispatched like any other message: to a
+`WASMOS_IPC_HANGUP` handler if one is registered, otherwise to the default
+handler. A service therefore still releases a client's state from its hangup
+handler, and a client needs no handler for a server's end while every request
+it waits on is an intent.
 
 #### IPC Result Codes
 

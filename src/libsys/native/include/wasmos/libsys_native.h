@@ -55,18 +55,27 @@ void wasmos_sys_ipc_recv_loop_native(wasmos_driver_api_t* api, uint32_t receiver
 /* Random-helper statuses are the packed hrng domain in abi/errors.yaml:
  * WASMOS_ERR_NONE (0) on success, else a negative WASMOS_ERR_HRNG_*. */
 
+/* Runs instead of on_resolve when an intent's reply can no longer come: the
+ * kernel reported the end of the endpoint its request was sent to
+ * (WASMOS_IPC_HANGUP naming it in arg0), and `status` is WASMOS_PEER_GONE.
+ * Registered per intent with wasmos_sys_native_intent_on_reject. */
+typedef void (*wasmos_sys_native_intent_reject_fn)(void* user, int32_t status);
+
 /* Pending request awaiting the reply that carries its request_id from
  * `destination`, the endpoint it was sent to. The slot is freed
- * and cleared before on_resolve runs, so the callback may issue a new intent
- * through the same table. */
+ * and cleared before on_resolve (or on_reject) runs, so the callback may issue
+ * a new intent through the same table. */
 typedef struct {
     uint8_t in_use;
     uint32_t request_id;
     void (*on_resolve)(void* user, const nd_ipc_message_t* msg);
     void* user;
     /* The endpoint the request was sent to; only a reply from it resolves the
-     * intent (request ids are unique per sender only, #554). */
+     * intent (request ids are unique per sender only, #554), and a hangup
+     * naming it releases the intent. */
     uint32_t destination;
+    /* NULL for none: the hangup then releases the intent with no callback. */
+    wasmos_sys_native_intent_reject_fn on_reject;
 } wasmos_sys_native_intent_t;
 
 /* Registered handler for a specific IPC message type; unlike an intent it
@@ -382,16 +391,28 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
  * no intent and falls through to the type handler or the default handler.
  * Silently does nothing for a NULL loop or an id that is not pending. */
 void wasmos_sys_native_intent_cancel(wasmos_sys_native_event_loop_t* loop, uint32_t request_id);
+
+/* Give the pending intent `request_id` a reject callback: it runs, with
+ * WASMOS_PEER_GONE, instead of on_resolve when the kernel reports the end of
+ * the endpoint the request was sent to, and receives the intent's user
+ * pointer. Call it right after the send, before the loop is polled again.
+ * Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or a zero id;
+ * WASMOS_NOENT for an id that is not pending. */
+int32_t wasmos_sys_native_intent_on_reject(wasmos_sys_native_event_loop_t* loop,
+                                           uint32_t request_id,
+                                           wasmos_sys_native_intent_reject_fn on_reject);
 /* Dispatch at most `budget` queued messages (0 is treated as 1) and return how
  * many ran, or WASMOS_ERR_LIBSYS_BAD_ARGS when the loop has no usable
  * driver_api. Never blocks: unlike
  * the WASM variant it owns no select-set, so a service that must sleep at idle
  * does so in its idle hook.
  * A WASMOS_IPC_HEALTH_REQ liveness probe is answered here with
- * WASMOS_IPC_HEALTH_RESP and reaches no intent or handler. Every other message
- * goes to the matching intent, else the handler for its type, else the default
- * handler; a message matching none of those is still counted as handled and
- * dropped. An empty queue ends the drain early. A receive error on the
+ * WASMOS_IPC_HEALTH_RESP and reaches no intent or handler. A WASMOS_IPC_HANGUP
+ * first releases every intent whose request went to the endpoint it names in
+ * arg0, running each one's reject callback with WASMOS_PEER_GONE. Every message
+ * other than a probe then goes to the matching intent, else the handler for its
+ * type, else the default handler; a message matching none of those is still
+ * counted as handled and dropped. An empty queue ends the drain early. A receive error on the
  * receiver endpoint mid-drain returns that receive's status, discarding the
  * count of what was already dispatched, so the return is a progress hint and
  * not an exact tally. */
@@ -409,8 +430,9 @@ int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t
  *
  * The native variant of the WASM watches in wasmos/libsys.h ("service-name
  * watches"): same contract, same subscribe-then-lookup order, same status codes,
- * over a native event loop and api->sched_ticks. Implemented in
- * svc_watch_native.c. */
+ * over a native event loop and api->sched_ticks; the process manager's end
+ * with a subscribe or lookup pending fails the watch with WASMOS_PEER_GONE.
+ * Implemented in svc_watch_native.c. */
 
 typedef struct wasmos_sys_native_svc_watch wasmos_sys_native_svc_watch_t;
 typedef void (*wasmos_sys_native_svc_bind_fn)(void* user, wasmos_sys_native_svc_watch_t* watch,
@@ -477,7 +499,12 @@ void wasmos_sys_native_ipc_future_init(wasmos_sys_native_ipc_future_t* operation
  * has already settled (call init() again to reuse it). A failed send returns
  * the future ALREADY REJECTED rather than NULL, so a non-NULL return does not
  * imply the request is on the wire. out_request_id (optional) receives the
- * allocated id, or 0 when nothing was sent. */
+ * allocated id, or 0 when nothing was sent.
+ * The destination is awaited first (api->ipc_peer_await on the source
+ * endpoint, which must be one of the loop's), so its end reaches the loop as a
+ * hangup even if it never answers, and that hangup rejects every future
+ * addressed to it with WASMOS_PEER_GONE. A destination with no owner left
+ * rejects the future with WASMOS_PEER_GONE and nothing is sent. */
 wasmos_future_t* wasmos_sys_native_ipc_future_send(wasmos_sys_native_event_loop_t* loop,
                                                    wasmos_sys_native_ipc_future_t* operation,
                                                    uint32_t destination_endpoint,
@@ -513,7 +540,8 @@ int32_t wasmos_sys_native_service_run(wasmos_sys_native_service_t* service,
  * negative packed WASMOS_ERR_HRNG_* means nothing was started and on_complete
  * will NOT run: INVALID for a rejected argument, NOT_READY when no transfer
  * buffer could be acquired or granted, IO_ERROR when the first request could
- * not be sent. */
+ * not be sent. The provider's end with a chunk outstanding (a hangup naming
+ * `hrng_endpoint`) completes the request with WASMOS_PEER_GONE. */
 int32_t wasmos_sys_native_random_bytes_async(wasmos_sys_native_event_loop_t* loop,
                                              uint32_t hrng_endpoint, uint8_t* out, uint32_t len,
                                              wasmos_sys_native_random_request_t* request,

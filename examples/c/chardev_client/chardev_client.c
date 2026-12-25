@@ -24,10 +24,10 @@
  * while a request is outstanding, which a receive blocked on one reply cannot.
  *
  * A driver that ends while a request is outstanding never answers it. The
- * kernel reports that end as WASMOS_IPC_HANGUP once the client has registered
- * an await on the driver's endpoint (wasmos_ipc_peer_await,
- * docs/architecture/09-process-and-ipc.md "Peer Hangup"), and the handler
- * rejects the outstanding future with WASMOS_PEER_GONE.
+ * IPC future follows the server it was sent to: the send awaits the driver's
+ * endpoint, so the kernel reports its end even before a first answer, and that
+ * WASMOS_IPC_HANGUP rejects the future with WASMOS_PEER_GONE
+ * (docs/architecture/32-coroutines-futures-promises.md §51).
  *
  * The exchange itself writes one byte to the wasm chardev driver and reads it
  * back; each reply must be of the request's type and carry status 0 and the
@@ -66,11 +66,10 @@ typedef struct {
 static wasmos_sys_event_loop_t g_loop;
 static wasmos_sys_svc_watch_set_t g_watches;
 static int32_t g_chardev_endpoint = -1;
-/* The request whose reply is outstanding, which a HANGUP of the driver
- * rejects; NULL between requests. */
+/* The request whose reply is outstanding, which an unclaimed reply from the
+ * driver fails; NULL between requests. */
 static wasmos_sys_wasm_ipc_future_t* g_in_flight;
 
-/* The kernel reports the end of an awaited peer with arg0 naming its endpoint. */
 /* Default handler: a message that matches no outstanding request and no
  * handler. One from the driver answers a request this client does not have
  * outstanding -- it carries another request id -- and fails the outstanding
@@ -80,13 +79,6 @@ static void chardev_on_unclaimed(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if ((int32_t)msg->source == g_chardev_endpoint && g_in_flight) {
         wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_ERR_CHARDEV_BAD_REPLY);
-    }
-}
-
-static void chardev_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    if ((int32_t)msg->arg0 == g_chardev_endpoint && g_in_flight) {
-        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
     }
 }
 
@@ -151,10 +143,7 @@ int main(int argc, char** argv) {
     }
     wasmos_sys_event_loop_init(&g_loop, reply_endpoint, 1);
     g_loop.poll_timeout_ms = CHARDEV_POLL_MS;
-    int32_t status = wasmos_sys_event_register(&g_loop, WASMOS_IPC_HANGUP, chardev_on_hangup, 0);
-    if (status == 0) {
-        status = wasmos_sys_event_set_default(&g_loop, chardev_on_unclaimed, 0);
-    }
+    int32_t status = wasmos_sys_event_set_default(&g_loop, chardev_on_unclaimed, 0);
     if (status == 0) {
         status = wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_endpoint);
     }
@@ -173,9 +162,6 @@ int main(int argc, char** argv) {
     g_chardev_endpoint = (int32_t)endpoint;
     /* Nothing is left to time out: from here a poll parks until a message. */
     g_loop.poll_timeout_ms = 0;
-    if (wasmos_ipc_peer_await(reply_endpoint, g_chardev_endpoint) == WASMOS_NOENT) {
-        return WASMOS_PEER_GONE;
-    }
 
     const int32_t write_value = 0x41;
     const chardev_expect_t write_reply = {WASM_CHARDEV_IPC_WRITE_RESP, write_value};

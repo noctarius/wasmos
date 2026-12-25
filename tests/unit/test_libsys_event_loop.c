@@ -1326,7 +1326,6 @@ static void test_request_ids_stay_positive(void) {
           "a loop seeded at 0 hands out 1 first");
 }
 
-
 /* The kernel's hangup of `dead`: request id 0, from no endpoint (doc 09,
  * "Peer Hangup"), queued on every endpoint. */
 static void inbox_push_hangup(int32_t dead) {

@@ -25,7 +25,10 @@
  *
  * The control plane runs on a libsys event loop: net.stack's name is awaited
  * (wasmos_sys_svc_await_start), each request is an IPC future settled by its
- * reply, and the RX doorbell and net.stack's HANGUP are loop handlers. While
+ * reply, and the RX doorbell and net.stack's HANGUP are loop handlers.
+ * net.stack's end rejects an outstanding request with WASMOS_PEER_GONE without
+ * help from the app: the IPC-future bridge awaits the endpoint each request
+ * goes to (docs/architecture/32-coroutines-futures-promises.md §51). While
  * any of them is outstanding the app is parked on the loop's select set, never
  * in a receive on one reply.
  *
@@ -73,8 +76,6 @@ static void put_u16(uint8_t* out, uint32_t offset, uint16_t value) {
 static wasmos_sys_event_loop_t g_loop;
 static wasmos_sys_svc_watch_set_t g_watches;
 static int32_t g_stack_ep = -1;
-/* The request whose reply is outstanding, NULL between requests. */
-static wasmos_sys_wasm_ipc_future_t* g_in_flight;
 /* The socket whose NET_IPC_RX_NOTIFY ends the wait for the echo, -1 before. */
 static int32_t g_rx_socket = -1;
 static int g_rx_ready;
@@ -83,17 +84,13 @@ static int g_stack_gone;
  * is none. */
 static int32_t g_tx_error;
 
-/* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, registered with
- * wasmos_ipc_peer_await) rejects the outstanding request with WASMOS_PEER_GONE
- * and ends the wait for the echo. */
+/* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, owed to the reply
+ * endpoint since the first request awaited it) ends the wait for the echo; the
+ * loop has already rejected the outstanding request by then. */
 static void udp_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    if ((int32_t)msg->arg0 != g_stack_ep) {
-        return;
-    }
-    g_stack_gone = 1;
-    if (g_in_flight) {
-        wasmos_sys_wasm_ipc_future_cancel(g_in_flight, WASMOS_PEER_GONE);
+    if ((int32_t)msg->arg0 == g_stack_ep) {
+        g_stack_gone = 1;
     }
 }
 
@@ -151,12 +148,10 @@ static int32_t udp_request(int32_t reply_ep, int32_t type, int32_t arg0, int32_t
                            int32_t arg3, wasmos_ipc_message_t* out) {
     static wasmos_sys_wasm_ipc_future_t request;
     wasmos_sys_wasm_ipc_future_init(&request, udp_reply_status, 0);
-    g_in_flight = &request;
     int32_t status =
         udp_await(wasmos_sys_wasm_ipc_future_send(
                       &g_loop, &request, g_stack_ep, reply_ep, type, arg0, arg1, arg2, arg3, 0),
                   0);
-    g_in_flight = 0;
     if (status == 0) {
         *out = *wasmos_sys_wasm_ipc_future_reply(&request);
     }
@@ -193,10 +188,6 @@ int main(int argc, char** argv) {
     g_stack_ep = (int32_t)endpoint;
     /* Nothing is left to time out: from here a poll parks until a message. */
     g_loop.poll_timeout_ms = 0;
-    if (wasmos_ipc_peer_await(reply_ep, g_stack_ep) == WASMOS_NOENT) {
-        puts("[net-udp-echo] no net.stack");
-        return 1;
-    }
     const int32_t stack_ep = g_stack_ep;
     puts("[net-udp-echo] found net.stack");
 

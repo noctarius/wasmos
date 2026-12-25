@@ -310,10 +310,12 @@ int ipc_context_watch(uint32_t context_id, uint32_t destination);
  * owes it nothing -- a hangup goes only to endpoints the dead process had sent
  * to -- and a synchronous call waits forever.
  *
- * One await per waiter: registering again replaces the previous one, so a
- * caller registers before every call and nothing accumulates. The record goes
- * when either side is released. An `awaited` the kernel owns is never released
- * and needs none. caller_context must own `waiter`, a message endpoint.
+ * One record per (waiter, awaited) pair: a waiter awaits any number of
+ * endpoints at once, each end reported as its own hangup naming that endpoint,
+ * and registering a pair again changes nothing, so a caller may register before
+ * every request and accumulates one record per live peer. The record goes when
+ * either side is released. An `awaited` the kernel owns is never released and
+ * needs none. caller_context must own `waiter`, a message endpoint.
  *
  * Returns IPC_OK; IPC_ERR_NOENT when `awaited` has no live owner -- the answer
  * will never come, so the caller should not wait for it; IPC_ERR_PERM for a

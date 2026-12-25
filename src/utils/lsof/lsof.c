@@ -181,8 +181,9 @@ static int32_t lsof_task(void* user, uintptr_t* out_value) {
                 c->failed = "cannot write the request";
                 return WASMOS_ERR_FS_BUFFER;
             }
-            /* Registered before every request: one await per waiter, and a
-             * hangup for it ends the wait instead of leaving it pending. */
+            /* Registered before every request: one record per (waiter,
+             * awaited) pair, and a hangup for it ends the wait instead of
+             * leaving it pending. */
             if (wasmos_ipc_peer_await(g_reply_endpoint, c->fs_endpoint) != 0) {
                 c->failed = "fs-manager is not running";
                 return WASMOS_PEER_GONE;

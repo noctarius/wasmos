@@ -110,6 +110,20 @@ static void native_svc_watch_fail(wasmos_sys_native_svc_watch_t* watch, int32_t 
     }
 }
 
+/* Reject callbacks of the subscribe and the lookup: the process manager ended
+ * with the request outstanding, so the watch fails with `status`
+ * (WASMOS_PEER_GONE). */
+static void native_svc_watch_on_subscribe_rejected(void* user, int32_t status) {
+    wasmos_sys_native_svc_watch_t* watch = (wasmos_sys_native_svc_watch_t*)user;
+    watch->subscribe_request = 0u;
+    native_svc_watch_fail(watch, status);
+}
+static void native_svc_watch_on_lookup_rejected(void* user, int32_t status) {
+    wasmos_sys_native_svc_watch_t* watch = (wasmos_sys_native_svc_watch_t*)user;
+    watch->lookup_request = 0u;
+    native_svc_watch_fail(watch, status);
+}
+
 static void native_svc_watch_bind(wasmos_sys_native_svc_watch_t* watch, uint32_t endpoint) {
     if (watch->bound && endpoint == watch->endpoint) {
         return;
@@ -163,6 +177,7 @@ static void native_svc_watch_on_subscribed(void* user, const nd_ipc_message_t* m
         return;
     }
     watch->lookup_request = request_id;
+    (void)wasmos_sys_native_intent_on_reject(loop, request_id, native_svc_watch_on_lookup_rejected);
 }
 
 static void native_svc_watch_on_event(void* user, const nd_ipc_message_t* msg) {
@@ -256,6 +271,8 @@ int32_t wasmos_sys_native_svc_watch_start(wasmos_sys_native_svc_watch_set_t* set
         return WASMOS_ERR_PROC_PM_SVC_WATCH_SEND;
     }
     watch->subscribe_request = request_id;
+    (void)wasmos_sys_native_intent_on_reject(
+        loop, request_id, native_svc_watch_on_subscribe_rejected);
     watch->active = 1;
     watch->next = set->head;
     set->head = watch;

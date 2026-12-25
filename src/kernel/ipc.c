@@ -120,9 +120,12 @@ static ksync_spinlock_t g_endpoint_table_lock;
  * (ipc_context_watch). Protected by g_endpoint_table_lock, under which
  * ipc_endpoints_release_owner already runs. */
 static ipc_owed_t* g_context_watches;
-/* Callers' awaits (ipc_peer_await): one record per waiter endpoint, its
- * destination the waiter and its owner_context_id the awaited endpoint's
- * owner. Protected by g_endpoint_table_lock. */
+/* Callers' awaits (ipc_peer_await): one record per (waiter, awaited endpoint)
+ * pair, its destination the waiter, arg0 the awaited endpoint and
+ * owner_context_id that endpoint's owner. It grows with the pairs whose two
+ * sides both live, as the contact lists grow with live destinations: the
+ * release of either side takes the record out. Protected by
+ * g_endpoint_table_lock. */
 static ipc_owed_t* g_peer_awaits;
 
 /* Describe the wait a blocked thread is sitting in, from its event alone.
@@ -1222,10 +1225,10 @@ int ipc_context_watch(uint32_t context_id, uint32_t destination) {
 
 int ipc_peer_await(uint32_t caller_context, uint32_t waiter, uint32_t awaited) {
     ipc_owed_t* record = 0;
-    ipc_owed_t* previous = 0;
     const ipc_endpoint_t* w = 0;
     const ipc_endpoint_t* a = 0;
     uint32_t owner = 0;
+    int already = 0;
 
     if (caller_context == IPC_CONTEXT_KERNEL || waiter == IPC_ENDPOINT_NONE ||
         awaited == IPC_ENDPOINT_NONE) {
@@ -1254,14 +1257,15 @@ int ipc_peer_await(uint32_t caller_context, uint32_t waiter, uint32_t awaited) {
         return IPC_ERR_NOENT;
     }
     owner = a->header.owner_context_id;
-    for (ipc_owed_t** link = &g_peer_awaits; *link; link = &(*link)->next) {
-        if ((*link)->destination == waiter) {
-            previous = *link;
-            *link = previous->next;
+    /* Endpoints are released only with their owner, and that release takes the
+     * pair's record out, so a record already held names awaited's owner now. */
+    for (const ipc_owed_t* held = g_peer_awaits; held; held = held->next) {
+        if (held->destination == waiter && held->arg0 == awaited) {
+            already = 1;
             break;
         }
     }
-    if (owner != IPC_CONTEXT_KERNEL) {
+    if (!already && owner != IPC_CONTEXT_KERNEL) {
         ipc_owed_init_hangup(record, waiter, awaited, owner);
         record->destination_owner = caller_context;
         record->next = g_peer_awaits;
@@ -1269,7 +1273,6 @@ int ipc_peer_await(uint32_t caller_context, uint32_t waiter, uint32_t awaited) {
         record = 0;
     }
     ksync_spinlock_unlock(&g_endpoint_table_lock);
-    kmem_free(previous);
     kmem_free(record);
     return IPC_OK;
 }

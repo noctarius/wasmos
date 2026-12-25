@@ -505,7 +505,6 @@ static int test_ipc_future(void) {
     return 0;
 }
 
-
 /* The kernel's hangup of `dead`, delivered on `endpoint`: request id 0, from no
  * endpoint, arg0 naming the endpoint that was the peer (doc 09, "Peer Hangup"). */
 static wasmos_ipc_message_t hangup_of(int32_t dead, int32_t endpoint) {
@@ -591,7 +590,8 @@ static int test_a_hangup_rejects_only_its_servers_futures(void) {
     wasmos_sys_wasm_ipc_future_init(&second, NULL, NULL);
     first_future =
         wasmos_sys_wasm_ipc_future_send(&loop, &first, 44, 55, 0x123, 0, 0, 0, 0, &first_request);
-    second_future = wasmos_sys_wasm_ipc_future_send(&loop, &second, 46, 55, 0x124, 0, 0, 0, 0, NULL);
+    second_future =
+        wasmos_sys_wasm_ipc_future_send(&loop, &second, 46, 55, 0x124, 0, 0, 0, 0, NULL);
     if (!first_future || !second_future) {
         return __LINE__;
     }

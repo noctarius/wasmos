@@ -483,7 +483,6 @@ static int test_a_call_whose_server_hangs_up_ends(void) {
     return rc == WASMOS_PEER_GONE ? 0 : __LINE__;
 }
 
-
 static uint32_t g_native_hangups;
 static uint32_t g_native_hangup_arg0;
 static void on_native_hangup(void* user, const nd_ipc_message_t* msg) {

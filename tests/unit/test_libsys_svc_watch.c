@@ -468,7 +468,6 @@ static int test_deadline_is_wrap_safe(void) {
     return 0;
 }
 
-
 /* Regression: #798 -- a watch whose request to the process manager was
  * outstanding when the process manager ended waited forever: the hangup
  * naming the process manager fails the watch with WASMOS_PEER_GONE, stops it

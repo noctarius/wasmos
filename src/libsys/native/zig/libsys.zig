@@ -508,6 +508,15 @@ pub fn intentCancel(loop: *NativeEventLoop, request_id: u32) void {
     c.wasmos_sys_native_intent_cancel(loop, request_id);
 }
 
+/// Give the pending intent `request_id` a reject callback, which runs with
+/// WASMOS_PEER_GONE and the intent's user pointer instead of `on_resolve` when
+/// the kernel reports the end of the endpoint the request went to. Returns 0,
+/// WASMOS_ERR_LIBSYS_BAD_ARGS, or WASMOS_NOENT for an id that is not pending.
+/// Pass-through.
+pub fn intentOnReject(loop: *NativeEventLoop, request_id: u32, on_reject: *const fn (?*anyopaque, i32) callconv(.c) void) i32 {
+    return c.wasmos_sys_native_intent_on_reject(loop, request_id, on_reject);
+}
+
 /// Dispatch at most `budget` queued messages (0 means 1) and return how many
 /// ran, WASMOS_ERR_LIBSYS_BAD_ARGS for an unusable api table, or the status of
 /// a receive that failed. NEVER blocks: the

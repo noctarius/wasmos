@@ -22,6 +22,7 @@
  */
 
 import {
+    ipc_peer_await,
     ipc_select_add,
     ipc_select_create,
     ipc_select_destroy,
@@ -40,6 +41,7 @@ import {
     WASMOS_FULL,
     WASMOS_INVAL,
     WASMOS_NOENT,
+    WASMOS_PEER_GONE,
     WASMOS_TIMEOUT,
 } from "./wasmos_status";
 
@@ -47,6 +49,7 @@ import {
  * no generated opcode file. */
 const WASMOS_IPC_HEALTH_REQ: i32 = 0xff05;
 const WASMOS_IPC_HEALTH_RESP: i32 = 0xff85;
+const WASMOS_IPC_HANGUP: i32 = 0xff03;
 
 /* One wasmos_ipc_message_t (abi/hostcalls.yaml ipc_recv_messages): eight i32
  * words, type, request_id, arg0..arg3, source, destination. Every receive
@@ -111,6 +114,16 @@ export abstract class OnMessage {
     abstract call(msg: IpcMessage): void;
 }
 
+/**
+ * Runs instead of an intent's OnMessage when its reply can no longer come: the
+ * kernel reported the end of the endpoint the request was sent to
+ * (WASMOS_IPC_HANGUP naming it in arg0), and `status` is WASMOS_PEER_GONE.
+ * Registered per intent with EventLoop.intentOnReject.
+ */
+export abstract class OnReject {
+    abstract call(status: i32): void;
+}
+
 /** Work to do each time the loop goes idle; see EventLoop.idle. */
 export abstract class OnIdle {
     abstract call(): void;
@@ -132,6 +145,9 @@ class Intent {
      * intent, since request ids are unique per sender only (#554). */
     destination: i32 = -1;
     onResolve: OnMessage | null = null;
+    /* Null for none: a hangup naming `destination` then releases the intent
+     * with no callback. */
+    onReject: OnReject | null = null;
 }
 
 class Handler {
@@ -232,6 +248,7 @@ export class EventLoop {
             intent.inUse = false;
             intent.requestId = 0;
             intent.onResolve = null;
+            intent.onReject = null;
         }
         for (let i = 0; i < HANDLER_MAX; ++i) {
             const handler = unchecked(this.handlers[i]);
@@ -277,6 +294,7 @@ export class EventLoop {
                 intent.requestId = requestId;
                 intent.destination = destination;
                 intent.onResolve = onResolve;
+                intent.onReject = null;
                 return i;
             }
         }
@@ -289,6 +307,7 @@ export class EventLoop {
         intent.requestId = 0;
         intent.destination = -1;
         intent.onResolve = null;
+        intent.onReject = null;
     }
 
     /**
@@ -392,6 +411,40 @@ export class EventLoop {
     }
 
     /**
+     * Give the pending intent `requestId` a reject callback: it runs, with
+     * WASMOS_PEER_GONE, instead of its OnMessage when the kernel reports the
+     * end of the endpoint the request was sent to. Call it right after the
+     * send, before the loop is polled again. Returns 0,
+     * WASMOS_ERR_LIBSYS_BAD_ARGS for a non-positive id, or WASMOS_NOENT for an
+     * id that is not pending.
+     */
+    intentOnReject(requestId: i32, onReject: OnReject): i32 {
+        if (requestId <= 0) return WASMOS_ERR_LIBSYS_BAD_ARGS;
+        for (let i = 0; i < INTENT_MAX; ++i) {
+            const intent = unchecked(this.intents[i]);
+            if (intent.inUse && intent.requestId == requestId) {
+                intent.onReject = onReject;
+                return 0;
+            }
+        }
+        return WASMOS_NOENT;
+    }
+
+    /* Release every intent whose request went to `dead`, the endpoint a
+     * WASMOS_IPC_HANGUP names in arg0: its reply can no longer come. Each slot
+     * is freed before its reject callback runs, so the callback may send
+     * again. */
+    private rejectPeer(dead: i32): void {
+        for (let i = 0; i < INTENT_MAX; ++i) {
+            const intent = unchecked(this.intents[i]);
+            if (!intent.inUse || intent.destination != dead) continue;
+            const callback = intent.onReject;
+            this.releaseIntent(i);
+            if (callback !== null) callback.call(WASMOS_PEER_GONE);
+        }
+    }
+
+    /**
      * Take messages from `endpoint` as well: it joins the loop's select set,
      * poll parks until any of the loop's endpoints has a message, and a handler
      * tells them apart by msg.destination; an intent's reply is matched as
@@ -486,6 +539,12 @@ export class EventLoop {
                 0,
             );
             return;
+        }
+        /* A hangup releases the intents addressed to the endpoint it names,
+         * then is dispatched like any message: no hangup is discarded (doc 09,
+         * "Peer Hangup"). */
+        if (msg.type == WASMOS_IPC_HANGUP) {
+            this.rejectPeer(msg.arg0);
         }
         for (let i = 0; i < INTENT_MAX; ++i) {
             const intent = unchecked(this.intents[i]);
@@ -702,6 +761,13 @@ export class EventLoop {
  * The reply is COPIED into this record before the future settles, so the value
  * a continuation reads is the reply to its own request and not whatever the
  * loop received afterwards.
+ *
+ * It follows the server it sends to: every send first awaits the destination
+ * (ipc_peer_await on the source endpoint, which must be one of the loop's), so
+ * the server's end reaches the loop as a hangup even if it never answered, and
+ * that hangup rejects every future addressed to it with WASMOS_PEER_GONE. A
+ * destination with no owner left rejects the future with WASMOS_PEER_GONE and
+ * nothing is sent.
  */
 export class IpcFuture extends OnMessage {
     future: Future = new Future();
@@ -714,12 +780,16 @@ export class IpcFuture extends OnMessage {
     requestId: i32 = 0;
     /** True between a successful send and settlement; send refuses meanwhile. */
     active: bool = false;
+    /* The intent's reject callback, made once with the record: one per send
+     * would leak under a bump allocator. */
+    private rejected: IpcFutureRejected | null = null;
 
     /* Its own reply callback: a separate resolver object would be one
      * allocation per send, and under a bump allocator with no collector that
      * leaks for the process's life. */
     constructor(replyStatus: ReplyStatus | null = null) {
         super();
+        this.rejected = new IpcFutureRejected(this);
         this.init(replyStatus);
     }
 
@@ -749,6 +819,11 @@ export class IpcFuture extends OnMessage {
         arg3: i32,
     ): Future | null {
         if (this.active || this.future.state != FutureState.Pending) return null;
+        const awaited = ipc_peer_await(sourceEndpoint, destinationEndpoint);
+        if (awaited < 0) {
+            this.promise.reject(awaited == WASMOS_NOENT ? WASMOS_PEER_GONE : awaited);
+            return this.future;
+        }
         const requestId = loop.intentSend(
             destinationEndpoint,
             sourceEndpoint,
@@ -763,6 +838,7 @@ export class IpcFuture extends OnMessage {
             this.promise.reject(requestId);
             return this.future;
         }
+        loop.intentOnReject(requestId, <IpcFutureRejected>this.rejected);
         this.loop = loop;
         this.requestId = requestId;
         this.active = true;
@@ -782,6 +858,13 @@ export class IpcFuture extends OnMessage {
         this.promise.reject(bridgeStatus(status));
     }
 
+    /** The loop's reject callback, through IpcFutureRejected: the server ended. */
+    peerGone(status: i32): void {
+        this.active = false;
+        this.requestId = 0;
+        this.promise.reject(bridgeStatus(status));
+    }
+
     /** The loop's reply callback; not called by application code. */
     call(msg: IpcMessage): void {
         this.reply.copyFrom(msg);
@@ -796,6 +879,18 @@ export class IpcFuture extends OnMessage {
         } else {
             this.promise.reject(bridgeStatus(status));
         }
+    }
+}
+
+/* The OnReject an IpcFuture hands its intent; a separate class because the
+ * record already extends OnMessage. */
+class IpcFutureRejected extends OnReject {
+    constructor(private owner: IpcFuture) {
+        super();
+    }
+
+    call(status: i32): void {
+        this.owner.peerGone(status);
     }
 }
 

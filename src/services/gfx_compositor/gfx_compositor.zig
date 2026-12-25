@@ -485,6 +485,25 @@ var g_font_next_endpoint: u32 = IPC_ENDPOINT_NONE;
 // then returns -1.
 var g_register_failed: bool = false;
 
+// The sysfs owner (docs/architecture/40-sysfs.md): /sys/gfx and its LEAF
+// /sys/gfx/pointer. The owner has an endpoint and a loop of its own, since the
+// helper's loop serves nothing but the owner (wasmos/libsys_native.h, "sysfs
+// owners"); the main loop polls both. A compositor whose owner could not start
+// serves everything else and publishes nothing.
+var g_sysfs_endpoint: u32 = IPC_ENDPOINT_NONE;
+var g_sysfs_loop: sys.NativeEventLoop = undefined;
+var g_sysfs_owner: sys.NativeSysfsOwner = std.mem.zeroes(sys.NativeSysfsOwner);
+var g_sysfs_active: bool = false;
+/// The owner loop's request ids, apart from the main loop's and the display's.
+const SYSFS_REQUEST_BASE: u32 = 0x7B00_0000;
+/// The owner's tokens: its only nodes, which live as long as the compositor.
+const SYSFS_TOKEN_DIR: u64 = 1;
+const SYSFS_TOKEN_POINTER: u64 = 2;
+// The idle wait's select set over g_gfx_endpoint and g_sysfs_endpoint, so a
+// render is served at once; 0 when there is none and the idle wait is on
+// g_gfx_endpoint alone, which serves a render within GFX_IDLE_WAIT_MS.
+var g_idle_select: u32 = 0;
+
 fn api() *c.wasmos_driver_api_t {
     return g_api.?;
 }
@@ -4409,6 +4428,62 @@ fn register_ipc_handlers() i32 {
     return 0;
 }
 
+/// /sys/gfx/pointer's value: the pointer's screen position as the compositor
+/// holds it, "x y\n", read when the file is opened.
+fn on_sysfs_render(user: ?*anyopaque, token: u64, out: [*c]u8, cap: u32) callconv(.c) i32 {
+    _ = user;
+    if (token != SYSFS_TOKEN_POINTER) return c.WASMOS_ERR_SYSFS_NODE_GONE;
+    const line = std.fmt.bufPrint(out[0..cap], "{d} {d}\n", .{ g_pointer_x, g_pointer_y }) catch
+        return c.WASMOS_ERR_SYSFS_BAD_REQUEST;
+    return @intCast(line.len);
+}
+
+/// A sysfs appeared: register the whole subtree again.
+fn on_sysfs_replay(user: ?*anyopaque, owner: [*c]sys.NativeSysfsOwner) callconv(.c) void {
+    _ = user;
+    _ = owner;
+    _ = sys.sysfsOwnerAdd(&g_sysfs_owner, 0, SYSFS_TOKEN_DIR, @intCast(c.SYSFS_NODE_DIR), "gfx", null);
+    _ = sys.sysfsOwnerAdd(&g_sysfs_owner, SYSFS_TOKEN_DIR, SYSFS_TOKEN_POINTER, @intCast(c.SYSFS_NODE_LEAF), "pointer", null);
+}
+
+fn on_sysfs_refused(user: ?*anyopaque, status: i32, index: i32) callconv(.c) void {
+    _ = user;
+    _ = index;
+    logHex32("[gfx] sysfs registration refused: ", @bitCast(status));
+}
+
+/// Start the sysfs owner on an endpoint and loop of its own, and make the
+/// idle wait's select set over both endpoints. A failure is logged and leaves
+/// the compositor without its sysfs nodes.
+fn start_sysfs_owner() void {
+    g_sysfs_endpoint = api().ipc_create_endpoint.?();
+    if (g_sysfs_endpoint == IPC_ENDPOINT_NONE) {
+        logMsg("[gfx] sysfs owner: no endpoint\n");
+        return;
+    }
+    sys.eventLoopInit(&g_sysfs_loop, api(), g_sysfs_endpoint, SYSFS_REQUEST_BASE);
+    const rc = sys.sysfsOwnerInit(&g_sysfs_owner, &g_sysfs_loop, g_proc_endpoint, &on_sysfs_render, &on_sysfs_replay, &on_sysfs_refused, null);
+    if (rc != 0) {
+        logHex32("[gfx] sysfs owner failed: ", @bitCast(rc));
+        return;
+    }
+    g_sysfs_active = true;
+    const eps = [_]u32{ g_gfx_endpoint, g_sysfs_endpoint };
+    var sel: u32 = 0;
+    if (api().ipc_select_listen.?(ctxId(), &eps, eps.len, &sel) == 0) g_idle_select = sel;
+}
+
+/// Sleep until a message reaches the gfx or the sysfs owner endpoint, or
+/// `timeout_ms` elapses. Either way the caller polls both loops next.
+fn idle_wait(timeout_ms: u32) void {
+    if (g_idle_select != 0) {
+        var ready: u32 = 0;
+        _ = api().ipc_select_wait.?(g_idle_select, ctxId(), &ready, timeout_ms);
+        return;
+    }
+    _ = api().ipc_wait.?(ctxId(), g_gfx_endpoint, timeout_ms);
+}
+
 /// Native service entry point, called by the process manager.
 ///
 /// `driver_api` is the native ABI table; it is borrowed for the process's whole
@@ -4418,7 +4493,7 @@ fn register_ipc_handlers() i32 {
 ///
 /// Startup order: validate the ABI table, read spawn info, create the service
 /// endpoint and register its IPC handlers, send the "gfx" registration, start
-/// the fb/vt/mouse/font watches, map the framebuffer and allocate the
+/// the fb/vt/mouse/font watches and the sysfs owner, map the framebuffer and allocate the
 /// backbuffer, then run the loop.  Readiness is signalled from the
 /// registration's reply (on_register_reply), so a client woken by it can
 /// resolve "gfx".  No peer is awaited: each is used from its bind on, in any
@@ -4427,7 +4502,7 @@ fn register_ipc_handlers() i32 {
 /// just cannot draw.
 ///
 /// Does not return in normal operation — it runs the event loop forever,
-/// blocking in ipc_wait when idle rather than spinning.  Returns a packed
+/// blocking in idle_wait when idle rather than spinning.  Returns a packed
 /// WASMOS_ERR_DRIVER_* code (abi/errors.yaml) on a startup failure or an
 /// event-loop error: ABI_MISMATCH for a native ABI table that does not match
 /// this build, NO_PROC_ENDPOINT, ENDPOINT_CREATE, EVENT_LOOP for handler or
@@ -4466,6 +4541,7 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
     start_peer_watch(&g_watch_mouse, "mouse", &on_mouse_bound);
     start_peer_watch(&g_watch_font, "font", &on_font_bound);
     start_peer_watch(&g_watch_display, "display", &on_display_bound);
+    start_sysfs_owner();
 
     if (refresh_framebuffer_mapping() == c.WASMOS_ERR_NONE) {
         const fb_bytes_u64: u64 = @as(u64, g_fb_info.framebuffer_stride) * @as(u64, g_fb_info.framebuffer_height) * 4;
@@ -4486,8 +4562,13 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
     // housekeeping (font-title init retry, orphan cleanup) still runs.
     const GFX_IDLE_WAIT_MS: u32 = 100;
     while (true) {
-        const handled = sys.eventLoopPoll(&g_ipc_loop, 32);
+        var handled = sys.eventLoopPoll(&g_ipc_loop, 32);
         if (handled < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
+        if (g_sysfs_active) {
+            const owner_handled = sys.eventLoopPoll(&g_sysfs_loop, 8);
+            if (owner_handled < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
+            handled += owner_handled;
+        }
         if (g_register_failed) return c.WASMOS_ERR_DRIVER_REGISTER;
         apply_font_peer_change();
         // Tell the owners of any events the dispatched messages queued (input,
@@ -4514,7 +4595,7 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
             }
             // Block instead of yield-spinning: sleep until a message arrives or
             // the housekeeping interval elapses, letting the CPU reach idle/hlt.
-            _ = api().ipc_wait.?(ctxId(), g_gfx_endpoint, GFX_IDLE_WAIT_MS);
+            idle_wait(GFX_IDLE_WAIT_MS);
             continue;
         }
         flush_repaint_if_pending();

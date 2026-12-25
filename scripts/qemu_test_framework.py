@@ -2585,6 +2585,100 @@ class QemuSession:
         return self.proc.poll() is not None
 
 
+# A /sys/gfx/pointer value: the pointer's screen position, "x y".
+POINTER_VALUE = re.compile(rb"(?m)^(\d+) (\d+)\r?$")
+
+
+class GuestPointer:
+    """The guest's pointer, moved with QEMU's relative mouse and read back from
+    /sys/gfx/pointer, which the compositor renders from its own position when
+    the file is opened (docs/architecture/20-graphics-framebuffer-and-compositor.md).
+
+    A relative move is not where the pointer is until the guest says so. QEMU's
+    PS/2 mouse adds every move to the motion it still holds and hands it out in
+    packets of at most 127 counts as the guest reads them, so a busy guest is
+    still working off earlier motion when the next move arrives; virtio-input
+    drops a report the guest has no buffer for. And QEMU samples the buttons
+    only when it builds a packet: a press and release made while its queue is
+    full of motion never reach the guest at all.
+
+    So every position is read back. A correction is sent only once two reads
+    in a row agree -- the pointer has stopped -- since a read taken while
+    motion is in flight would make it overshoot. A click presses only once two
+    reads in a row find the pointer on its target, which also means no motion
+    is left for the press to queue behind.
+    """
+
+    def __init__(self, session: "QemuSession", timeout_s: int = 60):
+        self.session = session
+        self.timeout_s = timeout_s
+
+    def read(self) -> tuple:
+        """The position the compositor has for the pointer, (x, y). Waits for
+        the shell's prompt after the value, so the next command is typed to the
+        shell and not to cat."""
+        start = self.session.send_command(
+            "cat /sys/gfx/pointer", timeout_s=self.timeout_s
+        )
+        if not self.session.expect_from(start, POINTER_VALUE, timeout_s=self.timeout_s):
+            raise AssertionError(
+                "/sys/gfx/pointer was not read\n"
+                f"--- tail ---\n{self.session.tail()}\n"
+            )
+        m = POINTER_VALUE.search(self.session.buf[start:])
+        self.session.expect_from(start + m.end(), CLI_PROMPT, timeout_s=self.timeout_s)
+        return int(m.group(1)), int(m.group(2))
+
+    def move(self, dx: int, dy: int, step: int = 16) -> None:
+        """Send a relative move of (dx, dy) in steps of at most `step` counts."""
+        mon = self.session.monitor
+        while dx or dy:
+            sx = max(-step, min(step, dx))
+            sy = max(-step, min(step, dy))
+            mon.hmp(f"mouse_move {sx} {sy}")
+            dx -= sx
+            dy -= sy
+
+    def move_to(self, x: int, y: int) -> None:
+        """Bring the pointer to screen (x, y); returns once two reads in a row
+        find it there. Raises AssertionError when it is not there within the
+        timeout."""
+        deadline = time.time() + self.timeout_s * _TIMEOUT_SCALE
+        at = self.read()
+        if at != (x, y):
+            self.move(x - at[0], y - at[1])
+            at = None
+        while True:
+            prev, at = at, self.read()
+            if at != prev:
+                continue
+            if at == (x, y):
+                return
+            if time.time() >= deadline:
+                raise AssertionError(
+                    f"the pointer stopped at {at}, not at {(x, y)}\n"
+                    f"--- tail ---\n{self.session.tail()}\n"
+                )
+            self.move(x - at[0], y - at[1])
+            at = None
+
+    def press(self, button: int = 1) -> None:
+        """Click `button` (HMP mask: 1 left, 2 right, 4 middle) where the
+        pointer is, held long enough that the press and the release are two
+        packets apart and short of the compositor's click limit
+        (POINTER_GESTURE_CLICK_TICKS, 400 ms). Call it after move_to, which
+        leaves no motion queued ahead of the press."""
+        mon = self.session.monitor
+        mon.hmp(f"mouse_button {button}")
+        self.session._pump(0.15)
+        mon.hmp("mouse_button 0")
+
+    def click(self, x: int, y: int, button: int = 1) -> None:
+        """Move to (x, y), then press(button)."""
+        self.move_to(x, y)
+        self.press(button)
+
+
 def main():
     parser = argparse.ArgumentParser(description="QEMU test framework smoke run.")
     parser.add_argument("--ovmf-code", default="")

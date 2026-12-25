@@ -544,6 +544,24 @@ workbench decides when spaces are made and removed.
 Tests: `tests/test_spaces.py` with `examples/c/spaces` (`spaces` and
 `spaces_unprivileged`), and the fullscreen cases of `tests/test_doom.py`.
 
+#### Pointer in sysfs
+
+The compositor publishes the pointer at `/sys/gfx/pointer`
+([sysfs](40-sysfs.md)): a LEAF whose value is the pointer's screen position
+as the compositor holds it, `x y` in pixels from the top-left corner,
+newline-terminated. The compositor renders it from `g_pointer_x` and
+`g_pointer_y` when a reader opens the file, so a read reports every mouse
+notify the compositor has handled by then and nothing it has not. It
+registers `gfx` and `gfx/pointer` through the native sysfs owner helper on an
+endpoint of its own, again whenever a sysfs appears.
+
+The node is how a test confirms where a relative move left the pointer before
+it presses (`GuestPointer`, `scripts/qemu_test_framework.py`). A relative move
+is not a position: QEMU's PS/2 mouse hands motion to the guest only as fast as
+the guest reads its packets, and adds every later move to what it still
+holds, so a move made against stale motion lands somewhere else; virtio-input
+drops a report the guest has no buffer for.
+
 ---
 
 ### File Chooser (`src/services/filechooser/`)
@@ -1048,6 +1066,7 @@ re-arms its watch (`handle_peer_hangup`).
 ```
 while true:
     handled = eventLoopPoll(&ipc_loop, 32)
+    handled += eventLoopPoll(&sysfs_loop, 8)   // the sysfs owner's endpoint
     apply_font_peer_change()
     notify_pending_events()              // GFX_IPC_EVENTS_PENDING to owners with events
     if a system-modal window is up and its owner is gone:
@@ -1059,7 +1078,7 @@ while true:
         notify_pending_events()
         every 64 idle passes:
             cleanup_orphaned_state()     // reap windows/buffers with dead endpoints
-        ipc_wait(g_gfx_endpoint, 100 ms)
+        select_wait({g_gfx_endpoint, g_sysfs_endpoint}, 100 ms)
     else:
         flush_repaint_if_pending()
 ```

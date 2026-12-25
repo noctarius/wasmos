@@ -70,6 +70,7 @@ owner's own table; asking the owner is the only read that cannot be stale.
 | `units/` | supervisor | its unit table |
 | `mounts/` | fs-manager | its mount table |
 | `services/`, `class/`, `proc/` | process manager | its name table, its class registry, its process table |
+| `gfx/` | gfx compositor | its pointer state |
 | `version` | sysfs itself | built in |
 
 An owner implements the sysfs owner protocol (Registration, Rendering) on an
@@ -111,6 +112,8 @@ as does the test-only owner, `examples/c/sysfs_probe`.
     <class>/<instance>           link to ../../services/<name>
   proc/                        process manager, listed by the owner:
     <pid>/                       name state runtime memory ipc
+  gfx/                         gfx compositor:
+    pointer                      the pointer's screen position, "x y"
 ```
 
 `/dev` is a symbolic link to `/sys/devices/char`, created in the root tmpfs by
@@ -283,6 +286,7 @@ table, mapping a path to the service name its owner registers under:
 | `units` | supervisor | service name `supervisor` |
 | `mounts` | fs-manager | service name `fs.vfs` |
 | `services`, `class`, `proc` | process manager | the process-manager endpoint every process is given in its spawn-info |
+| `gfx` | gfx compositor | service name `gfx` |
 | `test` | the test-only owner | service name `sysfs.test` |
 
 The longest entry prefixing a path decides, as mount routing does: `vt` may

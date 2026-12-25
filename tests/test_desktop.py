@@ -44,6 +44,7 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import (
+    GuestPointer,
     QemuSession,
     await_desktop_apps,
     default_config,
@@ -117,55 +118,25 @@ class DesktopTest(unittest.TestCase):
         m = DESKTOP_SIZE.search(self.session.buf)
         return int(m.group(1)), int(m.group(2))
 
-    def move(self, dx, dy, step):
-        mon = self.monitor()
-        while dx or dy:
-            sx = max(-step, min(step, dx))
-            sy = max(-step, min(step, dy))
-            mon.hmp(f"mouse_move {sx} {sy}")
-            dx -= sx
-            dy -= sy
-            time.sleep(0.03)
+    def guest(self):
+        """The guest's pointer (GuestPointer): every position is read back
+        from the compositor before anything presses there."""
+        self.monitor()
+        return GuestPointer(self.session)
 
     def pointer_to(self, x, y):
-        """Move the pointer to screen (x, y): to the display's corner nearest
-        it first, where the compositor clamps the pointer, then back there in
-        small relative steps. The way back is short: a relative move the guest
-        drops under load (TCG) shifts the pointer by its step, and fewer steps
-        drop fewer."""
-        width, height = self.display()
-        cx = 0 if x < width // 2 else width - 1
-        cy = 0 if y < height // 2 else height - 1
-        self.move(4096 if cx else -4096, 4096 if cy else -4096, 256)
-        time.sleep(0.2)
-        self.move(x - cx, y - cy, 16)
-        time.sleep(0.3)
-        self.pointer = (x, y)
-
-    def pointer_by(self, x, y):
-        """Move the pointer from where pointer_to or pointer_by left it to
-        screen (x, y) in small steps, without a corner: for a target a few
-        rows away."""
-        self.move(x - self.pointer[0], y - self.pointer[1], 8)
-        time.sleep(0.3)
-        self.pointer = (x, y)
+        self.guest().move_to(x, y)
 
     def click(self):
-        """A left click, held long enough that a busy guest sees the press and
-        the release apart, and short of the compositor's click limit
-        (POINTER_GESTURE_CLICK_TICKS, 400 ms)."""
-        mon = self.monitor()
-        mon.hmp("mouse_button 1")
-        time.sleep(0.15)
-        mon.hmp("mouse_button 0")
+        """A left click where the pointer is, and time for the focus it gives
+        to land before the keys that follow it."""
+        self.guest().press(1)
         time.sleep(0.4)
 
     def right_click(self):
-        """A right click (QEMU's button mask: 2 is the right button)."""
-        mon = self.monitor()
-        mon.hmp("mouse_button 2")
-        time.sleep(0.15)
-        mon.hmp("mouse_button 0")
+        """A right click where the pointer is (QEMU's button mask: 2 is the
+        right button)."""
+        self.guest().press(2)
         time.sleep(0.4)
 
     def key(self, qcode):
@@ -322,12 +293,12 @@ class DesktopTest(unittest.TestCase):
 
         # Hovering "Open with" shows the apps; a click on one starts it.
         mark = self.session.mark()
-        self.pointer_by(x + w // 2, y + row_h + row_h // 2)
+        self.pointer_to(x + w // 2, y + row_h + row_h // 2)
         self.expect(mark, OPEN_WITH_MENU, "Open with did not list launch_probe")
         m = OPEN_WITH_MENU.search(self.session.buf, mark)
         sx, sy, sw, sh = (int(v) for v in m.groups())
-        self.pointer_by(x + w - 8, y + row_h + row_h // 2)
-        self.pointer_by(sx + sw // 2, sy + row_h // 2)
+        self.pointer_to(x + w - 8, y + row_h + row_h // 2)
+        self.pointer_to(sx + sw // 2, sy + row_h // 2)
         self.click()
         self.expect(
             mark,

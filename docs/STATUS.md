@@ -2463,7 +2463,7 @@ linked feature documents for rationale and rollout plans.
   UNREGISTER, sweep on the owner's hangup. Entitlement: `CAP_SYSFS_REGISTER`
   plus the path table (`devices` devmgr.inv, `devices/char/tty` vt, `units`
   supervisor, `mounts` fs.vfs, `services`/`class`/`proc` the process manager,
-  `test` sysfs.test), service names resolved by a deferred PM lookup. Built in:
+  `gfx` the compositor, `test` sysfs.test), service names resolved by a deferred PM lookup. Built in:
   `version`, the directories `devices` and `devices/char`, and the streams
   `null` (EOF; takes and discards writes), `zero` and `urandom` (one
   `HRNG_IPC_GET_BYTES_REQ` to the `hrng` provider per READ, found by an async
@@ -2476,7 +2476,11 @@ linked feature documents for rationale and rollout plans.
   LEAF renders by token (LIST/LOOKUP refused). Its native counterpart
   (`src/libsys/native/sysfs_owner_native.c`, #1070) keeps that contract on a
   native event loop of its own, maps each render buffer only for the render,
-  serves no streams and returns packed codes. device-manager (`device_manager_sysfs.c`,
+  serves no streams and returns packed codes. The gfx compositor uses it on an
+  endpoint and loop of its own, parked with its gfx endpoint in one select
+  set, for `gfx/pointer` (the pointer's position, "x y", rendered from the
+  compositor's own state at OPEN); the QEMU tests read it back before every
+  click (`GuestPointer`, #611). device-manager (`device_manager_sysfs.c`,
   `sysfs.register`) registers `devices/{pci,acpi,block,volume}` from its record
   tables -- pci `0000:BB:DD.F` (vendor device class subclass prog_if irq bars),
   acpi `HID.n` (hid class irq windows), block and volume by canonical id (size

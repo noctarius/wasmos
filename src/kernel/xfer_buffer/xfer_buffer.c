@@ -15,6 +15,18 @@
 #include "sync/spinlock.h"
 #include "wasmos_driver_abi.h"
 
+#include <string.h>
+
+#ifdef WASMOS_XFER_BUFFER_TEST_SEAMS
+/* Supplied by the host test. The seam runs between the resolve of a copy and
+ * the copy itself; the pointer function backs the fake physical map with host
+ * memory for the `len` bytes at `phys`. */
+void xfer_buffer_test_copy_seam(void);
+void* xfer_buffer_test_phys_ptr(uint64_t phys, uint32_t len);
+#else
+#include "physmap.h"
+#endif
+
 /* Standard TRANSFER buffer size reported by xfer_buffer_size()/the
  * wasmos_xfer_buffer_size() hostcall. Callers use it as the chunk size for FS
  * transfers, so it is kept stable. Individual buffers are right-sized to the
@@ -1446,6 +1458,87 @@ int xfer_buffer_cpu_authorized(uint32_t buffer_id, uint32_t borrow_id, uint32_t 
         cpu_authority_locked(buffer_id, borrow_id, context_id, 1, owner_epoch, &rights, &rc) != 0;
     ksync_spinlock_unlock(&g_xfer_lock);
     return authorized;
+}
+
+/* Kernel pointer to the `len` object bytes at `phys`. */
+static uint8_t* copy_frame_ptr(uint64_t phys, uint32_t len) {
+#ifdef WASMOS_XFER_BUFFER_TEST_SEAMS
+    return (uint8_t*)xfer_buffer_test_phys_ptr(phys, len);
+#else
+    (void)len;
+    return (uint8_t*)phys_to_virt(phys);
+#endif
+}
+
+/* Authorizes a copy of [offset, offset+len) of a TRANSFER object for
+ * `context_id` with `rights` (the owner, or a borrower whose borrow carries
+ * them) and reports the physical address of the range's first byte. */
+static int copy_resolve_locked(uint32_t buffer_id, uint32_t context_id, uint32_t rights,
+                               int32_t offset, int32_t len, uint64_t* out_phys) {
+    if (context_id == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    object_slot_t* object = object_find_by_id(buffer_id);
+    if (!object || object->kind != BUFFER_KIND_TRANSFER) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    }
+    if (object->owner_context_id != context_id) {
+        const borrow_slot_t* borrow = borrow_find_for(object->buffer_id, context_id);
+        if (!borrow || (borrow->flags & rights) != rights) {
+            return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+        }
+    }
+    int rc = xfer_buffer_check_copy_range(offset, len, object->size_bytes);
+    if (rc != WASMOS_ERR_NONE) {
+        return rc;
+    }
+    if (object->phys_base == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_NO_BACKING;
+    }
+    *out_phys = object->phys_base + (uint64_t)(uint32_t)offset;
+    return WASMOS_ERR_NONE;
+}
+
+/* The copy behind xfer_buffer_copy_out (`rights` READ: object to `kernel`) and
+ * xfer_buffer_copy_in (`rights` WRITE: `kernel` to object). */
+static int xfer_buffer_copy(uint32_t buffer_id, uint32_t context_id, uint32_t rights,
+                            int32_t offset, int32_t len, void* kernel) {
+    uint64_t phys = 0u;
+
+    ksync_spinlock_lock(&g_xfer_lock);
+    int rc = copy_resolve_locked(buffer_id, context_id, rights, offset, len, &phys);
+    ksync_spinlock_unlock(&g_xfer_lock);
+    if (rc != WASMOS_ERR_NONE) {
+        return rc;
+    }
+    if (!kernel) {
+        return WASMOS_ERR_XFER_BUFFER_RANGE;
+    }
+    if (len == 0) {
+        return WASMOS_ERR_NONE;
+    }
+#ifdef WASMOS_XFER_BUFFER_TEST_SEAMS
+    xfer_buffer_test_copy_seam();
+#endif
+    uint8_t* frames = copy_frame_ptr(phys, (uint32_t)len);
+    if (rights == BUFFER_BORROW_READ) {
+        memmove(kernel, frames, (size_t)len);
+    } else {
+        memmove(frames, kernel, (size_t)len);
+    }
+    return WASMOS_ERR_NONE;
+}
+
+int xfer_buffer_copy_out(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
+                         void* dst) {
+    return xfer_buffer_copy(buffer_id, context_id, BUFFER_BORROW_READ, offset, len, dst);
+}
+
+int xfer_buffer_copy_in(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
+                        const void* src) {
+    /* The buffer is the destination; `src` is only read. */
+    return xfer_buffer_copy(
+        buffer_id, context_id, BUFFER_BORROW_WRITE, offset, len, (void*)(uintptr_t)src);
 }
 
 void xfer_buffer_set_revoke_hook(xfer_buffer_revoke_hook_t hook) {

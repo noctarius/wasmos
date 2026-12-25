@@ -396,6 +396,35 @@ int xfer_buffer_can_access(const xfer_buffer_t* buffer, uint32_t accessor_contex
 int xfer_buffer_check_copy_range(int32_t offset, int32_t len, uint64_t size_bytes);
 
 /**
+ * Copy `len` bytes of TRANSFER object `buffer_id`, from `offset`, to the kernel
+ * pointer `dst`: the body of the `xfer_buffer_read` host call
+ * (`abi/hostcalls.yaml`). `context_id` must own the object or hold a borrow on
+ * it with BUFFER_BORROW_READ. `offset` and `len` are the guest's i32 arguments,
+ * bounded by {@code xfer_buffer_check_copy_range}. The copy runs with no
+ * registry lock held, as by memmove: `dst` may be a kernel alias of the very
+ * frames it copies from (a guest window of the same object).
+ *
+ * @return {@code WASMOS_ERR_NONE}, also for a zero `len`. On failure, one of
+ *     {@code INVALID_CONTEXT} (context 0), {@code NOT_FOUND} (no live TRANSFER
+ *     object with that id), {@code NO_ACCESS} (neither the owner nor a
+ *     borrower with the right), {@code INVALID_SIZE} / {@code RANGE} (the
+ *     range, as {@code xfer_buffer_check_copy_range}), {@code RANGE} (a NULL
+ *     `dst`: the caller could not resolve its side of the copy), or
+ *     {@code NO_BACKING}; nothing is copied.
+ */
+int xfer_buffer_copy_out(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
+                         void* dst);
+
+/**
+ * Copy `len` bytes from the kernel pointer `src` into TRANSFER object
+ * `buffer_id` at `offset`: the body of the `xfer_buffer_write` host call. As
+ * {@code xfer_buffer_copy_out} in the other direction; the right checked is
+ * BUFFER_BORROW_WRITE.
+ */
+int xfer_buffer_copy_in(uint32_t buffer_id, uint32_t context_id, int32_t offset, int32_t len,
+                        const void* src);
+
+/**
  * Whether an accessor and an owner both currently resolve to the same
  * underlying buffer object (identity is preserved across borrow/reborrow).
  *

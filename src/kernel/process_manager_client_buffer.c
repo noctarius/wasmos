@@ -64,6 +64,23 @@ int pm_client_buffer_write(uint32_t client_context, uint32_t buffer_id, uint32_t
                                (void*)(uintptr_t)src);
 }
 
+int pm_client_buffer_read_caps_v2(uint32_t client_context, uint32_t buffer_id,
+                                  uint32_t payload_size, pm_spawn_caps_t* caps) {
+    /* The largest payload pm_caps_from_v2 accepts: every tail at its limit. */
+    uint8_t payload[WASMOS_SPAWN_CAPS_V2_SIZE(
+        WASMOS_REGION_LIMIT, PM_DMA_WINDOW_LIMIT, WASMOS_IRQ_GRANT_LIMIT)];
+
+    if (payload_size < (uint32_t)sizeof(wasmos_spawn_caps_v2_t) ||
+        payload_size > (uint32_t)sizeof(payload)) {
+        return WASMOS_ERR_PROC_PM_BAD_CAPS;
+    }
+    if (pm_client_buffer_read(client_context, buffer_id, 0u, payload_size, payload) !=
+        WASMOS_ERR_NONE) {
+        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    }
+    return pm_caps_from_v2(payload, payload_size, caps);
+}
+
 int pm_client_buffer_read_string(uint32_t client_context, uint32_t buffer_id, char* out,
                                  uint32_t out_len) {
     uint32_t size = 0;

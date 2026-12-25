@@ -832,6 +832,12 @@ int pm_handle_class_unregister(uint32_t pm_context_id, const ipc_message_t* msg)
                : WASMOS_ERR_PROC_PM_REPLY_SEND;
 }
 
+/* 1 when the fixed-size character field `field` of `size` bytes holds a NUL,
+ * so the registries' C-string reads of it stay inside it. */
+static int pm_field_terminated(const char* field, uint32_t size) {
+    return strnlen(field, size) < size;
+}
+
 /* Registers a subsystem broker (PROC_IPC_SUBSYSTEM_REGISTER_BROKER): arg1 is the
  * descriptor byte length, arg2 the caller's transfer-buffer id holding a
  * wasmos_subsystem_broker_register_desc_t.  Returns 0 once the PROC_IPC_RESP is
@@ -840,8 +846,9 @@ int pm_handle_class_unregister(uint32_t pm_context_id, const ipc_message_t* msg)
  * Requires CAP_SUBSYSTEM_REGISTER, and the broker endpoint named in the
  * descriptor must belong to the same context as the request's source endpoint —
  * a caller may only nominate its own endpoint as a broker.  The length must
- * match sizeof exactly (no forward-compatible growth on this opcode) and the
- * descriptor version must match exactly. */
+ * match sizeof exactly (no forward-compatible growth on this opcode), the
+ * descriptor version must match exactly, and each of the three tags must be
+ * NUL-terminated inside its field. */
 int pm_handle_subsystem_register_broker(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
     uint32_t endpoint_owner = 0;
@@ -859,7 +866,10 @@ int pm_handle_subsystem_register_broker(uint32_t pm_context_id, const ipc_messag
         pm_client_buffer_read(owner_context, (uint32_t)msg->arg2, 0u, len, &desc) !=
             WASMOS_ERR_NONE ||
         desc.version != WASMOS_SUBSYSTEM_REGISTER_BROKER_DESC_VERSION ||
-        desc.broker_endpoint == IPC_ENDPOINT_NONE) {
+        desc.broker_endpoint == IPC_ENDPOINT_NONE ||
+        !pm_field_terminated(desc.request_tag, (uint32_t)sizeof(desc.request_tag)) ||
+        !pm_field_terminated(desc.runtime_tag, (uint32_t)sizeof(desc.runtime_tag)) ||
+        !pm_field_terminated(desc.broker_name, (uint32_t)sizeof(desc.broker_name))) {
         return WASMOS_ERR_PROC_PM_BAD_BROKER;
     }
     if (ipc_endpoint_owner(desc.broker_endpoint, &endpoint_owner) != IPC_OK ||
@@ -900,7 +910,8 @@ int pm_handle_subsystem_register_broker(uint32_t pm_context_id, const ipc_messag
  * subsystem the same context registered.  node_count must be in
  * [1, WASMOS_EXEC_MATCH_MAX_NODES] and the length must equal the header plus
  * exactly that many nodes, so a truncated or over-long payload is refused rather
- * than partially read.  The header and the nodes are copied out of the caller's
+ * than partially read.  request_tag and handler_name must be NUL-terminated
+ * inside their fields.  The header and the nodes are copied out of the caller's
  * buffer before anything reads them, so the registry validates and stores the
  * same nodes, whatever the caller writes to its buffer meanwhile. */
 int pm_handle_exec_handler_register(uint32_t pm_context_id, const ipc_message_t* msg) {
@@ -924,7 +935,9 @@ int pm_handle_exec_handler_register(uint32_t pm_context_id, const ipc_message_t*
         pm_client_buffer_read(owner_context, buffer_id, 0u, (uint32_t)sizeof(desc), &desc) !=
             WASMOS_ERR_NONE ||
         desc.version != WASMOS_EXEC_HANDLER_REGISTER_DESC_VERSION || desc.node_count == 0u ||
-        desc.node_count > WASMOS_EXEC_MATCH_MAX_NODES) {
+        desc.node_count > WASMOS_EXEC_MATCH_MAX_NODES ||
+        !pm_field_terminated(desc.request_tag, (uint32_t)sizeof(desc.request_tag)) ||
+        !pm_field_terminated(desc.handler_name, (uint32_t)sizeof(desc.handler_name))) {
         return WASMOS_ERR_PROC_PM_BAD_HANDLER;
     }
     node_bytes = desc.node_count * (uint32_t)sizeof(wasmos_exec_match_node_t);

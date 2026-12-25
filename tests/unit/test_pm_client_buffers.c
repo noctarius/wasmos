@@ -56,11 +56,19 @@ static uint8_t g_arena[ARENA_BYTES];
 static uint32_t g_accesses;
 static int g_accesses_saw_live_frames;
 
-/* What xfer_buffer_test_copy_seam does at its next run: nothing, or release
- * g_seam_owner -- the owner letting go on another CPU while the kernel works
- * on its buffer. */
-static int g_seam_release;
+/* The copy seam runs once per copy, after the copy is authorized and its
+ * frames are referenced and before it touches them. At its g_seam_release_at-th
+ * run (counted from 1; 0 never) it releases g_seam_owner -- the owner letting
+ * go on another CPU while the kernel works on its buffer. */
+static uint32_t g_seam_runs;
+static uint32_t g_seam_release_at;
 static xfer_buffer_owner_t g_seam_owner;
+
+/* What the subsystem registry was handed: calls made, and whether any string
+ * it was given ran to the end of its fixed-size field without a NUL -- a
+ * string whose C-string read would leave the field. */
+static uint32_t g_registry_calls;
+static int g_registry_saw_unterminated;
 
 /* The process manager's replies, as ipc_send_from saw them. */
 static uint32_t g_sent;
@@ -83,8 +91,8 @@ void* xfer_buffer_test_phys_ptr(uint64_t phys, uint32_t len) {
 }
 
 void xfer_buffer_test_copy_seam(void) {
-    if (g_seam_release) {
-        g_seam_release = 0;
+    g_seam_runs++;
+    if (g_seam_release_at != 0u && g_seam_runs == g_seam_release_at) {
         (void)xfer_buffer_release_owned(&g_seam_owner);
     }
 }
@@ -126,13 +134,27 @@ void klog_write(const char* s) {
     (void)s;
 }
 
-/* No subsystem is registered: the broker and exec-handler handlers are not
- * driven here. */
+/* Notes a string field handed to the registry that holds no NUL. */
+static void note_field(const char* field, size_t size) {
+    if (!memchr(field, 0, size)) {
+        g_registry_saw_unterminated = 1;
+    }
+}
+
+/* One subsystem exists: the broker "WSCRIPT", whose endpoint is the client's.
+ * Every other tag is unknown. */
 int wasmos_subsystem_registry_find(const char* request_tag,
                                    wasmos_subsystem_registry_entry_t* out) {
-    (void)request_tag;
-    (void)out;
-    return -1;
+    g_registry_calls++;
+    note_field(request_tag, WASMOS_SUBSYSTEM_TAG_LEN + 1u);
+    if (!memchr(request_tag, 0, WASMOS_SUBSYSTEM_TAG_LEN + 1u) ||
+        strcmp(request_tag, "WSCRIPT") != 0) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    out->kind = WASMOS_SUBSYSTEM_HANDLER_BROKER;
+    out->broker_endpoint = CLIENT_EP;
+    return 0;
 }
 
 int wasmos_subsystem_registry_register_broker(const char* request_tag, const char* runtime_tag,
@@ -140,15 +162,16 @@ int wasmos_subsystem_registry_register_broker(const char* request_tag, const cha
                                               uint32_t owner_context_id, uint8_t uses_wasm_payload,
                                               uint8_t needs_runtime_lock,
                                               uint8_t gates_ready_for_services) {
-    (void)request_tag;
-    (void)runtime_tag;
-    (void)broker_name;
     (void)broker_endpoint;
     (void)owner_context_id;
     (void)uses_wasm_payload;
     (void)needs_runtime_lock;
     (void)gates_ready_for_services;
-    return -1;
+    g_registry_calls++;
+    note_field(request_tag, WASMOS_SUBSYSTEM_TAG_LEN + 1u);
+    note_field(runtime_tag, WASMOS_SUBSYSTEM_TAG_LEN + 1u);
+    note_field(broker_name, WASMOS_SUBSYSTEM_TAG_LEN + 1u);
+    return 0;
 }
 
 int wasmos_subsystem_registry_register_exec_handler(const char* handler_name,
@@ -157,15 +180,14 @@ int wasmos_subsystem_registry_register_exec_handler(const char* handler_name,
                                                     uint32_t max_probe_bytes,
                                                     const wasmos_exec_match_node_t* nodes,
                                                     uint32_t node_count, uint32_t root_index) {
-    (void)handler_name;
-    (void)request_tag;
     (void)owner_context_id;
     (void)priority;
     (void)max_probe_bytes;
-    (void)nodes;
-    (void)node_count;
     (void)root_index;
-    return -1;
+    g_registry_calls++;
+    note_field(handler_name, WASMOS_EXEC_HANDLER_NAME_LEN + 1u);
+    note_field(request_tag, WASMOS_SUBSYSTEM_TAG_LEN + 1u);
+    return node_count == 1u && nodes[0].kind == WASMOS_EXEC_MATCH_PREFIX ? 0 : -1;
 }
 
 static process_t g_process;
@@ -185,6 +207,16 @@ int process_get_exit_status(uint32_t pid, int32_t* out_status) {
 }
 
 static void reset(void) {
+    /* The service name table, initialized once as the PM's start does
+     * (process_manager.cpp); names persist across cases, so each case
+     * registers its own. */
+    static int services_ready;
+    if (!services_ready) {
+        if (list_init(&g_pm.services, sizeof(pm_service_entry_t), LIST_IMPL_LINKED, 0u) != 0) {
+            abort();
+        }
+        services_ready = 1;
+    }
     service_class_registry_reset();
     service_name_watch_reset();
     g_pm.proc_endpoint = PM_EP;
@@ -192,7 +224,10 @@ static void reset(void) {
     memset(&g_last_sent, 0, sizeof(g_last_sent));
     g_accesses = 0;
     g_accesses_saw_live_frames = 1;
-    g_seam_release = 0;
+    g_seam_runs = 0;
+    g_seam_release_at = 0;
+    g_registry_calls = 0;
+    g_registry_saw_unterminated = 0;
 }
 
 /* A one-page transfer buffer `context` owns, and the arena bytes behind it. */
@@ -428,9 +463,9 @@ static int test_name_subscribe_reads_no_freed_frame(void) {
                   g_seam_owner.buffer.buffer_id,
                   0u,
                   (uint32_t)sizeof(svc_name_subscribe_desc_t));
-    g_seam_release = 1;
+    g_seam_release_at = 1u;
     (void)pm_handle_name_subscribe(PM_CTX, &msg);
-    if (g_accesses == 0u || g_seam_release) {
+    if (g_accesses == 0u || g_seam_runs == 0u) {
         return __LINE__;
     }
     if (!g_accesses_saw_live_frames) {
@@ -446,7 +481,10 @@ static int test_name_subscribe_reads_no_freed_frame(void) {
 
 /* Regression: #852 -- the class lookup wrote its result through the same
  * unreferenced pointer, so a release between the resolve and the write had
- * the kernel write the entries into frames the allocator had taken back. */
+ * the kernel write the entries into frames the allocator had taken back. The
+ * release lands on the second copy -- the write of the entries, after the
+ * class-name read -- once that copy holds its frames: the write completes on
+ * frames that are still allocated, and they are freed when it ends. */
 static int test_lookup_class_touches_no_freed_frame(void) {
     uint8_t* bytes;
     ipc_message_t msg;
@@ -466,9 +504,10 @@ static int test_lookup_class_touches_no_freed_frame(void) {
     }
     memcpy(bytes, "blk", 4u);
     msg = request(SVC_IPC_LOOKUP_CLASS_REQ, g_seam_owner.buffer.buffer_id, 16u, 0u);
-    g_seam_release = 1;
-    (void)pm_handle_service_lookup_class(PM_CTX, &msg);
-    if (g_accesses == 0u || g_seam_release) {
+    g_seam_release_at = 2u;
+    if (pm_handle_service_lookup_class(PM_CTX, &msg) != 0 || g_seam_runs != 2u ||
+        g_accesses != 2u) {
+        printf("[fail] the release did not land on the class lookup's write\n");
         return __LINE__;
     }
     if (!g_accesses_saw_live_frames) {
@@ -477,6 +516,267 @@ static int test_lookup_class_touches_no_freed_frame(void) {
     }
     if (stub_pfa_refcount(phys) != 0u || g_stub_pfa_violations != violations) {
         printf("[fail] the released buffer's frame kept a reference after the request\n");
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A one-node exec-handler registration for the "WSCRIPT" broker, whose
+ * endpoint is the client's, at offset 0 of `bytes`; its length. */
+static uint32_t put_exec_handler(uint8_t* bytes, const char* handler_name, size_t name_len) {
+    wasmos_exec_handler_register_desc_t desc;
+    wasmos_exec_match_node_t node;
+    memset(&desc, 0, sizeof(desc));
+    memset(&node, 0, sizeof(node));
+    desc.version = WASMOS_EXEC_HANDLER_REGISTER_DESC_VERSION;
+    desc.priority = 100u;
+    desc.max_probe_bytes = 2u;
+    desc.node_count = 1u;
+    memcpy(desc.request_tag, "WSCRIPT", 8u);
+    memcpy(desc.handler_name, handler_name, name_len);
+    node.kind = WASMOS_EXEC_MATCH_PREFIX;
+    node.value_len = 2u;
+    memcpy(node.value.prefix, "#!", 2u);
+    memcpy(bytes, &desc, sizeof(desc));
+    memcpy(bytes + sizeof(desc), &node, sizeof(node));
+    return (uint32_t)(sizeof(desc) + sizeof(node));
+}
+
+/* Regression: #852 -- the exec-handler descriptor is copied into a local, and
+ * a handler_name filling all of its field with no NUL went on to the registry,
+ * whose strlen ran off the end of the local onto the process manager's stack.
+ * Such a name is refused before any registry call. */
+static int test_exec_handler_with_an_unterminated_name_is_refused(void) {
+    xfer_buffer_owner_t mine;
+    uint8_t* bytes;
+    char name[WASMOS_EXEC_HANDLER_NAME_LEN + 1u];
+    ipc_message_t msg;
+    uint32_t len;
+    int rc;
+
+    reset();
+    bytes = acquire_page(CLIENT_CTX, &mine);
+    if (!bytes) {
+        return __LINE__;
+    }
+    memset(name, 'A', sizeof(name));
+    len = put_exec_handler(bytes, name, sizeof(name));
+    msg = request(PROC_IPC_EXEC_HANDLER_REGISTER, 0u, len, mine.buffer.buffer_id);
+    rc = pm_handle_exec_handler_register(PM_CTX, &msg);
+    if (g_registry_saw_unterminated) {
+        printf("[fail] an exec-handler name with no NUL reached the registry\n");
+        return __LINE__;
+    }
+    if (rc != WASMOS_ERR_PROC_PM_BAD_HANDLER || g_sent != 0u) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A well-formed exec handler registers from PM's copy of the buffer. */
+static int test_exec_handler_registers(void) {
+    xfer_buffer_owner_t mine;
+    uint8_t* bytes;
+    ipc_message_t msg;
+    uint32_t len;
+
+    reset();
+    bytes = acquire_page(CLIENT_CTX, &mine);
+    if (!bytes) {
+        return __LINE__;
+    }
+    len = put_exec_handler(bytes, "shebang-script", 14u);
+    msg = request(PROC_IPC_EXEC_HANDLER_REGISTER, 0u, len, mine.buffer.buffer_id);
+    if (pm_handle_exec_handler_register(PM_CTX, &msg) != 0 || g_registry_calls != 2u ||
+        g_registry_saw_unterminated || g_sent != 1u || g_last_sent.type != PROC_IPC_RESP) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* Regression: #852 -- as the exec handler: a broker tag with no NUL in its
+ * field is refused before the registry reads it as a C string. */
+static int test_broker_with_an_unterminated_tag_is_refused(void) {
+    xfer_buffer_owner_t mine;
+    uint8_t* bytes;
+    wasmos_subsystem_broker_register_desc_t desc;
+    ipc_message_t msg;
+    int rc;
+
+    reset();
+    bytes = acquire_page(CLIENT_CTX, &mine);
+    if (!bytes) {
+        return __LINE__;
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.version = WASMOS_SUBSYSTEM_REGISTER_BROKER_DESC_VERSION;
+    desc.broker_endpoint = CLIENT_EP;
+    memcpy(desc.request_tag, "WSCRIPT", 8u);
+    memcpy(desc.runtime_tag, "WSCRIPT", 8u);
+    memset(desc.broker_name, 'B', sizeof(desc.broker_name));
+    memcpy(bytes, &desc, sizeof(desc));
+    msg = request(
+        PROC_IPC_SUBSYSTEM_REGISTER_BROKER, 0u, (uint32_t)sizeof(desc), mine.buffer.buffer_id);
+    rc = pm_handle_subsystem_register_broker(PM_CTX, &msg);
+    if (g_registry_saw_unterminated) {
+        printf("[fail] a broker name with no NUL reached the registry\n");
+        return __LINE__;
+    }
+    if (rc != WASMOS_ERR_PROC_PM_BAD_BROKER || g_registry_calls != 0u) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A register descriptor of `len` bytes at offset 0, for `name` on the client's
+ * endpoint, with a class when `class_name` is not NULL. */
+static void put_register_desc(uint8_t* bytes, const char* name, const char* class_name) {
+    svc_register_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = class_name ? 2u : 1u;
+    desc.service_endpoint = CLIENT_EP;
+    strncpy(desc.name, name, sizeof(desc.name) - 1u);
+    if (class_name) {
+        desc.instance = 4u;
+        strncpy(desc.class_name, class_name, sizeof(desc.class_name) - 1u);
+    }
+    memcpy(bytes, &desc, sizeof(desc));
+}
+
+/* A v1 descriptor (48 bytes) registers the name and no class, even with v2
+ * bytes after it in the buffer; a v2 descriptor (68 bytes) registers both. */
+static int test_register_desc_v1_and_v2_lengths(void) {
+    service_class_provider_t provider;
+    xfer_buffer_owner_t mine;
+    uint8_t* bytes;
+    ipc_message_t msg;
+
+    reset();
+    bytes = acquire_page(CLIENT_CTX, &mine);
+    if (!bytes) {
+        return __LINE__;
+    }
+    put_register_desc(bytes, "reg.v1", "cls.v1");
+    msg = request(
+        SVC_IPC_REGISTER_DESC_REQ, 0u, WASMOS_SVC_REGISTER_DESC_V1_BYTES, mine.buffer.buffer_id);
+    if (pm_handle_service_register_desc(PM_CTX, &msg) != 0 ||
+        g_last_sent.type != SVC_IPC_REGISTER_RESP || pm_service_lookup("reg.v1") != CLIENT_EP ||
+        service_class_registry_lookup("cls.v1", &provider, 1u) != 0u) {
+        return __LINE__;
+    }
+    put_register_desc(bytes, "reg.v2", "cls.v2");
+    msg = request(SVC_IPC_REGISTER_DESC_REQ,
+                  0u,
+                  (uint32_t)sizeof(svc_register_desc_t),
+                  mine.buffer.buffer_id);
+    if (pm_handle_service_register_desc(PM_CTX, &msg) != 0 ||
+        pm_service_lookup("reg.v2") != CLIENT_EP ||
+        service_class_registry_lookup("cls.v2", &provider, 1u) != 1u || provider.instance != 4u) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A descriptor length past the end of the buffer is refused unread. */
+static int test_register_desc_longer_than_the_buffer_is_refused(void) {
+    xfer_buffer_owner_t mine;
+    uint8_t* bytes;
+    ipc_message_t msg;
+
+    reset();
+    bytes = acquire_page(CLIENT_CTX, &mine);
+    if (!bytes) {
+        return __LINE__;
+    }
+    put_register_desc(bytes, "reg.long", 0);
+    msg = request(SVC_IPC_REGISTER_DESC_REQ, 0u, PAGE + 1u, mine.buffer.buffer_id);
+    if (pm_handle_service_register_desc(PM_CTX, &msg) != WASMOS_ERR_PROC_PM_CALLER_FSBUF ||
+        g_accesses != 0u || pm_service_lookup("reg.long") != IPC_ENDPOINT_NONE) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* The largest payload pm_caps_from_v2 accepts -- every tail at its limit -- is
+ * read and parsed; one byte more is refused without reading the buffer. */
+static int test_caps_v2_at_and_past_the_largest_payload(void) {
+    enum {
+        MAX = WASMOS_SPAWN_CAPS_V2_SIZE(
+            WASMOS_REGION_LIMIT, PM_DMA_WINDOW_LIMIT, WASMOS_IRQ_GRANT_LIMIT)
+    };
+    xfer_buffer_owner_t mine;
+    uint8_t* bytes;
+    wasmos_spawn_caps_v2_t hdr;
+    pm_spawn_caps_t caps;
+    size_t off = sizeof(hdr);
+
+    reset();
+    bytes = acquire_page(CLIENT_CTX, &mine);
+    if (!bytes) {
+        return __LINE__;
+    }
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.cap_flags = DEVMGR_CAP_IO_PORT | DEVMGR_CAP_IRQ | DEVMGR_CAP_DMA;
+    hdr.region_count = WASMOS_REGION_LIMIT;
+    hdr.irq_count = WASMOS_IRQ_GRANT_LIMIT;
+    hdr.dma.direction_flags = WASMOS_DMA_DIR_BIDIR;
+    hdr.dma.max_bytes = PAGE;
+    hdr.dma.window_count = PM_DMA_WINDOW_LIMIT;
+    memcpy(bytes, &hdr, sizeof(hdr));
+    for (uint32_t i = 0; i < WASMOS_REGION_LIMIT; ++i) {
+        const wasmos_region_grant_t g = {WASMOS_REGION_GRANT_IO, 4u, 0x100u + (uint64_t)16u * i};
+        memcpy(bytes + off, &g, sizeof(g));
+        off += sizeof(g);
+    }
+    for (uint32_t i = 0; i < PM_DMA_WINDOW_LIMIT; ++i) {
+        const wasmos_dma_window_t w = {0x100000u + 0x10000u * (uint64_t)i, 0x10000u};
+        memcpy(bytes + off, &w, sizeof(w));
+        off += sizeof(w);
+    }
+    for (uint32_t i = 0; i < WASMOS_IRQ_GRANT_LIMIT; ++i) {
+        const uint32_t irq = 33u + i;
+        memcpy(bytes + off, &irq, sizeof(irq));
+        off += sizeof(irq);
+    }
+    if (off != (size_t)MAX) {
+        return __LINE__;
+    }
+    if (pm_client_buffer_read_caps_v2(CLIENT_CTX, mine.buffer.buffer_id, MAX, &caps) != 0 ||
+        caps.region_count != WASMOS_REGION_LIMIT || caps.dma_window_count != PM_DMA_WINDOW_LIMIT ||
+        caps.irq_count != WASMOS_IRQ_GRANT_LIMIT || caps.irqs[3] != 36u) {
+        return __LINE__;
+    }
+    g_accesses = 0;
+    if (pm_client_buffer_read_caps_v2(CLIENT_CTX, mine.buffer.buffer_id, MAX + 1u, &caps) !=
+            WASMOS_ERR_PROC_PM_BAD_CAPS ||
+        g_accesses != 0u) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A read reaching past the buffer's end -- the spawn path's arguments one byte
+ * past a path at the end of the page -- is a RANGE refusal that touches
+ * nothing; the same read inside the buffer succeeds. */
+static int test_a_read_past_the_buffer_end_is_a_range_refusal(void) {
+    xfer_buffer_owner_t mine;
+    uint8_t* bytes;
+    char args[16];
+
+    reset();
+    bytes = acquire_page(CLIENT_CTX, &mine);
+    if (!bytes) {
+        return __LINE__;
+    }
+    memcpy(bytes + PAGE - 8u, "argument", 8u);
+    if (pm_client_buffer_read(CLIENT_CTX, mine.buffer.buffer_id, PAGE - 8u, 9u, args) !=
+            WASMOS_ERR_XFER_BUFFER_RANGE ||
+        g_accesses != 0u) {
+        return __LINE__;
+    }
+    if (pm_client_buffer_read(CLIENT_CTX, mine.buffer.buffer_id, PAGE - 8u, 8u, args) !=
+            WASMOS_ERR_NONE ||
+        memcmp(args, "argument", 8u) != 0) {
         return __LINE__;
     }
     return 0;
@@ -491,6 +791,13 @@ int main(void) {
         WASMOS_TEST_CASE(test_lookup_class_honours_a_smaller_max_entries),
         WASMOS_TEST_CASE(test_name_subscribe_reads_no_freed_frame),
         WASMOS_TEST_CASE(test_lookup_class_touches_no_freed_frame),
+        WASMOS_TEST_CASE(test_exec_handler_with_an_unterminated_name_is_refused),
+        WASMOS_TEST_CASE(test_exec_handler_registers),
+        WASMOS_TEST_CASE(test_broker_with_an_unterminated_tag_is_refused),
+        WASMOS_TEST_CASE(test_register_desc_v1_and_v2_lengths),
+        WASMOS_TEST_CASE(test_register_desc_longer_than_the_buffer_is_refused),
+        WASMOS_TEST_CASE(test_caps_v2_at_and_past_the_largest_payload),
+        WASMOS_TEST_CASE(test_a_read_past_the_buffer_end_is_a_range_refusal),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

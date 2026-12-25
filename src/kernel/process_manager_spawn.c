@@ -1760,8 +1760,10 @@ int pm_handle_spawn_sync(uint32_t pm_context_id, const ipc_message_t* msg) {
  * arg1 = (caller_buffer_id << 12) | path_len, arg2 = args_len, arg3 = timeout
  * in ms.  The path bytes live at offset 0 of the caller's transfer buffer named
  * by that id and, when args_len is not 0, args_len bytes of command-line
- * arguments directly after them; PM reads both directly (it is kernel) and
- * requires path_len < 256 and args_len < 256.
+ * arguments right after them. PM copies both out of the buffer with the
+ * caller's authority, within the buffer's size (pm_client_buffer_read; a range
+ * that leaves the buffer is CALLER_FSBUF), and requires path_len < 256 and
+ * args_len < 256.
  *
  * The package is read by a deferred path job (pm_path_job_t) into pages the PM
  * owns, and the child is built from that copy, so the caller cannot mutate the
@@ -2195,10 +2197,6 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
     process_t* caller = 0;
     uint32_t parent_pid = 0;
     uint32_t pid = 0;
-    uint32_t payload_size = 0;
-    /* The largest payload pm_caps_from_v2 accepts: every tail at its limit. */
-    uint8_t caps_payload[WASMOS_SPAWN_CAPS_V2_SIZE(
-        WASMOS_REGION_LIMIT, PM_DMA_WINDOW_LIMIT, WASMOS_IRQ_GRANT_LIMIT)];
     uint32_t timeout_ms = (uint32_t)msg->arg3;
 
     if (timeout_ms > 0 && g_pm.spawn.in_use) {
@@ -2213,22 +2211,16 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
     }
     parent_pid = caller->pid;
     uint32_t requester_cap_mask = pm_requester_cap_mask(parent_pid);
-    /* arg1 names a transfer buffer, not a raw user pointer, and must be resolved
-     * as one.  A user-VA resolve cannot see WARP's linear memory: it looks for a
-     * MEM_REGION_WASM_LINEAR region, which reserved-VA linmem slots are not, and
-     * falls back to treating the offset as an absolute user VA -- reading
-     * unrelated memory instead of failing.  The xfer-buffer object resolves
-     * through its backing pages, which is what every descriptor path here uses. */
-    payload_size = (uint32_t)msg->arg2;
-    if (msg->arg1 == 0 || payload_size < (uint32_t)sizeof(wasmos_spawn_caps_v2_t) ||
-        payload_size > (uint32_t)sizeof(caps_payload)) {
+    /* arg1 names a transfer buffer, not a raw user pointer: the payload is
+     * copied out of it with the caller's authority
+     * (pm_client_buffer_read_caps_v2). A user-VA resolve would not see WARP's
+     * linear memory -- reserved-VA linmem slots are no MEM_REGION_WASM_LINEAR
+     * region -- and would read the offset as an absolute user VA. */
+    if (msg->arg1 == 0) {
         return WASMOS_ERR_PROC_PM_BAD_CAPS;
     }
-    if (pm_client_buffer_read(owner_context, (uint32_t)msg->arg1, 0u, payload_size, caps_payload) !=
-        WASMOS_ERR_NONE) {
-        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
-    }
-    int caps_rc = pm_caps_from_v2(caps_payload, payload_size, &caps);
+    int caps_rc = pm_client_buffer_read_caps_v2(
+        owner_context, (uint32_t)msg->arg1, (uint32_t)msg->arg2, &caps);
     if (caps_rc != 0) {
         return caps_rc;
     }
@@ -2282,6 +2274,10 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
  * PROC_SPAWN_PATH_FLAG_*, arg1 = (caller_buffer_id << 12) | path_len,
  * arg2 = CLI argument byte length.  The caller's transfer buffer holds the path
  * at offset 0 and, when args_len is non-zero, the arguments at path_len + 1.
+ * PM copies both out with the caller's authority (pm_client_buffer_read): a
+ * path it cannot read is SPAWN_CALLER_FSBUF, arguments of 256 bytes or more or
+ * reaching past the buffer's end are SPAWN_ARGS_TOOBIG, and any other refusal
+ * of the arguments' copy is SPAWN_CALLER_FSBUF.
  *
  * The only handler whose reply timing depends on the IMAGE rather than the
  * opcode: if the parsed app declares that it must announce readiness, and the
@@ -2328,9 +2324,13 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     if (args_len >= sizeof(cli_args)) {
         return WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG;
     }
-    if (pm_client_buffer_read(owner_context, caller_buffer_id, path_len + 1u, args_len, cli_args) !=
-        WASMOS_ERR_NONE) {
+    int args_rc =
+        pm_client_buffer_read(owner_context, caller_buffer_id, path_len + 1u, args_len, cli_args);
+    if (args_rc == WASMOS_ERR_XFER_BUFFER_RANGE) {
         return WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG;
+    }
+    if (args_rc != WASMOS_ERR_NONE) {
+        return WASMOS_ERR_PROC_SPAWN_CALLER_FSBUF;
     }
     cli_args[args_len] = '\0';
     job = pm_path_job_new();

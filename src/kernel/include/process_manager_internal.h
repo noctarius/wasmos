@@ -455,6 +455,13 @@ int pm_client_buffer_write(uint32_t client_context, uint32_t buffer_id, uint32_t
  * (out[0] is NUL on a refusal). */
 int pm_client_buffer_read_string(uint32_t client_context, uint32_t buffer_id, char* out,
                                  uint32_t out_len);
+/* The wasmos_spawn_caps_v2_t payload of `payload_size` bytes at offset 0 of the
+ * client's buffer, copied out and parsed into *caps (pm_caps_from_v2). Returns
+ * 0, WASMOS_ERR_PROC_PM_BAD_CAPS for a size outside [header, largest payload
+ * pm_caps_from_v2 accepts] (nothing is read) or a payload it refuses, or
+ * WASMOS_ERR_PROC_PM_CALLER_FSBUF when the buffer cannot be read. */
+int pm_client_buffer_read_caps_v2(uint32_t client_context, uint32_t buffer_id,
+                                  uint32_t payload_size, pm_spawn_caps_t* caps);
 
 /* A region of a transfer buffer a client lent PM, pinned for PM to touch from
  * the kernel (doc 12, "Buffer ownership"): `ptr` is its kernel VA. */

@@ -256,20 +256,19 @@ linked feature documents for rationale and rollout plans.
   serving PIO until the answer, because the kernel cleared Bus Master Enable
   when the previous instance ended and a bus-master read programmed then moves
   no data.
-- `ata` reads use bus-master IDE DMA when a PRD table can be backed
-  (`wasmos_block_buffer_phys`), and PIO otherwise; the choice is reported once at
+- `ata` reads use bus-master IDE DMA when a PRD table can be backed (its own
+  `wasmos_block_buffer_phys`), and PIO otherwise; the choice is reported once at
   startup rather than per request, because a per-request "dma fallback" line read
   like an intermittent failure when the fallback is neither intermittent nor a
-  failure. The read direction is zero-copy: `BLOCK_IPC_READ_ZC_REQ` carries the
-  client's `borrow_id`, the driver maps it with `dma_map_borrow`
-  (`WASMOS_DMA_DIR_FROM_DEVICE`), lets the controller write those pages, then
-  syncs and unmaps — on the failure path too, since the controller may have
-  written part of the range before erroring out. A borrow that cannot be mapped
-  degrades to a staged copy through the driver's own block buffer, and the two
+  failure. The read direction is zero-copy: the driver resolves its borrow of the
+  request's transfer buffer with `xfer_buffer_lent_borrow`, maps it with
+  `dma_map_borrow` (`WASMOS_DMA_DIR_FROM_DEVICE`), lets the controller write
+  those pages, then syncs and unmaps — on the failure path too, since the
+  controller may have written part of the range before erroring out. A borrow
+  that cannot be mapped degrades to PIO into the client's buffer, and the two
   outcomes log distinguishably ("direct DMA into client buffer" vs "staged copy
   into client buffer") because only one of them is actually copy-free. Writes
-  have no zero-copy path: `BLOCK_IPC_WRITE_REQ` names the driver's own buffer, so
-  there is no client borrow to map (`TODO(zero-copy writes)` in
+  are PIO out of the client's transfer buffer (`TODO(#981)` in
   `src/drivers/block/ata/ata.c`).
 - Validated on `wasmos_defconfig` (WARP+SMP, 9/11 runs), `wasm3_smp_defconfig`,
   and `wasm3_single_defconfig` (3/3). The two failures were a
@@ -2677,11 +2676,23 @@ linked feature documents for rationale and rollout plans.
   (host under load) to its first frame. `tests/unit/test_wfs_read_direct.c`
   pins the request count, short transfers, the restart re-lend and the
   refusal fallback.
-- Block transfers are capped by destination: 128 sectors (64 KiB) into a
-  transfer buffer (`WASMOS_BLOCK_ZC_MAX_SECTORS`), 8 to or from a block buffer
-  (`WASMOS_BLOCK_BUFFER_MAX_SECTORS`). virtio-blk accepts `VIRTIO_BLK_F_SIZE_MAX`
-  and moves at most `size_max` per request, reporting the count; virtio-blk and
-  ata declare a 16-page `dma.buffer` budget, which bounds one mapping.
+- Block transfers move at most 128 sectors (64 KiB) to or from a transfer
+  buffer (`WASMOS_BLOCK_ZC_MAX_SECTORS`). virtio-blk accepts
+  `VIRTIO_BLK_F_SIZE_MAX` and moves at most `size_max` per request, reporting the
+  count; virtio-blk and ata declare a 16-page `dma.buffer` budget, which bounds
+  one mapping.
+- Block destinations carry authority (#839, #842). A block request names only a
+  transfer buffer the sender lent (`BLOCK_DST_XFER_BUFFER`); the retired
+  physical-address kind is refused with `block_dev.DESTINATION_KIND`, and every
+  server (virtio-blk, ata, the partition proxy) acts with the borrow
+  `xfer_buffer_lent_borrow` resolves for the sender, else `block_dev.NOT_LENT`.
+  virtio-blk stages a grant it cannot map for DMA through a 16 KiB region it
+  owns; ata falls back to PIO. `block_buffer_copy`/`block_buffer_write` act only
+  on the caller's own block buffer (`block.NOT_OWNER` otherwise) on both
+  runtimes. fs-fat, fs-wfs, mkfs.wfs, fsck.wfs, blkinfo and the partition and
+  volume managers stage through transfer buffers they own.
+  `tests/test_block_buffer_authority.py` (probe `examples/c/block_dma_probe`)
+  pins both refusals against a live victim process.
 - WFS, the repository's own on-disk filesystem
   (`docs/WFS_WASMOS_FILE_SYSTEM.md`), has the whole of the spec's PHASE 1 (§23)
   IMPLEMENTED: superblock and byte-offset mount, block-group descriptors, the object
@@ -3064,12 +3075,12 @@ linked feature documents for rationale and rollout plans.
   happened to come in. The root task instead owns a slot table and keeps up to
   eight chains on the queue at once, parking only when every slot is idle.
 - A `virtio-blk` request is a three-descriptor chain (header, data, status byte)
-  whose data descriptor points straight at the CALLER's block buffer or mapped
-  borrow, so no CPU copies the sectors. A chain the device has not reported still
+  whose data descriptor points straight at the CALLER's mapped borrow, or at
+  the driver's own staging region when the grant cannot be mapped. A chain the device has not reported still
   belongs to it and virtio cannot withdraw one, so a lost completion is terminal
   rather than retryable: the driver resets the device and refuses every later
   request with `WASMOS_ERR_VIRTIO_BLK_NOT_READY`, instead of recycling
-  descriptors the device could still complete into a client's block buffer. It
+  descriptors the device could still complete into a client's buffer. It
   registers under the `block` service CLASS with the disk's canonical id
   (`block:virtio-blk:<unit>`) as its concrete name, so every virtio disk's
   instance holds a name of its own; the plain `block` name stays with the ATA

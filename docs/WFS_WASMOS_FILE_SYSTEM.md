@@ -976,7 +976,7 @@ path lookup
 
 A run of whole blocks that one extent maps contiguously is one device transfer,
 up to the block protocol's per-request limit; only a partial first or last block
-is read through the driver's own block buffer.
+is read through the driver's own staging transfer buffer.
 
 ---
 

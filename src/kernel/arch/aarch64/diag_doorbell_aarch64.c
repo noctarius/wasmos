@@ -9,7 +9,17 @@
  * groups (#382) it is an ordinary IRQ, handled the same way by the IRQ
  * dispatch. Only that handler touches the UART after bring-up: it drains the
  * receive FIFO and clears the interrupt before the caller ends it, without a
- * lock, since nothing else reads or writes these registers. */
+ * lock, since nothing else reads or writes these registers.
+ *
+ * The boot option asserts a UART that may not exist: QEMU 8.2's virt maps
+ * nothing at 0x09040000 however many -serial options it is given, and a load
+ * there is a synchronous external abort. So the UART's identification
+ * registers are read first through a load whose external abort is caught
+ * (probe_read32, aarch64_mmio_probe_fault) and must name a PL011 (ARM DDI 0183
+ * 3.3.11-3.3.18); anything else -- an abort, or a region that reads as zero,
+ * as an unmapped address does under KVM and HVF -- leaves the boot without a
+ * doorbell and logs why. An external abort the platform reports as an SError
+ * instead is not caught; QEMU's TCG, KVM and HVF report it synchronously. */
 #include <stdint.h>
 
 #include "arch/arch_mmio.h"
@@ -37,6 +47,10 @@ int aarch64_msi_owns_spi(uint32_t intid);
 #define PL011_IMSC_RXIM (1u << 4)
 #define PL011_IMSC_RTIM (1u << 6)
 #define PL011_ICR_ALL 0x7FFu
+/* Identification registers: PeriphID0..3 then PCellID0..3, one byte each in
+ * the low bits of consecutive words. */
+#define PL011_PERIPH_ID0 0xFE0u
+#define DFSC_SYNC_EXTERNAL_ABORT 0x10u
 /* Reads per ring before the FIFO counts as drained: a PL011 FIFO holds 16
  * bytes (32 on r1p5), so anything past this is a stream, not a ring. */
 #define DOORBELL_DRAIN_MAX 64u
@@ -46,6 +60,54 @@ int aarch64_msi_owns_spi(uint32_t intid);
  * before any other CPU starts. */
 static uintptr_t g_uart;
 static uint32_t g_intid;
+
+/* Set around probe_read32's one load; boot CPU only, before any other CPU
+ * starts, so a plain flag suffices. */
+static volatile uint32_t g_probe_armed;
+static volatile uint32_t g_probe_faulted;
+
+/* One 32-bit load of `addr`, or 0xFFFFFFFF with *faulted set when the load
+ * took a synchronous external abort (aarch64_mmio_probe_fault skips it). The
+ * load is the asm's only memory access, so the abort is the probe's. */
+static __attribute__((noinline)) uint32_t probe_read32(uintptr_t addr, uint32_t* faulted) {
+    uint32_t value = 0xFFFFFFFFu;
+    g_probe_faulted = 0u;
+    g_probe_armed = 1u;
+    __asm__ volatile("dmb osh\n"
+                     "ldr %w0, [%1]\n"
+                     "dmb osh"
+                     : "+r"(value)
+                     : "r"(addr)
+                     : "memory");
+    g_probe_armed = 0u;
+    *faulted = g_probe_faulted;
+    return value;
+}
+
+int aarch64_mmio_probe_fault(uint64_t esr, uint64_t* elr) {
+    if (!g_probe_armed || (esr & 0x3Fu) != DFSC_SYNC_EXTERNAL_ABORT) {
+        return 0;
+    }
+    g_probe_faulted = 1u;
+    *elr += 4u;
+    return 1;
+}
+
+/* Whether a PL011 answers at `uart`: its eight identification bytes read
+ * 0x11 0x10 0x?4 0x00 and 0x0D 0xF0 0x05 0xB1 (the high nibble of PeriphID2 is
+ * the revision). */
+static int pl011_present(uintptr_t uart) {
+    static const uint8_t k_id[8] = {0x11u, 0x10u, 0x04u, 0x00u, 0x0Du, 0xF0u, 0x05u, 0xB1u};
+    for (uint32_t i = 0; i < 8u; ++i) {
+        uint32_t faulted = 0;
+        uint32_t v = probe_read32(uart + PL011_PERIPH_ID0 + 4u * i, &faulted);
+        uint32_t mask = i == 2u ? 0x0Fu : 0xFFu;
+        if (faulted || (v & mask) != k_id[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 void aarch64_diag_doorbell_init(void) {
     char value[48];
@@ -70,10 +132,15 @@ void aarch64_diag_doorbell_init(void) {
                     (unsigned int)intid);
         return;
     }
-    /* Claimed before the UART is touched: from here on no driver is granted it,
-     * whatever happens below. */
-    diag_doorbell_claim(base, intid);
     uintptr_t uart = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | base);
+    if (!pl011_present(uart)) {
+        klog_printf("[diag] doorbell: no PL011 answers at %016llx; no doorbell\n",
+                    (unsigned long long)base);
+        return;
+    }
+    /* Claimed before the UART is programmed: from here on no driver is granted
+     * it, whatever happens below. */
+    diag_doorbell_claim(base, intid);
     /* Off while reprogrammed; no FIFO, so the receive interrupt asserts on the
      * first byte; every interrupt cleared; then on with the receive and
      * receive-timeout interrupts unmasked. */

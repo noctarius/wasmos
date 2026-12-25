@@ -1295,7 +1295,10 @@ linked feature documents for rationale and rollout plans.
   line, so device-manager leaves the second `ARMH0011` alone. `test_diag_dump`
   checks a CPU spinning with IRQs masked is captured; it passes under HVF with
   four CPUs. Where Group 0 is the secure world's (#382) the doorbell and SGI are
-  IRQs and a masked CPU does not answer.
+  IRQs and a masked CPU does not answer. QEMU 8.2's `virt` has no second PL011:
+  the kernel boots without a doorbell when none answers, the harness probes the
+  binary and leaves it out, and `test_diag_dump` skips there -- in every hosted
+  aarch64 CI job (#1026).
 - Under HVF the GICv3 redistributor's `GICR_TYPER` is read with one 64-bit
   access: 32-bit halves read 0 there, so no secondary CPU started and every HVF
   SMP boot ran on one CPU (#998).

@@ -114,6 +114,9 @@ class DiagDumpTest(unittest.TestCase):
             s.close()
             cls.session = None
             raise
+        if guest_arch() == "aarch64" and not s.has_diag_doorbell():
+            cls.skip_reason = f"no diagnosis doorbell: {s.diag_doorbell_absent}"
+            return
         log = _log(s)
         not_run = NOT_RUN.search(log)
         if not_run:
@@ -149,9 +152,6 @@ class DiagDumpTest(unittest.TestCase):
             self.skipTest(self.skip_reason)
         log = _log(s)
         if guest_arch() == "aarch64":
-            self.assertTrue(
-                s.has_diag_doorbell(), "the session has no diagnosis doorbell"
-            )
             doorbell = DOORBELL.search(log)
             self.assertIsNotNone(
                 doorbell,
@@ -226,6 +226,8 @@ class DiagDumpTest(unittest.TestCase):
         if guest_arch() != "aarch64":
             self.skipTest("the doorbell UART is aarch64's")
         assert self.session is not None
+        if not self.session.has_diag_doorbell():
+            self.skipTest(f"no diagnosis doorbell: {self.session.diag_doorbell_absent}")
         log = _log(self.session)
         self.assertIsNone(
             DOORBELL_DRIVER.search(log),

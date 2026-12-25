@@ -179,8 +179,13 @@ Requests and the Per-CPU Block"). On x86_64 that is the monitor's `nmi`. On
 aarch64, whose `virt` machine has no NMI, it is a byte written to the diagnosis
 doorbell (`ring_diag_doorbell()`): `start()` adds a second `-serial` on a Unix
 socket and the boot option `debug.diag_doorbell=0x9040000,40` naming it, unless
-`QemuConfig.diag_doorbell` is false, `WASMOS_QEMU_DIAG_DOORBELL=0`, or the
-kernel log takes the second UART. The option travels in the ESP copy's
+`QemuConfig.diag_doorbell` is false, `WASMOS_QEMU_DIAG_DOORBELL=0`, the
+kernel log takes the second UART, or the QEMU binary's `virt` maps no second
+PL011 (`qemu_maps_diag_doorbell`: the binary's `info mtree` with two serial
+ports, cached per binary; QEMU 8.2 has none). Without the doorbell an aarch64
+session has no diagnosis trigger: `request_guest_diagnosis()` raises
+`GuestDiagnosisUnavailable`, the stall dump logs why
+(`diag_doorbell_absent`) and goes on, and `test_diag_dump` skips. The option travels in the ESP copy's
 `kernel.cmdline`, so only a session whose ESP is copied anyway gets it
 (`isolate_esp`, `kernel_options` or `esp_prepare`, as under the run targets); a
 session that keeps its ESP across boots has no doorbell. `has_diag_doorbell()`

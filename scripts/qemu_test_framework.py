@@ -866,6 +866,55 @@ def qemu_machine_args(machine: tuple, gic_version: str) -> list:
 # aarch64: mapped when a second -serial is given, in QEMU 10.0 and 11.2.
 DIAG_DOORBELL_MMIO = 0x09040000
 DIAG_DOORBELL_INTID = 40
+# What `info mtree` shows for the second UART where virt maps one.
+_DIAG_DOORBELL_REGION = re.compile(
+    rf"\b{DIAG_DOORBELL_MMIO:016x}-{DIAG_DOORBELL_MMIO + 0xFFF:016x}\b.*\bpl011\b"
+)
+_doorbell_probe_cache: dict = {}
+
+
+def qemu_maps_diag_doorbell(qemu_binary: str) -> bool:
+    """Whether `qemu_binary`'s virt machine maps a second PL011 at
+    DIAG_DOORBELL_MMIO when given a second -serial. QEMU 8.2's does not (only
+    newer virt machines have the second UART), and the kernel then finds no
+    PL011 there and boots without a doorbell. Asked of the binary itself --
+    its memory tree with two serial ports, the machine stopped before it runs
+    -- and cached per binary for the process."""
+    if qemu_binary in _doorbell_probe_cache:
+        return _doorbell_probe_cache[qemu_binary]
+    found = False
+    try:
+        proc = subprocess.run(
+            [
+                qemu_binary,
+                "-M",
+                "virt",
+                "-S",
+                "-display",
+                "none",
+                "-nodefaults",
+                "-serial",
+                "null",
+                "-serial",
+                "null",
+                "-monitor",
+                "stdio",
+            ],
+            input="info mtree\nquit\n",
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        found = any(_DIAG_DOORBELL_REGION.search(ln) for ln in proc.stdout.splitlines())
+    except (OSError, subprocess.SubprocessError):
+        found = False
+    _doorbell_probe_cache[qemu_binary] = found
+    return found
+
+
+class GuestDiagnosisUnavailable(RuntimeError):
+    """The session has no way to ask the guest for a diagnosis: an aarch64
+    guest without the doorbell (QEMU virt has no NMI to fall back on)."""
 
 
 def build_qemu_cmd(cfg: QemuConfig) -> list:
@@ -1482,6 +1531,8 @@ class QemuSession:
         self._doorbell_tmp_dir: Optional[str] = None
         self._doorbell_socket_path = ""
         self._doorbell: Optional[socket.socket] = None
+        # Why an aarch64 session has no doorbell, for the stall dump and tests.
+        self.diag_doorbell_absent = ""
         # Cleared until the first CLI prompt has been waited out; see _cli_ready.
         self._cli_settled = False
 
@@ -1496,6 +1547,23 @@ class QemuSession:
             return
         shutil.rmtree(self._doorbell_tmp_dir, ignore_errors=True)
         self._doorbell_tmp_dir = None
+
+    @staticmethod
+    def _diag_doorbell_absent_reason(cfg: QemuConfig) -> str:
+        """Why an aarch64 session gets no diagnosis doorbell, or "" when it gets
+        one (QemuConfig.diag_doorbell)."""
+        if not cfg.diag_doorbell:
+            return "QemuConfig.diag_doorbell is off"
+        if os.environ.get("WASMOS_QEMU_DIAG_DOORBELL", "1") == "0":
+            return "WASMOS_QEMU_DIAG_DOORBELL=0"
+        if cfg.klog_port == "com2":
+            return "the kernel log takes the second UART"
+        if not (cfg.isolate_esp or cfg.kernel_options or cfg.esp_prepare):
+            return "the session keeps its ESP, which carries no boot option"
+        qemu = cfg.qemu_binary or "qemu-system-aarch64"
+        if not qemu_maps_diag_doorbell(qemu):
+            return f"{qemu}'s virt machine maps no second PL011 at 0x{DIAG_DOORBELL_MMIO:x}"
+        return ""
 
     def has_diag_doorbell(self) -> bool:
         """Whether this session's guest has the diagnosis doorbell (aarch64,
@@ -1523,6 +1591,11 @@ class QemuSession:
         if self.has_diag_doorbell():
             self.ring_diag_doorbell()
             return
+        if self.cfg.arch == "aarch64":
+            raise GuestDiagnosisUnavailable(
+                "no diagnosis trigger on aarch64 without the doorbell: "
+                + (self.diag_doorbell_absent or "the session has none")
+            )
         if not self.monitor:
             raise RuntimeError("no monitor and no diagnosis doorbell")
         self.monitor.hmp("nmi")
@@ -1542,18 +1615,9 @@ class QemuSession:
             raise FileNotFoundError(f"ESP dir not found: {self.cfg.esp_dir}")
 
         runtime_cfg = self.cfg
-        if (
-            runtime_cfg.arch == "aarch64"
-            and runtime_cfg.diag_doorbell
-            and runtime_cfg.klog_port != "com2"
-            and os.environ.get("WASMOS_QEMU_DIAG_DOORBELL", "1") != "0"
-            and not runtime_cfg.diag_doorbell_socket
-            and (
-                runtime_cfg.isolate_esp
-                or runtime_cfg.kernel_options
-                or runtime_cfg.esp_prepare
-            )
-        ):
+        if runtime_cfg.arch == "aarch64" and not runtime_cfg.diag_doorbell_socket:
+            self.diag_doorbell_absent = self._diag_doorbell_absent_reason(runtime_cfg)
+        if runtime_cfg.arch == "aarch64" and not self.diag_doorbell_absent:
             # /tmp keeps the path under the 104-byte Unix socket limit, as for
             # the QMP socket below.
             self._doorbell_tmp_dir = tempfile.mkdtemp(prefix="wasmos-bell-", dir="/tmp")
@@ -2007,6 +2071,9 @@ class QemuSession:
                 for line in guest.splitlines():
                     if "[diag]" in line or "[nmi]" in line:
                         lines.append(f"[stall-dump] {line.strip()}")
+            except GuestDiagnosisUnavailable as exc:
+                lines.append(f"[stall-dump] guest thread dump unavailable: {exc}")
+                break
             except Exception as exc:
                 lines.append(
                     f"[stall-dump] guest thread dump {attempt} unavailable: {exc}"

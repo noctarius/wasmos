@@ -29,6 +29,10 @@ void aarch64_irq_from_fiq(irq_frame_t* frame, uint32_t intid);
  * SPI, and draining its UART so the level interrupt drops before its end. */
 int aarch64_diag_doorbell_is(uint32_t intid);
 void aarch64_diag_doorbell_drain(void);
+/* The diagnosis doorbell's presence probe (diag_doorbell_aarch64.c): 1 when a
+ * same-EL data abort with syndrome `esr` is the probe's external abort, which
+ * it resolves by stepping *elr past the load. */
+int aarch64_mmio_probe_fault(uint64_t esr, uint64_t* elr);
 
 /* g_cpus[0] is the boot CPU. Only one CPU runs until PSCI CPU_ON bring-up
  * exists. */
@@ -407,6 +411,9 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
     }
     if (kind == VECTOR_EL1_SYNC) {
         uint32_t ec = (uint32_t)ESR_EC(esr);
+        if (ec == ESR_EC_DABT_SAME && aarch64_mmio_probe_fault(esr, &frame->elr)) {
+            return;
+        }
         if (ec == ESR_EC_IABT_SAME || ec == ESR_EC_DABT_SAME) {
             if (ec == ESR_EC_DABT_SAME && (esr & ESR_ISS_WNR) &&
                 FSC_IS_PERMISSION((uint32_t)ESR_ISS_FSC(esr))) {

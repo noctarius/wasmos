@@ -308,8 +308,11 @@ requested through a second PL011 the kernel owns: the harness adds it as the
 second `-serial` (a socket chardev) at 0x09040000, INTID 40, and names it with
 `debug.diag_doorbell=0x9040000,40` (doc 25). `aarch64_diag_doorbell_init`
 (`diag_doorbell_aarch64.c`, from `irq_late_init`) checks the window lies in the
-device direct map and the line is a valid SPI that is not an MSI frame's, claims
-both (`diag_doorbell_claim`), programs the UART for receive interrupts with no
+device direct map and the line is a valid SPI that is not an MSI frame's, checks
+a PL011 answers there (its identification registers, read through a load whose
+synchronous external abort `aarch64_exception` steps over, via
+`aarch64_mmio_probe_fault` -- QEMU 8.2's `virt` maps nothing at 0x09040000),
+claims both (`diag_doorbell_claim`), programs the UART for receive interrupts with no
 FIFO, and configures the SPI through `gic_spi_configure_diag`: level-triggered,
 routed to the boot CPU, Group 0 where the kernel owns the groups. The FIQ handler
 (`aarch64_fiq`) alone touches the UART -- it drains the receive register,

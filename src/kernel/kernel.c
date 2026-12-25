@@ -115,7 +115,9 @@ static void kernel_publish_boot_partition(const boot_info_t* boot_info) {
  *                     interrupts-masked (kernel_boot_kpanic_stop_test).
  *   debug.diag_doorbell=<base>,<gsi>
  *                     aarch64: take the UART at <base> as the diagnosis doorbell
- *                     (diag_doorbell.h), set up in irq_late_init.
+ *                     (diag_doorbell.h), set up in irq_late_init. A claim, not
+ *                     a fact: no doorbell, and a log line, unless a PL011
+ *                     answers there (aarch64_diag_doorbell_init).
  *   debug.diag_spin_test=1
  *                     spin CPU 1 interrupts-masked until a diagnosis dump has
  *                     captured it (kernel_boot_diag_spin_test). */

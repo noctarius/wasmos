@@ -291,7 +291,13 @@ machine does not provide NMIs`, QEMU 10.0 and 11.2, KVM, HVF and TCG, GICv2 and
 GICv3), hence the doorbell. The firmware cannot name the doorbell UART: QEMU's
 DBG2 lists only the console UART (checked on QEMU 11.2 with and without a second
 `-serial`), and the DSDT that describes the second one is evaluated in user
-space; the boot option names it instead. The kernel owns the UART from the
+space; the boot option names it instead. The option is a claim the kernel
+checks: it reads the UART's identification registers through a load whose
+external abort it catches, and boots without a doorbell
+(`[diag] doorbell: no PL011 answers at ...`) unless they name a PL011. QEMU 8.2's
+`virt` (Ubuntu 24.04, the hosted aarch64 CI runners) maps no second UART, so
+there the harness adds neither the option nor the socket (doc 27) and a
+diagnosis has no aarch64 trigger (#1026). The kernel owns the UART from the
 claim on: the process manager refuses a driver grant of its register page or its
 interrupt (`KERNEL_OWNED_DEVICE`, `pm_caps_kernel_owned`), `irq_register` and
 `irq_configure` refuse its line (`WASMOS_ERR_IRQ_KERNEL_OWNED`), and

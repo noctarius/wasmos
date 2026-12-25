@@ -300,15 +300,33 @@ static int32_t pending_send(const fsmgr_pending_t* entry, int32_t type, int32_t 
     return 0;
 }
 
+/* Take back a grant fs-manager lent for a record. A record ends only on its
+ * backend's answer, or once the backend has ended -- and a dying backend's
+ * borrows are revoked by its teardown either way -- so no transfer the backend
+ * started under the grant is still on a device. A refusal therefore breaks that
+ * order (docs/architecture/12-dma-transfers.md: an unborrow whose cascade would
+ * revoke a reborrow with a live DMA mapping is refused with DMA_MAPPED) and is
+ * reported; the grant then lasts until the client releases its buffer.
+ * INACTIVE_BORROW is the ordinary answer for a grant a backend's teardown
+ * already revoked. */
+static void pending_unborrow(int32_t borrow) {
+    int32_t rc = wasmos_xfer_buffer_unborrow(borrow);
+    if (rc < 0 && rc != WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW) {
+        printf("[fs-manager] grant %d not taken back: %s\n",
+               (int)borrow,
+               wasmos_strerror((wasmos_error_code_t)rc));
+    }
+}
+
 /* End a record: take back the grant fs-manager lent for it, release the buffer it
  * owns for it, and free it. Done BEFORE the client is answered, so a client that
  * releases its buffer on the answer finds no grant of fs-manager's beneath it. */
 static void pending_end(fsmgr_pending_t* entry) {
     if (entry->data_borrow >= 0) {
-        (void)wasmos_xfer_buffer_unborrow(entry->data_borrow);
+        pending_unborrow(entry->data_borrow);
     }
     if (entry->borrow >= 0) {
-        (void)wasmos_xfer_buffer_unborrow(entry->borrow);
+        pending_unborrow(entry->borrow);
     }
     if (entry->buffer >= 0) {
         (void)wasmos_xfer_buffer_release(entry->buffer);
@@ -653,7 +671,7 @@ static int32_t pending_send_path(fsmgr_pending_t* entry) {
     }
 
     if (entry->borrow >= 0) {
-        (void)wasmos_xfer_buffer_unborrow(entry->borrow);
+        pending_unborrow(entry->borrow);
         entry->borrow = -1;
     }
     if (entry->buffer < 0) {

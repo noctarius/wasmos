@@ -767,14 +767,23 @@ config WASMOS_PM_TEST_HOOKS
     bool "Enable process-manager test inject hooks"
     default n
 
+config WASMOS_TEST_FAULTS
+    bool "Test-only fault injection in services"
+    default n
+    help
+      Allows the switches below, each of which makes a service fail on
+      purpose so that a test can drive its recovery path. Never on in a
+      build that is not a test's.
+
 config WASMOS_KEYRING_CA_READ_FAULTS
-    bool "Keyring: answer its first two TLS CA bundle reads as busy (test)"
+    bool "Keyring: answer its first two TLS CA bundle reads as busy"
+    depends on WASMOS_TEST_FAULTS
     default n
     help
       The keyring replaces the answer to its first two reads of the TLS CA
       bundle with fs.BUSY, so the retry of a bundle read that fails for want
       of a resource runs at every boot (tests/test_keyring_ca_roots.py,
-      configs/fragments/keyring-ca-faults.config). Test builds only.
+      configs/fragments/keyring-ca-faults.config).
 
 config WASMOS_SCHED_SMP_STRESS
     bool "Run the standalone SMP scheduler stress test"

@@ -1133,8 +1133,8 @@ size. The keyring keeps nothing of a request, and each process holds its own
 copy: a keyring that ends takes nothing from its clients, and no process can
 change what another trusts. The request needs no capability (doc 10). The
 store is loaded once per keyring start (generation 1). A read that fails for
-want of a resource -- a full queue, a busy or not yet ready filesystem,
-fs-manager's endpoint gone while it waited -- is made again after a pause that
+want of a resource -- a full queue, a busy or not yet ready filesystem, a lost
+delivery -- is made again after a pause that
 doubles each time, up to five reads in all (the `keyring-ca-faults` config
 fragment makes the first two fail, for the test of it). A bundle that is
 absent, empty, larger than the buffer or without a root that decodes, or

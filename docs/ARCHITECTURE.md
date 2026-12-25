@@ -79,7 +79,7 @@ in-kernel scheduler rather than an optional mode.
 
 ### WASM Runtime
 - [Runtime and Packaging](architecture/13-runtime-and-packaging.md) (WARP JIT/AOT, the
-  primary runtime; wasm3, a compatibility tier that must pass the core batteries)
+  primary runtime; wasm3, deprecated and untested in CI, removal in #516)
 - [libsys and IPC Service Runtime](architecture/14-libsys-and-service-runtime.md)
 - [Dynamic Libraries](architecture/41-dynamic-libraries.md) - implemented on WARP except `pkg install` of a library and `libtls.wlp`: loadable `dylink.0` libraries on WARP: `.wlp` library packages found by soname in `/boot/system/lib`, `/user/lib`, then the requester's directory, one linear memory and one funcref table per link set, imported globals bound by value, one shadow stack per module, one WARP instance per module over aliased linear-memory windows, load-time linking collected by the process manager without a synchronous read, `dlopen` from a client-owned buffer; native-backed libraries, whose wasm facade calls a native payload of the same package that runs on fibers and calls back by suspending; libraries in C/C++, consumers in every language; wasm3 refuses them
 - [Toolchain and SDK](toolchain.md) - the staged SDK (`wasmos-clang` and the Zig, Rust, TinyGo, and AssemblyScript drivers): sysroot, crt1 and the libc archive (with the wasm service runtime), the linker and packaging defaults an application never has to state, and the ABI a compiled module must satisfy

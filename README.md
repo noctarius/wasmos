@@ -26,9 +26,8 @@ Two WASM runtime backends are available (select at build time):
   near-native execution speed, on x86_64 and aarch64. Its guests execute in ring 3 and are
   preempted like any other thread. It is the primary runtime: every test runs on it.
 - **wasm3** — tree-walking interpreter, pure C, minimal footprint. Runs in the
-  kernel, so a guest loop that makes no host call is not preempted. A
-  compatibility tier: it must boot and pass the core test batteries, while heavy
-  workloads (graphics, networking, audio) may degrade on it.
+  kernel, so a guest loop that makes no host call is not preempted. Deprecated:
+  CI no longer tests it, and it is being removed (#516).
   WARP-loaded services, drivers, and utilities execute through the ring-3
   isolation path, with kernel-managed hostcall and linear-memory trampolines.
 

@@ -15,12 +15,8 @@ thread, while the wasm3 interpreter -- the only runtime component at CPL=0 --
 executes its guest in a kernel-mode frame, so a wasm3 guest is never
 timer-preempted (see `docs/architecture/11`), and it is much slower.
 
-wasm3 is a **compatibility tier**: it must boot and pass the core integration
-batteries (`compat_tier` in `tests/batteries.json`: boot-and-init,
-scheduler-and-ipc, filesystem, language-runtimes). Heavy workloads (graphics,
-networking, audio) may degrade on it, preferably with a logged message rather
-than a failure, and CI does not run their batteries on wasm3. Validate
-performance-sensitive features on WARP; do day-to-day work in a WARP tree.
+wasm3 is deprecated and leaves the tree with #516; CI neither builds nor tests it. Its defconfigs still configure and build locally until then.
+Validate on WARP; do day-to-day work in a WARP tree.
 
 `./configure <dir> <defconfig>` copies the defconfig to `<dir>/.config` once.
 After that the directory's `.config` is the only input: re-running `configure`

@@ -10,15 +10,15 @@ Modes:
     --battery NAME         run only that battery's files
     --list-batteries       print the battery names, one per line
     --matrix               print the CI matrix as JSON: one cell per QEMU
-                           battery PER (ARCH, RUNTIME) whose tier runs it, one
-                           per host battery; a QEMU cell carries self_hosted,
+                           battery PER (ARCH, RUNTIME), one per host
+                           battery; a QEMU cell carries self_hosted,
                            true when tests/batteries.json lists it there
     --host-matrix          print the CI build/test hosts as JSON: one cell per
                            host that has a CI runner (hosts without one are
                            tested locally only)
     --verify-batteries     fail unless every discovered file is in exactly one
-                           battery, every listed file exists, and every
-                           runtime names a known tier and an existing defconfig,
+                           battery, every listed file exists, every runtime
+                           names an existing defconfig of its architecture,
                            and every self_hosted entry names an aarch64 cell
 
 --verify-batteries is the guard that makes named batteries safe. A numeric
@@ -42,10 +42,6 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(REPO_ROOT, "tests", "batteries.json")
 
-# A runtime's tier decides which QEMU batteries run under it: "full" runs every
-# one, "compat" only those marked compat_tier (tests/batteries.json).
-TIERS = ("full", "compat")
-
 
 def load_manifest():
     with open(MANIFEST, "r", encoding="utf-8") as f:
@@ -57,13 +53,13 @@ def load_batteries():
 
 
 def load_arches(manifest=None):
-    """The target architectures, each with the wasm runtimes its QEMU batteries
-    run under, every runtime as {"defconfig": NAME, "tier": TIER}.
+    """The target architectures, each with the runtimes its QEMU batteries run
+    under, every runtime as {"defconfig": NAME}; the manifest lists each as a
+    bare defconfig name.
 
-    A runtime given as a bare defconfig name is full tier. A manifest that
-    predates the architecture axis lists its runtimes at the top level; they
-    are x86_64's. One that predates the runtime axis too means "just the
-    default build".
+    A manifest that predates the architecture axis lists its runtimes at the
+    top level; they are x86_64's. One that predates the runtime axis too means
+    "just the default build".
     """
     if manifest is None:
         manifest = load_manifest()
@@ -74,7 +70,7 @@ def load_arches(manifest=None):
         dict(
             a,
             runtimes=[
-                {"defconfig": r, "tier": "full"} if isinstance(r, str) else r
+                {"defconfig": r} if isinstance(r, str) else {"invalid": r}
                 for r in a.get("runtimes", [])
             ],
         )
@@ -130,8 +126,8 @@ def verify_self_hosted(manifest):
 
 
 def matrix_cells(manifest):
-    """The CI matrix: one cell per QEMU battery per (arch, runtime) whose tier
-    runs it, one per host battery.
+    """The CI matrix: one cell per QEMU battery per (arch, runtime), one per
+    host battery.
 
     A host battery boots nothing, so it has neither axis and appears once, as
     does a QEMU battery of a manifest without runtimes.
@@ -147,8 +143,8 @@ def matrix_cells(manifest):
             continue
         for a in arches:
             for r in a["runtimes"]:
-                if r["tier"] == "compat" and not b.get("compat_tier", False):
-                    continue
+                if "invalid" in r:
+                    continue  # refused by verify_axes
                 cells.append(
                     {
                         "battery": b["name"],
@@ -161,62 +157,40 @@ def matrix_cells(manifest):
     return cells
 
 
-# The keys a battery may carry; anything else is a typo that would change the
-# matrix silently ("compatTier" would drop the battery from compat runtimes).
-BATTERY_KEYS = ("name", "description", "needs_qemu", "compat_tier", "files")
+# The keys a battery may carry; anything else is a typo or a retired key that
+# would otherwise be ignored silently ("needsQemu" for needs_qemu).
+BATTERY_KEYS = ("name", "description", "needs_qemu", "files")
 
 
 def verify_axes(manifest, configs_dir):
-    """Problems with the runtime axis: unknown tiers, missing defconfigs or
-    ones of another architecture, an architecture without a full-tier runtime
-    (its non-compat batteries would run nowhere), a compat runtime no battery
-    runs on (its CI jobs would vanish instead of fail), unknown battery keys,
-    and compat_tier on a battery that boots nothing."""
+    """Problems with the runtime axis: a runtime that is not a bare defconfig
+    name, a missing defconfig or one of another architecture, and unknown
+    battery keys."""
     problems = []
-    has_compat_battery = any(
-        b.get("compat_tier") is True and b.get("needs_qemu")
-        for b in manifest["batteries"]
-    )
     for a in load_arches(manifest):
         for r in a["runtimes"]:
-            if not str(r.get("defconfig")).startswith(f"{a['name']}_"):
+            if "invalid" in r:
                 problems.append(
-                    f"runtime '{r.get('defconfig')}' is listed under {a['name']} "
+                    f"runtime {r['invalid']!r} on {a['name']} is not a bare "
+                    "defconfig name"
+                )
+                continue
+            if not r["defconfig"].startswith(f"{a['name']}_"):
+                problems.append(
+                    f"runtime '{r['defconfig']}' is listed under {a['name']} "
                     f"but is not a {a['name']}_* defconfig"
                 )
-            if r.get("tier") == "compat" and not has_compat_battery:
-                problems.append(
-                    f"runtime '{r.get('defconfig')}' on {a['name']} is compat tier, "
-                    "but no QEMU battery has compat_tier: its jobs would run nothing"
-                )
-            if r.get("tier") not in TIERS:
-                problems.append(
-                    f"runtime '{r.get('defconfig')}' on {a['name']} has tier "
-                    f"{r.get('tier')!r}, not one of {', '.join(TIERS)}"
-                )
-            cfg = os.path.join(configs_dir, f"{r.get('defconfig')}_defconfig")
+            cfg = os.path.join(configs_dir, f"{r['defconfig']}_defconfig")
             if not os.path.isfile(cfg):
                 problems.append(
-                    f"runtime '{r.get('defconfig')}' on {a['name']} names no "
-                    f"configs/{r.get('defconfig')}_defconfig"
+                    f"runtime '{r['defconfig']}' on {a['name']} names no "
+                    f"configs/{r['defconfig']}_defconfig"
                 )
-        if a["runtimes"] and not any(r.get("tier") == "full" for r in a["runtimes"]):
-            problems.append(
-                f"{a['name']} has no full-tier runtime, so its batteries without "
-                "compat_tier would never run there"
-            )
     for b in manifest["batteries"]:
         unknown = sorted(set(b) - set(BATTERY_KEYS))
         if unknown:
             problems.append(
                 f"battery '{b.get('name')}' has unknown keys {', '.join(unknown)}"
-            )
-        flag = b.get("compat_tier", False)
-        if not isinstance(flag, bool):
-            problems.append(f"battery '{b['name']}' has a non-boolean compat_tier")
-        elif flag and not b["needs_qemu"]:
-            problems.append(
-                f"battery '{b['name']}' boots nothing, so compat_tier means nothing"
             )
     return problems
 
@@ -259,7 +233,7 @@ def verify(start_dir):
             print(f"batteries: {p}", file=sys.stderr)
         print(
             "batteries: fix tests/batteries.json — every test file belongs to "
-            "exactly one battery, and every runtime to a tier and a defconfig",
+            "exactly one battery, and every runtime names a defconfig",
             file=sys.stderr,
         )
         return 1

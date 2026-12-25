@@ -117,15 +117,14 @@ jobs:
 
   defconfig:
     name: ${{ matrix.config }} (build + boot)
-    # Every configuration in configs/, built in full and booted on its own
+    # Every WARP configuration in configs/, built in full and booted on its own
     # architecture's runner: an aarch64 configuration on an arm64 runner, whose
     # guest is native to the host's ISA (TCG still, see env below).
     runs-on: ${{ startsWith(matrix.config, 'aarch64_') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
-        config: [x86_64_warp_single, x86_64_warp_smp, x86_64_wasm3_single, x86_64_wasm3_smp,
-                 aarch64_wasm3_single, aarch64_wasm3_smp, aarch64_warp_single, aarch64_warp_smp]
+        config: [x86_64_warp_single, x86_64_warp_smp, aarch64_warp_single, aarch64_warp_smp]
     env:
       # Boot outcome is bimodal: a healthy boot halts in ~30 s, a wedged one never
       # recovers. 600 s only made every failure cost ten minutes; 120 s still
@@ -661,13 +660,8 @@ jobs:
           overwrite: true
           retention-days: 3
 
-  # Every battery runs under WARP, the primary runtime; the core correctness
-  # batteries (compat_tier in tests/batteries.json) also run under wasm3, the
-  # compatibility runtime. The two are different enough to break independently
-  # -- wasm3 interprets and runs in-kernel, WARP JITs to ring 3 -- so a green on
-  # one says nothing about the other. Running only WARP is what let a wasm3-only
-  # breakage sit unnoticed: a guest mapping that aliases under WARP but not
-  # under wasm3 looks identical in a WARP-only run.
+  # Every battery runs under each architecture's runtime configuration in
+  # tests/batteries.json (WARP).
   # A cell runs its battery from its runtime's tree (prebuilt-tree) through
   # scripts/ci_battery_handoff.py: no toolchain, no build. An aarch64 cell runs
   # on an arm64 runner, so the guest is native to the host's ISA (TCG still);
@@ -964,7 +958,7 @@ jobs:
         run: |
           case "${{ matrix.runtime }}" in
             *warp_*)  want=WARP ;;
-            *wasm3_*) want=WASM3 ;;
+            *) echo "::error::no runtime marker known for ${{ matrix.runtime }}"; exit 1 ;;
           esac
           if ! grep -qE "register request=WASM runtime=$want\b" "$RUNNER_TEMP/battery.log"; then
             echo "::error::expected runtime=$want, but the boot log says:"

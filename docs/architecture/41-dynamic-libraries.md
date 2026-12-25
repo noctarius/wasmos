@@ -599,8 +599,7 @@ examples of the other languages call it through their bindings
 wasm3 does not load link sets. On a wasm3 kernel `wasmos_app_check_imports`
 refuses any module that carries a `dylink.0` section, whether or not it names
 NEEDED libraries, and any module that imports a memory or a table, with
-`WASMOS_ERR_DL_RUNTIME`. The core
-batteries of the compatibility tier contain no package that uses libraries.
+`WASMOS_ERR_DL_RUNTIME`.
 
 ### Trust and Capabilities
 

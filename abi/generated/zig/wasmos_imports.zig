@@ -405,21 +405,30 @@ pub extern "wasmos" fn dma_unmap_borrow(a0: i32) callconv(.c) i32;
 /// has no room to record another window for the process.
 pub extern "wasmos" fn phys_map(a0: i32, a1: i32, a2: i32) callconv(.c) i32;
 /// Look up the process at enumeration `index`; write its NUL-terminated name into
-/// the guest buffer at `buf_off` (capacity `buf_len`, truncated to fit). Returns
-/// the process PID, or -1 if `index` is out of range or the buffer is invalid.
+/// the guest buffer at `buf_off` (capacity `buf_len`, truncated to fit). `index`
+/// is a position in the process table, not a pid. Returns the process PID, or a
+/// negative packed code: WASMOS_INVAL for a non-positive `buf_len`,
+/// WASMOS_NOENT when no process is at `index`, WASMOS_ERR_KERNEL_BAD_POINTER
+/// when the buffer overlaps one of the caller's read-only windows. WARP also
+/// returns WASMOS_ERR_KERNEL_BAD_POINTER for a buffer outside linear memory and
+/// reads `index` unsigned (a negative one is NOENT). wasm3 TRAPS the module for
+/// a buffer outside linear memory (no code is returned), returns
+/// WASMOS_ERR_KERNEL_BAD_POINTER for an in-bounds buffer the caller cannot
+/// write, WASMOS_INVAL for a negative `index`, and
+/// WASMOS_ERR_KERNEL_NO_CALLER / WASMOS_ERR_KERNEL_COPY_FAILED.
 pub extern "wasmos" fn proc_info(a0: i32, a1: i32, a2: i32) callconv(.c) i32;
 /// Like proc_info but also writes the parent PID as a u32 into `parent_off`.
 /// Writes the process name into `buf_off`/`buf_len` (truncated to fit) and
-/// returns the process PID; returns -1 if `index` is out of range or either
-/// buffer is invalid.
+/// returns the process PID, or the codes proc_info returns, under the same
+/// rules for both buffers.
 pub extern "wasmos" fn proc_info_ex(a0: i32, a1: i32, a2: i32, a3: i32) callconv(.c) i32;
 /// Extended process enumeration for entry `index`: writes the name into
 /// `buf_off`/`buf_len` (truncated), the parent PID (u32) into `parent_off`, and a
 /// full stats record into `stats_off` (state, block_reason, runtime_tag[8],
 /// thread_count, live_thread_count, current_tid, context_id, cpu_ticks,
 /// linmem_bytes, thread_kstack_total_bytes, runtime_bytes, mem_total_bytes,
-/// last_cpu). Returns the process PID, or -1 if `index` is out of
-/// range or any buffer is invalid.
+/// last_cpu, ring -- 80 bytes, wasmos_proc_stats_t). Returns the process PID,
+/// or the codes proc_info returns, under the same rules for all three buffers.
 pub extern "wasmos" fn proc_info_stats(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) callconv(.c) i32;
 /// OWNER assigns `flags` rights over `buffer_id` to the context that owns
 /// `grantee_endpoint`; returns the grantee's borrow_id.
@@ -432,8 +441,11 @@ pub extern "wasmos" fn xfer_buffer_borrow(a0: i32, a1: i32, a2: i32) callconv(.c
 pub extern "wasmos" fn xfer_buffer_release(a0: i32) callconv(.c) i32;
 /// Fill the caller's buffer at `out_off` with a per-CPU stats record for CPU
 /// `cpu_id` (ready_count, running_pid, steal_count, dispatch_count, last_pid).
-/// Returns 0 on success, or -1 if `cpu_id` is out of range or the buffer offset
-/// is invalid.
+/// Returns 0, or a negative packed code: WASMOS_INVAL when `cpu_id` names no
+/// CPU, WASMOS_ERR_KERNEL_BAD_POINTER when the record overlaps one of the
+/// caller's read-only windows. WARP also returns WASMOS_ERR_KERNEL_BAD_POINTER
+/// for a record outside linear memory; wasm3 TRAPS the module for one (no code
+/// is returned).
 pub extern "wasmos" fn sched_cpu_stats(a0: i32, a1: i32) callconv(.c) i32;
 /// Yield the calling thread's CPU (YIELDED state) to the scheduler. Returns 0.
 pub extern "wasmos" fn thread_yield() callconv(.c) i32;

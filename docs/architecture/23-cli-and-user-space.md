@@ -233,7 +233,7 @@ default `PATH`. The behavior of some is documented below.
 ```
 processes: <count> (run <n>, ready <n>, blk <n>, zmb <n>)
 sched: ticks <n>
- pid ppid state runtime  thr/live  cpu linmem(bytes) kstack(bytes) kmem(bytes)  mem(bytes) cpu(ticks) name
+ pid ppid state runtime  ring thr/live  cpu linmem(bytes) kstack(bytes) kmem(bytes)  mem(bytes) cpu(ticks) name
 ...
 ```
 
@@ -257,8 +257,16 @@ image, a native driver's image; a WARP module running without a linear-memory
 slot shows its linear memory here); `mem` the sum. Page tables are not counted
 (#511).
 
+`ring` is the privilege ring the process's code runs in, the value of
+`/sys/proc/<pid>/ring` ([Sysfs](40-sysfs.md)): `3` once any thread of the
+process has been set up to run in user mode (CPL 3 / EL0) -- a ring-3 native
+image, a WARP process from its first guest call on, so a freshly spawned WARP
+process can briefly read `0` -- and `0` for code that only runs in the kernel
+(a wasm3 guest, a ring-0 native image, the kernel's own processes).
+
 The `ps tree` view prints a DFS-ordered hierarchy with 2-space indentation per
-depth level; maximum depth is 16.
+depth level, one `<name> (pid <n>, runtime=<tag>, ring=<0|3>, cpu=<n>)` line a
+process; maximum depth is 16.
 
 Per-process data is collected via `wasmos_proc_info_stats(index, name_ptr,
 name_size, parent_ptr, stats_ptr)`, which fills `wasmos_proc_stats_t`
@@ -279,8 +287,13 @@ typedef struct {
     uint64_t runtime_bytes;
     uint64_t mem_total_bytes;
     uint32_t last_cpu;
+    uint32_t ring;
 } wasmos_proc_stats_t;
 ```
+
+`ring` occupies the four bytes after `last_cpu` that pad the record to its
+8-byte alignment, so the record stays 80 bytes and a binary that declares it
+without `ring` reads the same size.
 
 `runtime_tag` is an 8-byte, NUL-padded runtime label. Package-backed processes
 report the resolved subsystem runtime (`WASM3`, `WARP`, or `NATIVE` today),

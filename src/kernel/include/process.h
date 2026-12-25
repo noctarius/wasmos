@@ -291,7 +291,10 @@ typedef struct {
      * process costs in committed memory, as far as it is accounted. */
     uint64_t mem_total_bytes;
     uint32_t last_cpu; /* CPU the MAIN thread last ran on; 0 if it is gone */
-    uint8_t user_mode; /* process_t.user_mode */
+    /* Privilege ring the process's code runs in: 3 once a thread of it was
+     * set up to run at CPL 3 / EL0 (process_t.user_mode), else 0. The one
+     * definition behind /sys/proc/<pid>/ring and proc_info_stats. */
+    uint32_t ring;
 } process_stats_t;
 
 /* Memory the linked WASM runtime holds for `pid`, implemented by whichever

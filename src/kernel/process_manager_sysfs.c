@@ -614,9 +614,7 @@ static int pmsys_render(uint64_t token, char* out, uint32_t cap, uint32_t* len) 
             return WASMOS_ERR_NONE;
         }
         case PMSYS_PROC_RING:
-            /* 3 once a thread of the process was set up to run at CPL 3 /
-             * EL0 (process_t.user_mode), else 0. */
-            (void)pmsys_put_line(out, cap, len, stats.user_mode ? "3" : "0", 1u);
+            (void)pmsys_put_u64_line(out, cap, len, stats.ring);
             return WASMOS_ERR_NONE;
         default:
             return WASMOS_ERR_SYSFS_NODE_GONE;

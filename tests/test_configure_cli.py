@@ -150,7 +150,7 @@ class FragmentTest(unittest.TestCase):
         self.assertIn("CONFIG_WASMOS_SCHED_SMP_STRESS=y", lines)
         self.assertIn("# CONFIG_WASMOS_GAMES_IMAGE is not set", lines)
         # The defconfig's own choices survive the merge.
-        self.assertIn("CONFIG_WASMOS_WASM_RUNTIME_WARP=y", lines)
+        self.assertIn("CONFIG_WASMOS_PM_LIST_LINKED=y", lines)
         self.assertIn("CONFIG_WASMOS_SMP=y", lines)
 
     def test_later_assignment_wins(self):
@@ -163,10 +163,10 @@ class FragmentTest(unittest.TestCase):
         )
 
     def test_fragment_selects_a_choice(self):
-        wasm3 = self.fragment("wasm3.config", "CONFIG_WASMOS_WASM_RUNTIME_WASM3=y\n")
-        lines = self.merge(wasm3)
-        self.assertIn("CONFIG_WASMOS_WASM_RUNTIME_WASM3=y", lines)
-        self.assertNotIn("CONFIG_WASMOS_WASM_RUNTIME_WARP=y", lines)
+        chunk = self.fragment("chunk.config", "CONFIG_WASMOS_PM_LIST_ARRAY_CHUNK=y\n")
+        lines = self.merge(chunk)
+        self.assertIn("CONFIG_WASMOS_PM_LIST_ARRAY_CHUNK=y", lines)
+        self.assertNotIn("CONFIG_WASMOS_PM_LIST_LINKED=y", lines)
 
     def test_fragment_merges_onto_an_existing_config(self):
         self.merge(sets=["WASMOS_TRACE=y"])

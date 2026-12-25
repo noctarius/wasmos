@@ -283,6 +283,13 @@ int pm_caps_from_v2(const uint8_t* payload, uint32_t payload_size, pm_spawn_caps
  * child is created. */
 int pm_caps_grant_allowed(uint32_t requester_context, const pm_spawn_caps_t* caps);
 
+/* Whether `caps` grants a memory-mapped window overlapping, or an interrupt
+ * identical to, one the kernel owns itself (the diagnosis doorbell UART,
+ * diag_doorbell.h). Such a spawn is refused before the child is created, with
+ * the KERNEL_OWNED_DEVICE code of the request's domain, so the device's driver
+ * never starts. Returns 1 when it does, 0 otherwise (and for no caps). */
+int pm_caps_kernel_owned(const pm_spawn_caps_t* caps);
+
 /* One entry of the flat name -> endpoint service table.
  *
  * `name` is sized for the LONGEST name any registration path accepts, which is

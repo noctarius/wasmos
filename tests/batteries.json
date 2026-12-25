@@ -98,6 +98,7 @@
         "test_cli.py",
         "test_decode_kernel_panic.py",
         "test_device_manager.py",
+        "test_diag_dump.py",
         "test_devmgr_declined_spawn.py",
         "test_devmgr_inventory_auth.py",
         "test_dmesg.py",

@@ -224,7 +224,8 @@ The table below gives the complete picture:
 | Scheduler timer ticks         | Every online CPU   | Each AP calls `lapic_ap_enable()` in `smp_ap_c_entry()`. Every CPU receives its own periodic LAPIC timer interrupt and runs `timer_handle_irq()` / `process_tick()` independently against its own `cpu_local()`.                                |
 | IRQ0 / vector 32 (timer)      | Every online CPU   | In IOAPIC mode the LAPIC timer replaces the PIT. The IOAPIC RTE for IRQ0 stays masked; every CPU, the BSP included, takes vector 32 from its *own* LAPIC timer and reaches `x86_timer_irq_handler`. |
 | INIT/SIPI IPIs                | APs (targeted)     | Used only during bring-up.                                                                                                                                                                                                                       |
-| NMI                           | Every CPU, or one  | kpanic's stop (all but self), and the TLB shootdown signal (targeted, per online CPU). See [MM/TLB Safety Contract](#mmtlb-safety-contract). No remote-wakeup IPI exists.                                                                         |
+| NMI                           | Every CPU, or one  | kpanic's stop (all but self), the TLB shootdown signal (targeted, per online CPU), and a diagnosis request's fan-out (targeted, per asked CPU; doc 25, "Diagnosis Requests and the Per-CPU Block"). See [MM/TLB Safety Contract](#mmtlb-safety-contract). No remote-wakeup IPI exists. |
+| aarch64 SGI 1 / SGI 2         | Every other CPU    | kpanic's stop (`GIC_SGI_STOP`) and a diagnosis request's fan-out (`GIC_SGI_DIAG`); Group 0 FIQs where the kernel owns the GIC's groups (doc 38). |
 
 `docs/architecture/05-x86-cpu-architecture.md` describes IOAPIC RTE programming
 in detail, including how all RTEs default to fixed delivery to LAPIC 0.
@@ -240,6 +241,7 @@ uint32_t lapic_read_id(void);
 void     lapic_send_init_ipi(uint32_t apic_id);
 void     lapic_send_sipi(uint32_t apic_id, uint8_t vector);
 void     lapic_send_nmi(uint32_t apic_id);      /* TLB shootdown */
+void     lapic_send_nmi_reentrant(uint32_t apic_id); /* diagnosis fan-out, from NMI context */
 void     lapic_send_nmi_allbutself(void);       /* kpanic stop */
 void     lapic_ap_enable(uint32_t hz);          /* AP LAPIC and timer */
 ```

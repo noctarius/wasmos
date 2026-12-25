@@ -112,7 +112,15 @@ static void kernel_publish_boot_partition(const boot_info_t* boot_info) {
  *                     number is reported and ignored.
  *   debug.kpanic_stop_test=1
  *                     panic on purpose once the CPUs are up, with CPU 1 spinning
- *                     interrupts-masked (kernel_boot_kpanic_stop_test). */
+ *                     interrupts-masked (kernel_boot_kpanic_stop_test).
+ *   debug.diag_doorbell=<base>,<gsi>
+ *                     aarch64: take the UART at <base> as the diagnosis doorbell
+ *                     (diag_doorbell.h), set up in irq_late_init. A claim, not
+ *                     a fact: no doorbell, and a log line, unless a PL011
+ *                     answers there (aarch64_diag_doorbell_init).
+ *   debug.diag_spin_test=1
+ *                     spin CPU 1 interrupts-masked until a diagnosis dump has
+ *                     captured it (kernel_boot_diag_spin_test). */
 static void kernel_apply_log_serial(void);
 static void kernel_apply_linmem_slots(void);
 
@@ -216,6 +224,7 @@ static int wasmos_capability_grant(uint32_t owner_context_id, const uint8_t* nam
 
 static process_run_result_t idle_entry(process_t* process, void* arg) {
     for (;;) {
+        kernel_boot_diag_spin_test_idle();
         /* Unmask interrupts and wait ATOMICALLY (arch_wait_for_interrupt).
          * A wait with interrupts left as found is a liveness bug — if this
          * thread is ever entered with interrupts masked (e.g. flags restored by
@@ -365,6 +374,7 @@ void kmain(boot_info_t* boot_info) {
     kernel_boot_asid_test();
     smp_cpus_up();
     kernel_boot_kpanic_stop_test();
+    kernel_boot_diag_spin_test();
     kernel_boot_exception_test();
     kernel_boot_tlb_shootdown_test(init_pid);
 

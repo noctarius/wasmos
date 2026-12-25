@@ -2216,7 +2216,9 @@ int pm_handle_spawn(uint32_t pm_context_id, const ipc_message_t* msg) {
  * unknown cap_flags bits, a malformed or over-long grant list (see
  * pm_caps_from_v2), a DMA request with no direction, zero max_bytes or too many
  * windows, and a payload whose length does not match what the counts imply are
- * each refused with WASMOS_ERR_PROC_PM_BAD_CAPS before any process is created. */
+ * each refused with WASMOS_ERR_PROC_PM_BAD_CAPS before any process is created,
+ * and a grant of a window or interrupt the kernel owns (pm_caps_kernel_owned)
+ * with WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE. */
 int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
     pm_spawn_caps_t caps = {0};
     uint32_t owner_context = 0;
@@ -2257,6 +2259,9 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
     int caps_rc = pm_caps_from_v2(caps_payload, payload_size, &caps);
     if (caps_rc != 0) {
         return caps_rc;
+    }
+    if (pm_caps_kernel_owned(&caps)) {
+        return WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE;
     }
     if (!pm_caps_grant_allowed(owner_context, &caps)) {
         return WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED;
@@ -2669,6 +2674,9 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
     }
     if (req.caps_len > 0u && pm_caps_from_v2(caps_bytes, req.caps_len, &caps) != 0) {
         return WASMOS_ERR_PROC_SPAWN_BAD_CAPS;
+    }
+    if (pm_caps_kernel_owned(&caps)) {
+        return WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE;
     }
     if (!pm_caps_grant_allowed(owner_context, &caps)) {
         return WASMOS_ERR_PROC_SPAWN_GRANT_NOT_AUTHORIZED;

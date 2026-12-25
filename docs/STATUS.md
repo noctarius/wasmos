@@ -1297,6 +1297,25 @@ linked feature documents for rationale and rollout plans.
   runs) and runs in CI's `defconfig` job on the arm64 runner. A panic stops
   the other CPUs with a Group 0 SGI taken as an FIQ, so a CPU spinning with IRQs
   masked is captured as on x86_64 (`test_kpanic_stop`).
+- A diagnosis request prints every CPU's frame and frame-pointer backtrace as
+  one `[diag] cpu backtraces` block before the thread table, and the machine
+  runs on (#993; [architecture/25-diagnostics-status.md](architecture/25-diagnostics-status.md)).
+  On aarch64 the request is a byte on the diagnosis doorbell, a second PL011
+  the kernel owns (`debug.diag_doorbell`), taken as a Group 0 FIQ; the boot CPU
+  asks the others with the Group 0 SGI 2. On x86_64 it is the monitor NMI,
+  which reaches CPU 0, and the fan-out is an NMI to each other CPU, accounted
+  apart from TLB shootdowns. The harness's stall dump uses the doorbell on
+  aarch64. The process manager refuses a driver grant of the doorbell's page or
+  line, so device-manager leaves the second `ARMH0011` alone. `test_diag_dump`
+  checks a CPU spinning with IRQs masked is captured; it passes under HVF with
+  four CPUs. Where Group 0 is the secure world's (#382) the doorbell and SGI are
+  IRQs and a masked CPU does not answer. QEMU 8.2's `virt` has no second PL011:
+  the kernel boots without a doorbell when none answers, the harness probes the
+  binary and leaves it out, and `test_diag_dump` skips there -- in every hosted
+  aarch64 CI job (#1026).
+- Under HVF the GICv3 redistributor's `GICR_TYPER` is read with one 64-bit
+  access: 32-bit halves read 0 there, so no secondary CPU started and every HVF
+  SMP boot ran on one CPU (#998).
 - The aarch64 GIC is a GICv3 or a GICv2 behind one interface
   (`gic_aarch64.h`): the front end picks the backend at boot from the MADT's
   GICD version, else `GICD_PIDR2.ArchRev`, so one image boots QEMU `virt` with

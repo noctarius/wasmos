@@ -11,6 +11,8 @@
  *   - kernel_boot_kpanic_stop_test: the debug.kpanic_stop_test boot option,
  *     which panics with a CPU spinning where it takes no ordinary interrupt,
  *     so a test can see whether kpanic's stop reached it.
+ *   - kernel_boot_diag_spin_test: the debug.diag_spin_test boot option, which
+ *     spins a CPU with interrupts masked until a diagnosis dump captures it.
  *   - kernel_boot_exception_test: the debug.exception_test boot option, which
  *     raises a CPU exception in ring 0 from a known rip and rsp, so a test can
  *     check what the exception dump reports for them.
@@ -39,6 +41,7 @@
 #include "sched_event.h"
 #include "thread.h"
 #include "cpu_local.h"
+#include "diag_cpus.h"
 #include "kenv.h"
 #include "wasmos_status.h"
 #if !defined(WASMOS_ARCH_AARCH64)
@@ -117,6 +120,66 @@ void kernel_boot_kpanic_stop_test(void) {
 #else
     (void)mode;
     klog_write("[kpanic-stop-test] needs an SMP kernel; not run\n");
+#endif
+}
+
+/* debug.diag_spin_test: armed by the boot CPU, run by CPU 1's idle thread once
+ * CPU 1 has answered a first diagnosis round, so the spin starts after boot,
+ * when a test asks for it, and lasts only until the next round: a CPU that
+ * takes no interrupt also runs none of its per-CPU timers. The idle thread
+ * holds no other thread's state. The spin services TLB shootdown requests
+ * (arch_spin_masked_poll), as a spinlock wait does, so it holds no other CPU up
+ * while it waits. */
+#if WASMOS_SMP
+static uint32_t g_diag_spin_test_armed;
+
+static void diag_spin_test_spin(void) {
+    __atomic_store_n(&g_diag_spin_test_armed, 0u, __ATOMIC_RELAXED);
+    uint32_t before = diag_cpus_answered_round(1u);
+    klog_write("[diag-spin-test] cpu 1 spinning masked\n");
+    arch_irq_disable();
+    while (diag_cpus_answered_round(1u) == before) {
+        arch_spin_masked_poll();
+        arch_cpu_relax();
+    }
+    /* The receiver is still printing on the console UART the vt shares; a log
+     * line now would make the vt repaint over the block. */
+    while (diag_cpus_round_open()) {
+        arch_spin_masked_poll();
+        arch_cpu_relax();
+    }
+    klog_printf("[diag-spin-test] cpu 1 answered round %u while masked; resuming\n",
+                (unsigned)diag_cpus_answered_round(1u));
+}
+#endif
+
+void kernel_boot_diag_spin_test_idle(void) {
+#if WASMOS_SMP
+    if (__atomic_load_n(&g_diag_spin_test_armed, __ATOMIC_RELAXED) && cpu_local()->cpu_id == 1u &&
+        diag_cpus_answered_round(1u) != 0u) {
+        diag_spin_test_spin();
+    }
+#endif
+}
+
+void kernel_boot_diag_spin_test(void) {
+    char value[4];
+    uint32_t written = 0;
+    if (kenv_get("debug.diag_spin_test", value, sizeof(value), &written) != WASMOS_OK) {
+        return;
+    }
+    if (strcmp(value, "1") != 0) {
+        klog_printf("[diag-spin-test] mode %s unknown; not run\n", value);
+        return;
+    }
+#if WASMOS_SMP
+    if (g_cpu_count < 2u || !__atomic_load_n(&g_cpus[1].started, __ATOMIC_ACQUIRE)) {
+        klog_write("[diag-spin-test] needs a second online CPU; not run\n");
+        return;
+    }
+    __atomic_store_n(&g_diag_spin_test_armed, 1u, __ATOMIC_RELEASE);
+#else
+    klog_write("[diag-spin-test] needs an SMP kernel; not run\n");
 #endif
 }
 

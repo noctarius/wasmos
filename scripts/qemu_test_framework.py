@@ -90,6 +90,21 @@ class QemuConfig:
     # socket, or set monitor_socket directly to a path to use a specific one.
     enable_monitor: bool = False
     monitor_socket: str = ""
+    # aarch64: give the kernel a diagnosis doorbell (#993). QEMU virt refuses the
+    # monitor's `nmi`, so the stall dump writes a byte to a second PL011 that
+    # the kernel owns instead (docs/architecture/25-diagnostics-status.md): the
+    # session adds that UART as the second `-serial`, backed by a Unix socket
+    # (diag_doorbell_socket, created by QemuSession.start), and names it to the
+    # kernel with `debug.diag_doorbell=0x9040000,40` -- the address and INTID
+    # virt gives its second UART. The option travels in the ESP copy's
+    # kernel.cmdline, so a session gets the doorbell only when its ESP is copied
+    # anyway (isolate_esp, kernel_options or esp_prepare, as under the run
+    # targets): a test that keeps its ESP across sessions (isolate_esp=False)
+    # still sees its own writes. Ignored on x86_64, whose stall dump sends the
+    # monitor NMI, and with klog_port "com2". WASMOS_QEMU_DIAG_DOORBELL=0 turns
+    # it off.
+    diag_doorbell: bool = True
+    diag_doorbell_socket: str = ""
     smp_count: int = 1
     # Guest RAM, a QEMU -m size. Empty takes WASMOS_QEMU_MEMORY (the build
     # passes Kconfig's WASMOS_QEMU_MEMORY_MB), else 512M.
@@ -847,6 +862,61 @@ def qemu_machine_args(machine: tuple, gic_version: str) -> list:
     ]
 
 
+# QEMU virt's second PL011 (base, INTID), the diagnosis doorbell's UART on
+# aarch64: mapped when a second -serial is given, in QEMU 10.0 and 11.2.
+DIAG_DOORBELL_MMIO = 0x09040000
+DIAG_DOORBELL_INTID = 40
+# What `info mtree` shows for the second UART where virt maps one.
+_DIAG_DOORBELL_REGION = re.compile(
+    rf"\b{DIAG_DOORBELL_MMIO:016x}-{DIAG_DOORBELL_MMIO + 0xFFF:016x}\b.*\bpl011\b"
+)
+_doorbell_probe_cache: dict = {}
+
+
+def qemu_maps_diag_doorbell(qemu_binary: str) -> bool:
+    """Whether `qemu_binary`'s virt machine maps a second PL011 at
+    DIAG_DOORBELL_MMIO when given a second -serial. QEMU 8.2's does not (only
+    newer virt machines have the second UART), and the kernel then finds no
+    PL011 there and boots without a doorbell. Asked of the binary itself --
+    its memory tree with two serial ports, the machine stopped before it runs
+    -- and cached per binary for the process."""
+    if qemu_binary in _doorbell_probe_cache:
+        return _doorbell_probe_cache[qemu_binary]
+    found = False
+    try:
+        proc = subprocess.run(
+            [
+                qemu_binary,
+                "-M",
+                "virt",
+                "-S",
+                "-display",
+                "none",
+                "-nodefaults",
+                "-serial",
+                "null",
+                "-serial",
+                "null",
+                "-monitor",
+                "stdio",
+            ],
+            input="info mtree\nquit\n",
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        found = any(_DIAG_DOORBELL_REGION.search(ln) for ln in proc.stdout.splitlines())
+    except (OSError, subprocess.SubprocessError):
+        found = False
+    _doorbell_probe_cache[qemu_binary] = found
+    return found
+
+
+class GuestDiagnosisUnavailable(RuntimeError):
+    """The session has no way to ask the guest for a diagnosis: an aarch64
+    guest without the doorbell (QEMU virt has no NMI to fall back on)."""
+
+
 def build_qemu_cmd(cfg: QemuConfig) -> list:
     arch = ARCHES[cfg.arch]
     accel = os.environ.get("WASMOS_QEMU_ACCEL", "").strip() or default_accel(cfg.arch)
@@ -882,6 +952,14 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
             f"file,id=klog,path={cfg.syslog_path}",
             "-device",
             "virtconsole,bus=klogbus.0,chardev=klog",
+        ]
+    if cfg.diag_doorbell_socket:
+        # The second -serial, which virt maps at DIAG_DOORBELL_MMIO.
+        cmd += [
+            "-chardev",
+            f"socket,id=diagbell,path={cfg.diag_doorbell_socket},server=on,wait=off",
+            "-serial",
+            "chardev:diagbell",
         ]
     cmd += [
         "-drive",
@@ -1448,6 +1526,13 @@ class QemuSession:
         self._esp_runtime_dir: Optional[str] = None
         self.monitor: Optional[QemuMonitor] = None
         self._monitor_tmp_dir: Optional[str] = None
+        # The diagnosis doorbell's socket directory and connection (aarch64;
+        # QemuConfig.diag_doorbell), the connection opened by the first ring.
+        self._doorbell_tmp_dir: Optional[str] = None
+        self._doorbell_socket_path = ""
+        self._doorbell: Optional[socket.socket] = None
+        # Why an aarch64 session has no doorbell, for the stall dump and tests.
+        self.diag_doorbell_absent = ""
         # Cleared until the first CLI prompt has been waited out; see _cli_ready.
         self._cli_settled = False
 
@@ -1456,6 +1541,64 @@ class QemuSession:
             return
         shutil.rmtree(self._esp_runtime_dir, ignore_errors=True)
         self._esp_runtime_dir = None
+
+    def _cleanup_doorbell_tmp_dir(self) -> None:
+        if not self._doorbell_tmp_dir:
+            return
+        shutil.rmtree(self._doorbell_tmp_dir, ignore_errors=True)
+        self._doorbell_tmp_dir = None
+
+    @staticmethod
+    def _diag_doorbell_absent_reason(cfg: QemuConfig) -> str:
+        """Why an aarch64 session gets no diagnosis doorbell, or "" when it gets
+        one (QemuConfig.diag_doorbell)."""
+        if not cfg.diag_doorbell:
+            return "QemuConfig.diag_doorbell is off"
+        if os.environ.get("WASMOS_QEMU_DIAG_DOORBELL", "1") == "0":
+            return "WASMOS_QEMU_DIAG_DOORBELL=0"
+        if cfg.klog_port == "com2":
+            return "the kernel log takes the second UART"
+        if not (cfg.isolate_esp or cfg.kernel_options or cfg.esp_prepare):
+            return "the session keeps its ESP, which carries no boot option"
+        qemu = cfg.qemu_binary or "qemu-system-aarch64"
+        if not qemu_maps_diag_doorbell(qemu):
+            return f"{qemu}'s virt machine maps no second PL011 at 0x{DIAG_DOORBELL_MMIO:x}"
+        return ""
+
+    def has_diag_doorbell(self) -> bool:
+        """Whether this session's guest has the diagnosis doorbell (aarch64,
+        QemuConfig.diag_doorbell)."""
+        return bool(self._doorbell_socket_path)
+
+    def ring_diag_doorbell(self) -> None:
+        """Ask the guest for a diagnosis dump through its doorbell UART: one
+        byte written to the second -serial, whose receive interrupt the kernel
+        answers with the `[diag]` per-CPU block and thread table. The connection
+        stays open for the session: QEMU's socket chardev takes one client."""
+        if not self._doorbell_socket_path:
+            raise RuntimeError("this session has no diagnosis doorbell")
+        if self._doorbell is None:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(5.0)
+            sock.connect(self._doorbell_socket_path)
+            self._doorbell = sock
+        self._doorbell.sendall(b"!")
+
+    def request_guest_diagnosis(self) -> None:
+        """Ask the guest for a diagnosis dump the way its architecture allows:
+        the doorbell on aarch64, the monitor NMI on x86_64 (which reaches CPU 0,
+        and CPU 0 asks the others)."""
+        if self.has_diag_doorbell():
+            self.ring_diag_doorbell()
+            return
+        if self.cfg.arch == "aarch64":
+            raise GuestDiagnosisUnavailable(
+                "no diagnosis trigger on aarch64 without the doorbell: "
+                + (self.diag_doorbell_absent or "the session has none")
+            )
+        if not self.monitor:
+            raise RuntimeError("no monitor and no diagnosis doorbell")
+        self.monitor.hmp("nmi")
 
     def _cleanup_monitor_tmp_dir(self) -> None:
         if not self._monitor_tmp_dir:
@@ -1472,6 +1615,21 @@ class QemuSession:
             raise FileNotFoundError(f"ESP dir not found: {self.cfg.esp_dir}")
 
         runtime_cfg = self.cfg
+        if runtime_cfg.arch == "aarch64" and not runtime_cfg.diag_doorbell_socket:
+            self.diag_doorbell_absent = self._diag_doorbell_absent_reason(runtime_cfg)
+        if runtime_cfg.arch == "aarch64" and not self.diag_doorbell_absent:
+            # /tmp keeps the path under the 104-byte Unix socket limit, as for
+            # the QMP socket below.
+            self._doorbell_tmp_dir = tempfile.mkdtemp(prefix="wasmos-bell-", dir="/tmp")
+            atexit.register(self._cleanup_doorbell_tmp_dir)
+            option = (
+                f"debug.diag_doorbell=0x{DIAG_DOORBELL_MMIO:x},{DIAG_DOORBELL_INTID}"
+            )
+            runtime_cfg = replace(
+                runtime_cfg,
+                diag_doorbell_socket=os.path.join(self._doorbell_tmp_dir, "bell.sock"),
+                kernel_options=(*runtime_cfg.kernel_options, option),
+            )
         if (
             self.cfg.klog_port == "com2"
             and "log.serial=com2" not in self.cfg.kernel_options
@@ -1534,6 +1692,7 @@ class QemuSession:
             os.close(fd)
             runtime_cfg = replace(runtime_cfg, syslog_path=syslog_path)
         self.syslog_path = runtime_cfg.syslog_path
+        self._doorbell_socket_path = runtime_cfg.diag_doorbell_socket
 
         cmd = build_qemu_cmd(runtime_cfg)
         self.proc = subprocess.Popen(
@@ -1558,6 +1717,13 @@ class QemuSession:
             except Exception:
                 pass
             self.monitor = None
+        if self._doorbell:
+            try:
+                self._doorbell.close()
+            except Exception:
+                pass
+            self._doorbell = None
+        self._cleanup_doorbell_tmp_dir()
 
         if not self.proc:
             return
@@ -1881,11 +2047,14 @@ class QemuSession:
                 motion = f"  (moved to {moved:016x} {describe(moved)})"
             lines.append(f"--- CPU {cpu_id}")
             lines.append(f"[stall-dump] rip={rip:016x} {describe(rip)}{motion}")
-        # Ask the guest itself which threads are blocked and on what. The RIP
-        # sample says whether anything is running; only the thread table says
-        # why not. An NMI is the one request a wedged kernel still answers: it
-        # is deliverable however the guest is stuck, and the handler writes
-        # through the unlocked serial path.
+        # Ask the guest itself which threads are blocked and on what, and where
+        # each CPU is. The RIP sample says whether anything is running; only the
+        # thread table says why not. The request is the one a wedged kernel
+        # still answers: the monitor NMI on x86_64, the doorbell UART's FIQ on
+        # aarch64 (request_guest_diagnosis). Either is deliverable however the
+        # guest is stuck, the receiving CPU asks every other one for its own
+        # frame and backtrace, and the handlers write through the unlocked
+        # serial path.
         # Twice, a second apart, for the same reason the RIP sample is taken
         # twice: one snapshot cannot separate a thread that is RUNNING because a
         # CPU is executing it from one left RUNNING that no longer runs. Across
@@ -1894,7 +2063,7 @@ class QemuSession:
         # thread that CPU dispatched, which stays set while the CPU idles.
         for attempt in (1, 2):
             try:
-                self.monitor.hmp("nmi")
+                self.request_guest_diagnosis()
                 deadline = time.time() + 3.0
                 mark = len(self.buf)
                 while time.time() < deadline:
@@ -1906,6 +2075,9 @@ class QemuSession:
                 for line in guest.splitlines():
                     if "[diag]" in line or "[nmi]" in line:
                         lines.append(f"[stall-dump] {line.strip()}")
+            except GuestDiagnosisUnavailable as exc:
+                lines.append(f"[stall-dump] guest thread dump unavailable: {exc}")
+                break
             except Exception as exc:
                 lines.append(
                     f"[stall-dump] guest thread dump {attempt} unavailable: {exc}"
@@ -2269,8 +2441,10 @@ class QemuSession:
         # shell did not".
         #
         # Read only what the guest said BEFORE the harness started diagnosing.
-        # expect() dumps stall state on a timeout, and that dump NMIs every vCPU
-        # -- which makes the GUEST print more. Those lines are newer than the
+        # expect() dumps stall state on a timeout, and that dump asks the guest
+        # for a diagnosis (request_guest_diagnosis) -- which makes the GUEST
+        # print more: the `[nmi]` line, the `[diag]` per-CPU block and the
+        # thread table. Those lines are newer than the
         # stall they describe, so taking the newest one would report the
         # diagnosis back as the symptom.
         #

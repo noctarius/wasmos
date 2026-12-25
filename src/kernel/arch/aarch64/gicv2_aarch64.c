@@ -8,9 +8,10 @@
  * CPU's GICD_IGROUPR0 and reads it back, looking only at SGI bits. Where the
  * writes stick (OWNED: a GIC without the Security Extensions, as QEMU virt's
  * and KVM's virtual GICv2 are, or the Secure view of one with them) every
- * interrupt is Group 1 but the stop SGI, which is Group 0 and signalled as an
- * FIQ (GICC_CTLR.FIQEn), so it reaches a CPU spinning with PSTATE.I set, as on
- * a GICv3 with one security state. Where every interrupt stays Group 1
+ * interrupt is Group 1 but the stop SGI, the diagnosis SGI and the diagnosis
+ * doorbell SPI, which are Group 0 and signalled as FIQs (GICC_CTLR.FIQEn), so
+ * they reach a CPU spinning with PSTATE.I set, as on a GICv3 with one security
+ * state. Where every interrupt stays Group 1
  * (ALL_GROUP1) Group 1 is enabled. Where the kernel sees one group it cannot
  * change (ONE_GROUP: the Non-secure view of a GIC with the Security
  * Extensions, such as a GIC-400 behind TF-A, whose GICD_IGROUPRn are RAZ/WI, or
@@ -126,9 +127,11 @@ static int gicv2_cpu_init(void) {
     if (g_groups == GICV2_GROUPS_OWNED) {
         arch_mmio_write32(g_gicd_base + GICD_IGROUPR, GICV2_IGROUPR0_PROBE);
     }
-    /* The stop request every CPU must be able to take. */
+    /* The stop request and the diagnosis request every CPU must be able to
+     * take. */
     arch_mmio_write8(g_gicd_base + GICD_IPRIORITYR + GIC_SGI_STOP, GIC_STOP_PRIORITY);
-    arch_mmio_write32(g_gicd_base + GICD_ISENABLER, 1u << GIC_SGI_STOP);
+    arch_mmio_write8(g_gicd_base + GICD_IPRIORITYR + GIC_SGI_DIAG, GIC_DIAG_PRIORITY);
+    arch_mmio_write32(g_gicd_base + GICD_ISENABLER, (1u << GIC_SGI_STOP) | (1u << GIC_SGI_DIAG));
 
     arch_mmio_write32(g_gicc_base + GICC_PMR, GIC_PMR_ALL);
     arch_mmio_write32(g_gicc_base + GICC_BPR, 0);
@@ -165,8 +168,8 @@ static void gicv2_send_sgi_others(uint32_t intid) {
     gicv2_sgir(GICD_SGIR_TO_OTHERS | gicv2_sgir_nsatt(g_groups, g_security_extn) | (intid & 0xFu));
 }
 
-static void gicv2_send_stop_fiq_others(void) {
-    gicv2_sgir(GICD_SGIR_TO_OTHERS | GIC_SGI_STOP);
+static void gicv2_send_fiq_sgi_others(uint32_t intid) {
+    gicv2_sgir(GICD_SGIR_TO_OTHERS | (intid & 0xFu));
 }
 
 /* The raw acknowledge value is kept per CPU and per exception kind, because
@@ -236,7 +239,7 @@ const gic_backend_t gic_v2_backend = {
     .enable_ppi = gicv2_enable_ppi,
     .spi_route = gicv2_spi_route,
     .send_sgi_others = gicv2_send_sgi_others,
-    .send_stop_fiq_others = gicv2_send_stop_fiq_others,
+    .send_fiq_sgi_others = gicv2_send_fiq_sgi_others,
     .ack = gicv2_ack,
     .eoi = gicv2_eoi,
     .fiq_ack = gicv2_fiq_ack,

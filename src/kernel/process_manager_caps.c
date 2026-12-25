@@ -1,4 +1,5 @@
 #include "capability.h"
+#include "diag_doorbell.h"
 #include "process_manager_internal.h"
 
 /* A grant the kernel can honour exactly as stated. Every grant is checked
@@ -98,6 +99,24 @@ int pm_caps_from_v2(const uint8_t* payload, uint32_t payload_size, pm_spawn_caps
 
     __builtin_memcpy(caps->irqs, tail, (size_t)in_caps.irq_count * sizeof(uint32_t));
     caps->irq_count = in_caps.irq_count;
+    return 0;
+}
+
+int pm_caps_kernel_owned(const pm_spawn_caps_t* caps) {
+    if (!caps || !caps->valid) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < caps->region_count; ++i) {
+        if (caps->regions[i].kind == WASMOS_REGION_GRANT_MMIO &&
+            diag_doorbell_owns_region(caps->regions[i].base, caps->regions[i].length)) {
+            return 1;
+        }
+    }
+    for (uint32_t i = 0; i < caps->irq_count; ++i) {
+        if (diag_doorbell_owns_irq(caps->irqs[i])) {
+            return 1;
+        }
+    }
     return 0;
 }
 

@@ -17,6 +17,9 @@
 #define GICD_ICENABLER 0x0180u
 #define GICD_IPRIORITYR 0x0400u
 #define GICD_ICFGR 0x0C00u
+/* GICv3 only: the group modifier (IHI 0069 12.9.15); RAZ/WI with GICD_CTLR.DS
+ * set, where Group 0 is the only other group. */
+#define GICD_IGRPMODR 0x0D00u
 
 /* Lower values are higher priority; PMR 0xF0 lets every priority below it
  * through. Both architectures implement at least the top four priority bits. */
@@ -26,6 +29,10 @@
  * until its end of interrupt, and the GIC signals only a higher-priority one,
  * so at GIC_DEFAULT_PRIORITY the stop would not reach a CPU stuck there. */
 #define GIC_STOP_PRIORITY 0x40u
+/* The diagnosis SGI's and doorbell SPI's priority: above every IRQ, so they
+ * reach a CPU inside an IRQ handler, and below the stop, which a GIC presents
+ * first when both are pending. */
+#define GIC_DIAG_PRIORITY 0x60u
 #define GIC_PMR_ALL 0xF0u
 
 /* The distributor, as a kernel VA (gic_set_platform; QEMU virt's until then). */
@@ -56,9 +63,9 @@ typedef struct {
     /* Route SPI `intid` to the boot CPU. */
     void (*spi_route)(uint32_t intid);
     void (*send_sgi_others)(uint32_t intid);
-    /* Raise the stop SGI as Group 0 on every CPU but the caller. Called only
+    /* Raise SGI `intid` as Group 0 on every CPU but the caller. Called only
      * when g_gic_stop_fiq is set. */
-    void (*send_stop_fiq_others)(void);
+    void (*send_fiq_sgi_others)(uint32_t intid);
     uint32_t (*ack)(void);
     void (*eoi)(uint32_t intid);
     uint32_t (*fiq_ack)(void);

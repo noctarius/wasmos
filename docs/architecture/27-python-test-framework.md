@@ -98,6 +98,7 @@ Read by the harness itself rather than into the configuration:
 | `WASMOS_QEMU_ACCEL` | `-accel` value; unset, KVM or HVF is picked for a host-native guest, else TCG |
 | `WASMOS_QEMU_SYSLOG_DIR` | Where per-session kernel-log captures go (default: the temp directory) |
 | `WASMOS_QEMU_STALL_DUMP`, `WASMOS_QEMU_STALL_DUMP_MAX` | `0` disables the stall dump; at most this many per session (2) |
+| `WASMOS_QEMU_DIAG_DOORBELL` | `0` boots aarch64 sessions without the diagnosis doorbell |
 | `WASMOS_TEST_TIMEOUT_SCALE` | Multiplies every wait's budget |
 | `WASMOS_TEST_PREBUILT` | `1` when the tree was built on another host (`scripts/ci_battery_handoff.py`); a test that needs the build toolchain skips, and a missing build output fails instead of skipping |
 
@@ -175,8 +176,23 @@ serial driver that carries keystrokes among them -- and the vt repaints it after
 every log line, so only an echo proves typed keys reach the shell.
 
 The stall dump prints what every vCPU executes, symbolised against the tree's
-kernel, and injects an NMI that makes the guest print its thread table (doc 25,
-"Stopping the Other CPUs and the Thread Table").
+kernel, and asks the guest for a diagnosis (`request_guest_diagnosis()`), which
+prints every CPU's frame and backtrace and the thread table (doc 25, "Diagnosis
+Requests and the Per-CPU Block"). On x86_64 that is the monitor's `nmi`. On
+aarch64, whose `virt` machine has no NMI, it is a byte written to the diagnosis
+doorbell (`ring_diag_doorbell()`): `start()` adds a second `-serial` on a Unix
+socket and the boot option `debug.diag_doorbell=0x9040000,40` naming it, unless
+`QemuConfig.diag_doorbell` is false, `WASMOS_QEMU_DIAG_DOORBELL=0`, the
+kernel log takes the second UART, or the QEMU binary's `virt` maps no second
+PL011 (`qemu_maps_diag_doorbell`: the binary's `info mtree` with two serial
+ports, cached per binary; QEMU 8.2 has none). Without the doorbell an aarch64
+session has no diagnosis trigger: `request_guest_diagnosis()` raises
+`GuestDiagnosisUnavailable`, the stall dump logs why
+(`diag_doorbell_absent`) and goes on, and `test_diag_dump` skips. The option travels in the ESP copy's
+`kernel.cmdline`, so only a session whose ESP is copied anyway gets it
+(`isolate_esp`, `kernel_options` or `esp_prepare`, as under the run targets); a
+session that keeps its ESP across boots has no doorbell. `has_diag_doorbell()`
+says whether the session has one.
 
 Output reading raises `GuestPanicked` once a complete panic dump has arrived
 (unless `panic_is_fatal=False`) and `GuestRestarted` when the firmware banner

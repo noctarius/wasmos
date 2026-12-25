@@ -75,6 +75,7 @@ domains:
       - { name: WATCH_ATTACH,     description: "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran" }
       - { name: RING0_NOT_SYSTEM, description: "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created" }
       - { name: NOT_VERIFIED,     description: "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created" }
+      - { name: KERNEL_OWNED_DEVICE, description: "the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created" }
 
   proc_pm:
     id: 2
@@ -119,6 +120,7 @@ domains:
       - { name: SVC_WATCH_BAD_REPLY, description: "the process manager answered a service-watch request with neither its response nor a packed error" }
       - { name: KILL_NOT_CHILD,      description: "the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself" }
       - { name: GRANT_NOT_AUTHORIZED, description: "the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created" }
+      - { name: KERNEL_OWNED_DEVICE, description: "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created" }
       - { name: META_BAD_DESC,       description: "a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names" }
       - { name: ASSET_BAD_DESC,      description: "a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region" }
       - { name: ASSET_NO_PACKAGE,    description: "the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package" }
@@ -325,6 +327,7 @@ domains:
       - { name: BAD_ENDPOINT,   description: "target endpoint is invalid or not owned by the caller" }
       - { name: LINE_FULL,      description: "the line already has the maximum number of registered sharers" }
       - { name: NOT_A_SHARER,   description: "caller has no registered handler on this line" }
+      - { name: KERNEL_OWNED,   description: "the line is one the kernel handles itself (the diagnosis doorbell, debug.diag_doorbell) and is never routed to a driver or reconfigured" }
 
   msi:
     id: 17

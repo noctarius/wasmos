@@ -27,6 +27,7 @@
 #include "timer.h"
 #include "wasmos_status.h"
 #include "cpu_local.h"
+#include "diag_doorbell.h"
 
 /* SPIs routed at once. Slot 0 is never used: the sharing layer treats line 0
  * as the timer line and never masks it. */
@@ -50,6 +51,9 @@ int aarch64_msi_owns_spi(uint32_t intid);
 void aarch64_psci_set_conduit(int hvc);
 void aarch64_platform_report(void);
 void aarch64_timer_enable_ppi(void);
+void aarch64_diag_doorbell_init(void);
+int aarch64_diag_doorbell_is(uint32_t intid);
+void aarch64_diag_doorbell_drain(void);
 
 /* The interrupt layer's bookkeeping only. The GIC is brought up by
  * irq_late_init: its addresses come from the ACPI MADT, which is not reachable
@@ -110,6 +114,7 @@ void irq_late_init(const boot_info_t* boot_info) {
     gic_init();
     aarch64_timer_enable_ppi();
     aarch64_msi_late_init();
+    aarch64_diag_doorbell_init();
 }
 
 /* The slot holding `intid`, or 0 when no route holds it. */
@@ -172,11 +177,15 @@ static const irq_sharing_ops_t g_spi_ops = {
  * and programs the distributor (level-sensitive, routed to the boot CPU) before
  * the sharing layer enables it. Returns 0 or a packed WASMOS_ERR_IRQ_* code:
  * BAD_LINE for an INTID that is not an implemented SPI or is a GICv2m MSI's,
+ * KERNEL_OWNED for the diagnosis doorbell's SPI (diag_doorbell.h),
  * BAD_ENDPOINT, NOT_AUTHORIZED, and LINE_FULL when the line has no free sharer or no slot is
  * free for a new SPI. */
 int irq_register(uint32_t context_id, uint32_t irq_line, uint32_t endpoint) {
     if (!gic_spi_valid(irq_line) || aarch64_msi_owns_spi(irq_line)) {
         return WASMOS_ERR_IRQ_BAD_LINE;
+    }
+    if (diag_doorbell_owns_irq(irq_line)) {
+        return WASMOS_ERR_IRQ_KERNEL_OWNED;
     }
     if (endpoint == IPC_ENDPOINT_NONE) {
         return WASMOS_ERR_IRQ_BAD_ENDPOINT;
@@ -259,6 +268,9 @@ int irq_configure(uint32_t irq_line, uint32_t flags) {
     if (!gic_spi_valid(irq_line) || aarch64_msi_owns_spi(irq_line)) {
         return WASMOS_ERR_IRQ_BAD_LINE;
     }
+    if (diag_doorbell_owns_irq(irq_line)) {
+        return WASMOS_ERR_IRQ_KERNEL_OWNED;
+    }
     ksync_spinlock_lock(&g_spi_lock);
     int enabled = gic_spi_enabled(irq_line);
     gic_spi_disable(irq_line);
@@ -291,6 +303,20 @@ static void aarch64_irq_dispatch(irq_frame_t* frame, uint32_t intid) {
          * does not return. */
         gic_eoi(intid);
         kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        return;
+    }
+    /* The diagnosis SGI and doorbell, taken here where they are Group 1 (the
+     * kernel does not own Group 0) or where a GICv2's IRQ path acknowledged
+     * them as Group 0 (AckCtl): handled as aarch64_fiq handles them. */
+    if (intid == GIC_SGI_DIAG) {
+        gic_eoi(intid);
+        (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        return;
+    }
+    if (aarch64_diag_doorbell_is(intid)) {
+        aarch64_diag_doorbell_drain();
+        gic_eoi(intid);
+        kpanic_diag_request("diag doorbell", frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
         return;
     }
     if (aarch64_msi_dispatch_spi(intid)) {

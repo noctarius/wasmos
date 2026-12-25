@@ -160,9 +160,20 @@ void gic_send_stop_others(void) {
         return;
     }
     if (g_gic_stop_fiq) {
-        g_gic->send_stop_fiq_others();
+        g_gic->send_fiq_sgi_others(GIC_SGI_STOP);
     } else {
         g_gic->send_sgi_others(GIC_SGI_STOP);
+    }
+}
+
+void gic_send_diag_others(void) {
+    if (!g_gic_up) {
+        return;
+    }
+    if (g_gic_stop_fiq) {
+        g_gic->send_fiq_sgi_others(GIC_SGI_DIAG);
+    } else {
+        g_gic->send_sgi_others(GIC_SGI_DIAG);
     }
 }
 
@@ -221,6 +232,32 @@ void gic_spi_configure(uint32_t intid, int level) {
     uint32_t value = arch_mmio_read32(cfg);
     arch_mmio_write32(cfg, level ? (value & ~edge) : (value | edge));
     ksync_spinlock_unlock(&g_gicd_lock);
+}
+
+int gic_spi_configure_diag(uint32_t intid, int level) {
+    ksync_spinlock_lock(&g_gicd_lock);
+    g_gic->spi_route(intid);
+    arch_mmio_write8(g_gicd_base + GICD_IPRIORITYR + intid, GIC_DIAG_PRIORITY);
+    uintptr_t group = g_gicd_base + GICD_IGROUPR + (uintptr_t)(intid / 32u) * 4u;
+    uint32_t bit = 1u << (intid % 32u);
+    uint32_t groups = arch_mmio_read32(group);
+    if (g_gic_stop_fiq) {
+        arch_mmio_write32(group, groups & ~bit);
+        if (g_gic_version == 3u) {
+            uintptr_t mod = g_gicd_base + GICD_IGRPMODR + (uintptr_t)(intid / 32u) * 4u;
+            arch_mmio_write32(mod, arch_mmio_read32(mod) & ~bit);
+        }
+    } else {
+        /* The group gic_spi_configure gives every SPI. */
+        arch_mmio_write32(group, g_gic_spi_group1 ? (groups | bit) : (groups & ~bit));
+    }
+    uintptr_t cfg = g_gicd_base + GICD_ICFGR + (uintptr_t)(intid / 16u) * 4u;
+    uint32_t edge = 2u << ((intid % 16u) * 2u);
+    uint32_t value = arch_mmio_read32(cfg);
+    arch_mmio_write32(cfg, level ? (value & ~edge) : (value | edge));
+    g_gic->dist_sync();
+    ksync_spinlock_unlock(&g_gicd_lock);
+    return g_gic_stop_fiq ? 1 : 0;
 }
 
 void gic_spi_enable(uint32_t intid) {

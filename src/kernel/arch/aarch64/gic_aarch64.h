@@ -30,8 +30,9 @@ int gic_set_platform(const acpi_gic_t* gic, const acpi_sdt_header_t* madt);
 void gic_init(void);
 
 /* Bring up the calling CPU's part of the controller with every SGI and PPI
- * disabled and Group 1 -- the stop SGI Group 0 where it is an FIQ -- enable its
- * CPU interface, and unmask FIQs where the stop SGI is one. On a GICv3 that
+ * disabled but the stop and diagnosis SGIs, and Group 1 -- those two Group 0
+ * where they are FIQs -- enable its CPU interface, and unmask FIQs where they
+ * are. On a GICv3 that
  * means finding its redistributor among the frames the MADT describes by
  * matching MPIDR_EL1 against GICR_TYPER, recording it in
  * cpu_local()->arch.gicr_base and waking it; on a GICv2, reading its CPU
@@ -57,6 +58,10 @@ void gic_enable_ppi(uint32_t intid);
 
 /* SGI a secondary-CPU stop request is sent as (arch_stop_other_cpus). */
 #define GIC_SGI_STOP 1u
+/* SGI a diagnosis dump asks every other CPU for its state with
+ * (arch_diag_signal_others, diag_cpus.h). Separate from the stop, so the stop
+ * stays a pure stop and an asked CPU records itself and returns. */
+#define GIC_SGI_DIAG 2u
 
 /* Raise SGI `intid` (0..15) as Group 1 on every CPU but the caller. */
 void gic_send_sgi_others(uint32_t intid);
@@ -67,6 +72,12 @@ void gic_send_sgi_others(uint32_t intid);
  * one with two); Group 1 otherwise. Enabled on each CPU by gic_cpu_init; a
  * no-op before gic_init. */
 void gic_send_stop_others(void);
+
+/* Raise the diagnosis SGI on every CPU but the caller, in the stop SGI's group:
+ * Group 0, an FIQ, where g_gic_stop_fiq says the kernel owns the groups, Group 1
+ * otherwise. Enabled on each CPU by gic_cpu_init; a no-op before gic_init.
+ * Callable from an FIQ: one register write. */
+void gic_send_diag_others(void);
 
 /* Acknowledge the interrupt an FIQ signals and return its INTID; signal its
  * end. The FIQ counterparts of gic_ack/gic_eoi. A GICv3 acknowledges Group 0
@@ -107,6 +118,14 @@ int gic_spi_valid(uint32_t intid);
  * non-zero) or edge-triggered, and leave it disabled. Callable concurrently:
  * the read-modify-write of the registers SPIs share is serialised here. */
 void gic_spi_configure(uint32_t intid, int level);
+
+/* Make SPI `intid` the kernel's diagnosis doorbell (diag_doorbell_aarch64.c):
+ * routed to the boot CPU at GIC_DIAG_PRIORITY, level-sensitive (`level`
+ * non-zero) or edge-triggered, and in the stop SGI's group -- Group 0, taken as
+ * an FIQ even with IRQs masked, where the kernel owns the groups (its group
+ * lives in the distributor: GICD_IGROUPR, and GICD_IGRPMODR on a GICv3), Group
+ * 1 otherwise. Returns 1 when the SPI is Group 0. Leaves it disabled. */
+int gic_spi_configure_diag(uint32_t intid, int level);
 
 /* Enable / disable delivery of SPI `intid` at the distributor. */
 void gic_spi_enable(uint32_t intid);

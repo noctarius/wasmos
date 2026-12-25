@@ -331,6 +331,39 @@ jobs:
           ./configure "out/${{ matrix.config }}" --fragment sched-stress
           ninja -C "out/${{ matrix.config }}" run-qemu-sched-stress-test
 
+      # The keyring's retry of a TLS CA bundle read that fails for want of a
+      # resource (#1061) runs only when a read fails, which no ordinary boot
+      # arranges: the keyring-ca-faults fragment answers its first two reads
+      # fs.BUSY. Reconfiguring turns WASMOS_SCHED_SMP_STRESS off again, which
+      # rebuilds the kernel, and the fault switch, which rebuilds the keyring
+      # and the image; the step ends by switching the faults off, so the boots
+      # after it run the tree the job built. The class runs with the
+      # environment run-qemu-cli-test sets (architecture, firmware, emulator,
+      # images), which the tree's configure keeps, and
+      # WASMOS_REQUIRE_KEYRING_CA_FAULTS makes a tree without the faults fail
+      # it instead of skipping it.
+      - name: Keyring CA bundle read retry (${{ matrix.config }})
+        if: endsWith(matrix.config, '_smp')
+        env:
+          WASMOS_TEST_TIMEOUT_SCALE: "3"
+          WASMOS_REQUIRE_KEYRING_CA_FAULTS: "1"
+        run: |
+          tree="out/${{ matrix.config }}"
+          ./configure "$tree" --set WASMOS_SCHED_SMP_STRESS=n --fragment keyring-ca-faults
+          python3 scripts/ci_battery_handoff.py inputs "$tree" > "$RUNNER_TEMP/inputs.txt"
+          mapfile -t inputs < "$RUNNER_TEMP/inputs.txt"
+          ninja -C "$tree" "${inputs[@]}"
+          # run-qemu-cli-test's own command (the last ninja lists), with the
+          # suite runner replaced by the one class.
+          cmd=$(ninja -C "$tree" -t commands run-qemu-cli-test | tail -n 1)
+          case "$cmd" in
+            *"/scripts/run_unittest_suite.py --start-dir tests") ;;
+            *) echo "::error::unexpected run-qemu-cli-test command: $cmd"; exit 1 ;;
+          esac
+          cmd="${cmd% *scripts/run_unittest_suite.py --start-dir tests}"
+          eval "$cmd -m unittest -v tests.test_keyring_ca_roots.KeyringCaReadRetryTest"
+          ./configure "$tree" --set WASMOS_TEST_FAULTS=n
+
       # One kernel image drives a GICv3 or a GICv2 (#699). This boots it again
       # on QEMU virt's GICv2, where MSI-X goes through the GICv2m frame: the GIC
       # KVM gives a guest on a GICv2 host such as the Raspberry Pi 4's GIC-400.
@@ -363,22 +396,6 @@ jobs:
           ./configure "out/${{ matrix.config }}" --set WASMOS_SCHED_SMP_STRESS=n \
             --aavmf-code="$RUNNER_TEMP/aavmf-trixie/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"
           ninja -C "out/${{ matrix.config }}" run-qemu-test
-
-      # The keyring's retry of a TLS CA bundle read that fails for want of a
-      # resource (#1061) runs only when a read fails, which no ordinary boot
-      # arranges: the keyring-ca-faults fragment answers its first two reads
-      # fs.BUSY. Turning it on rebuilds the keyring and the image; it is the
-      # job's last step, so no gate above runs with it.
-      - name: Keyring CA bundle read retry (${{ matrix.config }})
-        if: endsWith(matrix.config, '_smp')
-        env:
-          WASMOS_KERNEL: ${{ github.workspace }}/out/${{ matrix.config }}/kernel.elf
-          WASMOS_TEST_TIMEOUT_SCALE: "3"
-        run: |
-          ./configure "out/${{ matrix.config }}" --set WASMOS_SCHED_SMP_STRESS=n \
-            --fragment keyring-ca-faults
-          ninja -C "out/${{ matrix.config }}"
-          python3 -m unittest -v tests.test_keyring_ca_roots.KeyringCaReadRetryTest
 
   # The battery list comes from tests/batteries.json so the matrix and the test
   # runner share one source. Adding a battery there adds a runner here; nothing

@@ -326,10 +326,16 @@ class KeyringCaRootsTest(_BundleSession, unittest.TestCase):
             start, re.compile(rb"keyring_ca_probe: impostor (registered|refused)"), 30
         ):
             self.fail(f"the impostor did not start\n--- tail ---\n{session.tail()}\n")
-        self.assertIn(b"impostor registered", session.buf[start:], "the name is free")
-        trust, _ = self.run_client_trust()
-        self.assertEqual(trust, TLS_TRUST_SOURCE, "a name without keyring.register")
-        session.send_command("keyring_ca_probe list 0", timeout_s=30)
+        try:
+            self.assertIn(
+                b"impostor registered", session.buf[start:], "the name is free"
+            )
+            trust, _ = self.run_client_trust()
+            self.assertEqual(trust, TLS_TRUST_SOURCE, "a name without keyring.register")
+        finally:
+            # Ends the impostor even when an assertion failed, so no later
+            # test meets a "keyring" that is not one.
+            session.send_command("keyring_ca_probe list 0", timeout_s=30)
         if not session.expect_from(
             start, re.compile(rb"keyring_ca_probe: impostor done"), 60
         ):
@@ -346,11 +352,10 @@ class KeyringCaRootsTest(_BundleSession, unittest.TestCase):
         trust, again = self.run_client_trust()
         self.assertEqual((trust, again), (2, 2))
 
-    def test_e_a_listing_goes_only_into_a_buffer_the_sender_lent(self) -> None:
-        """Regression: #1061 -- KEYRING_IPC_LIST_REQ wrote into whatever
-        buffer it named that the keyring held WRITE on, and every TLS client
-        lends it WRITE on its trust buffer until the roots are written: a
-        process could overwrite another's roots with the listing."""
+    def _ask_into_a_lent_buffer(self, request: str) -> tuple:
+        """A victim lends the keyring READ and WRITE on a buffer filled with
+        0xAA; another process sends `request` naming it. The answer's code
+        name, and whether the victim's buffer is intact."""
         session = self.session
         start = session.send_command("spawn keyring_ca_probe victim 20", timeout_s=30)
         victim = re.compile(rb"keyring_ca_probe: victim (\d+)\r?\n")
@@ -359,30 +364,70 @@ class KeyringCaRootsTest(_BundleSession, unittest.TestCase):
                 f"the victim did not lend its buffer\n--- tail ---\n{session.tail()}\n"
             )
         buffer = int(victim.search(session.buf, start).group(1))
-        at = session.send_command("keyring_ca_probe list %d" % buffer, timeout_s=30)
-        listed = re.compile(rb"keyring_ca_probe: list (-?\d+) (\S+)")
-        if not session.expect_from(at, listed, 30):
+        at = session.send_command(
+            "keyring_ca_probe %s %d" % (request, buffer), timeout_s=30
+        )
+        answer = re.compile(
+            rb"keyring_ca_probe: " + request.encode() + rb" (-?\d+) (\S+)"
+        )
+        if not session.expect_from(at, answer, 30):
             self.fail(
-                f"the list request was not answered\n--- tail ---\n{session.tail()}\n"
+                f"the {request} request was not answered\n--- tail ---\n{session.tail()}\n"
             )
         end = re.compile(rb"keyring_ca_probe: victim (intact|written)")
         if not session.expect_from(start, end, 60):
             self.fail(f"the victim did not end\n--- tail ---\n{session.tail()}\n")
-        self.assertEqual(
-            end.search(session.buf, start).group(1), b"intact", "the victim's buffer"
+        return (
+            answer.search(session.buf, at).group(2),
+            end.search(session.buf, start).group(1),
         )
-        self.assertEqual(
-            listed.search(session.buf, at).group(2), b"keyring.BAD_REQUEST"
-        )
+
+    def test_e_a_listing_goes_only_into_a_buffer_the_sender_lent(self) -> None:
+        """Regression: #1061 -- KEYRING_IPC_LIST_REQ wrote into whatever
+        buffer it named that the keyring held WRITE on, and every TLS client
+        lends it WRITE on its trust buffer until the roots are written: a
+        process could overwrite another's roots with the listing."""
+        code, victim = self._ask_into_a_lent_buffer("list")
+        self.assertEqual(victim, b"intact", "the victim's buffer")
+        self.assertEqual(code, b"keyring.BAD_REQUEST")
+
+    def test_f_ca_roots_go_only_into_a_buffer_the_sender_lent(self) -> None:
+        code, victim = self._ask_into_a_lent_buffer("ca-roots")
+        self.assertEqual(victim, b"intact", "the victim's buffer")
+        self.assertEqual(code, b"keyring.BAD_REQUEST")
+
+    def test_g_a_change_reads_only_a_buffer_the_sender_lent(self) -> None:
+        """A change request naming another process's buffer is refused for
+        the buffer before the sender's authority is looked at."""
+        code, victim = self._ask_into_a_lent_buffer("remove-key")
+        self.assertEqual(victim, b"intact", "the victim's buffer")
+        self.assertEqual(code, b"keyring.BAD_REQUEST")
+
+
+# The retry class needs a tree configured with the keyring-ca-faults fragment;
+# CI's step for it sets WASMOS_REQUIRE_KEYRING_CA_FAULTS=1, which turns a tree
+# without it into a failure rather than a skip.
+_RETRY_READY = _PROBES_BUILT and build_config_enabled("WASMOS_KEYRING_CA_READ_FAULTS")
+_RETRY_REQUIRED = os.environ.get("WASMOS_REQUIRE_KEYRING_CA_FAULTS", "") == "1"
 
 
 @unittest.skipUnless(
-    _PROBES_BUILT and build_config_enabled("WASMOS_KEYRING_CA_READ_FAULTS"),
+    _RETRY_READY or _RETRY_REQUIRED,
     "the tree is not configured with configs/fragments/keyring-ca-faults.config",
 )
 class KeyringCaReadRetryTest(_BundleSession, unittest.TestCase):
     """The keyring's first two bundle reads are answered fs.BUSY
     (WASMOS_KEYRING_CA_READ_FAULTS)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not _RETRY_READY:
+            raise RuntimeError(
+                "WASMOS_REQUIRE_KEYRING_CA_FAULTS=1, but the tree does not build "
+                "keyring_ca_probe and libtls_client with "
+                "CONFIG_WASMOS_KEYRING_CA_READ_FAULTS=y"
+            )
+        super().setUpClass()
 
     @classmethod
     def make_bundle(cls, d: str) -> str:

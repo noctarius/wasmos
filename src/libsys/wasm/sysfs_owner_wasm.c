@@ -121,6 +121,7 @@ static int32_t sysfs_owner_queue_put(wasmos_sys_sysfs_owner_t* owner, uint32_t o
 }
 
 static void sysfs_owner_on_answer(void* user, const wasmos_ipc_message_t* msg);
+static void sysfs_owner_on_sysfs_gone(void* user, int32_t status);
 
 /* Send the UNREGISTER at queue offset `at`. Returns 0, or -1. */
 static int32_t sysfs_owner_send_unregister(wasmos_sys_sysfs_owner_t* owner, uint32_t at) {
@@ -143,6 +144,7 @@ static int32_t sysfs_owner_send_unregister(wasmos_sys_sysfs_owner_t* owner, uint
         owner->sent_request = 0;
         return -1;
     }
+    (void)wasmos_sys_intent_on_reject(owner->loop, owner->sent_request, sysfs_owner_on_sysfs_gone);
     return 0;
 }
 
@@ -254,6 +256,7 @@ static int32_t sysfs_owner_send_register(wasmos_sys_sysfs_owner_t* owner, uint32
         sysfs_owner_release(&bid);
         return -1;
     }
+    (void)wasmos_sys_intent_on_reject(owner->loop, owner->sent_request, sysfs_owner_on_sysfs_gone);
     owner->sent_bid = bid;
     return 0;
 }
@@ -335,6 +338,19 @@ static void sysfs_owner_on_answer(void* user, const wasmos_ipc_message_t* msg) {
     wasmos_sys_sysfs_owner_flush(owner);
 }
 
+/* Reject callback of the REGISTER or UNREGISTER in flight: the sysfs it went
+ * to has ended (WASMOS_IPC_HANGUP), so its answer cannot come. What was lent
+ * to it and the queue are released, as for SVC_CLASS_EVENT_REMOVE, adds are
+ * dropped until a sysfs appears again, and the request is reported refused
+ * with `status` (WASMOS_PEER_GONE). */
+static void sysfs_owner_on_sysfs_gone(void* user, int32_t status) {
+    wasmos_sys_sysfs_owner_t* owner = (wasmos_sys_sysfs_owner_t*)user;
+    owner->sent_request = 0;
+    sysfs_owner_reset(owner);
+    owner->sysfs_endpoint = -1;
+    sysfs_owner_refused(owner, status, 0);
+}
+
 /* A sysfs at `endpoint` is now the one registrations go to: everything queued
  * for an earlier one is dropped and the owner states its tree again. */
 static void sysfs_owner_found(wasmos_sys_sysfs_owner_t* owner, int32_t endpoint) {
@@ -377,6 +393,21 @@ static int32_t sysfs_owner_stage_class(void) {
     return wasmos_xfer_stage(buf, (int32_t)sizeof(buf));
 }
 
+/* Reject callbacks of the class subscription and lookup: the process manager
+ * ended with one outstanding, so the class name staged for it is released and
+ * the failure is reported with `status` (WASMOS_PEER_GONE). No sysfs is found
+ * until the owner is initialized again. */
+static void sysfs_owner_on_subscribe_gone(void* user, int32_t status) {
+    wasmos_sys_sysfs_owner_t* owner = (wasmos_sys_sysfs_owner_t*)user;
+    sysfs_owner_release(&owner->subscribe_bid);
+    sysfs_owner_refused(owner, status, 0);
+}
+static void sysfs_owner_on_lookup_gone(void* user, int32_t status) {
+    wasmos_sys_sysfs_owner_t* owner = (wasmos_sys_sysfs_owner_t*)user;
+    sysfs_owner_release(&owner->lookup_bid);
+    sysfs_owner_refused(owner, status, 0);
+}
+
 static void sysfs_owner_on_lookup(void* user, const wasmos_ipc_message_t* msg) {
     wasmos_sys_sysfs_owner_t* owner = (wasmos_sys_sysfs_owner_t*)user;
     svc_class_entry_t entry;
@@ -396,6 +427,7 @@ static void sysfs_owner_on_subscribe(void* user, const wasmos_ipc_message_t* msg
     if (msg->type != SVC_IPC_SUBSCRIBE_CLASS_RESP) {
         return;
     }
+    int32_t request_id = 0;
     owner->lookup_bid = sysfs_owner_stage_class();
     if (owner->lookup_bid < 0 || wasmos_sys_intent_send(owner->loop,
                                                         owner->proc_endpoint,
@@ -407,9 +439,11 @@ static void sysfs_owner_on_subscribe(void* user, const wasmos_ipc_message_t* msg
                                                         0,
                                                         sysfs_owner_on_lookup,
                                                         owner,
-                                                        0) != 0) {
+                                                        &request_id) != 0) {
         sysfs_owner_release(&owner->lookup_bid);
+        return;
     }
+    (void)wasmos_sys_intent_on_reject(owner->loop, request_id, sysfs_owner_on_lookup_gone);
 }
 
 static void sysfs_owner_answer(const wasmos_sys_sysfs_owner_t* owner,
@@ -550,6 +584,7 @@ int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_
         return -1;
     }
     /* Subscribe first, enumerate second (on the subscription's answer). */
+    int32_t request_id = 0;
     owner->subscribe_bid = sysfs_owner_stage_class();
     if (owner->subscribe_bid < 0 || wasmos_sys_intent_send(loop,
                                                            proc_endpoint,
@@ -561,10 +596,11 @@ int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_
                                                            0,
                                                            sysfs_owner_on_subscribe,
                                                            owner,
-                                                           0) != 0) {
+                                                           &request_id) != 0) {
         sysfs_owner_release(&owner->subscribe_bid);
         return -1;
     }
+    (void)wasmos_sys_intent_on_reject(loop, request_id, sysfs_owner_on_subscribe_gone);
     return 0;
 }
 

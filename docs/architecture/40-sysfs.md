@@ -381,6 +381,10 @@ appears on either side.
   An owner never assumes an earlier registration survived. Replay is
   idempotent: a name the same owner already holds at the same place is
   accepted, so an ADD that arrives while an owner is mid-update does no harm.
+  An owner learns of the old sysfs's end from the class REMOVE, or earlier
+  from its hangup while a registration is in flight: the libsys owner helper
+  then releases what it lent, drops its queue and reports the request
+  refused with `WASMOS_PEER_GONE` (`wasmos_sys_sysfs_owner_*`, libsys.h).
 - **Hotplug.** device-manager registers a device when its record is published
   and unregisters it when its record is retired or removed, a PCI or ACPI
   device included (`DEVMGR_UNPUBLISH_DEVICE_DESC`, a dead publisher's hold

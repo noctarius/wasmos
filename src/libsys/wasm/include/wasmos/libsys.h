@@ -743,8 +743,11 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
  * through the class lookup or an SVC_CLASS_EVENT_ADD, the queue is dropped and
  * on_replay runs, in which the owner adds its whole tree again from its own
  * tables. While no sysfs is known, adds and unregisters are dropped: the next
- * replay restates the tree. When the sysfs goes (SVC_CLASS_EVENT_REMOVE), what
- * was lent to it is released and the queue dropped.
+ * replay restates the tree. When the sysfs goes (SVC_CLASS_EVENT_REMOVE, or
+ * its hangup while a request to it is in flight), what was lent to it is
+ * released and the queue dropped. The process manager's end while the class
+ * subscription or lookup is outstanding releases the class name staged for it
+ * and is reported through on_refused; no sysfs is found after that.
  *
  * The helper serves LEAF renders and, once wasmos_sys_sysfs_owner_serve_streams
  * is called, STREAM requests (40-sysfs.md, "Owner Streams"). It answers
@@ -765,9 +768,11 @@ typedef int32_t (*wasmos_sys_sysfs_render_fn)(void* user, uint64_t token, char* 
  * helper flushes when this returns. */
 typedef void (*wasmos_sys_sysfs_replay_fn)(void* user, wasmos_sys_sysfs_owner_t* owner);
 /* A request was not applied: sysfs refused it (`status` its packed code,
- * `index` the entry it refused for a REGISTER, 0 for an UNREGISTER), or it
- * could not be sent (WASMOS_ERR_SYSFS_BAD_REQUEST, index 0). None of the
- * request's entries are registered. The requests after it are still sent;
+ * `index` the entry it refused for a REGISTER, 0 for an UNREGISTER), it could
+ * not be sent (WASMOS_ERR_SYSFS_BAD_REQUEST, index 0), or the peer it went to
+ * ended before answering (WASMOS_PEER_GONE, index 0: sysfs for a REGISTER or
+ * UNREGISTER, the process manager for the class subscription or lookup). None
+ * of the request's entries are registered. The requests after it are still sent;
  * after a WASMOS_TIMEOUT -- sysfs could not settle the owner's entitlement in
  * time -- the queue is dropped and on_replay runs again instead. */
 typedef void (*wasmos_sys_sysfs_refused_fn)(void* user, int32_t status, int32_t index);

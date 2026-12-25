@@ -1076,6 +1076,10 @@ void warp_linmem_members_follow(uint64_t main_va, uint64_t pages) {
             const auto* m = static_cast<const WarpMemberSlot*>(e);
             for (uint64_t i = 0; i < pages; ++i) {
                 const uint64_t mp = first + i - cfg->linmem_page0 + m->page0;
+                /* TODO(#1072): a member_commit that failed part-way leaves its
+                 * aliases mapped above committed_pages, and they are not
+                 * followed: they keep the old frame and access, and a retried
+                 * grow fails on them for good. */
                 if (mp >= m->committed_pages) {
                     continue;
                 }

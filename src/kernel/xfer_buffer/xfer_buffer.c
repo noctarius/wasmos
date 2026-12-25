@@ -642,6 +642,8 @@ static int xfer_buffer_acquire_locked(uint32_t kind, uint32_t owner_context_id,
     }
     slot = object_alloc();
     if (!slot) {
+        /* TODO(#1064): the TRANSFER backing allocated above is not freed here,
+         * so an object-list allocation failure leaks the whole object's frames. */
         return WASMOS_ERR_XFER_BUFFER_INTERNAL;
     }
     slot->active = 1u;

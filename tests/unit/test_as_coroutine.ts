@@ -28,10 +28,12 @@ import {
     Task,
     CoroutineState,
     AWAIT_PENDING,
+    FUTURE_CHAIN_NEXT,
     TASK_COMPLETE,
     TASK_YIELDED,
 } from "./coroutine";
 import {runShuffled, TestCase} from "./shuffle";
+import {WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS, WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED} from "./wasmos_status";
 
 // ------------------------------------------------------------- case 1 tasks
 
@@ -840,6 +842,221 @@ function testAllEveryRejecter(): i32 {
     return rc;
 }
 
+// ------------------------------------------------------- group record reuse
+
+/* Regression: #150 -- a group record still collecting its sources is refused as
+ * the record of a second group; accepting it reset the record under the first
+ * group's continuations. Mirrors test_group_refuses_an_active_record. */
+function testGroupRefusesAnActiveRecord(): i32 {
+    const runtime = new Runtime();
+    const status = new Box();
+    const value = new Box();
+    const first = new Future();
+    const second = new Future();
+    const third = new Future();
+    const firstPromise = new Promise();
+    const secondPromise = new Promise();
+    const thirdPromise = new Promise();
+    first.init(firstPromise);
+    second.init(secondPromise);
+    third.init(thirdPromise);
+
+    const live = new StaticArray<Continuation>(2);
+    for (let i = 0; i < 2; ++i) live[i] = new Continuation();
+    const reused = new StaticArray<Continuation>(1);
+    reused[0] = new Continuation();
+    const group = new FutureGroup();
+    const result = runtime.raceInto(group, StaticArray.fromArray<Future>([first, second]), live);
+    if (result === null) return 3810;
+    if (!group.active) return 3811;
+    if (runtime.raceInto(group, StaticArray.fromArray<Future>([third]), reused) !== null) {
+        return 3812;
+    }
+    /* The refused call registered nothing and left the live group intact. */
+    if (reused[0].active) return 3813;
+    if (third.continuations !== null) return 3814;
+    if (group.count != 2) return 3815;
+    if (group.continuations !== live) return 3816;
+    if (!live[0].active || !live[1].active) return 3817;
+    if (!secondPromise.resolve(22)) return 3818;
+    if (runtime.run() != 0) return 3819;
+    if (!result.poll(status, value)) return 3820;
+    if (<i32>status.value != 0) return 3821;
+    if (value.value != 22) return 3822;
+    if (group.active) return 3823;
+    if (first.continuations !== null) return 3824;
+    return 0;
+}
+
+/* Regression: #150 -- a group start that fails after linking some sources
+ * unlinks them again, so a null return leaves nothing registered. Validation
+ * runs before any source is linked; the failure it cannot foresee here is one
+ * Continuation object passed twice, which the first registration makes active
+ * before the second is attempted. */
+function testGroupPartialRegistrationUnlinks(): i32 {
+    const runtime = new Runtime();
+    const status = new Box();
+    const value = new Box();
+    const first = new Future();
+    const second = new Future();
+    const firstPromise = new Promise();
+    const secondPromise = new Promise();
+    first.init(firstPromise);
+    second.init(secondPromise);
+
+    const shared = new Continuation();
+    const continuations = StaticArray.fromArray<Continuation>([shared, shared]);
+    const group = new FutureGroup();
+    if (runtime.raceInto(group, StaticArray.fromArray<Future>([first, second]), continuations) !== null) {
+        return 3910;
+    }
+    if (group.active) return 3911;
+    if (shared.active) return 3912;
+    if (first.continuations !== null) return 3913;
+    if (second.continuations !== null) return 3914;
+    /* Settling the source dispatches nothing of the failed group, and the record
+     * takes a fresh registration. */
+    if (!firstPromise.resolve(5)) return 3915;
+    if (runtime.run() != 0) return 3916;
+    if (runtime.continuationHead !== null) return 3917;
+    const increment = new Increment();
+    const child = runtime.then(first, shared, increment, null);
+    if (child === null) return 3918;
+    if (runtime.run() != 0) return 3919;
+    if (increment.calls != 1) return 3920;
+    if (!child.poll(status, value)) return 3921;
+    if (<i32>status.value != 0) return 3922;
+    if (value.value != 6) return 3923;
+    return 0;
+}
+
+// --------------------------------------------------- task completion polarity
+
+/** Completes on its first resume with a fixed status and boxed value. */
+class FixedResultTask extends Task {
+    constructor(
+        private status: i32,
+        private v: usize,
+    ) {
+        super();
+    }
+    resume(out: Box): i32 {
+        out.value = this.v;
+        return this.status;
+    }
+}
+
+/** Joins `target`, keeping the join status and the result box apart. */
+class PolarityJoiner extends Task {
+    status: i32 = 0;
+    result: Box = new Box();
+    constructor(private target: Coroutine) {
+        super();
+        this.result.value = 1234;
+    }
+    resume(out: Box): i32 {
+        this.status = this.target.join(this.result);
+        if (this.status == AWAIT_PENDING) return TASK_YIELDED;
+        return 0;
+    }
+}
+
+/* Regression: #149 -- a task's completion future resolves with its value on
+ * TASK_COMPLETE and rejects with its negative status on failure, so join()
+ * reports a failure as its status and leaves the result alone; a positive
+ * status other than TASK_YIELDED rejects with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS instead of leaving the completion pending
+ * behind a Dead task. Mirrors test_task_completion_polarity. */
+function testTaskCompletionPolarity(): i32 {
+    const runtime = new Runtime();
+    const status = new Box();
+    const value = new Box();
+    const ok = new Coroutine();
+    const failed = new Coroutine();
+    const positive = new Coroutine();
+    const joinOk = new PolarityJoiner(ok);
+    const joinFailed = new PolarityJoiner(failed);
+    if (runtime.asyncStart(new Coroutine(), joinOk) === null) return 4010;
+    if (runtime.asyncStart(new Coroutine(), joinFailed) === null) return 4011;
+    if (runtime.asyncStart(ok, new FixedResultTask(TASK_COMPLETE, 31)) === null) return 4012;
+    if (runtime.asyncStart(failed, new FixedResultTask(-77, 99)) === null) return 4013;
+    if (runtime.asyncStart(positive, new FixedResultTask(2, 99)) === null) return 4014;
+    if (runtime.run() < 0) return 4015;
+    if (!ok.completion.poll(status, value)) return 4016;
+    if (<i32>status.value != 0 || value.value != 31) return 4017;
+    if (!failed.completion.poll(status, value)) return 4018;
+    if (<i32>status.value != -77) return 4019;
+    if (positive.state != CoroutineState.Dead) return 4020;
+    if (!positive.completion.poll(status, value)) return 4021;
+    if (<i32>status.value != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) return 4022;
+    if (joinOk.status != 0 || joinOk.result.value != 31) return 4023;
+    if (joinFailed.status != -77 || joinFailed.result.value != 1234) return 4024;
+    return 0;
+}
+
+// ----------------------------------------------------- named chain rejections
+
+class PositiveCallback extends OnSuccess {
+    call(value: usize, out: Box): i32 {
+        out.value = 0;
+        return 3;
+    }
+}
+
+/** Answers CHAIN_NEXT with the boxed address of `next`, or 0 for none. */
+class ChainTo extends OnSuccess {
+    constructor(private next: Future | null) {
+        super();
+    }
+    call(value: usize, out: Box): i32 {
+        const next = this.next;
+        out.value = next !== null ? changetype<usize>(next) : 0;
+        return FUTURE_CHAIN_NEXT;
+    }
+}
+
+/* Regression: #664 -- a chain's child rejects with a named code, never a bare
+ * -1: WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS for a positive callback status, and
+ * WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED for an adoption with no future or a future
+ * of another runtime. Mirrors test_chain_rejections_are_named. */
+function testChainRejectionsAreNamed(): i32 {
+    const runtime = new Runtime();
+    const other = new Runtime();
+    const status = new Box();
+    const source = new Future();
+    const sourcePromise = new Promise();
+    const foreign = new Future();
+    const foreignPromise = new Promise();
+    source.init(sourcePromise);
+    foreign.init(foreignPromise);
+    if (other.then(foreign, new Continuation(), null, null) === null) return 4110;
+    const positiveChild = runtime.then(source, new Continuation(), new PositiveCallback(), null);
+    const emptyChild = runtime.thenFlat(
+        source,
+        new Continuation(),
+        new Continuation(),
+        new ChainTo(null),
+        null,
+    );
+    const crossChild = runtime.thenFlat(
+        source,
+        new Continuation(),
+        new Continuation(),
+        new ChainTo(foreign),
+        null,
+    );
+    if (positiveChild === null || emptyChild === null || crossChild === null) return 4111;
+    if (!sourcePromise.resolve(1)) return 4112;
+    if (runtime.run() != 0) return 4113;
+    if (!positiveChild.poll(status, null)) return 4114;
+    if (<i32>status.value != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) return 4115;
+    if (!emptyChild.poll(status, null)) return 4116;
+    if (<i32>status.value != WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED) return 4117;
+    if (!crossChild.poll(status, null)) return 4118;
+    if (<i32>status.value != WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED) return 4119;
+    return 0;
+}
+
 /** 0 if every case passed, else the failing case's marker. */
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
@@ -856,6 +1073,10 @@ export function runTests(): i32 {
         testRaceEveryWinner,
         testRaceEveryRejecter,
         testAllEveryRejecter,
+        testGroupRefusesAnActiveRecord,
+        testGroupPartialRegistrationUnlinks,
+        testTaskCompletionPolarity,
+        testChainRejectionsAreNamed,
     ];
     return runShuffled(cases);
 }

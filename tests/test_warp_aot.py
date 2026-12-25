@@ -23,6 +23,14 @@ STALE_ABI = (
 PROBE_OK = b"[test] aot-probe ok sum=5050"
 # Services every boot spawns on both architectures, each packed with `aot = true`.
 BOOT_AOT_MODULES = ("supervisor", "device-manager", "fs-manager", "vt", "cli")
+# Supervised boot units sysinit.rc starts when their component is built, each
+# packed with `aot = true`: a unit has the supervisor's readiness deadline to
+# send READY in (docs/architecture/14), and compiling it at spawn under TCG
+# takes longer than that.
+BOOT_AOT_UNITS = (
+    ("WASMOS_SVC_WORKBENCH", "workbench"),
+    ("WASMOS_SVC_FILECHOOSER", "filechooser"),
+)
 REFUSED = "[wasmos-app] refused, signed but verified by no trusted key: "
 
 
@@ -91,7 +99,13 @@ class WarpAotLoadTest(unittest.TestCase):
         # manifests' `aot = true`), so each was compiled at spawn and the boot
         # took twice as long under TCG. A count above zero passed: one utility
         # still had its binary. The boot's own services are named instead.
-        for name in BOOT_AOT_MODULES:
+        # Regression: #546 -- the workbench and the file chooser shipped
+        # without AOT binaries, so WARP compiled them at spawn and under TCG
+        # they missed the supervisor's 10 s readiness deadline on every boot;
+        # a fast host still met it, so only the AOT record catches the gap.
+        names = list(BOOT_AOT_MODULES)
+        names += [name for cfg, name in BOOT_AOT_UNITS if build_config_enabled(cfg)]
+        for name in names:
             self.assertIn(
                 AOT_USED + name + "\n",
                 log,

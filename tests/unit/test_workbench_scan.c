@@ -632,6 +632,73 @@ static void test_a_desktop_scan_leaves_the_search_path_alone(void) {
     finish_case();
 }
 
+/* The lookup of test_a_package_the_lookup_knows_is_not_opened: the catalog it
+ * stands for knows /apps/zed.wap (as "Known", from its own prefix),
+ * /apps/plain.wap (no assets) and /apps/gone.wap (not on disk). */
+static uint8_t g_known_prefix[1024];
+static uint32_t g_known_len;
+static int g_lookups;
+
+static int lookup(void* user, const char* path, const uint8_t** prefix, uint32_t* prefix_len) {
+    expect(user == &g_known_len, "the lookup gets its own context");
+    g_lookups++;
+    if (strcmp(path, "/apps/zed.wap") == 0) {
+        *prefix = g_known_prefix;
+        *prefix_len = g_known_len;
+        return 1;
+    }
+    if (strcmp(path, "/apps/plain.wap") == 0 || strcmp(path, "/apps/gone.wap") == 0) {
+        *prefix = NULL;
+        *prefix_len = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void test_a_package_the_lookup_knows_is_not_opened(void) {
+    fs_reset(4096);
+    g_dirs[g_dir_count++] = "/apps";
+    g_dirs[g_dir_count++] = "/desk";
+    add_package("/apps/zed.wap", "Zed", "Games", 0);
+    add_package("/apps/plain.wap", NULL, NULL, 0);
+    add_package("/apps/calc.wap", "Calc", "Utilities", 0);
+    add_package("/desk/zed.wap", "Desk", "Games", 0);
+    /* The known prefix: its asset table and nothing after it. */
+    const uint32_t size = package(g_known_prefix, sizeof(g_known_prefix), "Known", "Games", 8, 0);
+    g_known_len = size - 16u;
+    g_lookups = 0;
+    memset(&g_result, 0, sizeof(g_result));
+    memset(&g_desktop, 0, sizeof(g_desktop));
+    g_done = 0;
+    wasmos_sys_event_loop_init(&g_loop, SCAN_EP, 0x100);
+    g_scan = app_scan_create();
+    expect(app_scan_set_lookup(g_scan, lookup, &g_known_len) == WASMOS_ERR_NONE,
+           "an idle scan takes a lookup");
+    expect(app_scan_start(g_scan,
+                          &g_loop,
+                          SCAN_EP,
+                          FS_EP,
+                          APP_SCAN_APPS | APP_SCAN_DESKTOP,
+                          "/apps",
+                          "/desk",
+                          on_done,
+                          NULL) == WASMOS_ERR_NONE,
+           "the scan starts");
+    expect(app_scan_set_lookup(g_scan, NULL, NULL) == WASMOS_AGAIN,
+           "a scan in flight keeps its lookup");
+    pump(100);
+    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan succeeds");
+    expect(g_lookups == 3, "the lookup is asked about each package of the search path only");
+    expect(g_opens == 2, "only the package it does not know and the desktop's are opened");
+    expect(g_result.count == 2 && strcmp(g_result.items[0].name, "Known") == 0 &&
+               strcmp(g_result.items[0].path, "/apps/zed.wap") == 0 &&
+               g_result.items[0].caps_known == 1 && strcmp(g_result.items[1].name, "Calc") == 0,
+           "a known package is listed from the lookup's prefix, the other from disk");
+    expect(g_desktop.packages.count == 1 && strcmp(g_desktop.packages.items[0].name, "Desk") == 0,
+           "the desktop's packages are read");
+    finish_case();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"lists the apps of every directory", test_lists_the_apps_of_every_directory},
@@ -649,6 +716,7 @@ int main(void) {
         {"a missing desktop is an empty listing", test_a_missing_desktop_is_an_empty_listing},
         {"a desktop scan leaves the search path alone",
          test_a_desktop_scan_leaves_the_search_path_alone},
+        {"a package the lookup knows is not opened", test_a_package_the_lookup_knows_is_not_opened},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_workbench_scan: %d checks, %d failures\n", g_checks, g_failures);

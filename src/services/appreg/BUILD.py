@@ -15,6 +15,7 @@ def build(b):
         "appreg",
         [
             b.src("appreg.c"),
+            b.src("appreg_catalog.c"),
             b.src("appreg_describe.c"),
             b.src("appreg_install.c"),
             b.src("appreg_names.c"),

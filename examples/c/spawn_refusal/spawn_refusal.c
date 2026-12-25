@@ -1,7 +1,9 @@
-/* spawn_refusal - asks the process manager for a watched spawn of the path in
- * argv[1] (PROC_IPC_SPAWN_WATCHED) and reports the cause chain the process
+/* spawn_refusal - asks the process manager for a watched spawn of the path it
+ * is given (PROC_IPC_SPAWN_WATCHED) and reports the cause chain the process
  * manager wrote into the descriptor, read straight from the buffer rather than
- * from the reply's code word:
+ * from the reply's code word. With --verified the request carries
+ * SPAWN_WATCH_FLAG_VERIFIED, as a launch of a package shown to the user as
+ * verified does (docs/architecture/09-process-and-ipc.md, "Watched Spawn"):
  *
  *   [spawn-refusal] refused <arg1 name> chain <domain.CODE>@<origin> <- ... flags <n>
  *   [spawn-refusal] started pid <n>
@@ -85,11 +87,12 @@ static void refusal_on_reply(void* user, const wasmos_ipc_message_t* msg) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        refusal_log("[spawn-refusal] usage: spawn_refusal <path>\n");
+    const int verified = argc >= 2 && strcmp(argv[1], "--verified") == 0;
+    if (argc < 2 + verified) {
+        refusal_log("[spawn-refusal] usage: spawn_refusal [--verified] <path>\n");
         return 1;
     }
-    const char* path = argv[1];
+    const char* path = argv[1 + verified];
     uint32_t path_len = (uint32_t)strlen(path);
     int32_t proc_ep = wasmos_startup_proc_endpoint();
     int32_t ep = wasmos_ipc_create_endpoint();
@@ -103,6 +106,7 @@ int main(int argc, char** argv) {
     desc.notify_endpoint = (uint32_t)ep;
     desc.path_off = SPAWN_REFUSAL_PATH_OFF;
     desc.path_len = path_len;
+    desc.flags = verified ? SPAWN_WATCH_FLAG_VERIFIED : 0u;
     /* The descriptor's buffer is this process's; the process manager is lent
      * READ|WRITE to read the request and write the answer, and the release at
      * the end revokes that. */

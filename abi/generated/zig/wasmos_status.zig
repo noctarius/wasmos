@@ -99,6 +99,7 @@ pub const WASMOS_ERR_PROC_SPAWN_NO_RUNTIME: i32 = -0x0001001A; // the package na
 pub const WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: i32 = -0x0001001B; // the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down
 pub const WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: i32 = -0x0001001C; // the reserved lifecycle messages could not be attached to the new child, which was killed before it ran
 pub const WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: i32 = -0x0001001D; // the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created
+pub const WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: i32 = -0x0001001E; // the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created
 pub const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 pub const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 pub const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -147,6 +148,11 @@ pub const WASMOS_ERR_PROC_PM_VERIFY_READ: i32 = -0x0002002D; // the file named i
 pub const WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: i32 = -0x0002002E; // the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse
 pub const WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: i32 = -0x0002002F; // the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR
 pub const WASMOS_ERR_PROC_PM_BAD_EXIT_REASON: i32 = -0x00020030; // the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC: i32 = -0x00020031; // the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_READ: i32 = -0x00020032; // the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: i32 = -0x00020033; // the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: i32 = -0x00020034; // the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written
+pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: i32 = -0x00020035; // the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for
 pub const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 pub const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 pub const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -506,6 +512,7 @@ pub const WASMOS_ERR_APPREG_ALTERED: i32 = -0x00250005; // the package is signed
 pub const WASMOS_ERR_APPREG_NOT_INSTALLED: i32 = -0x00250006; // no package of that file name is in the install directory
 pub const WASMOS_ERR_APPREG_NOT_A_PACKAGE: i32 = -0x00250007; // the path cannot be opened or read, or does not hold a package whose header and asset table parse
 pub const WASMOS_ERR_APPREG_BUSY: i32 = -0x00250008; // the sender already has a describe that has not been answered; send the next once it has (retryable)
+pub const WASMOS_ERR_APPREG_BAD_CATALOG: i32 = -0x00250009; // the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry
 pub const WASMOS_ERR_PROCESS_TABLE_FULL: i32 = -0x00260001; // every slot of the process table is in use and no memory is left to grow it
 pub const WASMOS_ERR_PROCESS_ADDRESS_SPACE: i32 = -0x00260002; // the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table
 pub const WASMOS_ERR_PROCESS_NAME_TOO_LONG: i32 = -0x00260003; // the process name does not fit PROCESS_NAME_MAX
@@ -705,6 +712,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP => "proc_spawn.RUNTIME_SETUP",
         WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH => "proc_spawn.WATCH_ATTACH",
         WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM => "proc_spawn.RING0_NOT_SYSTEM",
+        WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED => "proc_spawn.NOT_VERIFIED",
         WASMOS_ERR_PROC_PM_BUSY => "proc_pm.BUSY",
         WASMOS_ERR_PROC_PM_BAD_ENDPOINT => "proc_pm.BAD_ENDPOINT",
         WASMOS_ERR_PROC_PM_NO_CALLER => "proc_pm.NO_CALLER",
@@ -753,6 +761,11 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE => "proc_pm.VERIFY_NOT_PACKAGE",
         WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY => "proc_pm.VERIFY_BAD_REPLY",
         WASMOS_ERR_PROC_PM_BAD_EXIT_REASON => "proc_pm.BAD_EXIT_REASON",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC => "proc_pm.SIGNED_FILE_BAD_DESC",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_READ => "proc_pm.SIGNED_FILE_READ",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT => "proc_pm.SIGNED_FILE_BAD_FORMAT",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => "proc_pm.SIGNED_FILE_TOO_LARGE",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => "proc_pm.SIGNED_FILE_BAD_REPLY",
         WASMOS_ERR_LINMEM_NO_WINDOW => "linmem.NO_WINDOW",
         WASMOS_ERR_LINMEM_MAP => "linmem.MAP",
         WASMOS_ERR_LINMEM_NO_BASE => "linmem.NO_BASE",
@@ -1112,6 +1125,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_APPREG_NOT_INSTALLED => "appreg.NOT_INSTALLED",
         WASMOS_ERR_APPREG_NOT_A_PACKAGE => "appreg.NOT_A_PACKAGE",
         WASMOS_ERR_APPREG_BUSY => "appreg.BUSY",
+        WASMOS_ERR_APPREG_BAD_CATALOG => "appreg.BAD_CATALOG",
         WASMOS_ERR_PROCESS_TABLE_FULL => "process.TABLE_FULL",
         WASMOS_ERR_PROCESS_ADDRESS_SPACE => "process.ADDRESS_SPACE",
         WASMOS_ERR_PROCESS_NAME_TOO_LONG => "process.NAME_TOO_LONG",
@@ -1232,6 +1246,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP => "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down",
         WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH => "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran",
         WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM => "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created",
+        WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED => "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created",
         WASMOS_ERR_PROC_PM_BUSY => "PM already has an incompatible in-flight operation",
         WASMOS_ERR_PROC_PM_BAD_ENDPOINT => "source endpoint owner lookup failed",
         WASMOS_ERR_PROC_PM_NO_CALLER => "source endpoint owner has no live process",
@@ -1280,6 +1295,11 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE => "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse",
         WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY => "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR",
         WASMOS_ERR_PROC_PM_BAD_EXIT_REASON => "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC => "the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_READ => "the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT => "the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written",
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for",
         WASMOS_ERR_LINMEM_NO_WINDOW => "no free page-aligned window fits in linear memory",
         WASMOS_ERR_LINMEM_MAP => "paging/linear-memory mapping step failed",
         WASMOS_ERR_LINMEM_NO_BASE => "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it",
@@ -1639,6 +1659,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_APPREG_NOT_INSTALLED => "no package of that file name is in the install directory",
         WASMOS_ERR_APPREG_NOT_A_PACKAGE => "the path cannot be opened or read, or does not hold a package whose header and asset table parse",
         WASMOS_ERR_APPREG_BUSY => "the sender already has a describe that has not been answered; send the next once it has (retryable)",
+        WASMOS_ERR_APPREG_BAD_CATALOG => "the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry",
         WASMOS_ERR_PROCESS_TABLE_FULL => "every slot of the process table is in use and no memory is left to grow it",
         WASMOS_ERR_PROCESS_ADDRESS_SPACE => "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table",
         WASMOS_ERR_PROCESS_NAME_TOO_LONG => "the process name does not fit PROCESS_NAME_MAX",
@@ -1758,6 +1779,7 @@ pub const ProcSpawnError = error{
     ProcSpawnRuntimeSetup,
     ProcSpawnWatchAttach,
     ProcSpawnRing0NotSystem,
+    ProcSpawnNotVerified,
 };
 /// The `ProcSpawnError` a packed `proc_spawn` code names, or null for any other code.
 pub fn procSpawnErrorFromCode(c: i32) ?ProcSpawnError {
@@ -1791,6 +1813,7 @@ pub fn procSpawnErrorFromCode(c: i32) ?ProcSpawnError {
         WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP => error.ProcSpawnRuntimeSetup,
         WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH => error.ProcSpawnWatchAttach,
         WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM => error.ProcSpawnRing0NotSystem,
+        WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED => error.ProcSpawnNotVerified,
         else => null,
     };
 }
@@ -1826,6 +1849,7 @@ pub fn procSpawnErrorCode(e: anyerror) ?i32 {
         error.ProcSpawnRuntimeSetup => WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP,
         error.ProcSpawnWatchAttach => WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH,
         error.ProcSpawnRing0NotSystem => WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM,
+        error.ProcSpawnNotVerified => WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED,
         else => null,
     };
 }
@@ -1880,6 +1904,11 @@ pub const ProcPmError = error{
     ProcPmVerifyNotPackage,
     ProcPmVerifyBadReply,
     ProcPmBadExitReason,
+    ProcPmSignedFileBadDesc,
+    ProcPmSignedFileRead,
+    ProcPmSignedFileBadFormat,
+    ProcPmSignedFileTooLarge,
+    ProcPmSignedFileBadReply,
 };
 /// The `ProcPmError` a packed `proc_pm` code names, or null for any other code.
 pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
@@ -1932,6 +1961,11 @@ pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
         WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE => error.ProcPmVerifyNotPackage,
         WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY => error.ProcPmVerifyBadReply,
         WASMOS_ERR_PROC_PM_BAD_EXIT_REASON => error.ProcPmBadExitReason,
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC => error.ProcPmSignedFileBadDesc,
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_READ => error.ProcPmSignedFileRead,
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT => error.ProcPmSignedFileBadFormat,
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => error.ProcPmSignedFileTooLarge,
+        WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => error.ProcPmSignedFileBadReply,
         else => null,
     };
 }
@@ -1986,6 +2020,11 @@ pub fn procPmErrorCode(e: anyerror) ?i32 {
         error.ProcPmVerifyNotPackage => WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE,
         error.ProcPmVerifyBadReply => WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY,
         error.ProcPmBadExitReason => WASMOS_ERR_PROC_PM_BAD_EXIT_REASON,
+        error.ProcPmSignedFileBadDesc => WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_DESC,
+        error.ProcPmSignedFileRead => WASMOS_ERR_PROC_PM_SIGNED_FILE_READ,
+        error.ProcPmSignedFileBadFormat => WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT,
+        error.ProcPmSignedFileTooLarge => WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE,
+        error.ProcPmSignedFileBadReply => WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY,
         else => null,
     };
 }
@@ -3597,6 +3636,7 @@ pub const AppregError = error{
     AppregNotInstalled,
     AppregNotAPackage,
     AppregBusy,
+    AppregBadCatalog,
 };
 /// The `AppregError` a packed `appreg` code names, or null for any other code.
 pub fn appregErrorFromCode(c: i32) ?AppregError {
@@ -3609,6 +3649,7 @@ pub fn appregErrorFromCode(c: i32) ?AppregError {
         WASMOS_ERR_APPREG_NOT_INSTALLED => error.AppregNotInstalled,
         WASMOS_ERR_APPREG_NOT_A_PACKAGE => error.AppregNotAPackage,
         WASMOS_ERR_APPREG_BUSY => error.AppregBusy,
+        WASMOS_ERR_APPREG_BAD_CATALOG => error.AppregBadCatalog,
         else => null,
     };
 }
@@ -3623,6 +3664,7 @@ pub fn appregErrorCode(e: anyerror) ?i32 {
         error.AppregNotInstalled => WASMOS_ERR_APPREG_NOT_INSTALLED,
         error.AppregNotAPackage => WASMOS_ERR_APPREG_NOT_A_PACKAGE,
         error.AppregBusy => WASMOS_ERR_APPREG_BUSY,
+        error.AppregBadCatalog => WASMOS_ERR_APPREG_BAD_CATALOG,
         else => null,
     };
 }

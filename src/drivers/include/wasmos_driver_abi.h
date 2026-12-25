@@ -678,6 +678,34 @@ typedef struct __attribute__((packed)) {
     uint8_t key_id[16];
 } wasmos_app_verify_desc_t;
 
+/* Request and reply record of PROC_IPC_SIGNED_FILE_READ, at the start of the
+ * region the caller names in a transfer buffer it owns and lends the process
+ * manager READ|WRITE. The caller fills the request fields; the path is a byte
+ * string (not NUL-terminated) in the same region at path_off from the
+ * descriptor, 1..SPAWN_WATCH_PATH_MAX bytes, absolute; the data area is
+ * data_cap bytes at data_off from the descriptor, also inside the region and
+ * apart from the descriptor. On success the process manager copies the
+ * payload it verified (wasmos_signed_file_format.h) into the data area and
+ * fills the reply fields; for a payload larger than data_cap it fills
+ * payload_size alone (SIGNED_FILE_TOO_LARGE), so the caller can ask again
+ * with room; on any other failure they are untouched. */
+typedef struct __attribute__((packed)) {
+    /* request */
+    uint32_t version; /* = SIGNED_FILE_DESC_VERSION */
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t kind; /* WASMOS_SIGNED_FILE_KIND_* the file must be */
+    uint32_t data_off;
+    uint32_t data_cap;
+    /* reply */
+    /* APP_TRUST_SYSTEM, _PUBLISHER, _UNSIGNED or _INVALID, decided by the keys
+     * packages are checked with; the allowlist does not apply. */
+    uint32_t trust;
+    uint32_t payload_size;
+    /* The key id the signature record names, zero for an unsigned file. */
+    uint8_t key_id[16];
+} wasmos_signed_file_desc_t;
+
 /* One [deps] record of a spawned package as PROC_IPC_SPAWN_WATCHED reports it:
  * strength and kind are WASMOS_APP_DEP_* (src/kernel/include/wasmos_app.h,
  * docs/architecture/13-runtime-and-packaging.md); name is NUL-terminated

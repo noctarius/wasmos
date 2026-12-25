@@ -447,6 +447,9 @@ class ProcessManager {
         case PROC_IPC_APP_VERIFY:
             rc = pm_handle_app_verify(process->context_id, &msg);
             break;
+        case PROC_IPC_SIGNED_FILE_READ:
+            rc = pm_handle_signed_file_read(process->context_id, &msg);
+            break;
         case PROC_IPC_MODULE_META_PATH:
             rc = pm_handle_module_meta_path(process->context_id, &msg);
             break;

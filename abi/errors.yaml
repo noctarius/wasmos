@@ -74,6 +74,7 @@ domains:
       - { name: RUNTIME_SETUP,    description: "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down" }
       - { name: WATCH_ATTACH,     description: "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran" }
       - { name: RING0_NOT_SYSTEM, description: "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created" }
+      - { name: NOT_VERIFIED,     description: "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created" }
 
   proc_pm:
     id: 2
@@ -129,6 +130,11 @@ domains:
       - { name: VERIFY_NOT_PACKAGE,  description: "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse" }
       - { name: VERIFY_BAD_REPLY,    description: "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR" }
       - { name: BAD_EXIT_REASON,     description: "the exit reason named in PROC_IPC_KILL or proc_exit_reason is one the caller may not record: a process ending itself records EXITED or DEVICE_GONE, or START_FAILED before it announced readiness, a parent killing a child KILLED or DEVICE_GONE (docs/architecture/43-device-lifecycle.md)" }
+      - { name: SIGNED_FILE_BAD_DESC,   description: "the wasmos_signed_file_desc_t of a PROC_IPC_SIGNED_FILE_READ request is short or of an unknown version, or its path is empty, too long or outside the region, or its data area lies outside the region" }
+      - { name: SIGNED_FILE_READ,       description: "the file named in PROC_IPC_SIGNED_FILE_READ could not be read through fs-manager" }
+      - { name: SIGNED_FILE_BAD_FORMAT, description: "the file named in PROC_IPC_SIGNED_FILE_READ is not a signed file of the kind asked for: wrong magic, version, header size or kind, sizes that do not add up to the file's, or a signature record that does not parse" }
+      - { name: SIGNED_FILE_TOO_LARGE,  description: "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written" }
+      - { name: SIGNED_FILE_BAD_REPLY,  description: "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for" }
 
   linmem:
     id: 3
@@ -707,6 +713,7 @@ domains:
       - { name: NOT_INSTALLED, description: "no package of that file name is in the install directory" }
       - { name: NOT_A_PACKAGE, description: "the path cannot be opened or read, or does not hold a package whose header and asset table parse" }
       - { name: BUSY,        description: "the sender already has a describe that has not been answered; send the next once it has (retryable)" }
+      - { name: BAD_CATALOG, description: "the app catalog's payload is malformed: a length runs past it, a count or a prefix exceeds the reader's limits, a directory or path is not absolute, or bytes follow the last entry" }
   process:
     id: 38
     description: "the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED"

@@ -13,6 +13,24 @@
  * when it differs from the one before, the generation advances and every
  * watcher is told (APPREG_IPC_WATCH_REQ, APPREG_IPC_CHANGED).
  *
+ * The passes before the first APPREG_IPC_REFRESH_REQ take the packages the
+ * build installed from its app catalog, /boot/system/apps.catalog
+ * (appreg_catalog.h): the service reads it once, at start, through the
+ * process manager (PROC_IPC_SIGNED_FILE_READ), which hands over its payload
+ * only after verifying its signature, and uses it only when the system key
+ * signed it and it parses. A package of a directory the catalog covers that
+ * the catalog describes is listed from the catalog's prefix with the
+ * catalog's trust and key, neither opened nor verified -- except one the
+ * catalog calls INVALID, which is verified as before, so an allowlist entry
+ * or a key added since the build shows as it does on a full pass. Every other
+ * package (one added since the build, those of /user/apps) is read and
+ * verified as without a catalog; one the catalog describes that is not on
+ * disk is not listed. A catalog that is missing, unverified, signed by
+ * another key or malformed is reported in one line, and the passes read every
+ * package. The first REFRESH drops the catalog: from then on every pass reads
+ * and verifies every package, which is how a package replaced since the build
+ * shows its own trust.
+ *
  * The first pass waits for /user to be mounted (FSMGR_IPC_MOUNT_WAIT_REQ), at
  * most APPREG_MOUNT_GRACE_TICKS; when /user is mounted after a pass has begun
  * without it, one more pass runs. A pass also runs on each
@@ -47,6 +65,7 @@
 
 #include "app_catalog.h"
 #include "app_scan.h"
+#include "appreg_catalog.h"
 #include "appreg_describe.h"
 #include "appreg_install.h"
 #include "appreg_names.h"
@@ -55,6 +74,7 @@
 #include "wasmos/app_verify.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
+#include "wasmos/signed_file.h"
 #include "wasmos/startup.h"
 
 #define APPREG_DEFAULT_PATH "/boot/apps:/boot/examples:/boot/system/utils"
@@ -72,6 +92,12 @@
 #define APPREG_WATCH_DROP_TICKS (30 * WASMOS_SCHED_TICK_HZ)
 /* The first pass waits this long for /user to be mounted. */
 #define APPREG_MOUNT_GRACE_TICKS (5 * WASMOS_SCHED_TICK_HZ)
+/* The build's app catalog, and the data area its first read asks for; a
+ * payload larger than that is asked for again with its own size, up to
+ * APPREG_CATALOG_MAX_BYTES. */
+#define APPREG_CATALOG_PATH "/boot/system/apps.catalog"
+#define APPREG_CATALOG_FIRST_BYTES (64u * 1024u)
+#define APPREG_CATALOG_MAX_BYTES (2u * 1024u * 1024u)
 
 static wasmos_sys_event_loop_t g_loop;
 static int32_t g_endpoint = -1;
@@ -100,6 +126,22 @@ static int g_pass_again;
 static int32_t g_first_pass_at;
 /* The /user mount wait: its buffer while fs-manager holds it, -1 otherwise. */
 static int32_t g_mount_buffer = -1;
+
+/* The build's app catalog. Read once, at start; a pass that starts while the
+ * read is in flight waits for it (g_pass_waits_catalog). */
+typedef enum {
+    CATALOG_NONE = 0, /* not used: missing, refused, or dropped by a refresh */
+    CATALOG_READING,
+    CATALOG_READY,
+} appreg_catalog_state_t;
+static appreg_catalog_state_t g_catalog_state;
+static appreg_catalog_t g_catalog;
+static wasmos_signed_file_t g_catalog_read = {.bid = -1};
+static int32_t g_catalog_request; /* the read in flight, 0 for none */
+static int32_t g_catalog_sent_at;
+static int g_pass_waits_catalog;
+static int g_pass_uses_catalog; /* the pass in flight lists from g_catalog */
+static int g_refreshed;         /* a REFRESH has come: the catalog is not used again */
 
 /* Endpoints told about each new generation. `pending` is set while the
  * newest generation has not reached the endpoint; it is offered again on
@@ -165,11 +207,11 @@ static void pass_start(void);
 static int watchers_pending(void);
 
 static void poll_update(void) {
-    g_loop.poll_timeout_ms =
-        (g_pass_running || appreg_job_busy(g_job) || appreg_describe_busy(g_describe) ||
-         g_retry_at != 0 || g_first_pass_at != 0 || watchers_pending())
-            ? APPREG_POLL_MS
-            : 0;
+    g_loop.poll_timeout_ms = (g_pass_running || g_catalog_state == CATALOG_READING ||
+                              appreg_job_busy(g_job) || appreg_describe_busy(g_describe) ||
+                              g_retry_at != 0 || g_first_pass_at != 0 || watchers_pending())
+                                 ? APPREG_POLL_MS
+                                 : 0;
 }
 
 static void reply(int32_t destination, int32_t request_id, int32_t type, int32_t a1, int32_t a2,
@@ -404,16 +446,52 @@ static int32_t package_add(const char* path, uint32_t* cap) {
     return WASMOS_ERR_NONE;
 }
 
-/* The packages of the pass catalog: those with launchers and those that only
- * open documents. */
+/* The catalog's entry for the package at `path` when the pass in flight
+ * listed it from the catalog, NULL when the pass read it. The scan's lookup
+ * (catalog_lookup) answers the same, so the two agree. */
+static const appreg_catalog_entry_t* pass_catalog_entry(const char* path) {
+    return g_pass_uses_catalog ? appreg_catalog_find(&g_catalog, path) : NULL;
+}
+
+/* Give every entry and document record of the pass the catalog lists its
+ * trust from the catalog, as verify_record does from an answer. */
+static void catalog_record(void) {
+    for (uint32_t i = 0; i < g_pass.count; ++i) {
+        app_entry_t* x = &g_pass.items[i];
+        const appreg_catalog_entry_t* e = pass_catalog_entry(x->path);
+        if (!e)
+            continue;
+        x->trust = (uint8_t)e->trust;
+        if (e->trust != APP_TRUST_UNSIGNED)
+            memcpy(x->key_id, e->key_id, sizeof(x->key_id));
+    }
+    for (uint32_t i = 0; i < g_pass.doc_count; ++i) {
+        app_doc_t* x = &g_pass.docs[i];
+        const appreg_catalog_entry_t* e = pass_catalog_entry(x->path);
+        if (e)
+            x->trust = (uint8_t)e->trust;
+    }
+}
+
+/* Whether the package at `path` is verified by the pass: every package it
+ * read, and those of the catalog's that the catalog calls INVALID. */
+static int package_needs_verify(const char* path) {
+    const appreg_catalog_entry_t* e = pass_catalog_entry(path);
+    return !e || e->trust == APP_TRUST_INVALID;
+}
+
+/* The packages of the pass catalog the pass verifies: those with launchers
+ * and those that only open documents. */
 static int32_t packages_collect(void) {
     uint32_t cap = 0;
     packages_clear();
     for (uint32_t i = 0; i < g_pass.count; ++i)
-        if (package_add(g_pass.items[i].path, &cap) != WASMOS_ERR_NONE)
+        if (package_needs_verify(g_pass.items[i].path) &&
+            package_add(g_pass.items[i].path, &cap) != WASMOS_ERR_NONE)
             return WASMOS_NOMEM;
     for (uint32_t i = 0; i < g_pass.doc_count; ++i)
-        if (package_add(g_pass.docs[i].path, &cap) != WASMOS_ERR_NONE)
+        if (package_needs_verify(g_pass.docs[i].path) &&
+            package_add(g_pass.docs[i].path, &cap) != WASMOS_ERR_NONE)
             return WASMOS_NOMEM;
     return WASMOS_ERR_NONE;
 }
@@ -482,6 +560,7 @@ static void on_scanned(void* user, app_scan_result_t* result, int32_t status) {
     g_pass = result->catalog;
     memset(&result->catalog, 0, sizeof(result->catalog));
     appreg_icon_cap(&g_pass, WASMOS_APPREG_ICON_MAX);
+    catalog_record();
     if (packages_collect() != WASMOS_ERR_NONE) {
         packages_clear();
         app_catalog_clear(&g_pass);
@@ -492,7 +571,20 @@ static void on_scanned(void* user, app_scan_result_t* result, int32_t status) {
     verify_next();
 }
 
-static void pass_start(void) {
+/* The scan's lookup: the catalog's prefix of a package it describes. */
+static int catalog_lookup(void* user, const char* path, const uint8_t** prefix,
+                          uint32_t* prefix_len) {
+    (void)user;
+    const appreg_catalog_entry_t* e = appreg_catalog_find(&g_catalog, path);
+    if (!e)
+        return 0;
+    *prefix = e->prefix;
+    *prefix_len = e->prefix_len;
+    return 1;
+}
+
+/* Start the pass's scan, with the catalog's lookup while the catalog is used. */
+static void pass_scan(void) {
     char env[128]; /* a kenv value is at most 128 bytes (doc 24) */
     char path[sizeof(env) + sizeof(APPREG_USER_APPS) + 1];
     static const char key[] = "APP_PATH";
@@ -502,11 +594,13 @@ static void pass_start(void) {
                    "%s:%s",
                    n > 0 && n < (int32_t)sizeof(env) ? env : APPREG_DEFAULT_PATH,
                    APPREG_USER_APPS);
-    /* Running before the scan starts: it may end, and call pass_end, before
-     * app_scan_start returns. */
-    g_pass_running = 1;
-    g_first_pass_at = 0;
-    poll_update();
+    if (g_refreshed && g_catalog_state == CATALOG_READY) {
+        appreg_catalog_clear(&g_catalog);
+        g_catalog_state = CATALOG_NONE;
+        printf("[appreg] app catalog dropped: a refresh reads every package\n");
+    }
+    g_pass_uses_catalog = g_catalog_state == CATALOG_READY;
+    (void)app_scan_set_lookup(g_scan, g_pass_uses_catalog ? catalog_lookup : NULL, NULL);
     const int32_t fs = wasmos_fs_endpoint();
     const int32_t rc =
         fs < 0 ? WASMOS_PEER_GONE
@@ -514,6 +608,127 @@ static void pass_start(void) {
                      g_scan, &g_loop, g_endpoint, fs, APP_SCAN_APPS, path, NULL, on_scanned, NULL);
     if (rc != WASMOS_ERR_NONE)
         pass_end(rc);
+}
+
+static void pass_start(void) {
+    /* Running before the scan starts: it may end, and call pass_end, before
+     * app_scan_start returns. */
+    g_pass_running = 1;
+    g_first_pass_at = 0;
+    poll_update();
+    if (g_catalog_state == CATALOG_READING) {
+        g_pass_waits_catalog = 1; /* catalog_end starts the scan */
+        return;
+    }
+    pass_scan();
+}
+
+/* ---- the app catalog ------------------------------------------------------------ */
+
+static int32_t catalog_read_send(uint32_t data_cap);
+
+/* The catalog read is over, with the catalog READY or not used; a pass that
+ * waited for it starts its scan. */
+static void catalog_end(appreg_catalog_state_t state) {
+    wasmos_signed_file_release(&g_catalog_read);
+    g_catalog_request = 0;
+    g_catalog_state = state;
+    poll_update();
+    if (g_pass_waits_catalog) {
+        g_pass_waits_catalog = 0;
+        pass_scan();
+    }
+}
+
+/* Refuse the catalog for every pass, naming why in one line. */
+static void catalog_refuse(const char* why, int32_t code) {
+    printf("[appreg] app catalog not used: %s (%d); every package is read\n", why, (int)code);
+    catalog_end(CATALOG_NONE);
+}
+
+static void on_catalog(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    g_catalog_request = 0;
+    wasmos_signed_file_desc_t d;
+    const int32_t status = wasmos_signed_file_result(&g_catalog_read, msg, &d);
+    if (status == WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE &&
+        d.payload_size > g_catalog_read.data_cap && d.payload_size <= APPREG_CATALOG_MAX_BYTES) {
+        wasmos_signed_file_release(&g_catalog_read);
+        const int32_t rc = catalog_read_send(d.payload_size);
+        if (rc != WASMOS_ERR_NONE)
+            catalog_refuse("cannot read it", rc);
+        return;
+    }
+    if (status != WASMOS_ERR_NONE) {
+        catalog_refuse("cannot read it", status);
+        return;
+    }
+    if (d.trust != APP_TRUST_SYSTEM) {
+        catalog_refuse("not signed by the system key", (int32_t)d.trust);
+        return;
+    }
+    uint8_t* payload = (uint8_t*)malloc(d.payload_size ? d.payload_size : 1u);
+    if (!payload) {
+        catalog_refuse("no memory for it", WASMOS_NOMEM);
+        return;
+    }
+    int32_t rc = wasmos_signed_file_payload(&g_catalog_read, payload, d.payload_size);
+    if (rc == WASMOS_ERR_NONE)
+        rc = appreg_catalog_parse(&g_catalog, payload, d.payload_size);
+    if (rc != WASMOS_ERR_NONE) {
+        free(payload);
+        catalog_refuse("malformed", rc);
+        return;
+    }
+    if (g_refreshed) {
+        appreg_catalog_clear(&g_catalog);
+        catalog_end(CATALOG_NONE);
+        return;
+    }
+    printf("[appreg] app catalog: %u packages\n", (unsigned)g_catalog.entry_count);
+    catalog_end(CATALOG_READY);
+}
+
+/* Ask the process manager for the catalog's payload, with a data area of
+ * `data_cap` bytes. */
+static int32_t catalog_read_send(uint32_t data_cap) {
+    int32_t a0, a1, a2;
+    int32_t rc = wasmos_signed_file_prepare(&g_catalog_read,
+                                            g_proc_endpoint,
+                                            APPREG_CATALOG_PATH,
+                                            WASMOS_SIGNED_FILE_KIND_APP_CATALOG,
+                                            data_cap);
+    if (rc != WASMOS_ERR_NONE)
+        return rc;
+    wasmos_signed_file_args(&g_catalog_read, &a0, &a1, &a2);
+    if (wasmos_sys_intent_send(&g_loop,
+                               g_proc_endpoint,
+                               g_endpoint,
+                               PROC_IPC_SIGNED_FILE_READ,
+                               a0,
+                               a1,
+                               a2,
+                               0,
+                               on_catalog,
+                               NULL,
+                               &g_catalog_request) != 0) {
+        g_catalog_request = 0;
+        wasmos_signed_file_release(&g_catalog_read);
+        return WASMOS_PEER_GONE;
+    }
+    g_catalog_sent_at = wasmos_sched_ticks();
+    g_catalog_state = CATALOG_READING;
+    return WASMOS_ERR_NONE;
+}
+
+/* A catalog read the process manager leaves unanswered for APPREG_STALL_TICKS
+ * is given up: the passes read every package. */
+static void catalog_tick(int32_t now) {
+    if (g_catalog_state != CATALOG_READING || g_catalog_request <= 0 ||
+        now - g_catalog_sent_at <= APPREG_STALL_TICKS)
+        return;
+    wasmos_sys_intent_cancel(&g_loop, g_catalog_request);
+    catalog_refuse("unanswered", WASMOS_TIMEOUT);
 }
 
 /* ---- requests ------------------------------------------------------------------ */
@@ -883,6 +1098,7 @@ static void on_watch(void* user, const wasmos_ipc_message_t* msg) {
 
 static void on_refresh(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    g_refreshed = 1; /* this pass and every later one read every package */
     const int32_t rc = waiter_add(
         g_pass_running ? &g_next_pass : &g_this_pass, msg->source, msg->request_id, 0, 0);
     if (rc != WASMOS_ERR_NONE) {
@@ -1148,6 +1364,10 @@ int32_t initialize(void) {
         printf("[appreg] cannot register: %d\n", (int)rc);
         return rc;
     }
+    /* The catalog is read while the first pass waits for /user. */
+    const int32_t catalog_rc = catalog_read_send(APPREG_CATALOG_FIRST_BYTES);
+    if (catalog_rc != WASMOS_ERR_NONE)
+        catalog_refuse("cannot ask for it", catalog_rc);
     /* The first pass waits for /user, at most APPREG_MOUNT_GRACE_TICKS; without
      * a mount wait it starts at once. */
     const int32_t first = wasmos_sched_ticks() + APPREG_MOUNT_GRACE_TICKS;
@@ -1164,6 +1384,7 @@ int32_t initialize(void) {
         appreg_job_tick(g_job, now, APPREG_STALL_TICKS);
         appreg_describe_tick(g_describe, now, APPREG_STALL_TICKS);
         pkg_probe_tick(now, APPREG_STALL_TICKS);
+        catalog_tick(now);
         if (watchers_pending()) {
             watchers_notify();
             poll_update();

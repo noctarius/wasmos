@@ -1204,6 +1204,21 @@ linked feature documents for rationale and rollout plans.
   (altered)". `open_probe copy` places a package for a test. Test:
   `tests/test_desktop.py` (`test_f`: unsigned+renamed, altered, a file the
   registry cannot describe).
+- App catalog (#974): the build signs a catalog of the packages it installs
+  in `APP_PATH` (`make_wasmos_app --catalog`, `/boot/system/apps.catalog`,
+  kind 1 of the new signed-file container), and the registry's passes before
+  the first refresh list those packages from it -- prefix, trust and key id --
+  without opening or verifying them (catalogued `invalid` packages are still
+  verified). The kernel hands a signed file's verified payload over through
+  `PROC_IPC_SIGNED_FILE_READ`. A start of a package shown as verified carries
+  `SPAWN_WATCH_FLAG_VERIFIED`; the PM refuses it as `proc_spawn.NOT_VERIFIED`
+  when the package no longer verifies as system or publisher, and the
+  workbench describes it afresh and asks the user again. Tests:
+  `test_signed_file`, `test_appreg_catalog`, the lookup case of
+  `test_workbench_scan`, `tests/test_make_wasmos_app_catalog.py`,
+  `tests/test_app_catalog.py` (a package replaced after the build: catalog
+  listing, the workbench asking again, a refresh showing `invalid`),
+  `tests/test_spawn_refusal.py` (`--verified`).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

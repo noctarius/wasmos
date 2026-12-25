@@ -461,6 +461,54 @@ static int dep_record_valid(const wasmos_app_dep_record_t* dep) {
     return (dep->name_len == 0u || dep->name_len > max_len) ? -1 : 0;
 }
 
+/* A signature record (WASMOS_APP_SIG_*) and what it signs: the bytes before it.
+ * The one shape a package and a signed file (wasmos_signed_file_format.h)
+ * share, so both are checked by the same verify core. */
+typedef struct {
+    const uint8_t* signed_bytes;
+    uint32_t signed_size;
+    const uint8_t* signature;
+    uint32_t signature_len;
+    uint16_t alg;
+    uint8_t key_id[WASMOS_APP_SIG_KEY_ID_LEN];
+} wasmos_sig_view_t;
+
+/* Parses the `record_size`-byte signature record that follows the first
+ * `signed_size` bytes of `blob` (which the caller has bounded): u16 algorithm,
+ * u16 signature length, the key id, then the signature, whose length must be
+ * the record's remainder and fit its algorithm (an Ed25519 signature is
+ * WASMOS_APP_SIG_ED25519_LEN bytes, an RSA-PSS one
+ * WASMOS_APP_SIG_RSA_MIN_LEN..MAX_LEN). Returns 0 with *out filled, or -1. */
+static int wasmos_sig_record_parse(const uint8_t* blob, uint32_t signed_size, uint32_t record_size,
+                                   wasmos_sig_view_t* out) {
+    uint16_t head[2];
+    if (record_size < WASMOS_APP_SIG_HEAD_LEN) {
+        return -1;
+    }
+    memcpy(head, &blob[signed_size], sizeof(head));
+    if (WASMOS_APP_SIG_HEAD_LEN + (uint32_t)head[1] != record_size) {
+        return -1;
+    }
+    if (head[0] == WASMOS_APP_SIG_ALG_ED25519) {
+        if (head[1] != WASMOS_APP_SIG_ED25519_LEN) {
+            return -1;
+        }
+    } else if (head[0] == WASMOS_APP_SIG_ALG_RSA_PSS_SHA512) {
+        if (head[1] < WASMOS_APP_SIG_RSA_MIN_LEN || head[1] > WASMOS_APP_SIG_RSA_MAX_LEN) {
+            return -1;
+        }
+    } else {
+        return -1;
+    }
+    out->signed_bytes = blob;
+    out->signed_size = signed_size;
+    out->alg = head[0];
+    out->signature_len = head[1];
+    memcpy(out->key_id, &blob[signed_size + 4u], WASMOS_APP_SIG_KEY_ID_LEN);
+    out->signature = &blob[signed_size + WASMOS_APP_SIG_HEAD_LEN];
+    return 0;
+}
+
 /* Parses a WASMOS-APP container header into *out_desc.  Only the current version
  * is accepted: every package is repacked from source on each build, so a
  * container at any other version is one this kernel cannot have produced.
@@ -707,32 +755,16 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     uint16_t signature_alg = 0;
     uint32_t signed_size = 0;
     if (hdr->signature_size != 0u) {
-        uint16_t head[2];
-        if (hdr->signature_size < WASMOS_APP_SIG_HEAD_LEN ||
-            check_bounds(off, hdr->signature_size, blob_size) != 0 ||
-            off + hdr->signature_size != blob_size) {
+        wasmos_sig_view_t sig;
+        if (check_bounds(off, hdr->signature_size, blob_size) != 0 ||
+            off + hdr->signature_size != blob_size ||
+            wasmos_sig_record_parse(blob, off, hdr->signature_size, &sig) != 0) {
             return -1;
         }
-        memcpy(head, &blob[off], sizeof(head));
-        signature_alg = head[0];
-        signature_len = head[1];
-        if (WASMOS_APP_SIG_HEAD_LEN + signature_len != hdr->signature_size) {
-            return -1;
-        }
-        if (signature_alg == WASMOS_APP_SIG_ALG_ED25519) {
-            if (signature_len != WASMOS_APP_SIG_ED25519_LEN) {
-                return -1;
-            }
-        } else if (signature_alg == WASMOS_APP_SIG_ALG_RSA_PSS_SHA512) {
-            if (signature_len < WASMOS_APP_SIG_RSA_MIN_LEN ||
-                signature_len > WASMOS_APP_SIG_RSA_MAX_LEN) {
-                return -1;
-            }
-        } else {
-            return -1;
-        }
-        memcpy(out_desc->signature_key_id, &blob[off + 4u], WASMOS_APP_SIG_KEY_ID_LEN);
-        signature = &blob[off + WASMOS_APP_SIG_HEAD_LEN];
+        signature_alg = sig.alg;
+        signature_len = sig.signature_len;
+        memcpy(out_desc->signature_key_id, sig.key_id, WASMOS_APP_SIG_KEY_ID_LEN);
+        signature = sig.signature;
         signed_size = off;
     }
 
@@ -1248,18 +1280,18 @@ void wasmos_app_system_key_id(uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
     memcpy(id, hash, WASMOS_APP_SIG_KEY_ID_LEN);
 }
 
-/* 1 when the package's Ed25519 signature verifies against `pubkey`. */
-static int wasmos_app_ed25519_verifies(const wasmos_app_desc_t* desc, const uint8_t* pubkey) {
-    return crypto_ed25519_check(desc->signature, pubkey, desc->blob, desc->signed_size) == 0;
+/* 1 when the Ed25519 signature `sig` names verifies against `pubkey`. */
+static int wasmos_sig_ed25519_verifies(const wasmos_sig_view_t* sig, const uint8_t* pubkey) {
+    return crypto_ed25519_check(sig->signature, pubkey, sig->signed_bytes, sig->signed_size) == 0;
 }
 
-/* 1 when the package's RSASSA-PSS signature (SHA-512 as hash and MGF1, any salt
- * length) over the SHA-512 digest of its signed bytes verifies against the RSA
- * key with DER SubjectPublicKeyInfo `der`. */
-static int wasmos_app_rsa_pss_verifies(const wasmos_app_desc_t* desc, const uint8_t* der,
+/* 1 when the RSASSA-PSS signature `sig` names (SHA-512 as hash and MGF1, any
+ * salt length) over the SHA-512 digest of its signed bytes verifies against
+ * the RSA key with DER SubjectPublicKeyInfo `der`. */
+static int wasmos_sig_rsa_pss_verifies(const wasmos_sig_view_t* sig, const uint8_t* der,
                                        uint32_t der_len) {
     uint8_t digest[64];
-    if (mbedtls_sha512(desc->blob, desc->signed_size, digest, 0) != 0) {
+    if (mbedtls_sha512(sig->signed_bytes, sig->signed_size, digest, 0) != 0) {
         return 0;
     }
     mbedtls_pk_context pk;
@@ -1276,23 +1308,24 @@ static int wasmos_app_rsa_pss_verifies(const wasmos_app_desc_t* desc, const uint
                                    MBEDTLS_MD_SHA512,
                                    digest,
                                    sizeof(digest),
-                                   desc->signature,
-                                   desc->signature_len) == 0;
+                                   sig->signature,
+                                   sig->signature_len) == 0;
     }
     mbedtls_pk_free(&pk);
     return ok;
 }
 
-/* wasmos_app_trust without the allowlist: SYSTEM, PUBLISHER, UNSIGNED or INVALID. */
-static uint32_t wasmos_app_verify(const wasmos_app_desc_t* desc) {
-    if (!desc || !desc->signature || !desc->blob || desc->signed_size == 0u) {
-        return WASMOS_APP_TRUST_UNSIGNED;
-    }
+/* The verify core of packages and signed files: SYSTEM when the record names
+ * the system key and its Ed25519 signature verifies, PUBLISHER when it names a
+ * key the keyring registered for its algorithm and verifies against that key
+ * alone, INVALID otherwise (an unknown key, an algorithm the key is not for, a
+ * signature that does not verify). The allowlist is not consulted. */
+static uint32_t wasmos_sig_verify(const wasmos_sig_view_t* sig) {
     uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
     wasmos_app_system_key_id(system_id);
-    if (desc->signature_alg == WASMOS_APP_SIG_ALG_ED25519 &&
-        memcmp(desc->signature_key_id, system_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
-        return wasmos_app_ed25519_verifies(desc, wasmos_image_signing_pubkey)
+    if (sig->alg == WASMOS_APP_SIG_ALG_ED25519 &&
+        memcmp(sig->key_id, system_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+        return wasmos_sig_ed25519_verifies(sig, wasmos_image_signing_pubkey)
                    ? WASMOS_APP_TRUST_SYSTEM
                    : WASMOS_APP_TRUST_INVALID;
     }
@@ -1302,14 +1335,58 @@ static uint32_t wasmos_app_verify(const wasmos_app_desc_t* desc) {
     uint8_t der[WASMOS_APP_MAX_KEY_DER];
     uint16_t alg = 0;
     uint32_t der_len = 0;
-    if (!wasmos_app_registered_key(desc->signature_key_id, &alg, der, &der_len) ||
-        alg != desc->signature_alg) {
+    if (!wasmos_app_registered_key(sig->key_id, &alg, der, &der_len) || alg != sig->alg) {
         return WASMOS_APP_TRUST_INVALID;
     }
     int ok = alg == WASMOS_APP_SIG_ALG_ED25519
-                 ? wasmos_app_ed25519_verifies(desc, der + sizeof(k_ed25519_spki_prefix))
-                 : wasmos_app_rsa_pss_verifies(desc, der, der_len);
+                 ? wasmos_sig_ed25519_verifies(sig, der + sizeof(k_ed25519_spki_prefix))
+                 : wasmos_sig_rsa_pss_verifies(sig, der, der_len);
     return ok ? WASMOS_APP_TRUST_PUBLISHER : WASMOS_APP_TRUST_INVALID;
+}
+
+/* wasmos_app_trust without the allowlist: SYSTEM, PUBLISHER, UNSIGNED or INVALID. */
+static uint32_t wasmos_app_verify(const wasmos_app_desc_t* desc) {
+    if (!desc || !desc->signature || !desc->blob || desc->signed_size == 0u) {
+        return WASMOS_APP_TRUST_UNSIGNED;
+    }
+    wasmos_sig_view_t sig;
+    sig.signed_bytes = desc->blob;
+    sig.signed_size = desc->signed_size;
+    sig.signature = desc->signature;
+    sig.signature_len = desc->signature_len;
+    sig.alg = desc->signature_alg;
+    memcpy(sig.key_id, desc->signature_key_id, WASMOS_APP_SIG_KEY_ID_LEN);
+    return wasmos_sig_verify(&sig);
+}
+
+int wasmos_signed_file_verify(const uint8_t* blob, uint32_t blob_size, uint32_t kind,
+                              wasmos_signed_file_view_t* out) {
+    wasmos_signed_file_header_t hdr;
+    if (!blob || !out || blob_size < sizeof(hdr)) {
+        return WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT;
+    }
+    memcpy(&hdr, blob, sizeof(hdr));
+    if (memcmp(hdr.magic, WASMOS_SIGNED_FILE_MAGIC, WASMOS_SIGNED_FILE_MAGIC_LEN) != 0 ||
+        hdr.version != WASMOS_SIGNED_FILE_VERSION || hdr.header_size != sizeof(hdr) ||
+        hdr.kind != kind || hdr.payload_size > WASMOS_SIGNED_FILE_MAX_PAYLOAD ||
+        (uint64_t)hdr.header_size + hdr.payload_size + hdr.signature_size != (uint64_t)blob_size) {
+        return WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT;
+    }
+    const uint32_t signed_size = hdr.header_size + hdr.payload_size;
+    memset(out, 0, sizeof(*out));
+    out->payload = blob + hdr.header_size;
+    out->payload_size = hdr.payload_size;
+    if (hdr.signature_size == 0u) {
+        out->trust = WASMOS_APP_TRUST_UNSIGNED;
+        return 0;
+    }
+    wasmos_sig_view_t sig;
+    if (wasmos_sig_record_parse(blob, signed_size, hdr.signature_size, &sig) != 0) {
+        return WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT;
+    }
+    memcpy(out->key_id, sig.key_id, WASMOS_APP_SIG_KEY_ID_LEN);
+    out->trust = wasmos_sig_verify(&sig);
+    return 0;
 }
 
 uint32_t wasmos_app_trust(const wasmos_app_desc_t* desc) {

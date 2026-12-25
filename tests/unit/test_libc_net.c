@@ -5,15 +5,24 @@
  * answer with a code the case sets, and receives take the next message of a
  * script. An exhausted script answers every receive with g_recv_empty_rc -- the
  * real call would park there -- so a helper that keeps waiting ends its retries
- * rather than hanging the suite.
+ * rather than hanging the suite. With `g_stack_tx` set, a scripted message is
+ * net-stack's answer to a drain: before it is delivered the TX ring is emptied
+ * (counted in g_stack_took) and an armed wait for room answered.
+ * wasmos_sched_yield counts: in a case that armed g_spin, a helper that yields
+ * more than YIELD_BUDGET times is taken to wait forever, and the case fails at
+ * the helper call.
  *
  * Regression: #673 -- every failure of a net helper was a bare -1 (and the
  * non-blocking handshake's were -2..-7, which decode as transport statuses), so
  * an application could not tell a refused transfer buffer from a receive that
  * failed, an error reply from net-stack, or its own bad argument, and
  * wasmos_strerror named the wrong cause or none.
+ * Regression: #1050 -- wasmos_net_tcp_send yielded while the TX ring was full:
+ * forever once net-stack had reset the connection, and as a busy-wait while
+ * the ring drained.
  *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,6 +34,7 @@
 #define REPLY_EP 50
 #define SCRIPT_MAX 80
 #define RING_CAP 64u
+#define YIELD_BUDGET 10000
 
 static wasmos_ipc_message_t g_script[SCRIPT_MAX];
 static uint32_t g_script_len;
@@ -38,6 +48,11 @@ static int32_t g_borrow_rc;
 static int32_t g_write_rc;
 static int32_t g_map_rc;
 static int32_t g_next_buffer_id;
+static int32_t g_yields;
+static wasmos_ringbuf_t* g_stack_tx;
+static uint32_t g_stack_took;
+static jmp_buf g_spin;
+static int g_spin_armed;
 
 static void stubs_reset(void) {
     memset(g_script, 0, sizeof(g_script));
@@ -50,6 +65,10 @@ static void stubs_reset(void) {
     g_write_rc = 0;
     g_map_rc = 0;
     g_next_buffer_id = 1;
+    g_yields = 0;
+    g_stack_tx = 0;
+    g_stack_took = 0;
+    g_spin_armed = 0;
 }
 
 static void script_push(int32_t type, int32_t request_id, int32_t arg0, int32_t arg1) {
@@ -79,6 +98,10 @@ static int32_t script_take(int32_t endpoint, wasmos_ipc_message_t* out, int32_t 
     if (endpoint != REPLY_EP || g_script_next >= g_script_len) {
         return empty_rc;
     }
+    if (g_stack_tx != 0) {
+        g_stack_took += wasmos_ringbuf_skip(g_stack_tx, wasmos_ringbuf_used(g_stack_tx));
+        (void)wasmos_ringbuf_space_waiter(g_stack_tx);
+    }
     *out = g_script[g_script_next++];
     return 1;
 }
@@ -100,6 +123,9 @@ int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
 }
 
 int32_t wasmos_sched_yield(void) {
+    if (++g_yields > YIELD_BUDGET && g_spin_armed) {
+        longjmp(g_spin, 1);
+    }
     return 0;
 }
 
@@ -501,11 +527,64 @@ static int test_handshake_advance_relays_the_error_reply(void) {
     return 0;
 }
 
+/* A send with more than the TX ring holds ends with WASMOS_ERR_NET_RESET once
+ * net-stack has reset the connection (both rings marked, the TX ring full of
+ * bytes it never takes), instead of waiting for room that never comes. */
+static int test_tcp_send_ends_at_a_reset(void) {
+    static uint8_t data[4u * RING_CAP];
+    uint8_t fill[RING_CAP];
+    open_socket_t o;
+    stubs_reset();
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    memset(fill, 0, sizeof(fill));
+    (void)wasmos_ringbuf_write(&o.sock.tx, fill, RING_CAP);
+    wasmos_ringbuf_set_flags(&o.sock.tx, WASMOS_RINGBUF_FLAG_RESET);
+    wasmos_ringbuf_set_flags(&o.sock.rx,
+                             WASMOS_RINGBUF_FLAG_RESET | WASMOS_RINGBUF_FLAG_PEER_CLOSED);
+    if (setjmp(g_spin) != 0) {
+        return __LINE__; /* waited for room after the reset */
+    }
+    g_spin_armed = 1;
+    if (wasmos_net_tcp_send(&o.sock, data, (int32_t)sizeof(data)) != WASMOS_ERR_NET_RESET) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A send with more than the TX ring holds parks for net-stack's doorbells
+ * while the ring is full -- the wait for room armed in the ring is what
+ * net-stack answers -- rather than yielding, and queues every byte. */
+static int test_tcp_send_waits_for_room(void) {
+    static uint8_t data[4u * RING_CAP];
+    open_socket_t o;
+    stubs_reset();
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    g_stack_tx = &o.sock.tx;
+    for (int i = 0; i < 4; ++i) {
+        script_push(NET_IPC_TX_SPACE_NOTIFY, 0, 3, 0);
+    }
+    if (setjmp(g_spin) != 0) {
+        return __LINE__; /* yielded instead of waiting */
+    }
+    g_spin_armed = 1;
+    if (wasmos_net_tcp_send(&o.sock, data, (int32_t)sizeof(data)) != (int32_t)sizeof(data) ||
+        g_yields != 0 || g_stack_took + wasmos_ringbuf_used(&o.sock.tx) != sizeof(data)) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_tcp_recv_relays_the_failed_receive),
         WASMOS_TEST_CASE(test_tcp_send_and_recv_name_their_refusals),
         WASMOS_TEST_CASE(test_tcp_data_results_are_unchanged),
+        WASMOS_TEST_CASE(test_tcp_send_ends_at_a_reset),
+        WASMOS_TEST_CASE(test_tcp_send_waits_for_room),
         WASMOS_TEST_CASE(test_packet_recv_names_each_failure),
         WASMOS_TEST_CASE(test_packet_send_names_each_failure),
         WASMOS_TEST_CASE(test_if_hwaddr_names_each_failure),

@@ -25,12 +25,16 @@ int32_t keyring_pem_to_der(const char* pem, uint32_t len, uint8_t* der, uint32_t
 
 /* Decode the next "CERTIFICATE" PEM block (RFC 7468, 5) of a bundle (`len`
  * bytes at `pem`, not necessarily NUL-terminated) at or after *pos into its DER
- * bytes at `der`, at most `cap`; with `der` NULL, only measure it. Blocks of
- * any other label ("TRUSTED CERTIFICATE", "PRIVATE KEY", ...) and a BEGIN line
- * with no matching END line are passed over. *pos moves past the block
- * returned. Returns the DER length (> 0); -1 for a CERTIFICATE block whose
- * base64 is malformed or does not fit `cap`, which the caller skips by calling
- * again; 0 when no CERTIFICATE block is left. */
+ * bytes at `der`, at most `cap`; with `der` NULL, only measure it. A block ends
+ * at the first "-----" marker after its BEGIN line, which must be the END line
+ * of the same label. Blocks of any other label ("TRUSTED CERTIFICATE",
+ * "PRIVATE KEY", ...) are passed over, well-formed or not. *pos moves past
+ * what was looked at, and the walk over a whole bundle is linear in `len`.
+ * Returns the DER length (> 0); -1 for a malformed CERTIFICATE block -- no END
+ * line before the next marker, an END line of another label, base64 that does
+ * not decode or does not fit `cap` -- which the caller skips by calling again;
+ * 0 when no CERTIFICATE block is left. A BEGIN line without its END never
+ * hides the block after it. */
 int32_t keyring_pem_next_cert(const char* pem, uint32_t len, uint32_t* pos, uint8_t* der,
                               uint32_t cap);
 

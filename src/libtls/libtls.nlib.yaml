@@ -181,10 +181,9 @@ functions:
       - {name: pem, type: ptr, const: true, len: "pem_len"}
       - {name: pem_len, type: u32}
     returns: i32
-  # One DER certificate added to the trust store WITHOUT a copy: the store
-  # keeps pointing at these bytes, so they must stay mapped and unchanged as
-  # long as the process lives (the keyring's CA store, read-only).
-  - name: libtls_trust_der_nocopy
+  # One DER certificate added to the trust store, copied into the library
+  # heap: the caller's bytes are not used after the call.
+  - name: libtls_trust_der
     params:
       - {name: der, type: ptr, const: true, len: "der_len"}
       - {name: der_len, type: u32}

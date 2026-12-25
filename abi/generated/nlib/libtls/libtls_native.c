@@ -729,23 +729,23 @@ static void thunk_libtls_trust_pem(const uint8_t* params, uint8_t* results, void
     *(int32_t*)(void*)results = status;
 }
 
-static uint64_t nlib_len_libtls_trust_der_nocopy_der(uint64_t der_len) {
+static uint64_t nlib_len_libtls_trust_der_der(uint64_t der_len) {
     (void)der_len;
     return (uint64_t)(der_len);
 }
 
-static uint64_t body_libtls_trust_der_nocopy(const uint64_t* a) {
-    return (uint64_t)libtls_trust_der_nocopy((const void*)wasmos_nbridge_ptr((uint32_t)a[0]), (uint32_t)a[1]);
+static uint64_t body_libtls_trust_der(const uint64_t* a) {
+    return (uint64_t)libtls_trust_der((const void*)wasmos_nbridge_ptr((uint32_t)a[0]), (uint32_t)a[1]);
 }
 
-static void thunk_libtls_trust_der_nocopy(const uint8_t* params, uint8_t* results, void* ctx) {
+static void thunk_libtls_trust_der(const uint8_t* params, uint8_t* results, void* ctx) {
     uint64_t nlib_args[2] = {0};
     uint32_t der = (uint32_t)slot32(params, 0u);
     nlib_args[0] = (uint64_t)der;
     uint32_t der_len = (uint32_t)slot32(params, 1u);
     nlib_args[1] = (uint64_t)der_len;
-    int32_t status = wasmos_nbridge_range_ok(der, nlib_len_libtls_trust_der_nocopy_der(der_len))
-                         ? wasmos_nbridge_enter(body_libtls_trust_der_nocopy, nlib_args, 2u, (uint8_t*)ctx, slot32(params, 2u))
+    int32_t status = wasmos_nbridge_range_ok(der, nlib_len_libtls_trust_der_der(der_len))
+                         ? wasmos_nbridge_enter(body_libtls_trust_der, nlib_args, 2u, (uint8_t*)ctx, slot32(params, 2u))
                          : WASMOS_ERR_NLIB_BAD_POINTER;
     *(int32_t*)(void*)results = status;
 }
@@ -967,8 +967,8 @@ static const wasmos_nlib_export_t g_exports[] = {
      (uint64_t)(uintptr_t)thunk_libtls_ed25519_verify},
     {(uint64_t)(uintptr_t)"libtls_trust_pem", (uint64_t)(uintptr_t)"(iii)i",
      (uint64_t)(uintptr_t)thunk_libtls_trust_pem},
-    {(uint64_t)(uintptr_t)"libtls_trust_der_nocopy", (uint64_t)(uintptr_t)"(iii)i",
-     (uint64_t)(uintptr_t)thunk_libtls_trust_der_nocopy},
+    {(uint64_t)(uintptr_t)"libtls_trust_der", (uint64_t)(uintptr_t)"(iii)i",
+     (uint64_t)(uintptr_t)thunk_libtls_trust_der},
     {(uint64_t)(uintptr_t)"libtls_tls_open", (uint64_t)(uintptr_t)"(iii)i",
      (uint64_t)(uintptr_t)thunk_libtls_tls_open},
     {(uint64_t)(uintptr_t)"libtls_tls_free", (uint64_t)(uintptr_t)"(ii)i",

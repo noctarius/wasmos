@@ -682,27 +682,27 @@ a buffer pump, with no I/O and no callbacks into the caller:
   before any anchor is loaded answers `WASMOS_ERR_TLS_NO_TRUST`.
   `wasmos_tls_trust_pem` adds a PEM bundle or one DER certificate.
   `wasmos_tls_trust_system_async` loads the system trust store, the CA
-  roots the keyring publishes from `/boot/system/net/certificates/ca-certs.pem`
+  roots the keyring reads from `/boot/system/net/certificates/ca-certs.pem`
   ([Drivers and Services](15-drivers-and-services.md), "The keyring's TLS CA
   roots"), without blocking: an `SVC_IPC_LOOKUP_REQ` for `keyring`, then a
   `KEYRING_IPC_CA_ROOTS_REQ` sent on the same IPC future record from its reply
-  predicate, both answered on the caller's event loop (`wasmos/libsys.h`).
-  `wasmos_tls_trust_system_finish` maps the READ borrow the keyring lent the
-  process with `xfer_buffer_map_borrow`, a read-only window above the formal
-  linear-memory size (doc 06, "Pinned VA Arena"), and passes each root of the
-  store's table to `libtls_trust_der_nocopy`, which adds it with
-  `mbedtls_x509_crt_parse_der_nocopy`: the certificate keeps pointing at the
-  DER where it lies, so no process copies the roots into its heap, and every
-  process reads the same frames. The native code reaches the window through
-  the facade's view, which the bridged call extends over each root it is
-  given; the window and that view stay for the life of the process, as the
-  trust store does. A root mbedTLS cannot parse is skipped. A process maps the
-  store once: a later load answers the count added the first time. When no
-  keyring is registered, it has ended, or it holds no root, the load answers
-  `WASMOS_ERR_TLS_NO_TRUST`; nothing falls back to reading the bundle in the
-  process. TODO(#1054): a link-set library instance's view of a read-only
-  window is writable, so native code of any library could change the store
-  every process trusts. The other languages' bindings do not reach the C event
+  predicate (`wasmos/libsys.h`), both answered on the caller's event loop.
+  Only an endpoint whose process holds `keyring.register` is asked
+  (`ipc_endpoint_has_cap`); another answers `WASMOS_ERR_TLS_TRUST_SOURCE`. The
+  facade acquires a 192 KiB transfer buffer and lends the keyring WRITE on it
+  for the request; a store larger than that is answered with its size, and the
+  facade asks once more with a buffer of that size.
+  `wasmos_tls_trust_system_finish` unborrows the keyring's grant, so the store
+  it checks is the store it reads, maps the buffer, checks the header and
+  every table entry before it uses any (`tls_ca_store_check`,
+  `src/libtls/facade/tls_ca_store.h`), passes each root to
+  `libtls_trust_der`, which copies it into the library heap with
+  `mbedtls_x509_crt_parse_der`, and releases the buffer. A root mbedTLS cannot
+  parse is skipped. Only a load that adds a root marks the process loaded; a
+  later load then answers the same count without asking. When no keyring is
+  registered, it has ended, its store is malformed or it holds no root, the
+  load answers `WASMOS_ERR_TLS_NO_TRUST`; nothing falls back to reading the
+  bundle in the process. The other languages' bindings do not reach the C event
   loop, so their callers pass a bundle to `wasmos_tls_trust_pem` (#1045).
   mbedTLS parses a PEM bundle certificate by certificate and keeps every one
   it can parse, which is the filtering net-stack applies before lwIP sees the

@@ -461,6 +461,7 @@ export const WASMOS_ERR_KEYRING_NOT_RUNNING: i32 = -0x001C000D; // no keyring se
 export const WASMOS_ERR_KEYRING_NO_REPLY: i32 = -0x001C000E; // no answer of the keyring's kind arrived for the request
 export const WASMOS_ERR_KEYRING_CLIENT_START: i32 = -0x001C000F; // the trust utility could not start the task that makes its request
 export const WASMOS_ERR_KEYRING_NO_CA_ROOTS: i32 = -0x001C0010; // the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block
+export const WASMOS_ERR_KEYRING_NO_MEMORY: i32 = -0x001C0011; // the keyring cannot allocate the memory the TLS CA store built from the bundle needs
 export const WASMOS_ERR_AUDIO_NO_DEVICE: i32 = -0x001D0001; // no pcm device is present
 export const WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: i32 = -0x001D0002; // a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer
 export const WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: i32 = -0x001D0003; // the sample format, channel count or rate is not supported
@@ -619,6 +620,7 @@ export const WASMOS_ERR_TLS_ALERT: i32 = -0x00310009; // the peer ended the sess
 export const WASMOS_ERR_TLS_PROTOCOL: i32 = -0x0031000A; // the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect
 export const WASMOS_ERR_TLS_CLOSED: i32 = -0x0031000B; // the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify
 export const WASMOS_ERR_TLS_EOF: i32 = -0x0031000C; // the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated
+export const WASMOS_ERR_TLS_TRUST_SOURCE: i32 = -0x0031000D; // the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -1091,6 +1093,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KEYRING_NO_REPLY: return "no answer of the keyring's kind arrived for the request";
     case WASMOS_ERR_KEYRING_CLIENT_START: return "the trust utility could not start the task that makes its request";
     case WASMOS_ERR_KEYRING_NO_CA_ROOTS: return "the keyring holds no TLS CA root: the bundle is absent or unreadable, or holds no CERTIFICATE block";
+    case WASMOS_ERR_KEYRING_NO_MEMORY: return "the keyring cannot allocate the memory the TLS CA store built from the bundle needs";
     case WASMOS_ERR_AUDIO_NO_DEVICE: return "no pcm device is present";
     case WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: return "a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer";
     case WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: return "the sample format, channel count or rate is not supported";
@@ -1249,6 +1252,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_TLS_PROTOCOL: return "the peer broke the protocol: a record that does not authenticate or decode, or a message the session does not expect";
     case WASMOS_ERR_TLS_CLOSED: return "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify";
     case WASMOS_ERR_TLS_EOF: return "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated";
+    case WASMOS_ERR_TLS_TRUST_SOURCE: return "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted";
     default: return "unknown error";
   }
 }

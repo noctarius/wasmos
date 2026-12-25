@@ -1,23 +1,32 @@
-/* keyring_ca_probe - reads the TLS CA roots the keyring publishes
+/* keyring_ca_probe - asks the keyring for its TLS CA roots
  * (KEYRING_IPC_CA_ROOTS_REQ; wasmos_keyring_ca_store_t in wasmos_driver_abi.h)
  * as any process may: it holds ipc.basic only.
  *
- * It looks the keyring up, asks for the store, maps the READ borrow it is
- * lent and prints, each on a line of its own and prefixed
- * "keyring_ca_probe: ":
+ * `keyring_ca_probe` looks the keyring up, lends it a 16-byte buffer -- too
+ * small for any store -- then one of the size it answered, and prints, each
+ * on a line of its own and prefixed "keyring_ca_probe: ":
+ *   identity <0|1>                         whether the keyring's endpoint
+ *                                          holds keyring.register
  *   refused <code> <name>                  the request's answer, when it fails
- *   writable <code> <name>                 asking for a writable window over the
- *                                          borrow (refused: the grant is READ)
+ *   small <written> <size>                 the answer for the small buffer
  *   store <version> <generation> <count> <size>
  *   root <index> <length> <fnv1a>          per root, its DER's length and
  *                                          32-bit FNV-1a, hex
- *   again <code> <name>                    a second request: the process holds
- *                                          its borrow already
  *   done
  * tests/test_keyring_ca_roots.py computes the roots of the bundle it installs
- * and compares. Every exchange is a future on one event loop. */
+ * and compares.
+ *
+ * `keyring_ca_probe impostor <seconds>` registers the service name "keyring"
+ * -- as any process may while the keyring is not running -- prints
+ * "impostor registered" (or "impostor refused <code> <name>"), prints
+ * "impostor asked <type>" for every request it receives, and ends after
+ * <seconds>. A TLS client must not ask it, since it lacks keyring.register.
+ *
+ * It is a one-shot program: every exchange is an IPC future on one event loop,
+ * which main polls until the future settles. */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wasmos/api.h"
@@ -60,57 +69,41 @@ static uint32_t fnv1a(const uint8_t* p, uint32_t len) {
     return h;
 }
 
-/* The answer to a KEYRING_IPC_CA_ROOTS_REQ: 0 with the borrow and the size,
- * or the code it was refused with. */
+/* One KEYRING_IPC_CA_ROOTS_REQ into a fresh buffer of `capacity` bytes lent
+ * WRITE: 0 with the buffer (its borrow revoked) and the answer's written and
+ * size, or the code it was refused with (no buffer held then). */
 static int32_t ask(wasmos_sys_wasm_ipc_future_t* op, int32_t keyring, int32_t reply_ep,
-                   int32_t* borrow, int32_t* size) {
-    static const int32_t none[4] = {0, 0, 0, 0};
+                   int32_t capacity, int32_t* buffer, int32_t* written, int32_t* size) {
+    *buffer = wasmos_xfer_buffer_acquire(capacity);
+    if (*buffer < 0) {
+        return *buffer;
+    }
+    int32_t grant = wasmos_xfer_buffer_borrow(keyring, *buffer, WASMOS_BUFFER_GRANT_WRITE);
+    if (grant < 0) {
+        (void)wasmos_xfer_buffer_release(*buffer);
+        return grant;
+    }
+    const int32_t args[4] = {*buffer, 0, capacity, 0};
     int32_t status = 0;
     const wasmos_ipc_message_t* r =
-        exchange(op, keyring, reply_ep, KEYRING_IPC_CA_ROOTS_REQ, none, &status);
-    if (!r) {
+        exchange(op, keyring, reply_ep, KEYRING_IPC_CA_ROOTS_REQ, args, &status);
+    if (r && r->type != KEYRING_IPC_RESP) {
+        status =
+            r->type == KEYRING_IPC_ERROR && r->arg0 < 0 ? r->arg0 : WASMOS_ERR_KEYRING_NO_REPLY;
+    }
+    if (status != 0) {
+        (void)wasmos_xfer_buffer_release(*buffer);
         return status;
     }
-    if (r->type != KEYRING_IPC_RESP) {
-        return r->type == KEYRING_IPC_ERROR && r->arg0 < 0 ? r->arg0 : WASMOS_ERR_KEYRING_NO_REPLY;
-    }
-    *borrow = r->arg1;
+    (void)wasmos_xfer_buffer_unborrow(grant);
+    *written = r->arg1;
     *size = r->arg2;
     return 0;
 }
 
-int main(void) {
-    static wasmos_sys_wasm_ipc_future_t op;
-    int32_t reply_ep = wasmos_ipc_create_endpoint();
-    if (reply_ep < 0) {
-        puts("keyring_ca_probe: setup failed");
-        return 1;
-    }
-    wasmos_sys_event_loop_init(&g_loop, reply_ep, 1);
-
-    int32_t name[4];
-    int32_t status = 0;
-    wasmos_ipc_pack_name16("keyring", name);
-    const wasmos_ipc_message_t* r =
-        exchange(&op, wasmos_startup_proc_endpoint(), reply_ep, SVC_IPC_LOOKUP_REQ, name, &status);
-    if (!r || r->type != SVC_IPC_LOOKUP_RESP || r->arg0 < 0) {
-        puts("keyring_ca_probe: no keyring");
-        return 1;
-    }
-    const int32_t keyring = r->arg0;
-
-    int32_t borrow = 0;
-    int32_t size = 0;
-    int32_t rc = ask(&op, keyring, reply_ep, &borrow, &size);
-    if (rc != 0) {
-        print_code("refused", rc);
-        puts("keyring_ca_probe: done");
-        return 0;
-    }
-    print_code("writable",
-               wasmos_xfer_buffer_map_borrow(borrow,
-                                             WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE));
-    int32_t at = wasmos_xfer_buffer_map_borrow(borrow, WASMOS_BUFFER_GRANT_READ);
+/* Prints the store the keyring wrote into `buffer`. */
+static int print_store(int32_t buffer, uint32_t written) {
+    int32_t at = wasmos_xfer_buffer_map(buffer);
     if (at < 0) {
         print_code("map", at);
         return 1;
@@ -123,8 +116,8 @@ int main(void) {
            (unsigned)header.generation,
            (unsigned)header.count,
            (unsigned)header.size);
-    if (header.size > (uint32_t)size || header.count > (header.size - (uint32_t)sizeof(header)) /
-                                                           sizeof(wasmos_keyring_ca_root_t)) {
+    if (header.size != written || header.count > (header.size - (uint32_t)sizeof(header)) /
+                                                     sizeof(wasmos_keyring_ca_root_t)) {
         puts("keyring_ca_probe: store malformed");
         return 1;
     }
@@ -140,9 +133,112 @@ int main(void) {
                (unsigned)root.length,
                (unsigned)fnv1a(store + root.offset, root.length));
     }
-    int32_t again_borrow = 0;
-    int32_t again_size = 0;
-    print_code("again", ask(&op, keyring, reply_ep, &again_borrow, &again_size));
-    puts("keyring_ca_probe: done");
+    (void)wasmos_xfer_buffer_unmap(buffer);
     return 0;
+}
+
+static int read_roots(int32_t reply_ep) {
+    static wasmos_sys_wasm_ipc_future_t op;
+    int32_t name[4];
+    int32_t status = 0;
+    wasmos_ipc_pack_name16("keyring", name);
+    const wasmos_ipc_message_t* r =
+        exchange(&op, wasmos_startup_proc_endpoint(), reply_ep, SVC_IPC_LOOKUP_REQ, name, &status);
+    if (!r || r->type != SVC_IPC_LOOKUP_RESP || r->arg0 < 0) {
+        puts("keyring_ca_probe: no keyring");
+        return 1;
+    }
+    const int32_t keyring = r->arg0;
+    printf("keyring_ca_probe: identity %d\n",
+           (int)wasmos_ipc_endpoint_has_cap(keyring, WASMOS_CAP_KEYRING_REGISTER));
+
+    int32_t buffer = -1;
+    int32_t written = 0;
+    int32_t size = 0;
+    int32_t rc = ask(&op, keyring, reply_ep, 16, &buffer, &written, &size);
+    if (rc != 0) {
+        print_code("refused", rc);
+        puts("keyring_ca_probe: done");
+        return 0;
+    }
+    (void)wasmos_xfer_buffer_release(buffer);
+    printf("keyring_ca_probe: small %d %d\n", (int)written, (int)size);
+    if (size <= 16) {
+        return 1;
+    }
+    rc = ask(&op, keyring, reply_ep, size, &buffer, &written, &size);
+    if (rc != 0) {
+        print_code("refused", rc);
+        return 1;
+    }
+    int failed = written != size || print_store(buffer, (uint32_t)written);
+    (void)wasmos_xfer_buffer_release(buffer);
+    if (!failed) {
+        puts("keyring_ca_probe: done");
+    }
+    return failed;
+}
+
+/* The impostor's event loop: every request it receives is printed, and each
+ * park that times out counts one second down. */
+static int32_t g_seconds_left;
+
+static void impostor_on_request(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    printf("keyring_ca_probe: impostor asked %d\n", (int)msg->type);
+}
+
+static void impostor_tick(void* user) {
+    (void)user;
+    --g_seconds_left;
+}
+
+static int impostor(int32_t reply_ep, int32_t seconds) {
+    static wasmos_sys_wasm_ipc_future_t op;
+    svc_register_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = WASMOS_SVC_REGISTER_DESC_VERSION;
+    desc.service_endpoint = (uint32_t)reply_ep;
+    memcpy(desc.name, "keyring", sizeof("keyring"));
+    int32_t staged = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
+    if (staged < 0) {
+        puts("keyring_ca_probe: setup failed");
+        return 1;
+    }
+    const int32_t args[4] = {0, (int32_t)sizeof(desc), staged, 0};
+    int32_t status = 0;
+    const wasmos_ipc_message_t* r = exchange(
+        &op, wasmos_startup_proc_endpoint(), reply_ep, SVC_IPC_REGISTER_DESC_REQ, args, &status);
+    (void)wasmos_xfer_buffer_release(staged);
+    if (!r || r->type != SVC_IPC_REGISTER_RESP) {
+        print_code("impostor refused", r ? r->arg0 : status);
+        return 1;
+    }
+    puts("keyring_ca_probe: impostor registered");
+    if (wasmos_sys_event_register(&g_loop, KEYRING_IPC_CA_ROOTS_REQ, impostor_on_request, NULL) !=
+        0) {
+        puts("keyring_ca_probe: setup failed");
+        return 1;
+    }
+    g_seconds_left = seconds;
+    g_loop.poll_timeout_ms = 1000;
+    g_loop.on_timeout = impostor_tick;
+    while (g_seconds_left > 0) {
+        (void)wasmos_sys_event_loop_poll(&g_loop, 1);
+    }
+    puts("keyring_ca_probe: impostor done");
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    int32_t reply_ep = wasmos_ipc_create_endpoint();
+    if (reply_ep < 0) {
+        puts("keyring_ca_probe: setup failed");
+        return 1;
+    }
+    wasmos_sys_event_loop_init(&g_loop, reply_ep, 1);
+    if (argc >= 3 && strcmp(argv[1], "impostor") == 0) {
+        return impostor(reply_ep, (int32_t)atoi(argv[2]));
+    }
+    return read_roots(reply_ep);
 }

@@ -264,8 +264,9 @@ static void test_a_bundle_yields_its_certificate_blocks_only(void) {
     CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == 6,
           "the certificate after it decodes across its lines");
     CHECK(memcmp(der, second, sizeof(second)) == 0, "with its bytes");
-    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == 0,
-          "a BEGIN line with no END line is no block, and the bundle ends");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == -1,
+          "a BEGIN line with no END line is a malformed block");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == 0, "the bundle ends");
     CHECK(keyring_pem_next_cert(k_bundle, len, &pos, der, sizeof(der)) == 0, "and stays ended");
 }
 
@@ -275,6 +276,7 @@ static void test_a_bundle_measures_as_it_decodes(void) {
     CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == 4, "measured without a buffer");
     CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == -1, "the broken one too");
     CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == 6, "and the last whole one");
+    CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == -1, "the unterminated one");
     CHECK(keyring_pem_next_cert(k_bundle, len, &pos, NULL, 0) == 0, "then the end");
     uint8_t small[5];
     pos = 0;
@@ -284,6 +286,71 @@ static void test_a_bundle_measures_as_it_decodes(void) {
           "6 bytes do not fit 5");
     pos = 0;
     CHECK(keyring_pem_next_cert("no PEM here", 11u, &pos, NULL, 0) == 0, "no block at all");
+}
+
+/* A CERTIFICATE BEGIN with no END, then a whole certificate: the unterminated
+ * block ends at the next BEGIN, and the certificate after it is kept.
+ * Regression: #1061 -- the block ran to the next certificate's END line and
+ * took that certificate with it. */
+static void test_an_unterminated_block_does_not_hide_the_next(void) {
+    static const char bundle[] = "-----BEGIN CERTIFICATE-----\n"
+                                 "AAEC\n"
+                                 "-----BEGIN CERTIFICATE-----\n"
+                                 "BAUG\n"
+                                 "-----END CERTIFICATE-----\n";
+    uint8_t der[16];
+    uint32_t pos = 0;
+    const uint32_t len = (uint32_t)strlen(bundle);
+    CHECK(keyring_pem_next_cert(bundle, len, &pos, der, sizeof(der)) == -1,
+          "the unterminated block is reported");
+    CHECK(keyring_pem_next_cert(bundle, len, &pos, der, sizeof(der)) == 3,
+          "the certificate after it is whole");
+    CHECK(der[0] == 4 && der[1] == 5 && der[2] == 6, "with its bytes");
+    CHECK(keyring_pem_next_cert(bundle, len, &pos, der, sizeof(der)) == 0, "then the end");
+}
+
+/* A CERTIFICATE block closed by another label's END line is malformed, and the
+ * walk goes on after that line rather than searching on for a matching END. */
+static void test_a_mismatched_end_label_is_malformed(void) {
+    static const char bundle[] = "-----BEGIN CERTIFICATE-----\n"
+                                 "AAEC\n"
+                                 "-----END PRIVATE KEY-----\n"
+                                 "-----END CERTIFICATE-----\n"
+                                 "-----BEGIN CERTIFICATE-----\n"
+                                 "BAUG\n"
+                                 "-----END CERTIFICATE-----\n";
+    uint8_t der[16];
+    uint32_t pos = 0;
+    const uint32_t len = (uint32_t)strlen(bundle);
+    CHECK(keyring_pem_next_cert(bundle, len, &pos, der, sizeof(der)) == -1,
+          "the block closed by PRIVATE KEY is reported");
+    CHECK(keyring_pem_next_cert(bundle, len, &pos, der, sizeof(der)) == 3,
+          "the stray END line is no block, and the next certificate is whole");
+    CHECK(keyring_pem_next_cert(bundle, len, &pos, der, sizeof(der)) == 0, "then the end");
+}
+
+/* Many BEGIN lines without an END: each step moves past what it looked at, so
+ * the walk ends after one step per block (#1061: the scan is linear in the
+ * bundle's length). */
+static void test_a_crafted_bundle_is_walked_in_linear_steps(void) {
+    static char bundle[4096u * 28u + 64u];
+    uint32_t len = 0;
+    for (uint32_t i = 0; i < 4096u; ++i) {
+        memcpy(bundle + len, "-----BEGIN CERTIFICATE-----\n", 28u);
+        len += 28u;
+    }
+    uint32_t pos = 0;
+    uint32_t steps = 0;
+    int32_t n;
+    while ((n = keyring_pem_next_cert(bundle, len, &pos, NULL, 0)) != 0) {
+        CHECK(n == -1, "every block is malformed");
+        ++steps;
+        if (steps > 4097u) {
+            break;
+        }
+    }
+    CHECK(steps == 4096u, "one step per BEGIN line");
+    CHECK(pos == len, "and the walk ends at the end");
 }
 
 int main(void) {
@@ -301,6 +368,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_rewrite_keeps_the_lines_the_keyring_does_not_own),
         WASMOS_TEST_CASE(test_a_bundle_yields_its_certificate_blocks_only),
         WASMOS_TEST_CASE(test_a_bundle_measures_as_it_decodes),
+        WASMOS_TEST_CASE(test_an_unterminated_block_does_not_hide_the_next),
+        WASMOS_TEST_CASE(test_a_mismatched_end_label_is_malformed),
+        WASMOS_TEST_CASE(test_a_crafted_bundle_is_walked_in_linear_steps),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_keyring_pem: ok\n");

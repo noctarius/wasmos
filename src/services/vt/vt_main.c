@@ -947,13 +947,16 @@ static void vt_init_ttys(void) {
 }
 
 /* Tell the compositor (the vt-0 key sink) whether vt-0 is the visible slot, so
- * it owns the framebuffer only while visible. */
-static void vt_notify_gfx_visibility(int32_t visible) {
+ * it owns the framebuffer only while visible. `generation` is the switch
+ * generation the change belongs to; the compositor echoes it in the
+ * VT_IPC_VIS_RELEASED that answers a hide. */
+static void vt_notify_gfx_visibility(int32_t visible, uint32_t generation) {
     int32_t sink = vt_gfx_sink();
     if (sink < 0) {
         return; /* compositor has not claimed vt-0 yet */
     }
-    (void)wasmos_ipc_send(sink, g_vt_ep, VT_IPC_VIS_NOTIFY, 0, visible ? 1 : 0, 0, 0, 0);
+    (void)wasmos_ipc_send(
+        sink, g_vt_ep, VT_IPC_VIS_NOTIFY, 0, visible ? 1 : 0, (int32_t)generation, 0, 0);
 }
 
 /* FIXME: rapid Ctrl+Shift+Fn switching can intermittently render duplicated or
@@ -996,9 +999,12 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
      * IPC queue and spins vt_fb_send_switch's per-cell retry (up to
      * VT_FB_SWITCH_CELL_RETRIES) — an ~80 s wedge that looks like a hang. */
     if (prev_active == 0 && tty_index != 0) {
-        /* Tell the compositor to stop drawing BEFORE the text slot is
-         * repainted, so it cannot paint one more frame over the fresh grid. */
-        vt_notify_gfx_visibility(0);
+        /* Tell the compositor to stop drawing before the text slot is
+         * repainted. The notify is queued behind whatever the compositor is
+         * composing, so a frame it composes before reaching it can still land
+         * over the repaint below; its VT_IPC_VIS_RELEASED answer, tagged with
+         * the generation this switch produces, repaints the slot again. */
+        vt_notify_gfx_visibility(0, g_switch_generation + 1u);
         (void)vt_fb_send_switch(FBTEXT_IPC_GFX_OVERLAY_REQ, 0, 0, 0, 0);
     }
 
@@ -1023,10 +1029,10 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
         /* vt-0 is visible again: the compositor owns the framebuffer, so let it
          * repaint.  The overlay is already locked above, so its render lands on
          * a surface the framebuffer driver will not draw text over. */
-        vt_notify_gfx_visibility(1);
+        vt_notify_gfx_visibility(1, g_switch_generation);
     }
-    /* (The vt-0 -> text "hidden" notify + overlay unlock happen before the
-     * replay above, so the compositor stops before the text slot is repainted.) */
+    /* (The vt-0 -> text "hidden" notify and overlay unlock happen before the
+     * replay above; the compositor's VT_IPC_VIS_RELEASED repaints once more.) */
     return 0;
 }
 
@@ -2203,6 +2209,17 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         }
         break;
     }
+
+    case VT_IPC_VIS_RELEASED:
+        /* The compositor has stopped drawing and its last frame is in the
+         * framebuffer: repaint the text slot over it. Only from the vt-0 key
+         * sink and only for the current switch; a release for an older switch,
+         * or arriving once vt-0 is visible again, changes nothing. */
+        if (msg.source >= 0 && msg.source == vt_gfx_sink() &&
+            (uint32_t)msg.arg0 == g_switch_generation && !g_switch_barrier) {
+            vt_fb_repaint();
+        }
+        break;
 
     case VT_IPC_BIND_SERIAL_REQ: {
         /* The serial-bound slot is independent of the visible one: serial RX

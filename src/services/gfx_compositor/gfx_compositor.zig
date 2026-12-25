@@ -77,9 +77,10 @@
 //!
 //! Framebuffer ownership is arbitrated by the vt as well: the compositor owns
 //! the framebuffer only while vt-0 is the visible slot.  The vt announces every
-//! change with VT_IPC_VIS_NOTIFY; on hide the compositor stops drawing entirely,
-//! and on show it repaints the whole screen, because the vt's text rendering
-//! left console content behind.  The compositor requests the switch to vt-0 once,
+//! change with VT_IPC_VIS_NOTIFY; on hide the compositor stops drawing entirely
+//! and answers VT_IPC_VIS_RELEASED, after which the vt repaints its text slot
+//! over any frame composed before the notify arrived; on show it repaints the
+//! whole screen, because the vt's text rendering left console content behind.  The compositor requests the switch to vt-0 once,
 //! when its first window appears, and never auto-switches again — moving between
 //! slots afterwards is a user action.
 const blit = @import("blit.zig");
@@ -4322,7 +4323,10 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
             // The visible slot changed.  The compositor owns the framebuffer only
             // while vt-0 is visible: it relinquishes (stops drawing) when hidden,
             // and repaints the whole screen on becoming visible again, because the
-            // vt's text render left console content in the framebuffer.
+            // vt's text render left console content in the framebuffer.  Only the
+            // bound vt says which slot is visible: a forged hide would blank the
+            // desktop.
+            if (g_vt_endpoint == IPC_ENDPOINT_NONE or !same_owner(g_vt_endpoint, msg.source)) return;
             const visible = (msg.arg0 != 0);
             if (visible != g_overlay_locked) {
                 g_overlay_locked = visible;
@@ -4330,6 +4334,10 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
                     request_repaint_full();
                 }
             }
+            // Every frame composed before this notify is in the framebuffer and
+            // no further one will be: the vt repaints its text slot over them
+            // (VT_IPC_VIS_RELEASED, arg0 = the notify's switch generation).
+            if (!visible) send_oneway(g_vt_endpoint, c.VT_IPC_VIS_RELEASED, msg.arg1);
         },
         c.MOUSE_IPC_MOVE_NOTIFY => handle_mouse_notify(msg),
         c.GFX_IPC_CREATE_WINDOW => handle_create_window(msg),

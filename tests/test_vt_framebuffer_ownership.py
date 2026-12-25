@@ -11,7 +11,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, flaky, requires_package
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 # The compositor paints its menu bar in this colour (libui.h mbroot->bg_color),
 # across the full width of the desktop's top rows. Nothing the text console draws
@@ -25,6 +25,15 @@ COLOUR_TOLERANCE = 12
 # and where a text console has at most one row of glyphs on a black field.
 SAMPLE_W = 240
 SAMPLE_H = 16
+# How long a text slot's band must stay free of the menu bar to count as shown.
+# A virtio GPU's presenter shows every region a writer reports, and the whole
+# framebuffer on every 250 ms loop tick that finds its control queue idle
+# (docs/architecture/20, "Display Presenter"), so a picture drawn over the text
+# slot reaches the screen well within this.
+HOLD_S = 1.5
+# Switches to a text slot and back per run.
+ROUNDS = 8
+TIMEOUT_SCALE = float(os.environ.get("WASMOS_TEST_TIMEOUT_SCALE", "1") or "1")
 
 
 def read_ppm(path):
@@ -137,86 +146,84 @@ class VtFramebufferOwnershipTests(unittest.TestCase):
         the switch, while the component taking over the framebuffer paints on its
         own next pass. Polling is the difference between testing the invariant
         and testing how fast the machine happens to be."""
-        deadline = time.time() + timeout_s
+        deadline = time.time() + timeout_s * TIMEOUT_SCALE
         band = self._shot(name)
         while not predicate(band) and time.time() < deadline:
-            time.sleep(0.5)
+            self.session._pump(0.25)
             band = self._shot(name)
         return band
 
-    @flaky(issue=503)
+    def _wait_for_text_to_hold(self, name, timeout_s=8.0):
+        """Re-dump until the band shows no menu bar on every dump for HOLD_S,
+        and return the menu-bar fractions seen. The last one is at least 0.10
+        when the band never held.
+
+        Holding, not a single clean dump: the screen first shows the text slot
+        and the compositor's picture can then come back over it, so a clean
+        dump right after the switch proves nothing about the next one."""
+        deadline = time.time() + timeout_s * TIMEOUT_SCALE
+        seen = []
+        clean_since = None
+        while True:
+            fraction = fraction_matching(self._shot(name), MENU_BAR_RGB)
+            seen.append(round(fraction, 2))
+            now = time.time()
+            if fraction >= 0.10:
+                clean_since = None
+            elif clean_since is None:
+                clean_since = now
+            if clean_since is not None and now - clean_since >= HOLD_S:
+                return seen
+            if now >= deadline:
+                return seen
+            self.session._pump(0.1)
+
+    # Regression: #503 -- leaving vt-0 for a text slot, the vt told the
+    # compositor to stop drawing and repainted the text slot at once, without
+    # waiting for the compositor to stop. A frame the compositor composed
+    # before it handled the notify landed over the fresh grid. The desktop
+    # then stayed on screen while a text slot was visible (91% of the band
+    # under aarch64 TCG), until something repainted the text. One switch in
+    # about five showed it under TCG, so the test makes ROUNDS of them.
     def test_screen_follows_the_visible_slot(self):
-        # A text slot: the desktop must not be on screen at all.
-        self._switch("tty 1")
-        text_band = self._wait_for_band(
-            "vt1", lambda b: fraction_matching(b, MENU_BAR_RGB) < 0.10
-        )
-        menu_fraction = fraction_matching(text_band, MENU_BAR_RGB)
-        self.assertLess(
-            menu_fraction,
-            0.10,
-            msg=(
-                "the compositor's menu bar is visible while a text slot is on "
-                f"screen ({menu_fraction:.0%} of the sampled band).\n"
-                f"--- tail ---\n{self.session.tail()}\n"
-            ),
-        )
+        text_band = None
+        for round_no in range(ROUNDS):
+            # A text slot: the desktop must leave the screen, and stay away.
+            self._switch("tty 1")
+            seen = self._wait_for_text_to_hold(f"vt1-{round_no}")
+            self.assertLess(
+                seen[-1],
+                0.10,
+                msg=(
+                    f"round {round_no}: the compositor's menu bar is on screen "
+                    f"while a text slot is visible (menu-bar fraction per dump: "
+                    f"{seen[-12:]}).\n--- tail ---\n{self.session.tail()}\n"
+                ),
+            )
+            if text_band is None:
+                text_band = self._shot("vt1")
 
-        # ...and it stays away. The gfx demos animate continuously, so a
-        # compositor that had not relinquished the framebuffer would repaint
-        # this band within a second.
-        # The screendump travels over the monitor socket, so the serial reader
-        # does not need pumping here — and must not be pumped with a doomed
-        # expect(), which force-stops the VM on timeout.
-        time.sleep(2)
-        still_text_band = self._shot("vt1-again")
-        menu_fraction = fraction_matching(still_text_band, MENU_BAR_RGB)
-        self.assertLess(
-            menu_fraction,
-            0.10,
-            msg=(
-                "the compositor repainted over a text slot after the switch "
-                f"({menu_fraction:.0%} of the sampled band).\n"
-                f"--- tail ---\n{self.session.tail()}\n"
-            ),
-        )
-
-        # vt-0 is the compositor's: switching there hands the framebuffer over.
-        self._switch("tty 0")
-        gui_band = self._wait_for_band(
-            "vt0", lambda b: fraction_matching(b, MENU_BAR_RGB) > 0.60
-        )
-        menu_fraction = fraction_matching(gui_band, MENU_BAR_RGB)
-        self.assertGreater(
-            menu_fraction,
-            0.60,
-            msg=(
-                "the desktop is not on screen after switching to vt-0 "
-                f"({menu_fraction:.0%} of the sampled band is menu bar).\n"
-                f"--- tail ---\n{self.session.tail()}\n"
-            ),
-        )
-        self.assertNotEqual(
-            gui_band,
-            text_band,
-            msg="vt-0 and vt-1 rendered identical frames; the switch drew nothing",
-        )
-
-        # And back: the handover is not one-way.
-        self._switch("tty 1")
-        back_band = self._wait_for_band(
-            "vt1-back", lambda b: fraction_matching(b, MENU_BAR_RGB) < 0.10
-        )
-        menu_fraction = fraction_matching(back_band, MENU_BAR_RGB)
-        self.assertLess(
-            menu_fraction,
-            0.10,
-            msg=(
-                "the desktop is still on screen after switching back to a text "
-                f"slot ({menu_fraction:.0%} of the sampled band).\n"
-                f"--- tail ---\n{self.session.tail()}\n"
-            ),
-        )
+            # vt-0 is the compositor's: switching there hands the framebuffer
+            # over.
+            self._switch("tty 0")
+            gui_band = self._wait_for_band(
+                f"vt0-{round_no}", lambda b: fraction_matching(b, MENU_BAR_RGB) > 0.60
+            )
+            menu_fraction = fraction_matching(gui_band, MENU_BAR_RGB)
+            self.assertGreater(
+                menu_fraction,
+                0.60,
+                msg=(
+                    f"round {round_no}: the desktop is not on screen after "
+                    f"switching to vt-0 ({menu_fraction:.0%} of the sampled band "
+                    f"is menu bar).\n--- tail ---\n{self.session.tail()}\n"
+                ),
+            )
+            self.assertNotEqual(
+                gui_band,
+                text_band,
+                msg="vt-0 and vt-1 rendered identical frames; the switch drew nothing",
+            )
 
 
 if __name__ == "__main__":

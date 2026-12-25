@@ -100,8 +100,18 @@ and relinquishes it (draws nothing) when a text slot is shown, so it never fight
 the vt's text render. The vt is the authority — on every switch it sends
 `VT_IPC_VIS_NOTIFY` (arg0 = whether `vt-0` is now visible) to the compositor,
 which resumes drawing (with a full repaint) or stops accordingly. The "hidden"
-notify is sent *before* the vt repaints the text slot, so the compositor stops
-first. The compositor claims the notify/key-forward endpoint on its first switch
+notify is sent before the vt repaints the text slot, but it is one message in
+the compositor's queue: a frame the compositor composes before reaching it lands
+in the framebuffer after that repaint. So the compositor answers every hide with
+`VT_IPC_VIS_RELEASED`, sent once it has stopped drawing, and the vt repaints the
+visible text slot again on that answer. The text slot is on screen at once, and
+it is the framebuffer's last writer once the compositor confirms it has stopped.
+The repaint at the switch never waits for the compositor, so a compositor that
+has stopped answering cannot keep the text console off the screen. The
+notify carries the switch generation the change belongs to, and the answer
+echoes it. The vt takes an answer only from the vt-0 key sink and only for the
+current generation. The compositor takes the notify only from the vt it has
+bound. The compositor claims the notify/key-forward endpoint on its first switch
 to `vt-0`; a later `tty 0` that only changes the visible slot does not reclaim it.
 
 #### Per-slot output fan-out (Shipped — phase 5)
@@ -349,8 +359,9 @@ the VT owns the framebuffer.
 | `VT_IPC_RESP`             | 0x780  | Success response                                       |
 | `VT_IPC_INPUT_NOTIFY`     | 0x781  | *(phase 2)* vt → reader: input available on your slot  |
 | `VT_IPC_KEY_FORWARD`      | 0x782  | *(phase 3)* vt → compositor: key event for vt-0        |
-| `VT_IPC_VIS_NOTIFY`       | 0x783  | *(phase 5)* vt → compositor: arg0=1 if vt-0 is now visible, else 0 |
+| `VT_IPC_VIS_NOTIFY`       | 0x783  | *(phase 5)* vt → compositor: arg0=1 if vt-0 is now visible, else 0; arg1=switch generation |
 | `VT_IPC_KLOG_NOTIFY`      | 0x784  | *(phase 5)* kernel → vt: records pending in the console ring |
+| `VT_IPC_VIS_RELEASED`     | 0x786  | compositor → vt: answers a hide once the compositor has stopped drawing; arg0=the notify's generation |
 | `VT_IPC_ERROR`            | 0x7FF  | Error response; arg0=packed vt-domain code (`abi/errors.yaml`) |
 
 `VT_PTY_OPEN_REQ`..`VT_PTY_CLOSE_REQ` (0x709–0x70D) and `VT_PTY_DIRTY` (0x785)
@@ -655,10 +666,12 @@ framebuffer driver.
 2. Set `g_switch_barrier = 1`.
 3. If `g_fb_ep < 0` (framebuffer unavailable): logical switch only — increment
    `g_switch_generation`, update `g_active_tty`, clear the barrier, return 0.
-4. When leaving vt-0 for a text slot: send the compositor `VT_IPC_VIS_NOTIFY 0`,
-   then unlock the gfx overlay (`FBTEXT_IPC_GFX_OVERLAY_REQ 0`). This comes before
-   the repaint, since the framebuffer driver drops cell operations while the
-   overlay is locked.
+4. When leaving vt-0 for a text slot: send the compositor `VT_IPC_VIS_NOTIFY 0`
+   (arg1 = the generation this switch produces), then unlock the gfx overlay
+   (`FBTEXT_IPC_GFX_OVERLAY_REQ 0`). This comes before the repaint, since the
+   framebuffer driver drops cell operations while the overlay is locked. The
+   compositor's `VT_IPC_VIS_RELEASED` answer, for the current generation,
+   repaints the visible text slot once more (clear and replay).
 5. Send `FBTEXT_IPC_CLEAR_REQ`. On failure: clear the barrier, return
    `vt.SWITCH_CLEAR`.
 6. `vt_replay_tty(slot_index, reliable=1)`: repaint the target slot. When the
@@ -671,7 +684,7 @@ framebuffer driver.
 7. Increment `g_switch_generation`. Set `g_active_tty = slot_index`.
 8. Emit `VT_TRACE_SWITCH`. Clear `g_switch_barrier`.
 9. Switching to vt-0 locks the gfx overlay (`FBTEXT_IPC_GFX_OVERLAY_REQ 1`) and
-   sends the compositor `VT_IPC_VIS_NOTIFY 1`.
+   sends the compositor `VT_IPC_VIS_NOTIFY 1` (arg1 = the new generation).
 
 `VT_IPC_SWITCH_TTY` then spawns a shell on a text slot that has none (*Lazy CLI
 Spawn*); a hotkey switch does not.

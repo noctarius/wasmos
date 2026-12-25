@@ -898,7 +898,9 @@ enum {
     /* vt -> compositor (the vt-0 key sink): the visible slot changed.  The
      * compositor owns the framebuffer only while vt-0 is visible; on this notify
      * it resumes/relinquishes drawing.  Fire-and-forget.  arg0=1 if vt-0 is now
-     * the visible slot, 0 otherwise.
+     * the visible slot, 0 otherwise; arg1=the switch generation the change
+     * belongs to (VT_IPC_SWITCH_TTY's RESP arg0).  The compositor answers a 0
+     * with VT_IPC_VIS_RELEASED.
      */
     VT_IPC_VIS_NOTIFY = 0x783,
     /* kernel -> vt: console records are pending in the ring registered through
@@ -914,6 +916,14 @@ enum {
      * then not again until the master has fetched.
      */
     VT_PTY_DIRTY = 0x785,
+    /* compositor -> vt: answers VT_IPC_VIS_NOTIFY 0.  The compositor has
+     * stopped drawing, and every frame it composed before reaching the notify
+     * is in the framebuffer.  The vt repaints the visible text slot, since such
+     * a frame can have landed over the repaint it made when switching.
+     * Fire-and-forget.  arg0=the notify's switch generation.  The vt takes it
+     * only from the vt-0 key sink and only for the current generation.
+     */
+    VT_IPC_VIS_RELEASED = 0x786,
     VT_IPC_ERROR = 0x7FF,
 };
 
@@ -2471,6 +2481,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x783: return "VT_IPC_VIS_NOTIFY";
         case 0x784: return "VT_IPC_KLOG_NOTIFY";
         case 0x785: return "VT_PTY_DIRTY";
+        case 0x786: return "VT_IPC_VIS_RELEASED";
         case 0x7FF: return "VT_IPC_ERROR";
         default: return "UNKNOWN";
         }

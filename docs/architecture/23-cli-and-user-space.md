@@ -258,9 +258,11 @@ slot shows its linear memory here); `mem` the sum. Page tables are not counted
 (#511).
 
 `ring` is the privilege ring the process's code runs in, the value of
-`/sys/proc/<pid>/ring` ([Sysfs](40-sysfs.md)): `3` for a WARP guest or a ring-3
-native image, `0` for code that only runs in the kernel (a wasm3 guest, a
-ring-0 native image, the kernel's own processes).
+`/sys/proc/<pid>/ring` ([Sysfs](40-sysfs.md)): `3` once any thread of the
+process has been set up to run in user mode (CPL 3 / EL0) -- a ring-3 native
+image, a WARP process from its first guest call on, so a freshly spawned WARP
+process can briefly read `0` -- and `0` for code that only runs in the kernel
+(a wasm3 guest, a ring-0 native image, the kernel's own processes).
 
 The `ps tree` view prints a DFS-ordered hierarchy with 2-space indentation per
 depth level, one `<name> (pid <n>, runtime=<tag>, ring=<0|3>, cpu=<n>)` line a

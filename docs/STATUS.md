@@ -2436,8 +2436,9 @@ linked feature documents for rationale and rollout plans.
   `class/<class>/<instance>` a LINK to `../../services/<name>` by provider
   endpoint (`service_class_registry_class_at` / `_provider_at`); `proc/<pid>`
   (name state runtime memory ipc ring) from `process_stats_for_pid` /
-  `process_next_reportable_pid`, the `ps` snapshot, zombies included. Tokens, escaping, entry packing and value text are
-  `pm_sysfs_format.c`, host-tested (`test_pm_sysfs_format`).
+  `process_next_reportable_pid`, the `ps` snapshot, zombies included.
+  Tokens, escaping, entry packing and value text are `pm_sysfs_format.c`,
+  host-tested (`test_pm_sysfs_format`).
   Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
   `examples/c/sysfs_probe` registers `/sys/test`: render per open, links,
   listed directory, NODE_GONE, timeout, unregister, sweep on death, replay

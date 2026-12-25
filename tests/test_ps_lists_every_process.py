@@ -101,7 +101,7 @@ class PsListsEveryProcess(unittest.TestCase):
         )
         return int(line.search(self.session.buf[start:]).group(1))
 
-    @requires_package("system/services/fontsvc.wap")
+    @requires_package("system/services/fontsvc.wap", "system/services/net_stack.wap")
     def test_ring_column(self):
         out = self._listing("ps")
         rows = {r[4]: r for r in RING_ROW.findall(out)}

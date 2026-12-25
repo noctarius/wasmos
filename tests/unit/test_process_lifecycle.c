@@ -2943,6 +2943,30 @@ static void s_stats_report_what_the_runtime_holds_for_the_process(void) {
     drop_transition_target(pid);
 }
 
+/* The ring a process_info_at_stats row reports (`ps`, /sys/proc/<pid>/ring):
+ * 0 while the process has only run kernel code, 3 from the moment
+ * process_note_user_mode -- which every entry into CPL 3 / EL0 calls -- marks
+ * it, and still 3 afterwards. */
+static void s_stats_report_the_ring_the_process_runs_in(void) {
+    uint32_t pid = 0;
+    process_stats_t stats;
+
+    be_cpu(0);
+    if (process_spawn("ps-ring", idle_main, 0, &pid) != 0) {
+        CHECK(0, "spawned a target");
+        return;
+    }
+    CHECK(stats_for_pid(pid, &stats) == 0, "the target is enumerated");
+    CHECK(stats.ring == 0u, "a process that only ran kernel code reports ring 0");
+
+    process_note_user_mode(pid);
+    CHECK(stats_for_pid(pid, &stats) == 0, "the user-mode target is enumerated");
+    CHECK(stats.ring == 3u, "a process marked as running at CPL 3 / EL0 reports ring 3");
+    CHECK(stats_for_pid(pid, &stats) == 0 && stats.ring == 3u, "and keeps reporting it");
+
+    drop_transition_target(pid);
+}
+
 int main(void) {
     harness_init();
 
@@ -2986,6 +3010,7 @@ int main(void) {
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();
     s_stats_report_what_the_runtime_holds_for_the_process();
+    s_stats_report_the_ring_the_process_runs_in();
 
     s_healthy_owner_still_runs_and_requeues();
     s_kill_races_the_lifecycle_transitions();

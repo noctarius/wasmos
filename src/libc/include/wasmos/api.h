@@ -84,8 +84,9 @@ typedef struct {
  *     Committed memory, not resident pages: every committed page is backed.
  * last_cpu: CPU id the main thread last ran on.
  * ring: privilege ring the process's code runs in -- 3 once one of its threads
- *     was set up to run at CPL 3 / EL0 (a WARP guest, a ring-3 native image),
- *     0 for code that only runs in the kernel (the wasm3 interpreter's guests,
+ *     was set up to run at CPL 3 / EL0 (a ring-3 native image; a WARP process
+ *     from its first guest call on, so a freshly spawned one can briefly read
+ *     0), 0 for code that only runs in the kernel (the wasm3 interpreter's guests,
  *     a ring-0 native image, the kernel's own processes). The same value as
  *     /sys/proc/<pid>/ring.
  *

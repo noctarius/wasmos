@@ -4,8 +4,10 @@
 // binary units (K, M, G) instead of bytes.
 //
 // The ring column (and `ring=` in the tree) is the privilege ring the
-// process's code runs in, the value of /sys/proc/<pid>/ring: 3 for a WARP
-// guest or a ring-3 native image, 0 for code that only runs in the kernel.
+// process's code runs in, the value of /sys/proc/<pid>/ring: 3 once any of
+// its threads was set up to run at CPL 3 / EL0 -- a ring-3 native image, a
+// WARP process from its first guest call on, so a freshly spawned one can
+// briefly read 0 -- and 0 for code that only runs in the kernel.
 //
 // Memory columns: linmem is the guest linear memory the runtime committed,
 // kstack the kernel stacks of the process's threads, kmem every other kernel
@@ -111,6 +113,9 @@ fn stateName(state: u32) []const u8 {
 
 // One formatted figure per memory column.
 var g_figures: [4][24]u8 = undefined;
+// The thr/live figure, formatted before the row so the row can pad it to the
+// width of its header.
+var g_threads: [24]u8 = undefined;
 
 fn figure(slot: usize, bytes: u64, human: bool) []const u8 {
     if (human) return human_bytes.format(&g_figures[slot], bytes);
@@ -131,24 +136,25 @@ fn printTable(out: *OutBuf, count: usize, human: bool) void {
         const kstack = figure(1, s.thread_kstack_total_bytes, human);
         const kmem = figure(2, s.runtime_bytes, human);
         const mem = figure(3, s.mem_total_bytes, human);
+        const threads = std.fmt.bufPrint(&g_threads, "{d}/{d}", .{ s.thread_count, s.live_thread_count }) catch g_threads[0..0];
         if (human) {
             out.print(
-                "{d:>4} {d:>4} {s:<5} {s:<8} {d:>4} {d}/{d:>1}  {d:>4} {s:>6} {s:>6} {s:>6} {s:>6} {d:>10} {s}\n",
+                "{d:>4} {d:>4} {s:<5} {s:<8} {d:>4} {s:>8} {d:>4} {s:>6} {s:>6} {s:>6} {s:>6} {d:>10} {s}\n",
                 .{
-                    g_pids[i],   g_parents[i],                    stateName(s.state),  runtime_str,
-                    s.ring,      s.thread_count,                  s.live_thread_count, s.last_cpu,
-                    linmem,      kstack,                          kmem,                mem,
-                    s.cpu_ticks, std.mem.sliceTo(&g_names[i], 0),
+                    g_pids[i],                       g_parents[i], stateName(s.state), runtime_str,
+                    s.ring,                          threads,      s.last_cpu,         linmem,
+                    kstack,                          kmem,         mem,                s.cpu_ticks,
+                    std.mem.sliceTo(&g_names[i], 0),
                 },
             );
         } else {
             out.print(
-                "{d:>4} {d:>4} {s:<5} {s:<8} {d:>4} {d}/{d:>1}  {d:>4} {s:>13} {s:>13} {s:>11} {s:>11} {d:>10} {s}\n",
+                "{d:>4} {d:>4} {s:<5} {s:<8} {d:>4} {s:>8} {d:>4} {s:>13} {s:>13} {s:>11} {s:>11} {d:>10} {s}\n",
                 .{
-                    g_pids[i],   g_parents[i],                    stateName(s.state),  runtime_str,
-                    s.ring,      s.thread_count,                  s.live_thread_count, s.last_cpu,
-                    linmem,      kstack,                          kmem,                mem,
-                    s.cpu_ticks, std.mem.sliceTo(&g_names[i], 0),
+                    g_pids[i],                       g_parents[i], stateName(s.state), runtime_str,
+                    s.ring,                          threads,      s.last_cpu,         linmem,
+                    kstack,                          kmem,         mem,                s.cpu_ticks,
+                    std.mem.sliceTo(&g_names[i], 0),
                 },
             );
         }

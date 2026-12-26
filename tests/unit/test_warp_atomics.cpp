@@ -38,6 +38,7 @@
 #include "src/core/common/ILogger.hpp"
 #include "src/core/common/NativeSymbol.hpp"
 #include "src/core/common/Span.hpp"
+#include "src/core/common/VbExceptions.hpp"
 #include "src/core/common/basedataoffsets.hpp"
 #include "src/core/runtime/TrapException.hpp"
 
@@ -180,7 +181,7 @@ constexpr uint32_t kLiveCmpxchg = 144;
  * stored or operand value (the expected value for cmpxchg) and `b` as the
  * replacement; the result is the opcode's result zero-extended, or 0 for a
  * store. */
-Bytes opcode_body(uint8_t op, Variant v) {
+Bytes opcode_body(uint8_t op, Variant v, uint32_t offset) {
     Bytes code;
     code.push_back(0); /* no locals */
     if (v == V_LIVE) {
@@ -207,7 +208,6 @@ Bytes opcode_body(uint8_t op, Variant v) {
         code.push_back(OP_LOCAL_GET);
         uleb(code, 0);
     }
-    uint32_t offset = (v == V_OFFSET) ? kOffset : 0u;
     if (op < kFirstStore) {
         atomic(code, op, offset);
     } else if (op < kFirstRmw) {
@@ -451,19 +451,12 @@ Bytes worker_body() {
     return code;
 }
 
-/* One memory of exactly one page (64 KiB, no growth), every opcode function in
- * every variant, and "worker". */
-Bytes build_module() {
-    std::vector<std::pair<std::string, Bytes>> fns;
-    for (uint32_t op = kFirstLoad; op <= kLast; ++op) {
-        for (uint32_t v = 0; v < V_COUNT; ++v) {
-            fns.emplace_back(export_name(static_cast<uint8_t>(op), static_cast<Variant>(v)),
-                             opcode_body(static_cast<uint8_t>(op), static_cast<Variant>(v)));
-        }
-    }
-    const uint32_t opcode_fns = static_cast<uint32_t>(fns.size());
-    fns.emplace_back("worker", worker_body());
+using Functions = std::vector<std::pair<std::string, Bytes>>;
 
+/* A module of `fns`, the first `opcode_fns` of type 0 and the rest of type 1,
+ * each exported under its name, and one memory of exactly `pages` 64 KiB
+ * pages (no growth). */
+Bytes assemble(const Functions& fns, uint32_t opcode_fns, uint32_t pages) {
     Bytes module = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
     /* type 0: (i32 i64 i64) -> i64; type 1: (i32 i32) -> i64 */
     section(module, 1, {2, 0x60, 3, 0x7F, 0x7E, 0x7E, 1, 0x7E, 0x60, 2, 0x7F, 0x7F, 1, 0x7E});
@@ -473,7 +466,10 @@ Bytes build_module() {
         funcs.push_back(i < opcode_fns ? 0 : 1);
     }
     section(module, 3, funcs);
-    section(module, 5, {1, 0x01, 1, 1});
+    Bytes memory = {1, 0x01};
+    uleb(memory, pages);
+    uleb(memory, pages);
+    section(module, 5, memory);
     Bytes exports;
     uleb(exports, fns.size());
     for (uint32_t i = 0; i < fns.size(); ++i) {
@@ -491,6 +487,52 @@ Bytes build_module() {
     }
     section(module, 10, code);
     return module;
+}
+
+/* One memory of exactly one page (64 KiB, no growth), every opcode function in
+ * every variant, and "worker". */
+Bytes build_module() {
+    Functions fns;
+    for (uint32_t op = kFirstLoad; op <= kLast; ++op) {
+        for (uint32_t v = 0; v < V_COUNT; ++v) {
+            fns.emplace_back(export_name(static_cast<uint8_t>(op), static_cast<Variant>(v)),
+                             opcode_body(static_cast<uint8_t>(op),
+                                         static_cast<Variant>(v),
+                                         v == V_OFFSET ? kOffset : 0u));
+        }
+    }
+    const uint32_t opcode_fns = static_cast<uint32_t>(fns.size());
+    fns.emplace_back("worker", worker_body());
+    return assemble(fns, opcode_fns, 1u);
+}
+
+/* Large memarg offsets, each taking another address computation path:
+ * above 4095 an aarch64 ADD immediate needs its shifted form, above 0xFFFFFF
+ * aarch64 adds through a temporary register, and above INT32_MAX x86_64 adds
+ * through the spill region. The effective address is address + offset
+ * computed in 33 bits (WebAssembly core, "Memory Instructions"): a sum that a
+ * 32-bit add would wrap to a small address is out of bounds. */
+constexpr uint32_t kLargeOffsets[] = {0x1238u, 0x1000008u, 0x80000010u};
+/* The largest offset that stays inside the large-offset module's memory. */
+constexpr uint32_t kLargeInBounds = 0x1000008u;
+constexpr uint32_t kLargePages = 260u; /* 0x1040000 bytes */
+
+std::string large_name(uint8_t op, uint32_t offset) {
+    char name[24];
+    std::snprintf(name, sizeof(name), "op%02x_off%x", op, offset);
+    return name;
+}
+
+/* Every opcode function with each of kLargeOffsets, over kLargePages pages. */
+Bytes build_large_offset_module() {
+    Functions fns;
+    for (uint32_t op = kFirstLoad; op <= kLast; ++op) {
+        for (uint32_t offset : kLargeOffsets) {
+            fns.emplace_back(large_name(static_cast<uint8_t>(op), offset),
+                             opcode_body(static_cast<uint8_t>(op), V_DYNAMIC, offset));
+        }
+    }
+    return assemble(fns, static_cast<uint32_t>(fns.size()), kLargePages);
 }
 
 /* --- Reference semantics -------------------------------------------------- */
@@ -562,6 +604,7 @@ uint64_t reference(uint8_t op, uint8_t* mem, uint32_t addr, uint64_t a, uint64_t
 
 vb::ILogger g_logger;
 Bytes g_bytes;
+Bytes g_large_offset_bytes;
 
 struct Instance {
     std::unique_ptr<vb::WasmModule> wasm;
@@ -569,18 +612,23 @@ struct Instance {
 };
 
 /* `pressure` compiles with WARP's simulated high register pressure, which
- * spills where the normal allocator keeps values in registers. */
-bool instantiate(Instance& inst, bool pressure) {
+ * spills where the normal allocator keeps values in registers. `mem` points
+ * at wasm address `region`, of which `region_len` bytes are accessible. */
+bool instantiate(Instance& inst,
+                 bool pressure,
+                 const Bytes& bytes = g_bytes,
+                 uint32_t region = 0u,
+                 uint32_t region_len = 65536u) {
     inst.wasm.reset(new vb::WasmModule(g_logger));
     vb::WasmModule::CompileResult compiled =
-        inst.wasm->compile(vb::Span<uint8_t const>(g_bytes.data(), g_bytes.size()),
+        inst.wasm->compile(vb::Span<uint8_t const>(bytes.data(), bytes.size()),
                            vb::Span<vb::NativeSymbol const>(),
                            pressure);
     inst.wasm->initFromCompiledBinary(compiled.getModule().span(),
                                       vb::Span<vb::NativeSymbol const>(),
                                       compiled.getDebugSymbol().span());
     inst.wasm->start(stack_fence());
-    inst.mem = inst.wasm->getLinearMemoryRegion(0u, 65536u);
+    inst.mem = inst.wasm->getLinearMemoryRegion(region, region_len);
     return inst.mem != nullptr;
 }
 
@@ -797,26 +845,125 @@ int test_misaligned_and_out_of_bounds_accesses_trap() {
     return rc != 0 ? rc : check_misaligned_and_out_of_bounds_accesses_trap(true);
 }
 
-/* An atomic memarg must name exactly the natural alignment (threads proposal,
- * validation): i32.atomic.rmw.add with alignment 1 does not compile. */
-int test_wrong_alignment_immediate_is_rejected() {
+/* i32.atomic.rmw.add at address 0 with alignment immediate `align`, in a
+ * function () -> i32. */
+Bytes alignment_module(uint8_t align) {
     Bytes module = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
     section(module, 1, {1, 0x60, 0, 1, 0x7F});
     section(module, 3, {1, 0});
     section(module, 5, {1, 0x01, 1, 1});
-    section(
-        module, 10, {1, 10, 0, OP_I32_CONST, 0, OP_I32_CONST, 1, OP_ATOMIC, 0x1E, 1, 0, OP_END});
+    section(module,
+            10,
+            {1, 10, 0, OP_I32_CONST, 0, OP_I32_CONST, 1, OP_ATOMIC, 0x1E, align, 0, OP_END});
+    return module;
+}
+
+/* The message of the vb::ValidationException compiling `module` throws, or
+ * nullptr when it compiles. */
+const char* validation_error(const Bytes& module) {
     try {
         vb::WasmModule wasm(g_logger);
         wasm.initFromBytecode(vb::Span<uint8_t const>(module.data(), module.size()),
                               vb::Span<vb::NativeSymbol const>(),
                               false);
-    } catch (const vb::TrapException&) {
-        return __LINE__;
-    } catch (const std::exception&) {
-        return 0;
+    } catch (const vb::ValidationException& error) {
+        return error.what();
     }
-    return __LINE__;
+    return nullptr;
+}
+
+/* An atomic memarg must name exactly the natural alignment (threads proposal,
+ * validation): i32.atomic.rmw.add with alignment 1 or 3 is refused as
+ * Alignment_out_of_range, and the same instruction with alignment 2 compiles. */
+int test_wrong_alignment_immediate_is_rejected() {
+    for (uint8_t align : {static_cast<uint8_t>(1u), static_cast<uint8_t>(3u)}) {
+        const char* error = validation_error(alignment_module(align));
+        if (error == nullptr || std::strcmp(error, "Alignment out of range") != 0) {
+            std::fprintf(stderr,
+                         "alignment %u: %s\n",
+                         static_cast<unsigned>(align),
+                         error != nullptr ? error : "compiled");
+            return __LINE__;
+        }
+    }
+    const char* natural = validation_error(alignment_module(2u));
+    if (natural != nullptr) {
+        std::fprintf(stderr, "natural alignment refused: %s\n", natural);
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* Every opcode with each large offset: where address + offset is inside
+ * memory the result and the bytes around the access match the reference;
+ * where a 32-bit add would wrap address + offset to 16 (an aligned address
+ * inside memory) the access traps and memory is untouched. WARP's bounds
+ * check reports an effective address at or above 2^32 as
+ * LINMEM_COULDNOTEXTEND (Runtime::handleExtensionRequest refuses any length
+ * past UINT32_MAX) rather than LINMEM_OUTOFBOUNDSACCESS; either is the trap. */
+int check_large_offsets(bool pressure) {
+    constexpr uint32_t kWindow = 512u;
+    constexpr uint32_t kTarget = kLargeInBounds + 256u; /* 8-byte aligned */
+    constexpr uint32_t kWrapped = 16u;
+    Instance inst;
+    if (!instantiate(inst, pressure, g_large_offset_bytes, 0u, kLargePages * 65536u)) {
+        return __LINE__;
+    }
+    uint8_t* window = inst.mem + kTarget - 256u;
+    uint8_t want[kWindow];
+    uint8_t low[kWindow];
+    for (uint32_t op = kFirstLoad; op <= kLast; ++op) {
+        for (uint32_t offset : kLargeOffsets) {
+            std::string name = large_name(static_cast<uint8_t>(op), offset);
+            if (offset <= kLargeInBounds) {
+                for (uint64_t a : kValues) {
+                    fill(window);
+                    std::memcpy(want, window, kWindow);
+                    uint64_t expect = reference(static_cast<uint8_t>(op), want, 256u, a, kValues[2]);
+                    auto r = inst.wasm->callExportedFunctionWithName<1>(
+                        stack_fence(), name.c_str(), kTarget - offset, a, kValues[2]);
+                    if (r[0].i64 != expect || std::memcmp(want, window, kWindow) != 0) {
+                        std::fprintf(stderr,
+                                     "op 0xfe %02x offset 0x%x: got %016llx want %016llx%s\n",
+                                     op,
+                                     offset,
+                                     static_cast<unsigned long long>(r[0].i64),
+                                     static_cast<unsigned long long>(expect),
+                                     std::memcmp(want, window, kWindow) != 0 ? " (memory differs)"
+                                                                             : "");
+                        return __LINE__;
+                    }
+                }
+            }
+            fill(inst.mem);
+            std::memcpy(low, inst.mem, kWindow);
+            uint32_t addr = static_cast<uint32_t>((1ull << 32) - offset + kWrapped);
+            uint32_t trap = UINT32_MAX;
+            try {
+                static_cast<void>(inst.wasm->callExportedFunctionWithName<1>(
+                    stack_fence(), name.c_str(), addr, kValues[0], kValues[1]));
+            } catch (const vb::TrapException& error) {
+                trap = static_cast<uint32_t>(error.getTrapCode());
+            }
+            if ((trap != static_cast<uint32_t>(vb::TrapCode::LINMEM_OUTOFBOUNDSACCESS) &&
+                 trap != static_cast<uint32_t>(vb::TrapCode::LINMEM_COULDNOTEXTEND)) ||
+                std::memcmp(low, inst.mem, kWindow) != 0) {
+                std::fprintf(stderr,
+                             "op 0xfe %02x: address 0x%x + offset 0x%x did not trap (trap %u)\n",
+                             op,
+                             addr,
+                             offset,
+                             trap);
+                return __LINE__;
+            }
+        }
+    }
+    return 0;
+}
+
+int test_large_offsets_and_wrapping_addresses() {
+    int rc = check_large_offsets(false);
+    return rc != 0 ? rc : check_large_offsets(true);
 }
 
 /* --- Two instances over one memory ---------------------------------------- */
@@ -1041,12 +1188,14 @@ int test_two_threads_lose_no_update() {
 
 int main() {
     g_bytes = build_module();
+    g_large_offset_bytes = build_large_offset_module();
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_every_opcode_matches_the_reference),
         WASMOS_TEST_CASE(test_cmpxchg_compares_the_truncated_expected_value),
         WASMOS_TEST_CASE(test_constant_address_and_live_values),
         WASMOS_TEST_CASE(test_misaligned_and_out_of_bounds_accesses_trap),
         WASMOS_TEST_CASE(test_wrong_alignment_immediate_is_rejected),
+        WASMOS_TEST_CASE(test_large_offsets_and_wrapping_addresses),
         WASMOS_TEST_CASE(test_two_threads_lose_no_update),
     };
     vb::WasmModule::initEnvironment(std::malloc, hook_realloc, hook_free);

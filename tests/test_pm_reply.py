@@ -9,7 +9,10 @@ IPC_REPLIES_OWED_MAX replies (plus what was already queued at the process
 manager), then refused with IPC_ERR_FULL, and the refusal holds once the process
 manager has caught up -- so a client cannot grow kernel memory by flooding. A
 third endpoint is answered meanwhile, and when the second drains, every request
-it had admitted was answered.
+it had admitted was answered. A fourth endpoint, full, asks for answers the
+process manager gives later -- a PROC_IPC_SPAWN_PATH, answered once the package
+is read, and a PROC_IPC_WAIT on that child, answered once it exits -- and both
+must arrive behind its 32 messages.
 
 Regression: #137 -- the process manager sent each reply once and gave up on
 IPC_ERR_FULL, so a client whose endpoint was momentarily full never received its
@@ -45,6 +48,10 @@ DRAINED = re.compile(
     rb"\[test\] pm reply drained: fills=(-?\d+) replies=(-?\d+) accepted=(-?\d+)"
 )
 RESEND = re.compile(rb"\[test\] pm reply resend: asked=(-?\d+) reply=(\w+)")
+DEFERRED = re.compile(
+    rb"\[test\] pm reply deferred: spawn-asked=(-?\d+) fills=(-?\d+) spawn=(\w+) "
+    rb"wait-asked=(-?\d+) fills=(-?\d+) wait=(\w+)"
+)
 DONE = b"[test] pm reply done"
 PANIC = b"KERNEL PANIC"
 
@@ -56,12 +63,12 @@ class PmReplyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cfg = default_config()
-        cls.session = QemuSession(cfg, timeout_s=150, echo=True)
+        cls.session = QemuSession(cfg, timeout_s=200, echo=True)
         cls.session.start()
         cls.session.require_prompt()
         mark = cls.session.mark()
         cls.session.send("spawn /boot/examples/pm_reply_probe")
-        cls.ended = cls.session.expect_from(mark, DONE, timeout_s=90)
+        cls.ended = cls.session.expect_from(mark, DONE, timeout_s=120)
         cls.output = bytes(cls.session.buf[mark:])
 
     @classmethod
@@ -135,6 +142,30 @@ class PmReplyTest(unittest.TestCase):
         resend = self._line(RESEND)
         self.assertEqual(int(resend.group(1)), 0, "a drained endpoint may ask again")
         self.assertEqual(resend.group(2), b"yes", "and is answered")
+
+    def test_a_deferred_reply_reaches_a_full_client(self):
+        """A spawn reply and a wait reply, each answered later, reach a full endpoint."""
+        line = self._line(DEFERRED)
+        self.assertEqual(int(line.group(1)), 0, "the spawn request was sent")
+        self.assertEqual(
+            int(line.group(2)), IPC_QUEUE_DEPTH, "every earlier message arrived"
+        )
+        self.assertEqual(
+            line.group(3),
+            b"yes",
+            "the reply to a PROC_IPC_SPAWN_PATH, answered after the package read, "
+            "was lost on a full endpoint",
+        )
+        self.assertEqual(int(line.group(4)), 0, "the wait request was sent")
+        self.assertEqual(
+            int(line.group(5)), IPC_QUEUE_DEPTH, "every earlier message arrived"
+        )
+        self.assertEqual(
+            line.group(6),
+            b"yes",
+            "the reply to a PROC_IPC_WAIT, answered when the child exited, "
+            "was lost on a full endpoint",
+        )
 
 
 if __name__ == "__main__":

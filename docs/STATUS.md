@@ -99,8 +99,19 @@ linked feature documents for rationale and rollout plans.
   docs/architecture/12, "Copies"); a release or an owner exit on another CPU
   frees the frames at the copy's end, and a page that cannot take a reference
   refuses the copy with `FRAME_REFS` (`test_xfer_buffer_object`, #848).
-  `pm_foreign_xfer_ptr` (#852) and the console ring (#949) still reach
-  transfer-buffer frames without a reference.
+  The console ring (#949) still reaches transfer-buffer frames without a
+  reference.
+- The process manager reaches a transfer buffer a request names (service and
+  class registration, class lookup/subscribe/unregister, name subscribe,
+  broker and exec-handler registration, spawn caps v2, spawn by path, module
+  metadata) only through `pm_client_buffer_read` / `pm_client_buffer_write`
+  (`process_manager_client_buffer.c`): copies on the same core, with the
+  client's own authority, bounded by the buffer's own size and holding its
+  frames for the copy. A class lookup writes at most what the buffer holds and
+  still replies with the total. Descriptors are copied before they are
+  validated, so the registries act on what PM checked
+  (`test_pm_client_buffers`, #852). Whether these requests should also need a
+  lend to PM is #1071.
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls

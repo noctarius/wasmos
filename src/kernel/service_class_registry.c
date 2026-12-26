@@ -175,18 +175,20 @@ int service_class_registry_remove(const char* class_name, uint32_t instance, uin
     return -1;
 }
 
-/* Lists the providers of a class in ascending instance order.
+/* Lists the providers of a class in ascending instance order, from position
+ * `first` on.
  *
- * Returns the TOTAL number of matching providers, which can exceed `max`: only
- * the first `max` are written to `out`, and a return greater than `max` means
- * the caller's buffer was too small.  Passing out == 0 (or max == 0) therefore
- * counts without copying.  An empty or NULL class name returns 0.
+ * Returns the TOTAL number of matching providers, which can exceed first +
+ * `max`: only positions [first, first + max) are written to out[0..max), and a
+ * return greater than first + max means more follow.  Passing out == 0 (or
+ * max == 0) therefore counts without copying.  An empty or NULL class name
+ * returns 0.
  *
  * The copied entries are snapshots; the endpoint or pid can change the moment
  * the lock-free walk finishes.  Cost is O(providers^2) in the number of matches,
  * since each pass rescans for the next instance. */
-uint32_t service_class_registry_lookup(const char* class_name, service_class_provider_t* out,
-                                       uint32_t max) {
+uint32_t service_class_registry_lookup_from(const char* class_name, uint32_t first,
+                                            service_class_provider_t* out, uint32_t max) {
     uint32_t total = 0;
     uint32_t last = 0;
     uint8_t have_last = 0;
@@ -215,16 +217,21 @@ uint32_t service_class_registry_lookup(const char* class_name, service_class_pro
         if (!best) {
             break;
         }
-        if (out && total < max) {
-            out[total].instance = best->instance;
-            out[total].endpoint = best->endpoint;
-            out[total].pid = best->pid;
+        if (out && total >= first && total - first < max) {
+            out[total - first].instance = best->instance;
+            out[total - first].endpoint = best->endpoint;
+            out[total - first].pid = best->pid;
         }
         last = best->instance;
         have_last = 1;
         total++;
     }
     return total;
+}
+
+uint32_t service_class_registry_lookup(const char* class_name, service_class_provider_t* out,
+                                       uint32_t max) {
+    return service_class_registry_lookup_from(class_name, 0u, out, max);
 }
 
 int service_class_registry_provided_by(const char* class_name, uint32_t pid) {

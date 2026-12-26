@@ -69,6 +69,13 @@ int service_class_registry_remove(const char* class_name, uint32_t instance, uin
 uint32_t service_class_registry_lookup(const char* class_name, service_class_provider_t* out,
                                        uint32_t max);
 
+/* As service_class_registry_lookup, from ascending position `first`: writes
+ * the providers at positions [first, first + max) to out[0..max) and returns
+ * the total match count. A caller filling an area in pieces passes each
+ * piece's first position. */
+uint32_t service_class_registry_lookup_from(const char* class_name, uint32_t first,
+                                            service_class_provider_t* out, uint32_t max);
+
 /* The provider of class_name at position `index` in ascending instance order,
  * into *out. Returns 0, or -1 when the class has fewer than index + 1
  * providers or an argument is NULL or empty. Cost is O(index * providers). */

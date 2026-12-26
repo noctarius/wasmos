@@ -508,9 +508,11 @@ maximum (255 bytes for WFS) and an arbitrarily deep path are both expressible.
 The reply carries the resolved working directory back in the same buffer, with
 its length in `arg1` (`arg0` stays the operation status).
 
-Path-only requests where the *kernel* reads the caller's buffer directly (spawn
-paths, service-register descriptors) need no grant at all — the kernel resolves
-the caller-owned object by ownership (`pm_foreign_xfer_ptr`).
+Path-only requests the *kernel* serves from the caller's buffer (spawn paths,
+service-register descriptors) need no grant at all -- the process manager
+copies out of the caller-owned object with the caller's own authority
+(`pm_client_buffer_read`, [Transfer Buffers & DMA](12-dma-transfers.md),
+"Copies").
 
 **READDIR** lists the client's working directory into a buffer the client owns
 and lends fs-manager WRITE: `arg0` = cursor, `arg1` = capacity, `arg2` = the

@@ -1015,6 +1015,14 @@ registers from a `svc_register_desc_t` in a transfer buffer; `SVC_IPC_REGISTER_R
 and `SVC_IPC_LOOKUP_REQ` (`0x220`/`0x221`) carry the name packed in the four
 argument words, so they reach names of up to 16 characters only.
 
+A request that names a transfer buffer -- a descriptor, a class name, or the
+area a class lookup fills -- names one the caller owns, or holds a borrow on
+with the right the access needs. The PM copies out of it and into it with the
+caller's own authority, within the buffer's own size, holding its frames for
+each copy ([Transfer Buffers & DMA](12-dma-transfers.md), "Copies"): a range
+that leaves the buffer is refused with `WASMOS_ERR_PROC_PM_CALLER_FSBUF`, and
+a release on another CPU frees the frames only after the copy.
+
 ##### Name Watches: await a dependency, never poll for it
 
 A service that needs another resolves it by **watching its name**, not by
@@ -1063,6 +1071,11 @@ class** plus an **instance** index, alongside its concrete name, in one
 | —                              | `SVC_IPC_UNSUBSCRIBE_CLASS_REQ` | Drop a subscription                                      |
 
 A class name holds at most `WASMOS_SVC_CLASS_MAX = 16` bytes including its NUL.
+`SVC_IPC_LOOKUP_CLASS_REQ` names the caller's buffer (`arg0`, the class name
+at offset 0) and the most entries to write (`arg1`). The PM overwrites the
+buffer with `svc_class_entry_t` records, at most `arg1` and at most as many as
+the buffer holds, and replies with the total number of providers in `arg0`; a
+total above what was written means more exist.
 A `(class, instance)` held by another owner is refused with
 `WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN`; a second registration by the same owner
 updates the endpoint without an event.

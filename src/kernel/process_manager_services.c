@@ -435,7 +435,9 @@ static int pm_service_register_refuse(uint32_t pm_context_id, const ipc_message_
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK ? 0 : -1;
+    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
+               ? 0
+               : WASMOS_ERR_PROC_PM_REPLY_SEND;
 }
 
 int pm_handle_service_register_desc(uint32_t pm_context_id, const ipc_message_t* msg) {
@@ -444,36 +446,42 @@ int pm_handle_service_register_desc(uint32_t pm_context_id, const ipc_message_t*
     uint32_t service_owner = 0;
     uint32_t service_ep = IPC_ENDPOINT_NONE;
     uint32_t len = (uint32_t)msg->arg1;
+    uint32_t buffer_size = 0;
     int track_fs = 0;
     ipc_message_t resp;
-    const svc_register_desc_t* desc;
+    svc_register_desc_t desc;
     uint32_t i;
 
     if (ipc_endpoint_owner(msg->source, &reply_owner) != IPC_OK) {
         return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
     }
-    if (len < WASMOS_SVC_REGISTER_DESC_V1_BYTES || len > xfer_buffer_size(BUFFER_KIND_TRANSFER)) {
+    if (len < WASMOS_SVC_REGISTER_DESC_V1_BYTES) {
         return WASMOS_ERR_PROC_PM_INVALID_MODULE;
     }
-    /* The descriptor lives in the caller's own transfer buffer; arg2 carries its
-     * buffer_id (the caller owns it). PM reads it directly (kernel). */
-    desc = (const svc_register_desc_t*)pm_foreign_xfer_ptr((uint32_t)msg->arg2, reply_owner, 0);
-    if (!desc) {
+    /* The descriptor is the first `len` bytes of the caller's transfer buffer
+     * (arg2), copied out of it: a v1 descriptor leaves the v2 fields zero. */
+    memset(&desc, 0, sizeof(desc));
+    if (pm_client_buffer_size(reply_owner, (uint32_t)msg->arg2, &buffer_size) != WASMOS_ERR_NONE ||
+        len > buffer_size ||
+        pm_client_buffer_read(reply_owner,
+                              (uint32_t)msg->arg2,
+                              0u,
+                              len < (uint32_t)sizeof(desc) ? len : (uint32_t)sizeof(desc),
+                              &desc) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    if (desc->version < 1u || desc->version > WASMOS_SVC_REGISTER_DESC_VERSION) {
+    if (desc.version < 1u || desc.version > WASMOS_SVC_REGISTER_DESC_VERSION) {
         return WASMOS_ERR_PROC_PM_INVALID_MODULE;
     }
-    /* Copy the name out of the shared buffer and force NUL termination. */
-    for (i = 0; i + 1u < sizeof(name) && desc->name[i] != '\0'; ++i) {
-        name[i] = desc->name[i];
+    for (i = 0; i + 1u < sizeof(name) && desc.name[i] != '\0'; ++i) {
+        name[i] = desc.name[i];
     }
     name[i] = '\0';
     if (name[0] == '\0') {
         return WASMOS_ERR_PROC_PM_INVALID_NAME;
     }
     pm_service_class_ensure(pm_context_id);
-    service_ep = desc->service_endpoint;
+    service_ep = desc.service_endpoint;
     track_fs = (strcmp(name, "fs") == 0) || (strcmp(name, "fs.vfs") == 0);
     /* The endpoint being registered must belong to the same context as the
      * reply endpoint — a caller may only register its own endpoints. */
@@ -482,7 +490,7 @@ int pm_handle_service_register_desc(uint32_t pm_context_id, const ipc_message_t*
             klog_write("[pm] fs register endpoint owner mismatch\n");
         return pm_service_register_refuse(pm_context_id, msg, WASMOS_ERR_PROC_PM_NOT_AUTHORIZED);
     }
-    if (pm_service_set(name, service_ep, reply_owner, desc->flags) != 0) {
+    if (pm_service_set(name, service_ep, reply_owner, desc.flags) != 0) {
         if (track_fs)
             klog_write("[pm] fs register service set failed\n");
         return pm_service_register_refuse(pm_context_id, msg, WASMOS_ERR_PROC_PM_SVC_NAME_TAKEN);
@@ -490,7 +498,7 @@ int pm_handle_service_register_desc(uint32_t pm_context_id, const ipc_message_t*
     pm_update_well_known_service_endpoint(name, service_ep);
     /* v2+ descriptors may additionally register the service under a virtual
      * class; only holders of CAP_SVC_CLASS_REGISTER may claim a class. */
-    if (desc->version >= 2u && len >= sizeof(svc_register_desc_t) && desc->class_name[0] != '\0') {
+    if (desc.version >= 2u && len >= sizeof(svc_register_desc_t) && desc.class_name[0] != '\0') {
         char class_name[WASMOS_SVC_CLASS_MAX];
         process_t* provider;
         uint32_t provider_pid;
@@ -498,12 +506,13 @@ int pm_handle_service_register_desc(uint32_t pm_context_id, const ipc_message_t*
             return pm_service_register_refuse(
                 pm_context_id, msg, WASMOS_ERR_PROC_PM_NOT_AUTHORIZED);
         }
-        str_copy(class_name, sizeof(class_name), desc->class_name);
+        desc.class_name[sizeof(desc.class_name) - 1u] = '\0';
+        str_copy(class_name, sizeof(class_name), desc.class_name);
         pm_service_class_ensure(pm_context_id);
         provider = process_find_by_context(reply_owner);
         provider_pid = provider ? provider->pid : 0;
         if (service_class_registry_add(
-                class_name, desc->instance, service_ep, reply_owner, provider_pid) != 0) {
+                class_name, desc.instance, service_ep, reply_owner, provider_pid) != 0) {
             return pm_service_register_refuse(
                 pm_context_id, msg, WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN);
         }
@@ -556,36 +565,66 @@ int pm_handle_service_lookup(uint32_t pm_context_id, const ipc_message_t* msg) {
                : WASMOS_ERR_PROC_PM_REPLY_SEND;
 }
 
+_Static_assert(sizeof(service_class_provider_t) == sizeof(svc_class_entry_t),
+               "the registry's provider record is the wire svc_class_entry_t");
+
+/* Entries a class lookup stages on the stack per write into the caller's
+ * buffer. */
+#define PM_LOOKUP_CLASS_CHUNK 32u
+
 /* Enumerate providers of a virtual class. The caller's transfer buffer (arg0)
  * carries the class name NUL-terminated at offset 0 on input; PM overwrites it
- * with a svc_class_entry_t[] and replies with the total match count (arg1 caps
- * how many entries the buffer holds). Failures are BAD_ENDPOINT, CALLER_FSBUF
- * and REPLY_SEND. */
+ * with a svc_class_entry_t[] and replies with the total match count. arg1 caps
+ * how many entries PM writes, and so does the buffer's own size: PM writes at
+ * most min(arg1, size / sizeof(svc_class_entry_t), total) entries, so a reply
+ * count above what the caller can hold means more providers exist than were
+ * written. Failures are BAD_ENDPOINT, CALLER_FSBUF (the buffer cannot be read
+ * or written by the caller) and REPLY_SEND. */
 int pm_handle_service_lookup_class(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner = 0;
     uint32_t buffer_id = (uint32_t)msg->arg0;
     uint32_t max_entries = (uint32_t)msg->arg1;
     char class_name[WASMOS_SVC_CLASS_MAX];
+    service_class_provider_t chunk[PM_LOOKUP_CLASS_CHUNK];
+    uint32_t buffer_size = 0;
     uint32_t cap_entries;
     uint32_t count;
-    uint8_t* buf;
+    uint32_t written;
     ipc_message_t resp;
 
     if (ipc_endpoint_owner(msg->source, &owner) != IPC_OK) {
         return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
     }
-    /* Cast away const: the caller owns this transfer buffer and hands it in for
-     * PM to fill with the result array (same write pattern as FS-read replies). */
-    buf = ptr_cast(uint8_t, pm_foreign_xfer_ptr(buffer_id, owner, 0));
-    if (!buf) {
+    if (pm_client_buffer_size(owner, buffer_id, &buffer_size) != WASMOS_ERR_NONE ||
+        pm_client_buffer_read_string(owner, buffer_id, class_name, sizeof(class_name)) !=
+            WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    str_copy(class_name, sizeof(class_name), (const char*)buf);
-    cap_entries = xfer_buffer_size(BUFFER_KIND_TRANSFER) / (uint32_t)sizeof(svc_class_entry_t);
+    cap_entries = buffer_size / (uint32_t)sizeof(svc_class_entry_t);
     if (max_entries > cap_entries) {
         max_entries = cap_entries;
     }
-    count = service_class_registry_lookup(class_name, (service_class_provider_t*)buf, max_entries);
+    count = service_class_registry_lookup_from(
+        class_name,
+        0u,
+        chunk,
+        max_entries < PM_LOOKUP_CLASS_CHUNK ? max_entries : PM_LOOKUP_CLASS_CHUNK);
+    written = count < max_entries ? count : max_entries;
+    for (uint32_t first = 0; first < written;) {
+        uint32_t n =
+            written - first < PM_LOOKUP_CLASS_CHUNK ? written - first : PM_LOOKUP_CLASS_CHUNK;
+        if (first != 0u) {
+            (void)service_class_registry_lookup_from(class_name, first, chunk, n);
+        }
+        if (pm_client_buffer_write(owner,
+                                   buffer_id,
+                                   first * (uint32_t)sizeof(svc_class_entry_t),
+                                   n * (uint32_t)sizeof(svc_class_entry_t),
+                                   chunk) != WASMOS_ERR_NONE) {
+            return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+        }
+        first += n;
+    }
     resp.type = SVC_IPC_LOOKUP_CLASS_RESP;
     resp.source = g_pm.proc_endpoint;
     resp.destination = msg->source;
@@ -642,18 +681,16 @@ int pm_handle_class_subscribe(uint32_t pm_context_id, const ipc_message_t* msg) 
     uint32_t notify_endpoint = (uint32_t)msg->arg0;
     uint32_t buffer_id = (uint32_t)msg->arg1;
     char class_name[WASMOS_SVC_CLASS_MAX];
-    const uint8_t* buf;
     int rc;
 
     rc = pm_service_notify_owner(msg, notify_endpoint, &owner);
     if (rc != 0) {
         return rc;
     }
-    buf = pm_foreign_xfer_ptr(buffer_id, owner, 0);
-    if (!buf) {
+    if (pm_client_buffer_read_string(owner, buffer_id, class_name, sizeof(class_name)) !=
+        WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    str_copy(class_name, sizeof(class_name), (const char*)buf);
     pm_service_class_ensure(pm_context_id);
     if (service_class_registry_subscribe(class_name, notify_endpoint, owner) != 0) {
         return WASMOS_ERR_PROC_PM_INVALID_NAME;
@@ -668,18 +705,16 @@ int pm_handle_class_unsubscribe(uint32_t pm_context_id, const ipc_message_t* msg
     uint32_t owner = 0;
     uint32_t notify_endpoint = (uint32_t)msg->arg0;
     char class_name[WASMOS_SVC_CLASS_MAX];
-    const uint8_t* buf;
     int rc;
 
     rc = pm_service_notify_owner(msg, notify_endpoint, &owner);
     if (rc != 0) {
         return rc;
     }
-    buf = pm_foreign_xfer_ptr((uint32_t)msg->arg1, owner, 0);
-    if (!buf) {
+    if (pm_client_buffer_read_string(owner, (uint32_t)msg->arg1, class_name, sizeof(class_name)) !=
+        WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    str_copy(class_name, sizeof(class_name), (const char*)buf);
     if (service_class_registry_unsubscribe(class_name, notify_endpoint) != 0) {
         return WASMOS_ERR_PROC_PM_INVALID_NAME;
     }
@@ -691,16 +726,17 @@ int pm_handle_class_unsubscribe(uint32_t pm_context_id, const ipc_message_t* msg
  * svc_name_subscribe_desc_t in it. The descriptor's notify_endpoint must belong
  * to the caller.
  *
- * Failures: BAD_ENDPOINT, NOT_AUTHORIZED, CALLER_FSBUF when the buffer or the
- * range in it cannot be read, SVC_SUB_BAD_DESC for a short descriptor, an
- * unknown version or an empty name, SVC_SUB_NO_SPACE when the subscription table
- * cannot grow, REPLY_SEND. */
+ * Failures: BAD_ENDPOINT, NOT_AUTHORIZED, CALLER_FSBUF when the buffer cannot
+ * be read or [offset, offset + size) leaves it, SVC_SUB_BAD_DESC for a short
+ * descriptor, an unknown version or an empty name, SVC_SUB_NO_SPACE when the
+ * subscription table cannot grow, REPLY_SEND. */
 int pm_handle_name_subscribe(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner = 0;
+    uint32_t buffer_id = (uint32_t)msg->arg0;
     uint32_t offset = (uint32_t)msg->arg1;
     uint32_t size = (uint32_t)msg->arg2;
-    const uint8_t* buf;
-    const svc_name_subscribe_desc_t* desc;
+    uint32_t buffer_size = 0;
+    svc_name_subscribe_desc_t desc;
     char name[WASMOS_SVC_NAME_MAX];
     uint32_t i;
     int rc;
@@ -708,33 +744,31 @@ int pm_handle_name_subscribe(uint32_t pm_context_id, const ipc_message_t* msg) {
     if (ipc_endpoint_owner(msg->source, &owner) != IPC_OK) {
         return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
     }
-    if (size < (uint32_t)sizeof(svc_name_subscribe_desc_t) ||
-        offset > xfer_buffer_size(BUFFER_KIND_TRANSFER) ||
-        size > xfer_buffer_size(BUFFER_KIND_TRANSFER) - offset) {
+    if (size < (uint32_t)sizeof(desc)) {
         return WASMOS_ERR_PROC_PM_SVC_SUB_BAD_DESC;
     }
-    buf = pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner, 0);
-    if (!buf) {
+    if (pm_client_buffer_size(owner, buffer_id, &buffer_size) != WASMOS_ERR_NONE ||
+        offset > buffer_size || size > buffer_size - offset ||
+        pm_client_buffer_read(owner, buffer_id, offset, (uint32_t)sizeof(desc), &desc) !=
+            WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    desc = (const svc_name_subscribe_desc_t*)(buf + offset);
-    if (desc->version != WASMOS_SVC_NAME_SUBSCRIBE_DESC_VERSION) {
+    if (desc.version != WASMOS_SVC_NAME_SUBSCRIBE_DESC_VERSION) {
         return WASMOS_ERR_PROC_PM_SVC_SUB_BAD_DESC;
     }
-    /* Copy the name out of the shared buffer and force NUL termination. */
-    for (i = 0; i + 1u < sizeof(name) && desc->name[i] != '\0'; ++i) {
-        name[i] = desc->name[i];
+    for (i = 0; i + 1u < sizeof(name) && desc.name[i] != '\0'; ++i) {
+        name[i] = desc.name[i];
     }
     name[i] = '\0';
     if (name[0] == '\0') {
         return WASMOS_ERR_PROC_PM_SVC_SUB_BAD_DESC;
     }
-    rc = pm_service_notify_owner(msg, desc->notify_endpoint, &owner);
+    rc = pm_service_notify_owner(msg, desc.notify_endpoint, &owner);
     if (rc != 0) {
         return rc;
     }
     pm_service_class_ensure(pm_context_id);
-    if (service_name_watch_subscribe(name, desc->notify_endpoint, desc->cookie, owner) != 0) {
+    if (service_name_watch_subscribe(name, desc.notify_endpoint, desc.cookie, owner) != 0) {
         return WASMOS_ERR_PROC_PM_SVC_SUB_NO_SPACE;
     }
     return pm_service_reply_ok(pm_context_id, msg, SVC_IPC_SUBSCRIBE_NAME_RESP);
@@ -772,17 +806,15 @@ int pm_handle_class_unregister(uint32_t pm_context_id, const ipc_message_t* msg)
     uint32_t buffer_id = (uint32_t)msg->arg0;
     uint32_t instance = (uint32_t)msg->arg1;
     char class_name[WASMOS_SVC_CLASS_MAX];
-    const uint8_t* buf;
     ipc_message_t resp;
 
     if (ipc_endpoint_owner(msg->source, &owner) != IPC_OK) {
         return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
     }
-    buf = pm_foreign_xfer_ptr(buffer_id, owner, 0);
-    if (!buf) {
+    if (pm_client_buffer_read_string(owner, buffer_id, class_name, sizeof(class_name)) !=
+        WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    str_copy(class_name, sizeof(class_name), (const char*)buf);
     pm_service_class_ensure(pm_context_id);
     if (service_class_registry_remove(class_name, instance, owner) != 0) {
         return WASMOS_ERR_PROC_PM_SVC_CLASS_NOT_OWNED;
@@ -800,6 +832,12 @@ int pm_handle_class_unregister(uint32_t pm_context_id, const ipc_message_t* msg)
                : WASMOS_ERR_PROC_PM_REPLY_SEND;
 }
 
+/* 1 when the fixed-size character field `field` of `size` bytes holds a NUL,
+ * so the registries' C-string reads of it stay inside it. */
+static int pm_field_terminated(const char* field, uint32_t size) {
+    return strnlen(field, size) < size;
+}
+
 /* Registers a subsystem broker (PROC_IPC_SUBSYSTEM_REGISTER_BROKER): arg1 is the
  * descriptor byte length, arg2 the caller's transfer-buffer id holding a
  * wasmos_subsystem_broker_register_desc_t.  Returns 0 once the PROC_IPC_RESP is
@@ -808,13 +846,14 @@ int pm_handle_class_unregister(uint32_t pm_context_id, const ipc_message_t* msg)
  * Requires CAP_SUBSYSTEM_REGISTER, and the broker endpoint named in the
  * descriptor must belong to the same context as the request's source endpoint —
  * a caller may only nominate its own endpoint as a broker.  The length must
- * match sizeof exactly (no forward-compatible growth on this opcode) and the
- * descriptor version must match exactly. */
+ * match sizeof exactly (no forward-compatible growth on this opcode), the
+ * descriptor version must match exactly, and each of the three tags must be
+ * NUL-terminated inside its field. */
 int pm_handle_subsystem_register_broker(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
     uint32_t endpoint_owner = 0;
     uint32_t len = (uint32_t)msg->arg1;
-    const wasmos_subsystem_broker_register_desc_t* desc = 0;
+    wasmos_subsystem_broker_register_desc_t desc;
     ipc_message_t resp;
 
     if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK) {
@@ -823,27 +862,28 @@ int pm_handle_subsystem_register_broker(uint32_t pm_context_id, const ipc_messag
     if (!capability_has(owner_context, CAP_SUBSYSTEM_REGISTER)) {
         return WASMOS_ERR_PROC_PM_NOT_AUTHORIZED;
     }
-    if (len != sizeof(*desc) || len > xfer_buffer_size(BUFFER_KIND_TRANSFER)) {
+    if (len != sizeof(desc) ||
+        pm_client_buffer_read(owner_context, (uint32_t)msg->arg2, 0u, len, &desc) !=
+            WASMOS_ERR_NONE ||
+        desc.version != WASMOS_SUBSYSTEM_REGISTER_BROKER_DESC_VERSION ||
+        desc.broker_endpoint == IPC_ENDPOINT_NONE ||
+        !pm_field_terminated(desc.request_tag, (uint32_t)sizeof(desc.request_tag)) ||
+        !pm_field_terminated(desc.runtime_tag, (uint32_t)sizeof(desc.runtime_tag)) ||
+        !pm_field_terminated(desc.broker_name, (uint32_t)sizeof(desc.broker_name))) {
         return WASMOS_ERR_PROC_PM_BAD_BROKER;
     }
-    desc = (const wasmos_subsystem_broker_register_desc_t*)pm_foreign_xfer_ptr(
-        (uint32_t)msg->arg2, owner_context, 0);
-    if (!desc || desc->version != WASMOS_SUBSYSTEM_REGISTER_BROKER_DESC_VERSION ||
-        desc->broker_endpoint == IPC_ENDPOINT_NONE) {
-        return WASMOS_ERR_PROC_PM_BAD_BROKER;
-    }
-    if (ipc_endpoint_owner(desc->broker_endpoint, &endpoint_owner) != IPC_OK ||
+    if (ipc_endpoint_owner(desc.broker_endpoint, &endpoint_owner) != IPC_OK ||
         endpoint_owner != owner_context) {
         return WASMOS_ERR_PROC_PM_BAD_BROKER;
     }
-    if (wasmos_subsystem_registry_register_broker(desc->request_tag,
-                                                  desc->runtime_tag,
-                                                  desc->broker_name,
-                                                  desc->broker_endpoint,
+    if (wasmos_subsystem_registry_register_broker(desc.request_tag,
+                                                  desc.runtime_tag,
+                                                  desc.broker_name,
+                                                  desc.broker_endpoint,
                                                   owner_context,
-                                                  desc->uses_wasm_payload,
-                                                  desc->needs_runtime_lock,
-                                                  desc->gates_ready_for_services) != 0) {
+                                                  desc.uses_wasm_payload,
+                                                  desc.needs_runtime_lock,
+                                                  desc.gates_ready_for_services) != 0) {
         return WASMOS_ERR_PROC_PM_SUBSYSTEM_REG;
     }
     resp.type = PROC_IPC_RESP;
@@ -870,15 +910,19 @@ int pm_handle_subsystem_register_broker(uint32_t pm_context_id, const ipc_messag
  * subsystem the same context registered.  node_count must be in
  * [1, WASMOS_EXEC_MATCH_MAX_NODES] and the length must equal the header plus
  * exactly that many nodes, so a truncated or over-long payload is refused rather
- * than partially read. */
+ * than partially read.  request_tag and handler_name must be NUL-terminated
+ * inside their fields.  The header and the nodes are copied out of the caller's
+ * buffer before anything reads them, so the registry validates and stores the
+ * same nodes, whatever the caller writes to its buffer meanwhile. */
 int pm_handle_exec_handler_register(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
     uint32_t broker_owner = 0;
+    uint32_t buffer_id = (uint32_t)msg->arg2;
     uint32_t len = (uint32_t)msg->arg1;
     uint32_t node_bytes = 0;
-    const wasmos_exec_handler_register_desc_t* desc = 0;
+    wasmos_exec_handler_register_desc_t desc;
     wasmos_subsystem_registry_entry_t owner;
-    const wasmos_exec_match_node_t* nodes = 0;
+    wasmos_exec_match_node_t nodes[WASMOS_EXEC_MATCH_MAX_NODES];
     ipc_message_t resp;
 
     if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK) {
@@ -887,20 +931,23 @@ int pm_handle_exec_handler_register(uint32_t pm_context_id, const ipc_message_t*
     if (!capability_has(owner_context, CAP_SUBSYSTEM_REGISTER)) {
         return WASMOS_ERR_PROC_PM_NOT_AUTHORIZED;
     }
-    if (len < sizeof(*desc) || len > xfer_buffer_size(BUFFER_KIND_TRANSFER)) {
+    if (len < sizeof(desc) || len > sizeof(desc) + sizeof(nodes) ||
+        pm_client_buffer_read(owner_context, buffer_id, 0u, (uint32_t)sizeof(desc), &desc) !=
+            WASMOS_ERR_NONE ||
+        desc.version != WASMOS_EXEC_HANDLER_REGISTER_DESC_VERSION || desc.node_count == 0u ||
+        desc.node_count > WASMOS_EXEC_MATCH_MAX_NODES ||
+        !pm_field_terminated(desc.request_tag, (uint32_t)sizeof(desc.request_tag)) ||
+        !pm_field_terminated(desc.handler_name, (uint32_t)sizeof(desc.handler_name))) {
         return WASMOS_ERR_PROC_PM_BAD_HANDLER;
     }
-    desc = (const wasmos_exec_handler_register_desc_t*)pm_foreign_xfer_ptr(
-        (uint32_t)msg->arg2, owner_context, 0);
-    if (!desc || desc->version != WASMOS_EXEC_HANDLER_REGISTER_DESC_VERSION ||
-        desc->node_count == 0u || desc->node_count > WASMOS_EXEC_MATCH_MAX_NODES) {
+    node_bytes = desc.node_count * (uint32_t)sizeof(wasmos_exec_match_node_t);
+    if (len != sizeof(desc) + node_bytes ||
+        pm_client_buffer_read(
+            owner_context, buffer_id, (uint32_t)sizeof(desc), node_bytes, nodes) !=
+            WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_BAD_HANDLER;
     }
-    node_bytes = desc->node_count * (uint32_t)sizeof(wasmos_exec_match_node_t);
-    if (len != sizeof(*desc) + node_bytes) {
-        return WASMOS_ERR_PROC_PM_BAD_HANDLER;
-    }
-    if (wasmos_subsystem_registry_find(desc->request_tag, &owner) != 0 ||
+    if (wasmos_subsystem_registry_find(desc.request_tag, &owner) != 0 ||
         owner.kind != WASMOS_SUBSYSTEM_HANDLER_BROKER) {
         return WASMOS_ERR_PROC_PM_BAD_HANDLER;
     }
@@ -908,15 +955,14 @@ int pm_handle_exec_handler_register(uint32_t pm_context_id, const ipc_message_t*
         broker_owner != owner_context) {
         return WASMOS_ERR_PROC_PM_BAD_HANDLER;
     }
-    nodes = (const wasmos_exec_match_node_t*)((const uint8_t*)desc + sizeof(*desc));
-    if (wasmos_subsystem_registry_register_exec_handler(desc->handler_name,
-                                                        desc->request_tag,
+    if (wasmos_subsystem_registry_register_exec_handler(desc.handler_name,
+                                                        desc.request_tag,
                                                         owner_context,
-                                                        desc->priority,
-                                                        desc->max_probe_bytes,
+                                                        desc.priority,
+                                                        desc.max_probe_bytes,
                                                         nodes,
-                                                        desc->node_count,
-                                                        desc->root_index) != 0) {
+                                                        desc.node_count,
+                                                        desc.root_index) != 0) {
         return WASMOS_ERR_PROC_PM_HANDLER_REG;
     }
     resp.type = PROC_IPC_RESP;

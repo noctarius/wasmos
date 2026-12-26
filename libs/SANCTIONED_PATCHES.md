@@ -15,6 +15,22 @@ Upstream does not implement them. Sanctioned:
   `executeAtomicBarrierBeforeStore` backend hooks, implemented by every WARP
   backend.
 
+Extended by the user on 2026-12-26 to the read-modify-write forms, as a
+prerequisite for guests that update shared ring headers
+([Completion Ports](../docs/architecture/33-completion-ports.md)) and for C11
+`<stdatomic.h>` and Rust `std` atomics in guests. Sanctioned:
+
+- decoding the `0xFE` atomic read-modify-write opcodes:
+  `atomic.rmw.add/sub/and/or/xor/xchg` and `atomic.rmw.cmpxchg`, in their
+  i32, 8- and 16-bit and i64 forms, plus the i64 atomic loads and stores;
+- the alignment trap and sequentially consistent ordering for every one of
+  them, as for the loads and stores;
+- the x86_64 backend emission (`lock xadd`, `xchg`, `lock cmpxchg`, and a
+  `cmpxchg` loop for and/or/xor);
+- the aarch64 backend emission as load-acquire-exclusive/store-release-exclusive
+  loops (`ldaxr`/`stlxr`), which every supported core executes;
+- TriCore keeps its refusal.
+
 ## Saturating float-to-int conversions (WARP)
 
 Sanctioned by the user on 2026-12-10. WebAssembly 2.0's `0xFC 0x00..0x07`

@@ -745,6 +745,52 @@ comptime {
     if (@sizeOf(FsReaddirDesc) != 24) @compileError("FsReaddirDesc is part of the FS_IPC_READDIR_REQ ABI");
 }
 
+/// The fs requests' SQ payloads on a completion channel, one encoding for the
+/// client hop and the backend hop (docs/architecture/33-completion-ports.md,
+/// "Request payloads"). Mirror wasmos_fs_path_req_t, wasmos_fs_fd_req_t,
+/// wasmos_fs_write_req_t and wasmos_fs_readdir_req_t in
+/// src/drivers/include/wasmos_driver_abi.h.
+///
+/// OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME, SYMLINK, CHDIR, READLINK,
+/// READ_PATH: followed by `path_len` path bytes; RENAME and SYMLINK add a NUL
+/// and `second_len` bytes. `path_len` 0 names the root for CHDIR only;
+/// `flags` is OPEN's O_* or STAT's FS_PATH_NOFOLLOW; `opener_context` is 0 on
+/// the client hop and, on the backend hop, the client an OPEN is for.
+pub const FsPathReq = extern struct {
+    path_len: u32,
+    flags: u32,
+    second_len: u32,
+    opener_context: u32,
+};
+/// READ, SEEK, CLOSE. A READ names no count: the request's result_max is the
+/// count. `arg1`/`arg2` are FS_IPC_SEEK_REQ's for a SEEK, else 0.
+pub const FsFdReq = extern struct {
+    fd: u32,
+    arg1: u32,
+    arg2: u32,
+    reserved: u32,
+};
+/// WRITE: followed by `length` bytes when `data_buffer_id` is 0; else the
+/// bytes start at `data_offset` of a buffer lent READ to the receiver.
+pub const FsWriteReq = extern struct {
+    fd: u32,
+    length: u32,
+    data_buffer_id: u32,
+    data_offset: u32,
+};
+/// READDIR: `path_len` 0 on the client hop (the working directory is listed);
+/// on the backend hop the mount-relative path follows.
+pub const FsReaddirReq = extern struct {
+    cursor: u32,
+    path_len: u32,
+};
+comptime {
+    if (@sizeOf(FsPathReq) != 16) @compileError("FsPathReq is part of the fs channel ABI");
+    if (@sizeOf(FsFdReq) != 16) @compileError("FsFdReq is part of the fs channel ABI");
+    if (@sizeOf(FsWriteReq) != 16) @compileError("FsWriteReq is part of the fs channel ABI");
+    if (@sizeOf(FsReaddirReq) != 8) @compileError("FsReaddirReq is part of the fs channel ABI");
+}
+
 /// A backend's side of FS_IPC_READDIR_REQ: the Zig form of
 /// src/drivers/include/wasmos/fs_listing.h, with the same contract. `begin`
 /// reads the request; the backend offers every entry in its own stable order to

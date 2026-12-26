@@ -562,9 +562,37 @@ subsystems:
     id: 5
     range: [0x400, 0x4ff]
     opcodes:
-      - { symbol: FS_IPC_OPEN_REQ, value: 0x400, kind: req }
-      - { symbol: FS_IPC_READ_REQ, value: 0x401, kind: req }
-      - { symbol: FS_IPC_CLOSE_REQ, value: 0x402, kind: req }
+      - symbol: FS_IPC_OPEN_REQ
+        value: 0x400
+        kind: req
+        doc: |
+          Open a path. RESP: arg0 = the fd.
+
+          On a completion channel (docs/architecture/33-completion-ports.md,
+          "Request payloads") the payload is a wasmos_fs_path_req_t: flags = O_*, the
+          path following. On the backend hop opener_context is the client the open is
+          for (0 for fs-manager's own opens). The completion: reply[0] = the fd; no
+          result.
+      - symbol: FS_IPC_READ_REQ
+        value: 0x401
+        kind: req
+        doc: |
+          Read from an fd at its position.
+
+          On a completion channel the payload is a wasmos_fs_fd_req_t naming the fd.
+          The request names no count of its own: it reads result_max bytes at most, so
+          no backend reads or advances an fd past what the target holds; a backend
+          clamps further to its transfer limit (2 MiB) and answers a short read. The
+          completion: reply[0] = bytes read, result_length the same; the bytes go
+          inline, into a slice or into the attached range the request named.
+      - symbol: FS_IPC_CLOSE_REQ
+        value: 0x402
+        kind: req
+        doc: |
+          Close an fd.
+
+          On a completion channel the payload is a wasmos_fs_fd_req_t naming the fd;
+          the completion carries no reply words and no result.
       - symbol: FS_IPC_STAT_REQ
         value: 0x403
         kind: req
@@ -585,12 +613,55 @@ subsystems:
           A backend must answer for its own mount ROOT, which typically has no
           on-disk entry describing it: a volume whose root cannot be stat'd is a
           mount nobody can stand at the top of.
+
+          On a completion channel the payload is a wasmos_fs_path_req_t: flags =
+          FS_PATH_NOFOLLOW or 0, the path following. The completion: reply[0] =
+          size, reply[1] = mode (type bits included); no result.
       - { symbol: FS_IPC_READY_REQ, value: 0x404, kind: req }
-      - { symbol: FS_IPC_SEEK_REQ, value: 0x405, kind: req }
-      - { symbol: FS_IPC_WRITE_REQ, value: 0x406, kind: req }
-      - { symbol: FS_IPC_UNLINK_REQ, value: 0x407, kind: req }
-      - { symbol: FS_IPC_MKDIR_REQ, value: 0x408, kind: req }
-      - { symbol: FS_IPC_RMDIR_REQ, value: 0x409, kind: req }
+      - symbol: FS_IPC_SEEK_REQ
+        value: 0x405
+        kind: req
+        doc: |
+          Move an fd's position. RESP: arg0 = the new position.
+
+          On a completion channel the payload is a wasmos_fs_fd_req_t: the fd, and
+          this request's arg1 and arg2 in its own arg1 and arg2. The completion:
+          reply[0] = the new position; no result.
+      - symbol: FS_IPC_WRITE_REQ
+        value: 0x406
+        kind: req
+        doc: |
+          Write to an fd at its position. RESP: arg0 = bytes written.
+
+          On a completion channel the payload is a wasmos_fs_write_req_t: the bytes
+          follow it while 16 + length fits the channel's max_request; beyond that
+          data_buffer_id names a buffer the client attached with READ (fs-manager's
+          reborrow of it on the backend hop) and data_offset where they start. The
+          completion: reply[0] = bytes written; no result.
+      - symbol: FS_IPC_UNLINK_REQ
+        value: 0x407
+        kind: req
+        doc: |
+          Remove a file or a link.
+
+          On a completion channel the payload is a wasmos_fs_path_req_t, the path
+          following; the completion carries the IPC response's words and no result.
+      - symbol: FS_IPC_MKDIR_REQ
+        value: 0x408
+        kind: req
+        doc: |
+          Create a directory.
+
+          On a completion channel the payload is a wasmos_fs_path_req_t, the path
+          following; the completion carries the IPC response's words and no result.
+      - symbol: FS_IPC_RMDIR_REQ
+        value: 0x409
+        kind: req
+        doc: |
+          Remove an empty directory.
+
+          On a completion channel the payload is a wasmos_fs_path_req_t, the path
+          following; the completion carries the IPC response's words and no result.
       - symbol: FS_IPC_READDIR_REQ
         value: 0x410
         kind: req
@@ -627,6 +698,13 @@ subsystems:
           directory it last been told to stand in, which cost a CHDIR round
           trip before every listing and made the result depend on the previous
           request rather than on this one.
+
+          On a completion channel the payload is a wasmos_fs_readdir_req_t: the
+          cursor, and path_len 0 on the client hop; on the backend hop the
+          mount-relative path follows. The listing is the result (inline, a
+          slice or an attached range, result_max its capacity); reply[1] =
+          bytes, reply[2] = entries, reply[3] = the next cursor (0 when
+          complete).
       - symbol: FS_IPC_CHDIR_REQ
         value: 0x412
         kind: req
@@ -643,9 +721,33 @@ subsystems:
           arg0 = path length, arg2 = the client's buffer, arg3 = the grant. A
           zero length names the VFS root. The reply reports the resolved absolute
           path in arg1, since arg0 carries the status.
+
+          On a completion channel the payload is a wasmos_fs_path_req_t, path_len
+          0 naming the root. The resolved path is the result and reply[1] its
+          length. A resolved path longer than result_max completes
+          WASMOS_ERR_CHAN_RESULT_TOO_LARGE BEFORE the working directory changes,
+          so the cwd and the answer never disagree.
       - { symbol: FS_IPC_READ_APP_REQ, value: 0x413, kind: req }
-      - { symbol: FS_IPC_READ_PATH_REQ, value: 0x414, kind: req }
-      - { symbol: FS_IPC_RENAME_REQ, value: 0x415, kind: req }
+      - symbol: FS_IPC_READ_PATH_REQ
+        value: 0x414
+        kind: req
+        doc: |
+          Read a whole file by path, at most one buffer of it.
+
+          On a completion channel the payload is a wasmos_fs_path_req_t, the path
+          following. The file's bytes are the result, at most result_max of them: a
+          longer file is truncated, reply[0] the bytes returned, as on IPC where it is
+          at most one buffer.
+      - symbol: FS_IPC_RENAME_REQ
+        value: 0x415
+        kind: req
+        doc: |
+          Rename a path: the source at offset 0 of the buffer, the destination at
+          its length + 1.
+
+          On a completion channel the payload is a wasmos_fs_path_req_t: the source
+          (path_len bytes), a NUL, and the destination (second_len bytes) following.
+          The completion carries the IPC response's words and no result.
       - symbol: FS_IPC_SYMLINK_REQ
         value: 0x416
         kind: req
@@ -663,6 +765,11 @@ subsystems:
           link's own mount (docs/architecture/18-filesystem-stack.md, "Symbolic
           Links"). An existing entry at the link path fails with FS_EXISTS; a
           filesystem with no link type (FAT) fails with FS_UNSUPPORTED.
+
+          On a completion channel the payload is a wasmos_fs_path_req_t: the link
+          path (path_len bytes), a NUL, and the target (second_len bytes)
+          following. The completion carries the IPC response's words and no
+          result.
       - symbol: FS_IPC_READLINK_REQ
         value: 0x417
         kind: req
@@ -677,7 +784,27 @@ subsystems:
           that follows every component but the last; a backend answers a final
           link with FS_IPC_SYMLINK_REDIRECT, which carries the target. A path
           whose final component is not a link fails with FS_NOT_SYMLINK.
-      - { symbol: FS_IPC_RESP, value: 0x480, kind: resp }
+
+          On a completion channel the payload is a wasmos_fs_path_req_t, the path
+          following. The target is the result and reply[0] its length; a target
+          longer than result_max completes WASMOS_ERR_CHAN_RESULT_TOO_LARGE
+          where plain IPC answers FS_SPAN_TOO_SMALL.
+      - symbol: FS_IPC_RESP
+        value: 0x480
+        kind: resp
+        doc: |
+          The success answer to an FS_IPC_* request: arg0 = 0 or the request's first
+          result word, arg1..arg3 as each request's doc says.
+
+          On a completion channel (docs/architecture/33-completion-ports.md,
+          "Completion encoding") a request completes with status 0 and reply[0..3]
+          exactly the words this response carries in arg0..arg3, on both hops: a
+          backend completes fs-manager's request with the words fs-manager then
+          completes the client's with. result_length is the bytes placed in the
+          request's result target. A result over result_max completes
+          WASMOS_ERR_CHAN_RESULT_TOO_LARGE. fs-manager serves only FS_IPC_* requests
+          on a channel; an FSMGR_IPC_* opcode completes WASMOS_ERR_CHAN_BAD_REQUEST and
+          stays plain IPC.
       # 0x481 reserved: FS_IPC_STREAM, retired. It carried a directory listing
       # four bytes per message, and a large directory filled the client's
       # endpoint until messages were dropped (#406); FS_IPC_READDIR_REQ now
@@ -704,7 +831,17 @@ subsystems:
           fs-manager splices the target into the path, normalizes it, routes it
           again, and resends the request, up to the hop limit
           (FS_SYMLINK_LOOP beyond it).
-      - { symbol: FS_IPC_ERROR, value: 0x4ff, kind: error }
+
+          On a completion channel the request completes with status
+          WASMOS_ERR_FS_SYMLINK_REDIRECT, reply[0..2] the words above, and the
+          target as the request's result rather than in the path buffer.
+      - symbol: FS_IPC_ERROR
+        value: 0x4ff
+        kind: error
+        doc: |
+          The refusal of an FS_IPC_* request: arg0 = the packed code
+          (WASMOS_ERR_FS_* or another domain's). On a completion channel the request
+          completes with that code as its status.
 
   - name: fs_manager
     id: 6

@@ -211,6 +211,11 @@ domains:
       - { name: SYMLINK_LOOP,   description: "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant" }
       - { name: IS_SYMLINK,     description: "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)" }
       - { name: NOT_SYMLINK,    description: "readlink named a path whose final component is not a symbolic link" }
+      - { name: INTERNAL,       description: "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried" }
+      - { name: SYMLINK_REDIRECT, description: "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)" }
+      - { name: CLIENT_INFLIGHT, description: "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)" }
+      - { name: STREAM_LIMIT,   description: "the client already holds as many waiting stream reads at fs-manager as one client may; final" }
+      - { name: MOUNT_PENDING,  description: "fs-manager is placing another mount (retryable once that mount completes)" }
 
   net:
     id: 5
@@ -749,6 +754,7 @@ domains:
       - { name: NOT_ENTITLED,   description: "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service" }
       - { name: OWNER_TIMEOUT,  description: "the node's owner did not answer a render, list or lookup before the deadline" }
       - { name: BAD_REQUEST,    description: "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name" }
+      - { name: SNAPSHOT_LIMIT, description: "the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE" }
   dl:
     id: 40
     description: "loading a link set of dylink.0 modules: spawn-time linking and dl_load (docs/architecture/41-dynamic-libraries.md)"

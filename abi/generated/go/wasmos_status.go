@@ -230,6 +230,11 @@ const (
 	WASMOS_ERR_FS_SYMLINK_LOOP int32 = -0x0004002E // resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant
 	WASMOS_ERR_FS_IS_SYMLINK int32 = -0x0004002F // the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)
 	WASMOS_ERR_FS_NOT_SYMLINK int32 = -0x00040030 // readlink named a path whose final component is not a symbolic link
+	WASMOS_ERR_FS_INTERNAL int32 = -0x00040031 // a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried
+	WASMOS_ERR_FS_SYMLINK_REDIRECT int32 = -0x00040032 // backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)
+	WASMOS_ERR_FS_CLIENT_INFLIGHT int32 = -0x00040033 // the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)
+	WASMOS_ERR_FS_STREAM_LIMIT int32 = -0x00040034 // the client already holds as many waiting stream reads at fs-manager as one client may; final
+	WASMOS_ERR_FS_MOUNT_PENDING int32 = -0x00040035 // fs-manager is placing another mount (retryable once that mount completes)
 	WASMOS_ERR_NET_WOULD_BLOCK int32 = -0x00050001 // operation is deferred; completion arrives as a later event (retryable)
 	WASMOS_ERR_NET_INVALID int32 = -0x00050002 // invalid request arguments (socket, address, or length)
 	WASMOS_ERR_NET_NOT_READY int32 = -0x00050003 // interface or socket is not in a state that permits the operation
@@ -557,6 +562,7 @@ const (
 	WASMOS_ERR_SYSFS_NOT_ENTITLED int32 = -0x00270004 // the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service
 	WASMOS_ERR_SYSFS_OWNER_TIMEOUT int32 = -0x00270005 // the node's owner did not answer a render, list or lookup before the deadline
 	WASMOS_ERR_SYSFS_BAD_REQUEST int32 = -0x00270006 // the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name
+	WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT int32 = -0x00270007 // the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE
 	WASMOS_ERR_DL_NOT_FOUND int32 = -0x00280001 // a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'
 	WASMOS_ERR_DL_BAD_FORMAT int32 = -0x00280002 // a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes
 	WASMOS_ERR_DL_UNSUPPORTED int32 = -0x00280003 // a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table
@@ -1136,6 +1142,16 @@ func WasmosStrerror(c int32) string {
 		return "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)"
 	case WASMOS_ERR_FS_NOT_SYMLINK:
 		return "readlink named a path whose final component is not a symbolic link"
+	case WASMOS_ERR_FS_INTERNAL:
+		return "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried"
+	case WASMOS_ERR_FS_SYMLINK_REDIRECT:
+		return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)"
+	case WASMOS_ERR_FS_CLIENT_INFLIGHT:
+		return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)"
+	case WASMOS_ERR_FS_STREAM_LIMIT:
+		return "the client already holds as many waiting stream reads at fs-manager as one client may; final"
+	case WASMOS_ERR_FS_MOUNT_PENDING:
+		return "fs-manager is placing another mount (retryable once that mount completes)"
 	case WASMOS_ERR_NET_WOULD_BLOCK:
 		return "operation is deferred; completion arrives as a later event (retryable)"
 	case WASMOS_ERR_NET_INVALID:
@@ -1790,6 +1806,8 @@ func WasmosStrerror(c int32) string {
 		return "the node's owner did not answer a render, list or lookup before the deadline"
 	case WASMOS_ERR_SYSFS_BAD_REQUEST:
 		return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name"
+	case WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT:
+		return "the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE"
 	case WASMOS_ERR_DL_NOT_FOUND:
 		return "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'"
 	case WASMOS_ERR_DL_BAD_FORMAT:

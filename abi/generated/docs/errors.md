@@ -187,6 +187,11 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_SYMLINK_LOOP` | -0x0004002E | resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant |
 | `WASMOS_ERR_FS_IS_SYMLINK` | -0x0004002F | the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW) |
 | `WASMOS_ERR_FS_NOT_SYMLINK` | -0x00040030 | readlink named a path whose final component is not a symbolic link |
+| `WASMOS_ERR_FS_INTERNAL` | -0x00040031 | a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried |
+| `WASMOS_ERR_FS_SYMLINK_REDIRECT` | -0x00040032 | backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC) |
+| `WASMOS_ERR_FS_CLIENT_INFLIGHT` | -0x00040033 | the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered) |
+| `WASMOS_ERR_FS_STREAM_LIMIT` | -0x00040034 | the client already holds as many waiting stream reads at fs-manager as one client may; final |
+| `WASMOS_ERR_FS_MOUNT_PENDING` | -0x00040035 | fs-manager is placing another mount (retryable once that mount completes) |
 
 ### `net` (domain 5) — networking stack / socket failures (was NET_STATUS_*)
 
@@ -690,6 +695,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_SYSFS_NOT_ENTITLED` | -0x00270004 | the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service |
 | `WASMOS_ERR_SYSFS_OWNER_TIMEOUT` | -0x00270005 | the node's owner did not answer a render, list or lookup before the deadline |
 | `WASMOS_ERR_SYSFS_BAD_REQUEST` | -0x00270006 | the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name |
+| `WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT` | -0x00270007 | the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE |
 
 ### `dl` (domain 40) — loading a link set of dylink.0 modules: spawn-time linking and dl_load (docs/architecture/41-dynamic-libraries.md)
 

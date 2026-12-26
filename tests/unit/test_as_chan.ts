@@ -10,6 +10,14 @@ import {
     ChanCompletion,
     ChanOpen,
     ChanRequest,
+    FS_FD_REQ_BYTES,
+    FS_PATH_REQ_BYTES,
+    FS_READDIR_REQ_BYTES,
+    FS_WRITE_REQ_BYTES,
+    FsFdReq,
+    FsPathReq,
+    FsReaddirReq,
+    FsWriteReq,
 } from "./chan";
 import {runShuffled, TestCase} from "./shuffle";
 
@@ -73,11 +81,36 @@ function testOpenOffsets(): i32 {
     return 0;
 }
 
+function testFsRequests(): i32 {
+    if (offsetof<FsPathReq>() != FS_PATH_REQ_BYTES || FS_PATH_REQ_BYTES != 16) return 501;
+    if (offsetof<FsFdReq>() != FS_FD_REQ_BYTES || FS_FD_REQ_BYTES != 16) return 502;
+    if (offsetof<FsWriteReq>() != FS_WRITE_REQ_BYTES || FS_WRITE_REQ_BYTES != 16) return 503;
+    if (offsetof<FsReaddirReq>() != FS_READDIR_REQ_BYTES || FS_READDIR_REQ_BYTES != 8) return 504;
+    const p = base();
+    const r = changetype<FsPathReq>(p);
+    r.pathLen = 5;
+    r.secondLen = 7;
+    r.openerContext = 9;
+    if (load<u32>(p, 0) != 5 || load<u32>(p, 8) != 7 || load<u32>(p, 12) != 9) return 505;
+    const f = changetype<FsFdReq>(p);
+    f.arg2 = 0x22;
+    if (load<u32>(p, 8) != 0x22) return 506;
+    const w = changetype<FsWriteReq>(p);
+    w.dataBufferId = 0x31;
+    w.dataOffset = 0x41;
+    if (load<u32>(p, 8) != 0x31 || load<u32>(p, 12) != 0x41) return 507;
+    const d = changetype<FsReaddirReq>(p);
+    d.pathLen = 0x51;
+    if (load<u32>(p, 4) != 0x51) return 508;
+    return 0;
+}
+
 /** 0 if every case passed, else the failing case's marker. */
 export function runTests(): i32 {
     const cases: StaticArray<TestCase> = [
         testSizes,
         testRequestOffsets,
+        testFsRequests,
         testCompletionOffsets,
         testOpenOffsets,
     ];

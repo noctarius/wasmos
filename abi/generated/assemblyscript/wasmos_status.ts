@@ -219,6 +219,11 @@ export const WASMOS_ERR_FS_NOT_LENT: i32 = -0x0004002D; // the buffer the reques
 export const WASMOS_ERR_FS_SYMLINK_LOOP: i32 = -0x0004002E; // resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant
 export const WASMOS_ERR_FS_IS_SYMLINK: i32 = -0x0004002F; // the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)
 export const WASMOS_ERR_FS_NOT_SYMLINK: i32 = -0x00040030; // readlink named a path whose final component is not a symbolic link
+export const WASMOS_ERR_FS_INTERNAL: i32 = -0x00040031; // a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried
+export const WASMOS_ERR_FS_SYMLINK_REDIRECT: i32 = -0x00040032; // backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)
+export const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x00040033; // the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)
+export const WASMOS_ERR_FS_STREAM_LIMIT: i32 = -0x00040034; // the client already holds as many waiting stream reads at fs-manager as one client may; final
+export const WASMOS_ERR_FS_MOUNT_PENDING: i32 = -0x00040035; // fs-manager is placing another mount (retryable once that mount completes)
 export const WASMOS_ERR_NET_WOULD_BLOCK: i32 = -0x00050001; // operation is deferred; completion arrives as a later event (retryable)
 export const WASMOS_ERR_NET_INVALID: i32 = -0x00050002; // invalid request arguments (socket, address, or length)
 export const WASMOS_ERR_NET_NOT_READY: i32 = -0x00050003; // interface or socket is not in a state that permits the operation
@@ -546,6 +551,7 @@ export const WASMOS_ERR_SYSFS_PARENT_UNKNOWN: i32 = -0x00270003; // the parent t
 export const WASMOS_ERR_SYSFS_NOT_ENTITLED: i32 = -0x00270004; // the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service
 export const WASMOS_ERR_SYSFS_OWNER_TIMEOUT: i32 = -0x00270005; // the node's owner did not answer a render, list or lookup before the deadline
 export const WASMOS_ERR_SYSFS_BAD_REQUEST: i32 = -0x00270006; // the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name
+export const WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT: i32 = -0x00270007; // the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE
 export const WASMOS_ERR_DL_NOT_FOUND: i32 = -0x00280001; // a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'
 export const WASMOS_ERR_DL_BAD_FORMAT: i32 = -0x00280002; // a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes
 export const WASMOS_ERR_DL_UNSUPPORTED: i32 = -0x00280003; // a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table
@@ -906,6 +912,11 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FS_SYMLINK_LOOP: return "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant";
     case WASMOS_ERR_FS_IS_SYMLINK: return "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)";
     case WASMOS_ERR_FS_NOT_SYMLINK: return "readlink named a path whose final component is not a symbolic link";
+    case WASMOS_ERR_FS_INTERNAL: return "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried";
+    case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)";
+    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)";
+    case WASMOS_ERR_FS_STREAM_LIMIT: return "the client already holds as many waiting stream reads at fs-manager as one client may; final";
+    case WASMOS_ERR_FS_MOUNT_PENDING: return "fs-manager is placing another mount (retryable once that mount completes)";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";
     case WASMOS_ERR_NET_INVALID: return "invalid request arguments (socket, address, or length)";
     case WASMOS_ERR_NET_NOT_READY: return "interface or socket is not in a state that permits the operation";
@@ -1233,6 +1244,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service";
     case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "the node's owner did not answer a render, list or lookup before the deadline";
     case WASMOS_ERR_SYSFS_BAD_REQUEST: return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name";
+    case WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT: return "the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE";
     case WASMOS_ERR_DL_NOT_FOUND: return "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'";
     case WASMOS_ERR_DL_BAD_FORMAT: return "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes";
     case WASMOS_ERR_DL_UNSUPPORTED: return "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table";

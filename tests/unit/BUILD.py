@@ -1507,6 +1507,30 @@ def build(b):
                 f"{libc_stage}/",
             ],
         ]
+        # driver.zig imports the generated ABI modules by bare name, as a guest
+        # build stages them beside it.
+        driver_stage = "zig_driver_test_src"
+        steps += [
+            ["mkdir", "-p", driver_stage],
+            [
+                "cp",
+                libc / "zig/driver.zig",
+                ROOT / "abi/generated/zig/wasmos_imports.zig",
+                ROOT / "abi/generated/zig/wasmos_opcodes.zig",
+                ROOT / "abi/generated/zig/wasmos_status.zig",
+                f"{driver_stage}/",
+            ],
+        ]
+        steps.append(
+            zig_test(
+                b,
+                "fs-chan-records",
+                {"driver": f"{driver_stage}/driver.zig"},
+                unit / "test_fs_chan_records.zig",
+                c_flags=["-fPIC"],
+                deps=["driver"],
+            )
+        )
         for label, root_test in (
             ("ipc-call", "test_ipc_call.zig"),
             ("fs-request", "test_fs_request.zig"),

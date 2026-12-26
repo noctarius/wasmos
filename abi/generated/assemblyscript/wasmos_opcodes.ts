@@ -418,8 +418,27 @@ export const BLOCK_IPC_FLUSH_RESP: i32 = 0x383;
 export const BLOCK_IPC_ERROR: i32 = 0x3FF;
 
 // fs (0x400..0x4FF)
+// Open a path. RESP: arg0 = the fd.
+//
+// On a completion channel (docs/architecture/33-completion-ports.md,
+// "Request payloads") the payload is a wasmos_fs_path_req_t: flags = O_*, the
+// path following. On the backend hop opener_context is the client the open is
+// for (0 for fs-manager's own opens). The completion: reply[0] = the fd; no
+// result.
 export const FS_IPC_OPEN_REQ: i32 = 0x400;
+// Read from an fd at its position.
+//
+// On a completion channel the payload is a wasmos_fs_fd_req_t naming the fd.
+// The request names no count of its own: it reads result_max bytes at most, so
+// no backend reads or advances an fd past what the target holds; a backend
+// clamps further to its transfer limit (2 MiB) and answers a short read. The
+// completion: reply[0] = bytes read, result_length the same; the bytes go
+// inline, into a slice or into the attached range the request named.
 export const FS_IPC_READ_REQ: i32 = 0x401;
+// Close an fd.
+//
+// On a completion channel the payload is a wasmos_fs_fd_req_t naming the fd;
+// the completion carries no reply words and no result.
 export const FS_IPC_CLOSE_REQ: i32 = 0x402;
 // Report a path's size in the reply's arg0 and its POSIX-shaped mode in
 // arg1.
@@ -437,12 +456,40 @@ export const FS_IPC_CLOSE_REQ: i32 = 0x402;
 // A backend must answer for its own mount ROOT, which typically has no
 // on-disk entry describing it: a volume whose root cannot be stat'd is a
 // mount nobody can stand at the top of.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t: flags =
+// FS_PATH_NOFOLLOW or 0, the path following. The completion: reply[0] =
+// size, reply[1] = mode (type bits included); no result.
 export const FS_IPC_STAT_REQ: i32 = 0x403;
 export const FS_IPC_READY_REQ: i32 = 0x404;
+// Move an fd's position. RESP: arg0 = the new position.
+//
+// On a completion channel the payload is a wasmos_fs_fd_req_t: the fd, and
+// this request's arg1 and arg2 in its own arg1 and arg2. The completion:
+// reply[0] = the new position; no result.
 export const FS_IPC_SEEK_REQ: i32 = 0x405;
+// Write to an fd at its position. RESP: arg0 = bytes written.
+//
+// On a completion channel the payload is a wasmos_fs_write_req_t: the bytes
+// follow it while 16 + length fits the channel's max_request; beyond that
+// data_buffer_id names a buffer the client attached with READ (fs-manager's
+// reborrow of it on the backend hop) and data_offset where they start. The
+// completion: reply[0] = bytes written; no result.
 export const FS_IPC_WRITE_REQ: i32 = 0x406;
+// Remove a file or a link.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t, the path
+// following; the completion carries the IPC response's words and no result.
 export const FS_IPC_UNLINK_REQ: i32 = 0x407;
+// Create a directory.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t, the path
+// following; the completion carries the IPC response's words and no result.
 export const FS_IPC_MKDIR_REQ: i32 = 0x408;
+// Remove an empty directory.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t, the path
+// following; the completion carries the IPC response's words and no result.
 export const FS_IPC_RMDIR_REQ: i32 = 0x409;
 // List a directory into a buffer the CLIENT owns: one line per entry,
 // its name, "/" for a directory or "/@" for a symbolic link (which
@@ -476,6 +523,13 @@ export const FS_IPC_RMDIR_REQ: i32 = 0x409;
 // directory it last been told to stand in, which cost a CHDIR round
 // trip before every listing and made the result depend on the previous
 // request rather than on this one.
+//
+// On a completion channel the payload is a wasmos_fs_readdir_req_t: the
+// cursor, and path_len 0 on the client hop; on the backend hop the
+// mount-relative path follows. The listing is the result (inline, a
+// slice or an attached range, result_max its capacity); reply[1] =
+// bytes, reply[2] = entries, reply[3] = the next cursor (0 when
+// complete).
 export const FS_IPC_READDIR_REQ: i32 = 0x410;
 // Change the working directory. CLIENT to fs-manager ONLY: fs-manager
 // owns the working directory as a full VFS path and resolves every client
@@ -489,9 +543,27 @@ export const FS_IPC_READDIR_REQ: i32 = 0x410;
 // arg0 = path length, arg2 = the client's buffer, arg3 = the grant. A
 // zero length names the VFS root. The reply reports the resolved absolute
 // path in arg1, since arg0 carries the status.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t, path_len
+// 0 naming the root. The resolved path is the result and reply[1] its
+// length. A resolved path longer than result_max completes
+// WASMOS_ERR_CHAN_RESULT_TOO_LARGE BEFORE the working directory changes,
+// so the cwd and the answer never disagree.
 export const FS_IPC_CHDIR_REQ: i32 = 0x412;
 export const FS_IPC_READ_APP_REQ: i32 = 0x413;
+// Read a whole file by path, at most one buffer of it.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t, the path
+// following. The file's bytes are the result, at most result_max of them: a
+// longer file is truncated, reply[0] the bytes returned, as on IPC where it is
+// at most one buffer.
 export const FS_IPC_READ_PATH_REQ: i32 = 0x414;
+// Rename a path: the source at offset 0 of the buffer, the destination at
+// its length + 1.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t: the source
+// (path_len bytes), a NUL, and the destination (second_len bytes) following.
+// The completion carries the IPC response's words and no result.
 export const FS_IPC_RENAME_REQ: i32 = 0x415;
 // Create a symbolic link. arg0 = length of the link's path, arg1 =
 // length of the target, arg2 = the buffer, arg3 = the grant. The buffer
@@ -506,6 +578,11 @@ export const FS_IPC_RENAME_REQ: i32 = 0x415;
 // link's own mount (docs/architecture/18-filesystem-stack.md, "Symbolic
 // Links"). An existing entry at the link path fails with FS_EXISTS; a
 // filesystem with no link type (FAT) fails with FS_UNSUPPORTED.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t: the link
+// path (path_len bytes), a NUL, and the target (second_len bytes)
+// following. The completion carries the IPC response's words and no
+// result.
 export const FS_IPC_SYMLINK_REQ: i32 = 0x416;
 // Read a symbolic link's target. CLIENT to fs-manager ONLY: arg0 = path
 // length, arg1 = capacity of the client's buffer, arg2 = the buffer,
@@ -517,7 +594,24 @@ export const FS_IPC_SYMLINK_REQ: i32 = 0x416;
 // that follows every component but the last; a backend answers a final
 // link with FS_IPC_SYMLINK_REDIRECT, which carries the target. A path
 // whose final component is not a link fails with FS_NOT_SYMLINK.
+//
+// On a completion channel the payload is a wasmos_fs_path_req_t, the path
+// following. The target is the result and reply[0] its length; a target
+// longer than result_max completes WASMOS_ERR_CHAN_RESULT_TOO_LARGE
+// where plain IPC answers FS_SPAN_TOO_SMALL.
 export const FS_IPC_READLINK_REQ: i32 = 0x417;
+// The success answer to an FS_IPC_* request: arg0 = 0 or the request's first
+// result word, arg1..arg3 as each request's doc says.
+//
+// On a completion channel (docs/architecture/33-completion-ports.md,
+// "Completion encoding") a request completes with status 0 and reply[0..3]
+// exactly the words this response carries in arg0..arg3, on both hops: a
+// backend completes fs-manager's request with the words fs-manager then
+// completes the client's with. result_length is the bytes placed in the
+// request's result target. A result over result_max completes
+// WASMOS_ERR_CHAN_RESULT_TOO_LARGE. fs-manager serves only FS_IPC_* requests
+// on a channel; an FSMGR_IPC_* opcode completes WASMOS_ERR_CHAN_BAD_REQUEST and
+// stays plain IPC.
 export const FS_IPC_RESP: i32 = 0x480;
 // A backend's answer to a path request whose walk met a symbolic link.
 // BACKEND to fs-manager ONLY; a client never receives it. A backend
@@ -537,7 +631,14 @@ export const FS_IPC_RESP: i32 = 0x480;
 // fs-manager splices the target into the path, normalizes it, routes it
 // again, and resends the request, up to the hop limit
 // (FS_SYMLINK_LOOP beyond it).
+//
+// On a completion channel the request completes with status
+// WASMOS_ERR_FS_SYMLINK_REDIRECT, reply[0..2] the words above, and the
+// target as the request's result rather than in the path buffer.
 export const FS_IPC_SYMLINK_REDIRECT: i32 = 0x482;
+// The refusal of an FS_IPC_* request: arg0 = the packed code
+// (WASMOS_ERR_FS_* or another domain's). On a completion channel the request
+// completes with that code as its status.
 export const FS_IPC_ERROR: i32 = 0x4FF;
 
 // fs_manager (0x420..0x4A6)

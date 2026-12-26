@@ -1282,3 +1282,49 @@ var _ [32 - unsafe.Sizeof(ChanCompletion{})]byte
 var _ [unsafe.Sizeof(ChanCompletion{}) - 32]byte
 var _ [ChanOpenBytes - unsafe.Sizeof(ChanOpen{})]byte
 var _ [unsafe.Sizeof(ChanOpen{}) - ChanOpenBytes]byte
+
+// FsPathReq is the SQ payload of OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME,
+// SYMLINK, CHDIR, READLINK and READ_PATH on an fs channel
+// (wasmos_fs_path_req_t), followed by PathLen path bytes; RENAME and SYMLINK
+// add a NUL and SecondLen bytes.
+type FsPathReq struct {
+	PathLen       uint32 // 0 < PathLen < FSMGR_PATH_MAX; CHDIR: 0 names the root
+	Flags         uint32 // OPEN: O_*; STAT: FS_PATH_NOFOLLOW; else 0
+	SecondLen     uint32 // RENAME, SYMLINK; else 0
+	OpenerContext uint32 // client hop: 0; backend hop, OPEN: the client's context
+}
+
+// FsFdReq is the SQ payload of READ, SEEK and CLOSE (wasmos_fs_fd_req_t). A
+// READ's count is the request's result_max.
+type FsFdReq struct {
+	Fd       uint32
+	Arg1     uint32 // SEEK: FS_IPC_SEEK_REQ's arg1; else 0
+	Arg2     uint32 // SEEK: FS_IPC_SEEK_REQ's arg2; else 0
+	Reserved uint32
+}
+
+// FsWriteReq is the SQ payload of WRITE (wasmos_fs_write_req_t), followed by
+// Length bytes when DataBufferID is 0.
+type FsWriteReq struct {
+	Fd           uint32
+	Length       uint32
+	DataBufferID uint32 // 0: the bytes follow; else a buffer lent READ to the receiver
+	DataOffset   uint32
+}
+
+// FsReaddirReq is the SQ payload of READDIR (wasmos_fs_readdir_req_t): client
+// hop PathLen 0 (the working directory); backend hop followed by the
+// mount-relative path.
+type FsReaddirReq struct {
+	Cursor  uint32
+	PathLen uint32
+}
+
+var _ [16 - unsafe.Sizeof(FsPathReq{})]byte
+var _ [unsafe.Sizeof(FsPathReq{}) - 16]byte
+var _ [16 - unsafe.Sizeof(FsFdReq{})]byte
+var _ [unsafe.Sizeof(FsFdReq{}) - 16]byte
+var _ [16 - unsafe.Sizeof(FsWriteReq{})]byte
+var _ [unsafe.Sizeof(FsWriteReq{}) - 16]byte
+var _ [8 - unsafe.Sizeof(FsReaddirReq{})]byte
+var _ [unsafe.Sizeof(FsReaddirReq{}) - 8]byte

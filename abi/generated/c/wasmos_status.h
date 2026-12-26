@@ -240,6 +240,11 @@ enum {
     WASMOS_ERR_FS_SYMLINK_LOOP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 46), /* resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant */
     WASMOS_ERR_FS_IS_SYMLINK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 47), /* the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW) */
     WASMOS_ERR_FS_NOT_SYMLINK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 48), /* readlink named a path whose final component is not a symbolic link */
+    WASMOS_ERR_FS_INTERNAL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 49), /* a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried */
+    WASMOS_ERR_FS_SYMLINK_REDIRECT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 50), /* backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC) */
+    WASMOS_ERR_FS_CLIENT_INFLIGHT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 51), /* the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered) */
+    WASMOS_ERR_FS_STREAM_LIMIT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 52), /* the client already holds as many waiting stream reads at fs-manager as one client may; final */
+    WASMOS_ERR_FS_MOUNT_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 53), /* fs-manager is placing another mount (retryable once that mount completes) */
     WASMOS_ERR_NET_WOULD_BLOCK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 1), /* operation is deferred; completion arrives as a later event (retryable) */
     WASMOS_ERR_NET_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 2), /* invalid request arguments (socket, address, or length) */
     WASMOS_ERR_NET_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 3), /* interface or socket is not in a state that permits the operation */
@@ -567,6 +572,7 @@ enum {
     WASMOS_ERR_SYSFS_NOT_ENTITLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 4), /* the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service */
     WASMOS_ERR_SYSFS_OWNER_TIMEOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 5), /* the node's owner did not answer a render, list or lookup before the deadline */
     WASMOS_ERR_SYSFS_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 6), /* the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name */
+    WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 7), /* the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE */
     WASMOS_ERR_DL_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 1), /* a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/' */
     WASMOS_ERR_DL_BAD_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 2), /* a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes */
     WASMOS_ERR_DL_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 3), /* a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table */
@@ -943,6 +949,11 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_SYMLINK_LOOP: return "fs.SYMLINK_LOOP";
     case WASMOS_ERR_FS_IS_SYMLINK: return "fs.IS_SYMLINK";
     case WASMOS_ERR_FS_NOT_SYMLINK: return "fs.NOT_SYMLINK";
+    case WASMOS_ERR_FS_INTERNAL: return "fs.INTERNAL";
+    case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "fs.SYMLINK_REDIRECT";
+    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "fs.CLIENT_INFLIGHT";
+    case WASMOS_ERR_FS_STREAM_LIMIT: return "fs.STREAM_LIMIT";
+    case WASMOS_ERR_FS_MOUNT_PENDING: return "fs.MOUNT_PENDING";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "net.WOULD_BLOCK";
     case WASMOS_ERR_NET_INVALID: return "net.INVALID";
     case WASMOS_ERR_NET_NOT_READY: return "net.NOT_READY";
@@ -1270,6 +1281,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "sysfs.NOT_ENTITLED";
     case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "sysfs.OWNER_TIMEOUT";
     case WASMOS_ERR_SYSFS_BAD_REQUEST: return "sysfs.BAD_REQUEST";
+    case WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT: return "sysfs.SNAPSHOT_LIMIT";
     case WASMOS_ERR_DL_NOT_FOUND: return "dl.NOT_FOUND";
     case WASMOS_ERR_DL_BAD_FORMAT: return "dl.BAD_FORMAT";
     case WASMOS_ERR_DL_UNSUPPORTED: return "dl.UNSUPPORTED";
@@ -1551,6 +1563,11 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_SYMLINK_LOOP: return "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant";
     case WASMOS_ERR_FS_IS_SYMLINK: return "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)";
     case WASMOS_ERR_FS_NOT_SYMLINK: return "readlink named a path whose final component is not a symbolic link";
+    case WASMOS_ERR_FS_INTERNAL: return "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried";
+    case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)";
+    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)";
+    case WASMOS_ERR_FS_STREAM_LIMIT: return "the client already holds as many waiting stream reads at fs-manager as one client may; final";
+    case WASMOS_ERR_FS_MOUNT_PENDING: return "fs-manager is placing another mount (retryable once that mount completes)";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";
     case WASMOS_ERR_NET_INVALID: return "invalid request arguments (socket, address, or length)";
     case WASMOS_ERR_NET_NOT_READY: return "interface or socket is not in a state that permits the operation";
@@ -1878,6 +1895,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service";
     case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "the node's owner did not answer a render, list or lookup before the deadline";
     case WASMOS_ERR_SYSFS_BAD_REQUEST: return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name";
+    case WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT: return "the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE";
     case WASMOS_ERR_DL_NOT_FOUND: return "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'";
     case WASMOS_ERR_DL_BAD_FORMAT: return "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes";
     case WASMOS_ERR_DL_UNSUPPORTED: return "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table";

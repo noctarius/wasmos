@@ -1427,4 +1427,62 @@ pub mod chan {
     const _: () = assert!(core::mem::size_of::<Request>() == 28);
     const _: () = assert!(core::mem::size_of::<Completion>() == 32);
     const _: () = assert!(core::mem::size_of::<Open>() == OPEN_BYTES as usize);
+
+    /// The fs requests' SQ payloads (`wasmos_driver_abi.h`; doc 33 §"Request
+    /// payloads"), one encoding for the client hop and the backend hop.
+    ///
+    /// OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME, SYMLINK, CHDIR, READLINK,
+    /// READ_PATH (`wasmos_fs_path_req_t`): followed by `path_len` path bytes;
+    /// RENAME and SYMLINK add a NUL and `second_len` bytes.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsPathReq {
+        /// 0 < path_len < FSMGR_PATH_MAX; CHDIR: 0 names the root.
+        pub path_len: u32,
+        /// OPEN: O_*; STAT: FS_PATH_NOFOLLOW; else 0.
+        pub flags: u32,
+        /// RENAME, SYMLINK; else 0.
+        pub second_len: u32,
+        /// Client hop: 0. Backend hop, OPEN: the client's context.
+        pub opener_context: u32,
+    }
+
+    /// READ, SEEK, CLOSE (`wasmos_fs_fd_req_t`). A READ's count is the
+    /// request's `result_max`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsFdReq {
+        pub fd: u32,
+        /// SEEK: FS_IPC_SEEK_REQ's arg1; else 0.
+        pub arg1: u32,
+        /// SEEK: FS_IPC_SEEK_REQ's arg2; else 0.
+        pub arg2: u32,
+        pub reserved: u32,
+    }
+
+    /// WRITE (`wasmos_fs_write_req_t`): followed by `length` bytes when
+    /// `data_buffer_id` is 0.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsWriteReq {
+        pub fd: u32,
+        pub length: u32,
+        /// 0: the bytes follow; else a buffer lent READ to the receiver.
+        pub data_buffer_id: u32,
+        pub data_offset: u32,
+    }
+
+    /// READDIR (`wasmos_fs_readdir_req_t`): client hop path_len 0 (the
+    /// working directory); backend hop followed by the mount-relative path.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsReaddirReq {
+        pub cursor: u32,
+        pub path_len: u32,
+    }
+
+    const _: () = assert!(core::mem::size_of::<FsPathReq>() == 16);
+    const _: () = assert!(core::mem::size_of::<FsFdReq>() == 16);
+    const _: () = assert!(core::mem::size_of::<FsWriteReq>() == 16);
+    const _: () = assert!(core::mem::size_of::<FsReaddirReq>() == 8);
 }

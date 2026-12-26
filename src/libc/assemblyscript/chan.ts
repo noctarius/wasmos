@@ -78,3 +78,53 @@ export class ChanOpen {
     limitResultBytes: u32;
     limitChannels: u32;
 }
+
+/** Byte sizes of the fs requests' SQ payloads (wasmos_driver_abi.h). */
+export const FS_PATH_REQ_BYTES: i32 = 16;
+export const FS_FD_REQ_BYTES: i32 = 16;
+export const FS_WRITE_REQ_BYTES: i32 = 16;
+export const FS_READDIR_REQ_BYTES: i32 = 8;
+
+
+@unmanaged
+/** wasmos_fs_path_req_t: OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME, SYMLINK,
+ * CHDIR, READLINK, READ_PATH. Followed by pathLen path bytes; RENAME and
+ * SYMLINK add a NUL and secondLen bytes. openerContext is 0 on the client
+ * hop. */
+export class FsPathReq {
+    pathLen: u32;
+    flags: u32;
+    secondLen: u32;
+    openerContext: u32;
+}
+
+
+@unmanaged
+/** wasmos_fs_fd_req_t: READ, SEEK, CLOSE. A READ's count is the request's
+ * resultMax; arg1 and arg2 are SEEK's, else 0. */
+export class FsFdReq {
+    fd: u32;
+    arg1: u32;
+    arg2: u32;
+    reserved: u32;
+}
+
+
+@unmanaged
+/** wasmos_fs_write_req_t: WRITE. Followed by length bytes when dataBufferId
+ * is 0; else the bytes are in a buffer lent READ to the receiver. */
+export class FsWriteReq {
+    fd: u32;
+    length: u32;
+    dataBufferId: u32;
+    dataOffset: u32;
+}
+
+
+@unmanaged
+/** wasmos_fs_readdir_req_t: READDIR. pathLen 0 on the client hop (the working
+ * directory); on the backend hop the mount-relative path follows. */
+export class FsReaddirReq {
+    cursor: u32;
+    pathLen: u32;
+}

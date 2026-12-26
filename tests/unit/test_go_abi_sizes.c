@@ -47,6 +47,25 @@ WASMOS_GO_BLOB_IS(wasmos_sys_wasm_ipc_future_t, 20);
 WASMOS_GO_BLOB_IS(wasmos_sys_wasm_fs_request_t, 28);
 WASMOS_GO_BLOB_IS(wasmos_sys_wasm_fs_operation_t, 32);
 
+/* The fs channel request records (wasmos_driver_abi.h) and the channel
+ * records (wasmos/chan.h), which src/libc/go/wasmos.go declares field by field
+ * (FsPathReq, FsFdReq, FsWriteReq, FsReaddirReq; ChanRequest, ChanCompletion,
+ * ChanOpen). Their fields are packed 32- and 16-bit words with no padding in
+ * either language, so each size is a count of 32-bit words; a C record of
+ * another size no longer matches its Go twin. */
+#define WASMOS_GO_RECORD_IS(type, go_name, words)                                                  \
+    _Static_assert(sizeof(type) == (words) * 4u,                                                   \
+                   #type " size changed; src/libc/go/wasmos.go declares " #go_name " as " #words   \
+                         " 32-bit words")
+
+WASMOS_GO_RECORD_IS(wasmos_fs_path_req_t, FsPathReq, 4);
+WASMOS_GO_RECORD_IS(wasmos_fs_fd_req_t, FsFdReq, 4);
+WASMOS_GO_RECORD_IS(wasmos_fs_write_req_t, FsWriteReq, 4);
+WASMOS_GO_RECORD_IS(wasmos_fs_readdir_req_t, FsReaddirReq, 2);
+WASMOS_GO_RECORD_IS(wasmos_chan_request_t, ChanRequest, 7);
+WASMOS_GO_RECORD_IS(wasmos_chan_completion_t, ChanCompletion, 8);
+WASMOS_GO_RECORD_IS(wasmos_chan_open_t, ChanOpen, 20);
+
 /* wasm32 is the only ABI these describe; a host build would assert nothing
  * useful because the pointer width differs. */
 _Static_assert(sizeof(void*) == 4u, "test_go_abi_sizes must be built for wasm32");

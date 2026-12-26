@@ -11,7 +11,12 @@
  * handed out and `native_probe forge-link` rewrites a free block's link to
  * an address outside linear memory: the heap refuses each by ending the
  * process. `native_probe dlopen` loads libnbprobej.wlp, the same library
- * packed without an AOT binary, while running. */
+ * packed without an AOT binary, while running.
+ *
+ * `native_probe ro-owner`, `native_probe ro-peer <owner-ep> <case>` and
+ * `native_probe ro-check <owner-ep>` store into a read-only transfer-buffer
+ * window through a library instance (docs/architecture/12, "Read-only
+ * windows"); see run_ro_peer. */
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,6 +25,7 @@
 
 #include "nbprobe.h"
 #include "wasmos/api.h"
+#include "wasmos/ipc.h"
 
 static uint32_t g_compares;
 
@@ -171,7 +177,245 @@ static int check_dlopen(void) {
     return 0;
 }
 
+/* ------------------------------------------------ read-only windows (#1054)
+ *
+ * A read-only window is read-only to every instance of the link set: the
+ * library instances' views of linear memory carry the access of the main
+ * module's, so a store into the window from native code of a native-backed
+ * library (nb_fill, through the facade's view) or from wasm code of a library
+ * instance (snprintf, in libc.wlp) ends the process, as a store from this
+ * module does.
+ *
+ * Three processes play it, all of them this app, started by the harness:
+ *   ro-owner              owns one buffer per peer, filled with RO_FILL and a
+ *                         final NUL, and lends it READ to the peer that asks;
+ *   ro-peer <ep> <case>   asks the owner for a borrow, maps it read-only and
+ *                         stores into it through a library instance;
+ *   ro-check <ep>         has the owner compare its buffer with what it wrote,
+ *                         once the harness has seen the peer end.
+ * Every message is one-way; nobody waits for an answer to a send. */
+
+#define RO_MSG_HELLO 0x7F10 /* peer -> owner: lend me a buffer */
+#define RO_MSG_MAP 0x7F11   /* owner -> peer: arg0 borrow id */
+#define RO_MSG_CHECK 0x7F12 /* checker -> owner: compare the buffer */
+/* Fourteen pages: the stores aim at the last one, which no library instance's
+ * view reaches before it is asked to, and the window then ends at least one
+ * page below the 64 KiB boundary the formal memory size is rounded up to, so
+ * the page after it is ordinary linear memory. */
+#define RO_PAGE 4096u
+#define RO_BYTES (14 * 4096)
+#define RO_FILL 0xE5u
+#define RO_SEED 7u
+
+static void ro_fill_expected(uint8_t* bytes) {
+    memset(bytes, (int)RO_FILL, RO_BYTES);
+    bytes[RO_BYTES - 1] = 0;
+}
+
+static uint8_t g_ro_bytes[RO_BYTES];
+
+static int run_ro_owner(void) {
+    int32_t ep = wasmos_ipc_create_endpoint();
+    int32_t bid = 0;
+    if (ep < 0) {
+        printf("[nb-ro] owner has no endpoint\n");
+        return 1;
+    }
+    printf("[nb-ro] owner ep=%d\n", (int)ep);
+    for (;;) {
+        wasmos_ipc_message_t m;
+        if (wasmos_ipc_recv_message(ep, &m) != 1) {
+            printf("[nb-ro] owner receive failed\n");
+            return 1;
+        }
+        if (m.type == RO_MSG_HELLO) {
+            if (bid > 0) {
+                (void)wasmos_xfer_buffer_release(bid);
+            }
+            bid = wasmos_xfer_buffer_acquire(RO_BYTES);
+            ro_fill_expected(g_ro_bytes);
+            int32_t borrow =
+                bid > 0 && wasmos_xfer_buffer_write(bid, g_ro_bytes, RO_BYTES, 0) == 0
+                    ? wasmos_xfer_buffer_borrow(m.source, bid, WASMOS_BUFFER_GRANT_READ)
+                    : -1;
+            if (borrow <= 0) {
+                printf("[nb-ro] owner could not lend a buffer rc=%d\n", (int)borrow);
+                continue;
+            }
+            (void)wasmos_ipc_send(m.source, ep, RO_MSG_MAP, 0, borrow, 0, 0, 0);
+        } else if (m.type == RO_MSG_CHECK && bid > 0) {
+            static uint8_t expected[RO_BYTES];
+            ro_fill_expected(expected);
+            (void)wasmos_xfer_buffer_read(bid, g_ro_bytes, RO_BYTES, 0);
+            int32_t at = -1;
+            for (int32_t i = 0; i < RO_BYTES && at < 0; ++i) {
+                if (g_ro_bytes[i] != expected[i]) {
+                    at = i;
+                }
+            }
+            if (at < 0) {
+                printf("[nb-ro] owner bytes intact\n");
+            } else {
+                printf(
+                    "[nb-ro] owner bytes CHANGED at %d: %02x\n", (int)at, (unsigned)g_ro_bytes[at]);
+            }
+        }
+    }
+}
+
+static int run_ro_check(int32_t owner_ep) {
+    int32_t ep = wasmos_ipc_create_endpoint();
+    if (ep < 0 || wasmos_ipc_send(owner_ep, ep, RO_MSG_CHECK, 0, 0, 0, 0, 0) != 0) {
+        printf("[nb-ro] check could not reach the owner\n");
+        return 1;
+    }
+    return 0;
+}
+
+/* A store through a library instance: `native` writes `len` bytes at `p` from
+ * the native payload (nb_fill), otherwise libc.wlp's snprintf writes a short
+ * string there. Returns 1 when the bytes arrived, as this module reads them. */
+static int ro_lib_store(uint8_t* p, uint32_t len, int native) {
+    if (native) {
+        uint32_t sum = 0;
+        if (nb_fill(p, len, RO_SEED, &sum) != WASMOS_NLIB_DONE) {
+            return 0;
+        }
+        volatile const uint8_t* seen = p;
+        return seen[0] == (uint8_t)RO_SEED && seen[len - 1u] == (uint8_t)(RO_SEED + len - 1u);
+    }
+    snprintf((char*)p, 16, "stored %d", 7);
+    volatile const char* seen = (const char*)p;
+    return seen[0] == 's' && seen[7] == '7';
+}
+
+/* Maps a buffer this process owns, has the library store into the window, and
+ * unmaps it: the library instance's view has then reached the window's pages,
+ * which become ordinary linear memory again. Returns the window's offset, or
+ * a negative code. */
+static int32_t ro_reach_first(int native) {
+    int32_t own = wasmos_xfer_buffer_acquire(RO_BYTES);
+    int32_t off = own > 0 ? wasmos_xfer_buffer_map(own) : -1;
+    if (off < 0) {
+        return off;
+    }
+    int stored = ro_lib_store((uint8_t*)(uintptr_t)off + RO_BYTES - RO_PAGE, RO_PAGE, native);
+    (void)wasmos_xfer_buffer_unmap(own);
+    (void)wasmos_xfer_buffer_release(own);
+    return stored ? off : -1;
+}
+
+/* The cases, each ending in a store into the read-only window's last page
+ * that must end the process:
+ *   native-after   the window is placed, then nb_fill extends the facade's
+ *                  view over the page and stores;
+ *   native-before  the facade's view reached the window's pages before the
+ *                  window was placed there (an owner window, stored into and
+ *                  unmapped);
+ *   wasm-after, wasm-before   the same, storing from libc.wlp's snprintf;
+ *   cycle          the facade reads the window (nb_strlen), the window is
+ *                  unmapped and the facade and libc.wlp store into the
+ *                  ordinary memory it leaves, the window is placed again at
+ *                  the same offset, the facade stores into the page after it
+ *                  (ordinary memory), and then a store that starts at the
+ *                  window's last page and runs on into the page after it;
+ *   two-windows    a second window, a buffer of this process's own mapped
+ *                  writable, is placed next to the read-only one, the facade
+ *                  reads the one and libc.wlp and the facade store into the
+ *                  other, which is then unmapped: detaching it leaves the
+ *                  read-only window read-only in every view.
+ * Regression: #1054 */
+static int run_ro_peer(int32_t owner_ep, const char* which) {
+    int native = strncmp(which, "native", 6) == 0;
+    int before = strcmp(which, "native-before") == 0 || strcmp(which, "wasm-before") == 0;
+    int cycle = strcmp(which, "cycle") == 0;
+    int two = strcmp(which, "two-windows") == 0;
+    int32_t ep = wasmos_ipc_create_endpoint();
+    int32_t first = -1;
+    wasmos_ipc_message_t m;
+    if (ep < 0) {
+        printf("[nb-ro] peer has no endpoint\n");
+        return 1;
+    }
+    if (before) {
+        first = ro_reach_first(native);
+    }
+    if (before && first < 0) {
+        printf(
+            "[nb-ro] %s: the library did not reach a writable window rc=%d\n", which, (int)first);
+        return 1;
+    }
+    if (wasmos_ipc_send(owner_ep, ep, RO_MSG_HELLO, 0, 0, 0, 0, 0) != 0 ||
+        wasmos_ipc_recv_message(ep, &m) != 1 || m.type != RO_MSG_MAP) {
+        printf("[nb-ro] %s: no borrow from the owner\n", which);
+        return 1;
+    }
+    int32_t borrow = m.arg0;
+    int32_t off = wasmos_xfer_buffer_map_borrow(borrow, WASMOS_BUFFER_GRANT_READ);
+    if (off < 0) {
+        printf("[nb-ro] %s: map failed rc=%d\n", which, (int)off);
+        return 1;
+    }
+    uint8_t* window = (uint8_t*)(uintptr_t)off;
+    uint8_t* last = window + RO_BYTES - RO_PAGE;
+    /* The harness finds this process's fault line by pid and checks that the
+     * faulting address lies in the window. */
+    printf("[nb-ro] %s: pid %d window %d\n", which, (int)wasmos_sched_current_pid(), (int)off);
+    if (before) {
+        printf("[nb-ro] %s: placed where the library reached %d\n", which, off == first);
+    }
+    if (cycle) {
+        uint32_t len = 0;
+        int read = nb_strlen((const char*)window, &len) == WASMOS_NLIB_DONE && len == RO_BYTES - 1u;
+        (void)wasmos_xfer_buffer_unmap_borrow(borrow);
+        int native_ok = ro_lib_store(window, RO_BYTES, 1);
+        int wasm_ok = ro_lib_store(last, RO_PAGE, 0);
+        int32_t again = wasmos_xfer_buffer_map_borrow(borrow, WASMOS_BUFFER_GRANT_READ);
+        int shows = again == off && window[0] == RO_FILL && window[RO_BYTES - 1] == 0;
+        int after_ok = shows && ro_lib_store(window + RO_BYTES, RO_PAGE, 1);
+        printf("[nb-ro] cycle: read %d unmapped native %d wasm %d again %d next page %d\n",
+               read,
+               native_ok,
+               wasm_ok,
+               shows,
+               after_ok);
+        printf("[nb-ro] cycle: storing\n");
+        (void)ro_lib_store(last, 2u * RO_PAGE, 1);
+        printf("[nb-ro] cycle: store DID NOT TRAP\n");
+        return 1;
+    }
+    if (two) {
+        int32_t own = wasmos_xfer_buffer_acquire(RO_BYTES);
+        int32_t other = own > 0 ? wasmos_xfer_buffer_map(own) : own;
+        uint8_t* other_last = (uint8_t*)(uintptr_t)other + RO_BYTES - RO_PAGE;
+        uint32_t len = 0;
+        int read = nb_strlen((const char*)window, &len) == WASMOS_NLIB_DONE && len == RO_BYTES - 1u;
+        int native_ok = other >= 0 && ro_lib_store(other_last, RO_PAGE, 1);
+        int wasm_ok = other >= 0 && ro_lib_store(other_last, RO_PAGE, 0);
+        int unmapped = other >= 0 && wasmos_xfer_buffer_unmap(own) == 0;
+        printf("[nb-ro] two-windows: read %d other native %d wasm %d unmapped %d\n",
+               read,
+               native_ok,
+               wasm_ok,
+               unmapped);
+        native = 1;
+    }
+    printf("[nb-ro] %s: storing\n", which);
+    (void)ro_lib_store(last, RO_PAGE, native);
+    printf("[nb-ro] %s: store DID NOT TRAP\n", which);
+    return 1;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && strcmp(argv[1], "ro-owner") == 0) {
+        return run_ro_owner();
+    }
+    if (argc > 3 && strcmp(argv[1], "ro-peer") == 0) {
+        return run_ro_peer((int32_t)strtol(argv[2], NULL, 10), argv[3]);
+    }
+    if (argc > 2 && strcmp(argv[1], "ro-check") == 0) {
+        return run_ro_check((int32_t)strtol(argv[2], NULL, 10));
+    }
     if (argc > 1 && strcmp(argv[1], "trap") == 0) {
         int32_t values[2] = {2, 1};
         printf("native_probe: trapping in a callback\n");

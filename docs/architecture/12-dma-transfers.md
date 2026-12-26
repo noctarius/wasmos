@@ -262,10 +262,16 @@ and came back is no longer authorized.
 
 #### Read-only windows
 
-A read-only window is read-only to everything that writes guest memory:
+A read-only window is read-only to the three writers of guest memory that run
+while it is mapped: guest code, host calls, and the library loader. Each is
+held to it as follows; a writer not listed here is not covered.
 
 - **Guest stores.** The guest runs in ring 3 against a read-only user page; a
-  store faults and ends the process.
+  store faults and ends the process. In a link set every library instance's
+  view of the window is read-only too, so a store from a library's wasm code or
+  from the native code of a native-backed library ends the process the same
+  way ([Dynamic Libraries](41-dynamic-libraries.md), "WARP: One Instance per
+  Module").
 - **Host calls.** Host-call bodies write through the kernel alias, which a
   read-only window leaves read-only too. Every range a host call writes is
   declared in `abi/hostcalls.yaml` (an `out` param, with `len:` or a fixed
@@ -273,6 +279,17 @@ A read-only window is read-only to everything that writes guest memory:
   the body runs. A call whose `out` range
   overlaps a read-only window of the caller is answered with
   `WASMOS_ERR_KERNEL_BAD_POINTER`.
+- **The library loader.** `dl_load` copies a library's data segments, in the
+  kernel, through the library instance's view, to the offsets the segments
+  name. Two checks keep that copy inside the data block its caller offers
+  (`memory_base`) and the block clear of windows, both before anything is
+  copied: a block that overlaps any window of the caller, read-only or
+  writable, is answered with `WASMOS_ERR_DL_BAD_REQUEST`, and a library whose
+  segments do not lie in its block (an offset other than `global.get
+  __memory_base`, or an end past its `MEM_INFO` size) with
+  `WASMOS_ERR_DL_DATA_SEGMENT` ([Dynamic Libraries](41-dynamic-libraries.md),
+  "dlopen" and "The Link-Set Profile"). A window placed later is placed in the
+  window arena, which no block lies in.
 
 ### Copies
 

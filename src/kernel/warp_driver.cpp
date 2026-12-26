@@ -2255,9 +2255,16 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
         warp_link_drop_member(ls, k);
         return 0;
     }
+    /* The block is the library's: instantiation copies its data segments into
+     * it through the library's view, in ring 0. It lies inside linear memory
+     * and clear of every window -- a store into a read-only window's view
+     * faults the kernel, and one into a writable window overwrites a buffer
+     * (docs/architecture/12-dma-transfers.md, "Read-only windows"; doc 41,
+     * "dlopen"). */
     uint64_t memory_bytes = static_cast<uint64_t>(warp_link_set_pages(ls)) * 65536u;
     uint32_t table_end = 0;
-    rc = static_cast<uint64_t>(req->memory_base) + need > memory_bytes
+    rc = static_cast<uint64_t>(req->memory_base) + need > memory_bytes ||
+                 warp_linmem_window_overlaps(driver->owner_pid, req->memory_base, need)
              ? WASMOS_ERR_DL_BAD_REQUEST
              : dylink_plan_append(
                    &plan, req->memory_base, req->memory_size, ls->table_size, &table_end);

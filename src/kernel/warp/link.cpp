@@ -1911,6 +1911,11 @@ static uint8_t warp_overlay_map_overlaps(uint32_t pid, uint32_t offset, uint32_t
     return overlaps;
 }
 
+/* Contract on the declaration in warp/link.h. */
+extern "C" int warp_linmem_window_overlaps(uint32_t pid, uint32_t offset, uint32_t size) {
+    return warp_overlay_map_overlaps(pid, offset, size);
+}
+
 /* Undo a window remap: put ordinary backing back under [offset, offset+size) of the
  * caller's linear memory so the guest does not keep reading the unmapped object.  For a
  * dedicated-VA slot the original frames were released when the window was mapped and
@@ -2592,7 +2597,7 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
             pfa_pin_pages(phys_base + i * 0x1000ULL, 1);
         }
         if (slot_page) {
-            warp_linmem_members_follow(page_virt, 1, writable ? 1 : 0);
+            warp_linmem_members_follow(page_virt, 1);
         }
         if (old_phys) {
             pfa_free_pages(old_phys, 1);
@@ -2752,6 +2757,10 @@ static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
     int rc = 0;
     for (uint32_t i = 0; i < slot->pages; ++i) {
         uint64_t page_virt = slot->slot_va + (uint64_t)i * 0x1000ULL;
+        /* TODO(#1068): the unmap and re-commit are not serialised with a
+         * main-slot commit on another CPU (member growth), so both can find the
+         * page absent and commit a frame each: one frame leaks and a member
+         * alias can be left on it. */
         (void)paging_unmap_4k(page_virt);
         if (linmem_slot_contains(page_virt) && linmem_slot_commit(page_virt, 0, 1) != 0) {
             rc = -1;
@@ -2762,7 +2771,7 @@ static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
         rc = -1;
     }
     if (linmem_slot_contains(slot->slot_va)) {
-        warp_linmem_members_follow(slot->slot_va, slot->pages, 1);
+        warp_linmem_members_follow(slot->slot_va, slot->pages);
     }
     pfa_free_pages(slot->phys_base, slot->pages);
     slot->phys_base = 0;
@@ -3017,7 +3026,7 @@ static void warp_phys_map_unmap_slot(const phys_map_window_t* window) {
         return;
     for (uint32_t i = 0; i < window->pages; ++i)
         (void)paging_unmap_4k(window->slot_va + (uint64_t)i * 0x1000ULL);
-    warp_linmem_members_follow(window->slot_va, window->pages, 1);
+    warp_linmem_members_follow(window->slot_va, window->pages);
 }
 
 /* Undo a placement the window table could not record: unmap the slot pages, commit a fresh
@@ -3030,7 +3039,7 @@ static void warp_phys_map_unplace(WarpCallContext* ctx, const phys_map_window_t*
         if (linmem_slot_commit(va, 0, 1) != 0)
             klog_write("[warp] phys_map unplace: slot page re-commit failed\n");
     }
-    warp_linmem_members_follow(window->slot_va, window->pages, 1);
+    warp_linmem_members_follow(window->slot_va, window->pages);
     /* Range detach, not the whole-window sync: that one is incremental and never
      * revisits pages it already published, so the ring-3 alias would keep the
      * firmware frames. */

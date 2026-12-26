@@ -118,6 +118,12 @@ extern "C" uint64_t paging_virt_to_phys(uint64_t virt) {
     return kPhysBase + (virt & 0x3FFFF000ULL);
 }
 
+/* ... and read/write. */
+extern "C" uint64_t paging_virt_to_phys_access(uint64_t virt, uint32_t* out_access) {
+    *out_access = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    return paging_virt_to_phys(virt);
+}
+
 extern "C" void paging_sync_instruction_cache(const void*, uint64_t) {}
 
 extern "C" void klog_write(const char* s) {

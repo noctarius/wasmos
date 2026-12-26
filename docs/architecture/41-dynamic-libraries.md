@@ -148,7 +148,16 @@ named error (Errors).
 1. **One memory, one table.** The memory and the funcref table belong to the
    link set and are imported by every module, the main module included. Data
    segments are active, element segments use flag 0, there are no passive
-   segments and no reference-types instructions.
+   segments and no reference-types instructions. Every data segment of a
+   position-independent module (a library, or a position-independent main
+   module) lies in its own data block: its offset is `global.get` of the
+   module's `env.__memory_base` import and its end is within the `MEM_INFO`
+   size, which is what wasm-ld writes. The runtime copies the segments in the
+   kernel at instantiation, so a segment elsewhere would store over memory
+   that is not the module's, a read-only transfer-buffer window included;
+   such a module is refused with `WASMOS_ERR_DL_DATA_SEGMENT` (#1054). A
+   fixed-layout main module's segments are absolute: it owns the memory and is
+   instantiated before any window exists.
 2. **Imported mutable globals are bound by value.** `GOT.mem.*` and
    `GOT.func.*` are written once by the loader before any code of the module
    runs and never change afterwards: binding is eager, there is no lazy GOT.
@@ -358,7 +367,15 @@ package, validates it, and answers what is still missing, one item per call:
 - `WASMOS_DL_NEED_MEMORY`, with the size and alignment of the library's data
   block (its data and shadow stack). libc takes the block from `calloc`, zeroed,
   and offers it in the next call. A library stays loaded, so the block is never
-  freed.
+  freed. The kernel copies the library's data segments into the block while it
+  instantiates the library, so the block must lie inside linear memory and
+  clear of every window of the process (an xfer-buffer window, read-only or
+  writable, a block-buffer window, a mapped region): an offered block that is
+  not is answered with `WASMOS_ERR_DL_BAD_REQUEST` and nothing is copied. The
+  segments themselves lie in the block by the profile's rule (a library whose
+  segments do not is refused with `WASMOS_ERR_DL_DATA_SEGMENT` when `dl_load`
+  first reads it), so nothing the copy writes lies outside it ([Transfer
+  Buffers & DMA](12-dma-transfers.md), "Read-only windows"; #1054).
 - `WASMOS_DL_LOADED`, with the handle and the table slots of the library's
   start function (0 when it has none) and of its `__wasm_apply_data_relocs`
   and `__wasm_call_ctors` (0 when it exports none): `start`, `relocs` and
@@ -462,7 +479,14 @@ transfer-buffer, block-buffer, DMA or `phys_map` window placed or detached,
 frame, in each member slot and its ring-3 window, before the replaced frame is
 freed (`warp_linmem_members_follow`, serialised with member growth and release
 by `g_member_alias_lock`). An alias left on a frame the main slot gave up
-reaches that frame after the allocator hands it out again (#694). The windows
+reaches that frame after the allocator hands it out again (#694). An alias
+grants the access of the main-slot page it aliases, in the member's kernel
+alias and in its ring-3 window: a page under a read-only window is read-only to
+every instance, whether the instance's view reached it before or after the
+window was placed, and a store into it from a library instance, its wasm code
+or the native code of a native-backed library, ends the process as a store from
+the main module does (#1054). Once the window is detached the page is ordinary,
+writable linear memory again in every view. The windows
 are published once, before any guest code of the link set runs. The start
 functions run in ring 3, in initialisation order, once the windows, the stubs,
 the table and the memory size are in place, so a start function's import calls

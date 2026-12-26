@@ -1671,6 +1671,18 @@ linked feature documents for rationale and rollout plans.
   x86_64 and aarch64. Not built: facades in the other languages, and
   payloads for an architecture other than the tree's. Payloads are still
   compiled for the general-purpose registers only.
+- A library instance's view of linear memory carries the access of the main
+  module's page by page (`linmem_slot_alias`, ring-3 publication from the slot's
+  kernel alias), so a read-only transfer-buffer window stays read-only to a
+  library's wasm and native code, before and after its view reaches the window
+  and across an unmap and re-placement (doc 41, "WARP: One Instance per Module";
+  `tests/test_library_ro_window.py`, `test_linmem_slots`; #1054). `dl_load`
+  refuses a data block that overlaps a window, read-only or writable, with
+  `WASMOS_ERR_DL_BAD_REQUEST`, since it copies the library's data segments in
+  through that view (doc 41, "dlopen"), and a position-independent module whose
+  data segments do not lie in its own block (an offset other than
+  `__memory_base`, or past its MEM_INFO size) with `WASMOS_ERR_DL_DATA_SEGMENT`
+  (doc 41, "The Link-Set Profile"; `test_dylink`).
 - `libtls.wlp` is mbedTLS 3.6 as a native-backed library (#835, doc 41,
   "Native-Backed Libraries"). Its crypto API (`wasmos/crypto.h`, error domain
   `crypto`) runs through PSA: SHA-2, SHA-3, HMAC of any key length with

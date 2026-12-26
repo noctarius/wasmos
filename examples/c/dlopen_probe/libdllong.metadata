@@ -1,0 +1,7 @@
+version = 1
+
+[package]
+name = "libdllong"
+kind = "library"
+native = false
+aot = false

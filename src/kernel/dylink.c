@@ -483,6 +483,8 @@ int32_t dylink_module_parse(const uint8_t* wasm, uint32_t size, dylink_module_t*
             rc = check_elements(&s);
             break;
         case SEC_DATA:
+            out->datas = s.p;
+            out->datas_end = s.end;
             rc = check_data(&s);
             break;
         case SEC_CODE:
@@ -696,6 +698,40 @@ int dylink_main_is_fixed(const dylink_member_t* members) {
     return members && members[0].module && members[0].module->defines_memory;
 }
 
+/* Whether every data segment of `m` lies in its data block: an offset of
+ * `global.get` of its env.__memory_base import, and an end within its MEM_INFO
+ * size. Runs after dylink_module_parse, which checked the segments' framing. */
+static int data_in_block(const dylink_module_t* m) {
+    if (!m->datas) {
+        return 1;
+    }
+    uint32_t base_global = UINT32_MAX;
+    dylink_iter_t it = {0};
+    dylink_import_t imp;
+    while (dylink_import_next(m, &it, &imp)) {
+        if (imp.kind == DYLINK_KIND_GLOBAL && dylink_str_eq(imp.module, "env") &&
+            dylink_str_eq(imp.name, "__memory_base")) {
+            base_global = imp.index;
+        }
+    }
+    reader_t r = reader(m->datas, m->datas_end);
+    uint32_t count = rd_u32(&r);
+    if (count != 0u && base_global == UINT32_MAX) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < count && r.ok; ++i) {
+        (void)rd_u32(&r);
+        if (rd_byte(&r) != OP_GLOBAL_GET || rd_u32(&r) != base_global || rd_byte(&r) != OP_END) {
+            return 0;
+        }
+        uint32_t len = rd_u32(&r);
+        if (len > m->mem_size || !rd_bytes(&r, len)) {
+            return 0;
+        }
+    }
+    return r.ok;
+}
+
 int32_t dylink_check_roles(const dylink_member_t* members, uint32_t count) {
     if (!members || count == 0u) {
         return WASMOS_ERR_DL_UNSUPPORTED;
@@ -714,6 +750,9 @@ int32_t dylink_check_roles(const dylink_member_t* members, uint32_t count) {
         }
         if (!m->has_dylink || !m->imports_memory || m->defines_memory || m->defines_table) {
             return WASMOS_ERR_DL_UNSUPPORTED;
+        }
+        if (!data_in_block(m)) {
+            return WASMOS_ERR_DL_DATA_SEGMENT;
         }
     }
     return 0;

@@ -454,6 +454,86 @@ static int test_library_defining_memory_fails_roles(void) {
     return 0;
 }
 
+/* A library of MEM_INFO size 16 whose imports are env.memory, the table,
+ * env.__memory_base (global 0) and env.__other_base (global 1, an i32 const),
+ * with one active data segment of `len` bytes at the constant expression
+ * `expr` (`expr_len` bytes, its `end` included). */
+static void build_data_lib(const uint8_t* expr, uint32_t expr_len, uint32_t len) {
+    mod_begin(&g_m);
+    dylink_section(&g_m, 16, 2, 0, NULL, NULL);
+    buf_t s = {.n = 0};
+    put_leb(&s, 4);
+    put_name(&s, "env");
+    put_name(&s, "memory");
+    put_u8(&s, 2);
+    put_u8(&s, 0);
+    put_leb(&s, 1);
+    put_name(&s, "env");
+    put_name(&s, "__indirect_function_table");
+    put_u8(&s, 1);
+    put_u8(&s, 0x70);
+    put_u8(&s, 0);
+    put_leb(&s, 0);
+    put_name(&s, "env");
+    put_name(&s, "__memory_base");
+    put_u8(&s, 3);
+    put_u8(&s, 0x7F);
+    put_u8(&s, 0);
+    put_name(&s, "env");
+    put_name(&s, "__other_base");
+    put_u8(&s, 3);
+    put_u8(&s, 0x7F);
+    put_u8(&s, 0);
+    section(&g_m, 2, &s);
+    s.n = 0;
+    put_leb(&s, 1);
+    put_leb(&s, 0);
+    put(&s, expr, expr_len);
+    put_leb(&s, len);
+    for (uint32_t i = 0; i < len; ++i) {
+        put_u8(&s, 0xAA);
+    }
+    section(&g_m, 11, &s);
+}
+
+/* The role check of the fixture main and liba with the module in g_m as the
+ * third member. */
+static int32_t roles_with_g_m(void) {
+    fixture_set_t fs;
+    if (dylink_module_parse(g_m.b, g_m.n, &g_mod) != 0 || !fixture_set(&fs, 0, 0)) {
+        return 1;
+    }
+    fs.members[2].module = &g_mod;
+    return dylink_check_roles(fs.members, 3);
+}
+
+/* The runtime copies a library's data segments into linear memory in the
+ * kernel, where the library's own segments say, while it instantiates the
+ * library; dl_load hands it a block, and a segment anywhere else -- an
+ * absolute offset, another global, or past the block's MEM_INFO size -- would
+ * store into whatever lies there, a read-only transfer-buffer window included
+ * (a kernel fault). Only `global.get __memory_base` with the segment inside
+ * MEM_INFO's size passes.
+ * Regression: #1054 */
+static int test_data_segment_must_lie_in_the_block(void) {
+    static const uint8_t at_base[] = {0x23, 0x00, 0x0B};
+    static const uint8_t absolute[] = {0x41, 0x80, 0x20, 0x0B}; /* i32.const 4096 */
+    static const uint8_t other[] = {0x23, 0x01, 0x0B};
+    build_data_lib(at_base, sizeof(at_base), 16);
+    if (roles_with_g_m() != 0)
+        return __LINE__;
+    build_data_lib(absolute, sizeof(absolute), 16);
+    if (roles_with_g_m() != WASMOS_ERR_DL_DATA_SEGMENT)
+        return __LINE__;
+    build_data_lib(other, sizeof(other), 16);
+    if (roles_with_g_m() != WASMOS_ERR_DL_DATA_SEGMENT)
+        return __LINE__;
+    build_data_lib(at_base, sizeof(at_base), 17);
+    if (roles_with_g_m() != WASMOS_ERR_DL_DATA_SEGMENT)
+        return __LINE__;
+    return 0;
+}
+
 /* --- Planning ------------------------------------------------------------- */
 
 static int test_init_order_dependencies_first(void) {
@@ -1040,6 +1120,7 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_tls_import_is_unsupported),
         WASMOS_TEST_CASE(test_second_memory_is_unsupported),
         WASMOS_TEST_CASE(test_library_defining_memory_fails_roles),
+        WASMOS_TEST_CASE(test_data_segment_must_lie_in_the_block),
         WASMOS_TEST_CASE(test_init_order_dependencies_first),
         WASMOS_TEST_CASE(test_init_order_missing_library_is_not_found),
         WASMOS_TEST_CASE(test_init_order_cycle_in_load_order),

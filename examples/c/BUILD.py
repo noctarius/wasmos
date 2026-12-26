@@ -574,6 +574,28 @@ def _dlopen_probe(b):
         shared=True,
     )
     install(b, "system/lib/libdlc.wlp", libdlc)
+    # Two libraries whose data segment lies outside the data block dl_load
+    # gives them, hand-assembled (make_bad_library.py) and packed unsigned, as
+    # anyone may: dl_load must refuse both (tests/test_library_ro_window.py).
+    make = b.src("dlopen_probe/make_bad_library.py")
+    for kind in ("abs", "long"):
+        name = f"libdl{kind}"
+        b.command(
+            [f"dylib/{name}.wasm"],
+            [b.tools["python"], make, "--kind", kind, "--output", f"dylib/{name}.wasm"],
+            implicit=[make],
+            description=f"GEN dylib/{name}.wasm",
+        )
+        wlp = pack(
+            b,
+            name,
+            f"dylib/{name}.wasm",
+            b.src(f"dlopen_probe/{name}.metadata"),
+            aot=False,
+            sign=False,
+            ext="wlp",
+        )
+        install(b, f"examples/{name}.wlp", wlp)
     _simple(b, "dlopen_probe", pie=True)
 
 

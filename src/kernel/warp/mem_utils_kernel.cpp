@@ -427,12 +427,16 @@ extern "C" int warp_mem_ring3_map_jit_at(uint64_t user_root, uint8_t const* jit_
  * state->lock; for a contiguous block the caller also holds g_mmap_lock, which keeps
  * the block's frames allocated for the whole walk.  `dedicated_slot` selects how a
  * page's frame is found: by walking the kernel page tables from `phys_identity` (a
- * slot's VA base) or by offset from `phys_identity` (a contiguous block's frame). */
+ * slot's VA base) or by offset from `phys_identity` (a contiguous block's frame).
+ * A slot page is published with the access its kernel alias grants, so a page the
+ * slot maps read-only -- a read-only transfer-buffer window, in the main module's
+ * slot or aliased into a link-set library's (linmem_slot_alias) -- is read-only in
+ * ring 3 too (docs/architecture/12, "Read-only windows").  A contiguous block holds
+ * no window and is published read/write. */
 static int ring3_map_linmem_locked(Ring3LinmemMapState* state, uint64_t user_root,
                                    uint64_t user_va_base, uint64_t phys_identity,
                                    uint64_t total_pages, uint64_t basedataLength,
                                    uint64_t data_offset, uint8_t dedicated_slot) {
-    const uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER;
     const uint8_t same_root = __atomic_load_n(&state->user_root, __ATOMIC_RELAXED) == user_root;
     uint64_t start_page = 0;
     uint8_t incremental = same_root && state->user_va_base == user_va_base &&
@@ -450,14 +454,18 @@ static int ring3_map_linmem_locked(Ring3LinmemMapState* state, uint64_t user_roo
 
     for (uint64_t i = start_page; i < total_pages; ++i) {
         uint64_t phys_page = 0;
+        uint32_t access = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
         if (!incremental) {
             (void)paging_unmap_4k_in_root(user_root, user_va_base + i * kPageSize);
         }
         if (dedicated_slot) {
-            phys_page = paging_virt_to_phys(phys_identity + i * kPageSize) & ~(kPageSize - 1ULL);
+            phys_page = paging_virt_to_phys_access(phys_identity + i * kPageSize, &access) &
+                        ~(kPageSize - 1ULL);
         } else {
             phys_page = phys_identity + i * kPageSize;
         }
+        const uint64_t flags =
+            MEM_REGION_FLAG_READ | MEM_REGION_FLAG_USER | (access & MEM_REGION_FLAG_WRITE);
         if (!phys_page) {
             /* A committed page with no frame: the committed count and the page
              * tables disagree, which is the invariant this walk depends on. */

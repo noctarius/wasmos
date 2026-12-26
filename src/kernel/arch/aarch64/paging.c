@@ -944,41 +944,59 @@ int paging_unmap_4k(uint64_t virt) {
     return paging_unmap_4k_in_root(paging_get_current_root_table(), virt);
 }
 
-uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
+/* The access a block or page descriptor grants (paging_virt_to_phys_access). */
+static uint32_t leaf_access(uint64_t leaf) {
+    return MEM_REGION_FLAG_READ | ((leaf & DESC_AP_RDONLY) ? 0u : MEM_REGION_FLAG_WRITE);
+}
+
+/* paging_virt_to_phys_in_root; a non-null out_access receives the leaf's access
+ * (0 when unmapped).
+ * TODO(#1069): the walk takes no lock and does not wait out a remap, so a leaf
+ * in the invalid half of a break-before-make on another CPU reads as unmapped
+ * and callers that take 0 as "never committed" fail or commit a second frame. */
+static uint64_t virt_lookup(uint64_t root_table, uint64_t virt, uint32_t* out_access) {
+    uint32_t access = 0;
+    uint64_t phys = 0;
     if (root_table == 0) {
         root_table = paging_get_current_root_table();
     }
     uint64_t l0 = walk_l0(root_table, virt);
-    if (!l0) {
-        return 0;
+    uint64_t e = l0 ? table_ptr(l0)[l0_index(virt)] : 0;
+    if (entry_is_table(e)) {
+        e = table_ptr(entry_phys(e))[l1_index(virt)];
+        if (entry_is_block(e)) {
+            phys = (e & 0x0000FFFFC0000000ULL) | (virt & (LEVEL1_BLOCK - 1u));
+            access = leaf_access(e);
+        } else if (entry_is_table(e)) {
+            e = table_ptr(entry_phys(e))[l2_index(virt)];
+            if (entry_is_block(e)) {
+                phys = (e & 0x0000FFFFFFE00000ULL) | (virt & (LEVEL2_BLOCK - 1u));
+                access = leaf_access(e);
+            } else if (entry_is_table(e)) {
+                e = table_ptr(entry_phys(e))[l3_index(virt)];
+                if (e & DESC_VALID) {
+                    phys = entry_phys(e) | (virt & 0xFFFULL);
+                    access = leaf_access(e);
+                }
+            }
+        }
     }
-    uint64_t e = table_ptr(l0)[l0_index(virt)];
-    if (!entry_is_table(e)) {
-        return 0;
+    if (out_access) {
+        *out_access = access;
     }
-    e = table_ptr(entry_phys(e))[l1_index(virt)];
-    if (entry_is_block(e)) {
-        return (e & 0x0000FFFFC0000000ULL) | (virt & (LEVEL1_BLOCK - 1u));
-    }
-    if (!entry_is_table(e)) {
-        return 0;
-    }
-    e = table_ptr(entry_phys(e))[l2_index(virt)];
-    if (entry_is_block(e)) {
-        return (e & 0x0000FFFFFFE00000ULL) | (virt & (LEVEL2_BLOCK - 1u));
-    }
-    if (!entry_is_table(e)) {
-        return 0;
-    }
-    e = table_ptr(entry_phys(e))[l3_index(virt)];
-    if (!(e & DESC_VALID)) {
-        return 0;
-    }
-    return entry_phys(e) | (virt & 0xFFFULL);
+    return phys;
+}
+
+uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
+    return virt_lookup(root_table, virt, 0);
 }
 
 uint64_t paging_virt_to_phys(uint64_t virt) {
-    return paging_virt_to_phys_in_root(0, virt);
+    return virt_lookup(0, virt, 0);
+}
+
+uint64_t paging_virt_to_phys_access(uint64_t virt, uint32_t* out_access) {
+    return virt_lookup(0, virt, out_access);
 }
 
 paging_pin_result_t paging_pin_user_page_in_root(uint64_t root_table, uint64_t virt,

@@ -709,12 +709,13 @@ static WarpMemberSlot* member_slot_find(WarpPidConfig* cfg, uint64_t va_base) {
 
 /* Back member pages [from, to) of `m`: its own pages below page0 are committed
  * in its slot; its linear-memory pages are committed in the main block's slot
- * (pages already there keep their frames) and aliased into the member's.
- * Caller holds g_member_alias_lock.
- * TODO(#1054): the alias, and the member's ring-3 publication of it, is
- * writable even over a read-only window of the main slot, so a library
- * instance that reaches such a window after it was placed can store into a
- * buffer its process was lent READ only. */
+ * (pages already there keep their frames) and aliased into the member's, each
+ * with the access the main slot's page grants (linmem_slot_alias): a page under
+ * a read-only window is aliased read-only whether the member reaches it before
+ * or after the window is placed. Under g_member_alias_lock the alias reads the
+ * main slot's frame and access in one walk, and a placement or detach that
+ * changes them afterwards re-points the alias (warp_linmem_members_follow).
+ * Caller holds g_member_alias_lock. */
 static int member_commit(WarpPidConfig* cfg, WarpMemberSlot* m, uint64_t from, uint64_t to) {
     uint64_t own_to = to < m->page0 ? to : m->page0;
     if (from < own_to && linmem_slot_commit(m->va_base, from, own_to) != 0) {
@@ -1056,7 +1057,7 @@ void warp_linmem_reserve_hint(uint32_t pid, uint64_t reserve_bytes) {
 
 /* shim.h. The main block's owner is read from its slot header; the config is
  * looked up under g_pid_config_lock, which the pid's reap holds to remove it. */
-void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable) {
+void warp_linmem_members_follow(uint64_t main_va, uint64_t pages) {
     uint32_t slot = 0;
     if (pages == 0 || linmem_slot_of(main_va, &slot) != 0) {
         return;
@@ -1075,11 +1076,17 @@ void warp_linmem_members_follow(uint64_t main_va, uint64_t pages, int writable) 
             const auto* m = static_cast<const WarpMemberSlot*>(e);
             for (uint64_t i = 0; i < pages; ++i) {
                 const uint64_t mp = first + i - cfg->linmem_page0 + m->page0;
+                /* TODO(#1072): a member_commit that failed part-way leaves its
+                 * aliases mapped above committed_pages, and they are not
+                 * followed: they keep the old frame and access, and a retried
+                 * grow fails on them for good. */
                 if (mp >= m->committed_pages) {
                     continue;
                 }
-                const uint64_t phys =
-                    paging_virt_to_phys(main_va + i * kPageSize) & ~(kPageSize - 1ULL);
+                uint32_t access = 0;
+                const uint64_t phys = paging_virt_to_phys_access(main_va + i * kPageSize, &access) &
+                                      ~(kPageSize - 1ULL);
+                const int writable = (access & MEM_REGION_FLAG_WRITE) != 0;
                 const uint64_t old = linmem_slot_alias_set(m->va_base, mp, phys, writable);
                 const uint64_t now =
                     paging_virt_to_phys(m->va_base + mp * kPageSize) & ~(kPageSize - 1ULL);

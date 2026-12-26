@@ -499,7 +499,11 @@ mapping does not. This invariant makes that safe:
 > formal size over it, or in a free part of the process's **window arena**. It
 > is backed by dedicated physical pages, with PTEs **established once and owned
 > solely by the transfer-buffer mapper** — never touched by the linear-memory
-> grow/relocation path. Nothing `memory.grow` handed to the guest is ever a
+> grow/relocation path. In a link set the library instances' views alias those
+> PTEs: each alias follows the main module's PTE to its frame and its access,
+> so a read-only window is read-only in every view
+> ([Dynamic Libraries](41-dynamic-libraries.md), "WARP: One Instance per
+> Module"). Nothing `memory.grow` handed to the guest is ever a
 > window: the guest's allocator gets memory only from `memory.grow`, which
 > returns pages above the formal size at that moment
 > (`src/libc/src/stdlib.c`), so every page the guest ever received lies below

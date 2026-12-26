@@ -542,6 +542,7 @@ code dl.BAD_REQUEST = 12
 code dl.NEEDED_CYCLE = 13
 code dl.NATIVE_ABSENT = 14
 code dl.NATIVE_IMAGE = 15
+code dl.DATA_SEGMENT = 16
 code app_start.BAD_NAME = 1
 code app_start.CAP_GRANT = 2
 code app_start.NO_SUBSYSTEM = 3

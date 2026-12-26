@@ -1481,10 +1481,13 @@ relay that may have several requests naming the same object in flight to the
 same downstream context holds ONE reborrow for all of them, counted and keyed
 by its upstream borrow: the first request takes it, each downstream answer
 drops a reference, and the last reference is unborrowed when the last answer
-arrives, BEFORE the relay answers its own client, so a client never gets its
-buffer back with a grant of the relay's still beneath it. An unborrow refused
-with `DMA_MAPPED` (a DMA window still below) leaves the reborrow recorded for
-reuse and is tried again at the next drop to zero. fs-manager does so toward
+arrives, BEFORE the relay answers its own client, so a client gets its buffer
+back with no grant of the relay's beneath it. The one exception is an unborrow
+refused with `DMA_MAPPED` (a disk transfer still mapped below the relay's
+grant): the relay records the reborrow for reuse and retries the unborrow
+until it succeeds or the upstream borrow is gone, and until then the client
+holds its buffer with that grant beneath it; the client's own release ends it
+by the teardown cascade. fs-manager does so toward
 each backend for every client buffer it forwards, channel clients' and
 plain-IPC clients' alike ([Completion Channels](33-completion-ports.md),
 "Zero copy: the client's target, reborrowed"; designed, not implemented).

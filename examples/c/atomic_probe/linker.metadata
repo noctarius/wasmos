@@ -1,0 +1,24 @@
+version = 1
+# Not AOT-compiled, so a runtime that cannot compile the 0xFE read-modify-write
+# opcodes refuses the module when it is spawned (the JIT compiles it at load
+# time) instead of failing the build.
+
+[package]
+aot = false
+name = "atomic-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# The borrow window is placed above the 2 MiB floor, like xfer_borrow's.
+[link]
+initial_memory = 4194304
+max_memory = 16777216
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

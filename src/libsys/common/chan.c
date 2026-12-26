@@ -482,6 +482,24 @@ static uint32_t chan_next_token(wasmos_sys_chan_t* chan) {
 }
 
 static void chan_close_internal(wasmos_sys_chan_t* chan, int32_t status);
+
+/* A deadline timeout_ms (> 0) from now, in sched_ticks rounded up so that it
+ * never comes early; 0 when there is none. */
+static int chan_deadline(const wasmos_sys_chan_client_t* cl, int32_t timeout_ms,
+                         uint32_t* out_tick) {
+    if (timeout_ms <= 0) {
+        return 0;
+    }
+    uint64_t ticks = ((uint64_t)(uint32_t)timeout_ms * WASMOS_SCHED_TICK_HZ + 999u) / 1000u;
+    *out_tick = cl->kops->ticks(cl->k) + (uint32_t)ticks;
+    return 1;
+}
+
+/* `tick` has come at `now`, compared wrap-safe. */
+static int chan_tick_passed(uint32_t now, uint32_t tick) {
+    return (int32_t)(now - tick) >= 0;
+}
+
 /* Put a request into the SQ when everything it needs is free: a CQ slot (one
  * is kept for the close acknowledgement), SQ room for its record, and for a
  * SLICE its slice. All or nothing: a request that is not admitted holds
@@ -685,7 +703,6 @@ int32_t wasmos_sys_chan_submit_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t*
                                   uint32_t opcode, const void* payload, uint32_t length,
                                   uint32_t result_max, int32_t timeout_ms, uint32_t flags,
                                   wasmos_sys_chan_cb cb, void* user) {
-    (void)timeout_ms;
     if (!chan || (length && !payload)) {
         return WASMOS_INVAL;
     }
@@ -711,6 +728,7 @@ int32_t wasmos_sys_chan_submit_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t*
     op->result_max = target == WASMOS_CHAN_RESULT_SLICE && chan->params.result_chunk != 0u
                          ? chan->params.result_chunk
                          : result_max;
+    op->has_deadline = (uint8_t)chan_deadline(chan->cl, timeout_ms, &op->deadline_tick);
     int32_t rc = chan_enqueue(chan, op, payload, length);
     if (rc != 0) {
         chan_op_discard(op);
@@ -724,7 +742,6 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
                                      uint32_t opcode, const void* payload, uint32_t length,
                                      const wasmos_sys_chan_target_t* target, int32_t timeout_ms,
                                      uint32_t flags, wasmos_sys_chan_cb cb, void* user) {
-    (void)timeout_ms;
     if (!chan || !target || (length && !payload)) {
         return WASMOS_INVAL;
     }
@@ -777,6 +794,7 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
         op->target = WASMOS_CHAN_RESULT_ATTACHED;
         op->result_offset = target->offset;
     }
+    op->has_deadline = (uint8_t)chan_deadline(cl, timeout_ms, &op->deadline_tick);
     rc = chan_enqueue(chan, op, payload, length);
     if (rc != 0) {
         chan_op_release_range(chan, op);
@@ -787,25 +805,28 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
     return 0;
 }
 
-void wasmos_sys_chan_cancel(wasmos_sys_chan_op_t* op) {
-    if (op && op->is_view) {
-        op = op->peer; /* NULL once the request has ended */
-    }
-    if (!op || op->ended || op->end_pending) {
+/* End a request early with `status` (CANCELLED or TIMEOUT): a waiting one is
+ * removed; an admitted one keeps its token, slot and slice until the late
+ * completion (doc 33 §"Deadlines and cancellation"). An INLINE or SLICE
+ * request ends now; an ATTACHED one when the service can no longer write its
+ * range. */
+static void chan_op_abort(wasmos_sys_chan_op_t* op, int32_t status) {
+    if (op->ended || op->end_pending) {
         return;
     }
+    op->has_deadline = 0;
     wasmos_sys_chan_t* chan = op->chan;
     if (op->state == WASMOS_SYS_CHAN_OP_WAIT) {
         chan_q_remove(&chan->wait_head, &chan->wait_tail, op);
         op->state = WASMOS_SYS_CHAN_OP_FREE;
         chan_op_release_range(chan, op);
-        chan_op_end(op, WASMOS_ERR_CHAN_CANCELLED);
+        chan_op_end(op, status);
         return;
     }
     if (op->state == WASMOS_SYS_CHAN_OP_WAIT_SLICE) {
         chan_q_remove(&chan->slice_head, &chan->slice_tail, op);
         op->state = WASMOS_SYS_CHAN_OP_FREE;
-        chan_op_end(op, WASMOS_ERR_CHAN_CANCELLED);
+        chan_op_end(op, status);
         return;
     }
     if (op->state != WASMOS_SYS_CHAN_OP_ADMITTED) {
@@ -815,14 +836,23 @@ void wasmos_sys_chan_cancel(wasmos_sys_chan_op_t* op) {
         /* The service may still write the range: the end is reported when it
          * no longer can. */
         op->end_pending = 1;
-        op->end_status = WASMOS_ERR_CHAN_CANCELLED;
+        op->end_status = status;
         return;
     }
     /* INLINE and SLICE results go to library memory, so the end is reported
-     * now; the token, slot and slice stay held until the late completion. A
-     * range an INLINE request was to be copied into is no longer touched. */
+     * now. A range an INLINE request was to be copied into is no longer
+     * touched. */
     chan_op_release_range(chan, op);
-    chan_op_end(op, WASMOS_ERR_CHAN_CANCELLED);
+    chan_op_end(op, status);
+}
+
+void wasmos_sys_chan_cancel(wasmos_sys_chan_op_t* op) {
+    if (op && op->is_view) {
+        op = op->peer; /* NULL once the request has ended */
+    }
+    if (op) {
+        chan_op_abort(op, WASMOS_ERR_CHAN_CANCELLED);
+    }
 }
 
 void wasmos_sys_chan_release_result(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t* op) {
@@ -863,9 +893,12 @@ void wasmos_sys_chan_release_result(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_
 /* Client: open, close, teardown                                         */
 /* ===================================================================== */
 
+/* Another channel to the same service still uses the ring grant. A closed
+ * channel left on the list (its expired close waiting for the hangup) does
+ * not: it released its rings. */
 static int chan_service_shared(const wasmos_sys_chan_t* chan) {
     for (const wasmos_sys_chan_t* c = chan->cl->chans; c; c = c->next) {
-        if (c != chan && c->service_ep == chan->service_ep) {
+        if (c != chan && c->service_ep == chan->service_ep && c->state != WASMOS_SYS_CHAN_CLOSED) {
             return 1;
         }
     }
@@ -1014,14 +1047,49 @@ static void chan_close_internal(wasmos_sys_chan_t* chan, int32_t status) {
 
 int32_t wasmos_sys_chan_close_cb(wasmos_sys_chan_t* chan, int32_t timeout_ms,
                                  wasmos_sys_chan_status_cb on_closed, void* user) {
-    (void)timeout_ms;
     if (!chan || chan->state != WASMOS_SYS_CHAN_OPEN) {
         return WASMOS_ERR_CHAN_CLOSED;
     }
     chan->on_closed = on_closed;
     chan->closed_user = user;
+    chan->has_deadline = (uint8_t)chan_deadline(chan->cl, timeout_ms, &chan->deadline_tick);
     chan_close_internal(chan, WASMOS_ERR_CHAN_CLOSED);
     return 0;
+}
+
+/* The close's deadline passed with no acknowledgement: release the library's
+ * own buffers -- revoking every borrow of them, so the service writes there no
+ * more -- and give back every request's token, slot and slice. A request with
+ * an ATTACHED target keeps its range, since the service may still write it:
+ * it ends at the service's hangup, and the channel stays on the client's list
+ * until then (doc 33 §"Closing"). */
+static void chan_close_expired(wasmos_sys_chan_t* chan) {
+    chan->has_deadline = 0;
+    wasmos_sys_chan_op_t* op = chan->admitted;
+    while (op) {
+        wasmos_sys_chan_op_t* next = op->next;
+        if (op->target != WASMOS_CHAN_RESULT_ATTACHED) {
+            chan_op_unadmit(chan, op, 0);
+            chan_op_release_range(chan, op);
+            if (op->ended) {
+                chan_op_drop_ended(op);
+            } else {
+                chan_op_end(op, chan->status);
+            }
+        }
+        op = next;
+    }
+    chan_release_buffers(chan);
+    chan->state = WASMOS_SYS_CHAN_CLOSED;
+    if (!chan->admitted) {
+        chan_unlink(chan);
+    }
+    wasmos_sys_chan_status_cb cb = chan->on_closed;
+    void* user = chan->closed_user;
+    chan->on_closed = 0;
+    if (cb) {
+        cb(user, WASMOS_TIMEOUT);
+    }
 }
 
 /* An open that did not complete: release everything it made, then report. */
@@ -1091,7 +1159,6 @@ int32_t wasmos_sys_chan_open_cb(wasmos_sys_chan_client_t* cl, wasmos_sys_chan_t*
                                 uint32_t service_ep, uint32_t protocol,
                                 const wasmos_sys_chan_params_t* params, int32_t timeout_ms,
                                 wasmos_sys_chan_status_cb on_open, void* user) {
-    (void)timeout_ms;
     if (!cl || !chan) {
         return WASMOS_INVAL;
     }
@@ -1101,6 +1168,7 @@ int32_t wasmos_sys_chan_open_cb(wasmos_sys_chan_client_t* cl, wasmos_sys_chan_t*
         return rc;
     }
     chan->cl = cl;
+    chan->has_deadline = (uint8_t)chan_deadline(cl, timeout_ms, &chan->deadline_tick);
     chan->service_ep = service_ep;
     chan->protocol = protocol;
     chan->slot_bytes = WASMOS_CHAN_COMPLETION_BYTES + chan->params.inline_bytes;
@@ -1251,6 +1319,7 @@ static void chan_check_open(wasmos_sys_chan_t* chan) {
     chan->desc_base = 0;
     chan->state = WASMOS_SYS_CHAN_OPEN;
     chan->status = 0;
+    chan->has_deadline = 0;
     wasmos_sys_chan_status_cb cb = chan->on_open;
     chan->on_open = 0;
     if (cb) {
@@ -1409,6 +1478,9 @@ int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
         }
         if (chan->state == WASMOS_SYS_CHAN_OPENING) {
             chan_open_failed(chan, WASMOS_PEER_GONE);
+        } else if (chan->state == WASMOS_SYS_CHAN_CLOSED) {
+            /* A close that expired, its ATTACHED requests waiting for this. */
+            chan_finish(chan, WASMOS_PEER_GONE, 0);
         } else {
             int closing = chan->state == WASMOS_SYS_CHAN_CLOSING;
             chan->status = closing ? chan->status : WASMOS_PEER_GONE;
@@ -1427,6 +1499,52 @@ int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
     return 0;
 }
 
+/* Keep the earlier of *best and `tick`, both ahead of or at `now`. */
+static void chan_deadline_min(uint32_t now, uint32_t tick, uint32_t* best, int* found) {
+    if (!*found || (int32_t)((tick - now) - (*best - now)) < 0) {
+        *best = tick;
+        *found = 1;
+    }
+}
+
+/* End what has passed its deadline at `now`: the open, the close, and every
+ * request (WASMOS_TIMEOUT). An op's callback may end the channel or change
+ * the queues, so the scan starts over after each expiry. */
+static void chan_expire(wasmos_sys_chan_t* chan, uint32_t now) {
+    if (chan->has_deadline && chan_tick_passed(now, chan->deadline_tick)) {
+        if (chan->state == WASMOS_SYS_CHAN_OPENING) {
+            chan->has_deadline = 0;
+            chan_open_failed(chan, WASMOS_TIMEOUT);
+            return;
+        }
+        if (chan->state == WASMOS_SYS_CHAN_CLOSING) {
+            chan_close_expired(chan);
+            return;
+        }
+        chan->has_deadline = 0;
+    }
+    for (;;) {
+        if (chan->state != WASMOS_SYS_CHAN_OPEN && chan->state != WASMOS_SYS_CHAN_CLOSING) {
+            return;
+        }
+        wasmos_sys_chan_op_t* due = 0;
+        wasmos_sys_chan_op_t* const lists[3] = {chan->admitted, chan->wait_head, chan->slice_head};
+        for (int i = 0; i < 3 && !due; ++i) {
+            for (wasmos_sys_chan_op_t* op = lists[i]; op; op = op->next) {
+                if (op->has_deadline && !op->ended && !op->end_pending &&
+                    chan_tick_passed(now, op->deadline_tick)) {
+                    due = op;
+                    break;
+                }
+            }
+        }
+        if (!due) {
+            return;
+        }
+        chan_op_abort(due, WASMOS_TIMEOUT);
+    }
+}
+
 void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
     if (!cl) {
         return;
@@ -1443,7 +1561,10 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
         while (chan) {
             uint32_t gen = cl->list_gen;
             wasmos_sys_chan_t* next = chan->next;
-            if (chan->state == WASMOS_SYS_CHAN_OPENING) {
+            chan_expire(chan, cl->kops->ticks(cl->k));
+            if (gen != cl->list_gen || chan->state == WASMOS_SYS_CHAN_CLOSED) {
+                /* expired; the list may have changed */
+            } else if (chan->state == WASMOS_SYS_CHAN_OPENING) {
                 chan_check_open(chan);
             } else {
                 chan_consume(chan);
@@ -1465,9 +1586,28 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
 
 int32_t wasmos_sys_chan_client_next_deadline(const wasmos_sys_chan_client_t* cl,
                                              uint32_t* out_tick) {
-    (void)cl;
-    (void)out_tick;
-    return 0;
+    if (!cl || !out_tick) {
+        return 0;
+    }
+    int found = 0;
+    uint32_t now = cl->kops->ticks(cl->k);
+    uint32_t best = 0;
+    for (const wasmos_sys_chan_t* chan = cl->chans; chan; chan = chan->next) {
+        if (chan->has_deadline) {
+            chan_deadline_min(now, chan->deadline_tick, &best, &found);
+        }
+        const wasmos_sys_chan_op_t* const lists[3] = {
+            chan->admitted, chan->wait_head, chan->slice_head};
+        for (int i = 0; i < 3; ++i) {
+            for (const wasmos_sys_chan_op_t* op = lists[i]; op; op = op->next) {
+                if (op->has_deadline && !op->ended && !op->end_pending) {
+                    chan_deadline_min(now, op->deadline_tick, &best, &found);
+                }
+            }
+        }
+    }
+    *out_tick = best;
+    return found;
 }
 
 int32_t wasmos_sys_chan_attach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id, uint32_t size,

@@ -197,10 +197,44 @@ static struct {
     wasmos_sys_chan_client_t cl;
     wasmos_sys_native_hangup_hook_t hangup;
     wasmos_sys_native_park_hook_t park;
+    wasmos_sys_native_timer_t deadline; /* armed at the core's earliest deadline */
 } g_cn_client;
 
 static void cn_client_poll(void* user) {
     wasmos_sys_chan_client_poll((wasmos_sys_chan_client_t*)user);
+}
+
+static void cn_deadline_expired(void* user);
+
+/* Keep the loop timer at the core's earliest deadline (open, close or
+ * request), so the poll that expires it runs then. Called after every call
+ * that can add a deadline and after each expiry; a deadline that went away
+ * early leaves at most one spurious poll. */
+static void cn_client_arm(void) {
+    uint32_t tick = 0;
+    if (!g_cn_client.loop) {
+        return;
+    }
+    if (!wasmos_sys_chan_client_next_deadline(&g_cn_client.cl, &tick)) {
+        wasmos_sys_native_event_loop_cancel_timer(g_cn_client.loop, &g_cn_client.deadline);
+        return;
+    }
+    uint32_t left = tick - g_cn_client.cl.kops->ticks(g_cn_client.cl.k);
+    uint32_t ms = (int32_t)left <= 0
+                      ? 0u
+                      : (uint32_t)(((uint64_t)left * 1000u + WASMOS_SCHED_TICK_HZ - 1u) /
+                                   WASMOS_SCHED_TICK_HZ);
+    if (ms > 0x7FFFFFFFu) {
+        ms = 0x7FFFFFFFu;
+    }
+    (void)wasmos_sys_native_event_loop_add_timer(
+        g_cn_client.loop, &g_cn_client.deadline, ms, cn_deadline_expired, 0);
+}
+
+static void cn_deadline_expired(void* user) {
+    (void)user;
+    wasmos_sys_chan_client_poll(&g_cn_client.cl);
+    cn_client_arm();
 }
 
 static void cn_client_hangup(void* user, const nd_ipc_message_t* msg) {
@@ -279,6 +313,8 @@ wasmos_future_t* wasmos_sys_native_chan_open(wasmos_sys_native_event_loop_t* loo
     }
     if (rc != 0) {
         (void)wasmos_promise_reject(&wait->promise, rc);
+    } else {
+        cn_client_arm();
     }
     return future;
 }
@@ -304,6 +340,8 @@ wasmos_future_t* wasmos_sys_native_chan_submit(wasmos_sys_chan_t* chan,
                                            call);
     if (rc != 0) {
         (void)wasmos_promise_reject(&call->promise, rc);
+    } else if (timeout_ms > 0) {
+        cn_client_arm();
     }
     return &call->future;
 }
@@ -322,6 +360,8 @@ wasmos_future_t* wasmos_sys_native_chan_submit_to(wasmos_sys_chan_t* chan,
         chan, &call->op, opcode, payload, length, target, timeout_ms, flags, cn_settle_call, call);
     if (rc != 0) {
         (void)wasmos_promise_reject(&call->promise, rc);
+    } else if (timeout_ms > 0) {
+        cn_client_arm();
     }
     return &call->future;
 }
@@ -336,6 +376,8 @@ wasmos_future_t* wasmos_sys_native_chan_close(wasmos_sys_chan_t* chan,
     int32_t rc = wasmos_sys_chan_close_cb(chan, timeout_ms, cn_settle_status, wait);
     if (rc != 0) {
         (void)wasmos_promise_reject(&wait->promise, rc);
+    } else if (timeout_ms > 0) {
+        cn_client_arm();
     }
     return future;
 }

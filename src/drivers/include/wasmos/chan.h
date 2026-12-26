@@ -497,12 +497,13 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
  * SQ write second -- and ring the service once if anything went out. */
 void wasmos_sys_chan_flush(wasmos_sys_chan_t* chan);
 
-/* End a request early with WASMOS_ERR_CHAN_CANCELLED. A waiting one is
+/* End a request early with WASMOS_ERR_CHAN_CANCELLED; a submission's
+ * timeout_ms (> 0) ends it the same way with WASMOS_TIMEOUT. A waiting one is
  * removed; an admitted one keeps its token, slot and slice until the late
  * completion. An INLINE or SLICE request's callback runs now; an ATTACHED
  * one's when the service can no longer write its range (the completion, the
  * close acknowledgement or the hangup). Cancelling an ended request changes
- * nothing. */
+ * nothing. `op` is the record the submission passed. */
 void wasmos_sys_chan_cancel(wasmos_sys_chan_op_t* op);
 
 /* Give back what a result holds. For a caller's record: its slice and its
@@ -516,8 +517,10 @@ void wasmos_sys_chan_release_result(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_
  * WASMOS_ERR_CHAN_CLOSED (an ATTACHED one at the acknowledgement) and remove
  * the backlog. on_closed runs once at the acknowledgement or the service's
  * hangup, or with WASMOS_TIMEOUT after timeout_ms (> 0), once the library has
- * released its buffers. Returns 0 or WASMOS_ERR_CHAN_CLOSED for a channel not
- * open. */
+ * released its buffers. After a close that timed out, a request with an
+ * ATTACHED target still holds its range and ends at the service's hangup;
+ * until then the channel stays on the client's list and its memory must stay
+ * live. Returns 0 or WASMOS_ERR_CHAN_CLOSED for a channel not open. */
 int32_t wasmos_sys_chan_close_cb(wasmos_sys_chan_t* chan, int32_t timeout_ms,
                                  wasmos_sys_chan_status_cb on_closed, void* user);
 

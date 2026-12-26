@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wasmos_constants.h"
 #include "wasmos_opcodes.h"
 
 static int g_failures;
@@ -2484,6 +2485,287 @@ static void test_done_slices_and_attached_close(void) {
     CHECK(((uint8_t*)xb)[0] == 0, "nothing was written into the range");
 }
 
+/* ===================================================================== */
+/* Deadlines (doc 33 §"Deadlines and cancellation")                      */
+/* ===================================================================== */
+
+/* sched_ticks for a timeout in ms, as the library rounds it (up). */
+static uint32_t ms_ticks(uint32_t ms) {
+    return (uint32_t)(((uint64_t)ms * WASMOS_SCHED_TICK_HZ + 999u) / 1000u);
+}
+
+static void advance(uint32_t ticks) {
+    g_sim.ticks += ticks;
+}
+
+/* An admitted INLINE or SLICE request ends WASMOS_TIMEOUT at its deadline and
+ * not a tick before; its token, slot and slice stay held until the late
+ * completion, which is then discarded. Ticks wrap. */
+static void test_deadline_admitted(void) {
+    sim_reset();
+    g_sim.ticks = 0xFFFFFFF0u; /* the deadline lies past the wrap */
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.inline_bytes = 16;
+    p.result_bytes = 256;
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, &p, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    rec_t a, b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 1, "a", 1, 8, 100, 0, rec_cb, &a) == 0, "inline");
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 1, "b", 1, 200, 100, 0, rec_cb, &b) == 0, "slice");
+    pump();
+    CHECK(tsvc_of(s)->nheld == 2, "both admitted");
+    uint32_t tick = 0;
+    CHECK(wasmos_sys_chan_client_next_deadline(&c->cl, &tick) == 1 &&
+              tick == 0xFFFFFFF0u + ms_ticks(100),
+          "next deadline is the requests'");
+    advance(ms_ticks(100) - 1u);
+    party_turn(c);
+    CHECK(a.calls == 0 && b.calls == 0, "not a tick early");
+    advance(1);
+    party_turn(c);
+    CHECK(a.calls == 1 && a.status == WASMOS_TIMEOUT, "INLINE ends TIMEOUT");
+    CHECK(b.calls == 1 && b.status == WASMOS_TIMEOUT && b.op == 0, "SLICE ends TIMEOUT, no result");
+    CHECK(chan.outstanding == 2, "slots stay held");
+    CHECK(chan.hole_count == 1 && chan.holes[0].length == 256 - 200, "the slice stays held");
+    CHECK(wasmos_sys_chan_client_next_deadline(&c->cl, &tick) == 0, "no deadline left");
+    (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, "late", 4);
+    (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[1], 0, 0, "late", 4);
+    wasmos_sys_chan_service_flush(&s->svc);
+    pump();
+    CHECK(a.calls == 1 && b.calls == 1, "late completions are discarded");
+    CHECK(chan.outstanding == 0 && chan.holes[0].length == 256, "released at the late completion");
+    CHECK(chan.state == WASMOS_SYS_CHAN_OPEN, "the channel stays open");
+}
+
+/* A backlogged request is removed at its deadline: it held nothing. A
+ * request without a deadline never expires. */
+static void test_deadline_backlog(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.cq_entries = 2; /* one request admitted, one slot for the acknowledgement */
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, &p, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    rec_t a, b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "a", 1, 8, 0, 0, rec_cb, &a);
+    (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "b", 1, 8, 40, 0, rec_cb, &b);
+    pump();
+    CHECK(chan.outstanding == 1 && chan.wait_head != 0, "b waits");
+    advance(ms_ticks(40));
+    party_turn(c);
+    CHECK(b.calls == 1 && b.status == WASMOS_TIMEOUT, "the waiting request ends TIMEOUT");
+    CHECK(chan.wait_head == 0 && chan.outstanding == 1, "removed; nothing else changed");
+    advance(100000);
+    party_turn(c);
+    CHECK(a.calls == 0, "no deadline, no expiry");
+    (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, "ok", 2);
+    wasmos_sys_chan_service_flush(&s->svc);
+    pump();
+    CHECK(a.calls == 1 && a.status == 0, "a completes");
+    CHECK(tsvc_of(s)->nheld == 1, "b never reached the service");
+}
+
+/* An ATTACHED request past its deadline, or cancelled, ends only when the
+ * service can no longer write its range: at the late completion, at the
+ * close acknowledgement, or at the service's hangup; its range is released
+ * first. */
+static int g_range_at_cb = -1;
+static wasmos_sys_chan_client_t* g_range_cl;
+
+static void range_cb(void* user, wasmos_sys_chan_op_t* op) {
+    rec_cb(user, op);
+    g_range_at_cb = (int)g_range_cl->atts->range_count;
+}
+
+static void test_deadline_attached(void) {
+    for (int end = 0; end < 3; ++end) {
+        sim_reset();
+        party_t* c = client_new();
+        party_t* s = service_new(PROTO);
+        wasmos_sys_chan_t chan;
+        st_t st = {0, 1};
+        CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+        uint32_t x = 0, xs = 0;
+        void* xb = 0;
+        k_acquire(&c->kp, 4096, &x, &xb, &xs);
+        CHECK(wasmos_sys_chan_attach_buffer(&chan, x, 4096, WASMOS_SYS_CHAN_WRITE) == 0, "attach");
+        tsvc_of(s)->req_mode = REQ_HOLD;
+        g_range_cl = &c->cl;
+        g_range_at_cb = -1;
+        rec_t t, k;
+        memset(&t, 0, sizeof(t));
+        memset(&k, 0, sizeof(k));
+        wasmos_sys_chan_target_t t1 = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE};
+        wasmos_sys_chan_target_t t2 = {x, 0, 1024, 1024, WASMOS_SYS_CHAN_WRITE};
+        wasmos_sys_chan_op_t kop;
+        CHECK(wasmos_sys_chan_submit_to_cb(&chan, 0, 1, "t", 1, &t1, 40, 0, range_cb, &t) == 0,
+              "deadline");
+        CHECK(wasmos_sys_chan_submit_to_cb(&chan, &kop, 1, "k", 1, &t2, 0, 0, rec_cb, &k) == 0,
+              "to cancel");
+        pump();
+        advance(ms_ticks(40));
+        wasmos_sys_chan_cancel(&kop);
+        pump();
+        CHECK(t.calls == 0 && k.calls == 0, "neither ends while the service may write");
+        CHECK(c->cl.atts->range_count == 2, "both ranges held");
+        if (end == 0) {
+            (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, 0, 0);
+            (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[1], 0, 0, 0, 0);
+            wasmos_sys_chan_service_flush(&s->svc);
+            pump();
+            CHECK(t.calls == 1 && t.status == WASMOS_TIMEOUT, "deadline: ends at completion");
+            CHECK(k.calls == 1 && k.status == WASMOS_ERR_CHAN_CANCELLED, "cancel: at completion");
+        } else if (end == 1) {
+            st_t closed = {0, 1};
+            (void)wasmos_sys_chan_close_cb(&chan, 0, st_cb, &closed);
+            pump();
+            CHECK(t.calls == 0, "the acknowledgement waits for the handles");
+            (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, 0, 0);
+            (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[1], 0, 0, 0, 0);
+            pump();
+            CHECK(closed.calls == 1 && closed.status == 0, "acknowledged");
+            CHECK(t.calls == 1 && t.status == WASMOS_TIMEOUT, "deadline: ends at the ack");
+            CHECK(k.calls == 1 && k.status == WASMOS_ERR_CHAN_CANCELLED, "cancel: at the ack");
+        } else {
+            kill_party(s);
+            pump();
+            CHECK(t.calls == 1 && t.status == WASMOS_TIMEOUT, "deadline: ends at the hangup");
+            CHECK(k.calls == 1 && k.status == WASMOS_ERR_CHAN_CANCELLED, "cancel: at the hangup");
+        }
+        CHECK(g_range_at_cb == 0 || (end == 0 && g_range_at_cb <= 1),
+              "range released before the end");
+        CHECK(kop.peer == 0 && kop.status == WASMOS_ERR_CHAN_CANCELLED, "the record took the end");
+    }
+}
+
+/* An open the service never answers ends WASMOS_TIMEOUT at its deadline and
+ * releases every buffer it made and the grant. */
+static void test_deadline_open(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    tsvc_of(s)->open_defer = 1; /* the service holds the offer */
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(wasmos_sys_chan_open_cb(&c->cl, &chan, s->ep, PROTO, 0, 250, st_cb, &st) == 0, "open");
+    pump();
+    CHECK(st.calls == 0 && chan.state == WASMOS_SYS_CHAN_OPENING, "pending");
+    uint32_t tick = 0;
+    CHECK(wasmos_sys_chan_client_next_deadline(&c->cl, &tick) == 1 &&
+              tick == g_sim.ticks + ms_ticks(250),
+          "the open's deadline");
+    advance(ms_ticks(250));
+    party_turn(c);
+    CHECK(st.calls == 1 && st.status == WASMOS_TIMEOUT, "the open ends TIMEOUT");
+    CHECK(live_bufs_of(c->kp.ctx) == 0, "every buffer released");
+    CHECK(g_sim.eps[c->cl.doorbell - EP_BASE].ngrants == 0, "the grant revoked");
+    CHECK(c->cl.chans == 0, "unlinked");
+    tsvc_of(s)->open_defer = 0;
+    pump();
+    CHECK(s->svc.chan_count == 0, "the service's late look finds the descriptor gone");
+}
+
+/* A close the service never acknowledges ends WASMOS_TIMEOUT at its deadline:
+ * the library's buffers are released and the slots given back. An ATTACHED
+ * request keeps its range and ends at the service's hangup. */
+static void test_deadline_close(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.inline_bytes = 16;
+    p.result_bytes = 256;
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, &p, &st) == 0, "open");
+    uint32_t x = 0, xs = 0;
+    void* xb = 0;
+    k_acquire(&c->kp, 4096, &x, &xb, &xs);
+    CHECK(wasmos_sys_chan_attach_buffer(&chan, x, 4096, WASMOS_SYS_CHAN_WRITE) == 0, "attach");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    rec_t a, b, t;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    memset(&t, 0, sizeof(t));
+    (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "a", 1, 8, 0, 0, rec_cb, &a);
+    (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "b", 1, 200, 0, 0, rec_cb, &b);
+    wasmos_sys_chan_target_t t1 = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE};
+    (void)wasmos_sys_chan_submit_to_cb(&chan, 0, 1, "t", 1, &t1, 0, 0, rec_cb, &t);
+    pump();
+    CHECK(tsvc_of(s)->nheld == 3, "three held");
+    st_t closed = {0, 1};
+    CHECK(wasmos_sys_chan_close_cb(&chan, 100, st_cb, &closed) == 0, "close");
+    pump();
+    CHECK(a.calls == 1 && b.calls == 1 && a.status == WASMOS_ERR_CHAN_CLOSED, "ended CLOSED");
+    CHECK(closed.calls == 0, "the service never acknowledges (it holds the handles)");
+    advance(ms_ticks(100));
+    party_turn(c);
+    CHECK(closed.calls == 1 && closed.status == WASMOS_TIMEOUT, "the close ends TIMEOUT");
+    CHECK(chan.sq_id == 0 && chan.cq_id == 0 && chan.res_id == 0, "the library's buffers released");
+    CHECK(live_bufs_of(c->kp.ctx) == 1, "only the application's buffer is left");
+    CHECK(chan.outstanding == 1 && t.calls == 0, "the ATTACHED request still waits");
+    CHECK(c->cl.atts->range_count == 1, "its range is held");
+    CHECK(c->cl.chans == &chan, "the channel waits on the list for the hangup");
+    kill_party(s);
+    pump();
+    CHECK(t.calls == 1 && t.status == WASMOS_ERR_CHAN_CLOSED, "ends at the hangup");
+    CHECK(c->cl.chans == 0, "unlinked");
+    CHECK(closed.calls == 1, "on_closed ran once");
+
+    /* Without ATTACHED requests the channel leaves the list at the deadline. */
+    sim_reset();
+    c = client_new();
+    s = service_new(PROTO);
+    st.calls = 0;
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    memset(&a, 0, sizeof(a));
+    (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "a", 1, 8, 0, 0, rec_cb, &a);
+    pump();
+    closed.calls = 0;
+    (void)wasmos_sys_chan_close_cb(&chan, 100, st_cb, &closed);
+    pump();
+    advance(ms_ticks(100));
+    party_turn(c);
+    CHECK(closed.calls == 1 && closed.status == WASMOS_TIMEOUT, "TIMEOUT");
+    CHECK(c->cl.chans == 0 && live_bufs_of(c->kp.ctx) == 0, "gone, nothing held");
+    CHECK(g_sim.eps[c->cl.doorbell - EP_BASE].ngrants == 0, "the grant revoked");
+}
+
+/* An acknowledgement before the close's deadline ends it normally; the
+ * deadline then never fires. */
+static void test_deadline_close_acked(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    st_t closed = {0, 1};
+    (void)wasmos_sys_chan_close_cb(&chan, 100, st_cb, &closed);
+    pump();
+    CHECK(closed.calls == 1 && closed.status == 0, "acknowledged");
+    uint32_t tick = 0;
+    CHECK(wasmos_sys_chan_client_next_deadline(&c->cl, &tick) == 0, "no deadline left");
+    advance(ms_ticks(100));
+    pump();
+    CHECK(closed.calls == 1, "the deadline never fires");
+}
+
 int main(void) {
     printf("test_libsys_chan\n");
     test_open_and_inline_round_trip();
@@ -2521,6 +2803,12 @@ int main(void) {
     test_out_of_order_and_holes();
     test_foreign_target_and_rights();
     test_done_slices_and_attached_close();
+    test_deadline_admitted();
+    test_deadline_backlog();
+    test_deadline_attached();
+    test_deadline_open();
+    test_deadline_close();
+    test_deadline_close_acked();
     sim_reset();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

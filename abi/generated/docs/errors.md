@@ -878,3 +878,20 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_LZMA_TOO_LARGE` | -0x00350005 | the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it |
 | `WASMOS_ERR_LZMA_OPTIONS` | -0x00350006 | the stream names a filter, filter option or integrity check type this build of liblzma does not support |
 | `WASMOS_ERR_LZMA_FAILED` | -0x00350007 | liblzma failed for a reason none of the other codes names: an inconsistent stream state |
+
+### `chan` (domain 54) — completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_CHAN_PENDING` | -0x00360001 | the open descriptor's status before the service answers it; never returned by a call |
+| `WASMOS_ERR_CHAN_BAD_OPEN` | -0x00360002 | the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor |
+| `WASMOS_ERR_CHAN_BAD_RING` | -0x00360003 | a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states |
+| `WASMOS_ERR_CHAN_NOT_LENT` | -0x00360004 | a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required |
+| `WASMOS_ERR_CHAN_WRONG_PROTOCOL` | -0x00360005 | the service does not serve the protocol the descriptor names |
+| `WASMOS_ERR_CHAN_BAD_REQUEST` | -0x00360006 | the service's completion status for a submission record that failed validation but could still be answered |
+| `WASMOS_ERR_CHAN_PROTOCOL` | -0x00360007 | the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed |
+| `WASMOS_ERR_CHAN_CLOSED` | -0x00360008 | the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing |
+| `WASMOS_ERR_CHAN_CANCELLED` | -0x00360009 | the client cancelled the request |
+| `WASMOS_ERR_CHAN_NO_CAPACITY` | -0x0036000A | a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent |
+| `WASMOS_ERR_CHAN_RESULT_TOO_LARGE` | -0x0036000B | the service's completion status for a result larger than the request's declared result_max; nothing was written |
+| `WASMOS_ERR_CHAN_NOT_ATTACHED` | -0x0036000C | a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds |

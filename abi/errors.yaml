@@ -933,3 +933,20 @@ domains:
       - { name: TOO_LARGE, description: "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it" }
       - { name: OPTIONS,   description: "the stream names a filter, filter option or integrity check type this build of liblzma does not support" }
       - { name: FAILED,    description: "liblzma failed for a reason none of the other codes names: an inconsistent stream state" }
+
+  chan:
+    id: 54
+    description: "completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code"
+    codes:
+      - { name: PENDING,          description: "the open descriptor's status before the service answers it; never returned by a call" }
+      - { name: BAD_OPEN,         description: "the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor" }
+      - { name: BAD_RING,         description: "a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states" }
+      - { name: NOT_LENT,         description: "a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required" }
+      - { name: WRONG_PROTOCOL,   description: "the service does not serve the protocol the descriptor names" }
+      - { name: BAD_REQUEST,      description: "the service's completion status for a submission record that failed validation but could still be answered" }
+      - { name: PROTOCOL,         description: "the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed" }
+      - { name: CLOSED,           description: "the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing" }
+      - { name: CANCELLED,        description: "the client cancelled the request" }
+      - { name: NO_CAPACITY,      description: "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent" }
+      - { name: RESULT_TOO_LARGE, description: "the service's completion status for a result larger than the request's declared result_max; nothing was written" }
+      - { name: NOT_ATTACHED,     description: "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds" }

@@ -709,6 +709,12 @@ TESTS = [
     (RUN, 'test_virtio_pci_caps', []),
     (CC, 'test_ringbuf', [*C11, '-pthread', "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_ringbuf.c')]),
     (RUN, 'test_ringbuf', []),
+    # The completion-channel library (wasmos/chan.h), both cores over a
+    # simulated multi-party kernel.
+    (CC, 'test_libsys_chan', [*C11, "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('src/libsys/common/chan.c')]),
+    (RUN, 'test_libsys_chan', []),
+    (SAN, 'test_libsys_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('src/libsys/common/chan.c')]),
+    (RUN, 'test_libsys_chan_asan', []),
     (CC, 'test_console_record', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_console_record.c')]),
     (RUN, 'test_console_record', []),
     (CC, 'test_libui_key_decode', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_key_decode.c'), *LIBUI_SOURCES, *LOOP_WASM]),
@@ -1174,6 +1180,11 @@ def build(b):
                 shuffle,
                 unit / "test_as_fs_request.ts",
             ],
+        )
+        steps += as_test(
+            b,
+            "test_as_chan",
+            [as_lib / "chan.ts", shuffle, unit / "test_as_chan.ts"],
         )
         steps += as_test(
             b,

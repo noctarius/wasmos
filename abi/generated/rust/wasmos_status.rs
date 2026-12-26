@@ -72,6 +72,7 @@ pub const WASMOS_ERR_DOMAIN_ZLIB: u16 = 50;
 pub const WASMOS_ERR_DOMAIN_ZSTD: u16 = 51;
 pub const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
 pub const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
+pub const WASMOS_ERR_DOMAIN_CHAN: u16 = 54;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -663,6 +664,18 @@ pub const WASMOS_ERR_LZMA_TRAILING: i32 = -0x00350004; // bytes after the last s
 pub const WASMOS_ERR_LZMA_TOO_LARGE: i32 = -0x00350005; // the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it
 pub const WASMOS_ERR_LZMA_OPTIONS: i32 = -0x00350006; // the stream names a filter, filter option or integrity check type this build of liblzma does not support
 pub const WASMOS_ERR_LZMA_FAILED: i32 = -0x00350007; // liblzma failed for a reason none of the other codes names: an inconsistent stream state
+pub const WASMOS_ERR_CHAN_PENDING: i32 = -0x00360001; // the open descriptor's status before the service answers it; never returned by a call
+pub const WASMOS_ERR_CHAN_BAD_OPEN: i32 = -0x00360002; // the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor
+pub const WASMOS_ERR_CHAN_BAD_RING: i32 = -0x00360003; // a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states
+pub const WASMOS_ERR_CHAN_NOT_LENT: i32 = -0x00360004; // a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required
+pub const WASMOS_ERR_CHAN_WRONG_PROTOCOL: i32 = -0x00360005; // the service does not serve the protocol the descriptor names
+pub const WASMOS_ERR_CHAN_BAD_REQUEST: i32 = -0x00360006; // the service's completion status for a submission record that failed validation but could still be answered
+pub const WASMOS_ERR_CHAN_PROTOCOL: i32 = -0x00360007; // the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed
+pub const WASMOS_ERR_CHAN_CLOSED: i32 = -0x00360008; // the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing
+pub const WASMOS_ERR_CHAN_CANCELLED: i32 = -0x00360009; // the client cancelled the request
+pub const WASMOS_ERR_CHAN_NO_CAPACITY: i32 = -0x0036000A; // a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent
+pub const WASMOS_ERR_CHAN_RESULT_TOO_LARGE: i32 = -0x0036000B; // the service's completion status for a result larger than the request's declared result_max; nothing was written
+pub const WASMOS_ERR_CHAN_NOT_ATTACHED: i32 = -0x0036000C; // a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -749,6 +762,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_ZSTD => "zstd",
         WASMOS_ERR_DOMAIN_BZIP2 => "bzip2",
         WASMOS_ERR_DOMAIN_LZMA => "lzma",
+        WASMOS_ERR_DOMAIN_CHAN => "chan",
         _ => "unknown",
     }
 }
@@ -1344,6 +1358,18 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_LZMA_TOO_LARGE => "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it",
         WASMOS_ERR_LZMA_OPTIONS => "the stream names a filter, filter option or integrity check type this build of liblzma does not support",
         WASMOS_ERR_LZMA_FAILED => "liblzma failed for a reason none of the other codes names: an inconsistent stream state",
+        WASMOS_ERR_CHAN_PENDING => "the open descriptor's status before the service answers it; never returned by a call",
+        WASMOS_ERR_CHAN_BAD_OPEN => "the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor",
+        WASMOS_ERR_CHAN_BAD_RING => "a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states",
+        WASMOS_ERR_CHAN_NOT_LENT => "a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required",
+        WASMOS_ERR_CHAN_WRONG_PROTOCOL => "the service does not serve the protocol the descriptor names",
+        WASMOS_ERR_CHAN_BAD_REQUEST => "the service's completion status for a submission record that failed validation but could still be answered",
+        WASMOS_ERR_CHAN_PROTOCOL => "the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed",
+        WASMOS_ERR_CHAN_CLOSED => "the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing",
+        WASMOS_ERR_CHAN_CANCELLED => "the client cancelled the request",
+        WASMOS_ERR_CHAN_NO_CAPACITY => "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent",
+        WASMOS_ERR_CHAN_RESULT_TOO_LARGE => "the service's completion status for a result larger than the request's declared result_max; nothing was written",
+        WASMOS_ERR_CHAN_NOT_ATTACHED => "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds",
         _ => "unknown error",
     }
 }

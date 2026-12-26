@@ -1558,8 +1558,7 @@ end to end:
 
 ## Errors
 
-A new `chan` domain in `abi/errors.yaml` (the next free id, 50 at the time of
-writing). Shared conditions keep their transport codes: `WASMOS_PEER_GONE`,
+A `chan` domain in `abi/errors.yaml`, id 54. Shared conditions keep their transport codes: `WASMOS_PEER_GONE`,
 `WASMOS_TIMEOUT`, `WASMOS_NOMEM`, and the `XFER_BUFFER` codes for a bad buffer.
 
 | Code | Meaning |

@@ -1353,3 +1353,78 @@ pub mod fs {
         Ok(done)
     }
 }
+
+/// The completion-channel records both sides read and write in shared memory,
+/// field for field as wasmos/chan.h declares them
+/// (docs/architecture/33-completion-ports.md, "Records"). Little-endian, no
+/// padding; the library itself is the C core (src/libsys/common/chan.c).
+pub mod chan {
+    /// The open descriptor's magic, 'CHAN' as a little-endian u32.
+    pub const OPEN_MAGIC: u32 = 0x4E41_4843;
+    pub const OPEN_VERSION: u16 = 1;
+    pub const OPEN_BYTES: u16 = 80;
+    /// The close record's and the close acknowledgement's opcode (token 0).
+    pub const CLOSE: u32 = 0xFFFF_FFFF;
+    /// `Request::result_target`.
+    pub const RESULT_INLINE: u32 = 0;
+    pub const RESULT_SLICE: u32 = 1;
+    pub const RESULT_ATTACHED: u32 = 2;
+
+    /// One submission record's header (`wasmos_chan_request_t`), followed in
+    /// its ring record by `length` payload bytes.
+    #[repr(C, packed)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Request {
+        pub token: u32,
+        pub opcode: u32,
+        pub length: u32,
+        pub result_target: u32,
+        pub result_max: u32,
+        pub result_buffer_id: u32,
+        pub result_offset: u32,
+    }
+
+    /// One completion slot's header (`wasmos_chan_completion_t`), followed in
+    /// the slot by the channel's inline result bytes.
+    #[repr(C, packed)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Completion {
+        pub token: u32,
+        pub opcode: u32,
+        pub status: i32,
+        pub result_length: u32,
+        pub reply: [u32; 4],
+    }
+
+    /// The open descriptor (`wasmos_chan_open_t`): the client fills the
+    /// request half, the service the response half, `status` last.
+    #[repr(C, packed)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Open {
+        pub magic: u32,
+        pub version: u16,
+        pub bytes: u16,
+        pub protocol: u32,
+        pub sq_buffer_id: u32,
+        pub cq_buffer_id: u32,
+        pub result_buffer_id: u32,
+        pub sq_bytes: u32,
+        pub cq_entries: u32,
+        pub inline_bytes: u32,
+        pub max_request: u32,
+        pub result_bytes: u32,
+        pub client_doorbell: u32,
+        pub status: i32,
+        pub service_doorbell: u32,
+        pub limit_sq_bytes: u32,
+        pub limit_cq_entries: u32,
+        pub limit_inline_bytes: u32,
+        pub limit_max_request: u32,
+        pub limit_result_bytes: u32,
+        pub limit_channels: u32,
+    }
+
+    const _: () = assert!(core::mem::size_of::<Request>() == 28);
+    const _: () = assert!(core::mem::size_of::<Completion>() == 32);
+    const _: () = assert!(core::mem::size_of::<Open>() == OPEN_BYTES as usize);
+}

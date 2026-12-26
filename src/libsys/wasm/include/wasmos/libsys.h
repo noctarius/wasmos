@@ -16,6 +16,7 @@ int printf(const char* format, ...);
 #include "wasmos/libsys_string.h"
 #include "wasmos/coroutine_wasm.h"
 #include "wasmos_driver_abi.h"
+#include "wasmos/chan.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -1583,6 +1584,77 @@ static inline int32_t wasmos_sys_fs_read_path(int32_t fs_endpoint, int32_t reply
     out_text[read_len] = '\0';
     return read_len;
 }
+
+/* --- completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md) ---
+ *
+ * The loop-less cores of wasmos/chan.h over the wasmos host calls
+ * (src/libsys/common/chan.c, glue src/libsys/wasm/chan_wasm.c), and the loop
+ * form on this event loop. */
+
+/* The kernel ops over the host calls, for the *_init_ops cores. */
+extern const wasmos_sys_chan_kops_t wasmos_sys_chan_kops_wasm;
+
+/* wasmos_sys_chan_client_init_ops over the host calls: `hangup_endpoint` is a
+ * message endpoint the caller receives on, where a service's end arrives as a
+ * WASMOS_IPC_HANGUP for wasmos_sys_chan_client_on_message. */
+int32_t wasmos_sys_chan_client_init(wasmos_sys_chan_client_t* cl, uint32_t hangup_endpoint);
+/* wasmos_sys_chan_service_init_ops over the host calls. */
+int32_t wasmos_sys_chan_service_init(wasmos_sys_chan_service_t* svc,
+                                     const wasmos_sys_chan_limits_t* limits,
+                                     const wasmos_sys_chan_service_ops_t* ops, void* user);
+
+/* A caller-owned future for an open, a close or a detach: it resolves with 0
+ * or rejects with the negative status the callback form reports. */
+typedef struct {
+    wasmos_future_t future;
+    wasmos_promise_t promise;
+} wasmos_sys_chan_wait_t;
+
+/* A caller-owned request record: `op` holds the result once the future
+ * resolves, with (uintptr_t)&op as its value; a request that ends without a
+ * completion, or whose completion carries a negative status, rejects it with
+ * that status. A resolved SLICE result stays readable until
+ * wasmos_sys_chan_release_result(chan, &call->op). The record stays live until
+ * the future settles. */
+typedef struct {
+    wasmos_sys_chan_op_t op;
+    wasmos_future_t future;
+    wasmos_promise_t promise;
+} wasmos_sys_chan_call_t;
+
+/* The loop form of the client. A process has one loop-form client, bound to
+ * the loop of its first open: its doorbell takes a slot of that loop, a hangup
+ * hook takes the service's end, and a pre-park hook flushes and admits before
+ * every park. Each call returns the caller's future (NULL only for a NULL
+ * record); a call refused at once rejects it with the code the callback form
+ * returns, WASMOS_INVAL for a loop other than the bound one. */
+wasmos_future_t* wasmos_sys_chan_open(wasmos_sys_event_loop_t* loop, wasmos_sys_chan_t* chan,
+                                      wasmos_sys_chan_wait_t* wait, uint32_t service_endpoint,
+                                      uint32_t protocol, const wasmos_sys_chan_params_t* params,
+                                      int32_t timeout_ms);
+wasmos_future_t* wasmos_sys_chan_submit(wasmos_sys_chan_t* chan, wasmos_sys_chan_call_t* call,
+                                        uint32_t opcode, const void* payload, uint32_t length,
+                                        uint32_t result_max, int32_t timeout_ms, uint32_t flags);
+wasmos_future_t* wasmos_sys_chan_submit_to(wasmos_sys_chan_t* chan, wasmos_sys_chan_call_t* call,
+                                           uint32_t opcode, const void* payload, uint32_t length,
+                                           const wasmos_sys_chan_target_t* target,
+                                           int32_t timeout_ms, uint32_t flags);
+wasmos_future_t* wasmos_sys_chan_close(wasmos_sys_chan_t* chan, wasmos_sys_chan_wait_t* wait,
+                                       int32_t timeout_ms);
+/* Drop the caller's reference on an attachment; the future resolves once the
+ * last reference is gone and the borrow undone, with the unborrow's status. */
+wasmos_future_t* wasmos_sys_chan_detach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id,
+                                               wasmos_sys_chan_wait_t* wait);
+
+/* The loop form of the service: initialise `svc` and serve it on `loop` -- its
+ * doorbell in a slot, WASMOS_IPC_BORROW_OFFER through a type handler (which
+ * replaces any other handler of that type), its hangups through a hangup hook,
+ * and a pre-park hook that publishes completions made between scans. A process
+ * serves one loop-form service. Returns 0, WASMOS_INVAL, WASMOS_FULL for a
+ * second, or the failing step's code. */
+int32_t wasmos_sys_chan_serve(wasmos_sys_event_loop_t* loop, wasmos_sys_chan_service_t* svc,
+                              const wasmos_sys_chan_limits_t* limits,
+                              const wasmos_sys_chan_service_ops_t* ops, void* user);
 
 #ifdef __cplusplus
 }

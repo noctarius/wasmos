@@ -7,6 +7,7 @@
 #include "wasmos_native_driver.h"
 #include "wasmos_driver_abi.h"
 #include "wasmos/coroutine_native.h"
+#include "wasmos/chan.h"
 
 /* Note: this header does NOT include wasmos_cast.h and uses raw integer<->pointer
  * double-casts (with NOLINT below) rather than ptr_cast/addr_cast. It is consumed
@@ -923,6 +924,67 @@ static inline int32_t wasmos_sys_mutex_unlock(wasmos_driver_api_t* api, wasmos_s
     }
     return api->mutex_unlock((uint64_t)(uintptr_t)mutex); // NOLINT(wasmos-reinterpret-cast)
 }
+
+/* --- completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md) ---
+ *
+ * The loop-less cores of wasmos/chan.h over the native driver API
+ * (src/libsys/common/chan.c, glue src/libsys/native/chan_native.c, both
+ * compiled into the module with heap_native.c), and the loop form on the
+ * native event loop, as in the WASM libsys (wasmos/libsys.h). */
+
+/* The kernel ops over the native driver API; `k` is the module's API. */
+extern const wasmos_sys_chan_kops_t wasmos_sys_chan_kops_native;
+
+int32_t wasmos_sys_native_chan_client_init(wasmos_sys_chan_client_t* cl, wasmos_driver_api_t* api,
+                                           uint32_t hangup_endpoint);
+int32_t wasmos_sys_native_chan_service_init(wasmos_sys_chan_service_t* svc,
+                                            wasmos_driver_api_t* api,
+                                            const wasmos_sys_chan_limits_t* limits,
+                                            const wasmos_sys_chan_service_ops_t* ops, void* user);
+
+/* A caller-owned future for an open, a close or a detach, as
+ * wasmos_sys_chan_wait_t in the WASM libsys. */
+typedef struct {
+    wasmos_future_t future;
+    wasmos_promise_t promise;
+} wasmos_sys_native_chan_wait_t;
+
+/* A caller-owned request record, as wasmos_sys_chan_call_t in the WASM
+ * libsys. */
+typedef struct {
+    wasmos_sys_chan_op_t op;
+    wasmos_future_t future;
+    wasmos_promise_t promise;
+} wasmos_sys_native_chan_call_t;
+
+/* The loop form of the client and of the service, with the contracts of
+ * their WASM namesakes (wasmos/libsys.h) on the native event loop. */
+wasmos_future_t* wasmos_sys_native_chan_open(wasmos_sys_native_event_loop_t* loop,
+                                             wasmos_sys_chan_t* chan,
+                                             wasmos_sys_native_chan_wait_t* wait,
+                                             uint32_t service_endpoint, uint32_t protocol,
+                                             const wasmos_sys_chan_params_t* params,
+                                             int32_t timeout_ms);
+wasmos_future_t* wasmos_sys_native_chan_submit(wasmos_sys_chan_t* chan,
+                                               wasmos_sys_native_chan_call_t* call, uint32_t opcode,
+                                               const void* payload, uint32_t length,
+                                               uint32_t result_max, int32_t timeout_ms,
+                                               uint32_t flags);
+wasmos_future_t* wasmos_sys_native_chan_submit_to(wasmos_sys_chan_t* chan,
+                                                  wasmos_sys_native_chan_call_t* call,
+                                                  uint32_t opcode, const void* payload,
+                                                  uint32_t length,
+                                                  const wasmos_sys_chan_target_t* target,
+                                                  int32_t timeout_ms, uint32_t flags);
+wasmos_future_t* wasmos_sys_native_chan_close(wasmos_sys_chan_t* chan,
+                                              wasmos_sys_native_chan_wait_t* wait,
+                                              int32_t timeout_ms);
+wasmos_future_t* wasmos_sys_native_chan_detach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id,
+                                                      wasmos_sys_native_chan_wait_t* wait);
+int32_t wasmos_sys_native_chan_serve(wasmos_sys_native_event_loop_t* loop,
+                                     wasmos_sys_chan_service_t* svc,
+                                     const wasmos_sys_chan_limits_t* limits,
+                                     const wasmos_sys_chan_service_ops_t* ops, void* user);
 
 #ifdef __cplusplus
 }

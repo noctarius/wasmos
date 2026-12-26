@@ -84,6 +84,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_ZSTD = 51, /* libzstd.wlp (src/libzstd, wasmos/libzstd.h; docs/architecture/41-dynamic-libraries.md): Zstandard (RFC 8878) compression and decompression over zstd, named without zstd's own ZSTD_error_* codes. A NULL argument, a level outside zstd's range or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_BZIP2 = 52, /* libbz2.wlp (src/libbz2, wasmos/libbz2.h; docs/architecture/41-dynamic-libraries.md): bzip2 compression and decompression over libbzip2, named without libbzip2's own BZ_* codes. A NULL argument, a level outside 1..9, an unknown flag or step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_LZMA = 53, /* liblzma.wlp (src/liblzma, wasmos/liblzma.h; docs/architecture/41-dynamic-libraries.md): .xz compression and decompression over liblzma (xz-utils), named without liblzma's own lzma_ret codes. A NULL argument, a preset outside 0..9 (with WASMOS_LZMA_EXTREME), an integrity check liblzma does not build, a memory limit of 0 or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
+    WASMOS_ERR_DOMAIN_CHAN = 54, /* completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -684,6 +685,18 @@ enum {
     WASMOS_ERR_LZMA_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 5), /* the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it */
     WASMOS_ERR_LZMA_OPTIONS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 6), /* the stream names a filter, filter option or integrity check type this build of liblzma does not support */
     WASMOS_ERR_LZMA_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 7), /* liblzma failed for a reason none of the other codes names: an inconsistent stream state */
+    WASMOS_ERR_CHAN_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 1), /* the open descriptor's status before the service answers it; never returned by a call */
+    WASMOS_ERR_CHAN_BAD_OPEN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 2), /* the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor */
+    WASMOS_ERR_CHAN_BAD_RING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 3), /* a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states */
+    WASMOS_ERR_CHAN_NOT_LENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 4), /* a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required */
+    WASMOS_ERR_CHAN_WRONG_PROTOCOL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 5), /* the service does not serve the protocol the descriptor names */
+    WASMOS_ERR_CHAN_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 6), /* the service's completion status for a submission record that failed validation but could still be answered */
+    WASMOS_ERR_CHAN_PROTOCOL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 7), /* the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed */
+    WASMOS_ERR_CHAN_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 8), /* the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing */
+    WASMOS_ERR_CHAN_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 9), /* the client cancelled the request */
+    WASMOS_ERR_CHAN_NO_CAPACITY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 10), /* a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent */
+    WASMOS_ERR_CHAN_RESULT_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 11), /* the service's completion status for a result larger than the request's declared result_max; nothing was written */
+    WASMOS_ERR_CHAN_NOT_ATTACHED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 12), /* a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -778,6 +791,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_ZSTD: return "zstd";
     case WASMOS_ERR_DOMAIN_BZIP2: return "bzip2";
     case WASMOS_ERR_DOMAIN_LZMA: return "lzma";
+    case WASMOS_ERR_DOMAIN_CHAN: return "chan";
     default: return "unknown";
     }
 }
@@ -1374,6 +1388,18 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_LZMA_TOO_LARGE: return "lzma.TOO_LARGE";
     case WASMOS_ERR_LZMA_OPTIONS: return "lzma.OPTIONS";
     case WASMOS_ERR_LZMA_FAILED: return "lzma.FAILED";
+    case WASMOS_ERR_CHAN_PENDING: return "chan.PENDING";
+    case WASMOS_ERR_CHAN_BAD_OPEN: return "chan.BAD_OPEN";
+    case WASMOS_ERR_CHAN_BAD_RING: return "chan.BAD_RING";
+    case WASMOS_ERR_CHAN_NOT_LENT: return "chan.NOT_LENT";
+    case WASMOS_ERR_CHAN_WRONG_PROTOCOL: return "chan.WRONG_PROTOCOL";
+    case WASMOS_ERR_CHAN_BAD_REQUEST: return "chan.BAD_REQUEST";
+    case WASMOS_ERR_CHAN_PROTOCOL: return "chan.PROTOCOL";
+    case WASMOS_ERR_CHAN_CLOSED: return "chan.CLOSED";
+    case WASMOS_ERR_CHAN_CANCELLED: return "chan.CANCELLED";
+    case WASMOS_ERR_CHAN_NO_CAPACITY: return "chan.NO_CAPACITY";
+    case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "chan.RESULT_TOO_LARGE";
+    case WASMOS_ERR_CHAN_NOT_ATTACHED: return "chan.NOT_ATTACHED";
     default: return "unknown";
     }
 }
@@ -1970,6 +1996,18 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_LZMA_TOO_LARGE: return "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it";
     case WASMOS_ERR_LZMA_OPTIONS: return "the stream names a filter, filter option or integrity check type this build of liblzma does not support";
     case WASMOS_ERR_LZMA_FAILED: return "liblzma failed for a reason none of the other codes names: an inconsistent stream state";
+    case WASMOS_ERR_CHAN_PENDING: return "the open descriptor's status before the service answers it; never returned by a call";
+    case WASMOS_ERR_CHAN_BAD_OPEN: return "the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor";
+    case WASMOS_ERR_CHAN_BAD_RING: return "a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states";
+    case WASMOS_ERR_CHAN_NOT_LENT: return "a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required";
+    case WASMOS_ERR_CHAN_WRONG_PROTOCOL: return "the service does not serve the protocol the descriptor names";
+    case WASMOS_ERR_CHAN_BAD_REQUEST: return "the service's completion status for a submission record that failed validation but could still be answered";
+    case WASMOS_ERR_CHAN_PROTOCOL: return "the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed";
+    case WASMOS_ERR_CHAN_CLOSED: return "the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing";
+    case WASMOS_ERR_CHAN_CANCELLED: return "the client cancelled the request";
+    case WASMOS_ERR_CHAN_NO_CAPACITY: return "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent";
+    case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "the service's completion status for a result larger than the request's declared result_max; nothing was written";
+    case WASMOS_ERR_CHAN_NOT_ATTACHED: return "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds";
     default: return "unknown error";
     }
 }

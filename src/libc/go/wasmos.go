@@ -1211,3 +1211,74 @@ func (fsAPI) ReadDir(buffer []byte) (int, Error) {
 	buffer[done] = 0
 	return done, ErrOK
 }
+
+// The completion-channel records both sides read and write in shared memory,
+// field for field as wasmos/chan.h declares them
+// (docs/architecture/33-completion-ports.md, "Records"). Every field is 4-byte
+// aligned at its natural offset, so the Go layout is the C one; the array
+// types below fail to compile if a size drifts. The library itself is the C
+// core (src/libsys/common/chan.c).
+const (
+	ChanOpenMagic      = 0x4E414843 // 'CHAN', little-endian
+	ChanOpenVersion    = 1
+	ChanOpenBytes      = 80
+	ChanClose          = 0xFFFFFFFF // the close record's and acknowledgement's opcode
+	ChanResultInline   = 0
+	ChanResultSlice    = 1
+	ChanResultAttached = 2
+)
+
+// ChanRequest is one submission record's header (wasmos_chan_request_t),
+// followed in its ring record by Length payload bytes.
+type ChanRequest struct {
+	Token          uint32
+	Opcode         uint32
+	Length         uint32
+	ResultTarget   uint32
+	ResultMax      uint32
+	ResultBufferID uint32
+	ResultOffset   uint32
+}
+
+// ChanCompletion is one completion slot's header (wasmos_chan_completion_t),
+// followed in the slot by the channel's inline result bytes.
+type ChanCompletion struct {
+	Token        uint32
+	Opcode       uint32
+	Status       int32
+	ResultLength uint32
+	Reply        [4]uint32
+}
+
+// ChanOpen is the open descriptor (wasmos_chan_open_t): the client fills the
+// request half, the service the response half, Status last.
+type ChanOpen struct {
+	Magic            uint32
+	Version          uint16
+	Bytes            uint16
+	Protocol         uint32
+	SQBufferID       uint32
+	CQBufferID       uint32
+	ResultBufferID   uint32
+	SQBytes          uint32
+	CQEntries        uint32
+	InlineBytes      uint32
+	MaxRequest       uint32
+	ResultBytes      uint32
+	ClientDoorbell   uint32
+	Status           int32
+	ServiceDoorbell  uint32
+	LimitSQBytes     uint32
+	LimitCQEntries   uint32
+	LimitInlineBytes uint32
+	LimitMaxRequest  uint32
+	LimitResultBytes uint32
+	LimitChannels    uint32
+}
+
+var _ [28 - unsafe.Sizeof(ChanRequest{})]byte
+var _ [unsafe.Sizeof(ChanRequest{}) - 28]byte
+var _ [32 - unsafe.Sizeof(ChanCompletion{})]byte
+var _ [unsafe.Sizeof(ChanCompletion{}) - 32]byte
+var _ [ChanOpenBytes - unsafe.Sizeof(ChanOpen{})]byte
+var _ [unsafe.Sizeof(ChanOpen{}) - ChanOpenBytes]byte

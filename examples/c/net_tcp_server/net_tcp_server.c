@@ -3,7 +3,8 @@
  * Opens a stream socket, binds a port, listens, and posts one accept slot (a
  * second client-owned TX/RX ring pair). When a peer connects, net-stack pairs
  * the connection with the posted rings and answers the deferred NET_IPC_ACCEPT
- * with the accepted socket id. The server then echoes the first inbound segment
+ * with the accepted socket id and net-stack's TX doorbell, a notification
+ * endpoint this process is granted a ring of. The server then echoes the first inbound segment
  * back through the accepted socket's TX ring.
  *
  * The control plane runs on a libsys event loop: net.stack's name is awaited
@@ -77,8 +78,9 @@ static int32_t g_stack_ep = -1;
 static int32_t g_rx_socket = -1;
 static int g_rx_ready;
 static int g_stack_gone;
-/* The code of net.stack's NET_IPC_ERROR answer to a TX doorbell, 0 while there
- * is none. */
+/* The code a ring of net.stack's TX doorbell was refused with, or of a
+ * NET_IPC_ERROR from net.stack that answers no outstanding request; 0 while
+ * there is none. */
 static int32_t g_tx_error;
 /* Set once the echo is in the TX ring and its doorbell rung. */
 static int g_echoed;
@@ -93,8 +95,7 @@ static void srv_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
-/* A NET_IPC_ERROR from net.stack that answers no outstanding request: its
- * refusal of a TX doorbell, which carries the doorbell's request id 0. It ends
+/* A NET_IPC_ERROR from net.stack that answers no outstanding request ends
  * every wait with the code it carries. */
 static void srv_on_net_error(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
@@ -300,15 +301,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     accept_id = message.arg0;
+    const int32_t tx_doorbell = message.arg1;
     g_rx_socket = accept_id;
     puts("[net-tcp-srv] accepted");
 
     /* Echo the first inbound segment: on each RX doorbell for the accepted
      * socket read its RX ring, and once it holds data write the same bytes into
-     * the accepted TX ring and ring the TX doorbell. The doorbell is not a
-     * request: net-stack answers it only on error, with a NET_IPC_ERROR that
-     * matches no outstanding request and reaches srv_on_net_error, which ends
-     * every wait below. */
+     * the accepted TX ring and ring the TX doorbell. The doorbell is a
+     * notification, not a request: no full queue refuses it and nothing
+     * answers it; a refused ring (net.stack is gone) ends every wait below. */
     for (;;) {
         while (!g_rx_ready && !g_stack_gone && g_tx_error == 0) {
             (void)wasmos_sys_event_loop_poll(&g_loop, 1);
@@ -332,8 +333,11 @@ int main(int argc, char** argv) {
         if (wasmos_xfer_buffer_read(accept_bufs.rx_bid, buf, rx_write, RING_HEADER_BYTES) != 0 ||
             wasmos_xfer_buffer_write(accept_bufs.tx_bid, buf, rx_write, RING_HEADER_BYTES) != 0 ||
             wasmos_xfer_buffer_write(
-                accept_bufs.tx_bid, &rx_write, sizeof(rx_write), RING_OFF_WRITE) != 0 ||
-            wasmos_ipc_send(stack_ep, reply_ep, NET_IPC_TX_NOTIFY, 0, accept_id, 0, 0, 0) != 0) {
+                accept_bufs.tx_bid, &rx_write, sizeof(rx_write), RING_OFF_WRITE) != 0) {
+            break;
+        }
+        g_tx_error = wasmos_ipc_notify(tx_doorbell);
+        if (g_tx_error != 0) {
             break;
         }
         puts("[net-tcp-srv] echoed");

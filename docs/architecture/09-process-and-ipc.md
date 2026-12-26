@@ -248,8 +248,8 @@ notification endpoint: both blocking waits require a MESSAGE endpoint, and
 #### Notify Grants: Peer Doorbells
 
 > **Status: implemented** (#1062): grants, the take, the guest host calls and
-> the native hooks, and the event loops' doorbell slots (doc 32 §50/§51). The
-> net-stack TX doorbell below is designed, not implemented. Users:
+> the native hooks, the event loops' doorbell slots (doc 32 §50/§51), and the
+> net-stack TX doorbell below. Users:
 > [Completion Channels](33-completion-ports.md).
 
 A **doorbell** tells a peer "look at the memory we share". The state lives in
@@ -405,7 +405,7 @@ deleted at link time (doc 06). The ring is an import call, and the compiler
 does not move stores to escaped memory across it.
 
 **Use: net-stack TX doorbells** ([Networking](22-networking-virtio-net-and-stack.md),
-"Doorbells and wakeups"; designed, not implemented). net-stack owns one TX
+"Doorbells and wakeups"). net-stack owns one TX
 doorbell endpoint and watches it
 beside its three message endpoints (four of `IPC_SELECT_EPS_MAX`'s eight).
 - **Grant.** On every `NET_IPC_SOCKET_OPEN` and `NET_IPC_ACCEPT` it grants
@@ -414,8 +414,8 @@ beside its three message endpoints (four of `IPC_SELECT_EPS_MAX`'s eight).
 - **Revocation.** It never revokes: the kernel drops a grant when its client
   ends, and net-stack has no hangup handling to add.
 - **Client side.** A client rings after each write to a TX ring.
-- **Wake.** On a wake net-stack takes the bit, then drains every open socket
-  whose TX ring holds bytes. It compares its private `read` shadow against the
+- **Wake.** On every turn of its main loop net-stack takes the bit and, when
+  it was rung, drains every open socket whose TX ring holds bytes. It compares its private `read` shadow against the
   validated peer `write` (`wasmos/ringbuf.h`, #1083).
 
 The scan is O(open sockets) per wake, and a client can force rescans by ringing

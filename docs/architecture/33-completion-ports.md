@@ -1,7 +1,7 @@
 # Completion Channels
 
-> **Documentation status: designed, not implemented** (verified against main
-> @083883d1a6). The file keeps the path `docs/architecture/33-completion-ports.md`,
+> **Documentation status: partly implemented** (changes 1 and 2 below); the
+> channel itself is designed, not implemented. The file keeps the path `docs/architecture/33-completion-ports.md`,
 > so links and issue #203 still resolve. Its subject is **completion channels**:
 > a client↔service channel in libsys over shared-memory rings. There is no
 > kernel completion object.
@@ -15,18 +15,20 @@
 >   ([Coroutines, Futures, and Promises](32-coroutines-futures-promises.md)
 >   §50–§51);
 > - notify grants ([Process Model and IPC](09-process-and-ipc.md), "Notify
->   Grants: Peer Doorbells") and the event loops' doorbells, timers, hangup
->   hooks and pre-park hooks (§"Event-Loop Support").
+>   Grants: Peer Doorbells"), the event loops' doorbells, timers, hangup
+>   hooks and pre-park hooks (§"Event-Loop Support"), and the net-stack TX
+>   doorbell (§"Socket TX Doorbells and #1062").
 >
-> **Designed, not implemented, and delivered in four changes, each stacked on
-> the one before:**
-> 1. ring hardening (#1083) and reserved revoked WASM windows (#1084);
-> 2. the net-stack TX doorbell as a notify grant (#1062);
+> **Delivered in four changes, each stacked on the one before:**
+> 1. ring hardening (#1083) and reserved revoked WASM windows (#1084):
+>    implemented;
+> 2. notify grants, the event-loop extensions and the net-stack TX doorbell
+>    (#1062): implemented;
 > 3. `BUFFER_BORROW_OFFER` (§"Opening a channel"), the channel library,
 >    fs-manager serving channels, and the libsys, libc and language-port file
->    layers moving to channels;
+>    layers moving to channels: designed, not implemented;
 > 4. the services and utilities that send fs-manager requests directly moving
->    to channels.
+>    to channels: designed, not implemented.
 >
 > **Prerequisites, merged:** #137 (the in-kernel process manager reserves each
 > reply as an owed message, so a full client queue cannot drop it) and WASM
@@ -1170,20 +1172,22 @@ endpoint gets it.
 
 ## Socket TX Doorbells and #1062
 
-The client's TX doorbell to net-stack (`NET_IPC_TX_NOTIFY`, a message a full
-queue refuses) becomes a ring of net-stack's TX doorbell (doc 09, "Use:
-net-stack TX doorbells").
-- `wasmos_net_tcp_t.tx_doorbell_owed` and `NET_IPC_TX_NOTIFY` go.
+The client's TX doorbell to net-stack is a ring of net-stack's TX doorbell
+endpoint (doc 09, "Use: net-stack TX doorbells"), not a message a full queue
+refuses.
+- `wasmos_net_tcp_t.tx_doorbell` holds the endpoint the open or accept reply
+  names; `NET_IPC_TX_NOTIFY` is retired and the client keeps no owed
+  doorbell.
 - The TX-space wait (doc 22; `space_wanted`/`space_answered`) is unchanged.
   Its precondition, that net-stack hears of every byte, now always holds.
 - net-stack's wakeups to the client stay messages. Dropping one at a full
   client queue is safe, because a full queue already wakes its owner.
 
-| `#1062` site | Resolved by |
+| `#1062` site | Resolved |
 |---|---|
-| `wasmos_tls_net__wait` (`tls_net.h`) | notify grant |
-| `wasmos_net_tcp_send` (`net.h`) | notify grant |
-| `park()` (`examples/c/libtls_client`) | notify grant |
+| `wasmos_tls_net__wait` (`tls_net.h`) | by the notify grant |
+| `wasmos_net_tcp_send` (`net.h`) | by the notify grant |
+| `park()` (`examples/c/libtls_client`) | by the notify grant |
 | `load_trust()`: the PM lookup, then `KEYRING_IPC_CA_ROOTS_REQ` | not by this change. The keyring request moves when the keyring serves a channel (a later migration); the PM lookup stays plain IPC. `TODO(#1062)` stays at this site until then. |
 
 ## First User: fs-manager

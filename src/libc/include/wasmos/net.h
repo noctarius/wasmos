@@ -121,7 +121,10 @@ static inline int32_t wasmos_net_resolve(int32_t stack_ep, int32_t reply_ep, con
  * own xfer-buffer objects, overlaid into linear memory with wasmos_xfer_buffer_map
  * and borrowed to net.stack (docs/architecture/22). Payload never travels in IPC:
  * the app writes/reads the rings in place and only exchanges lightweight
- * doorbells (NET_IPC_TX_NOTIFY / NET_IPC_RX_NOTIFY) with net-stack. */
+ * doorbells with net-stack: a ring of net-stack's TX doorbell endpoint
+ * (wasmos_ipc_notify) after each TX write, and NET_IPC_RX_NOTIFY /
+ * NET_IPC_TX_SPACE_NOTIFY messages back (docs/architecture/22, "Doorbells and
+ * wakeups"). */
 typedef struct {
     /* Peer and reply addressing, set by wasmos_net__reset and stable for the
      * socket's life. */
@@ -156,16 +159,15 @@ typedef struct {
     uint32_t hs_cap;  /* per-direction data-ring capacity */
     uint32_t hs_port; /* bind (passive) / connect (active) port */
     uint32_t hs_addr; /* connect address, network order (active) */
-    /* 1 while a TX doorbell is owed: the last NET_IPC_TX_NOTIFY found
-     * net-stack's queue full (WASMOS_FULL), so bytes may sit in the TX ring
-     * that net-stack has not been told of. A sender rings again before it
-     * waits (wasmos_net__tx_doorbell). */
-    int32_t tx_doorbell_owed;
-    /* 0, or the code net-stack's endpoint refused a TX doorbell with (other
-     * than WASMOS_FULL; WASMOS_PEER_GONE once net-stack is gone). Kept for
-     * the socket's life: no doorbell reaches net-stack after it, so every
-     * later wasmos_net_tcp_send and wasmos/tls_net.h call reports it rather
-     * than waiting. */
+    /* net-stack's TX doorbell, the notification endpoint the SOCKET_OPEN or
+     * ACCEPT reply names in arg1 and this process holds a ring of; -1 until
+     * then. A ring is never refused for room, so net-stack hears of every
+     * write. */
+    int32_t tx_doorbell;
+    /* 0, or the code a ring of the TX doorbell was refused with (WASMOS_NOENT
+     * once net-stack is gone). Kept for the socket's life: no doorbell reaches
+     * net-stack after it, so every later wasmos_net_tcp_send and
+     * wasmos/tls_net.h call reports it rather than waiting. */
     int32_t tx_error;
 } wasmos_net_tcp_t;
 
@@ -362,7 +364,7 @@ static inline void wasmos_net__reset(wasmos_net_tcp_t* s, int32_t stack_ep, int3
     s->hs_cap = 0u;
     s->hs_port = 0u;
     s->hs_addr = 0u;
-    s->tx_doorbell_owed = 0;
+    s->tx_doorbell = -1;
     s->tx_error = 0;
 }
 
@@ -464,6 +466,7 @@ static inline int32_t wasmos_net__connect_flags(wasmos_net_tcp_t* s, int32_t sta
         return rc;
     }
     s->socket_id = rc;
+    s->tx_doorbell = (int32_t)reply.arg1;
     /* net-stack has copied the descriptor; the ring grants stay live but the
      * descriptor buffer is done with. */
     (void)wasmos_xfer_buffer_release(s->desc_bid);
@@ -588,9 +591,23 @@ static inline int32_t wasmos_net_packet_open(wasmos_net_tcp_t* s, int32_t stack_
         return rc;
     }
     s->socket_id = rc;
+    s->tx_doorbell = (int32_t)reply.arg1;
     (void)wasmos_xfer_buffer_release(s->desc_bid);
     s->desc_bid = -1;
     return 0;
+}
+
+/* Rings net-stack's TX doorbell for socket `s` after a write to its TX ring:
+ * net-stack drains a TX ring only when told of new bytes or when bytes it sent
+ * are acknowledged (docs/architecture/22, "Doorbells and wakeups"). The ring is
+ * a notification, never refused for room. Returns 0, or the code it was
+ * refused with (net-stack is gone), kept in s->tx_error. */
+static inline int32_t wasmos_net__tx_doorbell(wasmos_net_tcp_t* s) {
+    int32_t rc = wasmos_ipc_notify(s->tx_doorbell);
+    if (rc != 0) {
+        s->tx_error = rc;
+    }
+    return rc;
 }
 
 /* Transmit one complete ethernet frame, destination MAC first. A frame is
@@ -600,9 +617,10 @@ static inline int32_t wasmos_net_packet_open(wasmos_net_tcp_t* s, int32_t stack_
  * record exceeds the TX ring's capacity and so fits no state of the ring;
  * WASMOS_ERR_NET_NOT_READY for a socket that is not open;
  * WASMOS_ERR_NET_QUEUE_FULL when the ring has no room for the record yet, which
- * is retryable: room returns as net-stack drains the ring; or
+ * is retryable: room returns as net-stack drains the ring;
  * WASMOS_ERR_LIBSYS_RING_CORRUPT when net-stack's read index is not one the
- * ring can hold, which no wait repairs. */
+ * ring can hold, which no wait repairs; or the code the TX doorbell was
+ * refused with (s->tx_error), the frame then queued but net-stack gone. */
 static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* frame, int32_t len) {
     if (s == 0 || len < 14) {
         return WASMOS_ERR_NET_INVALID;
@@ -621,15 +639,8 @@ static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* fr
         /* RING_CORRUPT; RECORD_TOO_LARGE cannot occur past the size check. */
         return wrote;
     }
-    (void)wasmos_ipc_send(s->stack_ep,
-                          s->reply_ep,
-                          NET_IPC_TX_NOTIFY,
-                          s->request_id++,
-                          (uint32_t)s->socket_id,
-                          0,
-                          0,
-                          0);
-    return len;
+    int32_t rc = wasmos_net__tx_doorbell(s);
+    return rc != 0 ? rc : len;
 }
 
 /* Receive one complete ethernet frame into `buf`. Returns its length;
@@ -910,6 +921,7 @@ static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
                 return wasmos_net__hs_fail(s, arg0);
             }
             s->socket_id = arg0;
+            s->tx_doorbell = (int32_t)m.arg1;
             (void)wasmos_xfer_buffer_release(s->desc_bid);
             s->desc_bid = -1;
             s->hs_pending_rid = s->request_id++;
@@ -1012,6 +1024,7 @@ static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
                 return wasmos_net__hs_fail(s, arg0);
             }
             s->socket_id = arg0;
+            s->tx_doorbell = (int32_t)m.arg1;
             (void)wasmos_xfer_buffer_release(s->desc_bid);
             s->desc_bid = -1;
             s->hs_state = WASMOS_NET_HS_READY;
@@ -1027,45 +1040,20 @@ static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
     return 0;
 }
 
-/* Rings net-stack's TX doorbell (NET_IPC_TX_NOTIFY) for socket `s`: net-stack
- * drains a TCP TX ring only when told of new bytes or when bytes it sent are
- * acknowledged (docs/architecture/22, "Doorbells and wakeups"). Returns 0
- * when net-stack has it, or when its full queue refused it (WASMOS_FULL),
- * which leaves the doorbell owed (s->tx_doorbell_owed) for the next send or
- * wait to ring again; otherwise the send's code, kept in s->tx_error. */
-static inline int32_t wasmos_net__tx_doorbell(wasmos_net_tcp_t* s) {
-    int32_t rc = wasmos_ipc_send(s->stack_ep,
-                                 s->reply_ep,
-                                 NET_IPC_TX_NOTIFY,
-                                 s->request_id++,
-                                 (uint32_t)s->socket_id,
-                                 0,
-                                 0,
-                                 0);
-    if (rc == WASMOS_FULL) {
-        s->tx_doorbell_owed = 1;
-        return 0;
-    }
-    if (rc != 0) {
-        s->tx_error = rc;
-        return rc;
-    }
-    s->tx_doorbell_owed = 0;
-    return 0;
-}
 
-/* Send all `len` bytes. While the TX ring is full the call parks on the reply
- * endpoint for net-stack's NET_IPC_TX_SPACE_NOTIFY, having armed a wait for
- * room in the ring before reading it again (wasmos_ringbuf_arm_space), and
- * rings an owed doorbell first; the messages that arrive meanwhile are taken
- * as net-stack's doorbells and dropped, as wasmos_net_tcp_recv does. Returns
+/* Send all `len` bytes, ringing net-stack's TX doorbell after each write to
+ * the TX ring. While the ring is full the call parks on the reply endpoint for
+ * net-stack's NET_IPC_TX_SPACE_NOTIFY, having armed a wait for room in the
+ * ring before reading it again (wasmos_ringbuf_arm_space); the messages that
+ * arrive meanwhile are taken as net-stack's doorbells and dropped, as
+ * wasmos_net_tcp_recv does. Returns
  * the count sent (== len), or a negative code (bytes before it may have been
  * queued): WASMOS_ERR_NET_INVALID for a NULL socket or a negative `len`,
  * WASMOS_ERR_NET_NOT_READY for a socket that is not open,
  * WASMOS_ERR_NET_RESET once net-stack has reset the connection (it marks the
  * rings WASMOS_RINGBUF_FLAG_RESET and drains the TX ring no more), the code a
- * TX doorbell was refused with other than WASMOS_FULL (s->tx_error), or the
- * code of a wait that failed. */
+ * TX doorbell was refused with (s->tx_error), or the code of a wait that
+ * failed. */
 static inline int32_t wasmos_net_tcp_send(wasmos_net_tcp_t* s, const void* data, int32_t len) {
     const uint8_t* p = (const uint8_t*)data;
     int32_t done = 0;
@@ -1086,7 +1074,7 @@ static inline int32_t wasmos_net_tcp_send(wasmos_net_tcp_t* s, const void* data,
         }
         uint32_t n = wasmos_ringbuf_write(&s->tx, p + done, (uint32_t)(len - done));
         done += (int32_t)n;
-        if (n != 0u || s->tx_doorbell_owed) {
+        if (n != 0u) {
             rc = wasmos_net__tx_doorbell(s);
             if (rc != 0) {
                 return rc;
@@ -1097,15 +1085,6 @@ static inline int32_t wasmos_net_tcp_send(wasmos_net_tcp_t* s, const void* data,
          * wait (wasmos/ringbuf.h, "waiting for room"). */
         if (done == len || n != 0u || wasmos_ringbuf_arm_space(&s->tx) != 0u) {
             continue;
-        }
-        while (s->tx_doorbell_owed) {
-            /* TODO(#1062): no event says net-stack's queue has room again,
-             * so this yields until the doorbell is taken. */
-            (void)wasmos_sched_yield();
-            rc = wasmos_net__tx_doorbell(s);
-            if (rc != 0) {
-                return rc;
-            }
         }
         wasmos_ipc_message_t doorbell;
         rc = wasmos_net__recv_on(s->reply_ep, &doorbell);

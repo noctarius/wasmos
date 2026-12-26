@@ -27,9 +27,9 @@
  * queue refuses: a stream send then yielded until the queue took it, a
  * busy-wait for as long as net-stack stayed busy, and a packet send left
  * net-stack uninformed of its frame. The first `g_send_full` sends are refused
- * with WASMOS_FULL; `g_stack_informed` counts the TX doorbells that reached
- * net-stack, an accepted NET_IPC_TX_NOTIFY or a ring of its TX doorbell
- * endpoint (wasmos_ipc_notify on TX_BELL).
+ * with WASMOS_FULL; `g_stack_informed` counts the rings of net-stack's TX
+ * doorbell endpoint (wasmos_ipc_notify on TX_BELL), which no full queue
+ * refuses.
  *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <setjmp.h>
@@ -111,9 +111,6 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
     if (g_send_full > 0) {
         --g_send_full;
         return WASMOS_FULL;
-    }
-    if (g_send_rc == 0 && type == NET_IPC_TX_NOTIFY) {
-        ++g_stack_informed;
     }
     return g_send_rc;
 }
@@ -215,6 +212,7 @@ static int open_socket_init(open_socket_t* o) {
         return -1;
     }
     o->sock.socket_id = 3;
+    o->sock.tx_doorbell = TX_BELL;
     return 0;
 }
 

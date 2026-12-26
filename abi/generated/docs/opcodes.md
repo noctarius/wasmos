@@ -279,7 +279,7 @@ every subsystem.
 
 | Opcode | Value | Kind | Description |
 |---|---|---|---|
-| `NET_IPC_SOCKET_OPEN` | 0xB00 | req |  |
+| `NET_IPC_SOCKET_OPEN` | 0xB00 | req | Open a socket over client-owned rings: arg0 = descriptor buffer_id, arg1 = descriptor borrow_id, arg2 = descriptor bytes. The descriptor (net_socket_open_descriptor_v1_t) carries the TX/RX ring grants. On success: NET_IPC_RESP, arg0 = socket_id, arg1 = net-stack's TX doorbell, a notification endpoint the sender's process is granted a ring of (ipc_notify_grant). The client rings it (ipc_notify) after each write to a TX ring; a ring is never refused for room, and net-stack drains every socket whose TX ring holds bytes on each wake.  |
 | `NET_IPC_BIND` | 0xB01 | req |  |
 | `NET_IPC_CONNECT` | 0xB02 | req |  |
 | `NET_IPC_SEND` | 0xB03 | req |  |
@@ -294,13 +294,12 @@ every subsystem.
 | `NET_IPC_STACK_DESTROY` | 0xB0B | req |  |
 | `NET_IPC_STACK_SELECT` | 0xB0C | req |  |
 | `NET_IPC_DATA_NOTIFY` | 0xB0D | notify |  |
-| `NET_IPC_TX_NOTIFY` | 0xB0E | notify |  |
 | `NET_IPC_RX_NOTIFY` | 0xB0F | notify |  |
 | `NET_IPC_TX_SPACE_NOTIFY` | 0xB18 | notify | push stack->client: arg0=sock_id. net-stack took bytes out of a TCP socket's TX ring in which the client had armed a wait for room (wasmos_ringbuf_arm_space), so the client can write again. A client whose TX ring is full arms that wait, reads the ring again, and parks for this message instead of polling the ring.  |
 | `NET_IPC_IF_SET_STATE` | 0xB10 | req | Administrative interface up/down: arg0 = if_index, arg1 = 1 up / 0 down.  |
 | `NET_IPC_DHCP_SET` | 0xB11 | req | DHCP client on/off: arg0 = if_index, arg1 = 1 start / 0 stop. Starting clears any static address so the client can bind a fresh lease; stopping leaves the current address in place.  |
 | `NET_IPC_LISTEN` | 0xB12 | req | Passive-open a bound stream socket: arg0 = socket_id. Reply is immediate.  |
-| `NET_IPC_ACCEPT` | 0xB13 | req | Post rings for the next inbound connection on a listening socket: arg0 = listening socket_id, arg1 = descriptor buffer_id, arg2 = descriptor borrow_id, arg3 = descriptor bytes. The descriptor (net_socket_open_descriptor_v1_t) carries the accepted socket's TX/RX ring grants. The reply is deferred until a connection is paired, and its arg0 (NET_IPC_RESP) is the accepted socket_id. Each posted ACCEPT is one accept slot; post several to accept several connections.  |
+| `NET_IPC_ACCEPT` | 0xB13 | req | Post rings for the next inbound connection on a listening socket: arg0 = listening socket_id, arg1 = descriptor buffer_id, arg2 = descriptor borrow_id, arg3 = descriptor bytes. The descriptor (net_socket_open_descriptor_v1_t) carries the accepted socket's TX/RX ring grants. The reply is deferred until a connection is paired, and its arg0 (NET_IPC_RESP) is the accepted socket_id and its arg1 net-stack's TX doorbell, as for NET_IPC_SOCKET_OPEN. Each posted ACCEPT is one accept slot; post several to accept several connections.  |
 | `NET_IPC_RESOLVE` | 0xB14 | req | Resolve a hostname to an IPv4 address. The name is carried in a borrowed xfer buffer: arg0 = buffer_id, arg1 = borrow_id, arg2 = name length. The reply is deferred until the lwIP DNS callback fires. On RESP, arg0 is the status and arg1 is the resolved IPv4 (network-order word); failure comes back as NET_IPC_ERROR.  |
 | `NET_IPC_DNS_SET` | 0xB15 | req | Replace the resolver list: arg0 = count (0..2), arg1/arg2 = server IPv4 (network-order words). count=0 clears all servers. Reply is immediate.  |
 | `NET_IPC_DNS_LIST` | 0xB16 | req | List configured resolvers. On RESP, arg0 is the status, arg1 = count and arg2/arg3 = the first two server IPv4 addresses (network-order words). Reply is immediate.  |

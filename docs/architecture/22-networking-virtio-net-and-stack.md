@@ -643,27 +643,22 @@ has one writer, so neither party needs an atomic read-modify-write on it. Both w
 
 #### Doorbells and wakeups
 
-- **Designed, not implemented (#1062): the TX doorbell as a notify grant.**
-  net-stack owns one TX doorbell, a notification endpoint in its select set,
-  and grants each client a ring of it on `NET_IPC_SOCKET_OPEN` and
-  `NET_IPC_ACCEPT`, returning the endpoint in the reply's `arg1`
+- **The TX doorbell is a notify grant (#1062).** net-stack owns one TX
+  doorbell, a notification endpoint in its select set, and grants each
+  client's process a ring of it on `NET_IPC_SOCKET_OPEN` and `NET_IPC_ACCEPT`,
+  returning the endpoint in the reply's `arg1`
   ([Process Model and IPC](09-process-and-ipc.md), "Notify Grants: Peer
-  Doorbells"). A client rings it after each write to a TX ring; a ring is never
-  refused, so `NET_IPC_TX_NOTIFY` and the client's owed-doorbell bookkeeping go.
-  On each wake net-stack takes the bit and drains every socket whose TX ring
-  holds bytes. It never revokes: the kernel drops a grant when its client
-  ends. net-stack's wakeups to the client stay messages, since a full client
-  queue already wakes its owner. The bullets below describe the implemented
-  message doorbells.
-- Two doorbell directions (control-plane IPC messages carrying no payload,
-  `arg0` = socket ID): `NET_IPC_TX_NOTIFY` from the client, which net-stack
-  answers only on error, and `NET_IPC_RX_NOTIFY` and
-  `NET_IPC_TX_SPACE_NOTIFY` from net-stack.
-- net-stack drains a TCP TX ring only on a `NET_IPC_TX_NOTIFY`, on connect
-  and accept, and when lwIP reports sent bytes acknowledged; it has no timer.
-  A client whose TX doorbell is refused with `WASMOS_FULL` therefore owes it
-  and rings again before it waits, or bytes can sit in the ring with nothing
-  to move them.
+  Doorbells"). A client rings it (`ipc_notify`) after each write to a TX ring.
+  A ring is never refused for room, so net-stack hears of every byte. On each
+  turn of its main loop net-stack takes the bit and, when it was rung, drains
+  every socket whose TX ring holds bytes; a ring names no socket. It never
+  revokes: the kernel drops a grant when its client ends.
+- net-stack's wakeups to the client are messages carrying no payload
+  (`arg0` = socket ID): `NET_IPC_RX_NOTIFY` and `NET_IPC_TX_SPACE_NOTIFY`.
+  Dropping one at a full client queue is safe, since a full queue already
+  wakes its owner.
+- net-stack drains a TCP TX ring only on a TX doorbell, on connect and
+  accept, and when lwIP reports sent bytes acknowledged; it has no timer.
 - `NET_IPC_TX_SPACE_NOTIFY` answers backpressure through a wait recorded in
   the ring header. A client that finds its TCP TX ring full with more to
   write arms a wait for room (`wasmos_ringbuf_arm_space`: it bumps
@@ -727,7 +722,7 @@ enum {
     NETDRV_IPC_ERROR             = 0xAFF,
 
     /* net-stack service: 0xB00–0xBFF */
-    NET_IPC_SOCKET_OPEN          = 0xB00, /* arg0=descriptor buffer_id arg1=borrow_id arg2=bytes; resp: arg0=sock_id */
+    NET_IPC_SOCKET_OPEN          = 0xB00, /* arg0=descriptor buffer_id arg1=borrow_id arg2=bytes; resp: arg0=sock_id arg1=TX doorbell */
     NET_IPC_BIND                 = 0xB01, /* arg0=sock_id arg1=port arg2=addr_v4_nbo */
     NET_IPC_CONNECT              = 0xB02, /* arg0=sock_id arg1=port arg2=addr_v4_nbo */
     NET_IPC_SEND                 = 0xB03, /* not implemented; superseded by the rings */
@@ -741,12 +736,12 @@ enum {
     NET_IPC_STACK_DESTROY        = 0xB0B, /* not implemented (proposal) */
     NET_IPC_STACK_SELECT         = 0xB0C, /* not implemented (proposal) */
     NET_IPC_DATA_NOTIFY          = 0xB0D, /* reserved; never sent, RX_NOTIFY replaces it */
-    NET_IPC_TX_NOTIFY            = 0xB0E, /* push client→stack: arg0=sock_id */
+    /* 0xB0E reserved: NET_IPC_TX_NOTIFY, retired; the TX doorbell is a notify grant */
     NET_IPC_RX_NOTIFY            = 0xB0F, /* push stack→client: arg0=sock_id */
     NET_IPC_IF_SET_STATE         = 0xB10, /* arg0=if_idx arg1=1 up / 0 down (admin state) */
     NET_IPC_DHCP_SET             = 0xB11, /* arg0=if_idx arg1=1 start / 0 stop DHCP client */
     NET_IPC_LISTEN               = 0xB12, /* arg0=sock_id; passive-open a bound stream socket */
-    NET_IPC_ACCEPT               = 0xB13, /* arg0=listen_sock arg1=desc buffer_id arg2=borrow_id arg3=bytes; deferred resp arg0=accepted sock_id */
+    NET_IPC_ACCEPT               = 0xB13, /* arg0=listen_sock arg1=desc buffer_id arg2=borrow_id arg3=bytes; deferred resp arg0=accepted sock_id arg1=TX doorbell */
     NET_IPC_RESOLVE              = 0xB14, /* arg0=buffer_id arg1=borrow_id arg2=name_len; deferred resp arg0=status arg1=IPv4 (nbo) */
     NET_IPC_DNS_SET              = 0xB15, /* arg0=count(0..2) arg1/arg2=server IPv4 (nbo); count=0 clears; immediate resp */
     NET_IPC_DNS_LIST             = 0xB16, /* resp: arg0=status arg1=count arg2/arg3=server IPv4 (nbo); immediate */

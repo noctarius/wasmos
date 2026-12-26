@@ -1191,6 +1191,15 @@ enum {
 
 /* net (0xB00..0xBFF) */
 enum {
+    /* Open a socket over client-owned rings: arg0 = descriptor buffer_id,
+     * arg1 = descriptor borrow_id, arg2 = descriptor bytes. The descriptor
+     * (net_socket_open_descriptor_v1_t) carries the TX/RX ring grants.
+     * On success: NET_IPC_RESP, arg0 = socket_id, arg1 = net-stack's TX
+     * doorbell, a notification endpoint the sender's process is granted a
+     * ring of (ipc_notify_grant). The client rings it (ipc_notify) after
+     * each write to a TX ring; a ring is never refused for room, and
+     * net-stack drains every socket whose TX ring holds bytes on each wake.
+     */
     NET_IPC_SOCKET_OPEN = 0xB00,
     NET_IPC_BIND = 0xB01,
     NET_IPC_CONNECT = 0xB02,
@@ -1214,7 +1223,6 @@ enum {
     NET_IPC_STACK_DESTROY = 0xB0B,
     NET_IPC_STACK_SELECT = 0xB0C,
     NET_IPC_DATA_NOTIFY = 0xB0D,
-    NET_IPC_TX_NOTIFY = 0xB0E,
     NET_IPC_RX_NOTIFY = 0xB0F,
     /* push stack->client: arg0=sock_id. net-stack took bytes out of a TCP
      * socket's TX ring in which the client had armed a wait for room
@@ -1237,7 +1245,8 @@ enum {
      * arg2 = descriptor borrow_id, arg3 = descriptor bytes. The descriptor
      * (net_socket_open_descriptor_v1_t) carries the accepted socket's TX/RX ring
      * grants. The reply is deferred until a connection is paired, and its
-     * arg0 (NET_IPC_RESP) is the accepted socket_id. Each posted ACCEPT is one
+     * arg0 (NET_IPC_RESP) is the accepted socket_id and its arg1 net-stack's
+     * TX doorbell, as for NET_IPC_SOCKET_OPEN. Each posted ACCEPT is one
      * accept slot; post several to accept several connections.
      */
     NET_IPC_ACCEPT = 0xB13,
@@ -2615,7 +2624,6 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0xB0B: return "NET_IPC_STACK_DESTROY";
         case 0xB0C: return "NET_IPC_STACK_SELECT";
         case 0xB0D: return "NET_IPC_DATA_NOTIFY";
-        case 0xB0E: return "NET_IPC_TX_NOTIFY";
         case 0xB0F: return "NET_IPC_RX_NOTIFY";
         case 0xB18: return "NET_IPC_TX_SPACE_NOTIFY";
         case 0xB10: return "NET_IPC_IF_SET_STATE";

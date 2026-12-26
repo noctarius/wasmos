@@ -1746,9 +1746,9 @@ linked feature documents for rationale and rollout plans.
   only, and answers `WASMOS_ERR_NET_RESET` after a TCP reset (once what
   arrived before it reached the session), waiting on net-stack's
   `NET_IPC_TX_SPACE_NOTIFY` -- the answer to a wait for room armed in the
-  ring header -- while the TX ring is full and while a close drains it; a
-  doorbell net-stack's full queue refuses is rung again after yields
-  (#1062); the other
+  ring header -- while the TX ring is full and while a close drains it; its
+  TX doorbell is a ring of net-stack's notification endpoint, which no full
+  queue refuses (#1062); the other
   bindings cover the pump and load trust from PEM only (#1045).
   `tests/test_libtls_client_e2e.py` (examples/c/libtls_client) runs host
   servers pinned to TLS 1.3 and to TLS 1.2, in event-loop and blocking form:

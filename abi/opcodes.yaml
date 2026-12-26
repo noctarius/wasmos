@@ -1450,7 +1450,18 @@ subsystems:
     id: 17
     range: [0xb00, 0xbff]
     opcodes:
-      - { symbol: NET_IPC_SOCKET_OPEN, value: 0xb00, kind: req }
+      - symbol: NET_IPC_SOCKET_OPEN
+        value: 0xb00
+        kind: req
+        doc: |
+          Open a socket over client-owned rings: arg0 = descriptor buffer_id,
+          arg1 = descriptor borrow_id, arg2 = descriptor bytes. The descriptor
+          (net_socket_open_descriptor_v1_t) carries the TX/RX ring grants.
+          On success: NET_IPC_RESP, arg0 = socket_id, arg1 = net-stack's TX
+          doorbell, a notification endpoint the sender's process is granted a
+          ring of (ipc_notify_grant). The client rings it (ipc_notify) after
+          each write to a TX ring; a ring is never refused for room, and
+          net-stack drains every socket whose TX ring holds bytes on each wake.
       - { symbol: NET_IPC_BIND, value: 0xb01, kind: req }
       - { symbol: NET_IPC_CONNECT, value: 0xb02, kind: req }
       - { symbol: NET_IPC_SEND, value: 0xb03, kind: req }
@@ -1475,7 +1486,9 @@ subsystems:
       - { symbol: NET_IPC_STACK_DESTROY, value: 0xb0b, kind: req }
       - { symbol: NET_IPC_STACK_SELECT, value: 0xb0c, kind: req }
       - { symbol: NET_IPC_DATA_NOTIFY, value: 0xb0d, kind: notify }
-      - { symbol: NET_IPC_TX_NOTIFY, value: 0xb0e, kind: notify }
+      # 0xb0e reserved: NET_IPC_TX_NOTIFY, retired. The client's TX doorbell was
+      # a message a full net-stack queue refused; it is a ring of net-stack's
+      # TX doorbell endpoint (NET_IPC_SOCKET_OPEN arg1).
       - { symbol: NET_IPC_RX_NOTIFY, value: 0xb0f, kind: notify }
       - symbol: NET_IPC_TX_SPACE_NOTIFY
         value: 0xb18
@@ -1512,7 +1525,8 @@ subsystems:
           arg2 = descriptor borrow_id, arg3 = descriptor bytes. The descriptor
           (net_socket_open_descriptor_v1_t) carries the accepted socket's TX/RX ring
           grants. The reply is deferred until a connection is paired, and its
-          arg0 (NET_IPC_RESP) is the accepted socket_id. Each posted ACCEPT is one
+          arg0 (NET_IPC_RESP) is the accepted socket_id and its arg1 net-stack's
+          TX doorbell, as for NET_IPC_SOCKET_OPEN. Each posted ACCEPT is one
           accept slot; post several to accept several connections.
       - symbol: NET_IPC_RESOLVE
         value: 0xb14

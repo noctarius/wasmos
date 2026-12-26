@@ -39,7 +39,13 @@
  * status alone.
  *
  * Once its windows are up it echoes every key event to serial, which is the
- * observable channel keyboard-delivery tests match on.
+ * observable channel keyboard-delivery tests match on. It also reports where
+ * pointer tests aim: the third raw window's content origin ("[test] gfx smoke
+ * window 3 at X Y"), each raw window gaining focus ("[test] gfx smoke window N
+ * focused"), the libui demo's content origin and the bounds of its button and
+ * checkbox in window coordinates ("[test] libui demo at X Y button X Y W H
+ * checkbox X Y W H"), and each click
+ * of the button or the checkbox ("[test] libui demo click id=I n=N").
  *
  * Preconditions: the "gfx" and "font" services must come up, and the test
  * harness must close all three raw windows — the app does not exit until it has
@@ -496,10 +502,6 @@ static int present(raw_window_t* win, int32_t damage_count, int32_t damage_offse
 }
 
 static void ui_demo_button_click(ui_context_t* ctx, int32_t component_id, void* user) {
-    (void)component_id;
-#if GFX_SMOKE_TRACE
-    puts("[dbg-libui] on_click fired");
-#endif
     int32_t* click_count = (int32_t*)user;
     ui_component_t* root = ui_component_by_id(ctx, ctx->root_id);
     ui_component_t* label = ui_component_by_id(ctx, 2);
@@ -507,6 +509,7 @@ static void ui_demo_button_click(ui_context_t* ctx, int32_t component_id, void* 
     ui_component_t* checkbox = ui_component_by_id(ctx, 4);
     if (click_count) {
         (*click_count)++;
+        printf("[test] libui demo click id=%d n=%d\n", (int)component_id, (int)*click_count);
     }
     if (root) {
         root->bg_color = (click_count && ((*click_count) & 1)) ? 0xFF253248u : 0xFF202833u;
@@ -528,6 +531,34 @@ static void ui_demo_button_click(ui_context_t* ctx, int32_t component_id, void* 
 
 static ui_context_t g_libui_ctx;
 static int32_t g_libui_click_count = 0;
+static int32_t g_libui_button_id;
+static int32_t g_libui_checkbox_id;
+static int g_libui_located; /* the demo's position was asked for */
+
+/* Where the demo is on screen, asked once its first frame was presented, so
+ * the button's bounds are laid out. */
+static void libui_demo_on_located(ui_context_t* ctx, int32_t status, int32_t x, int32_t y,
+                                  void* user) {
+    (void)user;
+    const ui_component_t* b = ui_component_by_id(ctx, g_libui_button_id);
+    const ui_component_t* cb = ui_component_by_id(ctx, g_libui_checkbox_id);
+    if (status != WASMOS_ERR_NONE || !b || !cb) {
+        printf("[test] libui demo locate failed: %s\n",
+               wasmos_error_code_name((wasmos_error_code_t)status));
+        return;
+    }
+    printf("[test] libui demo at %d %d button %d %d %d %d checkbox %d %d %d %d\n",
+           (int)x,
+           (int)y,
+           (int)b->bounds.x,
+           (int)b->bounds.y,
+           (int)b->bounds.w,
+           (int)b->bounds.h,
+           (int)cb->bounds.x,
+           (int)cb->bounds.y,
+           (int)cb->bounds.w,
+           (int)cb->bounds.h);
+}
 
 /* The demo window is open: its first frame is on its way. */
 static void libui_demo_on_ready(ui_context_t* ctx, int32_t status, void* user) {
@@ -606,6 +637,9 @@ static int start_libui_demo(int32_t proc_endpoint) {
     ui_component_set_text(ui, input, "type here");
     ui_component_set_button_action(ui, button, ui_demo_button_click, &g_libui_click_count);
     ui_component_set_button_action(ui, checkbox, ui_demo_button_click, &g_libui_click_count);
+    g_libui_button_id = button;
+    g_libui_checkbox_id = checkbox;
+    g_libui_located = 0;
     (void)ui_component_append_child(ui, ui->root_id, panel);
     (void)ui_component_append_child(ui, panel, label);
     (void)ui_component_append_child(ui, panel, button);
@@ -630,7 +664,16 @@ static int pump_libui_demo(void) {
         (void)wasmos_sys_event_loop_drain(&ui->loop, 64);
         return 0;
     }
-    return ui_pump(ui) != 0 ? -1 : 0;
+    if (ui_pump(ui) != 0)
+        return -1;
+    if (!g_libui_located && ui->presented_frames > 0) {
+        g_libui_located = 1;
+        const int32_t rc = ui_window_locate(ui, libui_demo_on_located, NULL);
+        if (rc != WASMOS_ERR_NONE)
+            printf("[test] libui demo locate failed: %s\n",
+                   wasmos_error_code_name((wasmos_error_code_t)rc));
+    }
+    return 0;
 }
 
 static void stop_libui_demo(void) {
@@ -749,10 +792,12 @@ static void s1_opened(raw_window_t* win) {
         fail("[test] gfx smoke present1 failed", GFX_SMOKE_E_PRESENT0);
 }
 
-static void s4_presented(raw_window_t* win) {
-    if (answer(win) != WASMOS_ERR_NONE) {
-        fail("[test] gfx smoke present3 failed", GFX_SMOKE_E_PRESENT_LOOP);
-        return;
+static void s4_located(raw_window_t* win) {
+    if (answer(win) == WASMOS_ERR_NONE) {
+        printf("[test] gfx smoke window 3 at %d %d\n", (int)win->reply.arg1, (int)win->reply.arg2);
+    } else {
+        printf("[test] gfx smoke window 3 locate failed: %s\n",
+               wasmos_error_code_name((wasmos_error_code_t)answer(win)));
     }
     if (start_libui_demo(g_proc_endpoint) != 0) {
         fail("[test] libui demo failed", GFX_SMOKE_E_LIBUI);
@@ -766,6 +811,26 @@ static void s4_presented(raw_window_t* win) {
     g_loop.poll_timeout_ms = 200;
     g_waiting = 1;
     puts("[test] gfx smoke waiting close-request x3");
+}
+
+/* All three windows are up: report where the third one is, then open the
+ * libui demo. */
+static void s4_presented(raw_window_t* win) {
+    if (answer(win) != WASMOS_ERR_NONE) {
+        fail("[test] gfx smoke present3 failed", GFX_SMOKE_E_PRESENT_LOOP);
+        return;
+    }
+    if (gfx_req(win,
+                g_reply_endpoint,
+                GFX_IPC_GET_WINDOW_POSITION,
+                win->window_id,
+                0,
+                0,
+                0,
+                s4_located) != 0) {
+        win->reply.type = 0; /* no answer: s4_located reports the failure */
+        s4_located(win);
+    }
 }
 
 static void s4_opened(raw_window_t* win) {
@@ -971,6 +1036,7 @@ static void on_gfx_event(void* user, const gfx_event_record_t* ev) {
         if (kn > 0)
             (void)putsn(kmsg, (size_t)kn);
     } else if (type == GFX_EVENT_FOCUS_GAINED) {
+        printf("[test] gfx smoke window %d focused\n", win_index(win) + 1);
         if (win == &g_ctx1 && !g_w1_focused) {
             g_w1_focused = 1;
             puts("[test] gfx smoke event focus-gained");
@@ -979,11 +1045,6 @@ static void on_gfx_event(void* user, const gfx_event_record_t* ev) {
                 s1_focused();
             }
         }
-#if GFX_SMOKE_TRACE
-        else {
-            puts("[test] gfx smoke event focus-gained");
-        }
-#endif
     } else if (type == GFX_EVENT_FOCUS_LOST) {
 #if GFX_SMOKE_TRACE
         puts("[test] gfx smoke event focus-lost");

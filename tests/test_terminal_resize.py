@@ -18,16 +18,13 @@ compositor paints in FOCUS_BORDER, so the bounding box of that colour in a
 screendump is the terminal's outer rectangle (the newest window has focus).
 The handle is the 12-pixel square in its lower right corner.
 
-Reaching the handle: the monitor's moves and clicks are relative events, and
-the guest is not guaranteed to see each one -- QEMU drops a batch of input
-events when the virtio-input event queue has no free buffer, which a slow
-guest under load reaches. A lost move puts the pointer beside the handle; a
-lost press leaves the window behind while the pointer moves on, and the next
-press lands on the desktop, which takes focus from every window. So the drag
-does not trust the pointer: it reads the window's outline, finds the pointer
-in a screendump (the compositor draws it into the framebuffer) and corrects
-until it sits on the handle, drags, and checks that the outline changed,
-dragging again if it did not.
+Reaching the handle: the monitor's moves are relative, and a move is only
+where the pointer is once the guest says so (QEMU holds PS/2 motion back and
+drops virtio-input reports the guest has no buffer for). GuestPointer
+(scripts/qemu_test_framework.py) reads the compositor's position back from
+/sys/gfx/pointer and presses only once it reads the target; its drag releases
+only once the guest has the pointer at the end of the move. The test checks
+that the outline changed and drags again if it did not.
 
 The VACUITY GUARD is the window's outline after the shrink: if the drag never
 reached the handle, the window keeps its size, and the absence of the failure
@@ -59,6 +56,7 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import (
+    GuestPointer,
     QemuSession,
     await_desktop_apps,
     default_config,
@@ -75,9 +73,6 @@ FOCUS_BORDER = bytes((0x7E, 0xC8, 0xFF))
 HANDLE_INSET = 6
 DRAG_X = 160
 DRAG_Y = 80
-MOUSE_STEP = 16
-# Screendump-and-correct rounds allowed for bringing the pointer to the handle.
-AIM_ROUNDS = 8
 # Drags allowed for one resize whose input the guest may have dropped.
 DRAG_ATTEMPTS = 3
 CLOSE_REQUESTED = re.compile(
@@ -95,12 +90,6 @@ MARGIN_FROM_LEFT = 5
 DESKTOP_INSET = 20
 # Where a failure leaves its screendump (CI uploads it); unset keeps none.
 EVIDENCE = os.environ.get("WASMOS_TEST_EVIDENCE", "")
-# gfx_compositor draw_cursor_overlay: a triangle with its tip at the pointer,
-# black on its left column and diagonal, white inside. Rows 2..8 below the tip
-# read black, (row - 1) white, black.
-BLACK = b"\x00\x00\x00"
-WHITE = b"\xff\xff\xff"
-CURSOR_ROWS = tuple(BLACK + WHITE * (k - 1) + BLACK for k in range(2, 9))
 
 FAILURES = (
     b"slot page re-commit failed",
@@ -168,29 +157,6 @@ def focused_window(width: int, height: int, pixels: bytes):
     return left, top, right, bottom
 
 
-def find_cursor(width: int, height: int, pixels: bytes):
-    """(x, y) of the pointer's tip, or None when no cursor is drawn.
-
-    TODO(#423): ask the compositor for the pointer position instead; this
-    depends on draw_cursor_overlay's shape and colours."""
-    stride = width * 3
-    first = CURSOR_ROWS[0]
-    for y in range(2, height - len(CURSOR_ROWS)):
-        row = pixels[y * stride : (y + 1) * stride]
-        at = row.find(first)
-        while at != -1:
-            if at % 3 == 0:
-                x = at // 3
-                tip = (y - 2) * stride + at
-                if pixels[tip : tip + 3] == BLACK and all(
-                    pixels[(y + i) * stride + at :].startswith(CURSOR_ROWS[i])
-                    for i in range(1, len(CURSOR_ROWS))
-                ):
-                    return x, y - 2
-            at = row.find(first, at + 1)
-    return None
-
-
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 class TerminalResizeTest(unittest.TestCase):
     """Dragging the terminal's resize handle many times breaks nothing."""
@@ -243,50 +209,29 @@ class TerminalResizeTest(unittest.TestCase):
         output = bytes(self.session.buf[self.mark :])
         return next((f for f in FAILURES if f in output), b"")
 
-    def _move(self, dx: int, dy: int) -> bool:
-        """Move the pointer by (dx, dy); False once a failure is on the
-        console. The failure halts the system within seconds, and the monitor
-        stops answering when QEMU exits, so every step checks first."""
-        mon = self.session.monitor
-        while dx or dy:
-            if self._failed():
-                return False
-            step_x = max(-MOUSE_STEP, min(MOUSE_STEP, dx))
-            step_y = max(-MOUSE_STEP, min(MOUSE_STEP, dy))
-            mon.hmp(f"mouse_move {step_x} {step_y}")
-            dx -= step_x
-            dy -= step_y
-            # Read the console between steps; a plain sleep leaves it unread.
-            self.session._pump(0.03)
-        return not self._failed()
+    def setUp(self):
+        self.pointer = GuestPointer(self.session)
 
-    def _aim(self, x: int, y: int):
-        """Bring the pointer to (x, y), reading back where it went; returns
-        where it ended (None when no cursor was found)."""
-        at = None
-        for _ in range(AIM_ROUNDS):
-            at = find_cursor(*self._screen())
-            if at is None or at == (x, y):
-                return at
-            if not self._move(x - at[0], y - at[1]):
-                return at
-            self.session._pump(0.3)
-        return find_cursor(*self._screen())
+    def _aim(self, x: int, y: int) -> str:
+        """Bring the pointer to (x, y) (GuestPointer.move_to); "" once it is
+        there, otherwise why not. A failure on the console halts the system
+        within seconds, so it is checked first."""
+        if self._failed():
+            return "a failure is on the console"
+        try:
+            self.pointer.move_to(x, y)
+        except AssertionError as e:
+            return str(e).splitlines()[0]
+        return ""
 
-    def _drag(self, dx: int, dy: int) -> bool:
-        """Press on the pointer's spot, move by (dx, dy), release; False once
-        a failure is on the console."""
-        mon = self.session.monitor
-        mon.hmp("mouse_button 1")
-        self.session._pump(0.1)
-        moved = self._move(dx, dy)
-        if not moved:
-            return False
-        self.session._pump(0.1)
-        mon.hmp("mouse_button 0")
+    def _drag(self, dx: int, dy: int):
+        """Press on the pointer's spot, move by (dx, dy), release
+        (GuestPointer.drag); where the pointer was released, or None once a
+        failure is on the console."""
+        end = self.pointer.drag(dx, dy)
         # Let the terminal take its resize event and map the new surface.
         self.session._pump(0.5)
-        return not self._failed()
+        return None if self._failed() else end
 
     def _grid_since(self, start: int):
         """(cols, rows) of the last grid the terminal logged after `start`,
@@ -306,18 +251,18 @@ class TerminalResizeTest(unittest.TestCase):
             if rect is None:
                 return "no focused window on screen"
             handle = (rect[2] - HANDLE_INSET, rect[3] - HANDLE_INSET)
-            at = self._aim(*handle)
-            if self._failed():
-                return "a failure is on the console"
-            if at != handle:
+            problem = self._aim(*handle)
+            if problem:
                 return (
-                    f"the pointer did not reach the resize handle of {rect} (at {at})"
+                    f"the pointer did not reach the resize handle of {rect}: {problem}"
                 )
-            if not self._drag(dx, dy):
+            end = self._drag(dx, dy)
+            if end is None:
                 return "a failure is on the console"
             after = self._window()
             self.trace.append(
-                f"drag ({dx:+d},{dy:+d}) try {attempt}: {rect} pointer {at} -> {after}"
+                f"drag ({dx:+d},{dy:+d}) try {attempt}: {rect} pointer {handle} -> "
+                f"{end}: {after}"
             )
             if after != rect:
                 return ""
@@ -422,11 +367,9 @@ class TerminalResizeTest(unittest.TestCase):
         return False
 
     def _click(self):
-        """Press and release the left button where the pointer is, and let
-        the frame it causes reach the screen."""
-        self.session.monitor.hmp("mouse_button 1")
-        self.session._pump(0.1)
-        self.session.monitor.hmp("mouse_button 0")
+        """Press and release the left button where the pointer is
+        (GuestPointer.press), and let the frame it causes reach the screen."""
+        self.pointer.press()
         self.session._pump(0.5)
 
     def _click_on_desktop(self, rect) -> bool:
@@ -441,7 +384,7 @@ class TerminalResizeTest(unittest.TestCase):
             if rect[1] <= spot[1] <= rect[3] and rect[0] <= spot[0] <= rect[2]:
                 continue
             for _ in range(DRAG_ATTEMPTS):
-                if self._aim(*spot) != spot:
+                if self._aim(*spot):
                     break
                 self._click()
                 if self._window() is None:
@@ -484,10 +427,10 @@ class TerminalResizeTest(unittest.TestCase):
         margin = (rect[0] + MARGIN_FROM_LEFT, (rect[1] + rect[3]) // 2)
         refocused = False
         for _ in range(DRAG_ATTEMPTS):
-            at = self._aim(*margin)
+            problem = self._aim(*margin)
             self.assertEqual(
-                at,
-                margin,
+                problem,
+                "",
                 f"the pointer did not reach the margin of {rect}\n"
                 f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
             )
@@ -535,17 +478,15 @@ class TerminalResizeTest(unittest.TestCase):
         rect = self._window()
         self.assertIsNotNone(rect, "no focused window on screen")
         button = (rect[2] - CLOSE_FROM_RIGHT, rect[1] + CLOSE_FROM_TOP)
-        at = self._aim(*button)
+        problem = self._aim(*button)
         self.assertEqual(
-            at,
-            button,
+            problem,
+            "",
             f"the pointer did not reach the close button of {rect}\n"
             f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
         )
         mark = self.session.mark()
-        mon.hmp("mouse_button 1")
-        self.session._pump(0.1)
-        mon.hmp("mouse_button 0")
+        self.pointer.press()
         self.assertTrue(
             self.session.expect_from(mark, CLOSE_REQUESTED, timeout_s=30),
             f"the click did not close the window\n"

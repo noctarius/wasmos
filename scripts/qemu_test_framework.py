@@ -2735,6 +2735,22 @@ class GuestPointer:
         self.move_to(x, y)
         self.press(button)
 
+    def drag(self, dx: int, dy: int, button: int = 1) -> tuple:
+        """Press `button` where the pointer is, move by (dx, dy) with it held,
+        and release once the guest has the pointer at the end of the move, or
+        where it stopped short of it (a screen edge clamps it; dropped reports
+        leave it short). Returns that position. Call it after move_to, which
+        leaves no motion queued ahead of the press, so the press is sampled
+        where the pointer was read."""
+        deadline = time.time() + self.timeout_s * _TIMEOUT_SCALE
+        at = self.read()
+        mon = self.session.monitor
+        mon.hmp(f"mouse_button {button}")
+        self.move(dx, dy)
+        end = self.settle((at[0] + dx, at[1] + dy), deadline)
+        mon.hmp("mouse_button 0")
+        return end
+
 
 def main():
     parser = argparse.ArgumentParser(description="QEMU test framework smoke run.")

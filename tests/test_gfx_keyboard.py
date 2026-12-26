@@ -1,24 +1,26 @@
-"""
-test_gfx_keyboard.py — verify that keyboard input reaches a focused gfx window.
+"""Keys reach the gfx window that has the focus.
 
-Boots the GUI, focuses gfx_smoke, injects a key via the QEMU monitor (which
-routes through the emulated PS/2 controller), and checks that the keypress is
-delivered to the focused window as a GFX_EVENT_KEY.  gfx_smoke echoes each key
-event to serial as "[test] gfx smoke event key sc=<code> flags=<flags>", so the
-serial stream is the observable channel — no app changes needed.
+gfx_smoke, which sysinit starts beside the shell, opens three raw windows,
+echoes every key event they get ("[test] gfx smoke event key sc=<code>
+flags=<flags>") and reports each of them gaining the focus ("[test] gfx smoke
+window N focused"), and where the third one's content is ("[test] gfx smoke
+window 3 at X Y").
 
-This guards the keyboard input path (keyboard driver -> VT -> compositor ->
-focused window) across the VT single-decoder work: the key must still reach the
-gfx app after keyboard routing is funneled through the VT.
+A click on the third window's title bar focuses it: the test clicks along the
+part of the title bar the libui demo (opened after it, on top) leaves
+visible, until gfx_smoke reports the focus. Keys typed through the monitor
+then reach gfx_smoke as GFX_EVENT_KEY: the keyboard input path (keyboard
+driver -> vt -> compositor -> focused window), which funnels every key through
+the vt's single decoder.
 
-Requires WASMOS_TEST_INPUT_INJECTION=1 and a display backend (cocoa/gtk/sdl);
-skips otherwise, like test_libui_click.
+The pointer is placed with GuestPointer (scripts/qemu_test_framework.py), so a
+click presses only where /sys/gfx/pointer reads its target. The test needs a
+display device but no host window: `display = "none"`.
 """
 
 import os
-import subprocess
+import re
 import sys
-import time
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -29,121 +31,87 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import (
-    QemuSession,
-    default_config,
-    guest_qemu_binary,
-    requires_package,
     DEMO_APPS,
+    GuestPointer,
+    QemuSession,
+    await_desktop_apps,
+    default_config,
+    requires_package,
 )
 
-
-def _best_display() -> str:
-    if not os.environ.get("WASMOS_TEST_INPUT_INJECTION"):
-        return ""
-    qemu_bin = guest_qemu_binary()
-    try:
-        result = subprocess.run(
-            [qemu_bin, "-display", "help"], capture_output=True, text=True
-        )
-        for backend in ("cocoa", "gtk", "sdl"):
-            if backend in result.stdout.lower():
-                return backend
-    except Exception:
-        pass
-    return ""
-
-
-_DISPLAY = _best_display()
-# The compositor inits the pointer at the framebuffer centre (1280x800).
-_CURSOR_START_X = 640
-_CURSOR_START_Y = 400
-# Title bar of the auto-started gfx_smoke's third animation window ("gfx smoke
-# 3"), verified by screendump.  Clicking a title bar raises+focuses that window,
-# and its key events are the ones gfx_smoke echoes as "gfx smoke event key" from
-# its steady-state wait loop.  (The libui demo window, which is frontmost by
-# default, routes keys to its own text-input component instead — not observable.)
-_ANIM_TITLE_X = 400
-_ANIM_TITLE_Y = 135
-_MOUSE_STEP = 16
+LOCATED = re.compile(rb"\[test\] gfx smoke window 3 at (-?\d+) (-?\d+)\r?\n")
+FOCUSED = b"[test] gfx smoke window 3 focused"
+KEY = re.compile(rb"\[test\] gfx smoke event key sc=(\d+) flags=(\d+)\r?\n")
+# gfx_compositor CHROME_TITLE_H is 24 and the content starts below it and the
+# 1-pixel border: the title bar's middle row is 12 pixels above the content.
+TITLE_ABOVE = 12
+# Distances from the content's left edge to try along the title bar; the libui
+# demo, the next window, covers it from 20 pixels in (gfx_compositor offsets
+# each new window by (z & 0xF) * 20 pixels).
+TITLE_FROM_LEFT = (8, 4, 14)
+FOCUS_TIMEOUT_S = 10
+KEY_TIMEOUT_S = 20
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 @requires_package(*DEMO_APPS)
 class GfxKeyboardTest(unittest.TestCase):
-    """Verify keyboard input is delivered to the focused gfx window."""
+    """Keyboard input is delivered to the focused gfx window."""
 
     session: QemuSession
+    origin: tuple = ()
 
     @classmethod
     def setUpClass(cls) -> None:
-        if not _DISPLAY:
-            return
         cfg = default_config()
-        cfg.enable_monitor = True
         cfg.nographic = False
-        cfg.display = _DISPLAY
-        cls.session = QemuSession(
-            cfg, timeout_s=180, echo=True, force_stop_on_timeout=False
-        )
+        cfg.display = "none"
+        cfg.enable_monitor = True
+        cls.session = QemuSession(cfg, timeout_s=300, echo=True)
         cls.session.start()
-        cls.session.require_prompt(timeout_s=120)
-        # Use the auto-started gfx_smoke; wait until it is in its steady-state
-        # close-request wait loop (where it echoes key events to serial).
-        if not cls.session.expect(b"gfx smoke waiting close-request", timeout_s=45):
-            cls.session.close()
-            raise RuntimeError("gfx_smoke did not reach its wait loop")
-        time.sleep(0.5)
+        cls.session.require_prompt(timeout_s=200)
+        await_desktop_apps(cls.session)
+        if cls.session.expect_from(0, LOCATED, timeout_s=60):
+            m = LOCATED.search(bytes(cls.session.buf))
+            cls.origin = (int(m.group(1)), int(m.group(2)))
 
     @classmethod
     def tearDownClass(cls) -> None:
-        if hasattr(cls, "session") and cls.session:
+        if cls.session:
             cls.session.send("halt")
             cls.session.close()
 
-    def setUp(self) -> None:
-        if not _DISPLAY:
-            self.skipTest(
-                "Set WASMOS_TEST_INPUT_INJECTION=1 with cocoa/gtk/sdl display."
-            )
-
-    def _click_anim_window(self) -> None:
-        """Raise+focus a gfx_smoke animation window by clicking its title bar."""
-        mon = self.session.monitor
-        assert mon is not None
-        rem_x = _ANIM_TITLE_X - _CURSOR_START_X
-        rem_y = _ANIM_TITLE_Y - _CURSOR_START_Y
-        while rem_x != 0 or rem_y != 0:
-            step_x = max(-_MOUSE_STEP, min(_MOUSE_STEP, rem_x))
-            step_y = max(-_MOUSE_STEP, min(_MOUSE_STEP, rem_y))
-            mon.hmp(f"mouse_move {step_x} {step_y}")
-            rem_x -= step_x
-            rem_y -= step_y
-            time.sleep(0.02)
-        mon.hmp("mouse_button 1")
-        time.sleep(0.05)
-        mon.hmp("mouse_button 0")
-        time.sleep(0.2)
-
-    def test_keypress_reaches_focused_window(self) -> None:
-        mon = self.session.monitor
-        if mon is None:
-            self.skipTest("QMP monitor not connected")
-
-        self._click_anim_window()
-        mark = self.session.mark()
-        # Inject a few keys; any one delivered as a GFX_EVENT_KEY proves the
-        # keyboard -> compositor -> focused window path works.
-        for key in ("a", "b", "spc", "ret", "x", "y"):
-            mon.hmp(f"sendkey {key}")
-            time.sleep(0.15)
-            if self.session.expect_from(
-                mark, b"[test] gfx smoke event key", timeout_s=3
-            ):
+    def _focus_window_3(self) -> None:
+        pointer = GuestPointer(self.session)
+        y = self.origin[1] - TITLE_ABOVE
+        tried = []
+        for offset in TITLE_FROM_LEFT:
+            x = self.origin[0] + offset
+            mark = self.session.mark()
+            pointer.click(x, y)
+            tried.append((x, y))
+            if self.session.expect_from(mark, FOCUSED, timeout_s=FOCUS_TIMEOUT_S):
                 return
         self.fail(
-            "No GFX_EVENT_KEY reached gfx_smoke after injecting keys.\n"
-            "Keyboard input is not being delivered to the focused window.\n"
-            f"--- tail ---\n{self.session.tail()}"
+            f"no click on window 3's title bar at {tried} focused it\n"
+            f"--- tail ---\n{self.session.tail()}\n"
+        )
+
+    def test_keypress_reaches_focused_window(self) -> None:
+        self.assertTrue(
+            self.origin,
+            "gfx_smoke never reported where window 3 is\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        mon = self.session.monitor
+        self.assertIsNotNone(mon, "the monitor is not connected")
+        self._focus_window_3()
+        mark = self.session.mark()
+        mon.hmp("sendkey a")
+        self.assertTrue(
+            self.session.expect_from(mark, KEY, timeout_s=KEY_TIMEOUT_S),
+            "a key typed with window 3 focused never reached gfx_smoke\n"
+            f"--- tail ---\n{self.session.tail()}\n",
         )
 
 

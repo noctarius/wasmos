@@ -1,17 +1,33 @@
-"""
-test_libui_click.py — verify that mouse clicks reach libui components.
+"""A click on a libui button fires it; a press released elsewhere does not.
 
-Boots gfx_smoke, waits for the libui demo window, then injects mouse
-movement and clicks using HMP (which routes through the PS/2 controller).
-Checks the diagnostic markers added to pump_libui_demo and the compositor.
+gfx_smoke, which sysinit starts beside the shell, opens a libui component demo
+and reports where it is: its content origin and the bounds of its button and
+checkbox in window coordinates ("[test] libui demo at X Y button X Y W H
+checkbox X Y W H"). Every click a component's action takes is reported as
+"[test] libui demo click id=I n=N".
 
-Requires WASMOS_TEST_INPUT_INJECTION=1 and a display backend.
+What is pinned:
+  click         a press and a release on the button fire its action once: the
+                pointer path from the mouse driver through the compositor's
+                event queue to libui's press/release state machine
+  release off   a press on the button released over the checkbox, another
+                clickable component, fires neither: libui fires a component
+                only when the release lands on the one that took the press.
+                A click on the button afterwards fires it, so the silence
+                before was not a lost pointer.
+
+The pointer is placed with GuestPointer (scripts/qemu_test_framework.py): a
+relative move is only where the pointer is once the guest says so, and a click
+presses only when /sys/gfx/pointer reads its target.
+
+The demo is the newest window, so it is on top once the desktop apps are up
+(await_desktop_apps). The test needs a display device but no host window:
+`display = "none"`.
 """
 
 import os
+import re
 import sys
-import subprocess
-import time
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -22,181 +38,105 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import (
-    QemuSession,
-    default_config,
-    guest_qemu_binary,
     DEMO_APPS,
+    GuestPointer,
+    QemuSession,
+    await_desktop_apps,
+    default_config,
     requires_package,
 )
 
-
-def _best_display() -> str:
-    if not os.environ.get("WASMOS_TEST_INPUT_INJECTION"):
-        return ""
-    qemu_bin = guest_qemu_binary()
-    try:
-        result = subprocess.run(
-            [qemu_bin, "-display", "help"], capture_output=True, text=True
-        )
-        for backend in ("cocoa", "gtk", "sdl"):
-            if backend in result.stdout.lower():
-                return backend
-    except Exception:
-        pass
-    return ""
+LOCATED = re.compile(
+    rb"\[test\] libui demo at (-?\d+) (-?\d+) button (\d+) (\d+) (\d+) (\d+) "
+    rb"checkbox (\d+) (\d+) (\d+) (\d+)\r?\n"
+)
+CLICK = re.compile(rb"\[test\] libui demo click id=(\d+) n=(\d+)\r?\n")
+# How long a click's report may take to reach the console.
+CLICK_TIMEOUT_S = 20
+# How long a press released off the button is watched for a click it must not
+# fire.
+SILENCE_S = 3
 
 
-_DISPLAY = _best_display()
-_CURSOR_START_X = 640
-_CURSOR_START_Y = 400
-# Screen coordinates of the "press me" button centre in the libui demo window.
-# The compositor places the libui window at (104, 104): g_next_z starts at 1,
-# the three animation windows take z=1..3, so libui gets z=4, off=80,
-# pos=24+80=104. Content area = win + (CHROME_BORDER=1, CHROME_TITLE_H=24).
-# Content-local button centre = (259, 61) → screen (105+259, 128+61) = (364, 189).
-_LIBUI_BUTTON_X = 364
-_LIBUI_BUTTON_Y = 189
-_MOUSE_STEP = 16
-
-
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 @requires_package(*DEMO_APPS)
 class LibuiClickTest(unittest.TestCase):
-    """Verify that mouse clicks are delivered to libui components end-to-end."""
+    """Clicks reach libui components and fire only a complete click."""
 
     session: QemuSession
-    cursor_x: int = _CURSOR_START_X
-    cursor_y: int = _CURSOR_START_Y
+    button: tuple = ()
+    checkbox: tuple = ()
 
     @classmethod
     def setUpClass(cls) -> None:
-        if not _DISPLAY:
-            return
         cfg = default_config()
-        cfg.enable_monitor = True
         cfg.nographic = False
-        cfg.display = _DISPLAY
-        cls.session = QemuSession(
-            cfg, timeout_s=180, echo=True, force_stop_on_timeout=False
-        )
+        cfg.display = "none"
+        cfg.enable_monitor = True
+        cls.session = QemuSession(cfg, timeout_s=300, echo=True)
         cls.session.start()
-        cls.session.require_prompt(timeout_s=120)
-        cls.session.send("spawn gfx_smoke")
-        if not cls.session.expect(b"[test] libui demo ready", timeout_s=30):
-            cls.session.close()
-            raise RuntimeError("libui demo did not start")
-        cls.cursor_x = _CURSOR_START_X
-        cls.cursor_y = _CURSOR_START_Y
-        time.sleep(0.5)
+        cls.session.require_prompt(timeout_s=200)
+        await_desktop_apps(cls.session)
+        if cls.session.expect_from(0, LOCATED, timeout_s=60):
+            m = LOCATED.search(bytes(cls.session.buf))
+            x, y = int(m.group(1)), int(m.group(2))
+            bx, by, bw, bh = (int(m.group(i)) for i in range(3, 7))
+            cx, cy, cw, ch = (int(m.group(i)) for i in range(7, 11))
+            cls.button = (x + bx + bw // 2, y + by + bh // 2)
+            cls.checkbox = (x + cx + cw // 2, y + cy + ch // 2)
 
     @classmethod
     def tearDownClass(cls) -> None:
-        if hasattr(cls, "session") and cls.session:
+        if cls.session:
             cls.session.send("halt")
             cls.session.close()
 
     def setUp(self) -> None:
-        if not _DISPLAY:
-            self.skipTest(
-                "Set WASMOS_TEST_INPUT_INJECTION=1 with cocoa/gtk/sdl display."
-            )
-
-    def _move_mouse(self, dx: int, dy: int) -> None:
-        """Move the pointer in smaller relative HMP steps."""
-        mon = self.session.monitor
-        assert mon is not None
-        rem_x = dx
-        rem_y = dy
-        while rem_x != 0 or rem_y != 0:
-            step_x = max(-_MOUSE_STEP, min(_MOUSE_STEP, rem_x))
-            step_y = max(-_MOUSE_STEP, min(_MOUSE_STEP, rem_y))
-            mon.hmp(f"mouse_move {step_x} {step_y}")
-            self.__class__.cursor_x += step_x
-            self.__class__.cursor_y += step_y
-            rem_x -= step_x
-            rem_y -= step_y
-            time.sleep(0.02)
-        time.sleep(0.05)
-
-    def _move_to(self, x: int, y: int) -> None:
-        """Move from the tracked cursor position to an absolute point."""
-        dx = x - self.__class__.cursor_x
-        dy = y - self.__class__.cursor_y
-        self._move_mouse(dx, dy)
-
-    def _click_current(self) -> None:
-        """Left-click without moving first."""
-        mon = self.session.monitor
-        assert mon is not None
-        mon.hmp("mouse_button 1")
-        time.sleep(0.05)
-        mon.hmp("mouse_button 0")
-        time.sleep(0.1)
-
-    def _move_to_libui_button(self, dx: int = 0, dy: int = 0) -> None:
-        """Position the pointer over the libui button with an optional offset."""
-        self._move_to(_LIBUI_BUTTON_X + dx, _LIBUI_BUTTON_Y + dy)
-
-    def test_compositor_queues_click(self) -> None:
-        """Verify compositor queues a pointer button event when mouse is clicked."""
-        mon = self.session.monitor
-        if mon is None:
-            self.skipTest("QMP monitor not connected")
-
-        self._move_to_libui_button()
-        mark = self.session.mark()
-        self._click_current()
-
-        ok = self.session.expect_from(
-            mark, b"[dbg-gfx] pointer btn-push queued", timeout_s=5
+        self.assertTrue(
+            self.button,
+            "the libui demo never reported where it is\n"
+            f"--- tail ---\n{self.session.tail()}\n",
         )
-        if not ok:
-            self.fail(
-                "Compositor did not queue a pointer button-press event.\n"
-                "PS/2 click may not be reaching the compositor.\n"
-                f"--- tail ---\n{self.session.tail()}"
-            )
+        self.assertIsNotNone(self.session.monitor, "the monitor is not connected")
+        self.pointer = GuestPointer(self.session)
 
-    def test_libui_receives_click(self) -> None:
-        """Verify libui receives the pointer event after compositor queues it."""
-        mon = self.session.monitor
-        if mon is None:
-            self.skipTest("QMP monitor not connected")
-
+    def _click_on_button(self, what: str) -> int:
+        """Click the button; returns the mark the click's report follows."""
         mark = self.session.mark()
-        for dx, dy in [(0, 0), (10, 0), (-10, 5), (0, -5)]:
-            self._move_to_libui_button(dx, dy)
-            self._click_current()
-            if self.session.expect_from(
-                mark, b"[dbg-libui] pointer btn-down", timeout_s=3
-            ):
-                break
-        else:
-            self.fail(
-                "pump_libui_demo never received a pointer button-down event.\n"
-                "The event may be queued but not consumed, or the libui "
-                "window may not be in focus.\n"
-                f"--- tail ---\n{self.session.tail()}"
-            )
-
-    def test_on_click_fires(self) -> None:
-        """Verify the libui button on_click callback fires on complete click."""
-        mon = self.session.monitor
-        if mon is None:
-            self.skipTest("QMP monitor not connected")
-
-        mark = self.session.mark()
-        for dx, dy in [(0, 0), (10, 0), (-10, 5), (5, 5)]:
-            self._move_to_libui_button(dx, dy)
-            self._click_current()
-            if self.session.expect_from(
-                mark, b"[dbg-libui] on_click fired", timeout_s=3
-            ):
-                return
-        self.fail(
-            "on_click callback was never fired after multiple click attempts.\n"
-            "The press/release state machine in ui_loop_handle_ipc may be broken.\n"
-            f"--- tail ---\n{self.session.tail()}"
+        self.pointer.click(*self.button)
+        self.assertTrue(
+            self.session.expect_from(mark, CLICK, timeout_s=CLICK_TIMEOUT_S),
+            f"{what}: a click on the button at {self.button} fired nothing\n"
+            f"--- tail ---\n{self.session.tail()}\n",
         )
+        return mark
+
+    def test_a_click_on_the_button_fires_it(self) -> None:
+        mark = self._click_on_button("the first click")
+        self.session._pump(1.0)
+        fired = CLICK.findall(bytes(self.session.buf[mark:]))
+        self.assertEqual(
+            len(fired), 1, f"one click fired the action {len(fired)} times: {fired}"
+        )
+
+    def test_b_a_press_released_off_the_button_fires_nothing(self) -> None:
+        self.pointer.move_to(*self.button)
+        mark = self.session.mark()
+        dx = self.checkbox[0] - self.button[0]
+        dy = self.checkbox[1] - self.button[1]
+        end = self.pointer.drag(dx, dy)
+        self.assertEqual(
+            end,
+            self.checkbox,
+            f"the drag from the button stopped at {end}, not on the checkbox",
+        )
+        self.session._pump(SILENCE_S)
+        self.assertIsNone(
+            CLICK.search(bytes(self.session.buf[mark:])),
+            "a press on the button released over the checkbox fired an action\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        self._click_on_button("after the press released off it")
 
 
 if __name__ == "__main__":

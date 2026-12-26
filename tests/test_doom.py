@@ -84,6 +84,7 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import (
+    GuestPointer,
     QemuSession,
     build_config_enabled,
     default_config,
@@ -320,15 +321,6 @@ class DoomTest(unittest.TestCase):
         )
         return mark, int(match.group(1)), int(match.group(2))
 
-    def _move_pointer(self, mon, dx: int, dy: int, step: int = 16) -> None:
-        while dx or dy:
-            sx = max(-step, min(step, dx))
-            sy = max(-step, min(step, dy))
-            mon.hmp(f"mouse_move {sx} {sy}")
-            dx -= sx
-            dy -= sy
-            time.sleep(0.02)
-
     @requires_package(
         "system/drivers/keyboard.wap", "system/drivers/mouse.wap", on=("x86_64",)
     )
@@ -347,14 +339,11 @@ class DoomTest(unittest.TestCase):
         grip_x = (display_w - 640) // 2 + 642 - 6
         grip_y = (display_h - 400) // 2 + 425 - 6
         mark = self.session.mark()
-        self._move_pointer(mon, -4096, -4096, step=256)  # clamps to (0, 0)
-        self._move_pointer(mon, grip_x, grip_y)
-        time.sleep(0.3)
-        mon.hmp("mouse_button 1")
-        time.sleep(0.2)
-        self._move_pointer(mon, -100, -60)
-        time.sleep(0.3)
-        mon.hmp("mouse_button 0")
+        # GuestPointer reads each position back from /sys/gfx/pointer, so the
+        # press lands on the grip and the release after the whole move.
+        pointer = GuestPointer(self.session)
+        pointer.move_to(grip_x, grip_y)
+        pointer.drag(-100, -60)
         if not self.session.expect_from(
             mark, re.compile(rb"\[doom\] presenting (?!640x400)\d+x\d+\r"), 15
         ):

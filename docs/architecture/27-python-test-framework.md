@@ -274,6 +274,29 @@ pause between keystrokes (default 0).
 | `double_click(button, delay_s=0.05)`                | Two clicks with an inter-click pause                                    |
 | `scroll(clicks)`                                    | Positive = wheel-down, negative = wheel-up                              |
 
+#### Placing the pointer (GuestPointer)
+
+A relative move is not a position until the guest says so: QEMU's PS/2 mouse
+holds motion back until the next input event and virtio-input drops reports
+the guest has no buffer for (doc 20, "/sys/gfx/pointer"). A test that clicks a
+target places the pointer with `GuestPointer(session)`, which reads the
+compositor's position back from `/sys/gfx/pointer` through the serial shell:
+
+| Method                   | Description                                                                      |
+|--------------------------|----------------------------------------------------------------------------------|
+| `read()`                 | The compositor's pointer position, `(x, y)`                                      |
+| `move_to(x, y)`          | Move there; returns once two reads in a row find it there (raises otherwise)     |
+| `press(button=1)`        | Press and release where the pointer is, short of the compositor's click limit   |
+| `click(x, y, button=1)`  | `move_to`, then `press`                                                          |
+| `drag(dx, dy, button=1)` | Press, move with the button held, release once the guest has the pointer at the end of the move; returns where it was released |
+
+Targets come from the guest, never from assumed window placement: an app
+reports where its window is (`GFX_IPC_GET_WINDOW_POSITION`, libui's
+`ui_window_locate`) on a `[test]` line, as gfx_smoke does for its windows and
+the libui demo's controls (`tests/test_libui_click.py`,
+`tests/test_gfx_keyboard.py`). A pointer test needs a display device but no
+host window: `cfg.nographic = False` with `cfg.display = "none"`.
+
 #### Status queries
 
 | Method           | Returns                               |

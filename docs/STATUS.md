@@ -3742,8 +3742,8 @@ linked feature documents for rationale and rollout plans.
     button), `tests/test_window_resize_churn.py` (repeated resizes), and
     host suites for the slot table, history, keys and grid fit.
   - **Open:** selection and clipboard (#434), tabs and font size (#435), a
-    remote-shell master (#436); tests steer the pointer from screendumps
-    until absolute pointer events exist (#423).
+    remote-shell master (#436). The pointer tests place the pointer with
+    `GuestPointer`, which reads `/sys/gfx/pointer` back (#423).
 
 ## Applications and Language Support
 

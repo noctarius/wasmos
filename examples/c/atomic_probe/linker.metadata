@@ -1,0 +1,24 @@
+version = 1
+# AOT-compiled for every architecture, so the integration test runs the
+# read-modify-writes as warp_aot code; tests/unit/test_warp_atomics.cpp covers
+# the JIT.
+
+[package]
+aot = "all"
+name = "atomic-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# The borrow window is placed above the 2 MiB floor, like xfer_borrow's.
+[link]
+initial_memory = 4194304
+max_memory = 16777216
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

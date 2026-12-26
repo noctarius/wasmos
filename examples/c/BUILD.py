@@ -354,6 +354,10 @@ def build(b):
         # Built with the WebAssembly atomics feature: the module exists to run
         # the 0xFE atomic loads and stores (8, 16 and 32 bit).
         _simple(c, "atomics_smoke", flags=["-matomics"])
+    with b.component(switch("atomic_probe")) as c:
+        # Built with the WebAssembly atomics feature: C11 <stdatomic.h>
+        # read-modify-writes compile to the 0xFE atomic.rmw and cmpxchg opcodes.
+        _simple(c, "atomic_probe", flags=["-matomics"])
     with b.component(switch("crypto_smoke")) as c:
         # An app using the SDK's Monocypher library.
         _simple(

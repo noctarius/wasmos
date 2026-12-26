@@ -3341,14 +3341,22 @@ void Backend::emitAtomicAlignmentCheck(Stack::iterator const addrElem, uint32_t 
   }
   // Only the low bits of the effective address decide alignment, so the offset contributes offset & alignMask. A
   // nonzero contribution is added to a writable copy of the address and subtracted again, which leaves the operand
-  // unchanged on the non-trapping path. alignMask is 1 or 3 (2- and 4-byte accesses).
+  // unchanged on the non-trapping path. alignMask is 1, 3 or 7 (2-, 4- and 8-byte accesses).
   uint32_t const offsetBits{offset & alignMask};
   RegAllocTracker regAllocTracker{};
   REG const addrReg{common_.liftToRegInPlaceProt(*addrElem, offsetBits != 0U, regAllocTracker).reg};
   if (offsetBits != 0U) {
     as_.INSTR(ADD_wD_wN_imm12zxols12).setD(addrReg).setN(addrReg).setImm12zx(SafeUInt<12U>::fromUnsafe(offsetBits))();
   }
-  as_.INSTR((alignMask == 1U) ? TST_wN_1_t : TST_wN_3_t).setN(addrReg)();
+  OPCodeTemplate tstTemplate{TST_wN_7_t};
+  if (alignMask == 1U) {
+    tstTemplate = TST_wN_1_t;
+  } else if (alignMask == 3U) {
+    tstTemplate = TST_wN_3_t;
+  } else {
+    static_cast<void>(0);
+  }
+  as_.INSTR(tstTemplate).setN(addrReg)();
   as_.cTRAP(TrapCode::UNALIGNED_ATOMIC, CC::NE);
   if (offsetBits != 0U) {
     as_.INSTR(SUB_wD_wN_imm12zxols12).setD(addrReg).setN(addrReg).setImm12zx(SafeUInt<12U>::fromUnsafe(offsetBits))();
@@ -3365,6 +3373,122 @@ void Backend::executeAtomicBarrierAfterLoad() const {
 
 void Backend::executeAtomicBarrierBeforeStore() const {
   as_.INSTR(DMB_ISH_t)();
+}
+
+REG Backend::prepareAtomicAddrProt(Stack::iterator const addrElem, uint32_t const offset, uint32_t const sizeLog2,
+                                   RegAllocTracker &regAllocTracker) {
+  REG const addrReg{common_.liftToRegInPlaceProt(*addrElem, true, regAllocTracker).reg};
+  if (offset != 0U) {
+    as_.addImmToReg(addrReg, static_cast<int64_t>(offset), true, regAllocTracker.readWriteFutureLiftMask());
+  }
+#if LINEAR_MEMORY_BOUNDS_CHECKS
+  emitLinMemBoundsCheck(addrReg, static_cast<uint8_t>(1_U32 << sizeLog2));
+#else
+  static_cast<void>(sizeLog2);
+#endif
+  as_.INSTR(ADD_xD_xN_xMolsImm6).setD(addrReg).setN(WasmABI::REGS::linMem).setM(addrReg)();
+  return addrReg;
+}
+
+void Backend::executeAtomicRmw(AtomicRmwOp const op, MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset) {
+  assert(moduleInfo_.hasMemory && "Memory not defined");
+  assert(sizeLog2 <= 3U);
+  Stack::iterator const valueElem{common_.condenseValentBlockBelow(stack_.end())};
+  Stack::iterator const addrElem{common_.condenseValentBlockBelow(valueElem)};
+
+  // Every register the loop uses is allocated before it: nothing may spill between the exclusive load and store
+  RegAllocTracker regAllocTracker{};
+  regAllocTracker.futureLifts = mask(valueElem.unwrap());
+  REG const addrReg{prepareAtomicAddrProt(addrElem, offset, sizeLog2, regAllocTracker)};
+  REG const valueReg{common_.liftToRegInPlaceProt(*valueElem, false, regAllocTracker).reg};
+  RegElement const oldRegElem{common_.reqScratchRegProt(valueType, regAllocTracker, false)};
+  REG const newReg{(op == AtomicRmwOp::XCHG) ? valueReg : common_.reqScratchRegProt(valueType, regAllocTracker, false).reg};
+  REG const statusReg{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false).reg};
+
+  // An 8-byte access computes in X registers, every narrower one in W registers: the store writes only the low bytes
+  bool const is64{sizeLog2 == 3U};
+  // coverity[autosar_cpp14_a8_5_2_violation]
+  constexpr auto loadTemplates = make_array(LDAXRB_wT_deref_xN_t, LDAXRH_wT_deref_xN_t, LDAXR_wT_deref_xN_t, LDAXR_xT_deref_xN_t);
+  // coverity[autosar_cpp14_a8_5_2_violation]
+  constexpr auto storeTemplates = make_array(STLXRB_wS_wT_deref_xN_t, STLXRH_wS_wT_deref_xN_t, STLXR_wS_wT_deref_xN_t, STLXR_wS_xT_deref_xN_t);
+
+  uint32_t const loopStart{output_.size()};
+  as_.INSTR(loadTemplates[sizeLog2]).setT(oldRegElem.reg).setN(addrReg)();
+  switch (op) {
+  case AtomicRmwOp::ADD:
+    as_.INSTR(is64 ? ADD_xD_xN_xMolsImm6 : ADD_wD_wN_wMolsImm6).setD(newReg).setN(oldRegElem.reg).setM(valueReg)();
+    break;
+  case AtomicRmwOp::SUB:
+    as_.INSTR(is64 ? SUB_xD_xN_xMolsImm6 : SUB_wD_wN_wMolsImm6).setD(newReg).setN(oldRegElem.reg).setM(valueReg)();
+    break;
+  case AtomicRmwOp::AND:
+    as_.INSTR(is64 ? AND_xD_xN_xM : AND_wD_wN_wM).setD(newReg).setN(oldRegElem.reg).setM(valueReg)();
+    break;
+  case AtomicRmwOp::OR:
+    as_.INSTR(is64 ? ORR_xD_xN_xM : ORR_wD_wN_wM).setD(newReg).setN(oldRegElem.reg).setM(valueReg)();
+    break;
+  case AtomicRmwOp::XOR:
+    as_.INSTR(is64 ? EOR_xD_xN_xM : EOR_wD_wN_wM).setD(newReg).setN(oldRegElem.reg).setM(valueReg)();
+    break;
+  default:
+    // XCHG stores the value operand itself
+    break;
+  }
+  as_.INSTR(storeTemplates[sizeLog2]).setM(statusReg).setT(newReg).setN(addrReg)();
+  as_.prepareJMPIfRegIsNotZero(statusReg, false).linkToBinaryPos(loopStart);
+  as_.INSTR(DMB_ISH_t)();
+
+  common_.removeReference(valueElem);
+  static_cast<void>(stack_.erase(valueElem));
+  common_.replaceAndUpdateReference(addrElem, oldRegElem.elem);
+}
+
+void Backend::executeAtomicCmpxchg(MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset) {
+  assert(moduleInfo_.hasMemory && "Memory not defined");
+  assert(sizeLog2 <= 3U);
+  Stack::iterator const replacementElem{common_.condenseValentBlockBelow(stack_.end())};
+  Stack::iterator const expectedElem{common_.condenseValentBlockBelow(replacementElem)};
+  Stack::iterator const addrElem{common_.condenseValentBlockBelow(expectedElem)};
+
+  // Every register the loop uses is allocated before it: nothing may spill between the exclusive load and store
+  RegAllocTracker regAllocTracker{};
+  regAllocTracker.futureLifts = mask(expectedElem.unwrap()) | mask(replacementElem.unwrap());
+  REG const addrReg{prepareAtomicAddrProt(addrElem, offset, sizeLog2, regAllocTracker)};
+  REG const expectedReg{common_.liftToRegInPlaceProt(*expectedElem, false, regAllocTracker).reg};
+  REG const replacementReg{common_.liftToRegInPlaceProt(*replacementElem, false, regAllocTracker).reg};
+  RegElement const oldRegElem{common_.reqScratchRegProt(valueType, regAllocTracker, false)};
+  REG const statusReg{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false).reg};
+
+  // coverity[autosar_cpp14_a8_5_2_violation]
+  constexpr auto loadTemplates = make_array(LDAXRB_wT_deref_xN_t, LDAXRH_wT_deref_xN_t, LDAXR_wT_deref_xN_t, LDAXR_xT_deref_xN_t);
+  // coverity[autosar_cpp14_a8_5_2_violation]
+  constexpr auto storeTemplates = make_array(STLXRB_wS_wT_deref_xN_t, STLXRH_wS_wT_deref_xN_t, STLXR_wS_wT_deref_xN_t, STLXR_wS_xT_deref_xN_t);
+
+  uint32_t const loopStart{output_.size()};
+  as_.INSTR(loadTemplates[sizeLog2]).setT(oldRegElem.reg).setN(addrReg)();
+  // The loaded value is zero-extended, so it is compared with expected truncated to the access size
+  if (sizeLog2 == 0U) {
+    as_.INSTR(CMP_wN_wM_UXTB_t).setN(oldRegElem.reg).setM(expectedReg)();
+  } else if (sizeLog2 == 1U) {
+    as_.INSTR(CMP_wN_wM_UXTH_t).setN(oldRegElem.reg).setM(expectedReg)();
+  } else if (sizeLog2 == 2U) {
+    as_.INSTR(CMP_wN_wM).setN(oldRegElem.reg).setM(expectedReg)();
+  } else {
+    as_.INSTR(CMP_xN_xM).setN(oldRegElem.reg).setM(expectedReg)();
+  }
+  RelPatchObj const mismatch{as_.prepareJMP(CC::NE)};
+  as_.INSTR(storeTemplates[sizeLog2]).setM(statusReg).setT(replacementReg).setN(addrReg)();
+  as_.prepareJMPIfRegIsNotZero(statusReg, false).linkToBinaryPos(loopStart);
+  mismatch.linkToHere();
+  // Abandons the exclusive load on a mismatch; after a successful store the monitor is already clear
+  as_.INSTR(CLREX_t)();
+  as_.INSTR(DMB_ISH_t)();
+
+  common_.removeReference(replacementElem);
+  common_.removeReference(expectedElem);
+  static_cast<void>(stack_.erase(replacementElem));
+  static_cast<void>(stack_.erase(expectedElem));
+  common_.replaceAndUpdateReference(addrElem, oldRegElem.elem);
 }
 
 void Backend::executeLinearMemoryStore(OPCode const opcode, uint32_t const offset) {

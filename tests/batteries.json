@@ -428,7 +428,7 @@
     },
     {
       "name": "runtime-and-dylink",
-      "description": "WARP's AOT cache, host-call binding, atomics and saturating truncation, and dynamic linking of shared libraries.",
+      "description": "WARP's AOT cache, host-call binding, atomics (loads, stores and read-modify-writes) and saturating truncation, and dynamic linking of shared libraries.",
       "needs_qemu": true,
       "files": [
         "test_warp_aot.py",
@@ -436,6 +436,7 @@
         "test_libtls_crypto.py",
         "test_dylink_probe.py",
         "test_wasm_atomics.py",
+        "test_wasm_atomic_rmw.py",
         "test_trunc_sat.py"
       ]
     },

@@ -972,6 +972,17 @@ void Frontend::readMemoryType() {
   }
 }
 
+/// @brief Value type of each of the seven forms of a threads-proposal atomic load, store or read-modify-write, in
+/// opcode order: i32, i64, i32 8-bit, i32 16-bit, i64 8-bit, i64 16-bit, i64 32-bit
+// coverity[autosar_cpp14_a8_5_2_violation]
+static constexpr auto atomicFormValueTypes = make_array(MachineType::I32, MachineType::I64, MachineType::I32, MachineType::I32, MachineType::I64,
+                                                        MachineType::I64, MachineType::I64);
+
+/// @brief Log2 of the access size in bytes of each form, in the order of atomicFormValueTypes; also the only valid
+/// alignment immediate of the form
+// coverity[autosar_cpp14_a8_5_2_violation]
+static constexpr auto atomicFormSizeLog2 = make_array(2_U32, 3_U32, 0_U32, 1_U32, 0_U32, 1_U32, 2_U32);
+
 /// @brief parse op code
 /// @param br bytecode reader in @b Frontend
 static OPCode parseOpCode(BytecodeReader &br) {
@@ -2380,7 +2391,10 @@ void Frontend::parseCodeSection() {
 
       // Threads proposal atomics on a non-shared memory. Every form is sequentially consistent and must name
       // exactly its natural alignment; an effective address that is not naturally aligned traps
-      // (TrapCode::UNALIGNED_ATOMIC). Each is lowered to the plain access of the same width plus ordering:
+      // (TrapCode::UNALIGNED_ATOMIC). The seven forms of a load, a store and each read-modify-write operation are
+      // ordered alike (i32, i64, i32 8-bit, i32 16-bit, i64 8-bit, i64 16-bit, i64 32-bit), so one table gives the
+      // access size and the value type of each. Loads and stores are lowered to the plain access of the same width
+      // plus ordering:
       // - a load is emitted at its program position instead of being deferred, after every pending side-effect
       //   instruction below it, so no load of the program is moved across it, and is followed by the backend's
       //   after-load barrier (nothing on x86_64, DMB on aarch64), so no later access is ordered before it;
@@ -2388,6 +2402,9 @@ void Frontend::parseCodeSection() {
       //   followed by a full barrier, which orders it before every later access (the store-load order a plain
       //   store does not give even on x86_64);
       // - atomic.fence is the full barrier alone.
+      // A read-modify-write is emitted at its program position like a load, by the backend as one indivisible
+      // operation that is itself sequentially consistent against every other atomic access (see
+      // executeAtomicRmw/executeAtomicCmpxchg), and leaves the old value, zero-extended, as its result.
       // Plain stores are never deferred, so stores before an atomic access stay before it.
       case OPCode::ATOMIC_FENCE: {
         uint8_t const reservedByte{br_.readByte<uint8_t>()};
@@ -2402,18 +2419,24 @@ void Frontend::parseCodeSection() {
       }
 
       case OPCode::I32_ATOMIC_LOAD:
+      case OPCode::I64_ATOMIC_LOAD:
       case OPCode::I32_ATOMIC_LOAD8_U:
-      case OPCode::I32_ATOMIC_LOAD16_U: {
+      case OPCode::I32_ATOMIC_LOAD16_U:
+      case OPCode::I64_ATOMIC_LOAD8_U:
+      case OPCode::I64_ATOMIC_LOAD16_U:
+      case OPCode::I64_ATOMIC_LOAD32_U: {
         if (!moduleInfo_.hasMemory) {
           throw ValidationException(ErrorCode::Undefined_memory_referenced);
         }
+        uint32_t const form{static_cast<uint32_t>(instruction - OPCode::I32_ATOMIC_LOAD)};
+        MachineType const valueType{atomicFormValueTypes[form]};
         validationStack_.validateLastNumberType(MachineType::I32, true);
-        validationStack_.pushNumberVariable(MachineType::I32);
+        validationStack_.pushNumberVariable(valueType);
 
-        OPCode const plainOpcode{(instruction == OPCode::I32_ATOMIC_LOAD)      ? OPCode::I32_LOAD
-                                 : (instruction == OPCode::I32_ATOMIC_LOAD8_U) ? OPCode::I32_LOAD8_U
-                                                                               : OPCode::I32_LOAD16_U};
-        uint32_t const sizeLog2{(instruction == OPCode::I32_ATOMIC_LOAD) ? 2U : ((instruction == OPCode::I32_ATOMIC_LOAD8_U) ? 0U : 1U)};
+        // coverity[autosar_cpp14_a8_5_2_violation]
+        constexpr auto plainOpcodes = make_array(OPCode::I32_LOAD, OPCode::I64_LOAD, OPCode::I32_LOAD8_U, OPCode::I32_LOAD16_U,
+                                                 OPCode::I64_LOAD8_U, OPCode::I64_LOAD16_U, OPCode::I64_LOAD32_U);
+        uint32_t const sizeLog2{atomicFormSizeLog2[form]};
         uint32_t const alignment{br_.readLEB128<uint32_t>()};
         if (alignment != sizeLog2) {
           throw ValidationException(ErrorCode::Alignment_out_of_range);
@@ -2424,7 +2447,7 @@ void Frontend::parseCodeSection() {
           common_.condenseSideEffectInstructionBlewValentBlock(1U);
           Stack::iterator const addrElem{common_.condenseValentBlockBelow(stack_.end())};
           compiler_.backend_.emitAtomicAlignmentCheck(addrElem, offset, sizeLog2);
-          static_cast<void>(common_.pushDeferredAction(StackElement::action(plainOpcode, 1U, offset)));
+          static_cast<void>(common_.pushDeferredAction(StackElement::action(plainOpcodes[form], 1U, offset)));
           static_cast<void>(common_.condenseValentBlockBelow(stack_.end()));
           compiler_.backend_.executeAtomicBarrierAfterLoad();
         }
@@ -2432,18 +2455,23 @@ void Frontend::parseCodeSection() {
       }
 
       case OPCode::I32_ATOMIC_STORE:
+      case OPCode::I64_ATOMIC_STORE:
       case OPCode::I32_ATOMIC_STORE8:
-      case OPCode::I32_ATOMIC_STORE16: {
+      case OPCode::I32_ATOMIC_STORE16:
+      case OPCode::I64_ATOMIC_STORE8:
+      case OPCode::I64_ATOMIC_STORE16:
+      case OPCode::I64_ATOMIC_STORE32: {
         if (!moduleInfo_.hasMemory) {
           throw ValidationException(ErrorCode::Undefined_memory_referenced);
         }
-        validationStack_.validateLastNumberType(MachineType::I32, true);
+        uint32_t const form{static_cast<uint32_t>(instruction - OPCode::I32_ATOMIC_STORE)};
+        validationStack_.validateLastNumberType(atomicFormValueTypes[form], true);
         validationStack_.validateLastNumberType(MachineType::I32, true);
 
-        OPCode const plainOpcode{(instruction == OPCode::I32_ATOMIC_STORE)    ? OPCode::I32_STORE
-                                 : (instruction == OPCode::I32_ATOMIC_STORE8) ? OPCode::I32_STORE8
-                                                                              : OPCode::I32_STORE16};
-        uint32_t const sizeLog2{(instruction == OPCode::I32_ATOMIC_STORE) ? 2U : ((instruction == OPCode::I32_ATOMIC_STORE8) ? 0U : 1U)};
+        // coverity[autosar_cpp14_a8_5_2_violation]
+        constexpr auto plainOpcodes = make_array(OPCode::I32_STORE, OPCode::I64_STORE, OPCode::I32_STORE8, OPCode::I32_STORE16,
+                                                 OPCode::I64_STORE8, OPCode::I64_STORE16, OPCode::I64_STORE32);
+        uint32_t const sizeLog2{atomicFormSizeLog2[form]};
         uint32_t const alignment{br_.readLEB128<uint32_t>()};
         if (alignment != sizeLog2) {
           throw ValidationException(ErrorCode::Alignment_out_of_range);
@@ -2456,8 +2484,114 @@ void Frontend::parseCodeSection() {
           Stack::iterator const addrElem{common_.condenseValentBlockBelow(valueElem)};
           compiler_.backend_.emitAtomicAlignmentCheck(addrElem, offset, sizeLog2);
           compiler_.backend_.executeAtomicBarrierBeforeStore();
-          compiler_.backend_.executeLinearMemoryStore(plainOpcode, offset);
+          compiler_.backend_.executeLinearMemoryStore(plainOpcodes[form], offset);
           compiler_.backend_.executeAtomicFence();
+        }
+        break;
+      }
+
+      case OPCode::I32_ATOMIC_RMW_ADD:
+      case OPCode::I64_ATOMIC_RMW_ADD:
+      case OPCode::I32_ATOMIC_RMW8_ADD_U:
+      case OPCode::I32_ATOMIC_RMW16_ADD_U:
+      case OPCode::I64_ATOMIC_RMW8_ADD_U:
+      case OPCode::I64_ATOMIC_RMW16_ADD_U:
+      case OPCode::I64_ATOMIC_RMW32_ADD_U:
+      case OPCode::I32_ATOMIC_RMW_SUB:
+      case OPCode::I64_ATOMIC_RMW_SUB:
+      case OPCode::I32_ATOMIC_RMW8_SUB_U:
+      case OPCode::I32_ATOMIC_RMW16_SUB_U:
+      case OPCode::I64_ATOMIC_RMW8_SUB_U:
+      case OPCode::I64_ATOMIC_RMW16_SUB_U:
+      case OPCode::I64_ATOMIC_RMW32_SUB_U:
+      case OPCode::I32_ATOMIC_RMW_AND:
+      case OPCode::I64_ATOMIC_RMW_AND:
+      case OPCode::I32_ATOMIC_RMW8_AND_U:
+      case OPCode::I32_ATOMIC_RMW16_AND_U:
+      case OPCode::I64_ATOMIC_RMW8_AND_U:
+      case OPCode::I64_ATOMIC_RMW16_AND_U:
+      case OPCode::I64_ATOMIC_RMW32_AND_U:
+      case OPCode::I32_ATOMIC_RMW_OR:
+      case OPCode::I64_ATOMIC_RMW_OR:
+      case OPCode::I32_ATOMIC_RMW8_OR_U:
+      case OPCode::I32_ATOMIC_RMW16_OR_U:
+      case OPCode::I64_ATOMIC_RMW8_OR_U:
+      case OPCode::I64_ATOMIC_RMW16_OR_U:
+      case OPCode::I64_ATOMIC_RMW32_OR_U:
+      case OPCode::I32_ATOMIC_RMW_XOR:
+      case OPCode::I64_ATOMIC_RMW_XOR:
+      case OPCode::I32_ATOMIC_RMW8_XOR_U:
+      case OPCode::I32_ATOMIC_RMW16_XOR_U:
+      case OPCode::I64_ATOMIC_RMW8_XOR_U:
+      case OPCode::I64_ATOMIC_RMW16_XOR_U:
+      case OPCode::I64_ATOMIC_RMW32_XOR_U:
+      case OPCode::I32_ATOMIC_RMW_XCHG:
+      case OPCode::I64_ATOMIC_RMW_XCHG:
+      case OPCode::I32_ATOMIC_RMW8_XCHG_U:
+      case OPCode::I32_ATOMIC_RMW16_XCHG_U:
+      case OPCode::I64_ATOMIC_RMW8_XCHG_U:
+      case OPCode::I64_ATOMIC_RMW16_XCHG_U:
+      case OPCode::I64_ATOMIC_RMW32_XCHG_U: {
+        if (!moduleInfo_.hasMemory) {
+          throw ValidationException(ErrorCode::Undefined_memory_referenced);
+        }
+        uint32_t const index{static_cast<uint32_t>(instruction - OPCode::I32_ATOMIC_RMW_ADD)};
+        uint32_t const form{index % 7U};
+        // coverity[autosar_cpp14_a7_2_1_violation]
+        AtomicRmwOp const op{static_cast<AtomicRmwOp>(index / 7U)};
+        MachineType const valueType{atomicFormValueTypes[form]};
+        validationStack_.validateLastNumberType(valueType, true);
+        validationStack_.validateLastNumberType(MachineType::I32, true);
+        validationStack_.pushNumberVariable(valueType);
+
+        uint32_t const sizeLog2{atomicFormSizeLog2[form]};
+        uint32_t const alignment{br_.readLEB128<uint32_t>()};
+        if (alignment != sizeLog2) {
+          throw ValidationException(ErrorCode::Alignment_out_of_range);
+        }
+        uint32_t const offset{br_.readLEB128<uint32_t>()};
+
+        if (!currentFrameIsUnreachable()) {
+          common_.condenseSideEffectInstructionBlewValentBlock(2U);
+          Stack::iterator const valueElem{common_.condenseValentBlockBelow(stack_.end())};
+          Stack::iterator const addrElem{common_.condenseValentBlockBelow(valueElem)};
+          compiler_.backend_.emitAtomicAlignmentCheck(addrElem, offset, sizeLog2);
+          compiler_.backend_.executeAtomicRmw(op, valueType, sizeLog2, offset);
+        }
+        break;
+      }
+
+      case OPCode::I32_ATOMIC_RMW_CMPXCHG:
+      case OPCode::I64_ATOMIC_RMW_CMPXCHG:
+      case OPCode::I32_ATOMIC_RMW8_CMPXCHG_U:
+      case OPCode::I32_ATOMIC_RMW16_CMPXCHG_U:
+      case OPCode::I64_ATOMIC_RMW8_CMPXCHG_U:
+      case OPCode::I64_ATOMIC_RMW16_CMPXCHG_U:
+      case OPCode::I64_ATOMIC_RMW32_CMPXCHG_U: {
+        if (!moduleInfo_.hasMemory) {
+          throw ValidationException(ErrorCode::Undefined_memory_referenced);
+        }
+        uint32_t const form{static_cast<uint32_t>(instruction - OPCode::I32_ATOMIC_RMW_CMPXCHG)};
+        MachineType const valueType{atomicFormValueTypes[form]};
+        validationStack_.validateLastNumberType(valueType, true);
+        validationStack_.validateLastNumberType(valueType, true);
+        validationStack_.validateLastNumberType(MachineType::I32, true);
+        validationStack_.pushNumberVariable(valueType);
+
+        uint32_t const sizeLog2{atomicFormSizeLog2[form]};
+        uint32_t const alignment{br_.readLEB128<uint32_t>()};
+        if (alignment != sizeLog2) {
+          throw ValidationException(ErrorCode::Alignment_out_of_range);
+        }
+        uint32_t const offset{br_.readLEB128<uint32_t>()};
+
+        if (!currentFrameIsUnreachable()) {
+          common_.condenseSideEffectInstructionBlewValentBlock(3U);
+          Stack::iterator const replacementElem{common_.condenseValentBlockBelow(stack_.end())};
+          Stack::iterator const expectedElem{common_.condenseValentBlockBelow(replacementElem)};
+          Stack::iterator const addrElem{common_.condenseValentBlockBelow(expectedElem)};
+          compiler_.backend_.emitAtomicAlignmentCheck(addrElem, offset, sizeLog2);
+          compiler_.backend_.executeAtomicCmpxchg(valueType, sizeLog2, offset);
         }
         break;
       }

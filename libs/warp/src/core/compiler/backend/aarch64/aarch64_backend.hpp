@@ -284,6 +284,34 @@ public:
   void executeAtomicBarrierBeforeStore() const;
 
   ///
+  /// @brief Threads-proposal atomic read-modify-write: replaces the condensed address and value operands on top of
+  /// the stack with the old value of the accessed memory, zero-extended to valueType
+  ///
+  /// A load-acquire-exclusive/store-release-exclusive loop (LDAXR/STLXR of the access size) that retries until the
+  /// store succeeds, followed by DMB ISH. The pair is ordered against every other acquire/release access; the
+  /// barrier orders the store before the plain loads of later atomic loads (LDR; DMB ISH), which a store-release
+  /// alone does not, so the operation is sequentially consistent against every other atomic access.
+  ///
+  /// @param op Operation applied to the old value and the value operand
+  /// @param valueType Type of the value operand and the result (I32 or I64)
+  /// @param sizeLog2 Log2 of the access size in bytes (0 to 3)
+  /// @param offset Immediate offset of the access
+  void executeAtomicRmw(AtomicRmwOp const op, MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset);
+
+  ///
+  /// @brief Threads-proposal atomic compare-exchange: replaces the condensed address, expected and replacement
+  /// operands on top of the stack with the old value of the accessed memory, zero-extended to valueType
+  ///
+  /// An LDAXR/STLXR loop that stores the replacement only while the loaded value equals expected truncated to the
+  /// access size, and leaves the loop without a store (CLREX) when it does not; then DMB ISH, as for
+  /// executeAtomicRmw.
+  ///
+  /// @param valueType Type of the expected, replacement and result values (I32 or I64)
+  /// @param sizeLog2 Log2 of the access size in bytes (0 to 3)
+  /// @param offset Immediate offset of the access
+  void executeAtomicCmpxchg(MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset);
+
+  ///
   /// @brief Produces machine code for a memory copy instruction
   /// @pre dst src size should be should be i32.
   /// @post stack will be handled correctly.
@@ -675,6 +703,18 @@ private:
   /// @return Register holding the resulting address relative to start of linear memory
   Common::LiftedReg prepareLinMemAddrProt(StackElement *const addrElem, uint32_t const offset, RegAllocTracker &regAllocTracker,
                                           StackElement const *const targetHint);
+
+  ///
+  /// @brief Computes the absolute address of a threads-proposal atomic access into a register, which an exclusive
+  /// load/store addresses without an offset: the address operand is lifted to a writable register, the offset
+  /// added, the bounds checked as for a plain access of (1 << sizeLog2) bytes, and the linear memory base added
+  ///
+  /// @param addrElem Condensed address operand
+  /// @param offset Immediate offset of the access
+  /// @param sizeLog2 Log2 of the access size in bytes
+  /// @param regAllocTracker Tracker for protection of allocated registers; the returned register is write-protected
+  /// @return Register holding the absolute address of the accessed bytes
+  REG prepareAtomicAddrProt(Stack::iterator const addrElem, uint32_t const offset, uint32_t const sizeLog2, RegAllocTracker &regAllocTracker);
 
 #if LINEAR_MEMORY_BOUNDS_CHECKS
   ///

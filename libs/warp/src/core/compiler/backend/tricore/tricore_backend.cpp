@@ -2331,6 +2331,21 @@ void Backend::executeAtomicBarrierBeforeStore() const {
   throw FeatureNotSupportedException(ErrorCode::Not_implemented);
 }
 
+void Backend::executeAtomicRmw(AtomicRmwOp const op, MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset) const {
+  static_cast<void>(op);
+  static_cast<void>(valueType);
+  static_cast<void>(sizeLog2);
+  static_cast<void>(offset);
+  throw FeatureNotSupportedException(ErrorCode::Not_implemented);
+}
+
+void Backend::executeAtomicCmpxchg(MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset) const {
+  static_cast<void>(valueType);
+  static_cast<void>(sizeLog2);
+  static_cast<void>(offset);
+  throw FeatureNotSupportedException(ErrorCode::Not_implemented);
+}
+
 void Backend::executeLinearMemoryStore(OPCode const opcode, uint32_t const offset) {
   assert(moduleInfo_.hasMemory && "Memory not defined");
   // coverity[autosar_cpp14_a8_5_2_violation]

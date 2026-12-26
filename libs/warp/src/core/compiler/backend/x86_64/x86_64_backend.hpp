@@ -228,6 +228,32 @@ public:
   void executeAtomicBarrierBeforeStore() const;
 
   ///
+  /// @brief Threads-proposal atomic read-modify-write: replaces the condensed address and value operands on top of
+  /// the stack with the old value of the accessed memory, zero-extended to valueType
+  ///
+  /// add, sub and xchg are one LOCK XADD (of the negated value for sub) or XCHG; and, or and xor are a LOCK CMPXCHG
+  /// loop through RAX. A locked instruction is a full barrier, so each is sequentially consistent against every other
+  /// atomic access.
+  ///
+  /// @param op Operation applied to the old value and the value operand
+  /// @param valueType Type of the value operand and the result (I32 or I64)
+  /// @param sizeLog2 Log2 of the access size in bytes (0 to 3)
+  /// @param offset Immediate offset of the access
+  void executeAtomicRmw(AtomicRmwOp const op, MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset);
+
+  ///
+  /// @brief Threads-proposal atomic compare-exchange: replaces the condensed address, expected and replacement
+  /// operands on top of the stack with the old value of the accessed memory, zero-extended to valueType
+  ///
+  /// One LOCK CMPXCHG with the expected value in RAX: the replacement is stored only when the accessed bytes equal
+  /// expected truncated to the access size, and the old value is the result either way.
+  ///
+  /// @param valueType Type of the expected, replacement and result values (I32 or I64)
+  /// @param sizeLog2 Log2 of the access size in bytes (0 to 3)
+  /// @param offset Immediate offset of the access
+  void executeAtomicCmpxchg(MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset);
+
+  ///
   /// @brief Produces machine code for a memory copy instruction.
   /// @pre dst src size should be should be i32.
   /// @post stack will be handled correctly.
@@ -598,6 +624,28 @@ private:
   /// @param targetHint A target hint that can be used as a scratch register or temporary variable location if the type
   LiftedRegDisp prepareLinMemAddrProt(StackElement *const addrElem, uint32_t const offset, RegAllocTracker &regAllocTracker,
                                       StackElement const *const targetHint) const;
+
+  ///
+  /// @brief Lifts the address of a threads-proposal atomic access to a register (or a constant displacement) and
+  /// emits its bounds check, as a plain access of (1 << sizeLog2) bytes does
+  ///
+  /// @param addrElem Condensed address operand
+  /// @param offset Immediate offset of the access
+  /// @param sizeLog2 Log2 of the access size in bytes
+  /// @param regAllocTracker Tracker for protection of allocated registers
+  /// @return LiftedRegDisp of the accessed bytes relative to the start of linear memory
+  LiftedRegDisp prepareAtomicAddrProt(Stack::iterator const addrElem, uint32_t const offset, uint32_t const sizeLog2,
+                                      RegAllocTracker &regAllocTracker) const;
+
+  ///
+  /// @brief Emits a LOCK prefix (F0) for the next instruction, which makes its read-modify-write of memory atomic
+  /// and a full barrier
+  void emitLockPrefix() const;
+
+  ///
+  /// @brief Zero-extends the low (1 << sizeLog2) bytes of reg to the whole register (MOVZX for 8 and 16 bits, a
+  /// 32-bit MOV for 32 bits); nothing for 8-byte accesses
+  void emitAtomicResultZeroExtend(REG const reg, uint32_t const sizeLog2) const;
 
 #if LINEAR_MEMORY_BOUNDS_CHECKS
   ///

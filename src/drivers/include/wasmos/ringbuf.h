@@ -243,10 +243,9 @@ static inline uint32_t wasmos_ringbuf_flags(const wasmos_ringbuf_t* rb) {
     return __atomic_load_n(&rb->hdr->flags, __ATOMIC_ACQUIRE);
 }
 
-/* TODO: this is an atomic read-modify-write, which neither WASM runtime
- * executes (a guest built with atomics that calls it fails to compile at
- * spawn); only the native net-stack calls it today. A guest caller needs
- * single-writer flag words or runtime RMW support. */
+/* Both sides may raise flags at once; the atomic OR keeps either's bits. A
+ * guest built with atomics compiles it to i32.atomic.rmw.or
+ * (docs/architecture/06-memory-management.md, "WASM Atomics"). */
 static inline void wasmos_ringbuf_set_flags(wasmos_ringbuf_t* rb, uint32_t mask) {
     __atomic_or_fetch(&rb->hdr->flags, mask, __ATOMIC_RELEASE);
 }
@@ -263,8 +262,7 @@ static inline void wasmos_ringbuf_set_flags(wasmos_ringbuf_t* rb, uint32_t mask)
  * and wakes the producer when it is. A wait is armed while `space_wanted`
  * differs from `space_answered`: the producer bumps the one, the consumer
  * copies it into the other, so each word has one writer and neither side
- * needs an atomic read-modify-write, which a WASM guest cannot execute
- * (docs/architecture/06-memory-management.md).
+ * needs an atomic read-modify-write.
  *
  * No wakeup is lost. The producer's arm is a sequentially consistent store
  * followed by a sequentially consistent load of `read`; the consumer's check

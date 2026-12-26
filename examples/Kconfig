@@ -57,6 +57,7 @@ menuconfig WASMOS_TEST_PROBES
 if WASMOS_TEST_PROBES
 
 rsource "c/aot_probe/Kconfig"
+rsource "c/atomic_probe/Kconfig"
 rsource "c/atomics_smoke/Kconfig"
 rsource "c/big_probe/Kconfig"
 rsource "c/builtin_probe/Kconfig"

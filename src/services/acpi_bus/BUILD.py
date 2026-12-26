@@ -5,7 +5,7 @@ compiled into the module from the subtree's sources. UACPI_REDUCED_HARDWARE
 leaves out the event subsystem, which would install the SCI: acpi-bus evaluates
 the namespace without enabling ACPI events (docs/architecture/16).
 UACPI_OVERRIDE_ATOMIC takes uACPI's atomic helpers from uacpi_atomic.h here:
-its own use read-modify-write atomics, which no guest runtime implements.
+plain accesses, since uACPI runs on acpi-bus's one thread.
 tests/unit/BUILD.py builds test_acpi_enum with the same flags.
 """
 

@@ -249,6 +249,14 @@ public:
   void executeAtomicBarrierBeforeStore() const;
 
   ///
+  /// @brief Threads-proposal atomic read-modify-write; not implemented on this backend (throws)
+  void executeAtomicRmw(AtomicRmwOp const op, MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset) const;
+
+  ///
+  /// @brief Threads-proposal atomic compare-exchange; not implemented on this backend (throws)
+  void executeAtomicCmpxchg(MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset) const;
+
+  ///
   /// @brief Produces machine code for a memory copy instruction.
   /// @pre dst src size should be should be i32.
   /// @post stack will be handled correctly.

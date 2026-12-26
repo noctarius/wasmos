@@ -751,6 +751,30 @@ constexpr OPCodeTemplate XCHG_rm32_r32_t{0U, REX::NONE, B8F::NONE, OPCodeExt::R,
 /// @brief XCHG r64, r/m64: Exchange quadword from r/m64 with r64.
 // coverity[autosar_cpp14_m3_4_1_violation]
 constexpr OPCodeTemplate XCHG_rm64_r64_t{0U, REX::W, B8F::NONE, OPCodeExt::R, 0x87U};
+/// @brief XCHG r/m8, r8: Exchange r8 with byte from r/m8 (locked implicitly when r/m8 is memory).
+constexpr OPCodeTemplate XCHG_rm8_r8_t{0U, REX::NONE, B8F::R, OPCodeExt::R, 0x86U};
+/// @brief XCHG r/m16, r16: Exchange r16 with word from r/m16 (locked implicitly when r/m16 is memory).
+constexpr OPCodeTemplate XCHG_rm16_r16_t{0x66U, REX::NONE, B8F::NONE, OPCodeExt::R, 0x87U};
+/// @brief XADD r/m8, r8: Exchange r8 and r/m8; load the sum into r/m8 (atomic with a LOCK prefix).
+constexpr OPCodeTemplate XADD_rm8_r8_t{0U, REX::NONE, B8F::R, OPCodeExt::R, 0x0FC0U};
+/// @brief XADD r/m16, r16: Exchange r16 and r/m16; load the sum into r/m16 (atomic with a LOCK prefix).
+constexpr OPCodeTemplate XADD_rm16_r16_t{0x66U, REX::NONE, B8F::NONE, OPCodeExt::R, 0x0FC1U};
+/// @brief XADD r/m32, r32: Exchange r32 and r/m32; load the sum into r/m32 (atomic with a LOCK prefix).
+constexpr OPCodeTemplate XADD_rm32_r32_t{0U, REX::NONE, B8F::NONE, OPCodeExt::R, 0x0FC1U};
+/// @brief XADD r/m64, r64: Exchange r64 and r/m64; load the sum into r/m64 (atomic with a LOCK prefix).
+constexpr OPCodeTemplate XADD_rm64_r64_t{0U, REX::W, B8F::NONE, OPCodeExt::R, 0x0FC1U};
+/// @brief CMPXCHG r/m8, r8: Compare AL with r/m8; if equal, ZF is set and r8 is stored to r/m8, else ZF is cleared and
+/// r/m8 is loaded into AL (atomic with a LOCK prefix).
+constexpr OPCodeTemplate CMPXCHG_rm8_r8_t{0U, REX::NONE, B8F::R, OPCodeExt::R, 0x0FB0U};
+/// @brief CMPXCHG r/m16, r16: Compare AX with r/m16; if equal, ZF is set and r16 is stored to r/m16, else ZF is cleared
+/// and r/m16 is loaded into AX (atomic with a LOCK prefix).
+constexpr OPCodeTemplate CMPXCHG_rm16_r16_t{0x66U, REX::NONE, B8F::NONE, OPCodeExt::R, 0x0FB1U};
+/// @brief CMPXCHG r/m32, r32: Compare EAX with r/m32; if equal, ZF is set and r32 is stored to r/m32, else ZF is
+/// cleared and r/m32 is loaded into EAX (atomic with a LOCK prefix).
+constexpr OPCodeTemplate CMPXCHG_rm32_r32_t{0U, REX::NONE, B8F::NONE, OPCodeExt::R, 0x0FB1U};
+/// @brief CMPXCHG r/m64, r64: Compare RAX with r/m64; if equal, ZF is set and r64 is stored to r/m64, else ZF is
+/// cleared and r/m64 is loaded into RAX (atomic with a LOCK prefix).
+constexpr OPCodeTemplate CMPXCHG_rm64_r64_t{0U, REX::W, B8F::NONE, OPCodeExt::R, 0x0FB1U};
 
 /// @brief CDQ: EDX:EAX <- sign-extend of EAX.
 // coverity[autosar_cpp14_m3_4_1_violation]

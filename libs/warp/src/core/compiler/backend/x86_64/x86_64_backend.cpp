@@ -2708,6 +2708,139 @@ void Backend::executeAtomicFence() const {
   as_.INSTR(MFENCE_t).setR4RM(REG::A)();
 }
 
+Backend::LiftedRegDisp Backend::prepareAtomicAddrProt(Stack::iterator const addrElem, uint32_t const offset, uint32_t const sizeLog2,
+                                                      RegAllocTracker &regAllocTracker) const {
+  LiftedRegDisp const addrRegDisp{prepareLinMemAddrProt(addrElem.unwrap(), offset, regAllocTracker, nullptr)};
+#if LINEAR_MEMORY_BOUNDS_CHECKS
+  emitLinMemBoundsCheck(addrRegDisp.liftedReg.reg, addrRegDisp.disp, static_cast<uint8_t>(1_U32 << sizeLog2));
+#else
+  static_cast<void>(sizeLog2);
+#endif
+  return addrRegDisp;
+}
+
+void Backend::emitLockPrefix() const {
+  output_.writeByte(0xF0U);
+}
+
+void Backend::emitAtomicResultZeroExtend(REG const reg, uint32_t const sizeLog2) const {
+  if (sizeLog2 == 0U) {
+    as_.INSTR(MOVZX_r32_rm8_t).setR(reg).setR4RM(reg)();
+  } else if (sizeLog2 == 1U) {
+    as_.INSTR(MOVZX_r32_rm16_t).setR(reg).setR4RM(reg)();
+  } else if (sizeLog2 == 2U) {
+    // A 32-bit register write clears bits 63:32
+    as_.INSTR(MOV_r32_rm32).setR(reg).setR4RM(reg)();
+  } else {
+    static_cast<void>(0);
+  }
+}
+
+void Backend::executeAtomicRmw(AtomicRmwOp const op, MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset) {
+  assert(moduleInfo_.hasMemory && "Memory not defined");
+  assert(sizeLog2 <= 3U);
+  Stack::iterator const valueElem{common_.condenseValentBlockBelow(stack_.end())};
+  Stack::iterator const addrElem{common_.condenseValentBlockBelow(valueElem)};
+
+  bool const is64{MachineTypeUtil::is64(valueType)};
+  RegAllocTracker regAllocTracker{};
+  regAllocTracker.futureLifts = mask(addrElem.unwrap());
+
+  REG resultReg{REG::NONE};
+  if (((op == AtomicRmwOp::ADD) || (op == AtomicRmwOp::SUB)) || (op == AtomicRmwOp::XCHG)) {
+    // XADD and XCHG leave the old value in their register operand, so the value is lifted to a register this
+    // instruction may overwrite, which becomes the result
+    resultReg = common_.liftToRegInPlaceProt(*valueElem, true, regAllocTracker).reg;
+    LiftedRegDisp const addrRegDisp{prepareAtomicAddrProt(addrElem, offset, sizeLog2, regAllocTracker)};
+    if (op == AtomicRmwOp::SUB) {
+      // The low bits of a 64-bit negation are the negation at every narrower width
+      as_.INSTR(NEG_rm64).setR4RM(resultReg)();
+    }
+    if (op == AtomicRmwOp::XCHG) {
+      // XCHG with a memory operand is locked without a prefix
+      // coverity[autosar_cpp14_a8_5_2_violation]
+      constexpr auto xchgTemplates = make_array(XCHG_rm8_r8_t, XCHG_rm16_r16_t, XCHG_rm32_r32_t, XCHG_rm64_r64_t);
+      as_.INSTR(xchgTemplates[sizeLog2]).setM4RM(WasmABI::REGS::linMem, addrRegDisp.disp, addrRegDisp.liftedReg.reg).setR(resultReg)();
+    } else {
+      // coverity[autosar_cpp14_a8_5_2_violation]
+      constexpr auto xaddTemplates = make_array(XADD_rm8_r8_t, XADD_rm16_r16_t, XADD_rm32_r32_t, XADD_rm64_r64_t);
+      emitLockPrefix();
+      as_.INSTR(xaddTemplates[sizeLog2]).setM4RM(WasmABI::REGS::linMem, addrRegDisp.disp, addrRegDisp.liftedReg.reg).setR(resultReg)();
+    }
+  } else {
+    // and, or and xor have no fetching locked form: the old value is loaded into RAX, the new one computed in a
+    // scratch register, and LOCK CMPXCHG stores it only if memory still holds RAX, otherwise reloads RAX and repeats.
+    // RAX is emptied first and protected, so neither operand nor the scratch register is allocated in it.
+    StackElement const regA{StackElement::scratchReg(REG::A, MachineTypeUtil::toStackTypeFlag(valueType))};
+    spillFromStack(regA, mask(REG::A), false, false);
+    regAllocTracker.writeProtRegs.mask(mask(REG::A));
+    resultReg = REG::A;
+    REG const valueReg{common_.liftToRegInPlaceProt(*valueElem, false, regAllocTracker).reg};
+    LiftedRegDisp const addrRegDisp{prepareAtomicAddrProt(addrElem, offset, sizeLog2, regAllocTracker)};
+    REG const newReg{common_.reqScratchRegProt(MachineType::I64, regAllocTracker, false).reg};
+
+    // coverity[autosar_cpp14_a8_5_2_violation]
+    constexpr auto loadTemplates = make_array(MOVZX_r32_rm8_t, MOVZX_r32_rm16_t, MOV_r32_rm32.opTemplate, MOV_r64_rm64.opTemplate);
+    as_.INSTR(loadTemplates[sizeLog2]).setR(REG::A).setM4RM(WasmABI::REGS::linMem, addrRegDisp.disp, addrRegDisp.liftedReg.reg)();
+
+    uint32_t const loopStart{output_.size()};
+    as_.INSTR(MOV_r64_rm64).setR(newReg).setR4RM(REG::A)();
+    AbstrInstr opInstr{};
+    if (op == AtomicRmwOp::AND) {
+      opInstr = is64 ? AND_r64_rm64 : AND_r32_rm32;
+    } else if (op == AtomicRmwOp::OR) {
+      opInstr = is64 ? OR_r64_rm64 : OR_r32_rm32;
+    } else {
+      opInstr = is64 ? XOR_r64_rm64 : XOR_r32_rm32;
+    }
+    as_.INSTR(opInstr).setR(newReg).setR4RM(valueReg)();
+    // coverity[autosar_cpp14_a8_5_2_violation]
+    constexpr auto cmpxchgTemplates = make_array(CMPXCHG_rm8_r8_t, CMPXCHG_rm16_r16_t, CMPXCHG_rm32_r32_t, CMPXCHG_rm64_r64_t);
+    emitLockPrefix();
+    as_.INSTR(cmpxchgTemplates[sizeLog2]).setM4RM(WasmABI::REGS::linMem, addrRegDisp.disp, addrRegDisp.liftedReg.reg).setR(newReg)();
+    as_.prepareJMP(true, CC::NE).linkToBinaryPos(loopStart);
+  }
+  emitAtomicResultZeroExtend(resultReg, sizeLog2);
+
+  common_.removeReference(valueElem);
+  static_cast<void>(stack_.erase(valueElem));
+  common_.replaceAndUpdateReference(addrElem, StackElement::scratchReg(resultReg, MachineTypeUtil::toStackTypeFlag(valueType)));
+}
+
+void Backend::executeAtomicCmpxchg(MachineType const valueType, uint32_t const sizeLog2, uint32_t const offset) {
+  assert(moduleInfo_.hasMemory && "Memory not defined");
+  assert(sizeLog2 <= 3U);
+  Stack::iterator const replacementElem{common_.condenseValentBlockBelow(stack_.end())};
+  Stack::iterator const expectedElem{common_.condenseValentBlockBelow(replacementElem)};
+  Stack::iterator const addrElem{common_.condenseValentBlockBelow(expectedElem)};
+
+  // CMPXCHG compares against and loads into RAX. RAX is emptied first and protected, so neither remaining operand is
+  // allocated in it, then takes the expected value. A narrow CMPXCHG compares only AL or AX, which is the comparison
+  // against expected truncated to the access size.
+  StackElement const regA{StackElement::scratchReg(REG::A, MachineTypeUtil::toStackTypeFlag(valueType))};
+  spillFromStack(regA, mask(REG::A), false, false);
+  emitMoveInt(regA, *expectedElem, valueType);
+
+  RegAllocTracker regAllocTracker{};
+  regAllocTracker.writeProtRegs.mask(mask(REG::A));
+  regAllocTracker.futureLifts = mask(addrElem.unwrap());
+  REG const replacementReg{common_.liftToRegInPlaceProt(*replacementElem, false, regAllocTracker).reg};
+  LiftedRegDisp const addrRegDisp{prepareAtomicAddrProt(addrElem, offset, sizeLog2, regAllocTracker)};
+
+  // coverity[autosar_cpp14_a8_5_2_violation]
+  constexpr auto cmpxchgTemplates = make_array(CMPXCHG_rm8_r8_t, CMPXCHG_rm16_r16_t, CMPXCHG_rm32_r32_t, CMPXCHG_rm64_r64_t);
+  emitLockPrefix();
+  as_.INSTR(cmpxchgTemplates[sizeLog2]).setM4RM(WasmABI::REGS::linMem, addrRegDisp.disp, addrRegDisp.liftedReg.reg).setR(replacementReg)();
+  // On a match RAX still holds the whole expected value, whose bits above the access size are not the old value's
+  emitAtomicResultZeroExtend(REG::A, sizeLog2);
+
+  common_.removeReference(replacementElem);
+  common_.removeReference(expectedElem);
+  static_cast<void>(stack_.erase(replacementElem));
+  static_cast<void>(stack_.erase(expectedElem));
+  common_.replaceAndUpdateReference(addrElem, regA);
+}
+
 void Backend::executeLinearMemoryStore(OPCode const opcode, uint32_t const offset) {
   assert(moduleInfo_.hasMemory && "Memory not defined");
   Stack::iterator const valueElem{common_.condenseValentBlockBelow(stack_.end())};

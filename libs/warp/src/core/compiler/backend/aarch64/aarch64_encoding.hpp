@@ -573,8 +573,34 @@ constexpr AbstrInstr TST_wN_imm12zxols12{0x7200001FU, ArgType::NONE, ArgType::r3
 constexpr OPCodeTemplate TST_wN_1_t{0x7200001FU};
 /// @brief TST Wn, #3: ANDS WZR, Wn, #3 (logical immediate N=0, immr=0, imms=1); sets Z when bits 1:0 are clear
 constexpr OPCodeTemplate TST_wN_3_t{0x7200041FU};
+/// @brief TST Wn, #7: ANDS WZR, Wn, #7 (logical immediate N=0, immr=0, imms=2); sets Z when bits 2:0 are clear
+constexpr OPCodeTemplate TST_wN_7_t{0x7200081FU};
 /// @brief DMB ISH: data memory barrier over the inner-shareable domain, ordering all loads and stores
 constexpr OPCodeTemplate DMB_ISH_t{0xD5033BBFU};
+/// @brief CLREX: clears the local exclusive monitor, abandoning an exclusive load without its store
+constexpr OPCodeTemplate CLREX_t{0xD5033F5FU};
+
+/// @brief LDAXRB Wt, [Xn]: load-acquire exclusive byte, zero-extended
+constexpr OPCodeTemplate LDAXRB_wT_deref_xN_t{0x085FFC00U};
+/// @brief LDAXRH Wt, [Xn]: load-acquire exclusive halfword, zero-extended
+constexpr OPCodeTemplate LDAXRH_wT_deref_xN_t{0x485FFC00U};
+/// @brief LDAXR Wt, [Xn]: load-acquire exclusive word, zero-extended to Xt
+constexpr OPCodeTemplate LDAXR_wT_deref_xN_t{0x885FFC00U};
+/// @brief LDAXR Xt, [Xn]: load-acquire exclusive doubleword
+constexpr OPCodeTemplate LDAXR_xT_deref_xN_t{0xC85FFC00U};
+/// @brief STLXRB Ws, Wt, [Xn]: store-release exclusive byte; Ws (set with setM) is 0 when the store happened, 1 when
+/// exclusivity was lost and nothing was stored. Ws must differ from Wt and Xn.
+constexpr OPCodeTemplate STLXRB_wS_wT_deref_xN_t{0x0800FC00U};
+/// @brief STLXRH Ws, Wt, [Xn]: store-release exclusive halfword; status in Ws as for STLXRB
+constexpr OPCodeTemplate STLXRH_wS_wT_deref_xN_t{0x4800FC00U};
+/// @brief STLXR Ws, Wt, [Xn]: store-release exclusive word; status in Ws as for STLXRB
+constexpr OPCodeTemplate STLXR_wS_wT_deref_xN_t{0x8800FC00U};
+/// @brief STLXR Ws, Xt, [Xn]: store-release exclusive doubleword; status in Ws as for STLXRB
+constexpr OPCodeTemplate STLXR_wS_xT_deref_xN_t{0xC800FC00U};
+/// @brief CMP Wn, Wm, UXTB: SUBS WZR, Wn, Wm, UXTB (extended register); compares Wn with the low byte of Wm
+constexpr OPCodeTemplate CMP_wN_wM_UXTB_t{0x6B20001FU};
+/// @brief CMP Wn, Wm, UXTH: SUBS WZR, Wn, Wm, UXTH (extended register); compares Wn with the low halfword of Wm
+constexpr OPCodeTemplate CMP_wN_wM_UXTH_t{0x6B20201FU};
 
 /// @brief MSUB Wd, Wn, Wm, Wa: Multiplies two register values and subtracts the product from a third register value
 // coverity[autosar_cpp14_m3_4_1_violation]

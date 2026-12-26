@@ -6,6 +6,7 @@
  *
  *   xfer_revoke_reuse holder         maps the borrow the lender sends it, and
  *                                    after the lender has released the buffer
+ *                                    maps the borrow again (refused), then
  *                                    maps a buffer of its own and reports
  *                                    where it landed and what the old window
  *                                    shows
@@ -57,6 +58,7 @@ static int all_equal(const uint8_t* p, uint8_t byte, int32_t len) {
 /* ---------------------------------------------------------------- holder */
 
 static int32_t g_revoked_off = -1;
+static int32_t g_borrow = -1;
 
 static void holder_map(int32_t ep, int32_t lender_ep, int32_t borrow) {
     int32_t off =
@@ -69,12 +71,22 @@ static void holder_map(int32_t ep, int32_t lender_ep, int32_t borrow) {
             ? "[xfer-revoke-reuse] borrow window shows the buffer ok\n"
             : "[xfer-revoke-reuse] borrow window MISSING\n");
     g_revoked_off = off;
+    g_borrow = borrow;
     (void)wasmos_ipc_send(lender_ep, ep, XR_MSG_MAPPED, 0, 0, 0, 0, 0);
 }
 
 /* The lender has released the lent buffer, which revoked the window at
  * g_revoked_off. */
 static void holder_check(void) {
+    /* Mapping the revoked borrow again is refused: the offset is not handed
+     * out a second time as if the window were live. */
+    int32_t again = wasmos_xfer_buffer_map_borrow(
+        g_borrow, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    if (again == WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW) {
+        say("[xfer-revoke-reuse] map of the revoked borrow refused ok\n");
+    } else {
+        printf("[xfer-revoke-reuse] map of the revoked borrow rc=%d\n", (int)again);
+    }
     int32_t own = wasmos_xfer_buffer_acquire(XR_BYTES);
     if (own <= 0) {
         printf("[xfer-revoke-reuse] acquire failed rc=%d\n", (int)own);

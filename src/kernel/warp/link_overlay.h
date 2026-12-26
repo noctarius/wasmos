@@ -4,8 +4,10 @@
  * consults before every placement and what an xfer-buffer window's detach and
  * revoke edit. Split out because link.cpp carries the whole WARP engine and
  * cannot be built for a host test (tests/unit/test_warp_link_overlay.cpp). The
- * page work of placing and detaching a window stays in link.cpp; everything
- * here is bookkeeping under g_overlay_lock.
+ * page work of placing and detaching a window stays in link.cpp
+ * (warp_xfer_window_detach_pages_locked); the decisions -- which windows a
+ * revoke detaches, what state each is left in, when an entry is freed -- are
+ * made here, under g_overlay_lock.
  */
 #ifndef WASMOS_WARP_LINK_OVERLAY_H
 #define WASMOS_WARP_LINK_OVERLAY_H
@@ -117,10 +119,38 @@ bool warp_xfer_window_is(const WarpOverlayMap* slot, uint32_t pid, uint32_t buff
 bool warp_xfer_window_find(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id,
                            WarpOverlayMap* out);
 
-/* Record that a live xfer window's frames are gone and its range is zeroed
- * linear memory again: phys_base 0, revoked set, offset and size kept, so the
- * range stays reserved. The caller has done the page work
- * (warp_xfer_window_detach_locked) and holds g_overlay_lock. */
-void warp_xfer_window_mark_revoked_locked(WarpOverlayMap* slot);
+/* link.cpp's page work of taking a LIVE xfer window out of its process, from
+ * any process: its range becomes zeroed linear memory in every alias, and only
+ * then are the frame references the placement took dropped. Leaves the entry
+ * as it is. Returns 0, or -1 when a page was left unmapped (it faults when the
+ * guest touches it); the teardown completes either way. Caller holds
+ * g_overlay_lock. */
+int warp_xfer_window_detach_pages_locked(const WarpOverlayMap* slot);
+
+/* xfer_buffer_revoke_hook_t for WARP (installed in kmain): detach every live
+ * xfer window over `buffer_id` (every object for 0), in any process, whose
+ * authority xfer_buffer_cpu_authorized no longer confirms. Each one is left
+ * revoked: its holder may still hold the offset, so the range stays reserved
+ * and reads zeros until the holder unmaps it or exits
+ * (docs/architecture/12-dma-transfers.md, "CPU windows"). */
+extern "C" void wasm_xfer_windows_revoked(uint32_t buffer_id);
+
+/* Tear pid's window over buffer_id (borrow_id 0) or over borrow_id down and
+ * free its entry: a live window's pages are detached and its frame references
+ * dropped (warp_xfer_window_detach_pages_locked) -- a mapping teardown, not the
+ * object's owning free, which its owner does on release/reap -- and a revoked
+ * window, which has no frames left, only gives its entry back. Either way the
+ * range is free for a later placement. Returns 0, also when nothing was
+ * mapped; WASMOS_ERR_XFER_BUFFER_INTERNAL when a page could not be re-committed
+ * and was left unmapped, in which case the teardown still completed and a
+ * retry finds nothing to do. */
+uint32_t warp_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id);
+
+/* The re-check after a window is recorded: a revoke that ran while it was
+ * being placed found nothing to detach, so the revoke hook runs again for
+ * buffer_id. True when pid's window is still live. Otherwise the window --
+ * revoked by that run, or gone -- is freed, since the guest never learns its
+ * offset and nothing it holds names the range, and false is returned. */
+bool warp_xfer_window_confirm(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id);
 
 #endif

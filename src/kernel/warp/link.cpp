@@ -824,8 +824,6 @@ static uint32_t warp_buffer_reborrow(uint32_t kind, uint32_t grantee_ep, uint32_
     return out.borrow_id;
 }
 
-static uint32_t warp_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id);
-
 /* hostcalls.yaml `buffer_release`: the OWNER drops `buffer_id` and its backing.  A
  * borrower cannot release; it gets WASMOS_ERR_XFER_BUFFER_NO_ACCESS from the ownership
  * lookup.  The release revokes the owner's own window with every other; being the
@@ -833,7 +831,7 @@ static uint32_t warp_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_
  * (docs/architecture/12-dma-transfers.md, "CPU windows").  Returns 0 on success,
  * otherwise a negative WASMOS_ERR_XFER_BUFFER_* code. */
 static uint32_t warp_buffer_release(uint32_t kind, uint32_t buffer_id, void* ctx_) {
-    (void)ctx_;
+    auto* ctx = warp_call_ctx(ctx_);
     uint32_t context_id = 0;
     process_t* proc = process_get(process_current_pid());
     if (kind != (uint32_t)BUFFER_KIND_TRANSFER)
@@ -852,7 +850,10 @@ static uint32_t warp_buffer_release(uint32_t kind, uint32_t buffer_id, void* ctx
     rc = xfer_buffer_release_owned(&owner);
     if (rc != WASMOS_ERR_NONE)
         return (uint32_t)rc;
-    (void)warp_xfer_window_unmap(process_current_pid(), buffer_id, 0u);
+    /* Windows are recorded under the call context's pid (warp_xfer_window_map);
+     * without a context no window was ever placed. */
+    if (ctx)
+        (void)warp_xfer_window_unmap(ctx->pid, buffer_id, 0u);
     return 0;
 }
 
@@ -2539,20 +2540,17 @@ static uint32_t warp_block_buffer_map(void* ctx_) {
     return off;
 }
 
-/* Take a live xfer window out of its process, from any process: the window's
- * slot pages get fresh zeroed frames (warp_linmem_place_phys freed the slot's
- * own frames when it installed the buffer's, so their contents are gone), the
- * ring-3 view is republished from them in the guest's user root, a link set's
- * library windows follow the slot to them (warp_linmem_members_follow), and only
- * then -- every CPU has stopped reaching the buffer through every alias -- are
- * the frame references the placement took dropped. The entry is left revoked
- * (link_overlay.h): its range stays reserved, and the caller frees the entry
- * when the detach is the guest's own unmap. A page whose re-commit fails is
- * left unmapped and faults when the guest touches it. Returns 0, or -1 when a
- * page was left unmapped; the teardown completes either way. Physmap linmem
- * keeps its frame -- the VA IS the frame -- so committing over it would replace
- * live guest memory; it is only unmapped. Caller holds g_overlay_lock. */
-static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
+/* Contract on the declaration in warp/link_overlay.h. The window's slot pages
+ * get fresh zeroed frames (warp_linmem_place_phys freed the slot's own frames
+ * when it installed the buffer's, so their contents are gone), the ring-3 view
+ * is republished from them in the guest's user root, a link set's library
+ * windows follow the slot to them (warp_linmem_members_follow), and only then
+ * -- every CPU has stopped reaching the buffer through every alias -- are the
+ * frame references the placement took dropped. A page whose re-commit fails is
+ * left unmapped and faults when the guest touches it. Physmap linmem keeps its
+ * frame -- the VA IS the frame -- so committing over it would replace live
+ * guest memory; it is only unmapped. */
+int warp_xfer_window_detach_pages_locked(const WarpOverlayMap* slot) {
     int rc = 0;
     for (uint32_t i = 0; i < slot->pages; ++i) {
         uint64_t page_virt = slot->slot_va + (uint64_t)i * 0x1000ULL;
@@ -2573,35 +2571,7 @@ static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
         warp_linmem_members_follow(slot->slot_va, slot->pages);
     }
     pfa_free_pages(slot->phys_base, slot->pages);
-    warp_xfer_window_mark_revoked_locked(slot);
     return rc;
-}
-
-/* xfer_buffer_revoke_hook_t for WARP (installed in kmain): detach every live
- * xfer window over `buffer_id` (every object for 0), in any process, whose
- * authority xfer_buffer_cpu_authorized no longer confirms. Each one is left
- * revoked: its holder may still hold the offset, so the range stays reserved
- * and reads zeros until the holder unmaps it or exits
- * (docs/architecture/12-dma-transfers.md, "CPU windows"). */
-extern "C" void wasm_xfer_windows_revoked(uint32_t buffer_id) {
-    ksync_spinlock_lock(&g_overlay_lock);
-    list_iter_t it;
-    for (WarpOverlayMap* slot = warp_overlay_first(&it); slot; slot = warp_overlay_next(&it)) {
-        if (!slot->valid || slot->phys_base == 0 ||
-            (buffer_id != 0 && slot->buffer_id != buffer_id)) {
-            continue;
-        }
-        if (xfer_buffer_cpu_authorized(
-                slot->buffer_id, slot->borrow_id, slot->owner_epoch, slot->context_id)) {
-            continue;
-        }
-        if (warp_xfer_window_detach_locked(slot) != 0) {
-            klog_printf("[warp] xfer window of pid %u over buffer %u left a page unmapped\n",
-                        (unsigned)slot->pid,
-                        (unsigned)slot->buffer_id);
-        }
-    }
-    ksync_spinlock_unlock(&g_overlay_lock);
 }
 
 /* xfer_buffer_map / xfer_buffer_map_borrow: place a CPU window over a transfer
@@ -2692,45 +2662,11 @@ static uint32_t warp_xfer_window_map(WarpCallContext* ctx, uint32_t context_id, 
      * the gap between the authority check and the placement. */
     pfa_free_pages(win.phys_base, pages);
     /* A revoke that ran while the window was being placed found nothing to
-     * detach; it is recorded now, so the re-check below sees it. */
-    wasm_xfer_windows_revoked(buffer_id);
-    WarpOverlayMap still;
-    if (!warp_xfer_window_find(ctx->pid, buffer_id, borrow_id, &still) || still.revoked) {
-        /* The guest never learns this offset, so nothing it holds names the
-         * revoked range: free it rather than reserve it until exit. */
-        (void)warp_xfer_window_unmap(ctx->pid, buffer_id, borrow_id);
+     * detach; it is recorded now, so the re-check sees it. */
+    if (!warp_xfer_window_confirm(ctx->pid, buffer_id, borrow_id))
         return borrow_id != 0 ? (uint32_t)WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW
                               : (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    }
     return (uint32_t)placed;
-}
-
-/* Tear pid's window over buffer_id (borrow_id 0) or over borrow_id down
- * (warp_xfer_window_detach_locked) and free its entry: the guest's range is
- * ordinary zeroed linear memory again in both aliases, free for a later
- * placement, and a live window's frame references are dropped -- a mapping
- * teardown, not the object's owning free, which its owner does on
- * release/reap. A revoked window has no frames left; only its entry is freed.
- * Returns 0, also when nothing was mapped; WASMOS_ERR_XFER_BUFFER_INTERNAL when
- * a page could not be re-committed and was left unmapped, in which case the
- * teardown still completed and a retry finds nothing to do. */
-static uint32_t warp_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id) {
-    uint32_t status = 0;
-    ksync_spinlock_lock(&g_overlay_lock);
-    list_iter_t it;
-    for (WarpOverlayMap* slot = warp_overlay_first(&it); slot; slot = warp_overlay_next(&it)) {
-        if (warp_xfer_window_is(slot, pid, buffer_id, borrow_id)) {
-            if (slot->phys_base != 0 && warp_xfer_window_detach_locked(slot) != 0) {
-                status = (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
-            }
-            slot->valid = 0;
-            break;
-        }
-    }
-    ksync_spinlock_unlock(&g_overlay_lock);
-    if (status != 0)
-        klog_write("[warp] xfer unmap: a window page was left unmapped\n");
-    return status;
 }
 
 /* hostcalls.yaml `xfer_buffer_map`: the OWNER's window (warp_xfer_window_map). */

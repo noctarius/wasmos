@@ -13,18 +13,29 @@
  * span grows by a window per round until a map fails, which ends the run
  * early ("rounds" below ROUNDS).
  *
+ * `xfer_map_churn release` releases each previous buffer without unmapping
+ * it, as an owner done with a buffer may: the release revokes the owner's
+ * window, and being the owner's own act it frees the window's range too
+ * (docs/architecture/12-dma-transfers.md, "CPU windows"), so the span stays
+ * within a few windows as well.
+ *
  * Regression: #418 -- placement never reused an unmapped window's range, so a
  * resizing libui window climbed its linear memory until mapping failed (and,
- * before #417, panicked the kernel). */
+ * before #417, panicked the kernel).
+ * Regression: #1084 -- with revoked windows kept reserved, an owner's release
+ * that did not also free its own window would leave every released buffer's
+ * range reserved, and the `release` run would climb the same way. */
 #include <stdint.h>
 
 #include "stdio.h"
+#include "string.h"
 #include "wasmos/api.h"
 
 #define ROUNDS 64
 #define WINDOW_BYTES (1024 * 1024)
 
-int main(void) {
+int main(int argc, char** argv) {
+    const int unmap = !(argc >= 2 && strcmp(argv[1], "release") == 0);
     int32_t prev_bid = -1;
     uint32_t lowest = 0xFFFFFFFFu;
     uint32_t highest_end = 0;
@@ -48,7 +59,9 @@ int main(void) {
             highest_end = (uint32_t)off + WINDOW_BYTES;
         }
         if (prev_bid > 0) {
-            (void)wasmos_xfer_buffer_unmap(prev_bid);
+            if (unmap) {
+                (void)wasmos_xfer_buffer_unmap(prev_bid);
+            }
             (void)wasmos_xfer_buffer_release(prev_bid);
         }
         prev_bid = bid;

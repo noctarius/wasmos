@@ -6,10 +6,14 @@
 #include <cstdint>
 
 extern "C" {
+#include "klog.h"
 #include "list.h"
 #include "process.h"
 #include "sync/spinlock.h"
+#include "wasmos_status.h"
 }
+
+#include "../include/xfer_buffer.h"
 
 #include "warp/link_overlay.h"
 
@@ -159,9 +163,64 @@ bool warp_xfer_window_find(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id,
     return found;
 }
 
-void warp_xfer_window_mark_revoked_locked(WarpOverlayMap* slot) {
+/* Detach a live window and leave it revoked: phys_base 0, revoked set, offset
+ * and size kept, so the range stays reserved. Returns what the page work
+ * returned. Caller holds g_overlay_lock. */
+static int warp_xfer_window_revoke_locked(WarpOverlayMap* slot) {
+    int rc = warp_xfer_window_detach_pages_locked(slot);
     slot->phys_base = 0;
     slot->revoked = 1;
+    return rc;
+}
+
+extern "C" void wasm_xfer_windows_revoked(uint32_t buffer_id) {
+    ksync_spinlock_lock(&g_overlay_lock);
+    list_iter_t it;
+    for (WarpOverlayMap* slot = warp_overlay_first(&it); slot; slot = warp_overlay_next(&it)) {
+        if (!slot->valid || slot->phys_base == 0 ||
+            (buffer_id != 0 && slot->buffer_id != buffer_id)) {
+            continue;
+        }
+        if (xfer_buffer_cpu_authorized(
+                slot->buffer_id, slot->borrow_id, slot->owner_epoch, slot->context_id)) {
+            continue;
+        }
+        if (warp_xfer_window_revoke_locked(slot) != 0) {
+            klog_printf("[warp] xfer window of pid %u over buffer %u left a page unmapped\n",
+                        (unsigned)slot->pid,
+                        (unsigned)slot->buffer_id);
+        }
+    }
+    ksync_spinlock_unlock(&g_overlay_lock);
+}
+
+uint32_t warp_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id) {
+    uint32_t status = 0;
+    ksync_spinlock_lock(&g_overlay_lock);
+    list_iter_t it;
+    for (WarpOverlayMap* slot = warp_overlay_first(&it); slot; slot = warp_overlay_next(&it)) {
+        if (warp_xfer_window_is(slot, pid, buffer_id, borrow_id)) {
+            if (slot->phys_base != 0 && warp_xfer_window_detach_pages_locked(slot) != 0) {
+                status = (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
+            }
+            slot->phys_base = 0;
+            slot->valid = 0;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_overlay_lock);
+    if (status != 0)
+        klog_write("[warp] xfer unmap: a window page was left unmapped\n");
+    return status;
+}
+
+bool warp_xfer_window_confirm(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id) {
+    wasm_xfer_windows_revoked(buffer_id);
+    WarpOverlayMap still;
+    if (warp_xfer_window_find(pid, buffer_id, borrow_id, &still) && !still.revoked)
+        return true;
+    (void)warp_xfer_window_unmap(pid, buffer_id, borrow_id);
+    return false;
 }
 
 /* Forget a stopping process's xfer windows, live and revoked, before its linear

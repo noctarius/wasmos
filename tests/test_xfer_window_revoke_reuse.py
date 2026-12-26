@@ -9,8 +9,12 @@ holder unmaps it; no later window is placed over it.
 Two instances of examples/c/xfer_revoke_reuse play the two sides: the harness
 starts `xfer_revoke_reuse holder`, reads the endpoint it prints, and starts
 `xfer_revoke_reuse lender <ep>`. The holder maps the borrow, the lender
-releases the buffer, and the holder maps a buffer of its own and reports where
-it landed and what the revoked window shows.
+releases the buffer, and the holder maps the borrow again (refused:
+INACTIVE_BORROW, the offset is not handed out twice), then maps a buffer of
+its own and reports where it landed and what the revoked window shows. The
+release also ended the borrow, so the registry refuses that second map before
+the window table is consulted: the step pins the host-call contract, and the
+host test tests/unit/test_warp_link_overlay.cpp pins the revoked state itself.
 
 Regression: #1084 -- a revoked WASM window's overlay entry was freed at once,
 so the overlap check no longer saw it and the holder's next window was placed
@@ -79,6 +83,11 @@ class XferWindowRevokeReuseTest(unittest.TestCase):
             mark,
             b"[xfer-revoke-reuse] borrow window shows the buffer ok",
             "the borrow window did not show the lent buffer",
+        )
+        self._expect(
+            mark,
+            b"[xfer-revoke-reuse] map of the revoked borrow refused ok",
+            "mapping the revoked borrow again was not refused",
         )
         self._expect(
             mark,

@@ -1,0 +1,3 @@
+config WASMOS_PROBE_XFER_REVOKE_REUSE
+    bool "xfer_revoke_reuse"
+    default y

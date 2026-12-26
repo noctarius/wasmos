@@ -108,8 +108,11 @@ Ring 3  (warp_r3_call_wrapper: the start function, then warp_r3_call_export):
 The syscall instruction is `int 0x80` on x86_64 and `svc #0` on aarch64.
 
 `libs/warp` carries only the patches listed in `libs/SANCTIONED_PATCHES.md`: the
-threads-proposal atomics (on aarch64 with the alignment trap and the `DMB ISH`
-barriers that make them sequentially consistent), saturating float-to-int
+threads-proposal atomics, read-modify-writes included (on aarch64 with the
+alignment trap, `ldaxr`/`stlxr` loops and the `DMB ISH` barriers that make them
+sequentially consistent;
+[Memory Management → WASM Atomics](06-memory-management.md#wasm-atomics)),
+saturating float-to-int
 conversions, and `dylink.0` linking
 ([Dynamic Libraries](41-dynamic-libraries.md)). Everything else is in the kernel
 wrapper layer.

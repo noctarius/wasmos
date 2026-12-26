@@ -546,17 +546,48 @@ Correct memory ordering (release/acquire on the ring indices) is a *separate*
 requirement layered on top; it governs visibility ordering of accesses to a
 correctly mapped page and does nothing if the page itself moved.
 
+#### WASM Atomics
+
 In a WASM guest that ordering comes only from **atomic** accesses to the ring
 indices. Guests are compiled with WebAssembly atomics (`-matomics` for C,
 `-mcpu generic+atomics` for Zig), and WARP executes the threads
-proposal's `atomic.fence` and the `i32.atomic.load`/`.load8_u`/`.load16_u` and
-`i32.atomic.store`/`.store8`/`.store16` forms. All of them are sequentially
-consistent, and a misaligned access traps. A fence orders nothing on its own:
-the wasm memory model orders fences only against atomics, and the Binaryen pass
-clang runs after every guest link deletes them. So a publisher release-stores
-the index and a consumer acquire-loads it (`wasmos/vring.h`,
-`wasmos/ringbuf.h`). Atomic read-modify-write forms are not executed by
-WARP, and a module containing one fails to compile when it is spawned.
+proposal's `atomic.fence`, every `i32`/`i64` atomic load and store (8, 16, 32
+and 64 bit), and every read-modify-write form: `atomic.rmw.add`/`.sub`/`.and`/
+`.or`/`.xor`/`.xchg` and `atomic.rmw.cmpxchg`, each in its `i32`, `i64` and
+narrow `_u` widths. `memory.atomic.notify` and `memory.atomic.wait` are not
+decoded; a module containing one fails to compile when it is spawned. Every
+atomic is sequentially consistent, and an access whose address is not aligned
+to its width traps (`UNALIGNED_ATOMIC`) before it touches memory; an access past
+the committed linear memory is bounds-checked like a plain one. A
+read-modify-write returns the value memory held before it, zero-extended from
+a narrow width; `cmpxchg` compares that value with `expected` truncated to the
+width and stores `replacement` truncated to the width only on a match.
+
+The machine code behind each (`libs/warp`, sanctioned in
+`libs/SANCTIONED_PATCHES.md`):
+
+| Access | x86_64 | aarch64 |
+|---|---|---|
+| load | `mov` | `ldr`; `dmb ish` |
+| store | `mov`; `mfence` | `dmb ish`; `str`; `dmb ish` |
+| `add`, `sub` | `lock xadd` (the operand negated for `sub`) | `ldaxr`/`stlxr` loop; `dmb ish` |
+| `xchg` | `xchg` (implicitly locked) | `ldaxr`/`stlxr` loop; `dmb ish` |
+| `and`, `or`, `xor` | `lock cmpxchg` loop | `ldaxr`/`stlxr` loop; `dmb ish` |
+| `cmpxchg` | `lock cmpxchg` | `ldaxr`; compare; `stlxr` loop, `clrex` on a mismatch; `dmb ish` |
+
+A locked x86 instruction is a full barrier. On aarch64 the acquire-exclusive
+load and release-exclusive store order the read-modify-write against the
+acquire and release accesses around it, but a later plain `ldr` of an atomic
+load may still be satisfied before the `stlxr` is visible; the trailing
+`dmb ish` closes that window, so a read-modify-write followed by an atomic load
+of another location is ordered as the memory model requires.
+
+A fence orders nothing on its own: the wasm memory model orders fences only
+against atomics, and the Binaryen pass clang runs after every guest link
+deletes them. So a publisher release-stores the index and a consumer
+acquire-loads it (`wasmos/vring.h`, `wasmos/ringbuf.h`), and a flag word two
+sides update concurrently is updated with a read-modify-write
+(`wasmos_ringbuf_set_flags`).
 
 ---
 

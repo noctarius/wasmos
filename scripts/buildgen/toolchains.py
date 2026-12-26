@@ -620,11 +620,11 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
     wasm32 = [
         "--target=wasm32-unknown-unknown",
         "-Oz",
-        # Threads-proposal atomics (WARP executes the load/store/fence subset):
-        # guest acquire/release accesses become sequentially consistent atomic
-        # accesses instead of plain ones that order nothing on a weakly ordered
-        # CPU. Atomic read-modify-write ops are NOT executed; a module that
-        # emits one fails to compile when spawned.
+        # Threads-proposal atomics (WARP executes the fence, the loads and
+        # stores and the read-modify-writes; memory.atomic.wait/notify are not
+        # decoded): guest acquire/release accesses become sequentially
+        # consistent atomic accesses instead of plain ones that order nothing
+        # on a weakly ordered CPU, and C11 read-modify-writes stay atomic.
         "-matomics",
         # Without the saturating float-to-int conversions (0xFC 0x00..0x07,
         # on in clang's default wasm CPU) clang emits the trapping

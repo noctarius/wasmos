@@ -290,9 +290,8 @@ vendored unmodified, compiled to wasm32 into acpi-bus). Two compile-time
 switches configure it (`src/services/acpi_bus/BUILD.py`):
 `UACPI_REDUCED_HARDWARE` leaves out the event subsystem, which would install
 the SCI as part of loading the namespace, and `UACPI_OVERRIDE_ATOMIC` takes the
-atomic helpers from `uacpi_atomic.h`, because uACPI's own use read-modify-write
-atomics that neither guest runtime implements; uACPI runs on acpi-bus's one
-thread, so plain accesses are exact.
+atomic helpers from `uacpi_atomic.h`: plain accesses in place of uACPI's
+read-modify-write atomics, exact because uACPI runs on acpi-bus's one thread.
 
 Sequence, once per boot:
 

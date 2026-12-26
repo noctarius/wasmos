@@ -1835,15 +1835,20 @@ linked feature documents for rationale and rollout plans.
   macros are new. Zig modules link these with `-lc` (the Zig driver accepts SDK
   archives); the MIDI service, libaudiocodec and the font service use them and
   no longer carry private math or `qsort`.
-- Guests have cross-CPU memory ordering. WARP executes the threads
-  proposal's `atomic.fence` and 32-bit-result atomic loads and stores, a
-  local, sanctioned patch to `libs/warp`; WARP supports them
-  on its x86_64 backend only, and its aarch64 and TriCore backends reject them.
-  The accesses are sequentially consistent, and an unaligned one traps. C, Zig
-  and Rust-shim guest C is built with atomics, and `wasmos/vring.h` publishes
-  `avail_idx` and reads `used_idx` atomically. Atomic read-modify-write is not
-  supported: a module that contains one fails to compile at spawn.
-  `tests/test_wasm_atomics.py` covers them.
+- Guests have cross-CPU memory ordering and atomic read-modify-write. WARP
+  executes the threads proposal's `atomic.fence`, every `i32`/`i64` atomic load
+  and store, and every `atomic.rmw` add/sub/and/or/xor/xchg and `cmpxchg` form
+  at 8, 16, 32 and 64 bits, a local, sanctioned patch to `libs/warp` on its
+  x86_64 and aarch64 backends (`lock xadd`/`xchg`/`lock cmpxchg`;
+  `ldaxr`/`stlxr` loops); TriCore rejects them, and `memory.atomic.wait`/
+  `notify` are not decoded. Every atomic is sequentially consistent, and an
+  unaligned one traps. C, Zig and Rust-shim guest C is built with atomics, so
+  C11 `<stdatomic.h>` works in guests; `wasmos/vring.h` publishes `avail_idx`
+  and reads `used_idx` atomically, and `wasmos_ringbuf_set_flags` ORs flags in
+  atomically. `tests/test_wasm_atomics.py`, `tests/test_wasm_atomic_rmw.py`
+  (including two processes contending on one transfer buffer) and
+  `tests/unit/test_warp_atomics.cpp` (every opcode against a reference model,
+  and two host threads contending) cover them.
 - Linear memory never relocates: a module that cannot get a
   linear-memory slot is refused with its reason rather than run from a block
   that moves on growth. WARP's reserve hint is per pid. Slot use is queryable

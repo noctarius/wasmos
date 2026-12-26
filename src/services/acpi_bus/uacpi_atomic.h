@@ -1,13 +1,13 @@
 /* uacpi_atomic.h - uACPI's atomic helpers for acpi-bus (UACPI_OVERRIDE_ATOMIC).
  *
  * uACPI's own definitions (libs/uacpi/include/uacpi/platform/atomic.h) use
- * read-modify-write atomics, which WARP does not implement: the
- * sanctioned threads-proposal support covers atomic loads, stores and fences
- * only (AGENTS.md), and a module containing i32.atomic.rmw fails to load.
- * uACPI runs on acpi-bus's one thread (acpi_enum.c), so nothing observes an
- * operation half done, and plain memory accesses give the semantics the
- * helpers promise: cmpxchg is strong and updates *expected on failure, inc
- * and dec return the new value. Not for use where a second thread runs uACPI. */
+ * read-modify-write atomics. uACPI runs on acpi-bus's one thread
+ * (acpi_enum.c), so nothing observes an operation half done, and plain memory
+ * accesses give the semantics the helpers promise at the cost of a plain
+ * access: cmpxchg is strong and updates *expected on failure, inc and dec
+ * return the new value. Not for use where a second thread runs uACPI; such a
+ * build drops UACPI_OVERRIDE_ATOMIC and takes uACPI's own definitions, which
+ * WARP executes (docs/architecture/06-memory-management.md, "WASM Atomics"). */
 #ifndef WASMOS_UACPI_ATOMIC_H
 #define WASMOS_UACPI_ATOMIC_H
 

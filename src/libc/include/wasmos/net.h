@@ -598,9 +598,11 @@ static inline int32_t wasmos_net_packet_open(wasmos_net_tcp_t* s, int32_t stack_
  * whole or not at all. Returns `len` on success; WASMOS_ERR_NET_INVALID for a
  * NULL socket, a `len` below the 14-byte ethernet header, or a frame whose
  * record exceeds the TX ring's capacity and so fits no state of the ring;
- * WASMOS_ERR_NET_NOT_READY for a socket that is not open; or
+ * WASMOS_ERR_NET_NOT_READY for a socket that is not open;
  * WASMOS_ERR_NET_QUEUE_FULL when the ring has no room for the record yet, which
- * is retryable: room returns as net-stack drains the ring. */
+ * is retryable: room returns as net-stack drains the ring; or
+ * WASMOS_ERR_LIBSYS_RING_CORRUPT when net-stack's read index is not one the
+ * ring can hold, which no wait repairs. */
 static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* frame, int32_t len) {
     if (s == 0 || len < 14) {
         return WASMOS_ERR_NET_INVALID;
@@ -611,8 +613,13 @@ static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* fr
     if ((uint32_t)len > s->tx.capacity || s->tx.capacity - (uint32_t)len < 4u) {
         return WASMOS_ERR_NET_INVALID;
     }
-    if (wasmos_ringbuf_write_record(&s->tx, frame, (uint32_t)len) < 0) {
+    int32_t wrote = wasmos_ringbuf_write_record(&s->tx, frame, (uint32_t)len);
+    if (wrote == WASMOS_ERR_LIBSYS_RING_FULL) {
         return WASMOS_ERR_NET_QUEUE_FULL;
+    }
+    if (wrote < 0) {
+        /* RING_CORRUPT; RECORD_TOO_LARGE cannot occur past the size check. */
+        return wrote;
     }
     (void)wasmos_ipc_send(s->stack_ep,
                           s->reply_ep,

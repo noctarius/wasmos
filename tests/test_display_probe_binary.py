@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""The input-injection UI tests ask the guest's own QEMU which displays it has.
+"""The UI smoke asks the guest's own QEMU which displays it has.
 
-`test_libui_click`, `test_gfx_keyboard` and `scripts/qemu_ui_test.py` pick a
-display backend by running `<qemu> -display help` before they boot. That probe
-must ask the binary the session will boot -- WASMOS_QEMU, else
-qemu-system-<guest arch> -- or an aarch64 run picks its display from an x86_64
-binary that may not be installed, or may have been built with other backends.
+`scripts/qemu_ui_test.py` picks a display backend by running
+`<qemu> -display help` before it boots. That probe must ask the binary the
+session will boot -- WASMOS_QEMU, else qemu-system-<guest arch> -- or an
+aarch64 run picks its display from an x86_64 binary that may not be installed,
+or may have been built with other backends. (The pointer tests boot with
+`display = "none"` and probe nothing.)
 
 Host-only: `subprocess.run` is replaced, so nothing is executed.
 
@@ -27,11 +28,8 @@ for path in (ROOT, SCRIPTS):
         sys.path.insert(0, path)
 
 import qemu_ui_test  # noqa: E402
-from tests import test_gfx_keyboard, test_libui_click  # noqa: E402
 
 PROBES = {
-    "test_gfx_keyboard._best_display": test_gfx_keyboard._best_display,
-    "test_libui_click._best_display": test_libui_click._best_display,
     "qemu_ui_test._available_display_backends": qemu_ui_test._available_display_backends,
 }
 
@@ -59,7 +57,7 @@ class DisplayProbeBinaryTest(unittest.TestCase):
             os.environ["WASMOS_QEMU"] = self._saved
 
     def test_an_aarch64_run_asks_the_aarch64_binary(self):
-        env = {"WASMOS_ARCH": "aarch64", "WASMOS_TEST_INPUT_INJECTION": "1"}
+        env = {"WASMOS_ARCH": "aarch64"}
         for name, probe in PROBES.items():
             with self.subTest(probe=name):
                 self.assertEqual(_binary_asked(probe, env), ["qemu-system-aarch64"])
@@ -67,7 +65,6 @@ class DisplayProbeBinaryTest(unittest.TestCase):
     def test_wasmos_qemu_names_the_binary(self):
         env = {
             "WASMOS_ARCH": "aarch64",
-            "WASMOS_TEST_INPUT_INJECTION": "1",
             "WASMOS_QEMU": "/opt/qemu/bin/qemu-system-aarch64",
         }
         for name, probe in PROBES.items():

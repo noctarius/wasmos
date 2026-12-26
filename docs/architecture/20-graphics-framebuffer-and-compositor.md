@@ -556,7 +556,8 @@ registers `gfx` and `gfx/pointer` through the native sysfs owner helper on an
 endpoint of its own, again whenever a sysfs appears.
 
 The node is how a test confirms where a relative move left the pointer before
-it presses (`GuestPointer`, `scripts/qemu_test_framework.py`). A relative move
+it presses or releases (`GuestPointer`, `scripts/qemu_test_framework.py`, doc
+27 "Placing the pointer"). A relative move
 is not a position: QEMU's PS/2 mouse turns motion into packets only when an
 input event syncs it and only while its queue has room, holding the rest
 until the next input event; virtio-input drops a report the guest has no

@@ -2,7 +2,7 @@
 
 # WASMOS Native System Calls
 
-The calls a ring-3 native process raises with `int 0x80` (x86_64: number in RAX, arguments in RDI, RSI, RDX, RCX, R8, R9, results in RAX and RDX) or `svc #0` (aarch64: number in x8, arguments in x0..x5, results in x0 and x1), generated from `abi/syscalls.yaml`. The ABI tag of this table is `0xCE8ADF07` (`WASMOS_NATIVE_SYSCALL_ABI_TAG`).
+The calls a ring-3 native process raises with `int 0x80` (x86_64: number in RAX, arguments in RDI, RSI, RDX, RCX, R8, R9, results in RAX and RDX) or `svc #0` (aarch64: number in x8, arguments in x0..x5, results in x0 and x1), generated from `abi/syscalls.yaml`. The ABI tag of this table is `0x094C7D61` (`WASMOS_NATIVE_SYSCALL_ABI_TAG`).
 
 Arguments are listed in register order. `u32` and `i32` arguments are refused with `WASMOS_INVAL` when their 64-bit slot does not fit; an `out` range the caller may not write is refused with `WASMOS_ERR_KERNEL_BAD_POINTER` before the call acts; an `ignored` argument is never read. *Dispatch* says whether the kernel's case is generated from the IDL or hand-written in `src/kernel/syscall.c`.
 
@@ -64,6 +64,10 @@ Arguments are listed in register order. `u32` and `i32` arguments are refused wi
 | 53 | `WASMOS_SYSCALL_XFER_BUFFER_BORROWED_SIZE` | `borrow_id` (u32) | value | — | generated |
 | 54 | `WASMOS_SYSCALL_IPC_ENDPOINT_HAS_CAP` | `endpoint` (u32), `cap` (u32) | value | — | generated |
 | 55 | `WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW` | `buffer_id` (u32), `lender_endpoint` (u32), `flags` (u32) | value | — | generated |
+| 56 | `WASMOS_SYSCALL_IPC_NOTIFICATION_CREATE` | — | value | — | generated |
+| 57 | `WASMOS_SYSCALL_IPC_NOTIFY_GRANT` | `ctx` (ignored), `endpoint` (u32), `grantee_endpoint` (u32) | status | — | generated |
+| 58 | `WASMOS_SYSCALL_IPC_NOTIFY_REVOKE` | `ctx` (ignored), `endpoint` (u32), `grantee_context` (u32) | status | — | generated |
+| 59 | `WASMOS_SYSCALL_IPC_NOTIFICATION_TAKE` | `ctx` (ignored), `endpoint` (u32) | value | — | generated |
 
 ## 0: `nop`
 
@@ -94,9 +98,11 @@ WASMOS_ERR_KERNEL_NOT_PARENT with result2 = 0.
 
 ## 5: `ipc_notify`
 
-Sends a contentless notification to `endpoint`. Returns 0 (IPC_OK) or a
-negative IPC_ERR_* (no such endpoint, permission denied, queue full).
-Does not block.
+Raises notification endpoint `endpoint`, which the calling process owns
+or holds a grant on (ipc_notify_grant). A raise coalesces and is never
+refused for room. Returns 0 (IPC_OK), IPC_ERR_PERM without ownership or
+a grant, IPC_ERR_NOENT, IPC_ERR_UNSUPPORTED for a message endpoint, or
+IPC_ERR_INVALID. Does not block.
 
 ## 6: `ipc_call`
 
@@ -476,3 +482,35 @@ Returns the id of the borrow through which the process that owns
 at least the rights `flags`. Returns WASMOS_NOENT for an endpoint with
 no live owner, or a transfer-buffer code (NOT_FOUND, NO_ACCESS,
 NOT_LENDER, INSUFFICIENT_RIGHTS).
+
+## 56: `ipc_notification_create`
+
+Creates a notification endpoint owned by the calling process: a doorbell
+its own ipc_notify and that of the processes it grants raise,
+ipc_notification_take reads and clears, and a select set reports ready
+while raised. Returns its id, or IPC_ERR_FULL at the per-context
+endpoint quota or when the table cannot grow.
+
+## 57: `ipc_notify_grant`
+
+Lets the process that owns `grantee_endpoint` raise the calling
+process's notification endpoint `endpoint`, until the caller revokes
+it, `endpoint` is released, or that process ends (ipc_notify_grant,
+src/kernel/include/ipc.h). Repeating it changes nothing. Returns 0,
+IPC_ERR_PERM (the caller does not own `endpoint`), IPC_ERR_UNSUPPORTED
+(a message endpoint), IPC_ERR_NOENT (an unknown endpoint, or a grantee
+endpoint that is gone) or IPC_ERR_FULL (1024 grants).
+
+## 58: `ipc_notify_revoke`
+
+Ends the grant the process with context `grantee_context` holds on the
+calling process's notification endpoint `endpoint`. Returns 0, also when
+there was none, or IPC_ERR_PERM, IPC_ERR_NOENT or IPC_ERR_UNSUPPORTED
+for the endpoint.
+
+## 59: `ipc_notification_take`
+
+Reads and clears the counter of notification endpoint `endpoint`, which
+the calling process owns, without blocking. Returns how often it was
+raised since the last take, saturated at INT32_MAX (0 when it was not),
+or IPC_ERR_PERM, IPC_ERR_NOENT or IPC_ERR_UNSUPPORTED.

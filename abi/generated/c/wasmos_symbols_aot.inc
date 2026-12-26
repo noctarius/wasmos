@@ -157,4 +157,8 @@
     LINK("wasmos", "ipc_select_wait_recv", stub_i5) , \
     LINK("wasmos", "dl_load", stub_i3) , \
     LINK("wasmos", "dl_sym", stub_i4) , \
-    LINK("wasmos", "proc_exit_reason", stub_i2)
+    LINK("wasmos", "proc_exit_reason", stub_i2) , \
+    LINK("wasmos", "ipc_notification_create", stub_i1) , \
+    LINK("wasmos", "ipc_notify_grant", stub_i2) , \
+    LINK("wasmos", "ipc_notify_revoke", stub_i2) , \
+    LINK("wasmos", "ipc_notification_take", stub_i1)

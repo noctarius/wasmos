@@ -76,9 +76,19 @@ typedef struct {
     uint32_t last_refused_source;
     sched_event_t event;        /* supports N waiters */
     poll_struct_t* poll_struct; /* lazily allocated; notified on send */
+    /* NOTIFICATION endpoints only: the contexts besides the owner and the
+     * kernel that may raise it (ipc_notify_grant), one uint32_t context id per
+     * element, at most IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX. Initialised by the
+     * first grant (ops is NULL before), destroyed by the endpoint's teardown,
+     * and pruned of a released context by ipc_endpoints_drop_dead_peers_locked.
+     * grants and grant_count are read and written under this endpoint's lock
+     * (docs/architecture/09-process-and-ipc.md, "Notify Grants: Peer
+     * Doorbells"). */
+    list_t grants;
+    uint32_t grant_count;
     /* The hangups this endpoint's teardown owes, one per live destination it
      * has sent to; a destination's release drops its records here
-     * (ipc_endpoints_drop_dead_contacts_locked). Recording it under the DESTINATION's lock is
+     * (ipc_endpoints_drop_dead_peers_locked). Recording it under the DESTINATION's lock is
      * impossible -- that would need two endpoint locks -- so it is recorded under this endpoint's
      * own lock by ipc_endpoint_note_contact, after the send completes. */
     ipc_owed_t* contacts;
@@ -377,6 +387,8 @@ static int ipc_endpoint_create_typed(uint32_t owner_context_id, ipc_endpoint_typ
     ep->pending_tail = 0;
     __atomic_store_n(&ep->replies_owed, 0u, __ATOMIC_RELAXED);
     ep->reply_requests = 0;
+    memset(&ep->grants, 0, sizeof(ep->grants));
+    ep->grant_count = 0;
     uint32_t id = ep->header.id;
     ksync_spinlock_unlock(&g_endpoint_table_lock);
     *out_endpoint = id;
@@ -990,14 +1002,47 @@ int ipc_endpoint_wait_for(uint32_t receiver_context_id, uint32_t endpoint, uint3
     return IPC_OK;
 }
 
+/* The grant list element of `context_id` on notification endpoint `ep`, or
+ * NULL. Caller holds ep->lock. The walk is bounded by
+ * IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX. */
+static uint32_t* ipc_endpoint_find_grant_locked(ipc_endpoint_t* ep, uint32_t context_id) {
+    list_iter_t it;
+    if (ep->grant_count == 0) {
+        return 0;
+    }
+    for (uint32_t* g = (uint32_t*)list_first(&ep->grants, &it); g; g = (uint32_t*)list_next(&it)) {
+        if (*g == context_id) {
+            return g;
+        }
+    }
+    return 0;
+}
+
+/* Remove `context_id`'s grant from `ep`, if it holds one. Caller holds
+ * ep->lock. A context holds at most one element (ipc_notify_grant is
+ * idempotent), so the walk stops at the first match, before list_remove
+ * invalidates the iterator. */
+static void ipc_endpoint_drop_grant_locked(ipc_endpoint_t* ep, uint32_t context_id) {
+    uint32_t* g = ipc_endpoint_find_grant_locked(ep, context_id);
+    if (g && list_remove(&ep->grants, g) == 0) {
+        ep->grant_count--;
+    }
+}
+
 int ipc_notify_from(uint32_t sender_context_id, uint32_t endpoint) {
     int rc = IPC_OK;
-    /* Only the owner (or the kernel) may raise a notification -- unlike a
-     * message send, which any context may perform against any endpoint. */
-    ipc_endpoint_t* ep = ipc_endpoint_acquire_owned(
-        endpoint, IPC_ENDPOINT_TYPE_NOTIFICATION, sender_context_id, &rc);
+    /* A notification is raised by its owner, the kernel, or a context the owner
+     * granted (ipc_notify_grant) -- unlike a message send, which any context
+     * may perform against any endpoint. */
+    ipc_endpoint_t* ep = ipc_endpoint_acquire(endpoint, IPC_ENDPOINT_TYPE_NOTIFICATION, &rc);
     if (!ep) {
         return rc;
+    }
+    if (sender_context_id != IPC_CONTEXT_KERNEL &&
+        ep->header.owner_context_id != sender_context_id &&
+        !ipc_endpoint_find_grant_locked(ep, sender_context_id)) {
+        ksync_spinlock_unlock(&ep->lock);
+        return IPC_ERR_PERM;
     }
 
     if (ep->notify_count != UINT32_MAX) {
@@ -1038,6 +1083,130 @@ int ipc_wait_for(uint32_t receiver_context_id, uint32_t endpoint) {
         return IPC_EMPTY;
     }
     ep->notify_count--;
+    ksync_spinlock_unlock(&ep->lock);
+    return IPC_OK;
+}
+
+/* Insert `grantee_context` into `endpoint`'s grant list, owner checked. Takes
+ * the endpoint's lock and no other; the list grows under it (container_alloc,
+ * as poll_struct_alloc does under ep->lock in ipc_select_add). Returns IPC_OK
+ * (also when the grant was already held), the acquire's code, or IPC_ERR_FULL
+ * at the quota or when the list cannot grow. */
+static int ipc_endpoint_insert_grant(uint32_t owner_context_id, uint32_t endpoint,
+                                     uint32_t grantee_context) {
+    int rc = IPC_OK;
+    ipc_endpoint_t* ep =
+        ipc_endpoint_acquire_owned(endpoint, IPC_ENDPOINT_TYPE_NOTIFICATION, owner_context_id, &rc);
+    if (!ep) {
+        return rc;
+    }
+    if (ipc_endpoint_find_grant_locked(ep, grantee_context)) {
+        ksync_spinlock_unlock(&ep->lock);
+        return IPC_OK;
+    }
+    if (ep->grant_count >= IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX) {
+        ksync_spinlock_unlock(&ep->lock);
+        return IPC_ERR_FULL;
+    }
+    if (!ep->grants.ops &&
+        list_init(&ep->grants, (uint32_t)sizeof(uint32_t), LIST_IMPL_LINKED, 0) != 0) {
+        ksync_spinlock_unlock(&ep->lock);
+        return IPC_ERR_FULL;
+    }
+    uint32_t* g = (uint32_t*)list_alloc(&ep->grants);
+    if (!g) {
+        ksync_spinlock_unlock(&ep->lock);
+        return IPC_ERR_FULL;
+    }
+    *g = grantee_context;
+    ep->grant_count++;
+    ksync_spinlock_unlock(&ep->lock);
+    return IPC_OK;
+}
+
+/* The grant names its grantee by an endpoint and records that endpoint's owner,
+ * and closes the race with the grantee's release the way
+ * ipc_endpoint_note_contact closes the one with a destination's: insert, drop
+ * the lock, then look the grantee endpoint up again. ipc_endpoints_release_owner
+ * releases all of a context's endpoints and prunes its grants in one pass under
+ * g_endpoint_table_lock, so a grantee endpoint that still resolves to the same
+ * owner after the insertion means that pass has not run and will drop the
+ * grant itself; one that does not means it may have run before the insertion,
+ * and the grant is taken back out. No two endpoint locks are held at once
+ * (docs/architecture/09-process-and-ipc.md, "Notify Grants: Peer Doorbells"). */
+int ipc_notify_grant(uint32_t owner_context_id, uint32_t endpoint, uint32_t grantee_endpoint) {
+    int rc = IPC_OK;
+    uint32_t grantee_context = 0;
+    uint32_t again = 0;
+
+    /* The endpoint is judged first, so a caller learns of a bad endpoint
+     * before anything about the grantee. */
+    ipc_endpoint_t* ep =
+        ipc_endpoint_acquire_owned(endpoint, IPC_ENDPOINT_TYPE_NOTIFICATION, owner_context_id, &rc);
+    if (!ep) {
+        return rc;
+    }
+    ksync_spinlock_unlock(&ep->lock);
+
+    if (ipc_endpoint_owner(grantee_endpoint, &grantee_context) != IPC_OK) {
+        return IPC_ERR_NOENT;
+    }
+    /* The kernel and the owner may always raise the endpoint; a grant would add
+     * nothing, and a kernel context is never released to prune it. */
+    if (grantee_context == IPC_CONTEXT_KERNEL || grantee_context == owner_context_id) {
+        return IPC_OK;
+    }
+    rc = ipc_endpoint_insert_grant(owner_context_id, endpoint, grantee_context);
+    if (rc != IPC_OK) {
+        return rc;
+    }
+
+#ifdef WASMOS_IPC_TEST_SEAMS
+    if (g_ipc_test_after_grant_insert) {
+        g_ipc_test_after_grant_insert(endpoint, grantee_endpoint);
+    }
+#endif
+    if (ipc_endpoint_owner(grantee_endpoint, &again) == IPC_OK && again == grantee_context) {
+        return IPC_OK;
+    }
+    ep = ipc_endpoint_acquire(endpoint, IPC_ENDPOINT_TYPE_NOTIFICATION, &rc);
+    if (ep) {
+        /* Found by context: the grantee is dead, so whichever element names it
+         * is owed to no one. */
+        ipc_endpoint_drop_grant_locked(ep, grantee_context);
+        ksync_spinlock_unlock(&ep->lock);
+    }
+    return IPC_ERR_NOENT;
+}
+
+int ipc_notify_revoke(uint32_t owner_context_id, uint32_t endpoint, uint32_t grantee_context) {
+    int rc = IPC_OK;
+    ipc_endpoint_t* ep =
+        ipc_endpoint_acquire_owned(endpoint, IPC_ENDPOINT_TYPE_NOTIFICATION, owner_context_id, &rc);
+    if (!ep) {
+        return rc;
+    }
+    ipc_endpoint_drop_grant_locked(ep, grantee_context);
+    ksync_spinlock_unlock(&ep->lock);
+    return IPC_OK;
+}
+
+int ipc_notification_take(uint32_t owner_context_id, uint32_t endpoint, uint32_t* out_count) {
+    int rc = IPC_OK;
+    if (!out_count) {
+        return IPC_ERR_INVALID;
+    }
+    ipc_endpoint_t* ep =
+        ipc_endpoint_acquire_owned(endpoint, IPC_ENDPOINT_TYPE_NOTIFICATION, owner_context_id, &rc);
+    if (!ep) {
+        return rc;
+    }
+    /* Read and cleared under the lock every raise takes, so a raise is either
+     * counted here or left for the next take, never lost; and the lock's
+     * acquire orders every store the raiser made before its ring before the
+     * caller's scan. */
+    *out_count = ep->notify_count;
+    ep->notify_count = 0;
     ksync_spinlock_unlock(&ep->lock);
     return IPC_OK;
 }
@@ -1113,6 +1282,10 @@ static void ipc_endpoint_teardown(void* elem, void* user) {
         poll_struct_free(ep->poll_struct);
         ep->poll_struct = 0;
     }
+    /* A grant ends with its endpoint; a grant records no contact and owes no
+     * hangup, so nothing is delivered for it. */
+    list_destroy(&ep->grants);
+    ep->grant_count = 0;
     ksync_spinlock_unlock(&ep->lock);
 }
 
@@ -1181,19 +1354,24 @@ static void ipc_owed_deliver(ipc_owed_t* record) {
  * IPC_ERR_PEER_GONE. Context 0 is ignored, since it is the "no context"
  * sentinel and matching on it would release endpoints indiscriminately. */
 /* Drop, from every surviving endpoint, the hangup records whose destination no
- * longer exists. Caller holds g_endpoint_table_lock and has just released a
- * context's endpoints.
+ * longer exists, and the notify grant of `released_context`. Caller holds
+ * g_endpoint_table_lock and has just released that context's endpoints.
  *
  * A server records each client it replies to, so without this its list would
  * grow by one record per client it ever served, and every send would scan
  * them. Run at each release, it keeps each list to the destinations that are
- * alive, at the cost of one walk over all contacts per ended context. The lock
- * order is table -> endpoint, so each ep->lock nests inside the table lock. */
-static void ipc_endpoints_drop_dead_contacts_locked(ipc_hangup_batch_t* batch) {
+ * alive, at the cost of one walk over all contacts per ended context. A grant
+ * ends when its grantee context is released; pruning it in the same pass, under
+ * the table lock that released the context's endpoints, is what
+ * ipc_notify_grant's re-check relies on. The lock order is table -> endpoint,
+ * so each ep->lock nests inside the table lock. */
+static void ipc_endpoints_drop_dead_peers_locked(ipc_hangup_batch_t* batch,
+                                                 uint32_t released_context) {
     list_iter_t it;
     for (ipc_endpoint_t* ep = (ipc_endpoint_t*)idtable_first(&g_endpoint_table, &it); ep;
          ep = (ipc_endpoint_t*)idtable_next(&it)) {
         ksync_spinlock_lock(&ep->lock);
+        ipc_endpoint_drop_grant_locked(ep, released_context);
         for (ipc_owed_t** link = &ep->contacts; *link;) {
             ipc_owed_t* record = *link;
             if (idtable_get(&g_endpoint_table, record->destination)) {
@@ -1223,7 +1401,7 @@ void ipc_endpoints_release_owner(uint32_t owner_context_id) {
     ksync_spinlock_unlock(&g_select_table_lock);
     ksync_spinlock_lock(&g_endpoint_table_lock);
     (void)idtable_release_owner(&g_endpoint_table, owner_context_id, ipc_endpoint_teardown, &batch);
-    ipc_endpoints_drop_dead_contacts_locked(&batch);
+    ipc_endpoints_drop_dead_peers_locked(&batch, owner_context_id);
     for (ipc_owed_t** link = &g_context_watches; *link;) {
         ipc_owed_t* record = *link;
         if (record->owner_context_id != owner_context_id) {
@@ -1911,6 +2089,18 @@ int ipc_test_set_notify_count(uint32_t endpoint, uint32_t value) {
 }
 
 void (*g_ipc_test_after_contact_insert)(uint32_t source, uint32_t destination) = 0;
+void (*g_ipc_test_after_grant_insert)(uint32_t endpoint, uint32_t grantee_endpoint) = 0;
+
+uint32_t ipc_test_grant_count(uint32_t endpoint) {
+    ipc_endpoint_t* ep = ipc_endpoint_get(endpoint);
+    uint32_t count = 0;
+    if (!ep) {
+        return 0;
+    }
+    count = ep->grant_count;
+    ksync_spinlock_unlock(&ep->lock);
+    return count;
+}
 
 uint32_t ipc_test_contact_count(uint32_t endpoint) {
     ipc_endpoint_t* ep = ipc_endpoint_get(endpoint);

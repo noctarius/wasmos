@@ -3466,6 +3466,15 @@ static uint32_t warp_ipc_last_message(uint32_t out_off, void* ctx_) {
     return warp_ipc_last_message_into(out);
 }
 
+/* hostcalls.yaml `ipc_notification_create`: a new notification endpoint's id
+ * written to the u32 at guest offset `out_off`. */
+static uint32_t warp_ipc_notification_create(uint32_t out_off, void* ctx_) {
+    uint8_t* out = warp_mem(warp_call_ctx(ctx_), out_off, sizeof(uint32_t));
+    if (!out)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    return warp_ipc_notification_create_into(out);
+}
+
 /* hostcalls.yaml `ipc_endpoint_next`: the next endpoint after `after` owned by `pid`
  * (0 = any), as a wasmos_ipc_endpoint_info_t at guest offset `out_off`. */
 static uint32_t warp_ipc_endpoint_next(uint32_t after, uint32_t pid, uint32_t out_off, void* ctx_) {

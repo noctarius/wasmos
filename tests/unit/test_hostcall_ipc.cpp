@@ -612,6 +612,70 @@ static int32_t s_notify_foreign(void) {
     (void)ipc_notification_create(OTHER_CTX, &foreign_note);
     return wp_notify((int32_t)foreign_note);
 }
+/* The notification endpoint ipc_notification_create wrote, recognised by what
+ * only a notification endpoint accepts: the caller can raise and take it. 1 when
+ * the call returned 0 and wrote such an endpoint. */
+static int32_t s_notification_create_ok(void) {
+    uint32_t out = 0xFFFFFFFFu;
+    if (warp_ipc_notification_create_into(reinterpret_cast<uint8_t*>(&out)) != 0) {
+        return 0;
+    }
+    return (wp_notify((int32_t)out) == 0 && (int32_t)warp_ipc_notification_take(out, nullptr) == 1)
+               ? 1
+               : 0;
+}
+static int32_t s_notification_create_null_out(void) {
+    return (int32_t)warp_ipc_notification_create_into(nullptr);
+}
+static int32_t s_notification_create_no_process(void) {
+    uint32_t out = 0;
+    g_have_process = 0;
+    return (int32_t)warp_ipc_notification_create_into(reinterpret_cast<uint8_t*>(&out));
+}
+static int32_t s_grant_ok(void) {
+    return (int32_t)warp_ipc_notify_grant(g_env.note_ep, g_env.foreign_ep, nullptr);
+}
+static int32_t s_grant_negative_endpoint(void) {
+    return (int32_t)warp_ipc_notify_grant((uint32_t)-1, g_env.foreign_ep, nullptr);
+}
+static int32_t s_grant_negative_grantee(void) {
+    return (int32_t)warp_ipc_notify_grant(g_env.note_ep, (uint32_t)-1, nullptr);
+}
+static int32_t s_grant_message_ep(void) {
+    return (int32_t)warp_ipc_notify_grant(g_env.msg_ep, g_env.foreign_ep, nullptr);
+}
+/* The context that owns foreign_ep rings the caller's doorbell once granted. */
+static int32_t s_granted_context_rings(void) {
+    (void)warp_ipc_notify_grant(g_env.note_ep, g_env.foreign_ep, nullptr);
+    g_proc.context_id = OTHER_CTX;
+    int32_t rc = wp_notify((int32_t)g_env.note_ep);
+    g_proc.context_id = CALLER_CTX;
+    return rc;
+}
+static int32_t s_revoked_context_is_refused(void) {
+    (void)warp_ipc_notify_grant(g_env.note_ep, g_env.foreign_ep, nullptr);
+    (void)warp_ipc_notify_revoke(g_env.note_ep, OTHER_CTX, nullptr);
+    g_proc.context_id = OTHER_CTX;
+    int32_t rc = wp_notify((int32_t)g_env.note_ep);
+    g_proc.context_id = CALLER_CTX;
+    return rc;
+}
+static int32_t s_revoke_negative(void) {
+    return (int32_t)warp_ipc_notify_revoke((uint32_t)-1, OTHER_CTX, nullptr);
+}
+static int32_t s_take_counts_and_clears(void) {
+    (void)wp_notify((int32_t)g_env.note_ep);
+    (void)wp_notify((int32_t)g_env.note_ep);
+    int32_t first = (int32_t)warp_ipc_notification_take(g_env.note_ep, nullptr);
+    int32_t second = (int32_t)warp_ipc_notification_take(g_env.note_ep, nullptr);
+    return first * 10 + second;
+}
+static int32_t s_take_negative(void) {
+    return (int32_t)warp_ipc_notification_take((uint32_t)-1, nullptr);
+}
+static int32_t s_take_message_ep(void) {
+    return (int32_t)warp_ipc_notification_take(g_env.msg_ep, nullptr);
+}
 static int32_t s_select_create_ok(void) {
     int32_t sel = wp_select_create();
     if (sel > 0) {
@@ -748,6 +812,26 @@ static const Scenario k_scenarios[] = {
      -2,
      s_notify_foreign,
      "DENIED, distinct from both of the above"},
+
+    {"notification_create writes a notification endpoint", 1, s_notification_create_ok, nullptr},
+    {"notification_create(NULL out)",
+     WASMOS_ERR_KERNEL_BAD_POINTER,
+     s_notification_create_null_out,
+     nullptr},
+    {"notification_create(no process)", -4, s_notification_create_no_process, nullptr},
+    {"notify_grant(valid)", 0, s_grant_ok, nullptr},
+    {"notify_grant(negative endpoint)", -1, s_grant_negative_endpoint, nullptr},
+    {"notify_grant(negative grantee)", -1, s_grant_negative_grantee, nullptr},
+    {"notify_grant(message endpoint)", -7, s_grant_message_ep, nullptr},
+    {"notify from a granted context", 0, s_granted_context_rings, nullptr},
+    {"notify from a revoked context", -2, s_revoked_context_is_refused, nullptr},
+    {"notify_revoke(negative endpoint)", -1, s_revoke_negative, nullptr},
+    {"notification_take counts, then clears",
+     20,
+     s_take_counts_and_clears,
+     "two rings read as 2, and the second take reads 0"},
+    {"notification_take(negative handle)", -1, s_take_negative, nullptr},
+    {"notification_take(message endpoint)", -7, s_take_message_ep, nullptr},
 
     {"select_create(valid) returns a handle", 1, s_select_create_ok, nullptr},
     {"select_add(valid)", 0, s_select_add_ok, nullptr},

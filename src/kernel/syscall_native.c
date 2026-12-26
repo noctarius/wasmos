@@ -477,3 +477,33 @@ int64_t sys_native_xfer_buffer_lent_borrow(process_t* caller, uint32_t buffer_id
         caller->context_id, buffer_id, lender_endpoint, flags, &borrow_id);
     return rc != 0 ? rc : (int64_t)borrow_id;
 }
+
+int64_t sys_native_ipc_notification_create(process_t* caller) {
+    uint32_t endpoint = IPC_ENDPOINT_NONE;
+    int rc = ipc_notification_create(caller->context_id, &endpoint);
+    if (rc != IPC_OK) {
+        return rc;
+    }
+    return (int64_t)endpoint;
+}
+
+int64_t sys_native_ipc_notify_grant(process_t* caller, uint32_t endpoint,
+                                    uint32_t grantee_endpoint) {
+    return ipc_notify_grant(caller->context_id, endpoint, grantee_endpoint);
+}
+
+int64_t sys_native_ipc_notify_revoke(process_t* caller, uint32_t endpoint,
+                                     uint32_t grantee_context) {
+    return ipc_notify_revoke(caller->context_id, endpoint, grantee_context);
+}
+
+/* The cleared count, saturated at INT32_MAX as the ipc_notification_take host
+ * call answers it, so a count never reads as a code. */
+int64_t sys_native_ipc_notification_take(process_t* caller, uint32_t endpoint) {
+    uint32_t count = 0;
+    int rc = ipc_notification_take(caller->context_id, endpoint, &count);
+    if (rc != IPC_OK) {
+        return rc;
+    }
+    return count > (uint32_t)INT32_MAX ? (int64_t)INT32_MAX : (int64_t)count;
+}

@@ -225,7 +225,8 @@ typedef struct wasmos_driver_api {
      * A service may hold at most ND_BORROW_PER_OWNER_MAX (64) mappings at once,
      * so a driver that maps without unmapping starves itself. Each of
      * the four calls below returns 0 on success and -1 on failure, except
-     * xfer_buffer_borrow, which returns the grantee's borrow_id (> 0). */
+     * xfer_buffer_borrow, which returns the grantee's borrow_id (> 0) or a
+     * negative packed WASMOS_ERR_XFER_BUFFER_* / WASMOS_NOENT code. */
     void* (*xfer_buffer_map_borrowed)(uint32_t kind, uint32_t buffer_id, uint32_t borrow_id);
     int (*xfer_buffer_unmap_borrowed)(uint32_t borrow_id);
     int (*xfer_buffer_borrow)(uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags);
@@ -233,7 +234,11 @@ typedef struct wasmos_driver_api {
     int (*xfer_buffer_release)(uint32_t buffer_id);
     /* Block until `endpoint` has a queued message or timeout_ms elapses (0 =
      * forever), WITHOUT dequeuing. Lets a native service sleep at idle instead
-     * of yield-spinning its poll loop; drain afterward with ipc_recv.
+     * of yield-spinning its poll loop; drain afterward with ipc_recv. This is
+     * the kernel's ipc_endpoint_wait_for on a MESSAGE endpoint, not its
+     * notification-counter ipc_wait: a notification endpoint is refused here,
+     * and is waited on through a select set and read with
+     * ipc_notification_take.
      *
      * Returns IPC_OK (0) on any wake -- a timeout and a real arrival are not
      * distinguished, and a racing waiter may have taken the message already, so
@@ -346,6 +351,41 @@ typedef struct wasmos_driver_api {
      * INSUFFICIENT_RIGHTS, INVALID_FLAGS; INVALID_CONTEXT with no calling
      * process), or WASMOS_NOENT for an endpoint with no live owner. */
     int (*xfer_buffer_lent_borrow)(uint32_t buffer_id, uint32_t lender_endpoint, uint32_t flags);
+    /* Notification endpoints and notify grants (v20): the native equivalents of
+     * the ipc_notify, ipc_notification_create, ipc_notify_grant,
+     * ipc_notify_revoke and ipc_notification_take host calls
+     * (docs/architecture/09-process-and-ipc.md, "Notify Grants: Peer
+     * Doorbells"). A doorbell is a notification endpoint its consumer owns,
+     * watched by the consumer's select set, and raised by the processes it
+     * grants; a raise coalesces and is never refused for room.
+     *  - ipc_notify: raise `endpoint`, which the caller owns or holds a grant
+     *    on. Returns IPC_OK (0), IPC_ERR_PERM without ownership or a grant,
+     *    IPC_ERR_NOENT, or IPC_ERR_UNSUPPORTED for a message endpoint.
+     *  - ipc_notification_create: a notification endpoint owned by the calling
+     *    process, its id stored in *out_endpoint. Shares the endpoint quota.
+     *    Returns IPC_OK (0), IPC_ERR_FULL at the quota, IPC_ERR_INVALID for a
+     *    NULL out pointer, or WASMOS_ERR_KERNEL_NO_CALLER.
+     *  - ipc_notify_grant: the owner of notification endpoint `endpoint` lets
+     *    the process owning `grantee_endpoint` raise it, until revoked, until
+     *    `endpoint` is released, or until that process ends. Idempotent.
+     *    Returns IPC_OK, IPC_ERR_PERM, IPC_ERR_UNSUPPORTED, IPC_ERR_NOENT
+     *    (unknown endpoint, or a grantee endpoint that is gone), or IPC_ERR_FULL
+     *    at 1024 grants.
+     *  - ipc_notify_revoke: ends the grant of the process with context
+     *    `grantee_context` (a hangup's arg1). Returns IPC_OK, also when there
+     *    was none, or IPC_ERR_PERM / IPC_ERR_NOENT / IPC_ERR_UNSUPPORTED.
+     *  - ipc_notification_take: reads and clears the counter of a notification
+     *    endpoint the caller owns, without blocking. Returns the count
+     *    (saturated at INT32_MAX; 0 when it was not raised), or IPC_ERR_PERM /
+     *    IPC_ERR_NOENT / IPC_ERR_UNSUPPORTED.
+     * The context ids are the caller's own, as for ipc_send. */
+    int (*ipc_notify)(uint32_t sender_context_id, uint32_t endpoint);
+    int (*ipc_notification_create)(uint32_t* out_endpoint);
+    int (*ipc_notify_grant)(uint32_t owner_context_id, uint32_t endpoint,
+                            uint32_t grantee_endpoint);
+    int (*ipc_notify_revoke)(uint32_t owner_context_id, uint32_t endpoint,
+                             uint32_t grantee_context);
+    int (*ipc_notification_take)(uint32_t owner_context_id, uint32_t endpoint);
 } wasmos_driver_api_t;
 
 /* `kind` argument to the xfer_buffer_* calls, naming what backs the object.
@@ -364,7 +404,7 @@ typedef struct wasmos_driver_api {
  * checks both before using any function pointer; see those fields for what a
  * version bump obliges. */
 #define WASMOS_NATIVE_ABI_MAGIC 0x574E4150u /* 'WNAP' */
-#define WASMOS_NATIVE_ABI_VERSION 19u
+#define WASMOS_NATIVE_ABI_VERSION 20u
 
 /* Entry point that every native driver must provide via ELF e_entry.
  *

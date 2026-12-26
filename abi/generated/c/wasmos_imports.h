@@ -41,8 +41,12 @@ extern int32_t wasmos_ipc_drain(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos", "
  * on error.
  */
 extern int32_t wasmos_ipc_try_recv(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos", "ipc_try_recv");
-/* Send a contentless notification to `endpoint`; returns 0 (IPC_OK) on success,
- * negative on failure.
+/* Raise a notification endpoint the caller owns or holds a grant on
+ * (ipc_notify_grant): a doorbell that coalesces and is never refused for
+ * room. Returns 0; WASMOS_DENIED when the caller neither owns `endpoint`
+ * nor holds a grant on it; WASMOS_NOENT for an unknown endpoint;
+ * WASMOS_UNSUPPORTED for a message endpoint; WASMOS_INVAL for a negative
+ * handle.
  */
 extern int32_t wasmos_ipc_notify(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos", "ipc_notify");
 /* Read field `field` of the caller's last-received message, where 0=type,
@@ -1258,6 +1262,38 @@ extern int32_t wasmos_dl_sym(int32_t handle, const char* name, int32_t name_len,
  * WASMOS_ERR_KERNEL_NO_CALLER when the caller cannot be resolved.
  */
 extern int32_t wasmos_proc_exit_reason(int32_t code, int32_t reason) WASMOS_WASM_IMPORT("wasmos", "proc_exit_reason");
+/* Create a notification endpoint owned by the caller and write its id to
+ * `out`: a doorbell that the caller's own ipc_notify calls and those of the
+ * processes it grants (ipc_notify_grant) raise, that ipc_notification_take
+ * reads and clears, and that a select set reports ready while raised.
+ * Shares the caller's endpoint quota. Returns 0, WASMOS_FULL at the quota,
+ * or WASMOS_ERR_KERNEL_BAD_POINTER.
+ */
+extern int32_t wasmos_ipc_notification_create(uint32_t* out) WASMOS_WASM_IMPORT("wasmos", "ipc_notification_create");
+/* Let the process that owns `grantee_endpoint` ring the caller's
+ * notification endpoint `endpoint` with ipc_notify, until the caller
+ * revokes it, `endpoint` is released, or that process ends. Repeating it
+ * changes nothing. Returns 0; WASMOS_DENIED when the caller does not own
+ * `endpoint`; WASMOS_UNSUPPORTED for a message endpoint; WASMOS_NOENT for
+ * an unknown endpoint or a grantee endpoint that is gone; WASMOS_FULL at
+ * the quota (1024 grants per endpoint); WASMOS_INVAL for a negative
+ * handle.
+ */
+extern int32_t wasmos_ipc_notify_grant(int32_t endpoint, int32_t grantee_endpoint) WASMOS_WASM_IMPORT("wasmos", "ipc_notify_grant");
+/* End the grant the process with context `grantee_context` (a hangup's
+ * arg1) holds on the caller's notification endpoint `endpoint`. Its later
+ * rings are refused with WASMOS_DENIED. Returns 0, also when there was no
+ * grant; WASMOS_DENIED, WASMOS_UNSUPPORTED or WASMOS_NOENT for the
+ * endpoint; WASMOS_INVAL for a negative handle.
+ */
+extern int32_t wasmos_ipc_notify_revoke(int32_t endpoint, int32_t grantee_context) WASMOS_WASM_IMPORT("wasmos", "ipc_notify_revoke");
+/* Read and clear the caller's notification endpoint `endpoint` without
+ * blocking: returns how often it was raised since the last take, saturated
+ * at 0x7FFFFFFF, 0 when it was not. A doorbell consumer reads only zero
+ * versus non-zero. Returns WASMOS_DENIED, WASMOS_NOENT, WASMOS_UNSUPPORTED
+ * or WASMOS_INVAL for the endpoint.
+ */
+extern int32_t wasmos_ipc_notification_take(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos", "ipc_notification_take");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */
@@ -1285,6 +1321,7 @@ WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml acpi_rsdp_phys.out b
 WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_message_t) == 32, "hostcalls.yaml ipc_last_message.out bytes: 32");
 WASMOS_IMPORT_EXTENT(sizeof(wasmos_dl_load_t) == 172, "hostcalls.yaml dl_load.req bytes: 172");
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml dl_sym.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml ipc_notification_create.out bytes: 4");
 #undef WASMOS_IMPORT_EXTENT
 #endif
 

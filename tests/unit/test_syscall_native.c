@@ -861,6 +861,45 @@ static void test_endpoint_queries(void) {
     CHECK(r.r0 == IPC_ERR_INVALID && r.r1 == 0, "ipc_select_listen: more than the set holds");
 }
 
+/* The doorbell calls (docs/architecture/09-process-and-ipc.md, "Notify Grants:
+ * Peer Doorbells"): the caller's notification endpoint, a grant to the peer,
+ * the peer's ring, and the take; the context slots are not read. */
+static void test_doorbell_calls(void) {
+    reset();
+    const uint32_t theirs = endpoint_of(OTHER_CTX);
+    const int64_t bell_rc = wasmos_sys_ipc_notification_create();
+    CHECK(bell_rc > 0, "ipc_notification_create returns an id");
+    const uint32_t bell = (uint32_t)bell_rc;
+    uint32_t owner = 0;
+    CHECK(ipc_endpoint_owner(bell, &owner) == IPC_OK && owner == CALLER_CTX,
+          "the doorbell belongs to the calling context");
+    CHECK(ipc_notify_from(OTHER_CTX, bell) == IPC_ERR_PERM, "an ungranted peer cannot ring");
+
+    CHECK(wasmos_sys_ipc_notify_grant(OTHER_CTX, bell, theirs) == 0,
+          "ipc_notify_grant names the peer by its endpoint");
+    CHECK(ipc_notify_from(OTHER_CTX, bell) == IPC_OK, "the granted peer rings");
+    CHECK(wasmos_sys_ipc_notify(bell) == 0, "the owner rings its own doorbell");
+    CHECK(wasmos_sys_ipc_notification_take(OTHER_CTX, bell) == 2, "the take reads both rings");
+    CHECK(wasmos_sys_ipc_notification_take(OTHER_CTX, bell) == 0, "and cleared them");
+
+    CHECK(wasmos_sys_ipc_notify_revoke(OTHER_CTX, bell, OTHER_CTX) == 0,
+          "ipc_notify_revoke names the peer by context");
+    CHECK(ipc_notify_from(OTHER_CTX, bell) == IPC_ERR_PERM, "the revoked peer is refused");
+
+    uint32_t their_bell = 0;
+    CHECK(ipc_notification_create(OTHER_CTX, &their_bell) == IPC_OK,
+          "fixture: the peer's doorbell");
+    CHECK(wasmos_sys_ipc_notify_grant(OTHER_CTX, their_bell, bell) == IPC_ERR_PERM,
+          "a grant on the peer's doorbell is refused, whatever the context slot says");
+    CHECK(wasmos_sys_ipc_notification_take(OTHER_CTX, their_bell) == IPC_ERR_PERM,
+          "and so is a take");
+    CHECK(wasmos_sys_ipc_notify(their_bell) == IPC_ERR_PERM, "and a ring");
+    CHECK(wasmos_sys_ipc_notification_take(OTHER_CTX, theirs) == IPC_ERR_UNSUPPORTED,
+          "a message endpoint cannot be taken");
+    ipc_endpoints_release_owner(CALLER_CTX);
+    ipc_endpoints_release_owner(OTHER_CTX);
+}
+
 int main(void) {
     struct {
         const char* name;
@@ -882,6 +921,7 @@ int main(void) {
         {"N12 spawn_info", test_spawn_info},
         {"N13 early log", test_early_log},
         {"N14 endpoint queries", test_endpoint_queries},
+        {"N15 doorbell calls", test_doorbell_calls},
     };
 
     ipc_init();

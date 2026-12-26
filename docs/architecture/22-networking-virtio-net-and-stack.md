@@ -643,6 +643,18 @@ has one writer, so neither party needs an atomic read-modify-write on it. Both w
 
 #### Doorbells and wakeups
 
+- **Designed, not implemented (#1062): the TX doorbell as a notify grant.**
+  net-stack owns one TX doorbell, a notification endpoint in its select set,
+  and grants each client a ring of it on `NET_IPC_SOCKET_OPEN` and
+  `NET_IPC_ACCEPT`, returning the endpoint in the reply's `arg1`
+  ([Process Model and IPC](09-process-and-ipc.md), "Notify Grants: Peer
+  Doorbells"). A client rings it after each write to a TX ring; a ring is never
+  refused, so `NET_IPC_TX_NOTIFY` and the client's owed-doorbell bookkeeping go.
+  On each wake net-stack takes the bit and drains every socket whose TX ring
+  holds bytes. It never revokes: the kernel drops a grant when its client
+  ends. net-stack's wakeups to the client stay messages, since a full client
+  queue already wakes its owner. The bullets below describe the implemented
+  message doorbells.
 - Two doorbell directions (control-plane IPC messages carrying no payload,
   `arg0` = socket ID): `NET_IPC_TX_NOTIFY` from the client, which net-stack
   answers only on error, and `NET_IPC_RX_NOTIFY` and

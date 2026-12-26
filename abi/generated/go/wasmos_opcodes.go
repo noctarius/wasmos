@@ -1398,11 +1398,10 @@ const WASMOS_IPC_SHUTDOWN_REQ int32 = 0xFF02
 // message queued before them, so a client's last requests are served
 // before its state is released.
 //
-// A dead endpoint tracks a bounded number of destinations
-// (IPC_ENDPOINT_CONTACTS_MAX). A client that talked to more services than
-// that, or whose record could not be allocated, leaves the untracked ones
-// unnotified, which is a leak rather than an error; the reap reports it on
-// the serial console.
+// An endpoint's destination list has no fixed size: it holds one record
+// per destination that is still alive. Only a record that could not be
+// allocated leaves a destination unnotified, which is a leak rather than
+// an error; the reap reports it on the serial console.
 const WASMOS_IPC_HANGUP int32 = 0xFF03
 // kernel -> kmsg subscriber: kernel log has been appended since the last
 // notify. Fire-and-forget, no payload (arg0..arg3 = 0): the subscriber pages

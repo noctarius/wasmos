@@ -23,7 +23,7 @@ is `static` to its file unless it is a struct member.
 | `process_t.runtime_lock`   | `process.c`                        | Entry into one wasm runtime (noirq)                          |
 | `g_endpoint_table_lock`    | `ipc.c`                            | IPC endpoint table                                           |
 | `g_select_table_lock`      | `ipc.c`                            | IPC select-set table                                         |
-| `ep->lock`                 | `ipc.c`                            | One endpoint's queue and waiter state                        |
+| `ep->lock`                 | `ipc.c`                            | One endpoint's queue, waiter state and notify-grant list     |
 | `g_syscall_ipc_call_lock`  | `syscall.c`                        | Per-process `IPC_CALL` reply slots and issued request ids    |
 | futex bucket lock          | `futex.c`                          | One hash bucket of futex entries                             |
 | `g_user_mutex_lock`        | `user_mutex.c`                     | User mutex try-lock and unlock                               |
@@ -243,6 +243,12 @@ Before adding a `spinlock_lock` call, answer:
   the endpoint lock to prevent the slot being freed between lookup and lock.
   The table lock is released immediately after `ep->lock` is acquired.  All
   subsequent work is done under `ep->lock` alone.
+- A notification endpoint's grant list (`grants`, `grant_count`) is read and
+  changed under its `ep->lock` only; growing it allocates under that lock.
+  `ipc_notify_grant` re-checks its grantee endpoint after dropping `ep->lock`,
+  never while holding it, so two endpoint locks are never held. The release
+  sweep (`ipc_endpoints_drop_dead_peers_locked`) takes each surviving
+  endpoint's lock in turn under `g_endpoint_table_lock`.
 
 - SMP interrupt safety: `ksync_spinlock_lock` (and `spinlock_lock` below it) saves
   and masks interrupts on the local CPU and disables preemption, so no interrupt

@@ -192,8 +192,9 @@ typedef struct {
     ipc_owed_t         *pending_head; /* owed messages waiting for a free slot */
     ipc_owed_t         *pending_tail;
     uint32_t            replies_owed;     /* reserved replies not yet in the ring */
-    uint32_t            reserves_replies; /* requests to it are answered with reserved
-                                           * replies, so senders are bounded */
+    ipc_reply_request_fn reply_requests;  /* the request types answered with reserved
+                                           * replies, whose senders are bounded; NULL
+                                           * for an ordinary endpoint */
 } ipc_endpoint_t;
 ```
 
@@ -338,22 +339,41 @@ owner endpoint (`process_manager_reply.c`, `pm_reply_*`):
   endpoint) carrying `WASMOS_ERR_PROC_PM_REPLY_RESERVE`, which says nothing
   happened and the request may be repeated. Only that answer can still meet a
   full queue; the refusal is then counted on the client's endpoint (`lsipc`)
-  and the PM logs it. A request whose source is no longer a live message
+  and the PM logs it. `PROC_IPC_NOTIFY_READY` is the one exception: its sender
+  does not wait for the ack, and a child refused readiness would leave its
+  spawner waiting, so it is performed without a reservation and acked with an
+  ordinary send, which a full queue may refuse. A request whose source is no longer a live message
   endpoint has nobody to answer and is handled with no reservation, its answer
   an ordinary send as before.
 - **The bound.** Every message endpoint counts the replies reserved for it that
   have not entered its ring (`replies_owed`): a reservation adds one; the reply
   entering the ring, at once or from the pending list, and a cancelled
-  reservation take it away. A server endpoint marked with
-  `ipc_endpoint_reserve_replies` admits a request only from a source endpoint
-  owed fewer than `IPC_REPLIES_OWED_MAX` (32) replies. Past that, `ipc_send_from`
-  refuses the request with `IPC_ERR_FULL` and records the refusal on the server
-  endpoint, as it does for a full queue. Requests admitted before the bound was
-  reached can still be queued at the server, at most `IPC_QUEUE_DEPTH` of them,
-  so one source endpoint holds at most `IPC_REPLIES_OWED_MAX + IPC_QUEUE_DEPTH -
-  1` reply records, and a context at most `IPC_ENDPOINT_PER_CONTEXT_MAX` times
-  that. A sender drops below the bound by draining its own endpoint. Kernel
-  senders are not checked.
+  reservation take it away. A reply the server still holds -- a path read, a
+  synchronous spawn, a `PROC_IPC_WAIT` -- counts until it is posted. A server
+  endpoint marked with `ipc_endpoint_reserve_replies` names the types it
+  answers (`ipc_reply_request_fn`) and admits a request of one only from a
+  source endpoint owed fewer than `IPC_REPLIES_OWED_MAX` (32) replies. Past
+  that, `ipc_send_from` refuses the request with `IPC_ERR_FULL` and records the
+  refusal on the server endpoint, as it does for a full queue. Anything else
+  sent to the server -- a reply to a request of the server's own, a notice such
+  as `WASMOS_IPC_SHUTDOWN_DONE` -- is not a request and is admitted, so the
+  bound never costs the server an answer it waits for. Requests admitted before
+  the bound was reached can still be queued at the server, at most
+  `IPC_QUEUE_DEPTH` of them, so one source endpoint holds at most
+  `IPC_REPLIES_OWED_MAX + IPC_QUEUE_DEPTH - 1` reply records, and a context at
+  most `IPC_ENDPOINT_PER_CONTEXT_MAX` times that. Kernel senders are not
+  checked.
+- **Leaving the bound.** A sender drops below the bound as its posted replies
+  reach its ring -- it drains its endpoint -- and as the server answers the
+  requests it holds; draining does not release a reply the server has not
+  posted. A client with `IPC_REPLIES_OWED_MAX` later-answered requests
+  outstanding on one endpoint (waits on children that have not exited, say) is
+  refused there until one is answered, and asks from another endpoint of its
+  own, which has a bound of its own. The answers to requests a client does not
+  wait for -- `PROC_IPC_NOTIFY_READY`'s ack, a fire-and-forget registration's
+  -- are reserved replies too: they stay kernel records until the client drains
+  its endpoint or the endpoint is destroyed, and count toward the bound
+  meanwhile.
 
 The bound is enforced at the client's send because the server cannot enforce it
 at its receive: an endpoint is a FIFO, so a server that stopped taking from one

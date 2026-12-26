@@ -101,10 +101,11 @@ typedef struct {
      * source of a request to a reply-reserving server, so every access is
      * atomic. */
     uint32_t replies_owed;
-    /* Set by ipc_endpoint_reserve_replies: requests sent to this endpoint are
-     * answered with reserved replies, so a sender owed IPC_REPLIES_OWED_MAX of
-     * them is refused. Written and read under this endpoint's lock. */
-    uint32_t reserves_replies;
+    /* Set by ipc_endpoint_reserve_replies: the types this endpoint's server
+     * answers with reserved replies, so a request of one from a sender owed
+     * IPC_REPLIES_OWED_MAX of them is refused. NULL for an ordinary endpoint.
+     * Written and read under this endpoint's lock. */
+    ipc_reply_request_fn reply_requests;
 } ipc_endpoint_t;
 
 /* Select-set: watches up to IPC_SELECT_EPS_MAX endpoints simultaneously. */
@@ -375,7 +376,7 @@ static int ipc_endpoint_create_typed(uint32_t owner_context_id, ipc_endpoint_typ
     ep->pending_head = 0;
     ep->pending_tail = 0;
     __atomic_store_n(&ep->replies_owed, 0u, __ATOMIC_RELAXED);
-    ep->reserves_replies = 0;
+    ep->reply_requests = 0;
     uint32_t id = ep->header.id;
     ksync_spinlock_unlock(&g_endpoint_table_lock);
     *out_endpoint = id;
@@ -881,12 +882,13 @@ int ipc_send_from(uint32_t sender_context_id, uint32_t endpoint, const ipc_messa
      *
      * A reply-reserving server admits no request from a source it may already
      * owe IPC_REPLIES_OWED_MAX replies (docs/architecture/09-process-and-ipc.md,
-     * "Reserved Replies"). The count was read before this lock was taken, so a
+     * "Reserved Replies"); replies and notices to it are not requests and are
+     * admitted. The count was read before this lock was taken, so a
      * reservation made meanwhile is not seen: what slips past is bounded by the
      * requests that fit in this queue. Kernel senders were not looked up and
      * read 0. */
-    if (ep->count >= IPC_QUEUE_DEPTH ||
-        (ep->reserves_replies && source_replies_owed >= IPC_REPLIES_OWED_MAX)) {
+    if (ep->count >= IPC_QUEUE_DEPTH || (source_replies_owed >= IPC_REPLIES_OWED_MAX &&
+                                         ep->reply_requests && ep->reply_requests(message->type))) {
         ipc_endpoint_note_refusal_locked(ep, message);
         ksync_spinlock_unlock(&ep->lock);
         return IPC_ERR_FULL;
@@ -1420,14 +1422,18 @@ void ipc_owed_cancel(ipc_owed_t* owed) {
     kmem_free(owed);
 }
 
-int ipc_endpoint_reserve_replies(uint32_t owner_context_id, uint32_t endpoint) {
+int ipc_endpoint_reserve_replies(uint32_t owner_context_id, uint32_t endpoint,
+                                 ipc_reply_request_fn is_request) {
     int rc = IPC_OK;
+    if (!is_request) {
+        return IPC_ERR_INVALID;
+    }
     ipc_endpoint_t* ep =
         ipc_endpoint_acquire_owned(endpoint, IPC_ENDPOINT_TYPE_MESSAGE, owner_context_id, &rc);
     if (!ep) {
         return rc;
     }
-    ep->reserves_replies = 1u;
+    ep->reply_requests = is_request;
     ksync_spinlock_unlock(&ep->lock);
     return IPC_OK;
 }

@@ -329,7 +329,8 @@ class ProcessManager {
             }
             /* Every request on it is answered with a reserved reply, so a client
              * owed IPC_REPLIES_OWED_MAX of them is refused at its send. */
-            if (ipc_endpoint_reserve_replies(process->context_id, proc_endpoint) != IPC_OK) {
+            if (ipc_endpoint_reserve_replies(
+                    process->context_id, proc_endpoint, pm_answers_request) != IPC_OK) {
                 klog_write("[pm] endpoint reply reservation failed\n");
                 process_set_exit_status(process, -1);
                 return PROCESS_RUN_EXITED;
@@ -428,7 +429,7 @@ class ProcessManager {
             pm_shutdown_note_done(&msg);
             return PROCESS_RUN_YIELDED;
         }
-        const uint32_t error_type = request_error_type(msg.type);
+        const uint32_t error_type = pm_request_error_type(msg.type);
         if (error_type == 0) {
             /* Unknown/unsolicited type — almost always a stray reply (a *_RESP
              * or *_ERROR) that got misrouted to PM's well-known proc endpoint.
@@ -440,10 +441,15 @@ class ProcessManager {
         /* The reply is reserved before the request is performed, so the answer
          * cannot meet a full queue; without the record nothing is performed
          * (docs/architecture/09-process-and-ipc.md, "Reserved Replies"). */
-        if (pm_reply_reserve(proc_endpoint, &msg, &g_pm.reply) != 0) {
+        if (pm_reply_reserve(proc_endpoint, &msg, &g_pm.reply) != 0 &&
+            msg.type != PROC_IPC_NOTIFY_READY) {
             pm_reply_unreserved(process->context_id, proc_endpoint, &msg, error_type);
             return PROCESS_RUN_YIELDED;
         }
+        /* PROC_IPC_NOTIFY_READY is the exception: its sender does not wait for
+         * the ack, and a child refused readiness would stay unready while its
+         * spawner waits, so it is performed even without a reservation and
+         * acked with an ordinary send. */
 
         int rc = 0;
         switch (msg.type) {
@@ -554,45 +560,6 @@ class ProcessManager {
         }
 
         return PROCESS_RUN_YIELDED;
-    }
-
-    /* The type of the failure reply to a request of `type` the PM serves --
-     * SVC_IPC_ERROR for the registry's requests, PROC_IPC_ERROR for the rest --
-     * or 0 for a type it does not serve, which is not answered at all. */
-    static uint32_t request_error_type(uint32_t type) {
-        switch (type) {
-        case SVC_IPC_REGISTER_REQ:
-        case SVC_IPC_REGISTER_DESC_REQ:
-        case SVC_IPC_LOOKUP_REQ:
-        case SVC_IPC_LOOKUP_CLASS_REQ:
-        case SVC_IPC_SUBSCRIBE_CLASS_REQ:
-        case SVC_IPC_UNREGISTER_CLASS_REQ:
-        case SVC_IPC_UNSUBSCRIBE_CLASS_REQ:
-        case SVC_IPC_SUBSCRIBE_NAME_REQ:
-        case SVC_IPC_UNSUBSCRIBE_NAME_REQ:
-            return SVC_IPC_ERROR;
-        case PROC_IPC_SPAWN:
-        case PROC_IPC_SPAWN_CAPS_V2:
-        case PROC_IPC_SPAWN_PATH:
-        case PROC_IPC_SPAWN_WATCHED:
-        case PROC_IPC_SPAWN_SYNC:
-        case PROC_IPC_SPAWN_PATH_SYNC:
-        case PROC_IPC_NOTIFY_READY:
-        case PROC_IPC_MODULE_META_DESC:
-        case PROC_IPC_MODULE_META_FILE:
-        case PROC_IPC_APP_ASSET:
-        case PROC_IPC_APP_VERIFY:
-        case PROC_IPC_SIGNED_FILE_READ:
-        case PROC_IPC_MODULE_META_PATH:
-        case PROC_IPC_SUBSYSTEM_REGISTER_BROKER:
-        case PROC_IPC_EXEC_HANDLER_REGISTER:
-        case PROC_IPC_KILL:
-        case PROC_IPC_STATUS:
-        case PROC_IPC_WAIT:
-            return PROC_IPC_ERROR;
-        default:
-            return 0;
-        }
     }
 };
 

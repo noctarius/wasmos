@@ -425,6 +425,14 @@ int pm_reply(uint32_t pm_context_id, const ipc_message_t* resp);
 ipc_owed_t* pm_reply_take(void);
 /* Give a reservation up without answering, and clear *reply. */
 void pm_reply_drop(ipc_owed_t** reply);
+/* The type of the failure reply to a request of `type` the PM answers on its
+ * proc endpoint -- SVC_IPC_ERROR for the registry's requests, PROC_IPC_ERROR
+ * for the rest -- or 0 for a type it does not answer: WASMOS_IPC_SHUTDOWN_DONE,
+ * replies from services the PM asked, and unknown types. */
+uint32_t pm_request_error_type(uint32_t type);
+/* pm_request_error_type(type) != 0: the ipc_reply_request_fn of the proc
+ * endpoint, so the reply bound refuses only requests the PM answers. */
+int pm_answers_request(uint32_t type);
 /* Refuse `request`, whose reply could not be reserved, with an ordinary send of
  * `error_type` carrying WASMOS_ERR_PROC_PM_REPLY_RESERVE in arg1 (arg0 = the
  * request type), from `server`. A refusal that meets a full queue is logged. */

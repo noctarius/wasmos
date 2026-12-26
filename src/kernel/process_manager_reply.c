@@ -73,3 +73,43 @@ void pm_reply_unreserved(uint32_t pm_context_id, uint32_t server, const ipc_mess
                     (unsigned)request->source);
     }
 }
+
+uint32_t pm_request_error_type(uint32_t type) {
+    switch (type) {
+    case SVC_IPC_REGISTER_REQ:
+    case SVC_IPC_REGISTER_DESC_REQ:
+    case SVC_IPC_LOOKUP_REQ:
+    case SVC_IPC_LOOKUP_CLASS_REQ:
+    case SVC_IPC_SUBSCRIBE_CLASS_REQ:
+    case SVC_IPC_UNREGISTER_CLASS_REQ:
+    case SVC_IPC_UNSUBSCRIBE_CLASS_REQ:
+    case SVC_IPC_SUBSCRIBE_NAME_REQ:
+    case SVC_IPC_UNSUBSCRIBE_NAME_REQ:
+        return SVC_IPC_ERROR;
+    case PROC_IPC_SPAWN:
+    case PROC_IPC_SPAWN_CAPS_V2:
+    case PROC_IPC_SPAWN_PATH:
+    case PROC_IPC_SPAWN_WATCHED:
+    case PROC_IPC_SPAWN_SYNC:
+    case PROC_IPC_SPAWN_PATH_SYNC:
+    case PROC_IPC_NOTIFY_READY:
+    case PROC_IPC_MODULE_META_DESC:
+    case PROC_IPC_MODULE_META_FILE:
+    case PROC_IPC_APP_ASSET:
+    case PROC_IPC_APP_VERIFY:
+    case PROC_IPC_SIGNED_FILE_READ:
+    case PROC_IPC_MODULE_META_PATH:
+    case PROC_IPC_SUBSYSTEM_REGISTER_BROKER:
+    case PROC_IPC_EXEC_HANDLER_REGISTER:
+    case PROC_IPC_KILL:
+    case PROC_IPC_STATUS:
+    case PROC_IPC_WAIT:
+        return PROC_IPC_ERROR;
+    default:
+        return 0;
+    }
+}
+
+int pm_answers_request(uint32_t type) {
+    return pm_request_error_type(type) != 0;
+}

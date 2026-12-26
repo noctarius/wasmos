@@ -842,6 +842,13 @@ static void pmsys_on_message(uint32_t pm_ctx, const ipc_message_t* msg) {
     }
 }
 
+/* The requests pmsys_on_request answers with a reserved reply: the owner
+ * endpoint's ipc_reply_request_fn. The sysfs's answers to the PM's
+ * registration are not requests, and are never refused for the reply bound. */
+static int pmsys_answers_request(uint32_t type) {
+    return type == SYSFS_RENDER_REQ || type == SYSFS_LIST_REQ || type == SYSFS_LOOKUP_REQ;
+}
+
 void pm_sysfs_poll(uint32_t pm_context_id) {
     ipc_message_t msg;
     if (g_owner_ep == IPC_ENDPOINT_NONE) {
@@ -859,7 +866,8 @@ int pm_sysfs_init(uint32_t pm_context_id, uint32_t owner_endpoint) {
     g_owner_ep = owner_endpoint;
     /* Its requests are answered with reserved replies, so the sysfs is refused
      * at its send while it is owed IPC_REPLIES_OWED_MAX of them. */
-    if (ipc_endpoint_reserve_replies(pm_context_id, owner_endpoint) != IPC_OK) {
+    if (ipc_endpoint_reserve_replies(pm_context_id, owner_endpoint, pmsys_answers_request) !=
+        IPC_OK) {
         return WASMOS_ERR_PROC_PM_REPLY_ENDPOINT;
     }
     if (capability_grant_name(pm_context_id, (const uint8_t*)cap, sizeof(cap) - 1u, 0) != 0) {

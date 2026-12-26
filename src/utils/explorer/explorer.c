@@ -36,17 +36,25 @@
  * does, and for a file some app opens "Open with" lists every one, in the
  * registry's order, and starts the one chosen on the file.
  *
- * -v writes the status line to the console as "explorer: <path>: <status>"
+ * -v writes the status line to the console as "[explorer] <path>: <status>"
  * once the frame showing it has been presented. -vv also writes
- * "explorer: package <path>: <display name>", with " (icon)" when the
+ * "[explorer] package <path>: <display name>", with " (icon)" when the
  * package's icon was registered, once a package's row shows what its
  * manifest says, then where each row in sight is on screen,
- * "explorer: row <name> at <x> <y>", and "explorer: <directory>: packages
- * read" once every package of the listing has been; "explorer: trust <path>:
+ * "[explorer] row <name> at <x> <y>", and "[explorer] <directory>: packages
+ * read" once every package of the listing has been; "[explorer] trust <path>:
  * <trust>[ renamed][ unchecked][ withheld]" for each package row the registry's
- * answer marks, and "explorer: <directory>: packages described" once every
+ * answer marks, and "[explorer] <directory>: packages described" once every
  * package of the listing has been asked about; and once a popup of the
- * context menu shows, "explorer: menu <title> at <x> <y> <w> <h>: <entries>".
+ * context menu shows, "[explorer] menu <title> at <x> <y> <w> <h>: <entries>".
+ * These lines arrive unprompted, on the console the shell started explorer
+ * from, so one can land inside a command being typed there. Each carries the
+ * bracketed tag every service's log line carries, which is what tells a whole
+ * log line apart from the echo it interrupts (scripts/qemu_test_framework.py,
+ * find_echo), and is one printf, which libc writes in one console write up to
+ * 256 bytes.
+ * TODO(#1100): a line past 256 bytes (a long path) is written in several
+ * console writes, and a key echoed between them cuts the line inside the echo.
  * Without either explorer produces no console output. The proc
  * endpoint comes from wasmos_startup_arg(0). Returns 0 once the window is
  * closed, 1 if the endpoints or the UI could not be created.
@@ -427,7 +435,7 @@ static void explorer_print_status(void) {
         return;
     }
     g_status_unprinted = 0;
-    printf("explorer: %s: %s\n", g_current_path, (td && td->text) ? td->text : "");
+    printf("[explorer] %s: %s\n", g_current_path, (td && td->text) ? td->text : "");
 }
 
 static void explorer_set_statusf_error(const char* what, const char* path, int32_t code) {
@@ -1385,7 +1393,7 @@ static void explorer_package_show(int32_t index, const char* path) {
     }
     explorer_row_update(index);
     if (g_verbose >= 2) {
-        printf("explorer: package %s: %s%s\n",
+        printf("[explorer] package %s: %s%s\n",
                path,
                e->title ? e->title : e->name,
                e->icon != UI_ICON_NONE ? " (icon)" : "");
@@ -1825,7 +1833,7 @@ static void explorer_on_described(void* user, const wasmos_ipc_message_t* msg) {
         explorer_row_update(i);
         /* Only the marked rows: a folder of packages would flood the console. */
         if (g_verbose >= 2 && explorer_badge(e) != UI_BADGE_NONE)
-            printf("explorer: trust %s: %s%s%s%s\n",
+            printf("[explorer] trust %s: %s%s%s%s\n",
                    file,
                    wasmos_app_trust_name(e->trust),
                    (e->trust_flags & WASMOS_APPREG_ENTRY_RENAMED) ? " renamed" : "",
@@ -1896,7 +1904,7 @@ static void explorer_describe_next(void) {
         any = g_entries.items[i].trust_asked;
     if (g_verbose >= 2 && any && !g_describe_reported) {
         g_describe_reported = 1;
-        printf("explorer: %s: packages described\n", g_current_path);
+        printf("[explorer] %s: packages described\n", g_current_path);
     }
 }
 
@@ -2383,9 +2391,16 @@ static void explorer_on_list_secondary(ui_context_t* ctx, int32_t id, int32_t in
 }
 
 /* -vv: write where a popup of the context menu is once it shows,
- * "explorer: menu <title> at <x> <y> <w> <h>: <entry> | <entry> ...", screen
- * coordinates, the entries top to bottom, every row the same height. */
+ * "[explorer] menu <title> at <x> <y> <w> <h>: <entry> | <entry> ...", screen
+ * coordinates, the entries top to bottom, every row the same height. The line
+ * is formatted whole and written with one printf, newline included, within
+ * libc's 256-byte console write. An entry that does not fit whole is left out
+ * with every entry after it, and " ..." ends the line in their place. */
 static void explorer_menu_report_one(int32_t menu_id, const char* title, int32_t* reported) {
+    static const char more[] = " ...";
+    char line[255]; /* 254 characters and the NUL; the newline makes 255 */
+    char entry[sizeof(line)];
+    size_t len;
     ui_rect_t r;
     if (!ui_menu_popup_rect(&g_ctx, menu_id, &r)) {
         *reported = 0;
@@ -2394,17 +2409,36 @@ static void explorer_menu_report_one(int32_t menu_id, const char* title, int32_t
     if (*reported)
         return;
     *reported = 1;
-    printf("explorer: menu %s at %d %d %d %d:", title, (int)r.x, (int)r.y, (int)r.w, (int)r.h);
+    snprintf(line,
+             sizeof(line),
+             "[explorer] menu %s at %d %d %d %d:",
+             title,
+             (int)r.x,
+             (int)r.y,
+             (int)r.w,
+             (int)r.h);
+    len = strlen(line);
     const ui_component_t* menu = ui_component_by_id(&g_ctx, menu_id);
     for (int32_t cid = menu ? menu->first_child_id : 0; cid > 0;) {
         const ui_component_t* child = ui_component_by_id(&g_ctx, cid);
         if (!child)
             break;
-        printf(
-            "%s %s", cid == menu->first_child_id ? "" : " |", ui_component_get_text(&g_ctx, cid));
+        const int n = snprintf(entry,
+                               sizeof(entry),
+                               "%s %s",
+                               cid == menu->first_child_id ? "" : " |",
+                               ui_component_get_text(&g_ctx, cid));
+        /* An entry with others after it also leaves room for " ...". */
+        const size_t reserve = child->next_sibling_id > 0 ? sizeof(more) - 1 : 0;
+        if (n < 0 || len + (size_t)n + reserve + 1 > sizeof(line)) {
+            str_copy(line + len, sizeof(line) - len, more);
+            break;
+        }
+        str_copy(line + len, sizeof(line) - len, entry);
+        len += (size_t)n;
         cid = child->next_sibling_id;
     }
-    printf("\n");
+    printf("%s\n", line);
 }
 
 static void explorer_menu_report(void) {
@@ -2572,7 +2606,7 @@ static void explorer_on_ready(ui_context_t* ctx, int32_t status, void* user) {
         return;
     }
     if (g_verbose) {
-        printf("explorer: cannot open the window: %s\n",
+        printf("[explorer] cannot open the window: %s\n",
                wasmos_strerror((wasmos_error_code_t)status));
     }
 }
@@ -2714,19 +2748,19 @@ static int explorer_init_ui(int32_t proc_endpoint) {
 
 /* Start queued work whose dependencies are no longer in flight. */
 /* -vv, once every package of the listing has been read: where each row in
- * sight is on screen, "explorer: row <name> at <x> <y>" (a point on its
- * name), then "explorer: <directory>: packages read". */
+ * sight is on screen, "[explorer] row <name> at <x> <y>" (a point on its
+ * name), then "[explorer] <directory>: packages read". */
 static void explorer_on_located(ui_context_t* ctx, int32_t status, int32_t x, int32_t y,
                                 void* user) {
     ui_rect_t r;
     (void)user;
     for (int32_t i = 0; status == WASMOS_ERR_NONE && i < g_entries.count; ++i)
         if (ui_component_list_row_rect(ctx, g_list_id, i, &r) == 1)
-            printf("explorer: row %s at %d %d\n",
+            printf("[explorer] row %s at %d %d\n",
                    g_entries.items[i].name,
                    (int)(x + r.x + r.w / 4),
                    (int)(y + r.y + r.h / 2));
-    printf("explorer: %s: packages read\n", g_current_path);
+    printf("[explorer] %s: packages read\n", g_current_path);
 }
 
 static void explorer_run_queued(void) {
@@ -2783,7 +2817,7 @@ static void explorer_run_queued(void) {
         explorer_next_unsized() < 0 && explorer_next_unread_package() < 0) {
         g_pkg_reported = 1;
         if (ui_window_locate(&g_ctx, explorer_on_located, NULL) != WASMOS_ERR_NONE)
-            printf("explorer: %s: packages read\n", g_current_path);
+            printf("[explorer] %s: packages read\n", g_current_path);
     }
 }
 
@@ -2854,7 +2888,7 @@ int main(void) {
     }
     if (explorer_init_ui(g_proc_endpoint) != 0 || explorer_register_handlers() != 0) {
         if (g_verbose) {
-            printf("explorer: cannot set up the window\n");
+            printf("[explorer] cannot set up the window\n");
         }
         ui_destroy(&g_ctx);
         return 1;

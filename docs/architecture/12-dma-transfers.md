@@ -209,6 +209,18 @@ keeps of it: the WARP kernel alias and ring-3 alias (zeroed frames).
 Every CPU's TLB is shot down before the detach returns, so no CPU reaches the
 object through the window afterwards.
 
+A window detached by anything other than its mapper's own unmap -- a lender's
+unborrow or release, a lender's exit, an ownership transfer -- is **revoked**,
+not removed. Its range stays reserved in the guest's linear memory, backed by
+the zeroed frames of the detach, until the guest unmaps it
+(`xfer_buffer_unmap_borrow`, `xfer_buffer_unmap`) or exits. No later window is
+placed over a revoked one. A service that kept a client's window offset across
+the revoke therefore reads zeros through it, never another client's buffer
+placed at the same offset. The owner's own release is its own act, and frees
+its window's range together with the object. This is the WASM counterpart of
+the native rule below; both leave the holder a range that reads zeros until it
+lets go of it.
+
 The object's frames are never freed while a window names them. Each window holds
 its own frame reference (`xfer_buffer_cpu_pin`, taken together with the authority
 check under the registry lock) and drops it only after the detach. A release

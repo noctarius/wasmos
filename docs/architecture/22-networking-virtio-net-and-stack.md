@@ -602,6 +602,25 @@ has one writer, so neither party needs an atomic read-modify-write on it. Both w
   x86 aligned u32 loads/stores are atomic and TSO supplies most ordering, so in
   practice this is compiler barriers plus doing the ops in that order — but the
   ordering discipline is what makes it correct, not the atomicity alone.
+- **Neither party trusts the other's index.** The peer can write the whole
+  region, so each handle keeps a private **shadow** of the index its party
+  owns (the consumer's `read`, the producer's `write`), loaded at attach and
+  only ever stored to publish it. Each call loads the peer's index once and
+  checks it against the capacity cached at attach: the consumer needs
+  `0 <= write - my_read <= capacity`, the producer
+  `0 <= my_write - read <= capacity`. A span outside that is **corruption**,
+  never an empty or full ring: it moves no bytes, so no call touches memory
+  outside the data region, and a client that rewinds net-stack's index cannot
+  make it replay or overwrite anything. `wasmos_ringbuf_read_record` returns
+  the record length, or one of three named codes in the libsys domain:
+  `WASMOS_ERR_LIBSYS_RING_EMPTY`, `WASMOS_ERR_LIBSYS_RING_CORRUPT`, and
+  `WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE` (the record is longer than the
+  caller's buffer; its length is reported and nothing is consumed). The record
+  drains in net-stack stop on EMPTY and CORRUPT and drop a TOO_LARGE record.
+  The full contract, and the index primitives completion channels build on
+  (`wasmos_ringbuf_avail`/`_space`, `_produce`/`_consume`,
+  `_publish`/`_publish_read`, `_write_record_deferred`), are in
+  `src/drivers/include/wasmos/ringbuf.h`.
 - **Framing:** a **byte-oriented ring**, not fixed slots. TCP is a raw byte
   stream (no framing). UDP and packet sockets prefix each record with a 4-byte
   length (`wasmos_ringbuf_write_record`), written all-or-nothing. Fixed

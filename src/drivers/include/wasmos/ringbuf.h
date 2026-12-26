@@ -34,12 +34,41 @@
  * _read_record; a record is written all-or-nothing so a visible length prefix
  * always has its full payload behind it.
  *
- * Mutual distrust note: this core trusts the two indices to be consistent with
- * each other (a compromised peer can corrupt its own side of a shared ring).
- * All copies are bounded by the live free/used span computed from the indices,
- * so a bad index can only cause short/empty transfers within the region, never
- * an out-of-region access. Callers that share a ring with an untrusted peer
- * must still treat received bytes as untrusted input.
+ * Mutual distrust: the peer can write every byte of the region, its own index,
+ * our index and the header included. The core therefore guarantees, against
+ * any peer:
+ *   - Shadow indices. Each handle keeps a private copy of the index its party
+ *     owns (`my_read` for the consumer, `my_write` for the producer), loaded
+ *     once at init/attach and never read back from shared memory; the shared
+ *     word is only ever stored, to publish the shadow. A peer that rewinds our
+ *     index therefore cannot make us replay records or overwrite unread bytes.
+ *   - Validated peer indices. Each call loads the peer's index once and checks
+ *     the span it implies against the capacity cached at attach (never
+ *     re-read): consumer `0 <= peer_write - my_read <= capacity`, producer
+ *     `0 <= my_write - peer_read <= capacity`. A span outside that range --
+ *     including a peer index moved backwards past ours -- is corruption, never
+ *     an empty or a full ring.
+ *   - Clamped spans. No copy ever exceeds the validated span, so no call
+ *     touches a byte outside data[0, capacity), whatever the indices hold. A
+ *     corrupt span moves no bytes: the byte-stream calls return 0, the
+ *     occupancy queries clamp to the capacity, and wasmos_ringbuf_avail /
+ *     _space report it as WASMOS_ERR_LIBSYS_RING_CORRUPT.
+ *   - Distinct record results. wasmos_ringbuf_read_record returns the record's
+ *     length (0 is a real zero-length record), or WASMOS_ERR_LIBSYS_RING_EMPTY,
+ *     WASMOS_ERR_LIBSYS_RING_CORRUPT or WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE,
+ *     so a consumer tells an idle peer from a broken one.
+ *   - Copy out, then check. A record's length prefix is copied into private
+ *     memory once and validated there; no field is fetched from shared memory
+ *     twice.
+ * Received bytes remain untrusted input: the core guarantees where they come
+ * from, not what they say.
+ *
+ * Index primitives: wasmos_ringbuf_avail / _space (validated, in whole units
+ * of the caller's item size), _produce / _consume (advance a shadow without
+ * publishing), _publish / _publish_read (one release store of a shadow), and
+ * _write_record_deferred (a record stored without publishing). They let a
+ * slot-indexed ring and batched submission reuse this validation instead of
+ * repeating the index arithmetic (docs/architecture/33-completion-ports.md).
  *
  * Header-only (static inline), matching the rest of libsys. Depends only on
  * <stdint.h> and clang/gcc atomic + memcpy builtins. */
@@ -245,7 +274,11 @@ static inline uint32_t wasmos_ringbuf_flags(const wasmos_ringbuf_t* rb) {
 
 /* Both sides may raise flags at once; the atomic OR keeps either's bits. A
  * guest built with atomics compiles it to i32.atomic.rmw.or
- * (docs/architecture/06-memory-management.md, "WASM Atomics"). */
+ * (docs/architecture/06-memory-management.md, "WASM Atomics"), so a WASM
+ * party may raise flags as well as a native one. Completion channels do not
+ * use `flags`: their close and failure travel in-band, as records that carry
+ * a token and an order a flag bit cannot
+ * (docs/architecture/33-completion-ports.md). */
 static inline void wasmos_ringbuf_set_flags(wasmos_ringbuf_t* rb, uint32_t mask) {
     __atomic_or_fetch(&rb->hdr->flags, mask, __ATOMIC_RELEASE);
 }

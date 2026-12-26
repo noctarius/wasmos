@@ -62,7 +62,6 @@ from qemu_test_framework import (
     QemuSession,
     await_desktop_apps,
     default_config,
-    flaky,
     requires_package,
 )
 
@@ -341,7 +340,6 @@ class TerminalResizeTest(unittest.TestCase):
         ]
         return "\n".join(lines)
 
-    @flaky(issue=424)
     def test_one_resize_reaches_the_grid(self):
         """One press-drag-release on the resize handle shrinks the window,
         the grid follows, nothing fails, and the shell is still there."""
@@ -508,9 +506,6 @@ class TerminalResizeTest(unittest.TestCase):
             f"shell (pid {self.shell_pid})\n--- tail ---\n{self.session.tail()}\n",
         )
 
-    # Shares the session the resize drag leaves behind: when that loses the
-    # window's focus (#424), the typing this case starts goes nowhere.
-    @flaky(issue=424)
     def test_the_close_button_ends_the_session(self):
         """A click on the close button ends the terminal and its shell; a
         process the shell started keeps running.

@@ -249,7 +249,8 @@ pub const Context = struct {
 
     /// Run the window until it closes: repaint when dirty, park on the loop
     /// between messages. Returns 0 after a close, WASMOS_PEER_GONE when the
-    /// compositor or the font service ended, or -1 when a present failed.
+    /// compositor or the font service ended, or the status a present was
+    /// refused with (other than for want of room, which is sent again).
     /// `deinit` frees the context afterwards.
     pub fn run(self: *Context) i32 {
         return libui_zig_run(self.handle);

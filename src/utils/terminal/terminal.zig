@@ -723,10 +723,16 @@ pub fn main() u8 {
 
     const status = g_ui.run();
     // Every other way the session ends has logged its cause by now; a close
-    // request from the compositor and the end of the compositor or the font
-    // service have not.
+    // request from the compositor, the end of the compositor or the font
+    // service, and a present libui could not send (run's status) have not.
     if (!g_failed and g_shell_pid != 0) {
-        log("window closed: run {d}{s}", .{ status, if (g_ui.peerGone()) ", compositor or font service gone" else ", close requested" });
+        const why = if (g_ui.peerGone())
+            ", compositor or font service gone"
+        else if (status != 0)
+            ", present failed"
+        else
+            ", close requested";
+        log("window closed: run {d}{s}", .{ status, why });
     }
     closeSlot();
     if (g_input_bid > 0) _ = imp.xfer_buffer_release(g_input_bid);

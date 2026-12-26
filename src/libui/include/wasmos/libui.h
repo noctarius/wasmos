@@ -799,8 +799,12 @@ typedef struct ui_context {
     void (*svg_free)(struct ui_context* ctx);
     int32_t text_misses;      /* runs the frame being rendered could not draw */
     uint32_t text_hold_since; /* sched tick a frame was first held for text, 0 if none */
-    /* The loop's poll_timeout_ms the app had set when a frame began to be held
-     * for text (its own clock); restored when the hold ends. */
+    /* Non-zero while the window owes a frame it cannot present yet (held for
+     * text, or its PRESENT_WINDOW refused for want of room) and has shortened
+     * the loop's poll_timeout_ms to wake for it. */
+    int32_t loop_woken;
+    /* The loop's poll_timeout_ms the app had set (its own clock) when
+     * loop_woken was set; restored once the owed frame is sent. */
     int32_t app_poll_timeout_ms;
     /* Told the active space's position and the number of spaces when the
      * compositor announces a change (GFX_EVENT_SPACES, which only windows
@@ -1253,8 +1257,10 @@ int32_t ui_component_set_submit_action(ui_context_t* ctx, int32_t id, ui_button_
 /* --- Requests ------------------------------------------------------------- */
 
 /* Send `opcode` to the compositor from the event endpoint as an intent on the
- * window's loop; `on_reply` runs with the reply. Returns 0, or
- * WASMOS_ERR_GFX_NO_REPLY when the request could not be sent. */
+ * window's loop; `on_reply` runs with the reply. Returns 0, or the status of
+ * the send that failed (wasmos_sys_intent_send): WASMOS_FULL when the
+ * compositor's queue is full, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL when every
+ * intent slot of the loop is pending, or the kernel's refusal of the send. */
 int32_t ui_gfx_request(ui_context_t* ctx, int32_t opcode, int32_t arg0, int32_t arg1, int32_t arg2,
                        int32_t arg3, void (*on_reply)(void* user, const wasmos_ipc_message_t* msg));
 
@@ -1385,7 +1391,7 @@ void ui_on_window_request(void* user, const wasmos_ipc_message_t* reply);
 /* Send a request about the open window to the compositor; the compositor
  * handles one endpoint's requests in order, so several sent in a row apply in
  * that order. Returns 0, WASMOS_ERR_GFX_INVALID before the window exists, or
- * WASMOS_ERR_GFX_NO_REPLY when it could not be sent. The answer is not
+ * the status it could not be sent with (ui_gfx_request). The answer is not
  * reported: these only fail for a window that is gone. */
 int32_t ui_window_request(ui_context_t* ctx, int32_t opcode, int32_t arg1);
 
@@ -1396,7 +1402,7 @@ void ui_on_window_position(void* user, const wasmos_ipc_message_t* reply);
  * screen position of the content's top-left pixel, to which window coordinates
  * are relative. One question at a time: WASMOS_ERR_GFX_BUSY while one is in
  * flight, WASMOS_ERR_GFX_INVALID before the window exists or for a NULL `cb`,
- * WASMOS_ERR_GFX_NO_REPLY when it could not be sent; `cb` is called only after
+ * the status it could not be sent with (ui_gfx_request); `cb` is called only after
  * WASMOS_ERR_NONE. The answer is the position when the compositor served it. */
 int32_t ui_window_locate(ui_context_t* ctx,
                          void (*cb)(ui_context_t* ctx, int32_t status, int32_t x, int32_t y,
@@ -1696,10 +1702,16 @@ void ui_on_present(void* user, const wasmos_ipc_message_t* reply);
  * up to UI_TEXT_HOLD_TICKS, so a window does not flash its labels in: the
  * missing runs are being fetched, each arrival marks the window dirty, and the
  * loop wakes at least every 20 ms (poll_timeout_ms) to check the deadline.
- * After it, the frame is presented with what it has. An app's own clock on
- * the loop (poll_timeout_ms and on_timeout, libsys.h) stays as the app set
- * it: the hold only shortens the wait while it lasts, and restores it. Returns 0, or -1 when the
- * present could not be sent. */
+ * After it, the frame is presented with what it has.
+ *
+ * A PRESENT_WINDOW refused for want of room -- WASMOS_FULL from the
+ * compositor's queue, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL from the window's
+ * loop -- leaves the frame owed, and the loop wakes at least every 20 ms to send
+ * it again; both clear as answers are taken. An app's own clock on the loop
+ * (poll_timeout_ms and on_timeout, libsys.h) stays as the app set it: a hold or
+ * an owed present only shortens the wait while it lasts, and restores it once
+ * the frame is sent. Returns 0; the status of a present refused for any other
+ * reason; or -1 for a NULL context or a missing root. */
 /* Settle a menu popup's focus loss seen during this pass: dismiss the whole
  * menu unless one of its popups holds the focus now (the press that took it
  * landed inside the menu). Called by ui_loop_drain() before it repaints. */
@@ -1729,8 +1741,9 @@ void ui_on_window_destroyed(void* user, const wasmos_ipc_message_t* reply);
  * compositor's CLOSE_REQUEST, an app setting close_requested, or a failed
  * open) the window is destroyed through the loop and its surfaces detached,
  * waiting at most about two seconds for each step's answers. Returns 0 after a close,
- * WASMOS_PEER_GONE when the compositor or the font service ended, or -1 when a
- * present could not be sent. ui_destroy() frees the context afterwards. */
+ * WASMOS_PEER_GONE when the compositor or the font service ended, or what
+ * ui_loop_drain() failed with (a present refused other than for want of room).
+ * ui_destroy() frees the context afterwards. */
 int32_t ui_run(ui_context_t* ctx);
 
 #ifdef __cplusplus

@@ -1088,20 +1088,18 @@ int32_t ui_component_set_submit_action(ui_context_t* ctx, int32_t id, ui_button_
 int32_t ui_gfx_request(ui_context_t* ctx, int32_t opcode, int32_t arg0, int32_t arg1, int32_t arg2,
                        int32_t arg3,
                        void (*on_reply)(void* user, const wasmos_ipc_message_t* msg)) {
-    if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
-                               ctx->gfx_endpoint,
-                               ctx->event_endpoint,
-                               opcode,
-                               arg0,
-                               arg1,
-                               arg2,
-                               arg3,
-                               on_reply,
-                               ctx,
-                               NULL) != 0) {
-        return WASMOS_ERR_GFX_NO_REPLY;
-    }
-    return 0;
+    const int32_t rc = wasmos_sys_intent_send(ui_ctx_loop(ctx),
+                                              ctx->gfx_endpoint,
+                                              ctx->event_endpoint,
+                                              opcode,
+                                              arg0,
+                                              arg1,
+                                              arg2,
+                                              arg3,
+                                              on_reply,
+                                              ctx,
+                                              NULL);
+    return rc;
 }
 
 int32_t ui_gfx_status(const wasmos_ipc_message_t* msg) {
@@ -2851,6 +2849,27 @@ void ui_menu_resolve_focus_loss(ui_context_t* ctx) {
     ui_menu_item_dismiss_popup(ctx, NULL);
 }
 
+/* Wake the window's loop within 20 ms, and no later than the app's own clock
+ * would, while the window owes a frame it cannot present yet. The app's
+ * poll_timeout_ms is kept for ui_loop_wake_done. */
+static void ui_loop_wake_soon(ui_context_t* ctx) {
+    wasmos_sys_event_loop_t* loop = ui_ctx_loop(ctx);
+    if (!ctx->loop_woken) {
+        ctx->app_poll_timeout_ms = loop->poll_timeout_ms;
+        ctx->loop_woken = 1;
+    }
+    const int32_t app = ctx->app_poll_timeout_ms;
+    loop->poll_timeout_ms = (app > 0 && app < 20) ? app : 20;
+}
+
+/* The owed frame went out: the loop's clock is the app's again. */
+static void ui_loop_wake_done(ui_context_t* ctx) {
+    if (ctx->loop_woken) {
+        ui_ctx_loop(ctx)->poll_timeout_ms = ctx->app_poll_timeout_ms;
+        ctx->loop_woken = 0;
+    }
+}
+
 int32_t ui_loop_drain(ui_context_t* ctx) {
     if (!ctx)
         return -1;
@@ -2874,30 +2893,31 @@ int32_t ui_loop_drain(ui_context_t* ctx) {
     ui_render_component(ctx, root->id);
     if (ctx->text_misses > 0) {
         const uint32_t now = (uint32_t)wasmos_sched_ticks();
-        if (ctx->text_hold_since == 0) {
+        if (ctx->text_hold_since == 0)
             ctx->text_hold_since = now ? now : 1u;
-            ctx->app_poll_timeout_ms = ui_ctx_loop(ctx)->poll_timeout_ms;
-        }
         if (now - ctx->text_hold_since < (uint32_t)UI_TEXT_HOLD_TICKS) {
-            /* Wake often enough to see the deadline, and no later than the
-             * app's own clock would. */
-            const int32_t app = ctx->app_poll_timeout_ms;
-            ui_ctx_loop(ctx)->poll_timeout_ms = (app > 0 && app < 20) ? app : 20;
+            ui_loop_wake_soon(ctx);
             return 0;
         }
     }
-    if (ctx->text_hold_since != 0) {
-        /* The hold is over: the loop's clock is the app's again. */
-        ui_ctx_loop(ctx)->poll_timeout_ms = ctx->app_poll_timeout_ms;
-        ctx->text_hold_since = 0;
-    }
+    ctx->text_hold_since = 0;
 
     /* No write-back before the present: xfer_buffer_map places the surface's own
      * frames in this app's linear memory, so the pixels just rendered ARE what
      * the compositor reads through its borrow (tests/test_xfer_map_alias.py). */
-    if (ui_gfx_request(
-            ctx, GFX_IPC_PRESENT_WINDOW, ctx->window_id, ctx->buffer_id, 0, 0, ui_on_present) != 0)
-        return -1;
+    const int32_t rc = ui_gfx_request(
+        ctx, GFX_IPC_PRESENT_WINDOW, ctx->window_id, ctx->buffer_id, 0, 0, ui_on_present);
+    if (rc == WASMOS_FULL || rc == WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL) {
+        /* No room yet, in the compositor's queue or among this loop's intents;
+         * both clear as answers are taken (docs/architecture/09-process-and-ipc.md,
+         * "IPC Result Codes": FULL is transient). The frame stays owed and a
+         * later pass sends it. */
+        ui_loop_wake_soon(ctx);
+        return 0;
+    }
+    if (rc != 0)
+        return rc;
+    ui_loop_wake_done(ctx);
     ctx->present_inflight = 1;
     ctx->present_seq = ++ctx->frames_sent;
     ctx->present_complete = ctx->text_misses == 0;
@@ -2934,8 +2954,9 @@ int32_t ui_run(ui_context_t* ctx) {
     if (!ctx)
         return -1;
     while (!ctx->close_requested) {
-        if (ui_loop_drain(ctx) != 0)
-            return -1;
+        const int32_t rc = ui_loop_drain(ctx);
+        if (rc != 0)
+            return rc;
         if (ctx->close_requested)
             break;
         (void)wasmos_sys_event_loop_poll(ui_ctx_loop(ctx), 64);

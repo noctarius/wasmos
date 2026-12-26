@@ -1478,14 +1478,20 @@ lender. A relay that forwards one request at a time to a downstream context
 reborrows per request and unborrows at the answer
 ([Transfer Buffers & DMA](12-dma-transfers.md), "FS read/write relay"). A
 relay that may have several requests naming the same object in flight to the
-same downstream context holds ONE reborrow for all of them, counted, taken by
-the first and unborrowed after the last has been answered; fs-manager does so
-for its channel clients' buffers toward each backend
-([Completion Channels](33-completion-ports.md), "Zero copy: the client's
-target, reborrowed"; designed, not implemented). Below a relay, two different
-upstream contexts reborrowing one object to a shared downstream context (two
-filesystem backends to one partition manager) still meet
-`ALREADY_BORROWED`: the downstream context holds one borrow of the object.
+same downstream context holds ONE reborrow for all of them, counted and keyed
+by its upstream borrow: the first request takes it, each downstream answer
+drops a reference, and the last reference is unborrowed when the last answer
+arrives, BEFORE the relay answers its own client, so a client never gets its
+buffer back with a grant of the relay's still beneath it. An unborrow refused
+with `DMA_MAPPED` (a DMA window still below) leaves the reborrow recorded for
+reuse and is tried again at the next drop to zero. fs-manager does so toward
+each backend for every client buffer it forwards, channel clients' and
+plain-IPC clients' alike ([Completion Channels](33-completion-ports.md),
+"Zero copy: the client's target, reborrowed"; designed, not implemented).
+Below a relay, two upstream contexts reborrowing one object to a shared
+downstream context (two filesystem backends to one partition manager) still
+meet `ALREADY_BORROWED`, at the second upstream's own reborrow: the
+downstream context holds one borrow of the object.
 
 #### Broker Contract Clarification
 

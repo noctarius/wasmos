@@ -465,7 +465,6 @@ static void net_stack_udp_recv(void* arg, struct udp_pcb* pcb, struct pbuf* p,
 static void net_stack_drain_packet_tx(net_socket_t* socket) {
     uint8_t frame[NET_STACK_FRAME_BYTES];
     net_interface_slot_t* interface = NULL;
-    uint32_t len;
     int32_t got;
 
     if (socket == NULL || socket->family != NET_SOCKET_AF_PACKET ||
@@ -482,14 +481,10 @@ static void net_stack_drain_packet_tx(net_socket_t* socket) {
         return;
     }
     for (;;) {
-        got = wasmos_ringbuf_read_record(&socket->tx_ring, frame, sizeof(frame), &len);
-        if (got == -1) {
+        /* Stops at an empty or corrupt ring; drops over-frame records itself. */
+        got = net_socket_tx_next_record(socket, frame, sizeof(frame));
+        if (got < 0) {
             return;
-        }
-        if (got == -2) {
-            (void)wasmos_ringbuf_skip(&socket->tx_ring, len + 4u);
-            wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
-            continue;
         }
         if (got < 14) {
             /* Shorter than an ethernet header: not a frame. */
@@ -502,7 +497,6 @@ static void net_stack_drain_packet_tx(net_socket_t* socket) {
 
 static void net_stack_drain_udp_tx(net_socket_t* socket) {
     uint8_t datagram[sizeof(net_udp_datagram_record_v1_t) + NET_STACK_UDP_DATAGRAM_BYTES];
-    uint32_t len;
     int32_t got;
     ip_addr_t address;
     if (socket == NULL || socket->type != NET_SOCKET_DGRAM || socket->pcb == NULL ||
@@ -510,16 +504,11 @@ static void net_stack_drain_udp_tx(net_socket_t* socket) {
         return;
     }
     for (;;) {
-        got = wasmos_ringbuf_read_record(&socket->tx_ring, datagram, sizeof(datagram), &len);
-        if (got == -1) {
+        /* Stops at an empty or corrupt ring; drops over-MTU records itself, so
+         * one bad client write cannot wedge the socket's ring forever. */
+        got = net_socket_tx_next_record(socket, datagram, sizeof(datagram));
+        if (got < 0) {
             return;
-        }
-        if (got == -2) {
-            /* Drop an over-MTU record so one bad client write cannot wedge
-             * the socket's ring forever. */
-            (void)wasmos_ringbuf_skip(&socket->tx_ring, len + 4u);
-            wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
-            continue;
         }
         net_udp_datagram_record_v1_t* record = (net_udp_datagram_record_v1_t*)datagram;
         uint32_t payload_bytes;

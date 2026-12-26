@@ -628,10 +628,11 @@ static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* fr
 /* Receive one complete ethernet frame into `buf`. Returns its length;
  * WASMOS_ERR_NET_TIMEOUT if no frame arrives before `rounds` doorbells have
  * been waited on; the code of a wait that failed (wasmos_net__recv_on);
- * WASMOS_ERR_NET_INVALID for a NULL socket or a non-positive `cap`; or
- * WASMOS_ERR_NET_NOT_READY for a socket that is not open. Each frame is
- * delivered whole; a frame larger than `cap` is skipped rather than truncated,
- * so the caller never sees a partial frame. */
+ * WASMOS_ERR_NET_INVALID for a NULL socket or a non-positive `cap`;
+ * WASMOS_ERR_NET_NOT_READY for a socket that is not open; or
+ * WASMOS_ERR_LIBSYS_RING_CORRUPT once the RX ring is corrupt, which no wait
+ * repairs. Each frame is delivered whole; a frame larger than `cap` is skipped
+ * rather than truncated, so the caller never sees a partial frame. */
 static inline int32_t wasmos_net_packet_recv(wasmos_net_tcp_t* s, void* buf, int32_t cap,
                                              int32_t rounds) {
     wasmos_ipc_message_t msg;
@@ -648,9 +649,12 @@ static inline int32_t wasmos_net_packet_recv(wasmos_net_tcp_t* s, void* buf, int
         if (got >= 0) {
             return got;
         }
-        if (got == -2) {
+        if (got == WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE) {
             (void)wasmos_ringbuf_skip(&s->rx, len + 4u);
             continue;
+        }
+        if (got == WASMOS_ERR_LIBSYS_RING_CORRUPT) {
+            return got;
         }
         rc = wasmos_net__recv_on(s->reply_ep, &msg);
         if (rc < 0) {
@@ -1134,7 +1138,9 @@ static inline int32_t wasmos_net_tcp_recv(wasmos_net_tcp_t* s, void* buf, int32_
          * returns immediately, so no wakeup is lost. */
         int32_t rc = wasmos_net__recv_on(s->reply_ep, &msg);
         if (rc < 0) {
-            if (!wasmos_ringbuf_is_empty(&s->rx)) {
+            /* Bytes that arrived meanwhile are read; a corrupt ring, which
+             * reads nothing however often it is asked, ends the call. */
+            if (wasmos_ringbuf_avail(&s->rx, 1u) > 0) {
                 continue;
             }
             return (wasmos_ringbuf_flags(&s->rx) & WASMOS_RINGBUF_FLAG_PEER_CLOSED) ? 0 : rc;

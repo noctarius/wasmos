@@ -15,6 +15,13 @@
 
 #include "wasmos/ringbuf.h"
 
+/* ringbuf.zig reserves `Ring.storage: [8]u32` for the handle. The shim is
+ * built for wasm32 guests only, where the handle is seven 4-byte words. */
+#if defined(__wasm32__)
+_Static_assert(sizeof(wasmos_ringbuf_t) <= 32u,
+               "wasmos_ringbuf_t outgrew ringbuf.zig's Ring.storage ([8]u32)");
+#endif
+
 uint32_t ringbuf_zig_handle_bytes(void) {
     return (uint32_t)sizeof(wasmos_ringbuf_t);
 }

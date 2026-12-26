@@ -19,7 +19,8 @@
 
 /* Data-region bytes per ring. Must be a power of two -- wasmos_ringbuf_init
  * refuses anything else, since the ring indexes with `pos & (capacity - 1)`.
- * The value itself is arbitrary: no case moves bytes through a ring. */
+ * The value is otherwise arbitrary; the record-drain case sizes its records
+ * against it. */
 #define CAPACITY 64u
 
 /* The two shared ring regions, one per direction. Each is exactly what
@@ -140,6 +141,44 @@ static int test_connect_state_depends_on_type(void) {
     return 0;
 }
 
+/* The record drains (net_stack.c, UDP and packet sockets) loop on
+ * net_socket_tx_next_record until it returns a negative code. An empty ring
+ * must end the loop at once rather than read as a record or a skip; an
+ * over-long record is dropped and the next one delivered; a ring the client
+ * corrupted ends every drain at once, however often it is asked. */
+static int test_tx_record_drain_stops_and_drops(void) {
+    net_socket_pool_t pool;
+    net_socket_pool_init(&pool);
+    wasmos_ringbuf_t client_tx;
+    CHECK(wasmos_ringbuf_init(&client_tx, tx_region, sizeof(tx_region), CAPACITY) == 0);
+    CHECK(wasmos_ringbuf_init(&(wasmos_ringbuf_t){0}, rx_region, sizeof(rx_region), CAPACITY) == 0);
+    net_socket_open_descriptor_v1_t descriptor = valid_descriptor();
+    descriptor.type = NET_SOCKET_DGRAM;
+    uint32_t id = 0;
+    CHECK(net_socket_open(&pool, 300u, &descriptor, tx_region, rx_region, &id) == WASMOS_ERR_NONE);
+    net_socket_t* socket = &pool.sockets[id];
+    uint8_t buf[16];
+
+    CHECK(net_socket_tx_next_record(socket, buf, sizeof(buf)) == WASMOS_ERR_LIBSYS_RING_EMPTY);
+
+    uint8_t big[24];
+    memset(big, 0xAB, sizeof(big));
+    const uint8_t small[3] = {1, 2, 3};
+    CHECK(wasmos_ringbuf_write_record(&client_tx, big, sizeof(big)) == (int32_t)sizeof(big));
+    CHECK(wasmos_ringbuf_write_record(&client_tx, small, sizeof(small)) == (int32_t)sizeof(small));
+    CHECK(net_socket_tx_next_record(socket, buf, sizeof(buf)) == (int32_t)sizeof(small));
+    CHECK(memcmp(buf, small, sizeof(small)) == 0);
+    CHECK((wasmos_ringbuf_flags(&client_tx) & WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED) != 0u);
+    CHECK(net_socket_tx_next_record(socket, buf, sizeof(buf)) == WASMOS_ERR_LIBSYS_RING_EMPTY);
+
+    /* The client moves its write index more than a ring ahead. */
+    __atomic_store_n(&client_tx.hdr->write, client_tx.hdr->read + CAPACITY + 1u, __ATOMIC_RELEASE);
+    CHECK(net_socket_tx_next_record(socket, buf, sizeof(buf)) == WASMOS_ERR_LIBSYS_RING_CORRUPT);
+    CHECK(net_socket_tx_next_record(socket, buf, sizeof(buf)) == WASMOS_ERR_LIBSYS_RING_CORRUPT);
+    CHECK(net_socket_close(&pool, 300u, id) == WASMOS_ERR_NONE);
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -147,6 +186,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_open_lifecycle_and_owner_check),
         WASMOS_TEST_CASE(test_rejects_bad_descriptor_or_ring),
         WASMOS_TEST_CASE(test_connect_state_depends_on_type),
+        WASMOS_TEST_CASE(test_tx_record_drain_stops_and_drops),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

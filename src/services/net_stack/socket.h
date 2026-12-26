@@ -158,5 +158,15 @@ int32_t net_socket_listen(net_socket_pool_t* pool, uint32_t owner_endpoint, uint
  * the two borrows afterwards — read tx_borrow_id/rx_borrow_id BEFORE this call,
  * because it zeroes them. */
 int32_t net_socket_close(net_socket_pool_t* pool, uint32_t owner_endpoint, uint32_t socket_id);
+/* Take the next whole record from a socket's TX ring into `buf` (`cap`
+ * bytes), for the record drains (UDP and packet sockets). A record longer than
+ * `cap` is dropped whole and WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED raised, so
+ * one bad client write cannot wedge the ring, and the next record is tried.
+ * Returns the record's length (>= 0, 0 being a real zero-length record), or a
+ * code at which the drain stops: WASMOS_ERR_LIBSYS_RING_EMPTY when nothing is
+ * queued, WASMOS_ERR_LIBSYS_RING_CORRUPT when the client corrupted the ring
+ * (it stays corrupt, so later drains stop at once), WASMOS_ERR_NET_INVALID for
+ * a NULL socket or buffer. */
+int32_t net_socket_tx_next_record(net_socket_t* socket, void* buf, uint32_t cap);
 
 #endif

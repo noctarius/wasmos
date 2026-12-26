@@ -147,6 +147,13 @@ void smp_init(void) {
                 (unsigned)g_cpu_count);
 }
 
+/* Parks a secondary that read its boot block but does not come online:
+ * `arch.refused` tells smp_cpus_up the block is free for the next CPU. */
+static __attribute__((noreturn)) void smp_ap_refuse(cpu_local_t* cpu) {
+    __atomic_store_n(&cpu->arch.refused, 1u, __ATOMIC_RELEASE);
+    arch_halt_forever();
+}
+
 /* C entry of a secondary, from _secondary_high in entry.S: MMU on with the
  * kernel tables, IRQs masked, on its own boot stack. Never returns.
  *
@@ -156,7 +163,9 @@ void smp_init(void) {
  * release ordering, because the boot CPU and the scheduler take it to mean
  * "safe to schedule on". A CPU whose GICv3 redistributor cannot be found never
  * publishes it and parks, as does one that lacks an ISA feature of the system
- * set after it was frozen (cpu_isa_features). */
+ * set after it was frozen (cpu_isa_features); either publishes `arch.refused`
+ * instead, having consumed its boot block, so the boot CPU goes on with the
+ * next one. */
 void smp_ap_c_entry(uint32_t cpu_id) {
     cpu_local_t* cpu = &g_cpus[cpu_id];
     cpu->self = cpu;
@@ -166,13 +175,13 @@ void smp_ap_c_entry(uint32_t cpu_id) {
         klog_printf("[smp] cpu %u: lacks an ISA feature guest code was generated for "
                     "(cpu_isa_features); not brought online\n",
                     (unsigned)cpu_id);
-        arch_halt_forever();
+        smp_ap_refuse(cpu);
     }
     if (gic_cpu_init() != 0) {
         klog_printf("[smp] cpu %u: no redistributor for mpidr %llx\n",
                     (unsigned)cpu_id,
                     (unsigned long long)cpu->arch.mpidr);
-        arch_halt_forever();
+        smp_ap_refuse(cpu);
     }
     process_ap_init();
     if (process_spawn_idle_ap(cpu_id) != 0) {
@@ -185,12 +194,13 @@ void smp_ap_c_entry(uint32_t cpu_id) {
 }
 
 /* Start each recorded secondary in turn and wait up to a second for it to
- * publish `started`. A CPU that PSCI refuses is reported and skipped (it never
- * reads the boot block). A CPU that PSCI accepted but that never arrives ends
- * the bring-up: it may still read the block later, so the block is not reused.
- * Either way the CPU stays counted with started == 0, which the scheduler and
- * kpanic already treat as offline. Boot CPU only, once, after the scheduler is
- * ready. */
+ * publish `started` or `arch.refused`. A CPU that PSCI refuses is reported and
+ * skipped (it never reads the boot block), as is one that read the block and
+ * refused to come online (smp_ap_c_entry). A CPU that PSCI accepted but that
+ * never arrives ends the bring-up: it may still read the block later, so the
+ * block is not reused. Each way the CPU stays counted with started == 0, which
+ * the scheduler and kpanic already treat as offline. Boot CPU only, once, after
+ * the scheduler is ready. */
 void smp_cpus_up(void) {
     if (g_cpu_count <= 1u) {
         klog_write("[smp] no secondary CPUs to bring up\n");
@@ -204,6 +214,7 @@ void smp_cpus_up(void) {
     for (uint32_t i = 1; i < g_cpu_count; ++i) {
         cpu_local_t* ap = &g_cpus[i];
         ap->started = 0;
+        ap->arch.refused = 0;
         g_boot_block.ttbr0 = paging_get_root_table();
         g_boot_block.ttbr1 = ttbr1 & ~(0xFFFFULL << 48); /* drop the ASID field */
         g_boot_block.sp = (uint64_t)(uintptr_t)(g_ap_stacks[i - 1u] + SMP_AP_STACK_SIZE);
@@ -219,11 +230,18 @@ void smp_cpus_up(void) {
             continue;
         }
         uint64_t deadline = counter_after_seconds(1);
-        while (!__atomic_load_n(&ap->started, __ATOMIC_ACQUIRE) && counter_now() < deadline) {
+        while (!__atomic_load_n(&ap->started, __ATOMIC_ACQUIRE) &&
+               !__atomic_load_n(&ap->arch.refused, __ATOMIC_ACQUIRE) && counter_now() < deadline) {
             arch_cpu_relax();
         }
         if (__atomic_load_n(&ap->started, __ATOMIC_ACQUIRE)) {
             klog_printf("[smp] cpu %u online (mpidr %llx)\n",
+                        (unsigned)i,
+                        (unsigned long long)ap->arch.mpidr);
+        } else if (__atomic_load_n(&ap->arch.refused, __ATOMIC_ACQUIRE)) {
+            /* The CPU consumed the boot block and parked; the block is free for
+             * the next one. */
+            klog_printf("[smp] cpu %u (mpidr %llx) refused to come online; starting the rest\n",
                         (unsigned)i,
                         (unsigned long long)ap->arch.mpidr);
         } else {

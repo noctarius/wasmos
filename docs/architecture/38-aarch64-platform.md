@@ -216,10 +216,14 @@ is [28-smp.md](28-smp.md).
   redistributor, as x86_64 keeps device interrupts on the BSP. A GICv2 serves
   at most eight CPUs; `smp_init` reports and never starts a CPU past
   `gic_max_cpus`.
-- **Order.** GIC CPU interface (and redistributor), scheduler state (`process_ap_init`), idle thread,
-  timer, then `started` with release ordering, as on x86_64. The boot CPU starts
-  the secondaries one at a time, because they share the boot block, and gives
-  each a second before reporting it absent.
+- **Order.** ISA features (`cpu_isa_features`), GIC CPU interface (and
+  redistributor), scheduler state (`process_ap_init`), idle thread, timer, then
+  `started` with release ordering, as on x86_64. The boot CPU starts the
+  secondaries one at a time, because they share the boot block, and gives each
+  a second before reporting it absent and starting no further CPU. A secondary
+  that lacks a frozen ISA feature or its redistributor parks and publishes
+  `arch.refused` instead of `started`; it has consumed the boot block, so the
+  boot CPU reports it and starts the next one.
 - **Stopping.** `arch_stop_other_cpus` raises SGI 1 on every other CPU, which
   hands its frame to `kpanic_nmi`. Where the kernel owns the interrupt
   groups the SGI is Group 0 and arrives as an FIQ: on a GICv3 with one security

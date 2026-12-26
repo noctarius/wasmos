@@ -594,9 +594,12 @@ The kernel reads `ID_AA64ISAR0_EL1.Atomic` (bits [23:20], `0b0010` or above is
 LSE; Arm ARM D17.2.61) on every CPU as it comes up and keeps the features all
 of them share (`cpu_isa_features`, `cpu_features.h`), so on a big.LITTLE mix a
 thread may migrate to any core. The first use freezes the set and logs it
-(`[cpu] ISA features of every CPU: lse|none`); a CPU that comes up later
-without a frozen feature is parked rather than brought online, since code for
-the set may already exist. The Kconfig switch `WASMOS_WARP_ARM64_LSE`
+(`[cpu] ISA features of every CPU: lse|none`). That use is the first module
+compile, which runs once the scheduler does, after `smp_cpus_up` has brought
+every secondary up, so normally every CPU has joined by then. A CPU that comes
+up after the freeze without a frozen feature is parked rather than brought
+online, since code for the set may already exist; the boot CPU reports it and
+starts the next one ([aarch64 Platform](38-aarch64-platform.md), "SMP"). The Kconfig switch `WASMOS_WARP_ARM64_LSE`
 (default `y`) permits LSE; like Linux's `CONFIG_ARM64_LSE_ATOMICS` it never
 forces it. Off, the loops are used on every CPU, which reproduces an ARMv8.0
 core's code on LSE hardware. WARP compiles each module for the features both

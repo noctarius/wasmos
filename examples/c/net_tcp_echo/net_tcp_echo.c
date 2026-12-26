@@ -96,6 +96,8 @@ static int32_t connect_resume(void* user, uintptr_t* out_value) {
             return connect_fail(c, out_value);
         }
         s->socket_id = c->op.reply.arg0;
+        /* net-stack's TX doorbell, which wasmos_net_tcp_send rings. */
+        s->tx_doorbell = (int32_t)c->op.reply.arg1;
         (void)wasmos_xfer_buffer_release(c->desc_bid);
         c->desc_bid = -1;
         wasmos_sys_wasm_ipc_future_init(&c->op, NULL, NULL);

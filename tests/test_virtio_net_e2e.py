@@ -98,6 +98,9 @@ class VirtioNetLateArpReplyTest(unittest.TestCase):
     gateway's reply with a subscriber already registered. The driver still
     reports the device interrupt and the first received frame, and the frame is
     the ARP reply.
+
+    The image's interfaces file configures eth0 statically: with DHCP, the
+    held lease would keep eth0 down and the test would wait for it in vain.
     """
 
     session: QemuSession | None = None
@@ -148,7 +151,12 @@ class VirtioNetLateArpReplyTest(unittest.TestCase):
             "a frame reached the guest while the filter held inbound traffic",
         )
         assert self.session.monitor is not None
-        self.session.monitor.hmp("qom-set rxhold status off")
+        released = self.session.monitor.hmp("qom-set rxhold status off")
+        # HMP reports a failed qom-set as text, not as a QMP error.
+        self.assertFalse(
+            released.strip(),
+            f"the filter did not release inbound traffic: {released!r}",
+        )
         self.assertTrue(
             self.session.expect(IRQ_RX_RE, timeout_s=30),
             "no frame delivered via the device IRQ",

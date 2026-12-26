@@ -381,9 +381,12 @@ and a device interrupt (any of the driver's MSI-X vectors, or an INTx event
 whose ISR has the queue bit) has been dispatched with that frame in hand,
 whether or not a consumer has subscribed: a consumer's `RX_POLL` may drain the
 frame before the interrupt that announced it is handled. An interrupt
-dispatched before the first frame (the probe's TX completion) does not count.
-An MSI event services every source, because its `arg0` does not identify the
-vector that fired (#1098).
+dispatched before any frame was received does not count; one from another
+source dispatched after it does, because an MSI event's `arg0` does not
+identify the vector that fired (#1098), and an MSI event services every
+source for the same reason. Under INTx the marker depends on an interrupt
+after the frame, which QEMU's I/O APIC may not re-deliver (see "Interrupt
+Delivery"); no test asserts it with `vectors=0`.
 
 A consumer subscribes with its first `NETDRV_IPC_RX_POLL`. There are
 `VIRTIO_NET_RX_SUBS_MAX` = 2 subscribers with `VIRTIO_NET_RXQ_DEPTH` = 8 frames
@@ -1203,7 +1206,7 @@ Boot-path markers (abridged; the sources hold the complete set):
 [virtio-net] rx armed bufs=%d rx_pool=0x%08X
 [virtio-net] tx armed bufs=%u tx_pool=0x%08X
 [virtio-net] arp request sent len=%u
-[virtio-net] irq rx=%d ethertype=0x%04X gw_mac=...
+[virtio-net] irq rx=%u ethertype=0x%04X gw_mac=...
 [net-stack] lwip_init ok
 [net-stack] registered net.stack
 [net-stack] link up

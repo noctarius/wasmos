@@ -36,7 +36,7 @@
 
 /* MSI-X table entries this driver uses, one per interrupt source, so each
  * source raises its own vector; INTx gives every source one shared wire. The
- * event does not yet name the entry that fired (TODO(#1098) at net_handle_msi). */
+ * MSI event does not name the entry that fired (TODO(#1098) at net_handle_msi). */
 #define VIRTIO_NET_MSIX_ENTRY_RX 0u
 #define VIRTIO_NET_MSIX_ENTRY_TX 1u
 #define VIRTIO_NET_MSIX_ENTRY_CONFIG 2u
@@ -671,9 +671,12 @@ static void net_rx_report_frame(const uint8_t* frame, int len) {
 }
 
 /* Record a device interrupt the driver dispatched, after the handler drained
- * the rings. It counts only once the first frame is in hand: the device raises
- * the receive interrupt after it has published the frame, so that interrupt
- * always qualifies, while an earlier one (the probe's TX completion) does not. */
+ * the rings. It counts only once the first frame is in hand, whatever its
+ * source: an MSI event does not name its vector (#1098), so a TX completion
+ * dispatched after the frame counts as well. The device raises the receive
+ * interrupt after it has published the frame and the driver never suppresses
+ * interrupts, so the frame's own receive interrupt always qualifies; one
+ * dispatched before any frame was received does not. */
 static void net_rx_report_irq(void) {
     if (!g_rx_report.frame_seen) {
         return;
@@ -697,7 +700,6 @@ static int net_drain_rx(void) {
             enqueued++;
         }
     }
-    net_rx_report_emit();
     return enqueued;
 }
 
@@ -741,8 +743,9 @@ static void net_service_rx(void) {
  * Remote-IRR and level re-sample entirely, so they re-deliver per notification. */
 static void net_handle_irq(void) {
     /* Ack the device: reading ISR clears its interrupt-asserted bit. Bit 0 says
-     * the device signalled a used buffer; the line is shared, so an event
-     * without it was another device's. */
+     * the device signalled a used buffer; an event without it was another
+     * device's on the shared line, or this device's configuration change (bit
+     * 1, published by the main loop's link poll). */
     uint8_t isr = virtio_modern_isr(&g_dev.vm);
     net_service_rx();
     if ((isr & VIRTIO_NET_ISR_QUEUE) != 0u) {

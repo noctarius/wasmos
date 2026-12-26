@@ -665,12 +665,14 @@ static void test_a_present_refused_for_a_full_queue_is_sent_again(void) {
     g_ctx.dirty = 1;
     expect(ui_loop_drain(&g_ctx) == 0 && g_ctx.dirty == 1,
            "a present with every intent slot pending is owed, not failed");
+    expect(g_ctx.loop.poll_timeout_ms == 20, "and the loop wakes within 20 ms for it");
     for (int i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
         if (taken[i])
             loop->intents[i].in_use = 0;
     }
     expect(ui_loop_drain(&g_ctx) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 2,
            "and goes out once a slot is free");
+    expect(g_ctx.loop.poll_timeout_ms == 250, "and the app's tick is back");
 
     /* A destination that is gone is no transient refusal. */
     g_ctx.present_inflight = 0;
@@ -679,8 +681,81 @@ static void test_a_present_refused_for_a_full_queue_is_sent_again(void) {
     g_refusals = 1;
     expect(ui_loop_drain(&g_ctx) == WASMOS_NOENT,
            "a present refused for any other reason ends the run with that status");
+    expect(g_ctx.loop.poll_timeout_ms == 250, "and leaves the app's tick as it was");
+
+    /* A hold that ran out and whose present is refused stays run out: the
+     * next pass sends the frame without holding it again. */
+    const int32_t canvas = ui_component_create_canvas(&g_ctx);
+    (void)ui_component_set_canvas(&g_ctx, canvas, paint_missing_text, NULL, NULL);
+    ui_component_append_child(&g_ctx, g_ctx.root_id, canvas);
+    g_ctx.present_inflight = 0;
+    g_ctx.dirty = 1;
+    expect(ui_loop_drain(&g_ctx) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 2,
+           "a frame with missing text is held");
+    g_ticks += UI_TEXT_HOLD_TICKS;
+    g_refuse_rc = WASMOS_FULL;
+    g_refusals = 1;
+    expect(ui_loop_drain(&g_ctx) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 2,
+           "past the hold its present is refused for a full queue");
+    expect(ui_loop_drain(&g_ctx) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 3,
+           "and the next pass sends it, without a second hold");
+    expect(g_ctx.loop.poll_timeout_ms == 250, "and the app's tick is back");
+
     g_refusals = 0;
     close_drawable_window();
+}
+
+/* The windows of an app share its loop, and so its clock: while any of them
+ * owes a frame the loop wakes within 20 ms, and the app's own timeout comes
+ * back once none does -- whichever window sends last, or is destroyed while
+ * still owing one. */
+static void test_an_apps_windows_share_one_wake(void) {
+    enum { GFX_EP = 21 };
+    ui_app_t app;
+    ui_context_t a, b;
+    expect(ui_app_init(&app, PROC_EP) == 0, "the app is set up");
+    expect(ui_app_open(&app, &a, 200, 100, 0, NULL, NULL) == 0 &&
+               ui_app_open(&app, &b, 200, 100, 0, NULL, NULL) == 0,
+           "two windows open through it");
+    ui_context_t* wins[2] = {&a, &b};
+    for (int i = 0; i < 2; ++i) {
+        wins[i]->gfx_endpoint = GFX_EP;
+        wins[i]->window_id = 31 + i;
+        wins[i]->open_step = UI_OPEN_READY;
+        wins[i]->mapped_base = (uint8_t*)g_fb;
+        wins[i]->width = FB_W;
+        wins[i]->height = FB_H;
+        ui_component_by_id(wins[i], wins[i]->root_id)->bounds = (ui_rect_t){0, 0, FB_W, FB_H};
+        wins[i]->dirty = 1;
+    }
+    app.loop.poll_timeout_ms = 250;
+    g_sent_count = 0;
+    g_refuse_type = GFX_IPC_PRESENT_WINDOW;
+    g_refuse_rc = WASMOS_FULL;
+    g_refusals = 2;
+    expect(ui_app_pump(&app) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 0 &&
+               app.loop.poll_timeout_ms == 20,
+           "both presents refused: the shared loop wakes within 20 ms");
+    /* The window that first owed a frame sends first; the other still owes. */
+    ui_context_t* first = app.windows;
+    ui_context_t* second = first->app_next;
+    expect(ui_loop_drain(first) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 1 &&
+               app.loop.poll_timeout_ms == 20,
+           "one sent, one still owed: it still wakes within 20 ms");
+    expect(ui_loop_drain(second) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 2 &&
+               app.loop.poll_timeout_ms == 250,
+           "both sent: the app's own timeout is back");
+
+    a.present_inflight = 0;
+    a.dirty = 1;
+    g_refusals = 1;
+    expect(ui_app_pump(&app) == 0 && app.loop.poll_timeout_ms == 20, "a window owes a frame again");
+    a.mapped_base = NULL;
+    ui_destroy(&a);
+    expect(app.loop.poll_timeout_ms == 250, "destroyed while owing it, the app's timeout is back");
+    g_refusals = 0;
+    b.mapped_base = NULL;
+    ui_destroy(&b);
 }
 
 static wasmos_ipc_message_t gfx_reply(int32_t status, int32_t arg1) {
@@ -1226,6 +1301,7 @@ int main(void) {
         {"a frame leaves the app's tick armed", test_a_frame_leaves_the_apps_tick_armed},
         {"a present refused for a full queue is sent again",
          test_a_present_refused_for_a_full_queue_is_sent_again},
+        {"an app's windows share one wake", test_an_apps_windows_share_one_wake},
         {"a window opened invisible is flagged before its surface",
          test_a_window_opened_invisible_is_flagged_before_its_surface},
     };

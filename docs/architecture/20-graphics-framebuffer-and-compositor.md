@@ -1363,8 +1363,10 @@ component's slot is reused, its id never.
 - `ui_loop_drain(ctx)` — lay out, render and send `PRESENT_WINDOW` as an
   intent; at most one present is in flight. A present refused for want of room
   (`WASMOS_FULL` from the compositor's queue, or every intent slot of the
-  window's loop pending) stays owed and is sent again within 20 ms; a present
-  refused for any other reason ends `ui_run` with that status.
+  window's loop pending) stays owed and is sent again on a later pass, the
+  loop's wait shortened to 20 ms while any of its windows owes a frame (an app
+  that owns its wait sends it on its next pump); a present refused for any other
+  reason ends `ui_run` with that status.
 - `ui_window_set_title(ctx, title)` — records the title; it is sent once the
   window exists, the latest one only.
 - `ui_destroy(ctx)` — release everything without waiting.

@@ -645,6 +645,16 @@ typedef struct ui_retired_surface {
 
 typedef struct ui_app ui_app_t;
 
+/* A loop's wake for the frames its windows owe but cannot present yet (held
+ * for text, or a PRESENT_WINDOW refused for want of room): how many windows owe
+ * one, and the loop's poll_timeout_ms the app had set (its own clock) when the
+ * first began to; restored once the last of them is sent. Kept by the loop's
+ * owner -- a window of its own, or the app whose loop its windows share. */
+typedef struct {
+    int32_t owing;
+    int32_t app_poll_timeout_ms;
+} ui_loop_wake_t;
+
 typedef struct ui_context {
     int32_t proc_endpoint; /* process-manager endpoint, used for service lookups */
     /* The window's one endpoint: the compositor queues the window's events for
@@ -799,13 +809,12 @@ typedef struct ui_context {
     void (*svg_free)(struct ui_context* ctx);
     int32_t text_misses;      /* runs the frame being rendered could not draw */
     uint32_t text_hold_since; /* sched tick a frame was first held for text, 0 if none */
-    /* Non-zero while the window owes a frame it cannot present yet (held for
-     * text, or its PRESENT_WINDOW refused for want of room) and has shortened
-     * the loop's poll_timeout_ms to wake for it. */
+    /* Non-zero while the window owes a frame it cannot present yet and is
+     * counted in its loop's wake (ui_loop_wake_t). */
     int32_t loop_woken;
-    /* The loop's poll_timeout_ms the app had set (its own clock) when
-     * loop_woken was set; restored once the owed frame is sent. */
-    int32_t app_poll_timeout_ms;
+    /* The wake of the window's own loop; a window of an app counts in the
+     * app's. */
+    ui_loop_wake_t wake;
     /* Told the active space's position and the number of spaces when the
      * compositor announces a change (GFX_EVENT_SPACES, which only windows
      * flagged GFX_WINDOW_FLAG_ALL_SPACES hear); NULL ignores it. Set with
@@ -837,6 +846,7 @@ struct ui_app {
     int32_t font_endpoint; /* -1 until bound */
     int32_t ready_announced;
     ui_context_t* windows; /* linked by app_next */
+    ui_loop_wake_t wake;   /* the shared loop's wake for the windows' owed frames */
 };
 
 /* The loop a window runs on: its app's when it was opened through
@@ -1707,11 +1717,13 @@ void ui_on_present(void* user, const wasmos_ipc_message_t* reply);
  * A PRESENT_WINDOW refused for want of room -- WASMOS_FULL from the
  * compositor's queue, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL from the window's
  * loop -- leaves the frame owed, and the loop wakes at least every 20 ms to send
- * it again; both clear as answers are taken. An app's own clock on the loop
- * (poll_timeout_ms and on_timeout, libsys.h) stays as the app set it: a hold or
- * an owed present only shortens the wait while it lasts, and restores it once
- * the frame is sent. Returns 0; the status of a present refused for any other
- * reason; or -1 for a NULL context or a missing root. */
+ * it again, for as long as the refusal lasts; both clear as answers are taken,
+ * and the compositor's end (WASMOS_IPC_HANGUP) ends the run. An app's own clock
+ * on the loop (poll_timeout_ms and on_timeout, libsys.h) stays as the app set
+ * it: a hold or an owed present only shortens the wait while any window of the
+ * loop owes a frame, and the last one sent restores it. Returns 0; the status
+ * of a present refused for any other reason; or -1 for a NULL context or a
+ * missing root. */
 /* Settle a menu popup's focus loss seen during this pass: dismiss the whole
  * menu unless one of its popups holds the focus now (the press that took it
  * landed inside the menu). Called by ui_loop_drain() before it repaints. */
@@ -1723,15 +1735,16 @@ int32_t ui_loop_drain(ui_context_t* ctx);
  * (ui_loop_drain); never parks. For an app that owns its own outer wait (a
  * select set over several endpoints, a periodic tick) with ctx->event_endpoint
  * among what it waits on. Returns ui_loop_drain()'s result. While a frame is
- * held for text, such an app should wake within ui_ctx_loop(ctx)->poll_timeout_ms. */
+ * held for text or its present is owed, such an app should wake within
+ * ui_ctx_loop(ctx)->poll_timeout_ms: the next pump sends it. */
 int32_t ui_pump(ui_context_t* ctx);
 
 /* ui_pump() for every window of `app`: handle what the app's loop has queued,
  * then repaint each window, without parking -- the caller owns the wait (the
  * app's loop select set, app->loop.select_id, holds the app endpoint and
  * whatever the caller added). A window whose close was requested stays until
- * the caller ui_destroy()s it. Returns 0, or -1 when a window's repaint
- * failed. */
+ * the caller ui_destroy()s it. Returns 0, the status of the first window whose
+ * repaint failed (ui_loop_drain), or -1 for a NULL app. */
 int32_t ui_app_pump(ui_app_t* app);
 
 void ui_on_window_destroyed(void* user, const wasmos_ipc_message_t* reply);

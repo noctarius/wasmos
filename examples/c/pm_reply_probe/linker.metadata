@@ -1,0 +1,17 @@
+version = 1
+
+# Process-manager replies to a client whose endpoint is full, and the bound on
+# the replies one endpoint may be owed (tests/test_pm_reply.py).
+[package]
+name = "pm-reply-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

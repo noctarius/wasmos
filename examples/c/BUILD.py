@@ -46,6 +46,7 @@ SIMPLE = [
     "phys_map_acpi",
     "phys_map_denied",
     "phys_map_refused",
+    "pm_reply_probe",
     "priv_deputy",
     "priv_probe",
     "random_probe",

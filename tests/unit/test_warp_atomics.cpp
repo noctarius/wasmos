@@ -1262,8 +1262,10 @@ Emitted scan(vb::Span<uint8_t const> binary) {
 Emitted compile_and_scan(const Bytes& bytes, uint32_t features, uint32_t* required) {
     vb::WasmModule compiler(g_logger);
     compiler.setCpuFeatures(features);
-    vb::WasmModule::CompileResult compiled = compiler.compile(
-        vb::Span<uint8_t const>(bytes.data(), bytes.size()), vb::Span<vb::NativeSymbol const>(), false);
+    vb::WasmModule::CompileResult compiled =
+        compiler.compile(vb::Span<uint8_t const>(bytes.data(), bytes.size()),
+                         vb::Span<vb::NativeSymbol const>(),
+                         false);
     vb::BinaryModule binary;
     binary.init(compiled.getModule().span());
     *required = binary.getRequiredCpuFeatures();
@@ -1293,7 +1295,8 @@ int test_lse_mode_emits_lse_and_records_it() {
         std::fprintf(stderr, "lse: required %#x, %u exclusives\n", required, lse.exclusive);
         return __LINE__;
     }
-    static const char* const kinds[] = {"LDADDAL", "LDCLRAL", "LDEORAL", "LDSETAL", "SWPAL", "CASAL"};
+    static const char* const kinds[] = {
+        "LDADDAL", "LDCLRAL", "LDEORAL", "LDSETAL", "SWPAL", "CASAL"};
     for (uint32_t size = 0; size < 4u; ++size) {
         for (uint32_t kind = 0; kind < 6u; ++kind) {
             if (lse.lse[size][kind] == 0u) {
@@ -1314,13 +1317,16 @@ int test_lse_mode_emits_lse_and_records_it() {
                      loops.exclusive);
         return __LINE__;
     }
-    Emitted plain = compile_and_scan(build_load_only_module(), vb::CpuFeature::AARCH64_LSE, &required);
+    Emitted plain =
+        compile_and_scan(build_load_only_module(), vb::CpuFeature::AARCH64_LSE, &required);
     if (required != 0u || plain.lse_total != 0u) {
         return __LINE__;
     }
     return 0;
 #else
-    std::fprintf(stderr, "test_warp_atomics: SKIP LSE encoding check: the host's WARP backend is not aarch64\n");
+    std::fprintf(
+        stderr,
+        "test_warp_atomics: SKIP LSE encoding check: the host's WARP backend is not aarch64\n");
     return 0;
 #endif
 }
@@ -1335,8 +1341,8 @@ template <int (*Case)()> int with_loops() {
  * it; elsewhere the case is skipped and says so. */
 template <int (*Case)()> int with_lse() {
     if (!host_has_lse()) {
-        std::fprintf(stderr,
-                     "test_warp_atomics: SKIP LSE mode: the host CPU does not implement FEAT_LSE\n");
+        std::fprintf(
+            stderr, "test_warp_atomics: SKIP LSE mode: the host CPU does not implement FEAT_LSE\n");
         return 0;
     }
     g_cpu_features = vb::CpuFeature::AARCH64_LSE;
@@ -1346,7 +1352,9 @@ template <int (*Case)()> int with_lse() {
 }
 
 #define BOTH_MODES(function)                                                                       \
-    {#function " [loops]", with_loops<function>}, { #function " [lse]", with_lse<function> }
+    {#function " [loops]", with_loops<function>}, {                                                \
+        #function " [lse]", with_lse<function>                                                     \
+    }
 
 } // namespace
 

@@ -257,7 +257,8 @@ static bool parse_cpu_features(const char* list, uint32_t* out) {
     size_t at = 0;
     while (at <= names.size()) {
         size_t comma = names.find(',', at);
-        std::string name = names.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        std::string name =
+            names.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
 #if defined(JIT_TARGET_AARCH64)
         if (name == "lse") {
             *out |= WASMOS_APP_CPU_AARCH64_LSE;

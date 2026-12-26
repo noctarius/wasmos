@@ -701,7 +701,8 @@ static int read_abi_sidecar(const char* path, uint32_t* out, uint32_t* cpu_featu
             ++end;
         }
         if (!end || end == at || *end != '\0' || features > 0xFFFFFFFFul) {
-            fprintf(stderr, "%s: not a host-call table tag and a 32-bit CPU feature set\n", sidecar);
+            fprintf(
+                stderr, "%s: not a host-call table tag and a 32-bit CPU feature set\n", sidecar);
             return -1;
         }
     }

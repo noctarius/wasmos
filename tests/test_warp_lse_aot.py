@@ -45,8 +45,12 @@ from qemu_test_framework import (  # noqa: E402
 _ISA_LSE = "[cpu] ISA features of every CPU: lse\n"
 _ISA_NONE = "[cpu] ISA features of every CPU: none\n"
 _ATOMICS_LSE = "[warp-driver] atomics: LSE\n"
-_ATOMICS_NO_CPU = "[warp-driver] atomics: LDAXR/STLXR loops (not every CPU implements LSE)\n"
-_ATOMICS_SWITCH_OFF = "[warp-driver] atomics: LDAXR/STLXR loops (WASMOS_WARP_ARM64_LSE is off)\n"
+_ATOMICS_NO_CPU = (
+    "[warp-driver] atomics: LDAXR/STLXR loops (not every CPU implements LSE)\n"
+)
+_ATOMICS_SWITCH_OFF = (
+    "[warp-driver] atomics: LDAXR/STLXR loops (WASMOS_WARP_ARM64_LSE is off)\n"
+)
 _LSE_FALLBACK = (
     "[warp-driver] AOT binary requires a CPU feature this system does not offer, "
     "compiling atomic-probe-lse at load\n"
@@ -95,7 +99,9 @@ class _ProbeMixin:
         mark = self.session.mark()
         self.session.send(f"spawn {path} peer")
         if not self.session.expect_from(mark, _PEER_EP, timeout_s=120):
-            self.fail(f"the peer never printed its endpoint\n--- tail ---\n{self.session.tail()}")
+            self.fail(
+                f"the peer never printed its endpoint\n--- tail ---\n{self.session.tail()}"
+            )
         ep = _PEER_EP.search(self.session.buf[mark:]).group(1).decode()
         self.session.send(f"spawn {path} owner {ep}")
         self.assertTrue(
@@ -122,7 +128,11 @@ class WarpLseAotWithoutLseTest(_ProbeMixin, unittest.TestCase):
             f"the kernel did not report a system without LSE\n--- kernel log ---\n"
             f"{self.session.syslog_tail()}",
         )
-        want = _ATOMICS_NO_CPU if build_config_enabled("WASMOS_WARP_ARM64_LSE") else _ATOMICS_SWITCH_OFF
+        want = (
+            _ATOMICS_NO_CPU
+            if build_config_enabled("WASMOS_WARP_ARM64_LSE")
+            else _ATOMICS_SWITCH_OFF
+        )
         self.assertTrue(self._log(want), f"no {want!r}\n{self.session.syslog_tail()}")
 
     def test_b_an_lse_aot_binary_falls_back_to_the_jit(self) -> None:

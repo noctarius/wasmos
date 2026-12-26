@@ -435,7 +435,12 @@ class MakeWasmosAppAotTagTest(unittest.TestCase):
             record_end = wap.index(_WASM) + len(_WASM) + 16
             self.assertLessEqual(record_end, len(wap) - signature_size)
             self.assertEqual(
-                wap[len(wap) - signature_size - len(b"compiled-code") : len(wap) - signature_size],
+                wap[
+                    len(wap)
+                    - signature_size
+                    - len(b"compiled-code") : len(wap)
+                    - signature_size
+                ],
                 b"compiled-code",
             )
 
@@ -446,15 +451,23 @@ class MakeWasmosAppAotTagTest(unittest.TestCase):
             (td_path / "m.warpbin.abi").write_text("0x12345678\n")
             result = self._pack(td_path)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(self._record_cpu_features((td_path / "m.wap").read_bytes()), 0)
+            self.assertEqual(
+                self._record_cpu_features((td_path / "m.wap").read_bytes()), 0
+            )
 
     def test_malformed_cpu_features_are_refused(self):
-        for text in ("0x12345678\nlse\n", "0x12345678\n0x1 0x2\n", "0x12345678\n0x100000000\n"):
+        for text in (
+            "0x12345678\nlse\n",
+            "0x12345678\n0x1 0x2\n",
+            "0x12345678\n0x100000000\n",
+        ):
             with tempfile.TemporaryDirectory() as td:
                 td_path = Path(td)
                 (td_path / "m.warpbin.abi").write_text(text)
                 result = self._pack(td_path)
-                self.assertNotEqual(result.returncode, 0, f"sidecar {text!r} was accepted")
+                self.assertNotEqual(
+                    result.returncode, 0, f"sidecar {text!r} was accepted"
+                )
 
 
 _FLAG_APP, _FLAG_LIBRARY = 1 << 2, 1 << 8

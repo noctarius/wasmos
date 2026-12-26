@@ -244,8 +244,9 @@ typedef struct __attribute__((packed)) {
 /* The on-wire length of one compiled record in a package of `version`: a
  * record before version 17 ends at hostcall_abi. */
 static inline uint32_t wasmos_app_compiled_record_size(uint32_t version) {
-    return version >= 17u ? (uint32_t)sizeof(wasmos_app_compiled_record_t)
-                          : (uint32_t)sizeof(wasmos_app_compiled_record_t) - (uint32_t)sizeof(uint32_t);
+    return version >= 17u
+               ? (uint32_t)sizeof(wasmos_app_compiled_record_t)
+               : (uint32_t)sizeof(wasmos_app_compiled_record_t) - (uint32_t)sizeof(uint32_t);
 }
 
 /* Optional CPU features an AOT binary may require (cpu_features of a compiled

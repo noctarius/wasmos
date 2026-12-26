@@ -46,8 +46,7 @@ static inline int cpu_features_join(uint32_t* state, uint32_t mine) {
             return -1;
         }
         uint32_t next = old & (mine | CPU_FEATURES_FROZEN);
-        if (__atomic_compare_exchange_n(
-                state, &old, next, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        if (__atomic_compare_exchange_n(state, &old, next, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             return 0;
         }
     }

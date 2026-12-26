@@ -207,8 +207,11 @@ static int test_an_untagged_or_empty_record_is_refused(void) {
 }
 
 static int test_count_above_capacity_is_refused(void) {
-    const test_aot_t aot[] = {
-        {1u, "a", 0u, 0u}, {2u, "b", 0u, 0u}, {3u, "c", 0u, 0u}, {4u, "d", 0u, 0u}, {5u, "e", 0u, 0u}};
+    const test_aot_t aot[] = {{1u, "a", 0u, 0u},
+                              {2u, "b", 0u, 0u},
+                              {3u, "c", 0u, 0u},
+                              {4u, "d", 0u, 0u},
+                              {5u, "e", 0u, 0u}};
     wasmos_app_desc_t desc;
     uint32_t len = build(WASMOS_APP_MAX_COMPILED, aot, WASMOS_APP_MAX_COMPILED, 0);
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||

@@ -490,11 +490,11 @@ int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, con
                             uint32_t* size);
 
 /* What became of a package's AOT binaries (wasmos_app_aot_select). */
-#define WASMOS_APP_AOT_ABSENT 0u     /* the package carries none */
-#define WASMOS_APP_AOT_SELECTED 1u   /* the binary for this machine is used */
-#define WASMOS_APP_AOT_OTHER_ARCH 2u /* none is for this machine */
-#define WASMOS_APP_AOT_UNTRUSTED 3u  /* the package's signature is not trusted */
-#define WASMOS_APP_AOT_STALE_ABI 4u  /* compiled against another host-call table */
+#define WASMOS_APP_AOT_ABSENT 0u       /* the package carries none */
+#define WASMOS_APP_AOT_SELECTED 1u     /* the binary for this machine is used */
+#define WASMOS_APP_AOT_OTHER_ARCH 2u   /* none is for this machine */
+#define WASMOS_APP_AOT_UNTRUSTED 3u    /* the package's signature is not trusted */
+#define WASMOS_APP_AOT_STALE_ABI 4u    /* compiled against another host-call table */
 #define WASMOS_APP_AOT_CPU_FEATURES 5u /* requires a CPU feature not offered */
 
 /* The AOT binary a package of trust level `trust` (wasmos_app_trust) may run as

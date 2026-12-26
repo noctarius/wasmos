@@ -550,7 +550,16 @@ func ProcInfoEx(a0 int32, a1 int32, a2 int32, a3 int32) int32
 func ProcInfoStats(a0 int32, a1 int32, a2 int32, a3 int32, a4 int32) int32
 
 // OWNER assigns `flags` rights over `buffer_id` to the context that owns
-// `grantee_endpoint`; returns the grantee's borrow_id.
+// `grantee_endpoint`; returns the grantee's borrow_id. `flags` is
+// BUFFER_BORROW_READ | BUFFER_BORROW_WRITE (at least one), optionally with
+// BUFFER_BORROW_OFFER (0x4): the kernel then also sends the grantee endpoint
+// the owed WASMOS_IPC_BORROW_OFFER notice and watches the caller's end for
+// it (docs/architecture/33-completion-ports.md, "Opening a channel"). An
+// OFFER borrow is refused with WASMOS_ERR_XFER_BUFFER_OFFER_TARGET when the
+// grantee is not a live message endpoint, WASMOS_FULL when 32 of the
+// caller's offers to that endpoint are not received yet, WASMOS_NOMEM when
+// the notice cannot be allocated, and WASMOS_NOENT when the caller's own
+// end is already under way; nothing is created then.
 //go:wasmimport wasmos xfer_buffer_borrow
 func XferBufferBorrow(a0 int32, a1 int32, a2 int32) int32
 
@@ -800,6 +809,8 @@ func BufferUnborrow(a0 int32) int32
 
 // A grantee sub-grants its own `borrow_id` (rights ⊆ its own) to the context
 // that owns `grantee_endpoint`; returns the downstream borrow_id.
+// BUFFER_BORROW_OFFER is refused with WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS:
+// only an owner offers.
 //go:wasmimport wasmos xfer_buffer_reborrow
 func XferBufferReborrow(a0 int32, a1 int32, a2 int32) int32
 
@@ -1457,3 +1468,13 @@ func IpcNotifyRevoke(a0 int32, a1 int32) int32
 // or WASMOS_INVAL for the endpoint.
 //go:wasmimport wasmos ipc_notification_take
 func IpcNotificationTake(a0 int32) int32
+
+// The size in bytes of the transfer object behind borrow `borrow_id`,
+// which the caller holds as borrower, whether or not it is mapped: a
+// completion-channel service checks a ring's object against the size the
+// open descriptor states before it maps it
+// (docs/architecture/33-completion-ports.md, "Validation"). Returns the
+// size (> 0), WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW for a borrow that is
+// not the caller's or has ended, or WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT.
+//go:wasmimport wasmos xfer_buffer_borrow_size
+func XferBufferBorrowSize(a0 int32) int32

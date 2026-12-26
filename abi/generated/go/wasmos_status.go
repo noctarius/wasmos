@@ -367,6 +367,7 @@ const (
 	WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED int32 = -0x000B001C // the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id
 	WASMOS_ERR_XFER_BUFFER_NOT_MAPPED int32 = -0x000B001D // the context holds no mapping of that borrow, or owns no mapped object with that buffer id
 	WASMOS_ERR_XFER_BUFFER_FRAME_REFS int32 = -0x000B001E // a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied
+	WASMOS_ERR_XFER_BUFFER_OFFER_TARGET int32 = -0x000B001F // a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, "Opening a channel")
 	WASMOS_ERR_KERNEL_NO_CALLER int32 = -0x00130001 // the calling process or its memory context could not be resolved
 	WASMOS_ERR_KERNEL_BAD_POINTER int32 = -0x00130002 // the guest range is unmapped, or not permitted for this access
 	WASMOS_ERR_KERNEL_COPY_FAILED int32 = -0x00130003 // the copy to or from guest memory failed
@@ -1396,6 +1397,8 @@ func WasmosStrerror(c int32) string {
 		return "the context holds no mapping of that borrow, or owns no mapped object with that buffer id"
 	case WASMOS_ERR_XFER_BUFFER_FRAME_REFS:
 		return "a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied"
+	case WASMOS_ERR_XFER_BUFFER_OFFER_TARGET:
+		return "a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, \"Opening a channel\")"
 	case WASMOS_ERR_KERNEL_NO_CALLER:
 		return "the calling process or its memory context could not be resolved"
 	case WASMOS_ERR_KERNEL_BAD_POINTER:

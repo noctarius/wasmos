@@ -32,6 +32,11 @@ extern "C" {
  * narrow (never widen) the rights of the borrow it derives from. */
 #define WASMOS_BUFFER_GRANT_READ 0x1
 #define WASMOS_BUFFER_GRANT_WRITE 0x2
+/* Not a right, and accepted only by an owner's borrow: with it the grantee
+ * endpoint also receives the owed WASMOS_IPC_BORROW_OFFER notice, the open of a
+ * completion channel (docs/architecture/33-completion-ports.md, "Opening a
+ * channel"). A reborrow refuses it. */
+#define WASMOS_BUFFER_GRANT_OFFER 0x4
 
 /* Physical memory snapshot: total/free bytes as seen by the kernel PFA. */
 typedef struct {

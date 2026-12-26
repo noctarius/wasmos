@@ -766,22 +766,30 @@ static uint32_t warp_buffer_acquire(uint32_t kind, uint32_t minimum_size, void* 
 
 /* Owner-driven grant: the caller must own buffer_id and names the grantee by an
  * endpoint it owns. Assigns the grantee `flags` rights and returns the borrow_id
- * (the grantee's handle). */
+ * (the grantee's handle). With BUFFER_BORROW_OFFER the grantee endpoint also
+ * receives the owed WASMOS_IPC_BORROW_OFFER notice (xfer_buffer_borrow_offer,
+ * docs/architecture/33-completion-ports.md "Opening a channel"). */
 static uint32_t warp_buffer_borrow(uint32_t kind, uint32_t grantee_ep, uint32_t buffer_id,
                                    uint32_t flags, void* ctx_) {
     (void)ctx_;
     uint32_t context_id = 0, grantee_context = 0;
     process_t* proc = process_get(process_current_pid());
+    const uint32_t rights = flags & ~BUFFER_BORROW_OFFER;
     if (kind != (uint32_t)BUFFER_KIND_TRANSFER)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_KIND;
     if ((int32_t)buffer_id <= 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
-    if (flags == 0 || (flags & ~0x3u) != 0)
+    if (rights == 0 || (rights & ~(BUFFER_BORROW_READ | BUFFER_BORROW_WRITE)) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS;
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     if (!warp_buffer_role_allowed(context_id, proc))
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    if (flags & BUFFER_BORROW_OFFER) {
+        uint32_t borrow_id = 0;
+        int rc = xfer_buffer_borrow_offer(context_id, grantee_ep, buffer_id, rights, &borrow_id);
+        return rc != WASMOS_ERR_NONE ? (uint32_t)rc : borrow_id;
+    }
     if (ipc_endpoint_owner(grantee_ep, &grantee_context) != IPC_OK || grantee_context == 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     xfer_buffer_t key = {kind, buffer_id, 0u};
@@ -797,7 +805,10 @@ static uint32_t warp_buffer_borrow(uint32_t kind, uint32_t grantee_ep, uint32_t 
 }
 
 /* reborrow: a current borrower extends a rights-narrowed sub-grant of its own
- * borrow (borrow_id) to the context that owns grantee_ep. */
+ * borrow (borrow_id) to the context that owns grantee_ep. BUFFER_BORROW_OFFER is
+ * refused with INVALID_FLAGS like any bit other than READ and WRITE: only an
+ * owner offers (docs/architecture/33-completion-ports.md, "Other borrow
+ * paths"). */
 static uint32_t warp_buffer_reborrow(uint32_t kind, uint32_t grantee_ep, uint32_t borrow_id,
                                      uint32_t flags, void* ctx_) {
     (void)ctx_;
@@ -2226,6 +2237,18 @@ static uint32_t warp_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     int rc = xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags, &borrow_id);
     return rc != WASMOS_ERR_NONE ? (uint32_t)rc : borrow_id;
+}
+
+/* hostcalls.yaml `xfer_buffer_borrow_size`: the size of the object behind a
+ * borrow the caller holds, mapped or not (xfer_buffer_borrow_size). */
+static uint32_t warp_xfer_buffer_borrow_size(uint32_t borrow_id, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    uint32_t size = 0;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    int rc = xfer_buffer_borrow_size(borrow_id, context_id, &size);
+    return rc != WASMOS_ERR_NONE ? (uint32_t)rc : size;
 }
 
 /* hostcalls.yaml `console_ctty_of`: a process's controlling vt slot, for the

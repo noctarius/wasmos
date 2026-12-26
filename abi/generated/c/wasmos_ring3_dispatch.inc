@@ -466,6 +466,8 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         return warp_ipc_notify_revoke((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_IPC_NOTIFICATION_TAKE:
         return warp_ipc_notification_take((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
+    case HC_XFER_BUFFER_BORROW_SIZE:
+        return warp_xfer_buffer_borrow_size((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

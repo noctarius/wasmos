@@ -166,6 +166,7 @@ CORE = [
     "timer.c",
     "process_manager.cpp",
     "xfer_buffer/xfer_buffer.c",
+    "xfer_buffer/xfer_buffer_offer.c",
     "warp_driver_ring3_call_policy.c",
     "process_manager_services.c",
     "process_manager_client_buffer.c",

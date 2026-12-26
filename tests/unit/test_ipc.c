@@ -4481,6 +4481,343 @@ static void test_the_kernel_wrappers_match_their_from_variants(void) {
     ipc_endpoints_release_owner(ctx);
 }
 
+/* ------------------------------------------------------------ borrow offers
+ *
+ * docs/architecture/33-completion-ports.md, "Opening a channel" and "What
+ * bounds offers": the WASMOS_IPC_BORROW_OFFER notice a BUFFER_BORROW_OFFER
+ * borrow owes its grantee endpoint, bounded per (lender, endpoint). */
+
+/* One lender and one grantee, each with a message endpoint. */
+typedef struct {
+    uint32_t lender_ctx, grantee_ctx;
+    uint32_t lender_ep, grantee_ep;
+} offer_pair_t;
+
+static void offer_pair(offer_pair_t* p) {
+    p->lender_ctx = fresh_ctx();
+    p->grantee_ctx = fresh_ctx();
+    CHECK(ipc_endpoint_create(p->lender_ctx, &p->lender_ep) == IPC_OK, "the lender exists");
+    CHECK(ipc_endpoint_create(p->grantee_ctx, &p->grantee_ep) == IPC_OK, "the grantee exists");
+}
+
+static void offer_pair_release(const offer_pair_t* p) {
+    ipc_endpoints_release_owner(p->lender_ctx);
+    ipc_endpoints_release_owner(p->grantee_ctx);
+}
+
+/* An open must reach a service that is busy: the notice is owed, so a full
+ * queue neither refuses nor loses it, and it arrives behind earlier traffic
+ * with the buffer, the borrow, the lender and the rights. The count falls as
+ * each notice enters the ring -- into the spare slot at once, from the pending
+ * list as the receiver drains. */
+static void test_an_offer_arrives_on_a_full_queue(void) {
+    offer_pair_t p;
+    ipc_owed_t* offers[3];
+    uint32_t grantee = 0;
+    ipc_message_t m;
+    uint32_t i;
+
+    offer_pair(&p);
+    for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        CHECK(ksend(p.grantee_ep, i) == IPC_OK, "the grantee's queue fills");
+    }
+    CHECK(ksend(p.grantee_ep, 99u) == IPC_ERR_FULL, "and refuses an ordinary message");
+    for (i = 0; i < 3u; ++i) {
+        CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &offers[i]) == IPC_OK,
+              "an offer is reserved toward the full endpoint");
+        CHECK(grantee == p.grantee_ctx, "naming the endpoint's owner as the grantee");
+    }
+    CHECK(ipc_test_offers_in_flight(p.grantee_ep, p.lender_ctx) == 3u, "three count");
+    for (i = 0; i < 3u; ++i) {
+        ipc_owed_post(offers[i], 0x40u + i, 0x80u + i, p.lender_ctx, 0x3u);
+    }
+    CHECK(ipc_test_offers_in_flight(p.grantee_ep, p.lender_ctx) == 2u,
+          "the first enters the spare slot and stops counting; two wait pending");
+    for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        CHECK(ipc_recv(p.grantee_ep, &m) == IPC_OK && m.type == 7u, "earlier traffic first");
+    }
+    CHECK(ipc_test_offers_in_flight(p.grantee_ep, p.lender_ctx) == 0u,
+          "each pending offer stops counting as it moves into the ring");
+    CHECK(ipc_test_offer_lenders(p.grantee_ep) == 0u, "and the lender's entry goes");
+    for (i = 0; i < 3u; ++i) {
+        CHECK(ipc_recv(p.grantee_ep, &m) == IPC_OK, "then each offer, in order");
+        CHECK(m.type == WASMOS_IPC_BORROW_OFFER, "as a BORROW_OFFER");
+        CHECK(m.arg0 == 0x40u + i && m.arg1 == 0x80u + i, "with the buffer and the borrow");
+        CHECK(m.arg2 == p.lender_ctx && m.arg3 == 0x3u, "the lender's context and the rights");
+        CHECK(m.source == IPC_ENDPOINT_NONE && m.destination == p.grantee_ep,
+              "from the kernel, to the grantee");
+    }
+    CHECK(ipc_recv(p.grantee_ep, &m) == IPC_EMPTY, "and nothing else");
+    offer_pair_release(&p);
+}
+
+/* An offer can only be delivered to a live message endpoint; any other target
+ * is refused before anything exists, so the borrow is not created either. */
+static void test_an_offer_refuses_a_target_that_cannot_receive_it(void) {
+    offer_pair_t p;
+    uint32_t note = 0, grantee = 7u;
+    ipc_owed_t* offer = (ipc_owed_t*)(uintptr_t)1u;
+
+    offer_pair(&p);
+    CHECK(ipc_notification_create(p.grantee_ctx, &note) == IPC_OK, "a notification endpoint");
+    CHECK(ipc_offer_reserve(note, p.lender_ctx, &grantee, &offer) == IPC_ERR_UNSUPPORTED,
+          "a notification endpoint is refused");
+    CHECK(offer == 0 && grantee == 0u, "and leaves no record");
+    CHECK(ipc_offer_reserve(0x7FFFFF00u, p.lender_ctx, &grantee, &offer) == IPC_ERR_NOENT,
+          "an unknown endpoint is refused");
+    CHECK(offer == 0, "and leaves no record");
+    CHECK(ipc_offer_reserve(IPC_ENDPOINT_NONE, p.lender_ctx, &grantee, &offer) == IPC_ERR_INVALID,
+          "no endpoint is invalid");
+    CHECK(ipc_offer_reserve(p.grantee_ep, 0u, &grantee, &offer) == IPC_ERR_INVALID,
+          "the kernel cannot lend");
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, 0) == IPC_ERR_INVALID,
+          "a NULL out param is refused");
+    CHECK(ipc_test_context_watch_count(p.lender_ctx, note) == 0u &&
+              ipc_test_context_watch_count(p.lender_ctx, 0x7FFFFF00u) == 0u,
+          "and no refusal leaves a watch");
+    offer_pair_release(&p);
+}
+
+/* An offer that cannot be allocated refuses the borrow and leaves the count as
+ * it was: a failed open does not take one of the lender's places. */
+static void test_an_offer_that_cannot_be_allocated_is_refused_cleanly(void) {
+    offer_pair_t p;
+    uint32_t grantee = 0;
+    ipc_owed_t* held = 0;
+    ipc_owed_t* offer = 0;
+    int rc = IPC_OK;
+
+    offer_pair(&p);
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &held) == IPC_OK,
+          "one offer is held");
+    /* With the slab refusing, kmem falls back to its early arena; the
+     * reservation fails once that is used up too. */
+    g_malloc_fail = 1;
+    for (uint32_t i = 0; i < 65536u && rc == IPC_OK; ++i) {
+        rc = ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &offer);
+        ipc_offer_cancel(offer);
+    }
+    g_malloc_fail = 0;
+    CHECK(rc == WASMOS_NOMEM, "an offer that cannot be allocated is WASMOS_NOMEM");
+    CHECK(offer == 0, "and leaves no record");
+    CHECK(ipc_test_offers_in_flight(p.grantee_ep, p.lender_ctx) == 1u,
+          "the count is the held offer's alone");
+    ipc_offer_cancel(held);
+    CHECK(ipc_test_offer_lenders(p.grantee_ep) == 0u, "which its cancel settles");
+    offer_pair_release(&p);
+}
+
+/* The bound is per (lender, endpoint): the 33rd unreceived offer of one lender
+ * is refused while another lender's goes through, and a cancel gives back a
+ * place. */
+static void test_the_offer_bound_is_per_lender(void) {
+    offer_pair_t p;
+    uint32_t other_ctx = fresh_ctx(), other_ep = 0, grantee = 0;
+    ipc_owed_t* offers[IPC_OFFERS_OWED_MAX];
+    ipc_owed_t* extra = (ipc_owed_t*)(uintptr_t)1u;
+    uint32_t i;
+
+    offer_pair(&p);
+    CHECK(ipc_endpoint_create(other_ctx, &other_ep) == IPC_OK, "another lender exists");
+    for (i = 0; i < IPC_OFFERS_OWED_MAX; ++i) {
+        CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &offers[i]) == IPC_OK,
+              "an offer within the bound is reserved");
+    }
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &extra) == WASMOS_FULL,
+          "the 33rd is WASMOS_FULL");
+    CHECK(extra == 0, "and leaves no record");
+    CHECK(ipc_test_offers_in_flight(p.grantee_ep, p.lender_ctx) == IPC_OFFERS_OWED_MAX,
+          "the count stays at the bound");
+    CHECK(ipc_offer_reserve(p.grantee_ep, other_ctx, &grantee, &extra) == IPC_OK,
+          "another lender's offer to the same endpoint goes through");
+    ipc_offer_cancel(extra);
+    ipc_offer_cancel(offers[0]);
+    CHECK(ipc_test_offers_in_flight(p.grantee_ep, p.lender_ctx) == IPC_OFFERS_OWED_MAX - 1u,
+          "a cancel gives a place back");
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &offers[0]) == IPC_OK,
+          "which the next offer takes");
+    for (i = 0; i < IPC_OFFERS_OWED_MAX; ++i) {
+        ipc_offer_cancel(offers[i]);
+    }
+    CHECK(ipc_test_offer_lenders(p.grantee_ep) == 0u, "every place is given back");
+    ipc_endpoints_release_owner(other_ctx);
+    offer_pair_release(&p);
+}
+
+/* A lender opening and closing in a loop never exceeds the bound, however many
+ * offers it makes over time: each delivered and received one gives its place
+ * back. */
+static void test_an_offer_loop_stays_within_the_bound(void) {
+    offer_pair_t p;
+    uint32_t grantee = 0;
+    ipc_owed_t* offer = 0;
+    ipc_message_t m;
+    int refused = 0;
+
+    offer_pair(&p);
+    for (uint32_t i = 0; i < 4u * IPC_OFFERS_OWED_MAX; ++i) {
+        if (ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &offer) != IPC_OK) {
+            refused++;
+            continue;
+        }
+        ipc_owed_post(offer, i, i, p.lender_ctx, 0x1u);
+        refused += ipc_recv(p.grantee_ep, &m) != IPC_OK || m.type != WASMOS_IPC_BORROW_OFFER;
+    }
+    CHECK(refused == 0, "every offer is reserved and received");
+    CHECK(ipc_test_offer_lenders(p.grantee_ep) == 0u, "and none still counts");
+    CHECK(ipc_test_context_watch_count(p.lender_ctx, p.grantee_ep) == 1u,
+          "all of them share one watch");
+    offer_pair_release(&p);
+}
+
+/* The grantee learns of the lender's end exactly once, however many offers the
+ * lender made: the watch is deduplicated per (lender, endpoint), and a repeat
+ * allocates nothing. */
+static void test_the_lenders_end_is_reported_once(void) {
+    offer_pair_t p;
+    uint32_t grantee = 0, dead_ep = 7u, owner = 0;
+    ipc_owed_t* a = 0;
+    ipc_owed_t* b = 0;
+
+    offer_pair(&p);
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &a) == IPC_OK, "one offer");
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &b) == IPC_OK, "another");
+    CHECK(ipc_test_context_watch_count(p.lender_ctx, p.grantee_ep) == 1u,
+          "the pair holds one watch");
+    int before = g_slab_requests;
+    CHECK(ipc_context_watch_once(p.lender_ctx, p.grantee_ep, p.grantee_ctx) == IPC_OK,
+          "a repeat watch is accepted");
+    CHECK(g_slab_requests == before, "and allocates nothing");
+    ipc_owed_post(a, 1u, 2u, p.lender_ctx, 0x1u);
+    ipc_owed_post(b, 3u, 4u, p.lender_ctx, 0x1u);
+
+    ipc_endpoints_release_owner(p.lender_ctx);
+    CHECK(drain_hangups(p.grantee_ep, &dead_ep, &owner) == 1u, "the lender's end arrives once");
+    CHECK(dead_ep == IPC_ENDPOINT_NONE && owner == p.lender_ctx, "naming the lender's context");
+    CHECK(ipc_test_context_watch_count(p.lender_ctx, p.grantee_ep) == 0u, "the watch is spent");
+    ipc_endpoints_release_owner(p.grantee_ctx);
+}
+
+/* The grantee's end discards the pair's watch: nothing is owed to an endpoint
+ * that is gone, not even to a later endpoint that is issued its id. */
+static void test_the_grantees_end_discards_the_watch(void) {
+    offer_pair_t p;
+    uint32_t stranger = fresh_ctx(), again = 0, grantee = 0;
+    ipc_owed_t* offer = 0;
+
+    offer_pair(&p);
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &offer) == IPC_OK, "an offer");
+    ipc_owed_post(offer, 1u, 2u, p.lender_ctx, 0x1u);
+    ipc_endpoints_release_owner(p.grantee_ctx);
+    CHECK(ipc_test_context_watch_count(p.lender_ctx, p.grantee_ep) == 0u,
+          "the grantee's release discards the watch");
+    ipc_test_set_next_endpoint_id(p.grantee_ep, 1);
+    CHECK(ipc_endpoint_create(stranger, &again) == IPC_OK && again == p.grantee_ep,
+          "another context is issued the grantee's id");
+    ipc_endpoints_release_owner(p.lender_ctx);
+    CHECK(drain_hangups(again, 0, 0) == 0u, "and hears nothing of the lender's end");
+    ipc_endpoints_release_owner(stranger);
+}
+
+static uint32_t g_watch_race_ctx;
+static int g_watch_race_runs;
+
+static void watch_race_release_hook(uint32_t context_id, uint32_t destination) {
+    (void)context_id;
+    (void)destination;
+    g_watch_race_runs++;
+    ipc_endpoints_release_owner(g_watch_race_ctx);
+}
+
+/* Either side's release may run between watch_once's allocation and its
+ * insertion. A grantee released there is NOENT, so the offer is refused as a
+ * dead target; a lender released there (its release already took its watches)
+ * is PEER_GONE, so no watch is left that nothing would ever deliver. Neither
+ * leaves a watch or a count. */
+static void test_a_watch_racing_either_release_leaves_nothing(void) {
+    offer_pair_t p;
+    uint32_t grantee = 0;
+    ipc_owed_t* offer = (ipc_owed_t*)(uintptr_t)1u;
+
+    offer_pair(&p);
+    g_watch_race_ctx = p.grantee_ctx;
+    g_watch_race_runs = 0;
+    g_ipc_test_before_watch_insert = watch_race_release_hook;
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &offer) == IPC_ERR_NOENT,
+          "a grantee released during the watch is NOENT");
+    g_ipc_test_before_watch_insert = 0;
+    CHECK(g_watch_race_runs == 1, "the seam ran once");
+    CHECK(offer == 0, "and leaves no offer");
+    CHECK(ipc_test_context_watch_count(p.lender_ctx, p.grantee_ep) == 0u, "nor a watch");
+    ipc_endpoints_release_owner(p.lender_ctx);
+
+    offer_pair(&p);
+    g_watch_race_ctx = p.lender_ctx;
+    g_watch_race_runs = 0;
+    offer = (ipc_owed_t*)(uintptr_t)1u;
+    g_ipc_test_before_watch_insert = watch_race_release_hook;
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &offer) == IPC_ERR_PEER_GONE,
+          "a lender released during the watch is PEER_GONE");
+    g_ipc_test_before_watch_insert = 0;
+    CHECK(g_watch_race_runs == 1, "the seam ran once");
+    CHECK(offer == 0, "and leaves no offer");
+    CHECK(ipc_test_context_watch_count(p.lender_ctx, p.grantee_ep) == 0u, "nor a watch");
+    CHECK(ipc_test_offers_in_flight(p.grantee_ep, p.lender_ctx) == 0u, "nor a count");
+    CHECK(drain_hangups(p.grantee_ep, 0, 0) == 0u, "and the grantee hears nothing");
+    ipc_endpoints_release_owner(p.grantee_ctx);
+}
+
+/* An endpoint's teardown takes its offer counts. An offer reserved before it is
+ * dropped when posted -- also when another context holds the id by then --
+ * and its cancel changes no other endpoint's count. */
+static void test_an_offer_outlives_its_endpoint_harmlessly(void) {
+    offer_pair_t p;
+    uint32_t stranger = fresh_ctx(), again = 0, grantee = 0;
+    ipc_owed_t* posted = 0;
+    ipc_owed_t* cancelled = 0;
+    ipc_owed_t* fresh = 0;
+    ipc_message_t m;
+
+    offer_pair(&p);
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &posted) == IPC_OK, "one");
+    CHECK(ipc_offer_reserve(p.grantee_ep, p.lender_ctx, &grantee, &cancelled) == IPC_OK, "two");
+    ipc_endpoints_release_owner(p.grantee_ctx);
+    ipc_test_set_next_endpoint_id(p.grantee_ep, 1);
+    CHECK(ipc_endpoint_create(stranger, &again) == IPC_OK && again == p.grantee_ep,
+          "another context is issued the endpoint's id");
+    CHECK(ipc_test_offer_lenders(again) == 0u, "with no offer count of the old endpoint");
+    CHECK(ipc_offer_reserve(again, p.lender_ctx, &grantee, &fresh) == IPC_OK && grantee == stranger,
+          "the lender offers to the new owner");
+    ipc_offer_cancel(cancelled);
+    CHECK(ipc_test_offers_in_flight(again, p.lender_ctx) == 1u,
+          "a cancel of an offer to the old owner leaves the new count alone");
+    ipc_owed_post(posted, 1u, 2u, p.lender_ctx, 0x1u);
+    CHECK(ipc_recv(again, &m) == IPC_EMPTY, "an offer to the old owner is dropped");
+    CHECK(ipc_test_offers_in_flight(again, p.lender_ctx) == 1u, "and settles nothing here");
+    ipc_owed_post(fresh, 3u, 4u, p.lender_ctx, 0x1u);
+    CHECK(ipc_recv(again, &m) == IPC_OK && m.type == WASMOS_IPC_BORROW_OFFER && m.arg0 == 3u,
+          "the new owner's offer arrives");
+    CHECK(ipc_test_offer_lenders(again) == 0u, "and settles its own count");
+    ipc_endpoints_release_owner(stranger);
+    ipc_endpoints_release_owner(p.lender_ctx);
+}
+
+/* A service acts on a BORROW_OFFER as on the kernel's word that a borrow is
+ * meant for it; a forged one would make it open a channel nobody asked for. */
+static void test_a_guest_cannot_send_a_borrow_offer(void) {
+    offer_pair_t p;
+    ipc_message_t msg;
+
+    offer_pair(&p);
+    memset(&msg, 0, sizeof(msg));
+    msg.source = p.lender_ep;
+    msg.type = WASMOS_IPC_BORROW_OFFER;
+    CHECK(ipc_send_from(p.lender_ctx, p.grantee_ep, &msg) == IPC_ERR_PERM,
+          "a forged BORROW_OFFER is refused");
+    CHECK(count_of(p.grantee_ep) == 0, "and the grantee sees nothing");
+    offer_pair_release(&p);
+}
+
 /* -------------------------------------------------------------------- main */
 
 /* Run every case once, in a shuffled order, each behind a fresh reset_threads
@@ -4658,6 +4995,20 @@ int main(void) {
         {"G8 a ring allocates nothing", test_a_ring_allocates_nothing},
         {"G9 a grantee released before the insert leaves nothing",
          test_a_grantee_released_before_the_insert_leaves_nothing},
+        {"BO1 an offer arrives on a full queue", test_an_offer_arrives_on_a_full_queue},
+        {"BO2 an offer refuses a target that cannot receive it",
+         test_an_offer_refuses_a_target_that_cannot_receive_it},
+        {"BO3 an offer that cannot be allocated is refused cleanly",
+         test_an_offer_that_cannot_be_allocated_is_refused_cleanly},
+        {"BO4 the offer bound is per lender", test_the_offer_bound_is_per_lender},
+        {"BO5 an offer loop stays within the bound", test_an_offer_loop_stays_within_the_bound},
+        {"BO6 the lender's end is reported once", test_the_lenders_end_is_reported_once},
+        {"BO7 the grantee's end discards the watch", test_the_grantees_end_discards_the_watch},
+        {"BO8 a watch racing either release leaves nothing",
+         test_a_watch_racing_either_release_leaves_nothing},
+        {"BO9 an offer outlives its endpoint harmlessly",
+         test_an_offer_outlives_its_endpoint_harmlessly},
+        {"BO10 a guest cannot send a borrow offer", test_a_guest_cannot_send_a_borrow_offer},
     };
 
     ipc_init();

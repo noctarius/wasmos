@@ -425,6 +425,7 @@ domains:
       - { name: ALREADY_MAPPED,         description: "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id" }
       - { name: NOT_MAPPED,             description: "the context holds no mapping of that borrow, or owns no mapped object with that buffer id" }
       - { name: FRAME_REFS,             description: "a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied" }
+      - { name: OFFER_TARGET,           description: "a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, \"Opening a channel\")" }
 
   kernel:
     id: 19

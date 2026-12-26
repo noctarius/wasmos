@@ -369,6 +369,25 @@ int32_t native_xfer_buffer_lent_borrow(uint32_t context_id, uint32_t buffer_id,
     return g_sn.core_rc;
 }
 
+int32_t native_xfer_buffer_lent_borrow_context(uint32_t context_id, uint32_t buffer_id,
+                                               uint32_t lender_context, uint32_t flags,
+                                               uint32_t* out_borrow_id) {
+    sn_core(context_id);
+    g_sn.core_args[0] = buffer_id;
+    g_sn.core_args[1] = lender_context;
+    g_sn.core_args[2] = flags;
+    if (g_sn.core_rc == 0) {
+        *out_borrow_id = g_sn.core_id;
+    }
+    return g_sn.core_rc;
+}
+
+int32_t native_xfer_buffer_borrow_size(uint32_t context_id, uint32_t borrow_id) {
+    sn_core(context_id);
+    g_sn.core_args[0] = borrow_id;
+    return g_sn.core_rc != 0 ? g_sn.core_rc : (int32_t)g_sn.core_value;
+}
+
 int32_t native_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
     g_sn.core_calls++;
     g_sn.core_args[0] = endpoint;

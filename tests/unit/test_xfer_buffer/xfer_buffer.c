@@ -2815,6 +2815,78 @@ static void test_copy_contract(test_stats_t* stats) {
           "copy: the release during the resolve frees every frame, once");
 }
 
+/* xfer_buffer_borrow_size: the size behind a borrow its borrower holds, mapped
+ * or not; every way the borrow is not the caller's is INACTIVE_BORROW
+ * (docs/architecture/33-completion-ports.md, "Validation"). */
+static void test_borrow_size(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    xfer_buffer_borrow_t borrow = {0};
+    uint32_t size = 7u;
+
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 810u, 8192u, &owner) == 0,
+          "borrow_size: owner acquires an object");
+    check(stats,
+          xfer_buffer_borrow(&owner, 811u, BUFFER_BORROW_READ, &borrow) == 0,
+          "borrow_size: borrower is lent it");
+    check(stats,
+          xfer_buffer_borrow_size(borrow.borrow_id, 811u, &size) == WASMOS_ERR_NONE &&
+              size == owner.buffer.size_bytes,
+          "borrow_size: an unmapped borrow reports the object's size");
+    check(stats,
+          xfer_buffer_borrow_size(borrow.borrow_id, 812u, &size) ==
+                  WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW &&
+              size == 0u,
+          "borrow_size: another context's borrow is INACTIVE_BORROW");
+    check(stats,
+          xfer_buffer_borrow_size(borrow.borrow_id, 810u, &size) ==
+              WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW,
+          "borrow_size: the lender is not the borrower");
+    check(stats,
+          xfer_buffer_borrow_size(borrow.borrow_id, 0u, &size) ==
+              WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT,
+          "borrow_size: context zero is INVALID_CONTEXT");
+    check(stats,
+          xfer_buffer_borrow_size(borrow.borrow_id, 811u, 0) == WASMOS_ERR_XFER_BUFFER_NULL_ARG,
+          "borrow_size: a NULL out param is NULL_ARG");
+    check(stats, xfer_buffer_unborrow(&borrow) == 0, "borrow_size: the borrow ends");
+    check(stats,
+          xfer_buffer_borrow_size(borrow.borrow_id, 811u, &size) ==
+              WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW,
+          "borrow_size: an ended borrow is INACTIVE_BORROW");
+    check(stats,
+          xfer_buffer_borrow_size(0x7FFFFFF0u, 811u, &size) ==
+              WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW,
+          "borrow_size: an unknown borrow is INACTIVE_BORROW");
+    check(stats, xfer_buffer_release_owned(&owner) == 0, "borrow_size: owner releases");
+}
+
+/* BUFFER_BORROW_OFFER is not a right: the registry refuses it as a flag, so
+ * only the offer glue, which strips it, can lend with it, and a reborrow --
+ * which no glue offers for -- is refused (docs/architecture/33-completion-ports.md,
+ * "Other borrow paths"). */
+static void test_offer_is_not_a_registry_right(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    xfer_buffer_borrow_t borrow = {0};
+    xfer_buffer_borrow_t sub = {0};
+
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 820u, 4096u, &owner) == 0,
+          "offer flag: owner acquires an object");
+    check(stats,
+          xfer_buffer_borrow(&owner, 821u, BUFFER_BORROW_READ | BUFFER_BORROW_OFFER, &borrow) ==
+              WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS,
+          "offer flag: the registry's borrow refuses OFFER");
+    check(stats,
+          xfer_buffer_borrow(&owner, 821u, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &borrow) == 0,
+          "offer flag: a plain borrow is made");
+    check(stats,
+          xfer_buffer_reborrow(&borrow, 822u, BUFFER_BORROW_READ | BUFFER_BORROW_OFFER, &sub) ==
+              WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS,
+          "offer flag: a reborrow with OFFER is INVALID_FLAGS");
+    check(stats, xfer_buffer_release_owned(&owner) == 0, "offer flag: owner releases");
+}
+
 int main(void) {
     test_stats_t stats = {0};
 
@@ -2843,6 +2915,8 @@ int main(void) {
     test_release_owned_cascade_revokes_borrows(&stats);
     test_unborrow_lender_authority(&stats);
     test_check_lent(&stats);
+    test_borrow_size(&stats);
+    test_offer_is_not_a_registry_right(&stats);
     test_owner_side_dma_contract(&stats);
     test_owner_dma_extended(&stats);
     test_borrow_dma_contract(&stats);

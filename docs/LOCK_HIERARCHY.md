@@ -23,7 +23,7 @@ is `static` to its file unless it is a struct member.
 | `process_t.runtime_lock`   | `process.c`                        | Entry into one wasm runtime (noirq)                          |
 | `g_endpoint_table_lock`    | `ipc.c`                            | IPC endpoint table                                           |
 | `g_select_table_lock`      | `ipc.c`                            | IPC select-set table                                         |
-| `ep->lock`                 | `ipc.c`                            | One endpoint's queue, waiter state and notify-grant list     |
+| `ep->lock`                 | `ipc.c`                            | One endpoint's queue, waiters, notify grants, offer counts   |
 | `g_syscall_ipc_call_lock`  | `syscall.c`                        | Per-process `IPC_CALL` reply slots and issued request ids    |
 | futex bucket lock          | `futex.c`                          | One hash bucket of futex entries                             |
 | `g_user_mutex_lock`        | `user_mutex.c`                     | User mutex try-lock and unlock                               |
@@ -249,6 +249,17 @@ Before adding a `spinlock_lock` call, answer:
   never while holding it, so two endpoint locks are never held. The release
   sweep (`ipc_endpoints_drop_dead_peers_locked`) takes each surviving
   endpoint's lock in turn under `g_endpoint_table_lock`.
+- A message endpoint's borrow-offer counts (`offers`, one entry per lender) are
+  read and changed under its `ep->lock` only; the first offer of a lender
+  allocates its entry under that lock. `ipc_offer_reserve` takes the count,
+  releases `ep->lock`, and only then allocates the notice and takes
+  `g_endpoint_table_lock` for the lender's context watch
+  (`ipc_context_watch_once`), so the two are never nested in that order.
+- A borrow offer (`xfer_buffer_borrow_offer`, `xfer_buffer/xfer_buffer_offer.c`)
+  runs the IPC reservation, the registry borrow under `g_xfer_lock` and the IPC
+  post as three steps with no lock held across them. No IPC lock is taken under
+  `g_xfer_lock` and `g_xfer_lock` is not taken under an IPC lock: the two groups
+  have no edge.
 
 - SMP interrupt safety: `ksync_spinlock_lock` (and `spinlock_lock` below it) saves
   and masks interrupts on the local CPU and disables preemption, so no interrupt

@@ -410,7 +410,16 @@ unsafe extern "C" {
     /// or the codes proc_info returns, under the same rules for all three buffers.
     pub fn proc_info_stats(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> i32;
     /// OWNER assigns `flags` rights over `buffer_id` to the context that owns
-    /// `grantee_endpoint`; returns the grantee's borrow_id.
+    /// `grantee_endpoint`; returns the grantee's borrow_id. `flags` is
+    /// BUFFER_BORROW_READ | BUFFER_BORROW_WRITE (at least one), optionally with
+    /// BUFFER_BORROW_OFFER (0x4): the kernel then also sends the grantee endpoint
+    /// the owed WASMOS_IPC_BORROW_OFFER notice and watches the caller's end for
+    /// it (docs/architecture/33-completion-ports.md, "Opening a channel"). An
+    /// OFFER borrow is refused with WASMOS_ERR_XFER_BUFFER_OFFER_TARGET when the
+    /// grantee is not a live message endpoint, WASMOS_FULL when 32 of the
+    /// caller's offers to that endpoint are not received yet, WASMOS_NOMEM when
+    /// the notice cannot be allocated, and WASMOS_NOENT when the caller's own
+    /// end is already under way; nothing is created then.
     pub fn xfer_buffer_borrow(a0: i32, a1: i32, a2: i32) -> i32;
     /// Owner-only release of transfer buffer `buffer_id`, dropping the owner's
     /// acquisition and its backing. A window the caller still has mapped
@@ -604,6 +613,8 @@ unsafe extern "C" {
     pub fn buffer_unborrow(a0: i32) -> i32;
     /// A grantee sub-grants its own `borrow_id` (rights ⊆ its own) to the context
     /// that owns `grantee_endpoint`; returns the downstream borrow_id.
+    /// BUFFER_BORROW_OFFER is refused with WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS:
+    /// only an owner offers.
     pub fn xfer_buffer_reborrow(a0: i32, a1: i32, a2: i32) -> i32;
     /// A current BORROWER sub-grants its own borrow `borrow_id` of `kind` to the
     /// context that owns `grantee_ep`, narrowing rights to `flags` (non-zero, within
@@ -1152,4 +1163,12 @@ unsafe extern "C" {
     /// versus non-zero. Returns WASMOS_DENIED, WASMOS_NOENT, WASMOS_UNSUPPORTED
     /// or WASMOS_INVAL for the endpoint.
     pub fn ipc_notification_take(a0: i32) -> i32;
+    /// The size in bytes of the transfer object behind borrow `borrow_id`,
+    /// which the caller holds as borrower, whether or not it is mapped: a
+    /// completion-channel service checks a ring's object against the size the
+    /// open descriptor states before it maps it
+    /// (docs/architecture/33-completion-ports.md, "Validation"). Returns the
+    /// size (> 0), WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW for a borrow that is
+    /// not the caller's or has ended, or WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT.
+    pub fn xfer_buffer_borrow_size(a0: i32) -> i32;
 }

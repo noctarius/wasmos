@@ -1597,6 +1597,21 @@ enum {
      * In this band because it arrives on the unit's own endpoint.
      */
     WASMOS_IPC_HEALTH_REQ = 0xFF05,
+    /* A process lent you a transfer buffer with BUFFER_BORROW_OFFER and asks
+     * you to act on it: the open notice of a completion channel
+     * (docs/architecture/33-completion-ports.md, "Opening a channel").
+     * arg0 = the buffer id; arg1 = your borrow id; arg2 = the lender's
+     * context; arg3 = the rights lent (BUFFER_BORROW_READ | _WRITE).
+     * source = IPC_ENDPOINT_NONE. An owed message, like
+     * WASMOS_IPC_HANGUP: never refused by a full queue, never lost for
+     * memory, and queued behind everything sent to you before it. The
+     * kernel also ensures a context watch on (lender, this endpoint), so
+     * the lender's end reaches you as a hangup. The borrow may have ended
+     * by the time you read it (the lender unborrowed, or ended): check arg1
+     * with xfer_buffer_lent_borrow against arg2 before trusting it. Only
+     * the kernel sends it; a guest send of this type is refused.
+     */
+    WASMOS_IPC_BORROW_OFFER = 0xFF06,
     /* Sent back to the process manager when a participant has quiesced.
      * arg0..arg3 reserved (0). Answering does not mean the participant stops
      * running; it means nothing it holds still needs to reach a device.
@@ -2714,6 +2729,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0xFF03: return "WASMOS_IPC_HANGUP";
         case 0xFF04: return "WASMOS_IPC_KMSG_NOTIFY";
         case 0xFF05: return "WASMOS_IPC_HEALTH_REQ";
+        case 0xFF06: return "WASMOS_IPC_BORROW_OFFER";
         case 0xFF82: return "WASMOS_IPC_SHUTDOWN_DONE";
         case 0xFF85: return "WASMOS_IPC_HEALTH_RESP";
         default: return "UNKNOWN";
@@ -2869,6 +2885,7 @@ static inline int wasmos_opcode_kernel_only(uint32_t type) {
     case WASMOS_IPC_IRQ_EVENT_TYPE:
     case WASMOS_IPC_MSI_EVENT_TYPE:
     case WASMOS_IPC_HANGUP:
+    case WASMOS_IPC_BORROW_OFFER:
         return 1;
     default:
         return 0;

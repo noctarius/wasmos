@@ -63,5 +63,7 @@ int64_t sys_native_ipc_notification_create(process_t* caller);
 int64_t sys_native_ipc_notify_grant(process_t* caller, uint32_t endpoint, uint32_t grantee_endpoint);
 int64_t sys_native_ipc_notify_revoke(process_t* caller, uint32_t endpoint, uint32_t grantee_context);
 int64_t sys_native_ipc_notification_take(process_t* caller, uint32_t endpoint);
+int64_t sys_native_xfer_buffer_borrow_size(process_t* caller, uint32_t borrow_id);
+int64_t sys_native_xfer_buffer_lent_borrow_context(process_t* caller, uint32_t buffer_id, uint32_t lender_context, uint32_t flags);
 
 #endif /* WASMOS_GENERATED_SYSCALL_BODIES_H */

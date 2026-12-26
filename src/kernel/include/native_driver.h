@@ -149,10 +149,11 @@ uint32_t native_xfer_buffer_borrowed_size(uint32_t driver_ctx, uint32_t borrow_i
 
 /* Lend the TRANSFER object `buffer_id`, owned by driver_ctx, to the context
  * that owns `grantee_endpoint` with rights `flags` (BUFFER_BORROW_READ |
- * BUFFER_BORROW_WRITE), and store the grantee's borrow id. WASMOS_INVAL for no
- * or unknown flags, WASMOS_NOENT for an endpoint with no live owner (a
- * kernel-owned one included), or the code of xfer_buffer_get_owned /
- * xfer_buffer_borrow. */
+ * BUFFER_BORROW_WRITE, optionally with BUFFER_BORROW_OFFER), and store the
+ * grantee's borrow id. WASMOS_INVAL for no or unknown flags, WASMOS_NOENT for
+ * an endpoint with no live owner (a kernel-owned one included), or the code of
+ * xfer_buffer_get_owned / xfer_buffer_borrow. An OFFER borrow is
+ * xfer_buffer_borrow_offer and answers its codes. */
 int32_t native_xfer_buffer_borrow(uint32_t driver_ctx, uint32_t grantee_endpoint,
                                   uint32_t buffer_id, uint32_t flags, uint32_t* out_borrow_id);
 
@@ -173,6 +174,21 @@ int32_t native_xfer_buffer_release(uint32_t driver_ctx, uint32_t buffer_id);
 int32_t native_xfer_buffer_lent_borrow(uint32_t context_id, uint32_t buffer_id,
                                        uint32_t lender_endpoint, uint32_t flags,
                                        uint32_t* out_borrow_id);
+
+/* native_xfer_buffer_lent_borrow keyed by the lender's context: the borrow
+ * through which `lender_context` lent context_id the object `buffer_id` with
+ * at least `flags` (xfer_buffer_check_lent). 0 with the id stored, or that
+ * function's code. A completion channel is keyed by its client's context,
+ * whose endpoints may be gone while its borrows still stand
+ * (docs/architecture/33-completion-ports.md, "Result targets"). */
+int32_t native_xfer_buffer_lent_borrow_context(uint32_t context_id, uint32_t buffer_id,
+                                               uint32_t lender_context, uint32_t flags,
+                                               uint32_t* out_borrow_id);
+
+/* The size of the object behind the borrow `borrow_id` context_id holds as
+ * borrower, mapped or not (xfer_buffer_borrow_size): the size (> 0), or
+ * WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW / _INVALID_CONTEXT. */
+int32_t native_xfer_buffer_borrow_size(uint32_t context_id, uint32_t borrow_id);
 
 /* 1 or 0 for whether the owner of `endpoint` holds capability `cap`
  * (capability_kind_t); WASMOS_INVAL for an endpoint above INT32_MAX or an

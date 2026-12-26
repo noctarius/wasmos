@@ -356,6 +356,7 @@ pub const WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: i32 = -0x000B001B; // the 
 pub const WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: i32 = -0x000B001C; // the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id
 pub const WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: i32 = -0x000B001D; // the context holds no mapping of that borrow, or owns no mapped object with that buffer id
 pub const WASMOS_ERR_XFER_BUFFER_FRAME_REFS: i32 = -0x000B001E; // a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied
+pub const WASMOS_ERR_XFER_BUFFER_OFFER_TARGET: i32 = -0x000B001F; // a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, "Opening a channel")
 pub const WASMOS_ERR_KERNEL_NO_CALLER: i32 = -0x00130001; // the calling process or its memory context could not be resolved
 pub const WASMOS_ERR_KERNEL_BAD_POINTER: i32 = -0x00130002; // the guest range is unmapped, or not permitted for this access
 pub const WASMOS_ERR_KERNEL_COPY_FAILED: i32 = -0x00130003; // the copy to or from guest memory failed
@@ -1036,6 +1037,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id",
         WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => "the context holds no mapping of that borrow, or owns no mapped object with that buffer id",
         WASMOS_ERR_XFER_BUFFER_FRAME_REFS => "a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied",
+        WASMOS_ERR_XFER_BUFFER_OFFER_TARGET => "a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, \"Opening a channel\")",
         WASMOS_ERR_KERNEL_NO_CALLER => "the calling process or its memory context could not be resolved",
         WASMOS_ERR_KERNEL_BAD_POINTER => "the guest range is unmapped, or not permitted for this access",
         WASMOS_ERR_KERNEL_COPY_FAILED => "the copy to or from guest memory failed",

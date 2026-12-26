@@ -1874,6 +1874,24 @@ subsystems:
           PROC_IPC_NOTIFY_READY (PROC_READY_FLAG_LIVENESS); a service with a
           hand-written receive loop does not answer and must not opt in.
           In this band because it arrives on the unit's own endpoint.
+      - symbol: WASMOS_IPC_BORROW_OFFER
+        value: 0xff06
+        kind: notify
+        sender: kernel
+        doc: |
+          A process lent you a transfer buffer with BUFFER_BORROW_OFFER and asks
+          you to act on it: the open notice of a completion channel
+          (docs/architecture/33-completion-ports.md, "Opening a channel").
+          arg0 = the buffer id; arg1 = your borrow id; arg2 = the lender's
+          context; arg3 = the rights lent (BUFFER_BORROW_READ | _WRITE).
+          source = IPC_ENDPOINT_NONE. An owed message, like
+          WASMOS_IPC_HANGUP: never refused by a full queue, never lost for
+          memory, and queued behind everything sent to you before it. The
+          kernel also ensures a context watch on (lender, this endpoint), so
+          the lender's end reaches you as a hangup. The borrow may have ended
+          by the time you read it (the lender unborrowed, or ended): check arg1
+          with xfer_buffer_lent_borrow against arg2 before trusting it. Only
+          the kernel sends it; a guest send of this type is refused.
       - symbol: WASMOS_IPC_SHUTDOWN_DONE
         value: 0xff82
         kind: resp

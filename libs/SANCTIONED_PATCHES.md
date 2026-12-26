@@ -31,6 +31,16 @@ prerequisite for guests that update shared ring headers
   loops (`ldaxr`/`stlxr`), which every supported core executes;
 - TriCore keeps its refusal.
 
+Extended again by the user on 2026-12-26 to the ARMv8.1 LSE fast path, with
+the load/store-exclusive loops above kept as the baseline. Sanctioned:
+
+- an aarch64 backend option that emits the LSE forms (`casal`, `ldaddal`,
+  `swpal`, `ldclral`, `ldsetal`, `ldeoral` and their narrow variants) for the
+  read-modify-write opcodes, chosen per compilation from the CPU features the
+  caller passes in;
+- recording, in WARP's AOT output, the CPU features the generated code
+  requires, so a loader can refuse code the running CPU cannot execute.
+
 ## Saturating float-to-int conversions (WARP)
 
 Sanctioned by the user on 2026-12-10. WebAssembly 2.0's `0xFC 0x00..0x07`

@@ -57,6 +57,10 @@ _LSE_FALLBACK = (
 )
 _LSE_AOT_USED = "[warp-driver] using AOT binary for atomic-probe-lse\n"
 _BASELINE_AOT_USED = "[warp-driver] using AOT binary for atomic-probe\n"
+_BASELINE_FALLBACK = (
+    "[warp-driver] AOT binary requires a CPU feature this system does not offer, "
+    "compiling atomic-probe at load\n"
+)
 
 _PEER_EP = re.compile(rb"\[atomic-rmw\] peer ep=(\d+)\r?\n")
 _CONTENTION_OK = re.compile(
@@ -144,8 +148,16 @@ class WarpLseAotWithoutLseTest(_ProbeMixin, unittest.TestCase):
                 f"{self.session.syslog_tail()}",
             )
             self.assertNotIn(_LSE_AOT_USED, self.session.syslog_tail(1 << 22))
-            # The baseline package's AOT code runs on the same CPU.
-            self.assertTrue(self._log(_BASELINE_AOT_USED), self.session.syslog_tail())
+            # atomic_probe's aarch64 binary is the tree's AOT target: the
+            # baseline, which runs on the same CPU, or LSE under
+            # WASMOS_WARP_AOT_ARM64_LSE, which falls back like atomic_probe_lse.
+            if build_config_enabled("WASMOS_WARP_AOT_ARM64_LSE"):
+                want = _BASELINE_FALLBACK
+            else:
+                want = _BASELINE_AOT_USED
+            self.assertTrue(
+                self._log(want), f"no {want!r}\n{self.session.syslog_tail()}"
+            )
 
     def test_c_the_jit_fallback_loses_no_update(self) -> None:
         self._run_contention("/boot/examples/atomic_probe_lse")

@@ -5,8 +5,15 @@
  *
  * WARP is compiled for the build host's ISA (as for test_warp_wasm_coroutine),
  * so the code that runs is the kernel's compiler emitting for this machine: an
- * arm64 host runs the aarch64 backend's LDAXR/STLXR loops on a weakly ordered
- * CPU, an x86_64 host the LOCK-prefixed forms. The modules are assembled here,
+ * arm64 host runs the aarch64 backend's read-modify-writes on a weakly ordered
+ * CPU, an x86_64 host the LOCK-prefixed forms. Every case runs once per aarch64
+ * emission mode: the LDAXR/STLXR loops every core executes, and the ARMv8.1
+ * LSE instructions (CASAL, LDADDAL, LDCLRAL, LDSETAL, LDEORAL, SWPAL) WARP
+ * emits when the caller passes vb::CpuFeature::AARCH64_LSE. The LSE mode runs
+ * only on a host CPU that implements FEAT_LSE (Apple silicon does) and is
+ * skipped with a message elsewhere; the encoding cases check, without running
+ * anything, that each mode emits its own instructions and records the CPU
+ * features it requires. The modules are assembled here,
  * byte by byte, so each opcode is exercised with operands C cannot produce (a
  * narrow compare-exchange whose expected value has bits above the access size).
  *
@@ -32,6 +39,11 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__) && defined(__aarch64__)
+#include <sys/auxv.h>
+#endif
 
 #include "src/WasmModule/WasmModule.hpp"
 #include "src/core/common/BinaryModule.hpp"
@@ -605,6 +617,10 @@ uint64_t reference(uint8_t op, uint8_t* mem, uint32_t addr, uint64_t a, uint64_t
 vb::ILogger g_logger;
 Bytes g_bytes;
 Bytes g_large_offset_bytes;
+/* The CPU features every module of the running case is compiled for
+ * (WasmModule::setCpuFeatures): 0 for the LDAXR/STLXR loops,
+ * vb::CpuFeature::AARCH64_LSE for the LSE instructions. */
+uint32_t g_cpu_features = 0u;
 
 struct Instance {
     std::unique_ptr<vb::WasmModule> wasm;
@@ -617,6 +633,7 @@ struct Instance {
 bool instantiate(Instance& inst, bool pressure, const Bytes& bytes = g_bytes, uint32_t region = 0u,
                  uint32_t region_len = 65536u) {
     inst.wasm.reset(new vb::WasmModule(g_logger));
+    inst.wasm->setCpuFeatures(g_cpu_features);
     vb::WasmModule::CompileResult compiled =
         inst.wasm->compile(vb::Span<uint8_t const>(bytes.data(), bytes.size()),
                            vb::Span<vb::NativeSymbol const>(),
@@ -860,6 +877,7 @@ Bytes alignment_module(uint8_t align) {
 const char* validation_error(const Bytes& module) {
     try {
         vb::WasmModule wasm(g_logger);
+        wasm.setCpuFeatures(g_cpu_features);
         wasm.initFromBytecode(vb::Span<uint8_t const>(module.data(), module.size()),
                               vb::Span<vb::NativeSymbol const>(),
                               false);
@@ -1065,6 +1083,7 @@ int test_two_threads_lose_no_update() {
     Instance inst[2];
     {
         vb::WasmModule compiler(g_logger);
+        compiler.setCpuFeatures(g_cpu_features);
         vb::WasmModule::CompileResult compiled =
             compiler.compile(vb::Span<uint8_t const>(g_bytes.data(), g_bytes.size()),
                              vb::Span<vb::NativeSymbol const>(),
@@ -1182,19 +1201,175 @@ int test_two_threads_lose_no_update() {
     return rc;
 }
 
+/* --- Emission modes -------------------------------------------------------- */
+
+/* Whether the host CPU implements FEAT_LSE, so code WARP emits with
+ * vb::CpuFeature::AARCH64_LSE can run here. Always false on a host whose WARP
+ * backend is not aarch64's. */
+bool host_has_lse() {
+#if defined(__aarch64__) && defined(__APPLE__)
+    int lse = 0;
+    size_t len = sizeof(lse);
+    return sysctlbyname("hw.optional.arm.FEAT_LSE", &lse, &len, nullptr, 0) == 0 && lse != 0;
+#elif defined(__aarch64__) && defined(__linux__)
+    return (getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0u;
+#else
+    return false;
+#endif
+}
+
+/* What the aarch64 backend emitted into a compiled binary: the 32-bit words
+ * that encode an exclusive load or store of any size (LDAXR*, STLXR*), and
+ * the LSE atomics, per access size (log2) and kind. The binary is scanned
+ * whole, metadata included, so a mode that must emit none of a family checks
+ * that no word of the binary looks like one. */
+struct Emitted {
+    uint32_t exclusive = 0u;
+    /* [size][kind]: kind 0..4 = LDADDAL, LDCLRAL, LDEORAL, LDSETAL, SWPAL;
+     * 5 = CASAL. */
+    uint32_t lse[4][6] = {};
+    uint32_t lse_total = 0u;
+};
+
+Emitted scan(vb::Span<uint8_t const> binary) {
+    Emitted e;
+    for (size_t at = 0; at + 4u <= binary.size(); at += 4u) {
+        uint32_t w;
+        std::memcpy(&w, binary.data() + at, 4u);
+        uint32_t size = w >> 30;
+        if ((w & 0x3FFFFC00u) == 0x085FFC00u || (w & 0x3FE0FC00u) == 0x0800FC00u) {
+            ++e.exclusive; /* LDAXR{B,H}, STLXR{B,H} (Arm ARM C6.2) */
+        } else if ((w & 0x3FE0FC00u) == 0x08E0FC00u) {
+            ++e.lse[size][5]; /* CASAL{B,H} */
+            ++e.lse_total;
+        } else if ((w & 0x3FE00C00u) == 0x38E00000u) {
+            /* LD<op>AL{B,H} / SWPAL{B,H}: o3 (bit 15) and opc (bits 14:12) */
+            uint32_t o3_opc = (w >> 12) & 0xFu;
+            if (o3_opc <= 3u) {
+                ++e.lse[size][o3_opc];
+                ++e.lse_total;
+            } else if (o3_opc == 8u) {
+                ++e.lse[size][4];
+                ++e.lse_total;
+            }
+        }
+    }
+    return e;
+}
+
+/* Compiles `bytes` for `features` and scans the binary; *required is what the
+ * binary records it needs (BinaryModule::getRequiredCpuFeatures). */
+Emitted compile_and_scan(const Bytes& bytes, uint32_t features, uint32_t* required) {
+    vb::WasmModule compiler(g_logger);
+    compiler.setCpuFeatures(features);
+    vb::WasmModule::CompileResult compiled =
+        compiler.compile(vb::Span<uint8_t const>(bytes.data(), bytes.size()),
+                         vb::Span<vb::NativeSymbol const>(),
+                         false);
+    vb::BinaryModule binary;
+    binary.init(compiled.getModule().span());
+    *required = binary.getRequiredCpuFeatures();
+    return scan(compiled.getModule().span());
+}
+
+/* A module with one atomic load and nothing else to emit LSE for. */
+Bytes build_load_only_module() {
+    Bytes module = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
+    section(module, 1, {1, 0x60, 0, 1, 0x7F});
+    section(module, 3, {1, 0});
+    section(module, 5, {1, 0x01, 1, 1});
+    section(module, 10, {1, 8, 0, OP_I32_CONST, 0, OP_ATOMIC, 0x10, 2, 0, OP_END});
+    return module;
+}
+
+/* With LSE every read-modify-write is one LSE instruction: each kind at each
+ * access size appears, no exclusive load or store does, and the binary records
+ * that it requires FEAT_LSE. Without it the same module is LDAXR/STLXR loops
+ * only and requires nothing. A module with no read-modify-write requires
+ * nothing even when LSE is permitted. aarch64 backend only. */
+int test_lse_mode_emits_lse_and_records_it() {
+#if defined(__aarch64__)
+    uint32_t required = 0xFFFFFFFFu;
+    Emitted lse = compile_and_scan(g_bytes, vb::CpuFeature::AARCH64_LSE, &required);
+    if (required != vb::CpuFeature::AARCH64_LSE || lse.exclusive != 0u) {
+        std::fprintf(stderr, "lse: required %#x, %u exclusives\n", required, lse.exclusive);
+        return __LINE__;
+    }
+    static const char* const kinds[] = {
+        "LDADDAL", "LDCLRAL", "LDEORAL", "LDSETAL", "SWPAL", "CASAL"};
+    for (uint32_t size = 0; size < 4u; ++size) {
+        for (uint32_t kind = 0; kind < 6u; ++kind) {
+            if (lse.lse[size][kind] == 0u) {
+                std::fprintf(stderr, "lse: no %s of %u bytes emitted\n", kinds[kind], 1u << size);
+                return __LINE__;
+            }
+        }
+    }
+    std::fprintf(stderr,
+                 "test_warp_atomics: LSE mode emitted %u LSE instructions, 0 exclusives\n",
+                 lse.lse_total);
+    Emitted loops = compile_and_scan(g_bytes, 0u, &required);
+    if (required != 0u || loops.lse_total != 0u || loops.exclusive == 0u) {
+        std::fprintf(stderr,
+                     "loops: required %#x, %u LSE, %u exclusives\n",
+                     required,
+                     loops.lse_total,
+                     loops.exclusive);
+        return __LINE__;
+    }
+    Emitted plain =
+        compile_and_scan(build_load_only_module(), vb::CpuFeature::AARCH64_LSE, &required);
+    if (required != 0u || plain.lse_total != 0u) {
+        return __LINE__;
+    }
+    return 0;
+#else
+    std::fprintf(
+        stderr,
+        "test_warp_atomics: SKIP LSE encoding check: the host's WARP backend is not aarch64\n");
+    return 0;
+#endif
+}
+
+/* Runs `Case` with every module compiled for the LDAXR/STLXR loops. */
+template <int (*Case)()> int with_loops() {
+    g_cpu_features = 0u;
+    return Case();
+}
+
+/* Runs `Case` with every module compiled for LSE, on a host that can execute
+ * it; elsewhere the case is skipped and says so. */
+template <int (*Case)()> int with_lse() {
+    if (!host_has_lse()) {
+        std::fprintf(
+            stderr, "test_warp_atomics: SKIP LSE mode: the host CPU does not implement FEAT_LSE\n");
+        return 0;
+    }
+    g_cpu_features = vb::CpuFeature::AARCH64_LSE;
+    int rc = Case();
+    g_cpu_features = 0u;
+    return rc;
+}
+
+#define BOTH_MODES(function)                                                                       \
+    {#function " [loops]", with_loops<function>}, {                                                \
+        #function " [lse]", with_lse<function>                                                     \
+    }
+
 } // namespace
 
 int main() {
     g_bytes = build_module();
     g_large_offset_bytes = build_large_offset_module();
     static const wasmos_test_case_t cases[] = {
-        WASMOS_TEST_CASE(test_every_opcode_matches_the_reference),
-        WASMOS_TEST_CASE(test_cmpxchg_compares_the_truncated_expected_value),
-        WASMOS_TEST_CASE(test_constant_address_and_live_values),
-        WASMOS_TEST_CASE(test_misaligned_and_out_of_bounds_accesses_trap),
-        WASMOS_TEST_CASE(test_wrong_alignment_immediate_is_rejected),
-        WASMOS_TEST_CASE(test_large_offsets_and_wrapping_addresses),
-        WASMOS_TEST_CASE(test_two_threads_lose_no_update),
+        BOTH_MODES(test_every_opcode_matches_the_reference),
+        BOTH_MODES(test_cmpxchg_compares_the_truncated_expected_value),
+        BOTH_MODES(test_constant_address_and_live_values),
+        BOTH_MODES(test_misaligned_and_out_of_bounds_accesses_trap),
+        BOTH_MODES(test_wrong_alignment_immediate_is_rejected),
+        BOTH_MODES(test_large_offsets_and_wrapping_addresses),
+        BOTH_MODES(test_two_threads_lose_no_update),
+        WASMOS_TEST_CASE(test_lse_mode_emits_lse_and_records_it),
     };
     vb::WasmModule::initEnvironment(std::malloc, hook_realloc, hook_free);
     int rc = 1;

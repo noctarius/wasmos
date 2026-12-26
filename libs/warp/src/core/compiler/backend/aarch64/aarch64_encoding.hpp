@@ -601,6 +601,33 @@ constexpr OPCodeTemplate STLXR_wS_xT_deref_xN_t{0xC800FC00U};
 constexpr OPCodeTemplate CMP_wN_wM_UXTB_t{0x6B20001FU};
 /// @brief CMP Wn, Wm, UXTH: SUBS WZR, Wn, Wm, UXTH (extended register); compares Wn with the low halfword of Wm
 constexpr OPCodeTemplate CMP_wN_wM_UXTH_t{0x6B20201FU};
+/// @brief NEG Wd, Wm: SUB Wd, WZR, Wm (shifted register)
+constexpr OPCodeTemplate NEG_wD_wM_t{0x4B0003E0U};
+/// @brief NEG Xd, Xm: SUB Xd, XZR, Xm (shifted register)
+constexpr OPCodeTemplate NEG_xD_xM_t{0xCB0003E0U};
+/// @brief MVN Wd, Wm: ORN Wd, WZR, Wm (shifted register), the bitwise complement
+constexpr OPCodeTemplate MVN_wD_wM_t{0x2A2003E0U};
+/// @brief MVN Xd, Xm: ORN Xd, XZR, Xm (shifted register), the bitwise complement
+constexpr OPCodeTemplate MVN_xD_xM_t{0xAA2003E0U};
+
+// FEAT_LSE (ARMv8.1) atomic memory operations with acquire and release semantics (the AL forms). Each takes the
+// source operand Rs (set with setM), the destination Rt (setT) that receives the old memory value, zero-extended for
+// the byte and halfword forms, and the address Xn (setN). The templates are the byte forms; bits 31:30 hold log2 of the
+// access size (00 byte, 01 halfword, 10 word on W registers, 11 doubleword on X registers). CpuFeature::AARCH64_LSE.
+
+/// @brief LDADDALB Ws, Wt, [Xn]: atomically adds Ws to the byte at Xn, the old byte to Wt
+constexpr OPCodeTemplate LDADDALB_wS_wT_deref_xN_t{0x38E00000U};
+/// @brief LDCLRALB Ws, Wt, [Xn]: atomically clears the bits set in Ws in the byte at Xn (AND NOT), the old byte to Wt
+constexpr OPCodeTemplate LDCLRALB_wS_wT_deref_xN_t{0x38E01000U};
+/// @brief LDEORALB Ws, Wt, [Xn]: atomically XORs Ws into the byte at Xn, the old byte to Wt
+constexpr OPCodeTemplate LDEORALB_wS_wT_deref_xN_t{0x38E02000U};
+/// @brief LDSETALB Ws, Wt, [Xn]: atomically ORs Ws into the byte at Xn, the old byte to Wt
+constexpr OPCodeTemplate LDSETALB_wS_wT_deref_xN_t{0x38E03000U};
+/// @brief SWPALB Ws, Wt, [Xn]: atomically stores Ws to the byte at Xn, the old byte to Wt
+constexpr OPCodeTemplate SWPALB_wS_wT_deref_xN_t{0x38E08000U};
+/// @brief CASALB Ws, Wt, [Xn]: atomically compares the byte at Xn with the low byte of Ws and stores Wt there on a
+/// match; Ws receives the old byte either way
+constexpr OPCodeTemplate CASALB_wS_wT_deref_xN_t{0x08E0FC00U};
 
 /// @brief MSUB Wd, Wn, Wm, Wa: Multiplies two register values and subtracts the product from a third register value
 // coverity[autosar_cpp14_m3_4_1_violation]

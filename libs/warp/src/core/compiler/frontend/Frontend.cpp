@@ -3480,7 +3480,7 @@ void Frontend::serializeTableEntryFunctionWrapperSection() {
 // produced with and the module binary length in bytes (excluding the size
 // value)
 void Frontend::serializeModuleMetadataBinarySection() {
-  // A link-set member's flag and the link-data slots of the bound globals its data and element segments are relative to
+  // A link-set member's flag, the CPU features the code requires, and the link-data slots of the bound globals its data and element segments are relative to
   // (UINT32_MAX for absolute segments): the runtime adds the data base when it copies the segments, the embedder the
   // element base when it fills the link set's table (OPBVMET8-10)
   uint32_t const dataBaseOffset{(moduleInfo_.dataBaseGlobalIndex != UINT32_MAX)
@@ -3489,7 +3489,8 @@ void Frontend::serializeModuleMetadataBinarySection() {
   uint32_t const elementBaseOffset{(moduleInfo_.elementBaseGlobalIndex != UINT32_MAX)
                                        ? moduleInfo_.getGlobalDef(moduleInfo_.elementBaseGlobalIndex).linkDataOffset
                                        : UINT32_MAX};
-  compiler_.output_.write<uint32_t>(moduleInfo_.linkSetMember ? 1_U32 : 0_U32); // OPBVMET10
+  // Bit 0: link-set member; bits 31:16: the CPU features the code requires (CpuFeature bits)
+  compiler_.output_.write<uint32_t>((moduleInfo_.linkSetMember ? 1_U32 : 0_U32) | (moduleInfo_.requiredCpuFeatures << 16U)); // OPBVMET10
   compiler_.output_.write<uint32_t>(elementBaseOffset);                         // OPBVMET9
   compiler_.output_.write<uint32_t>(dataBaseOffset);                            // OPBVMET8
   // The most pages memory.grow reaches unless the embedder binds the link set's (OPBVMET7)
@@ -3658,6 +3659,7 @@ void Frontend::startCompilation(bool const forceHighRegisterPressureForTesting) 
   moduleInfo_.stacktraceRecordCount = compiler_.getStacktraceRecordCount();
   moduleInfo_.debugMode = compiler_.getDebugMode();
   moduleInfo_.linkSetMember = compiler_.isLinkSetMember();
+  moduleInfo_.cpuFeatures = compiler_.getCpuFeatures();
 
   moduleInfo_.importSymbols = symbolList_.data();
   moduleInfo_.importSymbolsCount = static_cast<uint32_t>(symbolList_.size());

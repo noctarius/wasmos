@@ -106,7 +106,13 @@ def build(b):
         )
         objs += host.compile(
             [warp / s for s in sorted(HOST_OS_SOURCES)] + b.srcs(*TOOL_SOURCES),
-            cxxflags=flags + ["-iquote", str(b.root / "src/kernel/include")],
+            cxxflags=flags
+            + [
+                "-iquote",
+                str(b.root / "src/kernel/include"),
+                "-iquote",
+                str(b.root / "src/drivers/include"),
+            ],
             subdir=f"obj/warp_aot/{name}",
         )
         # The dylink.0 parser a link-set member's imports are read with (the

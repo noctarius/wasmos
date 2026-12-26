@@ -14,6 +14,9 @@
 #ifndef WASMOS_WARP_RUNTIME_LOAD_AOT
 #define WASMOS_WARP_RUNTIME_LOAD_AOT 1
 #endif
+#ifndef WASMOS_WARP_ARM64_LSE
+#define WASMOS_WARP_ARM64_LSE 1
+#endif
 #include <new>
 
 extern "C" {
@@ -1239,6 +1242,20 @@ void warp_link_set_free(WarpLinkSet* ls) {
     delete ls;
 }
 
+/* The CPU features WARP is told about are the record's (WASMOS_APP_CPU_*),
+ * bit for bit. */
+static_assert(vb::CpuFeature::AARCH64_LSE == WASMOS_APP_CPU_AARCH64_LSE,
+              "WARP's and the .wap record's LSE bits differ");
+
+/* The WASMOS_APP_CPU_* features the build lets WARP generate code for:
+ * WASMOS_WARP_ARM64_LSE permits FEAT_LSE, never forces it -- whether every
+ * CPU implements it is cpu_isa_features'. */
+static constexpr uint32_t kWarpPermittedCpuFeatures =
+    WASMOS_WARP_ARM64_LSE ? WASMOS_APP_CPU_AARCH64_LSE : 0u;
+
+/* Set once the first wasm_driver_cpu_features call logged its decision. */
+static uint32_t g_warp_cpu_features_logged;
+
 /* Why a package's AOT binary is not handed to the runtime
  * (wasmos_app_aot_select's WASMOS_APP_AOT_* status), nullptr when it is or
  * the package carries none. */
@@ -1250,6 +1267,8 @@ const char* warp_aot_skip_reason(uint32_t status) {
         return "AOT binary of a package not signed by a trusted key";
     case WASMOS_APP_AOT_STALE_ABI:
         return "AOT binary compiled against another host-call table";
+    case WASMOS_APP_AOT_CPU_FEATURES:
+        return "AOT binary requires a CPU feature this system does not offer";
     default:
         return nullptr;
     }
@@ -1258,9 +1277,11 @@ const char* warp_aot_skip_reason(uint32_t status) {
 /* The basedata length of member AOT binary `bytes` (package storage, any
  * alignment; BinaryModule reads it in place only when aligned, so through an
  * aligned copy), or 0 when the binary cannot serve a link set: another WARP
- * binary layout (BinaryModule::init refuses it) or a binary not compiled as a
- * link-set member (warp_aot --link-set-member). Runs with the owner's runtime
- * entered and no WARP checkpoint armed. */
+ * binary layout (BinaryModule::init refuses it), a binary not compiled as a
+ * link-set member (warp_aot --link-set-member), or one whose code requires a
+ * CPU feature the system does not offer (wasm_driver_cpu_features; its
+ * package record should have said so, wasmos_app_aot_select). Runs with the
+ * owner's runtime entered and no WARP checkpoint armed. */
 uint32_t warp_link_aot_basedata(const uint8_t* bytes, uint32_t size) {
     auto* raw = new uint8_t[size + 16u];
     auto* copy =
@@ -1272,7 +1293,8 @@ uint32_t warp_link_aot_basedata(const uint8_t* bytes, uint32_t size) {
     if (warp_setjmp(ckpt->jbuf) == 0) {
         vb::BinaryModule binary;
         binary.init(vb::Span<uint8_t const>(copy, size));
-        if (binary.isLinkSetMember()) {
+        if (binary.isLinkSetMember() &&
+            (binary.getRequiredCpuFeatures() & ~wasm_driver_cpu_features()) == 0u) {
             basedata =
                 Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
         }
@@ -1333,6 +1355,7 @@ int32_t warp_link_instantiate(WarpLinkSet* ls, uint32_t i, const uint8_t* aot, u
     }
     m.mod = new vb::WasmModule(UINT64_MAX, warp_kernel_logger(), false, warp_ctx, 10U);
     m.mod->setLinkSetMember(true);
+    m.mod->setCpuFeatures(wasm_driver_cpu_features());
     /* The link-set values (memory size, __memory_base, __table_base, GOT
      * entries, shadow stack) are bound at instantiation, never compiled in, so
      * the code is the same whether compiled here or ahead of time. */
@@ -2263,8 +2286,8 @@ int32_t warp_link_dl_load(wasm_driver_t* driver, WarpLinkSet* ls, uint64_t packa
     if (rc == 0) {
         const uint8_t* aot = nullptr;
         uint32_t aot_size = 0;
-        uint32_t aot_status =
-            wasmos_app_aot_select(&desc, trust, ARCH_ELF_MACHINE, &aot, &aot_size);
+        uint32_t aot_status = wasmos_app_aot_select(
+            &desc, trust, ARCH_ELF_MACHINE, wasm_driver_cpu_features(), &aot, &aot_size);
         if (!WASMOS_WARP_RUNTIME_LOAD_AOT) {
             aot = nullptr;
             aot_size = 0;
@@ -2459,6 +2482,22 @@ extern "C" {
  * because kernel.c calls it during bring-up (wasm_driver.h). */
 void wasm_driver_init(void) {}
 
+uint32_t wasm_driver_cpu_features(void) {
+    uint32_t features = cpu_isa_features() & kWarpPermittedCpuFeatures;
+#if defined(WASMOS_ARCH_AARCH64)
+    if (__atomic_exchange_n(&g_warp_cpu_features_logged, 1u, __ATOMIC_RELAXED) == 0u) {
+        if ((features & WASMOS_APP_CPU_AARCH64_LSE) != 0u) {
+            klog_write("[warp-driver] atomics: LSE\n");
+        } else if (!WASMOS_WARP_ARM64_LSE) {
+            klog_write("[warp-driver] atomics: LDAXR/STLXR loops (WASMOS_WARP_ARM64_LSE is off)\n");
+        } else {
+            klog_write("[warp-driver] atomics: LDAXR/STLXR loops (not every CPU implements LSE)\n");
+        }
+    }
+#endif
+    return features;
+}
+
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                       uint32_t owner_context_id) {
     if (!driver || !manifest || !manifest->module_bytes || !manifest->module_size ||
@@ -2563,6 +2602,21 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
             use_jit = 0;
         }
     }
+    /* The binary itself records the CPU features its code executes; one that
+     * needs a feature its package record did not name (and so passed
+     * wasmos_app_aot_select) is dropped before any of its code runs. */
+    if (!use_jit && (mod->getRequiredCpuFeatures() & ~wasm_driver_cpu_features()) != 0u) {
+        klog_printf("[warp-driver] AOT binary requires a CPU feature its record does not name, "
+                    "compiling %s at load\n",
+                    manifest->name ? manifest->name : "?");
+        ckpt->active = 1;
+        if (warp_setjmp(ckpt->jbuf) == 0) {
+            delete mod;
+        }
+        ckpt->active = 0;
+        mod = nullptr;
+        use_jit = 1;
+    }
 
     /* JIT path: used when no AOT binary was present or AOT loading failed. */
     if (use_jit) {
@@ -2594,6 +2648,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
          * build-time choice: initFromCompiledBinary rejects STATIC linkage, and
          * the ring-3 table is the DYNAMIC one. */
         vb::Span<vb::NativeSymbol const> syms = warp_wasmos_symbols_ring3();
+        mod->setCpuFeatures(wasm_driver_cpu_features());
         vb::WasmModule::CompileResult res = mod->compile(bc, syms);
         warp_linmem_reserve_hint_for(driver->owner_pid, manifest->heap_size);
         mod->initFromCompiledBinary(res.getModule().span(), syms, res.getDebugSymbol().span());

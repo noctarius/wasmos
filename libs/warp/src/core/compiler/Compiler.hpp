@@ -199,6 +199,17 @@ public:
     return linkSetMember_;
   }
 
+  /// @brief The optional CPU features (CpuFeature bits) the CPU executing the output implements; the backend may
+  /// emit code that needs any of them, and records those it does (BinaryModule::getRequiredCpuFeatures). 0, the
+  /// default, generates baseline code only.
+  inline void setCpuFeatures(uint32_t const features) VB_NOEXCEPT {
+    cpuFeatures_ = features;
+  }
+  /// @brief The CPU features the backend may generate code for (setCpuFeatures)
+  inline uint32_t getCpuFeatures() const VB_NOEXCEPT {
+    return cpuFeatures_;
+  }
+
   ///
   /// @brief Set number of stacktrace records that are stored and are available after a trap
   ///
@@ -278,6 +289,8 @@ private:
                              ///< when called
 
   bool linkSetMember_; ///< Whether the module is compiled as a member of a dylink.0 link set
+
+  uint32_t cpuFeatures_; ///< CPU features the backend may generate code for (CpuFeature bits)
 
   Common common_; ///< Instance of common utility library
 #if ENABLE_EXTENSIONS

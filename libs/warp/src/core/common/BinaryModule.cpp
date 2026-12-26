@@ -63,7 +63,9 @@ void BinaryModule::init(Span<uint8_t const> const &module) {
   declaredMaxMemoryPages_ = readNextValue<uint32_t>(&stepPtr); // OPBVMET7
   dataBaseLinkDataOffset_ = readNextValue<uint32_t>(&stepPtr);    // OPBVMET8
   elementBaseLinkDataOffset_ = readNextValue<uint32_t>(&stepPtr); // OPBVMET9
-  linkSetMember_ = (readNextValue<uint32_t>(&stepPtr) & 1U) != 0U; // OPBVMET10
+  uint32_t const moduleFlags{readNextValue<uint32_t>(&stepPtr)}; // OPBVMET10
+  linkSetMember_ = (moduleFlags & 1U) != 0U;
+  requiredCpuFeatures_ = moduleFlags >> 16U;
   // Table Function Entry for C++ section
   uint32_t const numTableFunctionEntries{readNextValue<uint32_t>(&stepPtr)};                   // OBBTE0
   stepPtr = pSubI(stepPtr, numTableFunctionEntries * static_cast<uint32_t>(sizeof(uint32_t))); // Skip table function entries (OBBTE1)

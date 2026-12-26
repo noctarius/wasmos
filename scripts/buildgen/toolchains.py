@@ -568,6 +568,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
     kernel.append(
         f"-DWASMOS_WARP_RUNTIME_LOAD_AOT={cfg.flag('WASMOS_WARP_RUNTIME_LOAD_AOT')}"
     )
+    kernel.append(f"-DWASMOS_WARP_ARM64_LSE={cfg.flag('WASMOS_WARP_ARM64_LSE')}")
     kernel.append("-Wno-unused-parameter")
 
     # WARP is C++14 with exceptions and RTTI on (it uses both internally), and

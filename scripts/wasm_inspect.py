@@ -5,12 +5,16 @@ import struct
 WASM_MAGIC = b"\0asm"
 WASM_VERSION = 1
 WASMOS_MAGIC = b"WASMOSAP"
-WASMOS_APP_VERSION = 16
-# Versions 14 and 15 have the same header, which ends at asset_size; version 16
-# appends native_abi. Version 14's compiled records have no kind.
+WASMOS_APP_VERSION = 17
+# Versions 14 and 15 have the same header, which ends at asset_size; versions 16
+# and 17 append native_abi. Version 14's compiled records have no kind; a
+# compiled record before version 17 has no cpu_features.
 WASMOS_APP_VERSION_MIN = 14
 # ELF e_machine values that tag a package's WARP AOT binaries.
 AOT_MACHINES = {62: "x86_64", 183: "aarch64"}
+# The optional CPU features an AOT record may require, per machine
+# (WASMOS_APP_CPU_* in wasmos_wap_format.h).
+CPU_FEATURES = {183: {1 << 0: "lse"}}
 # Signature algorithms of the record that ends a signed package.
 SIG_ALGS = {1: "Ed25519", 2: "RSA-PSS-SHA512"}
 SUBSYSTEM_TAG_LEN = 8
@@ -46,6 +50,17 @@ def read_bytes(data, off, size):
     if off + size > len(data):
         raise ReadError("unexpected end of file")
     return data[off : off + size], off + size
+
+
+def cpu_feature_names(machine, features):
+    """The names of the CPU features an AOT record of `machine` requires; a bit
+    this tool does not know is named by its value."""
+    names = []
+    known = CPU_FEATURES.get(machine, {})
+    for bit in range(32):
+        if features & (1 << bit):
+            names.append(known.get(1 << bit, f"0x{1 << bit:x}"))
+    return names
 
 
 def read_u32_le(data, off):
@@ -218,7 +233,7 @@ def parse_wasmos_app(data):
     off += wasm_size
     # Each record: u16 machine, u16 kind (0 = WARP AOT binary, 1 = native
     # payload of a native-backed library; not read in version 14), u32 size,
-    # u32 ABI tag.
+    # u32 ABI tag, and from version 17 u32 required CPU features.
     aot = []
     native = []
     compiled_bytes = 0
@@ -227,8 +242,14 @@ def parse_wasmos_app(data):
         kind, off = read_u16_le(data, off)
         size, off = read_u32_le(data, off)
         _abi, off = read_u32_le(data, off)
-        entry = (AOT_MACHINES.get(machine, f"e_machine {machine}"), size)
-        (native if version >= 15 and kind == 1 else aot).append(entry)
+        features = 0
+        if version >= 17:
+            features, off = read_u32_le(data, off)
+        arch = AOT_MACHINES.get(machine, f"e_machine {machine}")
+        if version >= 15 and kind == 1:
+            native.append((arch, size))
+        else:
+            aot.append((arch, size, cpu_feature_names(machine, features)))
         compiled_bytes += size
     # The binaries follow the table back to back; a table that claims more than
     # the file holds is refused, as the kernel's parser refuses it.
@@ -578,7 +599,10 @@ def main():
                 print(f"signed: {alg}, key {key_id}")
             else:
                 print("signed: no")
-            aot = ", ".join(f"{arch} ({size} bytes)" for arch, size in app_info["aot"])
+            aot = ", ".join(
+                f"{arch} ({size} bytes{', requires ' + '+'.join(req) if req else ''})"
+                for arch, size, req in app_info["aot"]
+            )
             print(f"aot: {aot or 'none'}")
             payloads = ", ".join(
                 f"{arch} ({size} bytes)" for arch, size in app_info["native"]

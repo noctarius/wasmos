@@ -1,0 +1,25 @@
+version = 1
+# atomic_probe packed a second time, with its aarch64 AOT binary compiled for
+# ARMv8.1 LSE (warp_aot --cpu-features lse, examples/c/BUILD.py): the record
+# requires FEAT_LSE, so a kernel without it compiles the module at load
+# (tests/test_warp_lse_aot.py). The x86_64 binary is the baseline.
+
+[package]
+aot = "all"
+name = "atomic-probe-lse"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# The borrow window is placed above the 2 MiB floor, like xfer_borrow's.
+[link]
+initial_memory = 4194304
+max_memory = 16777216
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

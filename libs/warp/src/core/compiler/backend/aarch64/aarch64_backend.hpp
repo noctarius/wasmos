@@ -291,6 +291,8 @@ public:
   /// store succeeds, followed by DMB ISH. The pair is ordered against every other acquire/release access; the
   /// barrier orders the store before the plain loads of later atomic loads (LDR; DMB ISH), which a store-release
   /// alone does not, so the operation is sequentially consistent against every other atomic access.
+  /// When the compilation may use CpuFeature::AARCH64_LSE, one LSE instruction with acquire and release semantics
+  /// replaces the loop (emitLseAtomicRmw), followed by the same DMB ISH.
   ///
   /// @param op Operation applied to the old value and the value operand
   /// @param valueType Type of the value operand and the result (I32 or I64)
@@ -304,7 +306,8 @@ public:
   ///
   /// An LDAXR/STLXR loop that stores the replacement only while the loaded value equals expected truncated to the
   /// access size, and leaves the loop without a store (CLREX) when it does not; then DMB ISH, as for
-  /// executeAtomicRmw.
+  /// executeAtomicRmw. With CpuFeature::AARCH64_LSE, CASAL of the access size on a copy of expected replaces the
+  /// loop.
   ///
   /// @param valueType Type of the expected, replacement and result values (I32 or I64)
   /// @param sizeLog2 Log2 of the access size in bytes (0 to 3)
@@ -715,6 +718,22 @@ private:
   /// @param regAllocTracker Tracker for protection of allocated registers; the returned register is write-protected
   /// @return Register holding the absolute address of the accessed bytes
   REG prepareAtomicAddrProt(Stack::iterator const addrElem, uint32_t const offset, uint32_t const sizeLog2, RegAllocTracker &regAllocTracker);
+
+  ///
+  /// @brief Emits a threads-proposal atomic read-modify-write as one FEAT_LSE instruction of the access size with
+  /// acquire and release semantics, then DMB ISH, and records CpuFeature::AARCH64_LSE as required by the binary:
+  /// LDADDAL for add (and for sub, on the negated operand), LDCLRAL for and (on the complemented operand), LDSETAL
+  /// for or, LDEORAL for xor, SWPAL for xchg
+  ///
+  /// @param op Operation applied to the old value and the value operand
+  /// @param valueType Type of the value operand and the result (I32 or I64)
+  /// @param sizeLog2 Log2 of the access size in bytes (0 to 3)
+  /// @param addrReg Register holding the absolute address (prepareAtomicAddrProt)
+  /// @param valueReg Register holding the value operand; not written
+  /// @param oldReg Register that receives the old value, zero-extended from the access size
+  /// @param regAllocTracker Tracker for protection of allocated registers
+  void emitLseAtomicRmw(AtomicRmwOp const op, MachineType const valueType, uint32_t const sizeLog2, REG const addrReg, REG const valueReg,
+                        REG const oldReg, RegAllocTracker &regAllocTracker);
 
 #if LINEAR_MEMORY_BOUNDS_CHECKS
   ///

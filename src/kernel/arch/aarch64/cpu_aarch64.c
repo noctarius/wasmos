@@ -6,6 +6,7 @@
 #include "arch/arch_context.h"
 #include "arch/arch_cpu.h"
 #include "cpu.h"
+#include "cpu_features.h"
 #include "cpu_local.h"
 #include "gic_aarch64.h"
 #include "irq.h"
@@ -56,7 +57,28 @@ void cpu_init(void) {
     bsp->cpu_id = 0;
     bsp->started = 1;
     bsp->arch.mpidr = mpidr & 0xFF00FFFFFFULL;
+    (void)aarch64_cpu_isa_features_join();
     irq_init();
+}
+
+/* The system's ISA feature set (cpu_features.h): every CPU joins it in
+ * aarch64_cpu_isa_features_join, cpu_isa_features freezes it. */
+static uint32_t g_isa_features = CPU_FEATURES_INIT;
+
+int aarch64_cpu_isa_features_join(void) {
+    uint64_t isar0;
+    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+    return cpu_features_join(&g_isa_features, cpu_features_from_aa64isar0(isar0));
+}
+
+uint32_t cpu_isa_features(void) {
+    int first = 0;
+    uint32_t features = cpu_features_freeze(&g_isa_features, &first);
+    if (first) {
+        klog_printf("[cpu] ISA features of every CPU: %s\n",
+                    (features & WASMOS_APP_CPU_AARCH64_LSE) != 0u ? "lse" : "none");
+    }
+    return features;
 }
 
 /* The kernel runs at its higher-half addresses from entry.S on, and the vector

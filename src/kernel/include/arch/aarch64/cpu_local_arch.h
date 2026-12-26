@@ -19,6 +19,11 @@ typedef struct {
     uint32_t gicc_irq_iar;
     uint32_t gicc_fiq_iar;
     uint8_t gic_cpu_target;
+    /* Set to 1, with release ordering, by a secondary that read its boot block
+     * and then parks without coming online (smp_ap_c_entry), so smp_cpus_up
+     * starts the next CPU instead of waiting out the timeout. `started` stays
+     * 0: the CPU is offline to the scheduler and kpanic. */
+    volatile uint8_t refused;
 } arch_cpu_t;
 
 /* The calling CPU's cpu_local_t, read from TPIDR_EL1. The boot CPU's is valid

@@ -35,11 +35,13 @@
 /* The container version a packer writes. A version is bound to an exact
  * header_size, so a blob whose header_size disagrees is rejected rather than
  * reinterpreted. */
-#define WASMOS_APP_VERSION 16u
+#define WASMOS_APP_VERSION 17u
 /* The oldest version a parser accepts. Versions 14 and 15 share one header,
- * which ends at asset_size; version 16 appends native_abi. A version 14
+ * which ends at asset_size; versions 16 and 17 append native_abi. A version 14
  * package has no record kinds: every compiled record is a WARP AOT binary and
- * the record's kind field is not read. */
+ * the record's kind field is not read. Before version 17 a compiled record
+ * ends at hostcall_abi (wasmos_app_compiled_record_size) and its cpu_features
+ * read as 0, the baseline. */
 #define WASMOS_APP_VERSION_MIN 14u
 /* On-wire width of the subsystem tag. */
 #define WASMOS_APP_SUBSYSTEM_TAG_LEN 8u
@@ -224,15 +226,36 @@ typedef struct __attribute__((packed)) {
 
 /* One compiled-table record: the ELF e_machine of the binary's code, what the
  * binary is (WASMOS_APP_COMPILED_KIND_*; written as 0 and not read in a
- * version 14 package), its byte length, and the ABI it was built against,
- * never 0: the host-call table of an AOT binary, WASMOS_NLIB_ABI_VERSION of a
- * native payload. */
+ * version 14 package), its byte length, the ABI it was built against, never
+ * 0: the host-call table of an AOT binary, WASMOS_NLIB_ABI_VERSION of a
+ * native payload, and (v17) the optional CPU features of `machine` the code
+ * executes instructions of (WASMOS_APP_CPU_*): a kernel runs an AOT binary
+ * only on a system whose every CPU implements them all, and compiles the
+ * module at load otherwise. 0 is the architecture's baseline, which every
+ * supported CPU executes; written as 0 for a native payload and not read. */
 typedef struct __attribute__((packed)) {
     uint16_t machine;
     uint16_t kind;
     uint32_t size;
     uint32_t hostcall_abi;
+    uint32_t cpu_features;
 } wasmos_app_compiled_record_t;
+
+/* The on-wire length of one compiled record in a package of `version`: a
+ * record before version 17 ends at hostcall_abi. */
+static inline uint32_t wasmos_app_compiled_record_size(uint32_t version) {
+    return version >= 17u
+               ? (uint32_t)sizeof(wasmos_app_compiled_record_t)
+               : (uint32_t)sizeof(wasmos_app_compiled_record_t) - (uint32_t)sizeof(uint32_t);
+}
+
+/* Optional CPU features an AOT binary may require (cpu_features of a compiled
+ * record), one namespace per record machine. A feature this kernel does not
+ * know is one it does not offer, so the binary is compiled at load instead.
+ *   AARCH64_LSE  EM_AARCH64: FEAT_LSE (ARMv8.1 Large System Extensions), the
+ *                CAS and LD<op>/SWP atomics WARP emits for the wasm atomic
+ *                read-modify-writes (vb::CpuFeature::AARCH64_LSE). */
+#define WASMOS_APP_CPU_AARCH64_LSE (1u << 0)
 
 /* One asset: a named blob the package carries for whoever presents it -- its
  * app manifest, its icons. The kernel validates an asset's framing and never

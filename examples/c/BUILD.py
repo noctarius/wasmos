@@ -358,6 +358,18 @@ def build(b):
         # Built with the WebAssembly atomics feature: C11 <stdatomic.h>
         # read-modify-writes compile to the 0xFE atomic.rmw and cmpxchg opcodes.
         _simple(c, "atomic_probe", flags=["-matomics"])
+        # The same module with an aarch64 AOT binary compiled for ARMv8.1 LSE,
+        # which its record says it requires: a kernel whose CPUs lack LSE, or
+        # that is built without WASMOS_WARP_ARM64_LSE, compiles it at load
+        # (tests/test_warp_lse_aot.py).
+        wap = pack(
+            c,
+            "atomic_probe_lse",
+            "atomic_probe.wasm",
+            c.src("atomic_probe/atomic_probe_lse.metadata"),
+            aot_cpu_features={"aarch64": "lse"},
+        )
+        install(c, "examples/atomic_probe_lse.wap", wap)
     with b.component(switch("crypto_smoke")) as c:
         # An app using the SDK's Monocypher library.
         _simple(

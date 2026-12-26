@@ -28,6 +28,7 @@
 #include "aarch64_encoding.hpp"
 #include "aarch64_memory_addr_imm.hpp"
 
+#include "src/core/common/CpuFeatures.hpp"
 #include "src/core/common/FunctionRef.hpp"
 #include "src/core/common/NativeSymbol.hpp"
 #include "src/core/common/Span.hpp"
@@ -3402,11 +3403,20 @@ void Backend::executeAtomicRmw(AtomicRmwOp const op, MachineType const valueType
   REG const addrReg{prepareAtomicAddrProt(addrElem, offset, sizeLog2, regAllocTracker)};
   REG const valueReg{common_.liftToRegInPlaceProt(*valueElem, false, regAllocTracker).reg};
   RegElement const oldRegElem{common_.reqScratchRegProt(valueType, regAllocTracker, false)};
-  REG const newReg{(op == AtomicRmwOp::XCHG) ? valueReg : common_.reqScratchRegProt(valueType, regAllocTracker, false).reg};
-  REG const statusReg{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false).reg};
 
   // An 8-byte access computes in X registers, every narrower one in W registers: the store writes only the low bytes
   bool const is64{sizeLog2 == 3U};
+
+  if ((moduleInfo_.cpuFeatures & CpuFeature::AARCH64_LSE) != 0U) {
+    emitLseAtomicRmw(op, valueType, sizeLog2, addrReg, valueReg, oldRegElem.reg, regAllocTracker);
+    common_.removeReference(valueElem);
+    static_cast<void>(stack_.erase(valueElem));
+    common_.replaceAndUpdateReference(addrElem, oldRegElem.elem);
+    return;
+  }
+
+  REG const newReg{(op == AtomicRmwOp::XCHG) ? valueReg : common_.reqScratchRegProt(valueType, regAllocTracker, false).reg};
+  REG const statusReg{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false).reg};
   // coverity[autosar_cpp14_a8_5_2_violation]
   constexpr auto loadTemplates = make_array(LDAXRB_wT_deref_xN_t, LDAXRH_wT_deref_xN_t, LDAXR_wT_deref_xN_t, LDAXR_xT_deref_xN_t);
   // coverity[autosar_cpp14_a8_5_2_violation]
@@ -3457,6 +3467,25 @@ void Backend::executeAtomicCmpxchg(MachineType const valueType, uint32_t const s
   REG const expectedReg{common_.liftToRegInPlaceProt(*expectedElem, false, regAllocTracker).reg};
   REG const replacementReg{common_.liftToRegInPlaceProt(*replacementElem, false, regAllocTracker).reg};
   RegElement const oldRegElem{common_.reqScratchRegProt(valueType, regAllocTracker, false)};
+
+  if ((moduleInfo_.cpuFeatures & CpuFeature::AARCH64_LSE) != 0U) {
+    // CASAL compares Ws with memory and receives the old value in Ws either way, so Ws starts as a copy of expected;
+    // the byte and halfword forms compare only the low bits of Ws, which is expected truncated to the access size
+    as_.INSTR((sizeLog2 == 3U) ? MOV_xD_xM_t : MOV_wD_wM_t).setD(oldRegElem.reg).setM(expectedReg)();
+    as_.INSTR(static_cast<OPCodeTemplate>(CASALB_wS_wT_deref_xN_t | (sizeLog2 << 30U)))
+        .setM(oldRegElem.reg)
+        .setT(replacementReg)
+        .setN(addrReg)();
+    as_.INSTR(DMB_ISH_t)();
+    moduleInfo_.requiredCpuFeatures |= CpuFeature::AARCH64_LSE;
+    common_.removeReference(replacementElem);
+    common_.removeReference(expectedElem);
+    static_cast<void>(stack_.erase(replacementElem));
+    static_cast<void>(stack_.erase(expectedElem));
+    common_.replaceAndUpdateReference(addrElem, oldRegElem.elem);
+    return;
+  }
+
   REG const statusReg{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false).reg};
 
   // coverity[autosar_cpp14_a8_5_2_violation]
@@ -3489,6 +3518,41 @@ void Backend::executeAtomicCmpxchg(MachineType const valueType, uint32_t const s
   static_cast<void>(stack_.erase(replacementElem));
   static_cast<void>(stack_.erase(expectedElem));
   common_.replaceAndUpdateReference(addrElem, oldRegElem.elem);
+}
+
+void Backend::emitLseAtomicRmw(AtomicRmwOp const op, MachineType const valueType, uint32_t const sizeLog2, REG const addrReg,
+                               REG const valueReg, REG const oldReg, RegAllocTracker &regAllocTracker) {
+  bool const is64{sizeLog2 == 3U};
+  // The source operand of the LSE instruction: the value operand itself, or for sub and and its negation and
+  // complement in a scratch register, since LDADD only adds and LDCLR clears the bits that are set
+  REG sourceReg{valueReg};
+  OPCodeTemplate byteTemplate{LDADDALB_wS_wT_deref_xN_t};
+  switch (op) {
+  case AtomicRmwOp::ADD:
+    break;
+  case AtomicRmwOp::SUB:
+    sourceReg = common_.reqScratchRegProt(valueType, regAllocTracker, false).reg;
+    as_.INSTR(is64 ? NEG_xD_xM_t : NEG_wD_wM_t).setD(sourceReg).setM(valueReg)();
+    break;
+  case AtomicRmwOp::AND:
+    sourceReg = common_.reqScratchRegProt(valueType, regAllocTracker, false).reg;
+    as_.INSTR(is64 ? MVN_xD_xM_t : MVN_wD_wM_t).setD(sourceReg).setM(valueReg)();
+    byteTemplate = LDCLRALB_wS_wT_deref_xN_t;
+    break;
+  case AtomicRmwOp::OR:
+    byteTemplate = LDSETALB_wS_wT_deref_xN_t;
+    break;
+  case AtomicRmwOp::XOR:
+    byteTemplate = LDEORALB_wS_wT_deref_xN_t;
+    break;
+  default:
+    // XCHG
+    byteTemplate = SWPALB_wS_wT_deref_xN_t;
+    break;
+  }
+  as_.INSTR(static_cast<OPCodeTemplate>(byteTemplate | (sizeLog2 << 30U))).setM(sourceReg).setT(oldReg).setN(addrReg)();
+  as_.INSTR(DMB_ISH_t)();
+  moduleInfo_.requiredCpuFeatures |= CpuFeature::AARCH64_LSE;
 }
 
 void Backend::executeLinearMemoryStore(OPCode const opcode, uint32_t const offset) {

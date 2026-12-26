@@ -659,12 +659,16 @@ static int check_deps(int count, char** paths) {
     return rc;
 }
 
-/* Read the host-call table tag warp_aot wrote next to a .warpbin, `<path>.abi`:
- * one non-zero 32-bit value (C syntax, "0x..." as warp_aot writes it). The tag
- * is the compiler's, never this packer's: a .warpbin compiled by another tree's
- * warp_aot keeps the table it was compiled against. Returns 0, or -1 after a
- * message when the sidecar is missing or does not hold such a value. */
-static int read_abi_sidecar(const char* path, uint32_t* out) {
+/* Read what warp_aot wrote next to a .warpbin, `<path>.abi`: the host-call
+ * table tag, one non-zero 32-bit value, then optionally the CPU features the
+ * code requires (WASMOS_APP_CPU_*), a 32-bit value that is 0 for the baseline
+ * -- both in C syntax, "0x..." as warp_aot writes them, separated by white
+ * space. A sidecar with the tag alone is an older warp_aot's, whose code is
+ * the baseline. Both are the compiler's, never this packer's: a .warpbin
+ * compiled by another tree's warp_aot keeps the table and features it was
+ * compiled for. Returns 0, or -1 after a message when the sidecar is missing
+ * or does not hold such values. */
+static int read_abi_sidecar(const char* path, uint32_t* out, uint32_t* cpu_features) {
     char sidecar[1024];
     if (snprintf(sidecar, sizeof(sidecar), "%s.abi", path) >= (int)sizeof(sidecar)) {
         fprintf(stderr, "--compiled path too long: %s\n", path);
@@ -676,7 +680,7 @@ static int read_abi_sidecar(const char* path, uint32_t* out) {
             stderr, "%s: no host-call table tag (warp_aot writes it beside the binary)\n", sidecar);
         return -1;
     }
-    char text[32] = {0};
+    char text[64] = {0};
     size_t n = fread(text, 1, sizeof(text) - 1, f);
     fclose(f);
     text[n] = '\0';
@@ -685,19 +689,34 @@ static int read_abi_sidecar(const char* path, uint32_t* out) {
     while (end && (*end == '\n' || *end == '\r' || *end == ' ')) {
         ++end;
     }
-    if (n == 0 || !end || *end != '\0' || v == 0ul || v > 0xFFFFFFFFul) {
+    if (n == 0 || !end || end == text || v == 0ul || v > 0xFFFFFFFFul) {
         fprintf(stderr, "%s: not a non-zero 32-bit host-call table tag\n", sidecar);
         return -1;
     }
+    unsigned long features = 0ul;
+    if (*end != '\0') {
+        char* at = end;
+        features = strtoul(at, &end, 0);
+        while (end && (*end == '\n' || *end == '\r' || *end == ' ')) {
+            ++end;
+        }
+        if (!end || end == at || *end != '\0' || features > 0xFFFFFFFFul) {
+            fprintf(
+                stderr, "%s: not a host-call table tag and a 32-bit CPU feature set\n", sidecar);
+            return -1;
+        }
+    }
     *out = (uint32_t)v;
+    *cpu_features = (uint32_t)features;
     return 0;
 }
 
 /* Load one `--compiled <arch>=<path>` or `--native <arch>=<path>` argument:
  * `arch` is x86_64 or aarch64, `kind` the record's WASMOS_APP_COMPILED_KIND_*.
- * An AOT binary's ABI tag comes from its .abi sidecar; a native payload is
- * validated as the kernel validates it (native_lib_parse) and tagged
- * WASMOS_NLIB_ABI_VERSION. Fills *rec and hands the bytes to *data (malloc'd,
+ * An AOT binary's ABI tag and required CPU features come from its .abi
+ * sidecar; a native payload is validated as the kernel validates it
+ * (native_lib_parse) and tagged WASMOS_NLIB_ABI_VERSION, with no CPU
+ * features. Fills *rec and hands the bytes to *data (malloc'd,
  * the caller frees). Returns 0, or -1 after a message for an unknown
  * architecture, an unreadable or empty file, a file over 4 GiB, or a native
  * payload the kernel would refuse. */
@@ -721,10 +740,13 @@ static int load_compiled(const char* arg, uint16_t kind, wasmos_app_compiled_rec
     rec->kind = kind;
     const char* path = eq + 1;
     uint32_t hostcall_abi = WASMOS_NLIB_ABI_VERSION;
-    if (kind == WASMOS_APP_COMPILED_KIND_AOT && read_abi_sidecar(path, &hostcall_abi) != 0) {
+    uint32_t cpu_features = 0u;
+    if (kind == WASMOS_APP_COMPILED_KIND_AOT &&
+        read_abi_sidecar(path, &hostcall_abi, &cpu_features) != 0) {
         return -1;
     }
     rec->hostcall_abi = hostcall_abi;
+    rec->cpu_features = cpu_features;
     FILE* cf = fopen(path, "rb");
     if (!cf) {
         perror(path);

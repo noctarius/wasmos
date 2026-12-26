@@ -42,4 +42,13 @@ void cpu_set_user_fp_area(uint8_t* fp_state);
  * in any state. */
 int cpu_random_fill(uint8_t* buf, uint64_t len);
 
+/* The optional ISA features every CPU of the system implements, as
+ * WASMOS_APP_CPU_* bits (cpu_features.h): the features WARP may generate code
+ * for and an AOT binary may require. The first call freezes the set and logs
+ * it ("[cpu] ISA features of every CPU: ..."); a CPU brought up afterwards
+ * that lacks one of its features is not brought online. Callable from any
+ * CPU once the boot CPU's cpu_init returned. x86_64: none (0); aarch64:
+ * FEAT_LSE (ID_AA64ISAR0_EL1.Atomic >= 2). */
+uint32_t cpu_isa_features(void);
+
 #endif

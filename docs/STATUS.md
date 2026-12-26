@@ -1859,6 +1859,17 @@ linked feature documents for rationale and rollout plans.
   (including two processes contending on one transfer buffer) and
   `tests/unit/test_warp_atomics.cpp` (every opcode against a reference model,
   and two host threads contending) cover them.
+- On aarch64, WARP emits ARMv8.1 LSE atomics (`casal`, `ldaddal`, `ldclral`,
+  `ldsetal`, `ldeoral`, `swpal` and their narrow forms) when every CPU has
+  FEAT_LSE (`ID_AA64ISAR0_EL1.Atomic`, intersected across CPUs) and
+  `WASMOS_WARP_ARM64_LSE` (default `y`) permits it; otherwise the
+  `ldaxr`/`stlxr` loops. `.wap` v17 records the CPU features an AOT binary
+  requires (`warp_aot --cpu-features`); a binary needing one the system lacks
+  runs from its bytecode instead. AOT targets the baseline unless
+  `WASMOS_WARP_AOT_ARM64_LSE` is set. `tests/test_warp_lse_aot.py` (an LSE
+  AOT package on a Cortex-A72 falls back to the JIT),
+  `tests/unit/test_warp_atomics.cpp` (both forms), `test_cpu_features` and
+  `test_wasmos_app_aot` cover it.
 - Linear memory never relocates: a module that cannot get a
   linear-memory slot is refused with its reason rather than run from a block
   that moves on growth. WARP's reserve hint is per pid. Slot use is queryable

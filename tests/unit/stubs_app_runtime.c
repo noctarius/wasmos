@@ -79,6 +79,14 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     (void)driver;
 }
 
+/* The CPU features the runtime offers AOT binaries (wasm_driver_cpu_features):
+ * the baseline unless a test says otherwise. */
+uint32_t stubs_app_cpu_features = 0u;
+
+uint32_t wasm_driver_cpu_features(void) {
+    return stubs_app_cpu_features;
+}
+
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, uint32_t argc,
                               uint32_t* argv, int32_t* out_result) {
     (void)driver;

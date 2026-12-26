@@ -943,6 +943,12 @@ int cpu_random_fill(uint8_t* buf, uint64_t len) {
     return 0;
 }
 
+/* WARP's x86_64 backend generates baseline code only, so no AOT record of
+ * EM_X86_64 requires a feature (cpu_features.h). */
+uint32_t cpu_isa_features(void) {
+    return 0u;
+}
+
 /* Publish the kernel stack the CPU switches to on a ring 3 -> ring 0 transition.
  * rsp0 is the stack TOP (stacks grow down) and affects only the calling CPU's
  * TSS, so it must be re-issued on every CPU that will run the thread. A zero

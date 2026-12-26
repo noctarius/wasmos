@@ -148,6 +148,16 @@ def _signing_seed(b, name, manifest: Path):
     return b.exports["signing.seed"]
 
 
+def _aot_cpu_features(b, arch):
+    """The warp_aot --cpu-features list the tree compiles `arch`'s AOT binaries
+    for: "lse" for aarch64 under WASMOS_WARP_AOT_ARM64_LSE, else none -- the
+    architecture's baseline, which every supported CPU runs (docs/architecture/
+    13-runtime-and-packaging.md, "AOT Binaries")."""
+    if arch == "aarch64" and b.cfg.WASMOS_WARP_AOT_ARM64_LSE:
+        return "lse"
+    return None
+
+
 def pack(
     b,
     name,
@@ -159,6 +169,7 @@ def pack(
     ext="wap",
     native=None,
     native_abi=None,
+    aot_cpu_features=None,
 ):
     """Pack a module image (.wasm or native .elf) into <name>.<ext>: .wap, or
     .wlp for a library package (docs/architecture/41-dynamic-libraries.md).
@@ -179,6 +190,11 @@ def pack(
     rather than signing with a build key.
     `hostcall_abi` (an int) makes the AOT records name another host-call table
     than the tree's: a test fixture for a binary the kernel must not run.
+    `aot_cpu_features` maps an architecture to the optional CPU features its
+    AOT binary may use (warp_aot --cpu-features, e.g. "lse"); an architecture
+    it does not name gets the tree's choice (_aot_cpu_features). The record
+    then requires what the code uses, and a kernel whose CPUs lack it compiles
+    the module at load.
     `native` maps an architecture to the native payload a native-backed
     library carries for it (native_payload()).
     `native_abi` stamps the header's native_abi: "ring3" for an image built
@@ -206,6 +222,7 @@ def pack(
             arches = [warp_aot["tree"]]
         for arch in arches:
             warpbin = f"{name}.{arch}.warpbin"
+            features = (aot_cpu_features or {}).get(arch, _aot_cpu_features(b, arch))
             # warp_aot runs through the content-addressed cache
             # (scripts/warp_aot_cached.py, docs/BUILD_SYSTEM.md Section 8): the
             # edge's inputs are unchanged, and a clean build directory copies
@@ -217,6 +234,7 @@ def pack(
                     cached,
                     _run(tools[arch]),
                     *(["--link-set-member"] if member else []),
+                    *(["--cpu-features", features] if features else []),
                     image,
                     warpbin,
                 ],
@@ -272,6 +290,7 @@ def guest(
     shared=False,
     pie=False,
     native=None,
+    aot_cpu_features=None,
 ):
     """Build a guest module with the staged SDK and pack it into <name>.wap.
 
@@ -396,6 +415,7 @@ def guest(
         aot=aot,
         ext="wlp" if shared else "wap",
         native=native,
+        aot_cpu_features=aot_cpu_features,
     )
 
 

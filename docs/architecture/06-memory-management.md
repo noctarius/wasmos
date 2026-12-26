@@ -566,21 +566,51 @@ width and stores `replacement` truncated to the width only on a match.
 The machine code behind each (`libs/warp`, sanctioned in
 `libs/SANCTIONED_PATCHES.md`):
 
-| Access | x86_64 | aarch64 |
-|---|---|---|
-| load | `mov` | `ldr`; `dmb ish` |
-| store | `mov`; `mfence` | `dmb ish`; `str`; `dmb ish` |
-| `add`, `sub` | `lock xadd` (the operand negated for `sub`) | `ldaxr`/`stlxr` loop; `dmb ish` |
-| `xchg` | `xchg` (implicitly locked) | `ldaxr`/`stlxr` loop; `dmb ish` |
-| `and`, `or`, `xor` | `lock cmpxchg` loop | `ldaxr`/`stlxr` loop; `dmb ish` |
-| `cmpxchg` | `lock cmpxchg` | `ldaxr`; compare; `stlxr` loop, `clrex` on a mismatch; `dmb ish` |
+| Access | x86_64 | aarch64 (baseline, ARMv8.0) | aarch64 with LSE (ARMv8.1) |
+|---|---|---|---|
+| load | `mov` | `ldr`; `dmb ish` | as baseline |
+| store | `mov`; `mfence` | `dmb ish`; `str`; `dmb ish` | as baseline |
+| `add`, `sub` | `lock xadd` (the operand negated for `sub`) | `ldaxr`/`stlxr` loop; `dmb ish` | `ldaddal` (the operand negated for `sub`); `dmb ish` |
+| `xchg` | `xchg` (implicitly locked) | `ldaxr`/`stlxr` loop; `dmb ish` | `swpal`; `dmb ish` |
+| `and`, `or`, `xor` | `lock cmpxchg` loop | `ldaxr`/`stlxr` loop; `dmb ish` | `ldclral` (of the complemented operand), `ldsetal`, `ldeoral`; `dmb ish` |
+| `cmpxchg` | `lock cmpxchg` | `ldaxr`; compare; `stlxr` loop, `clrex` on a mismatch; `dmb ish` | `casal`; `dmb ish` |
+
+The narrow widths use the `b` and `h` forms of the same instructions; a narrow
+`casal` compares only the low 8 or 16 bits, so `expected` is truncated like the
+loop's comparison.
 
 A locked x86 instruction is a full barrier. On aarch64 the acquire-exclusive
 load and release-exclusive store order the read-modify-write against the
 acquire and release accesses around it, but a later plain `ldr` of an atomic
 load may still be satisfied before the `stlxr` is visible; the trailing
 `dmb ish` closes that window, so a read-modify-write followed by an atomic load
-of another location is ordered as the memory model requires.
+of another location is ordered as the memory model requires. An LSE
+instruction with acquire and release semantics (`AL`) is ordered the same way
+and keeps the same trailing `dmb ish`.
+
+**Choosing the form on aarch64.** FEAT_LSE is optional before ARMv8.1: Apple
+M-series and Neoverse cores have it, the Raspberry Pi 4's Cortex-A72 does not.
+The kernel reads `ID_AA64ISAR0_EL1.Atomic` (bits [23:20], `0b0010` or above is
+LSE; Arm ARM D17.2.61) on every CPU as it comes up and keeps the features all
+of them share (`cpu_isa_features`, `cpu_features.h`), so on a big.LITTLE mix a
+thread may migrate to any core. The first use freezes the set and logs it
+(`[cpu] ISA features of every CPU: lse|none`). That use is the first module
+compile, which runs once the scheduler does, after `smp_cpus_up` has brought
+every secondary up, so normally every CPU has joined by then. A CPU that comes
+up after the freeze without a frozen feature is parked rather than brought
+online, since code for the set may already exist; the boot CPU reports it and
+starts the next one ([aarch64 Platform](38-aarch64-platform.md), "SMP"). The Kconfig switch `WASMOS_WARP_ARM64_LSE`
+(default `y`) permits LSE; like Linux's `CONFIG_ARM64_LSE_ATOMICS` it never
+forces it. Off, the loops are used on every CPU, which reproduces an ARMv8.0
+core's code on LSE hardware. WARP compiles each module for the features both
+allow (`wasm_driver_cpu_features`, logged once as `[warp-driver] atomics: LSE`
+or `... LDAXR/STLXR loops (<reason>)`) and records in its binary the features
+the code it emitted requires.
+
+An AOT binary compiled ahead of time may need features a given system lacks;
+its package record names them, and the kernel compiles the module at load
+instead of running it (doc 13, "AOT Binaries"). AOT targets the baseline by
+default, so packaged code runs on every aarch64 core.
 
 A fence orders nothing on its own: the wasm memory model orders fences only
 against atomics, and the Binaryen pass clang runs after every guest link

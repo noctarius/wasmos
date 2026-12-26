@@ -92,6 +92,10 @@ static uint32_t build(uint16_t version, int library, const test_record_t* recs, 
         off = put(off, rec16, sizeof(rec16));
         off = put(off, &size, sizeof(size));
         off = put(off, &abi, sizeof(abi));
+        if (version >= 17u) {
+            uint32_t cpu_features = 0u;
+            off = put(off, &cpu_features, sizeof(cpu_features));
+        }
     }
     for (uint32_t i = 0; i < n; ++i) {
         off = put(off, recs[i].bytes, (uint32_t)strlen(recs[i].bytes));
@@ -168,7 +172,7 @@ static int test_a_signed_library_gives_each_architecture_its_payload(void) {
         native_for(&desc, EM_AARCH64, "a64native") != WASMOS_APP_NATIVE_SELECTED) {
         return __LINE__;
     }
-    if (wasmos_app_aot_select(&desc, wasmos_app_trust(&desc), EM_AARCH64, &bytes, &size) !=
+    if (wasmos_app_aot_select(&desc, wasmos_app_trust(&desc), EM_AARCH64, 0u, &bytes, &size) !=
             WASMOS_APP_AOT_SELECTED ||
         size != 6u || memcmp(bytes, "a64aot", 6) != 0) {
         return __LINE__;
@@ -226,7 +230,7 @@ static int test_the_refusals_are_told_apart(void) {
         return __LINE__;
     }
     /* A package with payloads only has no AOT binary to select or to miss. */
-    if (wasmos_app_aot_select(&desc, wasmos_app_trust(&desc), EM_X86_64, &bytes, &size) !=
+    if (wasmos_app_aot_select(&desc, wasmos_app_trust(&desc), EM_X86_64, 0u, &bytes, &size) !=
             WASMOS_APP_AOT_ABSENT ||
         wasmos_app_compiled_for(&desc, EM_X86_64, &bytes, &size) != -1) {
         return __LINE__;
@@ -313,7 +317,7 @@ static int test_a_version_14_package_has_aot_records_only(void) {
         native_for(&desc, EM_AARCH64, 0) != WASMOS_APP_NATIVE_ABSENT) {
         return __LINE__;
     }
-    if (wasmos_app_aot_select(&desc, wasmos_app_trust(&desc), EM_AARCH64, &bytes, &size) !=
+    if (wasmos_app_aot_select(&desc, wasmos_app_trust(&desc), EM_AARCH64, 0u, &bytes, &size) !=
             WASMOS_APP_AOT_SELECTED ||
         size != 6u) {
         return __LINE__;

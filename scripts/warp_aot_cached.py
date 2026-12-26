@@ -4,13 +4,15 @@
 Usage: warp_aot_cached.py <warp_aot> [flag...] <in.wasm> <out.warpbin>
 
 The arguments are warp_aot's own command line. warp_aot writes <out.warpbin>
-and the host-call table tag beside it, <out.warpbin>.abi; both are a function
-of the module's bytes, the flags, and the compiler. The cache key is the
-SHA-256 of exactly those:
+and beside it <out.warpbin>.abi, the host-call table tag and the CPU features
+the code requires; both are a function of the module's bytes, the flags, and
+the compiler. The cache key is the SHA-256 of exactly those:
 
   - the bytes of <in.wasm>;
   - every argument between the tool and the two paths, in order
-    (--link-set-member, and any flag warp_aot gains);
+    (--link-set-member, --cpu-features <list> -- the CPU feature set the code
+    may use, so an LSE and a baseline binary of one module are two entries --
+    and any flag warp_aot gains);
   - the bytes of the warp_aot binary, which carry its target architecture, its
     code generator and the host-call table it compiles against
     (WASMOS_HOSTCALL_ABI_TAG).

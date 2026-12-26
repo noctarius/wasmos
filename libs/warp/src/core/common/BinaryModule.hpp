@@ -122,6 +122,11 @@ public:
   inline bool isLinkSetMember() const VB_NOEXCEPT {
     return linkSetMember_;
   }
+  /// @brief The CPU features (CpuFeature bits) the binary's code executes instructions of, a subset of those it was
+  /// compiled for (Compiler::setCpuFeatures); 0 for baseline code. A CPU lacking any of them cannot run the binary.
+  inline uint32_t getRequiredCpuFeatures() const VB_NOEXCEPT {
+    return requiredCpuFeatures_;
+  }
   /// @brief End address of the link-set binding section (OPBVLB8 excluded)
   inline uint8_t const *getLinkSetBindingSectionEnd() const VB_NOEXCEPT {
     return linkSetBindingSectionEnd_;
@@ -243,6 +248,7 @@ private:
   uint32_t dataBaseLinkDataOffset_;                       ///< Link-data offset of the data segments' base (OPBVMET8)
   uint32_t elementBaseLinkDataOffset_;                    ///< Link-data offset of the element segments' base (OPBVMET9)
   bool linkSetMember_;                                    ///< Compiled as a link-set member (OPBVMET10)
+  uint32_t requiredCpuFeatures_;                          ///< CPU features the code requires (OPBVMET10)
   uint8_t const *linkSetBindingSectionEnd_;               ///< End address of the link-set binding section
   uint8_t const *linkStatusStart_;                        ///< Start address of Link Status of Imported Functions
   uint8_t const *exportedFunctionsEnd_;                   ///< End address of exported functions section exclude the size field

@@ -92,8 +92,9 @@ behaviour for a library, so the container version is not bumped for it.
 A library package:
 
 - carries the wasm module, per-architecture AOT entries tagged with the
-  host-call ABI, and the package signature, under the same rules as any
-  package;
+  host-call ABI and the CPU features their code requires, and the package
+  signature, under the same rules as any package
+  ([Runtime and Packaging](13-runtime-and-packaging.md), "AOT Binaries");
 - has no entry point, declares no capabilities and no regions, is not
   `NATIVE`, and sets none of `WANTS_TTY`, `WANTS_GUI` and `STORAGE_BOOTSTRAP` --
   the parser refuses a library package that does;
@@ -456,9 +457,13 @@ it for a module that carries `dylink.0` or a manifest that names
 compiled as that host call, and every other one is bound at load to another
 member's export. The kernel compiles a member at load instead of using its
 AOT binary when the binary is not a link-set member of the runtime's binary
-layout, when the link set binds a host-call name to another member's
-definition (interposition), or when a weak function import stays
-unresolved; it logs which binary each member runs.
+layout, when it requires a CPU feature the system does not offer (its package
+record or WARP's record in the binary names one outside
+`wasm_driver_cpu_features()`), when the link set binds a host-call name to
+another member's definition (interposition), or when a weak function import
+stays unresolved; it logs which binary each member runs. Every member, AOT or
+compiled at load, may mix with the others: the LSE and the loop forms of an
+atomic read-modify-write interoperate on one location.
 
 A link set holds at most 32 libraries besides the main module
 (`WARP_R3_MEMBER_MAX`).

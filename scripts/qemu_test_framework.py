@@ -141,6 +141,11 @@ class QemuConfig:
     # QEMU CPU properties appended to the -cpu model, e.g. "rdrand=off" for an
     # x86_64 CPU without RDRAND. Empty adds none.
     cpu_props: str = ""
+    # A QEMU CPU model that replaces the default one, e.g. "cortex-a72" for an
+    # ARMv8.0 aarch64 core without LSE. Only TCG emulates a named model on any
+    # host (a hardware accelerator runs the host's CPU), so the session runs
+    # under TCG whatever WASMOS_QEMU_ACCEL says. Empty keeps the default.
+    cpu_model: str = ""
 
     def __post_init__(self) -> None:
         # Fill the optional disks in from the environment when a caller built the
@@ -938,8 +943,12 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
     arch = ARCHES[cfg.arch]
     accel = os.environ.get("WASMOS_QEMU_ACCEL", "").strip() or default_accel(cfg.arch)
     # A hardware accelerator runs the host CPU model; "max" under TCG enables
-    # every feature the emulator implements.
-    cpu = "host" if accel in ("kvm", "hvf") and arch.name == "aarch64" else "max"
+    # every feature the emulator implements. A named model is TCG's alone.
+    if cfg.cpu_model:
+        accel = "tcg"
+        cpu = cfg.cpu_model
+    else:
+        cpu = "host" if accel in ("kvm", "hvf") and arch.name == "aarch64" else "max"
     if cfg.cpu_props:
         cpu += "," + cfg.cpu_props
     cmd = [

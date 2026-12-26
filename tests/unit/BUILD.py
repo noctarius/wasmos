@@ -239,6 +239,10 @@ TESTS = [
     # readers and ktable_grow, which a TSO host does not expose on its own.
     (SAN, 'test_ktable_tsan', ['-std=c11', '-Wall', '-pthread', '-fsanitize=thread', '-g', '-O1', '-DWASMOS_KTABLE_TEST_SEAMS=1', "-iquote", R('src/kernel/include'), "-iquote", R('src/shared'), R('tests/unit/test_ktable.c'), R('src/kernel/ktable.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_ktable_tsan', []),
+    # The system ISA feature set (cpu_features.h): the FEAT_LSE decode, the
+    # intersection every CPU joins, and the freeze, raced from two threads.
+    (CC, 'test_cpu_features', ['-std=gnu11', *C11[1:], '-pthread', "-iquote", R('tests/unit'), "-iquote", R('src/kernel/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_cpu_features.c')]),
+    (RUN, 'test_cpu_features', []),
     (CC, 'test_kmem', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_kmem.c'), R('src/kernel/kmem.c')]),
     (RUN, 'test_kmem', []),
     (CC, 'test_linmem_window_arena', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_linmem_window_arena.c'), R('src/kernel/linmem_window_arena.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),

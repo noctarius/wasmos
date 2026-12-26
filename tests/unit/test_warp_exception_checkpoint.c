@@ -1,7 +1,7 @@
 /* test_warp_exception_checkpoint.c - which WARP C++ exception checkpoint
  * warp_exception_get_checkpoint, and which WARP log line warp_log_line_current
  * (src/kernel/warp/exception_checkpoint.c), hand out as threads are switched on
- * a CPU and moved between CPUs, and what a throw settles in each.
+ * a CPU and moved between CPUs, and what a throw settles in the checkpoint.
  *
  * No real concurrency is needed: the test plays the scheduler, setting each
  * fake CPU's current_thread and pointing the host cpu_local() at the CPU a
@@ -44,18 +44,7 @@ void preempt_enable(void) {
     }
 }
 
-/* klog_write from klog.c: the last line warp_log_line_abandon wrote, and how
- * many it wrote. */
-static char g_klog_last[WARP_LOG_LINE_MAX];
-static int g_klog_writes;
-void klog_write(const char* s) {
-    snprintf(g_klog_last, sizeof(g_klog_last), "%s", s);
-    ++g_klog_writes;
-}
-
 static void reset(void) {
-    g_klog_last[0] = '\0';
-    g_klog_writes = 0;
     memset(g_cpus, 0, sizeof(g_cpus));
     memset(&g_t1, 0, sizeof(g_t1));
     memset(&g_t2, 0, sizeof(g_t2));
@@ -184,27 +173,9 @@ static void test_a_thread_keeps_its_log_line_across_switches_and_cpus(void) {
     CHECK(g_preempt_depth == 0, "preemption left disabled");
 }
 
-/* A throw longjmps past the rest of the statement the thread was collecting:
- * its text is written, ended, and does not open the thread's next statement. */
-static void test_a_throw_writes_the_statement_it_cut_short(void) {
-    reset();
-    run_on(0, &g_t1);
-    warp_exception_checkpoint_t* c = warp_exception_get_checkpoint();
-    c->active = 1;
-    warp_log_line_append(warp_log_line_current(), "Linking failed for: ", 20);
-    warp_exception_abandon(c);
-    CHECK(g_klog_writes == 1, "the cut-short statement was not written once");
-    CHECK(strcmp(g_klog_last, "[warp] Linking failed for: \n") == 0,
-          "the cut-short statement was not written whole and ended");
-    CHECK(warp_log_line_current()->len == 0, "the cut-short statement stayed in the line");
-    warp_exception_abandon(c);
-    CHECK(g_klog_writes == 1, "abandoning an empty line wrote something");
-}
-
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_thread_keeps_its_log_line_across_switches_and_cpus),
-        WASMOS_TEST_CASE(test_a_throw_writes_the_statement_it_cut_short),
         WASMOS_TEST_CASE(test_a_switched_out_thread_keeps_its_checkpoint),
         WASMOS_TEST_CASE(test_a_migrated_thread_finds_its_checkpoint),
         WASMOS_TEST_CASE(test_without_a_thread_each_cpu_has_its_own),

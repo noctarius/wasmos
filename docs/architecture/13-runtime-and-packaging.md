@@ -1035,8 +1035,12 @@ kernel logger (`warp/kernel_logger.h`), which keeps no state of its own: the
 pieces collect in the calling thread's line (`include/warp_log.h`), owned like
 the checkpoint, and each statement reaches the kernel log in one write, tagged
 `[warp]`, so a preemption, a migration or another CPU's output cannot split it
-([Console I/O](17-console-io-and-character-device.md)). A statement longer than one console record is written in
-record-sized parts; a throw writes what a statement it cut short had collected.
+([Console I/O](17-console-io-and-character-device.md)). A statement of up to
+511 bytes, the line `klog_printf` formats, is one write; a longer one is written
+in parts of that size. Text taken from the module (names, signatures) has its
+control bytes written as `?`, so it can neither cut a line short nor end the
+statement. `__cxa_throw` first writes what a statement it cuts short had
+collected, then reports the throw.
 
 #### Concurrency
 

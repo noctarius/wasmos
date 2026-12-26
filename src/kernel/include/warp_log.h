@@ -15,9 +15,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Bytes of one line, its terminator included: one console record of text
- * (VT_CONSOLE_RECORD_TEXT_MAX, 255) plus the NUL klog_write needs. */
-#define WARP_LOG_LINE_MAX 256u
+/* Bytes of one line, its terminator included: the line klog_printf formats
+ * (klog.h).  A kernel-log write stays whole at any length -- serial_write holds
+ * the serial lock across it and publishes its console records in order -- so a
+ * statement of up to WARP_LOG_LINE_MAX - 1 bytes is never split. */
+#define WARP_LOG_LINE_MAX 512u
 
 /* The tag every WARP line starts with. */
 #define WARP_LOG_TAG "[warp] "
@@ -41,12 +43,19 @@ extern "C" {
  * as warp_exception_get_checkpoint). */
 warp_log_line_t* warp_log_line_current(void);
 
-/* Append `n` bytes at `s` to `line`. A line's first byte is preceded by
- * WARP_LOG_TAG, except in the continuation of an overlong statement. A '\n'
- * ends the statement: the line is written with one klog_write and emptied. A
- * line that reaches WARP_LOG_LINE_MAX - 1 bytes without one is written as it
- * stands and the statement continues in the next. NULL `s` appends nothing. */
+/* Append `n` bytes of WARP's own text at `s` to `line`. A line's first byte is
+ * preceded by WARP_LOG_TAG, except in the continuation of an overlong
+ * statement. A '\n' ends the statement: the line is written with one klog_write
+ * and emptied. A line that reaches WARP_LOG_LINE_MAX - 1 bytes without one is
+ * written as it stands and the statement continues in the next. NULL `s`
+ * appends nothing. */
 void warp_log_line_append(warp_log_line_t* line, const char* s, size_t n);
+
+/* As warp_log_line_append, for text taken from a module (an import's module or
+ * field name, a signature), which may hold any byte: a control byte (below
+ * 0x20, or 0x7F), NUL and '\n' included, is appended as '?', so the text can
+ * neither cut the written line short nor end the statement. */
+void warp_log_line_append_data(warp_log_line_t* line, const char* s, size_t n);
 
 /* Append `value` in decimal, as warp_log_line_append. */
 void warp_log_line_append_u32(warp_log_line_t* line, uint32_t value);
@@ -56,8 +65,9 @@ void warp_log_line_end(warp_log_line_t* line);
 
 /* Write what a statement cut short left in `line`, ended with a '\n', so it
  * neither is lost nor opens the thread's next statement; an empty line stays
- * as it is.  warp_exception_abandon calls it for the throwing thread, whose
- * longjmp skips the rest of whatever statement it was collecting. */
+ * as it is.  __cxa_throw (warp/cxx_abi.cpp) calls it for the throwing thread,
+ * whose longjmp skips the rest of whatever statement it was collecting, before
+ * it reports the throw. */
 void warp_log_line_abandon(warp_log_line_t* line);
 
 #ifdef __cplusplus

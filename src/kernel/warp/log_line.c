@@ -36,6 +36,16 @@ void warp_log_line_append(warp_log_line_t* line, const char* s, size_t n) {
     }
 }
 
+void warp_log_line_append_data(warp_log_line_t* line, const char* s, size_t n) {
+    if (!s) {
+        return;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        line_put(line, (c < 0x20u || c == 0x7Fu) ? '?' : (char)c);
+    }
+}
+
 void warp_log_line_append_u32(warp_log_line_t* line, uint32_t value) {
     char digits[10];
     uint32_t n = 0;

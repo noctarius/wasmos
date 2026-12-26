@@ -27,8 +27,9 @@ class KernelLogger final : public vb::ILogger {
         }
         return *this;
     }
+    /* WARP passes text taken from the module (names, signatures) as a span. */
     KernelLogger& operator<<(const vb::Span<char const>& msg) override {
-        warp_log_line_append(warp_log_line_current(), msg.data(), msg.size());
+        warp_log_line_append_data(warp_log_line_current(), msg.data(), msg.size());
         return *this;
     }
     /* In decimal, in place: the statement's own text or endStatement ends the

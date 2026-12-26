@@ -43,7 +43,6 @@ void warp_exception_abandon(warp_exception_checkpoint_t* ckpt) {
     ckpt->guard_count = 0;
     ckpt->sjlj_top = 0;
     ckpt->active = 0;
-    warp_log_line_abandon(warp_log_line_current());
 }
 
 void warp_exception_note_guard(unsigned long long* g) {

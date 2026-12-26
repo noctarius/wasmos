@@ -131,9 +131,56 @@ static int test_statements_of_two_threads_do_not_mix() {
 /* A statement longer than one line is written in line-sized parts: no write
  * exceeds one console record, the tag opens only the first, and no byte is
  * lost. */
-static int test_an_overlong_statement_is_split_without_loss() {
+/* Review of PR #1086 -- the line held one console record (255 bytes), but a
+ * kernel-log write stays whole at any length (serial_write holds the serial
+ * lock across it): a statement with a long mangled import name went out as
+ * two writes, and another CPU's line could land between them. */
+static int test_a_long_statement_is_still_one_write() {
     reset();
     std::string name(300u, 'x');
+    vb::ILogger& log = logger();
+    log << "Linking failed for: " << span("env") << " "
+        << vb::Span<char const>(name.data(), name.size());
+    end(log);
+    return (g_writes.size() == 1u && g_writes[0] == "[warp] Linking failed for: env " + name + "\n")
+               ? 0
+               : __LINE__;
+}
+
+/* Review of PR #1086 -- names come from the module and may hold any byte: a
+ * NUL cut the line short at the write, dropping the rest and its newline so
+ * the next kernel log line was glued onto it, and a '\n' ended the statement
+ * early. Control bytes in a span are written as '?'. */
+static int test_a_control_byte_in_a_name_cannot_cut_or_end_the_line() {
+    reset();
+    static const char name[] = {'f', 'o', 'o', '\0', 'b', 'a', 'r', '\n', 'z'};
+    vb::ILogger& log = logger();
+    log << "Linking failed for: " << span("env") << " " << vb::Span<char const>(name, sizeof(name));
+    end(log);
+    logger() << "next\n";
+    if (g_writes.size() != 2u) {
+        return __LINE__;
+    }
+    if (g_writes[0] != "[warp] Linking failed for: env foo?bar?z\n") {
+        return __LINE__;
+    }
+    return g_writes[1] == "[warp] next\n" ? 0 : __LINE__;
+}
+
+/* What a statement cut short leaves in the line is written, ended, once; an
+ * empty line writes nothing. __cxa_throw calls this before it reports the
+ * throw. */
+static int test_abandoning_a_statement_writes_what_it_collected() {
+    reset();
+    logger() << "Linking failed for: ";
+    warp_log_line_abandon(warp_log_line_current());
+    warp_log_line_abandon(warp_log_line_current());
+    return (g_writes.size() == 1u && g_writes[0] == "[warp] Linking failed for: \n") ? 0 : __LINE__;
+}
+
+static int test_an_overlong_statement_is_split_without_loss() {
+    reset();
+    std::string name(600u, 'x');
     vb::ILogger& log = logger();
     log << "Linking failed for: " << vb::Span<char const>(name.data(), name.size());
     end(log);
@@ -160,6 +207,9 @@ int main() {
         WASMOS_TEST_CASE(test_a_newline_in_a_piece_ends_the_statement),
         WASMOS_TEST_CASE(test_statements_of_two_threads_do_not_mix),
         WASMOS_TEST_CASE(test_an_overlong_statement_is_split_without_loss),
+        WASMOS_TEST_CASE(test_a_long_statement_is_still_one_write),
+        WASMOS_TEST_CASE(test_a_control_byte_in_a_name_cannot_cut_or_end_the_line),
+        WASMOS_TEST_CASE(test_abandoning_a_statement_writes_what_it_collected),
     };
     if (wasmos_test_run_all(cases, static_cast<int>(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

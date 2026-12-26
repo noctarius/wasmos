@@ -869,15 +869,21 @@ void console_write_tty(uint32_t tty, const char* s) {
 }
 
 /* Free bytes in the registered console ring, or 0 when none is registered.
- * Takes g_serial_lock (console_ring_locked); called under the
- * console-space event's lock, so the order is that event's lock, then the
- * serial lock, and nothing holding the serial lock takes the event's. */
+ * The room is the kernel's own write position against the vt's read index,
+ * validated (wasmos_ringbuf_space): the shared write word, which the vt can
+ * store, plays no part, so a vt cannot make room appear that the publish then
+ * finds missing and turn the wait into a spin. A corrupt ring has no room: its
+ * writers wait for it as for a stuck vt. Takes g_serial_lock
+ * (console_ring_locked); called under the console-space event's lock, so the
+ * order is that event's lock, then the serial lock, and nothing holding the
+ * serial lock takes the event's. */
 static uint32_t console_ring_free_bytes(void) {
     uint32_t free_bytes = 0;
     ksync_spinlock_lock(serial_lock_ptr());
     wasmos_ringbuf_t* rb = console_ring_locked();
     if (rb) {
-        free_bytes = wasmos_ringbuf_free(rb);
+        int32_t space = wasmos_ringbuf_space(rb, 1u);
+        free_bytes = space > 0 ? (uint32_t)space : 0u;
     }
     ksync_spinlock_unlock(serial_lock_ptr());
     return free_bytes;

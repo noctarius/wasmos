@@ -127,3 +127,12 @@ int32_t net_socket_tx_next_record(net_socket_t* socket, void* buf, uint32_t cap)
         wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
     }
 }
+
+int32_t net_socket_rx_room(net_socket_t* socket, uint32_t len) {
+    if (socket == 0)
+        return WASMOS_ERR_NET_INVALID;
+    int32_t room = wasmos_ringbuf_space(&socket->rx_ring, 1u);
+    if (room < 0)
+        return room;
+    return (uint32_t)room >= len ? WASMOS_ERR_NONE : WASMOS_ERR_NET_QUEUE_FULL;
+}

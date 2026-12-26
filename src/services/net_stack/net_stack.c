@@ -652,7 +652,13 @@ static err_t net_stack_tcp_connected(void* arg, struct altcp_pcb* pcb, err_t err
 
 /* Inbound stream bytes (or a FIN when p == NULL). Copy the whole segment into
  * the client RX ring and acknowledge it; if the ring cannot hold it, refuse
- * with ERR_MEM so lwIP retains the data and redelivers (TCP flow control). */
+ * with ERR_MEM so lwIP retains the data and redelivers (TCP flow control).
+ * The room is net_socket_rx_room's, measured from net-stack's own write
+ * position. A ring the client corrupted, or one whose room shrank under the
+ * write (only the client's read index can move it), can never deliver the
+ * segment: the connection is aborted, which reaches the client as a reset
+ * (net_stack_tcp_err), rather than lwIP acknowledging bytes the client never
+ * gets. */
 static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p, err_t err) {
     net_socket_t* socket = (net_socket_t*)arg;
     struct pbuf* q;
@@ -674,12 +680,23 @@ static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p
         net_stack_notify_rx(socket);
         return ERR_OK;
     }
-    if (wasmos_ringbuf_free(&socket->rx_ring) < p->tot_len) {
+    int32_t room = net_socket_rx_room(socket, p->tot_len);
+    if (room == WASMOS_ERR_NET_QUEUE_FULL) {
         /* Backpressure: keep the data in lwIP and let it retry. */
         return ERR_MEM;
     }
-    for (q = p; q != NULL; q = q->next) {
-        (void)wasmos_ringbuf_write(&socket->rx_ring, q->payload, q->len);
+    uint32_t wrote = 0u;
+    if (room == WASMOS_ERR_NONE) {
+        for (q = p; q != NULL; q = q->next) {
+            wrote += wasmos_ringbuf_write(&socket->rx_ring, q->payload, q->len);
+        }
+    }
+    if (wrote != p->tot_len) {
+        /* lwIP leaves a pbuf answered with ERR_ABRT to the callback, so it is
+         * freed here; the abort runs net_stack_tcp_err. */
+        pbuf_free(p);
+        altcp_abort(pcb);
+        return ERR_ABRT;
     }
     altcp_recved(pcb, p->tot_len);
     pbuf_free(p);

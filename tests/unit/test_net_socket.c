@@ -179,6 +179,46 @@ static int test_tx_record_drain_stops_and_drops(void) {
     return 0;
 }
 
+/* net_stack_tcp_recv takes a segment only when net_socket_rx_room says it
+ * fits, then writes it and acknowledges all of it to lwIP. The room is
+ * net-stack's to measure: a client that stores the shared write word back to
+ * its read index must not make bytes fit that the write would then cut short
+ * (and lwIP would count as delivered); a client that corrupts its read index
+ * gets CORRUPT, not back-pressure that waits forever.
+ * Regression: #1083 -- the room was wasmos_ringbuf_free, which reads the
+ * client-writable shared write word. */
+static int test_rx_room_is_net_stacks_to_measure(void) {
+    net_socket_pool_t pool;
+    net_socket_pool_init(&pool);
+    wasmos_ringbuf_t client_rx;
+    CHECK(wasmos_ringbuf_init(&(wasmos_ringbuf_t){0}, tx_region, sizeof(tx_region), CAPACITY) == 0);
+    CHECK(wasmos_ringbuf_init(&client_rx, rx_region, sizeof(rx_region), CAPACITY) == 0);
+    net_socket_open_descriptor_v1_t descriptor = valid_descriptor();
+    uint32_t id = 0;
+    CHECK(net_socket_open(&pool, 301u, &descriptor, tx_region, rx_region, &id) == WASMOS_ERR_NONE);
+    net_socket_t* socket = &pool.sockets[id];
+    uint8_t bytes[48];
+    memset(bytes, 0x5C, sizeof(bytes));
+
+    CHECK(net_socket_rx_room(socket, CAPACITY) == WASMOS_ERR_NONE);
+    CHECK(wasmos_ringbuf_write(&socket->rx_ring, bytes, sizeof(bytes)) == sizeof(bytes));
+    CHECK(net_socket_rx_room(socket, CAPACITY - 48u) == WASMOS_ERR_NONE);
+    CHECK(net_socket_rx_room(socket, 32u) == WASMOS_ERR_NET_QUEUE_FULL);
+
+    /* The client stores the shared write word back to its read index: the
+     * ring looks empty to anyone reading the header, yet net-stack's 48 bytes
+     * still occupy it. */
+    __atomic_store_n(&client_rx.hdr->write, client_rx.hdr->read, __ATOMIC_RELEASE);
+    CHECK(net_socket_rx_room(socket, 32u) == WASMOS_ERR_NET_QUEUE_FULL);
+
+    /* The client moves its read index past what net-stack wrote. */
+    __atomic_store_n(&client_rx.hdr->read, 49u, __ATOMIC_RELEASE);
+    CHECK(net_socket_rx_room(socket, 1u) == WASMOS_ERR_LIBSYS_RING_CORRUPT);
+    CHECK(net_socket_rx_room(0, 1u) == WASMOS_ERR_NET_INVALID);
+    CHECK(net_socket_close(&pool, 301u, id) == WASMOS_ERR_NONE);
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -187,6 +227,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_rejects_bad_descriptor_or_ring),
         WASMOS_TEST_CASE(test_connect_state_depends_on_type),
         WASMOS_TEST_CASE(test_tx_record_drain_stops_and_drops),
+        WASMOS_TEST_CASE(test_rx_room_is_net_stacks_to_measure),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

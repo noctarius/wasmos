@@ -168,5 +168,14 @@ int32_t net_socket_close(net_socket_pool_t* pool, uint32_t owner_endpoint, uint3
  * (it stays corrupt, so later drains stop at once), WASMOS_ERR_NET_INVALID for
  * a NULL socket or buffer. */
 int32_t net_socket_tx_next_record(net_socket_t* socket, void* buf, uint32_t cap);
+/* Whether a stream socket's RX ring takes `len` more bytes now, measured from
+ * net-stack's own write position and the client's read index, validated
+ * (wasmos_ringbuf_space): the client cannot make room appear by storing the
+ * shared write word. Returns WASMOS_ERR_NONE when the bytes fit;
+ * WASMOS_ERR_NET_QUEUE_FULL when not yet, which is back-pressure (room returns
+ * as the client reads); WASMOS_ERR_LIBSYS_RING_CORRUPT when the client
+ * corrupted the ring, which no wait repairs; WASMOS_ERR_NET_INVALID for a NULL
+ * socket. */
+int32_t net_socket_rx_room(net_socket_t* socket, uint32_t len);
 
 #endif

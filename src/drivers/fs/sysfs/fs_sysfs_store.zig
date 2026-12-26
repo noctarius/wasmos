@@ -213,8 +213,9 @@ pub const Row = struct { path: []const u8, holder: Holder };
 
 /// The entitlement table (docs/architecture/40-sysfs.md, "Entitlement"). The
 /// longest row prefixing a path on a whole-component boundary decides, so `vt`
-/// holds devices/char/tty and nothing else under devices/. `test` is the
-/// subtree of the test-only owner (examples/c/sysfs_probe).
+/// holds devices/char/tty and nothing else under devices/. `gfx` is the
+/// compositor's (its pointer). `test` is the subtree of the test-only owner
+/// (examples/c/sysfs_probe).
 pub const entitlement = [_]Row{
     .{ .path = "devices", .holder = .{ .service = "devmgr.inv" } },
     .{ .path = "devices/char/tty", .holder = .{ .service = "vt" } },
@@ -223,6 +224,7 @@ pub const entitlement = [_]Row{
     .{ .path = "services", .holder = .process_manager },
     .{ .path = "class", .holder = .process_manager },
     .{ .path = "proc", .holder = .process_manager },
+    .{ .path = "gfx", .holder = .{ .service = "gfx" } },
     .{ .path = "test", .holder = .{ .service = "sysfs.test" } },
 };
 

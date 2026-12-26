@@ -79,7 +79,11 @@ def build(b):
         subdir="obj/gfx_compositor",
     )
     objs += tc.compile(
-        [libsys / "svc_watch_native.c", libsys / "coroutine_native.c"],
+        [
+            libsys / "svc_watch_native.c",
+            libsys / "coroutine_native.c",
+            libsys / "sysfs_owner_native.c",
+        ],
         flags=CFLAGS + sys_inc,
         subdir="obj/gfx_compositor",
     )

@@ -20,6 +20,9 @@ the nearest plain space before it.
 
 Without system.control, /boot/examples/spaces_unprivileged has the space requests
 and the shell's window flags refused GFX.PERMISSION.
+
+Every click presses only once /sys/gfx/pointer reports the pointer on its
+target (GuestPointer, scripts/qemu_test_framework.py).
 """
 
 import os
@@ -36,6 +39,7 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import (
+    GuestPointer,
     QemuSession,
     await_desktop_apps,
     default_config,
@@ -121,37 +125,11 @@ class SpacesTest(unittest.TestCase):
         m = DESKTOP_SIZE.search(self.session.buf)
         return int(m.group(1)), int(m.group(2))
 
-    def pointer_to(self, x, y):
-        """Move the pointer to screen (x, y): to the bottom-right corner first,
-        where the compositor clamps it, then back in small relative steps (a
-        relative move the guest drops under load shifts the pointer by one
-        step; fewer steps drop fewer)."""
-        mon = self.monitor()
-        width, height = self.display()
-
-        def move(dx, dy, step):
-            while dx or dy:
-                sx = max(-step, min(step, dx))
-                sy = max(-step, min(step, dy))
-                mon.hmp(f"mouse_move {sx} {sy}")
-                dx -= sx
-                dy -= sy
-                time.sleep(0.03)
-
-        move(4096, 4096, 256)
-        time.sleep(0.2)
-        move(x - (width - 1), y - (height - 1), 16)
-        time.sleep(0.3)
-
     def click_at(self, x, y):
-        """A left click at (x, y), held long enough that a busy guest sees the
-        press and the release apart, short of the compositor's click limit."""
-        mon = self.monitor()
-        self.pointer_to(x, y)
-        mon.hmp("mouse_button 1")
-        time.sleep(0.15)
-        mon.hmp("mouse_button 0")
-        time.sleep(0.4)
+        """A left click at (x, y), pressed once the guest reports the pointer
+        there (GuestPointer)."""
+        self.monitor()
+        GuestPointer(self.session).click(x, y)
 
     def ctrl(self, arrow):
         self.monitor().send_key("ctrl", arrow)
@@ -252,6 +230,10 @@ class SpacesTest(unittest.TestCase):
         active, count, rx, ry = self.found(mark, RESTORED)
         self.assertEqual((active, count), (b_space, count0 + 1))
         self.assertEqual([rx, ry], spot)
+        # Regression: #611 -- this click went to the corner the test's moves had
+        # not yet left: QEMU folded the moves back from the corner into motion
+        # the guest had not read, and the press was made near the corner or
+        # lost. click_at presses only once /sys/gfx/pointer reports the target.
         mark = self.session.mark()
         self.click_at(rx, ry)
         self.expect(mark, b"[test] spaces click B", "B is not back on its spot")
@@ -282,6 +264,20 @@ class SpacesTest(unittest.TestCase):
             b"[test] spaces unprivileged refused",
             "a process without system.control was not refused",
         )
+
+    def test_c_pointer_reads_back_a_relative_move(self):
+        # /sys/gfx/pointer reports a relative move exactly: one move from a
+        # read position, released by QEMU and applied by the guest, is read
+        # back as that position plus the move. No correction is sent.
+        self.monitor()
+        pointer = GuestPointer(self.session)
+        x, y = pointer.read()
+        width, height = self.display()
+        dx = -37 if x >= width // 2 else 37
+        dy = -21 if y >= height // 2 else 21
+        pointer.move(dx, dy)
+        deadline = time.time() + 30
+        self.assertEqual(pointer.settle((x + dx, y + dy), deadline), (x + dx, y + dy))
 
 
 if __name__ == "__main__":

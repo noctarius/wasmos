@@ -240,6 +240,220 @@ notification endpoint: both blocking waits require a MESSAGE endpoint, and
 `ipc_wait_for` polls.  Both are held under `ep->lock`, so the notify cannot race
 `ipc_endpoints_release_owner` freeing the hub.
 
+#### Notify Grants: Peer Doorbells
+
+> **Status: designed, not implemented** (#1062;
+> [Completion Channels](33-completion-ports.md)).
+
+A **doorbell** tells a peer "look at the memory we share". The state lives in
+the shared memory (a ring's indices), never in the doorbell. So a doorbell
+carries no payload, it coalesces, and it is never refused. A producer whose
+doorbell is refused has published data its consumer was not told of, and has
+no event that says when to ring again. That rules out a message send, which a
+full queue refuses with `WASMOS_FULL`.
+
+A notification endpoint already has the right shape. Its counter saturates
+rather than refuses, and it wakes a select set (`poll_notify`). Raising it,
+however, is reserved to its owner and the kernel (`ipc_endpoint_acquire_owned`).
+A **notify grant** lets the owner admit one more **context**.
+
+- **The ring is `ipc_notify`.** `ipc_notify_from` accepts the owner, the
+  kernel, or a granted context, and otherwise refuses with `IPC_ERR_PERM`, as
+  today. It raises the saturating counter and signals the poll hub, exactly as
+  an owner's notify does. A ring allocates nothing and is refused only for
+  permission, never for room. The `ipc_notify` host call keeps its name and
+  signature.
+- **One bit.** The consumer cares only whether the counter is zero. N rings
+  between two takes read as one: "something changed; scan".
+- **Per context, not per object.** One grant covers every object the grantee
+  shares with the owner. Granting again changes nothing.
+- **Lifetime.** The owner may revoke a grant. A grant also ends with its
+  endpoint, and when the grantee context is released. A service that only
+  needs a grant for the life of its client never revokes it: the kernel drops
+  it when the client ends.
+- **No new kernel principal is needed.** The kernel already passes the owner
+  check (`IPC_CONTEXT_KERNEL`), so a kernel producer (kmsg, IRQ delivery) needs
+  no grant to ring a subscriber's notification endpoint.
+
+**Naming the grantee and checking it is alive.** A grant names the grantee by
+an endpoint it owns (`grantee_endpoint`) and records that endpoint's owner
+context. The IPC layer judges liveness the only way it can without the process
+table: a context is alive while one of its endpoints exists.
+`g_endpoint_table_lock` and `g_process_table_lock` are parallel roots and are
+never nested (`docs/LOCK_HIERARCHY.md`). A context's endpoints are released
+together, by `ipc_endpoints_release_owner`, in one pass under
+`g_endpoint_table_lock`. A grant can therefore race the grantee's release, and
+the grant closes that race the way `ipc_endpoint_note_contact` does
+(`ipc.c`):
+
+1. Look up `grantee_endpoint` and read its owner context. NOENT if it is gone.
+2. Insert the context into the notification endpoint's grant list, under that
+   endpoint's lock. Drop the lock.
+3. Look up `grantee_endpoint` again. If it still exists, the grantee's release
+   has not run, and when it runs it holds the table lock for its whole pass,
+   which includes dropping this grant. If it is gone, the release ran between
+   steps 1 and 3 and may have missed the insertion. So re-acquire the
+   notification endpoint, remove the context's entry, and return
+   `IPC_ERR_NOENT`.
+
+At no point are two endpoint locks held. A host test seam mirrors
+`g_ipc_test_after_contact_insert` (`g_ipc_test_after_grant_insert`), so the
+window can be driven in `tests/unit/test_ipc.c`.
+
+**Consuming.** The owner takes the bit with `ipc_notification_take`: under the
+endpoint's lock it returns the counter and zeroes it. A select set reports the
+endpoint ready while the counter is non-zero. That is level-triggered, as for
+messages, so a consumer that does not take is woken again at once. The order
+is:
+
+1. wait;
+2. take;
+3. scan every shared object the doorbell covers and act on it;
+4. go back to 1.
+
+A ring after the take raises the bit again, so nothing published after the
+scan began is lost. The kernel's `ipc_wait_for`, which decrements by one, keeps
+its meaning for kernel callers.
+
+**Rescanning without a ring.** A consumer that leaves work behind on purpose
+(it paces itself and stops draining with records left) rings its own endpoint,
+which an owner may always do, when it is ready to continue. Its next wait then
+returns at once.
+
+**Grant storage and quota.** Each notification endpoint keeps its grantee
+contexts in a growable `list_t` under its lock. The list holds at most
+`IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX` (1024) entries, a quota against a runaway
+owner like `IPC_ENDPOINT_PER_CONTEXT_MAX`, not a table size. A ring checks the
+caller against the list: a short walk inside the lock the ring takes anyway.
+`ipc_endpoints_release_owner(ctx)` frees the lists of `ctx`'s own endpoints. In
+the same pass, which already visits every surviving endpoint to drop dead
+contacts, it removes `ctx` from every list. A grant records no contact and owes
+no hangup.
+
+**Cost and abuse.** A grantee may ring in a loop. That costs the owner wakeups
+and scans, never memory or queue space, which is no worse than flooding a
+message endpoint today. A grantee cannot read, revoke or pass on its grant.
+
+**Kernel API (`ipc.h`):**
+
+```c
+/* Owner of notification endpoint `endpoint` lets the context that owns
+ * `grantee_endpoint` raise it (ipc_notify_from). Idempotent. IPC_OK;
+ * IPC_ERR_PERM (caller does not own `endpoint`); IPC_ERR_UNSUPPORTED (a message
+ * endpoint); IPC_ERR_NOENT (unknown endpoint, or a grantee endpoint that is
+ * gone, also when it went during the grant); IPC_ERR_FULL (quota, or the list
+ * cannot grow). */
+int ipc_notify_grant(uint32_t owner_context_id, uint32_t endpoint, uint32_t grantee_endpoint);
+/* Owner-only; idempotent. The grantee is named by context (the hangup's arg1),
+ * because its endpoints may already be gone. IPC_OK, IPC_ERR_PERM,
+ * IPC_ERR_NOENT, IPC_ERR_UNSUPPORTED. */
+int ipc_notify_revoke(uint32_t owner_context_id, uint32_t endpoint, uint32_t grantee_context);
+/* Owner-only, non-blocking: *out_count = the counter, which is zeroed. */
+int ipc_notification_take(uint32_t owner_context_id, uint32_t endpoint, uint32_t* out_count);
+/* Existing. Permission: the owner, IPC_CONTEXT_KERNEL, or a granted context. */
+int ipc_notify_from(uint32_t sender_context_id, uint32_t endpoint);
+```
+
+**Guest exposure** (`abi/hostcalls.yaml`, appended). A guest can today neither
+create a notification endpoint (`ipc_create_endpoint` makes message endpoints)
+nor consume one (no `ipc_wait` host call).
+
+```yaml
+  - name: ipc_notification_create
+    returns: status
+    doc: |
+      Create a notification endpoint owned by the caller and write its id to
+      `out`: a doorbell that the caller's own ipc_notify calls and those of the
+      processes it grants (ipc_notify_grant) raise, that ipc_notification_take
+      reads and clears, and that a select set reports ready while raised.
+      Shares the caller's endpoint quota. Returns 0, WASMOS_FULL at the quota,
+      or WASMOS_ERR_KERNEL_BAD_POINTER.
+    params:
+      - { name: out, kind: out, bytes: 4, c_type: "uint32_t*" }
+  - name: ipc_notify_grant
+    returns: status
+    doc: |
+      Let the process that owns `grantee_endpoint` ring the caller's
+      notification endpoint `endpoint` with ipc_notify, until the caller
+      revokes it, `endpoint` is released, or that process ends. Repeating it
+      changes nothing. Returns 0; WASMOS_DENIED when the caller does not own
+      `endpoint`; WASMOS_UNSUPPORTED for a message endpoint; WASMOS_NOENT for
+      an unknown endpoint or a grantee endpoint that is gone; WASMOS_FULL at
+      the quota (1024 grants per endpoint).
+    params:
+      - { name: endpoint, kind: handle }
+      - { name: grantee_endpoint, kind: handle }
+  - name: ipc_notify_revoke
+    returns: status
+    doc: |
+      End the grant the process with context `grantee_context` (a hangup's
+      arg1) holds on the caller's notification endpoint `endpoint`. Its later
+      rings are refused with WASMOS_DENIED. Returns 0, also when there was no
+      grant; WASMOS_DENIED, WASMOS_UNSUPPORTED or WASMOS_NOENT for the
+      endpoint.
+    params:
+      - { name: endpoint, kind: handle }
+      - { name: grantee_context, kind: scalar }
+  - name: ipc_notification_take
+    returns: value
+    doc: |
+      Read and clear the caller's notification endpoint `endpoint` without
+      blocking: returns how often it was raised since the last take, saturated
+      at 0x7FFFFFFF, 0 when it was not. A doorbell consumer reads only zero
+      versus non-zero. Returns WASMOS_DENIED, WASMOS_NOENT, WASMOS_UNSUPPORTED
+      or WASMOS_INVAL for the endpoint.
+    params:
+      - { name: endpoint, kind: handle }
+```
+
+The `ipc_notify` doc string becomes "raise a notification endpoint the caller
+owns or holds a grant on".
+
+Consuming through the select set alone was not taken. A set that cleared what it
+reported would give the wait a side effect on one endpoint kind only, and a
+second waiter on the set would lose the bit.
+
+**Native.** `wasmos_driver_api_t` gains appended hooks: `ipc_notify` (the
+table has none today), `ipc_notification_create`, `ipc_notify_grant`,
+`ipc_notify_revoke` and `ipc_notification_take`, together with the
+context-keyed `xfer_buffer_lent_borrow_context` that completion channels need
+(doc 33). Ring 3 reaches them through `abi/syscalls.yaml`. Ring 0 implements them in
+`native_driver.c`; ring 3 implements them in `syscall_native.c` and
+`src/libsys/native/native_start.c`. `WASMOS_NATIVE_ABI_VERSION` goes from 19 to
+20, as the table's contract requires for any appended hook. The table's
+existing `ipc_wait` hook is `ipc_endpoint_wait_for` on a message endpoint, not
+the kernel's `ipc_wait`; its comment is corrected to say so.
+
+**Memory ordering.** The producer stores its data, then its ring index (a
+release store), then rings. The ring runs under the endpoint's lock, and the
+consumer's take acquires it. So on x86_64 (TSO, locked instructions) and
+aarch64 (store-release unlock, load-acquire lock), every store the producer
+made before the ring is visible to the consumer's scan after the take. That
+includes user-mode stores before the system call: a store-release orders every
+earlier access of the CPU in program order across the exception boundary, and a
+thread that migrates between store and ring passes a fully ordered context
+switch. WASM guest atomics are sequentially consistent, and their fences are
+deleted at link time (doc 06). The ring is an import call, and the compiler
+does not move stores to escaped memory across it.
+
+**Use: net-stack TX doorbells** ([Networking](22-networking-virtio-net-and-stack.md),
+"Doorbells and wakeups"). net-stack owns one TX doorbell endpoint and watches it
+beside its three message endpoints (four of `IPC_SELECT_EPS_MAX`'s eight).
+- **Grant.** On every `NET_IPC_SOCKET_OPEN` and `NET_IPC_ACCEPT` it grants
+  `request->source`; repeat grants are no-ops. It returns the doorbell endpoint
+  in the reply (`arg1`).
+- **Revocation.** It never revokes: the kernel drops a grant when its client
+  ends, and net-stack has no hangup handling to add.
+- **Client side.** A client rings after each write to a TX ring.
+- **Wake.** On a wake net-stack takes the bit, then drains every open socket
+  whose TX ring holds bytes. It compares its private `read` shadow against the
+  validated peer `write` (`wasmos/ringbuf.h`, #1083).
+
+The scan is O(open sockets) per wake, and a client can force rescans by ringing
+in a loop. That costs net-stack CPU only, as flooding does today. Per-grant
+badges, which report *which* object to look at, are the later option if
+profiling shows the scan matters.
+
 #### Peer Hangup
 
 A hangup is one case of an **owed kernel message** (`ipc_owed_t`): a message

@@ -177,6 +177,8 @@ static int thread_reset_slot(thread_t* thread) {
     thread->exit_status = 0;
     thread->heap_bound_pid = 0;
     thread->warp_exc_ckpt = (warp_exception_checkpoint_t){0};
+    thread->warp_log.len = 0;
+    thread->warp_log.continued = 0;
     thread->sched_timeout_tick = 0;
     for (uint32_t i = 0; i < THREAD_NAME_MAX; ++i) {
         thread->name_storage[i] = '\0';

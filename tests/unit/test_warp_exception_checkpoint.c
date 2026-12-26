@@ -1,6 +1,7 @@
 /* test_warp_exception_checkpoint.c - which WARP C++ exception checkpoint
- * warp_exception_get_checkpoint (src/kernel/warp/exception_checkpoint.c) hands
- * out as threads are switched on a CPU and moved between CPUs.
+ * warp_exception_get_checkpoint, and which WARP log line warp_log_line_current
+ * (src/kernel/warp/exception_checkpoint.c), hand out as threads are switched on
+ * a CPU and moved between CPUs, and what a throw settles in the checkpoint.
  *
  * No real concurrency is needed: the test plays the scheduler, setting each
  * fake CPU's current_thread and pointing the host cpu_local() at the CPU a
@@ -15,6 +16,7 @@
 #include "thread.h"
 #include "warp/cxa_guard.h"
 #include "warp_exception.h"
+#include "warp_log.h"
 
 cpu_local_t g_cpus[WASMOS_MAX_CPUS];
 _Thread_local cpu_local_t* g_host_cpu_local;
@@ -150,8 +152,30 @@ static void test_a_throw_drops_the_sjlj_frames_it_discards(void) {
     CHECK(c->sjlj_top == NULL, "the SJLJ stack still points at a discarded frame");
 }
 
+/* A WARP log statement's pieces can be separated by a switch or a migration
+ * (warp_log.h): the line follows the thread, and two threads, or two CPUs with
+ * no thread, never share one. */
+static void test_a_thread_keeps_its_log_line_across_switches_and_cpus(void) {
+    reset();
+    run_on(0, &g_t1);
+    warp_log_line_t* l1 = warp_log_line_current();
+    run_on(0, &g_t2);
+    warp_log_line_t* l2 = warp_log_line_current();
+    CHECK(l1 != l2, "two threads on one CPU share a log line");
+    g_cpus[0].current_thread = NULL;
+    run_on(1, &g_t1);
+    CHECK(warp_log_line_current() == l1, "a migrated thread got another log line");
+    run_on(0, NULL);
+    warp_log_line_t* c0 = warp_log_line_current();
+    run_on(1, NULL);
+    warp_log_line_t* c1 = warp_log_line_current();
+    CHECK(c0 != c1 && c0 != l1 && c0 != l2, "CPUs without a thread share a log line");
+    CHECK(g_preempt_depth == 0, "preemption left disabled");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
+        WASMOS_TEST_CASE(test_a_thread_keeps_its_log_line_across_switches_and_cpus),
         WASMOS_TEST_CASE(test_a_switched_out_thread_keeps_its_checkpoint),
         WASMOS_TEST_CASE(test_a_migrated_thread_finds_its_checkpoint),
         WASMOS_TEST_CASE(test_without_a_thread_each_cpu_has_its_own),

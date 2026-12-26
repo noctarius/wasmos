@@ -25,6 +25,7 @@ extern "C" {
 #include "slab.h"
 #include "serial.h"
 #include "warp_exception.h"
+#include "warp_log.h"
 }
 
 #include "src/core/common/VbExceptions.hpp"
@@ -96,7 +97,9 @@ static void warp_log_throw(void* obj, const void* type_info) {
     klog_printf("[warp] throw %s\n", mangled);
 }
 
-/* Deliver a thrown exception.  The exception is logged (warp_log_throw); if the calling
+/* Deliver a thrown exception.  A log statement the thread was collecting is written
+ * first (warp_log_line_abandon), so it reads before the throw and does not open the
+ * thread's next statement.  The exception is logged (warp_log_throw); if the calling
  * thread has an armed checkpoint, the object is destroyed and returned to the slab -- no
  * catch reads it, so it is garbage from here -- and the checkpoint is disarmed and
  * control longjmps there; otherwise the kernel panics.  Consequences a caller must plan
@@ -105,6 +108,7 @@ static void warp_log_throw(void* obj, const void* type_info) {
  * they would have released (locks, page-table roots, allocations) leaks. */
 extern "C" __attribute__((noreturn)) void __cxa_throw(void* obj, void* type_info,
                                                       void (*dtor)(void*)) {
+    warp_log_line_abandon(warp_log_line_current());
     warp_log_throw(obj, type_info);
     warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
     if (ckpt->active) {

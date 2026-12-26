@@ -47,12 +47,12 @@ extern "C" {
 #include "src/core/runtime/MemoryHelper.hpp"
 #include "src/core/runtime/TrapException.hpp"
 #include "src/core/common/Span.hpp"
-#include "src/core/common/ILogger.hpp"
 #include "src/core/common/BinaryModule.hpp"
 #include "src/core/common/GlobalSymbol.hpp"
 #include "src/core/common/NativeSymbol.hpp"
 #include "warp/shim.h"
 #include "warp/link.h"
+#include "warp/kernel_logger.h"
 
 extern "C" {
 /* from mem_utils_kernel.cpp */
@@ -137,44 +137,6 @@ static int warp_r3_call_wrapper(const char* what, uint64_t r3_fn_va, uint32_t ar
 static inline vb::WasmModule* module_of(wasm_driver_t* d) noexcept {
     return static_cast<vb::WasmModule*>(d->wasm_module);
 }
-
-/* ILogger routing WARP diagnostics through klog_write. A statement ends with a
- * '\n' inside a string piece or with vb::endStatement, which writes the newline.
- * TODO(#1082): every << piece is its own klog_write, so another CPU's output can
- * land inside a WARP statement; one write per statement needs a statement buffer,
- * and this logger is one instance shared by every module on every CPU. */
-namespace {
-class KernelLogger final : public vb::ILogger {
-  public:
-    KernelLogger& operator<<(char const* const msg) override {
-        if (msg)
-            klog_write(msg);
-        return *this;
-    }
-    KernelLogger& operator<<(const vb::Span<char const>& msg) override {
-        if (msg.data() && msg.size() > 0) {
-            /* Span may not be null-terminated; copy to a stack buffer. */
-            char buf[128];
-            size_t n = msg.size() < 127 ? msg.size() : 127;
-            __builtin_memcpy(buf, msg.data(), n);
-            buf[n] = '\0';
-            klog_write(buf);
-        }
-        return *this;
-    }
-    /* In place, without a line end: the statement's own text or endStatement
-     * terminates the line. */
-    KernelLogger& operator<<(uint32_t const v) override {
-        klog_printf("%u", v);
-        return *this;
-    }
-    void endStatement(vb::LogLevel const level) override {
-        (void)level;
-        klog_write("\n");
-    }
-};
-static KernelLogger g_logger;
-} // namespace
 
 // ---------------------------------------------------------------------------
 // Module start
@@ -1369,7 +1331,7 @@ int32_t warp_link_instantiate(WarpLinkSet* ls, uint32_t i, const uint8_t* aot, u
         }
         return WASMOS_ERR_DL_INSTANTIATE;
     }
-    m.mod = new vb::WasmModule(UINT64_MAX, g_logger, false, warp_ctx, 10U);
+    m.mod = new vb::WasmModule(UINT64_MAX, warp_kernel_logger(), false, warp_ctx, 10U);
     m.mod->setLinkSetMember(true);
     /* The link-set values (memory size, __memory_base, __table_base, GOT
      * entries, shadow stack) are bound at instantiation, never compiled in, so
@@ -2587,7 +2549,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         } else {
             klog_printf("[warp-driver] using AOT binary for %s\n",
                         manifest->name ? manifest->name : "?");
-            mod = new vb::WasmModule(UINT64_MAX, g_logger, false, warp_ctx, 10U);
+            mod = new vb::WasmModule(UINT64_MAX, warp_kernel_logger(), false, warp_ctx, 10U);
             /* Arm the linmem-block identification: the first warp_krealloc grow
              * (inside initFromCompiledBinary) moves the block into a dedicated
              * per-app VA slot (reserve VA, commit on demand, base pinned). */
@@ -2620,7 +2582,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
             warp_runtime_leave(prev);
             return WASMOS_ERR_APP_START_COMPILE;
         }
-        mod = new vb::WasmModule(UINT64_MAX, g_logger, false, warp_ctx, 10U);
+        mod = new vb::WasmModule(UINT64_MAX, warp_kernel_logger(), false, warp_ctx, 10U);
         vb::Span<uint8_t const> bc(manifest->module_bytes, manifest->module_size);
         /* This is initFromBytecode split open (compile -> setupRuntime) purely so
          * the reserve hint can be armed between the two phases — see

@@ -574,8 +574,10 @@ TESTS = [
     (RUN, 'test_serror_aarch64', []),
     # cxx_abi.cpp defines the kernel's C++ runtime entry points; the host's
     # crt defines __dso_handle too, so the kernel's is renamed here.
-    (CXX, 'test_warp_cxx_abi', [*HOST_ARCH_DEFS, '-std=c++17', '-Wall', '-Wno-unused-parameter', '-D__dso_handle=wasmos_test_dso_handle', '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-I', R('libs/warp'), R('tests/unit/test_warp_cxx_abi.cpp'), R('src/kernel/warp/cxx_abi.cpp'), *HOST_WARP_JMP]),
+    (CXX, 'test_warp_cxx_abi', [*HOST_ARCH_DEFS, '-Wall', '-Wno-unused-parameter', '-D__dso_handle=wasmos_test_dso_handle', '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-I', R('libs/warp'), R('tests/unit/test_warp_cxx_abi.cpp'), R('src/kernel/warp/cxx_abi.cpp'), *HOST_WARP_JMP, '-x', 'c', R('src/kernel/warp/log_line.c')]),
     (RUN, 'test_warp_cxx_abi', []),
+    (CXX, 'test_warp_kernel_logger', ['-Wall', '-Wextra', '-Wno-unused-parameter', '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('tests/unit'), '-I', R('libs/warp'), '-x', 'c++', R('tests/unit/test_warp_kernel_logger.cpp'), R('src/kernel/warp/kernel_logger.cpp'), '-x', 'c', R('src/kernel/warp/log_line.c')]),
+    (RUN, 'test_warp_kernel_logger', []),
     (CC, 'test_warp_exception_checkpoint', [*C11, '-Wno-unused-parameter', *HOST_ARCH_DEFS, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), '-iquote', R('src/kernel'), R('tests/unit/test_warp_exception_checkpoint.c'), R('src/kernel/warp/exception_checkpoint.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_warp_exception_checkpoint', []),
     (CC, 'test_warp_driver_ring3_call_policy', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_warp_driver_ring3_call_policy.c'), R('src/kernel/warp_driver_ring3_call_policy.c')]),

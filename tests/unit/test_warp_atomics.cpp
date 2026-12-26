@@ -614,10 +614,7 @@ struct Instance {
 /* `pressure` compiles with WARP's simulated high register pressure, which
  * spills where the normal allocator keeps values in registers. `mem` points
  * at wasm address `region`, of which `region_len` bytes are accessible. */
-bool instantiate(Instance& inst,
-                 bool pressure,
-                 const Bytes& bytes = g_bytes,
-                 uint32_t region = 0u,
+bool instantiate(Instance& inst, bool pressure, const Bytes& bytes = g_bytes, uint32_t region = 0u,
                  uint32_t region_len = 65536u) {
     inst.wasm.reset(new vb::WasmModule(g_logger));
     vb::WasmModule::CompileResult compiled =
@@ -919,7 +916,8 @@ int check_large_offsets(bool pressure) {
                 for (uint64_t a : kValues) {
                     fill(window);
                     std::memcpy(want, window, kWindow);
-                    uint64_t expect = reference(static_cast<uint8_t>(op), want, 256u, a, kValues[2]);
+                    uint64_t expect =
+                        reference(static_cast<uint8_t>(op), want, 256u, a, kValues[2]);
                     auto r = inst.wasm->callExportedFunctionWithName<1>(
                         stack_fence(), name.c_str(), kTarget - offset, a, kValues[2]);
                     if (r[0].i64 != expect || std::memcmp(want, window, kWindow) != 0) {

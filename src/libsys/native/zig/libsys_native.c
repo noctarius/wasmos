@@ -263,6 +263,20 @@ void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,
         loop->handlers[i].on_message = 0;
         loop->handlers[i].user = 0;
     }
+    for (i = 0; i < WASMOS_SYS_NATIVE_LOOP_DOORBELLS; ++i) {
+        loop->doorbells[i].endpoint = WASMOS_SYS_NATIVE_ENDPOINT_NONE;
+        loop->doorbells[i].on_ring = 0;
+        loop->doorbells[i].user = 0;
+    }
+    loop->doorbell_count = 0;
+    /* select_generation differs from endpoint_generation, so the first park
+     * builds the set. */
+    loop->endpoint_generation = 1u;
+    loop->select_generation = 0u;
+    loop->select_id = WASMOS_SYS_NATIVE_ENDPOINT_NONE;
+    loop->timers = 0;
+    loop->hangup_hooks = 0;
+    loop->park_hooks = 0;
 }
 
 int32_t wasmos_sys_native_event_set_default(wasmos_sys_native_event_loop_t* loop,
@@ -633,11 +647,237 @@ int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t
             return WASMOS_INVAL;
         }
     }
+    for (uint32_t i = 0; i < loop->doorbell_count; ++i) {
+        if (loop->doorbells[i].endpoint == endpoint) {
+            return WASMOS_INVAL;
+        }
+    }
     if (loop->extra_count >= WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS) {
         return WASMOS_FULL;
     }
     loop->extra_endpoints[loop->extra_count++] = endpoint;
+    loop->endpoint_generation++;
     return WASMOS_ERR_NONE;
+}
+
+int32_t wasmos_sys_native_event_loop_add_doorbell(wasmos_sys_native_event_loop_t* loop,
+                                                  uint32_t endpoint,
+                                                  wasmos_sys_native_loop_fn on_ring, void* user) {
+    if (!loop || !on_ring || endpoint == WASMOS_SYS_NATIVE_ENDPOINT_NONE ||
+        endpoint == loop->receiver_endpoint) {
+        return WASMOS_INVAL;
+    }
+    for (uint32_t i = 0; i < loop->extra_count; ++i) {
+        if (loop->extra_endpoints[i] == endpoint) {
+            return WASMOS_INVAL;
+        }
+    }
+    for (uint32_t i = 0; i < loop->doorbell_count; ++i) {
+        if (loop->doorbells[i].endpoint == endpoint) {
+            return WASMOS_INVAL;
+        }
+    }
+    if (loop->doorbell_count >= WASMOS_SYS_NATIVE_LOOP_DOORBELLS) {
+        return WASMOS_FULL;
+    }
+    wasmos_sys_native_doorbell_t* slot = &loop->doorbells[loop->doorbell_count++];
+    slot->endpoint = endpoint;
+    slot->on_ring = on_ring;
+    slot->user = user;
+    loop->endpoint_generation++;
+    return WASMOS_ERR_NONE;
+}
+
+void wasmos_sys_native_event_loop_cancel_timer(wasmos_sys_native_event_loop_t* loop,
+                                               wasmos_sys_native_timer_t* timer) {
+    if (!loop || !timer) {
+        return;
+    }
+    for (wasmos_sys_native_timer_t** link = &loop->timers; *link; link = &(*link)->next) {
+        if (*link == timer) {
+            *link = timer->next;
+            break;
+        }
+    }
+    timer->next = 0;
+    timer->armed = 0;
+}
+
+int32_t wasmos_sys_native_event_loop_add_timer(wasmos_sys_native_event_loop_t* loop,
+                                               wasmos_sys_native_timer_t* timer,
+                                               uint32_t deadline_ms,
+                                               wasmos_sys_native_loop_fn on_expire, void* user) {
+    if (!loop || !timer || !on_expire || !loop->api || !loop->api->sched_ticks) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    wasmos_sys_native_event_loop_cancel_timer(loop, timer);
+    const uint32_t ticks =
+        (uint32_t)(((uint64_t)deadline_ms * WASMOS_SCHED_TICK_HZ + 999u) / 1000u);
+    timer->deadline_tick = loop->api->sched_ticks() + ticks;
+    timer->on_expire = on_expire;
+    timer->user = user;
+    timer->armed = 1;
+    /* After every timer due no later than this one: equal deadlines run in the
+     * order they were armed. */
+    wasmos_sys_native_timer_t** link = &loop->timers;
+    while (*link && (int32_t)((*link)->deadline_tick - timer->deadline_tick) <= 0) {
+        link = &(*link)->next;
+    }
+    timer->next = *link;
+    *link = timer;
+    return WASMOS_ERR_NONE;
+}
+
+int32_t wasmos_sys_native_event_loop_add_hangup_hook(wasmos_sys_native_event_loop_t* loop,
+                                                     wasmos_sys_native_hangup_hook_t* hook) {
+    if (!loop || !hook || !hook->on_hangup) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    wasmos_sys_native_hangup_hook_t** link = &loop->hangup_hooks;
+    for (; *link; link = &(*link)->next) {
+        if (*link == hook) {
+            return WASMOS_ERR_NONE;
+        }
+    }
+    hook->next = 0;
+    *link = hook;
+    return WASMOS_ERR_NONE;
+}
+
+void wasmos_sys_native_event_loop_remove_hangup_hook(wasmos_sys_native_event_loop_t* loop,
+                                                     wasmos_sys_native_hangup_hook_t* hook) {
+    if (!loop || !hook) {
+        return;
+    }
+    for (wasmos_sys_native_hangup_hook_t** link = &loop->hangup_hooks; *link;
+         link = &(*link)->next) {
+        if (*link == hook) {
+            *link = hook->next;
+            hook->next = 0;
+            return;
+        }
+    }
+}
+
+int32_t wasmos_sys_native_event_loop_add_park_hook(wasmos_sys_native_event_loop_t* loop,
+                                                   wasmos_sys_native_park_hook_t* hook) {
+    if (!loop || !hook || !hook->on_park) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    wasmos_sys_native_park_hook_t** link = &loop->park_hooks;
+    for (; *link; link = &(*link)->next) {
+        if (*link == hook) {
+            return WASMOS_ERR_NONE;
+        }
+    }
+    hook->next = 0;
+    *link = hook;
+    return WASMOS_ERR_NONE;
+}
+
+void wasmos_sys_native_event_loop_remove_park_hook(wasmos_sys_native_event_loop_t* loop,
+                                                   wasmos_sys_native_park_hook_t* hook) {
+    if (!loop || !hook) {
+        return;
+    }
+    for (wasmos_sys_native_park_hook_t** link = &loop->park_hooks; *link; link = &(*link)->next) {
+        if (*link == hook) {
+            *link = hook->next;
+            hook->next = 0;
+            return;
+        }
+    }
+}
+
+/* Runs every expired timer, earliest first, each unlinked before its callback
+ * runs; a timer armed again with a deadline that has already passed runs in the
+ * same pass. Nothing runs without api->sched_ticks, which add_timer requires. */
+static void native_run_timers(wasmos_sys_native_event_loop_t* loop) {
+    if (!loop->timers || !loop->api->sched_ticks) {
+        return;
+    }
+    const uint32_t now = loop->api->sched_ticks();
+    while (loop->timers && (int32_t)(now - loop->timers->deadline_tick) >= 0) {
+        wasmos_sys_native_timer_t* timer = loop->timers;
+        loop->timers = timer->next;
+        timer->next = 0;
+        timer->armed = 0;
+        timer->on_expire(timer->user);
+    }
+}
+
+/* Takes every doorbell and runs the callback of each raised one. A take that
+ * fails (the endpoint is gone) runs nothing. */
+static void native_take_doorbells(wasmos_sys_native_event_loop_t* loop, uint32_t ctx_id) {
+    if (loop->doorbell_count == 0u || !loop->api->ipc_notification_take) {
+        return;
+    }
+    for (uint32_t i = 0; i < loop->doorbell_count; ++i) {
+        const wasmos_sys_native_doorbell_t* slot = &loop->doorbells[i];
+        if (loop->api->ipc_notification_take(ctx_id, slot->endpoint) > 0) {
+            slot->on_ring(slot->user);
+        }
+    }
+}
+
+int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
+                                          uint32_t timeout_ms) {
+    if (!loop || !loop->api || !loop->api->sched_current_pid || !loop->api->ipc_select_listen ||
+        !loop->api->ipc_select_wait || !loop->api->ipc_select_destroy ||
+        (loop->timers && !loop->api->sched_ticks)) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    const uint32_t ctx_id = loop->api->sched_current_pid();
+    if (loop->select_id == WASMOS_SYS_NATIVE_ENDPOINT_NONE ||
+        loop->select_generation != loop->endpoint_generation) {
+        uint32_t endpoints[1u + WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS +
+                           WASMOS_SYS_NATIVE_LOOP_DOORBELLS];
+        uint32_t count = 0;
+        uint32_t select_id = 0;
+        if (loop->select_id != WASMOS_SYS_NATIVE_ENDPOINT_NONE) {
+            loop->api->ipc_select_destroy(loop->select_id, ctx_id);
+            loop->select_id = WASMOS_SYS_NATIVE_ENDPOINT_NONE;
+        }
+        endpoints[count++] = loop->receiver_endpoint;
+        for (uint32_t i = 0; i < loop->extra_count; ++i) {
+            endpoints[count++] = loop->extra_endpoints[i];
+        }
+        for (uint32_t i = 0; i < loop->doorbell_count; ++i) {
+            endpoints[count++] = loop->doorbells[i].endpoint;
+        }
+        const int rc = loop->api->ipc_select_listen(ctx_id, endpoints, count, &select_id);
+        if (rc != 0) {
+            return rc < 0 ? rc : WASMOS_ERR_LIBSYS_BAD_ARGS;
+        }
+        loop->select_id = select_id;
+        loop->select_generation = loop->endpoint_generation;
+    }
+    uint32_t timeout = timeout_ms;
+    if (loop->timers) {
+        const int32_t left = (int32_t)(loop->timers->deadline_tick - loop->api->sched_ticks());
+        if (left <= 0) {
+            return WASMOS_ERR_NONE;
+        }
+        /* Rounded up: the kernel rounds the milliseconds back up to whole
+         * ticks, so the wait never ends before the timer's tick. */
+        uint64_t ms =
+            ((uint64_t)(uint32_t)left * 1000u + WASMOS_SCHED_TICK_HZ - 1u) / WASMOS_SCHED_TICK_HZ;
+        if (ms > 0xFFFFFFFFu) {
+            ms = 0xFFFFFFFFu;
+        }
+        if (timeout == 0u || (uint32_t)ms < timeout) {
+            timeout = (uint32_t)ms;
+        }
+    }
+    /* Each hook may remove itself: the next one is read first. */
+    for (wasmos_sys_native_park_hook_t* hook = loop->park_hooks; hook;) {
+        wasmos_sys_native_park_hook_t* next = hook->next;
+        hook->on_park(hook->user);
+        hook = next;
+    }
+    uint32_t ready = 0;
+    const int rc = loop->api->ipc_select_wait(loop->select_id, ctx_id, &ready, timeout);
+    return rc < 0 ? rc : WASMOS_ERR_NONE;
 }
 
 /* Receive the next queued message from one of the loop's endpoints, starting
@@ -675,6 +915,8 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
         budget = 1u;
     }
     ctx_id = loop->api->sched_current_pid();
+    native_run_timers(loop);
+    native_take_doorbells(loop, ctx_id);
     for (i = 0; i < budget; ++i) {
         nd_ipc_message_t msg;
         int32_t rc = native_take(loop, ctx_id, &msg);
@@ -692,9 +934,16 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
             continue;
         }
         /* A hangup releases the intents addressed to the endpoint it names,
-         * then reaches the handlers like any message (doc 09, "Peer Hangup"). */
+         * runs the hangup hooks, then reaches the handlers like any message
+         * (doc 09, "Peer Hangup"). */
         if (msg.type == WASMOS_IPC_HANGUP) {
             native_reject_peer(loop, msg.arg0);
+            /* Each hook may remove itself: the next one is read first. */
+            for (wasmos_sys_native_hangup_hook_t* hook = loop->hangup_hooks; hook;) {
+                wasmos_sys_native_hangup_hook_t* next = hook->next;
+                hook->on_hangup(hook->user, &msg);
+                hook = next;
+            }
         }
         /* A reply resolves its intent only when it comes from the endpoint the
          * request went to: another peer's message may carry the same id. */

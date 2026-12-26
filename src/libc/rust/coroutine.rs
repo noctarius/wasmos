@@ -197,6 +197,86 @@ struct LoopRecord {
     user: *mut c_void,
 }
 
+/// Callback of a doorbell, a timer or a pre-park hook (`wasmos_sys_loop_fn`).
+/// Runs on the poller's stack and must not block.
+pub type LoopFn = unsafe extern "C" fn(*mut c_void);
+
+/// One doorbell slot of the loop (`wasmos_sys_doorbell_t`), two per loop
+/// (`WASMOS_SYS_LOOP_DOORBELLS`). Owned by the C loop.
+#[repr(C)]
+struct Doorbell {
+    endpoint: i32,
+    on_ring: Option<LoopFn>,
+    user: *mut c_void,
+}
+
+/// Caller-owned one-shot timer (`wasmos_sys_timer_t`), armed with
+/// `EventLoop::add_timer`. While armed it is linked into the loop and must not
+/// move or be dropped.
+#[repr(C)]
+pub struct Timer {
+    next: *mut Timer,
+    deadline_tick: u32,
+    armed: i32,
+    on_expire: Option<LoopFn>,
+    user: *mut c_void,
+}
+
+impl Timer {
+    /// An unarmed timer, usable in a `static`.
+    pub const fn new() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+    /// Whether the timer is linked into a loop, waiting for its deadline.
+    pub fn armed(&self) -> bool {
+        self.armed != 0
+    }
+}
+
+/// Caller-owned hangup hook (`wasmos_sys_hangup_hook_t`): `on_hangup` runs for
+/// every `WASMOS_IPC_HANGUP` the loop delivers, after the intents are released
+/// and before the type or default handler. While added it must not move.
+#[repr(C)]
+pub struct HangupHook {
+    next: *mut HangupHook,
+    on_hangup: Option<unsafe extern "C" fn(*mut c_void, *const IpcMessage)>,
+    user: *mut c_void,
+}
+
+impl HangupHook {
+    /// A hook that runs `on_hangup(user, msg)`.
+    pub const fn new(
+        on_hangup: unsafe extern "C" fn(*mut c_void, *const IpcMessage),
+        user: *mut c_void,
+    ) -> Self {
+        Self {
+            next: core::ptr::null_mut(),
+            on_hangup: Some(on_hangup),
+            user,
+        }
+    }
+}
+
+/// Caller-owned pre-park hook (`wasmos_sys_park_hook_t`): `on_park` runs
+/// immediately before every park of the loop. While added it must not move.
+#[repr(C)]
+pub struct ParkHook {
+    next: *mut ParkHook,
+    on_park: Option<LoopFn>,
+    user: *mut c_void,
+}
+
+impl ParkHook {
+    /// A hook that runs `on_park(user)`.
+    pub const fn new(on_park: LoopFn, user: *mut c_void) -> Self {
+        Self {
+            next: core::ptr::null_mut(),
+            on_park: Some(on_park),
+            user,
+        }
+    }
+}
+
 /// The IPC demultiplexer: one receive endpoint, a table of in-flight requests
 /// keyed by request id and the endpoint each went to, and a table of
 /// per-message-type handlers. Caller-owned storage
@@ -230,6 +310,14 @@ pub struct EventLoop {
     /// `WASMOS_PEER_GONE` when the kernel reports the end of the endpoint the
     /// request went to (`wasmos_sys_intent_on_reject`).
     intent_on_reject: [Option<unsafe extern "C" fn(*mut c_void, i32)>; 16],
+    /// Doorbell slots (`add_doorbell`), `doorbell_count` of them in use.
+    doorbells: [Doorbell; 2],
+    doorbell_count: i32,
+    /// Armed timers, earliest deadline first, and the hangup and pre-park
+    /// hooks in the order they were added.
+    timers: *mut Timer,
+    hangup_hooks: *mut HangupHook,
+    park_hooks: *mut ParkHook,
 }
 
 /// One in-flight request exposed as a future. Caller-owned and reusable: `init`
@@ -317,6 +405,27 @@ unsafe extern "C" {
     fn wasmos_sys_event_loop_drain(loop_: *mut EventLoop, budget: i32) -> i32;
     #[link_name = "wasmos_sys_wasm_event_loop_add_endpoint"]
     fn wasmos_sys_event_loop_add_endpoint(loop_: *mut EventLoop, endpoint: i32) -> i32;
+    fn wasmos_sys_wasm_event_loop_add_doorbell(
+        loop_: *mut EventLoop,
+        endpoint: i32,
+        on_ring: LoopFn,
+        user: *mut c_void,
+    ) -> i32;
+    fn wasmos_sys_wasm_event_loop_add_timer(
+        loop_: *mut EventLoop,
+        timer: *mut Timer,
+        deadline_ms: i32,
+        on_expire: LoopFn,
+        user: *mut c_void,
+    ) -> i32;
+    fn wasmos_sys_wasm_event_loop_cancel_timer(loop_: *mut EventLoop, timer: *mut Timer);
+    fn wasmos_sys_wasm_event_loop_add_hangup_hook(
+        loop_: *mut EventLoop,
+        hook: *mut HangupHook,
+    ) -> i32;
+    fn wasmos_sys_wasm_event_loop_remove_hangup_hook(loop_: *mut EventLoop, hook: *mut HangupHook);
+    fn wasmos_sys_wasm_event_loop_add_park_hook(loop_: *mut EventLoop, hook: *mut ParkHook) -> i32;
+    fn wasmos_sys_wasm_event_loop_remove_park_hook(loop_: *mut EventLoop, hook: *mut ParkHook);
     fn wasmos_sys_wasm_ipc_future_init(
         operation: *mut IpcFuture,
         reply_status: Option<IpcReplyStatus>,
@@ -658,6 +767,49 @@ impl EventLoop {
     /// WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add failure.
     pub fn add_endpoint(&mut self, endpoint: i32) -> i32 {
         unsafe { wasmos_sys_event_loop_add_endpoint(self, endpoint) }
+    }
+    /// Takes the doorbell `endpoint`, a notification endpoint this process
+    /// owns: it joins the select set, and every `poll`/`drain` takes it and
+    /// runs `on_ring(user)` when it was raised, whether or not a message was
+    /// delivered too. At most two per loop. Returns 0, or WASMOS_INVAL,
+    /// WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add failure.
+    pub fn add_doorbell(&mut self, endpoint: i32, on_ring: LoopFn, user: *mut c_void) -> i32 {
+        unsafe { wasmos_sys_wasm_event_loop_add_doorbell(self, endpoint, on_ring, user) }
+    }
+    /// Arms `timer` to run `on_expire(user)` once, `deadline_ms` from now
+    /// (re-arming it if armed). A park is bounded by the earliest timer, and a
+    /// poll runs the expired ones before it dispatches. The timer must stay in
+    /// place until it expires or is cancelled. Returns 0 or WASMOS_INVAL.
+    pub fn add_timer(
+        &mut self,
+        timer: &mut Timer,
+        deadline_ms: i32,
+        on_expire: LoopFn,
+        user: *mut c_void,
+    ) -> i32 {
+        unsafe { wasmos_sys_wasm_event_loop_add_timer(self, timer, deadline_ms, on_expire, user) }
+    }
+    /// Unlinks `timer` if it is armed; otherwise does nothing.
+    pub fn cancel_timer(&mut self, timer: &mut Timer) {
+        unsafe { wasmos_sys_wasm_event_loop_cancel_timer(self, timer) }
+    }
+    /// Adds `hook`, which then runs for every hangup the loop delivers, in the
+    /// order hooks were added. Returns 0 or WASMOS_INVAL.
+    pub fn add_hangup_hook(&mut self, hook: &mut HangupHook) -> i32 {
+        unsafe { wasmos_sys_wasm_event_loop_add_hangup_hook(self, hook) }
+    }
+    /// Removes `hook`; a hook that was not added is left alone.
+    pub fn remove_hangup_hook(&mut self, hook: &mut HangupHook) {
+        unsafe { wasmos_sys_wasm_event_loop_remove_hangup_hook(self, hook) }
+    }
+    /// Adds `hook`, which then runs immediately before every park. Returns 0
+    /// or WASMOS_INVAL.
+    pub fn add_park_hook(&mut self, hook: &mut ParkHook) -> i32 {
+        unsafe { wasmos_sys_wasm_event_loop_add_park_hook(self, hook) }
+    }
+    /// Removes `hook`; a hook that was not added is left alone.
+    pub fn remove_park_hook(&mut self, hook: &mut ParkHook) {
+        unsafe { wasmos_sys_wasm_event_loop_remove_park_hook(self, hook) }
     }
 }
 

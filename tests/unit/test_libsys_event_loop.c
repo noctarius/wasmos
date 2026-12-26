@@ -81,6 +81,18 @@ static int g_deliver_on_wait;
  * for none. */
 static int32_t g_dead_endpoint = -1;
 
+/* Doorbells 40 and 41: a scripted notification counter each, read and cleared
+ * by wasmos_ipc_notification_take, which counts its calls. g_ring_on_wait
+ * raises doorbell 40 from inside the next wait, which then reports a wake with
+ * no message, as a doorbell wake does. */
+#define DOORBELL_EP 40
+static uint32_t g_bell[2];
+static int g_bell_takes;
+static int g_ring_on_wait;
+/* The scheduler clock wasmos_sched_ticks reports. A bounded wait that times out
+ * advances it by its timeout, as an elapsed window does. */
+static uint32_t g_ticks;
+
 /* Appends one message to the single scripted inbox. Fields other than
  * type/request_id/arg0 are zeroed. A push past INBOX_MAX is dropped silently,
  * so a case that queues more than that is measuring the ring, not the loop. */
@@ -244,11 +256,29 @@ int32_t wasmos_ipc_select_destroy(int32_t sel) {
 int32_t wasmos_ipc_select_wait(int32_t sel) {
     (void)sel;
     g_select_wait_calls++;
+    if (g_ring_on_wait > 0) {
+        g_ring_on_wait--;
+        g_bell[0]++;
+    }
     if (g_deliver_on_wait > 0) {
         g_deliver_on_wait--;
         inbox_push(0x7000, 0, 0xBB);
     }
     return 0;
+}
+
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    g_bell_takes++;
+    if (endpoint != DOORBELL_EP && endpoint != DOORBELL_EP + 1) {
+        return WASMOS_NOENT;
+    }
+    const uint32_t count = g_bell[endpoint - DOORBELL_EP];
+    g_bell[endpoint - DOORBELL_EP] = 0;
+    return (int32_t)count;
+}
+
+int32_t wasmos_sched_ticks(void) {
+    return (int32_t)g_ticks;
 }
 
 /* The bounded park. Like wasmos_ipc_select_wait it does not actually block --
@@ -260,11 +290,17 @@ int32_t wasmos_ipc_select_wait_timeout(int32_t sel, int32_t timeout_ms) {
     (void)sel;
     g_select_wait_timeout_calls++;
     g_last_wait_timeout_ms = timeout_ms;
+    if (g_ring_on_wait > 0) {
+        g_ring_on_wait--;
+        g_bell[0]++;
+        return DOORBELL_EP;
+    }
     if (g_deliver_on_wait > 0) {
         g_deliver_on_wait--;
         inbox_push(0x7000, 0, 0xBB);
         return 0;
     }
+    g_ticks += (uint32_t)(((uint64_t)(uint32_t)timeout_ms * WASMOS_SCHED_TICK_HZ + 999u) / 1000u);
     return WASMOS_TIMEOUT;
 }
 
@@ -453,6 +489,10 @@ static void reset(void) {
     g_xfer_read_result = 0;
     g_xfer_releases = 0;
     g_xfer_contents = 0;
+    g_bell[0] = g_bell[1] = 0;
+    g_bell_takes = 0;
+    g_ring_on_wait = 0;
+    g_ticks = 0;
 }
 
 /* How many dispatches went to `who`, compared by string value. Only the first
@@ -1354,6 +1394,205 @@ static void test_a_hangup_releases_its_servers_intents(void) {
     CHECK(traced("hangup"), "the owner's HANGUP handler hears of the end");
 }
 
+/* ------------------------------------- doorbells, timers, hooks (doc 33) */
+
+static void on_bell(void* user) {
+    wasmos_ipc_message_t empty;
+    memset(&empty, 0, sizeof(empty));
+    trace(user ? (const char*)user : "bell", &empty);
+}
+
+/* Every poll takes every doorbell, also when a message is delivered: a sender
+ * keeps the queue non-empty and the doorbell callback still runs each turn
+ * (docs/architecture/33-completion-ports.md, "Event-Loop Support"). */
+static void test_doorbells_are_taken_on_every_poll(void) {
+    wasmos_sys_event_loop_t loop;
+    reset();
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    wasmos_sys_event_set_default(&loop, on_default, (void*)"default");
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, DOORBELL_EP, on_bell, (void*)"bell") ==
+              WASMOS_ERR_NONE,
+          "a doorbell joins the loop");
+    CHECK(g_select_added_count == 2 && g_select_added[1] == DOORBELL_EP,
+          "and its select set, after the receiver");
+    for (int round = 0; round < 4; ++round) {
+        inbox_push(0x7001, 0, round);
+        inbox_push(0x7001, 0, round);
+        g_bell[0]++;
+        CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "a message is delivered each turn");
+        CHECK(traced("bell") == round + 1, "and the doorbell is answered in the same turn");
+    }
+    CHECK(g_inbox_count == 4, "the queue never ran dry");
+    CHECK(wasmos_sys_event_loop_drain(&loop, 8) == 4, "drain delivers the rest");
+    CHECK(traced("bell") == 4, "an unraised doorbell runs nothing");
+    CHECK(g_bell_takes == 5, "but is taken once per poll and per drain");
+}
+
+/* A doorbell wake is not a timeout: on_timeout runs only when the wait itself
+ * returned WASMOS_TIMEOUT. */
+static void test_a_doorbell_wake_never_runs_on_timeout(void) {
+    wasmos_sys_event_loop_t loop;
+    reset();
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    loop.poll_timeout_ms = 10;
+    loop.on_timeout = on_timeout_trace;
+    loop.timeout_user = (void*)"tick";
+    (void)wasmos_sys_event_loop_add_doorbell(&loop, DOORBELL_EP, on_bell, (void*)"bell");
+    g_ring_on_wait = 1;
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0, "a doorbell wake delivers no message");
+    CHECK(traced("bell") == 1, "it runs the doorbell callback");
+    CHECK(traced("tick") == 0, "and not on_timeout");
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0, "an elapsed window delivers nothing");
+    CHECK(traced("tick") == 1, "and runs on_timeout");
+    CHECK(traced("bell") == 1, "and no doorbell callback");
+}
+
+/* Timers fire in deadline order across the tick counter's wrap. A park is
+ * bounded by the earliest timer, and a wake for a timer does not run
+ * on_timeout. A cancelled timer never fires, and a due timer is not waited
+ * for. */
+static void test_timers_fire_in_deadline_order(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_timer_t late, early, middle, cancelled;
+    reset();
+    memset(&late, 0, sizeof(late));
+    memset(&early, 0, sizeof(early));
+    memset(&middle, 0, sizeof(middle));
+    memset(&cancelled, 0, sizeof(cancelled));
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    loop.poll_timeout_ms = 1000;
+    loop.on_timeout = on_timeout_trace;
+    loop.timeout_user = (void*)"tick";
+    g_ticks = 0xFFFFFFF0u; /* every deadline below wraps */
+    CHECK(wasmos_sys_event_loop_add_timer(&loop, &late, 100, on_bell, (void*)"late") == 0 &&
+              wasmos_sys_event_loop_add_timer(&loop, &early, 20, on_bell, (void*)"early") == 0 &&
+              wasmos_sys_event_loop_add_timer(&loop, &cancelled, 40, on_bell, (void*)"x") == 0 &&
+              wasmos_sys_event_loop_add_timer(&loop, &middle, 60, on_bell, (void*)"middle") == 0,
+          "four timers armed out of order");
+    CHECK(wasmos_sys_event_loop_add_timer(&loop, &late, -1, on_bell, 0) == WASMOS_INVAL &&
+              wasmos_sys_event_loop_add_timer(&loop, &late, 1, 0, 0) == WASMOS_INVAL,
+          "a negative deadline or a NULL callback is refused");
+    wasmos_sys_event_loop_cancel_timer(&loop, &cancelled);
+
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0, "the first park ends on a timer");
+    CHECK(g_last_wait_timeout_ms == 20, "bounded by the earliest deadline");
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0 && g_last_wait_timeout_ms == 40,
+          "then by the next one");
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0 && g_last_wait_timeout_ms == 40,
+          "and the last");
+    CHECK(g_trace_count == 3 && strcmp(g_trace[0].who, "early") == 0 &&
+              strcmp(g_trace[1].who, "middle") == 0 && strcmp(g_trace[2].who, "late") == 0,
+          "in deadline order, across the wrap");
+    CHECK(traced("x") == 0 && !cancelled.armed, "the cancelled timer never ran");
+    CHECK(traced("tick") == 0, "a timer's wake is not the loop's timeout");
+
+    CHECK(wasmos_sys_event_loop_add_timer(&loop, &early, 0, on_bell, (void*)"due") == 0,
+          "a timer due now");
+    const int parks = g_select_wait_timeout_calls + g_select_wait_calls;
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0 && traced("due") == 1, "runs on the next poll");
+    CHECK(g_select_wait_timeout_calls + g_select_wait_calls == parks, "without a park");
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0 && g_last_wait_timeout_ms == 1000 &&
+              traced("tick") == 1,
+          "with no timer left, poll_timeout_ms bounds the park and on_timeout runs");
+}
+
+static void on_hook_hangup(void* user, const wasmos_ipc_message_t* m) {
+    trace((const char*)user, m);
+}
+
+/* Two hangup hooks and the app's HANGUP handler all see one hangup, hooks
+ * first, in the order they were added; a removed hook sees no more. */
+static void test_hangup_hooks_and_the_handler_see_one_hangup(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_hangup_hook_t one = {0, on_hook_hangup, (void*)"hook1"};
+    wasmos_sys_hangup_hook_t two = {0, on_hook_hangup, (void*)"hook2"};
+    wasmos_sys_hangup_hook_t empty = {0, 0, 0};
+    reset();
+    wasmos_sys_event_loop_init(&loop, 1, 10);
+    (void)wasmos_sys_event_register(&loop, WASMOS_IPC_HANGUP, on_handler, (void*)"hangup");
+    CHECK(wasmos_sys_event_loop_add_hangup_hook(&loop, &one) == 0 &&
+              wasmos_sys_event_loop_add_hangup_hook(&loop, &two) == 0 &&
+              wasmos_sys_event_loop_add_hangup_hook(&loop, &one) == 0,
+          "two hooks added, one of them twice");
+    CHECK(wasmos_sys_event_loop_add_hangup_hook(&loop, &empty) == WASMOS_INVAL,
+          "a hook without a callback is refused");
+    inbox_push_hangup(PEER_EP);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "the hangup is delivered once");
+    CHECK(g_trace_count == 3 && strcmp(g_trace[0].who, "hook1") == 0 &&
+              strcmp(g_trace[1].who, "hook2") == 0 && strcmp(g_trace[2].who, "hangup") == 0,
+          "to both hooks in order, then to the app's handler");
+    wasmos_sys_event_loop_remove_hangup_hook(&loop, &one);
+    inbox_push_hangup(PEER_EP);
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    CHECK(traced("hook1") == 1 && traced("hook2") == 2 && traced("hangup") == 2,
+          "a removed hook sees no more hangups");
+}
+
+/* The wait count a pre-park hook saw, so a case can pin that it ran BEFORE the
+ * wait. */
+static int g_park_hook_saw_waits;
+static void on_park_hook(void* user) {
+    g_park_hook_saw_waits = g_wait_recv_calls;
+    on_bell(user);
+}
+
+/* Pre-park hooks run immediately before every park, in the order they were
+ * added, and not on a poll that does not park or on a drain. */
+static void test_park_hooks_run_before_every_park(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_park_hook_t first = {0, on_park_hook, (void*)"park1"};
+    wasmos_sys_park_hook_t second = {0, on_bell, (void*)"park2"};
+    wasmos_sys_timer_t due;
+    memset(&due, 0, sizeof(due));
+    reset();
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    CHECK(wasmos_sys_event_loop_add_park_hook(&loop, &first) == 0 &&
+              wasmos_sys_event_loop_add_park_hook(&loop, &second) == 0,
+          "two pre-park hooks");
+    for (int round = 1; round <= 3; ++round) {
+        (void)wasmos_sys_event_loop_poll(&loop, 1);
+        CHECK(traced("park1") == round && traced("park2") == round, "each runs before each park");
+        CHECK(g_park_hook_saw_waits == round - 1, "before the wait, not after it");
+    }
+    CHECK(strcmp(g_trace[0].who, "park1") == 0 && strcmp(g_trace[1].who, "park2") == 0,
+          "in the order they were added");
+    (void)wasmos_sys_event_loop_add_timer(&loop, &due, 0, on_bell, (void*)"due");
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    (void)wasmos_sys_event_loop_drain(&loop, 1);
+    CHECK(traced("due") == 1 && traced("park1") == 3, "a poll that does not park runs no hook");
+    wasmos_sys_event_loop_remove_park_hook(&loop, &second);
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    CHECK(traced("park1") == 4 && traced("park2") == 3, "a removed hook no longer runs");
+}
+
+/* add_doorbell refuses what add_endpoint refuses, and a third doorbell. */
+static void test_add_doorbell_refusals(void) {
+    wasmos_sys_event_loop_t loop;
+    reset();
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    CHECK(wasmos_sys_event_loop_add_endpoint(&loop, 0x7001) == 0, "fixture: an added endpoint");
+    CHECK(wasmos_sys_event_loop_add_doorbell(0, DOORBELL_EP, on_bell, 0) == WASMOS_INVAL,
+          "a NULL loop");
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, DOORBELL_EP, 0, 0) == WASMOS_INVAL,
+          "a NULL callback");
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, -1, on_bell, 0) == WASMOS_INVAL,
+          "a negative endpoint");
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, 0x7000, on_bell, 0) == WASMOS_INVAL,
+          "the receiver endpoint");
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, 0x7001, on_bell, 0) == WASMOS_INVAL,
+          "an added endpoint");
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, DOORBELL_EP, on_bell, 0) == 0 &&
+              wasmos_sys_event_loop_add_doorbell(&loop, DOORBELL_EP + 1, on_bell, 0) == 0,
+          "two doorbells");
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, DOORBELL_EP, on_bell, 0) == WASMOS_INVAL,
+          "a repeat");
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, 50, on_bell, 0) == WASMOS_FULL, "a third");
+    g_select_create_result = 0;
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, DOORBELL_EP, on_bell, 0) == WASMOS_NOENT,
+          "a loop without a select set");
+}
+
 static int g_random_done;
 static int32_t g_random_status;
 static void on_random_done(void* user, int32_t status) {
@@ -1432,6 +1671,13 @@ int main(void) {
         {"L38 a hangup releases its server's intents", test_a_hangup_releases_its_servers_intents},
         {"L39 a provider's hangup finishes a random request",
          test_a_providers_hangup_finishes_a_random_request},
+        {"L40 doorbells are taken on every poll", test_doorbells_are_taken_on_every_poll},
+        {"L41 a doorbell wake never runs on_timeout", test_a_doorbell_wake_never_runs_on_timeout},
+        {"L42 timers fire in deadline order", test_timers_fire_in_deadline_order},
+        {"L43 hangup hooks and the handler see one hangup",
+         test_hangup_hooks_and_the_handler_see_one_hangup},
+        {"L44 pre-park hooks run before every park", test_park_hooks_run_before_every_park},
+        {"L45 add_doorbell refusals", test_add_doorbell_refusals},
         {"L27 recv_matching names a failed receive", test_recv_matching_names_a_failed_receive},
         {"L28 await_reply names each failure", test_await_reply_names_each_failure},
         {"L29 spawn_sync reports the PM code", test_spawn_sync_reports_the_pm_code},

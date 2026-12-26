@@ -32,8 +32,60 @@ extern "C" {
  * endpoints (IPC_SELECT_EPS_MAX), the receiver being one. */
 #define WASMOS_SYS_LOOP_EXTRA_ENDPOINTS 7
 
+/* Doorbells a loop takes besides its message endpoints
+ * (wasmos_sys_event_loop_add_doorbell). A process owns at most one client and
+ * one service doorbell for all its completion channels
+ * (docs/architecture/33-completion-ports.md, "Event-Loop Support").
+ * TODO(#1085): the slots are a fixed array; a third doorbell is refused with
+ * WASMOS_FULL. */
+#define WASMOS_SYS_LOOP_DOORBELLS 2
+
 /* Random-helper statuses are the packed hrng domain in abi/errors.yaml:
  * WASMOS_ERR_NONE (0) on success, else a negative WASMOS_ERR_HRNG_*. */
+
+/* The callback of a doorbell, a timer or a pre-park hook. It runs on the
+ * poller's stack and must not block. */
+typedef void (*wasmos_sys_loop_fn)(void* user);
+
+/* One doorbell slot: a notification endpoint the loop's owner owns, which
+ * every poll takes (ipc_notification_take) and answers by running on_ring when
+ * it was raised. endpoint is -1 for a free slot. */
+typedef struct {
+    int32_t endpoint;
+    wasmos_sys_loop_fn on_ring;
+    void* user;
+} wasmos_sys_doorbell_t;
+
+/* Caller-owned one-shot timer (wasmos_sys_event_loop_add_timer). While armed
+ * it is linked into the loop's deadline-sorted list and must stay live; it is
+ * unlinked before on_expire runs, so the callback may arm it again.
+ * deadline_tick is a sched_ticks value, compared wrap-safe. */
+typedef struct wasmos_sys_timer {
+    struct wasmos_sys_timer* next;
+    uint32_t deadline_tick;
+    int32_t armed;
+    wasmos_sys_loop_fn on_expire;
+    void* user;
+} wasmos_sys_timer_t;
+
+/* Caller-owned hangup hook (wasmos_sys_event_loop_add_hangup_hook): on_hangup
+ * runs for every WASMOS_IPC_HANGUP the loop delivers, after the intents are
+ * released and before the type or default handler. The caller sets on_hangup
+ * and user; `next` is the loop's. */
+typedef struct wasmos_sys_hangup_hook {
+    struct wasmos_sys_hangup_hook* next;
+    void (*on_hangup)(void* user, const wasmos_ipc_message_t* msg);
+    void* user;
+} wasmos_sys_hangup_hook_t;
+
+/* Caller-owned pre-park hook (wasmos_sys_event_loop_add_park_hook): on_park
+ * runs immediately before every park of the loop. The caller sets on_park and
+ * user; `next` is the loop's. */
+typedef struct wasmos_sys_park_hook {
+    struct wasmos_sys_park_hook* next;
+    wasmos_sys_loop_fn on_park;
+    void* user;
+} wasmos_sys_park_hook_t;
 
 /* One outstanding request awaiting the reply that carries `request_id`. The
  * slot is freed and cleared before on_resolve runs, so the callback may issue a
@@ -80,25 +132,30 @@ typedef struct {
  * next_request_id is a per-loop counter handed out by intent_send(), which
  * keeps every id positive.
  *
- * poll_timeout_ms and on_timeout are how a reactor gets a clock. Without them a
- * poll with nothing queued parks until a message arrives, so a loop can express
- * "wake me when something happens" but not "wake me anyway in 250 ms" -- and a
- * caller needing a deadline had no choice but to drive its own pump. Set
- * poll_timeout_ms to a positive value and poll() bounds its park and calls
- * on_timeout when the window elapses with nothing delivered. Zero (the default)
- * keeps the original park-until-a-message behaviour.
+ * poll_timeout_ms and on_timeout bound a park: with a positive poll_timeout_ms
+ * a poll with nothing queued parks at most that long and runs on_timeout when
+ * the wait itself times out on that bound. Zero (the default) parks until one of
+ * the loop's endpoints is ready or a timer is due.
  *
- * on_timeout runs on the poller's stack, like the message handlers, so it must
- * not block; the useful thing for it to do is settle a promise. Both fields are
+ * The loop also keeps (docs/architecture/33-completion-ports.md, "Event-Loop
+ * Support"):
+ *  - doorbells: up to WASMOS_SYS_LOOP_DOORBELLS notification endpoints in its
+ *    select set, outside the message rotation. Every poll takes each of them
+ *    and runs the slot's callback for a raised one, whether or not the poll
+ *    also received a message, so steady message traffic cannot starve them;
+ *  - timers: caller-owned one-shot records on a deadline-sorted list. A park
+ *    is bounded by the earliest one, and every poll runs the expired ones after
+ *    its wait and before it dispatches;
+ *  - hangup hooks: caller-owned records, each run on every WASMOS_IPC_HANGUP;
+ *  - pre-park hooks: caller-owned records, each run immediately before every
+ *    park.
+ *
+ * Every callback runs on the poller's stack, like the message handlers, so it
+ * must not block; the useful thing for it to do is settle a promise. Fields are
  * appended after the tables so a binding that mirrors this layout only grows at
  * the end -- src/libc/{go/coroutine.go,rust/coroutine.rs,zig/coroutine.zig} do,
- * and tests/unit/test_go_abi_sizes.c asserts the Go blob still matches.
- *
- * There is deliberately no counterpart in wasmos_sys_native_event_loop_t. That
- * loop's poll is a non-blocking ipc_recv drain and never parks, so there is no
- * park to bound; a native service that needs to sleep does it through the driver
- * API's ipc_wait instead. The asymmetry is in the polling model, not drift
- * between the two variants. */
+ * and tests/unit/test_go_abi_sizes.c asserts the Go blob still matches. The
+ * native loop (wasmos_sys_native_event_loop_t) keeps the same four. */
 typedef struct {
     int32_t receiver_endpoint;
     int32_t select_id; /* select-set watching receiver_endpoint; -1 if not created */
@@ -123,6 +180,14 @@ typedef struct {
     /* Each intent's reject callback (wasmos_sys_intent_on_reject), NULL for
      * none; parallel to `intents` and appended last, like intent_destination. */
     wasmos_sys_intent_reject_fn intent_on_reject[WASMOS_SYS_INTENT_MAX];
+    /* Doorbell slots, doorbell_count of them in use; armed timers, earliest
+     * deadline first; hangup and pre-park hooks in registration order. All
+     * appended last, like intent_destination. */
+    wasmos_sys_doorbell_t doorbells[WASMOS_SYS_LOOP_DOORBELLS];
+    int32_t doorbell_count;
+    wasmos_sys_timer_t* timers;
+    wasmos_sys_hangup_hook_t* hangup_hooks;
+    wasmos_sys_park_hook_t* park_hooks;
 } wasmos_sys_event_loop_t;
 
 /* Caller-owned bridge between one non-blocking IPC intent and a local future.
@@ -349,6 +414,15 @@ static inline void wasmos_sys_event_loop_init(wasmos_sys_event_loop_t* loop,
         loop->handlers[i].on_message = 0;
         loop->handlers[i].user = 0;
     }
+    for (int32_t i = 0; i < WASMOS_SYS_LOOP_DOORBELLS; ++i) {
+        loop->doorbells[i].endpoint = -1;
+        loop->doorbells[i].on_ring = 0;
+        loop->doorbells[i].user = 0;
+    }
+    loop->doorbell_count = 0;
+    loop->timers = 0;
+    loop->hangup_hooks = 0;
+    loop->park_hooks = 0;
 }
 
 /* Install the fallback handler for messages that match no intent and no typed
@@ -425,6 +499,204 @@ static inline int32_t wasmos_sys_event_loop_take(wasmos_sys_event_loop_t* loop,
         return 1;
     }
     return 0;
+}
+
+/* Take the doorbell `endpoint` as well: it joins the loop's select set, so a
+ * park returns when it is raised, and every poll()/drain() takes it
+ * (ipc_notification_take) and runs on_ring(user) when it was raised. It is
+ * never received from and is not in the message rotation. `endpoint` is a
+ * notification endpoint the caller owns (ipc_notification_create). A select set
+ * has no removal, so a doorbell stays with the loop for the loop's life.
+ * Returns WASMOS_ERR_NONE; WASMOS_INVAL for a NULL loop or callback, a negative
+ * endpoint, or one the loop already takes from; WASMOS_FULL past
+ * WASMOS_SYS_LOOP_DOORBELLS; WASMOS_NOENT when the loop has no select set; or
+ * the select_add failure. */
+static inline int32_t wasmos_sys_event_loop_add_doorbell(wasmos_sys_event_loop_t* loop,
+                                                         int32_t endpoint,
+                                                         wasmos_sys_loop_fn on_ring, void* user) {
+    if (!loop || !on_ring || endpoint < 0 || endpoint == loop->receiver_endpoint) {
+        return WASMOS_INVAL;
+    }
+    for (int32_t i = 0; i < loop->extra_count; ++i) {
+        if (loop->extra_endpoints[i] == endpoint) {
+            return WASMOS_INVAL;
+        }
+    }
+    for (int32_t i = 0; i < loop->doorbell_count; ++i) {
+        if (loop->doorbells[i].endpoint == endpoint) {
+            return WASMOS_INVAL;
+        }
+    }
+    if (loop->doorbell_count >= WASMOS_SYS_LOOP_DOORBELLS) {
+        return WASMOS_FULL;
+    }
+    if (loop->select_id <= 0) {
+        return WASMOS_NOENT;
+    }
+    const int32_t rc = wasmos_ipc_select_add(loop->select_id, endpoint);
+    if (rc != 0) {
+        return rc < 0 ? rc : WASMOS_INVAL;
+    }
+    wasmos_sys_doorbell_t* slot = &loop->doorbells[loop->doorbell_count++];
+    slot->endpoint = endpoint;
+    slot->on_ring = on_ring;
+    slot->user = user;
+    return WASMOS_ERR_NONE;
+}
+
+/* Take every doorbell of the loop and run the callback of each one that was
+ * raised. A take that fails (the endpoint is gone) runs nothing. */
+static inline void wasmos_sys_event_loop_take_doorbells(wasmos_sys_event_loop_t* loop) {
+    for (int32_t i = 0; i < loop->doorbell_count; ++i) {
+        const wasmos_sys_doorbell_t* slot = &loop->doorbells[i];
+        if (wasmos_ipc_notification_take(slot->endpoint) > 0) {
+            slot->on_ring(slot->user);
+        }
+    }
+}
+
+/* Unlink `timer` from the loop's list if it is armed there. A timer that is not
+ * armed is left alone, so cancelling twice, or cancelling a timer that has
+ * already expired, is harmless. */
+static inline void wasmos_sys_event_loop_cancel_timer(wasmos_sys_event_loop_t* loop,
+                                                      wasmos_sys_timer_t* timer) {
+    if (!loop || !timer) {
+        return;
+    }
+    for (wasmos_sys_timer_t** link = &loop->timers; *link; link = &(*link)->next) {
+        if (*link == timer) {
+            *link = timer->next;
+            break;
+        }
+    }
+    timer->next = 0;
+    timer->armed = 0;
+}
+
+/* Arm the caller-owned `timer` to run on_expire(user) once, deadline_ms
+ * milliseconds from now, converted to scheduler ticks (WASMOS_SCHED_TICK_HZ)
+ * rounding up. A timer that is already armed is re-armed. A park of the loop
+ * is bounded by its earliest timer, and a poll runs every expired timer after
+ * its wait, before it dispatches. The record must stay live until it expires
+ * or is cancelled (wasmos_sys_event_loop_cancel_timer). Returns WASMOS_ERR_NONE,
+ * or WASMOS_INVAL for a NULL loop, timer or callback, or a negative
+ * deadline_ms. */
+static inline int32_t wasmos_sys_event_loop_add_timer(wasmos_sys_event_loop_t* loop,
+                                                      wasmos_sys_timer_t* timer,
+                                                      int32_t deadline_ms,
+                                                      wasmos_sys_loop_fn on_expire, void* user) {
+    if (!loop || !timer || !on_expire || deadline_ms < 0) {
+        return WASMOS_INVAL;
+    }
+    wasmos_sys_event_loop_cancel_timer(loop, timer);
+    const uint32_t ticks =
+        (uint32_t)(((uint64_t)(uint32_t)deadline_ms * WASMOS_SCHED_TICK_HZ + 999u) / 1000u);
+    timer->deadline_tick = (uint32_t)wasmos_sched_ticks() + ticks;
+    timer->on_expire = on_expire;
+    timer->user = user;
+    timer->armed = 1;
+    /* After every timer due no later than this one: equal deadlines run in the
+     * order they were armed. */
+    wasmos_sys_timer_t** link = &loop->timers;
+    while (*link && (int32_t)((*link)->deadline_tick - timer->deadline_tick) <= 0) {
+        link = &(*link)->next;
+    }
+    timer->next = *link;
+    *link = timer;
+    return WASMOS_ERR_NONE;
+}
+
+/* Run every timer whose deadline has passed, earliest first, each unlinked
+ * before its callback runs. A timer the callback arms again with a deadline
+ * that has already passed runs in the same pass. */
+static inline void wasmos_sys_event_loop_run_timers(wasmos_sys_event_loop_t* loop) {
+    if (!loop->timers) {
+        return;
+    }
+    const uint32_t now = (uint32_t)wasmos_sched_ticks();
+    while (loop->timers && (int32_t)(now - loop->timers->deadline_tick) >= 0) {
+        wasmos_sys_timer_t* timer = loop->timers;
+        loop->timers = timer->next;
+        timer->next = 0;
+        timer->armed = 0;
+        timer->on_expire(timer->user);
+    }
+}
+
+/* Add the caller-owned `hook`, whose on_hangup and user the caller has set, to
+ * the loop's hangup hooks: on_hangup runs for every WASMOS_IPC_HANGUP the loop
+ * delivers, after the intents addressed to the ended endpoint are released and
+ * before the type or default handler. Hooks run in the order they were added;
+ * the list has no size limit. Adding a hook that is already on the list changes
+ * nothing. Returns WASMOS_ERR_NONE, or WASMOS_INVAL for a NULL loop, hook or
+ * callback. */
+static inline int32_t wasmos_sys_event_loop_add_hangup_hook(wasmos_sys_event_loop_t* loop,
+                                                            wasmos_sys_hangup_hook_t* hook) {
+    if (!loop || !hook || !hook->on_hangup) {
+        return WASMOS_INVAL;
+    }
+    wasmos_sys_hangup_hook_t** link = &loop->hangup_hooks;
+    for (; *link; link = &(*link)->next) {
+        if (*link == hook) {
+            return WASMOS_ERR_NONE;
+        }
+    }
+    hook->next = 0;
+    *link = hook;
+    return WASMOS_ERR_NONE;
+}
+
+/* Remove `hook` from the loop's hangup hooks; a hook not on the list is left
+ * alone. */
+static inline void wasmos_sys_event_loop_remove_hangup_hook(wasmos_sys_event_loop_t* loop,
+                                                            wasmos_sys_hangup_hook_t* hook) {
+    if (!loop || !hook) {
+        return;
+    }
+    for (wasmos_sys_hangup_hook_t** link = &loop->hangup_hooks; *link; link = &(*link)->next) {
+        if (*link == hook) {
+            *link = hook->next;
+            hook->next = 0;
+            return;
+        }
+    }
+}
+
+/* Add the caller-owned `hook`, whose on_park and user the caller has set, to
+ * the loop's pre-park hooks: on_park runs immediately before every park of the
+ * loop, in the order the hooks were added. Adding a hook that is already on the
+ * list changes nothing. Returns WASMOS_ERR_NONE, or WASMOS_INVAL for a NULL
+ * loop, hook or callback. */
+static inline int32_t wasmos_sys_event_loop_add_park_hook(wasmos_sys_event_loop_t* loop,
+                                                          wasmos_sys_park_hook_t* hook) {
+    if (!loop || !hook || !hook->on_park) {
+        return WASMOS_INVAL;
+    }
+    wasmos_sys_park_hook_t** link = &loop->park_hooks;
+    for (; *link; link = &(*link)->next) {
+        if (*link == hook) {
+            return WASMOS_ERR_NONE;
+        }
+    }
+    hook->next = 0;
+    *link = hook;
+    return WASMOS_ERR_NONE;
+}
+
+/* Remove `hook` from the loop's pre-park hooks; a hook not on the list is left
+ * alone. */
+static inline void wasmos_sys_event_loop_remove_park_hook(wasmos_sys_event_loop_t* loop,
+                                                          wasmos_sys_park_hook_t* hook) {
+    if (!loop || !hook) {
+        return;
+    }
+    for (wasmos_sys_park_hook_t** link = &loop->park_hooks; *link; link = &(*link)->next) {
+        if (*link == hook) {
+            *link = hook->next;
+            hook->next = 0;
+            return;
+        }
+    }
 }
 
 /* Register (or replace) the handler for `msg_type`. Returns 0 on success,
@@ -1027,10 +1299,10 @@ static inline void wasmos_sys_event_loop_reject_peer(wasmos_sys_event_loop_t* lo
  * answered here, with WASMOS_IPC_HEALTH_RESP from the loop's endpoint, and
  * reaches no intent or handler (the answer means this loop is turning). A
  * WASMOS_IPC_HANGUP first releases the intents addressed to the endpoint it
- * names (wasmos_sys_event_loop_reject_peer). Every message other than a probe
- * then goes to the intent waiting for its request_id from its source, else the
- * handler for its type, else the default handler; a message matching none of
- * those is dropped. */
+ * names (wasmos_sys_event_loop_reject_peer) and then runs every hangup hook.
+ * Every message other than a probe then goes to the intent waiting for its
+ * request_id from its source, else the handler for its type, else the default
+ * handler; a message matching none of those is dropped. */
 static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
                                                   const wasmos_ipc_message_t* msg) {
     /* Before the intents: a probe's request_id is the prober's and may equal
@@ -1050,6 +1322,12 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
     }
     if (msg->type == WASMOS_IPC_HANGUP) {
         wasmos_sys_event_loop_reject_peer(loop, (int32_t)msg->arg0);
+        /* Each hook may remove itself: the next one is read first. */
+        for (wasmos_sys_hangup_hook_t* hook = loop->hangup_hooks; hook;) {
+            wasmos_sys_hangup_hook_t* next = hook->next;
+            hook->on_hangup(hook->user, msg);
+            hook = next;
+        }
     }
     for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
         if (loop->intents[j].in_use && loop->intents[j].request_id == msg->request_id &&
@@ -1077,26 +1355,64 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
     }
 }
 
-/* Park on the loop's select set and receive from the endpoint whose turn it is
+/* How long the next park may last, in milliseconds (0 = unbounded): the
+ * earliest timer's deadline or poll_timeout_ms, whichever is sooner.
+ * *by_poll_timeout says whether poll_timeout_ms is that bound. Returns -1 when
+ * a timer is already due, so the poll must not park at all. */
+static inline int32_t wasmos_sys_event_loop_park_timeout(const wasmos_sys_event_loop_t* loop,
+                                                         int32_t* by_poll_timeout) {
+    int32_t timeout = loop->poll_timeout_ms > 0 ? loop->poll_timeout_ms : 0;
+    *by_poll_timeout = timeout > 0;
+    if (!loop->timers) {
+        return timeout;
+    }
+    const int32_t left = (int32_t)(loop->timers->deadline_tick - (uint32_t)wasmos_sched_ticks());
+    if (left <= 0) {
+        *by_poll_timeout = 0;
+        return -1;
+    }
+    /* Rounded up: the kernel rounds the milliseconds back up to whole ticks, so
+     * the wait never ends before the timer's tick. */
+    uint64_t ms =
+        ((uint64_t)(uint32_t)left * 1000u + WASMOS_SCHED_TICK_HZ - 1u) / WASMOS_SCHED_TICK_HZ;
+    if (ms > 0x7FFFFFFFu) {
+        ms = 0x7FFFFFFFu;
+    }
+    if (timeout == 0 || (int32_t)ms < timeout) {
+        timeout = (int32_t)ms;
+        *by_poll_timeout = 0;
+    }
+    return timeout;
+}
+
+/* Run the pre-park hooks, then park on the loop's select set for at most
+ * timeout_ms (0 = unbounded) and receive from the endpoint whose turn it is
  * (ipc_select_wait_recv): one host call whether the message was already queued
- * or arrives during the park. Returns 1 with `*out` filled. A timeout returns
- * 0. Any other outcome -- a wake for another endpoint of the set, a failed
- * wait, or a failed receive from the endpoint whose turn it is (one destroyed
- * after it joined the loop) -- takes from the loop's endpoints in turn, which
- * passes over an endpoint that cannot be received from as take() always has.
- * Returns 0 when that finds nothing of the loop's, as for a wake for an
- * endpoint the caller added to the set itself, whose message stays queued for
- * the caller. */
+ * or arrives during the park. Returns 1 with `*out` filled. A timeout returns 0
+ * and sets *timed_out. Any other outcome -- a wake for a doorbell or another
+ * endpoint of the set, a failed wait, or a failed receive from the endpoint
+ * whose turn it is (one destroyed after it joined the loop) -- takes from the
+ * loop's endpoints in turn, which passes over an endpoint that cannot be
+ * received from as take() always has. Returns 0 when that finds nothing of the
+ * loop's, as for a doorbell wake or a wake for an endpoint the caller added to
+ * the set itself, whose message stays queued for the caller. */
 static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
-                                                 wasmos_ipc_message_t* out) {
+                                                 wasmos_ipc_message_t* out, int32_t timeout_ms,
+                                                 int32_t* timed_out) {
+    /* Each hook may remove itself: the next one is read first. */
+    for (wasmos_sys_park_hook_t* hook = loop->park_hooks; hook;) {
+        wasmos_sys_park_hook_t* next = hook->next;
+        hook->on_park(hook->user);
+        hook = next;
+    }
     const int32_t count = 1 + loop->extra_count;
     const int32_t slot = loop->take_cursor % count;
-    const int32_t rc =
-        wasmos_ipc_select_wait_recv(loop->select_id,
-                                    wasmos_sys_event_loop_endpoint_at(loop, slot),
-                                    out,
-                                    (int32_t)sizeof(*out),
-                                    loop->poll_timeout_ms > 0 ? loop->poll_timeout_ms : 0);
+    const int32_t rc = wasmos_ipc_select_wait_recv(loop->select_id,
+                                                   wasmos_sys_event_loop_endpoint_at(loop, slot),
+                                                   out,
+                                                   (int32_t)sizeof(*out),
+                                                   timeout_ms);
+    *timed_out = rc == WASMOS_TIMEOUT;
     if (rc > 0) {
         loop->take_cursor = (slot + 1) % count;
         return 1;
@@ -1107,13 +1423,17 @@ static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
 /* Deliver up to `budget` messages (0 is treated as 1) and return how many were
  * dispatched; 0 for a NULL loop. Each is delivered by
  * wasmos_sys_event_loop_dispatch(). When the loop owns a select-set, the first
- * message comes from a PARK on that set (wasmos_sys_event_loop_park), which
- * returns at once when one of the loop's endpoints already has a message, so a
- * caller that loops on poll() sleeps rather than spins; the rest of the budget
- * takes only what is already queued. A park that delivers nothing ends the
- * poll and runs on_timeout. Without a select-set (init() could not create one,
- * or its owner gave it up) poll is a non-blocking drain and returns 0
- * immediately when nothing is queued - a bare `while (1) poll()` then
+ * message comes from a PARK on that set (wasmos_sys_event_loop_park), bounded by
+ * wasmos_sys_event_loop_park_timeout and returning at once when one of the
+ * loop's endpoints already has a message or a doorbell is raised, so a caller
+ * that loops on poll() sleeps rather than spins; the rest of the budget takes
+ * only what is already queued. When a timer is already due the poll does not
+ * park and takes only what is queued. After the wait and before any dispatch,
+ * every expired timer runs and every doorbell is taken. on_timeout runs when
+ * the wait timed out on poll_timeout_ms with nothing delivered; a wake for a
+ * doorbell or a timer never runs it. Without a select-set (init() could not
+ * create one, or its owner gave it up) poll is a non-blocking drain and returns
+ * 0 immediately when nothing is queued - a bare `while (1) poll()` then
  * busy-spins. */
 static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget) {
     int32_t handled = 0;
@@ -1123,19 +1443,28 @@ static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, 
     if (budget == 0) {
         budget = 1;
     }
-    for (int32_t i = 0; i < budget; ++i) {
-        wasmos_ipc_message_t msg;
-        if (i == 0 && loop->select_id > 0) {
-            /* A bounded park is what lets a caller hold a deadline without
-             * driving its own pump; on_timeout is then the only thing that
-             * runs, and it is what wakes whoever is waiting. */
-            if (!wasmos_sys_event_loop_park(loop, &msg)) {
-                if (loop->on_timeout) {
-                    loop->on_timeout(loop->timeout_user);
-                }
-                break;
-            }
-        } else if (!wasmos_sys_event_loop_take(loop, &msg)) {
+    wasmos_ipc_message_t msg;
+    int32_t have = 0;
+    int32_t timed_out = 0;
+    int32_t by_poll_timeout = 0;
+    const int32_t timeout = wasmos_sys_event_loop_park_timeout(loop, &by_poll_timeout);
+    if (loop->select_id > 0 && timeout >= 0) {
+        have = wasmos_sys_event_loop_park(loop, &msg, timeout, &timed_out);
+    } else {
+        have = wasmos_sys_event_loop_take(loop, &msg);
+    }
+    wasmos_sys_event_loop_run_timers(loop);
+    wasmos_sys_event_loop_take_doorbells(loop);
+    if (!have) {
+        if (timed_out && by_poll_timeout && loop->on_timeout) {
+            loop->on_timeout(loop->timeout_user);
+        }
+        return 0;
+    }
+    handled++;
+    wasmos_sys_event_loop_dispatch(loop, &msg);
+    for (int32_t i = 1; i < budget; ++i) {
+        if (!wasmos_sys_event_loop_take(loop, &msg)) {
             break;
         }
         handled++;
@@ -1145,9 +1474,10 @@ static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, 
 }
 
 /* Deliver up to `budget` messages that are already queued (0 is treated as 1)
- * and return how many were dispatched; never parks. For a caller that owns its
- * own outer wait -- a select-set over several endpoints, a periodic tick -- and
- * only needs this loop's queue handled after waking. */
+ * and return how many were dispatched; never parks and runs no pre-park hook.
+ * Like poll() it first runs every expired timer and takes every doorbell. For
+ * a caller that owns its own outer wait -- a select-set over several endpoints,
+ * a periodic tick -- and only needs this loop's work handled after waking. */
 static inline int32_t wasmos_sys_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget) {
     int32_t handled = 0;
     if (!loop) {
@@ -1156,6 +1486,8 @@ static inline int32_t wasmos_sys_event_loop_drain(wasmos_sys_event_loop_t* loop,
     if (budget == 0) {
         budget = 1;
     }
+    wasmos_sys_event_loop_run_timers(loop);
+    wasmos_sys_event_loop_take_doorbells(loop);
     for (int32_t i = 0; i < budget; ++i) {
         wasmos_ipc_message_t msg;
         if (!wasmos_sys_event_loop_take(loop, &msg)) {

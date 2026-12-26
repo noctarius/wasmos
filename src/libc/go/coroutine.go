@@ -29,7 +29,12 @@ import "unsafe"
 //	FutureGroup  several futures combined into one; see Race and All
 //	EventLoop    the IPC demultiplexer: one receive endpoint, a table of
 //	             in-flight requests keyed by request id and the endpoint
-//	             each went to, and a table of per-message-type handlers
+//	             each went to, and a table of per-message-type handlers, plus
+//	             its doorbells, timers, hangup hooks and pre-park hooks
+//	Timer        a one-shot timer armed with EventLoop.AddTimer; linked into
+//	             the loop while armed, so it must stay live until it expires
+//	HangupHook   a callback run for every hangup the loop delivers
+//	ParkHook     a callback run immediately before every park of the loop
 //	IPCFuture    one in-flight request as a future; Init re-arms it, Send refuses
 //	             while the previous round trip is live, and the reply is copied
 //	             into the record before the future settles
@@ -45,7 +50,10 @@ type Promise struct{ storage [1]uint32 }
 type Coroutine struct{ storage [14]uint32 }
 type Continuation struct{ storage [15]uint32 }
 type FutureGroup struct{ storage [14]uint32 }
-type EventLoop struct{ storage [177]uint32 }
+type EventLoop struct{ storage [187]uint32 }
+type Timer struct{ storage [5]uint32 }
+type HangupHook struct{ storage [3]uint32 }
+type ParkHook struct{ storage [3]uint32 }
 type IPCFuture struct{ storage [20]uint32 }
 type FSRequest struct{ storage [28]uint32 }
 type FSOperation struct{ storage [32]uint32 }
@@ -173,6 +181,27 @@ func wasmEventLoopDrain(*EventLoop, int32) int32
 
 //export wasmos_sys_wasm_event_loop_add_endpoint
 func wasmEventLoopAddEndpoint(*EventLoop, int32) int32
+
+//export wasmos_sys_wasm_event_loop_add_doorbell
+func wasmEventLoopAddDoorbell(*EventLoop, int32, Callback, unsafe.Pointer) int32
+
+//export wasmos_sys_wasm_event_loop_add_timer
+func wasmEventLoopAddTimer(*EventLoop, *Timer, int32, Callback, unsafe.Pointer) int32
+
+//export wasmos_sys_wasm_event_loop_cancel_timer
+func wasmEventLoopCancelTimer(*EventLoop, *Timer)
+
+//export wasmos_sys_wasm_event_loop_add_hangup_hook
+func wasmEventLoopAddHangupHook(*EventLoop, *HangupHook) int32
+
+//export wasmos_sys_wasm_event_loop_remove_hangup_hook
+func wasmEventLoopRemoveHangupHook(*EventLoop, *HangupHook)
+
+//export wasmos_sys_wasm_event_loop_add_park_hook
+func wasmEventLoopAddParkHook(*EventLoop, *ParkHook) int32
+
+//export wasmos_sys_wasm_event_loop_remove_park_hook
+func wasmEventLoopRemoveParkHook(*EventLoop, *ParkHook)
 
 //export wasmos_sys_wasm_ipc_future_init
 func wasmIPCFutureInit(*IPCFuture, IPCReplyStatus, unsafe.Pointer)
@@ -566,6 +595,96 @@ func (loop *EventLoop) AddEndpoint(endpoint int32) int32 {
 		return -1
 	}
 	return wasmEventLoopAddEndpoint(loop, endpoint)
+}
+
+// AddDoorbell makes the loop take the doorbell endpoint, a notification
+// endpoint this process owns: it joins the select set, and every Poll and Drain
+// takes it and calls onRing (a wasm table address) with user when it was
+// raised, whether or not a message was delivered too. At most two per loop.
+// Returns 0, or WASMOS_INVAL, WASMOS_FULL, WASMOS_NOENT (no select set) or the
+// select_add failure; a nil loop is WASMOS_INVAL (-1, #577).
+func (loop *EventLoop) AddDoorbell(endpoint int32, onRing Callback, user unsafe.Pointer) int32 {
+	if loop == nil {
+		return -1
+	}
+	return wasmEventLoopAddDoorbell(loop, endpoint, onRing, user)
+}
+
+// AddTimer arms timer to call onExpire (a wasm table address) with user once,
+// deadlineMs milliseconds from now, re-arming it if armed. A park is bounded by
+// the earliest timer, and a poll runs the expired ones before it dispatches.
+// The timer must stay live until it expires or is cancelled. Returns 0 or
+// WASMOS_INVAL; a nil loop is WASMOS_INVAL (-1, #577).
+func (loop *EventLoop) AddTimer(timer *Timer, deadlineMs int32, onExpire Callback, user unsafe.Pointer) int32 {
+	if loop == nil {
+		return -1
+	}
+	return wasmEventLoopAddTimer(loop, timer, deadlineMs, onExpire, user)
+}
+
+// CancelTimer unlinks timer if it is armed; otherwise it does nothing.
+func (loop *EventLoop) CancelTimer(timer *Timer) {
+	if loop != nil {
+		wasmEventLoopCancelTimer(loop, timer)
+	}
+}
+
+// Armed reports whether the timer is linked into a loop, waiting for its
+// deadline (wasmos_sys_timer_t.armed, the third word).
+func (timer *Timer) Armed() bool {
+	return timer.storage[2] != 0
+}
+
+// Init sets the callback (a wasm table address, called with user and the
+// hangup message) that the hook runs for every hangup once added
+// (wasmos_sys_hangup_hook_t: next, on_hangup, user).
+func (hook *HangupHook) Init(onHangup Callback, user unsafe.Pointer) {
+	hook.storage[0] = 0
+	hook.storage[1] = uint32(onHangup)
+	hook.storage[2] = uint32(uintptr(user))
+}
+
+// AddHangupHook adds hook, which then runs for every hangup the loop delivers,
+// after the intents are released and before the type or default handler, in
+// the order hooks were added. Returns 0 or WASMOS_INVAL; a nil loop is
+// WASMOS_INVAL (-1, #577).
+func (loop *EventLoop) AddHangupHook(hook *HangupHook) int32 {
+	if loop == nil {
+		return -1
+	}
+	return wasmEventLoopAddHangupHook(loop, hook)
+}
+
+// RemoveHangupHook removes hook; a hook that was not added is left alone.
+func (loop *EventLoop) RemoveHangupHook(hook *HangupHook) {
+	if loop != nil {
+		wasmEventLoopRemoveHangupHook(loop, hook)
+	}
+}
+
+// Init sets the callback (a wasm table address, called with user) that the
+// hook runs before every park once added (wasmos_sys_park_hook_t: next,
+// on_park, user).
+func (hook *ParkHook) Init(onPark Callback, user unsafe.Pointer) {
+	hook.storage[0] = 0
+	hook.storage[1] = uint32(onPark)
+	hook.storage[2] = uint32(uintptr(user))
+}
+
+// AddParkHook adds hook, which then runs immediately before every park of the
+// loop. Returns 0 or WASMOS_INVAL; a nil loop is WASMOS_INVAL (-1, #577).
+func (loop *EventLoop) AddParkHook(hook *ParkHook) int32 {
+	if loop == nil {
+		return -1
+	}
+	return wasmEventLoopAddParkHook(loop, hook)
+}
+
+// RemoveParkHook removes hook; a hook that was not added is left alone.
+func (loop *EventLoop) RemoveParkHook(hook *ParkHook) {
+	if loop != nil {
+		wasmEventLoopRemoveParkHook(loop, hook)
+	}
 }
 
 // Init connects this caller-owned operation to a reply-status callback. The

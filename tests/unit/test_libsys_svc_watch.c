@@ -199,6 +199,12 @@ int32_t wasmos_sched_ticks(void) {
     return (int32_t)g_ticks;
 }
 
+/* The loop here takes no doorbell: a notification endpoint is never raised. */
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+
 /* ------------------------------------------------------------- fixture */
 
 static wasmos_sys_event_loop_t g_loop;

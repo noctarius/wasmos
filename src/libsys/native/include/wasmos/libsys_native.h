@@ -90,15 +90,65 @@ typedef struct {
 /* Endpoints a native loop takes messages from besides its receiver endpoint
  * (wasmos_sys_native_event_loop_add_endpoint), as in the WASM variant. */
 #define WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS 7u
+/* Doorbells a native loop takes (wasmos_sys_native_event_loop_add_doorbell), as
+ * in the WASM variant.
+ * TODO(#1085): the slots are a fixed array; a third doorbell is refused with
+ * WASMOS_FULL. */
+#define WASMOS_SYS_NATIVE_LOOP_DOORBELLS 2u
+
+/* The callback of a doorbell, a timer or a pre-park hook. It runs on the
+ * poller's stack and must not block. */
+typedef void (*wasmos_sys_native_loop_fn)(void* user);
+
+/* One doorbell slot: a notification endpoint the service owns, which every poll
+ * takes (api->ipc_notification_take) and answers by running on_ring when it was
+ * raised. */
+typedef struct {
+    uint32_t endpoint;
+    wasmos_sys_native_loop_fn on_ring;
+    void* user;
+} wasmos_sys_native_doorbell_t;
+
+/* Caller-owned one-shot timer (wasmos_sys_native_event_loop_add_timer), as in
+ * the WASM variant: linked into the loop's deadline-sorted list while armed,
+ * unlinked before on_expire runs. deadline_tick is an api->sched_ticks value,
+ * compared wrap-safe. */
+typedef struct wasmos_sys_native_timer {
+    struct wasmos_sys_native_timer* next;
+    uint32_t deadline_tick;
+    uint8_t armed;
+    wasmos_sys_native_loop_fn on_expire;
+    void* user;
+} wasmos_sys_native_timer_t;
+
+/* Caller-owned hangup hook (wasmos_sys_native_event_loop_add_hangup_hook): the
+ * caller sets on_hangup and user; `next` is the loop's. */
+typedef struct wasmos_sys_native_hangup_hook {
+    struct wasmos_sys_native_hangup_hook* next;
+    void (*on_hangup)(void* user, const nd_ipc_message_t* msg);
+    void* user;
+} wasmos_sys_native_hangup_hook_t;
+
+/* Caller-owned pre-park hook (wasmos_sys_native_event_loop_add_park_hook): the
+ * caller sets on_park and user; `next` is the loop's. */
+typedef struct wasmos_sys_native_park_hook {
+    struct wasmos_sys_native_park_hook* next;
+    wasmos_sys_native_loop_fn on_park;
+    void* user;
+} wasmos_sys_native_park_hook_t;
 
 /* Event loop state for native drivers: intent table for request/reply matching
  * and handler table for unsolicited message dispatch. Caller-owned; `api` is
  * the borrowed driver table every operation goes through, and next_request_id
  * is the per-loop counter intent_send() draws from, so concurrent loops in one
- * service need disjoint ranges. Owns no select-set: poll() never blocks. It
- * takes messages from its receiver endpoint and from every endpoint added with
+ * service need disjoint ranges. poll() never blocks. It takes messages from its
+ * receiver endpoint and from every endpoint added with
  * wasmos_sys_native_event_loop_add_endpoint, in turn; msg->destination says
- * which. */
+ * which. A service parks between polls, in its idle hook, with
+ * wasmos_sys_native_event_loop_park, which waits on a select set over the
+ * loop's endpoints and doorbells. The loop keeps the same doorbells, timers,
+ * hangup hooks and pre-park hooks as the WASM variant
+ * (docs/architecture/33-completion-ports.md, "Event-Loop Support"). */
 typedef struct {
     wasmos_driver_api_t* api;
     uint32_t receiver_endpoint;
@@ -110,6 +160,17 @@ typedef struct {
     uint32_t extra_endpoints[WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS];
     uint32_t extra_count;
     uint32_t take_cursor; /* where the next take starts (round robin) */
+    wasmos_sys_native_doorbell_t doorbells[WASMOS_SYS_NATIVE_LOOP_DOORBELLS];
+    uint32_t doorbell_count;
+    /* Bumped by add_endpoint and add_doorbell. park() rebuilds its select set
+     * (select_id, WASMOS_SYS_NATIVE_ENDPOINT_NONE until the first park) when
+     * select_generation, the generation it was built for, differs. */
+    uint32_t endpoint_generation;
+    uint32_t select_generation;
+    uint32_t select_id;
+    wasmos_sys_native_timer_t* timers; /* armed, earliest deadline first */
+    wasmos_sys_native_hangup_hook_t* hangup_hooks;
+    wasmos_sys_native_park_hook_t* park_hooks;
 } wasmos_sys_native_event_loop_t;
 
 typedef struct wasmos_sys_native_random_request wasmos_sys_native_random_request_t;
@@ -403,13 +464,16 @@ int32_t wasmos_sys_native_intent_on_reject(wasmos_sys_native_event_loop_t* loop,
                                            wasmos_sys_native_intent_reject_fn on_reject);
 /* Dispatch at most `budget` queued messages (0 is treated as 1) and return how
  * many ran, or WASMOS_ERR_LIBSYS_BAD_ARGS when the loop has no usable
- * driver_api. Never blocks: unlike
- * the WASM variant it owns no select-set, so a service that must sleep at idle
- * does so in its idle hook.
+ * driver_api. Never blocks: a service that must sleep at idle parks in its
+ * idle hook (wasmos_sys_native_event_loop_park).
+ * Before it takes a message, every poll runs each expired timer and takes
+ * every doorbell, running the callback of each raised one, whether or not the
+ * poll then finds a message.
  * A WASMOS_IPC_HEALTH_REQ liveness probe is answered here with
  * WASMOS_IPC_HEALTH_RESP and reaches no intent or handler. A WASMOS_IPC_HANGUP
  * first releases every intent whose request went to the endpoint it names in
- * arg0, running each one's reject callback with WASMOS_PEER_GONE. Every message
+ * arg0, running each one's reject callback with WASMOS_PEER_GONE, and then runs
+ * every hangup hook. Every message
  * other than a probe then goes to the matching intent, else the handler for its
  * type, else the default handler; a message matching none of those is still
  * counted as handled and dropped. An empty queue ends the drain early. A receive error on the
@@ -425,6 +489,65 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
  * WASMOS_FULL past WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS. */
 int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t* loop,
                                                   uint32_t endpoint);
+/* Take the doorbell `endpoint`, a notification endpoint the service owns
+ * (api->ipc_notification_create): every poll takes it and runs on_ring(user)
+ * when it was raised, and park() wakes when it is raised. It is never received
+ * from and stays with the loop for its life. Returns WASMOS_ERR_NONE;
+ * WASMOS_INVAL for a NULL loop or callback, IPC_ENDPOINT_NONE, or an endpoint
+ * the loop already takes from; WASMOS_FULL past
+ * WASMOS_SYS_NATIVE_LOOP_DOORBELLS. */
+int32_t wasmos_sys_native_event_loop_add_doorbell(wasmos_sys_native_event_loop_t* loop,
+                                                  uint32_t endpoint,
+                                                  wasmos_sys_native_loop_fn on_ring, void* user);
+/* Arm the caller-owned `timer` to run on_expire(user) once, deadline_ms
+ * milliseconds from now in api->sched_ticks (WASMOS_SCHED_TICK_HZ), rounding
+ * up; an armed timer is re-armed. Every poll runs the expired timers, and
+ * park() is bounded by the earliest one. The record must stay live until it
+ * expires or is cancelled. Returns WASMOS_ERR_NONE, or
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop, timer or callback, or an api
+ * without sched_ticks. */
+int32_t wasmos_sys_native_event_loop_add_timer(wasmos_sys_native_event_loop_t* loop,
+                                               wasmos_sys_native_timer_t* timer,
+                                               uint32_t deadline_ms,
+                                               wasmos_sys_native_loop_fn on_expire, void* user);
+/* Unlink `timer` if it is armed on the loop; otherwise a no-op. */
+void wasmos_sys_native_event_loop_cancel_timer(wasmos_sys_native_event_loop_t* loop,
+                                               wasmos_sys_native_timer_t* timer);
+/* Add the caller-owned `hook` (on_hangup and user set by the caller): it runs
+ * for every WASMOS_IPC_HANGUP the loop delivers, after the intents are released
+ * and before the type or default handler, in the order hooks were added.
+ * Adding a hook already on the list changes nothing. Returns WASMOS_ERR_NONE,
+ * or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop, hook or callback. */
+int32_t wasmos_sys_native_event_loop_add_hangup_hook(wasmos_sys_native_event_loop_t* loop,
+                                                     wasmos_sys_native_hangup_hook_t* hook);
+/* Remove `hook` from the hangup hooks; a hook not on the list is left alone. */
+void wasmos_sys_native_event_loop_remove_hangup_hook(wasmos_sys_native_event_loop_t* loop,
+                                                     wasmos_sys_native_hangup_hook_t* hook);
+/* Add the caller-owned `hook` (on_park and user set by the caller): it runs
+ * immediately before every wait of park(), in the order hooks were added.
+ * Adding a hook already on the list changes nothing. Returns WASMOS_ERR_NONE,
+ * or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop, hook or callback. */
+int32_t wasmos_sys_native_event_loop_add_park_hook(wasmos_sys_native_event_loop_t* loop,
+                                                   wasmos_sys_native_park_hook_t* hook);
+/* Remove `hook` from the pre-park hooks; a hook not on the list is left
+ * alone. */
+void wasmos_sys_native_event_loop_remove_park_hook(wasmos_sys_native_event_loop_t* loop,
+                                                   wasmos_sys_native_park_hook_t* hook);
+/* Park the calling thread until one of the loop's endpoints has a message, a
+ * doorbell is raised, the earliest timer is due, or timeout_ms elapses (0 =
+ * no bound but the timers). For a service's idle hook, between polls; it
+ * dequeues nothing. The wait is on a select set over the receiver endpoint, the
+ * added endpoints and the doorbells, built on the first park and rebuilt
+ * (api->ipc_select_destroy + api->ipc_select_listen) whenever
+ * endpoint_generation has changed since. The pre-park hooks run immediately
+ * before the wait. A timer that is already due returns at once, with no wait
+ * and no hook. Returns WASMOS_ERR_NONE after any wake or timeout;
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or an api without the select or
+ * sched_current_pid hooks (or sched_ticks while a timer is armed); or the
+ * negative code of a select set that could not be built (more endpoints than
+ * IPC_SELECT_EPS_MAX) or a wait that failed. */
+int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
+                                          uint32_t timeout_ms);
 
 /* ---------------------------------------------------- service-name watches
  *

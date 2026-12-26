@@ -704,6 +704,276 @@ static int test_a_loop_takes_from_its_added_endpoints(void) {
     return 0;
 }
 
+/* The doorbell, timer, hook and park state of the native loop
+ * (docs/architecture/33-completion-ports.md, "Event-Loop Support"): a scripted
+ * notification counter per doorbell, a settable tick clock, and a select set
+ * whose listen/destroy/wait record what the loop asked for. reset_loop_state()
+ * clears them. */
+static uint32_t g_bell_count[2];
+static uint32_t g_bell_takes;
+static uint32_t g_ticks;
+static uint32_t g_listen_calls;
+static uint32_t g_listen_eps[16];
+static uint32_t g_listen_count;
+static uint32_t g_destroy_calls;
+static uint32_t g_wait_calls;
+static uint32_t g_wait_timeout;
+static uint32_t g_wait_select;
+static uint32_t g_rings;
+static char g_order[16];
+static uint32_t g_order_len;
+
+static void reset_loop_state(void) {
+    g_bell_count[0] = g_bell_count[1] = 0u;
+    g_bell_takes = 0u;
+    g_ticks = 0u;
+    g_listen_calls = g_listen_count = g_destroy_calls = 0u;
+    memset(g_listen_eps, 0, sizeof(g_listen_eps));
+    g_wait_calls = g_wait_timeout = g_wait_select = 0u;
+    g_rings = 0u;
+    memset(g_order, 0, sizeof(g_order));
+    g_order_len = 0u;
+}
+
+/* Appends one character naming the callback that ran, so a case can pin the
+ * order callbacks ran in. */
+static void order_mark(char c) {
+    if (g_order_len + 1u < sizeof(g_order)) {
+        g_order[g_order_len++] = c;
+    }
+}
+
+/* Doorbells 60 and 61: read-and-clear, as ipc_notification_take is. */
+static int fake_notification_take(uint32_t owner_context_id, uint32_t endpoint) {
+    (void)owner_context_id;
+    g_bell_takes++;
+    if (endpoint != 60u && endpoint != 61u) {
+        return WASMOS_NOENT;
+    }
+    const uint32_t count = g_bell_count[endpoint - 60u];
+    g_bell_count[endpoint - 60u] = 0u;
+    return (int)count;
+}
+
+static uint32_t fake_sched_ticks(void) {
+    return g_ticks;
+}
+
+static int fake_select_listen(uint32_t owner_context_id, const uint32_t* endpoints, uint32_t count,
+                              uint32_t* out_select_id) {
+    (void)owner_context_id;
+    g_listen_calls++;
+    g_listen_count = count;
+    for (uint32_t i = 0; i < count && i < 16u; ++i) {
+        g_listen_eps[i] = endpoints[i];
+    }
+    *out_select_id = 300u + g_listen_calls;
+    return 0;
+}
+
+static void fake_select_destroy(uint32_t select_id, uint32_t owner_context_id) {
+    (void)select_id;
+    (void)owner_context_id;
+    g_destroy_calls++;
+}
+
+/* Returns at once: the timeout it was asked for is the observable. A bounded
+ * wait advances the clock by its timeout, as an elapsed window would. */
+static int fake_select_wait(uint32_t select_id, uint32_t owner_context_id, uint32_t* out_ready_ep,
+                            uint32_t timeout_ms) {
+    (void)owner_context_id;
+    (void)out_ready_ep;
+    g_wait_calls++;
+    g_wait_select = select_id;
+    g_wait_timeout = timeout_ms;
+    if (timeout_ms != 0u) {
+        g_ticks += (uint32_t)(((uint64_t)timeout_ms * WASMOS_SCHED_TICK_HZ + 999u) / 1000u);
+    }
+    return 1; /* IPC_EMPTY: a timeout */
+}
+
+static void on_ring(void* user) {
+    (void)user;
+    g_rings++;
+}
+
+static void on_order(void* user) {
+    order_mark(*(const char*)user);
+}
+
+static void on_hangup_hook(void* user, const nd_ipc_message_t* msg) {
+    if (msg->type == WASMOS_IPC_HANGUP) {
+        order_mark(*(const char*)user);
+    }
+}
+
+static void on_hangup_handler(void* user, const nd_ipc_message_t* msg) {
+    (void)user;
+    if (msg->type == WASMOS_IPC_HANGUP) {
+        order_mark('H');
+    }
+}
+
+/* The wait count a pre-park hook saw when it ran, so a case can pin that it
+ * ran BEFORE the wait. */
+static uint32_t g_hook_saw_waits;
+static void on_park_hook(void* user) {
+    (void)user;
+    g_hook_saw_waits = g_wait_calls;
+    order_mark('P');
+}
+
+/* Every native poll takes every doorbell, also when it delivers a message, so
+ * steady traffic cannot hide a raised doorbell; an unraised one runs nothing. */
+static int test_a_native_poll_takes_its_doorbells_every_time(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    reset_transport();
+    reset_loop_state();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    api.ipc_notification_take = fake_notification_take;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    if (wasmos_sys_native_event_loop_add_doorbell(&loop, 60u, on_ring, NULL) != WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_loop_add_doorbell(&loop, 60u, on_ring, NULL) != WASMOS_INVAL ||
+        wasmos_sys_native_event_loop_add_doorbell(&loop, 55u, on_ring, NULL) != WASMOS_INVAL ||
+        wasmos_sys_native_event_loop_add_doorbell(&loop, 61u, NULL, NULL) != WASMOS_INVAL ||
+        wasmos_sys_native_event_loop_add_doorbell(&loop, 61u, on_ring, NULL) != WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_loop_add_doorbell(&loop, 62u, on_ring, NULL) != WASMOS_FULL ||
+        wasmos_sys_native_event_loop_add_endpoint(&loop, 61u) != WASMOS_INVAL) {
+        return __LINE__;
+    }
+    for (uint32_t round = 0; round < 3u; ++round) {
+        queued_reply = (nd_ipc_message_t){.type = 0x777u, .source = 70u};
+        reply_queued = 1u;
+        g_bell_count[0] = 3u;
+        if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 || g_rings != round + 1u ||
+            g_bell_count[0] != 0u) {
+            return __LINE__; /* the message was delivered AND the doorbell taken */
+        }
+    }
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 0 || g_rings != 3u || g_bell_takes != 8u) {
+        return __LINE__; /* an unraised doorbell is taken and runs nothing */
+    }
+    return 0;
+}
+
+/* park() waits on a set over the receiver, the added endpoints and the
+ * doorbells; it is built once and rebuilt only after endpoint_generation
+ * changes. The pre-park hooks run immediately before each wait. */
+static int test_a_native_park_rebuilds_its_set_on_a_new_generation(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_park_hook_t first = {.on_park = on_park_hook};
+    wasmos_sys_native_park_hook_t second = {.on_park = on_order, .user = (void*)"Q"};
+    reset_transport();
+    reset_loop_state();
+    api.sched_current_pid = fake_current_pid;
+    api.ipc_select_listen = fake_select_listen;
+    api.ipc_select_wait = fake_select_wait;
+    api.ipc_select_destroy = fake_select_destroy;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    if (wasmos_sys_native_event_loop_add_park_hook(&loop, &first) != WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_loop_add_park_hook(&loop, &second) != WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_loop_add_park_hook(&loop, &first) != WASMOS_ERR_NONE) {
+        return __LINE__;
+    }
+    if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_listen_calls != 1u ||
+        g_listen_count != 1u || g_listen_eps[0] != 55u || g_wait_select != 301u ||
+        g_wait_timeout != 0u || g_hook_saw_waits != 0u || strcmp(g_order, "PQ") != 0) {
+        return __LINE__; /* first park: a set over the receiver; hooks before the wait */
+    }
+    if (wasmos_sys_native_event_loop_park(&loop, 25u) != WASMOS_ERR_NONE || g_listen_calls != 1u ||
+        g_destroy_calls != 0u || g_wait_calls != 2u || g_wait_timeout != 25u ||
+        g_hook_saw_waits != 1u || strcmp(g_order, "PQPQ") != 0) {
+        return __LINE__; /* same generation: the set is reused */
+    }
+    if (wasmos_sys_native_event_loop_add_endpoint(&loop, 56u) != WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_loop_add_doorbell(&loop, 60u, on_ring, NULL) != WASMOS_ERR_NONE) {
+        return __LINE__;
+    }
+    wasmos_sys_native_event_loop_remove_park_hook(&loop, &second);
+    if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_destroy_calls != 1u ||
+        g_listen_calls != 2u || g_listen_count != 3u || g_listen_eps[0] != 55u ||
+        g_listen_eps[1] != 56u || g_listen_eps[2] != 60u || g_wait_select != 302u ||
+        strcmp(g_order, "PQPQP") != 0) {
+        return __LINE__; /* rebuilt over all three; the removed hook no longer runs */
+    }
+    return 0;
+}
+
+/* Timers fire in deadline order across the tick counter's wrap, and park() is
+ * bounded by the earliest one; two hangup hooks and the app's handler all see
+ * one hangup, hooks first. */
+static int test_native_timers_and_hangup_hooks(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_timer_t late = {0};
+    wasmos_sys_native_timer_t early = {0};
+    wasmos_sys_native_timer_t middle = {0};
+    wasmos_sys_native_timer_t cancelled = {0};
+    wasmos_sys_native_hangup_hook_t one = {.on_hangup = on_hangup_hook, .user = (void*)"1"};
+    wasmos_sys_native_hangup_hook_t two = {.on_hangup = on_hangup_hook, .user = (void*)"2"};
+    reset_transport();
+    reset_loop_state();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    api.ipc_select_listen = fake_select_listen;
+    api.ipc_select_wait = fake_select_wait;
+    api.ipc_select_destroy = fake_select_destroy;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    if (wasmos_sys_native_event_loop_add_timer(&loop, &early, 20u, on_order, (void*)"e") !=
+        WASMOS_ERR_LIBSYS_BAD_ARGS) {
+        return __LINE__; /* no clock in the api */
+    }
+    api.sched_ticks = fake_sched_ticks;
+    g_ticks = 0xFFFFFFF0u; /* the deadlines below wrap */
+    if (wasmos_sys_native_event_loop_add_timer(&loop, &late, 100u, on_order, (void*)"l") != 0 ||
+        wasmos_sys_native_event_loop_add_timer(&loop, &early, 20u, on_order, (void*)"e") != 0 ||
+        wasmos_sys_native_event_loop_add_timer(&loop, &cancelled, 40u, on_order, (void*)"x") != 0 ||
+        wasmos_sys_native_event_loop_add_timer(&loop, &middle, 60u, on_order, (void*)"m") != 0) {
+        return __LINE__;
+    }
+    wasmos_sys_native_event_loop_cancel_timer(&loop, &cancelled);
+    while (loop.timers) {
+        if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE ||
+            wasmos_sys_native_event_loop_poll(&loop, 1u) != 0) {
+            return __LINE__;
+        }
+    }
+    if (strcmp(g_order, "eml") != 0 || g_wait_calls != 3u || cancelled.armed) {
+        return __LINE__; /* deadline order across the wrap; the cancelled timer never ran */
+    }
+    /* A due timer is not waited for. */
+    if (wasmos_sys_native_event_loop_add_timer(&loop, &early, 0u, on_order, (void*)"z") != 0 ||
+        wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_wait_calls != 3u ||
+        wasmos_sys_native_event_loop_poll(&loop, 1u) != 0 || strcmp(g_order, "emlz") != 0) {
+        return __LINE__;
+    }
+
+    g_order_len = 0u;
+    memset(g_order, 0, sizeof(g_order));
+    if (wasmos_sys_native_event_loop_add_hangup_hook(&loop, &one) != WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_loop_add_hangup_hook(&loop, &two) != WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_register(&loop, WASMOS_IPC_HANGUP, on_hangup_handler, NULL) != 0) {
+        return __LINE__;
+    }
+    queued_reply = (nd_ipc_message_t){.type = WASMOS_IPC_HANGUP, .source = 1u, .arg0 = 44u};
+    reply_queued = 1u;
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 || strcmp(g_order, "12H") != 0) {
+        return __LINE__;
+    }
+    wasmos_sys_native_event_loop_remove_hangup_hook(&loop, &one);
+    queued_reply = (nd_ipc_message_t){.type = WASMOS_IPC_HANGUP, .source = 1u, .arg0 = 44u};
+    reply_queued = 1u;
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 || strcmp(g_order, "12H2H") != 0) {
+        return __LINE__; /* the removed hook no longer runs */
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -720,6 +990,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_loop_takes_from_its_added_endpoints),
         WASMOS_TEST_CASE(test_a_servers_hangup_rejects_its_future),
         WASMOS_TEST_CASE(test_a_send_awaits_its_destination),
+        WASMOS_TEST_CASE(test_a_native_poll_takes_its_doorbells_every_time),
+        WASMOS_TEST_CASE(test_a_native_park_rebuilds_its_set_on_a_new_generation),
+        WASMOS_TEST_CASE(test_native_timers_and_hangup_hooks),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

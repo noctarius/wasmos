@@ -286,6 +286,46 @@ pub const LoopRecord = extern struct {
     user: ?*anyopaque = null,
 };
 
+/// Callback of a doorbell, a timer or a pre-park hook (wasmos_sys_loop_fn).
+/// Runs on the poller's stack and must not block.
+pub const LoopFn = *const fn (?*anyopaque) callconv(.c) void;
+
+/// One doorbell slot of the loop (wasmos_sys_doorbell_t), two per loop
+/// (WASMOS_SYS_LOOP_DOORBELLS). Owned by the C loop.
+pub const Doorbell = extern struct {
+    endpoint: i32 = -1,
+    on_ring: ?LoopFn = null,
+    user: ?*anyopaque = null,
+};
+
+/// Caller-owned one-shot timer (wasmos_sys_timer_t), armed with
+/// `EventLoop.addTimer`. While armed it is linked into the loop and must not
+/// move.
+pub const Timer = extern struct {
+    next: ?*Timer = null,
+    deadline_tick: u32 = 0,
+    armed: i32 = 0,
+    on_expire: ?LoopFn = null,
+    user: ?*anyopaque = null,
+};
+
+/// Caller-owned hangup hook (wasmos_sys_hangup_hook_t): `on_hangup` runs for
+/// every WASMOS_IPC_HANGUP the loop delivers, after the intents are released
+/// and before the type or default handler. While added it must not move.
+pub const HangupHook = extern struct {
+    next: ?*HangupHook = null,
+    on_hangup: ?*const fn (?*anyopaque, *const IpcMessage) callconv(.c) void = null,
+    user: ?*anyopaque = null,
+};
+
+/// Caller-owned pre-park hook (wasmos_sys_park_hook_t): `on_park` runs
+/// immediately before every park of the loop. While added it must not move.
+pub const ParkHook = extern struct {
+    next: ?*ParkHook = null,
+    on_park: ?LoopFn = null,
+    user: ?*anyopaque = null,
+};
+
 /// The IPC demultiplexer: one receive endpoint, a table of in-flight requests
 /// keyed by request id and the endpoint each went to, and a table of
 /// per-message-type handlers. Caller-owned and
@@ -319,6 +359,14 @@ pub const EventLoop = extern struct {
     /// `intents`: it runs with WASMOS_PEER_GONE when the kernel reports the
     /// end of the endpoint the request went to.
     intent_on_reject: [16]?*const anyopaque = @splat(null),
+    /// Doorbell slots (`addDoorbell`), `doorbell_count` of them in use.
+    doorbells: [2]Doorbell = @splat(.{}),
+    doorbell_count: i32 = 0,
+    /// Armed timers, earliest deadline first, and the hangup and pre-park
+    /// hooks in the order they were added.
+    timers: ?*Timer = null,
+    hangup_hooks: ?*HangupHook = null,
+    park_hooks: ?*ParkHook = null,
 
     /// Binds the loop to `receiver_endpoint` and seeds its request ids at
     /// `request_id_base`, clearing both tables. Also creates a select set over
@@ -376,6 +424,43 @@ pub const EventLoop = extern struct {
     /// WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add failure.
     pub fn addEndpoint(self: *EventLoop, endpoint: i32) i32 {
         return wasmos_sys_wasm_event_loop_add_endpoint(self, endpoint);
+    }
+    /// Takes the doorbell `endpoint`, a notification endpoint this process
+    /// owns: it joins the select set, and every `poll`/`drain` takes it and
+    /// runs `on_ring(user)` when it was raised, whether or not a message was
+    /// delivered too. At most two per loop. Returns 0, or WASMOS_INVAL,
+    /// WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add failure.
+    pub fn addDoorbell(self: *EventLoop, endpoint: i32, on_ring: LoopFn, user: ?*anyopaque) i32 {
+        return wasmos_sys_wasm_event_loop_add_doorbell(self, endpoint, on_ring, user);
+    }
+    /// Arms `timer` to run `on_expire(user)` once, `deadline_ms` from now
+    /// (re-arming it if armed). A park is bounded by the earliest timer, and a
+    /// poll runs the expired ones before it dispatches. The timer must stay in
+    /// place until it expires or is cancelled. Returns 0 or WASMOS_INVAL.
+    pub fn addTimer(self: *EventLoop, timer: *Timer, deadline_ms: i32, on_expire: LoopFn, user: ?*anyopaque) i32 {
+        return wasmos_sys_wasm_event_loop_add_timer(self, timer, deadline_ms, on_expire, user);
+    }
+    /// Unlinks `timer` if it is armed; otherwise does nothing.
+    pub fn cancelTimer(self: *EventLoop, timer: *Timer) void {
+        wasmos_sys_wasm_event_loop_cancel_timer(self, timer);
+    }
+    /// Adds `hook` (its `on_hangup` set), which then runs for every hangup the
+    /// loop delivers, in the order hooks were added. Returns 0 or WASMOS_INVAL.
+    pub fn addHangupHook(self: *EventLoop, hook: *HangupHook) i32 {
+        return wasmos_sys_wasm_event_loop_add_hangup_hook(self, hook);
+    }
+    /// Removes `hook`; a hook that was not added is left alone.
+    pub fn removeHangupHook(self: *EventLoop, hook: *HangupHook) void {
+        wasmos_sys_wasm_event_loop_remove_hangup_hook(self, hook);
+    }
+    /// Adds `hook` (its `on_park` set), which then runs immediately before
+    /// every park. Returns 0 or WASMOS_INVAL.
+    pub fn addParkHook(self: *EventLoop, hook: *ParkHook) i32 {
+        return wasmos_sys_wasm_event_loop_add_park_hook(self, hook);
+    }
+    /// Removes `hook`; a hook that was not added is left alone.
+    pub fn removeParkHook(self: *EventLoop, hook: *ParkHook) void {
+        wasmos_sys_wasm_event_loop_remove_park_hook(self, hook);
     }
 };
 
@@ -525,6 +610,13 @@ extern fn wasmos_sys_wasm_event_loop_init(*EventLoop, i32, i32) void;
 extern fn wasmos_sys_wasm_event_loop_poll(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_loop_drain(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_loop_add_endpoint(*EventLoop, i32) i32;
+extern fn wasmos_sys_wasm_event_loop_add_doorbell(*EventLoop, i32, LoopFn, ?*anyopaque) i32;
+extern fn wasmos_sys_wasm_event_loop_add_timer(*EventLoop, *Timer, i32, LoopFn, ?*anyopaque) i32;
+extern fn wasmos_sys_wasm_event_loop_cancel_timer(*EventLoop, *Timer) void;
+extern fn wasmos_sys_wasm_event_loop_add_hangup_hook(*EventLoop, *HangupHook) i32;
+extern fn wasmos_sys_wasm_event_loop_remove_hangup_hook(*EventLoop, *HangupHook) void;
+extern fn wasmos_sys_wasm_event_loop_add_park_hook(*EventLoop, *ParkHook) i32;
+extern fn wasmos_sys_wasm_event_loop_remove_park_hook(*EventLoop, *ParkHook) void;
 extern fn wasmos_sys_wasm_event_register(*EventLoop, i32, MessageFn, ?*anyopaque) i32;
 extern fn wasmos_sys_wasm_intent_send(*EventLoop, i32, i32, i32, i32, i32, i32, i32, MessageFn, ?*anyopaque, ?*i32) i32;
 extern fn wasmos_sys_wasm_intent_cancel(*EventLoop, i32) void;

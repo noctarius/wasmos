@@ -22,6 +22,7 @@
  */
 
 import {
+    ipc_notification_take,
     ipc_peer_await,
     ipc_select_add,
     ipc_select_create,
@@ -29,6 +30,7 @@ import {
     ipc_select_wait_recv,
     ipc_send,
     ipc_try_recv_messages,
+    sched_ticks,
 } from "./wasmos_imports";
 import {Box, Coroutine, Future, FutureState, Promise, Runtime, Task} from "./coroutine";
 import {
@@ -50,6 +52,9 @@ import {
 const WASMOS_IPC_HEALTH_REQ: i32 = 0xff05;
 const WASMOS_IPC_HEALTH_RESP: i32 = 0xff85;
 const WASMOS_IPC_HANGUP: i32 = 0xff03;
+/* abi/constants.yaml WASMOS_SCHED_TICK_HZ: the rate sched_ticks advances at.
+ * Spelled out for the same reason. */
+const SCHED_TICK_HZ: u64 = 250;
 
 /* One wasmos_ipc_message_t (abi/hostcalls.yaml ipc_recv_messages): eight i32
  * words, type, request_id, arg0..arg3, source, destination. Every receive
@@ -65,6 +70,9 @@ export const HANDLER_MAX: i32 = 16;
 /** Endpoints a loop takes messages from besides its receiver endpoint
  * (addEndpoint): a select set watches at most eight, the receiver being one. */
 export const LOOP_EXTRA_ENDPOINTS: i32 = 7;
+/** Matches WASMOS_SYS_LOOP_DOORBELLS: doorbells a loop takes (addDoorbell).
+ * TODO(#1085): fixed; a third doorbell is refused with WASMOS_FULL. */
+export const LOOP_DOORBELLS: i32 = 2;
 /* Messages held for receive() when no handler claimed them. Bounded, because a
  * bump allocator cannot grow one; see poll's backpressure note. */
 export const DEFERRED_MAX: i32 = 8;
@@ -126,6 +134,46 @@ export abstract class OnReject {
 
 /** Work to do each time the loop goes idle; see EventLoop.idle. */
 export abstract class OnIdle {
+    abstract call(): void;
+}
+
+/**
+ * The callback of a doorbell (EventLoop.addDoorbell) or a timer
+ * (EventLoop.addTimer). It runs on the poller's stack and must not block.
+ */
+export abstract class OnLoopEvent {
+    abstract call(): void;
+}
+
+/**
+ * Caller-owned one-shot timer (wasmos_sys_timer_t), armed with
+ * EventLoop.addTimer: linked into the loop's deadline-sorted list while armed,
+ * unlinked before its callback runs. deadlineTick is a sched_ticks value,
+ * compared wrap-safe.
+ */
+export class Timer {
+    next: Timer | null = null;
+    deadlineTick: u32 = 0;
+    armed: bool = false;
+    onExpire: OnLoopEvent | null = null;
+}
+
+/**
+ * Caller-owned hangup hook (wasmos_sys_hangup_hook_t): call() runs for every
+ * WASMOS_IPC_HANGUP the loop delivers, after the intents are released and
+ * before the type or default handler. `next` is the loop's.
+ */
+export abstract class HangupHook {
+    next: HangupHook | null = null;
+    abstract call(msg: IpcMessage): void;
+}
+
+/**
+ * Caller-owned pre-park hook (wasmos_sys_park_hook_t): call() runs immediately
+ * before every park of the loop. `next` is the loop's.
+ */
+export abstract class ParkHook {
+    next: ParkHook | null = null;
     abstract call(): void;
 }
 
@@ -208,6 +256,17 @@ export class EventLoop {
     extraEndpoints: StaticArray<i32> = new StaticArray<i32>(LOOP_EXTRA_ENDPOINTS);
     extraCount: i32 = 0;
     takeCursor: i32 = 0;
+    /* Doorbells added with addDoorbell, doorbellCount of them, each taken on
+     * every poll; armed timers, earliest deadline first; hangup and pre-park
+     * hooks in the order they were added. */
+    doorbellEndpoints: StaticArray<i32> = new StaticArray<i32>(LOOP_DOORBELLS);
+    doorbellCallbacks: StaticArray<OnLoopEvent | null> = new StaticArray<OnLoopEvent | null>(
+        LOOP_DOORBELLS,
+    );
+    doorbellCount: i32 = 0;
+    timers: Timer | null = null;
+    hangupHooks: HangupHook | null = null;
+    parkHooks: ParkHook | null = null;
 
     constructor() {
         for (let i = 0; i < INTENT_MAX; ++i) unchecked((this.intents[i] = new Intent()));
@@ -232,6 +291,10 @@ export class EventLoop {
         this.idleIntervalMs = 0;
         this.extraCount = 0;
         this.takeCursor = 0;
+        this.doorbellCount = 0;
+        this.timers = null;
+        this.hangupHooks = null;
+        this.parkHooks = null;
         this.selectId = -1;
         if (receiverEndpoint >= 0) {
             const sel = ipc_select_create();
@@ -458,6 +521,9 @@ export class EventLoop {
         for (let i = 0; i < this.extraCount; ++i) {
             if (unchecked(this.extraEndpoints[i]) == endpoint) return WASMOS_INVAL;
         }
+        for (let i = 0; i < this.doorbellCount; ++i) {
+            if (unchecked(this.doorbellEndpoints[i]) == endpoint) return WASMOS_INVAL;
+        }
         if (this.extraCount >= LOOP_EXTRA_ENDPOINTS) return WASMOS_FULL;
         if (this.selectId <= 0) return WASMOS_NOENT;
         const rc = ipc_select_add(this.selectId, endpoint);
@@ -465,6 +531,200 @@ export class EventLoop {
         unchecked((this.extraEndpoints[this.extraCount] = endpoint));
         this.extraCount++;
         return 0;
+    }
+
+    /**
+     * Take the doorbell `endpoint`, a notification endpoint this process owns
+     * (ipc_notification_create): it joins the select set, so a park returns
+     * when it is raised, and every poll takes it (ipc_notification_take) and
+     * runs `onRing` when it was raised, whether or not a message was delivered
+     * too. It is never received from. Returns 0, WASMOS_INVAL for a negative
+     * endpoint or one the loop already takes from, WASMOS_FULL past
+     * LOOP_DOORBELLS, WASMOS_NOENT without a select set, or the select_add
+     * failure.
+     */
+    addDoorbell(endpoint: i32, onRing: OnLoopEvent): i32 {
+        if (endpoint < 0 || endpoint == this.receiverEndpoint) return WASMOS_INVAL;
+        for (let i = 0; i < this.extraCount; ++i) {
+            if (unchecked(this.extraEndpoints[i]) == endpoint) return WASMOS_INVAL;
+        }
+        for (let i = 0; i < this.doorbellCount; ++i) {
+            if (unchecked(this.doorbellEndpoints[i]) == endpoint) return WASMOS_INVAL;
+        }
+        if (this.doorbellCount >= LOOP_DOORBELLS) return WASMOS_FULL;
+        if (this.selectId <= 0) return WASMOS_NOENT;
+        const rc = ipc_select_add(this.selectId, endpoint);
+        if (rc != 0) return rc < 0 ? rc : WASMOS_INVAL;
+        unchecked((this.doorbellEndpoints[this.doorbellCount] = endpoint));
+        unchecked((this.doorbellCallbacks[this.doorbellCount] = onRing));
+        this.doorbellCount++;
+        return 0;
+    }
+
+    /* Take every doorbell and run the callback of each raised one. */
+    private takeDoorbells(): void {
+        for (let i = 0; i < this.doorbellCount; ++i) {
+            if (ipc_notification_take(unchecked(this.doorbellEndpoints[i])) > 0) {
+                const callback = unchecked(this.doorbellCallbacks[i]);
+                if (callback !== null) callback.call();
+            }
+        }
+    }
+
+    /**
+     * Arm `timer` to run `onExpire` once, `deadlineMs` milliseconds from now in
+     * scheduler ticks, rounding up; an armed timer is re-armed. A park is
+     * bounded by the earliest timer, and a poll runs every expired timer after
+     * its wait, before it dispatches. Returns 0, or WASMOS_INVAL for a negative
+     * deadlineMs.
+     */
+    addTimer(timer: Timer, deadlineMs: i32, onExpire: OnLoopEvent): i32 {
+        if (deadlineMs < 0) return WASMOS_INVAL;
+        this.cancelTimer(timer);
+        const ticks = <u32>((<u64>deadlineMs * SCHED_TICK_HZ + 999) / 1000);
+        timer.deadlineTick = <u32>sched_ticks() + ticks;
+        timer.onExpire = onExpire;
+        timer.armed = true;
+        /* After every timer due no later than this one: equal deadlines run in
+         * the order they were armed. */
+        let prev: Timer | null = null;
+        let cur = this.timers;
+        while (cur !== null && <i32>(cur.deadlineTick - timer.deadlineTick) <= 0) {
+            prev = cur;
+            cur = cur.next;
+        }
+        timer.next = cur;
+        if (prev === null) this.timers = timer;
+        else prev.next = timer;
+        return 0;
+    }
+
+    /** Unlink `timer` if it is armed on this loop; otherwise a no-op. */
+    cancelTimer(timer: Timer): void {
+        let prev: Timer | null = null;
+        let cur = this.timers;
+        while (cur !== null) {
+            if (cur === timer) {
+                if (prev === null) this.timers = cur.next;
+                else prev.next = cur.next;
+                break;
+            }
+            prev = cur;
+            cur = cur.next;
+        }
+        timer.next = null;
+        timer.armed = false;
+    }
+
+    /* Run every expired timer, earliest first, each unlinked before its
+     * callback runs. */
+    private runTimers(): void {
+        if (this.timers === null) return;
+        const now = <u32>sched_ticks();
+        while (this.timers !== null) {
+            const timer = <Timer>this.timers;
+            if (<i32>(now - timer.deadlineTick) < 0) break;
+            this.timers = timer.next;
+            timer.next = null;
+            timer.armed = false;
+            const callback = timer.onExpire;
+            if (callback !== null) callback.call();
+        }
+    }
+
+    /**
+     * Add `hook`: it runs for every hangup the loop delivers, after the intents
+     * are released and before the type or default handler, in the order hooks
+     * were added. Adding a hook already on the list changes nothing. Returns 0.
+     */
+    addHangupHook(hook: HangupHook): i32 {
+        let cur = this.hangupHooks;
+        if (cur === null) {
+            hook.next = null;
+            this.hangupHooks = hook;
+            return 0;
+        }
+        while (true) {
+            if (cur === hook) return 0;
+            const next = (<HangupHook>cur).next;
+            if (next === null) break;
+            cur = next;
+        }
+        hook.next = null;
+        (<HangupHook>cur).next = hook;
+        return 0;
+    }
+
+    /** Remove `hook` from the hangup hooks; one not on the list is left alone. */
+    removeHangupHook(hook: HangupHook): void {
+        let prev: HangupHook | null = null;
+        let cur = this.hangupHooks;
+        while (cur !== null) {
+            if (cur === hook) {
+                if (prev === null) this.hangupHooks = cur.next;
+                else prev.next = cur.next;
+                hook.next = null;
+                return;
+            }
+            prev = cur;
+            cur = cur.next;
+        }
+    }
+
+    /**
+     * Add `hook`: it runs immediately before every park of the loop, in the
+     * order hooks were added. Adding a hook already on the list changes
+     * nothing. Returns 0.
+     */
+    addParkHook(hook: ParkHook): i32 {
+        let cur = this.parkHooks;
+        if (cur === null) {
+            hook.next = null;
+            this.parkHooks = hook;
+            return 0;
+        }
+        while (true) {
+            if (cur === hook) return 0;
+            const next = (<ParkHook>cur).next;
+            if (next === null) break;
+            cur = next;
+        }
+        hook.next = null;
+        (<ParkHook>cur).next = hook;
+        return 0;
+    }
+
+    /** Remove `hook` from the pre-park hooks; one not on the list is left alone. */
+    removeParkHook(hook: ParkHook): void {
+        let prev: ParkHook | null = null;
+        let cur = this.parkHooks;
+        while (cur !== null) {
+            if (cur === hook) {
+                if (prev === null) this.parkHooks = cur.next;
+                else prev.next = cur.next;
+                hook.next = null;
+                return;
+            }
+            prev = cur;
+            cur = cur.next;
+        }
+    }
+
+    /* How long the next park may last (0 = unbounded): the earliest timer or
+     * `timeoutMs`, whichever is sooner; -1 when a timer is already due, so the
+     * poll must not park. */
+    private parkTimeout(timeoutMs: i32): i32 {
+        let timeout = timeoutMs > 0 ? timeoutMs : 0;
+        const first = this.timers;
+        if (first === null) return timeout;
+        const left = <i32>(first.deadlineTick - <u32>sched_ticks());
+        if (left <= 0) return -1;
+        /* Rounded up: the kernel rounds the milliseconds back up to whole
+         * ticks, so the wait never ends before the timer's tick. */
+        let ms = (<u64>left * 1000 + SCHED_TICK_HZ - 1) / SCHED_TICK_HZ;
+        if (ms > 0x7fffffff) ms = 0x7fffffff;
+        if (timeout == 0 || <i32>ms < timeout) timeout = <i32>ms;
+        return timeout;
     }
 
     /* The loop endpoint at `slot`: 0 is the receiver, the rest the extras in
@@ -495,16 +755,24 @@ export class EventLoop {
         return false;
     }
 
-    /* Park on the loop's select set and receive from the endpoint whose turn it
-     * is, in one host call whether the message was already queued or arrives
-     * during the park (ipc_select_wait_recv), as the C loop's
-     * wasmos_sys_event_loop_park does. `timeoutMs` 0 parks without a bound.
-     * Any outcome but a message or a timeout -- a wake for another endpoint of
-     * the set, a failed wait, a refused receive -- takes from the loop's
-     * endpoints in turn. False when that finds nothing of the loop's, as for a
+    /* Run the pre-park hooks, then park on the loop's select set and receive
+     * from the endpoint whose turn it is, in one host call whether the message
+     * was already queued or arrives during the park (ipc_select_wait_recv), as
+     * the C loop's wasmos_sys_event_loop_park does. `timeoutMs` 0 parks
+     * without a bound. Any outcome but a message or a timeout -- a wake for a
+     * doorbell or another endpoint of the set, a failed wait, a refused
+     * receive -- takes from the loop's endpoints in turn. False when that finds nothing of the loop's, as for a
      * wake for an endpoint the caller added to the set itself, whose message
      * stays queued for the caller. */
     private park(timeoutMs: i32): bool {
+        /* The pre-park hooks first; each may remove itself, so the next one is
+         * read before it runs. */
+        let hook = this.parkHooks;
+        while (hook !== null) {
+            const next = hook.next;
+            hook.call();
+            hook = next;
+        }
         const count = 1 + this.extraCount;
         const slot = this.takeCursor % count;
         const rc = ipc_select_wait_recv(
@@ -541,10 +809,17 @@ export class EventLoop {
             return;
         }
         /* A hangup releases the intents addressed to the endpoint it names,
-         * then is dispatched like any message: no hangup is discarded (doc 09,
-         * "Peer Hangup"). */
+         * runs the hangup hooks, then is dispatched like any message: no
+         * hangup is discarded (doc 09, "Peer Hangup"). */
         if (msg.type == WASMOS_IPC_HANGUP) {
             this.rejectPeer(msg.arg0);
+            /* Each hook may remove itself: the next one is read first. */
+            let hook = this.hangupHooks;
+            while (hook !== null) {
+                const next = hook.next;
+                hook.call(msg);
+                hook = next;
+            }
         }
         for (let i = 0; i < INTENT_MAX; ++i) {
             const intent = unchecked(this.intents[i]);
@@ -607,8 +882,11 @@ export class EventLoop {
      * first message comes from a park on the loop's select set, which returns at
      * once when one of the loop's endpoints already has a message, so a caller
      * that loops on poll() sleeps rather than spins; the rest of the budget
-     * takes only what is already queued. Without a select set poll takes only
-     * what is queued and never parks.
+     * takes only what is already queued. The park is bounded by the earliest
+     * timer, and a poll with a timer already due does not park. After the wait
+     * and before any dispatch, every expired timer runs and every doorbell is
+     * taken, on every poll. Without a select set poll takes only what is
+     * queued and never parks.
      *
      * NOT re-entrant, which is the one place this diverges from the C loop: C
      * reads each message into a stack local, AS has one loop-owned record so a
@@ -633,18 +911,24 @@ export class EventLoop {
         this.polling = true;
         const msg = this.message;
         let handled = 0;
-        for (let i = 0; i < budget; ++i) {
-            /* Only pull what there is room to hold. A message with nowhere to
-             * go stays in the kernel endpoint queue, which is backpressure; the
-             * alternative is dropping it. */
-            if (this.deferredCount >= DEFERRED_MAX) break;
-            if (i == 0 && this.selectId > 0) {
-                if (!this.park(timeoutMs)) break;
-            } else if (!this.take()) {
-                break;
-            }
+        /* Only pull what there is room to hold. A message with nowhere to go
+         * stays in the kernel endpoint queue, which is backpressure; the
+         * alternative is dropping it. */
+        let have = false;
+        if (this.deferredCount < DEFERRED_MAX) {
+            const timeout = this.parkTimeout(timeoutMs);
+            have = this.selectId > 0 && timeout >= 0 ? this.park(timeout) : this.take();
+        }
+        this.runTimers();
+        this.takeDoorbells();
+        if (have) {
             handled++;
             this.dispatch(msg);
+            for (let i = 1; i < budget; ++i) {
+                if (this.deferredCount >= DEFERRED_MAX || !this.take()) break;
+                handled++;
+                this.dispatch(msg);
+            }
         }
         this.polling = false;
         return handled;

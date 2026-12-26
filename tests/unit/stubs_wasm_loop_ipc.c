@@ -101,6 +101,16 @@ int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_me
                                           : wasmos_ipc_select_wait(sel);
     return waited < 0 ? waited : stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
+/* The loops here take no doorbell: a notification endpoint is never raised. */
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+/* The loops here arm no timer, so the clock never has to move. Weak: a suite
+ * linking this file with a clock of its own (stubs_libui_zig.c) keeps it. */
+__attribute__((weak)) int32_t wasmos_sched_ticks(void) {
+    return 0;
+}
 /* The FS request future (ipc_future_wasm.c) yields before re-sending a request
  * fs-manager answered BUSY; nothing here runs concurrently, so it returns. */
 int32_t wasmos_sched_yield(void) {

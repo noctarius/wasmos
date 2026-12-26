@@ -48,10 +48,13 @@
  * package of the listing has been asked about; and once a popup of the
  * context menu shows, "[explorer] menu <title> at <x> <y> <w> <h>: <entries>".
  * These lines arrive unprompted, on the console the shell started explorer
- * from, so one can land inside a command being typed there. Each is one
- * printf (one console write) and carries the bracketed tag every service's log
- * line carries, which is what tells a whole log line apart from the echo it
- * interrupts (scripts/qemu_test_framework.py, find_echo).
+ * from, so one can land inside a command being typed there. Each carries the
+ * bracketed tag every service's log line carries, which is what tells a whole
+ * log line apart from the echo it interrupts (scripts/qemu_test_framework.py,
+ * find_echo), and is one printf, which libc writes in one console write up to
+ * 256 bytes.
+ * TODO(#1100): a line past 256 bytes (a long path) is written in several
+ * console writes, and a key echoed between them cuts the line inside the echo.
  * Without either explorer produces no console output. The proc
  * endpoint comes from wasmos_startup_arg(0). Returns 0 once the window is
  * closed, 1 if the endpoints or the UI could not be created.
@@ -2390,10 +2393,13 @@ static void explorer_on_list_secondary(ui_context_t* ctx, int32_t id, int32_t in
 /* -vv: write where a popup of the context menu is once it shows,
  * "[explorer] menu <title> at <x> <y> <w> <h>: <entry> | <entry> ...", screen
  * coordinates, the entries top to bottom, every row the same height. The line
- * is formatted whole and written with one printf; entries past its end are
- * left out. */
+ * is formatted whole and written with one printf, newline included, within
+ * libc's 256-byte console write. An entry that does not fit whole is left out
+ * with every entry after it, and " ..." ends the line in their place. */
 static void explorer_menu_report_one(int32_t menu_id, const char* title, int32_t* reported) {
-    char line[EXPLORER_PATH_MAX + 96];
+    static const char more[] = " ...";
+    char line[255]; /* 254 characters and the NUL; the newline makes 255 */
+    char entry[sizeof(line)];
     size_t len;
     ui_rect_t r;
     if (!ui_menu_popup_rect(&g_ctx, menu_id, &r)) {
@@ -2413,16 +2419,23 @@ static void explorer_menu_report_one(int32_t menu_id, const char* title, int32_t
              (int)r.h);
     len = strlen(line);
     const ui_component_t* menu = ui_component_by_id(&g_ctx, menu_id);
-    for (int32_t cid = menu ? menu->first_child_id : 0; cid > 0 && len + 1 < sizeof(line);) {
+    for (int32_t cid = menu ? menu->first_child_id : 0; cid > 0;) {
         const ui_component_t* child = ui_component_by_id(&g_ctx, cid);
         if (!child)
             break;
-        snprintf(line + len,
-                 sizeof(line) - len,
-                 "%s %s",
-                 cid == menu->first_child_id ? "" : " |",
-                 ui_component_get_text(&g_ctx, cid));
-        len += strlen(line + len);
+        const int n = snprintf(entry,
+                               sizeof(entry),
+                               "%s %s",
+                               cid == menu->first_child_id ? "" : " |",
+                               ui_component_get_text(&g_ctx, cid));
+        /* An entry with others after it also leaves room for " ...". */
+        const size_t reserve = child->next_sibling_id > 0 ? sizeof(more) - 1 : 0;
+        if (n < 0 || len + (size_t)n + reserve + 1 > sizeof(line)) {
+            str_copy(line + len, sizeof(line) - len, more);
+            break;
+        }
+        str_copy(line + len, sizeof(line) - len, entry);
+        len += (size_t)n;
         cid = child->next_sibling_id;
     }
     printf("%s\n", line);

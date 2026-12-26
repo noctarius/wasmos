@@ -67,8 +67,16 @@ NOTE_MENU = re.compile(
 OPEN_WITH_MENU = re.compile(
     rb"\[explorer\] menu Open with at (\d+) (\d+) (\d+) (\d+):[^\r\n]*Launch Probe"
 )
-# explorer -v: the status line of the listing of /user/desktop.
-DESKTOP_LISTED = re.compile(rb"\[explorer\] /user/desktop: \d+ items?")
+# For the regression case of #1090: the lines it waits on before the echo,
+# matched with the tag or with the untagged "explorer: " a tree without the fix
+# writes, so on such a tree the case fails at the echo and nowhere earlier.
+_EXPLORER = rb"(?:\[explorer\] |explorer: )"
+ANY_NOTE_ROW = re.compile(_EXPLORER + rb"row (?i:note\.lpd) at (\d+) (\d+)\r?\n")
+ANY_DESKTOP_LISTED = re.compile(_EXPLORER + rb"/user/desktop: \d+ items?")
+ANY_DESKTOP_READ = re.compile(_EXPLORER + rb"/user/desktop: packages read")
+ANY_NOTE_MENU = re.compile(
+    _EXPLORER + rb"menu (?i:note\.lpd) at \d+ \d+ \d+ \d+: Open \| Open with\r?\n"
+)
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
@@ -326,17 +334,15 @@ class DesktopTest(unittest.TestCase):
             "spawn explorer -vv /user/desktop", timeout_s=60
         )
         self.expect(
-            start, NOTE_ROW, "the explorer never showed the document's row", 120
+            start, ANY_NOTE_ROW, "the explorer never showed the document's row", 120
         )
         # Every line the listing writes unprompted, so the menu's is the only
         # one still due.
-        self.expect(start, DESKTOP_LISTED, "the explorer never reported its listing")
         self.expect(
-            start,
-            b"[explorer] /user/desktop: packages read",
-            "the listing never settled",
+            start, ANY_DESKTOP_LISTED, "the explorer never reported its listing"
         )
-        m = NOTE_ROW.search(self.session.buf, start)
+        self.expect(start, ANY_DESKTOP_READ, "the listing never settled")
+        m = ANY_NOTE_ROW.search(self.session.buf, start)
         self.pointer_to(int(m.group(1)), int(m.group(2)))
 
         cmd = "cat /sys/gfx/pointer"
@@ -347,7 +353,7 @@ class DesktopTest(unittest.TestCase):
             mark, first.encode(), "the first half of the command was never echoed"
         )
         self.guest().press(2)
-        self.expect(mark, NOTE_MENU, "a right click on the row opened no menu")
+        self.expect(mark, ANY_NOTE_MENU, "a right click on the row opened no menu")
         self.session.send_keys(rest.encode() + b"\r\n")
         end = self.session.expect_echo(mark, cmd, timeout_s=60)
         if end is None:

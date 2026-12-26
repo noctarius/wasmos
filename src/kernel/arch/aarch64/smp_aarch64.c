@@ -155,12 +155,19 @@ void smp_init(void) {
  * tick, and `started` is published last, with
  * release ordering, because the boot CPU and the scheduler take it to mean
  * "safe to schedule on". A CPU whose GICv3 redistributor cannot be found never
- * publishes it and parks. */
+ * publishes it and parks, as does one that lacks an ISA feature of the system
+ * set after it was frozen (cpu_isa_features). */
 void smp_ap_c_entry(uint32_t cpu_id) {
     cpu_local_t* cpu = &g_cpus[cpu_id];
     cpu->self = cpu;
     __asm__ volatile("msr tpidr_el1, %0" ::"r"(cpu) : "memory");
 
+    if (aarch64_cpu_isa_features_join() != 0) {
+        klog_printf("[smp] cpu %u: lacks an ISA feature guest code was generated for "
+                    "(cpu_isa_features); not brought online\n",
+                    (unsigned)cpu_id);
+        arch_halt_forever();
+    }
     if (gic_cpu_init() != 0) {
         klog_printf("[smp] cpu %u: no redistributor for mpidr %llx\n",
                     (unsigned)cpu_id,

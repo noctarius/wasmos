@@ -75,3 +75,11 @@ static inline __attribute__((noreturn)) void arch_halt_forever(void) {
                              : "memory");
     }
 }
+
+/* Join the calling CPU's ISA features to the system set cpu_isa_features
+ * returns (cpu_features.h). Returns 0, or -1 when the set is already frozen
+ * and this CPU lacks one of its features: code generated for the set may
+ * exist, so the CPU must not run guest code. Called once per CPU: by cpu_init
+ * on the boot CPU, by smp_ap_c_entry on each secondary before it publishes
+ * `started`. */
+int aarch64_cpu_isa_features_join(void);

@@ -234,6 +234,14 @@ typedef struct __attribute__((packed)) {
     uint32_t hostcall_abi;
 } wasmos_app_compiled_record_t;
 
+/* Optional CPU features an AOT binary may require (cpu_features of a compiled
+ * record), one namespace per record machine. A feature this kernel does not
+ * know is one it does not offer, so the binary is compiled at load instead.
+ *   AARCH64_LSE  EM_AARCH64: FEAT_LSE (ARMv8.1 Large System Extensions), the
+ *                CAS and LD<op>/SWP atomics WARP emits for the wasm atomic
+ *                read-modify-writes (vb::CpuFeature::AARCH64_LSE). */
+#define WASMOS_APP_CPU_AARCH64_LSE (1u << 0)
+
 /* One asset: a named blob the package carries for whoever presents it -- its
  * app manifest, its icons. The kernel validates an asset's framing and never
  * interprets its bytes; the signature covers them like every other byte.

@@ -2513,9 +2513,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     process_t* owner = process_find_by_context(owner_context_id);
     driver->owner_pid = owner ? owner->pid : process_current_pid();
 
-    klog_write("[warp-driver] start: ");
-    klog_write(manifest->name ? manifest->name : "?");
-    klog_write("\n");
+    klog_printf("[warp-driver] start: %s\n", manifest->name ? manifest->name : "?");
 
     warp_heap_configure(driver->owner_pid, manifest->heap_size, 2ULL * 1024ULL * 1024ULL * 1024ULL);
 

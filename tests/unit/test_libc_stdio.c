@@ -2,11 +2,11 @@
  * and the sscanf scan engine. Compiled against the real stdio.c, scanf.c and
  * string.c sources on the host.
  *
- * Only the buffer-formatting half of stdio.c is covered: snprintf writes into
- * the caller's buffer and never reaches the console, so the specifier set, the
- * length modifiers and width padding are what the cases pin. The output side
- * (printf/puts/putsn, and the 127-byte chunking they do) needs the console
- * host call and is not exercised.
+ * The buffer-formatting half of stdio.c is covered through snprintf, which
+ * writes into the caller's buffer: the specifier set, the length modifiers and
+ * width padding are what those cases pin. Of the output side, puts is covered
+ * for how many console writes one line takes, through a stub that counts
+ * them.
  *
  * Sizes differ from the target: `long` and pointers are 64-bit on the host and
  * 32-bit under wasm32, so the %ld/%lu cases prove the modifier is honoured, not
@@ -20,14 +20,17 @@
 /* Link-time stand-in for the console_write host call (abi/hostcalls.yaml id 10),
  * which the real build resolves as a WASM import: it writes `len` bytes of guest
  * memory at `ptr` to the kernel log and returns 0, or a negative packed status
- * for a negative length or an unreadable range. This one discards the bytes and
- * always reports success, so no failure a console write can report is
- * reachable. It exists because stdio.c is compiled whole, not because these
- * cases call it. */
-/* Stub wasmos_console_write — not called by vsnprintf/snprintf. */
+ * for a negative length or an unreadable range. This one counts the calls and
+ * the bytes and always reports success, so no failure a console write can
+ * report is reachable. `ptr` is a 32-bit guest offset and cannot carry a host
+ * pointer, so the bytes themselves are not inspected. */
+static int g_console_writes;
+static int32_t g_console_bytes;
+
 int32_t wasmos_console_write(int32_t ptr, int32_t len) {
     (void)ptr;
-    (void)len;
+    g_console_writes++;
+    g_console_bytes += len;
     return 0;
 }
 
@@ -312,6 +315,18 @@ static int test_sscanf_strings(void) {
     return 0;
 }
 
+/* Regression: #1080 -- puts wrote the string and its newline as two console
+ * writes, so another process's line could land between a line and its '\n'. */
+static int test_puts_is_one_console_write(void) {
+    g_console_writes = 0;
+    g_console_bytes = 0;
+    if (puts("[test] one line") < 0)
+        return __LINE__;
+    if (g_console_writes != 1 || g_console_bytes != (int32_t)sizeof("[test] one line"))
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -334,6 +349,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_sscanf_svg_colors),
         WASMOS_TEST_CASE(test_sscanf_integers),
         WASMOS_TEST_CASE(test_sscanf_strings),
+        WASMOS_TEST_CASE(test_puts_is_one_console_write),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

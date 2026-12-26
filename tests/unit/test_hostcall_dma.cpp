@@ -98,8 +98,8 @@ void process_set_exit(process_t* proc, int32_t exit_status, uint32_t reason) {
 void process_yield(process_run_result_t result) {
     (void)result;
 }
-void serial_write(const char* s) {
-    (void)s;
+void klog_printf(const char* fmt, ...) {
+    (void)fmt;
 }
 
 /* capability.c matches manifest capability names with this. The kernel's own

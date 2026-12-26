@@ -1,17 +1,12 @@
 /* fat_util.c - small shared helpers for the FAT backend.  See fat_util.h. */
 #include "fat_util.h"
 #include "ctype.h"
+#include "stdio.h"
 #include "string.h"
 #include "wasmos/api.h"
 
 void fat_log(const char* msg) {
-    const char* prefix = "[fat] ";
-    int32_t n;
-    wasmos_console_write(addr_cast(int32_t, prefix), 6);
-    n = fat_str_len(msg);
-    if (n > 0) {
-        wasmos_console_write(addr_cast(int32_t, msg), n);
-    }
+    (void)printf("[fat] %s", msg);
 }
 
 char fat_to_upper(char c) {

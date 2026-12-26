@@ -9,10 +9,10 @@
 #include "policy.h"
 #include "capability.h"
 #include "ipc.h"
+#include "klog.h"
 #include "irq.h"
 #include "wasmos_status.h"
 #include "process.h"
-#include "serial.h"
 #include "string.h"
 
 typedef struct {
@@ -90,11 +90,9 @@ int policy_require(uint32_t context_id, policy_action_t action, uint32_t arg0) {
         return 0;
     }
     process_t* proc = process_find_by_context(context_id);
-    serial_write("[permission] denied: ");
-    serial_write(policy_action_name(action));
-    serial_write(" from ");
-    serial_write(proc && proc->name ? proc->name : "?");
-    serial_write(" — killing process\n");
+    klog_printf("[permission] denied: %s from %s — killing process\n",
+                policy_action_name(action),
+                proc && proc->name ? proc->name : "?");
     if (proc) {
         process_set_exit(proc, WASMOS_DENIED, PROC_EXIT_REASON_KILLED);
         process_yield(PROCESS_RUN_EXITED);

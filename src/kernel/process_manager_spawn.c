@@ -6,7 +6,6 @@
 #include "dylink.h"
 #include "klog.h"
 #include "kmem.h"
-#include "serial.h"
 #include "pty_registry.h"
 #include "process_manager.h"
 #include "sync/spinlock.h"
@@ -25,7 +24,6 @@
 #include "wasmos_spawn_info.h"
 #include "sched.h"
 #include "string.h"
-#include "serial.h"
 
 /* Scheduler band for a spawned app based on its exec-format flags.  Drivers get
  * SCHED_PRIO_DRIVER so latency-critical device work -- e.g. the serial driver
@@ -578,10 +576,8 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
     int32_t entry_status = 0;
     int entry_rc = wasmos_app_call_entry(&state->app, &entry_status);
     if (entry_rc != 0) {
-        klog_write("[pm] app entry failed\n");
-        klog_write("[pm] app entry rc=");
-        serial_write_hex64((uint64_t)(int64_t)entry_rc);
-        klog_write("\n");
+        klog_printf("[pm] app entry failed\n[pm] app entry rc=0x%016llX\n",
+                    (unsigned long long)((int64_t)entry_rc));
         /* The failure's packed app_entry code is the exit status its spawner
          * reads: a trap ends the process TRAPPED, any other failure (no entry
          * export, a start that could not run) means the entry never ran. */
@@ -788,9 +784,7 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
                   parent_pid, slot->name, pm_app_entry, slot, out_pid)
             : process_spawn_as_parked(parent_pid, slot->name, pm_app_entry, slot, out_pid);
     if (spawn_rc != 0) {
-        klog_write("[pm] spawn_module process spawn failed: ");
-        klog_write(slot->name);
-        klog_write("\n");
+        klog_printf("[pm] spawn_module process spawn failed: %s\n", slot->name);
         preempt_enable();
         pm_slot_reset(slot);
         return spawn_rc;
@@ -800,9 +794,7 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     pm_mark_from_image(*out_pid);
     if (process_set_runtime_lock_required(*out_pid, subsystem.needs_runtime_lock) != 0 ||
         process_set_runtime_tag(*out_pid, subsystem.runtime_tag) != 0) {
-        klog_write("[pm] spawn_module runtime flag failed: ");
-        klog_write(slot->name);
-        klog_write("\n");
+        klog_printf("[pm] spawn_module runtime flag failed: %s\n", slot->name);
         preempt_enable();
         pm_slot_reset(slot);
         return WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP;
@@ -1193,13 +1185,11 @@ static int pm_request_broker_spawn_plan(uint32_t pm_context_id, const xfer_buffe
         goto broker_ipc_fail;
     }
     if (reply.type != PROC_BROKER_IPC_SPAWN_PLAN_RESP) {
-        klog_write("[dbg-pm-broker] unexpected reply type=");
-        serial_write_hex64((uint64_t)reply.type);
-        klog_write(" arg0=");
-        serial_write_hex64((uint64_t)reply.arg0);
-        klog_write(" arg1=");
-        serial_write_hex64((uint64_t)reply.arg1);
-        klog_write("\n");
+        klog_printf(
+            "[dbg-pm-broker] unexpected reply type=0x%016llX arg0=0x%016llX arg1=0x%016llX\n",
+            (unsigned long long)(reply.type),
+            (unsigned long long)(reply.arg0),
+            (unsigned long long)(reply.arg1));
     }
     if (reply.type != PROC_BROKER_IPC_SPAWN_PLAN_RESP || reply.arg1 == 0u ||
         reply.arg0 >= pm_fs_buf_size || reply.arg1 > (pm_fs_buf_size - reply.arg0)) {
@@ -1890,19 +1880,18 @@ static void pm_poll_sync_spawn(uint32_t pm_context_id) {
     ipc_message_t resp;
 
     if (g_pm.spawn.sync_timeout_ticks > 0 && timer_ticks() >= g_pm.spawn.sync_timeout_ticks) {
-        klog_write("[pm] spawn timeout ticks=");
-        serial_write_hex64(timer_ticks());
-        klog_write(" deadline=");
-        serial_write_hex64(g_pm.spawn.sync_timeout_ticks);
-        klog_write(" pid=");
-        serial_write_hex64((uint64_t)g_pm.spawn.sync_child_pid);
-        klog_write("\n");
+        klog_printf("[pm] spawn timeout ticks=0x%016llX deadline=0x%016llX pid=0x%016llX\n",
+                    (unsigned long long)(timer_ticks()),
+                    (unsigned long long)(g_pm.spawn.sync_timeout_ticks),
+                    (unsigned long long)(g_pm.spawn.sync_child_pid));
         g_pm.spawn.in_use = 0;
         resp.type = PROC_IPC_ERROR;
         resp.source = g_pm.proc_endpoint;
         resp.destination = g_pm.spawn.reply_endpoint;
         resp.request_id = g_pm.spawn.request_id;
         resp.arg0 = PROC_IPC_SPAWN_SYNC;
+        /* TODO(#985): the deadline reply carries a bare -1, so the spawner cannot
+         * decode why its spawn failed. */
         resp.arg1 = (uint32_t)-1; /* timeout */
         resp.arg2 = 0;
         resp.arg3 = 0;
@@ -1913,17 +1902,17 @@ static void pm_poll_sync_spawn(uint32_t pm_context_id) {
     process_t* child = process_get(g_pm.spawn.sync_child_pid);
     if (!child || child->state == PROCESS_STATE_ZOMBIE ||
         __atomic_load_n(&child->exiting, __ATOMIC_ACQUIRE)) {
-        klog_write("[pm] spawn child-dead pid=");
-        serial_write_hex64((uint64_t)g_pm.spawn.sync_child_pid);
-        klog_write(" state=");
-        serial_write_hex64(child ? (uint64_t)child->state : 0xFFFFFFFFull);
-        klog_write("\n");
+        klog_printf("[pm] spawn child-dead pid=0x%016llX state=0x%016llX\n",
+                    (unsigned long long)(g_pm.spawn.sync_child_pid),
+                    child ? (unsigned long long)(child->state) : 0xFFFFFFFFull);
         g_pm.spawn.in_use = 0;
         resp.type = PROC_IPC_ERROR;
         resp.source = g_pm.proc_endpoint;
         resp.destination = g_pm.spawn.reply_endpoint;
         resp.request_id = g_pm.spawn.request_id;
         resp.arg0 = PROC_IPC_SPAWN_SYNC;
+        /* TODO(#985): the child-died reply carries a bare -2, so the spawner
+         * cannot decode why its spawn failed. */
         resp.arg1 = (uint32_t)-2; /* child died before ready */
         resp.arg2 = 0;
         resp.arg3 = 0;

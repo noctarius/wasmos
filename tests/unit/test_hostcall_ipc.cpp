@@ -148,8 +148,8 @@ void preempt_safepoint(void) {}
 void klog_write(const char* s) {
     (void)s;
 }
-void serial_write_hex64(uint64_t v) {
-    (void)v;
+void klog_printf(const char* fmt, ...) {
+    (void)fmt;
 }
 
 /* The per-pid side tables. In the kernel these live in warp/link.cpp; a

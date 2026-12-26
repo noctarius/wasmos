@@ -1044,14 +1044,14 @@ void x86_nmi_handler(uint64_t* regs) {
 /* The invalid-trap-frame report's register lines; process_preempt_from_irq
  * prints the report counter after them. */
 void arch_irq_frame_log(const irq_frame_t* frame) {
-    klog_write("[watchdog] trap frame invalid cs=");
-    serial_write_hex64(frame->cs);
-    klog_write("[watchdog] rip=");
-    serial_write_hex64(frame->rip);
-    klog_write("[watchdog] user_ss=");
-    serial_write_hex64(frame->user_ss);
-    klog_write("[watchdog] user_rsp=");
-    serial_write_hex64(frame->user_rsp);
+    klog_printf("[watchdog] trap frame invalid cs=0x%016llX\n"
+                "[watchdog] rip=0x%016llX\n"
+                "[watchdog] user_ss=0x%016llX\n"
+                "[watchdog] user_rsp=0x%016llX\n",
+                (unsigned long long)(frame->cs),
+                (unsigned long long)(frame->rip),
+                (unsigned long long)(frame->user_ss),
+                (unsigned long long)(frame->user_rsp));
 }
 
 /* ----------------------------------------------------------------- SMP init */

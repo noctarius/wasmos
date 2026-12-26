@@ -596,12 +596,48 @@ pub mod std {
         raw_write(bytes)
     }
 
-    /// Formats `args` straight to the console with no intermediate buffer, so
-    /// there is no line-length limit and partial output survives a mid-format
-    /// failure. Any failure is reported as `Error::HostCallFailed`.
+    /// `print`'s sink: batches formatted text in a 256-byte stack buffer and
+    /// writes it to the console when full and once at the end, as C `printf`
+    /// does, so output of up to 256 bytes is one console write and another
+    /// writer's output cannot land inside it.
+    struct BatchWriter {
+        data: [u8; 256],
+        len: usize,
+    }
+
+    impl BatchWriter {
+        fn flush(&mut self) -> fmt::Result {
+            let len = self.len;
+            self.len = 0;
+            raw_write(&self.data[..len]).map_err(|_| fmt::Error)
+        }
+    }
+
+    impl Write for BatchWriter {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            for &byte in s.as_bytes() {
+                if self.len == self.data.len() {
+                    self.flush()?;
+                }
+                self.data[self.len] = byte;
+                self.len += 1;
+            }
+            Ok(())
+        }
+    }
+
+    /// Formats `args` to the console in 256-byte batches (`BatchWriter`): there
+    /// is no line-length limit, output of up to 256 bytes is one console write,
+    /// and the batches written before a mid-format failure stay written. Any
+    /// failure is reported as `Error::HostCallFailed`.
     pub fn print(args: fmt::Arguments<'_>) -> Result<(), Error> {
-        let mut writer = Writer;
-        writer.write_fmt(args).map_err(|_| Error::HostCallFailed)
+        let mut writer = BatchWriter {
+            data: [0; 256],
+            len: 0,
+        };
+        let formatted = writer.write_fmt(args);
+        let flushed = writer.flush();
+        formatted.and(flushed).map_err(|_| Error::HostCallFailed)
     }
 
     /// Alias of `print`, for guests written against the C API's name.

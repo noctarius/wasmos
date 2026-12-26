@@ -14,8 +14,6 @@ extern "C" {
  * "?".  Never panics, despite the file banner. */
 void checkSysCallReturn(const char* const msg, int32_t const errorCode) {
     if (errorCode != 0) {
-        klog_write("[warp] syscall failed: ");
-        klog_write(msg ? msg : "?");
-        klog_write("\n");
+        klog_printf("[warp] syscall failed: %s\n", msg ? msg : "?");
     }
 }

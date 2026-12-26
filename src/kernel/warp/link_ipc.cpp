@@ -12,7 +12,6 @@ extern "C" {
 #include "klog.h"
 #include "process.h"
 #include "sched.h"
-#include "serial.h"
 #include "thread.h"
 #include "wasmos_driver_abi.h"
 }
@@ -116,27 +115,18 @@ static void warp_ipc_trace_received(process_t* process, uint32_t pid, uint32_t e
     if (!warp_dbg_ipc_trace_process(process)) {
         return;
     }
-    klog_write("[dbg-r3-ipc] recv pid=");
-    serial_write_hex64(pid);
-    klog_write(" ep=");
-    serial_write_hex64(endpoint);
-    klog_write(" type=");
-    serial_write_hex64(m->type);
-    klog_write(" req=");
-    serial_write_hex64(m->request_id);
-    klog_write(" src=");
-    serial_write_hex64(m->source);
-    klog_write(" dst=");
-    serial_write_hex64(m->destination);
-    klog_write(" a0=");
-    serial_write_hex64(m->arg0);
-    klog_write(" a1=");
-    serial_write_hex64(m->arg1);
-    klog_write(" a2=");
-    serial_write_hex64(m->arg2);
-    klog_write(" a3=");
-    serial_write_hex64(m->arg3);
-    klog_write("\n");
+    klog_printf("[dbg-r3-ipc] recv pid=%u ep=%u type=0x%x req=%u src=%u dst=%u a0=0x%x a1=0x%x "
+                "a2=0x%x a3=0x%x\n",
+                pid,
+                endpoint,
+                m->type,
+                m->request_id,
+                m->source,
+                m->destination,
+                m->arg0,
+                m->arg1,
+                m->arg2,
+                m->arg3);
 }
 
 /* Dequeue one message from `endpoint` into the calling process's last-message slot.
@@ -310,13 +300,7 @@ uint32_t warp_ipc_last_field(uint32_t field, void* ctx_) {
         return (uint32_t)IPC_ERR_INVALID; /* not a field id */
     }
     if (warp_dbg_ipc_trace_process(proc)) {
-        klog_write("[dbg-r3-ipc] last pid=");
-        serial_write_hex64(pid);
-        klog_write(" field=");
-        serial_write_hex64(field);
-        klog_write(" value=");
-        serial_write_hex64(value);
-        klog_write("\n");
+        klog_printf("[dbg-r3-ipc] last pid=%u field=%u value=0x%x\n", pid, field, value);
     }
     return value;
 }

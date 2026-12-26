@@ -120,23 +120,23 @@ static const char* sysinit_spawn_error_reason(int32_t rc) {
     }
 }
 
-/* Logs "[sysinit] <op> failed for <path>: <reason>"; the reason is omitted for
- * a code this file cannot name, rather than guessed. */
+/* Logs "[sysinit] <op> failed for <path>: <reason>" in one console write; the
+ * reason is omitted for a code this file cannot name, rather than guessed. A
+ * line longer than the buffer is truncated. */
 static void sysinit_log_failure(const char* op, const char* path, int32_t rc) {
     const char* reason = sysinit_spawn_error_reason(rc);
+    int has_path = path && path[0] != '\0';
+    char line[WASMOS_SCRIPT_LINE_MAX + 128];
 
-    log_line("[sysinit] ");
-    log_line(op ? op : "spawn");
-    log_line(" failed");
-    if (path && path[0] != '\0') {
-        log_line(" for ");
-        log_line(path);
-    }
-    if (reason) {
-        log_line(": ");
-        log_line(reason);
-    }
-    log_line("\n");
+    (void)snprintf(line,
+                   sizeof(line),
+                   "[sysinit] %s failed%s%s%s%s\n",
+                   op ? op : "spawn",
+                   has_path ? " for " : "",
+                   has_path ? path : "",
+                   reason ? ": " : "",
+                   reason ? reason : "");
+    log_line(line);
 }
 
 static void sysinit_op_release_buffer(void) {
@@ -505,10 +505,14 @@ static int sysinit_on_service(void* user, const char* spec) {
     return WASMOS_SCRIPT_HOOK_PENDING;
 }
 
+/* Echoes `text` and its newline in one console write; a line longer than the
+ * buffer is truncated. */
 static void sysinit_on_echo(void* user, const char* text) {
+    char line[WASMOS_SCRIPT_LINE_MAX + 1];
+
     (void)user;
-    log_line(text);
-    log_line("\n");
+    (void)snprintf(line, sizeof(line), "%s\n", text ? text : "");
+    log_line(line);
 }
 
 static int sysinit_on_export(void* user, const char* name, const char* value) {

@@ -3446,13 +3446,12 @@ void process_tick(void) {
             uint64_t stall_ticks = now - cpu_local()->resched_pending_since_tick;
             if (stall_ticks >= SCHED_RESCHED_STALL_TICKS) {
                 cpu_local()->resched_stall_reports++;
-                klog_write("[watchdog] resched stall ticks=");
-                serial_write_hex64(stall_ticks);
-                klog_write("[watchdog] pid=");
-                serial_write_hex64(cpu_local()->current_pid);
-                klog_write("[watchdog] reports=");
-                serial_write_hex64(cpu_local()->resched_stall_reports);
-                klog_write("\n");
+                klog_printf("[watchdog] resched stall ticks=0x%016llX\n"
+                            "[watchdog] pid=0x%016llX\n"
+                            "[watchdog] reports=0x%016llX\n",
+                            (unsigned long long)(stall_ticks),
+                            (unsigned long long)(cpu_local()->current_pid),
+                            (unsigned long long)(cpu_local()->resched_stall_reports));
                 cpu_local()->resched_pending_since_tick = now;
             }
         }
@@ -3537,9 +3536,8 @@ int process_preempt_from_irq(irq_frame_t* frame) {
     if (origin == ARCH_IRQ_FRAME_INVALID) {
         g_trap_frame_invalid_reports++;
         arch_irq_frame_log(frame);
-        klog_write("[watchdog] reports=");
-        serial_write_hex64(g_trap_frame_invalid_reports);
-        klog_write("\n");
+        klog_printf("[watchdog] reports=0x%016llX\n",
+                    (unsigned long long)(g_trap_frame_invalid_reports));
         process_clear_resched();
         return 0;
     }
@@ -4060,12 +4058,10 @@ int process_set_main_prio(uint32_t pid, uint8_t prio) {
     return 0;
 }
 static void process_sched_invariant_fail(const char* msg, uint64_t a, uint64_t b) {
-    klog_write("[sched] invariant fail: ");
-    klog_write(msg ? msg : "(unknown)");
-    klog_write("\n[sched] a=");
-    serial_write_hex64(a);
-    klog_write("[sched] b=");
-    serial_write_hex64(b);
+    klog_printf("[sched] invariant fail: %s\n[sched] a=0x%016llX\n[sched] b=0x%016llX\n",
+                msg ? msg : "(unknown)",
+                (unsigned long long)(a),
+                (unsigned long long)(b));
     kpanic(msg, a, b);
 }
 

@@ -1485,9 +1485,9 @@ static void queue_pci_match_rule_spawns(void) {
                     /* A window the device cannot supply would leave the driver
                      * addressing different regions than it declared; it is
                      * not spawned for this device at all. */
-                    console_write("[device-manager] declared regions unresolvable; not spawning ");
-                    console_write(rule->spawn_path);
-                    console_write("\n");
+                    (void)printf(
+                        "[device-manager] declared regions unresolvable; not spawning %s\n",
+                        rule->spawn_path);
                     record->pci_rules_given_up |= bit;
                     g_dm.active_rule_spawn_caps = (spawn_caps_t){0};
                     continue;
@@ -3510,9 +3510,7 @@ static void dm_on_submit_reply(void* user, const wasmos_ipc_message_t* msg) {
         return;
     }
     if (msg->type != SUPERVISOR_IPC_RESP) {
-        console_write("[device-manager] the supervisor refused ");
-        console_write(g_dm.rule_spawn_path);
-        console_write("\n");
+        (void)printf("[device-manager] the supervisor refused %s\n", g_dm.rule_spawn_path);
         rule_spawn_complete(0);
         return;
     }
@@ -3621,9 +3619,7 @@ static int dm_submit_rule(const char* instance, const char* restart, const char*
     }
     g_dm.submit_req_bid = bid;
     g_dm.submit_req_pending = 1;
-    console_write("[device-manager] handed to the supervisor: ");
-    console_write(desc.spec);
-    console_write("\n");
+    (void)printf("[device-manager] handed to the supervisor: %s\n", desc.spec);
     return 0;
 }
 
@@ -4029,10 +4025,9 @@ static void poll_mount_request_async(void) {
     ok = (g_dm_mount_wait.msg.type == (int32_t)FSMGR_IPC_MOUNT_RESP &&
           g_dm_mount_wait.msg.arg0 == 0);
     if (!ok) {
-        console_write("[device-manager] mount refused: ");
-        console_write(g_dm.rule_spawn_path[0] != '\0' ? g_dm.rule_spawn_path
-                                                      : g_dm.active_rule_fstype);
-        console_write("\n");
+        (void)printf("[device-manager] mount refused: %s\n",
+                     g_dm.rule_spawn_path[0] != '\0' ? g_dm.rule_spawn_path
+                                                     : g_dm.active_rule_fstype);
     }
     rule_spawn_complete(ok);
 }
@@ -4300,9 +4295,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                  * unable to tell which device it is for, with nothing in the log
                  * naming the cause. */
                 if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_NONE) {
-                    console_write("[device-manager] rule spawn armed without a kind: ");
-                    console_write(g_dm.rule_spawn_path);
-                    console_write("\n");
+                    (void)printf("[device-manager] rule spawn armed without a kind: %s\n",
+                                 g_dm.rule_spawn_path);
                 }
                 /* A rule naming a filesystem TYPE is a mount, not a spawn: the
                  * device manager says what belongs where and fs-manager places
@@ -4414,9 +4408,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                          * (next_spawn_target holds such a rule until the watch
                          * binds) or the submission could not be sent: the
                          * driver then runs, unrestarted. */
-                        console_write("[device-manager] supervisor not reachable; spawning ");
-                        console_write(g_dm.rule_spawn_path);
-                        console_write(" directly\n");
+                        (void)printf("[device-manager] supervisor not reachable; spawning %s "
+                                     "directly\n",
+                                     g_dm.rule_spawn_path);
                     }
                     /* A PCI or ACPI driver is spawned by PATH, from the initfs
                      * fs-manager already serves, with a watched spawn: the one

@@ -429,14 +429,14 @@ int putsn(const char* s, size_t len) {
     return wasmos_console_write(addr_cast(int32_t, s), (int32_t)len);
 }
 
+/* The string and its newline go out through printf's batching as one console
+ * write. A line of up to 255 bytes, newline included, fits one console record
+ * (VT_CONSOLE_RECORD_TEXT_MAX), so another writer's output cannot land inside
+ * it or between the line and its '\n'. */
 int puts(const char* s) {
-    static const char newline = '\n';
-    int rc = putsn(s, strlen(s));
+    int rc = printf("%s\n", s);
 
-    if (rc < 0) {
-        return rc;
-    }
-    return putsn(&newline, 1);
+    return rc < 0 ? rc : 0;
 }
 
 int vsnprintf(char* buffer, size_t size, const char* format, va_list args) {

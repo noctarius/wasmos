@@ -50,8 +50,17 @@ static int g_refuse_rc;
 static uint32_t* g_fb_pixels;
 static uint8_t g_grid[FBTEXT_MAX_ROWS * FBTEXT_MAX_COLS * 4];
 
+/* Console writes that were not exactly one '\n'-terminated line, and how many
+ * writes there were. */
+static int g_console_torn;
+static int g_console_writes;
+
 static int mock_console_write(const char* ptr, int len) {
-    (void)ptr;
+    g_console_writes++;
+    const char* nl = len > 0 ? memchr(ptr, '\n', (size_t)len) : NULL;
+    if (!nl || nl != ptr + len - 1) {
+        g_console_torn++;
+    }
     return len;
 }
 
@@ -290,8 +299,19 @@ static int test_a_notify_to_a_gone_vt_is_dropped(void) {
     return (attempts == 1 && accepted == 0) ? 0 : __LINE__;
 }
 
+/* Regression: #1080 -- the probing and boot-mode lines went out as several
+ * console writes, so another CPU's line landed between the pieces
+ * ("[framebuffer-ramfb][virtio-rng] function armed for intx\n probing"). */
+static int test_every_log_line_is_one_console_write(void) {
+    g_console_torn = 0;
+    g_console_writes = 0;
+    serve_mode_change(0, 0, 2);
+    return (g_console_writes > 0 && g_console_torn == 0) ? 0 : __LINE__;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
+        WASMOS_TEST_CASE(test_every_log_line_is_one_console_write),
         WASMOS_TEST_CASE(test_the_vt_is_told_the_new_grid_once),
         WASMOS_TEST_CASE(test_a_notify_the_vt_queue_refused_is_delivered_later),
         WASMOS_TEST_CASE(test_a_notify_to_a_gone_vt_is_dropped),

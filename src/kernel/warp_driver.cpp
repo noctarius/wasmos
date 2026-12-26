@@ -20,7 +20,6 @@ extern "C" {
 #include "wasm_driver.h"
 #include "wasmos_app.h"
 #include "klog.h"
-#include "serial.h"
 #include "process.h"
 #include "thread.h"
 #include "warp_exception.h"
@@ -139,7 +138,11 @@ static inline vb::WasmModule* module_of(wasm_driver_t* d) noexcept {
     return static_cast<vb::WasmModule*>(d->wasm_module);
 }
 
-/* ILogger routing WARP diagnostics through klog_write. */
+/* ILogger routing WARP diagnostics through klog_write. A statement ends with a
+ * '\n' inside a string piece or with vb::endStatement, which writes the newline.
+ * TODO(#1082): every << piece is its own klog_write, so another CPU's output can
+ * land inside a WARP statement; one write per statement needs a statement buffer,
+ * and this logger is one instance shared by every module on every CPU. */
 namespace {
 class KernelLogger final : public vb::ILogger {
   public:
@@ -159,9 +162,15 @@ class KernelLogger final : public vb::ILogger {
         }
         return *this;
     }
+    /* In place, without a line end: the statement's own text or endStatement
+     * terminates the line. */
     KernelLogger& operator<<(uint32_t const v) override {
-        serial_write_hex64(v);
+        klog_printf("%u", v);
         return *this;
+    }
+    void endStatement(vb::LogLevel const level) override {
+        (void)level;
+        klog_write("\n");
     }
 };
 static KernelLogger g_logger;
@@ -2513,9 +2522,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     process_t* owner = process_find_by_context(owner_context_id);
     driver->owner_pid = owner ? owner->pid : process_current_pid();
 
-    klog_write("[warp-driver] start: ");
-    klog_write(manifest->name ? manifest->name : "?");
-    klog_write("\n");
+    klog_printf("[warp-driver] start: %s\n", manifest->name ? manifest->name : "?");
 
     warp_heap_configure(driver->owner_pid, manifest->heap_size, 2ULL * 1024ULL * 1024ULL * 1024ULL);
 

@@ -1838,9 +1838,7 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
                         int32_t* out_entry_status) {
     uint32_t pid = process_current_pid();
     uint64_t loaded_bytes = 0;
-    klog_write("[native-driver] loading ");
-    klog_write(name ? name : "?");
-    klog_write("\n");
+    klog_printf("[native-driver] loading %s\n", name ? name : "?");
 
     if (elf_validate(elf_data, elf_size) != 0) {
         klog_write("[native-driver] ELF validation failed\n");

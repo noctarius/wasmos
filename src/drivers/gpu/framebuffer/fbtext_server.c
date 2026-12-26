@@ -134,19 +134,44 @@ static void write_str(wasmos_driver_api_t* api, const char* s) {
     api->console_write(s, str_len(s));
 }
 
-static void write_hex32(wasmos_driver_api_t* api, const char* label, uint32_t v) {
+/* Log lines are assembled in a stack buffer and emitted with one console_write,
+ * so another writer's output cannot land inside a line. This image is
+ * freestanding (no libc snprintf); these appenders are its formatter. Each
+ * stops at the buffer's end, so an overlong line is truncated, never overrun.
+ * A line sets only `len` before appending: a zero-initialised buffer would be
+ * a memset call, which this image does not link. */
+#define FB_LOG_LINE_MAX 128
+
+typedef struct {
+    char data[FB_LOG_LINE_MAX];
+    int len;
+} fb_log_line_t;
+
+static void line_str(fb_log_line_t* line, const char* s) {
+    while (*s && line->len < FB_LOG_LINE_MAX) {
+        line->data[line->len++] = *s++;
+    }
+}
+
+static void line_hex32(fb_log_line_t* line, uint32_t v) {
     static const char hx[] = "0123456789ABCDEF";
-    char buf[64];
-    int i = 0;
-    const char* p = label;
-    while (*p)
-        buf[i++] = *p++;
-    buf[i++] = '0';
-    buf[i++] = 'x';
-    for (int s = 28; s >= 0; s -= 4)
-        buf[i++] = hx[(v >> s) & 0xF];
-    buf[i] = '\0';
-    api->console_write(buf, i);
+    line_str(line, "0x");
+    for (int s = 28; s >= 0 && line->len < FB_LOG_LINE_MAX; s -= 4) {
+        line->data[line->len++] = hx[(v >> s) & 0xF];
+    }
+}
+
+static void line_emit(wasmos_driver_api_t* api, const fb_log_line_t* line) {
+    api->console_write(line->data, line->len);
+}
+
+/* Writes "<tag><msg>" in one console write; `msg` carries the newline. */
+static void write_tagged(wasmos_driver_api_t* api, const char* tag, const char* msg) {
+    fb_log_line_t line;
+    line.len = 0;
+    line_str(&line, tag);
+    line_str(&line, msg);
+    line_emit(api, &line);
 }
 
 /* A mode is offered only when its framebuffer (stride = width) fits the
@@ -484,11 +509,12 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
     if (!api || !backend || api->abi_magic != WASMOS_NATIVE_ABI_MAGIC ||
         api->abi_version != WASMOS_NATIVE_ABI_VERSION || !api->console_write ||
         !api->xfer_buffer_acquire || !api->framebuffer_set_geometry) {
+        /* TODO(#146): the ABI-mismatch entry status is a bare -2, so whoever
+         * reads the driver's status cannot decode why it failed. */
         return -2;
     }
 
-    write_str(api, backend->tag);
-    write_str(api, " probing\n");
+    write_tagged(api, backend->tag, " probing\n");
 
     nd_framebuffer_info_t info;
     if (api->framebuffer_info(&info) != 0 || info.framebuffer_base == 0 ||
@@ -501,18 +527,23 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
     uint32_t fb_width = info.framebuffer_width;
     uint32_t fb_height = info.framebuffer_height;
     uint32_t fb_stride = info.framebuffer_stride;
-    write_hex32(api, "[framebuffer] boot mode ", fb_width);
-    write_hex32(api, "x", fb_height);
-    write_hex32(api, " stride=", fb_stride);
-    write_str(api, "\n");
+    fb_log_line_t mode_line;
+    mode_line.len = 0;
+    line_str(&mode_line, "[framebuffer] boot mode ");
+    line_hex32(&mode_line, fb_width);
+    line_str(&mode_line, "x");
+    line_hex32(&mode_line, fb_height);
+    line_str(&mode_line, " stride=");
+    line_hex32(&mode_line, fb_stride);
+    line_str(&mode_line, "\n");
+    line_emit(api, &mode_line);
 
     /* Before the framebuffer is mapped or cleared: a backend that declines
      * leaves the pixels to whichever driver the framebuffer does belong to. */
     if (backend->init) {
         int32_t init_rc = backend->init(api, &info);
         if (init_rc == FBTEXT_BACKEND_DECLINED) {
-            write_str(api, backend->tag);
-            write_str(api, " the framebuffer is not this backend's; declining\n");
+            write_tagged(api, backend->tag, " the framebuffer is not this backend's; declining\n");
             return 0;
         }
         if (init_rc != 0) {

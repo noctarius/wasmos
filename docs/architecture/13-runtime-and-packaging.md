@@ -29,12 +29,14 @@ application, and library (`.wlp`) is packed into this format by `make_wasmos_app
 
 #### Format Version
 
-The packer writes `WASMOS_APP_VERSION` (currently **16**). The parser in
+The packer writes `WASMOS_APP_VERSION` (currently **17**). The parser in
 `wasmos_app.c` accepts the versions from `WASMOS_APP_VERSION_MIN` (**14**) to
 `WASMOS_APP_VERSION`, each bound to exactly one `header_size`
 (`wasmos_app_header_size`). Versions 14 and 15 share one 72-byte header, which
-ends at `asset_size` and reads `native_abi` as 0; version 16's is 76 bytes. A
-version 14 compiled record has no kind and is read as an AOT binary. A container older than the minimum is rejected, never
+ends at `asset_size` and reads `native_abi` as 0; versions 16 and 17 share
+one 76-byte header. A version 14 compiled record has no kind and is read as an
+AOT binary; a record before version 17 is 12 bytes, ends at `hostcall_abi`
+and reads `cpu_features` as 0 (`wasmos_app_compiled_record_size`). A container older than the minimum is rejected, never
 reinterpreted: v10 reuses v9's header size and changes what one count means,
 which only the version tells apart. Out-of-tree packages have to be repacked
 after a bump that raises the minimum.
@@ -48,7 +50,8 @@ after a bump that raises the minimum.
 | 13           | Each AOT record names the host-call table it was compiled against       |
 | 14           | Asset table (app manifest, icons) after the mem hints; `WANTS_GUI` flag |
 | 15           | Compiled records carry a kind: AOT binary or native payload             |
-| 16 (current) | `native_abi`: the system-call table a native image was built against    |
+| 16           | `native_abi`: the system-call table a native image was built against    |
+| 17 (current) | Each compiled record names the CPU features its code requires           |
 
 #### Header Layout
 
@@ -96,7 +99,8 @@ The parser walks the blob in this fixed order, same as the packer writes it:
 [mem_hint_count × wasmos_mem_hint_t]
 [asset_count × (wasmos_app_asset_record_t + name bytes + data bytes)]
 [raw WASM or ELF bytes]
-[compiled_count × {u16 e_machine, u16 kind, u32 size, u32 hostcall_abi}]
+[compiled_count × {u16 e_machine, u16 kind, u32 size, u32 hostcall_abi,
+                   u32 cpu_features}]
 [the compiled_count binaries (AOT binaries, native payloads), in table order]
 [Ed25519 signature if signature_size > 0]
 ```
@@ -145,6 +149,34 @@ is not the kernel's runs from its bytecode instead (`WASMOS_APP_AOT_STALE_ABI`;
 the WARP driver logs `AOT binary compiled against another host-call table,
 compiling <name> at load`), so adding, removing or re-signaturing a host call
 costs an out-of-tree package its AOT start-up speed, never correctness.
+
+An AOT binary may also use optional instructions of its architecture, which a
+CPU of that architecture need not implement, so each record names them:
+`cpu_features` is a set of `WASMOS_APP_CPU_*` bits of the record's machine
+(`wasmos_wap_format.h`), 0 for code every CPU of the architecture runs. The
+one feature is `WASMOS_APP_CPU_AARCH64_LSE`, ARMv8.1's atomics
+([Memory Management](06-memory-management.md), "WASM Atomics"). `warp_aot
+--cpu-features lse|none` chooses what the code may use; WARP records in the
+binary what the code it emitted does use, and `warp_aot` writes that set on
+the second line of the `.abi` sidecar, which `make_wasmos_app` copies into
+the record (a tag-only sidecar is the baseline). The signature covers the
+record. A binary requiring a feature outside `wasm_driver_cpu_features()` --
+what every CPU implements, masked by the Kconfig switch
+`WASMOS_WARP_ARM64_LSE` -- runs from its bytecode
+(`WASMOS_APP_AOT_CPU_FEATURES`; the WARP driver logs `AOT binary requires a
+CPU feature this system does not offer, compiling <name> at load`), and the
+JIT compiles it for the CPU it runs on. A bit this kernel does not know is a
+feature it does not offer. The driver checks WARP's own record in the binary
+as well and compiles at load when the package record understates it.
+
+AOT targets the baseline: the build passes no `--cpu-features`, so a packaged
+binary runs from AOT on every core, a Raspberry Pi 4's Cortex-A72 included.
+`WASMOS_WARP_AOT_ARM64_LSE` (default `n`) compiles every aarch64 binary for
+LSE, for a system whose cores all have it; a `pack()` call takes
+`aot_cpu_features={"aarch64": "lse"}` for one package
+(`examples/atomic_probe_lse.wap`, `tests/test_warp_lse_aot.py`). The AOT cache
+keys on the flag (`scripts/warp_aot_cached.py`), so both forms of a module are
+cached side by side.
 
 #### Native Payloads
 
@@ -517,7 +549,8 @@ make_wasmos_app --manifest <path> --in <module.wasm|elf> --out <module.wap>
 ```
 
 Each `--compiled` binary needs the `.abi` sidecar `warp_aot` writes beside it
-(its host-call table tag, "AOT Binaries" above); `--hostcall-abi <tag>` replaces
+(its host-call table tag and, on a second line, the CPU features its code
+requires, "AOT Binaries" above); `--hostcall-abi <tag>` replaces
 that tag in every record, a test fixture for a stale package.
 `--native-abi` stamps the header's `native_abi` of a native package (refused
 for any other): `ring3` writes `WASMOS_NATIVE_SYSCALL_ABI_TAG`, a number writes

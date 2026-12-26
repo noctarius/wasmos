@@ -198,6 +198,7 @@ WARP_GLUE = [
     "warp/link.cpp",
     "warp/link_dma.cpp",
     "warp/link_ipc.cpp",
+    "warp/link_overlay.cpp",
     "warp/link_rtc.cpp",
     "warp/cxx_abi.cpp",
     "warp/exception_checkpoint.c",

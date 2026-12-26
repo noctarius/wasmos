@@ -79,10 +79,16 @@ registration descriptors -- one subtree per request, so a refusal costs only
 that subtree -- sends one request at a time in the order the owner made them,
 registers everything again when a sysfs appears, and answers each
 render by calling the owner's render function with the node's token.
-device-manager, fs-manager and the supervisor use it. The process manager runs
-in the kernel and lists its subtrees, which the helper does not serve, so it
-speaks the protocol itself (`process_manager_sysfs.c`), as does the test-only
-owner, `examples/c/sysfs_probe`.
+device-manager, fs-manager and the supervisor use it. Native services have
+its counterpart in native libsys (`wasmos/libsys_native.h`, "sysfs owners";
+`wasmos_sys_native_sysfs_owner_*`): the same queueing, batching, replay and
+lifetimes over a native event loop, with each render buffer reached through a
+borrowed mapping that is unmapped before the answer. It serves LEAF renders
+only, no streams, and the native event loop it is bound to serves nothing but
+the owner, on an endpoint of its own beside the service's main one. The
+process manager runs in the kernel and lists its subtrees, which the helper
+does not serve, so it speaks the protocol itself (`process_manager_sysfs.c`),
+as does the test-only owner, `examples/c/sysfs_probe`.
 
 ### Layout
 
@@ -384,7 +390,8 @@ appears on either side.
   An owner learns of the old sysfs's end from the class REMOVE, or earlier
   from its hangup while a registration is in flight: the libsys owner helper
   then releases what it lent, drops its queue and reports the request
-  refused with `WASMOS_PEER_GONE` (`wasmos_sys_sysfs_owner_*`, libsys.h).
+  refused with `WASMOS_PEER_GONE` (`wasmos_sys_sysfs_owner_*`, libsys.h;
+  `wasmos_sys_native_sysfs_owner_*`, libsys_native.h).
 - **Hotplug.** device-manager registers a device when its record is published
   and unregisters it when its record is retired or removed, a PCI or ACPI
   device included (`DEVMGR_UNPUBLISH_DEVICE_DESC`, a dead publisher's hold

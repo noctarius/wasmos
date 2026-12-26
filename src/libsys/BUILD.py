@@ -2,8 +2,10 @@
 library and builds into libc.a and libc.wlp (src/libc/BUILD.py); the
 app-manifest reader (wap_meta.c) builds into libcbor.a and libcbor.wlp
 (src/libcbor/BUILD.py). This manifest indexes the per-module entry shims and Go
-glue, and builds the third-party guest archives: TinyCBOR, nanosvg, TinyVG and
-Monocypher, static and position-independent."""
+glue and the native libsys sources, and builds the third-party guest archives:
+TinyCBOR, nanosvg, TinyVG and Monocypher, static and position-independent."""
+
+from wasmos_rules import NATIVE_RING3_CFLAGS
 
 # The service runtime and the manifest reader, built by src/libc/BUILD.py and
 # src/libcbor/BUILD.py.
@@ -24,6 +26,24 @@ def build(b):
     for src in b.glob("wasm/*.c"):
         if src.name not in ARCHIVED:
             b.index(src, [wasm32.tc.cc, *wasm32.tc.cflags])
+    # Native libsys (src/libsys/native) is compiled into each native module
+    # that uses a part of it, by that module's manifest, and a source no module
+    # of this configuration uses has no compile edge. Index every source once
+    # with the flags of a native ring-3 module, so each is indexed and linted.
+    native = b.toolchain("native")
+    native_flags = [
+        "-ffreestanding",
+        "-fno-stack-protector",
+        *NATIVE_RING3_CFLAGS,
+        "-fno-builtin",
+        "-nostdlib",
+        f"-I{b.root / 'src/drivers/include'}",
+        f"-I{b.root / 'abi/generated/c'}",
+        f"-I{b.root / 'src/libc/include'}",
+        f"-I{b.root / 'src/libsys/native/include'}",
+    ]
+    for src in [*b.glob("native/*.c"), *b.glob("native/zig/*.c")]:
+        b.index(src, [native.tc.cc, *native.tc.cflags, *native_flags])
     libdir = b.exports["sdk.libdir"]
     pic = ["-fPIC", "-fvisibility=default"]
 

@@ -7,8 +7,8 @@ window N focused"), and where the third one's content is ("[test] gfx smoke
 window 3 at X Y").
 
 A click on the third window's title bar focuses it: the test clicks along the
-part of the title bar the libui demo (opened after it, on top) leaves
-visible, until gfx_smoke reports the focus. Keys typed through the monitor
+left end of the title bar, which the libui demo (opened after it, on top)
+leaves visible, until gfx_smoke reports the focus. Keys typed through the monitor
 then reach gfx_smoke as GFX_EVENT_KEY: the keyboard input path (keyboard
 driver -> vt -> compositor -> focused window), which funnels every key through
 the vt's single decoder.
@@ -45,9 +45,9 @@ KEY = re.compile(rb"\[test\] gfx smoke event key sc=(\d+) flags=(\d+)\r?\n")
 # gfx_compositor CHROME_TITLE_H is 24 and the content starts below it and the
 # 1-pixel border: the title bar's middle row is 12 pixels above the content.
 TITLE_ABOVE = 12
-# Distances from the content's left edge to try along the title bar; the libui
-# demo, the next window, covers it from 20 pixels in (gfx_compositor offsets
-# each new window by (z & 0xF) * 20 pixels).
+# Distances from the content's left edge to try along the title bar. A window
+# opened later starts 20 pixels further right and lower (gfx_compositor offsets
+# each new window by (z & 0xF) * 20), so the left end stays visible.
 TITLE_FROM_LEFT = (8, 4, 14)
 FOCUS_TIMEOUT_S = 10
 KEY_TIMEOUT_S = 20

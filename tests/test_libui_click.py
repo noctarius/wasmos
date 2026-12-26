@@ -20,9 +20,12 @@ The pointer is placed with GuestPointer (scripts/qemu_test_framework.py): a
 relative move is only where the pointer is once the guest says so, and a click
 presses only when /sys/gfx/pointer reads its target.
 
-The demo is the newest window, so it is on top once the desktop apps are up
-(await_desktop_apps). The test needs a display device but no host window:
-`display = "none"`.
+sysinit starts the calculator beside gfx_smoke, so its window may open after
+the demo's and cover the button. A click on the demo's title bar raises the
+demo first: a window opened later is placed at least 20 pixels lower
+(gfx_compositor offsets each new window by (z & 0xF) * 20), below the title
+bar's middle row, so that row is never covered. The test needs a display
+device but no host window: `display = "none"`.
 """
 
 import os
@@ -51,6 +54,12 @@ LOCATED = re.compile(
     rb"checkbox (\d+) (\d+) (\d+) (\d+)\r?\n"
 )
 CLICK = re.compile(rb"\[test\] libui demo click id=(\d+) n=(\d+)\r?\n")
+# gfx_compositor CHROME_TITLE_H is 24 and the content starts below it and the
+# 1-pixel border: the title bar's middle row is 12 pixels above the content.
+TITLE_ABOVE = 12
+# Where along the title bar to click: clear of the title's close and maximize
+# buttons at its right end.
+TITLE_FROM_LEFT = 40
 # How long a click's report may take to reach the console.
 CLICK_TIMEOUT_S = 20
 # How long a press released off the button is watched for a click it must not
@@ -64,6 +73,7 @@ class LibuiClickTest(unittest.TestCase):
     """Clicks reach libui components and fire only a complete click."""
 
     session: QemuSession
+    title: tuple = ()
     button: tuple = ()
     checkbox: tuple = ()
 
@@ -82,6 +92,7 @@ class LibuiClickTest(unittest.TestCase):
             x, y = int(m.group(1)), int(m.group(2))
             bx, by, bw, bh = (int(m.group(i)) for i in range(3, 7))
             cx, cy, cw, ch = (int(m.group(i)) for i in range(7, 11))
+            cls.title = (x + TITLE_FROM_LEFT, y - TITLE_ABOVE)
             cls.button = (x + bx + bw // 2, y + by + bh // 2)
             cls.checkbox = (x + cx + cw // 2, y + cy + ch // 2)
 
@@ -99,6 +110,8 @@ class LibuiClickTest(unittest.TestCase):
         )
         self.assertIsNotNone(self.session.monitor, "the monitor is not connected")
         self.pointer = GuestPointer(self.session)
+        # Raise the demo above any window opened after it.
+        self.pointer.click(*self.title)
 
     def _click_on_button(self, what: str) -> int:
         """Click the button; returns the mark the click's report follows."""

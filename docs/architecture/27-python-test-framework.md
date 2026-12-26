@@ -288,10 +288,10 @@ compositor's position back from `/sys/gfx/pointer` through the serial shell:
 | `move_to(x, y)`          | Move there; returns once two reads in a row find it there (raises otherwise)     |
 | `press(button=1)`        | Press and release where the pointer is, short of the compositor's click limit   |
 | `click(x, y, button=1)`  | `move_to`, then `press`                                                          |
-| `drag(dx, dy, button=1)` | Press, move with the button held, release once the guest has the pointer at the end of the move; returns where it was released |
+| `drag(dx, dy, button=1)` | Press, move with the button held (dropped motion sent again), release once the guest has the pointer at the end of the move or a screen edge stopped it; returns where it was released |
 
-Targets come from the guest, never from assumed window placement: an app
-reports where its window is (`GFX_IPC_GET_WINDOW_POSITION`, libui's
+Targets come from the guest where an app can report them: an app reports
+where its window is (`GFX_IPC_GET_WINDOW_POSITION`, libui's
 `ui_window_locate`) on a `[test]` line, as gfx_smoke does for its windows and
 the libui demo's controls (`tests/test_libui_click.py`,
 `tests/test_gfx_keyboard.py`). A pointer test needs a display device but no

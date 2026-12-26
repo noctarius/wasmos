@@ -226,12 +226,19 @@ class TerminalResizeTest(unittest.TestCase):
 
     def _drag(self, dx: int, dy: int):
         """Press on the pointer's spot, move by (dx, dy), release
-        (GuestPointer.drag); where the pointer was released, or None once a
-        failure is on the console."""
-        end = self.pointer.drag(dx, dy)
+        (GuestPointer.drag); where the pointer was released, or why not: a
+        failure on the console, or the guest not reporting the pointer."""
+        if self._failed():
+            return "a failure is on the console"
+        try:
+            end = self.pointer.drag(dx, dy)
+        except AssertionError as e:
+            if self._failed():
+                return "a failure is on the console"
+            return f"the drag did not finish: {str(e).splitlines()[0]}"
         # Let the terminal take its resize event and map the new surface.
         self.session._pump(0.5)
-        return None if self._failed() else end
+        return "a failure is on the console" if self._failed() else end
 
     def _grid_since(self, start: int):
         """(cols, rows) of the last grid the terminal logged after `start`,
@@ -257,8 +264,8 @@ class TerminalResizeTest(unittest.TestCase):
                     f"the pointer did not reach the resize handle of {rect}: {problem}"
                 )
             end = self._drag(dx, dy)
-            if end is None:
-                return "a failure is on the console"
+            if isinstance(end, str):
+                return end
             after = self._window()
             self.trace.append(
                 f"drag ({dx:+d},{dy:+d}) try {attempt}: {rect} pointer {handle} -> "

@@ -2738,18 +2738,29 @@ class GuestPointer:
     def drag(self, dx: int, dy: int, button: int = 1) -> tuple:
         """Press `button` where the pointer is, move by (dx, dy) with it held,
         and release once the guest has the pointer at the end of the move, or
-        where it stopped short of it (a screen edge clamps it; dropped reports
-        leave it short). Returns that position. Call it after move_to, which
-        leaves no motion queued ahead of the press, so the press is sampled
-        where the pointer was read."""
+        where it stopped short of it: motion the guest dropped is sent again
+        while the button is held, and a pointer that a resend no longer moves
+        is clamped at a screen edge. Returns where it was released. The button
+        is released whatever is raised. Call it after move_to, which leaves no
+        motion queued ahead of the press, so the press is sampled where the
+        pointer was read."""
         deadline = time.time() + self.timeout_s * _TIMEOUT_SCALE
         at = self.read()
+        target = (at[0] + dx, at[1] + dy)
         mon = self.session.monitor
         mon.hmp(f"mouse_button {button}")
-        self.move(dx, dy)
-        end = self.settle((at[0] + dx, at[1] + dy), deadline)
-        mon.hmp("mouse_button 0")
-        return end
+        try:
+            self.move(dx, dy)
+            at = self.settle(target, deadline)
+            while at != target:
+                self.move(target[0] - at[0], target[1] - at[1])
+                moved = self.settle(target, deadline)
+                if moved == at:
+                    break
+                at = moved
+        finally:
+            mon.hmp("mouse_button 0")
+        return at
 
 
 def main():

@@ -219,6 +219,23 @@ CLI_PROMPT = b"wamos> "
 _INJECTED_LOG_LINE = rb"(?:\[[^\]\r\n]+\][^\n]*\n)*"
 
 
+def match_is_final(pattern: Pattern[bytes], view: bytes) -> bool:
+    """Whether `pattern` matches `view` with a match more output cannot change.
+
+    The serial pump stops wherever the bytes happen to be, so `view` can end
+    inside a number or a word. A match ending on a letter or digit at the very
+    end of `view` may be the front of a longer one ("1278x7" of "1278x747"):
+    it is final only once a byte follows it. A match ending anywhere else, or
+    on any other byte (a prompt's trailing space, a line end), is final at
+    once. Regression: #1077.
+    """
+    m = pattern.search(view)
+    if m is None:
+        return False
+    end = m.end()
+    return end < len(view) or end == 0 or not view[end - 1 : end].isalnum()
+
+
 def find_echo(buf: bytes, start: int, cmd: str) -> Optional[tuple]:
     """Locate the CLI's echo of `cmd` at or after `start` as (begin, end).
 
@@ -2136,12 +2153,15 @@ class QemuSession:
         deadline = time.time() + limit * _TIMEOUT_SCALE
         while time.time() < deadline:
             if pattern:
-                if pattern.search(self.buf):
+                if match_is_final(pattern, self.buf):
                     return self._cli_ready(needle_b)
             else:
                 if needle_b in self.buf:
                     return self._cli_ready(needle_b)
             self._pump(0.2)
+        # Nothing followed a match at the end of the output: it was whole.
+        if pattern and pattern.search(self.buf):
+            return self._cli_ready(needle_b)
         self.dump_stall_state(f"expect({needle_b[:40]!r}) timed out")
         if self.force_stop_on_timeout:
             self.force_stop()
@@ -2210,12 +2230,15 @@ class QemuSession:
                 start = 0
             view = self.buf[start:]
             if pattern:
-                if pattern.search(view):
+                if match_is_final(pattern, view):
                     return True
             else:
                 if needle_b in view:
                     return True
             self._pump(0.2)
+        # Nothing followed a match at the end of the output: it was whole.
+        if pattern and pattern.search(self.buf[max(start, 0) :]):
+            return True
         self.dump_stall_state(f"expect_from({needle_b[:40]!r}) timed out")
         return False
 

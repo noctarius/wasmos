@@ -636,7 +636,8 @@ int32_t libui_zig_open(void* ctx, int32_t proc_ep, int32_t w, int32_t h, ui_read
 }
 
 /* ui_run: run the window until it closes. 0 after a close, WASMOS_PEER_GONE
- * when the compositor or the font service ended, -1 when a present failed. */
+ * when the compositor or the font service ended, otherwise ui_loop_drain()'s
+ * failure (a present refused other than for want of room). */
 int32_t libui_zig_run(void* ctx) {
     return ui_run((ui_context_t*)ctx);
 }

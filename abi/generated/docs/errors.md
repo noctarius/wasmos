@@ -821,3 +821,5 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_TLS_CLOSED` | -0x0031000B | the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify |
 | `WASMOS_ERR_TLS_EOF` | -0x0031000C | the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated |
 | `WASMOS_ERR_TLS_TRUST_SOURCE` | -0x0031000D | the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted |
+| `WASMOS_ERR_TLS_PENDING` | -0x0031000E | a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled |
+| `WASMOS_ERR_TLS_CANCELLED` | -0x0031000F | a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code |

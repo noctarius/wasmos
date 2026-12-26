@@ -622,6 +622,8 @@ export const WASMOS_ERR_TLS_PROTOCOL: i32 = -0x0031000A; // the peer broke the p
 export const WASMOS_ERR_TLS_CLOSED: i32 = -0x0031000B; // the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify
 export const WASMOS_ERR_TLS_EOF: i32 = -0x0031000C; // the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated
 export const WASMOS_ERR_TLS_TRUST_SOURCE: i32 = -0x0031000D; // the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted
+export const WASMOS_ERR_TLS_PENDING: i32 = -0x0031000E; // a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled
+export const WASMOS_ERR_TLS_CANCELLED: i32 = -0x0031000F; // a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -1255,6 +1257,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_TLS_CLOSED: return "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify";
     case WASMOS_ERR_TLS_EOF: return "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated";
     case WASMOS_ERR_TLS_TRUST_SOURCE: return "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted";
+    case WASMOS_ERR_TLS_PENDING: return "a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled";
+    case WASMOS_ERR_TLS_CANCELLED: return "a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code";
     default: return "unknown error";
   }
 }

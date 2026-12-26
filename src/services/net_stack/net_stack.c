@@ -396,13 +396,16 @@ static void net_stack_reply_error(const nd_ipc_message_t* request, int32_t statu
     net_stack_send_reply(request, NET_IPC_ERROR, status, 0u, 0u, 0u);
 }
 
-static void net_stack_notify_rx(net_socket_t* socket) {
+/* Pushes doorbell `type` (NET_IPC_RX_NOTIFY or NET_IPC_TX_SPACE_NOTIFY) for
+ * `socket` to its client. A doorbell the client's queue refuses is dropped:
+ * the ring indices, not the doorbells, carry the state. */
+static void net_stack_notify(net_socket_t* socket, uint32_t type) {
     nd_ipc_message_t notice;
     if (socket == NULL || socket->owner_endpoint == 0u || g_api == NULL ||
         g_api->ipc_send == NULL || g_api->sched_current_pid == NULL) {
         return;
     }
-    notice.type = NET_IPC_RX_NOTIFY;
+    notice.type = type;
     notice.source = g_endpoint;
     notice.destination = socket->owner_endpoint;
     notice.request_id = 0u;
@@ -411,6 +414,10 @@ static void net_stack_notify_rx(net_socket_t* socket) {
     notice.arg2 = 0u;
     notice.arg3 = 0u;
     (void)g_api->ipc_send(g_api->sched_current_pid(), socket->owner_endpoint, &notice);
+}
+
+static void net_stack_notify_rx(net_socket_t* socket) {
+    net_stack_notify(socket, NET_IPC_RX_NOTIFY);
 }
 
 static void net_stack_udp_recv(void* arg, struct udp_pcb* pcb, struct pbuf* p,
@@ -580,6 +587,12 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
         socket->state != NET_SOCKET_CONNECTED) {
         return;
     }
+    /* A reset ring is never drained again: lwIP refused a write, and the
+     * bytes queued behind it are the client's to drop (doc 22, "Doorbells and
+     * wakeups"). */
+    if ((wasmos_ringbuf_flags(&socket->tx_ring) & WASMOS_RINGBUF_FLAG_RESET) != 0u) {
+        return;
+    }
     pcb = (struct altcp_pcb*)socket->pcb;
     for (;;) {
         uint32_t sndbuf = altcp_sndbuf(pcb);
@@ -606,7 +619,10 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
             break;
         }
         if (err != ERR_OK) {
+            /* The client may be parked waiting for room or for bytes; the
+             * reset ends either wait (doc 22, "Doorbells and wakeups"). */
             wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_RESET);
+            net_stack_notify_rx(socket);
             break;
         }
         (void)wasmos_ringbuf_skip(&socket->tx_ring, got);
@@ -614,6 +630,13 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
     }
     if (wrote_any) {
         (void)altcp_output(pcb);
+        /* After the skips: a client that found the ring full armed a wait for
+         * room before it read the ring again, so either it saw this drain's
+         * room or the wait is seen here (wasmos/ringbuf.h, "waiting for
+         * room"; doc 22, "Doorbells and wakeups"). */
+        if (wasmos_ringbuf_space_waiter(&socket->tx_ring)) {
+            net_stack_notify(socket, NET_IPC_TX_SPACE_NOTIFY);
+        }
     }
 }
 

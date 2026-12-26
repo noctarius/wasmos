@@ -879,3 +879,5 @@ domains:
       - { name: CLOSED,         description: "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify" }
       - { name: EOF,            description: "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated" }
       - { name: TRUST_SOURCE,   description: "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted" }
+      - { name: PENDING,        description: "a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled" }
+      - { name: CANCELLED,      description: "a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code" }

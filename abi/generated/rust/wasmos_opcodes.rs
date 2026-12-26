@@ -1097,6 +1097,12 @@ pub const NET_IPC_STACK_SELECT: i32 = 0xB0C;
 pub const NET_IPC_DATA_NOTIFY: i32 = 0xB0D;
 pub const NET_IPC_TX_NOTIFY: i32 = 0xB0E;
 pub const NET_IPC_RX_NOTIFY: i32 = 0xB0F;
+/// push stack->client: arg0=sock_id. net-stack took bytes out of a TCP
+/// socket's TX ring in which the client had armed a wait for room
+/// (wasmos_ringbuf_arm_space), so the client can write again. A client
+/// whose TX ring is full arms that wait, reads the ring again, and parks
+/// for this message instead of polling the ring.
+pub const NET_IPC_TX_SPACE_NOTIFY: i32 = 0xB18;
 /// Administrative interface up/down: arg0 = if_index, arg1 = 1 up / 0 down.
 pub const NET_IPC_IF_SET_STATE: i32 = 0xB10;
 /// DHCP client on/off: arg0 = if_index, arg1 = 1 start / 0 stop. Starting

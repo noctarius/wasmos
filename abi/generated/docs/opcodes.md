@@ -296,6 +296,7 @@ every subsystem.
 | `NET_IPC_DATA_NOTIFY` | 0xB0D | notify |  |
 | `NET_IPC_TX_NOTIFY` | 0xB0E | notify |  |
 | `NET_IPC_RX_NOTIFY` | 0xB0F | notify |  |
+| `NET_IPC_TX_SPACE_NOTIFY` | 0xB18 | notify | push stack->client: arg0=sock_id. net-stack took bytes out of a TCP socket's TX ring in which the client had armed a wait for room (wasmos_ringbuf_arm_space), so the client can write again. A client whose TX ring is full arms that wait, reads the ring again, and parks for this message instead of polling the ring.  |
 | `NET_IPC_IF_SET_STATE` | 0xB10 | req | Administrative interface up/down: arg0 = if_index, arg1 = 1 up / 0 down.  |
 | `NET_IPC_DHCP_SET` | 0xB11 | req | DHCP client on/off: arg0 = if_index, arg1 = 1 start / 0 stop. Starting clears any static address so the client can bind a fresh lease; stopping leaves the current address in place.  |
 | `NET_IPC_LISTEN` | 0xB12 | req | Passive-open a bound stream socket: arg0 = socket_id. Reply is immediate.  |

@@ -19,6 +19,7 @@
 
 #include "libtls_internal.h"
 #include "libtls_native.h"
+#include "tls_host.h"
 #include "tls_status.h"
 #include "tls_table.h"
 #include "mbedtls/platform_util.h"
@@ -87,28 +88,6 @@ static int32_t tls_config(void) {
     mbedtls_ssl_conf_ca_chain(&g_conf, &g_trust, NULL);
     g_conf_ready = 1;
     return 0;
-}
-
-/* Whether `host` is an IPv4 literal: four decimal octets of at most three
- * digits each, separated by dots, each at most 255. Its address goes to
- * `ip` in network order. */
-static int tls_parse_ipv4(const char* host, uint8_t ip[4]) {
-    for (int part = 0; part < 4; ++part) {
-        uint32_t value = 0;
-        int digits = 0;
-        while (*host >= '0' && *host <= '9' && digits < 4) {
-            value = value * 10u + (uint32_t)(*host++ - '0');
-            ++digits;
-        }
-        if (digits == 0 || digits > 3 || value > 255u) {
-            return 0;
-        }
-        ip[part] = (uint8_t)value;
-        if (part < 3 && *host++ != '.') {
-            return 0;
-        }
-    }
-    return *host == '\0';
 }
 
 /* mbedTLS's per-certificate verify callback of a session opened for an IPv4
@@ -314,7 +293,7 @@ int32_t libtls_tls_open(const void* host, uint32_t host_len) {
     if (s->in == NULL || s->out == NULL) {
         rc = WASMOS_ERR_CRYPTO_NO_MEMORY;
     } else if ((ssl_rc = mbedtls_ssl_setup(&s->ssl, &g_conf)) != 0 ||
-               (s->is_ip = tls_parse_ipv4(name, s->ip),
+               (s->is_ip = tls_host_ipv4(name, s->ip),
                 ssl_rc = mbedtls_ssl_set_hostname(&s->ssl, s->is_ip ? NULL : name)) != 0) {
         rc = ssl_rc == MBEDTLS_ERR_SSL_ALLOC_FAILED     ? WASMOS_ERR_CRYPTO_NO_MEMORY
              : ssl_rc == MBEDTLS_ERR_SSL_BAD_INPUT_DATA ? WASMOS_ERR_CRYPTO_BAD_ARGS

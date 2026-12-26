@@ -613,3 +613,5 @@ code tls.PROTOCOL = 10
 code tls.CLOSED = 11
 code tls.EOF = 12
 code tls.TRUST_SOURCE = 13
+code tls.PENDING = 14
+code tls.CANCELLED = 15

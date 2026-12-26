@@ -643,6 +643,8 @@ enum {
     WASMOS_ERR_TLS_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 11), /* the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify */
     WASMOS_ERR_TLS_EOF = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 12), /* the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated */
     WASMOS_ERR_TLS_TRUST_SOURCE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 13), /* the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted */
+    WASMOS_ERR_TLS_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 14), /* a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled */
+    WASMOS_ERR_TLS_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 15), /* a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -1292,6 +1294,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_TLS_CLOSED: return "tls.CLOSED";
     case WASMOS_ERR_TLS_EOF: return "tls.EOF";
     case WASMOS_ERR_TLS_TRUST_SOURCE: return "tls.TRUST_SOURCE";
+    case WASMOS_ERR_TLS_PENDING: return "tls.PENDING";
+    case WASMOS_ERR_TLS_CANCELLED: return "tls.CANCELLED";
     default: return "unknown";
     }
 }
@@ -1851,6 +1855,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_TLS_CLOSED: return "the session is closed in the direction asked for: a read after the peer's close_notify (no more data arrives), a write or close_notify after this side's close_notify";
     case WASMOS_ERR_TLS_EOF: return "the transport ended (an empty wasmos_tls_feed) before the peer's close_notify, so what was read may be truncated";
     case WASMOS_ERR_TLS_TRUST_SOURCE: return "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted";
+    case WASMOS_ERR_TLS_PENDING: return "a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled";
+    case WASMOS_ERR_TLS_CANCELLED: return "a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code";
     default: return "unknown error";
     }
 }

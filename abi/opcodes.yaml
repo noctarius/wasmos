@@ -1476,6 +1476,15 @@ subsystems:
       - { symbol: NET_IPC_DATA_NOTIFY, value: 0xb0d, kind: notify }
       - { symbol: NET_IPC_TX_NOTIFY, value: 0xb0e, kind: notify }
       - { symbol: NET_IPC_RX_NOTIFY, value: 0xb0f, kind: notify }
+      - symbol: NET_IPC_TX_SPACE_NOTIFY
+        value: 0xb18
+        kind: notify
+        doc: |
+          push stack->client: arg0=sock_id. net-stack took bytes out of a TCP
+          socket's TX ring in which the client had armed a wait for room
+          (wasmos_ringbuf_arm_space), so the client can write again. A client
+          whose TX ring is full arms that wait, reads the ring again, and parks
+          for this message instead of polling the ring.
       - symbol: NET_IPC_IF_SET_STATE
         value: 0xb10
         kind: req

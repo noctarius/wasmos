@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <pthread.h>
 #include <sched.h>
+#include <time.h>
 
 #include "test_shuffle.h"
 
@@ -1137,6 +1138,136 @@ static int test_fuzz_records(void) {
     return 0;
 }
 
+/* --- waiting for room (wasmos_ringbuf_arm_space / _space_waiter) --- */
+
+/* One thread: a wait is armed only by the producer and answered once; the
+ * arm's re-read reports the space freed before it. */
+static int test_space_wait_contract(void) {
+    wasmos_ringbuf_t rb;
+    uint8_t fill[CAP];
+    memset(fill, 0, sizeof(fill));
+    memset(g_region, 0xA5, sizeof(g_region)); /* init clears the wait words too */
+    if (wasmos_ringbuf_init(&rb, g_region, sizeof(g_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_space_waiter(&rb) != 0)
+        return __LINE__; /* nothing armed */
+    if (wasmos_ringbuf_write(&rb, fill, CAP) != CAP)
+        return __LINE__;
+    if (wasmos_ringbuf_arm_space(&rb) != 0u)
+        return __LINE__; /* full: the wait is armed */
+    if (wasmos_ringbuf_arm_space(&rb) != 0u)
+        return __LINE__; /* armed twice: still one wait */
+    if (wasmos_ringbuf_skip(&rb, 10u) != 10u)
+        return __LINE__;
+    if (wasmos_ringbuf_space_waiter(&rb) != 1)
+        return __LINE__;
+    if (wasmos_ringbuf_space_waiter(&rb) != 0)
+        return __LINE__; /* answered */
+    if (wasmos_ringbuf_arm_space(&rb) != 10u)
+        return __LINE__; /* room freed before the arm is seen */
+    if (wasmos_ringbuf_space_waiter(&rb) != 1)
+        return __LINE__; /* and the arm still stands */
+    return 0;
+}
+
+/* Two threads, the producer parking for real: whenever the ring is full it
+ * arms a wait and, when the re-read still finds no room, sleeps until the
+ * consumer posts a wakeup, which the consumer does only for an armed wait it
+ * finds after a read. A lost wakeup leaves the producer asleep, and the timed
+ * sleep fails the case. */
+#define SW_BYTES (1000u * 1000u)
+static uint8_t g_sw_region[WASMOS_RINGBUF_HDR_BYTES + CAP] __attribute__((aligned(64)));
+static pthread_mutex_t g_sw_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_sw_cond = PTHREAD_COND_INITIALIZER;
+static uint32_t g_sw_posted; /* wakeups posted, under g_sw_lock */
+static volatile int g_sw_fail;
+
+static void* sw_producer(void* arg) {
+    wasmos_ringbuf_t* p = (wasmos_ringbuf_t*)arg;
+    uint8_t stage[29];
+    uint32_t seq = 0u;
+    uint32_t taken = 0u;
+    while (seq < SW_BYTES && !g_sw_fail) {
+        uint32_t chunk = 0u;
+        while (chunk < sizeof(stage) && seq + chunk < SW_BYTES) {
+            stage[chunk] = (uint8_t)((seq + chunk) & 0xFFu);
+            chunk++;
+        }
+        uint32_t off = 0u;
+        while (off < chunk && !g_sw_fail) {
+            uint32_t n = wasmos_ringbuf_write(p, stage + off, chunk - off);
+            if (n != 0u) {
+                off += n;
+                continue;
+            }
+            if (wasmos_ringbuf_arm_space(p) != 0u) {
+                continue;
+            }
+            struct timespec deadline;
+            clock_gettime(CLOCK_REALTIME, &deadline);
+            deadline.tv_sec += 10;
+            pthread_mutex_lock(&g_sw_lock);
+            while (g_sw_posted == taken && !g_sw_fail) {
+                if (pthread_cond_timedwait(&g_sw_cond, &g_sw_lock, &deadline) != 0) {
+                    g_sw_fail = 2; /* the wakeup never came */
+                    break;
+                }
+            }
+            taken = g_sw_posted;
+            pthread_mutex_unlock(&g_sw_lock);
+        }
+        seq += chunk;
+    }
+    return 0;
+}
+
+static void* sw_consumer(void* arg) {
+    wasmos_ringbuf_t* c = (wasmos_ringbuf_t*)arg;
+    uint8_t out[41];
+    uint32_t rseq = 0u;
+    while (rseq < SW_BYTES && !g_sw_fail) {
+        uint32_t n = wasmos_ringbuf_read(c, out, sizeof(out));
+        if (n == 0u) {
+            sched_yield();
+            continue;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            if (out[i] != (uint8_t)((rseq + i) & 0xFFu)) {
+                g_sw_fail = 1;
+                return 0;
+            }
+        }
+        rseq += n;
+        if (wasmos_ringbuf_space_waiter(c)) {
+            pthread_mutex_lock(&g_sw_lock);
+            ++g_sw_posted;
+            pthread_cond_signal(&g_sw_cond);
+            pthread_mutex_unlock(&g_sw_lock);
+        }
+    }
+    return 0;
+}
+
+static int test_concurrent_space_wait(void) {
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, g_sw_region, sizeof(g_sw_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_sw_region, sizeof(g_sw_region)) != 0)
+        return __LINE__;
+    g_sw_fail = 0;
+    g_sw_posted = 0u;
+    pthread_t tp, tc;
+    if (pthread_create(&tc, 0, sw_consumer, &c) != 0)
+        return __LINE__;
+    if (pthread_create(&tp, 0, sw_producer, &p) != 0)
+        return __LINE__;
+    pthread_join(tp, 0);
+    pthread_join(tc, 0);
+    if (g_sw_fail)
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1166,6 +1297,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_fuzz_records),
         WASMOS_TEST_CASE(test_concurrent_byte_stream),
         WASMOS_TEST_CASE(test_concurrent_records),
+        WASMOS_TEST_CASE(test_space_wait_contract),
+        WASMOS_TEST_CASE(test_concurrent_space_wait),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {

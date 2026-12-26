@@ -1,5 +1,6 @@
-/* test_libtls_tls.c - the session table and the status mapping of libtls.wlp's
- * TLS client (src/libtls/native/tls_table.c, tls_status.c; wasmos/tls.h).
+/* test_libtls_tls.c - the session table, the status mapping and the host
+ * parsing of libtls.wlp's TLS client (src/libtls/native/tls_table.c,
+ * tls_status.c, tls_host.c; wasmos/tls.h).
  *
  * Both compile for the host against mbedTLS's headers and the payload's
  * configuration; the table's bridge-heap allocator is the host's.
@@ -10,6 +11,8 @@
  * 1.3 server certificate read as the peer's ALERT, an allocation failure
  * inside X.509 parsing as CERT_INVALID, and a TLS 1.2 ServerKeyExchange
  * signature that does not verify as PROTOCOL.
+ * Regression: #1058 -- an IPv4 literal with a leading zero ("010.0.2.2",
+ * which other parsers read as octal) was taken as the decimal address.
  *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <stdint.h>
@@ -24,6 +27,7 @@
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509.h"
 #include "test_shuffle.h"
+#include "tls_host.h"
 #include "tls_status.h"
 #include "tls_table.h"
 #include "wasmos_status.h"
@@ -176,12 +180,46 @@ static int test_status_codes(void) {
     return 0;
 }
 
+/* An IPv4 literal is four decimal octets: no leading zero (as mbedTLS's
+ * x509_inet_pton_ipv4), no more than three digits, none over 255. */
+static int test_host_ipv4(void) {
+    static const char* const refused[] = {
+        "010.0.2.2",
+        "10.00.2.2",
+        "10.0.2.02",
+        "1.2.3",
+        "1.2.3.4.5",
+        "256.0.0.1",
+        "1.2.3.4 ",
+        "1..3.4",
+        "0001.2.3.4",
+        "",
+        "a.b.c.d",
+        "tls.wasmos.test",
+    };
+    uint8_t ip[4];
+    if (!tls_host_ipv4("10.0.2.2", ip) || ip[0] != 10 || ip[1] != 0 || ip[2] != 2 || ip[3] != 2) {
+        return __LINE__;
+    }
+    if (!tls_host_ipv4("0.0.0.0", ip) || !tls_host_ipv4("255.255.255.255", ip) || ip[3] != 255) {
+        return __LINE__;
+    }
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) {
+        if (tls_host_ipv4(refused[i], ip)) {
+            printf("test_host_ipv4: accepted \"%s\"\n", refused[i]);
+            return __LINE__;
+        }
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_freed_id_names_no_session),
         WASMOS_TEST_CASE(test_no_id_is_handed_out_twice),
         WASMOS_TEST_CASE(test_live_sessions_keep_their_ids),
         WASMOS_TEST_CASE(test_status_codes),
+        WASMOS_TEST_CASE(test_host_ipv4),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

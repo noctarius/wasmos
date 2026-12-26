@@ -47,7 +47,8 @@ warp_exception_checkpoint_t* warp_exception_get_checkpoint(void);
  * skips because nothing is unwound: every guard the thread holds BUSY returns to 0,
  * so the static is initialised again on its next use rather than spun on forever,
  * and the SJLJ stack is emptied, since every frame registered since arming is
- * discarded.  __cxa_throw calls it immediately before warp_longjmp. */
+ * discarded; a log statement the thread was collecting is written as it stands
+ * (warp_log_line_abandon).  __cxa_throw calls it immediately before warp_longjmp. */
 void warp_exception_abandon(warp_exception_checkpoint_t* ckpt);
 
 /* Record that the calling thread now holds guard `g` BUSY / no longer does.  Called

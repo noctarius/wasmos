@@ -200,6 +200,8 @@ WARP_GLUE = [
     "warp/link_rtc.cpp",
     "warp/cxx_abi.cpp",
     "warp/exception_checkpoint.c",
+    "warp/kernel_logger.cpp",
+    "warp/log_line.c",
     "warp/mem_utils_kernel.cpp",
     "warp/os_api_checker_kernel.cpp",
     "warp/iostream_stubs.cpp",

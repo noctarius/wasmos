@@ -996,7 +996,8 @@ layer in `src/kernel/warp/`:
 | `cxx_abi.cpp`          | Exception ABI: `__cxa_throw` longjmps to a per-thread `warp_setjmp` checkpoint — no Dwarf/SJLJ unwinder needed |
 | `link.cpp`             | Host-call wrappers and the symbol table; `link_ipc.cpp`, `link_dma.cpp`, and `link_rtc.cpp` hold the IPC, DMA, and clock wrappers |
 | `ring3_trampolines.c`  | The ring-3 stubs ([WARP Ring3 Implementation](31-warp-ring3-implementation.md))                                   |
-| `exception_checkpoint.c`, `cxa_guard.h` | The per-thread checkpoint and the function-local static guards                                   |
+| `exception_checkpoint.c`, `cxa_guard.h` | The per-thread checkpoint and log line, and the function-local static guards                     |
+| `kernel_logger.cpp`, `log_line.c` | The `vb::ILogger` every module logs through, and the per-thread line that writes each statement once |
 | `shim.cpp`             | Two-tier kernel allocator (slab ≤ 112 bytes, page allocator for larger blocks), `operator new/delete`            |
 | `mem_utils_kernel.cpp` | `vb::MemUtils` + `ExecutableMemory` backed by the physical frame allocator — no `<iostream>` or pthreads                    |
 | `linker_stubs.cpp`     | `malloc`, `free`, `memchr`, RTTI vtables; no other POSIX function is defined                 |
@@ -1024,6 +1025,18 @@ ckpt->active = 0;
 
 `__cxa_throw` checks `ckpt->active` and calls `warp_longjmp` if set; without an armed checkpoint it panics.  No
 exception ever propagates into C kernel code.
+
+#### Diagnostics
+
+WARP reports a diagnostic (a link failure, a malformed section) as a chain of
+`vb::ILogger` pieces ended by a `'\n'` or `vb::endStatement`; in the kernel only
+`WasmModule::compile` logs, so AOT loads log nothing. Every module gets the one
+kernel logger (`warp/kernel_logger.h`), which keeps no state of its own: the
+pieces collect in the calling thread's line (`include/warp_log.h`), owned like
+the checkpoint, and each statement reaches the kernel log in one write, tagged
+`[warp]`, so a preemption, a migration or another CPU's output cannot split it
+([Console I/O](17-console-io-and-character-device.md)). A statement longer than one console record is written in
+record-sized parts; a throw writes what a statement it cut short had collected.
 
 #### Concurrency
 

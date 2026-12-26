@@ -7,6 +7,7 @@
 #include "sched_list.h"
 #include "sched_event.h"
 #include "warp_exception.h"
+#include "warp_log.h"
 
 /* States of thread_t::dispatch_ref; see its declaration for the protocol. */
 #define THREAD_SLOT_FREE 0u
@@ -127,6 +128,10 @@ typedef struct thread {
      * checkpoint armed before it must stay with the thread across a switch and a
      * migration, like the ring-3 state above. */
     warp_exception_checkpoint_t warp_exc_ckpt;
+    /* The line this thread's WARP log statement is collected in (warp_log.h):
+     * a statement's pieces can be separated by a preemption or a migration, so
+     * the line stays with the thread like the checkpoint above. */
+    warp_log_line_t warp_log;
     char name_storage[THREAD_NAME_MAX];
     const char* name; /* points into name_storage, or NULL in a free slot */
     /* Per-thread context canaries (moved from process_t).  Both must equal

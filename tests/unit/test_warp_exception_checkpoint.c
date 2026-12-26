@@ -1,6 +1,7 @@
 /* test_warp_exception_checkpoint.c - which WARP C++ exception checkpoint
- * warp_exception_get_checkpoint (src/kernel/warp/exception_checkpoint.c) hands
- * out as threads are switched on a CPU and moved between CPUs.
+ * warp_exception_get_checkpoint, and which WARP log line warp_log_line_current
+ * (src/kernel/warp/exception_checkpoint.c), hand out as threads are switched on
+ * a CPU and moved between CPUs, and what a throw settles in each.
  *
  * No real concurrency is needed: the test plays the scheduler, setting each
  * fake CPU's current_thread and pointing the host cpu_local() at the CPU a
@@ -15,6 +16,7 @@
 #include "thread.h"
 #include "warp/cxa_guard.h"
 #include "warp_exception.h"
+#include "warp_log.h"
 
 cpu_local_t g_cpus[WASMOS_MAX_CPUS];
 _Thread_local cpu_local_t* g_host_cpu_local;
@@ -42,7 +44,18 @@ void preempt_enable(void) {
     }
 }
 
+/* klog_write from klog.c: the last line warp_log_line_abandon wrote, and how
+ * many it wrote. */
+static char g_klog_last[WARP_LOG_LINE_MAX];
+static int g_klog_writes;
+void klog_write(const char* s) {
+    snprintf(g_klog_last, sizeof(g_klog_last), "%s", s);
+    ++g_klog_writes;
+}
+
 static void reset(void) {
+    g_klog_last[0] = '\0';
+    g_klog_writes = 0;
     memset(g_cpus, 0, sizeof(g_cpus));
     memset(&g_t1, 0, sizeof(g_t1));
     memset(&g_t2, 0, sizeof(g_t2));
@@ -150,8 +163,48 @@ static void test_a_throw_drops_the_sjlj_frames_it_discards(void) {
     CHECK(c->sjlj_top == NULL, "the SJLJ stack still points at a discarded frame");
 }
 
+/* A WARP log statement's pieces can be separated by a switch or a migration
+ * (warp_log.h): the line follows the thread, and two threads, or two CPUs with
+ * no thread, never share one. */
+static void test_a_thread_keeps_its_log_line_across_switches_and_cpus(void) {
+    reset();
+    run_on(0, &g_t1);
+    warp_log_line_t* l1 = warp_log_line_current();
+    run_on(0, &g_t2);
+    warp_log_line_t* l2 = warp_log_line_current();
+    CHECK(l1 != l2, "two threads on one CPU share a log line");
+    g_cpus[0].current_thread = NULL;
+    run_on(1, &g_t1);
+    CHECK(warp_log_line_current() == l1, "a migrated thread got another log line");
+    run_on(0, NULL);
+    warp_log_line_t* c0 = warp_log_line_current();
+    run_on(1, NULL);
+    warp_log_line_t* c1 = warp_log_line_current();
+    CHECK(c0 != c1 && c0 != l1 && c0 != l2, "CPUs without a thread share a log line");
+    CHECK(g_preempt_depth == 0, "preemption left disabled");
+}
+
+/* A throw longjmps past the rest of the statement the thread was collecting:
+ * its text is written, ended, and does not open the thread's next statement. */
+static void test_a_throw_writes_the_statement_it_cut_short(void) {
+    reset();
+    run_on(0, &g_t1);
+    warp_exception_checkpoint_t* c = warp_exception_get_checkpoint();
+    c->active = 1;
+    warp_log_line_append(warp_log_line_current(), "Linking failed for: ", 20);
+    warp_exception_abandon(c);
+    CHECK(g_klog_writes == 1, "the cut-short statement was not written once");
+    CHECK(strcmp(g_klog_last, "[warp] Linking failed for: \n") == 0,
+          "the cut-short statement was not written whole and ended");
+    CHECK(warp_log_line_current()->len == 0, "the cut-short statement stayed in the line");
+    warp_exception_abandon(c);
+    CHECK(g_klog_writes == 1, "abandoning an empty line wrote something");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
+        WASMOS_TEST_CASE(test_a_thread_keeps_its_log_line_across_switches_and_cpus),
+        WASMOS_TEST_CASE(test_a_throw_writes_the_statement_it_cut_short),
         WASMOS_TEST_CASE(test_a_switched_out_thread_keeps_its_checkpoint),
         WASMOS_TEST_CASE(test_a_migrated_thread_finds_its_checkpoint),
         WASMOS_TEST_CASE(test_without_a_thread_each_cpu_has_its_own),

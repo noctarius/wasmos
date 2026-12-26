@@ -410,47 +410,7 @@ static void warp_kfree(void* const ptr) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Kernel ILogger — routes WARP diagnostics through klog_write
-// ---------------------------------------------------------------------------
-
-namespace {
-
-class KernelLogger final : public vb::ILogger {
-  public:
-    KernelLogger& operator<<(char const* const msg) override {
-        if (msg)
-            klog_write(msg);
-        return *this;
-    }
-    KernelLogger& operator<<(const vb::Span<char const>& msg) override {
-        if (msg.data() && msg.size() > 0) {
-            char buf[128];
-            size_t n = msg.size() < 127 ? msg.size() : 127;
-            __builtin_memcpy(buf, msg.data(), n);
-            buf[n] = '\0';
-            klog_write(buf);
-        }
-        return *this;
-    }
-    KernelLogger& operator<<(uint32_t const) override {
-        return *this;
-    }
-};
-
-static KernelLogger g_kernel_logger;
-
-} // namespace
-
-// ILogger accessor.
-/* The ILogger that routes WARP diagnostics to klog.  Currently unreferenced —
- * warp_driver.cpp constructs its own logger — so the returned object is a live but
- * unused singleton.  The reference stays valid for the life of the kernel. */
-vb::ILogger& warp_kernel_logger() {
-    return g_kernel_logger;
-}
-
-// ---------------------------------------------------------------------------
-// 4. Per-PID configuration table
+// 3. Per-PID configuration table
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -898,7 +858,7 @@ static void warp_linmem_slot_free_pid(uint32_t pid) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Public C API
+// 4. Public C API
 // ---------------------------------------------------------------------------
 
 extern "C" {

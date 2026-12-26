@@ -1541,6 +1541,32 @@ def build(b):
         built.append(test)
         steps.append([f"./{test}", str(R("tests/unit/fixtures/dylink"))])
 
+    # The threads-proposal atomics through host WARP: every 0xFE opcode against
+    # a reference model, and two threads contending in instances over one
+    # shared memory. Both host architectures WARP generates code for; an arm64
+    # host runs the aarch64 exclusives on a weakly ordered CPU.
+    atomics_test = unit / "test_warp_atomics.cpp"
+    # ENABLE_ADVANCED_APIS: the compile overloads that take WARP's simulated
+    # high register pressure (WasmModule.hpp).
+    atomics_flags = ["-DENABLE_ADVANCED_APIS=1", f"-I{unit}"]
+    if warp_host:
+        b.index(atomics_test, [clangxx, *warp_host["flags"], *atomics_flags])
+    if warp_host and _ARCH in ("x86_64", "amd64", "arm64", "aarch64"):
+        objs = b.toolchain("host").compile(
+            warp_host["sources"] + [atomics_test],
+            cxxflags=warp_host["flags"] + atomics_flags + ["-pthread"],
+            subdir="obj/warp_atomics_test",
+        )
+        test = "test_warp_atomics"
+        b.command(
+            [test],
+            [clangxx, *objs, "-pthread", "-o", test],
+            inputs=objs,
+            description=f"LINK[host] {test}",
+        )
+        built.append(test)
+        steps.append([f"./{test}"])
+
     # The cross-instance call stub of a link set, run for the host's own
     # architecture (its machine code is that architecture's).
     stub_arch = {

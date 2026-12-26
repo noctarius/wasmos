@@ -137,6 +137,10 @@ domains:
       - { name: SIGNED_FILE_TOO_LARGE,  description: "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written" }
       - { name: SIGNED_FILE_BAD_REPLY,  description: "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for" }
       - { name: KERNEL_OWNED_DEVICE,    description: "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created" }
+      - { name: REPLY_RESERVE,          description: "the process manager could not reserve kernel memory for the reply to this request, so it did not perform the request; it may be repeated (docs/architecture/09-process-and-ipc.md, Reserved Replies)" }
+      - { name: WAIT_NOT_CHILD,         description: "the pid named in PROC_IPC_WAIT is not a child of the caller" }
+      - { name: WAIT_NO_SPACE,          description: "the process manager could not record a PROC_IPC_WAIT on a live child" }
+      - { name: REPLY_ENDPOINT,         description: "an endpoint of the process manager could not be marked as answering with reserved replies (ipc_endpoint_reserve_replies)" }
 
   linmem:
     id: 3

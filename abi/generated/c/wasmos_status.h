@@ -177,6 +177,10 @@ enum {
     WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 52), /* the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written */
     WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 53), /* the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for */
     WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 54), /* the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created */
+    WASMOS_ERR_PROC_PM_REPLY_RESERVE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 55), /* the process manager could not reserve kernel memory for the reply to this request, so it did not perform the request; it may be repeated (docs/architecture/09-process-and-ipc.md, Reserved Replies) */
+    WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 56), /* the pid named in PROC_IPC_WAIT is not a child of the caller */
+    WASMOS_ERR_PROC_PM_WAIT_NO_SPACE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 57), /* the process manager could not record a PROC_IPC_WAIT on a live child */
+    WASMOS_ERR_PROC_PM_REPLY_ENDPOINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 58), /* an endpoint of the process manager could not be marked as answering with reserved replies (ipc_endpoint_reserve_replies) */
     WASMOS_ERR_LINMEM_NO_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 1), /* no free page-aligned window fits in linear memory */
     WASMOS_ERR_LINMEM_MAP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 2), /* paging/linear-memory mapping step failed */
     WASMOS_ERR_LINMEM_NO_BASE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 3), /* the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it */
@@ -828,6 +832,10 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: return "proc_pm.SIGNED_FILE_TOO_LARGE";
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: return "proc_pm.SIGNED_FILE_BAD_REPLY";
     case WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: return "proc_pm.KERNEL_OWNED_DEVICE";
+    case WASMOS_ERR_PROC_PM_REPLY_RESERVE: return "proc_pm.REPLY_RESERVE";
+    case WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD: return "proc_pm.WAIT_NOT_CHILD";
+    case WASMOS_ERR_PROC_PM_WAIT_NO_SPACE: return "proc_pm.WAIT_NO_SPACE";
+    case WASMOS_ERR_PROC_PM_REPLY_ENDPOINT: return "proc_pm.REPLY_ENDPOINT";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "linmem.NO_WINDOW";
     case WASMOS_ERR_LINMEM_MAP: return "linmem.MAP";
     case WASMOS_ERR_LINMEM_NO_BASE: return "linmem.NO_BASE";
@@ -1389,6 +1397,10 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: return "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written";
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: return "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for";
     case WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: return "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created";
+    case WASMOS_ERR_PROC_PM_REPLY_RESERVE: return "the process manager could not reserve kernel memory for the reply to this request, so it did not perform the request; it may be repeated (docs/architecture/09-process-and-ipc.md, Reserved Replies)";
+    case WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD: return "the pid named in PROC_IPC_WAIT is not a child of the caller";
+    case WASMOS_ERR_PROC_PM_WAIT_NO_SPACE: return "the process manager could not record a PROC_IPC_WAIT on a live child";
+    case WASMOS_ERR_PROC_PM_REPLY_ENDPOINT: return "an endpoint of the process manager could not be marked as answering with reserved replies (ipc_endpoint_reserve_replies)";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";

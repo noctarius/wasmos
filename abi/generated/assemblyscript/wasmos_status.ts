@@ -156,6 +156,10 @@ export const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: i32 = -0x00020033; // th
 export const WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: i32 = -0x00020034; // the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written
 export const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: i32 = -0x00020035; // the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for
 export const WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: i32 = -0x00020036; // the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
+export const WASMOS_ERR_PROC_PM_REPLY_RESERVE: i32 = -0x00020037; // the process manager could not reserve kernel memory for the reply to this request, so it did not perform the request; it may be repeated (docs/architecture/09-process-and-ipc.md, Reserved Replies)
+export const WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD: i32 = -0x00020038; // the pid named in PROC_IPC_WAIT is not a child of the caller
+export const WASMOS_ERR_PROC_PM_WAIT_NO_SPACE: i32 = -0x00020039; // the process manager could not record a PROC_IPC_WAIT on a live child
+export const WASMOS_ERR_PROC_PM_REPLY_ENDPOINT: i32 = -0x0002003A; // an endpoint of the process manager could not be marked as answering with reserved replies (ipc_endpoint_reserve_replies)
 export const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 export const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 export const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -791,6 +795,10 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: return "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written";
     case WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: return "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for";
     case WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: return "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created";
+    case WASMOS_ERR_PROC_PM_REPLY_RESERVE: return "the process manager could not reserve kernel memory for the reply to this request, so it did not perform the request; it may be repeated (docs/architecture/09-process-and-ipc.md, Reserved Replies)";
+    case WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD: return "the pid named in PROC_IPC_WAIT is not a child of the caller";
+    case WASMOS_ERR_PROC_PM_WAIT_NO_SPACE: return "the process manager could not record a PROC_IPC_WAIT on a live child";
+    case WASMOS_ERR_PROC_PM_REPLY_ENDPOINT: return "an endpoint of the process manager could not be marked as answering with reserved replies (ipc_endpoint_reserve_replies)";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";

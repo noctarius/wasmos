@@ -2437,6 +2437,24 @@ static int c_send_ok(void) {
     ipc_message_t m = owned_msg();
     return ipc_send_from(g_env.ctx, g_env.msg_ep, &m);
 }
+/* The source is owed IPC_REPLIES_OWED_MAX reserved replies by a destination that
+ * reserves its replies (docs/architecture/09-process-and-ipc.md, "Reserved
+ * Replies"). */
+static int c_send_reply_bound(void) {
+    uint32_t server = 0;
+    ipc_owed_t* held[IPC_REPLIES_OWED_MAX];
+    ipc_message_t m = owned_msg();
+    (void)ipc_endpoint_create(g_env.other, &server);
+    (void)ipc_endpoint_reserve_replies(g_env.other, server);
+    for (uint32_t i = 0; i < IPC_REPLIES_OWED_MAX; ++i) {
+        (void)ipc_reply_reserve(m.source, server, i, &held[i]);
+    }
+    int rc = ipc_send_from(g_env.ctx, server, &m);
+    for (uint32_t i = 0; i < IPC_REPLIES_OWED_MAX; ++i) {
+        ipc_owed_cancel(held[i]);
+    }
+    return rc;
+}
 
 /* --- non-blocking receive ---------------------------------------------- */
 static int c_recv_null_out(void) {
@@ -3598,6 +3616,253 @@ static void test_owed_reservation_validates_its_destination(void) {
     ipc_endpoints_release_owner(ctx);
 }
 
+/* ---- Reserved replies (ipc_reply_*) -------------------------------------- *
+ * A kernel-resident server (the process manager) reserves the reply to each
+ * request it takes and answers through the reservation
+ * (docs/architecture/09-process-and-ipc.md, "Reserved Replies"). */
+
+/* Sends a request from `client` (owned by client_ctx) to `server`, as a guest:
+ * the source-ownership and reply-bound checks apply. */
+static int client_ask(uint32_t client_ctx, uint32_t client, uint32_t server, uint32_t request_id) {
+    ipc_message_t m = msg_of(client, 0x203u, request_id);
+    m.request_id = request_id;
+    return ipc_send_from(client_ctx, server, &m);
+}
+
+/* Takes the next request off `server` and answers it with a reserved reply
+ * whose arg0 echoes the request id. Returns the reservation status. */
+static int serve_one(uint32_t server) {
+    ipc_message_t req;
+    ipc_owed_t* reply = 0;
+    if (ipc_recv(server, &req) != IPC_OK) {
+        return IPC_EMPTY;
+    }
+    int rc = ipc_reply_reserve(req.source, server, req.request_id, &reply);
+    if (rc == IPC_OK) {
+        ipc_reply_post(reply, 0x280u, req.request_id, 2u, 3u, 4u);
+    }
+    return rc;
+}
+
+/* Regression: #137 -- the process manager sent each reply once and gave up on
+ * IPC_ERR_FULL, so a client whose endpoint was full when the answer was ready
+ * never received it. A reserved reply is delivered past the full queue, behind
+ * everything queued before it, with the request's id. */
+static void test_a_reserved_reply_reaches_a_full_client(void) {
+    uint32_t server_ctx = fresh_ctx();
+    uint32_t client_ctx = fresh_ctx();
+    uint32_t server = 0, client = 0, i;
+    ipc_message_t m;
+
+    CHECK(ipc_endpoint_create(server_ctx, &server) == IPC_OK, "the server endpoint exists");
+    CHECK(ipc_endpoint_create(client_ctx, &client) == IPC_OK, "the client endpoint exists");
+    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK, "the server reserves replies");
+    CHECK(client_ask(client_ctx, client, server, 0x137u) == IPC_OK, "the request is admitted");
+    for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        CHECK(ksend(client, i) == IPC_OK, "the client's queue fills");
+    }
+    CHECK(ksend(client, 99u) == IPC_ERR_FULL, "and refuses an ordinary reply");
+    CHECK(serve_one(server) == IPC_OK, "the reply is reserved and posted");
+
+    for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        CHECK(ipc_recv(client, &m) == IPC_OK && m.type == 7u, "earlier traffic comes first");
+    }
+    CHECK(ipc_recv(client, &m) == IPC_OK, "then the reply");
+    CHECK(m.type == 0x280u && m.request_id == 0x137u && m.arg0 == 0x137u,
+          "with its type, the request's id and its arguments");
+    CHECK(m.source == server && m.destination == client, "from the server, to the client");
+    CHECK(ipc_recv(client, &m) == IPC_EMPTY, "and nothing else");
+    ipc_endpoints_release_owner(client_ctx);
+    ipc_endpoints_release_owner(server_ctx);
+}
+
+/* A client that floods a reply-reserving server and never drains is refused at
+ * the bound, at its own send, and nothing it was admitted for is lost: once it
+ * drains, every request has its reply and it may ask again. Another client is
+ * admitted throughout, and the refusals are counted on the server. */
+static void test_a_flooding_client_is_refused_at_the_bound(void) {
+    uint32_t server_ctx = fresh_ctx();
+    uint32_t client_ctx = fresh_ctx();
+    uint32_t other_ctx = fresh_ctx();
+    uint32_t server = 0, client = 0, other = 0, i;
+    uint32_t admitted = 0, replies = 0, ordinary = 0;
+    ipc_endpoint_info_t info;
+    ipc_message_t m;
+
+    CHECK(ipc_endpoint_create(server_ctx, &server) == IPC_OK, "the server endpoint exists");
+    CHECK(ipc_endpoint_create(client_ctx, &client) == IPC_OK, "the client endpoint exists");
+    CHECK(ipc_endpoint_create(other_ctx, &other) == IPC_OK, "another client exists");
+    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK, "the server reserves replies");
+    for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        CHECK(ksend(client, i) == IPC_OK, "the client's queue fills");
+    }
+    /* The server keeps up: every admitted request is answered at once. */
+    for (i = 0; i < 4u * IPC_REPLIES_OWED_MAX; ++i) {
+        if (client_ask(client_ctx, client, server, 0x1000u + admitted) != IPC_OK) {
+            break;
+        }
+        admitted++;
+        CHECK(serve_one(server) == IPC_OK, "each admitted request is answered");
+    }
+    /* The first reply took the slot past the queue; each further one waits on
+     * the pending list, counted, until the bound refuses the next request. */
+    CHECK(admitted == IPC_REPLIES_OWED_MAX + 1u, "admitted up to the bound, then refused");
+    CHECK(client_ask(client_ctx, client, server, 0x2000u) == IPC_ERR_FULL,
+          "the refusal is IPC_ERR_FULL and holds while nothing drains");
+    CHECK(ipc_endpoint_info(server, &info) == IPC_OK && info.refused_count >= 2u,
+          "the server counts the refused requests");
+    CHECK(count_of(server) == 0, "and holds none of them");
+    CHECK(client_ask(other_ctx, other, server, 0x3000u) == IPC_OK, "another client is admitted");
+    CHECK(serve_one(server) == IPC_OK, "and answered");
+    CHECK(ipc_recv_for(other_ctx, other, &m) == IPC_OK && m.request_id == 0x3000u,
+          "with its own reply");
+
+    while (ipc_recv_for(client_ctx, client, &m) == IPC_OK) {
+        if (m.type == 7u) {
+            CHECK(replies == 0u, "no reply overtakes earlier traffic");
+            ordinary++;
+            continue;
+        }
+        CHECK(m.request_id == 0x1000u + replies, "replies arrive in the order they were posted");
+        replies++;
+    }
+    CHECK(ordinary == IPC_QUEUE_DEPTH, "every earlier message is delivered");
+    CHECK(replies == admitted, "every admitted request is answered");
+    CHECK(client_ask(client_ctx, client, server, 0x4000u) == IPC_OK,
+          "a drained client is admitted again");
+    ipc_endpoints_release_owner(other_ctx);
+    ipc_endpoints_release_owner(client_ctx);
+    ipc_endpoints_release_owner(server_ctx);
+}
+
+/* A reply the server still holds -- a deferred answer -- counts toward the
+ * bound as much as one waiting in the client's pending list, and a cancelled
+ * one gives its place back. */
+static void test_held_reservations_count_until_cancelled(void) {
+    uint32_t server_ctx = fresh_ctx();
+    uint32_t client_ctx = fresh_ctx();
+    uint32_t server = 0, client = 0, i;
+    ipc_owed_t* held[IPC_REPLIES_OWED_MAX];
+
+    CHECK(ipc_endpoint_create(server_ctx, &server) == IPC_OK, "the server endpoint exists");
+    CHECK(ipc_endpoint_create(client_ctx, &client) == IPC_OK, "the client endpoint exists");
+    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK, "the server reserves replies");
+    for (i = 0; i < IPC_REPLIES_OWED_MAX; ++i) {
+        held[i] = 0;
+        CHECK(ipc_reply_reserve(client, server, i, &held[i]) == IPC_OK && held[i],
+              "a reply is reserved and held");
+    }
+    CHECK(client_ask(client_ctx, client, server, 1u) == IPC_ERR_FULL,
+          "a client owed the bound in held replies is refused");
+    ipc_owed_cancel(held[0]);
+    CHECK(client_ask(client_ctx, client, server, 2u) == IPC_OK,
+          "a cancelled reservation gives its place back");
+    ipc_reply_post(held[1], 0x280u, 0u, 0u, 0u, 0u);
+    CHECK(count_of(client) == 1u, "a posted reply enters the client's ring");
+    CHECK(client_ask(client_ctx, client, server, 3u) == IPC_OK,
+          "and no longer counts toward the bound");
+    for (i = 2; i < IPC_REPLIES_OWED_MAX; ++i) {
+        ipc_owed_cancel(held[i]);
+    }
+    ipc_endpoints_release_owner(client_ctx);
+    ipc_endpoints_release_owner(server_ctx);
+}
+
+/* An endpoint not marked as reserving replies admits as it always did, and the
+ * kernel is never bounded. */
+static void test_only_a_reply_reserving_endpoint_bounds_its_senders(void) {
+    uint32_t server_ctx = fresh_ctx();
+    uint32_t client_ctx = fresh_ctx();
+    uint32_t server = 0, plain = 0, client = 0, i;
+    ipc_owed_t* held[IPC_REPLIES_OWED_MAX];
+    ipc_message_t m = msg_of(IPC_ENDPOINT_NONE, 0x203u, 1u);
+
+    CHECK(ipc_endpoint_create(server_ctx, &server) == IPC_OK, "the server endpoint exists");
+    CHECK(ipc_endpoint_create(server_ctx, &plain) == IPC_OK, "an ordinary endpoint exists");
+    CHECK(ipc_endpoint_create(client_ctx, &client) == IPC_OK, "the client endpoint exists");
+    CHECK(ipc_endpoint_reserve_replies(client_ctx, server) == IPC_ERR_PERM,
+          "only the owner marks an endpoint");
+    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK, "the owner does");
+    for (i = 0; i < IPC_REPLIES_OWED_MAX; ++i) {
+        CHECK(ipc_reply_reserve(client, server, i, &held[i]) == IPC_OK, "a reply is held");
+    }
+    CHECK(client_ask(client_ctx, client, server, 1u) == IPC_ERR_FULL, "the marked one refuses");
+    CHECK(client_ask(client_ctx, client, plain, 1u) == IPC_OK, "an ordinary endpoint admits");
+    m.source = client;
+    CHECK(ipc_send(server, &m) == IPC_OK, "the kernel is admitted");
+    for (i = 0; i < IPC_REPLIES_OWED_MAX; ++i) {
+        ipc_owed_cancel(held[i]);
+    }
+    ipc_endpoints_release_owner(client_ctx);
+    ipc_endpoints_release_owner(server_ctx);
+}
+
+/* A reply whose client ended is dropped, and nothing reaches a fresh endpoint
+ * that is issued the same id; a pending reply dies with its destination. */
+static void test_a_reply_to_an_ended_client_is_dropped(void) {
+    uint32_t server_ctx = fresh_ctx();
+    uint32_t client_ctx = fresh_ctx();
+    uint32_t stranger = fresh_ctx();
+    uint32_t server = 0, client = 0, again = 0, i;
+    ipc_owed_t* reply = 0;
+    ipc_owed_t* slot = 0;
+    ipc_owed_t* pending = 0;
+
+    CHECK(ipc_endpoint_create(server_ctx, &server) == IPC_OK, "the server endpoint exists");
+    CHECK(ipc_endpoint_create(client_ctx, &client) == IPC_OK, "the client endpoint exists");
+    CHECK(ipc_reply_reserve(client, server, 1u, &reply) == IPC_OK, "a reply is held");
+    for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        CHECK(ksend(client, i) == IPC_OK, "the client's queue fills");
+    }
+    CHECK(ipc_reply_reserve(client, server, 2u, &slot) == IPC_OK, "another is reserved");
+    CHECK(ipc_reply_reserve(client, server, 3u, &pending) == IPC_OK, "and a third");
+    ipc_reply_post(slot, 0x280u, 0u, 0u, 0u, 0u);
+    ipc_reply_post(pending, 0x280u, 0u, 0u, 0u, 0u);
+    CHECK(count_of(client) == IPC_QUEUE_SLOTS, "one takes the last slot, one waits");
+    ipc_endpoints_release_owner(client_ctx);
+    ipc_test_set_next_endpoint_id(client, 1);
+    CHECK(ipc_endpoint_create(stranger, &again) == IPC_OK && again == client,
+          "another context is issued the same id");
+    ipc_reply_post(reply, 0x280u, 0u, 0u, 0u, 0u);
+    CHECK(count_of(again) == 0, "and receives nothing reserved for the ended client");
+    ipc_endpoints_release_owner(stranger);
+    ipc_endpoints_release_owner(server_ctx);
+}
+
+static void test_reply_reserve_validates_and_reports_exhaustion(void) {
+    uint32_t ctx = fresh_ctx();
+    uint32_t note = 0, ep = 0;
+    ipc_owed_t* owed = (ipc_owed_t*)(uintptr_t)1u;
+
+    CHECK(ipc_reply_reserve(IPC_ENDPOINT_NONE, 0u, 1u, &owed) == IPC_ERR_INVALID,
+          "no endpoint is refused");
+    CHECK(owed == 0, "and leaves no record");
+    CHECK(ipc_reply_reserve(0x7FFFFF00u, 0u, 1u, &owed) == IPC_ERR_NOENT,
+          "an unknown endpoint is refused");
+    CHECK(ipc_notification_create(ctx, &note) == IPC_OK, "a notification endpoint exists");
+    CHECK(ipc_reply_reserve(note, 0u, 1u, &owed) == IPC_ERR_UNSUPPORTED,
+          "a notification endpoint cannot carry a reply");
+    CHECK(ipc_reply_reserve(note, 0u, 1u, 0) == IPC_ERR_INVALID, "a NULL out param is refused");
+    CHECK(ipc_endpoint_create(ctx, &ep) == IPC_OK, "a message endpoint exists");
+    /* With the slab refusing, kmem falls back to its early arena; the
+     * reservation fails once that is used up too. */
+    int rc = IPC_OK;
+    g_malloc_fail = 1;
+    for (uint32_t i = 0; i < 65536u && rc == IPC_OK; ++i) {
+        rc = ipc_reply_reserve(ep, 0u, 1u, &owed);
+        ipc_owed_cancel(owed);
+    }
+    g_malloc_fail = 0;
+    CHECK(rc == IPC_ERR_FULL, "a record that cannot be allocated is IPC_ERR_FULL");
+    CHECK(owed == 0, "and leaves no record");
+    CHECK(ipc_endpoint_reserve_replies(ctx, note) == IPC_ERR_UNSUPPORTED,
+          "a notification endpoint takes no requests");
+    CHECK(ipc_endpoint_reserve_replies(ctx, 0x7FFFFF00u) == IPC_ERR_NOENT,
+          "an unknown endpoint cannot be marked");
+    ipc_reply_post(0, 1u, 2u, 3u, 4u, 5u);
+    ipc_endpoints_release_owner(ctx);
+}
+
 /* A supervisor restarts or gives up on a unit when it reads CHILD_EXITED, and
  * counts it up on CHILD_READY. Either from a guest would let any process stop
  * or restart a live service. */
@@ -3678,6 +3943,7 @@ static void test_error_code_contract(void) {
         {"send_from(foreign source)", IPC_ERR_PERM, c_send_foreign_source},
         {"send_from(unknown source)", IPC_ERR_PERM, c_send_unknown_source},
         {"send_from(queue full)", IPC_ERR_FULL, c_send_full},
+        {"send_from(source owed the reply bound)", IPC_ERR_FULL, c_send_reply_bound},
         {"send_from(valid)", IPC_OK, c_send_ok},
 
         {"recv_for(NULL out)", IPC_ERR_INVALID, c_recv_null_out},
@@ -3958,6 +4224,16 @@ int main(void) {
          test_owed_reservation_validates_its_destination},
         {"O6 a guest cannot send a child event", test_a_guest_cannot_send_a_child_event},
         {"O6 a guest cannot send an interrupt event", test_a_guest_cannot_send_an_interrupt_event},
+        {"RR1 a reserved reply reaches a full client", test_a_reserved_reply_reaches_a_full_client},
+        {"RR2 a flooding client is refused at the bound",
+         test_a_flooding_client_is_refused_at_the_bound},
+        {"RR3 held reservations count until cancelled",
+         test_held_reservations_count_until_cancelled},
+        {"RR4 only a reply-reserving endpoint bounds its senders",
+         test_only_a_reply_reserving_endpoint_bounds_its_senders},
+        {"RR5 a reply to an ended client is dropped", test_a_reply_to_an_ended_client_is_dropped},
+        {"RR6 reply reserve validates and reports exhaustion",
+         test_reply_reserve_validates_and_reports_exhaustion},
     };
 
     ipc_init();

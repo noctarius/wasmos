@@ -24,13 +24,21 @@
  * IPC_ERR_FULL. There is no backpressure short of that: the sender is never
  * blocked, so a slow receiver turns into dropped sends at its peers. */
 #define IPC_QUEUE_DEPTH 32
-/* Ring slots actually allocated. The extra one is filled only by
- * WASMOS_IPC_HANGUP, so a peer's death reaches even an endpoint whose ordinary
- * depth is exhausted. Hangups beyond that one slot wait on the endpoint in
- * kernel memory reserved when they became owed, and move into the ring as the
- * receiver drains it; none is ever refused. Kept as a separate constant so
- * IPC_QUEUE_DEPTH remains what it says: the depth a sender sees. */
+/* Ring slots actually allocated. The extra one is filled only by owed kernel
+ * messages (ipc_owed_t: hangups, watched-spawn events, reserved replies), so
+ * they reach even an endpoint whose ordinary depth is exhausted. Owed messages
+ * beyond that one slot wait on the endpoint in kernel memory reserved when they
+ * became owed, and move into the ring as the receiver drains it; none is ever
+ * refused. Kept as a separate constant so IPC_QUEUE_DEPTH remains what it says:
+ * the depth a sender sees. */
 #define IPC_QUEUE_SLOTS (IPC_QUEUE_DEPTH + 1u)
+/* Reserved replies (ipc_reply_reserve) one message endpoint may be owed that
+ * have not entered its ring. A send to an endpoint marked with
+ * ipc_endpoint_reserve_replies from a source owed this many is refused with
+ * IPC_ERR_FULL, so a client that floods a reply-reserving server without
+ * draining its own endpoint cannot grow kernel memory without limit
+ * (docs/architecture/09-process-and-ipc.md, "Reserved Replies"). */
+#define IPC_REPLIES_OWED_MAX 32u
 /* Endpoints per kmem chunk of the endpoint table. A growth granularity, not a
  * ceiling -- see IPC_ENDPOINT_PER_CONTEXT_MAX for the actual bound. */
 #define IPC_ENDPOINT_TABLE_CHUNK 16u
@@ -232,7 +240,11 @@ int ipc_endpoint_count(uint32_t endpoint, uint32_t* out_count);
 /*
  * Enqueue a copy of *message on a MESSAGE endpoint and wake one waiter plus any
  * select sets watching it. Never blocks and never overwrites: a full queue is
- * refused with IPC_ERR_FULL and the caller decides what to do.
+ * refused with IPC_ERR_FULL and the caller decides what to do. So is a
+ * non-kernel send to an endpoint marked with ipc_endpoint_reserve_replies from
+ * a source already owed IPC_REPLIES_OWED_MAX reserved replies; the source drops
+ * below the bound by draining its own endpoint. Either refusal is counted on the
+ * refusing endpoint.
  *
  * Any context may send to any message endpoint -- send is the one operation
  * without an owner check. What IS checked is message->source: a non-kernel
@@ -326,7 +338,8 @@ int ipc_peer_await(uint32_t caller_context, uint32_t waiter, uint32_t awaited);
 /* A kernel message reserved for one destination and delivered later with the
  * hangup guarantee: never refused by a full queue, never lost for want of
  * memory, and queued behind everything sent before it. The child lifecycle
- * events of a watched spawn (PROC_IPC_CHILD_READY / _EXITED) travel this way. */
+ * events of a watched spawn (PROC_IPC_CHILD_READY / _EXITED) and the process
+ * manager's replies (ipc_reply_reserve) travel this way. */
 typedef struct ipc_owed ipc_owed_t;
 /* Reserve a message of `type` from `source` to `destination`, recording the
  * context that owns `destination` now; delivery is dropped if it later belongs
@@ -341,8 +354,40 @@ int ipc_owed_reserve(uint32_t destination, uint32_t source, uint32_t type, ipc_o
  * fail; a destination that is gone or changed owner drops it. Call with no IPC
  * lock held. A NULL record is ignored. */
 void ipc_owed_post(ipc_owed_t* owed, uint32_t arg0, uint32_t arg1, uint32_t arg2, uint32_t arg3);
-/* Give up a reserved message without delivering it. A NULL record is ignored. */
+/* Give up a reserved message or reply without delivering it. A cancelled reply
+ * no longer counts toward its destination's IPC_REPLIES_OWED_MAX. A NULL record
+ * is ignored. Call with no IPC lock held. */
 void ipc_owed_cancel(ipc_owed_t* owed);
+
+/* Reserved replies (docs/architecture/09-process-and-ipc.md, "Reserved
+ * Replies"): a kernel-resident server reserves the reply to a request when it
+ * takes the request, and answers through the reservation, so a client whose
+ * endpoint is full when the answer is ready still receives it.
+ *
+ * Mark `endpoint`, which owner_context_id must own, as one whose requests are
+ * answered with reserved replies. From then on ipc_send_from refuses a
+ * non-kernel send to it from a source endpoint owed IPC_REPLIES_OWED_MAX
+ * replies. Returns IPC_OK, IPC_ERR_NOENT, IPC_ERR_UNSUPPORTED for a
+ * notification endpoint, or IPC_ERR_PERM. */
+int ipc_endpoint_reserve_replies(uint32_t owner_context_id, uint32_t endpoint);
+/* Reserve the reply to request `request_id`, which `destination` sent to the
+ * server endpoint `source`. Counts toward destination's IPC_REPLIES_OWED_MAX
+ * until it enters destination's ring or is cancelled; the bound is enforced
+ * when a request is admitted, never here. Records the context that owns
+ * `destination` now, as ipc_owed_reserve does. *out_owed is NULL on every
+ * refusal. Returns IPC_OK with *out_owed set; IPC_ERR_INVALID,
+ * IPC_ERR_NOENT or IPC_ERR_UNSUPPORTED for a destination that is not a live
+ * message endpoint (no one to answer); or IPC_ERR_FULL when the record cannot be
+ * allocated, in which case the server must not perform the request.
+ * Kernel-internal. */
+int ipc_reply_reserve(uint32_t destination, uint32_t source, uint32_t request_id,
+                      ipc_owed_t** out_owed);
+/* Deliver a reserved reply of `type` with these arguments, carrying the
+ * reserved request_id, and give up the record. Cannot fail; a destination that
+ * is gone or changed owner drops it. Call with no IPC lock held. A NULL record is
+ * ignored. */
+void ipc_reply_post(ipc_owed_t* owed, uint32_t type, uint32_t arg0, uint32_t arg1, uint32_t arg2,
+                    uint32_t arg3);
 
 /*
  * Select-set API — multi-endpoint blocking wait.

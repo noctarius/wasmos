@@ -387,9 +387,7 @@ int pm_handle_service_register(uint32_t pm_context_id, const ipc_message_t* msg)
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Descriptor-based service registration (SVC_IPC_REGISTER_DESC_REQ).
@@ -435,9 +433,7 @@ static int pm_service_register_refuse(uint32_t pm_context_id, const ipc_message_
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 int pm_handle_service_register_desc(uint32_t pm_context_id, const ipc_message_t* msg) {
@@ -525,9 +521,7 @@ int pm_handle_service_register_desc(uint32_t pm_context_id, const ipc_message_t*
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Packed-args service lookup (SVC_IPC_LOOKUP_REQ): arg0..arg3 carry the name.
@@ -560,9 +554,7 @@ int pm_handle_service_lookup(uint32_t pm_context_id, const ipc_message_t* msg) {
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 _Static_assert(sizeof(service_class_provider_t) == sizeof(svc_class_entry_t),
@@ -633,9 +625,7 @@ int pm_handle_service_lookup_class(uint32_t pm_context_id, const ipc_message_t* 
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Resolves the context behind msg->source and checks that it also owns
@@ -666,9 +656,7 @@ static int pm_service_reply_ok(uint32_t pm_context_id, const ipc_message_t* msg,
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Subscribe to existence events for a class. arg0 is the caller's notify
@@ -827,9 +815,7 @@ int pm_handle_class_unregister(uint32_t pm_context_id, const ipc_message_t* msg)
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* 1 when the fixed-size character field `field` of `size` bytes holds a NUL,
@@ -894,9 +880,7 @@ int pm_handle_subsystem_register_broker(uint32_t pm_context_id, const ipc_messag
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Registers an exec-format handler (PROC_IPC_EXEC_HANDLER_REGISTER): arg1 is the
@@ -973,7 +957,5 @@ int pm_handle_exec_handler_register(uint32_t pm_context_id, const ipc_message_t*
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }

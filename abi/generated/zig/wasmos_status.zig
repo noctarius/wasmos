@@ -156,6 +156,10 @@ pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_FORMAT: i32 = -0x00020033; // the f
 pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE: i32 = -0x00020034; // the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written
 pub const WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY: i32 = -0x00020035; // the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for
 pub const WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE: i32 = -0x00020036; // the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
+pub const WASMOS_ERR_PROC_PM_REPLY_RESERVE: i32 = -0x00020037; // the process manager could not reserve kernel memory for the reply to this request, so it did not perform the request; it may be repeated (docs/architecture/09-process-and-ipc.md, Reserved Replies)
+pub const WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD: i32 = -0x00020038; // the pid named in PROC_IPC_WAIT is not a child of the caller
+pub const WASMOS_ERR_PROC_PM_WAIT_NO_SPACE: i32 = -0x00020039; // the process manager could not record a PROC_IPC_WAIT on a live child
+pub const WASMOS_ERR_PROC_PM_REPLY_ENDPOINT: i32 = -0x0002003A; // an endpoint of the process manager could not be marked as answering with reserved replies (ipc_endpoint_reserve_replies)
 pub const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 pub const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 pub const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -796,6 +800,10 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => "proc_pm.SIGNED_FILE_TOO_LARGE",
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => "proc_pm.SIGNED_FILE_BAD_REPLY",
         WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => "proc_pm.KERNEL_OWNED_DEVICE",
+        WASMOS_ERR_PROC_PM_REPLY_RESERVE => "proc_pm.REPLY_RESERVE",
+        WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD => "proc_pm.WAIT_NOT_CHILD",
+        WASMOS_ERR_PROC_PM_WAIT_NO_SPACE => "proc_pm.WAIT_NO_SPACE",
+        WASMOS_ERR_PROC_PM_REPLY_ENDPOINT => "proc_pm.REPLY_ENDPOINT",
         WASMOS_ERR_LINMEM_NO_WINDOW => "linmem.NO_WINDOW",
         WASMOS_ERR_LINMEM_MAP => "linmem.MAP",
         WASMOS_ERR_LINMEM_NO_BASE => "linmem.NO_BASE",
@@ -1356,6 +1364,10 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => "the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written",
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => "the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for",
         WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => "the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created",
+        WASMOS_ERR_PROC_PM_REPLY_RESERVE => "the process manager could not reserve kernel memory for the reply to this request, so it did not perform the request; it may be repeated (docs/architecture/09-process-and-ipc.md, Reserved Replies)",
+        WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD => "the pid named in PROC_IPC_WAIT is not a child of the caller",
+        WASMOS_ERR_PROC_PM_WAIT_NO_SPACE => "the process manager could not record a PROC_IPC_WAIT on a live child",
+        WASMOS_ERR_PROC_PM_REPLY_ENDPOINT => "an endpoint of the process manager could not be marked as answering with reserved replies (ipc_endpoint_reserve_replies)",
         WASMOS_ERR_LINMEM_NO_WINDOW => "no free page-aligned window fits in linear memory",
         WASMOS_ERR_LINMEM_MAP => "paging/linear-memory mapping step failed",
         WASMOS_ERR_LINMEM_NO_BASE => "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it",
@@ -1993,6 +2005,10 @@ pub const ProcPmError = error{
     ProcPmSignedFileTooLarge,
     ProcPmSignedFileBadReply,
     ProcPmKernelOwnedDevice,
+    ProcPmReplyReserve,
+    ProcPmWaitNotChild,
+    ProcPmWaitNoSpace,
+    ProcPmReplyEndpoint,
 };
 /// The `ProcPmError` a packed `proc_pm` code names, or null for any other code.
 pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
@@ -2051,6 +2067,10 @@ pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
         WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE => error.ProcPmSignedFileTooLarge,
         WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY => error.ProcPmSignedFileBadReply,
         WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE => error.ProcPmKernelOwnedDevice,
+        WASMOS_ERR_PROC_PM_REPLY_RESERVE => error.ProcPmReplyReserve,
+        WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD => error.ProcPmWaitNotChild,
+        WASMOS_ERR_PROC_PM_WAIT_NO_SPACE => error.ProcPmWaitNoSpace,
+        WASMOS_ERR_PROC_PM_REPLY_ENDPOINT => error.ProcPmReplyEndpoint,
         else => null,
     };
 }
@@ -2111,6 +2131,10 @@ pub fn procPmErrorCode(e: anyerror) ?i32 {
         error.ProcPmSignedFileTooLarge => WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE,
         error.ProcPmSignedFileBadReply => WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY,
         error.ProcPmKernelOwnedDevice => WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE,
+        error.ProcPmReplyReserve => WASMOS_ERR_PROC_PM_REPLY_RESERVE,
+        error.ProcPmWaitNotChild => WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD,
+        error.ProcPmWaitNoSpace => WASMOS_ERR_PROC_PM_WAIT_NO_SPACE,
+        error.ProcPmReplyEndpoint => WASMOS_ERR_PROC_PM_REPLY_ENDPOINT,
         else => null,
     };
 }

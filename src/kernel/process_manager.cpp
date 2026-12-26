@@ -90,6 +90,7 @@ class ProcessManager {
             waiter->reply_endpoint = reply_endpoint;
             waiter->request_id = request->request_id;
             waiter->owner_context_id = request->expected_owner_context_id;
+            waiter->reply = 0;
             return;
         }
         uint32_t source_endpoint = IPC_ENDPOINT_NONE;
@@ -170,6 +171,8 @@ class ProcessManager {
             return -1;
         }
         g_pm.spawn.in_use = 0;
+        g_pm.spawn.reply = 0;
+        g_pm.reply = 0;
         return 0;
     }
 
@@ -210,11 +213,11 @@ class ProcessManager {
         resp.arg1 = msg->arg1;
         resp.arg2 = 0;
         resp.arg3 = 0;
-        return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-                   ? 0
-                   : WASMOS_ERR_PROC_PM_REPLY_SEND;
+        return pm_reply(pm_context_id, &resp);
     }
 
+    /* PROC_IPC_STATUS: arg0=pid. Any live process may ask about any pid. Fails
+     * BAD_ENDPOINT or NO_CALLER for a source with no live process behind it. */
     int handle_status(uint32_t pm_context_id, const ipc_message_t* msg) {
         uint32_t owner_context = 0;
         process_t* caller = 0;
@@ -222,7 +225,7 @@ class ProcessManager {
         ipc_message_t resp;
 
         if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK) {
-            return -1;
+            return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
         }
         caller = process_find_by_context(owner_context);
         if (!caller) {
@@ -230,7 +233,7 @@ class ProcessManager {
                 g_pm_status_owner_deny_logged = 1;
                 klog_write("[test] pm status owner deny ok\n");
             }
-            return -1;
+            return WASMOS_ERR_PROC_PM_NO_CALLER;
         }
 
         resp.type = PROC_IPC_RESP;
@@ -252,9 +255,14 @@ class ProcessManager {
             }
         }
 
-        return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK ? 0 : -1;
+        return pm_reply(pm_context_id, &resp);
     }
 
+    /* PROC_IPC_WAIT: arg0=pid of a child of the caller. Answered at once for a
+     * child that has exited, and reaps it; otherwise the request and its
+     * reservation wait in g_pm.waits for pm_check_waits. Fails BAD_ENDPOINT,
+     * NO_CALLER, WAIT_NOT_CHILD, or WAIT_NO_SPACE when the wait cannot be
+     * recorded. */
     int handle_wait(uint32_t pm_context_id, const ipc_message_t* msg) {
         uint32_t owner_context = 0;
         process_t* caller = 0;
@@ -263,16 +271,16 @@ class ProcessManager {
         uint32_t exit_reason = 0;
 
         if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK) {
-            return -1;
+            return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
         }
         caller = process_find_by_context(owner_context);
         if (!caller) {
-            return -1;
+            return WASMOS_ERR_PROC_PM_NO_CALLER;
         }
 
         target = process_get(msg->arg0);
         if (!target || target->parent_pid != caller->pid) {
-            return -1;
+            return WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD;
         }
 
         if (process_get_exit_info(msg->arg0, &exit_status, &exit_reason) == 0) {
@@ -285,7 +293,7 @@ class ProcessManager {
             resp.arg1 = (uint32_t)exit_status;
             resp.arg2 = exit_reason;
             resp.arg3 = 0;
-            int rc = ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK ? 0 : -1;
+            int rc = pm_reply(pm_context_id, &resp);
             /* Status delivered — reap the zombie now so its process slot is
              * freed (interactive CLI children are never otherwise reaped). */
             process_reap_zombie_pid(msg->arg0);
@@ -294,13 +302,14 @@ class ProcessManager {
 
         pm_wait_state_t* waiter = wait_slot_acquire();
         if (!waiter) {
-            return -1;
+            return WASMOS_ERR_PROC_PM_WAIT_NO_SPACE;
         }
         waiter->in_use = 1;
         waiter->pid = msg->arg0;
         waiter->reply_endpoint = msg->source;
         waiter->request_id = msg->request_id;
         waiter->owner_context_id = owner_context;
+        waiter->reply = pm_reply_take();
         return 0;
     }
 
@@ -315,6 +324,13 @@ class ProcessManager {
             uint32_t proc_endpoint = IPC_ENDPOINT_NONE;
             if (ipc_endpoint_create(process->context_id, &proc_endpoint) != IPC_OK) {
                 klog_write("[pm] endpoint create failed\n");
+                process_set_exit_status(process, -1);
+                return PROCESS_RUN_EXITED;
+            }
+            /* Every request on it is answered with a reserved reply, so a client
+             * owed IPC_REPLIES_OWED_MAX of them is refused at its send. */
+            if (ipc_endpoint_reserve_replies(process->context_id, proc_endpoint) != IPC_OK) {
+                klog_write("[pm] endpoint reply reservation failed\n");
                 process_set_exit_status(process, -1);
                 return PROCESS_RUN_EXITED;
             }
@@ -406,14 +422,31 @@ class ProcessManager {
             return PROCESS_RUN_YIELDED;
         }
 
-        int rc = -1;
-        switch (msg.type) {
-        case WASMOS_IPC_SHUTDOWN_DONE:
+        if (msg.type == WASMOS_IPC_SHUTDOWN_DONE) {
             /* Not a request: nothing is replied to it, and it carries no status
              * a failure reply would mean anything for. */
             pm_shutdown_note_done(&msg);
-            rc = 0;
-            break;
+            return PROCESS_RUN_YIELDED;
+        }
+        const uint32_t error_type = request_error_type(msg.type);
+        if (error_type == 0) {
+            /* Unknown/unsolicited type — almost always a stray reply (a *_RESP
+             * or *_ERROR) that got misrouted to PM's well-known proc endpoint.
+             * Drop it silently.  Never bounce an error back here: a peer that
+             * likewise error-replies to unrecognised types (e.g. the RTC
+             * driver) would ping-pong with PM forever and peg a CPU. */
+            return PROCESS_RUN_YIELDED;
+        }
+        /* The reply is reserved before the request is performed, so the answer
+         * cannot meet a full queue; without the record nothing is performed
+         * (docs/architecture/09-process-and-ipc.md, "Reserved Replies"). */
+        if (pm_reply_reserve(proc_endpoint, &msg, &g_pm.reply) != 0) {
+            pm_reply_unreserved(process->context_id, proc_endpoint, &msg, error_type);
+            return PROCESS_RUN_YIELDED;
+        }
+
+        int rc = 0;
+        switch (msg.type) {
         case PROC_IPC_SPAWN:
             rc = pm_handle_spawn(process->context_id, &msg);
             break;
@@ -496,27 +529,12 @@ class ProcessManager {
             rc = pm_handle_name_unsubscribe(process->context_id, &msg);
             break;
         default:
-            /* Unknown/unsolicited type — almost always a stray reply (a *_RESP
-             * or *_ERROR) that got misrouted to PM's well-known proc endpoint.
-             * Drop it silently.  Never bounce an error back here: a peer that
-             * likewise error-replies to unrecognised types (e.g. the RTC
-             * driver) would ping-pong with PM forever and peg a CPU. */
-            return PROCESS_RUN_YIELDED;
+            break;
         }
 
         if (rc != 0) {
             ipc_message_t resp;
-            if (msg.type == SVC_IPC_REGISTER_REQ || msg.type == SVC_IPC_REGISTER_DESC_REQ ||
-                msg.type == SVC_IPC_LOOKUP_REQ || msg.type == SVC_IPC_LOOKUP_CLASS_REQ ||
-                msg.type == SVC_IPC_SUBSCRIBE_CLASS_REQ ||
-                msg.type == SVC_IPC_UNREGISTER_CLASS_REQ ||
-                msg.type == SVC_IPC_UNSUBSCRIBE_CLASS_REQ ||
-                msg.type == SVC_IPC_SUBSCRIBE_NAME_REQ ||
-                msg.type == SVC_IPC_UNSUBSCRIBE_NAME_REQ) {
-                resp.type = SVC_IPC_ERROR;
-            } else {
-                resp.type = PROC_IPC_ERROR;
-            }
+            resp.type = error_type;
             resp.source = proc_endpoint;
             resp.destination = msg.source;
             resp.request_id = msg.request_id;
@@ -524,10 +542,57 @@ class ProcessManager {
             resp.arg1 = (uint32_t)rc;
             resp.arg2 = 0;
             resp.arg3 = 0;
-            ipc_send_from(process->context_id, msg.source, &resp);
+            (void)pm_reply(process->context_id, &resp);
+        }
+        if (g_pm.reply) {
+            /* A handler that returned 0 answered or kept the reservation; one
+             * that did neither left its client waiting. */
+            klog_printf("[pm] request 0x%x id=%u was neither answered nor kept\n",
+                        (unsigned)msg.type,
+                        (unsigned)msg.request_id);
+            pm_reply_drop(&g_pm.reply);
         }
 
         return PROCESS_RUN_YIELDED;
+    }
+
+    /* The type of the failure reply to a request of `type` the PM serves --
+     * SVC_IPC_ERROR for the registry's requests, PROC_IPC_ERROR for the rest --
+     * or 0 for a type it does not serve, which is not answered at all. */
+    static uint32_t request_error_type(uint32_t type) {
+        switch (type) {
+        case SVC_IPC_REGISTER_REQ:
+        case SVC_IPC_REGISTER_DESC_REQ:
+        case SVC_IPC_LOOKUP_REQ:
+        case SVC_IPC_LOOKUP_CLASS_REQ:
+        case SVC_IPC_SUBSCRIBE_CLASS_REQ:
+        case SVC_IPC_UNREGISTER_CLASS_REQ:
+        case SVC_IPC_UNSUBSCRIBE_CLASS_REQ:
+        case SVC_IPC_SUBSCRIBE_NAME_REQ:
+        case SVC_IPC_UNSUBSCRIBE_NAME_REQ:
+            return SVC_IPC_ERROR;
+        case PROC_IPC_SPAWN:
+        case PROC_IPC_SPAWN_CAPS_V2:
+        case PROC_IPC_SPAWN_PATH:
+        case PROC_IPC_SPAWN_WATCHED:
+        case PROC_IPC_SPAWN_SYNC:
+        case PROC_IPC_SPAWN_PATH_SYNC:
+        case PROC_IPC_NOTIFY_READY:
+        case PROC_IPC_MODULE_META_DESC:
+        case PROC_IPC_MODULE_META_FILE:
+        case PROC_IPC_APP_ASSET:
+        case PROC_IPC_APP_VERIFY:
+        case PROC_IPC_SIGNED_FILE_READ:
+        case PROC_IPC_MODULE_META_PATH:
+        case PROC_IPC_SUBSYSTEM_REGISTER_BROKER:
+        case PROC_IPC_EXEC_HANDLER_REGISTER:
+        case PROC_IPC_KILL:
+        case PROC_IPC_STATUS:
+        case PROC_IPC_WAIT:
+            return PROC_IPC_ERROR;
+        default:
+            return 0;
+        }
     }
 };
 
@@ -660,10 +725,13 @@ void process_manager_set_framebuffer_endpoint(uint32_t endpoint) {
  *
  * One request per dispatch is deliberate: it keeps the sweeps running between
  * requests and lets other processes in.  With the queue empty it blocks on the
- * select set for up to WASMOS_PM_POLL_INTERVAL_MS rather than spinning.  A
- * handler returning non-zero is turned into a PROC_IPC_ERROR / SVC_IPC_ERROR
- * reply carrying that code in arg1; a handler returning 0 has already sent its
- * own reply. */
+ * select set for up to WASMOS_PM_POLL_INTERVAL_MS rather than spinning.  The
+ * reply to a request it serves is reserved before the handler runs
+ * (docs/architecture/09-process-and-ipc.md, "Reserved Replies"); a request whose
+ * reply cannot be reserved is refused with WASMOS_ERR_PROC_PM_REPLY_RESERVE and
+ * not performed.  A handler returning non-zero is turned into a PROC_IPC_ERROR /
+ * SVC_IPC_ERROR reply carrying that code in arg1; a handler returning 0 has
+ * answered, or kept the reservation for a later answer. */
 process_run_result_t process_manager_entry(process_t* process, void* arg) {
     return g_process_manager.entry(process, arg);
 }

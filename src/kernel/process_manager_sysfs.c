@@ -626,19 +626,30 @@ static int pmsys_render(uint64_t token, char* out, uint32_t cap, uint32_t* len) 
 
 /* --- the owner endpoint -------------------------------------------------- */
 
-static void pmsys_answer(uint32_t pm_ctx, const ipc_message_t* msg, int code, uint32_t a1,
-                         uint32_t a2, uint32_t a3) {
-    if (code < 0) {
-        pmsys_send(pm_ctx, msg->source, SYSFS_IPC_ERROR, msg->request_id, (uint32_t)code, 0, 0, 0);
-    } else {
-        pmsys_send(pm_ctx, msg->source, SYSFS_IPC_RESP, msg->request_id, 0, a1, a2, a3);
-    }
+/* Answers the request `msg` through `*reply`, its reserved reply
+ * (docs/architecture/09-process-and-ipc.md, "Reserved Replies"), or with an
+ * ordinary send when it holds none: SYSFS_IPC_ERROR with `code` in arg0 for a
+ * negative code, else SYSFS_IPC_RESP with a1..a3. */
+static void pmsys_answer(uint32_t pm_ctx, const ipc_message_t* msg, ipc_owed_t** reply, int code,
+                         uint32_t a1, uint32_t a2, uint32_t a3) {
+    ipc_message_t m;
+    m.type = code < 0 ? SYSFS_IPC_ERROR : SYSFS_IPC_RESP;
+    m.source = g_owner_ep;
+    m.destination = msg->source;
+    m.request_id = msg->request_id;
+    m.arg0 = code < 0 ? (uint32_t)code : 0u;
+    m.arg1 = code < 0 ? 0u : a1;
+    m.arg2 = code < 0 ? 0u : a2;
+    m.arg3 = code < 0 ? 0u : a3;
+    (void)pm_reply_to(pm_ctx, reply, &m);
 }
 
 /* SYSFS_RENDER_REQ, SYSFS_LIST_REQ, SYSFS_LOOKUP_REQ: the request record at
  * offset arg1 of the buffer sysfs lent READ|WRITE (arg0, arg2 bytes from
  * arg1), the answer into its region [out_offset, out_offset + out_cap). Only
- * the sysfs in use is answered. */
+ * the sysfs in use is answered. The reply is reserved before the request is
+ * performed; one that cannot be is refused with
+ * WASMOS_ERR_PROC_PM_REPLY_RESERVE, unperformed. */
 static void pmsys_on_request(uint32_t pm_ctx, const ipc_message_t* msg) {
     wasmos_sysfs_request_t req;
     pm_lent_region_t region;
@@ -647,8 +658,13 @@ static void pmsys_on_request(uint32_t pm_ctx, const ipc_message_t* msg) {
     uint32_t a1 = 0;
     uint32_t a2 = 0;
     uint32_t a3 = 0;
+    ipc_owed_t* reply = 0;
 
     if (g_sysfs_ep == IPC_ENDPOINT_NONE || msg->source != g_sysfs_ep) {
+        return;
+    }
+    if (pm_reply_reserve(g_owner_ep, msg, &reply) != 0) {
+        pmsys_answer(pm_ctx, msg, &reply, WASMOS_ERR_PROC_PM_REPLY_RESERVE, 0, 0, 0);
         return;
     }
     if (end > 0xFFFFFFFFull || msg->arg2 < sizeof(req) ||
@@ -659,7 +675,7 @@ static void pmsys_on_request(uint32_t pm_ctx, const ipc_message_t* msg) {
                            0,
                            (uint32_t)end,
                            &region) != WASMOS_ERR_NONE) {
-        pmsys_answer(pm_ctx, msg, WASMOS_ERR_SYSFS_BAD_REQUEST, 0, 0, 0);
+        pmsys_answer(pm_ctx, msg, &reply, WASMOS_ERR_SYSFS_BAD_REQUEST, 0, 0, 0);
         return;
     }
     memcpy(&req, region.ptr + msg->arg1, sizeof(req));
@@ -667,7 +683,7 @@ static void pmsys_on_request(uint32_t pm_ctx, const ipc_message_t* msg) {
     if (req.version != WASMOS_SYSFS_REQUEST_VERSION || name_end > end ||
         req.out_offset < name_end || (uint64_t)req.out_offset + req.out_cap > end) {
         pm_lent_region_unpin(&region);
-        pmsys_answer(pm_ctx, msg, WASMOS_ERR_SYSFS_BAD_REQUEST, 0, 0, 0);
+        pmsys_answer(pm_ctx, msg, &reply, WASMOS_ERR_SYSFS_BAD_REQUEST, 0, 0, 0);
         return;
     }
     pmsys_answer_t a = {region.ptr + req.out_offset, req.out_cap, 0};
@@ -696,7 +712,7 @@ static void pmsys_on_request(uint32_t pm_ctx, const ipc_message_t* msg) {
         a1 = a.used;
     }
     pm_lent_region_unpin(&region);
-    pmsys_answer(pm_ctx, msg, code, a1, a2, a3);
+    pmsys_answer(pm_ctx, msg, &reply, code, a1, a2, a3);
 }
 
 /* Revoke sysfs's borrow of the registration buffer, if it holds one. */
@@ -841,6 +857,11 @@ int pm_sysfs_init(uint32_t pm_context_id, uint32_t owner_endpoint) {
     service_class_provider_t p;
 
     g_owner_ep = owner_endpoint;
+    /* Its requests are answered with reserved replies, so the sysfs is refused
+     * at its send while it is owed IPC_REPLIES_OWED_MAX of them. */
+    if (ipc_endpoint_reserve_replies(pm_context_id, owner_endpoint) != IPC_OK) {
+        return WASMOS_ERR_PROC_PM_REPLY_ENDPOINT;
+    }
     if (capability_grant_name(pm_context_id, (const uint8_t*)cap, sizeof(cap) - 1u, 0) != 0) {
         return WASMOS_ERR_PROC_PM_CAPS_APPLY;
     }

@@ -37,7 +37,9 @@ IPC_REPLIES_OWED_MAX = 32
 FULL_QUEUE = re.compile(
     rb"\[test\] pm reply full-queue: filled=(-?\d+) asked=(-?\d+) fills=(-?\d+) reply=(\w+)"
 )
-BOUND = re.compile(rb"\[test\] pm reply bound: accepted=(-?\d+) refused=(\w+) rc=(-?\d+)")
+BOUND = re.compile(
+    rb"\[test\] pm reply bound: accepted=(-?\d+) refused=(\w+) rc=(-?\d+)"
+)
 OTHER = re.compile(rb"\[test\] pm reply other: asked=(-?\d+) reply=(\w+)")
 DRAINED = re.compile(
     rb"\[test\] pm reply drained: fills=(-?\d+) replies=(-?\d+) accepted=(-?\d+)"
@@ -71,11 +73,13 @@ class PmReplyTest(unittest.TestCase):
     def _line(self, pattern):
         self.assertNotIn(PANIC, self.output, "the kernel panicked")
         self.assertTrue(
-            self.ended, f"the probe did not finish\n--- tail ---\n{self.session.tail()}\n"
+            self.ended,
+            f"the probe did not finish\n--- tail ---\n{self.session.tail()}\n",
         )
         found = pattern.search(self.output)
         self.assertIsNotNone(
-            found, f"no line for {pattern.pattern!r}\n--- tail ---\n{self.session.tail()}\n"
+            found,
+            f"no line for {pattern.pattern!r}\n--- tail ---\n{self.session.tail()}\n",
         )
         return found
 
@@ -84,7 +88,9 @@ class PmReplyTest(unittest.TestCase):
         line = self._line(FULL_QUEUE)
         self.assertEqual(int(line.group(1)), IPC_QUEUE_DEPTH, "the endpoint was full")
         self.assertEqual(int(line.group(2)), 0, "the request was sent")
-        self.assertEqual(int(line.group(3)), IPC_QUEUE_DEPTH, "every earlier message arrived")
+        self.assertEqual(
+            int(line.group(3)), IPC_QUEUE_DEPTH, "every earlier message arrived"
+        )
         self.assertEqual(
             line.group(4),
             b"yes",
@@ -102,7 +108,9 @@ class PmReplyTest(unittest.TestCase):
         )
         self.assertEqual(int(bound.group(3)), -3, "the refusal is IPC_ERR_FULL")
         self.assertGreater(
-            accepted, IPC_REPLIES_OWED_MAX, "the bound admits IPC_REPLIES_OWED_MAX replies"
+            accepted,
+            IPC_REPLIES_OWED_MAX,
+            "the bound admits IPC_REPLIES_OWED_MAX replies",
         )
         self.assertLessEqual(
             accepted,
@@ -116,7 +124,9 @@ class PmReplyTest(unittest.TestCase):
     def test_every_admitted_request_is_answered(self):
         """Draining the flooded endpoint yields one reply per admitted request."""
         drained = self._line(DRAINED)
-        self.assertEqual(int(drained.group(1)), IPC_QUEUE_DEPTH, "the fill messages arrived")
+        self.assertEqual(
+            int(drained.group(1)), IPC_QUEUE_DEPTH, "the fill messages arrived"
+        )
         self.assertEqual(
             int(drained.group(2)),
             int(drained.group(3)),

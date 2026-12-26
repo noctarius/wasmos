@@ -152,9 +152,8 @@ int main(void) {
 
     const int32_t resend = probe_ask(proc, flood, PROBE_ID_RESEND);
     probe_drain(flood, PROBE_ID_RESEND, 1, &fills, &replies);
-    printf("[test] pm reply resend: asked=%d reply=%s\n",
-           (int)resend,
-           replies == 1 ? "yes" : "lost");
+    printf(
+        "[test] pm reply resend: asked=%d reply=%s\n", (int)resend, replies == 1 ? "yes" : "lost");
     printf("[test] pm reply done\n");
     return 0;
 }

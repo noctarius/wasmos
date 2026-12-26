@@ -3656,7 +3656,8 @@ static void test_a_reserved_reply_reaches_a_full_client(void) {
 
     CHECK(ipc_endpoint_create(server_ctx, &server) == IPC_OK, "the server endpoint exists");
     CHECK(ipc_endpoint_create(client_ctx, &client) == IPC_OK, "the client endpoint exists");
-    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK, "the server reserves replies");
+    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK,
+          "the server reserves replies");
     CHECK(client_ask(client_ctx, client, server, 0x137u) == IPC_OK, "the request is admitted");
     for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
         CHECK(ksend(client, i) == IPC_OK, "the client's queue fills");
@@ -3692,7 +3693,8 @@ static void test_a_flooding_client_is_refused_at_the_bound(void) {
     CHECK(ipc_endpoint_create(server_ctx, &server) == IPC_OK, "the server endpoint exists");
     CHECK(ipc_endpoint_create(client_ctx, &client) == IPC_OK, "the client endpoint exists");
     CHECK(ipc_endpoint_create(other_ctx, &other) == IPC_OK, "another client exists");
-    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK, "the server reserves replies");
+    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK,
+          "the server reserves replies");
     for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
         CHECK(ksend(client, i) == IPC_OK, "the client's queue fills");
     }
@@ -3746,7 +3748,8 @@ static void test_held_reservations_count_until_cancelled(void) {
 
     CHECK(ipc_endpoint_create(server_ctx, &server) == IPC_OK, "the server endpoint exists");
     CHECK(ipc_endpoint_create(client_ctx, &client) == IPC_OK, "the client endpoint exists");
-    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK, "the server reserves replies");
+    CHECK(ipc_endpoint_reserve_replies(server_ctx, server) == IPC_OK,
+          "the server reserves replies");
     for (i = 0; i < IPC_REPLIES_OWED_MAX; ++i) {
         held[i] = 0;
         CHECK(ipc_reply_reserve(client, server, i, &held[i]) == IPC_OK && held[i],

@@ -1407,7 +1407,8 @@ void ipc_owed_cancel(ipc_owed_t* owed) {
         return;
     }
     if (owed->reply) {
-        ipc_endpoint_t* ep = ipc_endpoint_acquire(owed->destination, IPC_ENDPOINT_TYPE_MESSAGE, &rc);
+        ipc_endpoint_t* ep =
+            ipc_endpoint_acquire(owed->destination, IPC_ENDPOINT_TYPE_MESSAGE, &rc);
         if (ep) {
             if (owed->destination_owner == 0 ||
                 ep->header.owner_context_id == owed->destination_owner) {

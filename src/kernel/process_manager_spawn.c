@@ -2716,16 +2716,8 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
         job->reply = pm_reply_take();
         return 0;
     }
-    return pm_spawn_watched_finish(pm_context_id,
-                                   msg,
-                                   &g_pm.reply,
-                                   owner_context,
-                                   &req,
-                                   &caps,
-                                   on_ready,
-                                   on_exit,
-                                   &desc,
-                                   pid);
+    return pm_spawn_watched_finish(
+        pm_context_id, msg, &g_pm.reply, owner_context, &req, &caps, on_ready, on_exit, &desc, pid);
 }
 
 /* Writes a failed watched spawn's cause chain into the caller's descriptor, so

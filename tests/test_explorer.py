@@ -2,7 +2,7 @@
 
 explorer is a libui window, so what it shows is not on any serial line. Started
 with -v it also writes its status line to its console as
-"explorer: <path>: <status>" once the frame showing it has been presented, and
+"[explorer] <path>: <status>" once the frame showing it has been presented, and
 that is the observable channel here: a listing reports "<n> item(s)", a failure
 reports what failed.
 
@@ -39,13 +39,13 @@ from qemu_test_framework import (
 )
 
 # A successful listing of the root, as explorer -v reports it.
-ROOT_LISTED = re.compile(rb"explorer: /: \d+ items?")
+ROOT_LISTED = re.compile(rb"\[explorer\] /: \d+ items?")
 # A successful listing of /boot, under the canonical path fs-manager resolved.
-BOOT_LISTED = re.compile(rb"explorer: /boot: \d+ items?")
+BOOT_LISTED = re.compile(rb"\[explorer\] /boot: \d+ items?")
 # A listing of a four-level directory.
-LICENSES_LISTED = re.compile(rb"explorer: /boot/system/fonts/licenses: \d+ items?")
+LICENSES_LISTED = re.compile(rb"\[explorer\] /boot/system/fonts/licenses: \d+ items?")
 # A listing of /boot/examples, the largest directory a default boot has.
-EXAMPLES_LISTED = re.compile(rb"explorer: /boot/examples: \d+ items?")
+EXAMPLES_LISTED = re.compile(rb"\[explorer\] /boot/examples: \d+ items?")
 # What explorer reported when its first CHDIR was refused.
 FS_UNAVAILABLE = b"FS unavailable"
 # The font service's report that a glyph was left blank because its raster
@@ -157,7 +157,7 @@ class ExplorerTest(unittest.TestCase):
         )
         self.assertTrue(
             self.session.expect_from(
-                start, b"explorer: /boot/examples: packages read", timeout_s=120
+                start, b"[explorer] /boot/examples: packages read", timeout_s=120
             ),
             f"explorer never finished reading the packages of /boot/examples\n"
             f"--- tail ---\n{self.session.tail()}\n",
@@ -178,27 +178,27 @@ class ExplorerTest(unittest.TestCase):
             self.assertTrue(
                 self.session.expect_from(
                     start,
-                    b"explorer: /boot/examples: packages described",
+                    b"[explorer] /boot/examples: packages described",
                     timeout_s=240,
                 ),
                 f"explorer never had the packages of /boot/examples described\n"
                 f"--- tail ---\n{self.session.tail()}\n",
             )
             for line in (
-                b"explorer: trust /boot/examples/reg_unsigned.wap: unsigned renamed withheld\r",
-                b"explorer: trust /boot/examples/reg_altered.wap: invalid withheld\r",
+                b"[explorer] trust /boot/examples/reg_unsigned.wap: unsigned renamed withheld\r",
+                b"[explorer] trust /boot/examples/reg_altered.wap: invalid withheld\r",
             ):
                 self.assertTrue(
                     self.session.expect_from(start, line, timeout_s=30),
                     f"{line!r} never came\n--- tail ---\n{self.session.tail()}\n",
                 )
             self.assertNotIn(
-                b"explorer: trust /boot/examples/launch_probe.wap",
+                b"[explorer] trust /boot/examples/launch_probe.wap",
                 bytes(self.session.buf[start:]),
                 "a verified package was marked",
             )
         self.assertIn(
-            b"explorer: package /boot/examples/launch_probe.wap: Launch Probe (icon)",
+            b"[explorer] package /boot/examples/launch_probe.wap: Launch Probe (icon)",
             bytes(self.session.buf[start:]),
             f"launch_probe's row never showed its name and icon\n"
             f"--- tail ---\n{self.session.tail()}\n",
@@ -297,14 +297,14 @@ class ExplorerTrustTest(unittest.TestCase):
                 f"{line} never ended\n--- tail ---\n{self.session.tail()}\n",
             )
         start = self.session.send_command("spawn explorer -vv /tmp/failclosed")
-        line = b"explorer: trust /tmp/failclosed/bogus.wap: invalid renamed unchecked withheld\r"
+        line = b"[explorer] trust /tmp/failclosed/bogus.wap: invalid renamed unchecked withheld\r"
         self.assertTrue(
             self.session.expect_from(start, line, timeout_s=60),
             f"{line!r} never came\n--- tail ---\n{self.session.tail()}\n",
         )
         self.assertTrue(
             self.session.expect_from(
-                start, b"explorer: /tmp/failclosed: packages described", timeout_s=30
+                start, b"[explorer] /tmp/failclosed: packages described", timeout_s=30
             ),
             f"--- tail ---\n{self.session.tail()}\n",
         )
@@ -327,21 +327,22 @@ class ExplorerTrustTest(unittest.TestCase):
         start = self.session.send_command("spawn explorer -vv /tmp/linkview")
         rows = {}
         for name in (b"alink", b"zfolder", b"brc"):
-            pattern = re.compile(rb"explorer: row " + name + rb" at (\d+) (\d+)\r?\n")
+            pattern = re.compile(
+                rb"\[explorer\] row " + name + rb" at (\d+) (\d+)\r?\n"
+            )
             self.assertTrue(
                 self.session.expect_from(start, pattern, timeout_s=60),
                 f"row {name!r} never showed\n--- tail ---\n{self.session.tail()}\n",
             )
             match = pattern.search(bytes(self.session.buf[start:]))
             rows[name] = int(match.group(2))
-        # The window stays open past this case, so every line it prints
-        # unprompted is awaited here: one still due would land inside the next
-        # case's command echo (#657). -v prints the status line once a frame
-        # showing it is presented, in either order with the rows; -vv ends the
-        # row report with "packages read", a write of its own after the last row.
+        # The status line counts the link to a folder, the folder and the link
+        # to a file. -v prints it once a frame showing it is presented, in
+        # either order with the rows; -vv ends the row report with "packages
+        # read", a write of its own after the last row.
         for tail_line in (
-            b"explorer: /tmp/linkview: 3 items",
-            b"explorer: /tmp/linkview: packages read",
+            b"[explorer] /tmp/linkview: 3 items",
+            b"[explorer] /tmp/linkview: packages read",
         ):
             self.assertTrue(
                 self.session.expect_from(start, tail_line, timeout_s=60),

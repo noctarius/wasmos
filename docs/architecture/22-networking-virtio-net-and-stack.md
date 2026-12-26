@@ -374,6 +374,14 @@ net_notify_subscriber():
   arg0 = frames queued for it
 ```
 
+Frames drained before any consumer has subscribed are dropped. The driver's
+`[virtio-net] irq rx=` marker names the first frame received (in practice the
+reply to the boot ARP probe) and is printed once that frame has been drained
+and a receive interrupt (the RX vector, or an INTx event whose ISR has the
+queue bit) has been dispatched, in either order and whether or not a consumer
+has subscribed: a consumer's `RX_POLL` may drain the frame before the
+interrupt that announced it is handled.
+
 A consumer subscribes with its first `NETDRV_IPC_RX_POLL`. There are
 `VIRTIO_NET_RX_SUBS_MAX` = 2 subscribers with `VIRTIO_NET_RXQ_DEPTH` = 8 frames
 each; a frame that finds a subscriber's queue full is dropped for that

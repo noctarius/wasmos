@@ -84,5 +84,83 @@ class VirtioNetE2ETest(unittest.TestCase):
         )
 
 
+@requires_package("system/drivers/virtio_net.wap")
+class VirtioNetLateArpReplyTest(unittest.TestCase):
+    """Regression: #473. The boot ARP probe's reply reaches the driver only
+    after net-stack has subscribed to RX.
+
+    A QEMU filter-buffer on the netdev's transmit queue (frames the netdev sends
+    to the guest) holds every inbound frame: its release interval is longer
+    than the test, so nothing reaches the guest until the test turns the filter
+    off, which flushes what it holds. The test turns it off once net-stack has
+    brought eth0 up -- net-stack sends its first NETDRV_IPC_RX_POLL, and so
+    subscribes, as soon as the interface is up -- so the driver drains the
+    gateway's reply with a subscriber already registered. The driver still
+    reports the device interrupt and the first received frame, and the frame is
+    the ARP reply.
+    """
+
+    session: QemuSession | None = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cfg = default_config()
+        if not cfg.enable_monitor:
+            raise unittest.SkipTest("needs the QMP monitor (WASMOS_QEMU_MONITOR=0)")
+        kernel_src = default_kernel_path()
+        kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
+        if os.path.exists(kernel_src) and os.path.isdir(cfg.esp_dir):
+            try:
+                shutil.copyfile(kernel_src, kernel_dst)
+            except Exception:
+                pass
+        # interval is in microseconds (a uint32): 3600 s, far past the test.
+        cfg.extra_args = tuple(cfg.extra_args) + (
+            "-object",
+            "filter-buffer,id=rxhold,netdev=net0,queue=tx,interval=3600000000",
+        )
+        cls.session = QemuSession(cfg, timeout_s=150)
+        cls.session.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls.session:
+            cls.session.force_stop()
+            cls.session.close()
+            cls.session = None
+
+    def test_arp_reply_after_rx_subscription(self) -> None:
+        assert self.session is not None
+        self.assertTrue(
+            self.session.expect(b"[virtio-net] arp request sent", timeout_s=90),
+            "virtio-net did not send the ARP request",
+        )
+        self.assertTrue(
+            self.session.expect(
+                re.compile(rb"\[net-stack\] eth0 \d+\.\d+\.\d+\.\d+/\d+ ready"),
+                timeout_s=60,
+            ),
+            "net-stack did not bring eth0 up",
+        )
+        self.assertNotRegex(
+            self.session.buf,
+            IRQ_RX_RE,
+            "a frame reached the guest while the filter held inbound traffic",
+        )
+        assert self.session.monitor is not None
+        self.session.monitor.hmp("qom-set rxhold status off")
+        self.assertTrue(
+            self.session.expect(IRQ_RX_RE, timeout_s=30),
+            "no frame delivered via the device IRQ",
+        )
+        match = IRQ_RX_RE.search(self.session.buf)
+        assert match is not None
+        self.assertEqual(
+            match.group(1),
+            b"0x0806",
+            "IRQ-delivered frame was not the expected ARP reply",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

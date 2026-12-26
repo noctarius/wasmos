@@ -42,6 +42,10 @@
 #define VIRTIO_NET_MSIX_ENTRY_CONFIG 2u
 #define VIRTIO_NET_MSIX_ENTRIES 3u
 
+/* ISR status bit 0 (virtio 1.2 §4.1.4.5): the device signalled a used buffer on
+ * one of its queues. Meaningful on the INTx path only. */
+#define VIRTIO_NET_ISR_QUEUE 0x01u
+
 /* Queue indices are fixed by the virtio-net device type: queue 0 is receive,
  * queue 1 is transmit, both named from the DRIVER's point of view. */
 #define VIRTIO_NET_RX_QUEUE 0u
@@ -151,7 +155,7 @@ static uint32_t g_tx_completed; /* completed transmits reaped from the used ring
  * its OWN queue, and a drained frame is copied into every one of them; RX_POLL
  * then serves the calling consumer from its own queue and posts
  * RX_FRAME_NOTIFY to each subscriber. Before any subscriber exists (e.g. the
- * boot ARP self-probe reply) frames are logged once and dropped.
+ * boot ARP self-probe reply) frames are dropped.
  *
  * Per-consumer queues rather than one shared ring, because consumers here are
  * independent: net-stack polls on a timer as well as on notification, and a
@@ -621,34 +625,74 @@ static void net_probe_send(void) {
     (void)printf("[virtio-net] arp request sent len=%u\n", (unsigned)p);
 }
 
-static uint8_t g_irq_rx_logged; /* one-shot: log the first pre-subscriber frame */
+/* The boot data-path report: one "irq rx" line naming the first frame the
+ * device delivered, printed once the device's receive interrupt has also
+ * reached this driver. The two facts are recorded independently because
+ * neither order is fixed: RX_POLL (pull) and the interrupt (push) both drain
+ * the ring, so the first frame may be drained by a subscriber's poll before
+ * the interrupt that announced it is dispatched, and on INTx the first
+ * interrupt may be the probe's TX completion, ahead of any frame. Whether a
+ * subscriber exists has no bearing on the report; the frame is delivered to
+ * subscribers either way. */
+typedef struct {
+    uint8_t frame_seen; /* first[] and first_len hold the first frame */
+    uint8_t irq_seen;   /* a receive interrupt was dispatched */
+    uint8_t reported;
+    uint16_t first_len;
+    uint8_t first[14]; /* the first frame's Ethernet header */
+} net_rx_report_t;
+static net_rx_report_t g_rx_report;
 
-/* Drain completed RX frames out of the vring: enqueue for a subscriber, or (pre-
- * subscription) log the first one and drop. Returns the number enqueued. Shared
- * by the IRQ handler (push) and RX_POLL (pull). */
+static void net_rx_report_emit(void) {
+    const uint8_t* f = g_rx_report.first;
+    if (g_rx_report.reported || !g_rx_report.frame_seen || !g_rx_report.irq_seen) {
+        return;
+    }
+    g_rx_report.reported = 1u;
+    (void)printf("[virtio-net] irq rx=%u ethertype=0x%04X "
+                 "gw_mac=%02X:%02X:%02X:%02X:%02X:%02X\n",
+                 (unsigned)g_rx_report.first_len,
+                 ((unsigned)f[12] << 8) | (unsigned)f[13],
+                 f[6],
+                 f[7],
+                 f[8],
+                 f[9],
+                 f[10],
+                 f[11]);
+}
+
+/* Record the first frame received; later frames leave the record alone. */
+static void net_rx_report_frame(const uint8_t* frame, int len) {
+    if (g_rx_report.frame_seen || len < (int)sizeof g_rx_report.first) {
+        return;
+    }
+    __builtin_memcpy(g_rx_report.first, frame, sizeof g_rx_report.first);
+    g_rx_report.first_len = (uint16_t)len;
+    g_rx_report.frame_seen = 1u;
+}
+
+/* Record that a receive interrupt reached the driver. */
+static void net_rx_report_irq(void) {
+    g_rx_report.irq_seen = 1u;
+    net_rx_report_emit();
+}
+
+/* Drain completed RX frames out of the vring and enqueue each for every
+ * subscriber; with none subscribed yet (the boot probe's reply, typically) a
+ * frame is dropped. Returns the number enqueued. Shared by the interrupt
+ * handlers (push), RX_POLL (pull) and the INTx timed drain. */
 static int net_drain_rx(void) {
     uint8_t frame[VIRTIO_NET_MAX_FRAME];
     int enqueued = 0;
     int n;
     while ((n = rx_poll_local(frame, sizeof frame)) > 0) {
+        net_rx_report_frame(frame, n);
         if (rx_subs_any()) {
             rx_queue_push(frame, (uint16_t)n);
             enqueued++;
-        } else if (!g_irq_rx_logged) {
-            g_irq_rx_logged = 1u;
-            unsigned et = ((unsigned)frame[12] << 8) | (unsigned)frame[13];
-            (void)printf("[virtio-net] irq rx=%d ethertype=0x%04X "
-                         "gw_mac=%02X:%02X:%02X:%02X:%02X:%02X\n",
-                         n,
-                         et,
-                         frame[6],
-                         frame[7],
-                         frame[8],
-                         frame[9],
-                         frame[10],
-                         frame[11]);
         }
     }
+    net_rx_report_emit();
     return enqueued;
 }
 
@@ -691,10 +735,14 @@ static void net_service_rx(void) {
  * (see net_setup_msix): message-signalled vectors bypass the I/O APIC pin,
  * Remote-IRR and level re-sample entirely, so they re-deliver per notification. */
 static void net_handle_irq(void) {
-    /* Ack the device: reading ISR clears its interrupt-asserted bit. The value
-     * itself is not wanted -- performing the read is the ack. */
-    (void)virtio_modern_isr(&g_dev.vm);
+    /* Ack the device: reading ISR clears its interrupt-asserted bit. Bit 0 says
+     * the device signalled a used buffer; the line is shared, so an event
+     * without it was another device's. */
+    uint8_t isr = virtio_modern_isr(&g_dev.vm);
     net_service_rx();
+    if ((isr & VIRTIO_NET_ISR_QUEUE) != 0u) {
+        net_rx_report_irq();
+    }
     /* Unmask the line now the device register has been read. */
     (void)wasmos_irq_ack((int32_t)g_dev.irq);
 }
@@ -712,6 +760,9 @@ static void net_handle_msi(int32_t entry) {
     /* RX and TX completions both come down to draining the used rings; the
      * distinct vectors keep the door open for handling them separately. */
     net_service_rx();
+    if ((uint32_t)entry == VIRTIO_NET_MSIX_ENTRY_RX) {
+        net_rx_report_irq();
+    }
 }
 
 /* Ask pci-bus what interrupt style this function supports and, if it is MSI-X,

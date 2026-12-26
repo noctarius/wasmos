@@ -509,6 +509,8 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
     if (!api || !backend || api->abi_magic != WASMOS_NATIVE_ABI_MAGIC ||
         api->abi_version != WASMOS_NATIVE_ABI_VERSION || !api->console_write ||
         !api->xfer_buffer_acquire || !api->framebuffer_set_geometry) {
+        /* TODO(#146): the ABI-mismatch entry status is a bare -2, so whoever
+         * reads the driver's status cannot decode why it failed. */
         return -2;
     }
 

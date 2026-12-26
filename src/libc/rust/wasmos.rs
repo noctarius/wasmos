@@ -598,7 +598,8 @@ pub mod std {
 
     /// `print`'s sink: batches formatted text in a 256-byte stack buffer and
     /// writes it to the console when full and once at the end, as C `printf`
-    /// does, so output of up to 256 bytes is one console write and another
+    /// does, so output of up to 256 bytes is one console write. A line of up to
+    /// 255 bytes, newline included, fits one console record, so another
     /// writer's output cannot land inside it.
     struct BatchWriter {
         data: [u8; 256],

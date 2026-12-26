@@ -52,7 +52,8 @@ Implementation path for a WASM caller:
    can land between them. Each line is therefore formatted first and written
    once — libc `printf`/`puts` and the Rust `print` batch up to 256 bytes per
    write, Zig `print` writes one formatted buffer, and the kernel's
-   `klog_printf` writes one formatted line of up to 512 bytes.
+   `klog_printf` writes one formatted line of up to 512 bytes. A line of up to
+   255 bytes, newline included, written in one call is one record.
 3. Each chunk is published into the vt's console ring as a record tagged with
    the slot (0 = kernel log). Before the vt registers the ring the kernel
    transmits it on COM1 itself. When the ring is too full to take it, a process

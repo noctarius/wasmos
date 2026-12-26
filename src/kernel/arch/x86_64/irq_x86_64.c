@@ -354,10 +354,9 @@ static int irq_ops_deliver(uint32_t endpoint, uint32_t line) {
 }
 
 static void irq_ops_log_throttle(uint32_t line) {
-    /* serial_write_hex64 terminates the line, so the number goes last. */
-    serial_write("[irq] dispatch budget exhausted (unclaimed assertion or runaway device),"
-                 " throttling line=");
-    serial_write_hex64(line);
+    serial_printf("[irq] dispatch budget exhausted (unclaimed assertion or runaway device),"
+                  " throttling line=0x%016llX\n",
+                  (unsigned long long)line);
 }
 
 static const irq_sharing_ops_t g_irq_ops = {

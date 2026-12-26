@@ -1472,6 +1472,21 @@ borrows to *distinct* objects. A relay reading from one buffer and writing to
 another simply holds two independent borrows (`borrow_id`s). `buffer_id` and
 `borrow_id` are stateless integer handles passed on the IPC wire.
 
+The rule binds a context, not a request, and it binds whoever the lender is: a
+context that already holds a borrow of an object refuses a second one from any
+lender. A relay that forwards one request at a time to a downstream context
+reborrows per request and unborrows at the answer
+([Transfer Buffers & DMA](12-dma-transfers.md), "FS read/write relay"). A
+relay that may have several requests naming the same object in flight to the
+same downstream context holds ONE reborrow for all of them, counted, taken by
+the first and unborrowed after the last has been answered; fs-manager does so
+for its channel clients' buffers toward each backend
+([Completion Channels](33-completion-ports.md), "Zero copy: the client's
+target, reborrowed"; designed, not implemented). Below a relay, two different
+upstream contexts reborrowing one object to a shared downstream context (two
+filesystem backends to one partition manager) still meet
+`ALREADY_BORROWED`: the downstream context holds one borrow of the object.
+
 #### Broker Contract Clarification
 
 Brokered executable-plan delegation is the canonical example of the intended

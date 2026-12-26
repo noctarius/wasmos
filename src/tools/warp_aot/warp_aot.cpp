@@ -7,10 +7,18 @@
  * then load this blob via initFromCompiledBinary() instead of JIT-compiling
  * at boot time.
  *
- * Usage: warp_aot [--link-set-member] <input.wasm> <output.warpbin>
- * It also writes <output.warpbin>.abi, the host-call table tag the binary was
- * compiled against (WASMOS_HOSTCALL_ABI_TAG), which make_wasmos_app copies
- * into the package's AOT record.
+ * Usage: warp_aot [--link-set-member] [--cpu-features <list>] <input.wasm> <output.warpbin>
+ * It also writes <output.warpbin>.abi: the host-call table tag the binary was
+ * compiled against (WASMOS_HOSTCALL_ABI_TAG), then the CPU features its code
+ * requires (WASMOS_APP_CPU_*), which make_wasmos_app copies into the
+ * package's AOT record.
+ *
+ * --cpu-features names the optional CPU features the code may use, comma
+ * separated: "lse" (aarch64 FEAT_LSE, the LSE atomics for the wasm
+ * read-modify-writes), or "none", the default, for the architecture's
+ * baseline. The recorded set is what the code actually uses (WARP's
+ * BinaryModule::getRequiredCpuFeatures), so a module without
+ * read-modify-writes compiled with "lse" still requires nothing.
  *
  * A module with a dylink.0 section, or any module given --link-set-member (a
  * fixed-layout main module, whose NEEDED list the packer adds afterwards), is
@@ -35,6 +43,8 @@
 #include <vector>
 
 #include "src/WasmModule/WasmModule.hpp"
+#include "src/core/common/BinaryModule.hpp"
+#include "src/core/common/CpuFeatures.hpp"
 #include "src/core/common/NativeSymbol.hpp"
 #include "src/core/common/Span.hpp"
 #include "src/core/common/function_traits.hpp"
@@ -42,7 +52,12 @@
 
 extern "C" {
 #include "dylink.h"
+#include "wasmos_wap_format.h"
 }
+
+/* The record's feature bits are WARP's, bit for bit. */
+static_assert(vb::CpuFeature::AARCH64_LSE == WASMOS_APP_CPU_AARCH64_LSE,
+              "WARP's and the .wap record's LSE bits differ");
 
 /* -----------------------------------------------------------------------
  * Stub functions — one per distinct (return-type, arg-count) combination.
@@ -230,15 +245,62 @@ struct NullLogger final : vb::ILogger {
  * architecture, not necessarily the host's, which is why the WASM start
  * function is deliberately not run.
  * A failed write may leave a partial output file behind. */
+/* The WASMOS_APP_CPU_* set a --cpu-features list names: "none", or feature
+ * names separated by commas, each valid for the tool's target architecture.
+ * Returns false for an unknown name or one of another architecture. */
+static bool parse_cpu_features(const char* list, uint32_t* out) {
+    *out = 0;
+    if (strcmp(list, "none") == 0) {
+        return true;
+    }
+    std::string names(list);
+    size_t at = 0;
+    while (at <= names.size()) {
+        size_t comma = names.find(',', at);
+        std::string name = names.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+#if defined(JIT_TARGET_AARCH64)
+        if (name == "lse") {
+            *out |= WASMOS_APP_CPU_AARCH64_LSE;
+        } else {
+            return false;
+        }
+#else
+        static_cast<void>(name);
+        return false;
+#endif
+        if (comma == std::string::npos) {
+            break;
+        }
+        at = comma + 1;
+    }
+    return true;
+}
+
 int main(int argc, char* argv[]) {
     bool member = false;
+    uint32_t cpu_features = 0;
     int arg = 1;
-    if (arg < argc && strcmp(argv[arg], "--link-set-member") == 0) {
-        member = true;
-        ++arg;
+    while (arg < argc && strncmp(argv[arg], "--", 2) == 0) {
+        if (strcmp(argv[arg], "--link-set-member") == 0) {
+            member = true;
+            ++arg;
+        } else if (strcmp(argv[arg], "--cpu-features") == 0 && arg + 1 < argc) {
+            if (!parse_cpu_features(argv[arg + 1], &cpu_features)) {
+                fprintf(stderr,
+                        "warp_aot: --cpu-features %s: not a feature of this target "
+                        "(aarch64: lse; or none)\n",
+                        argv[arg + 1]);
+                return 1;
+            }
+            arg += 2;
+        } else {
+            break;
+        }
     }
     if (argc - arg < 2) {
-        fprintf(stderr, "usage: warp_aot [--link-set-member] <input.wasm> <output.warpbin>\n");
+        fprintf(stderr,
+                "usage: warp_aot [--link-set-member] [--cpu-features <list>] <input.wasm> "
+                "<output.warpbin>\n");
         return 1;
     }
 
@@ -275,6 +337,7 @@ int main(int argc, char* argv[]) {
     /* maxRam unbounded, no debug build, no host ctx, 10 stack records -- the
      * same values vb::WasmModule's logger-only convenience constructor uses. */
     vb::WasmModule mod(UINT64_MAX, logger, false, nullptr, 10U);
+    mod.setCpuFeatures(cpu_features);
 
     vb::Span<uint8_t const> bc(wasm.data(), wasm.size());
     /* The kernel's dylink.0 reader decides membership and the import list, as
@@ -337,12 +400,26 @@ int main(int argc, char* argv[]) {
     }
     fclose(fout);
 
-    /* The table the binary's imports were bound against, beside it as
-     * `<output>.abi`: the packer copies it into the .wap record, so a binary
-     * keeps its compiler's table wherever it is packed. */
+    /* The CPU features the code executes instructions of, as the binary
+     * records them (OPBVMET10). The binary is aligned as WARP allocated it. */
+    vb::BinaryModule binary;
+    try {
+        binary.init(compiled);
+    } catch (...) {
+        fprintf(stderr, "warp_aot: the compiled binary does not parse\n");
+        return 1;
+    }
+    uint32_t required = binary.getRequiredCpuFeatures();
+
+    /* The table the binary's imports were bound against and the CPU features
+     * it requires, beside it as `<output>.abi`: the packer copies both into
+     * the .wap record, so a binary keeps its compiler's table and features
+     * wherever it is packed. */
     std::string abi_path = std::string(out_path) + ".abi";
     FILE* fabi = fopen(abi_path.c_str(), "w");
-    if (!fabi || fprintf(fabi, "0x%08X\n", (unsigned)WASMOS_HOSTCALL_ABI_TAG) < 0) {
+    if (!fabi ||
+        fprintf(fabi, "0x%08X\n0x%08X\n", (unsigned)WASMOS_HOSTCALL_ABI_TAG, (unsigned)required) <
+            0) {
         perror(abi_path.c_str());
         if (fabi) {
             fclose(fabi);
@@ -351,6 +428,11 @@ int main(int argc, char* argv[]) {
     }
     fclose(fabi);
 
-    fprintf(stderr, "warp_aot: %s -> %s (%zu bytes)\n", in_path, out_path, compiled.size());
+    fprintf(stderr,
+            "warp_aot: %s -> %s (%zu bytes%s)\n",
+            in_path,
+            out_path,
+            compiled.size(),
+            (required & WASMOS_APP_CPU_AARCH64_LSE) != 0u ? ", requires lse" : "");
     return 0;
 }

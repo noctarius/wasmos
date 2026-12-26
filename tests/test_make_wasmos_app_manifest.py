@@ -176,7 +176,7 @@ class AppManifestTest(unittest.TestCase):
         result, wap = self.pack(GOLDEN_TOML)
         self.assertEqual(result.returncode, 0, result.stderr)
         hdr = header(wap)
-        self.assertEqual(hdr["version"], 16)
+        self.assertEqual(hdr["version"], 17)
         self.assertEqual(hdr["header_size"], struct.calcsize(HEADER))
         self.assertEqual(hdr["native_abi"], 0)
         self.assertTrue(hdr["flags"] & FLAG_WANTS_GUI)

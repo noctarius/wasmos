@@ -704,10 +704,12 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     off += wasm_size;
 
     /* The compiled table, then the binaries it describes, in its order. A
-     * version 14 record has no kind: it is an AOT binary. A native payload
-     * belongs to a library package only, whose wasm module is its facade
-     * (wasmos_wap_format.h, WASMOS_APP_COMPILED_KIND_NATIVE). */
-    uint32_t table_size = compiled_count * (uint32_t)sizeof(wasmos_app_compiled_record_t);
+     * version 14 record has no kind: it is an AOT binary. A record before
+     * version 17 has no cpu_features: its code is the baseline. A native
+     * payload belongs to a library package only, whose wasm module is its
+     * facade (wasmos_wap_format.h, WASMOS_APP_COMPILED_KIND_NATIVE). */
+    uint32_t rec_size = wasmos_app_compiled_record_size(version);
+    uint32_t table_size = compiled_count * rec_size;
     if (check_bounds(off, table_size, blob_size) != 0) {
         return -1;
     }
@@ -715,7 +717,8 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     off += table_size;
     for (uint32_t i = 0; i < compiled_count; ++i) {
         wasmos_app_compiled_record_t rec;
-        memcpy(&rec, table + i * sizeof(rec), sizeof(rec));
+        memset(&rec, 0, sizeof(rec));
+        memcpy(&rec, table + i * rec_size, rec_size);
         uint16_t kind = version >= 15u ? rec.kind : (uint16_t)WASMOS_APP_COMPILED_KIND_AOT;
         if (rec.machine == 0u || rec.size == 0u || rec.hostcall_abi == 0u ||
             check_bounds(off, rec.size, blob_size) != 0) {
@@ -735,6 +738,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
         out_desc->compiled[i].machine = rec.machine;
         out_desc->compiled[i].kind = kind;
         out_desc->compiled[i].hostcall_abi = rec.hostcall_abi;
+        out_desc->compiled[i].cpu_features = rec.cpu_features;
         out_desc->compiled[i].bytes = &blob[off];
         out_desc->compiled[i].size = rec.size;
         off += rec.size;
@@ -809,7 +813,7 @@ static int wasmos_app_aot_trusted(uint32_t trust) {
 }
 
 uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, uint16_t machine,
-                               const uint8_t** bytes, uint32_t* size) {
+                               uint32_t cpu_features, const uint8_t** bytes, uint32_t* size) {
     *bytes = 0;
     *size = 0;
     uint32_t aot_count = 0;
@@ -829,6 +833,9 @@ uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, ui
         }
         if (desc->compiled[i].hostcall_abi != WASMOS_HOSTCALL_ABI_TAG) {
             return WASMOS_APP_AOT_STALE_ABI;
+        }
+        if ((desc->compiled[i].cpu_features & ~cpu_features) != 0u) {
+            return WASMOS_APP_AOT_CPU_FEATURES;
         }
         *bytes = desc->compiled[i].bytes;
         *size = desc->compiled[i].size;
@@ -1703,8 +1710,12 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     params.name = instance->name;
     params.module_bytes = desc->wasm_bytes;
     params.module_size = desc->wasm_size;
-    params.compiled_status = wasmos_app_aot_select(
-        desc, trust, ARCH_ELF_MACHINE, &params.compiled_bytes, &params.compiled_size);
+    params.compiled_status = wasmos_app_aot_select(desc,
+                                                   trust,
+                                                   ARCH_ELF_MACHINE,
+                                                   wasm_driver_cpu_features(),
+                                                   &params.compiled_bytes,
+                                                   &params.compiled_size);
     params.entry_export = 0;
     params.entry_argc = 0;
     params.entry_argv = 0;
@@ -1750,6 +1761,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
             start_libs[i].compiled_status = wasmos_app_aot_select(&lib,
                                                                   libs[i].trust,
                                                                   ARCH_ELF_MACHINE,
+                                                                  wasm_driver_cpu_features(),
                                                                   &start_libs[i].compiled_bytes,
                                                                   &start_libs[i].compiled_size);
             start_libs[i].native_status = wasmos_app_native_select(&lib,

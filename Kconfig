@@ -42,6 +42,32 @@ config WASMOS_WARP_RUNTIME_LOAD_AOT
       an AOT build and a JIT build differ only in the kernel. The bundled AOT code is compiled for the
       tree's architecture (src/tools/warp_aot).
 
+config WASMOS_WARP_ARM64_LSE
+    bool "Let WARP use ARMv8.1 LSE atomics on aarch64"
+    depends on WASMOS_ARCH_AARCH64
+    default y
+    help
+      Permits WARP to compile the wasm atomic read-modify-writes to the
+      FEAT_LSE instructions (CASAL, LDADDAL, LDCLRAL, LDSETAL, LDEORAL,
+      SWPAL) instead of LDAXR/STLXR loops. Like Linux's
+      CONFIG_ARM64_LSE_ATOMICS it never forces them: the kernel reads
+      ID_AA64ISAR0_EL1 on every CPU and uses LSE only when all of them
+      implement it. When disabled, the loops are used even on an LSE
+      machine, and an AOT binary that requires LSE is compiled at load
+      instead -- the Raspberry Pi 4 (ARMv8.0) path, testable on an LSE
+      host. docs/architecture/06-memory-management.md, "WASM Atomics".
+
+config WASMOS_WARP_AOT_ARM64_LSE
+    bool "Compile aarch64 AOT binaries for ARMv8.1 LSE"
+    default n
+    help
+      Compiles the aarch64 AOT binary of every package (warp_aot-aarch64
+      --cpu-features lse) with LSE atomics. Such a binary records that it
+      requires FEAT_LSE when it uses it, and a kernel on a CPU without LSE
+      (or built without WASMOS_WARP_ARM64_LSE) compiles that module at load
+      instead of running it. Off, AOT code is the ARMv8.0 baseline every
+      supported core runs, a Raspberry Pi 4 included.
+
 choice
     prompt "IRQ controller mode"
     default WASMOS_IRQ_IOAPIC

@@ -144,6 +144,19 @@ class WarpAotCacheTest(unittest.TestCase):
         self.assertEqual(again.read_bytes(), member.read_bytes())
         self.assertEqual(plain_again.read_bytes(), plain.read_bytes())
 
+    def test_the_cpu_feature_set_is_part_of_the_key(self) -> None:
+        """An LSE binary and a baseline binary of one module are two entries
+        (warp_aot --cpu-features), so a tree that changes
+        WASMOS_WARP_AOT_ARM64_LSE never copies the other one's code."""
+        self._aot("a")
+        _, lse = self._aot("b", "--cpu-features", "lse")
+        self._aot("c", "--cpu-features", "none")
+        self.assertEqual(self._runs(), 3)
+        self.assertEqual(len(self._entries()), 6)
+        _, lse_again = self._aot("d", "--cpu-features", "lse")
+        self.assertEqual(self._runs(), 3)
+        self.assertEqual(lse_again.read_bytes(), lse.read_bytes())
+
     def test_flag_boundaries_are_part_of_the_key(self) -> None:
         key = warp_aot_cached.cache_key
         self.assertNotEqual(

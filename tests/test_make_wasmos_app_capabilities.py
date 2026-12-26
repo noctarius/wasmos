@@ -21,6 +21,8 @@ from scripts.qemu_test_framework import default_host_tool_path
 _HEADER_PREFIX = "<8sHHIIIIIIII"
 _SUBSYSTEM_TAG_OFFSET = struct.calcsize(_HEADER_PREFIX)
 _SUBSYSTEM_TAG_LEN = 8
+# signature_size follows the tag and region_count.
+_SIGNATURE_SIZE_OFFSET = _SUBSYSTEM_TAG_OFFSET + _SUBSYSTEM_TAG_LEN + 4
 
 
 def _subsystem_tag(header: bytes) -> bytes:
@@ -404,6 +406,55 @@ class MakeWasmosAppAotTagTest(unittest.TestCase):
                 (td_path / "m.warpbin.abi").write_text(text)
                 result = self._pack(td_path)
                 self.assertNotEqual(result.returncode, 0, f"tag {text!r} was accepted")
+
+    @staticmethod
+    def _record_cpu_features(wap: bytes) -> int:
+        """The first AOT record's required CPU features (v17): the record's
+        fields are machine u16, kind u16, size u32, tag u32, features u32."""
+        at = wap.index(_WASM) + len(_WASM)
+        return struct.unpack_from("<HHIII", wap, at)[4]
+
+    def test_the_record_carries_the_compilers_cpu_features_signed(self):
+        """warp_aot writes the CPU features the code requires on the sidecar's
+        second line (WASMOS_APP_CPU_AARCH64_LSE = 1 for LSE atomics); the
+        packer copies them into the v17 record, which the signature covers:
+        the record precedes the signature record that ends the package."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            (td_path / "m.warpbin.abi").write_text("0x12345678\n0x00000001\n")
+            (td_path / "seed.hex").write_text("11" * 32 + "\n")
+            result = self._pack(td_path, "--sign", str(td_path / "seed.hex"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            wap = (td_path / "m.wap").read_bytes()
+            version = struct.unpack_from("<H", wap, 8)[0]
+            self.assertEqual(version, 17)
+            self.assertEqual(self._record_tag(wap), 0x12345678)
+            self.assertEqual(self._record_cpu_features(wap), 1)
+            signature_size = struct.unpack_from("<I", wap, _SIGNATURE_SIZE_OFFSET)[0]
+            self.assertGreater(signature_size, 0)
+            record_end = wap.index(_WASM) + len(_WASM) + 16
+            self.assertLessEqual(record_end, len(wap) - signature_size)
+            self.assertEqual(
+                wap[len(wap) - signature_size - len(b"compiled-code") : len(wap) - signature_size],
+                b"compiled-code",
+            )
+
+    def test_a_tag_only_sidecar_is_the_baseline(self):
+        """An older warp_aot wrote the tag alone; its code requires nothing."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            (td_path / "m.warpbin.abi").write_text("0x12345678\n")
+            result = self._pack(td_path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self._record_cpu_features((td_path / "m.wap").read_bytes()), 0)
+
+    def test_malformed_cpu_features_are_refused(self):
+        for text in ("0x12345678\nlse\n", "0x12345678\n0x1 0x2\n", "0x12345678\n0x100000000\n"):
+            with tempfile.TemporaryDirectory() as td:
+                td_path = Path(td)
+                (td_path / "m.warpbin.abi").write_text(text)
+                result = self._pack(td_path)
+                self.assertNotEqual(result.returncode, 0, f"sidecar {text!r} was accepted")
 
 
 _FLAG_APP, _FLAG_LIBRARY = 1 << 2, 1 << 8

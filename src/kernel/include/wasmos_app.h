@@ -90,6 +90,9 @@ typedef struct {
          * host-call table (WASMOS_HOSTCALL_ABI_TAG of the building tree), for a
          * native payload WASMOS_NLIB_ABI_VERSION. */
         uint32_t hostcall_abi;
+        /* The optional CPU features of `machine` the code requires
+         * (WASMOS_APP_CPU_*); 0, the baseline, for a record before v17. */
+        uint32_t cpu_features;
         const uint8_t* bytes;
         uint32_t size;
     } compiled[WASMOS_APP_MAX_COMPILED];
@@ -492,17 +495,22 @@ int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, con
 #define WASMOS_APP_AOT_OTHER_ARCH 2u /* none is for this machine */
 #define WASMOS_APP_AOT_UNTRUSTED 3u  /* the package's signature is not trusted */
 #define WASMOS_APP_AOT_STALE_ABI 4u  /* compiled against another host-call table */
+#define WASMOS_APP_AOT_CPU_FEATURES 5u /* requires a CPU feature not offered */
 
 /* The AOT binary a package of trust level `trust` (wasmos_app_trust) may run as
- * native code on ELF machine `machine`: only SYSTEM and PUBLISHER packages qualify,
- * and only a binary compiled against this kernel's host-call table
- * (WASMOS_HOSTCALL_ABI_TAG) -- an AOT binary rebinds imports by position, so one
- * compiled against another table would call the wrong host functions.
- * *bytes and *size are set for WASMOS_APP_AOT_SELECTED and cleared otherwise,
- * and the status says why.  The package then runs from its bytecode, so every
- * status but SELECTED costs start-up time, never correctness. */
+ * native code on ELF machine `machine`, whose CPUs offer the optional features
+ * `cpu_features` (WASMOS_APP_CPU_*; wasm_driver_cpu_features for this
+ * kernel): only SYSTEM and PUBLISHER packages qualify, only a binary compiled
+ * against this kernel's host-call table (WASMOS_HOSTCALL_ABI_TAG) -- an AOT
+ * binary rebinds imports by position, so one compiled against another table
+ * would call the wrong host functions -- and only one whose record requires no
+ * feature outside `cpu_features`, since its code would execute an instruction
+ * the CPU does not implement. *bytes and *size are set for
+ * WASMOS_APP_AOT_SELECTED and cleared otherwise, and the status says why.  The
+ * package then runs from its bytecode, compiled for the CPU it runs on, so
+ * every status but SELECTED costs start-up time, never correctness. */
 uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, uint16_t machine,
-                               const uint8_t** bytes, uint32_t* size);
+                               uint32_t cpu_features, const uint8_t** bytes, uint32_t* size);
 
 /* What became of a library package's native payloads
  * (wasmos_app_native_select). */

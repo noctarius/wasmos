@@ -101,6 +101,14 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
 int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
                              uint32_t name_len);
 
+/* The optional CPU features (WASMOS_APP_CPU_*) WARP generates code for on
+ * this system: those every CPU implements (cpu_isa_features) that the build
+ * permits (WASMOS_WARP_ARM64_LSE for WASMOS_APP_CPU_AARCH64_LSE). The JIT
+ * compiles every module for them, and an AOT binary is used only when its
+ * record requires none outside them (wasmos_app_aot_select). Constant once
+ * first called. */
+uint32_t wasm_driver_cpu_features(void);
+
 /* Tear down a started driver: free the runtime and environment, drop it from the per-pid
  * registry, and reset the struct so it can be started again.  A NULL driver is ignored,
  * and stopping an inactive driver is harmless.  Does not free the module bytes the

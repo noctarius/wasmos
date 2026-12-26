@@ -2560,11 +2560,9 @@ static const char* g_start_dir = "/";
 /* The window finished opening: list the start directory, or, with -v, report a
  * window that could not open, which otherwise ends explorer without a trace.
  *
- * The first listing waits for this on purpose. While the window is opening, its
- * process-manager requests (the gfx and font name watches) wait for answers the
- * process manager sends only once, and one that meets a full queue is lost
- * (#137): nothing else of explorer's goes to the window's endpoint until they
- * have arrived. */
+ * The first listing waits for this so the window's process-manager requests
+ * (the gfx and font name watches) are answered before any listing traffic
+ * reaches the window's endpoint. */
 static void explorer_on_ready(ui_context_t* ctx, int32_t status, void* user) {
     (void)ctx;
     (void)user;

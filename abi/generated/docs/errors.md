@@ -119,6 +119,10 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_SIGNED_FILE_TOO_LARGE` | -0x00020034 | the payload of the file named in PROC_IPC_SIGNED_FILE_READ is larger than the data area the descriptor names; the descriptor's payload_size says how large it is, and nothing else was written |
 | `WASMOS_ERR_PROC_PM_SIGNED_FILE_BAD_REPLY` | -0x00020035 | the answer to a PROC_IPC_SIGNED_FILE_READ request (libsys wasmos/signed_file.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported a payload larger than the data area it asked for |
 | `WASMOS_ERR_PROC_PM_KERNEL_OWNED_DEVICE` | -0x00020036 | the spawn grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created |
+| `WASMOS_ERR_PROC_PM_REPLY_RESERVE` | -0x00020037 | the process manager could not reserve kernel memory for the reply to this request, so it did not perform the request; it may be repeated (docs/architecture/09-process-and-ipc.md, Reserved Replies) |
+| `WASMOS_ERR_PROC_PM_WAIT_NOT_CHILD` | -0x00020038 | the pid named in PROC_IPC_WAIT is not a child of the caller |
+| `WASMOS_ERR_PROC_PM_WAIT_NO_SPACE` | -0x00020039 | the process manager could not record a PROC_IPC_WAIT on a live child |
+| `WASMOS_ERR_PROC_PM_REPLY_ENDPOINT` | -0x0002003A | an endpoint of the process manager could not be marked as answering with reserved replies (ipc_endpoint_reserve_replies) |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 

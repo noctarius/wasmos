@@ -1315,8 +1315,10 @@ static void pm_path_job_end_grant(pm_path_job_t* job) {
 
 /* Releases everything the job holds and frees the record. The reserved
  * lifecycle messages of a watched spawn are the caller's to post or cancel
- * before this. */
+ * before this; a reply still reserved is given up, since a job freed without
+ * answering has nobody left to answer. */
 static void pm_path_job_free(pm_path_job_t* job) {
+    pm_reply_drop(&job->reply);
     pm_path_job_end_grant(job);
     if (job->has_buf) {
         pm_xfer_release(&job->buf);
@@ -1357,7 +1359,7 @@ static void pm_path_job_fail(uint32_t pm_context_id, pm_path_job_t* job, int cod
     resp.arg1 = (uint32_t)code;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    (void)ipc_send_from(pm_context_id, job->msg.source, &resp);
+    (void)pm_reply_to(pm_context_id, &job->reply, &resp);
     pm_path_job_free(job);
 }
 
@@ -1735,6 +1737,7 @@ int pm_handle_spawn_sync(uint32_t pm_context_id, const ipc_message_t* msg) {
     g_pm.spawn.is_sync = 1;
     g_pm.spawn.reply_endpoint = msg->source;
     g_pm.spawn.request_id = msg->request_id;
+    g_pm.spawn.reply = pm_reply_take();
     g_pm.spawn.parent_pid = parent_pid;
     g_pm.spawn.parent_context_id = owner_context;
     g_pm.spawn.sync_child_pid = child_pid;
@@ -1818,6 +1821,7 @@ int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg) 
         pm_path_job_free(job);
         return WASMOS_ERR_PROC_PM_PATH_RESOLVE;
     }
+    job->reply = pm_reply_take();
     return 0;
 }
 
@@ -1862,6 +1866,8 @@ static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* jo
     g_pm.spawn.is_sync = 1;
     g_pm.spawn.reply_endpoint = job->msg.source;
     g_pm.spawn.request_id = job->msg.request_id;
+    g_pm.spawn.reply = job->reply;
+    job->reply = 0;
     g_pm.spawn.parent_pid = job->parent_pid;
     g_pm.spawn.parent_context_id = job->owner_context;
     g_pm.spawn.sync_child_pid = child_pid;
@@ -1895,7 +1901,7 @@ static void pm_poll_sync_spawn(uint32_t pm_context_id) {
         resp.arg1 = (uint32_t)-1; /* timeout */
         resp.arg2 = 0;
         resp.arg3 = 0;
-        ipc_send_from(pm_context_id, g_pm.spawn.reply_endpoint, &resp);
+        (void)pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp);
         return;
     }
 
@@ -1916,7 +1922,7 @@ static void pm_poll_sync_spawn(uint32_t pm_context_id) {
         resp.arg1 = (uint32_t)-2; /* child died before ready */
         resp.arg2 = 0;
         resp.arg3 = 0;
-        ipc_send_from(pm_context_id, g_pm.spawn.reply_endpoint, &resp);
+        (void)pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp);
         return;
     }
 
@@ -1933,7 +1939,7 @@ static void pm_poll_sync_spawn(uint32_t pm_context_id) {
     resp.arg1 = g_pm.spawn.app_flags;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    ipc_send_from(pm_context_id, g_pm.spawn.reply_endpoint, &resp);
+    (void)pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp);
 }
 
 /* Poll for completion of an in-flight spawn request; called once per PM dispatch
@@ -2000,8 +2006,12 @@ int pm_handle_notify_ready(uint32_t pm_context_id, const ipc_message_t* msg) {
         resp.arg2 = 0;
         resp.arg3 = 0;
         g_pm.spawn.in_use = 0;
-        if (ipc_send_from(pm_context_id, g_pm.spawn.reply_endpoint, &resp) != IPC_OK) {
-            return WASMOS_ERR_PROC_PM_REPLY_SEND;
+        if (pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp) != 0) {
+            /* Only an unreserved spawn reply can be refused. That fails the
+             * spawner, not this sender, whose ack still goes. */
+            klog_printf("[pm] sync spawn reply refused pid=%u endpoint=%u\n",
+                        (unsigned)sender->pid,
+                        (unsigned)g_pm.spawn.reply_endpoint);
         }
     }
 
@@ -2017,9 +2027,7 @@ int pm_handle_notify_ready(uint32_t pm_context_id, const ipc_message_t* msg) {
     ack.arg1 = 0;
     ack.arg2 = 0;
     ack.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &ack) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &ack);
 }
 
 /* Sweeps the PROC_IPC_WAIT list once, replying for every waiter whose target has
@@ -2048,6 +2056,7 @@ void pm_check_waits(uint32_t pm_context_id) {
                 klog_write("[test] pm wait reply owner deny ok\n");
             }
             waiter->in_use = 0;
+            pm_reply_drop(&waiter->reply);
             waiter = (pm_wait_state_t*)list_next(&it);
             continue;
         }
@@ -2068,7 +2077,7 @@ void pm_check_waits(uint32_t pm_context_id) {
         resp.arg1 = (uint32_t)exit_status;
         resp.arg2 = exit_reason;
         resp.arg3 = 0;
-        ipc_send_from(pm_context_id, waiter->reply_endpoint, &resp);
+        (void)pm_reply_to(pm_context_id, &waiter->reply, &resp);
         waiter->in_use = 0;
         /* Status delivered — reap the zombie so its process slot is freed. */
         process_reap_zombie_pid(waiter->pid);
@@ -2155,9 +2164,7 @@ int pm_handle_spawn(uint32_t pm_context_id, const ipc_message_t* msg) {
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Spawn by boot-module index with a full capability DESCRIPTOR
@@ -2236,6 +2243,7 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
         g_pm.spawn.is_sync = 1;
         g_pm.spawn.reply_endpoint = msg->source;
         g_pm.spawn.request_id = msg->request_id;
+        g_pm.spawn.reply = pm_reply_take();
         g_pm.spawn.parent_pid = parent_pid;
         g_pm.spawn.parent_context_id = owner_context;
         g_pm.spawn.sync_child_pid = pid;
@@ -2254,9 +2262,7 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Spawn from a filesystem path (PROC_IPC_SPAWN_PATH).  arg0 =
@@ -2340,6 +2346,7 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
         pm_path_job_free(job);
         return WASMOS_ERR_PROC_SPAWN_FS_READ;
     }
+    job->reply = pm_reply_take();
     return 0;
 }
 
@@ -2406,6 +2413,8 @@ static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
         g_pm.spawn.is_sync = 1;
         g_pm.spawn.reply_endpoint = job->msg.source;
         g_pm.spawn.request_id = job->msg.request_id;
+        g_pm.spawn.reply = job->reply;
+        job->reply = 0;
         g_pm.spawn.parent_pid = job->parent_pid;
         g_pm.spawn.parent_context_id = job->owner_context;
         g_pm.spawn.sync_child_pid = pid;
@@ -2425,9 +2434,7 @@ static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     resp.arg1 = app_flags;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, job->msg.source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply_to(pm_context_id, &job->reply, &resp);
 }
 
 /* The reply carries every record a package can declare, each name with its NUL,
@@ -2453,15 +2460,17 @@ static void pm_watch_desc_fill_deps(wasmos_spawn_watch_desc_t* out, const wasmos
 
 /* The part of a watched spawn after the child exists, parked: grant its
  * capabilities, attach the two lifecycle messages, write the reply fields into
- * the caller's region and reply. Consumes `on_ready`/`on_exit` on every path,
- * and kills the child on any failure. The region is pinned again from the
+ * the caller's region and reply through *reply (the request's reservation, or
+ * NULL for an ordinary send). Consumes `on_ready`/`on_exit` on every path, and
+ * kills the child on any failure -- of a reply, only an unreserved one can
+ * fail. The region is pinned again from the
  * request rather than kept: when the package was read first, the caller may
  * have released its buffer in the meantime. */
 static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* msg,
-                                   uint32_t owner_context, wasmos_spawn_watch_desc_t* req,
-                                   const pm_spawn_caps_t* caps, ipc_owed_t* on_ready,
-                                   ipc_owed_t* on_exit, const wasmos_app_desc_t* desc,
-                                   uint32_t pid) {
+                                   ipc_owed_t** reply, uint32_t owner_context,
+                                   wasmos_spawn_watch_desc_t* req, const pm_spawn_caps_t* caps,
+                                   ipc_owed_t* on_ready, ipc_owed_t* on_exit,
+                                   const wasmos_app_desc_t* desc, uint32_t pid) {
     pm_lent_region_t region;
 
     if ((uint32_t)msg->arg2 < sizeof(*req) ||
@@ -2519,7 +2528,7 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
     resp.arg1 = desc->flags;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    if (ipc_send_from(pm_context_id, msg->source, &resp) != IPC_OK) {
+    if (pm_reply_to(pm_context_id, reply, &resp) != 0) {
         (void)process_kill(pid, -1);
         return WASMOS_ERR_PROC_PM_REPLY_SEND;
     }
@@ -2704,10 +2713,11 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
             pm_path_job_free(job);
             return WASMOS_ERR_PROC_SPAWN_FS_READ;
         }
+        job->reply = pm_reply_take();
         return 0;
     }
     return pm_spawn_watched_finish(
-        pm_context_id, msg, owner_context, &req, &caps, on_ready, on_exit, &desc, pid);
+        pm_context_id, msg, &g_pm.reply, owner_context, &req, &caps, on_ready, on_exit, &desc, pid);
 }
 
 /* Writes a failed watched spawn's cause chain into the caller's descriptor, so
@@ -2806,6 +2816,7 @@ static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job)
     /* desc points into job->data, which the job keeps until it is freed. */
     return pm_spawn_watched_finish(pm_context_id,
                                    &job->msg,
+                                   &job->reply,
                                    job->owner_context,
                                    &job->watch,
                                    &job->caps,
@@ -2888,9 +2899,7 @@ int pm_handle_module_meta_desc(uint32_t pm_context_id, const ipc_message_t* msg)
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Resolves a module by initfs PATH rather than index (PROC_IPC_MODULE_META_PATH)
@@ -2957,9 +2966,7 @@ int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg)
     resp.arg1 = desc.flags;
     resp.arg2 = cap_flags;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* The request fields every path query's descriptor starts with
@@ -3072,6 +3079,7 @@ static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg,
         pm_path_job_free(job);
         return read_failed;
     }
+    job->reply = pm_reply_take();
     return 0;
 }
 
@@ -3233,9 +3241,7 @@ int pm_handle_app_asset(uint32_t pm_context_id, const ipc_message_t* msg) {
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply(pm_context_id, &resp);
 }
 
 /* Completes a PROC_IPC_MODULE_META_FILE once the package is in job->data:
@@ -3277,9 +3283,7 @@ static int pm_module_meta_file_complete(uint32_t pm_context_id, pm_path_job_t* j
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, job->msg.source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply_to(pm_context_id, &job->reply, &resp);
 }
 
 /* Completes a PROC_IPC_APP_VERIFY once the package is in job->data: judges it
@@ -3321,9 +3325,7 @@ static int pm_app_verify_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, job->msg.source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply_to(pm_context_id, &job->reply, &resp);
 }
 
 /* Completes a PROC_IPC_SIGNED_FILE_READ once the file is in job->data:
@@ -3377,9 +3379,7 @@ static int pm_signed_file_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     resp.arg1 = (int32_t)d->payload_size;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, job->msg.source, &resp) == IPC_OK
-               ? 0
-               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+    return pm_reply_to(pm_context_id, &job->reply, &resp);
 }
 
 /* 1 for a job that answers a question about a file (META_FILE, APP_VERIFY,

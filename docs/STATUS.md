@@ -521,6 +521,16 @@ linked feature documents for rationale and rollout plans.
   child is auto-reaped. Host-tested in `test_ipc` (O1-O6) and
   `test_process_lifecycle`; the PM handler is exercised end to end by the
   supervisor (`tests/test_supervisor.py`).
+- The process manager answers every request it serves, on `proc` and on its
+  sysfs owner endpoint, with a reserved reply (`ipc_reply_reserve` /
+  `ipc_reply_post`, doc 09 "Reserved Replies"): a client whose endpoint is full
+  when the answer is ready still receives it. A source owed
+  `IPC_REPLIES_OWED_MAX` (32) replies is refused at its send with
+  `IPC_ERR_FULL`; a request whose reply cannot be reserved is refused with
+  `WASMOS_ERR_PROC_PM_REPLY_RESERVE` and not performed. Host-tested in
+  `test_ipc` (RR1-RR6); `tests/test_pm_reply.py` runs it in QEMU. Guest
+  services (fs-manager) still retry a reply on a full queue a bounded number of
+  times (#1087).
 - The `supervisor` service (a boot module, spawned by kernel init right after
   the process manager) keeps submitted units running, and owns the boot chain:
   it records fs-manager, fs-tmpfs, fs-init and device-manager as `critical`

@@ -134,6 +134,35 @@ void klog_write(const char* s) {
     (void)s;
 }
 
+void klog_printf(const char* fmt, ...) {
+    (void)fmt;
+}
+
+/* The handlers here run with no reservation held (g_pm.reply is NULL), so
+ * pm_reply answers through ipc_send_from above; these complete the link. */
+int ipc_reply_reserve(uint32_t destination, uint32_t source, uint32_t request_id,
+                      ipc_owed_t** out_owed) {
+    (void)destination;
+    (void)source;
+    (void)request_id;
+    *out_owed = 0;
+    return IPC_ERR_INVALID;
+}
+
+void ipc_reply_post(ipc_owed_t* owed, uint32_t type, uint32_t arg0, uint32_t arg1, uint32_t arg2,
+                    uint32_t arg3) {
+    (void)owed;
+    (void)type;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+}
+
+void ipc_owed_cancel(ipc_owed_t* owed) {
+    (void)owed;
+}
+
 /* Notes a string field handed to the registry that holds no NUL. */
 static void note_field(const char* field, size_t size) {
     if (!memchr(field, 0, size)) {

@@ -203,11 +203,12 @@ static fs_backend_t* backend_register(uint8_t kind, int32_t endpoint) {
  * message -- a listing goes into the client's buffer, not out as a message per
  * entry -- so this service never fills a client's endpoint by itself.
  *
- * TODO(#137): a yield hands a lower priority the CPU only on the scheduler's
+ * TODO(#1087): a yield hands a lower priority the CPU only on the scheduler's
  * anti-starvation picks (doc 07), and a client is an application below this
  * service: one whose endpoint something else filled may not drain it before
- * the retries are spent, and the reply is then lost. A deferred reply (kept,
- * and sent once the client has room) is the fix.
+ * the retries are spent, and the reply is then lost. A guest service has no
+ * reserved reply (docs/architecture/09-process-and-ipc.md, "Reserved
+ * Replies"), which is what the kernel-resident process manager answers with.
  *
  * Returns 0 on success, or the send's status (IPC_ERR_FULL once the retries are
  * spent, which means the client is stranded and there is nothing further this

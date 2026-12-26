@@ -182,11 +182,12 @@
     },
     {
       "name": "smp-and-ipc",
-      "description": "IPC wakeup and introspection, threading, timers and cross-CPU work: TLB shootdowns and work stealing.",
+      "description": "IPC wakeup and introspection, process-manager replies, threading, timers and cross-CPU work: TLB shootdowns and work stealing.",
       "needs_qemu": true,
       "files": [
         "test_ipc_wakeup.py",
         "test_lsipc.py",
+        "test_pm_reply.py",
         "test_threading_ipc_stress.py",
         "test_timer_tick.py",
         "test_tlb_shootdown.py",

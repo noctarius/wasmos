@@ -12,13 +12,15 @@
  * g_pm.spawn at all. Any new cross-CPU reader has the same obligation.
  *
  * RETURN CONVENTION. Every pm_handle_* below is an IPC request handler with the
- * same contract: 0 means handled (the handler has already sent its own reply),
- * non-zero means it did not, and the PM run loop turns that value into a
- * PROC_IPC_ERROR / SVC_IPC_ERROR carrying it in arg1. The values are negative
- * packed abi/errors.yaml codes (WASMOS_ERR_PROC_PM_*) except in
- * process_manager_services.c's SVC_* handlers, which still return a bare -1.
- * None of them block: a request that cannot be answered immediately parks its
- * state in g_pm.spawn or g_pm.waits and is completed by a later poll. */
+ * same contract: 0 means handled -- the handler has answered through g_pm.reply
+ * (pm_reply), or taken the reservation into the record that answers later
+ * (pm_reply_take) -- and non-zero means it did not, and the PM run loop turns
+ * that value into a PROC_IPC_ERROR / SVC_IPC_ERROR carrying it in arg1. The
+ * values are negative packed abi/errors.yaml codes (WASMOS_ERR_PROC_PM_* and
+ * WASMOS_ERR_PROC_SPAWN_*). None of them block: a request that cannot be
+ * answered immediately parks its state, with its reply's reservation, in
+ * g_pm.spawn, g_pm.waits or g_pm.path_jobs and is completed by a later poll
+ * (docs/architecture/09-process-and-ipc.md, "Reserved Replies"). */
 #ifndef WASMOS_PROCESS_MANAGER_INTERNAL_H
 #define WASMOS_PROCESS_MANAGER_INTERNAL_H
 
@@ -127,6 +129,7 @@ typedef struct {
     uint32_t reply_endpoint;
     uint32_t request_id;
     uint32_t owner_context_id;
+    ipc_owed_t* reply; /* the reply's reservation; NULL once answered or dropped */
 } pm_wait_state_t;
 
 /* The single in-flight spawn slot. There is exactly one, so a second
@@ -147,6 +150,7 @@ typedef struct {
     uint32_t sync_child_pid;
     uint64_t sync_timeout_ticks; /* deadline tick; 0 = no timeout */
     uint32_t app_flags;          /* desc.flags of spawned app, returned in resp.arg1 */
+    ipc_owed_t* reply;           /* the reply's reservation; NULL once answered */
 } pm_spawn_state_t;
 
 /* Hardware access a spawn request asks for, assembled from the request and
@@ -206,6 +210,9 @@ typedef struct {
     uint8_t step;      /* pm_path_read_step_t */
     uint8_t brokered;  /* path/args now name a broker plan's host executor */
     ipc_message_t msg; /* the request; answered when the job ends */
+    /* The reply's reservation, taken once the read has started; NULL once
+     * answered or handed to g_pm.spawn. Dropped when the job is freed. */
+    ipc_owed_t* reply;
     uint32_t owner_context;
     uint32_t parent_pid;
     uint32_t requester_cap_mask;
@@ -390,9 +397,47 @@ typedef struct {
     list_t path_jobs;             /* pm_path_job_t */
     list_t fs_orphans;            /* pm_fs_orphan_t: descriptors still to close */
     pm_shutdown_state_t shutdown;
+    /* The reservation of the reply to the request being dispatched: set by the
+     * run loop when it takes the request, cleared when a handler answers or
+     * takes it, and dropped after dispatch if neither happened. */
+    ipc_owed_t* reply;
 } pm_state_t;
 
 extern pm_state_t g_pm;
+
+/* Reserved replies (process_manager_reply.c; docs/architecture/09-process-and-ipc.md,
+ * "Reserved Replies"). */
+/* Reserve the reply to `request`, taken from the PM endpoint `server`, into
+ * *out. Returns 0 with *out set; 0 with *out NULL when the request's source is
+ * no live message endpoint, so nobody can be answered; or
+ * WASMOS_ERR_PROC_PM_REPLY_RESERVE when the kernel has no memory for the
+ * record, in which case the request must not be performed. */
+int pm_reply_reserve(uint32_t server, const ipc_message_t* request, ipc_owed_t** out);
+/* Answer with `resp` through *reply, consuming it, or with an ordinary send to
+ * resp->destination when *reply holds no reservation. Returns 0, or
+ * WASMOS_ERR_PROC_PM_REPLY_SEND when the ordinary send was refused; a reserved
+ * reply cannot fail. */
+int pm_reply_to(uint32_t pm_context_id, ipc_owed_t** reply, const ipc_message_t* resp);
+/* pm_reply_to through g_pm.reply: the answer to the request being dispatched. */
+int pm_reply(uint32_t pm_context_id, const ipc_message_t* resp);
+/* Move the dispatched request's reservation out of g_pm.reply, for a record
+ * that answers it later. */
+ipc_owed_t* pm_reply_take(void);
+/* Give a reservation up without answering, and clear *reply. */
+void pm_reply_drop(ipc_owed_t** reply);
+/* The type of the failure reply to a request of `type` the PM answers on its
+ * proc endpoint -- SVC_IPC_ERROR for the registry's requests, PROC_IPC_ERROR
+ * for the rest -- or 0 for a type it does not answer: WASMOS_IPC_SHUTDOWN_DONE,
+ * replies from services the PM asked, and unknown types. */
+uint32_t pm_request_error_type(uint32_t type);
+/* pm_request_error_type(type) != 0: the ipc_reply_request_fn of the proc
+ * endpoint, so the reply bound refuses only requests the PM answers. */
+int pm_answers_request(uint32_t type);
+/* Refuse `request`, whose reply could not be reserved, with an ordinary send of
+ * `error_type` carrying WASMOS_ERR_PROC_PM_REPLY_RESERVE in arg1 (arg0 = the
+ * request type), from `server`. A refusal that meets a full queue is logged. */
+void pm_reply_unreserved(uint32_t pm_context_id, uint32_t server, const ipc_message_t* request,
+                         uint32_t error_type);
 /* One-shot latches so each "owner check refused a request" path prints its
  * test marker exactly once instead of on every occurrence. */
 extern uint8_t g_pm_wait_owner_deny_logged;

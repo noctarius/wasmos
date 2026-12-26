@@ -20,15 +20,18 @@
  * counters. Higher-level protocols are built entirely in drivers and services.
  */
 
-/* A kernel message owed to `destination`: a WASMOS_IPC_HANGUP, or a child
- * lifecycle event reserved with ipc_owed_reserve.
+/* A kernel message owed to `destination`: a WASMOS_IPC_HANGUP, a child
+ * lifecycle event reserved with ipc_owed_reserve, or a reply reserved with
+ * ipc_reply_reserve.
  *
  * Allocated when the obligation is created -- an endpoint's first send to a
- * destination, ipc_context_watch, or ipc_owed_reserve -- and never at delivery,
+ * destination, ipc_context_watch, ipc_owed_reserve or ipc_reply_reserve -- and
+ * never at delivery,
  * so the message cannot go undelivered for want of memory or queue space. It
  * lives on exactly one list at a time: the owing side's (an endpoint's
- * contacts, the context watches, or a process's watch slot), then the teardown
- * batch, then the destination's pending list if its ring had no room. It is
+ * contacts, the context watches, a process's watch slot, or the server's record
+ * of the request a reply answers), then the teardown batch, then the
+ * destination's pending list if its ring had no room. It is
  * freed once its message is in a ring, or when the destination itself is gone
  * or has changed owner. */
 struct ipc_owed {
@@ -42,6 +45,11 @@ struct ipc_owed {
     uint32_t owner_context_id;
     uint32_t type;
     uint32_t source;
+    /* The request a reserved reply answers; 0 for every other owed message. */
+    uint32_t request_id;
+    /* 1 for a reserved reply: counted in the destination's replies_owed until it
+     * enters the destination's ring or is cancelled. */
+    uint32_t reply;
     uint32_t arg0;
     uint32_t arg1;
     uint32_t arg2;
@@ -86,6 +94,18 @@ typedef struct {
      * after everything queued before it. */
     ipc_owed_t* pending_head;
     ipc_owed_t* pending_tail;
+    /* Reserved replies owed TO this endpoint that have not entered its ring:
+     * held by a server for a request it has not answered yet, or posted and
+     * waiting on pending_head. Written under this endpoint's lock; read by
+     * ipc_send_from under the table lock alone, when this endpoint is the
+     * source of a request to a reply-reserving server, so every access is
+     * atomic. */
+    uint32_t replies_owed;
+    /* Set by ipc_endpoint_reserve_replies: the types this endpoint's server
+     * answers with reserved replies, so a request of one from a sender owed
+     * IPC_REPLIES_OWED_MAX of them is refused. NULL for an ordinary endpoint.
+     * Written and read under this endpoint's lock. */
+    ipc_reply_request_fn reply_requests;
 } ipc_endpoint_t;
 
 /* Select-set: watches up to IPC_SELECT_EPS_MAX endpoints simultaneously. */
@@ -230,17 +250,24 @@ static ipc_endpoint_t* ipc_endpoint_get(uint32_t endpoint_id) {
 }
 
 /*
- * Reads the owner context ID of an endpoint under the table lock only.
- * Used by ipc_send_from for source permission checks that must not hold
- * ep->lock simultaneously (which would require a second nested endpoint lock).
+ * Reads the owner context ID of an endpoint, and the reserved replies it is
+ * owed, under the table lock only. Used by ipc_send_from for source checks that
+ * must not hold ep->lock simultaneously (which would require a second nested
+ * endpoint lock). The table lock keeps the element from being freed while it is
+ * read; replies_owed is read atomically because its writers hold ep->lock
+ * instead. Returns 0 for an endpoint that does not exist.
  */
-static uint32_t ipc_endpoint_owner_context(uint32_t endpoint_id) {
+static uint32_t ipc_endpoint_owner_context(uint32_t endpoint_id, uint32_t* out_replies_owed) {
+    *out_replies_owed = 0;
     if (endpoint_id == 0 || endpoint_id == IPC_ENDPOINT_NONE) {
         return 0;
     }
     ksync_spinlock_lock(&g_endpoint_table_lock);
     ipc_endpoint_t* ep = (ipc_endpoint_t*)idtable_get(&g_endpoint_table, endpoint_id);
     const uint32_t ctx = ep ? ep->header.owner_context_id : 0u;
+    if (ep) {
+        *out_replies_owed = __atomic_load_n(&ep->replies_owed, __ATOMIC_RELAXED);
+    }
     ksync_spinlock_unlock(&g_endpoint_table_lock);
     return ctx;
 }
@@ -348,6 +375,8 @@ static int ipc_endpoint_create_typed(uint32_t owner_context_id, ipc_endpoint_typ
     ep->contacts_overflowed = 0;
     ep->pending_head = 0;
     ep->pending_tail = 0;
+    __atomic_store_n(&ep->replies_owed, 0u, __ATOMIC_RELAXED);
+    ep->reply_requests = 0;
     uint32_t id = ep->header.id;
     ksync_spinlock_unlock(&g_endpoint_table_lock);
     *out_endpoint = id;
@@ -605,6 +634,8 @@ static void ipc_owed_init_hangup(ipc_owed_t* record, uint32_t destination, uint3
     record->owner_context_id = owner_context_id;
     record->type = WASMOS_IPC_HANGUP;
     record->source = IPC_ENDPOINT_NONE;
+    record->request_id = 0;
+    record->reply = 0;
     record->arg0 = dead_endpoint;
     record->arg1 = owner_context_id;
     record->arg2 = 0;
@@ -745,11 +776,21 @@ static void ipc_endpoint_enqueue_locked(ipc_endpoint_t* ep, const ipc_message_t*
     }
 }
 
+/* One reserved reply of `ep`'s has entered its ring or been given up. Caller
+ * holds ep->lock. Saturates at 0: a cancel that finds the id reissued to the
+ * same owner must not wrap the new endpoint's count. */
+static void ipc_endpoint_reply_settled_locked(ipc_endpoint_t* ep) {
+    const uint32_t owed = __atomic_load_n(&ep->replies_owed, __ATOMIC_RELAXED);
+    if (owed != 0u) {
+        __atomic_store_n(&ep->replies_owed, owed - 1u, __ATOMIC_RELAXED);
+    }
+}
+
 static void ipc_owed_message(const ipc_owed_t* record, ipc_message_t* out) {
     out->type = record->type;
     out->source = record->source;
     out->destination = record->destination;
-    out->request_id = 0;
+    out->request_id = record->request_id;
     out->arg0 = record->arg0;
     out->arg1 = record->arg1;
     out->arg2 = record->arg2;
@@ -778,11 +819,28 @@ static void ipc_endpoint_dequeue_locked(ipc_endpoint_t* ep, ipc_message_t* out,
         }
         ipc_owed_message(record, &ev);
         ipc_endpoint_enqueue_locked(ep, &ev);
+        if (record->reply) {
+            ipc_endpoint_reply_settled_locked(ep);
+        }
         *out_spent = record;
     }
 }
 
+/* Count a send `ep` refuses, under the lock already held -- no ring, no
+ * atomics, nothing a reader can tear. A refused send lands in no queue, so
+ * unlike a delivered message it leaves no other trace, and it is the leading
+ * explanation for a requester waiting forever on an endpoint that is empty by
+ * the time anyone looks. */
+static void ipc_endpoint_note_refusal_locked(ipc_endpoint_t* ep, const ipc_message_t* message) {
+    ep->refused_count++;
+    ep->last_refused_type = message->type;
+    ep->last_refused_request_id = message->request_id;
+    ep->last_refused_source = message->source;
+}
+
 int ipc_send_from(uint32_t sender_context_id, uint32_t endpoint, const ipc_message_t* message) {
+    uint32_t source_replies_owed = 0;
+
     if (!message) {
         return IPC_ERR_INVALID;
     }
@@ -791,6 +849,8 @@ int ipc_send_from(uint32_t sender_context_id, uint32_t endpoint, const ipc_messa
      * Source permission check is done before acquiring ep->lock to avoid
      * holding two endpoint locks at once.  ipc_endpoint_owner_context uses
      * g_endpoint_table_lock only, which is compatible with the lock order.
+     * It also reads the reserved replies the source is owed, which bound its
+     * requests to a reply-reserving endpoint below.
      */
     if (sender_context_id != IPC_CONTEXT_KERNEL) {
         if (message->source == IPC_ENDPOINT_NONE) {
@@ -805,7 +865,7 @@ int ipc_send_from(uint32_t sender_context_id, uint32_t endpoint, const ipc_messa
         if (wasmos_opcode_kernel_only(message->type)) {
             return IPC_ERR_PERM;
         }
-        uint32_t src_owner = ipc_endpoint_owner_context(message->source);
+        uint32_t src_owner = ipc_endpoint_owner_context(message->source, &source_replies_owed);
         if (src_owner == 0 || src_owner != sender_context_id) {
             return IPC_ERR_PERM;
         }
@@ -818,18 +878,18 @@ int ipc_send_from(uint32_t sender_context_id, uint32_t endpoint, const ipc_messa
     }
 
     /* IPC_QUEUE_DEPTH, not IPC_QUEUE_SLOTS: the slot past it is filled only by
-     * owed kernel messages, which reach the ring through ipc_owed_deliver. */
-    if (ep->count >= IPC_QUEUE_DEPTH) {
-        /* Remember the refusal on the endpoint that refused it, under the lock
-         * already held -- no ring, no atomics, nothing a reader can tear.  A
-         * refused send lands in no queue, so unlike a delivered message it
-         * leaves no other trace, and it is the leading explanation for a
-         * requester waiting forever on an endpoint that is empty by the time
-         * anyone looks. */
-        ep->refused_count++;
-        ep->last_refused_type = message->type;
-        ep->last_refused_request_id = message->request_id;
-        ep->last_refused_source = message->source;
+     * owed kernel messages, which reach the ring through ipc_owed_deliver.
+     *
+     * A reply-reserving server admits no request from a source it may already
+     * owe IPC_REPLIES_OWED_MAX replies (docs/architecture/09-process-and-ipc.md,
+     * "Reserved Replies"); replies and notices to it are not requests and are
+     * admitted. The count was read before this lock was taken, so a
+     * reservation made meanwhile is not seen: what slips past is bounded by the
+     * requests that fit in this queue. Kernel senders were not looked up and
+     * read 0. */
+    if (ep->count >= IPC_QUEUE_DEPTH || (source_replies_owed >= IPC_REPLIES_OWED_MAX &&
+                                         ep->reply_requests && ep->reply_requests(message->type))) {
+        ipc_endpoint_note_refusal_locked(ep, message);
         ksync_spinlock_unlock(&ep->lock);
         return IPC_ERR_FULL;
     }
@@ -1066,12 +1126,17 @@ static void ipc_endpoint_teardown(void* elem, void* user) {
  *
  * Runs on the reap path, which is one of: the process manager's thread, a
  * waiting parent's syscall, or the scheduler after a dispatch has released its
- * claim (process_schedule_once_impl); and, for a child's READY event, from the
- * child's own host call or the process manager's dispatch. None holds a
- * scheduler lock, and the wake
- * it performs (ipc_endpoint_enqueue_locked -> sched_event_wake_one) is the same
- * cross-CPU wake every send performs; endpoint teardown aborts waiters from the
- * same place. */
+ * claim (process_schedule_once_impl); for a child's READY event, from the
+ * child's own host call or the process manager's dispatch; and, for a reserved
+ * reply, from the process manager's dispatch. None holds a scheduler lock, and
+ * the wake it performs (ipc_endpoint_enqueue_locked -> sched_event_wake_one) is
+ * the same cross-CPU wake every send performs; endpoint teardown aborts waiters
+ * from the same place.
+ *
+ * A reserved reply stops counting toward the destination's replies_owed when it
+ * enters the ring, here or from the pending list (ipc_endpoint_dequeue_locked).
+ * One dropped with a destination that changed owner was counted on the previous
+ * owner's endpoint, which is gone. */
 static void ipc_owed_deliver(ipc_owed_t* record) {
     int rc = IPC_OK;
     ipc_endpoint_t* ep = ipc_endpoint_acquire(record->destination, IPC_ENDPOINT_TYPE_MESSAGE, &rc);
@@ -1089,6 +1154,9 @@ static void ipc_owed_deliver(ipc_owed_t* record) {
         ipc_message_t ev;
         ipc_owed_message(record, &ev);
         ipc_endpoint_enqueue_locked(ep, &ev);
+        if (record->reply) {
+            ipc_endpoint_reply_settled_locked(ep);
+        }
         ksync_spinlock_unlock(&ep->lock);
         kmem_free(record);
         return;
@@ -1313,6 +1381,8 @@ int ipc_owed_reserve(uint32_t destination, uint32_t source, uint32_t type, ipc_o
     record->owner_context_id = 0;
     record->type = type;
     record->source = source;
+    record->request_id = 0;
+    record->reply = 0;
     record->arg0 = 0;
     record->arg1 = 0;
     record->arg2 = 0;
@@ -1333,7 +1403,107 @@ void ipc_owed_post(ipc_owed_t* owed, uint32_t arg0, uint32_t arg1, uint32_t arg2
 }
 
 void ipc_owed_cancel(ipc_owed_t* owed) {
+    int rc = IPC_OK;
+
+    if (!owed) {
+        return;
+    }
+    if (owed->reply) {
+        ipc_endpoint_t* ep =
+            ipc_endpoint_acquire(owed->destination, IPC_ENDPOINT_TYPE_MESSAGE, &rc);
+        if (ep) {
+            if (owed->destination_owner == 0 ||
+                ep->header.owner_context_id == owed->destination_owner) {
+                ipc_endpoint_reply_settled_locked(ep);
+            }
+            ksync_spinlock_unlock(&ep->lock);
+        }
+    }
     kmem_free(owed);
+}
+
+int ipc_endpoint_reserve_replies(uint32_t owner_context_id, uint32_t endpoint,
+                                 ipc_reply_request_fn is_request) {
+    int rc = IPC_OK;
+    if (!is_request) {
+        return IPC_ERR_INVALID;
+    }
+    ipc_endpoint_t* ep =
+        ipc_endpoint_acquire_owned(endpoint, IPC_ENDPOINT_TYPE_MESSAGE, owner_context_id, &rc);
+    if (!ep) {
+        return rc;
+    }
+    ep->reply_requests = is_request;
+    ksync_spinlock_unlock(&ep->lock);
+    return IPC_OK;
+}
+
+/* The record is allocated with no lock held and counted under the
+ * destination's lock afterwards; a destination that went or changed owner in
+ * between is refused as gone, since its owner at reservation is the one the
+ * reply may reach. */
+int ipc_reply_reserve(uint32_t destination, uint32_t source, uint32_t request_id,
+                      ipc_owed_t** out_owed) {
+    int rc = IPC_OK;
+    uint32_t owner = 0;
+    ipc_owed_t* record = 0;
+
+    if (!out_owed) {
+        return IPC_ERR_INVALID;
+    }
+    *out_owed = 0;
+    if (destination == IPC_ENDPOINT_NONE) {
+        return IPC_ERR_INVALID;
+    }
+    ipc_endpoint_t* ep = ipc_endpoint_acquire(destination, IPC_ENDPOINT_TYPE_MESSAGE, &rc);
+    if (!ep) {
+        return rc;
+    }
+    owner = ep->header.owner_context_id;
+    ksync_spinlock_unlock(&ep->lock);
+
+    record = (ipc_owed_t*)kmem_alloc(sizeof(*record));
+    if (!record) {
+        return IPC_ERR_FULL;
+    }
+    ep = ipc_endpoint_acquire(destination, IPC_ENDPOINT_TYPE_MESSAGE, &rc);
+    if (ep && ep->header.owner_context_id != owner) {
+        ksync_spinlock_unlock(&ep->lock);
+        ep = 0;
+        rc = IPC_ERR_NOENT;
+    }
+    if (!ep) {
+        kmem_free(record);
+        return rc;
+    }
+    __atomic_store_n(&ep->replies_owed,
+                     __atomic_load_n(&ep->replies_owed, __ATOMIC_RELAXED) + 1u,
+                     __ATOMIC_RELAXED);
+    ksync_spinlock_unlock(&ep->lock);
+
+    record->next = 0;
+    record->destination = destination;
+    record->destination_owner = owner;
+    record->owner_context_id = 0;
+    record->type = 0;
+    record->source = source;
+    record->request_id = request_id;
+    record->reply = 1u;
+    record->arg0 = 0;
+    record->arg1 = 0;
+    record->arg2 = 0;
+    record->arg3 = 0;
+    *out_owed = record;
+    return IPC_OK;
+}
+
+void ipc_reply_post(ipc_owed_t* owed, uint32_t type, uint32_t arg0, uint32_t arg1, uint32_t arg2,
+                    uint32_t arg3) {
+    if (!owed) {
+        return;
+    }
+    owed->type = type;
+    ipc_owed_post(owed, arg0, arg1, arg2, arg3);
 }
 
 /* -------------------------------------------------------------------------

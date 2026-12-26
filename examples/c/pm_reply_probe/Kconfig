@@ -1,0 +1,3 @@
+config WASMOS_PROBE_PM_REPLY_PROBE
+    bool "pm_reply_probe"
+    default y

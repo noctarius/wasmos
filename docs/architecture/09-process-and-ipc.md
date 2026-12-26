@@ -191,6 +191,10 @@ typedef struct {
     uint32_t            contacts_overflowed;     /* a contact record could not be allocated */
     ipc_owed_t         *pending_head; /* owed messages waiting for a free slot */
     ipc_owed_t         *pending_tail;
+    uint32_t            replies_owed;     /* reserved replies not yet in the ring */
+    ipc_reply_request_fn reply_requests;  /* the request types answered with reserved
+                                           * replies, whose senders are bounded; NULL
+                                           * for an ordinary endpoint */
 } ipc_endpoint_t;
 ```
 
@@ -300,6 +304,92 @@ handler. A service therefore still releases a client's state from its hangup
 handler, and a client needs no handler for a server's end while every request
 it waits on is an intent.
 
+#### Reserved Replies
+
+A kernel-resident server answers its clients with **reserved replies**: owed
+messages, delivered with the hangup guarantee. A send is never blocked, so an
+ordinary reply to a client whose endpoint is momentarily full is refused with
+`IPC_ERR_FULL` -- a READDIR's stream frames fill an endpoint in one burst -- and
+a client waiting for that answer with no deadline waits forever. A server that
+serves every process cannot block on one client to retry, and a reply it kept
+to resend later would be a table it polls. The kernel already has a message
+that cannot be refused or lost: the owed message, whose record is allocated
+when the obligation arises.
+
+The process manager answers this way on its `proc` endpoint and on its sysfs
+owner endpoint (`process_manager_reply.c`, `pm_reply_*`):
+
+- **Reserved when the request is taken.** Before running a handler, the run loop
+  reserves the reply with `ipc_reply_reserve(destination = the request's source,
+  source = the PM endpoint, request_id)`. The handler answers with
+  `ipc_reply_post`, which supplies the type and the four arguments; the
+  `request_id` is the request's, recorded at the reservation. The reply then
+  goes into the client's ring when it has room -- the slot past
+  `IPC_QUEUE_DEPTH` included -- or onto its pending list, from which receives
+  move it into the ring, behind everything queued before it.
+- **Carried by a deferred answer.** A request answered later -- a path read
+  ("Deferred Path Reads"), a synchronous spawn waiting for the child's READY
+  (`g_pm.spawn`), a `PROC_IPC_WAIT` on a live child (`g_pm.waits`) -- takes the
+  reservation into the record that answers it. A record dropped without an
+  answer, because the requester ended or its endpoint changed owner, cancels it
+  (`ipc_owed_cancel`).
+- **No reservation, no request.** If the record cannot be allocated, the
+  request is not performed: the run loop answers it with an ordinary send of
+  `PROC_IPC_ERROR` / `SVC_IPC_ERROR` (`SYSFS_IPC_ERROR` on the sysfs owner
+  endpoint) carrying `WASMOS_ERR_PROC_PM_REPLY_RESERVE`, which says nothing
+  happened and the request may be repeated. Only that answer can still meet a
+  full queue; the refusal is then counted on the client's endpoint (`lsipc`)
+  and the PM logs it. `PROC_IPC_NOTIFY_READY` is the one exception: its sender
+  does not wait for the ack, and a child refused readiness would leave its
+  spawner waiting, so it is performed without a reservation and acked with an
+  ordinary send, which a full queue may refuse. A request whose source is no longer a live message
+  endpoint has nobody to answer and is handled with no reservation, its answer
+  an ordinary send as before.
+- **The bound.** Every message endpoint counts the replies reserved for it that
+  have not entered its ring (`replies_owed`): a reservation adds one; the reply
+  entering the ring, at once or from the pending list, and a cancelled
+  reservation take it away. A reply the server still holds -- a path read, a
+  synchronous spawn, a `PROC_IPC_WAIT` -- counts until it is posted. A server
+  endpoint marked with `ipc_endpoint_reserve_replies` names the types it
+  answers (`ipc_reply_request_fn`) and admits a request of one only from a
+  source endpoint owed fewer than `IPC_REPLIES_OWED_MAX` (32) replies. Past
+  that, `ipc_send_from` refuses the request with `IPC_ERR_FULL` and records the
+  refusal on the server endpoint, as it does for a full queue. Anything else
+  sent to the server -- a reply to a request of the server's own, a notice such
+  as `WASMOS_IPC_SHUTDOWN_DONE` -- is not a request and is admitted, so the
+  bound never costs the server an answer it waits for. Requests admitted before
+  the bound was reached can still be queued at the server, at most
+  `IPC_QUEUE_DEPTH` of them, so one source endpoint holds at most
+  `IPC_REPLIES_OWED_MAX + IPC_QUEUE_DEPTH - 1` reply records, and a context at
+  most `IPC_ENDPOINT_PER_CONTEXT_MAX` times that. Kernel senders are not
+  checked.
+- **Leaving the bound.** A sender drops below the bound as its posted replies
+  reach its ring -- it drains its endpoint -- and as the server answers the
+  requests it holds; draining does not release a reply the server has not
+  posted. A client with `IPC_REPLIES_OWED_MAX` later-answered requests
+  outstanding on one endpoint (waits on children that have not exited, say) is
+  refused there until one is answered, and asks from another endpoint of its
+  own, which has a bound of its own. The answers to requests a client does not
+  wait for -- `PROC_IPC_NOTIFY_READY`'s ack, a fire-and-forget registration's
+  -- are reserved replies too: they stay kernel records until the client drains
+  its endpoint or the endpoint is destroyed, and count toward the bound
+  meanwhile.
+
+The bound is enforced at the client's send because the server cannot enforce it
+at its receive: an endpoint is a FIFO, so a server that stopped taking from one
+source would stall every client queued behind it, and one that took the request
+and discarded it would drop it unseen. A refusal at the send costs the server
+nothing, keeps it serving everyone else, and tells the flooding client at once,
+with the code it already handles for a full server queue; nothing spins and
+nothing is dropped unseen. A reply's record is never refused for the bound once
+its request was admitted. Hangups and the watched-spawn events are owed messages
+too but are not counted: they are bounded by the live contacts and the live
+children.
+
+A reserved reply records no hangup contact from the server endpoint to the
+client, as an ordinary send does: the process manager does not end, so the
+record would never be used.
+
 #### IPC Result Codes
 
 Each code names one failure, and the values are the generated transport axis
@@ -311,7 +401,7 @@ Each code names one failure, and the values are the generated transport axis
 | `IPC_EMPTY`           | 1     | —                    | Nothing queued / no signal pending; not an error         |
 | `IPC_ERR_INVALID`     | -1    | `WASMOS_INVAL`       | Malformed argument: NULL pointer, zero count             |
 | `IPC_ERR_PERM`        | -2    | `WASMOS_DENIED`      | Caller does not own the endpoint or select set it named  |
-| `IPC_ERR_FULL`        | -3    | `WASMOS_FULL`        | Resource exhausted: queue, table, or watch slots         |
+| `IPC_ERR_FULL`        | -3    | `WASMOS_FULL`        | Resource exhausted: queue, table, watch slots, or the replies a server may owe the sender |
 | `IPC_ERR_NOENT`       | -4    | `WASMOS_NOENT`       | No such endpoint or select set                           |
 | `IPC_ERR_TIMEOUT`     | -5    | `WASMOS_TIMEOUT`     | A bounded wait reached its deadline                      |
 | `IPC_ERR_UNSUPPORTED` | -7    | `WASMOS_UNSUPPORTED` | Wrong endpoint type for the operation                    |
@@ -685,6 +775,13 @@ drivers and services through `src/drivers/include/wasmos_driver_abi.h`.
 ### Process Manager (`proc` Endpoint)
 
 The process manager (PM) runs as a kernel-native C++ service.
+
+Every request it answers is answered with a [reserved reply](#reserved-replies):
+the reply is reserved when the run loop takes the request, so a client whose
+endpoint is full when the answer is ready still receives it once it drains.
+`WASMOS_IPC_SHUTDOWN_DONE` is not a request and is not answered, and a message
+of a type the PM does not serve is dropped unanswered (a stray reply bounced
+back would ping-pong with a peer that does the same).
 
 #### Opcode Table
 

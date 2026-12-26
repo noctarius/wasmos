@@ -34,9 +34,9 @@
 #define VIRTIO_NET_CFG_MAC_OFF 0x00u
 #define VIRTIO_NET_CFG_STATUS_OFF 0x06u
 
-/* MSI-X table entries this driver uses, one per interrupt source. The entry
- * index names the source, which INTx cannot do: on a shared wire the driver has
- * to inspect the device to find out what happened. */
+/* MSI-X table entries this driver uses, one per interrupt source, so each
+ * source raises its own vector; INTx gives every source one shared wire. The
+ * event does not yet name the entry that fired (TODO(#1098) at net_handle_msi). */
 #define VIRTIO_NET_MSIX_ENTRY_RX 0u
 #define VIRTIO_NET_MSIX_ENTRY_TX 1u
 #define VIRTIO_NET_MSIX_ENTRY_CONFIG 2u
@@ -67,9 +67,9 @@
 /* Kernel delivers a routed hardware IRQ as an IPC message of this type, with
  * arg0/request_id = irq line and source = IPC_ENDPOINT_NONE (see
  * src/kernel/arch/x86_64/irq_x86_64.c). The line stays masked until irq_ack.
- * An MSI arrives as WASMOS_IPC_MSI_EVENT_TYPE instead (arg0 = table entry, no
- * ack owed); the two never both apply, because binding an MSI vector sets the
- * device's INTX_DISABLE. */
+ * An MSI arrives as WASMOS_IPC_MSI_EVENT_TYPE instead (no ack owed; see
+ * net_handle_msi for what arg0 carries); the two never both apply, because
+ * binding an MSI vector sets the device's INTX_DISABLE. */
 
 /* virtio-net feature bits this driver understands. F_MAC means the device
  * supplies a MAC address in its config region (without it the driver would have
@@ -626,17 +626,16 @@ static void net_probe_send(void) {
 }
 
 /* The boot data-path report: one "irq rx" line naming the first frame the
- * device delivered, printed once the device's receive interrupt has also
- * reached this driver. The two facts are recorded independently because
- * neither order is fixed: RX_POLL (pull) and the interrupt (push) both drain
- * the ring, so the first frame may be drained by a subscriber's poll before
- * the interrupt that announced it is dispatched, and on INTx the first
- * interrupt may be the probe's TX completion, ahead of any frame. Whether a
- * subscriber exists has no bearing on the report; the frame is delivered to
- * subscribers either way. */
+ * device delivered, printed once a device interrupt has also reached this
+ * driver with that frame in hand. The two facts are recorded independently
+ * because neither order is fixed: RX_POLL (pull) and the interrupt (push) both
+ * drain the ring, so the first frame may be drained by a subscriber's poll
+ * before the interrupt that announced it is dispatched. Whether a subscriber
+ * exists has no bearing on the report; the frame is delivered to subscribers
+ * either way. */
 typedef struct {
     uint8_t frame_seen; /* first[] and first_len hold the first frame */
-    uint8_t irq_seen;   /* a receive interrupt was dispatched */
+    uint8_t irq_seen;   /* an interrupt was dispatched after frame_seen */
     uint8_t reported;
     uint16_t first_len;
     uint8_t first[14]; /* the first frame's Ethernet header */
@@ -671,8 +670,14 @@ static void net_rx_report_frame(const uint8_t* frame, int len) {
     g_rx_report.frame_seen = 1u;
 }
 
-/* Record that a receive interrupt reached the driver. */
+/* Record a device interrupt the driver dispatched, after the handler drained
+ * the rings. It counts only once the first frame is in hand: the device raises
+ * the receive interrupt after it has published the frame, so that interrupt
+ * always qualifies, while an earlier one (the probe's TX completion) does not. */
 static void net_rx_report_irq(void) {
+    if (!g_rx_report.frame_seen) {
+        return;
+    }
     g_rx_report.irq_seen = 1u;
     net_rx_report_emit();
 }
@@ -749,20 +754,19 @@ static void net_handle_irq(void) {
 
 static void net_publish_link_change(void);
 
-/* MSI event: arg0 names the source directly, so there is no ISR register to read
- * and nothing to ack — the vector is edge-triggered and owned by this driver
- * alone. */
+/* MSI event: the vector is edge-triggered and owned by this driver alone, so
+ * there is no ISR register to read and nothing to ack. Every event services
+ * every source -- link status, and both used rings -- because the event does
+ * not say which of the three vectors fired.
+ * TODO(#1098): arg0 carries the kernel's global vector slot, not the table
+ * entry abi/opcodes.yaml documents, so it matches VIRTIO_NET_MSIX_ENTRY_* only
+ * when this driver allocated the first vectors; until the event identifies its
+ * source, RX, TX and config interrupts cannot be handled separately. */
 static void net_handle_msi(int32_t entry) {
-    if ((uint32_t)entry == VIRTIO_NET_MSIX_ENTRY_CONFIG) {
-        net_publish_link_change();
-        return;
-    }
-    /* RX and TX completions both come down to draining the used rings; the
-     * distinct vectors keep the door open for handling them separately. */
+    (void)entry;
+    net_publish_link_change();
     net_service_rx();
-    if ((uint32_t)entry == VIRTIO_NET_MSIX_ENTRY_RX) {
-        net_rx_report_irq();
-    }
+    net_rx_report_irq();
 }
 
 /* Ask pci-bus what interrupt style this function supports and, if it is MSI-X,

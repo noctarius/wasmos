@@ -377,10 +377,13 @@ net_notify_subscriber():
 Frames drained before any consumer has subscribed are dropped. The driver's
 `[virtio-net] irq rx=` marker names the first frame received (in practice the
 reply to the boot ARP probe) and is printed once that frame has been drained
-and a receive interrupt (the RX vector, or an INTx event whose ISR has the
-queue bit) has been dispatched, in either order and whether or not a consumer
-has subscribed: a consumer's `RX_POLL` may drain the frame before the
-interrupt that announced it is handled.
+and a device interrupt (any of the driver's MSI-X vectors, or an INTx event
+whose ISR has the queue bit) has been dispatched with that frame in hand,
+whether or not a consumer has subscribed: a consumer's `RX_POLL` may drain the
+frame before the interrupt that announced it is handled. An interrupt
+dispatched before the first frame (the probe's TX completion) does not count.
+An MSI event services every source, because its `arg0` does not identify the
+vector that fired (#1098).
 
 A consumer subscribes with its first `NETDRV_IPC_RX_POLL`. There are
 `VIRTIO_NET_RX_SUBS_MAX` = 2 subscribers with `VIRTIO_NET_RXQ_DEPTH` = 8 frames
@@ -1120,7 +1123,7 @@ initialize():
   notify_ready()
   loop:
     drain every pending message from g_endpoint:
-      WASMOS_IPC_MSI_EVENT_TYPE → net_handle_msi(arg0=entry)
+      WASMOS_IPC_MSI_EVENT_TYPE → net_handle_msi (link status + both rings)
       WASMOS_IPC_IRQ_EVENT_TYPE → net_handle_irq()
       NETDRV_IPC_LINK_GET       → handle_link_get
       NETDRV_IPC_TX_FRAME       → handle_tx_frame
@@ -1142,8 +1145,8 @@ latency:
 
 | | MSI-X (default) | INTx (fallback) |
 |---|---|---|
-| Event | `WASMOS_IPC_MSI_EVENT_TYPE`, `arg0` = table entry | `WASMOS_IPC_IRQ_EVENT_TYPE`, `arg0` = line |
-| Source identification | the vector itself | read the ISR structure |
+| Event | `WASMOS_IPC_MSI_EVENT_TYPE` | `WASMOS_IPC_IRQ_EVENT_TYPE`, `arg0` = line |
+| Source identification | none: every event services every source (#1098) | read the ISR structure |
 | Epilogue | none | read ISR to de-assert, `irq_ack` to unmask |
 | Idle wait | blocking | bounded timeout + ring drain |
 

@@ -947,7 +947,8 @@ pub fn bufferUnmap(buffer_id: i32) void {
 /// Map the buffer behind a borrow this process HOLDS, with `flags` access
 /// (BUFFER_GRANT_READ, or READ|WRITE) within the borrow's rights. The window
 /// lives as long as the borrow: when the lender unborrows, or the owner
-/// releases the buffer or exits, the kernel detaches it and it reads zeros.
+/// releases the buffer or exits, the kernel revokes it: it reads zeros and
+/// its range stays reserved, refused to a new map, until bufferUnmapBorrow.
 pub fn bufferMapBorrow(borrow_id: i32, flags: i32) ?[*]u8 {
     const offset = abi.xfer_buffer_map_borrow(borrow_id, flags);
     if (offset < 0) return null;

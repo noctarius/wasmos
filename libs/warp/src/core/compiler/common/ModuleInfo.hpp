@@ -287,6 +287,8 @@ public:
   bool linkSetMember = false; ///< Whether the module is compiled as a member of a dylink.0 link set (Compiler::isLinkSetMember):
                               ///< no global in a register; a table, imported or its own, is called through the link set's
                               ///< shared table (LinkSetTable)
+  uint32_t cpuFeatures = 0U;         ///< CPU features the backend may generate code for (Compiler::getCpuFeatures)
+  uint32_t requiredCpuFeatures = 0U; ///< The subset of cpuFeatures the generated code uses, recorded in OPBVMET10
   uint32_t sigMapLinkDataOffset = UINT32_MAX; ///< For a table called through the link set's shared table: link-data offset of
                                               ///< the canonical signature map, one u32 per type index, which call_indirect
                                               ///< compares with the shared table entry's signature id; UINT32_MAX otherwise

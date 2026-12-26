@@ -130,6 +130,7 @@ WasmModule::CompileResult WasmModule::compile(Span<uint8_t const> const &bytecod
   Compiler compiler{&compilerRealloc, &compilerMemoryAllocFnc, &compilerMemoryFreeFnc, this, &jitRealloc, allowUnknownImports};
   compiler.setLogger(&logger_);
   compiler.setLinkSetMember(linkSetMember_);
+  compiler.setCpuFeatures(cpuFeatures_);
   if (stackRecordCount_ != 0U) {
     compiler.setStacktraceRecordCount(stackRecordCount_);
   }

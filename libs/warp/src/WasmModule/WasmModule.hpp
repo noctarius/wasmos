@@ -47,6 +47,7 @@
 #include "src/utils/ExecutableMemory.hpp"
 #endif
 
+#include "src/core/common/CpuFeatures.hpp"
 #include "src/core/common/FunctionRef.hpp"
 #include "src/core/common/GlobalSymbol.hpp"
 #include "src/core/common/ILogger.hpp"
@@ -133,7 +134,8 @@ public:
 #endif
         debugBuild_{debugBuild},
         stackRecordCount_{stackRecordCount},
-        linkSetMember_{false} {
+        linkSetMember_{false},
+        cpuFeatures_{0U} {
   }
 
   /// @brief Constructor with default Wasm Linear memory control
@@ -407,6 +409,19 @@ public:
   /// Call before compile.
   inline void setLinkSetMember(bool const member) VB_NOEXCEPT {
     linkSetMember_ = member;
+  }
+
+  /// @brief The optional CPU features (CpuFeature bits) of the CPU the module's code will run on: compile may emit
+  /// instructions of any of them, and the binary records those it does (getRequiredCpuFeatures). 0, the default,
+  /// generates baseline code. Call before compile.
+  inline void setCpuFeatures(uint32_t const features) VB_NOEXCEPT {
+    cpuFeatures_ = features;
+  }
+
+  /// @brief The CPU features (CpuFeature bits) the instance's binary executes instructions of
+  /// (BinaryModule::getRequiredCpuFeatures); 0 for baseline code
+  inline uint32_t getRequiredCpuFeatures() const VB_NOEXCEPT {
+    return runtime_.getBinaryModule().getRequiredCpuFeatures();
   }
 
   /// @brief The values a link-set member binds at instantiation (Runtime::bindLinkSetValues): its imported globals and
@@ -689,6 +704,7 @@ private:
   Span<uint8_t const> rawDebugSymbol_; ///< Raw debug symbol
   uint8_t stackRecordCount_;           ///< Number of Wasm function stack record in backtrace
   bool linkSetMember_;                 ///< Whether the module is compiled as a dylink.0 link-set member
+  uint32_t cpuFeatures_;               ///< CPU features compile may generate code for (setCpuFeatures)
   Span<GlobalSymbol const> linkSetValues_; ///< The values a link-set member binds at instantiation (setLinkSetValues)
 };
 } // namespace vb

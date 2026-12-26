@@ -7,16 +7,17 @@
  * what a case sets. net-stack is a fake too, with net-stack's one property
  * that matters here: it drains the TX ring only when a TX doorbell reached it
  * (there is no timer); a doorbell is a ring of its TX doorbell endpoint
- * (wasmos_ipc_notify on TX_BELL), answered `g_notify_rc`. A receive on the reply endpoint is where it runs: a
- * doorbell queued since the last receive makes it take the whole TX ring
- * (counted in g_stack_took), write `g_stack_answer` bytes into the RX ring,
- * and deliver a message -- NET_IPC_TX_SPACE_NOTIFY when a wait for room is
- * armed in the TX ring (wasmos_ringbuf_space_waiter), else
- * NET_IPC_RX_NOTIFY; with no doorbell queued nothing ever arrives. With
- * `g_stack_acks` set it instead models a drain net-stack started on an
- * acknowledgement, before the ring filled: a doorbell starts no drain of its
- * own, and a receive frees up to `g_stack_acks` bytes of the TX ring and
- * delivers NET_IPC_TX_SPACE_NOTIFY only for an armed wait. The first
+ * (wasmos_ipc_notify on TX_BELL), answered `g_notify_rc`. A receive on the
+ * reply endpoint is where it runs: a doorbell queued since the last receive
+ * makes it take the whole TX ring (counted in g_stack_took), write
+ * `g_stack_answer` bytes into the RX ring, and deliver a message --
+ * NET_IPC_TX_SPACE_NOTIFY when a wait for room is armed in the TX ring
+ * (wasmos_ringbuf_space_waiter), else NET_IPC_RX_NOTIFY; with no doorbell
+ * queued nothing ever arrives. With `g_stack_acks` set it instead models a
+ * drain net-stack started on an acknowledgement, before the ring filled: a
+ * doorbell starts no drain of its own, and a receive frees up to
+ * `g_stack_acks` bytes of the TX ring and delivers NET_IPC_TX_SPACE_NOTIFY
+ * only for an armed wait. The first
  * `g_send_full` sends are refused with WASMOS_FULL: net-stack's queue is full,
  * which no doorbell depends on. wasmos_sched_yield
  * counts: a helper that yields more than YIELD_BUDGET times is taken to wait

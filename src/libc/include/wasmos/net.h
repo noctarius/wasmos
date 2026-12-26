@@ -1040,7 +1040,6 @@ static inline int32_t wasmos_net_tcp_advance(wasmos_net_tcp_t* s) {
     return 0;
 }
 
-
 /* Send all `len` bytes, ringing net-stack's TX doorbell after each write to
  * the TX ring. While the ring is full the call parks on the reply endpoint for
  * net-stack's NET_IPC_TX_SPACE_NOTIFY, having armed a wait for room in the

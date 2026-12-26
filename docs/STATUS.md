@@ -32,6 +32,13 @@ linked feature documents for rationale and rollout plans.
   accepts and echoes a connection made after it
   (`tests/test_net_stack_driver_restart_e2e.py`, MSI-X and `vectors=0` INTx).
   On INTx the successor asks pci-bus to arm its function before transmitting.
+- virtio-net's boot data-path marker (`[virtio-net] irq rx=`) names the
+  first frame received once a device interrupt has been dispatched with it in
+  hand, whether or not net-stack has already subscribed to RX
+  (`tests/test_virtio_net_e2e.py`; the late-reply case is forced with a QEMU
+  `filter-buffer`). Every MSI event services all three sources because the
+  event's `arg0` is the kernel's global vector slot, not the table entry
+  (#1098).
 - `virtio-net` now publishes `net.ifc` and reports link changes with
   `NETDRV_IPC_LINK_NOTIFY`. `net-stack` discovers NICs only through class
   enumeration and events, which carry the class instance a restarted driver

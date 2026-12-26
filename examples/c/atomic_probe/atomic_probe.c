@@ -49,13 +49,13 @@ static void fail(int line, uint64_t got, uint64_t want) {
     g_failed = 1;
 }
 
-#define EXPECT(got, want)                                                                         \
-    do {                                                                                          \
-        uint64_t got_ = (uint64_t)(got);                                                          \
-        uint64_t want_ = (uint64_t)(want);                                                        \
-        if (got_ != want_) {                                                                      \
-            fail(__LINE__, got_, want_);                                                          \
-        }                                                                                         \
+#define EXPECT(got, want)                                                                          \
+    do {                                                                                           \
+        uint64_t got_ = (uint64_t)(got);                                                           \
+        uint64_t want_ = (uint64_t)(want);                                                         \
+        if (got_ != want_) {                                                                       \
+            fail(__LINE__, got_, want_);                                                           \
+        }                                                                                          \
     } while (0)
 
 /* The operands sit side by side with guard bytes between them: an operation of
@@ -86,35 +86,35 @@ static void check_guards(int line) {
 
 /* Each operation of one width: the result is the old value, the memory holds
  * the new one, a narrow result wraps at its width. */
-#define CHECK_WIDTH(cell, T)                                                                      \
-    do {                                                                                          \
-        const T all = (T)~(T)0;                                                                   \
-        const T seed = (T)g_seed;                                                                 \
-        T expected;                                                                               \
-        atomic_store(&g_cells.cell, seed);                                                        \
-        EXPECT(atomic_load(&g_cells.cell), seed);                                                 \
-        EXPECT(atomic_fetch_add(&g_cells.cell, (T)(all - 1u)), seed);                             \
-        EXPECT(atomic_load(&g_cells.cell), (T)(seed + (T)(all - 1u)));                            \
-        EXPECT(atomic_fetch_sub(&g_cells.cell, (T)(all - 1u)), (T)(seed + (T)(all - 1u)));        \
-        EXPECT(atomic_load(&g_cells.cell), seed);                                                 \
-        EXPECT(atomic_fetch_and(&g_cells.cell, (T)0x5A5A5A5A5A5A5A5Aull), seed);                  \
-        EXPECT(atomic_load(&g_cells.cell), (T)(seed & (T)0x5A5A5A5A5A5A5A5Aull));                 \
-        EXPECT(atomic_fetch_or(&g_cells.cell, (T)0x8001800180018001ull),                          \
-               (T)(seed & (T)0x5A5A5A5A5A5A5A5Aull));                                             \
-        EXPECT(atomic_fetch_xor(&g_cells.cell, all),                                              \
-               (T)((seed & (T)0x5A5A5A5A5A5A5A5Aull) | (T)0x8001800180018001ull));                \
-        EXPECT(atomic_load(&g_cells.cell),                                                        \
-               (T)~(T)((seed & (T)0x5A5A5A5A5A5A5A5Aull) | (T)0x8001800180018001ull));            \
-        atomic_store(&g_cells.cell, seed);                                                        \
-        EXPECT(atomic_exchange(&g_cells.cell, (T)~seed), seed);                                   \
-        EXPECT(atomic_load(&g_cells.cell), (T)~seed);                                             \
-        expected = seed;                                                                          \
-        EXPECT(atomic_compare_exchange_strong(&g_cells.cell, &expected, (T)1u), 0);               \
-        EXPECT(expected, (T)~seed);                                                               \
-        EXPECT(atomic_load(&g_cells.cell), (T)~seed);                                             \
-        EXPECT(atomic_compare_exchange_strong(&g_cells.cell, &expected, (T)1u), 1);               \
-        EXPECT(atomic_load(&g_cells.cell), 1u);                                                   \
-        check_guards(__LINE__);                                                                   \
+#define CHECK_WIDTH(cell, T)                                                                       \
+    do {                                                                                           \
+        const T all = (T) ~(T)0;                                                                   \
+        const T seed = (T)g_seed;                                                                  \
+        T expected;                                                                                \
+        atomic_store(&g_cells.cell, seed);                                                         \
+        EXPECT(atomic_load(&g_cells.cell), seed);                                                  \
+        EXPECT(atomic_fetch_add(&g_cells.cell, (T)(all - 1u)), seed);                              \
+        EXPECT(atomic_load(&g_cells.cell), (T)(seed + (T)(all - 1u)));                             \
+        EXPECT(atomic_fetch_sub(&g_cells.cell, (T)(all - 1u)), (T)(seed + (T)(all - 1u)));         \
+        EXPECT(atomic_load(&g_cells.cell), seed);                                                  \
+        EXPECT(atomic_fetch_and(&g_cells.cell, (T)0x5A5A5A5A5A5A5A5Aull), seed);                   \
+        EXPECT(atomic_load(&g_cells.cell), (T)(seed & (T)0x5A5A5A5A5A5A5A5Aull));                  \
+        EXPECT(atomic_fetch_or(&g_cells.cell, (T)0x8001800180018001ull),                           \
+               (T)(seed & (T)0x5A5A5A5A5A5A5A5Aull));                                              \
+        EXPECT(atomic_fetch_xor(&g_cells.cell, all),                                               \
+               (T)((seed & (T)0x5A5A5A5A5A5A5A5Aull) | (T)0x8001800180018001ull));                 \
+        EXPECT(atomic_load(&g_cells.cell),                                                         \
+               (T) ~(T)((seed & (T)0x5A5A5A5A5A5A5A5Aull) | (T)0x8001800180018001ull));            \
+        atomic_store(&g_cells.cell, seed);                                                         \
+        EXPECT(atomic_exchange(&g_cells.cell, (T)~seed), seed);                                    \
+        EXPECT(atomic_load(&g_cells.cell), (T)~seed);                                              \
+        expected = seed;                                                                           \
+        EXPECT(atomic_compare_exchange_strong(&g_cells.cell, &expected, (T)1u), 0);                \
+        EXPECT(expected, (T)~seed);                                                                \
+        EXPECT(atomic_load(&g_cells.cell), (T)~seed);                                              \
+        EXPECT(atomic_compare_exchange_strong(&g_cells.cell, &expected, (T)1u), 1);                \
+        EXPECT(atomic_load(&g_cells.cell), 1u);                                                    \
+        check_guards(__LINE__);                                                                    \
     } while (0)
 
 static int run_checks(void) {
@@ -240,8 +240,8 @@ static int run_peer(void) {
             return 1;
         }
     } while (m.type != AR_MSG_MAP);
-    int32_t off = wasmos_xfer_buffer_map_borrow(
-        m.arg0, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    int32_t off =
+        wasmos_xfer_buffer_map_borrow(m.arg0, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
     if (off < 0) {
         printf("[atomic-rmw] peer map failed rc=%d\n", (int)off);
         return 1;

@@ -246,21 +246,22 @@ std::string export_name(uint8_t op, Variant v) {
 /* --- Contention worker ---------------------------------------------------- */
 
 /* Offsets from the worker's base address. */
-constexpr uint32_t W_ADD64 = 0;       /* i64.atomic.rmw.add 1 */
-constexpr uint32_t W_SUB32 = 8;       /* i32.atomic.rmw.sub 1 */
-constexpr uint32_t W_ADD16 = 12;      /* i32.atomic.rmw16.add_u 1 */
-constexpr uint32_t W_ADD8 = 14;       /* i32.atomic.rmw8.add_u 1 */
-constexpr uint32_t W_ADD8_64 = 15;    /* i64.atomic.rmw8.add_u 1 */
-constexpr uint32_t W_CAS64 = 16;      /* i64 load + cmpxchg retry loop, +1 */
-constexpr uint32_t W_LOCK_XCHG = 24;  /* i32 lock: xchg 1 to take, atomic store 0 to drop */
-constexpr uint32_t W_LOCK_OR8 = 28;   /* 8-bit lock: or 1 to take, xor 1 to drop */
-constexpr uint32_t W_LOCK_CAS16 = 32; /* 16-bit lock: cmpxchg 0->1 to take, i64 and 0xFFFE to drop */
-constexpr uint32_t W_ADD32_64 = 36;   /* i64.atomic.rmw32.add_u 3 */
-constexpr uint32_t W_PLAIN_A = 64;    /* plain i64 counter under W_LOCK_XCHG */
-constexpr uint32_t W_PLAIN_B = 72;    /* plain i64 counter under W_LOCK_OR8 */
-constexpr uint32_t W_PLAIN_C = 80;    /* plain i64 counter under W_LOCK_CAS16 */
-constexpr uint32_t W_CAS_TRIES = 88;  /* i64.atomic.rmw.add 1 per W_CAS64 attempt */
-constexpr uint32_t W_BARRIER = 96;    /* i64 round barrier: add 1, wait for 2 * (round + 1) */
+constexpr uint32_t W_ADD64 = 0;      /* i64.atomic.rmw.add 1 */
+constexpr uint32_t W_SUB32 = 8;      /* i32.atomic.rmw.sub 1 */
+constexpr uint32_t W_ADD16 = 12;     /* i32.atomic.rmw16.add_u 1 */
+constexpr uint32_t W_ADD8 = 14;      /* i32.atomic.rmw8.add_u 1 */
+constexpr uint32_t W_ADD8_64 = 15;   /* i64.atomic.rmw8.add_u 1 */
+constexpr uint32_t W_CAS64 = 16;     /* i64 load + cmpxchg retry loop, +1 */
+constexpr uint32_t W_LOCK_XCHG = 24; /* i32 lock: xchg 1 to take, atomic store 0 to drop */
+constexpr uint32_t W_LOCK_OR8 = 28;  /* 8-bit lock: or 1 to take, xor 1 to drop */
+constexpr uint32_t W_LOCK_CAS16 =
+    32;                              /* 16-bit lock: cmpxchg 0->1 to take, i64 and 0xFFFE to drop */
+constexpr uint32_t W_ADD32_64 = 36;  /* i64.atomic.rmw32.add_u 3 */
+constexpr uint32_t W_PLAIN_A = 64;   /* plain i64 counter under W_LOCK_XCHG */
+constexpr uint32_t W_PLAIN_B = 72;   /* plain i64 counter under W_LOCK_OR8 */
+constexpr uint32_t W_PLAIN_C = 80;   /* plain i64 counter under W_LOCK_CAS16 */
+constexpr uint32_t W_CAS_TRIES = 88; /* i64.atomic.rmw.add 1 per W_CAS64 attempt */
+constexpr uint32_t W_BARRIER = 96;   /* i64 round barrier: add 1, wait for 2 * (round + 1) */
 
 void const_i32(Bytes& code, int64_t v) {
     code.push_back(OP_I32_CONST);
@@ -571,9 +572,12 @@ struct Instance {
  * spills where the normal allocator keeps values in registers. */
 bool instantiate(Instance& inst, bool pressure) {
     inst.wasm.reset(new vb::WasmModule(g_logger));
-    vb::WasmModule::CompileResult compiled = inst.wasm->compile(
-        vb::Span<uint8_t const>(g_bytes.data(), g_bytes.size()), vb::Span<vb::NativeSymbol const>(), pressure);
-    inst.wasm->initFromCompiledBinary(compiled.getModule().span(), vb::Span<vb::NativeSymbol const>(),
+    vb::WasmModule::CompileResult compiled =
+        inst.wasm->compile(vb::Span<uint8_t const>(g_bytes.data(), g_bytes.size()),
+                           vb::Span<vb::NativeSymbol const>(),
+                           pressure);
+    inst.wasm->initFromCompiledBinary(compiled.getModule().span(),
+                                      vb::Span<vb::NativeSymbol const>(),
                                       compiled.getDebugSymbol().span());
     inst.wasm->start(stack_fence());
     inst.mem = inst.wasm->getLinearMemoryRegion(0u, 65536u);
@@ -598,7 +602,11 @@ constexpr uint32_t kBase = 256;
 /* Operand values: high bits set in every byte, so a wrong width or a missing
  * truncation shows. */
 constexpr uint64_t kValues[] = {
-    0x0000000000000001ull, 0xFFFFFFFFFFFFFFFFull, 0x8123456789ABCDEFull, 0x00000000FFFFFF80ull, 0x7FFF00FF00FF8001ull,
+    0x0000000000000001ull,
+    0xFFFFFFFFFFFFFFFFull,
+    0x8123456789ABCDEFull,
+    0x00000000FFFFFF80ull,
+    0x7FFF00FF00FF8001ull,
 };
 
 /* --- Cases ---------------------------------------------------------------- */
@@ -622,14 +630,21 @@ int check_every_opcode_matches_the_reference(bool pressure) {
                         uint32_t addr = kBase + pos;
                         uint64_t expect = reference(static_cast<uint8_t>(op), want, addr, a, b);
                         uint32_t arg = (v == V_OFFSET) ? addr - kOffset : addr;
-                        uint64_t got = call(inst, static_cast<uint8_t>(op), static_cast<Variant>(v), arg, a, b);
+                        uint64_t got = call(
+                            inst, static_cast<uint8_t>(op), static_cast<Variant>(v), arg, a, b);
                         if (got != expect || std::memcmp(want, inst.mem, 512u) != 0) {
-                            std::fprintf(stderr,
-                                         "op 0xfe %02x variant %u at %u a=%016llx b=%016llx: got %016llx want %016llx%s\n",
-                                         op, v, addr, static_cast<unsigned long long>(a),
-                                         static_cast<unsigned long long>(b), static_cast<unsigned long long>(got),
-                                         static_cast<unsigned long long>(expect),
-                                         std::memcmp(want, inst.mem, 512u) != 0 ? " (memory differs)" : "");
+                            std::fprintf(
+                                stderr,
+                                "op 0xfe %02x variant %u at %u a=%016llx b=%016llx: got %016llx "
+                                "want %016llx%s\n",
+                                op,
+                                v,
+                                addr,
+                                static_cast<unsigned long long>(a),
+                                static_cast<unsigned long long>(b),
+                                static_cast<unsigned long long>(got),
+                                static_cast<unsigned long long>(expect),
+                                std::memcmp(want, inst.mem, 512u) != 0 ? " (memory differs)" : "");
                             return __LINE__;
                         }
                     }
@@ -663,7 +678,10 @@ int check_cmpxchg_compares_the_truncated_expected_value(bool pressure) {
         uint64_t repl = 0x1122334455667788ull;
         uint64_t got = call(inst, static_cast<uint8_t>(op), V_DYNAMIC, kBase, expected, repl);
         if (got != cur || mem_read(inst.mem, kBase, log2) != (repl & width_mask(log2))) {
-            std::fprintf(stderr, "op 0xfe %02x: got %llx, stored %llx\n", op, static_cast<unsigned long long>(got),
+            std::fprintf(stderr,
+                         "op 0xfe %02x: got %llx, stored %llx\n",
+                         op,
+                         static_cast<unsigned long long>(got),
                          static_cast<unsigned long long>(mem_read(inst.mem, kBase, log2)));
             return __LINE__;
         }
@@ -691,8 +709,11 @@ int check_constant_address_and_live_values(bool pressure) {
             uint64_t expect = reference(static_cast<uint8_t>(op), want, kConstAddr, a, kValues[2]);
             uint64_t got = call(inst, static_cast<uint8_t>(op), V_CONST, 0u, a, kValues[2]);
             if (got != expect || std::memcmp(want, inst.mem, 512u) != 0) {
-                std::fprintf(stderr, "op 0xfe %02x constant address: got %llx want %llx\n", op,
-                             static_cast<unsigned long long>(got), static_cast<unsigned long long>(expect));
+                std::fprintf(stderr,
+                             "op 0xfe %02x constant address: got %llx want %llx\n",
+                             op,
+                             static_cast<unsigned long long>(got),
+                             static_cast<unsigned long long>(expect));
                 return __LINE__;
             }
 
@@ -705,8 +726,11 @@ int check_constant_address_and_live_values(bool pressure) {
             expect = live + reference(static_cast<uint8_t>(op), want, kBase, a, b);
             got = call(inst, static_cast<uint8_t>(op), V_LIVE, kBase, a, b);
             if (got != expect || std::memcmp(want, inst.mem, 512u) != 0) {
-                std::fprintf(stderr, "op 0xfe %02x with live values: got %llx want %llx\n", op,
-                             static_cast<unsigned long long>(got), static_cast<unsigned long long>(expect));
+                std::fprintf(stderr,
+                             "op 0xfe %02x with live values: got %llx want %llx\n",
+                             op,
+                             static_cast<unsigned long long>(got),
+                             static_cast<unsigned long long>(expect));
                 return __LINE__;
             }
         }
@@ -780,11 +804,13 @@ int test_wrong_alignment_immediate_is_rejected() {
     section(module, 1, {1, 0x60, 0, 1, 0x7F});
     section(module, 3, {1, 0});
     section(module, 5, {1, 0x01, 1, 1});
-    section(module, 10, {1, 10, 0, OP_I32_CONST, 0, OP_I32_CONST, 1, OP_ATOMIC, 0x1E, 1, 0, OP_END});
+    section(
+        module, 10, {1, 10, 0, OP_I32_CONST, 0, OP_I32_CONST, 1, OP_ATOMIC, 0x1E, 1, 0, OP_END});
     try {
         vb::WasmModule wasm(g_logger);
         wasm.initFromBytecode(vb::Span<uint8_t const>(module.data(), module.size()),
-                              vb::Span<vb::NativeSymbol const>(), false);
+                              vb::Span<vb::NativeSymbol const>(),
+                              false);
     } catch (const vb::TrapException&) {
         return __LINE__;
     } catch (const std::exception&) {
@@ -895,10 +921,13 @@ int test_two_threads_lose_no_update() {
     {
         vb::WasmModule compiler(g_logger);
         vb::WasmModule::CompileResult compiled =
-            compiler.compile(vb::Span<uint8_t const>(g_bytes.data(), g_bytes.size()), vb::Span<vb::NativeSymbol const>(), false);
+            compiler.compile(vb::Span<uint8_t const>(g_bytes.data(), g_bytes.size()),
+                             vb::Span<vb::NativeSymbol const>(),
+                             false);
         vb::BinaryModule binary;
         binary.init(compiled.getModule().span());
-        uint32_t basedata = Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
+        uint32_t basedata =
+            Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
         for (uint32_t i = 0; i < 2u && rc == 0; ++i) {
             if (!window_map(fd, kMemBytes, basedata, g_windows[i])) {
                 rc = __LINE__;
@@ -908,7 +937,8 @@ int test_two_threads_lose_no_update() {
             inst[i].wasm.reset(new vb::WasmModule(g_logger));
             /* Neither instance zero-fills the memory the other already uses */
             inst[i].wasm->setSharedLinearMemory(one_page, nullptr);
-            inst[i].wasm->initFromCompiledBinary(compiled.getModule().span(), vb::Span<vb::NativeSymbol const>(),
+            inst[i].wasm->initFromCompiledBinary(compiled.getModule().span(),
+                                                 vb::Span<vb::NativeSymbol const>(),
                                                  compiled.getDebugSymbol().span());
             inst[i].wasm->start(stack_fence());
             /* The whole page is usable before either worker runs */
@@ -935,7 +965,8 @@ int test_two_threads_lose_no_update() {
             while (arrived.load() < 2u) {
             }
             try {
-                static_cast<void>(inst[i].wasm->callExportedFunctionWithName<1>(stack_fence(), "worker", kWorkBase, kRounds));
+                static_cast<void>(inst[i].wasm->callExportedFunctionWithName<1>(
+                    stack_fence(), "worker", kWorkBase, kRounds));
             } catch (...) {
                 errors[i] = std::current_exception();
             }
@@ -975,7 +1006,10 @@ int test_two_threads_lose_no_update() {
         for (const Expect& e : expect) {
             uint64_t got = mem_read(m, e.off, e.log2);
             if (got != e.want) {
-                std::fprintf(stderr, "%s: %llu, want %llu\n", e.what, static_cast<unsigned long long>(got),
+                std::fprintf(stderr,
+                             "%s: %llu, want %llu\n",
+                             e.what,
+                             static_cast<unsigned long long>(got),
                              static_cast<unsigned long long>(e.want));
                 rc = __LINE__;
             }
@@ -983,8 +1017,10 @@ int test_two_threads_lose_no_update() {
         /* A compare-exchange that lost to the other thread was retried: with two
          * CPUs the rounds ran together, so the counts above were contended. */
         uint64_t retries = mem_read(m, W_CAS_TRIES, 3) - total;
-        std::fprintf(stderr, "test_warp_atomics: %llu contended compare-exchange retries in %llu rounds\n",
-                     static_cast<unsigned long long>(retries), static_cast<unsigned long long>(total));
+        std::fprintf(stderr,
+                     "test_warp_atomics: %llu contended compare-exchange retries in %llu rounds\n",
+                     static_cast<unsigned long long>(retries),
+                     static_cast<unsigned long long>(total));
         if (retries == 0u) {
             rc = __LINE__;
         }

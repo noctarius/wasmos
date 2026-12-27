@@ -1566,7 +1566,8 @@ static void test_park_hooks_run_before_every_park(void) {
 }
 
 /* A pre-park hook that arms a timer, once: the loop and the timer it arms, and
- * the deadline in milliseconds. */
+ * the deadline in milliseconds. The cases arm 40 ms, a whole number of ticks
+ * at WASMOS_SCHED_TICK_HZ (250), so the park's bound is exactly 40. */
 static wasmos_sys_event_loop_t* g_arming_loop;
 static wasmos_sys_timer_t g_armed_timer;
 static int32_t g_arm_ms;
@@ -1591,12 +1592,12 @@ static void test_a_timer_a_park_hook_arms_bounds_the_park(void) {
     memset(&g_armed_timer, 0, sizeof(g_armed_timer));
     wasmos_sys_event_loop_init(&loop, 0x7000, 1);
     g_arming_loop = &loop;
-    g_arm_ms = 30;
+    g_arm_ms = 40;
     CHECK(wasmos_sys_event_loop_add_park_hook(&loop, &arm) == 0, "a hook that arms a timer");
     (void)wasmos_sys_event_loop_poll(&loop, 1);
     CHECK(traced("hook") == 1, "the hook ran for the park");
     CHECK(g_select_wait_calls == 0 && g_select_wait_timeout_calls == 1 &&
-              g_last_wait_timeout_ms == 30,
+              g_last_wait_timeout_ms == 40,
           "the park is bounded by the timer the hook armed, not unbounded");
     CHECK(traced("armed") == 1, "and the timer runs after that park");
 
@@ -1607,11 +1608,11 @@ static void test_a_timer_a_park_hook_arms_bounds_the_park(void) {
     loop.on_timeout = on_timeout_trace;
     loop.timeout_user = (void*)"tick";
     g_arming_loop = &loop;
-    g_arm_ms = 30;
+    g_arm_ms = 40;
     arm.next = 0;
     CHECK(wasmos_sys_event_loop_add_park_hook(&loop, &arm) == 0, "the hook on a timed loop");
     (void)wasmos_sys_event_loop_poll(&loop, 1);
-    CHECK(g_last_wait_timeout_ms == 30, "the hook's timer beats poll_timeout_ms");
+    CHECK(g_last_wait_timeout_ms == 40, "the hook's timer beats poll_timeout_ms");
     CHECK(traced("armed") == 1 && traced("tick") == 0, "its wake is not the loop's timeout");
 
     reset();

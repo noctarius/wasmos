@@ -974,7 +974,9 @@ static int test_native_timers_and_hangup_hooks(void) {
     return 0;
 }
 
-/* A pre-park hook that arms one timer, once, on the loop it names. */
+/* A pre-park hook that arms one timer, once, on the loop it names. The cases
+ * arm whole numbers of ticks at WASMOS_SCHED_TICK_HZ (250), so the wait's
+ * bound is exactly the deadline. */
 static wasmos_sys_native_event_loop_t* g_arming_loop;
 static wasmos_sys_native_timer_t g_armed_timer;
 static int32_t g_arm_ms;
@@ -1008,20 +1010,20 @@ static int test_a_timer_a_native_park_hook_arms_bounds_the_wait(void) {
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
     memset(&g_armed_timer, 0, sizeof(g_armed_timer));
     g_arming_loop = &loop;
-    g_arm_ms = 30;
+    g_arm_ms = 40;
     if (wasmos_sys_native_event_loop_add_park_hook(&loop, &arm) != WASMOS_ERR_NONE) {
         return __LINE__;
     }
     if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_wait_calls != 1u ||
-        g_wait_timeout != 30u) {
+        g_wait_timeout != 40u) {
         return __LINE__; /* bounded by the hook's timer, not unbounded */
     }
     if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 0 || strcmp(g_order, "Pt") != 0) {
         return __LINE__; /* the timer runs on the poll after that wait */
     }
-    g_arm_ms = 40;
+    g_arm_ms = 20;
     if (wasmos_sys_native_event_loop_park(&loop, 1000u) != WASMOS_ERR_NONE || g_wait_calls != 2u ||
-        g_wait_timeout != 40u) {
+        g_wait_timeout != 20u) {
         return __LINE__; /* and beats a later timeout_ms */
     }
     if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 0 || strcmp(g_order, "PtPt") != 0) {

@@ -1420,7 +1420,8 @@ function testParkHooksRunBeforeEveryPark(): i32 {
     return 0;
 }
 
-/** A pre-park hook that arms one timer on its loop, once. */
+/** A pre-park hook that arms one timer on its loop, once. The case arms whole
+ * numbers of ticks at SCHED_TICK_HZ (250), so the park's bound is exact. */
 class ArmTimerPark extends ParkHook {
     calls: i32 = 0;
     timer: Timer = new Timer();
@@ -1447,20 +1448,20 @@ class ArmTimerPark extends ParkHook {
 function testATimerAParkHookArmsBoundsThePark(): i32 {
     let loop = freshLoop();
     order = "";
-    let hook = new ArmTimerPark(loop, 30);
+    let hook = new ArmTimerPark(loop, 40);
     loop.addParkHook(hook);
     const timedBefore = timeoutWaitCount();
     loop.poll(1);
     if (hook.calls != 1) return 3201;
-    if (timeoutWaitCount() != timedBefore + 1 || lastTimeoutMs() != 30) return 3202;
+    if (timeoutWaitCount() != timedBefore + 1 || lastTimeoutMs() != 40) return 3202;
     if (order != "t") return 3203;
 
     loop = freshLoop();
     order = "";
-    hook = new ArmTimerPark(loop, 40);
+    hook = new ArmTimerPark(loop, 20);
     loop.addParkHook(hook);
     loop.pollTimeout(1, 1000);
-    if (lastTimeoutMs() != 40 || order != "t") return 3204;
+    if (lastTimeoutMs() != 20 || order != "t") return 3204;
 
     loop = freshLoop();
     order = "";

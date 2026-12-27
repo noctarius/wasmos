@@ -715,6 +715,11 @@ TESTS = [
     (RUN, 'test_libsys_chan', []),
     (SAN, 'test_libsys_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c')]),
     (RUN, 'test_libsys_chan_asan', []),
+    # What an fs backend believes, and from whom (doc 33): the trust unit over
+    # the real channel library and chan_sim's kernel, with a scripted process
+    # manager.
+    (CC, 'test_fs_backend_trust', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_backend_trust.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c')]),
+    (RUN, 'test_fs_backend_trust', []),
     (CC, 'test_console_record', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_console_record.c')]),
     (RUN, 'test_console_record', []),
     (CC, 'test_libui_key_decode', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_key_decode.c'), *LIBUI_SOURCES, *LOOP_WASM]),
@@ -1570,6 +1575,38 @@ def build(b):
                 c_flags=["-fPIC"],
                 deps=["driver"],
             )
+        )
+        # The trust unit's binding over the C unit, built from the same staged
+        # driver.zig.
+        trust_c_flags = [
+            "-fPIC",
+            "-D_FORTIFY_SOURCE=0",
+            f"-I{ROOT / 'src/drivers/fs/common'}",
+            f"-I{libsys_wasm / 'include'}",
+            f"-I{drivers / 'include'}",
+            f"-I{ROOT / 'abi/generated/c'}",
+            f"-I{libc / 'include'}",
+            # The unit allocates with the host libc, which a Linux `zig test`
+            # links only when asked (macOS always links libSystem, see zig_test).
+            *([] if platform.system() == "Darwin" else ["-lc"]),
+        ]
+        steps.append(
+            zig_test(
+                b,
+                "fs-backend-trust",
+                {"driver": f"{driver_stage}/driver.zig"},
+                unit / "test_fs_backend_trust.zig",
+                c_sources=[
+                    ROOT / "src/drivers/fs/common/fs_backend_trust.c",
+                    unit / "stubs_fs_backend_trust_zig.c",
+                ],
+                c_flags=trust_c_flags,
+                deps=["driver"],
+            )
+        )
+        b.index(
+            unit / "stubs_fs_backend_trust_zig.c",
+            [clang, *C11, *[f for f in trust_c_flags if f not in ("-fPIC", "-lc")]],
         )
         for label, root_test in (
             ("ipc-call", "test_ipc_call.zig"),

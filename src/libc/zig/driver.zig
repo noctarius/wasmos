@@ -791,6 +791,101 @@ comptime {
     if (@sizeOf(FsReaddirReq) != 8) @compileError("FsReaddirReq is part of the fs channel ABI");
 }
 
+/// What an fs backend believes, and from whom: the binding of the C unit
+/// src/drivers/fs/common/fs_backend_trust.{c,h}, which a Zig backend builds in
+/// as it builds chan.c (docs/architecture/33-completion-ports.md, "What a
+/// backend believes, and from whom"). One implementation serves C and Zig
+/// backends alike; the contract of every entry is the header's. A unit is
+/// created on the C heap (`create`), so its layout stays the C unit's own.
+pub const trust = struct {
+    pub const Trust = opaque {};
+
+    pub const RESERVE_DEFAULT: u32 = 4;
+    pub const RESERVE_SYSFS: u32 = 20;
+    pub const POOL: u32 = 2;
+
+    pub const INFO_IPC: u32 = 1;
+    pub const INFO_CHAN: u32 = 2;
+
+    /// A channel request's handle reference (wasmos_sys_chan_req_ref_t).
+    pub const ReqRef = extern struct {
+        index: u32,
+        generation: u32,
+    };
+
+    /// One BACKEND_INFO owed an answer (fsbt_info_t): the message as received
+    /// (`INFO_IPC`) or the request's reference (`INFO_CHAN`), and the asker's
+    /// context.
+    pub const Info = extern struct {
+        kind: u32,
+        context: u32,
+        msg: Message,
+        ref: ReqRef,
+    };
+
+    pub const AnswerFn = *const fn (user: ?*anyopaque, info: *const Info, from_holder: c_int) callconv(.c) void;
+    pub const ReadyFn = *const fn (user: ?*anyopaque) callconv(.c) void;
+
+    /// The backend's side (fsbt_ops_t).
+    pub const Ops = extern struct {
+        answer_info: ?AnswerFn,
+        ready: ?ReadyFn,
+    };
+
+    pub extern fn fsbt_create(ops: *const Ops, user: ?*anyopaque, svc: ?*anyopaque, reserve: u32) ?*Trust;
+    pub extern fn fsbt_watch_start_loop(t: *Trust, loop: *anyopaque, proc_endpoint: i32) i32;
+    pub extern fn fsbt_bind(t: *Trust, endpoint: i32) void;
+    pub extern fn fsbt_on_hangup(t: *Trust, arg0: u32, arg1: u32) void;
+    pub extern fn fsbt_bound(t: *const Trust) c_int;
+    pub extern fn fsbt_is_ready(t: *const Trust) c_int;
+    pub extern fn fsbt_on_open(t: *Trust, chan: *const anyopaque, context: u32) i32;
+    pub extern fn fsbt_on_drop(t: *Trust, chan: *const anyopaque) void;
+    pub extern fn fsbt_backend_info(t: *Trust, info: *const Info) i32;
+    pub extern fn fsbt_opener_of(t: *const Trust, context: u32, claimed: u32) u32;
+    pub extern fn fsbt_may_unmount(t: *const Trust, context: u32) c_int;
+
+    /// A unit set up unbound; `svc` is the backend's channel service (a
+    /// `chan.Service`), whose deferred offers re-run at the bind. Null when
+    /// the C heap is exhausted.
+    pub fn create(ops: *const Ops, user: ?*anyopaque, svc: ?*anyopaque, reserve: u32) ?*Trust {
+        return fsbt_create(ops, user, svc, reserve);
+    }
+    /// Follow `fs.vfs` through the libsys service watch on `loop` (a
+    /// `coroutine.EventLoop` with no watch set of its own).
+    pub fn watchStart(t: *Trust, loop: *anyopaque, proc_endpoint: i32) i32 {
+        return fsbt_watch_start_loop(t, loop, proc_endpoint);
+    }
+    pub fn bind(t: *Trust, endpoint: i32) void {
+        fsbt_bind(t, endpoint);
+    }
+    /// A WASMOS_IPC_HANGUP the backend received, by its arguments.
+    pub fn onHangup(t: *Trust, arg0: u32, arg1: u32) void {
+        fsbt_on_hangup(t, arg0, arg1);
+    }
+    pub fn bound(t: *const Trust) bool {
+        return fsbt_bound(t) != 0;
+    }
+    pub fn ready(t: *const Trust) bool {
+        return fsbt_is_ready(t) != 0;
+    }
+    /// The channel service's on_open: 0, `chan.DEFER` or WASMOS_NOMEM.
+    pub fn onOpen(t: *Trust, chan: *const anyopaque, context: u32) i32 {
+        return fsbt_on_open(t, chan, context);
+    }
+    pub fn onDrop(t: *Trust, chan: *const anyopaque) void {
+        fsbt_on_drop(t, chan);
+    }
+    pub fn backendInfo(t: *Trust, info: *const Info) i32 {
+        return fsbt_backend_info(t, info);
+    }
+    pub fn openerOf(t: *const Trust, context: u32, claimed: u32) u32 {
+        return fsbt_opener_of(t, context, claimed);
+    }
+    pub fn mayUnmount(t: *const Trust, context: u32) bool {
+        return fsbt_may_unmount(t, context) != 0;
+    }
+};
+
 /// A backend's side of FS_IPC_READDIR_REQ: the Zig form of
 /// src/drivers/include/wasmos/fs_listing.h, with the same contract. `begin`
 /// reads the request; the backend offers every entry in its own stable order to

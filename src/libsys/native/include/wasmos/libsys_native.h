@@ -87,11 +87,17 @@ typedef struct {
     void* user;
 } wasmos_sys_native_handler_t;
 
+/* Endpoints one select set watches: the kernel's IPC_SELECT_EPS_MAX
+ * (src/kernel/include/ipc.h). park() waits on one set over the receiver, the
+ * added endpoints and the doorbells, so together they number at most this. */
+#define WASMOS_SYS_NATIVE_LOOP_SELECT_EPS 8u
 /* Endpoints a native loop takes messages from besides its receiver endpoint
- * (wasmos_sys_native_event_loop_add_endpoint), as in the WASM variant. */
+ * (wasmos_sys_native_event_loop_add_endpoint), as in the WASM variant. They
+ * share the select set with the doorbells: a loop with D doorbells holds at
+ * most WASMOS_SYS_NATIVE_LOOP_SELECT_EPS - 1 - D added endpoints. */
 #define WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS 7u
 /* Doorbells a native loop takes (wasmos_sys_native_event_loop_add_doorbell), as
- * in the WASM variant.
+ * in the WASM variant, while the select set has room for them.
  * TODO(#1085): the slots are a fixed array; a third doorbell is refused with
  * WASMOS_FULL. */
 #define WASMOS_SYS_NATIVE_LOOP_DOORBELLS 2u
@@ -488,7 +494,9 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
  * msg->destination; an intent's reply is matched as always. An endpoint stays
  * with the loop for its life. Returns WASMOS_ERR_NONE; WASMOS_INVAL for a NULL
  * loop, IPC_ENDPOINT_NONE, or an endpoint the loop already takes from;
- * WASMOS_FULL past WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS. */
+ * WASMOS_FULL past WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS, or when the
+ * receiver, the added endpoints and the doorbells already fill park()'s select
+ * set (WASMOS_SYS_NATIVE_LOOP_SELECT_EPS). */
 int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t* loop,
                                                   uint32_t endpoint);
 /* Take the doorbell `endpoint`, a notification endpoint the service owns
@@ -497,7 +505,9 @@ int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t
  * from and stays with the loop for its life. Returns WASMOS_ERR_NONE;
  * WASMOS_INVAL for a NULL loop or callback, IPC_ENDPOINT_NONE, or an endpoint
  * the loop already takes from; WASMOS_FULL past
- * WASMOS_SYS_NATIVE_LOOP_DOORBELLS. */
+ * WASMOS_SYS_NATIVE_LOOP_DOORBELLS, or when the receiver, the added endpoints
+ * and the doorbells already fill park()'s select set
+ * (WASMOS_SYS_NATIVE_LOOP_SELECT_EPS). */
 int32_t wasmos_sys_native_event_loop_add_doorbell(wasmos_sys_native_event_loop_t* loop,
                                                   uint32_t endpoint,
                                                   wasmos_sys_native_loop_fn on_ring, void* user);
@@ -552,8 +562,8 @@ void wasmos_sys_native_event_loop_remove_park_hook(wasmos_sys_native_event_loop_
  * after any wake or timeout;
  * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or an api without the select or
  * sched_current_pid hooks (or sched_ticks while a timer is armed); or the
- * negative code of a select set that could not be built (more endpoints than
- * IPC_SELECT_EPS_MAX) or a wait that failed. */
+ * negative code of a select set the kernel would not build or a wait that
+ * failed. The adds keep the set within WASMOS_SYS_NATIVE_LOOP_SELECT_EPS. */
 int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
                                           uint32_t timeout_ms);
 

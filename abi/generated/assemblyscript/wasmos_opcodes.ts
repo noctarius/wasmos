@@ -1086,6 +1086,13 @@ export const NET_IPC_BIND: i32 = 0xB01;
 export const NET_IPC_CONNECT: i32 = 0xB02;
 export const NET_IPC_SEND: i32 = 0xB03;
 export const NET_IPC_RECV: i32 = 0xB04;
+// Close a socket. arg0=socket id; arg1=the TX ring's write index at the
+// close, the end of the client's stream. net-stack answers at once
+// (NET_IPC_RESP, arg0 = 0). A connected stream socket lingers until
+// net-stack has taken the stream up to that end and queued the FIN
+// (docs/architecture/22, "Closing a stream socket"); net-stack reads
+// the end from the ring itself and uses arg1 only when the ring was
+// revoked before the close was served.
 export const NET_IPC_CLOSE: i32 = 0xB05;
 export const NET_IPC_POLL: i32 = 0xB06;
 export const NET_IPC_IFADDR_ADD: i32 = 0xB07;

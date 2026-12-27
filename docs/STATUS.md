@@ -3596,20 +3596,27 @@ linked feature documents for rationale and rollout plans.
   RX ring and acknowledge via `tcp_recved`, refusing with `ERR_MEM` when the
   ring is full so lwIP retains and redelivers. `NET_IPC_CLOSE` first drains
   the TX ring into the transport, because the client's last write and its
-  doorbell ring may still be pending (#1106); a TCP drain stops at lwIP's free
-  send buffer (#1107). It then closes gracefully after detaching callbacks;
-  `test_net_stack_tcp_server_e2e` closes right after a write and checks that
-  the peer receives it. The SLIRP TCP echo test covers connect + stream +
-  echo. Server-side TCP is wired too: `NET_IPC_LISTEN` turns a bound stream
-  socket into a listening pcb, and `NET_IPC_ACCEPT` posts a client-owned ring
-  pair as an accept slot; the lwIP accept callback pairs an inbound connection
-  with the earliest posted slot, answers the deferred ACCEPT with the accepted
-  socket id, and rejects (RST) when no slot is posted. Each posted ACCEPT is one
-  accept slot, so a server pre-posts several to accept several connections. A
-  SLIRP hostfwd e2e test drives host->guest connect + accept + echo. `ringbuf.h`
-  and the
-  WARP pinned shared-memory mapping baseline are ready for the planned
-  per-socket shared-memory data plane; that mapping must not be revalidated as
+  doorbell ring may still be pending (#1106). A connected stream socket then
+  lingers (`NET_SOCKET_LINGER`, #1107): net-stack keeps the pcb and the ring
+  borrows, drains the stream up to the ring's write index at the close on each
+  lwIP `sent` callback and 500 ms poll, closes the pcb (FIN) once it has taken
+  the stream (and, for TLS, mbedTLS has flushed its last record), and aborts
+  when bytes of the stream are lost (the ring was revoked before they were
+  taken), on inbound data, or after 30 s without progress; the CLOSE reply is
+  immediate. `test_net_stack_tcp_server_e2e` closes right after a write, and
+  right after filling a 16 KiB TX ring (several send buffers), and checks that
+  the peer receives every byte and then the FIN. UDP and packet TX drains drop
+  records beyond the driver's four free TX slots (#1125). The SLIRP TCP echo
+  test covers connect + stream + echo. Server-side TCP is wired too:
+  `NET_IPC_LISTEN` turns a bound stream socket into a listening pcb, and
+  `NET_IPC_ACCEPT` posts a client-owned ring pair as an accept slot; the lwIP
+  accept callback pairs an inbound connection with the earliest posted slot,
+  answers the deferred ACCEPT with the accepted socket id, and rejects (RST)
+  when no slot is posted. Each posted ACCEPT is one accept slot, so a server
+  pre-posts several to accept several connections. A SLIRP hostfwd e2e test
+  drives host->guest connect + accept + echo. `ringbuf.h` and the WARP pinned
+  shared-memory mapping baseline are ready for the planned per-socket
+  shared-memory data plane; that mapping must not be revalidated as
   a networking prerequisite unless its implementation changes.
 
 ## Graphics and User Interface

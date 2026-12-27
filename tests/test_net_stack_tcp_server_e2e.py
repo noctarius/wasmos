@@ -18,6 +18,12 @@ GUEST_PORT = 5571
 # test_net_stack_driver_restart_e2e.py forwards 5572.
 CLOSE_HOST_PORT = 5574
 CLOSE_GUEST_PORT = 5573
+# The same for the server's `linger` mode (LINGER_LISTEN_PORT in the example).
+LINGER_HOST_PORT = 5576
+LINGER_GUEST_PORT = 5575
+# LINGER_STREAM_BYTES and linger_byte in the example: the stream the `linger`
+# mode writes into its TX ring before it closes.
+LINGER_STREAM = bytes(((i * 7 + (i >> 8)) & 0xFF) for i in range(16384))
 PAYLOAD = b"wasmos-tcp-srv"
 # One `lsipc` endpoint line: id, owner pid, owner name, kind, queued, blocked
 # receivers, select watch, refused sends, peer count.
@@ -42,6 +48,7 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
         cfg.netdev = (
             f"user,id=net0,hostfwd=tcp:127.0.0.1:{HOST_PORT}-10.0.2.15:{GUEST_PORT}"
             f",hostfwd=tcp:127.0.0.1:{CLOSE_HOST_PORT}-10.0.2.15:{CLOSE_GUEST_PORT}"
+            f",hostfwd=tcp:127.0.0.1:{LINGER_HOST_PORT}-10.0.2.15:{LINGER_GUEST_PORT}"
         )
         kernel_src = default_kernel_path()
         kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
@@ -195,6 +202,57 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
                 "the peer did not receive the bytes written right before the close: "
                 "NET_IPC_CLOSE closed the pcb without draining the TX ring",
             )
+
+    def test_close_delivers_a_stream_larger_than_the_send_buffer(self) -> None:
+        """Regression: #1107
+
+        The server fills a 16 KiB TX ring and closes the socket at once,
+        without ringing net-stack's TX doorbell, then stays alive until
+        net-stack has taken the whole ring. One drain hands lwIP at most its
+        free send buffer (TCP_SND_BUF, 2144 bytes), so the rest reaches the
+        peer only if net-stack keeps draining the ring after the close as lwIP
+        frees send buffer, and queues the FIN behind the last byte. A close
+        that drains once and then closes the pcb and drops the ring delivers
+        the first 2144 bytes and a FIN: the peer sees a clean end of a
+        truncated stream.
+        """
+        assert self.session is not None
+        self.assertTrue(
+            self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
+        )
+        start = self.session.send_command("spawn /boot/examples/net_tcp_server linger")
+        self.assertTrue(
+            self.session.expect_from(start, b"[net-tcp-srv] listening", timeout_s=60),
+            "server did not reach the listening state",
+        )
+        received = b""
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+            client.settimeout(60)
+            client.connect(("127.0.0.1", LINGER_HOST_PORT))
+            try:
+                while True:
+                    chunk = client.recv(4096)
+                    if not chunk:
+                        break
+                    received += chunk
+            except ConnectionResetError:
+                self.fail(
+                    f"the connection was reset after {len(received)} of "
+                    f"{len(LINGER_STREAM)} bytes: the close aborted it instead of "
+                    f"sending the ring and a FIN.\n{self.session.tail()}"
+                )
+        self.assertEqual(
+            len(received),
+            len(LINGER_STREAM),
+            f"the peer received {len(received)} of {len(LINGER_STREAM)} bytes and "
+            "then the FIN: NET_IPC_CLOSE dropped the TX ring bytes lwIP's send "
+            f"buffer could not take.\n{self.session.tail()}",
+        )
+        self.assertEqual(received, LINGER_STREAM, "the stream arrived corrupted")
+        self.assertTrue(
+            self.session.expect_from(start, b"[net-tcp-srv] drained", timeout_s=30),
+            f"the server did not see net-stack take the whole ring.\n{self.session.tail()}",
+        )
 
 
 if __name__ == "__main__":

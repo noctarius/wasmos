@@ -339,6 +339,12 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
     req.type = msg_type;
     req.source = source_endpoint;
     req.destination = destination_endpoint;
+    /* Request ids are non-zero (doc 14, "Intent Tracking"): on_reject and
+     * send_with_request_id refuse 0, so a counter seeded at 0 or wrapped past
+     * UINT32_MAX hands out 1. */
+    if (loop->next_request_id == 0u) {
+        loop->next_request_id = 1u;
+    }
     req.request_id = loop->next_request_id++;
     req.arg0 = arg0;
     req.arg1 = arg1;

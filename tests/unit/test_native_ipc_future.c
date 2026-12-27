@@ -542,6 +542,56 @@ static int test_a_servers_hangup_rejects_its_future(void) {
     return g_native_hangups == 1u && g_native_hangup_arg0 == 44u ? 0 : __LINE__;
 }
 
+/* Regression: #1157 -- the native loop handed out request id 0, from a counter
+ * seeded at 0 and after wrapping past UINT32_MAX. on_reject refuses id 0, so
+ * a future sent with it got no reject callback: its server's hangup released
+ * the intent silently and the future stayed pending forever. Every id the
+ * loop hands out is non-zero, and such a future rejects with
+ * WASMOS_PEER_GONE. */
+static int test_native_intent_ids_are_never_zero(void) {
+    static const uint32_t bases[] = {0u, UINT32_MAX};
+    for (uint32_t b = 0; b < sizeof(bases) / sizeof(bases[0]); ++b) {
+        wasmos_driver_api_t api = {0};
+        wasmos_sys_native_event_loop_t loop;
+        wasmos_sys_native_ipc_future_t operations[2];
+        wasmos_future_t* futures[2];
+        uint32_t ids[2] = {0u, 0u};
+        int32_t status = 0;
+        uintptr_t value = 0u;
+
+        reset_transport();
+        api.ipc_send = fake_ipc_send;
+        api.ipc_recv = fake_ipc_recv;
+        api.sched_current_pid = fake_current_pid;
+        api.ipc_peer_await = fake_peer_await;
+        wasmos_sys_native_event_loop_init(&loop, &api, 55u, bases[b]);
+        for (uint32_t i = 0; i < 2u; ++i) {
+            wasmos_sys_native_ipc_future_init(&operations[i], NULL, NULL);
+            futures[i] = wasmos_sys_native_ipc_future_send(
+                &loop, &operations[i], 44u, 55u, 1u, 0, 0, 0, 0, &ids[i]);
+            if (!futures[i] || !operations[i].active) {
+                return __LINE__;
+            }
+        }
+        queued_reply = (nd_ipc_message_t){.type = WASMOS_IPC_HANGUP,
+                                          .source = WASMOS_SYS_NATIVE_ENDPOINT_NONE,
+                                          .destination = 55u,
+                                          .request_id = 0u,
+                                          .arg0 = 44u};
+        reply_queued = 1u;
+        (void)wasmos_sys_native_event_loop_poll(&loop, 1u);
+        for (uint32_t i = 0; i < 2u; ++i) {
+            if (!wasmos_future_poll(futures[i], &status, &value) || status != WASMOS_PEER_GONE) {
+                return __LINE__; /* the hangup left the future pending */
+            }
+        }
+        if (ids[0] == 0u || ids[1] == 0u) {
+            return __LINE__; /* the loop handed out request id 0 */
+        }
+    }
+    return 0;
+}
+
 /* Regression: #798 -- a server that ends before it ever answered owes the
  * reply endpoint no hangup of its own, so the native bridge awaits the
  * destination before every send; a destination with no owner left rejects
@@ -1103,6 +1153,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_loop_takes_from_its_added_endpoints),
         WASMOS_TEST_CASE(test_a_servers_hangup_rejects_its_future),
         WASMOS_TEST_CASE(test_a_send_awaits_its_destination),
+        WASMOS_TEST_CASE(test_native_intent_ids_are_never_zero),
         WASMOS_TEST_CASE(test_a_native_poll_takes_its_doorbells_every_time),
         WASMOS_TEST_CASE(test_a_native_park_rebuilds_its_set_on_a_new_generation),
         WASMOS_TEST_CASE(test_native_timers_and_hangup_hooks),

@@ -4,7 +4,7 @@
 //! first, since the callbacks read through it; then the rule through the
 //! binding: offers deferred while unbound, a BACKEND_INFO held until the bind
 //! and judged there, the holder's reserve and the shared pool, the opener,
-//! the mount owner, and the holder's hangup. The kernel and the process
+//! the mount owner, which requests are served, and the holder's hangup. The kernel and the process
 //! manager are tests/unit/stubs_fs_backend_trust_zig.c: endpoint 10 is
 //! context 5's, 11 context 6's, every other endpoint dead.
 const std = @import("std");
@@ -14,6 +14,7 @@ const trust = driver.trust;
 extern fn fsbt_zig_layout(out: *[5]u32) void;
 extern fn fsbt_zig_resumes() c_int;
 extern fn fsbt_zig_loop() *anyopaque;
+extern fn fsbt_zig_not_authorized() i32;
 
 const DEFER: i32 = 1; // WASMOS_SYS_CHAN_DEFER
 const NOMEM: i32 = -6; // WASMOS_NOMEM
@@ -111,6 +112,25 @@ test "the holder's reserve, the shared pool, and the holder's hangup" {
     trust.onHangup(t, NO_ENDPOINT, 6);
     try std.testing.expect(!trust.bound(t));
     try std.testing.expect(!trust.mayUnmount(t, 6));
+}
+
+// Part of #690: a backend serves FS requests only to fs-manager. Every request
+// but BACKEND_INFO waits while `fs.vfs` is unbound, is served from the
+// holder's context and refused from every other.
+test "requests are served only from the holder" {
+    var b = Backend{};
+    const t = trust.create(&ops, &b, null, trust.RESERVE_DEFAULT).?;
+    try std.testing.expectEqual(DEFER, trust.mayServe(t, 5));
+    try std.testing.expectEqual(DEFER, trust.mayServe(t, 6));
+    const NOT_AUTHORIZED = fsbt_zig_not_authorized();
+    trust.bind(t, 10);
+    try std.testing.expectEqual(@as(i32, 0), trust.mayServe(t, 5));
+    try std.testing.expectEqual(NOT_AUTHORIZED, trust.mayServe(t, 6));
+    trust.bind(t, 11);
+    try std.testing.expectEqual(NOT_AUTHORIZED, trust.mayServe(t, 5));
+    try std.testing.expectEqual(@as(i32, 0), trust.mayServe(t, 6));
+    trust.onHangup(t, NO_ENDPOINT, 6);
+    try std.testing.expectEqual(DEFER, trust.mayServe(t, 6));
 }
 
 test "the watch form starts on the loop" {

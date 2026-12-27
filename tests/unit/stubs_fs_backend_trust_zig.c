@@ -82,6 +82,12 @@ int fsbt_zig_resumes(void) {
     return g_resumes;
 }
 
+/* The packed code a request from a context other than the holder's completes
+ * with. */
+int32_t fsbt_zig_not_authorized(void) {
+    return WASMOS_ERR_FS_NOT_AUTHORIZED;
+}
+
 /* sizeof(fsbt_info_t), then the offsets of kind, context, msg and ref. */
 void fsbt_zig_layout(uint32_t out[5]) {
     out[0] = (uint32_t)sizeof(fsbt_info_t);

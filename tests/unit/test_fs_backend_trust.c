@@ -197,8 +197,18 @@ static int32_t b_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_cha
         (void)fsbt_backend_info(&g_trust, &info);
         return 0;
     }
-    /* Any other request reports the opener it would believe: the claimed
-     * context is the payload's first word. */
+    /* Any other request is served only from the holder (fsbt_may_serve): it
+     * waits in its SQ while `fs.vfs` is unbound and is refused from any other
+     * context. Served, it reports the opener it would believe (the claimed
+     * context is the payload's first word) and whether UNMOUNT is honoured. */
+    int32_t serve = fsbt_may_serve(&g_trust, req->client_context);
+    if (serve == WASMOS_SYS_CHAN_DEFER) {
+        return serve;
+    }
+    if (serve != 0) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, serve, 0, 0, 0);
+        return 0;
+    }
     uint32_t claimed = 0;
     if (req->length >= 4u) {
         memcpy(&claimed, req->payload, 4);
@@ -612,8 +622,8 @@ static void test_admission_reserve_and_pool(void) {
           "two other contexts share the pool");
     CHECK(ps[2].calls == 1 && ps[2].status == WASMOS_NOMEM, "a third is NOMEM");
     rec_t r;
-    ask(probe, &p[0], FS_IPC_OPEN_REQ, 5, &r);
-    CHECK(r.calls == 1 && r.reply[0] == 0, "a forged opener on another channel reads as 0");
+    CHECK(fsbt_opener_of(&g_trust, probe->kp.ctx, 5) == 0,
+          "a forged opener from another context reads as 0");
     ask(fsm, &h[0], FS_IPC_OPEN_REQ, 5, &r);
     CHECK(r.calls == 1 && r.reply[0] == 5, "the holder's opener is believed");
     CHECK(!fsbt_may_unmount(&g_trust, fsm->kp.ctx), "no mount owner before a BACKEND_INFO");
@@ -623,8 +633,7 @@ static void test_admission_reserve_and_pool(void) {
     CHECK(r.calls == 1 && r.reply[0] == 0, "another context's names nobody");
     ask(fsm, &h[0], FS_IPC_OPEN_REQ, 0, &r);
     CHECK(r.reply[1] == 1, "UNMOUNT is honoured from the mount owner");
-    ask(probe, &p[0], FS_IPC_OPEN_REQ, 0, &r);
-    CHECK(r.reply[1] == 0, "...and from no other context");
+    CHECK(!fsbt_may_unmount(&g_trust, probe->kp.ctx), "...and from no other context");
 
     /* sysfs's reserve is 20. */
     reset();
@@ -645,6 +654,46 @@ static void test_admission_reserve_and_pool(void) {
         opened += ss[i].calls == 1 && ss[i].status == 0;
     }
     CHECK(opened == 20, "sysfs admits the holder's 20");
+}
+
+/* Part of #690: a backend serves FS requests only to fs-manager. A channel
+ * from another context opens from the shared pool and is answered
+ * BACKEND_INFO, but every other request on it completes FS_NOT_AUTHORIZED; a
+ * request that arrives while `fs.vfs` is unbound waits in its SQ and is
+ * judged at the bind. */
+static void test_requests_are_served_only_from_the_holder(void) {
+    reset();
+    party_t* fsm = party_new(0);
+    party_t* probe = party_new(0);
+    fsbt_bind(&g_trust, (int32_t)fsm->ep);
+    wasmos_sys_chan_t h, p;
+    st_t hs, ps;
+    offer(fsm, &h, &hs);
+    offer(probe, &p, &ps);
+    pump();
+    CHECK(hs.status == 0 && ps.status == 0, "both channels open");
+    rec_t r;
+    ask(fsm, &h, FS_IPC_STAT_REQ, 5, &r);
+    CHECK(r.calls == 1 && r.status == 0 && r.reply[0] == 5, "the holder's request is served");
+    ask(probe, &p, FS_IPC_STAT_REQ, 5, &r);
+    CHECK(r.calls == 1 && r.status == WASMOS_ERR_FS_NOT_AUTHORIZED, "another context's is refused");
+    ask(probe, &p, WASMOS_IPC_SHUTDOWN_REQ, 0, &r);
+    CHECK(r.calls == 1 && r.status == WASMOS_ERR_FS_NOT_AUTHORIZED, "...an UNMOUNT included");
+    ask(probe, &p, FSMGR_IPC_BACKEND_INFO_REQ, 0, &r);
+    CHECK(r.calls == 1 && r.status == 0 && r.reply[0] == 0,
+          "its BACKEND_INFO is answered and names nobody");
+
+    /* The holder ends: the probe's next request waits, and the probe's
+     * context, bound as the next holder, is served. */
+    g_dead[fsm->kp.ctx] = 1;
+    sim_kill(&g_sim, fsm->kp.ctx);
+    pump();
+    CHECK(!fsbt_bound(&g_trust), "the holder's end unbinds");
+    ask(probe, &p, FS_IPC_STAT_REQ, 7, &r);
+    CHECK(r.calls == 0, "a request while unbound waits");
+    fsbt_bind(&g_trust, (int32_t)probe->ep);
+    pump();
+    CHECK(r.calls == 1 && r.status == 0 && r.reply[0] == 7, "...and is served at the bind");
 }
 
 /* The holder's hangup clears the owner and restarts the resolution; a new
@@ -726,6 +775,7 @@ int main(void) {
     test_a_lenders_fifth_deferred_offer_is_nomem();
     test_backend_info_before_the_bind_is_held();
     test_admission_reserve_and_pool();
+    test_requests_are_served_only_from_the_holder();
     test_holder_hangup_and_the_next_holder();
     test_holder_hangup_restarts_the_watch();
     printf("test_fs_backend_trust: %d checks, %d failures\n", g_checks, g_failures);

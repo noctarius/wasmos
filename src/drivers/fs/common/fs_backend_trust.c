@@ -439,3 +439,10 @@ uint32_t fsbt_opener_of(const fs_backend_trust_t* t, uint32_t context, uint32_t 
 int fsbt_may_unmount(const fs_backend_trust_t* t, uint32_t context) {
     return t->mount_owner != 0u && context == t->mount_owner;
 }
+
+int32_t fsbt_may_serve(const fs_backend_trust_t* t, uint32_t context) {
+    if (!fsbt_bound(t)) {
+        return WASMOS_SYS_CHAN_DEFER;
+    }
+    return context == t->holder_context ? 0 : WASMOS_ERR_FS_NOT_AUTHORIZED;
+}

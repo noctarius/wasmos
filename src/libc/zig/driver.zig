@@ -929,6 +929,17 @@ pub const trust = struct {
     pub fn mayUnmount(t: *const Trust, context: u32) bool {
         return fsbt_may_unmount(t, context) != 0;
     }
+
+    pub extern fn fsbt_may_serve(t: *const Trust, context: u32) i32;
+
+    /// Whether a channel request other than BACKEND_INFO from `context` is
+    /// served (fsbt_may_serve): 0 from the `fs.vfs` holder's context;
+    /// chan.DEFER while the name is unbound, which on_request returns so the
+    /// record waits in its SQ until the bind; WASMOS_ERR_FS_NOT_AUTHORIZED
+    /// from any other context, which the request completes with.
+    pub fn mayServe(t: *const Trust, context: u32) i32 {
+        return fsbt_may_serve(t, context);
+    }
 };
 
 /// A backend's side of FS_IPC_READDIR_REQ: the Zig form of

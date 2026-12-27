@@ -16,6 +16,9 @@
  *  - admission of channel offers (fsbt_on_open / fsbt_on_drop): deferred
  *    while the name is unbound; the holder's context up to the backend's
  *    reserve; every other context from one shared pool;
+ *  - service of channel requests (fsbt_may_serve): every request but
+ *    BACKEND_INFO is served only from the holder's context, so the shared
+ *    pool carries BACKEND_INFO and refusals and nothing else;
  *  - BACKEND_INFO: one that arrives before the bind is held and answered at
  *    the bind; from the holder it names the mount owner and makes the backend
  *    ready;
@@ -265,6 +268,14 @@ uint32_t fsbt_opener_of(const fs_backend_trust_t* t, uint32_t context, uint32_t 
 
 /* 1 when an UNMOUNT from `context` is honoured: it is the mount owner's. */
 int fsbt_may_unmount(const fs_backend_trust_t* t, uint32_t context);
+
+/* Whether a channel request other than BACKEND_INFO from `context` is served
+ * (docs/architecture/33-completion-ports.md, "What a backend believes, and
+ * from whom"): 0 from the holder's context; WASMOS_SYS_CHAN_DEFER while
+ * `fs.vfs` is unbound, which on_request returns so the record waits in its SQ
+ * until the bind resumes the service; WASMOS_ERR_FS_NOT_AUTHORIZED from any
+ * other context, which the request completes with. */
+int32_t fsbt_may_serve(const fs_backend_trust_t* t, uint32_t context);
 
 #ifdef __cplusplus
 }

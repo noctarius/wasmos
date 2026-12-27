@@ -1,11 +1,13 @@
 /* fs_manager.c - VFS multiplexer service ("fs.vfs"): routes file operations to
  * the FS backend drivers (fs-fat, fs-init) by mount-name prefix, with
- * per-context client state tracked in a custom bump+chunk heap.  Backends are
- * found by subscribing to the FSMGR_BACKEND_CLASS service class and pulling each
+ * per-context client state tracked in a growable table of fixed-size chunks
+ * (fs_manager_clients.h) allocated with libc malloc.  Backends are found by
+ * subscribing to the FSMGR_BACKEND_CLASS service class and pulling each
  * provider's FSMGR_IPC_BACKEND_INFO, so the set is rebuilt on (re)start. */
 #include "wasmos/args.h"
 #include <stdint.h>
 #include "stdio.h"
+#include "stdlib.h"
 #include "string.h"
 #include "sys/stat.h" /* S_IFMT / S_IFDIR, for validating a chdir target */
 #include "wasmos/api.h"
@@ -86,49 +88,15 @@ static int32_t g_release_request_id = 0;
 static fs_backend_t g_backends[FS_BACKEND_CAP];
 /* The mount_id the next backend to take a slot is given. */
 static uint32_t g_next_mount_id = 0;
-extern uint8_t __heap_base;
 
 static fs_client_table_t g_clients;
-static uint32_t g_heap_cursor = 0;
-static uint32_t g_heap_limit = 0;
 
-/* Initialise the custom bump heap starting at &__heap_base. */
-static void fsmgr_heap_init(void) {
-    g_heap_cursor = addr_cast(uint32_t, &__heap_base);
-    g_heap_limit = (uint32_t)__builtin_wasm_memory_size(0) * 65536u;
-    if (g_heap_cursor > g_heap_limit) {
-        g_heap_cursor = g_heap_limit;
-    }
-}
-
-/* Bump-allocate size bytes aligned to align (must be power-of-two);
- * grows WASM memory pages on demand.  Memory is never freed. */
-static void* fsmgr_heap_alloc(uint32_t size, uint32_t align) {
-    uint32_t aligned = 0;
-    uint32_t end = 0;
-    if (align == 0 || (align & (align - 1u)) != 0u) {
-        return 0;
-    }
-    aligned = (g_heap_cursor + (align - 1u)) & ~(align - 1u);
-    if (aligned < g_heap_cursor) {
-        return 0;
-    }
-    end = aligned + size;
-    if (end < aligned) {
-        return 0;
-    }
-    while (end > g_heap_limit) {
-        if (__builtin_wasm_memory_grow(0, 1) == (size_t)-1) {
-            return 0;
-        }
-        g_heap_limit += 65536u;
-    }
-    g_heap_cursor = end;
-    return ptr_cast(void, aligned);
-}
-
+/* The client table's memory comes from libc's heap, which owns linear memory
+ * from __heap_base and which every library linked here (list_t among them)
+ * allocates from too; it grows linear memory with memory.grow up to the
+ * module's max_memory (linker.metadata). */
 void* fsmgr_clients_alloc_chunk(uint32_t size) {
-    return fsmgr_heap_alloc(size, 8u);
+    return malloc(size);
 }
 
 /* Whether an FS IPC request type carries file DATA in the client's buffer, which
@@ -3236,7 +3204,7 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
     }
 }
 
-/* Service entry point.  Brings up the bump heap and the endpoints (a service
+/* Service entry point.  Brings up the endpoints (a service
  * endpoint published as "fs.vfs", a reply endpoint every request to a backend is
  * sent from, and the release endpoint), registers the service name, signals
  * readiness, then discovers the FS backends and serves requests forever.
@@ -3273,7 +3241,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     int32_t proc_endpoint = wasmos_startup_proc_endpoint();
 
     g_proc_endpoint = proc_endpoint;
-    fsmgr_heap_init();
     g_reply_endpoint = wasmos_ipc_create_endpoint();
     g_fs_endpoint = wasmos_ipc_create_endpoint();
     g_release_endpoint = wasmos_ipc_create_endpoint();

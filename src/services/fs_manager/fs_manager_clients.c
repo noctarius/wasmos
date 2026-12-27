@@ -180,8 +180,8 @@ fs_client_state_t* fsmgr_client_get(fs_client_table_t* table, int32_t context_id
         return state;
     }
     /* A released slot first: claiming past the high-water mark while one is free
-     * would cost a slot of the bump heap per process that ever touched the
-     * filesystem, since nothing on that heap is ever freed. */
+     * would grow the table by a slot per process that ever touched the
+     * filesystem, since a chunk is never freed. */
     for (chunk = table->chunks; chunk; chunk = chunk->next) {
         for (uint32_t i = 0; i < chunk->used; ++i) {
             if (!chunk->slots[i].in_use) {

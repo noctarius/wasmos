@@ -12,12 +12,11 @@ stack_pages = 32
 heap_pages = 32
 
 # Link-time memory in bytes (docs/toolchain.md). The per-client table grows from
-# fs-manager's own bump heap with `memory.grow`, one FS_CLIENT_CHUNK_CAP-slot
-# chunk (about 55 KiB, most of it FSMGR_PATH_MAX working directories) at a
-# time, which the runtime refuses once the declared
-# maximum is reached. At the
-# toolchain default of one page, min == max, so the table could not grow at all:
-# the first chunk only just fit, and the 33rd concurrent client had none.
+# libc's malloc heap, which grows linear memory with `memory.grow`, one
+# FS_CLIENT_CHUNK_CAP-slot chunk (about 55 KiB, most of it FSMGR_PATH_MAX working
+# directories) at a time; the runtime refuses to grow past the declared maximum.
+# At the toolchain default of one page, min == max, so the table could not grow
+# at all: the first chunk only just fit, and the 33rd concurrent client had none.
 # max_memory MUST exceed initial_memory for the heap to grow.
 #
 # The static data includes the request-record table, whose records each carry

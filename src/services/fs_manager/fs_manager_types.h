@@ -9,8 +9,8 @@
 #include "wasmos_driver_abi.h"
 
 /* Slots per client-state chunk, not a global ceiling: the chunk list grows by
- * one FS_CLIENT_CHUNK_CAP-slot chunk from the bump heap whenever every existing
- * slot is taken, so the real limit is the heap. */
+ * one FS_CLIENT_CHUNK_CAP-slot chunk from the heap (malloc) whenever every
+ * existing slot is taken, so the real limit is the heap. */
 #define FS_CLIENT_CHUNK_CAP 32 /* max concurrent per-context client state slots */
 /* Hard cap on simultaneously registered backends; a class event for a ninth
  * provider finds no free slot and is dropped. */
@@ -48,10 +48,10 @@ typedef struct {
     int32_t close_request_id;
     /* The absolute path the file was opened as, for listing (lsof). Allocated
      * the first time this slot holds a file and kept with the slot across
-     * every later open, close and client: fs-manager's heap never frees, so a
-     * buffer per open would leak, and inline storage would cost every slot of
-     * every client the full length whether used or not. NULL when the
-     * allocation failed; the file is then listed without a path. */
+     * every later open, close and client, so only a slot's first open
+     * allocates; inline storage would cost every slot of every client the full
+     * length whether used or not. NULL when the allocation failed; the file is
+     * then listed without a path. */
     char* path;
 } fsmgr_client_fd_t;
 

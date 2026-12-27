@@ -20,14 +20,15 @@ typedef struct fs_client_chunk {
 } fs_client_chunk_t;
 
 /* The table is a list of fixed-size chunks that only grows: a chunk is never
- * freed, because fs-manager's heap is a bump allocator. */
+ * freed, and a released state's slot is claimed again by the next client
+ * (fsmgr_client_get), so a state's address stays valid while fs-manager runs. */
 typedef struct {
     fs_client_chunk_t* chunks;
 } fs_client_table_t;
 
 /* Memory for one chunk, or NULL when the heap is exhausted. Provided by the
- * linking unit: fs_manager.c's bump heap in the service, malloc in the host test.
- * The table zeroes what it receives. */
+ * linking unit: malloc in the service (fs_manager.c), and malloc behind a call
+ * counter in the host test. The table zeroes what it receives. */
 void* fsmgr_clients_alloc_chunk(uint32_t size);
 
 /* The state held for `context_id`, or NULL when it has none. */

@@ -2275,8 +2275,7 @@ static void net_stack_take_tx_doorbell(void) {
         net_socket_t* socket = &g_socket_pool.sockets[i];
         if (socket->state == NET_SOCKET_LINGER) {
             (void)net_stack_linger_step(socket);
-        } else if (socket->state != NET_SOCKET_FREE &&
-                   !wasmos_ringbuf_is_empty(&socket->tx_ring)) {
+        } else if (socket->state != NET_SOCKET_FREE && !wasmos_ringbuf_is_empty(&socket->tx_ring)) {
             net_stack_drain_socket_tx(socket);
         }
     }

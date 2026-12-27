@@ -1741,6 +1741,37 @@ linked feature documents for rationale and rollout plans.
   block cap at every step size). Not built: bzlib's BZFILE functions
   (`BZ2_bzopen`, `BZ2_bzRead`, ...), since `BZ2_bzdopen` needs `fdopen`
   (#1174).
+- LZMA/XZ is a system library (#1165, doc 41): `liblzma.wlp` is xz-utils'
+  liblzma 5.8.5 (`libs/xz`, a subtree of `github.com/tukaani-project/xz` at
+  the signed tag `v5.8.5`, tag object `80e7533bc9`, commit `4ff438ec45`,
+  unmodified) compiled from an explicit source list with hand-written
+  defines (`scripts/buildgen/xz_sources.py`): no autotools or CMake run and
+  nothing under `tests/` is in a build edge (CVE-2024-3094); no threads (the
+  `_mt` coders are not built), no assembly or CLMUL/ARM64 CRC; checks CRC32,
+  CRC64, SHA-256; filters LZMA1, LZMA2, delta and the BCJ filters, encoders
+  and decoders; the .lzma, MicroLZMA and lzip formats. It sits behind the
+  flat API of `wasmos/liblzma.h` (.xz one-shot calls over one or more
+  streams with stream padding, bound, compressing and decompressing streams;
+  error domain `lzma`, id 53; a decoder decodes within a memory limit,
+  `WASMOS_LZMA_MEMLIMIT_DEFAULT` = 128 MiB or the caller's, and refuses a
+  stream that needs more before allocating its dictionary) and liblzma's own
+  `lzma.h` API with its `lzma/` subheaders, which it exports; liblzma's
+  internals stay hidden. Bound for C, Zig, Rust, Go and AssemblyScript;
+  static programs link `liblzma.a`. Its switch is `WASMOS_LIB_LZMA` in the
+  "Libraries" menu (default y). libc gained `memchr` for liblzma's filter
+  string parser. `tests/test_liblzma.py` runs `examples/c/liblzma_probe` (C,
+  `-llzma`, including `lzma_alone_*`, three runs and AOT) and the
+  `liblzma_*` probe of every other language; `tests/unit/test_liblzma.c`
+  (also under ASan/UBSan) covers round trips at several presets with every
+  check, the xz CLI's streams (single- and multi-threaded) and its
+  single-threaded bytes byte for byte, `lzma_alone_*` and raw LZMA1, two
+  streams with and without padding, every cut inside the second, junk and
+  bad padding after the first, every truncation, a bad magic, check value,
+  check type and filter ID, every bit flip, short buffers, refused
+  arguments, the flush and finish sequencing of compressing streams, and the
+  decoder's largest allocation under its memory limit (a header asking for a
+  1.5 GiB dictionary at every step size, and the second stream of a
+  sequence).
 - A running WARP program loads libraries with `dlopen` (#713, doc 41,
   "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
   running link set, and libc's `dlfcn.h` reads the package, answers the

@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBLZMA_PROBE
+    bool "liblzma_probe (compression checks of liblzma.wlp and the liblzma API it exports)"
+    default y
+    depends on WASMOS_LIB_LZMA

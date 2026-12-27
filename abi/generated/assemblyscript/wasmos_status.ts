@@ -71,6 +71,7 @@ export const WASMOS_ERR_DOMAIN_TLS: u16 = 49;
 export const WASMOS_ERR_DOMAIN_ZLIB: u16 = 50;
 export const WASMOS_ERR_DOMAIN_ZSTD: u16 = 51;
 export const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
+export const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -654,6 +655,13 @@ export const WASMOS_ERR_BZIP2_NO_SPACE: i32 = -0x00340003; // a one-shot call's 
 export const WASMOS_ERR_BZIP2_TRAILING: i32 = -0x00340004; // bytes after the last stream that begin no other (a stream begins with 'B')
 export const WASMOS_ERR_BZIP2_TOO_LARGE: i32 = -0x00340005; // the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it
 export const WASMOS_ERR_BZIP2_FAILED: i32 = -0x00340006; // libbzip2 failed for a reason none of the other codes names: an inconsistent stream state
+export const WASMOS_ERR_LZMA_DATA: i32 = -0x00350001; // the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data
+export const WASMOS_ERR_LZMA_TRUNCATED: i32 = -0x00350002; // the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows
+export const WASMOS_ERR_LZMA_NO_SPACE: i32 = -0x00350003; // a one-shot call's output buffer is shorter than its result
+export const WASMOS_ERR_LZMA_TRAILING: i32 = -0x00350004; // bytes after the last stream and its padding that begin no other (a stream begins with 0xFD)
+export const WASMOS_ERR_LZMA_TOO_LARGE: i32 = -0x00350005; // the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it
+export const WASMOS_ERR_LZMA_OPTIONS: i32 = -0x00350006; // the stream names a filter, filter option or integrity check type this build of liblzma does not support
+export const WASMOS_ERR_LZMA_FAILED: i32 = -0x00350007; // liblzma failed for a reason none of the other codes names: an inconsistent stream state
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -732,6 +740,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_ZLIB: return "zlib";
     case WASMOS_ERR_DOMAIN_ZSTD: return "zstd";
     case WASMOS_ERR_DOMAIN_BZIP2: return "bzip2";
+    case WASMOS_ERR_DOMAIN_LZMA: return "lzma";
     default: return "unknown";
   }
 }
@@ -1319,6 +1328,13 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_BZIP2_TRAILING: return "bytes after the last stream that begin no other (a stream begins with 'B')";
     case WASMOS_ERR_BZIP2_TOO_LARGE: return "the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it";
     case WASMOS_ERR_BZIP2_FAILED: return "libbzip2 failed for a reason none of the other codes names: an inconsistent stream state";
+    case WASMOS_ERR_LZMA_DATA: return "the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data";
+    case WASMOS_ERR_LZMA_TRUNCATED: return "the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows";
+    case WASMOS_ERR_LZMA_NO_SPACE: return "a one-shot call's output buffer is shorter than its result";
+    case WASMOS_ERR_LZMA_TRAILING: return "bytes after the last stream and its padding that begin no other (a stream begins with 0xFD)";
+    case WASMOS_ERR_LZMA_TOO_LARGE: return "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it";
+    case WASMOS_ERR_LZMA_OPTIONS: return "the stream names a filter, filter option or integrity check type this build of liblzma does not support";
+    case WASMOS_ERR_LZMA_FAILED: return "liblzma failed for a reason none of the other codes names: an inconsistent stream state";
     default: return "unknown error";
   }
 }

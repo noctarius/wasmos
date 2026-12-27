@@ -14,6 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import coroutines_sources
 import mbedtls_modules
 import openlibm_sources
 from wasmos_rules import lang_available, native_libsys_modules
@@ -73,6 +74,15 @@ HOST_ASM = R(
     if _ARCH in ("arm64", "aarch64")
     else "src/shared/coroutines/coroutines_x86_64.S"
 )
+
+# The coroutine runtimes a suite links (coroutines_sources.py): each runtime's
+# file, the shared core and the define that builds the core for it. The define
+# applies to the whole multi-source command; no other source reads it.
+CORO_WASM = [*map(str, coroutines_sources.wasm(ROOT)), coroutines_sources.WASM_DEFINE]
+CORO_NATIVE = [
+    *map(str, coroutines_sources.native(ROOT)),
+    coroutines_sources.NATIVE_DEFINE,
+]
 
 # The arch headers matching the host, for a suite whose kernel source reaches an
 # arch inline (arch/arch_context.h selects on WASMOS_ARCH_AARCH64). The syscall
@@ -336,7 +346,7 @@ TESTS = [
     (RUN, 'test_cli_ls_order', []),
     (CC, 'test_cli_path', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_path.c'), R('src/services/cli/cli_path.c')]),
     (RUN, 'test_cli_path', []),
-    (CC, 'test_cli_file', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file.c'), R('src/services/cli/cli_file.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
+    (CC, 'test_cli_file', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file.c'), R('src/services/cli/cli_file.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c')]),
     (RUN, 'test_cli_file', []),
     (CC, 'test_vt_outmux', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_outmux.c'), R('src/services/vt/vt_outmux.c')]),
     (RUN, 'test_vt_outmux', []),
@@ -371,42 +381,42 @@ TESTS = [
     (RUN, 'test_wfs_format', []),
     (CC, 'test_wfs_mkfs', ['-std=c11', '-Wall', '-Wextra', '-Werror', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_mkfs.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/drivers/fs/wfs/wfs_super.c')]),
     (RUN, 'test_wfs_mkfs', []),
-    (CC, 'test_wfs_mount', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_mount.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_mount', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_mount.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_mount', []),
-    (CC, 'test_wfs_extent', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_extent', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_extent', []),
-    (CC, 'test_wfs_namespace', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/utils/fsck_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_namespace.c'), R('src/utils/fsck_wfs/wfs_fsck.c'), R('src/drivers/fs/wfs/wfs_namespace.c'), R('src/drivers/fs/wfs/wfs_dirent.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_path.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_namespace', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/utils/fsck_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_namespace.c'), R('src/utils/fsck_wfs/wfs_fsck.c'), R('src/drivers/fs/wfs/wfs_namespace.c'), R('src/drivers/fs/wfs/wfs_dirent.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_path.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_namespace', []),
     # Locals start as a fixed non-zero pattern, so a step of the stackless truncate
     # task that reads a local an earlier step set fails here instead of passing on
     # whatever the stack held. Regression: #1120
-    (CC, 'test_wfs_truncate', [*C11, '-ftrivial-auto-var-init=pattern', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_truncate', [*C11, '-ftrivial-auto-var-init=pattern', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_truncate', []),
-    (CC, 'test_wfs_read_direct', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_read_direct.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_read_direct', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_read_direct.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_read_direct', []),
-    (CC, 'test_wfs_write', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_write.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_write', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_write.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_write', []),
-    (CC, 'test_wfs_sync', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_sync.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_sync', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_sync.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_sync', []),
-    (CC, 'test_wfs_fsck', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/utils/fsck_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_fsck.c'), R('src/utils/fsck_wfs/wfs_fsck.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_fsck', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/utils/fsck_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_fsck.c'), R('src/utils/fsck_wfs/wfs_fsck.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_fsck', []),
-    (CC, 'test_wfs_journal', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_journal.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_journal', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_journal.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_journal', []),
-    (CC, 'test_wfs_recover', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_recover.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_namespace.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_dirent.c'), R('src/drivers/fs/wfs/wfs_path.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_recover', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_recover.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_namespace.c'), R('src/drivers/fs/wfs/wfs_write.c'), R('src/drivers/fs/wfs/wfs_truncate.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_dirent.c'), R('src/drivers/fs/wfs/wfs_path.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_recover', []),
-    (CC, 'test_wfs_alloc', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_alloc', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_alloc.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_alloc', []),
     (CC, 'test_wfs_dirent', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_dirent.c'), R('src/drivers/fs/wfs/wfs_dirent.c'), R('src/drivers/fs/wfs/wfs_crc32c.c')]),
     (RUN, 'test_wfs_dirent', []),
     (CC, 'test_wfs_bitmap', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), R('tests/unit/test_wfs_bitmap.c'), R('src/drivers/fs/wfs/wfs_bitmap.c')]),
     (RUN, 'test_wfs_bitmap', []),
-    (CC, 'test_wfs_dir', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_dir.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_dir', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_dir.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_dir', []),
-    (CC, 'test_wfs_populate', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_populate.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_populate', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_populate.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_populate', []),
-    (CC, 'test_wfs_read', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_read.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_read', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_read.c'), R('src/drivers/fs/wfs/wfs_read.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_read', []),
-    (CC, 'test_wfs_path', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_path.c'), R('src/drivers/fs/wfs/wfs_path.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wfs_path', [*C11, "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/wfs'), "-I" + R('src/tools/mkfs_wfs'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_wfs_path.c'), R('src/drivers/fs/wfs/wfs_path.c'), R('src/drivers/fs/wfs/wfs_mount.c'), R('src/drivers/fs/wfs/wfs_journal.c'), R('src/drivers/fs/wfs/wfs_sync.c'), R('src/drivers/fs/wfs/wfs_recover.c'), R('src/drivers/fs/wfs/wfs_dir.c'), R('src/drivers/fs/wfs/wfs_extent.c'), R('src/drivers/fs/wfs/wfs_extent_write.c'), R('tests/unit/stubs_wfs_block_server.c'), R('src/drivers/fs/wfs/wfs_ops.c'), R('src/drivers/fs/wfs/wfs_block.c'), R('src/drivers/fs/wfs/wfs_super.c'), R('src/drivers/fs/wfs/wfs_crc32c.c'), R('src/tools/mkfs_wfs/wfs_mkfs.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wfs_path', []),
     (CC, 'test_irq_sharing', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), R('tests/unit/test_irq_sharing.c'), R('src/kernel/irq_sharing.c')]),
     (RUN, 'test_irq_sharing', []),
@@ -450,11 +460,11 @@ TESTS = [
     (RUN, 'test_libsys_event_loop', []),
     (CC, 'test_libc_script_runner', [*C11, '-D_DEFAULT_SOURCE', '-iquote', R('src/libc/include'), '-iquote', R('tests/unit'), R('tests/unit/test_libc_script_runner.c'), R('src/libc/src/script.c')]),
     (RUN, 'test_libc_script_runner', []),
-    (CC, 'test_libsys_svc_watch', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_svc_watch.c'), R('src/libsys/wasm/svc_watch_wasm.c'), R('src/shared/coroutines/coroutines_wasm.c')]),
+    (CC, 'test_libsys_svc_watch', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_svc_watch.c'), R('src/libsys/wasm/svc_watch_wasm.c'), *CORO_WASM]),
     (RUN, 'test_libsys_svc_watch', []),
     (CC, 'test_libsys_sysfs_owner', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_libsys_sysfs_owner.c'), R('src/libsys/wasm/sysfs_owner_wasm.c')]),
     (RUN, 'test_libsys_sysfs_owner', []),
-    (CC, 'test_libsys_sysfs_owner_native', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_libsys_sysfs_owner_native.c'), R('tests/unit/stubs_native_libsys.c'), R('src/shared/coroutines/coroutines_native.c'), R('src/libsys/native/sysfs_owner_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
+    (CC, 'test_libsys_sysfs_owner_native', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_libsys_sysfs_owner_native.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/libsys/native/sysfs_owner_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
     (RUN, 'test_libsys_sysfs_owner_native', []),
     (CXX, 'test_warp_link_ipc.o', ['-std=c++17', '-Wall', '-Wno-unused-parameter', '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-c', R('src/kernel/warp/link_ipc.cpp')]),
     (CXX, 'test_hostcall_ipc', ['-Wall', '-Wno-unused-parameter', '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-x', 'c++', R('tests/unit/test_hostcall_ipc.cpp'), '-x', 'none', 'test_warp_link_ipc.o', '-x', 'c', R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/kernel/capability.c'), R('tests/unit/stubs_device_window.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c'), '-x', 'none']),
@@ -627,7 +637,7 @@ TESTS = [
     # unistd.c with its POSIX names renamed, so the harness keeps the host's own;
     # the libsys event loop and FS request future it waits on, compiled for the
     # host.
-    (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
+    (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c')]),
     (RUN, 'test_libc_fs', []),
     (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c'), R('src/libc/src/mem.c')]),
     (RUN, 'test_libc_string', []),
@@ -696,19 +706,20 @@ TESTS = [
     (RUN, 'test_service_name_watch', []),
     (CC, 'test_shutdown_order', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_shutdown_order.c'), R('src/kernel/shutdown_order.c')]),
     (RUN, 'test_shutdown_order', []),
-    (CC, 'test_wasm_coroutine_rust_core.o', [*C11, "-I" + R('src/libsys/wasm/include'), '-c', R('src/shared/coroutines/coroutines_wasm.c')]),
+    (CC, 'test_wasm_coroutine_rust_core.o', [*C11, "-I" + R('src/libsys/wasm/include'), coroutines_sources.WASM_DEFINE, '-c', R('src/shared/coroutines/coroutines_core.c')]),
+    (CC, 'test_wasm_coroutine_rust_runtime.o', [*C11, "-I" + R('src/libsys/wasm/include'), '-c', R('src/shared/coroutines/coroutines_wasm.c')]),
     (RUN, 'test_wasm_coroutine_rust', ['--test-threads=1']),
     (RUN, 'test_ipc_call_rust', ['--test-threads=1']),
     (RUN, 'test_fs_request_rust', ['--test-threads=1']),
-    (CC, 'test_wasm_coroutine', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_wasm_coroutine.c'), R('src/shared/coroutines/coroutines_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
+    (CC, 'test_wasm_coroutine', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_wasm_coroutine.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c')]),
     (RUN, 'test_wasm_coroutine', []),
-    (CC, 'test_service_runtime_wasm', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_service_runtime_wasm.c'), R('src/libsys/wasm/service_runtime_wasm.c'), R('src/shared/coroutines/coroutines_wasm.c')]),
+    (CC, 'test_service_runtime_wasm', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_service_runtime_wasm.c'), R('src/libsys/wasm/service_runtime_wasm.c'), *CORO_WASM]),
     (RUN, 'test_service_runtime_wasm', []),
-    (CC, 'test_native_coroutine', [*C11, "-I" + R('src/libsys/native/include'), R('tests/unit/test_native_coroutine.c'), R('src/shared/coroutines/coroutines_native.c'), HOST_ASM]),
+    (CC, 'test_native_coroutine', [*C11, "-I" + R('src/libsys/native/include'), R('tests/unit/test_native_coroutine.c'), *CORO_NATIVE, HOST_ASM]),
     (RUN, 'test_native_coroutine', []),
-    (CC, 'test_native_ipc_future', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_ipc_future.c'), R('tests/unit/stubs_native_libsys.c'), R('src/shared/coroutines/coroutines_native.c'), R('src/libsys/native/ipc_future_native.c'), R('src/libsys/native/service_runtime_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
+    (CC, 'test_native_ipc_future', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_ipc_future.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/libsys/native/ipc_future_native.c'), R('src/libsys/native/service_runtime_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
     (RUN, 'test_native_ipc_future', []),
-    (CC, 'test_native_svc_watch', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_svc_watch.c'), R('tests/unit/stubs_native_libsys.c'), R('src/shared/coroutines/coroutines_native.c'), R('src/libsys/native/svc_watch_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
+    (CC, 'test_native_svc_watch', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_svc_watch.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/libsys/native/svc_watch_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
     (RUN, 'test_native_svc_watch', []),
 ]
 # fmt: on
@@ -734,8 +745,9 @@ def _host_sdk_compiler(driver="clang"):
 
 def _beside(b, sources):
     """The headers in each source's own directory: what a quoted #include
-    resolves to before any -I path (src/shared/coroutines/coroutines_wasm.c
-    includes coroutines_core.h that way, and no suite names that directory)."""
+    resolves to before any -I path (src/shared/coroutines/coroutines_core.c
+    includes its runtime's glue header that way, and no suite names that
+    directory)."""
     files = []
     for d in sorted({Path(s).parent for s in sources}):
         files += b.glob("*.h", root=d)
@@ -879,8 +891,9 @@ def build(b):
     host.archive(KERNEL_MBEDTLS_LIB, mbedtls_objs)
     built.append(KERNEL_MBEDTLS_LIB)
 
-    # The Rust coroutine binding's host test links the core object the table
-    # builds (test_wasm_coroutine_rust_core.o); the table's RUN entry runs it.
+    # The Rust coroutine binding's host test links the two objects of the WASM
+    # coroutine runtime the table builds (test_wasm_coroutine_rust_core.o and
+    # test_wasm_coroutine_rust_runtime.o); the table's RUN entry runs it.
     if lang_available(b, "rust"):
         rust_test = "test_wasm_coroutine_rust"
         b.command(
@@ -891,11 +904,16 @@ def build(b):
                 unit / "test_wasm_coroutine.rs",
                 "-C",
                 "link-arg=test_wasm_coroutine_rust_core.o",
+                "-C",
+                "link-arg=test_wasm_coroutine_rust_runtime.o",
                 "-o",
                 rust_test,
             ],
             inputs=[unit / "test_wasm_coroutine.rs"],
-            implicit=["test_wasm_coroutine_rust_core.o"],
+            implicit=[
+                "test_wasm_coroutine_rust_core.o",
+                "test_wasm_coroutine_rust_runtime.o",
+            ],
             description=f"RUSTC[unit] {rust_test}",
         )
         built.append(rust_test)
@@ -1178,8 +1196,11 @@ def build(b):
                 "wasm-coroutine",
                 {"coroutine": libc / "zig/coroutine.zig"},
                 unit / "test_wasm_coroutine.zig",
-                c_sources=[ROOT / "src/shared/coroutines/coroutines_wasm.c"],
-                c_flags=[f"-I{libsys_wasm / 'include'}"],
+                c_sources=coroutines_sources.wasm(ROOT),
+                c_flags=[
+                    f"-I{libsys_wasm / 'include'}",
+                    coroutines_sources.WASM_DEFINE,
+                ],
                 deps=["coroutine"],
             )
         )
@@ -1190,11 +1211,12 @@ def build(b):
                 {"coroutine": libc / "zig/coroutine.zig"},
                 unit / "test_wasm_event_loop.zig",
                 c_sources=[
-                    ROOT / "src/shared/coroutines/coroutines_wasm.c",
+                    *coroutines_sources.wasm(ROOT),
                     libsys_wasm / "ipc_future_wasm.c",
                     unit / "stubs_wasm_loop_ipc.c",
                 ],
                 c_flags=[
+                    coroutines_sources.WASM_DEFINE,
                     f"-I{libsys_wasm / 'include'}",
                     f"-I{libc / 'include'}",
                     f"-I{drivers / 'include'}",
@@ -1318,7 +1340,7 @@ def build(b):
                 unit / "test_libui_zig.zig",
                 c_sources=[
                     ROOT / "src/libui/zig/libui_shim.c",
-                    ROOT / "src/shared/coroutines/coroutines_wasm.c",
+                    *coroutines_sources.wasm(ROOT),
                     libsys_wasm / "ipc_future_wasm.c",
                     unit / "stubs_wasm_loop_ipc.c",
                     unit / "stubs_libui_zig.c",
@@ -1327,6 +1349,7 @@ def build(b):
                 c_flags=[
                     "-fno-builtin",
                     "-DWASMOS_LIBUI_SHIM_TEST_SEAMS=1",
+                    coroutines_sources.WASM_DEFINE,
                     f"-I{ROOT / 'src/libui/include'}",
                     f"-I{libsys_wasm / 'include'}",
                     f"-I{libc / 'include'}",
@@ -1441,14 +1464,15 @@ def build(b):
                 unit / "test_native_coroutine.zig",
                 module_deps={"libsys": ["libsys_c"]},
                 c_sources=[
-                    ROOT / "src/shared/coroutines/coroutines_native.c",
+                    *coroutines_sources.native(ROOT),
                     libsys_native / "ipc_future_native.c",
                     libsys_native / "service_runtime_native.c",
                     libsys_native / "zig/libsys_native.c",
                     unit / "stubs_native_libsys.c",
                     HOST_ASM,
                 ],
-                c_flags=native_inc + [f"-I{libc / 'include'}"],
+                c_flags=native_inc
+                + [f"-I{libc / 'include'}", coroutines_sources.NATIVE_DEFINE],
                 deps=["libsys"],
                 module_flags=native_inc,
             )
@@ -1477,7 +1501,7 @@ def build(b):
         fixture = "test_wasm_coroutine_fixture.wasm"
         fixture_srcs = [
             unit / "wasm_coroutine_warp_fixture.c",
-            ROOT / "src/shared/coroutines/coroutines_wasm.c",
+            *coroutines_sources.wasm(ROOT),
             libc / "src/string.c",
             libc / "src/ctype.c",
         ]
@@ -1494,6 +1518,7 @@ def build(b):
                 "-Wl,--export=wasmos_coroutine_wasm_test",
                 f"-I{libsys_wasm / 'include'}",
                 f"-I{libc / 'include'}",
+                coroutines_sources.WASM_DEFINE,
                 *fixture_srcs,
                 "-o",
                 fixture,

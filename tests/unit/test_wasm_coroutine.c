@@ -1,8 +1,8 @@
 /* Runtime-behaviour tests for the WASM stackless coroutine/future core.
  *
- * The core under test is real: this binary links src/shared/coroutines/coroutines_wasm.c
- * and ipc_future_wasm.c and runs them on the build host, not inside WARP. What
- * is replaced is the layer beneath them, the WASM host-call imports:
+ * The core under test is real: this binary links src/shared/coroutines/
+ * coroutines_core.c and coroutines_wasm.c and ipc_future_wasm.c and runs them on the build host,
+ * not inside WARP. What is replaced is the layer beneath them, the WASM host-call imports:
  * WASMOS_WASM_IMPORT expands to nothing off wasm, so the definitions below link
  * in place of the kernel's shims and turn the transport into a scripted
  * single-message queue.

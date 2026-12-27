@@ -2,7 +2,8 @@
  * (src/services/cli/cli_file.c), against a scripted fs-manager.
  *
  * cli_file.c is compiled on the host over the libsys FS futures
- * (ipc_future_wasm.c, coroutines_wasm.c) and the shell's event loop, and the
+ * (ipc_future_wasm.c, coroutines_wasm.c, coroutines_core.c) and the shell's
+ * event loop, and the
  * host calls it reaches are defined here. The fake kernel holds one queue, the
  * shell's endpoint. A request sent to the live fs-manager is answered at once,
  * except a READ of a stream file, which waits until the case types input (as

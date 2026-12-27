@@ -1,5 +1,6 @@
 """net_stack: native ring-3 TCP/IP + TLS service (lwIP, mbedTLS; static ELF)."""
 
+import coroutines_sources
 from toolchains import arch
 from wasmos_rules import native
 
@@ -115,10 +116,12 @@ def build(b):
         ],
     )
     objs += cc(b.srcs(*SERVICE), BASE + VENDOR_WARN + includes)
-    coroutines = root / "src/shared/coroutines"
     objs += cc([libsys / s for s in LIBSYS], BASE + includes)
-    objs += cc([coroutines / "coroutines_native.c"], BASE + includes)
-    objs += cc([coroutines / arch(b.cfg).coroutine_asm], [])
+    objs += cc(
+        coroutines_sources.native(root),
+        BASE + includes + [coroutines_sources.NATIVE_DEFINE],
+    )
+    objs += cc([root / coroutines_sources.DIR / arch(b.cfg).coroutine_asm], [])
     objs += cc(
         [libsys / "zig/libsys_native.c"],
         BASE

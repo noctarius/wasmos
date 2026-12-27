@@ -1,5 +1,6 @@
 """terminal: graphical terminal, a libui window hosting a shell on a vt pseudo slot."""
 
+import coroutines_sources
 from wasmos_rules import guest, install
 
 # The Kconfig switch that builds this utility (defined in the Kconfig beside
@@ -15,7 +16,7 @@ def build(b):
             b.src("terminal.zig"),
             b.src("grid.zig"),
             b.src("keys.zig"),
-            b.root / "src/shared/coroutines/coroutines_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/svc_watch_wasm.c",
             b.root / "src/libui/zig/libui.zig",
@@ -26,6 +27,7 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_constants.zig",
             b.root / "abi/generated/zig/wasmos_status.zig",
         ],
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )
     install(b, "system/utils/terminal.wap", wap)

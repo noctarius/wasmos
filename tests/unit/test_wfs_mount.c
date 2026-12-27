@@ -3,7 +3,7 @@
  * mkfs_wfs built.
  *
  * Nothing here reimplements scheduling. The suite links the real
- * coroutines_wasm.c and ipc_future_wasm.c and drives them through
+ * coroutines_wasm.c, coroutines_core.c and ipc_future_wasm.c and drives them through
  * wfs_stub_run_task, so what is exercised is the runtime's own parking and
  * resumption. The device below the driver is the shared fake BLOCK server in
  * stubs_wfs_block_server.c, which also puts the request encoding under test.

@@ -6,6 +6,7 @@ src/libsys/wasm (coroutines, IPC futures, the event loop's state, service-class
 watches, the sysfs owner helper; docs/architecture/
 14-libsys-and-service-runtime.md), which libc's own file calls run on."""
 
+import coroutines_sources
 import openlibm_sources
 
 # Everything under src/ except startup.c, which becomes crt1.o. script.c is
@@ -32,13 +33,12 @@ SOURCES = [
 ]
 
 # The service runtime (src/libsys/wasm, over the WASM coroutine runtime of
-# src/shared/coroutines), part of the C library: libc's file calls (unistd.c)
-# run on its event loop and FS request futures, so libc.a and libc.wlp each
-# define everything they call. The async entry shims and the Go glue in
-# src/libsys/wasm are compiled into each module that uses them by the SDK
-# drivers, not archived (src/libsys/BUILD.py indexes them).
+# src/shared/coroutines, coroutines_sources.py), part of the C library: libc's
+# file calls (unistd.c) run on its event loop and FS request futures, so libc.a
+# and libc.wlp each define everything they call. The async entry shims and the
+# Go glue in src/libsys/wasm are compiled into each module that uses them by
+# the SDK drivers, not archived (src/libsys/BUILD.py indexes them).
 RUNTIME_SOURCES = [
-    "src/shared/coroutines/coroutines_wasm.c",
     "src/libsys/wasm/ipc_future_wasm.c",
     "src/libsys/wasm/service_runtime_wasm.c",
     "src/libsys/wasm/svc_watch_wasm.c",
@@ -50,8 +50,12 @@ def build(b):
     wasm32 = b.toolchain("wasm32")
     libdir = b.exports["sdk.libdir"]
     sources = [b.src("src/" + s) for s in SOURCES]
+    sources += coroutines_sources.wasm(b.root)
     sources += [b.root / s for s in RUNTIME_SOURCES]
-    objs = wasm32.compile(sources)
+    # The define selects the runtime coroutines_core.c is built for; no other
+    # source reads it.
+    runtime = [coroutines_sources.WASM_DEFINE]
+    objs = wasm32.compile(sources, flags=runtime)
     # The math library: openlibm (libs/openlibm, a subtree, never edited), one
     # function per source and so one object per function in libc.a. A module --
     # C, or Zig through -lc -- pulls exactly the functions it calls and their
@@ -77,7 +81,9 @@ def build(b):
     # -pie main module linking against it records libc.wlp in its NEEDED list;
     # scripts/sdk/BUILD.py packs it (sdk.libraries).
     pic = ["-fPIC", "-fvisibility=default"]
-    pic_objs = wasm32.compile(sources, flags=pic, subdir="obj/wasm32-pic/libc")
+    pic_objs = wasm32.compile(
+        sources, flags=pic + runtime, subdir="obj/wasm32-pic/libc"
+    )
     libm_pic = wasm32.archive(
         f"{libdir}/pic/libm.a",
         wasm32.compile(

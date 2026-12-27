@@ -1,8 +1,8 @@
 /* coroutine.ts - cooperative stackless coroutines for AssemblyScript guests.
  *
  * Zig, Rust and Go bind the WASM C runtime, src/shared/coroutines/
- * coroutines_wasm.c over the core it shares with the native runtime
- * (coroutines_core.h), by compiling it into their module; `asc` has no
+ * coroutines_wasm.c and the core it shares with the native runtime
+ * (coroutines_core.c), by compiling it into their module; `asc` has no
  * external linking, so AssemblyScript carries this port instead. The C runtime
  * is the reference: the semantics here must match it, and the shared behaviour
  * tests mirror its test suite.

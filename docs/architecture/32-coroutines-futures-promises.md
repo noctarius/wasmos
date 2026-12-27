@@ -2480,7 +2480,7 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
 - **L1 — Future/Promise (single contract, one C implementation and one port):**
   the state machine `PENDING → READY/FAILED`, waiters, continuations, and
   settlement are pure logic over L0 with no stack switching. One C source,
-  `src/shared/coroutines/coroutines_core.h`, implements them for both runtimes,
+  `src/shared/coroutines/coroutines_core.c`, implements them for both runtimes,
   together with the parts of L2 that do not depend on how a coroutine suspends
   (§49.3). The names and semantics are the same in `coroutine_native.h` and
   `coroutine_wasm.h`, `wasmos_future_then_flat` included. Rust, Zig, and Go link
@@ -2531,25 +2531,37 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
 
 The coroutine runtime lives in `src/shared/coroutines`, split by target:
 
-- `coroutines_core.h` is everything both runtimes do the same way: settlement,
+- `coroutines_core.c` is everything both runtimes do the same way: settlement,
   waiters, `then`/`then_flat`, `race`/`all` with their input validation,
   continuation dispatch and cancellation, the ready queue, the run loop, task
-  start bookkeeping, completion settlement and `join`. It is not compiled on its
-  own: each runtime's translation unit includes it after declaring its record
-  types (`coroutines_runtime_t`, `coroutines_coroutine_t`) and states, because
-  the records keep the layouts their public headers and the Rust, Go and Zig
-  bindings fix.
-- That translation unit supplies the two operations whose mechanism differs:
-  `coroutines_resume` (run one step of a coroutine) and `coroutines_park` (give
-  the worker back after an await parked the caller). `coroutines_wasm.c` calls a
-  task's resume function and reports `WASMOS_WASM_AWAIT_PENDING`;
-  `coroutines_native.c` prepares a coroutine's stack and switches contexts for
-  resume, park, yield and exit through `coroutines_{x86_64,aarch64}.S`.
+  start bookkeeping, completion settlement and `join`. It is compiled once per
+  runtime, over that runtime's record types, because the records keep the
+  layouts their public headers and the Rust, Go and Zig bindings fix. Exactly
+  one define selects the runtime: `WASMOS_COROUTINES_RUNTIME_WASM` or
+  `WASMOS_COROUTINES_RUNTIME_NATIVE`; neither or both is a compile error. The
+  define, not the target, decides, because the WASM runtime is also compiled
+  for the host by the unit tests.
+- The define picks the runtime's internal glue header, `coroutines_wasm.h` or
+  `coroutines_native.h`, which maps `coroutines_runtime_t`,
+  `coroutines_coroutine_t` and the `COROUTINES_*` states onto the public
+  records. Both include `coroutines_core.h`, the interface between the core and
+  the runtime file: the hooks and core functions that cross the two translation
+  units, with hidden visibility and the `wasmos_coroutines_` prefix, so
+  `libc.wlp` exports none of them.
+- The runtime file supplies the two operations whose mechanism differs:
+  `wasmos_coroutines_resume` (run one step of a coroutine) and
+  `wasmos_coroutines_park` (give the worker back after an await parked the
+  caller). `coroutines_wasm.c` calls a task's resume function and reports
+  `WASMOS_WASM_AWAIT_PENDING`; `coroutines_native.c` prepares a coroutine's
+  stack and switches contexts for resume, park, yield and exit through
+  `coroutines_{x86_64,aarch64}.S`.
+- `scripts/buildgen/coroutines_sources.py` names each runtime's C sources and
+  its define; the build manifests take them from there.
 
 | Layer | Native (`src/libsys/native`) | WASM (`src/libsys/wasm`, `src/libc`) |
 |---|---|---|
-| L1 + L2 core | `src/shared/coroutines/coroutines_core.h` (shared) | `src/shared/coroutines/coroutines_core.h` (shared); port in `src/libc/assemblyscript/coroutine.ts` |
-| L2 mechanism | `src/shared/coroutines/coroutines_native.c`, `coroutines_{x86_64,aarch64}.S` | `src/shared/coroutines/coroutines_wasm.c` |
+| L1 + L2 core | `src/shared/coroutines/coroutines_core.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` | `src/shared/coroutines/coroutines_core.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM`; port in `src/libc/assemblyscript/coroutine.ts` |
+| L2 mechanism | `src/shared/coroutines/coroutines_native.c` (glue `coroutines_native.h`), `coroutines_{x86_64,aarch64}.S` | `src/shared/coroutines/coroutines_wasm.c` (glue `coroutines_wasm.h`) |
 | IPC futures | `ipc_future_native.c` | `ipc_future_wasm.c`; `src/libc/assemblyscript/eventloop.ts` |
 | Service runtime and entry | `service_runtime_native.c`, `service_async_entry_native.c` | `service_runtime_wasm.c`, `service_async_entry_wasm.c`, `app_async_entry_wasm.c`, `go_async_app_wasm.c` |
 | Service watch and await | `svc_watch_native.c` | `svc_watch_wasm.c` |

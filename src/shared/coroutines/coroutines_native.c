@@ -2,32 +2,16 @@
  * (wasmos/coroutine_native.h; docs/architecture/32-coroutines-futures-promises.md
  * §50).
  *
- * The future/promise core and the scheduler are coroutines_core.h, instantiated
- * here over the native records. What is native-specific is the execution
+ * The future/promise core and the scheduler are coroutines_core.c, compiled for
+ * this runtime with WASMOS_COROUTINES_RUNTIME_NATIVE over the native records
+ * (coroutines_native.h). What is native-specific is the execution
  * context: a coroutine owns a caller-supplied stack, and the worker moves
  * between that stack and the scheduler's by saving and restoring the
  * callee-saved registers (wasmos_native_coroutine_context_switch,
  * coroutines_<arch>.S). This file prepares a stack to enter the coroutine's
  * entry function and makes the switches: resume, park (await), yield and
  * exit. */
-#include "wasmos/coroutine_native.h"
-
-#if (!defined(__x86_64__) && !defined(__aarch64__)) || defined(__wasm__)
-#error "native coroutines require x86_64 or aarch64 native code"
-#endif
-
-typedef wasmos_native_coroutine_runtime_t coroutines_runtime_t;
-typedef wasmos_native_coroutine_t coroutines_coroutine_t;
-
-enum {
-    COROUTINES_NEW = WASMOS_NATIVE_COROUTINE_NEW,
-    COROUTINES_READY = WASMOS_NATIVE_COROUTINE_READY,
-    COROUTINES_RUNNING = WASMOS_NATIVE_COROUTINE_RUNNING,
-    COROUTINES_WAITING = WASMOS_NATIVE_COROUTINE_WAITING,
-    COROUTINES_DEAD = WASMOS_NATIVE_COROUTINE_DEAD,
-};
-
-#include "coroutines_core.h"
+#include "coroutines_native.h"
 
 /* Saves the callee-saved registers, stack pointer and resume address into
  * `from` and continues at `to` (coroutines_<arch>.S). */
@@ -58,13 +42,13 @@ _Static_assert(sizeof(wasmos_native_coroutine_context_t) == 104u,
 
 /* Enters the coroutine's context; returns when it switches back to the
  * scheduler by yielding, parking on a future, or exiting. */
-static void coroutines_resume(coroutines_runtime_t* runtime, coroutines_coroutine_t* coroutine) {
+void wasmos_coroutines_resume(coroutines_runtime_t* runtime, coroutines_coroutine_t* coroutine) {
     wasmos_native_coroutine_context_switch(&runtime->scheduler_context, &coroutine->context);
 }
 
 /* Switches back to the scheduler; returns 0 once a settlement has made the
  * coroutine ready and the run loop has resumed it. */
-static int coroutines_park(coroutines_runtime_t* runtime, coroutines_coroutine_t* coroutine) {
+int wasmos_coroutines_park(coroutines_runtime_t* runtime, coroutines_coroutine_t* coroutine) {
     wasmos_native_coroutine_context_switch(&coroutine->context, &runtime->scheduler_context);
     return 0;
 }
@@ -77,7 +61,7 @@ static void coroutine_trampoline(void) {
     coroutines_coroutine_t* coroutine;
 
     __asm__ volatile("" : : : "memory");
-    coroutine = coroutines_current();
+    coroutine = wasmos_coroutines_current();
     if (!coroutine || !coroutine->entry)
         __builtin_trap();
     coroutine->entry(coroutine->arg);
@@ -120,7 +104,7 @@ int wasmos_native_coroutine_spawn(wasmos_native_coroutine_runtime_t* runtime,
 #endif
     coroutine->entry = entry;
     coroutine->arg = arg;
-    (void)coroutines_start(runtime, coroutine);
+    (void)wasmos_coroutines_start(runtime, coroutine);
     return 0;
 }
 
@@ -134,11 +118,11 @@ wasmos_future_t* wasmos_async_start(wasmos_native_coroutine_runtime_t* runtime,
 }
 
 int wasmos_native_coroutine_run_budget(wasmos_native_coroutine_runtime_t* runtime, size_t budget) {
-    return coroutines_run_budget(runtime, budget);
+    return wasmos_coroutines_run_budget(runtime, budget);
 }
 
 int wasmos_native_coroutine_run(wasmos_native_coroutine_runtime_t* runtime) {
-    return coroutines_run_budget(runtime, (size_t)-1);
+    return wasmos_coroutines_run_budget(runtime, (size_t)-1);
 }
 
 bool wasmos_native_coroutine_runtime_has_ready(const wasmos_native_coroutine_runtime_t* runtime) {
@@ -146,29 +130,31 @@ bool wasmos_native_coroutine_runtime_has_ready(const wasmos_native_coroutine_run
 }
 
 void wasmos_native_coroutine_yield(void) {
-    coroutines_runtime_t* runtime = g_current_runtime;
-    coroutines_coroutine_t* coroutine = coroutines_current();
+    coroutines_coroutine_t* coroutine = wasmos_coroutines_current();
+    coroutines_runtime_t* runtime;
 
     if (!coroutine || coroutine->state != COROUTINES_RUNNING)
         __builtin_trap();
+    runtime = coroutine->runtime;
     coroutine->state = COROUTINES_READY;
     coroutines_enqueue(runtime, coroutine);
     wasmos_native_coroutine_context_switch(&coroutine->context, &runtime->scheduler_context);
 }
 
 void wasmos_native_coroutine_exit(int32_t result) {
-    coroutines_runtime_t* runtime = g_current_runtime;
-    coroutines_coroutine_t* coroutine = coroutines_current();
+    coroutines_coroutine_t* coroutine = wasmos_coroutines_current();
+    coroutines_runtime_t* runtime;
 
     if (!coroutine || coroutine->state != COROUTINES_RUNNING)
         __builtin_trap();
+    runtime = coroutine->runtime;
     /* A negative result rejects the completion future with itself; a
      * non-negative one resolves it with the result as the value (§49.2). */
-    coroutines_finish(coroutine, result, result < 0 ? result : 0, (uintptr_t)result);
+    wasmos_coroutines_finish(coroutine, result, result < 0 ? result : 0, (uintptr_t)result);
     wasmos_native_coroutine_context_switch(&coroutine->context, &runtime->scheduler_context);
     __builtin_trap();
 }
 
 int wasmos_native_coroutine_join(wasmos_native_coroutine_t* coroutine, int32_t* out_result) {
-    return coroutines_join(coroutine, out_result);
+    return wasmos_coroutines_join(coroutine, out_result);
 }

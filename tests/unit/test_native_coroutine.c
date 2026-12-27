@@ -1,8 +1,8 @@
 /* Runtime-behaviour tests for the single-worker native coroutine/future core.
  *
  * Nothing here is stubbed: the binary links
- * src/shared/coroutines/coroutines_native.c together with coroutines_x86_64.S
- * or coroutines_aarch64.S built for the build host, so the scheduler AND the
+ * src/shared/coroutines/coroutines_native.c and coroutines_core.c together with
+ * coroutines_x86_64.S or coroutines_aarch64.S built for the build host, so the scheduler AND the
  * register-level context switch under test are the shipping implementations,
  * exercised through the host ABI rather than the kernel's.
  *
@@ -13,7 +13,7 @@
  * in tests/unit/test_wasm_coroutine.c, whose tasks suspend by returning.
  *
  * Every stack is a plain array inside the case's own state struct -- the runtime
- * allocates nothing -- and the shared core (coroutines_core.h) keeps the active
+ * allocates nothing -- and the shared core (coroutines_core.c) keeps the active
  * runtime in a file-global for the duration of a resume, so the cases must stay
  * single-threaded even though the runner shuffles their order.
  */

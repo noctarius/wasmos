@@ -1,5 +1,6 @@
 """player: the media player, a libui window over the audio and midi services."""
 
+import coroutines_sources
 from wasmos_rules import guest, install
 
 # The Kconfig switch that builds this utility (defined in the Kconfig beside
@@ -24,7 +25,7 @@ def build(b):
             b.root / "src/libaudiocodec/zig/audiocodec.zig",
             b.root / "src/libc/zig/wav.zig",
             b.root / "src/libaudiocodec/audiocodec.c",
-            b.root / "src/shared/coroutines/coroutines_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/svc_watch_wasm.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",
@@ -32,6 +33,7 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_status.zig",
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
         # libaudiocodec's decoders call libc's math and qsort (one object
         # each in libc.a; nothing else of libc is linked).

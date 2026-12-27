@@ -1899,13 +1899,16 @@ linked feature documents for rationale and rollout plans.
   dedicated slot publish through a state per slot, cleared when the slot is
   released (`test_warp_mem_tracking`).
 - The native and WASM coroutine runtimes share one future/promise core and
-  scheduler, `src/shared/coroutines/coroutines_core.h` (#1116 step 1, doc 32
+  scheduler, `src/shared/coroutines/coroutines_core.c` (#1116 step 1, doc 32
   §49.3): settlement, `then`/`then_flat`, `race`/`all` with one input
   validation, continuation dispatch and cancellation, the ready queue, the run
-  loop, start bookkeeping and `join`. `coroutines_wasm.c` (stackless resume
-  functions) and `coroutines_native.c` with `coroutines_<arch>.S` (stackful
-  context switch) instantiate it over their own records and supply resume and
-  park. Native gained `wasmos_future_then_flat` (C and Zig `futureThenFlat`);
+  loop, start bookkeeping and `join`. It is compiled once per runtime, selected
+  by `WASMOS_COROUTINES_RUNTIME_WASM` or `_NATIVE`, over that runtime's records
+  (glue headers `coroutines_wasm.h`, `coroutines_native.h`);
+  `coroutines_wasm.c` (stackless resume functions) and `coroutines_native.c`
+  with `coroutines_<arch>.S` (stackful context switch) supply resume and park.
+  The functions crossing the two files are hidden `wasmos_coroutines_*`
+  symbols: `libc.wlp` exports none of them, and `libc.a` gains those seven. Native gained `wasmos_future_then_flat` (C and Zig `futureThenFlat`);
   both runtimes pin a task's completion future to its runtime at start, and a
   run loop nested in a coroutine restores the outer runtime when it returns, so
   an await binds to the runtime resuming the caller (#1124; the AssemblyScript

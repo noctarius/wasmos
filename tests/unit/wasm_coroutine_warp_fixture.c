@@ -2,7 +2,8 @@
  *
  * This is the one place the stackless coroutine core runs as real wasm bytecode
  * through the WARP JIT rather than as host C. It links the real
- * src/shared/coroutines/coroutines_wasm.c and imports nothing: the host side supplies
+ * src/shared/coroutines/coroutines_wasm.c and coroutines_core.c and imports
+ * nothing: the host side supplies
  * no native symbols, so a host call anywhere in the core would fail to
  * instantiate. Coverage is deliberately thin -- one waiter, one resolver, one
  * drain -- because what is under test is compilation and execution of that

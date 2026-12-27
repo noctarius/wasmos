@@ -1,5 +1,6 @@
 """partition_manager: driver guest module."""
 
+import coroutines_sources
 from wasmos_rules import guest
 
 # The Kconfig switch that builds this driver (defined in the Kconfig beside
@@ -19,7 +20,7 @@ def build(b):
             b.src("mounts.zig"),
             b.src("inflight.zig"),
             b.src("backends.zig"),
-            b.root / "src/shared/coroutines/coroutines_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "src/libsys/wasm/service_async_entry_wasm.c",
@@ -28,5 +29,6 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_status.zig",
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )

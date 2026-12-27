@@ -100,7 +100,12 @@ def build(b):
     ]
     inputs += [
         root / "src/shared/coroutines" / c
-        for c in ("coroutines_wasm.c", "coroutines_core.h")
+        for c in (
+            "coroutines_wasm.c",
+            "coroutines_core.c",
+            "coroutines_wasm.h",
+            "coroutines_core.h",
+        )
     ]
 
     stage = root / "scripts/sdk_stage.py"

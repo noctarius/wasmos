@@ -204,9 +204,14 @@ def main() -> int:
         "go_async_app_wasm.c",
     ):
         copy(libsys / c, share / "go/c")
-    # The coroutine runtime and the shared core it includes from its own
-    # directory.
-    for c in ("coroutines_wasm.c", "coroutines_core.h"):
+    # The WASM coroutine runtime: its file, the shared core and the internal
+    # headers they include from their own directory.
+    for c in (
+        "coroutines_wasm.c",
+        "coroutines_core.c",
+        "coroutines_wasm.h",
+        "coroutines_core.h",
+    ):
         copy(src / "src/shared/coroutines" / c, share / "go/c")
     copy(src / "scripts/sdk/default-manifest.toml", share)
     copy(src / "scripts/sdk/WASMOSToolchain.cmake", sdk / "share/cmake/WASMOS")

@@ -1,6 +1,6 @@
 //! Zig wrapper tests for the native stackful coroutine runtime.
 //!
-//! `zig test` builds the real native libsys -- coroutines_native.c,
+//! `zig test` builds the real native libsys -- coroutines_native.c, coroutines_core.c,
 //! ipc_future_native.c, service_runtime_native.c, libsys_native.c and the
 //! host's context-switch assembly -- and drives it through
 //! src/libsys/native/zig/libsys.zig, so the coroutines really switch stacks.

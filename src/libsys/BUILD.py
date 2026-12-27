@@ -5,6 +5,7 @@ app-manifest reader (wap_meta.c) builds into libcbor.a and libcbor.wlp
 glue and the native libsys sources, and builds the third-party guest archives:
 TinyCBOR, nanosvg, TinyVG and Monocypher, static and position-independent."""
 
+import coroutines_sources
 from wasmos_rules import NATIVE_RING3_CFLAGS
 
 # The service runtime and the manifest reader, built by src/libc/BUILD.py and
@@ -41,13 +42,19 @@ def build(b):
         f"-I{b.root / 'src/libc/include'}",
         f"-I{b.root / 'src/libsys/native/include'}",
     ]
-    native_sources = [
-        *b.glob("native/*.c"),
-        *b.glob("native/zig/*.c"),
-        b.root / "src/shared/coroutines/coroutines_native.c",
-    ]
+    native_sources = [*b.glob("native/*.c"), *b.glob("native/zig/*.c")]
     for src in native_sources:
         b.index(src, [native.tc.cc, *native.tc.cflags, *native_flags])
+    for src in coroutines_sources.native(b.root):
+        b.index(
+            src,
+            [
+                native.tc.cc,
+                *native.tc.cflags,
+                *native_flags,
+                coroutines_sources.NATIVE_DEFINE,
+            ],
+        )
     libdir = b.exports["sdk.libdir"]
     pic = ["-fPIC", "-fvisibility=default"]
 

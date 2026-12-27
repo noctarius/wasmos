@@ -58,8 +58,15 @@ only one who tears it down; teardown cascades downstream, never upstream.*
 **Rights** are `BUFFER_BORROW_READ (0x1)` / `BUFFER_BORROW_WRITE (0x2)`. A
 `reborrow`'s rights must be a subset of the upstream borrow's
 (`RIGHTS_AMPLIFICATION` otherwise). A borrower holds at most one active borrow
-per object (`ALREADY_BORROWED` otherwise) — so a relay that reborrows to the
-same backend across many requests must unborrow each reborrow before the next.
+per object (`ALREADY_BORROWED` otherwise). A relay therefore either reborrows
+per request and unborrows each reborrow before the next, or, with several
+requests naming one object in flight to the same downstream context, holds one
+counted reborrow shared by all of them and unborrows it when the last one is
+answered, before it answers its own client (fs-manager's channel library does
+the latter; [Process Model and IPC](09-process-and-ipc.md), "Buffer-Borrow
+Mechanism"). `BUFFER_BORROW_OFFER (0x4)` is a flag, not a right: it makes the
+kernel tell the grantee about the borrow with an owed notice, which is how a
+completion channel opens (doc 09, "Borrow offers").
 
 **Kinds:** `BUFFER_KIND_TRANSFER (1)` is generic transferable bulk data;
 `BUFFER_KIND_FRAMEBUFFER (2)` is local-only backing (owner-self-borrow only, not
@@ -359,16 +366,22 @@ lifecycle; fs-manager is a transient borrower that reborrows to the backend.
 ```
 app         acquire(sz)=buf ; borrow(fs.vfs_ep, buf, R|W)=b1
             send FS_IPC_READ_REQ(fd, len, arg2=buf, arg3=b1)   // reuse buf+b1 across chunks
-fs-manager  reborrow(backend_ep, b1, R|W)=b2                    // grantor of b2
-            forward to backend (arg2=buf, arg3=b2)
+fs-manager  submit READ on the backend's channel, target {buf, upstream_borrow=b1}
+  library   reborrow(backend_ep, b1, W)=b2                      // first request naming buf; grantor of b2
 backend     read/write(buf, ...)                                // grantee; no borrow, no unborrow
-fs-manager  unborrow(b2)                                        // its own reborrow, per request
+  library   unborrow(b2)                                        // when the last request naming buf ends
 app         (repeat...) release(buf)                            // cascade-revokes b1 (and any b2)
 ```
 
 Rules exercised: app owns + reuses one grant (never re-grants per chunk — that
-would hit `ALREADY_BORROWED`); fs-manager only unborrows the reborrow it created;
-the app's `release` is the whole-tree teardown; the backend never unborrows.
+would hit `ALREADY_BORROWED`); fs-manager's channel library holds one COUNTED
+reborrow per (buffer, backend), shared by every request naming the buffer, and
+unborrows it before the last one's callback answers the app (doc 09,
+"Buffer-Borrow Mechanism"; [Completion Channels](33-completion-ports.md),
+"Zero copy"), where a relay with one request at a time reborrows and unborrows
+per request; a target of at most the channel's `inline_bytes` takes no reborrow
+at all, its result copied in through b1; the app's `release` is the whole-tree
+teardown; the backend never unborrows.
 
 **Disk read straight into the app's buffer (backend → block server).** A
 filesystem backend extends the same chain one hop for the length of one READ,

@@ -1673,6 +1673,8 @@ fn forward(slot: *inf.Inflight) i32 {
             driver.BUFFER_GRANT_READ
         else
             driver.BUFFER_GRANT_WRITE;
+        // TODO(#1144): bufferReborrow drops the kernel's code, so every refused
+        // reborrow is answered INACTIVE_BORROW and the sender cannot tell why.
         down_borrow = driver.bufferReborrow(disk.endpoint, slot.up_borrow_id, flags) orelse
             return status.WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
         var req = driver.BlockRequest{};

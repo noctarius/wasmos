@@ -959,9 +959,34 @@ spelling one could never match, and the rule parser does not accept one.
 
 `READDIR` reaches a backend with the directory it lists named in the request:
 `fs_manager` resolves the client's working directory to a mount-relative path
-and puts it, after the request's descriptor, in a transfer buffer of its own,
-since the client's request names no path. No `CHDIR` precedes it, because a
-backend cannot tell two clients apart and so keeps no directory for either.
+and puts it in the SQ record after the request's descriptor, since the
+client's request names no path. No `CHDIR` precedes it, because a backend
+cannot tell two clients apart and so keeps no directory for either.
+
+#### Backend Trust
+
+A backend serves filesystem requests to `fs_manager` alone (#690). It learns
+`fs_manager`'s context by resolving the service name `fs.vfs`, through a
+service watch or a hand-off, never synchronously
+(`src/drivers/fs/common/fs_backend_trust.h`, shared by the C backends and,
+through `driver.zig`'s `mayServe`, the Zig ones):
+
+- **Channels.** The `fs.vfs` holder's channel offers are admitted to the
+  backend's owner reserve; every other context shares a pool of 2 channels.
+  A non-holder's channel is served BACKEND_INFO only, answered and naming
+  nobody; every other request completes `WASMOS_ERR_FS_NOT_AUTHORIZED`
+  (`fsbt_may_serve`, user decision D-j). A request or offer that arrives
+  while `fs.vfs` is unbound waits (`WASMOS_SYS_CHAN_DEFER`) and is judged
+  when the name binds ([Completion Channels](33-completion-ports.md), "What a
+  backend believes, and from whom").
+- **The mount owner** is the context whose BACKEND_INFO the backend answered
+  as the holder's. The UNMOUNT quiesce is honoured only from it; from anyone
+  else it completes `WASMOS_ERR_FS_NOT_AUTHORIZED` and changes nothing.
+- **The opener.** An OPEN's `opener_context` is believed only from the
+  holder; from anyone else it reads as 0.
+- **Plain IPC.** Backends still serve `FS_IPC_*` messages beside their
+  channels; refusing those from a non-holder is C12c of the channel series,
+  which closes #690.
 
 ---
 

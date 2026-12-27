@@ -1,7 +1,8 @@
 # Completion Channels
 
-> **Documentation status: partly implemented** (changes 1 and 2 below); the
-> channel itself is designed, not implemented. The file keeps the path `docs/architecture/33-completion-ports.md`,
+> **Documentation status: implementing.** Changes 1 and 2 below are
+> implemented; change 3 is being implemented. The file keeps the path
+> `docs/architecture/33-completion-ports.md`,
 > so links and issue #203 still resolve. Its subject is **completion channels**:
 > a client↔service channel in libsys over shared-memory rings. There is no
 > kernel completion object.
@@ -25,10 +26,12 @@
 > 2. notify grants, the event-loop extensions and the net-stack TX doorbell
 >    (#1062): implemented;
 > 3. `BUFFER_BORROW_OFFER` (§"Opening a channel"), the channel library,
->    every fs backend serving fs-manager over channels, fs-manager serving
->    channels, the process manager's fs requests as owed messages, and the
->    libsys, libc and language-port file layers moving to channels: designed,
->    not implemented;
+>    every fs backend serving fs-manager over channels, fs-manager reaching
+>    every backend over channels (§"The backend link"), and the process
+>    manager's fs requests as owed messages (§"The Process Manager"):
+>    implementing (PR 3a). fs-manager serving channels, and the libsys, libc
+>    and language-port file layers moving to channels: designed, not
+>    implemented (PR 3b);
 > 4. the services and utilities that send fs-manager requests directly moving
 >    to channels: designed, not implemented.
 >
@@ -1193,10 +1196,10 @@ watched by that park. A hook may remove itself, never another hook. The channel 
 registers one per channel, to flush unflushed submissions on the client side
 and unpublished completions on the service side (§"Batched submission").
 
-The channel library arms no timer from a park hook: the loop form re-arms its
-deadline timer after each open, submit, close and expiry, outside the park.
-WFS's owed scan, which runs from a pre-park hook, arms no timer; it serves
-records, and their completions are flushed by the same hook.
+The channel library's loop form re-arms its deadline timer after each open,
+submit, close and expiry, so its deadlines bound every park whether or not a
+hook ran. WFS runs its owed scan from its serving loop between polls, not
+from a hook (§"How each backend serves").
 
 All four exist in both loops and in every language mirror.
 
@@ -1944,7 +1947,15 @@ BACKEND_INFO wins"):
 - **Admission** (`on_open`). The context holding `fs.vfs` is admitted up to
   the backend's owner reserve: 4 channels (control, ipc, data and one spare),
   sysfs 20 (16 stream channels more). Every other context shares a pool of 2
-  channels (the test probe, diagnostics), refused `WASMOS_NOMEM` past it. An
+  channels (the test probe, diagnostics), refused `WASMOS_NOMEM` past it.
+  The pool serves only BACKEND_INFO, answered and naming nobody, and
+  refusals: every other request from a context that does not hold `fs.vfs`
+  completes `WASMOS_ERR_FS_NOT_AUTHORIZED`, and one that arrives while
+  `fs.vfs` is unbound waits in its SQ (`WASMOS_SYS_CHAN_DEFER`) and is judged
+  when the name binds (`fsbt_may_serve`, user decision D-j, #690). A pool
+  channel is freed when its client closes it or ends; a hangup naming that
+  client cannot be forged, since the kernel refuses `WASMOS_IPC_HANGUP` from a
+  guest (doc 09, "Peer Hangup"). An
   offer that arrives while the name is unbound, or that finds the reserve
   still held by a former holder's channels not yet dropped, is deferred
   (`on_open` answers `WASMOS_SYS_CHAN_DEFER`) and admitted when the name binds
@@ -1979,13 +1990,17 @@ it never answers a capacity `FS_BUSY`:
   endpoint only, `wasmos_sys_event_loop_add_endpoint`), with its doorbell in
   a doorbell slot (`wasmos_sys_event_loop_add_doorbell`) whose callback only
   records that a scan is owed; every poll takes the doorbell, nested polls
-  included. A pre-park hook (`wasmos_sys_event_loop_add_park_hook`) runs the
-  owed scan (`service_scan`) when no request is in service; the request then
-  runs as today, inside `wfs_ops_run`, whose nested polls of `g_loop` now also
-  deliver offers, hangups, the process manager's SHUTDOWN and the volume
-  answers. A SHUTDOWN received mid-request runs after that request ends and
-  before the next record is taken. Nothing receives on the service endpoint
-  outside the loop.
+  included, and the doorbell bit and the endpoint's messages stay level
+  until taken. The serving loop runs the owed scan and the held messages
+  between polls (`wfs_serve_owed(); poll();`), never from a pre-park hook, so
+  polls nest only inside a request. The request runs inside `wfs_ops_run`,
+  whose nested polls of `g_loop` also deliver offers, hangups, the process
+  manager's SHUTDOWN and the volume answers. Request messages that arrive
+  mid-request (FS IPC, SHUTDOWN) are held in a growable FIFO, answered
+  `WASMOS_NOMEM` when it cannot grow, and served in order after that request
+  ends; a channel record found while messages are held is deferred. Offers
+  and hangups go to the library at once. UNMOUNT leaves the loop with no
+  timer. Nothing receives on the service endpoint outside the loop.
 - **fs-init** (a blocking receive on one endpoint, fully synchronous) parks
   on a select set of its service endpoint, its doorbell and its reply
   endpoint (the `fs.vfs` subscription's answers and events) and uses the
@@ -2047,7 +2062,10 @@ have dropped.
 
 ### The backend protocol
 
-fs-manager sends a backend the request as it will be served: the path is the
+A backend channel's open descriptor names `CHAN_PROTOCOL_FS` (`0x46530001`,
+`abi/constants.yaml` `chan_protocol`); the library refuses an offer naming
+any other protocol `WASMOS_ERR_CHAN_WRONG_PROTOCOL`. fs-manager sends a backend the request as it will be
+served: the path is the
 mount-relative path, the fd the backend's own, OPEN's `opener_context` the
 client's context (sysfs uses it for owner streams). The opcodes are the
 `FS_IPC_*` backend legs, `FSMGR_IPC_BACKEND_INFO_REQ` and the UNMOUNT

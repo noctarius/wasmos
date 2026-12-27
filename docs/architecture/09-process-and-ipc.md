@@ -1499,6 +1499,19 @@ borrows to *distinct* objects. A relay reading from one buffer and writing to
 another simply holds two independent borrows (`borrow_id`s). `buffer_id` and
 `borrow_id` are stateless integer handles passed on the IPC wire.
 
+**Borrow offers:** `BUFFER_BORROW_OFFER (0x4)` is not a right. An owner
+borrowing with it asks the kernel to tell the grantee endpoint about the
+borrow: the kernel reserves an owed `WASMOS_IPC_BORROW_OFFER` notice
+([Peer Hangup](#peer-hangup)) carrying the buffer and the borrow, and delivers
+it once the borrow exists, so the notice is never refused by a full queue.
+The borrow glue strips the flag before the core takes the borrow, so the
+grant's rights stay READ and WRITE; a reborrow naming it is refused
+`WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS`. A lender has at most
+`IPC_OFFERS_OWED_MAX` (32) offers undelivered or unanswered per destination
+endpoint, keyed by (lender, endpoint) so one client cannot block another's.
+It is how a completion channel opens
+([Completion Channels](33-completion-ports.md), "Opening a channel").
+
 The rule binds a context, not a request, and it binds whoever the lender is: a
 context that already holds a borrow of an object refuses a second one from any
 lender. A relay that forwards one request at a time to a downstream context
@@ -1519,9 +1532,11 @@ request of the process manager's, which answers `WASMOS_TIMEOUT` while the
 backend may still write the buffer: the process manager then releases that
 buffer and never reuses it, and the release revokes every grant below it.
 fs-manager does so toward
-each backend for every client buffer it forwards, channel clients' and
-plain-IPC clients' alike ([Completion Channels](33-completion-ports.md),
-"Zero copy: the client's target, reborrowed"; designed, not implemented).
+each backend for every client buffer it forwards, through its channel
+library, which keys the reborrow by fs-manager's upstream borrow
+([Completion Channels](33-completion-ports.md), "Zero copy: the client's
+target, reborrowed"; implemented for plain-IPC clients, designed for channel
+clients).
 Below a relay, two upstream contexts reborrowing one object to a shared
 downstream context (two filesystem backends to one partition manager) still
 meet `ALREADY_BORROWED`, at the second upstream's own reborrow: the

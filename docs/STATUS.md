@@ -493,7 +493,11 @@ linked feature documents for rationale and rollout plans.
   `PROC_IPC_SPAWN_PATH`, `_PATH_SYNC`, a path-named `_WATCHED` and
   `PROC_IPC_MODULE_META_FILE` start an fs-manager STAT/OPEN/READ chain and
   answer from the PM run loop once the whole file is in PM-owned pages
-  (docs/architecture/09, "Deferred Path Reads"). A package is no longer bounded
+  (docs/architecture/09, "Deferred Path Reads"). Each step is an owed kernel
+  message (`ipc_kernel_send_owed`), never refused by a full fs-manager queue,
+  sent through a per-reply-endpoint send gate (`pm_fs_send_gate.c`) that keeps
+  at most 32 requests outstanding and frees a place only for a matching answer
+  (#1138). A package is no longer bounded
   by the 2 MiB transfer buffer: `tests/test_spawn_large_module.py` spawns a
   4.6 MB signed package (`examples/c/big_probe`). The broker's spawn plan for a
   `#!` script is still a blocking request (TODO in `pm_path_job_start_broker`).
@@ -2505,20 +2509,30 @@ linked feature documents for rationale and rollout plans.
 - `fs-manager` is the VFS endpoint and routes `/init`, `/boot`, and `/user`.
   `fs-init` serves initfs; FAT backends mount block volumes for `/boot` and
   optional `/user`.
-- fs-manager never waits on a backend. Every request it sends one -- a relayed
-  client request, the open/read/close of a `READ_PATH`, a `READDIR`, a chdir's
-  STAT, a mount point's MKDIR, a backend-identity pull, an unmount's quiesce --
-  is a record in `fs_manager_pending.h` under fs-manager's own request id, and
-  its answer, drained from the reply endpoint by the main loop, completes or
-  advances it. Requests to different backends, and from different clients, are
-  in flight together; a backend that holds one holds only that one, and the
-  process manager's module reads are served meanwhile. A backend's hangup or
-  class REMOVE fails the requests it held with `WASMOS_ERR_FS_BACKEND_IPC`; a
-  client's hangup leaves its requests to complete unanswered, closing a file
-  that was opened for it. 64 records; a client request that finds none free is
-  refused with `WASMOS_ERR_FS_BUSY`. The paths fs-manager supplies itself
-  travel in a buffer per record, not one shared buffer. Remaining synchronous:
-  the startup registration and class subscription and lookup at the PM.
+- fs-manager never waits on a backend, and reaches every backend only over
+  completion channels (docs/architecture/33, "The backend link";
+  `fs_manager_link.c`, host-tested in `test_fs_manager_link`). Per backend
+  endpoint it opens a control, an ipc and a data channel, plus up to 16
+  stream channels for sysfs READs, once, at the backend's first sighting.
+  Every request it sends a backend -- a relayed client request, the
+  open/read/close of a `READ_PATH`, a `READDIR`, a chdir's STAT, a mount
+  point's MKDIR, a backend-identity pull, an unmount's quiesce -- is a record
+  in `fs_manager_pending.h` with one submission outstanding, completed or
+  advanced in that submission's callback. Paths ride the SQ record; a client
+  buffer is the request's target, reborrowed once per (buffer, backend) by the
+  channel library. Nothing on the link is refusable, so there is no release
+  endpoint and no retry. A backend's end or class REMOVE ends each of its
+  submissions once with `WASMOS_ERR_FS_BACKEND_IPC`; a client's hangup leaves
+  its requests to complete unanswered, closing a file that was opened for it.
+  The record table grows from the heap with 64 records reserved for the
+  process manager; any other plain-IPC sender is capped at 16 requests in
+  flight (`WASMOS_ERR_FS_CLIENT_INFLIGHT`, retryable) and 16 sysfs stream READs
+  (`WASMOS_ERR_FS_STREAM_LIMIT`). `WASMOS_ERR_FS_BUSY` is final everywhere.
+  Every process-manager request is answered within 15 s
+  (`FSMGR_PM_REQUEST_TIMEOUT_MS`). Remaining synchronous: the startup
+  registration of `fs.vfs` at the PM (TODO(#139)). Clients still reach
+  fs-manager by plain IPC; fs-manager serving channels is PR 3b of the
+  channel series (#1062).
 - The backend of every mount fs-manager places is a supervised unit,
   `<driver>@<mount>` (`fs_wfs@/wfs`, `fs_tmpfs@/home/user`, restart=on-failure),
   submitted rather than spawned (`fs_manager_units.c`, host-tested in

@@ -19,6 +19,8 @@
 
 #include "fs_manager_types.h"
 
+/* TODO(#1146): a fixed table; a mount past FS_BACKEND_CAP units is refused
+ * although nothing else bounds it. */
 #define FSMGR_UNIT_CAP FS_BACKEND_CAP
 /* How long an unmount waits for its backend -- to answer the quiesce, then to
  * end -- before the unit is retracted anyway, which kills the backend; and how

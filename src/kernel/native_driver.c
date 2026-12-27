@@ -301,7 +301,10 @@ static uint32_t nd_sched_ticks(void) {
  * listening socket and each accepted one on top. The compositor adds one per
  * attached window surface. 64 leaves room for both without letting one driver's
  * leak reach its neighbours, and caps a context's mapping window at
- * 64 * ND_MAP_STRIDE = 1 GiB. */
+ * 64 * ND_MAP_STRIDE = 1 GiB.
+ * TODO(#1143): the table is fixed, so a native service past 64 mappings (a
+ * channel service with many clients) is refused for want of table room, not
+ * by a quota. */
 #define ND_BORROW_PER_OWNER_MAX 64
 
 typedef struct {

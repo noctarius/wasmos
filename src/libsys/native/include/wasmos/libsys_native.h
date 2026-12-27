@@ -331,7 +331,9 @@ int32_t wasmos_sys_net_resolve_native(wasmos_driver_api_t* api, uint32_t source_
  * for the SVC_IPC_REGISTER_RESP. `source_endpoint` is both the endpoint being
  * registered and the one the reply lands on. Returns the reply's arg0, which
  * the process manager always sets to 0, or -1 when the api table is unusable,
- * the send fails, or the reply is not a register response. */
+ * the send fails, or the reply is not a register response.
+ * TODO(#664): the bare -1 names no refusal, so a caller cannot tell an unusable
+ * api table from a failed send or an unexpected reply. */
 int32_t wasmos_sys_svc_register_native(wasmos_driver_api_t* api, uint32_t proc_endpoint,
                                        uint32_t source_endpoint, const uint8_t* name,
                                        uint32_t name_len, uint32_t request_id);

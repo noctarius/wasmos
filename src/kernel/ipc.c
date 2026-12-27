@@ -1552,6 +1552,10 @@ int ipc_context_watch(uint32_t context_id, uint32_t destination) {
 /* The pair's record is looked for first and allocated only on a miss, outside
  * the table lock, so the second pass repeats every check: the destination, the
  * watched context's endpoints and the pair may all have changed meanwhile. */
+/* TODO(#1155): neither the second pass nor the duplicate check compares
+ * destination_owner, so after an endpoint id wrap a stale watch for the
+ * previous owner suppresses the new owner's, which then never gets its
+ * hangup. */
 int ipc_context_watch_once(uint32_t context_id, uint32_t destination, uint32_t destination_owner) {
     ipc_owed_t* record = 0;
 
@@ -1873,6 +1877,10 @@ int ipc_offer_reserve(uint32_t grantee_endpoint, uint32_t lender_context,
     record->arg1 = 0;
     record->arg2 = 0;
     record->arg3 = 0;
+    /* TODO(#1155): the watch is taken before xfer_buffer_offer.c's refusals
+     * (grantee owned by context 0, a self-borrow, a buffer not the lender's)
+     * run, and a refused offer leaves it: the lender's exit then sends the
+     * grantee endpoint a stray hangup. */
     rc = ipc_context_watch_once(lender_context, grantee_endpoint, grantee_context);
     if (rc != IPC_OK) {
         ipc_owed_cancel(record);

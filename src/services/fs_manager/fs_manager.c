@@ -3403,7 +3403,11 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req);
  * callback runs; its count, arg1, is the target's capacity. A WRITE's bytes
  * travel in the SQ record while 16 + length fits the channel's max_request,
  * and beyond that in the client's buffer, named the same way with READ
- * (doc 33, "Request payloads"). A target overlapping a range one of the
+ * rights alone: an input target, lent READ to the backend whatever its size,
+ * with no result (doc 33, "Request payloads", "Result targets"). Either way
+ * the grant must be the client's own of that buffer with the rights the
+ * direction needs (client_grant_ok), else WASMOS_ERR_FS_NOT_LENT. A target
+ * overlapping a range one of the
  * client's outstanding requests holds is refused at submit, and the request is
  * answered WASMOS_ERR_FS_BUSY, final; nothing is forwarded.
  *

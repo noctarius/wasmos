@@ -74,7 +74,10 @@ static void cn_unmap_borrowed(void* k, uint32_t borrow_id) {
  * bounded by the mapping's size, and unmap it.
  * TODO(#1104): the native driver API has no copy into an object the caller OWNS by
  * id, so an INLINE result bound for an owned attached range (submit_to with a
- * capacity at most inline_bytes) fails WASMOS_UNSUPPORTED on native. */
+ * capacity at most inline_bytes) fails WASMOS_UNSUPPORTED on native. Mapping the
+ * whole object per copy also fails ALREADY_MAPPED where the caller holds a
+ * mapping of the borrow, and reserves the object's size for every SLICE
+ * completion. */
 static int32_t cn_copy(void* k, uint32_t buffer_id, uint32_t borrow_id, uint32_t off, void* mem,
                        uint32_t n, int to_buffer) {
     if (n == 0u) {

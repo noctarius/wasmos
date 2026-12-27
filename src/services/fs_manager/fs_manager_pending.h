@@ -126,7 +126,10 @@ typedef struct fsmgr_pending {
     /* The client's buffer: CHDIR's and READLINK's answer, READ_PATH's and
      * READDIR's and an fd READ's result target, a WRITE's data. */
     int32_t client_buffer;
-    int32_t fd;       /* READ_PATH: the backend fd once opened */
+    /* READ_PATH: the backend fd once opened; FORWARD of an fd op: the
+     * backend fd it names (fsmgr_pm_time_out closes it for a CLOSE whose
+     * deadline passed). */
+    int32_t fd;
     int32_t read_cap; /* READ_PATH: bytes the read may return */
     /* READ_PATH: bytes read once the read succeeded, or the packed code the
      * client is answered with after the close. */

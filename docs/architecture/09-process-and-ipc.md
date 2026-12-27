@@ -1507,8 +1507,9 @@ it once the borrow exists, so the notice is never refused by a full queue.
 The borrow glue strips the flag before the core takes the borrow, so the
 grant's rights stay READ and WRITE; a reborrow naming it is refused
 `WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS`. A lender has at most
-`IPC_OFFERS_OWED_MAX` (32) offers undelivered or unanswered per destination
-endpoint, keyed by (lender, endpoint) so one client cannot block another's.
+`IPC_OFFERS_OWED_MAX` (32) offers per destination endpoint that have not yet
+entered its ring (the count is given back as the notice is queued, not when
+the grantee answers), keyed by (lender, endpoint) so one client cannot block another's.
 It is how a completion channel opens
 ([Completion Channels](33-completion-ports.md), "Opening a channel").
 

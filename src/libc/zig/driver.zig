@@ -24,9 +24,41 @@
 //! in step (see `src/drivers/include/wasmos_driver_abi.h`, which is the
 //! authority for the descriptor layout).
 
+const std = @import("std");
 const abi = @import("wasmos_imports.zig");
 const op = @import("wasmos_opcodes.zig");
 const status = @import("wasmos_status.zig");
+
+// --- the C heap ----------------------------------------------------------------
+
+/// The alignment of every block the C heap hands out: the largest any C type on
+/// wasm32 asks for (src/libc/zig/c_alloc_shim.c, C_ALLOC_ALIGN).
+const C_ALLOC_ALIGN = std.mem.Alignment.@"16";
+
+/// `n` bytes for the C heap of this module (src/libc/zig/c_alloc_shim.c, which
+/// serves malloc, free, realloc and calloc to the C cores a Zig module compiles,
+/// such as src/libsys/common/chan.c), from the Zig allocator, so C and Zig
+/// share one heap grown with memory.grow. Null when memory cannot grow.
+fn zigAlloc(n: usize) callconv(.c) ?[*]u8 {
+    const mem = std.heap.wasm_allocator.alignedAlloc(u8, C_ALLOC_ALIGN, n) catch return null;
+    return mem.ptr;
+}
+
+/// Give back `n` bytes zigAlloc handed out at `p`.
+fn zigFree(p: [*]u8, n: usize) callconv(.c) void {
+    const block: []align(16) u8 = @alignCast(p[0..n]);
+    std.heap.wasm_allocator.free(block);
+}
+
+// Every WASM module importing this file exports the two as wasmos_zig_alloc
+// and wasmos_zig_free, which is what lets the shim link; a host build (the
+// unit tests) has no wasm allocator and exports neither.
+comptime {
+    if (@import("builtin").cpu.arch.isWasm()) {
+        @export(&zigAlloc, .{ .name = "wasmos_zig_alloc" });
+        @export(&zigFree, .{ .name = "wasmos_zig_free" });
+    }
+}
 
 /// The one kernel IPC status the send helper acts on rather than propagates: a
 /// destination queue that was full and is worth retrying. Mirrors the kernel's
@@ -832,6 +864,13 @@ pub const trust = struct {
         ready: ?ReadyFn,
     };
 
+    /// The channel sizes a backend accepts (FSBT_LIMIT_*).
+    pub const LIMIT_SQ_BYTES: u32 = 16384;
+    pub const LIMIT_CQ_ENTRIES: u32 = 64;
+    pub const LIMIT_INLINE_BYTES: u32 = 256;
+    pub const LIMIT_MAX_REQUEST: u32 = 4064;
+
+    pub extern fn fsbt_limits(out: *anyopaque, reserve: u32) void;
     pub extern fn fsbt_create(ops: *const Ops, user: ?*anyopaque, svc: ?*anyopaque, reserve: u32) ?*Trust;
     pub extern fn fsbt_watch_start_loop(t: *Trust, loop: *anyopaque, proc_endpoint: i32) i32;
     pub extern fn fsbt_bind(t: *Trust, endpoint: i32) void;
@@ -844,6 +883,12 @@ pub const trust = struct {
     pub extern fn fsbt_opener_of(t: *const Trust, context: u32, claimed: u32) u32;
     pub extern fn fsbt_may_unmount(t: *const Trust, context: u32) c_int;
 
+    /// The limits a backend serves its channel with (fsbt_limits) into `out`,
+    /// a `chan.Limits`: the fs protocol, the LIMIT_* sizes, `reserve`
+    /// channels per context.
+    pub fn limits(out: *anyopaque, reserve: u32) void {
+        fsbt_limits(out, reserve);
+    }
     /// A unit set up unbound; `svc` is the backend's channel service (a
     /// `chan.Service`), whose deferred offers re-run at the bind. Null when
     /// the C heap is exhausted.
@@ -888,7 +933,8 @@ pub const trust = struct {
 
 /// A backend's side of FS_IPC_READDIR_REQ: the Zig form of
 /// src/drivers/include/wasmos/fs_listing.h, with the same contract. `begin`
-/// reads the request; the backend offers every entry in its own stable order to
+/// reads an IPC request (on a channel, `initBuffer` or `initInline` sets up
+/// the request's result target); the backend offers every entry in its own stable order to
 /// `add` until it returns false; then it answers `failure()` as an error, or
 /// FS_IPC_RESP with `reply()`'s bytes, entries and next cursor (0 once the
 /// directory has been listed to its end). A line is the name, "/" for a
@@ -902,7 +948,12 @@ pub const FsListing = struct {
     /// What an entry is, which decides the marker its line ends in.
     pub const Kind = enum { file, dir, link };
 
+    /// The buffer the lines go into, from offset `base`, when `sink` is null.
     buffer: i32 = -1,
+    base: u32 = 0,
+    /// Memory the lines go into instead (a channel's INLINE target), `cap`
+    /// bytes long.
+    sink: ?[*]u8 = null,
     cap: u32 = 0,
     cursor: u32 = 0,
     index: u32 = 0,
@@ -910,6 +961,20 @@ pub const FsListing = struct {
     entries: u32 = 0,
     full: bool = false,
     err: i32 = 0,
+
+    /// A chunk of at most `cap` bytes into `buffer` from offset `base`,
+    /// skipping the first `cursor` entries: a channel's ATTACHED or SLICE
+    /// target (chan.Service.resultTarget), whose buffer the library checked is
+    /// lent to this backend WRITE.
+    pub fn initBuffer(self: *FsListing, buffer: i32, base: u32, cap: u32, cursor: u32) void {
+        self.* = .{ .buffer = buffer, .base = base, .cap = cap, .cursor = cursor };
+    }
+
+    /// A chunk into `sink`, memory of the caller's whose bytes the completion
+    /// carries inline, skipping the first `cursor` entries.
+    pub fn initInline(self: *FsListing, sink: []u8, cursor: u32) void {
+        self.* = .{ .sink = sink.ptr, .cap = @intCast(sink.len), .cursor = cursor };
+    }
 
     /// Read the descriptor from `buffer` (`size` bytes) and the path after it
     /// into `path`. The client's buffer must have been lent to this backend
@@ -981,7 +1046,9 @@ pub const FsListing = struct {
             if (self.entries == 0) self.err = status.WASMOS_ERR_FS_SPAN_TOO_SMALL;
             return false;
         }
-        if (!bufferWrite(self.buffer, line[0..n], self.bytes)) {
+        if (self.sink) |sink| {
+            @memcpy(sink[self.bytes..][0..n], line[0..n]);
+        } else if (!bufferWrite(self.buffer, line[0..n], self.base + self.bytes)) {
             self.err = status.WASMOS_ERR_FS_BUFFER;
             return false;
         }
@@ -1107,6 +1174,14 @@ pub fn bufferLentBy(buffer_id: i32, requester_endpoint: i32, flags: i32) bool {
     const ctx = endpointOwner(requester_endpoint);
     if (ctx <= 0) return false;
     return abi.xfer_buffer_lent_by(buffer_id, ctx, flags) == 0;
+}
+
+/// Whether context `lender` lent this process `buffer_id` with at least
+/// `flags`: bufferLentBy for a requester known by its context, such as a
+/// channel's client (wasmos/chan.h, `client_context`).
+pub fn bufferLentByContext(buffer_id: i32, lender: i32, flags: i32) bool {
+    if (lender <= 0) return false;
+    return abi.xfer_buffer_lent_by(buffer_id, lender, flags) == 0;
 }
 
 /// The borrow this process holds on `buffer_id` when the owner of

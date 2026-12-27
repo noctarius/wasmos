@@ -23,6 +23,18 @@ serves the boot image:
 - an FSMGR_IPC_* administration opcode completes WASMOS_ERR_CHAN_BAD_REQUEST;
 - the probe's third channel is refused WASMOS_NOMEM, and its end frees its
   places: the next probe is admitted to the pool again.
+
+The root tmpfs (instance: the FNV-1a 32 fingerprint of its mount path "/")
+serves writes and the namespace:
+- BACKEND_INFO answers kind PSEUDO, type TMPFS and the mount name "/";
+- a WRITE takes its bytes inline after the record or from a buffer the client
+  lent READ, at the record's data_offset, and a READ gives them all back into
+  an attached range;
+- a walk that meets a link completes WASMOS_ERR_FS_SYMLINK_REDIRECT with the
+  target as its result: the one failed status that carries a result;
+- a RENAME of an open file is a final FS_BUSY;
+- an UNMOUNT from a context that does not own the mount completes
+  FS_NOT_AUTHORIZED, and the backend serves on.
 """
 
 import os
@@ -50,8 +62,27 @@ INIT_DIR = "system/drivers"
 # abi/constants.yaml: FSMGR_BACKEND_PSEUDO, FS_TYPE_INITFS.
 KIND_PSEUDO = 2
 TYPE_INITFS = 3
+# abi/constants.yaml: FS_TYPE_TMPFS.
+TYPE_TMPFS = 4
 # abi/errors.yaml: the transport status WASMOS_NOMEM.
 WASMOS_NOMEM = -6
+
+
+def fnv1a32(text: str) -> int:
+    """The fs.backend instance of a tmpfs mounted at `text` (driver.zig,
+    fingerprint)."""
+    h = 2166136261
+    for c in text.encode():
+        h = ((h ^ c) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+# The root tmpfs's fs.backend class instance.
+TMPFS_ROOT = f"{fnv1a32('/'):x}"
+# What the write case writes: "inline-bytes:" inline, then 300 bytes from the
+# probe's buffer.
+WRITE_INLINE = 13
+WRITE_BUFFER = 300
 
 
 @requires_package("examples/fsb_probe.wap")
@@ -122,6 +153,41 @@ class FsBackendChannelTest(unittest.TestCase):
             self.assertEqual(int(f[b"first"]), 0, f"attempt {attempt}")
             self.assertEqual(int(f[b"second"]), 0, f"attempt {attempt}")
             self.assertEqual(int(f[b"third"]), WASMOS_NOMEM, f"attempt {attempt}")
+
+    def test_tmpfs_backend_info_names_the_mount(self):
+        f = self._fields(self._probe(f"info {TMPFS_ROOT}"))
+        self.assertEqual(f[b"status"], b"ok")
+        self.assertEqual(int(f[b"kind"]), KIND_PSEUDO)
+        self.assertEqual(int(f[b"type"]), TYPE_TMPFS)
+        self.assertEqual(f[b"name"], b"/")
+
+    def test_tmpfs_writes_inline_and_from_a_lent_buffer(self):
+        f = self._fields(self._probe(f"write {TMPFS_ROOT} /fsb-write.txt"))
+        self.assertEqual(
+            int(f[b"inline"]), WRITE_INLINE, "the inline WRITE wrote it all"
+        )
+        self.assertEqual(
+            int(f[b"buffer"]), WRITE_BUFFER, "the buffer WRITE wrote from data_offset"
+        )
+        self.assertEqual(int(f[b"read"]), WRITE_INLINE + WRITE_BUFFER)
+        self.assertEqual(f[b"same"], b"1", "the READ gives back both writes in order")
+        self.assertEqual(f[b"before"], b"1", "nothing before the range is written")
+        self.assertEqual(f[b"after"], b"1", "nothing after the bytes read is written")
+
+    def test_tmpfs_redirects_a_walk_through_a_link(self):
+        f = self._fields(self._probe(f"symlink {TMPFS_ROOT} /fsb-link"))
+        self.assertIn(b"SYMLINK_REDIRECT", f[b"status"])
+        self.assertEqual(int(f[b"length"]), len("/boot"))
+        self.assertEqual(f[b"target"], b"/boot", "the target is the result")
+
+    def test_tmpfs_refuses_to_rename_an_open_file(self):
+        f = self._fields(self._probe(f"rename {TMPFS_ROOT} /fsb-rename.txt"))
+        self.assertIn(b"BUSY", f[b"status"])
+
+    def test_tmpfs_refuses_an_unmount_from_a_stranger(self):
+        f = self._fields(self._probe(f"unmount {TMPFS_ROOT}"))
+        self.assertIn(b"NOT_AUTHORIZED", f[b"status"])
+        self.assertEqual(f[b"then"], b"ok", "the backend serves on")
 
 
 if __name__ == "__main__":

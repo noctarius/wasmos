@@ -20,6 +20,14 @@
  *   badreq   an FSMGR_IPC_* administration opcode completes BAD_REQUEST
  *   pool     three channels at once: any context but fs-manager's shares a
  *            pool of two, and the third is refused
+ *   write    on a writable backend: WRITE <path> with inline bytes and then
+ *            from a buffer of the probe's at a non-zero data_offset, and READ
+ *            it all back into an attached buffer at an offset
+ *   symlink  SYMLINK <path> -> /boot, then STAT through it: the walk meets the
+ *            link and completes FS_SYMLINK_REDIRECT with the target as result
+ *   rename   RENAME of an open <path>: a final FS_BUSY
+ *   unmount  the UNMOUNT SHUTDOWN from the probe, which does not own the
+ *            mount: FS_NOT_AUTHORIZED, and the backend serves on
  *
  * This probe is not fs-manager, so the backend admits it from the shared pool
  * and believes nothing it claims. The probe holds one channel per case unless
@@ -63,7 +71,23 @@ typedef enum {
     FSB_CASE_READDIR,
     FSB_CASE_BADREQ,
     FSB_CASE_POOL,
+    FSB_CASE_WRITE,
+    FSB_CASE_SYMLINK,
+    FSB_CASE_RENAME,
+    FSB_CASE_UNMOUNT,
 } fsb_case_t;
+
+/* fcntl.h's open flags, as the backend protocol carries them. */
+#define FSB_O_RDWR 0x0002u
+#define FSB_O_CREAT 0x0040u
+#define FSB_O_TRUNC 0x0200u
+/* What the write case writes: INLINE_TEXT inline, then BUF_BYTES of a pattern
+ * from the data buffer at DATA_OFFSET. */
+#define FSB_INLINE_TEXT "inline-bytes:"
+#define FSB_BUF_BYTES 300u
+#define FSB_DATA_OFFSET 40u
+#define FSB_LINK_TARGET "/boot"
+#define FSB_SHUTDOWN_REASON_UNMOUNT 2u
 
 static fsb_case_t g_case;
 static const char* g_path = "";
@@ -78,7 +102,8 @@ static int g_opened;
 static int g_finished;
 static int g_exit = 1;
 static uint32_t g_pc;
-static int32_t g_app = -1; /* the application buffer */
+static int32_t g_app = -1;  /* the application buffer: results */
+static int32_t g_data = -1; /* write data, lent READ */
 
 /* The last request's end, copied out of its callback. */
 static int32_t g_status;
@@ -89,6 +114,8 @@ static uint32_t g_result_len;
 /* What the read and readdir cases gathered. */
 static uint8_t g_inline_bytes[256];
 static uint32_t g_inline_len;
+static uint32_t g_written;     /* write: the bytes the buffer WRITE wrote */
+static int32_t g_first_status; /* unmount: the UNMOUNT's status */
 static int32_t g_fd[2];
 static char g_listing[2][2048];
 static uint32_t g_listing_len[2];
@@ -220,6 +247,52 @@ static void submit_readdir(uint32_t cursor, uint32_t capacity, int attached) {
     }
 }
 
+/* The pattern byte the write case stores at file offset `i`. */
+static uint8_t pattern_at(uint32_t i) {
+    return (uint8_t)('a' + (i % 23u));
+}
+
+/* A WRITE of fd: `inline_bytes` after the record, or (NULL) FSB_BUF_BYTES of
+ * the data buffer from FSB_DATA_OFFSET. */
+static void submit_write(int32_t fd, const char* inline_bytes) {
+    uint8_t buf[sizeof(wasmos_fs_write_req_t) + 64];
+    wasmos_fs_write_req_t h;
+    uint32_t n = inline_bytes ? (uint32_t)strlen(inline_bytes) : 0u;
+    memset(&h, 0, sizeof(h));
+    h.fd = (uint32_t)fd;
+    if (inline_bytes) {
+        h.length = n;
+        memcpy(buf + sizeof(h), inline_bytes, n + 1u);
+    } else {
+        h.length = FSB_BUF_BYTES;
+        h.data_buffer_id = (uint32_t)g_data;
+        h.data_offset = FSB_DATA_OFFSET;
+    }
+    memcpy(buf, &h, sizeof(h));
+    (void)submit(FS_IPC_WRITE_REQ, buf, (uint32_t)sizeof(h) + n, 0u);
+}
+
+/* The data buffer: the pattern of file offsets [13, 13 + FSB_BUF_BYTES) at
+ * FSB_DATA_OFFSET, FSB_FILL elsewhere, lent READ to the backend. */
+static int32_t data_prepare(uint32_t file_at) {
+    uint8_t b[FSB_BUF_BYTES];
+    g_data = wasmos_xfer_buffer_acquire((int32_t)FSB_APP_BYTES);
+    if (g_data < 0) {
+        return g_data;
+    }
+    memset(b, FSB_FILL, sizeof(b));
+    (void)wasmos_xfer_buffer_write(g_data, b, (int32_t)FSB_DATA_OFFSET, 0);
+    for (uint32_t i = 0; i < FSB_BUF_BYTES; ++i) {
+        b[i] = pattern_at(file_at + i);
+    }
+    if (wasmos_xfer_buffer_write(g_data, b, (int32_t)FSB_BUF_BYTES, (int32_t)FSB_DATA_OFFSET) !=
+        0) {
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    return wasmos_sys_chan_attach_buffer(
+        &g_chan[0], (uint32_t)g_data, FSB_APP_BYTES, WASMOS_SYS_CHAN_READ);
+}
+
 /* Whether the application buffer holds FSB_FILL in [from, to). */
 static int app_filled(uint32_t from, uint32_t to) {
     uint8_t b[64];
@@ -345,6 +418,20 @@ static void advance(void) {
             } else if (g_case == FSB_CASE_READ) {
                 submit_path(FS_IPC_OPEN_REQ, 0u);
                 g_pc = 30;
+            } else if (g_case == FSB_CASE_WRITE) {
+                submit_paths(
+                    FS_IPC_OPEN_REQ, g_path, 0, FSB_O_CREAT | FSB_O_RDWR | FSB_O_TRUNC, 0u);
+                g_pc = 50;
+            } else if (g_case == FSB_CASE_SYMLINK) {
+                submit_paths(FS_IPC_SYMLINK_REQ, g_path, FSB_LINK_TARGET, 0u, 0u);
+                g_pc = 60;
+            } else if (g_case == FSB_CASE_RENAME) {
+                submit_paths(FS_IPC_OPEN_REQ, g_path, 0, FSB_O_CREAT | FSB_O_RDWR, 0u);
+                g_pc = 70;
+            } else if (g_case == FSB_CASE_UNMOUNT) {
+                uint32_t reason = FSB_SHUTDOWN_REASON_UNMOUNT;
+                (void)submit(WASMOS_IPC_SHUTDOWN_REQ, &reason, sizeof(reason), 0u);
+                g_pc = 80;
             } else {
                 int32_t rc = app_prepare();
                 if (rc != 0) {
@@ -486,6 +573,154 @@ static void advance(void) {
                    app_filled(0u, FSB_APP_OFFSET));
             finish(0);
             return;
+
+        /* write: OPEN (created, truncated), WRITE inline, WRITE from the data
+         * buffer, SEEK to 0, READ all of it into the attached range, CLOSE,
+         * UNLINK. */
+        case 50:
+            if (g_status != 0) {
+                printf("[fsb] write open %s: %s\n", g_path, err_name(g_status));
+                finish(1);
+                return;
+            }
+            g_fd[0] = (int32_t)g_reply[0];
+            submit_write(g_fd[0], FSB_INLINE_TEXT);
+            return;
+        case 51: {
+            g_inline_len = g_status == 0 ? g_reply[0] : 0u;
+            int32_t rc = app_prepare();
+            if (rc == 0) {
+                rc = data_prepare((uint32_t)strlen(FSB_INLINE_TEXT));
+            }
+            if (g_status != 0 || rc != 0) {
+                printf("[fsb] write inline: %s %s\n", err_name(g_status), err_name(rc));
+                finish(1);
+                return;
+            }
+            submit_write(g_fd[0], 0);
+            return;
+        }
+        case 52: {
+            if (g_status != 0) {
+                printf("[fsb] write from buffer: %s\n", err_name(g_status));
+                finish(1);
+                return;
+            }
+            g_written = g_reply[0];
+            wasmos_fs_fd_req_t h;
+            memset(&h, 0, sizeof(h)); /* SEEK_SET to 0 */
+            h.fd = (uint32_t)g_fd[0];
+            (void)submit(FS_IPC_SEEK_REQ, &h, sizeof(h), 0u);
+            return;
+        }
+        case 53:
+            if (g_status != 0) {
+                printf("[fsb] seek: %s\n", err_name(g_status));
+                finish(1);
+                return;
+            }
+            submit_read(g_fd[0], 512u, 1);
+            return;
+        case 54: {
+            uint32_t n = g_status == 0 ? g_reply[0] : 0u;
+            uint32_t want = (uint32_t)strlen(FSB_INLINE_TEXT) + FSB_BUF_BYTES;
+            uint8_t got[512];
+            int same =
+                n == want &&
+                wasmos_xfer_buffer_read(g_app, got, (int32_t)n, (int32_t)FSB_APP_OFFSET) == 0 &&
+                memcmp(got, FSB_INLINE_TEXT, strlen(FSB_INLINE_TEXT)) == 0;
+            for (uint32_t i = (uint32_t)strlen(FSB_INLINE_TEXT); same && i < n; ++i) {
+                same = got[i] == pattern_at(i);
+            }
+            printf("[fsb] write inline=%u buffer=%u read=%u same=%d before=%d after=%d\n",
+                   (unsigned)g_inline_len,
+                   (unsigned)g_written,
+                   (unsigned)n,
+                   same,
+                   app_filled(0u, FSB_APP_OFFSET),
+                   app_filled(FSB_APP_OFFSET + n, FSB_APP_BYTES));
+            wasmos_fs_fd_req_t h;
+            memset(&h, 0, sizeof(h));
+            h.fd = (uint32_t)g_fd[0];
+            (void)submit(FS_IPC_CLOSE_REQ, &h, sizeof(h), 0u);
+            return;
+        }
+        case 55:
+            submit_path(FS_IPC_UNLINK_REQ, 0u);
+            return;
+        case 56:
+            finish(0);
+            return;
+
+        /* symlink: SYMLINK, then STAT through the link with a result space
+         * for its target; UNLINK it. */
+        case 60:
+            if (g_status != 0) {
+                printf("[fsb] symlink: %s\n", err_name(g_status));
+                finish(1);
+                return;
+            }
+            submit_path(FS_IPC_STAT_REQ, 128u);
+            return;
+        case 61: {
+            char target[64];
+            uint32_t n =
+                g_result_len < sizeof(target) ? g_result_len : (uint32_t)sizeof(target) - 1u;
+            memcpy(target, g_result, n);
+            target[n] = '\0';
+            printf("[fsb] symlink status=%s consumed=%u length=%u target=%s\n",
+                   err_name(g_status),
+                   (unsigned)g_reply[0],
+                   (unsigned)g_reply[1],
+                   target);
+            submit_path(FS_IPC_UNLINK_REQ, 0u);
+            return;
+        }
+        case 62:
+            finish(0);
+            return;
+
+        /* rename: OPEN (created), RENAME while open, CLOSE, UNLINK. */
+        case 70: {
+            if (g_status != 0) {
+                printf("[fsb] rename open: %s\n", err_name(g_status));
+                finish(1);
+                return;
+            }
+            g_fd[0] = (int32_t)g_reply[0];
+            char to[FSB_PATH_MAX];
+            if (snprintf(to, sizeof(to), "%s2", g_path) >= (int)sizeof(to)) {
+                finish(1);
+                return;
+            }
+            submit_paths(FS_IPC_RENAME_REQ, g_path, to, 0u, 0u);
+            return;
+        }
+        case 71: {
+            printf("[fsb] rename status=%s\n", err_name(g_status));
+            wasmos_fs_fd_req_t h;
+            memset(&h, 0, sizeof(h));
+            h.fd = (uint32_t)g_fd[0];
+            (void)submit(FS_IPC_CLOSE_REQ, &h, sizeof(h), 0u);
+            return;
+        }
+        case 72:
+            submit_path(FS_IPC_UNLINK_REQ, 0u);
+            return;
+        case 73:
+            finish(0);
+            return;
+
+        /* unmount: the refusal, then a READY the backend still answers. */
+        case 80:
+            g_first_status = g_status;
+            (void)submit(FS_IPC_READY_REQ, 0, 0, 0u);
+            return;
+        case 81:
+            printf(
+                "[fsb] unmount status=%s then=%s\n", err_name(g_first_status), err_name(g_status));
+            finish(0);
+            return;
         default:
             finish(1);
             return;
@@ -543,6 +778,10 @@ int main(int argc, char** argv) {
         {"readdir", FSB_CASE_READDIR},
         {"badreq", FSB_CASE_BADREQ},
         {"pool", FSB_CASE_POOL},
+        {"write", FSB_CASE_WRITE},
+        {"symlink", FSB_CASE_SYMLINK},
+        {"rename", FSB_CASE_RENAME},
+        {"unmount", FSB_CASE_UNMOUNT},
     };
     int known = 0;
     if (argc >= 3) {
@@ -554,7 +793,8 @@ int main(int argc, char** argv) {
         }
     }
     if (!known) {
-        printf("usage: fsb_probe info|read|readdir|badreq|pool <instance-hex> [path]\n");
+        printf("usage: fsb_probe info|read|readdir|badreq|pool|write|symlink|rename|unmount "
+               "<instance-hex> [path]\n");
         return 2;
     }
     g_instance = (uint32_t)strtol(argv[2], 0, 16);

@@ -1576,6 +1576,16 @@ def build(b):
                 deps=["driver"],
             )
         )
+        steps.append(
+            zig_test(
+                b,
+                "fs-listing",
+                {"driver": f"{driver_stage}/driver.zig"},
+                unit / "test_fs_listing.zig",
+                c_flags=["-fPIC"],
+                deps=["driver"],
+            )
+        )
         # The trust unit's binding over the C unit, built from the same staged
         # driver.zig.
         trust_c_flags = [

@@ -670,8 +670,11 @@ static inline void wasmos_sys_event_loop_remove_hangup_hook(wasmos_sys_event_loo
 
 /* Add the caller-owned `hook`, whose on_park and user the caller has set, to
  * the loop's pre-park hooks: on_park runs immediately before every park of the
- * loop, in the order the hooks were added. Adding a hook that is already on the
- * list changes nothing. Returns WASMOS_ERR_NONE, or WASMOS_INVAL for a NULL
+ * loop, ahead of the park's bound, in the order the hooks were added. A hook may
+ * remove itself from its callback, never another hook: the pass reads the next
+ * hook before it runs one, so removing (or freeing) a later hook from a callback
+ * cuts the pass short or runs a freed record. Adding a hook that is already on
+ * the list changes nothing. Returns WASMOS_ERR_NONE, or WASMOS_INVAL for a NULL
  * loop, hook or callback. */
 static inline int32_t wasmos_sys_event_loop_add_park_hook(wasmos_sys_event_loop_t* loop,
                                                           wasmos_sys_park_hook_t* hook) {
@@ -1391,8 +1394,9 @@ static inline int32_t wasmos_sys_event_loop_park_timeout(const wasmos_sys_event_
     return timeout;
 }
 
-/* Run every pre-park hook in registration order. Each hook may remove itself:
- * the next one is read first. */
+/* Run every pre-park hook in registration order. A hook may remove itself,
+ * never another hook (wasmos_sys_event_loop_add_park_hook): the next one is
+ * read before it runs. */
 static inline void wasmos_sys_event_loop_run_park_hooks(wasmos_sys_event_loop_t* loop) {
     for (wasmos_sys_park_hook_t* hook = loop->park_hooks; hook;) {
         wasmos_sys_park_hook_t* next = hook->next;
@@ -1402,9 +1406,8 @@ static inline void wasmos_sys_event_loop_run_park_hooks(wasmos_sys_event_loop_t*
 }
 
 /* Park on the loop's select set for at most timeout_ms (0 = unbounded) and
- * receive from the endpoint whose turn it is
- * (ipc_select_wait_recv): one host call whether the message was already queued
- * or arrives during the park. Returns 1 with `*out` filled. A timeout returns 0
+ * receive from the endpoint whose turn it is (ipc_select_wait_recv): one host
+ * call whether the message was already queued or arrives during the park. Returns 1 with `*out` filled. A timeout returns 0
  * and sets *timed_out. Any other outcome -- a wake for a doorbell or another
  * endpoint of the set, a failed wait, or a failed receive from the endpoint
  * whose turn it is (one destroyed after it joined the loop) -- takes from the

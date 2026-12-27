@@ -611,8 +611,10 @@ pub fn eventLoopRemoveHangupHook(loop: *NativeEventLoop, hook: *NativeHangupHook
     c.wasmos_sys_native_event_loop_remove_hangup_hook(loop, hook);
 }
 
-/// Add `hook`, which then runs immediately before every wait of
-/// `eventLoopPark`. Returns 0 or WASMOS_ERR_LIBSYS_BAD_ARGS. Pass-through.
+/// Add `hook`, which then runs at the start of every `eventLoopPark` that is
+/// to wait, ahead of the set it waits on and the wait's bound. It may remove
+/// itself, never another hook. Returns 0 or WASMOS_ERR_LIBSYS_BAD_ARGS.
+/// Pass-through.
 pub fn eventLoopAddParkHook(loop: *NativeEventLoop, hook: *NativeParkHook) i32 {
     return c.wasmos_sys_native_event_loop_add_park_hook(loop, hook);
 }

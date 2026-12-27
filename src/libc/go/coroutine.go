@@ -34,7 +34,9 @@ import "unsafe"
 //	Timer        a one-shot timer armed with EventLoop.AddTimer; linked into
 //	             the loop while armed, so it must stay live until it expires
 //	HangupHook   a callback run for every hangup the loop delivers
-//	ParkHook     a callback run immediately before every park of the loop
+//	ParkHook     a callback run immediately before every park of the loop,
+//	             ahead of the park's bound; it may remove itself, never
+//	             another hook
 //	IPCFuture    one in-flight request as a future; Init re-arms it, Send refuses
 //	             while the previous round trip is live, and the reply is copied
 //	             into the record before the future settles
@@ -663,8 +665,9 @@ func (loop *EventLoop) RemoveHangupHook(hook *HangupHook) {
 }
 
 // Init sets the callback (a wasm table address, called with user) that the
-// hook runs before every park once added (wasmos_sys_park_hook_t: next,
-// on_park, user).
+// hook runs before every park once added, ahead of the park's bound, so a
+// timer it arms bounds that park (wasmos_sys_park_hook_t: next, on_park,
+// user). The callback may remove its own hook, never another.
 func (hook *ParkHook) Init(onPark Callback, user unsafe.Pointer) {
 	hook.storage[0] = 0
 	hook.storage[1] = uint32(onPark)

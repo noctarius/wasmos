@@ -673,9 +673,11 @@ export class EventLoop {
     }
 
     /**
-     * Add `hook`: it runs immediately before every park of the loop, in the
-     * order hooks were added. Adding a hook already on the list changes
-     * nothing. Returns 0.
+     * Add `hook`: it runs immediately before every park of the loop, ahead of
+     * the park's bound, in the order hooks were added. A hook may remove
+     * itself from call(), never another hook: the pass reads the next hook
+     * before it runs one, so removing a later hook cuts the pass short.
+     * Adding a hook already on the list changes nothing. Returns 0.
      */
     addParkHook(hook: ParkHook): i32 {
         let cur = this.parkHooks;
@@ -756,8 +758,9 @@ export class EventLoop {
         return false;
     }
 
-    /* Run every pre-park hook in registration order; each may remove itself,
-     * so the next one is read before it runs. */
+    /* Run every pre-park hook in registration order. A hook may remove
+     * itself, never another hook (addParkHook): the next one is read before
+     * it runs. */
     private runParkHooks(): void {
         let hook = this.parkHooks;
         while (hook !== null) {
@@ -768,14 +771,14 @@ export class EventLoop {
     }
 
     /* Park on the loop's select set and receive from the endpoint whose turn
-     * it is, in one host call whether the message
-     * was already queued or arrives during the park (ipc_select_wait_recv), as
-     * the C loop's wasmos_sys_event_loop_park does. `timeoutMs` 0 parks
-     * without a bound. Any outcome but a message or a timeout -- a wake for a
-     * doorbell or another endpoint of the set, a failed wait, a refused
-     * receive -- takes from the loop's endpoints in turn. False when that finds nothing of the loop's, as for a
-     * wake for an endpoint the caller added to the set itself, whose message
-     * stays queued for the caller. */
+     * it is, in one host call whether the message was already queued or
+     * arrives during the park (ipc_select_wait_recv), as the C loop's
+     * wasmos_sys_event_loop_park does. `timeoutMs` 0 parks without a bound.
+     * Any outcome but a message or a timeout -- a wake for a doorbell or
+     * another endpoint of the set, a failed wait, a refused receive -- takes
+     * from the loop's endpoints in turn. False when that finds nothing of the
+     * loop's, as for a wake for an endpoint the caller added to the set
+     * itself, whose message stays queued for the caller. */
     private park(timeoutMs: i32): bool {
         const count = 1 + this.extraCount;
         const slot = this.takeCursor % count;
@@ -958,10 +961,12 @@ export class EventLoop {
      * and still gets full demultiplexing -- replies to in-flight requests
      * settle their futures internally and are never returned here.
      *
-     * `timeoutMs` 0 parks indefinitely, and null then means the loop has no
-     * select set and cannot park at all. A positive timeout bounds the wait,
-     * for a driver whose device events do NOT arrive as IPC, and null means
-     * nothing turned up in time.
+     * `timeoutMs` 0 parks with no bound of its own; a positive timeout bounds
+     * the wait, for a driver whose device events do NOT arrive as IPC. null
+     * means one poll delivered nothing for receive(): the wait timed out on
+     * `timeoutMs`, a timer (one a pre-park hook armed included) or a doorbell
+     * ended it, another wake found nothing of the loop's, or the loop has no
+     * select set and cannot park at all.
      *
      * The returned record is the loop's, valid until the next receive() or
      * poll(). Copy anything that must outlive that.
@@ -975,7 +980,8 @@ export class EventLoop {
         let deferred = this.takeDeferred();
         while (deferred === null) {
             if (this.pollTimeout(1, timeoutMs) == 0) {
-                /* Nothing arrived: out of time, or nothing to park on. */
+                /* Nothing delivered: a timeout, a timer or doorbell wake, or
+                 * nothing to park on. */
                 return null;
             }
             deferred = this.takeDeferred();

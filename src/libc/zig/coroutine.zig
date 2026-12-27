@@ -319,7 +319,9 @@ pub const HangupHook = extern struct {
 };
 
 /// Caller-owned pre-park hook (wasmos_sys_park_hook_t): `on_park` runs
-/// immediately before every park of the loop. While added it must not move.
+/// immediately before every park of the loop, ahead of the park's bound, so a
+/// timer it arms bounds that park. It may remove itself, never another hook.
+/// While added it must not move.
 pub const ParkHook = extern struct {
     next: ?*ParkHook = null,
     on_park: ?LoopFn = null,

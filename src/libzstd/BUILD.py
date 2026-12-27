@@ -32,11 +32,13 @@ def build(b):
     wasm32 = b.toolchain("wasm32")
     libdir = b.exports["sdk.libdir"]
     include = [*zstd_sources.include(b.root), f"-I{b.src('include')}"]
-    # The headers a consumer compiles against: zstd.h, zstd_errors.h and
-    # zdict.h from zstd's lib/, and wasmos/libzstd.h (scripts/sdk_stage.py).
+    # The headers a consumer compiles against: zstd.h and zstd_errors.h of
+    # zstd's lib/ -- not zdict.h, whose dictionary builder is not built --
+    # and wasmos/libzstd.h (scripts/sdk_stage.py).
     b.exports["zstd"] = {"include": include}
-    b.exports.setdefault("sdk.include_dirs", []).extend(
-        [b.root / zstd_sources.DIR, b.src("include")]
+    b.exports.setdefault("sdk.include_dirs", []).append(b.src("include"))
+    b.exports.setdefault("sdk.include_files", []).extend(
+        zstd_sources.public_headers(b.root)
     )
     sources = [*zstd_sources.sources(b.root), b.src("libzstd.c")]
     flags = [*zstd_sources.DEFINES, *include, *VENDOR_WARN]

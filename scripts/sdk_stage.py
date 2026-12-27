@@ -82,6 +82,13 @@ def main() -> int:
         help="a switched-on library's headers: DIR/*.h and DIR/wasmos/*.h",
     )
     ap.add_argument(
+        "--include-file",
+        type=Path,
+        action="append",
+        default=[],
+        help="a switched-on library's single header, staged at the sysroot's top level",
+    )
+    ap.add_argument(
         "--library",
         action="append",
         default=[],
@@ -129,10 +136,14 @@ def main() -> int:
     ):
         for h in sorted(d.glob("*.h")):
             copy(h, wasmos_inc, overwrite=False)
-    # A switched-on library's own top-level headers (libz's generated zlib.h).
+    # A switched-on library's own top-level headers: a directory's (libz's
+    # generated zlib.h) or one by one (zstd.h of zstd's lib/, beside headers
+    # of parts the library does not build).
     for d in args.include_dir:
         for h in sorted(d.glob("*.h")):
             copy(h, inc)
+    for h in args.include_file:
+        copy(h, inc)
     # src/drivers/include holds the headers wasmos/{ipc,proc,net}.h and libsys.h
     # include by bare name; they are part of the public surface.
     for h in drivers.glob("*.h"):

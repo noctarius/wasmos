@@ -130,7 +130,7 @@ out/<dir>/wasmos-sdk/
 │   │               TinyCBOR, nanosvg and TinyVG headers; with
 │   │               WASMOS_LIB_ZLIB, wasmos/libz.h and zlib.h, zconf.h;
 │   │               with WASMOS_LIB_ZSTD, wasmos/libzstd.h and zstd.h,
-│   │               zstd_errors.h, zdict.h
+│   │               zstd_errors.h (no zdict.h: no dictionary builder)
 │   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libui.a,
 │                   libcbor.a, libvg.a, libtinycbor.a, libnanosvg.a,
 │                   libtinyvg.a, libmonocypher.a; libc.wlp,

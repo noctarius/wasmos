@@ -1701,9 +1701,11 @@ linked feature documents for rationale and rollout plans.
   dictionary builder (`scripts/buildgen/zstd_sources.py`), behind the flat
   API of `wasmos/libzstd.h` (one-shot calls over one or more frames, bound,
   first-frame content size and length, compressing and decompressing
-  streams; error domain `zstd`, id 51; a decoder window of at most 2^27
-  bytes) and zstd's own `zstd.h` API, which it exports unchanged; zstd's
-  internals stay hidden. Bound for C, Zig, Rust, Go and AssemblyScript;
+  streams; error domain `zstd`, id 51; one-shot decompression writes into
+  the caller's buffer with no window allocation, a decompressing stream
+  accepts windows up to 2^27 bytes unless `wasmos_zstd_set_window_max` sets
+  another cap) and zstd's own `zstd.h` and `zstd_errors.h` API, which it
+  exports unchanged (no `zdict.h`); zstd's internals stay hidden. Bound for C, Zig, Rust, Go and AssemblyScript;
   static programs link `libzstd.a`. Its switch is `WASMOS_LIB_ZSTD` in the
   "Libraries" menu (default y). `tests/test_libzstd.py` runs
   `examples/c/libzstd_probe` (C, `-lzstd`, including `ZSTD_compress` /
@@ -1711,8 +1713,9 @@ linked feature documents for rationale and rollout plans.
   other language; `tests/unit/test_libzstd.c` (also under ASan/UBSan) covers
   round trips at negative to strong levels, frames of the reference zstd,
   concatenated and skippable frames, every truncation, corrupt checksums,
-  headers and blocks, a dictionary ID, an oversized window, short buffers,
-  refused arguments and flushed streams.
+  headers and blocks, a dictionary ID, an oversized window, the allocation
+  size of a wide-window frame decoded into a small buffer, a stream's window
+  cap, short buffers, refused arguments and flushed streams.
 - A running WARP program loads libraries with `dlopen` (#713, doc 41,
   "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
   running link set, and libc's `dlfcn.h` reads the package, answers the

@@ -17,7 +17,8 @@ explicit source list instead of running upstream's Makefile or CMake.
   collide with it.
 - No lib/dictBuilder: dictionary training is out of scope (#825).
 
-zstd's public headers (zstd.h, zstd_errors.h, zdict.h) are lib/ itself."""
+zstd's public headers are lib/ itself; the SDK stages zstd.h and
+zstd_errors.h, not zdict.h (no dictionary builder)."""
 
 from pathlib import Path
 
@@ -60,6 +61,11 @@ DEFINES = [
 def sources(root):
     """zstd's C sources."""
     return [Path(root) / DIR / s for s in SOURCES]
+
+
+def public_headers(root):
+    """The zstd headers the SDK stages: the API libzstd.wlp exports."""
+    return [Path(root) / DIR / h for h in ("zstd.h", "zstd_errors.h")]
 
 
 def include(root):

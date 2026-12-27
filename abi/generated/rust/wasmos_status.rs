@@ -682,6 +682,7 @@ pub const WASMOS_ERR_CHAN_CANCELLED: i32 = -0x00360009; // the client cancelled 
 pub const WASMOS_ERR_CHAN_NO_CAPACITY: i32 = -0x0036000A; // a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent
 pub const WASMOS_ERR_CHAN_RESULT_TOO_LARGE: i32 = -0x0036000B; // the service's completion status for a result larger than the request's declared result_max; nothing was written
 pub const WASMOS_ERR_CHAN_NOT_ATTACHED: i32 = -0x0036000C; // a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds
+pub const WASMOS_ERR_CHAN_RIGHTS_BUSY: i32 = -0x0036000D; // a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -1382,6 +1383,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_CHAN_NO_CAPACITY => "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent",
         WASMOS_ERR_CHAN_RESULT_TOO_LARGE => "the service's completion status for a result larger than the request's declared result_max; nothing was written",
         WASMOS_ERR_CHAN_NOT_ATTACHED => "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds",
+        WASMOS_ERR_CHAN_RIGHTS_BUSY => "a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone",
         _ => "unknown error",
     }
 }

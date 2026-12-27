@@ -1573,14 +1573,24 @@ static void test_target_names_the_lenders_grant(void) {
     CHECK(memchr(vb, 0, 4096) == 0 && ((uint8_t*)vb)[0] == 'V', "the victim's buffer untouched");
 }
 
+/* The rights of the live reborrow of `upstream`, or 0 for none. */
+static uint32_t reborrow_rights(int32_t upstream) {
+    for (int i = 0; i < g_sim.nborrows; ++i) {
+        sborrow_t* bb = &g_sim.borrows[i];
+        if (bb->live && bb->upstream == (uint32_t)upstream) {
+            return bb->rights;
+        }
+    }
+    return 0u;
+}
+
 /* A relay forwards a result target and an input target of one client buffer
- * at once, in either order: the kernel holds one borrow per (object,
- * borrower), so both ride one reborrow, which carries what the client lent
- * the relay. A target whose rights the client did not lend is refused.
- *
- * Regression (PR #1149 review): the reborrow carried the first request's
- * rights alone, so the second request in the other direction was refused
- * RIGHTS_AMPLIFICATION while the first held the attachment. */
+ * lent READ|WRITE. The reborrow carries exactly the rights of the request that
+ * made it; while it is held, a target of the other direction -- or an
+ * attach_lent needing the other right -- is refused RIGHTS_BUSY, in either
+ * order, and is admitted once the reborrow is undone. The same holds for a
+ * record kept after a refused (DMA_MAPPED) unborrow. A right the client never
+ * lent is NOT_LENT, held reborrow or not. */
 static void test_input_and_result_targets_share_a_lent_attachment(void) {
     party_t* c = relay_setup(8);
     party_t* r = g_relay.r;
@@ -1595,36 +1605,89 @@ static void test_input_and_result_targets_share_a_lent_attachment(void) {
     for (int order = 0; order < 2; ++order) {
         wasmos_sys_chan_target_t res = {x, (uint32_t)up, 0, 1024, w, c->kp.ctx};
         wasmos_sys_chan_target_t in = {x, (uint32_t)up, 1024, 1024, rd, c->kp.ctx};
+        const wasmos_sys_chan_target_t* t1 = order ? &in : &res;
+        const wasmos_sys_chan_target_t* t2 = order ? &res : &in;
         rec_t first, second;
         memset(&first, 0, sizeof(first));
         memset(&second, 0, sizeof(second));
         int held = tsvc_of(b)->nheld;
-        CHECK(wasmos_sys_chan_submit_to_cb(
-                  &g_relay.down, 0, 2, "z", 1, order ? &in : &res, 0, 0, rec_cb, &first) == 0,
+        CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, t1, 0, 0, rec_cb, &first) ==
+                  0,
               order ? "an input target is forwarded" : "a result target is forwarded");
-        CHECK(wasmos_sys_chan_submit_to_cb(
-                  &g_relay.down, 0, 2, "z", 1, order ? &res : &in, 0, 0, rec_cb, &second) == 0,
-              "a target of the other direction is forwarded while the first is held");
-        CHECK(reborrows_r_to_b() == 1, "one reborrow serves both");
+        CHECK(reborrows_r_to_b() == 1 && reborrow_rights(up) == t1->rights,
+              "the reborrow carries exactly the first request's rights");
+        CHECK(
+            wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, t2, 0, 0, rec_cb, &second) ==
+                WASMOS_ERR_CHAN_RIGHTS_BUSY,
+            "a target of the other direction is RIGHTS_BUSY while the first holds the reborrow");
+        CHECK(wasmos_sys_chan_attach_lent(&g_relay.down, x, c->kp.ctx, (uint32_t)up, t2->rights) ==
+                  WASMOS_ERR_CHAN_RIGHTS_BUSY,
+              "attach_lent of the other right is RIGHTS_BUSY the same way");
+        CHECK(r->cl.atts && r->cl.atts->refs == 1, "neither refusal took a reference");
         pump();
-        CHECK(tsvc_of(b)->nheld == held + 2, "the backend holds both");
+        CHECK(tsvc_of(b)->nheld == held + 1, "the backend holds the first alone");
         CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held], 0, 0, 0, 0) == 0, "B 1");
+        pump();
+        CHECK(first.calls == 1 && first.status == 0, "the first served");
+        CHECK(reborrows_r_to_b() == 0 && r->cl.atts == 0, "its reborrow undone");
+        CHECK(wasmos_sys_chan_submit_to_cb(
+                  &g_relay.down, 0, 2, "z", 1, t2, 0, 0, rec_cb, &second) == 0,
+              "the other direction is forwarded once the reborrow is undone");
+        CHECK(reborrow_rights(up) == t2->rights, "with a reborrow of exactly its own rights");
+        pump();
         CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held + 1], 0, 0, 0, 0) == 0,
               "B 2");
         pump();
-        CHECK(first.calls == 1 && first.status == 0 && second.calls == 1 && second.status == 0,
-              "both served");
-        CHECK(reborrows_r_to_b() == 0 && r->cl.atts == 0, "the reborrow undone with the last");
+        CHECK(second.calls == 1 && second.status == 0, "the second served");
+        CHECK(reborrows_r_to_b() == 0 && r->cl.atts == 0, "and its reborrow undone");
     }
 
+    /* A record kept after a refused unborrow holds its reborrow too. */
+    rec_t kept, other;
+    memset(&kept, 0, sizeof(kept));
+    memset(&other, 0, sizeof(other));
+    int held = tsvc_of(b)->nheld;
+    wasmos_sys_chan_target_t res = {x, (uint32_t)up, 0, 1024, w, c->kp.ctx};
+    wasmos_sys_chan_target_t in = {x, (uint32_t)up, 1024, 1024, rd, c->kp.ctx};
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &res, 0, 0, rec_cb, &kept) == 0,
+          "a result target is forwarded");
+    wasmos_sys_chan_att_t* att = r->cl.atts;
+    uint32_t down = att->borrow_id;
+    g_sim.borrows[down - BORROW_BASE].dma_mapped = 1;
+    pump();
+    CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held], 0, 0, 0, 0) == 0, "B 3");
+    pump();
+    CHECK(kept.calls == 1 && r->cl.atts == att && att->retry && att->refs == 0,
+          "the refused unborrow keeps the record");
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &in, 0, 0, rec_cb, &other) ==
+              WASMOS_ERR_CHAN_RIGHTS_BUSY,
+          "an input target meeting the kept WRITE reborrow is RIGHTS_BUSY");
+    CHECK(att->retry && att->refs == 0, "and leaves the kept record as it was");
+    g_sim.borrows[down - BORROW_BASE].dma_mapped = 0;
+    wasmos_sys_chan_client_poll(&r->cl);
+    CHECK(r->cl.atts == 0 && reborrows_r_to_b() == 0, "the poll's retry undoes the reborrow");
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &in, 0, 0, rec_cb, &other) == 0,
+          "the input target is forwarded after the retry");
+    CHECK(reborrow_rights(up) == rd, "with a READ reborrow");
+    pump();
+    CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held + 1], 0, 0, 0, 0) == 0, "B 4");
+    pump();
+    CHECK(other.calls == 1 && other.status == 0 && r->cl.atts == 0, "served and released");
+
+    /* A right the client never lent is NOT_LENT, whether or not a reborrow is
+     * held. */
     uint32_t wx = 0;
     k_acquire(&c->kp, 4096, &wx, &xb, &sz);
     int32_t wup = k_borrow(&c->kp, r->ep, wx, w);
     CHECK(wup > 0, "the client lends R a second buffer WRITE only");
-    rec_t res, in;
-    memset(&res, 0, sizeof(res));
-    memset(&in, 0, sizeof(in));
-    int held = tsvc_of(b)->nheld;
+    wasmos_sys_chan_target_t win = {wx, (uint32_t)wup, 1024, 1024, rd, c->kp.ctx};
+    rec_t wres, wrd;
+    memset(&wres, 0, sizeof(wres));
+    memset(&wrd, 0, sizeof(wrd));
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &win, 0, 0, rec_cb, &wrd) ==
+              WASMOS_ERR_CHAN_NOT_LENT,
+          "an input target of a buffer not lent READ is NOT_LENT");
+    held = tsvc_of(b)->nheld;
     CHECK(wasmos_sys_chan_submit_to_cb(
               &g_relay.down,
               0,
@@ -1635,30 +1698,15 @@ static void test_input_and_result_targets_share_a_lent_attachment(void) {
               0,
               0,
               rec_cb,
-              &res) == 0,
+              &wres) == 0,
           "a result target of the WRITE-only buffer is forwarded");
-    CHECK(wasmos_sys_chan_submit_to_cb(
-              &g_relay.down,
-              0,
-              2,
-              "z",
-              1,
-              &(wasmos_sys_chan_target_t){wx, (uint32_t)wup, 1024, 1024, rd, c->kp.ctx},
-              0,
-              0,
-              rec_cb,
-              &in) == WASMOS_ERR_CHAN_NOT_LENT,
-          "an input target of a buffer the client did not lend READ is refused");
-    for (int i = 0; i < g_sim.nborrows; ++i) {
-        sborrow_t* bb = &g_sim.borrows[i];
-        if (bb->live && bb->upstream == (uint32_t)wup) {
-            CHECK(bb->rights == w, "the reborrow carries no more than the client lent");
-        }
-    }
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &win, 0, 0, rec_cb, &wrd) ==
+              WASMOS_ERR_CHAN_NOT_LENT,
+          "and with its reborrow held, still NOT_LENT, never RIGHTS_BUSY");
     pump();
-    CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held], 0, 0, 0, 0) == 0, "B 3");
+    CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held], 0, 0, 0, 0) == 0, "B 5");
     pump();
-    CHECK(res.calls == 1 && res.status == 0 && in.calls == 0, "the result target served");
+    CHECK(wres.calls == 1 && wres.status == 0 && wrd.calls == 0, "the result target served");
 }
 
 /* ===================================================================== */

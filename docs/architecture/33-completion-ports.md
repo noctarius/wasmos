@@ -275,9 +275,8 @@ names one of them:
      client's buffer, §"First User: fs-manager") is registered with
      `wasmos_sys_chan_attach_lent(chan, buffer_id, lender, upstream_borrow,
      rights)`,
-     which REBORROWS that grant to the service instead of borrowing. The
-     reborrow carries every right the upstream borrow holds (READ, WRITE),
-     and `rights` is what it must hold at least;
+     which REBORROWS that grant to the service (rights ⊆ the upstream
+     borrow's) instead of borrowing;
    - it unregisters with `wasmos_sys_chan_detach_buffer(chan, buffer_id)`,
      which returns a future. The future resolves once no outstanding request
      still holds a range of the buffer. The loop-less core detaches with
@@ -308,13 +307,15 @@ names one of them:
    attachments. An attach of a buffer already attached there adds a reference
    (its rights must be a subset of the attachment's); each detach removes one,
    and the borrow or reborrow is undone with the last reference, once no range
-   is held. The same rule is why a reborrowed attachment carries all its
-   upstream borrow's rights rather than the first request's: no second
-   reborrow can be made while one is held, so a result target and an input
-   target of one lent buffer (a relay forwarding a READ and a WRITE of its
-   client's buffer at once) ride one reborrow, and a target whose rights the
-   upstream borrow lacks is `WASMOS_ERR_CHAN_NOT_LENT`. A reborrowed
-   attachment is keyed by its UPSTREAM borrow, not by
+   is held. A reborrow carries exactly the rights of the request that made
+   it, never the rest of its upstream borrow's. The same rule leaves no room
+   for a second reborrow while one is held, so a target needing a right the
+   held reborrow lacks -- a relay forwarding a WRITE out of its client's
+   buffer while a READ into it is outstanding, or the reverse, or meeting a
+   record kept after a refused unborrow -- is refused
+   `WASMOS_ERR_CHAN_RIGHTS_BUSY` and is admitted once that reborrow is undone.
+   The kernel has no way to widen a held borrow within its upstream grant
+   (#1177). A reborrowed attachment is keyed by its UPSTREAM borrow, not by
    `buffer_id`: a relay holding grants of one object from two lenders
    (impossible today under one borrow per object, but not assumed) keeps them
    apart, and a client that released and re-lent a buffer under the same id is
@@ -368,6 +369,10 @@ names one of them:
     named without this confirmation, and nothing is reborrowed or copied
     for a refused one. The record keeps the lender it was confirmed for and
     serves no request naming another: a borrow has one lender;
+  - an `upstream_borrow` target needing a right the held reborrow of that
+    grant lacks: `WASMOS_ERR_CHAN_RIGHTS_BUSY` (submit it again once the
+    reborrow is undone), told apart from `WASMOS_ERR_CHAN_NOT_LENT`, which
+    means the lender never lent the right;
   - an `upstream_borrow` target whose reborrow fails: the reborrow's code.
   A `submit_to` downgraded to `INLINE` (capacity at most `inline_bytes`)
   takes no attachment reference and, with `upstream_borrow != 0`, makes no
@@ -1620,6 +1625,7 @@ A `chan` domain in `abi/errors.yaml`, id 54. Shared conditions keep their transp
 | `CLOSED` (service) | `wasmos_sys_chan_complete` on a channel the service has already dropped; nothing was written |
 | `RESULT_TOO_LARGE` | the service's completion status for a result larger than the request's declared `result_max`; nothing was written |
 | `NOT_ATTACHED` | a submit names an application buffer not attached to the channel, or a range overlapping one an outstanding request holds |
+| `RIGHTS_BUSY` | a target in a lent buffer needs a right the held reborrow of that buffer lacks; admitted once the reborrow is undone |
 
 Codes added or changed outside the `chan` domain:
 

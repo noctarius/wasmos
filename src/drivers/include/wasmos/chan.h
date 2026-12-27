@@ -281,9 +281,13 @@ typedef void (*wasmos_sys_chan_status_cb)(void* user, int32_t status);
  * the kernel confirms that upstream_borrow is the grant through which `lender`
  * lent the caller `buffer_id` with at least `rights` (lent_borrow): a borrow
  * id alone may name another lender's object, so a relay never forwards a
- * (buffer, borrow) pair it has not had confirmed. The reborrow carries every
- * right the upstream grant holds, and serves every later target of that grant
- * from the same lender while it is held, of either direction.
+ * (buffer, borrow) pair it has not had confirmed. The reborrow carries exactly
+ * the rights of the target that made it. While it is held, a target needing a
+ * right it lacks (a READ input target meeting a WRITE reborrow, or the
+ * reverse) is refused WASMOS_ERR_CHAN_RIGHTS_BUSY and is admitted once the
+ * reborrow is undone: the kernel holds one borrow per (object, borrower) and
+ * cannot widen one (TODO(#1177)). WASMOS_ERR_CHAN_NOT_LENT means the lender
+ * never lent those rights.
  *  - rights containing WASMOS_SYS_CHAN_WRITE: a RESULT target, which receives
  *    the request's result (capacity = result_max);
  *  - rights WASMOS_SYS_CHAN_READ alone: an INPUT target, request input the
@@ -374,10 +378,11 @@ struct wasmos_sys_chan_att {
     wasmos_sys_chan_att_t* next;
     uint32_t service_ep;
     uint32_t buffer_id;
-    uint32_t upstream;  /* the grant reborrowed; 0 for an owned buffer */
-    uint32_t lender;    /* the context that granted upstream; 0 for an owned buffer */
-    uint32_t borrow_id; /* the service's borrow */
-    uint32_t rights;
+    uint32_t upstream;    /* the grant reborrowed; 0 for an owned buffer */
+    uint32_t lender;      /* the context that granted upstream; 0 for an owned buffer */
+    uint32_t borrow_id;   /* the service's borrow */
+    uint32_t rights;      /* what borrow_id carries */
+    uint32_t lent_rights; /* rights lender is confirmed to have lent through upstream */
     uint64_t size;
     uint32_t refs;
     uint32_t caller_refs;
@@ -508,8 +513,10 @@ int32_t wasmos_sys_chan_submit_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t*
  * WASMOS_ERR_CHAN_NOT_ATTACHED for a buffer not attached (upstream_borrow 0)
  * or a range overlapping one held; WASMOS_ERR_CHAN_NO_CAPACITY for a range
  * outside the extent; WASMOS_ERR_CHAN_NOT_LENT for an upstream_borrow that is
- * not `lender`'s grant of buffer_id with the rights; a reborrow's code for an
- * upstream_borrow target that cannot be attached. */
+ * not `lender`'s grant of buffer_id with the rights;
+ * WASMOS_ERR_CHAN_RIGHTS_BUSY for an upstream_borrow target needing a right
+ * the held reborrow of that grant lacks (submit again once it is undone); a
+ * reborrow's code for an upstream_borrow target that cannot be attached. */
 int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t* op,
                                      uint32_t opcode, const void* payload, uint32_t length,
                                      const wasmos_sys_chan_target_t* target, int32_t timeout_ms,
@@ -551,11 +558,12 @@ int32_t wasmos_sys_chan_close_cb(wasmos_sys_chan_t* chan, int32_t timeout_ms,
 /* Attachments (counted per service endpoint, shared by the client's channels
  * to it). attach_buffer lends an owned buffer of `size` bytes with `rights`,
  * or adds a reference to its attachment (rights must be a subset);
- * attach_lent reborrows the grant `upstream_borrow` with every right it holds
- * (at least `rights`), which must be the grant through which `lender` lent
- * the caller `buffer_id`. Return 0, WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION
- * (attach_buffer), WASMOS_ERR_CHAN_NOT_LENT (attach_lent: not that grant, or
- * not with `rights`), or the kernel's code. */
+ * attach_lent reborrows the grant `upstream_borrow` with `rights`, which must
+ * be the grant through which `lender` lent the caller `buffer_id` with them.
+ * Return 0, WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION (attach_buffer),
+ * WASMOS_ERR_CHAN_NOT_LENT (attach_lent: not that grant, or not with
+ * `rights`), WASMOS_ERR_CHAN_RIGHTS_BUSY (attach_lent: a held reborrow of the
+ * grant lacks `rights`, as for a target), or the kernel's code. */
 int32_t wasmos_sys_chan_attach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id, uint32_t size,
                                       uint32_t rights);
 int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id, uint32_t lender,

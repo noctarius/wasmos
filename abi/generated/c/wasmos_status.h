@@ -703,6 +703,7 @@ enum {
     WASMOS_ERR_CHAN_NO_CAPACITY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 10), /* a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent */
     WASMOS_ERR_CHAN_RESULT_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 11), /* the service's completion status for a result larger than the request's declared result_max; nothing was written */
     WASMOS_ERR_CHAN_NOT_ATTACHED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 12), /* a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds */
+    WASMOS_ERR_CHAN_RIGHTS_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 13), /* a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -1412,6 +1413,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_CHAN_NO_CAPACITY: return "chan.NO_CAPACITY";
     case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "chan.RESULT_TOO_LARGE";
     case WASMOS_ERR_CHAN_NOT_ATTACHED: return "chan.NOT_ATTACHED";
+    case WASMOS_ERR_CHAN_RIGHTS_BUSY: return "chan.RIGHTS_BUSY";
     default: return "unknown";
     }
 }
@@ -2026,6 +2028,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_CHAN_NO_CAPACITY: return "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent";
     case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "the service's completion status for a result larger than the request's declared result_max; nothing was written";
     case WASMOS_ERR_CHAN_NOT_ATTACHED: return "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds";
+    case WASMOS_ERR_CHAN_RIGHTS_BUSY: return "a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone";
     default: return "unknown error";
     }
 }

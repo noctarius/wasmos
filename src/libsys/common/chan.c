@@ -255,12 +255,16 @@ static wasmos_sys_chan_att_t* chan_att_new(wasmos_sys_chan_client_t* cl, uint32_
  * lent the caller `buffer_id` with `rights` -- and keeps that lender, so a
  * found record serves only a request naming the lender it was confirmed for;
  * any other is refused WASMOS_ERR_CHAN_NOT_LENT, as a borrow has one lender.
+ * A request naming rights the record has not had confirmed is confirmed
+ * again, and refused WASMOS_ERR_CHAN_NOT_LENT when the lender did not lend
+ * them.
  *
- * The record holds every right the upstream grant carries (READ, WRITE), and
- * its reborrow carries them all: the kernel holds one borrow per (object,
- * borrower), so a request of the other direction could not get a reborrow of
- * its own while one is held. A request whose rights the upstream grant lacks
- * is refused WASMOS_ERR_CHAN_NOT_LENT. Returns the record with one more
+ * The reborrow carries exactly the rights of the request that made it. While
+ * it is held -- by outstanding requests, or as a record whose unborrow the
+ * kernel refused with DMA_MAPPED -- a lending request needing a right it
+ * lacks is refused WASMOS_ERR_CHAN_RIGHTS_BUSY: the kernel holds one borrow
+ * per (object, borrower), so no second reborrow can be made, and the request
+ * is admitted once this one is undone. Returns the record with one more
  * reference, or NULL with *out_rc set. */
 static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
                                                 uint32_t lender, uint32_t upstream, uint32_t rights,
@@ -268,17 +272,32 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
     wasmos_sys_chan_client_t* cl = chan->cl;
     wasmos_sys_chan_att_t* att = chan_att_find(cl, chan->service_ep, buffer_id, upstream);
     if (att) {
-        if (lender == 0u || att->lender != lender || (rights & ~att->rights) != 0u) {
+        if (lender == 0u || att->lender != lender) {
             *out_rc = WASMOS_ERR_CHAN_NOT_LENT;
             return 0;
         }
+        if ((rights & ~att->lent_rights) != 0u) {
+            if (cl->kops->lent_borrow(cl->k, buffer_id, lender, rights) != (int32_t)upstream) {
+                *out_rc = WASMOS_ERR_CHAN_NOT_LENT;
+                return 0;
+            }
+            att->lent_rights |= rights;
+        }
+        if (lend && att->borrow_id != 0u && (rights & ~att->rights) != 0u) {
+            /* TODO(#1177): the kernel cannot widen a held reborrow within its
+             * upstream grant, so a target of the other direction waits for
+             * this reborrow to be undone instead of riding it. */
+            *out_rc = WASMOS_ERR_CHAN_RIGHTS_BUSY;
+            return 0;
+        }
         if (lend && att->borrow_id == 0u) {
-            int32_t borrow = cl->kops->reborrow(cl->k, upstream, chan->service_ep, att->rights);
+            int32_t borrow = cl->kops->reborrow(cl->k, upstream, chan->service_ep, rights);
             if (borrow < 0) {
                 *out_rc = borrow;
                 return 0;
             }
             att->borrow_id = (uint32_t)borrow;
+            att->rights = rights;
         }
         chan_att_reuse(cl, att);
         return att;
@@ -287,11 +306,6 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
         cl->kops->lent_borrow(cl->k, buffer_id, lender, rights) != (int32_t)upstream) {
         *out_rc = WASMOS_ERR_CHAN_NOT_LENT;
         return 0;
-    }
-    uint32_t both = rights | WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE;
-    if (both != rights &&
-        cl->kops->lent_borrow(cl->k, buffer_id, lender, both) == (int32_t)upstream) {
-        rights = both;
     }
     int32_t size = cl->kops->borrow_size(cl->k, upstream);
     if (size < 0) {
@@ -321,6 +335,7 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
         *out_rc = WASMOS_NOMEM;
         return 0;
     }
+    att->lent_rights = rights;
     att->refs = 1u;
     return att;
 }

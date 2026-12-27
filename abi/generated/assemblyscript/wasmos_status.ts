@@ -682,6 +682,7 @@ export const WASMOS_ERR_CHAN_CANCELLED: i32 = -0x00360009; // the client cancell
 export const WASMOS_ERR_CHAN_NO_CAPACITY: i32 = -0x0036000A; // a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent
 export const WASMOS_ERR_CHAN_RESULT_TOO_LARGE: i32 = -0x0036000B; // the service's completion status for a result larger than the request's declared result_max; nothing was written
 export const WASMOS_ERR_CHAN_NOT_ATTACHED: i32 = -0x0036000C; // a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds
+export const WASMOS_ERR_CHAN_RIGHTS_BUSY: i32 = -0x0036000D; // a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -1375,6 +1376,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_CHAN_NO_CAPACITY: return "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent";
     case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "the service's completion status for a result larger than the request's declared result_max; nothing was written";
     case WASMOS_ERR_CHAN_NOT_ATTACHED: return "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds";
+    case WASMOS_ERR_CHAN_RIGHTS_BUSY: return "a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone";
     default: return "unknown error";
   }
 }

@@ -391,8 +391,12 @@ static int32_t pending_submit(fsmgr_pending_t* entry, uint32_t opcode, const voi
     if (entry->sub) {
         return 0;
     }
+    /* A range another request holds, or a direction the buffer's held
+     * reborrow lacks (TODO(#1177)), clears when that request ends: the
+     * client is told BUSY and may ask again. */
     switch (rc) {
     case WASMOS_ERR_CHAN_NOT_ATTACHED:
+    case WASMOS_ERR_CHAN_RIGHTS_BUSY:
         return WASMOS_ERR_FS_BUSY;
     case WASMOS_ERR_CHAN_NO_CAPACITY:
         return WASMOS_ERR_FS_RANGE;

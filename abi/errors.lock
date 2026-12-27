@@ -673,3 +673,4 @@ code chan.CANCELLED = 9
 code chan.NO_CAPACITY = 10
 code chan.RESULT_TOO_LARGE = 11
 code chan.NOT_ATTACHED = 12
+code chan.RIGHTS_BUSY = 13

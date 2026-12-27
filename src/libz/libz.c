@@ -22,11 +22,21 @@
 #define LIBZ_ZLIB_WRAP 6u
 #define LIBZ_GZIP_WRAP 18u
 
+/* The first byte of every gzip member (RFC 1952 2.3.1, ID1). */
+#define LIBZ_GZIP_ID1 0x1fu
+
 struct wasmos_z_stream {
     z_stream zs;
-    uint8_t deflating; /* 1 for a compressing stream */
-    uint8_t finishing; /* 1 once a compressing step passed WASMOS_Z_FINISH */
-    uint8_t ended;     /* 1 once the stream answered WASMOS_Z_END */
+    /* A decompressing stream of WASMOS_Z_GZIP or _AUTO: inflate fills it in
+     * as it reads a member's header (inflateGetHeader); `done` is 1 once a
+     * gzip header was read, -1 for a zlib stream. */
+    gz_header head;
+    uint8_t deflating;    /* 1 for a compressing stream */
+    uint8_t finishing;    /* 1 once a compressing step passed WASMOS_Z_FINISH */
+    uint8_t input_closed; /* 1 once a FINISH step consumed all its input */
+    uint8_t members;      /* 1 for a decompressing WASMOS_Z_GZIP or _AUTO stream */
+    uint8_t between;      /* 1 after a gzip member's end, before what follows */
+    uint8_t ended;        /* 1 once the stream answered WASMOS_Z_END */
 };
 
 /* windowBits for `format`, or 0 for one the direction does not take. */
@@ -142,14 +152,11 @@ int32_t wasmos_z_compress(uint32_t format, int32_t level, const uint8_t* src, ui
     return ret == Z_OK || ret == Z_BUF_ERROR ? WASMOS_ERR_ZLIB_NO_SPACE : libz_error(ret);
 }
 
-/* The result of a one-shot inflate whose stream ended: the input must hold
- * nothing after it. */
-static int32_t libz_inflate_ended(const z_stream* zs, uint32_t* out_len) {
-    if (zs->avail_in != 0u) {
-        return WASMOS_ERR_ZLIB_TRAILING;
-    }
-    *out_len = (uint32_t)zs->total_out;
-    return WASMOS_ERR_NONE;
+/* Whether the unread input after a gzip member begins another: its first
+ * byte is ID1. inflate then reads the rest of the header and answers a byte
+ * that is no gzip header with Z_DATA_ERROR. */
+static int libz_next_member(const z_stream* zs) {
+    return zs->avail_in != 0u && zs->next_in[0] == LIBZ_GZIP_ID1;
 }
 
 int32_t wasmos_z_decompress(uint32_t format, const uint8_t* src, uint32_t len, uint8_t* dst,
@@ -168,37 +175,58 @@ int32_t wasmos_z_decompress(uint32_t format, const uint8_t* src, uint32_t len, u
     if (ret != Z_OK) {
         return libz_error(ret);
     }
+    /* Gzip input may hold several members, back to back (RFC 1952 2.2). */
+    const int members = format == WASMOS_Z_GZIP || (format == WASMOS_Z_AUTO && len >= 2u &&
+                                                    src[0] == LIBZ_GZIP_ID1 && src[1] == 0x8bu);
     zs.next_in = libz_input(src);
     zs.avail_in = len;
     zs.next_out = libz_output(dst);
     zs.avail_out = cap;
-    ret = inflate(&zs, Z_FINISH);
+    /* Once `dst` is full, inflate writes to `spare`: a byte there means the
+     * result does not fit. */
+    uint8_t spare = 0u;
+    int probing = 0;
     int32_t rc;
-    if (ret == Z_STREAM_END) {
-        rc = libz_inflate_ended(&zs, out_len);
-    } else if (ret != Z_OK && ret != Z_BUF_ERROR) {
-        rc = libz_error(ret);
-    } else if (zs.avail_out != 0u) {
-        /* Room was left, so inflate stopped for want of input. */
-        rc = WASMOS_ERR_ZLIB_TRUNCATED;
-    } else {
-        /* `dst` is full: one more byte of room tells a stream that has more
-         * output (NO_SPACE) from one that ends here, its trailer still unread,
-         * or that needs more input (TRUNCATED). */
-        uint8_t spare = 0u;
-        const uLong before = zs.total_out;
-        zs.next_out = &spare;
-        zs.avail_out = 1u;
-        ret = inflate(&zs, Z_FINISH);
-        if (zs.total_out != before) {
-            rc = WASMOS_ERR_ZLIB_NO_SPACE;
-        } else if (ret == Z_STREAM_END) {
-            rc = libz_inflate_ended(&zs, out_len);
-        } else if (ret != Z_OK && ret != Z_BUF_ERROR) {
-            rc = libz_error(ret);
-        } else {
-            rc = WASMOS_ERR_ZLIB_TRUNCATED;
+    for (;;) {
+        if (!probing && zs.avail_out == 0u) {
+            probing = 1;
+            zs.next_out = &spare;
+            zs.avail_out = 1u;
         }
+        ret = inflate(&zs, Z_FINISH);
+        if (probing && zs.avail_out == 0u) {
+            rc = WASMOS_ERR_ZLIB_NO_SPACE;
+            break;
+        }
+        if (ret == Z_STREAM_END) {
+            if (zs.avail_in == 0u) {
+                rc = WASMOS_ERR_NONE;
+                break;
+            }
+            if (!members || !libz_next_member(&zs)) {
+                rc = WASMOS_ERR_ZLIB_TRAILING;
+                break;
+            }
+            /* inflateReset keeps the window bits and the output pointer. */
+            ret = inflateReset(&zs);
+            if (ret != Z_OK) {
+                rc = libz_error(ret);
+                break;
+            }
+            continue;
+        }
+        if (ret != Z_OK && ret != Z_BUF_ERROR) {
+            rc = libz_error(ret);
+            break;
+        }
+        if (zs.avail_out != 0u) {
+            /* Room was left, so inflate stopped for want of input. */
+            rc = WASMOS_ERR_ZLIB_TRUNCATED;
+            break;
+        }
+    }
+    if (rc == WASMOS_ERR_NONE) {
+        *out_len = probing ? cap : cap - (uint32_t)zs.avail_out;
     }
     inflateEnd(&zs);
     return rc;
@@ -260,6 +288,10 @@ int32_t wasmos_z_inflate_new(uint32_t format, wasmos_z_stream_t** out) {
         free(s);
         return libz_error(ret);
     }
+    if (format == WASMOS_Z_GZIP || format == WASMOS_Z_AUTO) {
+        s->members = 1u;
+        inflateGetHeader(&s->zs, &s->head);
+    }
     *out = s;
     return WASMOS_ERR_NONE;
 }
@@ -278,7 +310,7 @@ void wasmos_z_free(wasmos_z_stream_t* stream) {
 
 /* One deflate step; `flush` is checked by the caller. */
 static int32_t libz_deflate_step(wasmos_z_stream_t* s, uint32_t flush) {
-    if (s->finishing && flush != WASMOS_Z_FINISH) {
+    if ((s->finishing && flush != WASMOS_Z_FINISH) || (s->input_closed && s->zs.avail_in != 0u)) {
         return WASMOS_INVAL;
     }
     if (flush == WASMOS_Z_FINISH) {
@@ -287,6 +319,11 @@ static int32_t libz_deflate_step(wasmos_z_stream_t* s, uint32_t flush) {
     const int zflush =
         flush == WASMOS_Z_FINISH ? Z_FINISH : (flush == WASMOS_Z_FLUSH ? Z_SYNC_FLUSH : Z_NO_FLUSH);
     const int ret = deflate(&s->zs, zflush);
+    if (flush == WASMOS_Z_FINISH && s->zs.avail_in == 0u) {
+        /* deflate is in its FINISH state and refuses input from here on
+         * (zlib.h, deflate: Z_FINISH). */
+        s->input_closed = 1u;
+    }
     if (ret == Z_STREAM_END) {
         s->ended = 1u;
         return WASMOS_Z_END;
@@ -295,12 +332,50 @@ static int32_t libz_deflate_step(wasmos_z_stream_t* s, uint32_t flush) {
     return ret == Z_OK || ret == Z_BUF_ERROR ? WASMOS_ERR_NONE : libz_error(ret);
 }
 
+/* Decides what follows a gzip member's end: returns 1 to go on with the
+ * next member, else 0 with the step's answer in *answer -- 0 to wait for
+ * more input, WASMOS_Z_END, or a failure. */
+static int libz_after_member(wasmos_z_stream_t* s, uint32_t flush, int32_t* answer) {
+    if (libz_next_member(&s->zs)) {
+        /* inflateReset drops the header inflateGetHeader registered. */
+        const int ret = inflateReset(&s->zs);
+        if (ret != Z_OK) {
+            *answer = libz_error(ret);
+            return 0;
+        }
+        memset(&s->head, 0, sizeof(s->head));
+        inflateGetHeader(&s->zs, &s->head);
+        s->between = 0u;
+        return 1;
+    }
+    if (s->zs.avail_in == 0u && flush != WASMOS_Z_FINISH) {
+        /* Nothing after the member yet: more input decides. */
+        *answer = WASMOS_ERR_NONE;
+        return 0;
+    }
+    /* Bytes that start no member end the stream, unconsumed. */
+    s->ended = 1u;
+    *answer = WASMOS_Z_END;
+    return 0;
+}
+
 /* One inflate step. */
 static int32_t libz_inflate_step(wasmos_z_stream_t* s, uint32_t flush) {
-    const int ret = inflate(&s->zs, Z_NO_FLUSH);
-    if (ret == Z_STREAM_END) {
-        s->ended = 1u;
-        return WASMOS_Z_END;
+    int ret;
+    for (;;) {
+        int32_t answer;
+        if (s->between && !libz_after_member(s, flush, &answer)) {
+            return answer;
+        }
+        ret = inflate(&s->zs, Z_NO_FLUSH);
+        if (ret != Z_STREAM_END) {
+            break;
+        }
+        if (!s->members || s->head.done != 1) {
+            s->ended = 1u;
+            return WASMOS_Z_END;
+        }
+        s->between = 1u;
     }
     if (ret != Z_OK && ret != Z_BUF_ERROR) {
         return libz_error(ret);

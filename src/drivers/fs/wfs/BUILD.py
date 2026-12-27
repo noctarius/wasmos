@@ -8,6 +8,7 @@ CONFIG = "WASMOS_DRV_FS_WFS"
 
 
 def build(b):
+    common = b.root / "src/drivers/fs/common"
     wap = guest(
         b,
         "fs_wfs",
@@ -33,6 +34,8 @@ def build(b):
             b.src("wfs_alloc.c"),
             b.src("wfs_sync.c"),
             b.src("wfs_namespace.c"),
+            common / "fs_backend_trust.c",
         ],
+        flags=[f"-I{common}"],
     )
     install(b, "system/drivers/fs_wfs.wap", wap)

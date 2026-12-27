@@ -329,7 +329,7 @@ int32_t wfs_mount_task(void* user, uintptr_t* out_value) {
             wfs_ops_task_reset(&ctx->group_task);
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->group_task, wfs_group_task, &ctx->group)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->group_started = 1u;
         }
@@ -344,7 +344,7 @@ int32_t wfs_mount_task(void* user, uintptr_t* out_value) {
         wfs_ops_task_reset(&ctx->jload_task);
         if (!wasmos_async_start(
                 wfs_ops_runtime(), &ctx->jload_task, wfs_journal_load_task, &ctx->jload)) {
-            WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+            WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
         }
         ctx->jload_started = 1u;
         ctx->pc = WFS_MOUNT_PC_JLOAD_JOINED;
@@ -383,7 +383,7 @@ int32_t wfs_mount_task(void* user, uintptr_t* out_value) {
         wfs_ops_task_reset(&ctx->replay_task);
         if (!wasmos_async_start(
                 wfs_ops_runtime(), &ctx->replay_task, wfs_journal_replay_task, &ctx->replay)) {
-            WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+            WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
         }
         ctx->replay_started = 1u;
         ctx->pc = WFS_MOUNT_PC_REPLAY_JOINED;

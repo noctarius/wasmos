@@ -3,6 +3,7 @@
  * from whom", "The backend protocol"; tests/test_fs_backend_channel.py).
  *
  *   fsb_probe <case> <instance>
+ *   fsb_probe sum <path> <tag>
  *
  * It finds the backend registered under the `fs.backend` class with the class
  * instance <instance> (hex), opens a completion channel to it with the client
@@ -16,6 +17,18 @@
  *   refuse   every opcode of the backend protocol but BACKEND_INFO, the
  *            UNMOUNT SHUTDOWN included, completes FS_NOT_AUTHORIZED; a
  *            BACKEND_INFO after them is still answered
+ *   early    subscribes to the `fs.backend` class instead of looking it up,
+ *            prints "[fsb] subscribed" once the subscription stands, and
+ *            opens the channel on the ADD of <instance>, as soon as the
+ *            backend registers: before it has answered fs-manager's first
+ *            BACKEND_INFO, while it may still be bringing itself up. Then
+ *            as info, printed as "[fsb] early ...". Gives up after
+ *            FSB_EARLY_WAIT_MS without that ADD.
+ *
+ * `sum` is no channel case: it reads the file at <path> through fs-manager
+ * with libc and prints "[fsb] sum tag=<tag> status=... bytes=<n>
+ * fnv=<FNV-1a 32 of the bytes>", the load several of which, run at once,
+ * put on one backend (tests/test_wfs_mount_read.py).
  *
  * This probe is not fs-manager: the backend admits it from the shared pool,
  * answers its BACKEND_INFO, and serves it nothing else. The probe holds one
@@ -40,6 +53,10 @@
 /* Providers read from one class lookup; the backends of a system fit. */
 #define FSB_PROVIDERS 32
 #define FSB_LOOKUP_REQUEST 0x46534201
+#define FSB_SUBSCRIBE_REQUEST 0x46534202
+/* How long the early case waits for the backend's ADD. */
+#define FSB_EARLY_WAIT_MS 60000
+#define FSB_TICK_MS 100
 /* Every open and request ends by this deadline at the latest. */
 #define FSB_DEADLINE_MS 10000
 /* The channel's inline result space: results larger than this go into the
@@ -52,12 +69,13 @@ typedef enum {
     FSB_CASE_BADREQ,
     FSB_CASE_POOL,
     FSB_CASE_REFUSE,
+    FSB_CASE_EARLY,
 } fsb_case_t;
 
 static fsb_case_t g_case;
 static uint32_t g_instance;
 static int32_t g_proc_endpoint = -1;
-static int32_t g_endpoint = -1; /* hangups and the class lookup's answer */
+static int32_t g_endpoint = -1; /* hangups, the class answers and events */
 static uint32_t g_backend;      /* the backend's endpoint */
 static wasmos_sys_chan_client_t g_cl;
 static wasmos_sys_chan_t g_chan[3];
@@ -204,7 +222,7 @@ static void advance(void) {
                 finish(1);
                 return;
             }
-            if (g_case == FSB_CASE_INFO) {
+            if (g_case == FSB_CASE_INFO || g_case == FSB_CASE_EARLY) {
                 /* Larger than the inline space: the result goes into a slice. */
                 (void)submit(FSMGR_IPC_BACKEND_INFO_REQ, 0, 0, 128u);
                 g_pc = 10;
@@ -222,7 +240,7 @@ static void advance(void) {
         /* info */
         case 10: {
             /* The result is the mount name, reply[2] bytes, then the source
-             * id. */
+             * id. The early case reports the same answer under its own name. */
             char name[64];
             uint32_t n = g_reply[2] <= g_result_len ? g_reply[2] : 0u;
             if (n >= sizeof(name)) {
@@ -230,7 +248,8 @@ static void advance(void) {
             }
             memcpy(name, g_result, n);
             name[n] = '\0';
-            printf("[fsb] info status=%s kind=%u type=%u name=%s\n",
+            printf("[fsb] %s status=%s kind=%u type=%u name=%s\n",
+                   g_case == FSB_CASE_EARLY ? "early" : "info",
                    err_name(g_status),
                    (unsigned)g_reply[0],
                    (unsigned)g_reply[1],
@@ -305,6 +324,56 @@ static int32_t lookup_send(int32_t* out_bid) {
                            0);
 }
 
+/* Subscribe g_endpoint to the class's events. The class name travels in a
+ * buffer this probe owns, released at the answer. */
+static int32_t subscribe_send(int32_t* out_bid) {
+    const char name[] = FSMGR_BACKEND_CLASS;
+    int32_t bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(name));
+    if (bid < 0) {
+        return bid;
+    }
+    if (wasmos_xfer_buffer_write(bid, name, (int32_t)sizeof(name), 0) != 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    *out_bid = bid;
+    return wasmos_ipc_send(g_proc_endpoint,
+                           g_endpoint,
+                           SVC_IPC_SUBSCRIBE_CLASS_REQ,
+                           FSB_SUBSCRIBE_REQUEST,
+                           g_endpoint,
+                           bid,
+                           0,
+                           0);
+}
+
+/* Read the file at `path` to its end and print its length and FNV-1a 32. */
+static int sum_file(const char* path, const char* tag) {
+    uint8_t chunk[512];
+    uint32_t h = 2166136261u;
+    uint32_t total = 0;
+    size_t n;
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        printf("[fsb] sum tag=%s status=open-failed bytes=0 fnv=0\n", tag);
+        return 1;
+    }
+    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+        for (size_t i = 0; i < n; ++i) {
+            h = (h ^ chunk[i]) * 16777619u;
+        }
+        total += (uint32_t)n;
+    }
+    int failed = ferror(f);
+    fclose(f);
+    printf("[fsb] sum tag=%s status=%s bytes=%u fnv=%08x\n",
+           tag,
+           failed ? "read-failed" : "ok",
+           (unsigned)total,
+           (unsigned)h);
+    return failed ? 1 : 0;
+}
+
 /* The class lookup answered: pick the provider with g_instance. */
 static int lookup_take(const wasmos_ipc_message_t* m, int32_t bid) {
     svc_class_entry_t e[FSB_PROVIDERS];
@@ -331,8 +400,12 @@ int main(int argc, char** argv) {
         {"badreq", FSB_CASE_BADREQ},
         {"pool", FSB_CASE_POOL},
         {"refuse", FSB_CASE_REFUSE},
+        {"early", FSB_CASE_EARLY},
     };
     int known = 0;
+    if (argc >= 4 && strcmp(argv[1], "sum") == 0) {
+        return sum_file(argv[2], argv[3]);
+    }
     if (argc >= 3) {
         for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
             if (strcmp(argv[1], cases[i].name) == 0) {
@@ -342,10 +415,16 @@ int main(int argc, char** argv) {
         }
     }
     if (!known) {
-        printf("usage: fsb_probe info|badreq|pool|refuse <instance-hex>\n");
+        printf("usage: fsb_probe info|badreq|pool|refuse|early <instance-hex>\n"
+               "       fsb_probe sum <path> <tag>\n");
         return 2;
     }
-    g_instance = (uint32_t)strtol(argv[2], 0, 16);
+    /* strtoll: an instance is a full 32-bit value, which strtol (32-bit long
+     * here) saturates at 0x7fffffff.
+     * TODO(#1132): libc has no strtoul, so a negative or over-long argument
+     * wraps silently instead of being refused; parse it as unsigned once
+     * libc has strtoul. */
+    g_instance = (uint32_t)strtoll(argv[2], 0, 16);
 
     g_proc_endpoint = wasmos_startup_proc_endpoint();
     g_endpoint = wasmos_ipc_create_endpoint();
@@ -361,18 +440,24 @@ int main(int argc, char** argv) {
         return 1;
     }
     int32_t bid = -1;
-    int32_t rc = lookup_send(&bid);
+    int32_t rc = g_case == FSB_CASE_EARLY ? subscribe_send(&bid) : lookup_send(&bid);
     if (rc != 0) {
-        printf("[fsb] class lookup not sent: %s\n", err_name(rc));
+        printf("[fsb] class request not sent: %s\n", err_name(rc));
         return 1;
     }
+    uint32_t waited_ms = 0;
     for (;;) {
         wasmos_sys_chan_client_poll(&g_cl);
         if (g_finished) {
             break;
         }
-        int32_t ready = wasmos_ipc_select_wait_timeout(sel, 100);
+        if (g_case == FSB_CASE_EARLY && g_backend == 0u && waited_ms >= FSB_EARLY_WAIT_MS) {
+            printf("[fsb] early status=timeout kind=0 type=0 name=\n");
+            return 1;
+        }
+        int32_t ready = wasmos_ipc_select_wait_timeout(sel, FSB_TICK_MS);
         if (ready != g_endpoint) {
+            waited_ms += FSB_TICK_MS;
             continue;
         }
         wasmos_ipc_message_t m;
@@ -387,6 +472,18 @@ int main(int argc, char** argv) {
                                         (uint32_t)m.arg2,
                                         (uint32_t)m.arg3};
             (void)wasmos_sys_chan_client_on_message(&g_cl, &cm);
+        } else if (m.request_id == FSB_SUBSCRIBE_REQUEST && bid >= 0) {
+            (void)wasmos_xfer_buffer_release(bid);
+            bid = -1;
+            if (m.type != SVC_IPC_SUBSCRIBE_CLASS_RESP) {
+                printf("[fsb] subscription refused\n");
+                return 1;
+            }
+            printf("[fsb] subscribed\n");
+        } else if (m.type == SVC_IPC_CLASS_EVENT && g_case == FSB_CASE_EARLY && g_backend == 0u &&
+                   m.arg0 == SVC_CLASS_EVENT_ADD && (uint32_t)m.arg1 == g_instance) {
+            g_backend = (uint32_t)m.arg2;
+            advance();
         } else if (m.request_id == FSB_LOOKUP_REQUEST && bid >= 0) {
             int found = lookup_take(&m, bid);
             (void)wasmos_xfer_buffer_release(bid);

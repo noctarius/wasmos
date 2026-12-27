@@ -213,7 +213,7 @@ wasmos_error_code_t wfs_txn_begin(wfs_volume_t* vol) {
         return WASMOS_ERR_FS_READ_ONLY;
     }
     if (j->open) {
-        return WASMOS_ERR_FS_BUSY;
+        return WASMOS_ERR_FS_INTERNAL;
     }
 
     /* The sequence is the one the on-disk tail already names, and it advances

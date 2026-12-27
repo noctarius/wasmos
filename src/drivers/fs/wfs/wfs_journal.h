@@ -72,8 +72,9 @@ int32_t wfs_journal_load_task(void* user, uintptr_t* out_value);
  *
  * Fails with WASMOS_ERR_FS_JOURNAL when the log has not been loaded,
  * WASMOS_ERR_FS_READ_ONLY on a volume that does not permit writes, and
- * WASMOS_ERR_FS_BUSY when a transaction is already open — this driver runs one
- * at a time (wfs_journal_t).
+ * WASMOS_ERR_FS_INTERNAL when a transaction is already open: this driver runs
+ * one request at a time (wfs_journal_t), so only a transaction leaked by an
+ * earlier request is open, a broken invariant that nothing retries.
  */
 wasmos_error_code_t wfs_txn_begin(wfs_volume_t* vol);
 

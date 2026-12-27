@@ -14,8 +14,8 @@ examples/c/fsb_probe plays such a process. It finds a backend by its class
 instance, opens a channel with the libsys client library and runs one case,
 printing what it observed on one "[fsb] ..." line. For each of fs-init
 (instance FSMGR_BACKEND_INSTANCE(FSMGR_BACKEND_PSEUDO, 0) = 0x200), the root
-tmpfs (the FNV-1a 32 fingerprint of "/"), sysfs (that of "/sys") and the FAT
-volume at /boot (that of "/boot"):
+tmpfs (the FNV-1a 32 fingerprint of "/"), sysfs (that of "/sys"), the FAT
+volume at /boot (that of "/boot") and the WFS volume at /wfs (that of "/wfs"):
 - BACKEND_INFO answers the backend's kind, type and mount name;
 - every opcode from FS_IPC_OPEN_REQ up to BACKEND_INFO, and the UNMOUNT
   SHUTDOWN, completes FS_NOT_AUTHORIZED, and a BACKEND_INFO after them is
@@ -24,6 +24,11 @@ volume at /boot (that of "/boot"):
   places: the next probe is admitted to the pool again.
 An FSMGR_IPC_* administration opcode completes WASMOS_ERR_CHAN_BAD_REQUEST
 from anyone.
+
+A channel can be offered to a backend as soon as it registers in the class,
+before it has answered fs-manager's first BACKEND_INFO: the probe subscribes
+to the class, /wfs is mounted again, and the probe opens a channel on the
+volume's ADD. The open completes and BACKEND_INFO is answered on it.
 
 What the backends serve fs-manager on a channel is covered by host tests
 (tests/unit/test_fs_backend_trust.c and the backends' own) until fs-manager
@@ -42,7 +47,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_package
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_package,
+    wfs_block_id,
+)
 
 PROMPT = b"wamos> "
 PROBE = "/boot/examples/fsb_probe"
@@ -76,6 +86,10 @@ TYPE_SYSFS = 5
 FAT_BOOT = f"{fnv1a32('/boot'):x}"
 KIND_BLOCK = 1
 TYPE_FAT = 1
+# The WFS volume at /wfs (a device-manager rule mounts it, with a tmpfs at
+# /wfs/nested inside it): abi/constants.yaml FS_TYPE_WFS.
+WFS = f"{fnv1a32('/wfs'):x}"
+TYPE_WFS = 2
 # Requests the refuse case asks: FS_IPC_OPEN_REQ (0x400) up to
 # FSMGR_IPC_BACKEND_INFO_REQ (0x420), and the UNMOUNT SHUTDOWN.
 REFUSE_ASKED = 0x20 + 1
@@ -94,6 +108,15 @@ class FsBackendChannelTest(unittest.TestCase):
         if cls.session:
             cls.session.send("halt")
             cls.session.close()
+
+    def _run(self, cmd: str, timeout_s: int = 40) -> bytes:
+        """Run a shell command and return what it printed up to the prompt."""
+        start = self.session.send_command(cmd, timeout_s=timeout_s)
+        if not self.session.expect_from(start, PROMPT, timeout_s=timeout_s):
+            self.fail(
+                f"Prompt not found after '{cmd}'.\n--- tail ---\n{self.session.tail()}\n"
+            )
+        return bytes(self.session.buf[start:])
 
     def _probe(self, args: str, timeout_s: int = 30) -> bytes:
         """Run the probe and return its "[fsb] <case> ..." line."""
@@ -177,6 +200,50 @@ class FsBackendChannelTest(unittest.TestCase):
 
     def test_fat_admits_a_stranger_from_the_pool(self):
         self._pool(FAT_BOOT)
+
+    def test_wfs_answers_backend_info(self):
+        self._info(WFS, KIND_BLOCK, TYPE_WFS, b"/wfs")
+
+    def test_wfs_refuses_every_fs_request_from_a_stranger(self):
+        self._refuses(WFS)
+
+    def test_wfs_admits_a_stranger_from_the_pool(self):
+        self._pool(WFS)
+
+    def test_wfs_serves_a_channel_opened_at_its_registration(self):
+        """The offer arrives while WFS may not have answered fs-manager yet.
+
+        WFS's serving loop takes offers from its first turn, so a channel
+        offered at the class ADD is admitted (from the pool, once `fs.vfs`
+        resolves) and its BACKEND_INFO answered; a bring-up loop that took
+        only fs-manager's IPC BACKEND_INFO would consume the offer and drop
+        it, and the open would end at its deadline.
+        """
+        self.assertIn(b"unmounted", self._run("umount /wfs/nested"))
+        self.assertIn(b"unmounted", self._run("umount /wfs"))
+        try:
+            start = self.session.send_command(
+                f"spawn {PROBE} early {WFS}", timeout_s=30
+            )
+            self.assertTrue(
+                self.session.expect_from(start, b"[fsb] subscribed", timeout_s=30),
+                f"the probe did not subscribe\n--- tail ---\n{self.session.tail()}\n",
+            )
+            out = self._run(f"mount -t wfs /wfs {wfs_block_id()}")
+            self.assertIn(b"mount: mounted", out, f"/wfs mounted again\n{out!r}")
+            self.assertTrue(
+                self.session.expect_from(start, b"[fsb] early status=", timeout_s=30),
+                f"no answer on the early channel\n--- tail ---\n{self.session.tail()}\n",
+            )
+            m = re.search(rb"\[fsb\] early ([^\r\n]*)", bytes(self.session.buf[start:]))
+            f = self._fields(m.group(1))
+            self.assertEqual(f[b"status"], b"ok")
+            self.assertEqual(int(f[b"kind"]), KIND_BLOCK)
+            self.assertEqual(int(f[b"type"]), TYPE_WFS)
+            self.assertEqual(f[b"name"], b"/wfs")
+        finally:
+            self._run(f"mount -t wfs /wfs {wfs_block_id()}")
+            self._run("mount -t tmpfs /wfs/nested")
 
 
 if __name__ == "__main__":

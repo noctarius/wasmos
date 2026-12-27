@@ -138,7 +138,7 @@ int32_t wfs_read_task(void* user, uintptr_t* out_value) {
             wfs_ops_task_reset(&ctx->extent_task);
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->extent_task, wfs_extent_task, &ctx->extent)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->extent_started = 1u;
             ctx->pc = WFS_READ_PC_JOIN;

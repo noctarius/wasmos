@@ -1,7 +1,12 @@
 /* fs_wfs.c - the WFS filesystem driver.
  *
  * A `.wap` the device manager spawns for a block unit carrying a WFS volume.
- * Mounts it, registers under the fs-manager backend class, and serves FS IPC.
+ * Mounts it, registers under the fs-manager backend class, and serves the
+ * backend protocol two ways: FS IPC on its service endpoint, and completion
+ * channels offered to that endpoint (docs/architecture/33-completion-ports.md,
+ * "The backend protocol", "How each backend serves"). Whom it believes is the
+ * trust rule of fs_backend_trust.h: only the `fs.vfs` holder's context has
+ * its channel requests served, owns the mount and may unmount it.
  *
  * Every operation is a task on the system coroutine runtime (see wfs_ops.h and
  * docs/architecture/32); this file is the pump and the wire format around them.
@@ -13,6 +18,14 @@
  * block layer stages a single block and a second concurrent op would fight it
  * for the staging buffer. Interleaving needs a buffer per op, which is a change
  * to wfs_block, not to this file.
+ *
+ * The loop keeps receiving while a request is in service (the block client's
+ * polls of g_loop are the loop's): an offer or a hangup goes to the channel
+ * service at once, and a request message -- FS IPC, a SHUTDOWN -- is held and
+ * served from the serving loop, between polls, in arrival order. The next
+ * channel record is taken only there and only when nothing is held, so a
+ * client's SQ is its queue and a SHUTDOWN received mid-request runs before the
+ * next record.
  *
  * ---- the files ------------------------------------------------------------
  *
@@ -50,7 +63,9 @@
  *     wfs_namespace.c create/mkdir/unlink/rmdir/rename over the two (§10)
  *     wfs_sync.c      record that the volume is mounted for writing (§4)
  */
+#include "fs_backend_trust.h"
 #include "wasmos/api.h"
+#include "wasmos/chan.h"
 #include "wasmos/fs_listing.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
@@ -58,6 +73,8 @@
 #include "wasmos_cast.h"
 #include "wasmos_driver_abi.h"
 #include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "wfs_block.h"
 #include "wfs_dir.h"
@@ -77,10 +94,24 @@
 
 static int32_t g_proc_endpoint = -1;
 static int32_t g_fs_endpoint = -1;
-/* The endpoint that pulled this backend's info: fs-manager, which owns the
- * mount. Only it may end this process by unmounting. -1 until the first pull. */
-static int32_t g_mount_owner = -1;
 static int32_t g_reply_endpoint = -1;
+
+/* The channel service on g_fs_endpoint and the trust rule over it. */
+static wasmos_sys_chan_service_t g_svc;
+static fs_backend_trust_t g_trust;
+/* The service's doorbell rang, or a record was deferred behind held
+ * messages: the serving loop polls the service on its next turn. */
+static uint8_t g_scan_owed;
+
+/* A request message received on g_fs_endpoint, waiting in arrival order for
+ * the serving loop (wfs_serve_owed). */
+typedef struct wfs_held {
+    struct wfs_held* next;
+    wasmos_ipc_message_t msg;
+} wfs_held_t;
+static wfs_held_t* g_held_head;
+static wfs_held_t* g_held_tail;
+static wasmos_sys_hangup_hook_t g_hangup_hook;
 
 static wasmos_wasm_runtime_t g_runtime;
 static wasmos_sys_event_loop_t g_loop;
@@ -125,6 +156,30 @@ static wfs_dir_ctx_t g_dir;
 static wfs_mount_ctx_t g_mount_ctx;
 static uint8_t g_stage[WFS_WRITE_STAGE];
 
+/* The paths of the request in service, out of its buffer (IPC) or its record
+ * (channel): the path, and RENAME's destination or SYMLINK's target. */
+static char g_path_in[WFS_PATH_MAX];
+/* The longest target SYMLINK stores (wfs_check_two). */
+#define WFS_SYMLINK_TARGET_MAX 1024u
+static char g_second_in[WFS_SYMLINK_TARGET_MAX + 1u];
+/* An INLINE result: a channel READ's bytes or READDIR's lines, at most the
+ * inline bytes the channel carries (FSBT_LIMIT_INLINE_BYTES). */
+static uint8_t g_inline[FSBT_LIMIT_INLINE_BYTES];
+
+/* One request in service, whichever way it came: a message (src and
+ * request_id; path_buffer is the buffer its path came in, where a redirect's
+ * target goes) or a channel record (ref, result_max). `context` owns the
+ * files the request opens or names: the sending process (wfs_fd.h). */
+typedef struct {
+    uint8_t on_chan;
+    int32_t src;
+    int32_t request_id;
+    int32_t path_buffer;
+    wasmos_sys_chan_req_ref_t ref;
+    uint32_t result_max;
+    uint32_t context;
+} wfs_req_t;
+
 static void wfs_log(const char* msg) {
     int32_t n = 0;
 
@@ -153,6 +208,24 @@ static void wfs_stall(void) {
 static int32_t wfs_reply(int32_t dest, int32_t type, int32_t request_id, int32_t a0, int32_t a1) {
     return wasmos_sys_ipc_send_retry(
         dest, g_fs_endpoint, type, request_id, a0, a1, 0, 0, WFS_SEND_RETRIES);
+}
+
+/* Answer `r`. A negative `status` is the failure: FS_IPC_ERROR with the code
+ * in arg0 and `a1` in arg1, or the record's status. Otherwise FS_IPC_RESP with
+ * `a0` and `a1`, or status 0. A channel record carries `a0` and `a1` as its
+ * reply words either way (doc 33, "Reply words in every completion") and no
+ * result. */
+static void wfs_answer(const wfs_req_t* r, int32_t status, int32_t a0, int32_t a1) {
+    if (r->on_chan) {
+        const uint32_t reply[4] = {(uint32_t)a0, (uint32_t)a1, 0u, 0u};
+        (void)wasmos_sys_chan_complete(&g_svc, r->ref, status < 0 ? status : 0, reply, 0, 0u);
+        return;
+    }
+    if (status < 0) {
+        (void)wfs_reply(r->src, FS_IPC_ERROR, r->request_id, status, a1);
+        return;
+    }
+    (void)wfs_reply(r->src, FS_IPC_RESP, r->request_id, a0, a1);
 }
 
 /* Run one op to completion. The pump lives in wfs_ops so the namespace ops can
@@ -210,20 +283,6 @@ static wasmos_error_code_t wfs_resolve_path(const char* path, uint32_t path_len,
     return g_path.found ? WASMOS_ERR_NONE : WASMOS_ERR_FS_NOT_FOUND;
 }
 
-/* Resolve a client path to an object, reporting the outcome as a packed code so
- * a caller can hand it straight to the client -- except FS_IS_SYMLINK, which
- * wfs_resolve_path documents and the caller answers with wfs_redirect. */
-static wasmos_error_code_t wfs_resolve(int32_t buffer_id, uint32_t path_len, int follow_final) {
-    static char path[WFS_PATH_MAX];
-    wasmos_error_code_t rc;
-
-    rc = wfs_take_path(buffer_id, path_len, path, sizeof(path));
-    if (rc != WASMOS_ERR_NONE) {
-        return rc;
-    }
-    return wfs_resolve_path(path, path_len, follow_final);
-}
-
 /* Re-read an object record into g_path.object, after something rewrote it. */
 static wasmos_error_code_t wfs_reload_object(uint32_t object_id) {
     int32_t status;
@@ -236,30 +295,61 @@ static wasmos_error_code_t wfs_reload_object(uint32_t object_id) {
     return status != 0 ? (wasmos_error_code_t)status : WASMOS_ERR_NONE;
 }
 
-/* Answer a request whose walk met the symbolic link `link_id` with
- * FS_IPC_SYMLINK_REDIRECT (abi/opcodes.yaml): its target goes to offset 0 of
- * the request's path buffer `buffer_id`, which fs-manager owns and lends
- * READ|WRITE at the transfer-buffer size, and fs-manager follows it. `consumed`
- * is the bytes of the path through the link's name and `which` the request's
- * path that was walked (1: RENAME's destination). This filesystem never follows
- * a link itself: a target may name another mount. */
-static void wfs_redirect(int32_t src, int32_t request_id, int32_t buffer_id, uint32_t link_id,
-                         uint32_t consumed, uint32_t which) {
+/* Answer a request whose walk met the symbolic link `link_id` with its target.
+ * `consumed` is the bytes of the path through the link's name and `which` the
+ * request's path that was walked (1: RENAME's destination). This filesystem
+ * never follows a link itself: a target may name another mount.
+ *
+ * On IPC: FS_IPC_SYMLINK_REDIRECT (abi/opcodes.yaml) with {consumed, length,
+ * which}, the target at offset 0 of the request's path buffer, which
+ * fs-manager owns and lends READ|WRITE at the transfer-buffer size. On a
+ * channel: the record completes WASMOS_ERR_FS_SYMLINK_REDIRECT with the same
+ * reply words and the target as its result (doc 33, "The backend protocol").
+ * Either way fs-manager follows it. */
+static void wfs_redirect(const wfs_req_t* r, uint32_t link_id, uint32_t consumed, uint32_t which) {
     wasmos_error_code_t rc = wfs_reload_object(link_id);
     uint64_t size;
     int32_t status;
 
     if (rc != WASMOS_ERR_NONE) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+        wfs_answer(r, rc, 0, 0);
         return;
     }
     size = g_path.object.out.size;
     if (g_path.object.out.type != WFS_TYPE_SYMLINK || size == 0u) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_CORRUPT, 0);
+        wfs_answer(r, WASMOS_ERR_FS_CORRUPT, 0, 0);
         return;
     }
-    if (size > (uint64_t)wasmos_xfer_buffer_size()) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_PATH_TOO_LONG, 0);
+    if (size > (uint64_t)wasmos_xfer_buffer_size() || (r->on_chan && size > r->result_max)) {
+        wfs_answer(r, WASMOS_ERR_FS_PATH_TOO_LONG, 0, 0);
+        return;
+    }
+    if (r->on_chan) {
+        uint8_t* target = (uint8_t*)malloc((size_t)size);
+        const uint32_t reply[4] = {consumed, (uint32_t)size, which, 0u};
+
+        if (!target) {
+            wfs_answer(r, WASMOS_NOMEM, 0, 0);
+            return;
+        }
+        wfs_read_init(&g_read,
+                      &g_vol,
+                      &g_path.object.out,
+                      g_path.object.inline_data,
+                      0u,
+                      target,
+                      (uint32_t)size);
+        status = wfs_run(wfs_read_task, &g_read);
+        if (status == 0 && g_read.done != (uint32_t)size) {
+            status = WASMOS_ERR_FS_CORRUPT;
+        }
+        if (status != 0) {
+            wfs_answer(r, status, 0, 0);
+        } else {
+            (void)wasmos_sys_chan_complete(
+                &g_svc, r->ref, WASMOS_ERR_FS_SYMLINK_REDIRECT, reply, target, (uint32_t)size);
+        }
+        free(target);
         return;
     }
     wfs_read_init_sink(&g_read,
@@ -267,22 +357,22 @@ static void wfs_redirect(int32_t src, int32_t request_id, int32_t buffer_id, uin
                        &g_path.object.out,
                        g_path.object.inline_data,
                        0u,
-                       buffer_id,
+                       r->path_buffer,
                        0u,
                        (uint32_t)size);
     status = wfs_run(wfs_read_task, &g_read);
     if (status != 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+        wfs_answer(r, status, 0, 0);
         return;
     }
     if (g_read.done != (uint32_t)size) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_CORRUPT, 0);
+        wfs_answer(r, WASMOS_ERR_FS_CORRUPT, 0, 0);
         return;
     }
-    (void)wasmos_sys_ipc_send_retry(src,
+    (void)wasmos_sys_ipc_send_retry(r->src,
                                     g_fs_endpoint,
                                     FS_IPC_SYMLINK_REDIRECT,
-                                    request_id,
+                                    r->request_id,
                                     (int32_t)consumed,
                                     (int32_t)size,
                                     (int32_t)which,
@@ -291,83 +381,64 @@ static void wfs_redirect(int32_t src, int32_t request_id, int32_t buffer_id, uin
 }
 
 /* A walk stopped at the link g_path describes: redirect through it. */
-static void wfs_redirect_path(int32_t src, int32_t request_id, int32_t buffer_id) {
-    wfs_redirect(src, request_id, buffer_id, g_path.object_id, g_path.link_consumed, 0u);
+static void wfs_redirect_path(const wfs_req_t* r) {
+    wfs_redirect(r, g_path.object_id, g_path.link_consumed, 0u);
 }
 
 /* A namespace operation stopped at the link wfs_ns_link() names. */
-static void wfs_redirect_ns(int32_t src, int32_t request_id, int32_t buffer_id) {
+static void wfs_redirect_ns(const wfs_req_t* r) {
     const wfs_ns_link_t* l = wfs_ns_link();
 
-    wfs_redirect(src, request_id, buffer_id, l->object_id, l->consumed, l->which);
+    wfs_redirect(r, l->object_id, l->consumed, l->which);
 }
 
 /* ---- the operations ----------------------------------------------------- */
 
-/* The context that owns the files a request from `src` opens or names. Files
- * belong to the sending PROCESS, not to the one endpoint a request arrived on:
- * fs-manager closes a dead client's files from a different endpoint of its own
- * than the one that opened them (wfs_fd.h). */
-static int32_t wfs_fd_owner(int32_t src) {
-    return wasmos_ipc_endpoint_owner(src);
-}
-
-/* OPEN: arg0 = path length, arg1 = O_* flags with FS_PATH_NOFOLLOW, arg2 = the
- * path's buffer.
+/* OPEN `path` (`path_len` bytes, NUL-terminated) with `flags`, the O_* flags
+ * with FS_PATH_NOFOLLOW. Answers the fd.
  *
  * A final symbolic link is followed -- redirected -- unless the open says
  * O_NOFOLLOW, and then it is refused with FS_IS_SYMLINK: a link has no contents
  * to open. A missing file is created under O_CREAT only after the walk found no
  * link, so O_CREAT through a dangling link creates its target wherever
  * fs-manager resolves it. */
-static void wfs_do_open(int32_t src, int32_t request_id, int32_t path_len, int32_t flags,
-                        int32_t buffer_id) {
-    static char open_path[WFS_PATH_MAX];
-    int follow = ((uint32_t)flags & (uint32_t)FS_PATH_NOFOLLOW) == 0u;
+static void wfs_do_open(const wfs_req_t* r, const char* path, uint32_t path_len, uint32_t flags) {
+    int follow = (flags & (uint32_t)FS_PATH_NOFOLLOW) == 0u;
     wasmos_error_code_t rc;
     int32_t fd;
 
-    rc = wfs_take_path(buffer_id, (uint32_t)path_len, open_path, sizeof(open_path));
-    if (rc == WASMOS_ERR_NONE) {
-        rc = wfs_resolve_path(open_path, (uint32_t)path_len, follow);
-    }
-    if (rc == WASMOS_ERR_FS_NOT_FOUND && ((uint32_t)flags & (uint32_t)O_CREAT) != 0u) {
-        rc = wfs_ns_create(&g_vol,
-                           WFS_OBJECT_ROOT,
-                           open_path,
-                           (uint32_t)path_len,
-                           (uint16_t)WFS_TYPE_FILE,
-                           0644u,
-                           0u,
-                           0);
+    rc = wfs_resolve_path(path, path_len, follow);
+    if (rc == WASMOS_ERR_FS_NOT_FOUND && (flags & (uint32_t)O_CREAT) != 0u) {
+        rc = wfs_ns_create(
+            &g_vol, WFS_OBJECT_ROOT, path, path_len, (uint16_t)WFS_TYPE_FILE, 0644u, 0u, 0);
         if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
-            wfs_redirect_ns(src, request_id, buffer_id);
+            wfs_redirect_ns(r);
             return;
         }
         if (rc == WASMOS_ERR_NONE) {
-            rc = wfs_resolve_path(open_path, (uint32_t)path_len, follow);
+            rc = wfs_resolve_path(path, path_len, follow);
         }
     }
     if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
-        wfs_redirect_path(src, request_id, buffer_id);
+        wfs_redirect_path(r);
         return;
     }
     if (rc != WASMOS_ERR_NONE) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+        wfs_answer(r, rc, 0, 0);
         return;
     }
     if (g_path.object.out.type == WFS_TYPE_SYMLINK) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_IS_SYMLINK, 0);
+        wfs_answer(r, WASMOS_ERR_FS_IS_SYMLINK, 0, 0);
         return;
     }
     if (g_path.object.out.type == WFS_TYPE_DIR) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_IS_DIR, 0);
+        wfs_answer(r, WASMOS_ERR_FS_IS_DIR, 0, 0);
         return;
     }
     /* O_TRUNC applies BEFORE the fd is handed out, so the size the fd latches is
      * the truncated one; the other order would leave a client writing against a
      * size the file no longer has. */
-    if (((uint32_t)flags & (uint32_t)O_TRUNC) != 0u && g_path.object.out.size != 0u) {
+    if ((flags & (uint32_t)O_TRUNC) != 0u && g_path.object.out.size != 0u) {
         int32_t status;
 
         wfs_truncate_init(&g_trunc,
@@ -379,19 +450,19 @@ static void wfs_do_open(int32_t src, int32_t request_id, int32_t path_len, int32
                           0u);
         status = (int32_t)wfs_truncate_run(&g_trunc);
         if (status != 0) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+            wfs_answer(r, status, 0, 0);
             return;
         }
         /* Re-read: truncation rewrote the record, and the fd must latch what is
          * on disk rather than what was there before. */
         rc = wfs_reload_object(g_path.object_id);
         if (rc != WASMOS_ERR_NONE) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+            wfs_answer(r, rc, 0, 0);
             return;
         }
     }
     fd = wfs_fd_open(&g_fds,
-                     wfs_fd_owner(src),
+                     (int32_t)r->context,
                      g_path.object_id,
                      g_path.object.out.size,
                      g_path.object.out.type,
@@ -399,19 +470,19 @@ static void wfs_do_open(int32_t src, int32_t request_id, int32_t path_len, int32
                      (uint16_t)flags,
                      g_path.object.inline_data);
     if (fd < 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, fd, 0);
+        wfs_answer(r, fd, 0, 0);
         return;
     }
     /* O_APPEND starts the cursor at the end, which is the whole of what the flag
      * means here: every write then extends from wherever the file ends. */
-    if (((uint32_t)flags & (uint32_t)O_APPEND) != 0u) {
-        wfs_open_file_t* f = wfs_fd_get(&g_fds, wfs_fd_owner(src), fd);
+    if ((flags & (uint32_t)O_APPEND) != 0u) {
+        wfs_open_file_t* f = wfs_fd_get(&g_fds, (int32_t)r->context, fd);
 
         if (f) {
             f->offset = f->size;
         }
     }
-    (void)wfs_reply(src, FS_IPC_RESP, request_id, fd, 0);
+    wfs_answer(r, 0, fd, 0);
 }
 
 /* The POSIX-shaped mode for `obj`: its permission bits with the FILE TYPE bits
@@ -441,23 +512,21 @@ static uint32_t wfs_stat_mode(const struct wfs_object* obj) {
     }
 }
 
-/* STAT: arg0 = path length, arg1 = FS_PATH_NOFOLLOW or 0, arg2 = the path's
- * buffer. Replies with the size in arg0 and the mode in arg1. A final link is
- * redirected, or reported itself under FS_PATH_NOFOLLOW: S_IFLNK | 0777, with
- * the target's length as its size. */
-static void wfs_do_stat(int32_t src, int32_t request_id, int32_t path_len, int32_t req_flags,
-                        int32_t buffer_id) {
-    wasmos_error_code_t rc = wfs_resolve(
-        buffer_id, (uint32_t)path_len, ((uint32_t)req_flags & (uint32_t)FS_PATH_NOFOLLOW) == 0u);
+/* STAT `path` with `flags`, FS_PATH_NOFOLLOW or 0. Answers the size and the
+ * mode. A final link is redirected, or reported itself under FS_PATH_NOFOLLOW:
+ * S_IFLNK | 0777, with the target's length as its size. */
+static void wfs_do_stat(const wfs_req_t* r, const char* path, uint32_t path_len, uint32_t flags) {
+    wasmos_error_code_t rc =
+        wfs_resolve_path(path, path_len, (flags & (uint32_t)FS_PATH_NOFOLLOW) == 0u);
     uint64_t size;
     int32_t reported;
 
     if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
-        wfs_redirect_path(src, request_id, buffer_id);
+        wfs_redirect_path(r);
         return;
     }
     if (rc != WASMOS_ERR_NONE) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+        wfs_answer(r, rc, 0, 0);
         return;
     }
     /* The FS ABI carries size as int32 (#356), so a larger
@@ -465,37 +534,47 @@ static void wfs_do_stat(int32_t src, int32_t request_id, int32_t path_len, int32
      * plausible size. */
     size = g_path.object.out.size;
     reported = size > 0x7FFFFFFFu ? 0x7FFFFFFF : (int32_t)size;
-    (void)wfs_reply(
-        src, FS_IPC_RESP, request_id, reported, (int32_t)(wfs_stat_mode(&g_path.object.out)));
+    wfs_answer(r, 0, reported, (int32_t)(wfs_stat_mode(&g_path.object.out)));
 }
 
-/* READ: bytes of the file the fd names into the client's transfer buffer, at
- * its start, up to one buffer's worth.
+/* Where a READ's bytes go: memory of this driver's whose bytes the answer
+ * carries (a channel's INLINE target), or transfer buffer `buffer_id` at
+ * `offset`. `borrow` is this driver's borrow of that buffer, re-lent to the
+ * block server for the length of the request (docs/architecture/12-dma-
+ * transfers.md), or 0 for none. */
+typedef struct {
+    uint8_t* mem;
+    int32_t buffer_id;
+    uint32_t offset;
+    int32_t borrow;
+} wfs_dst_t;
+
+/* READ at most `count` bytes of the file the fd names, from its position,
+ * into `dst`, up to one buffer's worth. Answers the bytes read.
  *
- * `upstream_borrow` is fs-manager's reborrow of the client's buffer to this
- * backend (docs/architecture/12-dma-transfers.md). Re-lent to the block server
- * for the length of this request, it lets runs of whole blocks land in the
- * client's buffer by the server's own transfer, one request per run; without it
- * -- a client talking to the backend directly -- every block is staged and
- * copied. */
-static void wfs_do_read(int32_t src, int32_t request_id, int32_t fd, int32_t count,
-                        int32_t buffer_id, int32_t upstream_borrow) {
-    wfs_open_file_t* f = wfs_fd_get(&g_fds, wfs_fd_owner(src), fd);
+ * With a borrow to re-lend -- fs-manager's reborrow of the client's buffer on
+ * IPC, the channel target's on a channel -- runs of whole blocks land in the
+ * client's buffer by the server's own transfer, one request per run; without
+ * it every block is staged and copied. The block server's grant ends before
+ * the answer: a client that releases its buffer on the answer finds no grant
+ * of this backend's beneath it. */
+static void wfs_do_read(const wfs_req_t* r, uint32_t fd, uint32_t count, const wfs_dst_t* dst) {
+    wfs_open_file_t* f = wfs_fd_get(&g_fds, (int32_t)r->context, (int32_t)fd);
     wfs_block_t* b = wfs_ops_block();
     uint32_t want;
-    int armed;
+    int armed = 0;
     int32_t status;
     struct wfs_object obj;
 
     if (!f) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BAD_FD, 0);
+        wfs_answer(r, WASMOS_ERR_FS_BAD_FD, 0, 0);
         return;
     }
-    if (count < 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BAD_ARGS, 0);
+    if (count > 0x7FFFFFFFu) {
+        wfs_answer(r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
         return;
     }
-    want = (uint32_t)count;
+    want = count;
     if (want > (uint32_t)wasmos_xfer_buffer_size()) {
         want = (uint32_t)wasmos_xfer_buffer_size();
     }
@@ -515,54 +594,72 @@ static void wfs_do_read(int32_t src, int32_t request_id, int32_t fd, int32_t cou
         g_path.object.err = WASMOS_ERR_NONE;
         status = wfs_run(wfs_object_task, &g_path.object);
         if (status != 0) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+            wfs_answer(r, status, 0, 0);
             return;
         }
         obj = g_path.object.out;
     }
 
-    armed = wfs_block_direct_arm(b, upstream_borrow);
-    wfs_read_init_sink(&g_read, &g_vol, &obj, f->inline_data, f->offset, buffer_id, 0u, want);
+    if (dst->mem) {
+        wfs_read_init(&g_read, &g_vol, &obj, f->inline_data, f->offset, dst->mem, want);
+    } else {
+        armed = wfs_block_direct_arm(b, dst->borrow);
+        wfs_read_init_sink(
+            &g_read, &g_vol, &obj, f->inline_data, f->offset, dst->buffer_id, dst->offset, want);
+    }
     status = wfs_run(wfs_read_task, &g_read);
     if (armed) {
         wfs_block_direct_disarm(b);
     }
     if (status != 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+        wfs_answer(r, status, 0, 0);
         return;
     }
     f->offset += g_read.done;
-    (void)wfs_reply(src, FS_IPC_RESP, request_id, (int32_t)g_read.done, 0);
+    if (r->on_chan) {
+        const uint32_t reply[4] = {g_read.done, 0u, 0u, 0u};
+        (void)wasmos_sys_chan_complete(&g_svc, r->ref, 0, reply, dst->mem, g_read.done);
+        return;
+    }
+    wfs_answer(r, 0, (int32_t)g_read.done, 0);
 }
 
-/* WRITE: bytes from the client's buffer into the file the fd names.
+/* Where a WRITE's bytes come from: memory (a channel record's inline bytes),
+ * or transfer buffer `buffer_id` from `offset`, lent READ to this driver. */
+typedef struct {
+    const uint8_t* mem;
+    int32_t buffer_id;
+    uint32_t offset;
+} wfs_src_t;
+
+/* WRITE `count` bytes from `src` into the file the fd names. Answers the
+ * bytes written; a failure part way carries the bytes that landed in arg1.
  *
  * Mirrors wfs_do_read, including its per-chunk re-fetch of the object record:
  * the fd does not carry the extent map, and the write UPDATES that map, so each
  * chunk must start from what is on disk rather than from a stale copy. Skipping
  * the re-fetch would let a second chunk allocate against the first chunk's
  * pre-write map and lose its extent. */
-static void wfs_do_write(int32_t src, int32_t request_id, int32_t fd, int32_t count,
-                         int32_t buffer_id) {
-    wfs_open_file_t* f = wfs_fd_get(&g_fds, wfs_fd_owner(src), fd);
+static void wfs_do_write(const wfs_req_t* r, uint32_t fd, uint32_t count, const wfs_src_t* src) {
+    wfs_open_file_t* f = wfs_fd_get(&g_fds, (int32_t)r->context, (int32_t)fd);
     uint32_t want;
     uint32_t done = 0u;
 
     if (!f) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BAD_FD, 0);
+        wfs_answer(r, WASMOS_ERR_FS_BAD_FD, 0, 0);
         return;
     }
     /* An fd-mode violation, distinct from a read-only VOLUME: this fd was opened
      * for reading, whatever the volume permits. */
     if (!wfs_fd_writable(f)) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_ACCESS, 0);
+        wfs_answer(r, WASMOS_ERR_FS_ACCESS, 0, 0);
         return;
     }
-    if (count < 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BAD_ARGS, 0);
+    if (count > 0x7FFFFFFFu) {
+        wfs_answer(r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
         return;
     }
-    want = (uint32_t)count;
+    want = count;
     if (want > (uint32_t)wasmos_xfer_buffer_size()) {
         want = (uint32_t)wasmos_xfer_buffer_size();
     }
@@ -575,13 +672,17 @@ static void wfs_do_write(int32_t src, int32_t request_id, int32_t fd, int32_t co
         if (chunk > WFS_WRITE_STAGE) {
             chunk = WFS_WRITE_STAGE;
         }
-        if (wasmos_sys_buffer_read(buffer_id, g_stage, (int32_t)chunk, (int32_t)done) != 0) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BUFFER, 0);
+        if (src->mem) {
+            memcpy(g_stage, src->mem + done, chunk);
+        } else if (wasmos_sys_buffer_read(
+                       src->buffer_id, g_stage, (int32_t)chunk, (int32_t)(src->offset + done)) !=
+                   0) {
+            wfs_answer(r, WASMOS_ERR_FS_BUFFER, 0, 0);
             return;
         }
         rc = wfs_reload_object(f->object_id);
         if (rc != WASMOS_ERR_NONE) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+            wfs_answer(r, rc, 0, 0);
             return;
         }
         wfs_write_init(&g_write,
@@ -598,7 +699,7 @@ static void wfs_do_write(int32_t src, int32_t request_id, int32_t fd, int32_t co
             /* Report what landed alongside the failure: a partial write is not a
              * failed write, and a client that resends from zero would duplicate
              * the bytes already on disk. */
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, (int32_t)done);
+            wfs_answer(r, status, 0, (int32_t)done);
             return;
         }
         done += g_write.done;
@@ -613,178 +714,128 @@ static void wfs_do_write(int32_t src, int32_t request_id, int32_t fd, int32_t co
     if (f->offset > f->size) {
         f->size = f->offset;
     }
-    (void)wfs_reply(src, FS_IPC_RESP, request_id, (int32_t)done, 0);
+    wfs_answer(r, 0, (int32_t)done, 0);
 }
 
-/* MKDIR / UNLINK / RMDIR: one path in fs-manager's buffer (arg0 = length,
- * arg2 = buffer id). The final component is never followed (wfs_namespace.h);
- * a link before it is redirected. */
-static void wfs_do_namespace(int32_t src, int32_t request_id, int32_t type, int32_t path_len,
-                             int32_t buffer_id) {
-    static char path[WFS_PATH_MAX];
-    wasmos_error_code_t rc = wfs_take_path(buffer_id, (uint32_t)path_len, path, sizeof(path));
+/* MKDIR / UNLINK / RMDIR of `path`. The final component is never followed
+ * (wfs_namespace.h); a link before it is redirected. */
+static void wfs_do_namespace(const wfs_req_t* r, int32_t type, const char* path,
+                             uint32_t path_len) {
+    wasmos_error_code_t rc;
     uint32_t id = 0u;
 
-    if (rc != WASMOS_ERR_NONE) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
-        return;
-    }
     switch (type) {
     case FS_IPC_MKDIR_REQ:
-        rc = wfs_ns_create(&g_vol,
-                           WFS_OBJECT_ROOT,
-                           path,
-                           (uint32_t)path_len,
-                           (uint16_t)WFS_TYPE_DIR,
-                           0755u,
-                           0u,
-                           &id);
+        rc = wfs_ns_create(
+            &g_vol, WFS_OBJECT_ROOT, path, path_len, (uint16_t)WFS_TYPE_DIR, 0755u, 0u, &id);
         break;
     case FS_IPC_UNLINK_REQ:
-        rc = wfs_ns_unlink(&g_vol, WFS_OBJECT_ROOT, path, (uint32_t)path_len, 0u);
+        rc = wfs_ns_unlink(&g_vol, WFS_OBJECT_ROOT, path, path_len, 0u);
         break;
     case FS_IPC_RMDIR_REQ:
-        rc = wfs_ns_rmdir(&g_vol, WFS_OBJECT_ROOT, path, (uint32_t)path_len, 0u);
+        rc = wfs_ns_rmdir(&g_vol, WFS_OBJECT_ROOT, path, path_len, 0u);
         break;
     default:
         rc = WASMOS_ERR_FS_UNSUPPORTED;
         break;
     }
     if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
-        wfs_redirect_ns(src, request_id, buffer_id);
+        wfs_redirect_ns(r);
         return;
     }
-    (void)wfs_reply(src,
-                    rc == WASMOS_ERR_NONE ? FS_IPC_RESP : FS_IPC_ERROR,
-                    request_id,
-                    rc == WASMOS_ERR_NONE ? 0 : rc,
-                    0);
+    wfs_answer(r, rc, 0, 0);
 }
 
-/* RENAME carries BOTH paths in one buffer: the source at offset 0 and the
- * destination at arg0 + 1, which is the convention fs-manager's routing already
- * rewrites them under. */
-static void wfs_do_rename(int32_t src, int32_t request_id, int32_t from_len, int32_t to_len,
-                          int32_t buffer_id) {
-    static char from[WFS_PATH_MAX];
-    static char to[WFS_PATH_MAX];
-    wasmos_error_code_t rc;
+/* RENAME `from` to `to`, both NUL-terminated. */
+static void wfs_do_rename(const wfs_req_t* r, const char* from, uint32_t from_len, const char* to,
+                          uint32_t to_len) {
+    wasmos_error_code_t rc = wfs_ns_rename(&g_vol, WFS_OBJECT_ROOT, from, from_len, to, to_len, 0u);
 
-    if (from_len <= 0 || to_len <= 0 || (uint32_t)from_len >= sizeof(from) ||
-        (uint32_t)to_len >= sizeof(to)) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_PATH_TOO_LONG, 0);
-        return;
-    }
-    if (wasmos_sys_buffer_read(buffer_id, from, from_len, 0) != 0 ||
-        wasmos_sys_buffer_read(buffer_id, to, to_len, from_len + 1) != 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BUFFER, 0);
-        return;
-    }
-    from[from_len] = '\0';
-    to[to_len] = '\0';
-    rc = wfs_ns_rename(&g_vol, WFS_OBJECT_ROOT, from, (uint32_t)from_len, to, (uint32_t)to_len, 0u);
     if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
-        wfs_redirect_ns(src, request_id, buffer_id);
+        wfs_redirect_ns(r);
         return;
     }
-    (void)wfs_reply(src,
-                    rc == WASMOS_ERR_NONE ? FS_IPC_RESP : FS_IPC_ERROR,
-                    request_id,
-                    rc == WASMOS_ERR_NONE ? 0 : rc,
-                    0);
+    wfs_answer(r, rc, 0, 0);
 }
 
-/* The longest target SYMLINK stores: fs-manager's path limit (FSMGR_PATH_MAX),
- * so any target fs-manager accepts and could follow fits. The format itself
- * has no limit (§20); a longer host link written by mkfs_wfs still redirects. */
-#define WFS_SYMLINK_TARGET_MAX 1024u
+/* SYMLINK: a link at `path` whose target is `target`, stored verbatim; it need
+ * not exist. An existing entry at the path, a link included, is EXISTS. */
+static void wfs_do_symlink(const wfs_req_t* r, const char* path, uint32_t path_len,
+                           const char* target, uint32_t target_len) {
+    wasmos_error_code_t rc =
+        wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, path, path_len, target, target_len, 0u, 0);
 
-/* SYMLINK: the link's path at offset 0 (arg0 bytes) and its target at arg0 + 1
- * (arg1 bytes), as fs-manager writes them. The target is stored verbatim and
- * need not exist; an existing entry at the path, a link included, is EXISTS. A
- * path of WFS_PATH_MAX bytes or more, or a target past WFS_SYMLINK_TARGET_MAX,
- * is PATH_TOO_LONG. */
-static void wfs_do_symlink(int32_t src, int32_t request_id, int32_t path_len, int32_t target_len,
-                           int32_t buffer_id) {
-    static char path[WFS_PATH_MAX];
-    static char target[WFS_SYMLINK_TARGET_MAX];
-    wasmos_error_code_t rc;
-
-    if (path_len <= 0 || target_len <= 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BAD_ARGS, 0);
-        return;
-    }
-    if ((uint32_t)path_len >= sizeof(path) || (uint32_t)target_len > sizeof(target)) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_PATH_TOO_LONG, 0);
-        return;
-    }
-    if (wasmos_sys_buffer_read(buffer_id, path, path_len, 0) != 0 ||
-        wasmos_sys_buffer_read(buffer_id, target, target_len, path_len + 1) != 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BUFFER, 0);
-        return;
-    }
-    path[path_len] = '\0';
-    rc = wfs_ns_symlink(
-        &g_vol, WFS_OBJECT_ROOT, path, (uint32_t)path_len, target, (uint32_t)target_len, 0u, 0);
     if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
-        wfs_redirect_ns(src, request_id, buffer_id);
+        wfs_redirect_ns(r);
         return;
     }
-    (void)wfs_reply(src,
-                    rc == WASMOS_ERR_NONE ? FS_IPC_RESP : FS_IPC_ERROR,
-                    request_id,
-                    rc == WASMOS_ERR_NONE ? 0 : rc,
-                    0);
+    wfs_answer(r, rc, 0, 0);
 }
 
-static void wfs_do_seek(int32_t src, int32_t request_id, int32_t fd, int32_t delta,
-                        int32_t whence) {
-    wfs_open_file_t* f = wfs_fd_get(&g_fds, wfs_fd_owner(src), fd);
+/* The checks a RENAME's or a SYMLINK's two lengths pass before either path is
+ * read. RENAME: both 1 .. WFS_PATH_MAX - 1, else PATH_TOO_LONG. SYMLINK: both
+ * at least 1 (else BAD_ARGS), the path below WFS_PATH_MAX and the target at
+ * most WFS_SYMLINK_TARGET_MAX, fs-manager's path limit (FSMGR_PATH_MAX), so
+ * any target fs-manager accepts and could follow fits (else PATH_TOO_LONG).
+ * The format itself has no target limit (§20); a longer host link written by
+ * mkfs_wfs still redirects. */
+static wasmos_error_code_t wfs_check_two(int32_t type, uint32_t first, uint32_t second) {
+    if (type == FS_IPC_RENAME_REQ) {
+        if (first == 0u || second == 0u || first >= WFS_PATH_MAX || second >= WFS_PATH_MAX) {
+            return WASMOS_ERR_FS_PATH_TOO_LONG;
+        }
+        return WASMOS_ERR_NONE;
+    }
+    if (first == 0u || second == 0u) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (first >= WFS_PATH_MAX || second > WFS_SYMLINK_TARGET_MAX) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    return WASMOS_ERR_NONE;
+}
+
+static void wfs_do_seek(const wfs_req_t* r, uint32_t fd, int32_t delta, int32_t whence) {
+    wfs_open_file_t* f = wfs_fd_get(&g_fds, (int32_t)r->context, (int32_t)fd);
     int64_t result;
 
     if (!f) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BAD_FD, 0);
+        wfs_answer(r, WASMOS_ERR_FS_BAD_FD, 0, 0);
         return;
     }
     result = wfs_fd_seek(f, (int64_t)delta, whence);
     if (result < 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, (int32_t)result, 0);
+        wfs_answer(r, (int32_t)result, 0, 0);
         return;
     }
     if (result > 0x7FFFFFFF) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_RANGE, 0);
+        wfs_answer(r, WASMOS_ERR_FS_RANGE, 0, 0);
         return;
     }
-    (void)wfs_reply(src, FS_IPC_RESP, request_id, (int32_t)result, 0);
+    wfs_answer(r, 0, (int32_t)result, 0);
 }
 
-/* READDIR: list the directory the request names into the client's buffer, from
- * the request's cursor, as many whole lines as fit (wasmos/fs_listing.h), and
- * answer once with bytes, entries and the cursor to continue from.
+/* READDIR: list the directory `path` names into `listing`, set up for the
+ * request's target from its cursor, as many whole lines as fit
+ * (wasmos/fs_listing.h), and answer once with bytes, entries and the cursor to
+ * continue from in reply words 1..3. `sink` is the listing's memory when the
+ * lines travel in the answer (a channel's INLINE target), else NULL.
  *
  * Directories carry a trailing "/" and symbolic links a trailing "/@" (the
  * record's type byte; a link is not followed), which is what the CLI renders. "." and ".."
  * are NOT listed: `cd ..` resolves through the records whether or not they
- * appear here, and the cursor counts only the entries that are listed. */
-static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_t buffer_id) {
-    static char path[WFS_PATH_MAX];
-    fs_listing_t listing;
-    uint32_t path_len = 0;
-    int32_t status;
+ * appear here, and the cursor counts only the entries that are listed.
+ *
+ * The directory is the one the request NAMES. This driver holds no working
+ * directory: fs-manager owns the cwd and resolves it to a mount-relative path
+ * before forwarding, so a listing depends on the request rather than on what
+ * the previous one left behind. */
+static void wfs_do_readdir(const wfs_req_t* r, fs_listing_t* listing, const uint8_t* sink,
+                           const char* path, uint32_t path_len) {
+    int32_t status = WASMOS_ERR_NONE;
     uint32_t scanned = 0;
 
-    /* The directory is the one the request NAMES. This driver holds no working
-     * directory: fs-manager owns the cwd and resolves it to a mount-relative
-     * path before forwarding, so a listing depends on the request rather than on
-     * what the previous one left behind. */
-    status = fs_listing_begin(&listing,
-                              buffer_id,
-                              size,
-                              wasmos_ipc_endpoint_owner(src),
-                              path,
-                              (uint32_t)sizeof(path),
-                              &path_len);
-    if (status == WASMOS_ERR_NONE && path_len == 0u) {
+    if (path_len == 0u) {
         status = WASMOS_ERR_FS_BAD_ARGS;
     }
     if (status == WASMOS_ERR_NONE) {
@@ -797,7 +848,7 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_
         status = WASMOS_ERR_FS_NOT_FOUND;
     }
     if (status != WASMOS_ERR_NONE) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+        wfs_answer(r, status, 0, 0);
         return;
     }
 
@@ -807,11 +858,11 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_
     g_path.object.err = WASMOS_ERR_NONE;
     status = wfs_run(wfs_object_task, &g_path.object);
     if (status != 0) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+        wfs_answer(r, status, 0, 0);
         return;
     }
     if (g_path.object.out.type != WFS_TYPE_DIR) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_NOT_DIR, 0);
+        wfs_answer(r, WASMOS_ERR_FS_NOT_DIR, 0, 0);
         return;
     }
 
@@ -819,7 +870,7 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_
     for (;;) {
         status = wfs_run(wfs_dir_task, &g_dir);
         if (status != 0) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+            wfs_answer(r, status, 0, 0);
             return;
         }
         if (!g_dir.found) {
@@ -828,7 +879,7 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_
         /* Skip the two records every directory carries. */
         if (!(g_dir.name_length == 1u && g_dir.name[0] == '.') &&
             !(g_dir.name_length == 2u && g_dir.name[0] == '.' && g_dir.name[1] == '.') &&
-            !fs_listing_add(&listing,
+            !fs_listing_add(listing,
                             (const char*)g_dir.name,
                             g_dir.name_length,
                             g_dir.type == WFS_TYPE_DIR       ? FS_LISTING_DIR
@@ -843,42 +894,47 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_
         if (++scanned > 4096u) {
             /* A directory that never ends is a corrupt one; refuse rather than
              * scan forever. */
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_CORRUPT, 0);
+            wfs_answer(r, WASMOS_ERR_FS_CORRUPT, 0, 0);
             return;
         }
     }
-    status = fs_listing_status(&listing);
+    status = fs_listing_status(listing);
     if (status != WASMOS_ERR_NONE) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+        wfs_answer(r, status, 0, 0);
         return;
     }
     int32_t bytes = 0;
     int32_t entries = 0;
     int32_t next = 0;
-    fs_listing_reply(&listing, &bytes, &entries, &next);
-    (void)wasmos_sys_ipc_send_retry(
-        src, g_fs_endpoint, FS_IPC_RESP, request_id, 0, bytes, entries, next, WFS_SEND_RETRIES);
-}
-
-static void wfs_do_close(int32_t src, int32_t request_id, int32_t fd) {
-    wasmos_error_code_t rc = wfs_fd_close(&g_fds, wfs_fd_owner(src), fd);
-
-    if (rc != WASMOS_ERR_NONE) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+    fs_listing_reply(listing, &bytes, &entries, &next);
+    if (r->on_chan) {
+        const uint32_t reply[4] = {0u, (uint32_t)bytes, (uint32_t)entries, (uint32_t)next};
+        (void)wasmos_sys_chan_complete(&g_svc, r->ref, 0, reply, sink, (uint32_t)bytes);
         return;
     }
-    (void)wfs_reply(src, FS_IPC_RESP, request_id, 0, 0);
+    (void)wasmos_sys_ipc_send_retry(r->src,
+                                    g_fs_endpoint,
+                                    FS_IPC_RESP,
+                                    r->request_id,
+                                    0,
+                                    bytes,
+                                    entries,
+                                    next,
+                                    WFS_SEND_RETRIES);
+}
+
+static void wfs_do_close(const wfs_req_t* r, uint32_t fd) {
+    wasmos_error_code_t rc = wfs_fd_close(&g_fds, (int32_t)r->context, (int32_t)fd);
+
+    wfs_answer(r, rc, 0, 0);
 }
 
 /* ---- fs-manager identity ------------------------------------------------ */
 
+/* Answer an IPC BACKEND_INFO: the mount name and the device id into the
+ * buffer it names (arg0), and their lengths in the reply. Whether the asker
+ * owns the mount is the trust rule's to record (fsbt_backend_info). */
 static void wfs_report_backend_info(int32_t dst, int32_t request_id, int32_t buffer_id) {
-    /* The mount's owner, learned rather than configured: fs-manager is the only
-     * thing that pulls backend info, and it does so before this driver reports
-     * ready. Recorded because an UNMOUNT ends this process, and the sender of a
-     * shutdown is otherwise unchecked -- IPC authenticates the SOURCE endpoint's
-     * owner, not its authority. */
-    g_mount_owner = dst;
     int32_t name_len = 0;
     int32_t source_len = 0;
 
@@ -1067,7 +1123,7 @@ static uint32_t wfs_parse_volume_instance(void) {
  * I/O path (architecture/37-volume-manager.md §5), so the claim changes nothing
  * about this mount -- it is what `fsck.wfs` consults before touching a volume a
  * filesystem may be writing. Blocking the mount on the round trip would make an
- * advisory record able to stall a boot; the reply is handled in wfs_dispatch
+ * advisory record able to stall a boot; the reply is handled in wfs_on_message
  * instead, where a refusal can be reported without anyone waiting for it.
  *
  * A volume that no volume manager published is simply not claimed. That is the
@@ -1087,12 +1143,13 @@ static void wfs_volume_claim(int32_t claim) {
     if (g_volume_instance == 0u) {
         return;
     }
-    /* Resolved once and kept, because the RELEASE runs inside the reactor:
-     * wasmos_svc_lookup_class blocks on g_reply_endpoint while DISCARDING every
-     * message that is not its reply, and that endpoint is where this driver's
-     * outstanding block replies land. A lookup there would consume one and
-     * leave the operation it belonged to unable to complete. The claim is taken
-     * at mount, where nothing is in flight. */
+    /* Resolved once and kept, because the RELEASE runs inside the serving
+     * loop: wasmos_svc_lookup_class blocks on g_reply_endpoint while DISCARDING
+     * every message that is not its reply, and that endpoint is where this
+     * driver's outstanding block replies and the `fs.vfs` watch's events land.
+     * A lookup there would consume one and leave what it belonged to unable to
+     * complete. The claim is taken at mount, where nothing is in flight; a
+     * release that still has to look up runs only as this driver ends. */
     if (g_volmgr_endpoint < 0) {
         /* TODO(#139): synchronous, like wfs_lookup_block_server's lookup. */
         n = wasmos_svc_lookup_class(g_proc_endpoint,
@@ -1147,7 +1204,9 @@ static int wfs_parse_requested_mount(char* out, uint32_t out_cap) {
     return wfs_copy_token(args, "mount=", out, out_cap);
 }
 
-/* WASMOS_IPC_SHUTDOWN_REQ: the clean unmount.
+/* WASMOS_IPC_SHUTDOWN_REQ: the clean unmount, as a message from the process
+ * manager (halt, reboot) or fs-manager (UNMOUNT), or an UNMOUNT record on a
+ * channel.
  *
  * Reconciles the free counters the superblock carries and records
  * WFS_STATE_CLEAN, which is the only thing that tells the next mount its log
@@ -1164,11 +1223,12 @@ static int wfs_parse_requested_mount(char* out, uint32_t out_cap) {
  * A read-only volume has nothing to record, and wfs_sync_task refuses one, so it
  * answers without a write.
  */
-/* Set once an UNMOUNT quiesce has been answered, so the reactor leaves its loop
- * and this process ends. Read only by the loop in initialize. */
+/* Set once an UNMOUNT quiesce has been answered, so the serving loop ends and
+ * this process with it. Read by the loop in initialize, wfs_serve_owed and
+ * wfs_on_request. */
 static uint8_t g_unmounted = 0;
 
-static void wfs_do_shutdown(int32_t src, int32_t request_id, int32_t reason) {
+static void wfs_do_shutdown(const wfs_req_t* r, int32_t reason) {
     static wfs_sync_ctx_t sync;
     /* Whether this mount is actually ending. The same test gates the claim
      * release here and the g_unmounted latch at the bottom, because they are
@@ -1182,7 +1242,7 @@ static void wfs_do_shutdown(int32_t src, int32_t request_id, int32_t reason) {
      * manager's retirement -- all three of which would then be free to act on a
      * volume this driver is still writing to. */
     const int ending =
-        (reason != WASMOS_SHUTDOWN_REASON_UNMOUNT) || (g_mount_owner >= 0 && src == g_mount_owner);
+        (reason != WASMOS_SHUTDOWN_REASON_UNMOUNT) || fsbt_may_unmount(&g_trust, r->context);
 
     /* Released before the clean mark is written, not after: once this returns
      * DONE the driver may be torn down at any moment, and a claim that outlives
@@ -1206,7 +1266,12 @@ static void wfs_do_shutdown(int32_t src, int32_t request_id, int32_t reason) {
             wfs_log("[fs-wfs] unmounted clean\n");
         }
     }
-    (void)wfs_reply(src, WASMOS_IPC_SHUTDOWN_DONE, request_id, 0, 0);
+    if (r->on_chan) {
+        (void)wasmos_sys_chan_complete(
+            &g_svc, r->ref, ending ? 0 : WASMOS_ERR_FS_NOT_AUTHORIZED, 0, 0, 0u);
+    } else {
+        (void)wfs_reply(r->src, WASMOS_IPC_SHUTDOWN_DONE, r->request_id, 0, 0);
+    }
     /* Recorded AFTER the clean mark and after DONE, never before either. An
      * UNMOUNT quiesce ends this process -- the machine keeps running and the path
      * may be mounted again, while this process still holds the `fs.backend` class
@@ -1214,7 +1279,7 @@ static void wfs_do_shutdown(int32_t src, int32_t request_id, int32_t reason) {
      * blocks its own replacement. A machine shutdown sets nothing: the sequence
      * is sequential and the PM decides when each participant goes.
      *
-     * The reactor checks this between messages rather than exiting here: the
+     * The serving loop checks this between turns rather than exiting here: the
      * clean mark is the one thing this driver exists to get right, and leaving
      * mid-handler is how a filesystem loses it. */
     /* Only the mount's OWNER may end this process. IPC checks that a message came
@@ -1232,72 +1297,543 @@ static void wfs_do_shutdown(int32_t src, int32_t request_id, int32_t reason) {
     }
 }
 
-/* ---- dispatch ----------------------------------------------------------- */
+/* ---- serving messages ---------------------------------------------------- */
 
-static void wfs_dispatch(int32_t type, int32_t src, int32_t request_id, int32_t a0, int32_t a1,
-                         int32_t a2, int32_t a3) {
-    switch (type) {
+/* Serve one request message received on g_fs_endpoint and answer it; a
+ * request type this driver does not serve is answered WASMOS_ERR_FS_UNSUPPORTED.
+ * Runs from the serving loop, while no other request is in service
+ * (wfs_serve_owed). */
+static void wfs_serve_message(const wasmos_ipc_message_t* m) {
+    wfs_req_t r;
+    wasmos_error_code_t rc;
+    fs_listing_t listing;
+    uint32_t len = 0u;
+
+    memset(&r, 0, sizeof(r));
+    r.src = m->source;
+    r.request_id = m->request_id;
+    r.path_buffer = m->arg2;
+    r.context = (uint32_t)wasmos_ipc_endpoint_owner(m->source);
+    switch (m->type) {
     case WASMOS_IPC_SHUTDOWN_REQ:
-        wfs_do_shutdown(src, request_id, a0);
+        wfs_do_shutdown(&r, m->arg0);
         return;
-    case FSMGR_IPC_BACKEND_INFO_REQ:
-        wfs_report_backend_info(src, request_id, a0);
+    case FSMGR_IPC_BACKEND_INFO_REQ: {
+        fsbt_info_t info;
+
+        memset(&info, 0, sizeof(info));
+        info.kind = FSBT_INFO_IPC;
+        info.context = r.context;
+        info.msg = *m;
+        (void)fsbt_backend_info(&g_trust, &info);
         return;
+    }
     case FS_IPC_READY_REQ:
-        (void)wfs_reply(src,
-                        g_vol.mounted ? FS_IPC_RESP : FS_IPC_ERROR,
-                        request_id,
-                        g_vol.mounted ? 0 : WASMOS_ERR_FS_NOT_READY,
-                        0);
+        wfs_answer(&r, g_vol.mounted ? 0 : WASMOS_ERR_FS_NOT_READY, 0, 0);
         return;
     case FS_IPC_OPEN_REQ:
-        wfs_do_open(src, request_id, a0, a1, a2);
-        return;
     case FS_IPC_STAT_REQ:
-        wfs_do_stat(src, request_id, a0, a1, a2);
-        return;
-    case FS_IPC_READ_REQ:
-        wfs_do_read(src, request_id, a0, a1, a2, a3);
-        return;
-    case FS_IPC_WRITE_REQ:
-        wfs_do_write(src, request_id, a0, a1, a2);
-        return;
-    case FS_IPC_SEEK_REQ:
-        wfs_do_seek(src, request_id, a0, a1, a2);
-        return;
-    case FS_IPC_CLOSE_REQ:
-        wfs_do_close(src, request_id, a0);
-        return;
-    case FS_IPC_READDIR_REQ:
-        wfs_do_readdir(src, request_id, a0, a2);
-        return;
     case FS_IPC_MKDIR_REQ:
     case FS_IPC_UNLINK_REQ:
     case FS_IPC_RMDIR_REQ:
-        wfs_do_namespace(src, request_id, type, a0, a2);
+        /* arg0 = the path's length, arg1 = flags, arg2 = its buffer. */
+        rc = wfs_take_path(m->arg2, (uint32_t)m->arg0, g_path_in, sizeof(g_path_in));
+        if (rc != WASMOS_ERR_NONE) {
+            wfs_answer(&r, rc, 0, 0);
+        } else if (m->type == FS_IPC_OPEN_REQ) {
+            wfs_do_open(&r, g_path_in, (uint32_t)m->arg0, (uint32_t)m->arg1);
+        } else if (m->type == FS_IPC_STAT_REQ) {
+            wfs_do_stat(&r, g_path_in, (uint32_t)m->arg0, (uint32_t)m->arg1);
+        } else {
+            wfs_do_namespace(&r, m->type, g_path_in, (uint32_t)m->arg0);
+        }
+        return;
+    case FS_IPC_READ_REQ: {
+        /* arg0 = fd, arg1 = count, arg2 = the client's buffer, arg3 = this
+         * driver's borrow of it (fs-manager's reborrow), 0 for none. */
+        const wfs_dst_t dst = {0, m->arg2, 0u, m->arg3};
+
+        if (m->arg1 < 0) {
+            wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+            return;
+        }
+        wfs_do_read(&r, (uint32_t)m->arg0, (uint32_t)m->arg1, &dst);
+        return;
+    }
+    case FS_IPC_WRITE_REQ: {
+        /* arg0 = fd, arg1 = count, arg2 = the buffer the bytes start in. */
+        const wfs_src_t src = {0, m->arg2, 0u};
+
+        if (m->arg1 < 0) {
+            wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+            return;
+        }
+        wfs_do_write(&r, (uint32_t)m->arg0, (uint32_t)m->arg1, &src);
+        return;
+    }
+    case FS_IPC_SEEK_REQ:
+        wfs_do_seek(&r, (uint32_t)m->arg0, m->arg1, m->arg2);
+        return;
+    case FS_IPC_CLOSE_REQ:
+        wfs_do_close(&r, (uint32_t)m->arg0);
+        return;
+    case FS_IPC_READDIR_REQ:
+        /* arg0 = the descriptor's size, arg2 = its buffer (wasmos/fs_listing.h). */
+        rc = (wasmos_error_code_t)fs_listing_begin(&listing,
+                                                   m->arg2,
+                                                   m->arg0,
+                                                   (int32_t)r.context,
+                                                   g_path_in,
+                                                   (uint32_t)sizeof(g_path_in),
+                                                   &len);
+        if (rc != WASMOS_ERR_NONE) {
+            wfs_answer(&r, rc, 0, 0);
+            return;
+        }
+        wfs_do_readdir(&r, &listing, 0, g_path_in, len);
         return;
     case FS_IPC_RENAME_REQ:
-        wfs_do_rename(src, request_id, a0, a1, a2);
-        return;
     case FS_IPC_SYMLINK_REQ:
-        wfs_do_symlink(src, request_id, a0, a1, a2);
+        /* The first path at offset 0 (arg0 bytes) and the second at arg0 + 1
+         * (arg1 bytes), as fs-manager writes them. A negative length is an
+         * empty one. */
+        rc = wfs_check_two(
+            m->type, m->arg0 < 0 ? 0u : (uint32_t)m->arg0, m->arg1 < 0 ? 0u : (uint32_t)m->arg1);
+        if (rc == WASMOS_ERR_NONE &&
+            (wasmos_sys_buffer_read(m->arg2, g_path_in, m->arg0, 0) != 0 ||
+             wasmos_sys_buffer_read(m->arg2, g_second_in, m->arg1, m->arg0 + 1) != 0)) {
+            rc = WASMOS_ERR_FS_BUFFER;
+        }
+        if (rc != WASMOS_ERR_NONE) {
+            wfs_answer(&r, rc, 0, 0);
+            return;
+        }
+        g_path_in[m->arg0] = '\0';
+        g_second_in[m->arg1] = '\0';
+        if (m->type == FS_IPC_RENAME_REQ) {
+            wfs_do_rename(&r, g_path_in, (uint32_t)m->arg0, g_second_in, (uint32_t)m->arg1);
+        } else {
+            wfs_do_symlink(&r, g_path_in, (uint32_t)m->arg0, g_second_in, (uint32_t)m->arg1);
+        }
         return;
-    case VOLUME_IPC_RESP:
+    default:
+        /* WRITE-side opcodes this driver does not implement at all. */
+        wfs_answer(&r, WASMOS_ERR_FS_UNSUPPORTED, 0, 0);
+        return;
+    }
+}
+
+/* Keep the request message `m` for the serving loop. One that cannot be kept is answered
+ * WASMOS_NOMEM (a SHUTDOWN too: the process manager's sequence then times this driver out, as for
+ * any participant that does not answer). */
+static void wfs_hold(const wasmos_ipc_message_t* m) {
+    wfs_held_t* h = (wfs_held_t*)malloc(sizeof(*h));
+
+    if (!h) {
+        (void)wfs_reply(m->source, FS_IPC_ERROR, m->request_id, WASMOS_NOMEM, 0);
+        return;
+    }
+    h->next = 0;
+    h->msg = *m;
+    if (g_held_tail) {
+        g_held_tail->next = h;
+    } else {
+        g_held_head = h;
+    }
+    g_held_tail = h;
+}
+
+/* The loop's default handler: what no intent or type handler took. On
+ * g_fs_endpoint the volume manager's answers to the claim are handled at once
+ * and every other message is a request, held for the serving loop
+ * (wfs_serve_owed), which serves it when no request is in service: a poll may
+ * be a nested one, inside a request. Anything else is not this driver's and
+ * is dropped. */
+static void wfs_on_message(void* user, const wasmos_ipc_message_t* m) {
+    (void)user;
+    if ((int32_t)m->destination != g_fs_endpoint || wasmos_opcode_kernel_only((uint32_t)m->type)) {
+        return;
+    }
+    if (m->type == VOLUME_IPC_RESP) {
         /* The volume manager acknowledging a claim this driver sent
-         * fire-and-forget. Nothing waits on it; it is consumed here so the
-         * default below does not answer a reply with an error. */
+         * fire-and-forget. Nothing waits on it. */
         return;
-    case VOLUME_IPC_ERROR:
+    }
+    if (m->type == VOLUME_IPC_ERROR) {
         /* A claim that did not take. The mount stands either way -- the record
          * is advisory -- but `fsck.wfs` will not know this volume is in use, so
          * the loss is worth a line rather than silence. */
         wfs_log("[fs-wfs] volume claim refused\n");
         return;
-    default:
-        /* WRITE-side opcodes this driver does not implement at all. */
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_UNSUPPORTED, 0);
+    }
+    wfs_hold(m);
+}
+
+static void wfs_chan_message(const wasmos_ipc_message_t* m) {
+    wasmos_sys_chan_msg_t cm;
+
+    cm.type = (uint32_t)m->type;
+    cm.source = (uint32_t)m->source;
+    cm.arg0 = (uint32_t)m->arg0;
+    cm.arg1 = (uint32_t)m->arg1;
+    cm.arg2 = (uint32_t)m->arg2;
+    cm.arg3 = (uint32_t)m->arg3;
+    (void)wasmos_sys_chan_service_on_message(&g_svc, &cm);
+}
+
+/* WASMOS_IPC_BORROW_OFFER: a channel offered to g_fs_endpoint, taken by the
+ * service at once, mid-request included (the service admits it in a nested
+ * poll and its scan sees it). */
+static void wfs_on_offer(void* user, const wasmos_ipc_message_t* m) {
+    (void)user;
+    wfs_chan_message(m);
+}
+
+/* Every WASMOS_IPC_HANGUP: a client context's end drops its channels, and the
+ * `fs.vfs` holder's unbinds the trust rule. The block client's handler sees
+ * the message after this. */
+static void wfs_on_hangup(void* user, const wasmos_ipc_message_t* m) {
+    (void)user;
+    wfs_chan_message(m);
+    fsbt_on_hangup(&g_trust, (uint32_t)m->arg0, (uint32_t)m->arg1);
+}
+
+/* The service's doorbell rang (the loop took it): a scan is owed. The scan
+ * itself runs from the serving loop, never from inside a poll. */
+static void wfs_on_ring(void* user) {
+    (void)user;
+    g_scan_owed = 1;
+}
+
+/* ---- serving channels ------------------------------------------------------ */
+
+/* Copy a path request's path (and RENAME's or SYMLINK's second path) out of
+ * the record into g_path_in (and g_second_in), NUL-terminated. Returns
+ * WASMOS_ERR_NONE; FS_BAD_ARGS for a record the lengths do not fit or an empty
+ * path; FS_PATH_TOO_LONG; or wfs_check_two's code. */
+static wasmos_error_code_t wfs_chan_paths(const wasmos_sys_chan_req_t* req,
+                                          wasmos_fs_path_req_t* h) {
+    const int two = req->opcode == FS_IPC_RENAME_REQ || req->opcode == FS_IPC_SYMLINK_REQ;
+    uint64_t need;
+    wasmos_error_code_t rc;
+
+    if (req->length < (uint32_t)sizeof(*h)) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    memcpy(h, req->payload, sizeof(*h));
+    need = (uint64_t)sizeof(*h) + h->path_len + (two ? 1u + (uint64_t)h->second_len : 0u);
+    if (need > req->length) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (two) {
+        rc = wfs_check_two((int32_t)req->opcode, h->path_len, h->second_len);
+        if (rc != WASMOS_ERR_NONE) {
+            return rc;
+        }
+        memcpy(g_second_in, req->payload + sizeof(*h) + h->path_len + 1u, h->second_len);
+        g_second_in[h->second_len] = '\0';
+    } else if (h->path_len == 0u) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    } else if (h->path_len >= sizeof(g_path_in)) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    memcpy(g_path_in, req->payload + sizeof(*h), h->path_len);
+    g_path_in[h->path_len] = '\0';
+    return WASMOS_ERR_NONE;
+}
+
+/* Serve one channel record from the `fs.vfs` holder (doc 33, "Request
+ * payloads") to its end and complete it. */
+static void wfs_chan_serve(const wasmos_sys_chan_req_t* req) {
+    wfs_req_t r;
+    wasmos_sys_chan_result_target_t target;
+    wasmos_fs_path_req_t h;
+    wasmos_fs_fd_req_t fd;
+    wasmos_error_code_t rc;
+
+    memset(&r, 0, sizeof(r));
+    memset(&fd, 0, sizeof(fd));
+    r.on_chan = 1u;
+    r.ref = req->ref;
+    r.result_max = req->result_max;
+    r.context = req->client_context;
+    switch (req->opcode) {
+    case WASMOS_IPC_SHUTDOWN_REQ: {
+        /* {uint32_t reason}: only the UNMOUNT travels on a channel. */
+        uint32_t reason = 0u;
+
+        if (req->length >= (uint32_t)sizeof(reason)) {
+            memcpy(&reason, req->payload, sizeof(reason));
+        }
+        if (reason != (uint32_t)WASMOS_SHUTDOWN_REASON_UNMOUNT) {
+            wfs_answer(&r, WASMOS_ERR_CHAN_BAD_REQUEST, 0, 0);
+            return;
+        }
+        wfs_do_shutdown(&r, (int32_t)reason);
         return;
     }
+    case FS_IPC_READY_REQ:
+        wfs_answer(&r, g_vol.mounted ? 0 : WASMOS_ERR_FS_NOT_READY, 0, 0);
+        return;
+    case FS_IPC_OPEN_REQ:
+    case FS_IPC_STAT_REQ:
+    case FS_IPC_MKDIR_REQ:
+    case FS_IPC_UNLINK_REQ:
+    case FS_IPC_RMDIR_REQ:
+    case FS_IPC_RENAME_REQ:
+    case FS_IPC_SYMLINK_REQ:
+        rc = wfs_chan_paths(req, &h);
+        if (rc != WASMOS_ERR_NONE) {
+            wfs_answer(&r, rc, 0, 0);
+        } else if (req->opcode == FS_IPC_OPEN_REQ) {
+            wfs_do_open(&r, g_path_in, h.path_len, h.flags);
+        } else if (req->opcode == FS_IPC_STAT_REQ) {
+            wfs_do_stat(&r, g_path_in, h.path_len, h.flags);
+        } else if (req->opcode == FS_IPC_RENAME_REQ) {
+            wfs_do_rename(&r, g_path_in, h.path_len, g_second_in, h.second_len);
+        } else if (req->opcode == FS_IPC_SYMLINK_REQ) {
+            wfs_do_symlink(&r, g_path_in, h.path_len, g_second_in, h.second_len);
+        } else {
+            wfs_do_namespace(&r, (int32_t)req->opcode, g_path_in, h.path_len);
+        }
+        return;
+    case FS_IPC_READ_REQ:
+    case FS_IPC_SEEK_REQ:
+    case FS_IPC_CLOSE_REQ:
+        if (req->length < (uint32_t)sizeof(fd)) {
+            wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+            return;
+        }
+        memcpy(&fd, req->payload, sizeof(fd));
+        if (req->opcode == FS_IPC_SEEK_REQ) {
+            wfs_do_seek(&r, fd.fd, (int32_t)fd.arg1, (int32_t)fd.arg2);
+        } else if (req->opcode == FS_IPC_CLOSE_REQ) {
+            wfs_do_close(&r, fd.fd);
+        } else if (wasmos_sys_chan_result_target(&g_svc, req->ref, &target) != 0) {
+            wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+        } else if (target.kind == WASMOS_CHAN_RESULT_INLINE) {
+            /* A READ's count is its target's capacity; an INLINE one is at
+             * most the channel's inline bytes. */
+            const wfs_dst_t dst = {g_inline, -1, 0u, 0};
+            uint32_t count = target.capacity;
+
+            if (count > (uint32_t)sizeof(g_inline)) {
+                count = (uint32_t)sizeof(g_inline);
+            }
+            wfs_do_read(&r, fd.fd, count, &dst);
+        } else {
+            const wfs_dst_t dst = {
+                0, (int32_t)target.buffer_id, target.offset, (int32_t)target.borrow_id};
+
+            wfs_do_read(&r, fd.fd, target.capacity, &dst);
+        }
+        return;
+    case FS_IPC_WRITE_REQ: {
+        /* The bytes follow the record, or are in a buffer the record names,
+         * lent READ to this driver by the requester (fs-manager's reborrow). */
+        wasmos_fs_write_req_t w;
+        wfs_src_t src = {0, -1, 0u};
+
+        if (req->length < (uint32_t)sizeof(w)) {
+            wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+            return;
+        }
+        memcpy(&w, req->payload, sizeof(w));
+        if (w.data_buffer_id == 0u) {
+            if ((uint64_t)sizeof(w) + w.length > req->length) {
+                wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+                return;
+            }
+            src.mem = req->payload + sizeof(w);
+        } else if (wasmos_xfer_buffer_lent_by((int32_t)w.data_buffer_id,
+                                              (int32_t)req->client_context,
+                                              WASMOS_BUFFER_GRANT_READ) != 0) {
+            wfs_answer(&r, WASMOS_ERR_FS_NOT_LENT, 0, 0);
+            return;
+        } else {
+            src.buffer_id = (int32_t)w.data_buffer_id;
+            src.offset = w.data_offset;
+        }
+        wfs_do_write(&r, w.fd, w.length, &src);
+        return;
+    }
+    case FS_IPC_READDIR_REQ: {
+        /* {cursor, path_len} and the mount-relative path; the lines go into
+         * the request's target. */
+        wasmos_fs_readdir_req_t d;
+        fs_listing_t listing;
+        const uint8_t* sink = 0;
+
+        if (req->length < (uint32_t)sizeof(d)) {
+            wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+            return;
+        }
+        memcpy(&d, req->payload, sizeof(d));
+        if ((uint64_t)sizeof(d) + d.path_len > req->length || d.path_len == 0u) {
+            wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+            return;
+        }
+        if (d.path_len >= sizeof(g_path_in)) {
+            wfs_answer(&r, WASMOS_ERR_FS_PATH_TOO_LONG, 0, 0);
+            return;
+        }
+        if (wasmos_sys_chan_result_target(&g_svc, req->ref, &target) != 0) {
+            wfs_answer(&r, WASMOS_ERR_FS_BAD_ARGS, 0, 0);
+            return;
+        }
+        memcpy(g_path_in, req->payload + sizeof(d), d.path_len);
+        g_path_in[d.path_len] = '\0';
+        if (target.kind == WASMOS_CHAN_RESULT_INLINE) {
+            uint32_t cap = target.capacity;
+
+            if (cap > (uint32_t)sizeof(g_inline)) {
+                cap = (uint32_t)sizeof(g_inline);
+            }
+            fs_listing_init_inline(&listing, g_inline, cap, d.cursor);
+            sink = g_inline;
+        } else {
+            fs_listing_init_buffer(
+                &listing, (int32_t)target.buffer_id, target.offset, target.capacity, d.cursor);
+        }
+        wfs_do_readdir(&r, &listing, sink, g_path_in, d.path_len);
+        return;
+    }
+    default:
+        wfs_answer(&r, WASMOS_ERR_FS_UNSUPPORTED, 0, 0);
+        return;
+    }
+}
+
+/* The service's on_request. BACKEND_INFO goes to the trust rule. An opcode
+ * outside the backend protocol completes CHAN_BAD_REQUEST, from anyone. Every
+ * other request is served only from the `fs.vfs` holder's context
+ * (fsbt_may_serve): it waits in its SQ while the name is unbound and completes
+ * FS_NOT_AUTHORIZED from any other context. A record found while messages are
+ * held, or after the mount ended, waits in its SQ too, so the held ones are
+ * served first; otherwise it is served to its end here, one at a time. */
+static int32_t wfs_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req,
+                              void* user) {
+    int32_t serve;
+    (void)user;
+    if (req->opcode == (uint32_t)FSMGR_IPC_BACKEND_INFO_REQ) {
+        fsbt_info_t info;
+
+        memset(&info, 0, sizeof(info));
+        info.kind = FSBT_INFO_CHAN;
+        info.context = req->client_context;
+        info.ref = req->ref;
+        (void)fsbt_backend_info(&g_trust, &info);
+        return 0;
+    }
+    if (req->opcode != (uint32_t)WASMOS_IPC_SHUTDOWN_REQ &&
+        (req->opcode < (uint32_t)FS_IPC_OPEN_REQ ||
+         req->opcode >= (uint32_t)FSMGR_IPC_BACKEND_INFO_REQ)) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, WASMOS_ERR_CHAN_BAD_REQUEST, 0, 0, 0);
+        return 0;
+    }
+    serve = fsbt_may_serve(&g_trust, req->client_context);
+    if (serve == WASMOS_SYS_CHAN_DEFER) {
+        return serve;
+    }
+    if (serve != 0) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, serve, 0, 0, 0);
+        return 0;
+    }
+    if (g_held_head || g_unmounted) {
+        g_scan_owed = 1;
+        return WASMOS_SYS_CHAN_DEFER;
+    }
+    wfs_chan_serve(req);
+    return 0;
+}
+
+static int32_t wfs_on_open(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                           uint32_t context, void* user) {
+    (void)svc;
+    (void)user;
+    return fsbt_on_open(&g_trust, chan, context);
+}
+
+static void wfs_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                        uint32_t context, void* user) {
+    (void)svc;
+    (void)context;
+    (void)user;
+    fsbt_on_drop(&g_trust, chan);
+}
+
+static const wasmos_sys_chan_service_ops_t k_chan_ops = {wfs_on_open, wfs_on_request, wfs_on_drop};
+
+/* The trust rule's answer to a BACKEND_INFO: on IPC as wfs_report_backend_info
+ * does; on a channel the mount name then the device id as the result, with
+ * the same reply words. The answer is the same from the holder or not; the
+ * rule records the mount owner. */
+static void wfs_trust_answer(void* user, const fsbt_info_t* info, int from_holder) {
+    uint8_t out[sizeof(g_mount_name) + BLOCK_DESCRIPTOR_ID_MAX];
+    uint32_t source_len;
+    uint32_t reply[4];
+    (void)user;
+    (void)from_holder;
+    if (info->kind == FSBT_INFO_IPC) {
+        wfs_report_backend_info(info->msg.source, info->msg.request_id, info->msg.arg0);
+        return;
+    }
+    source_len = (uint32_t)strlen(g_source_id);
+    memcpy(out, g_mount_name, (uint32_t)g_mount_len);
+    memcpy(out + g_mount_len, g_source_id, source_len);
+    reply[0] = FSMGR_BACKEND_BLOCK;
+    reply[1] = FS_TYPE_WFS;
+    reply[2] = (uint32_t)g_mount_len;
+    reply[3] = source_len;
+    (void)wasmos_sys_chan_complete(
+        &g_svc, info->ref, 0, reply, out, (uint32_t)g_mount_len + source_len);
+}
+
+/* The holder's first BACKEND_INFO was answered: the mount is routable, so the
+ * process manager may be told this driver is ready. Not waited for:
+ * fs-manager may already be calling into this backend (mount points), with
+ * the PM waiting on fs-manager. See wasmos_sys_notify_ready_nowait. */
+static void wfs_trust_ready(void* user) {
+    (void)user;
+    if (wasmos_sys_notify_ready_nowait(g_proc_endpoint) != 0) {
+        wfs_log("[fs-wfs] ready notification failed\n");
+    }
+    wfs_log("[fs-wfs] ready\n");
+}
+
+static const fsbt_ops_t k_trust_ops = {wfs_trust_answer, wfs_trust_ready};
+
+/* Serve what is owed, one request at a time: the held messages in arrival
+ * order, then the service's records (a poll: deferred offers re-run, then a
+ * scan), until neither is owed or the mount has ended; then publish
+ * completions made outside a scan (a BACKEND_INFO answered at the bind).
+ *
+ * Runs from the serving loop between its polls rather than from a pre-park
+ * hook: every nested poll is inside a request (the block client's), and the
+ * doorbell bit and queued messages stay raised until taken, so the loop's next
+ * park returns at once for anything that arrived after this returned. It also
+ * lets an UNMOUNT end the loop without a timer to wake the park. */
+static void wfs_serve_owed(void) {
+    while (!g_unmounted) {
+        if (g_held_head) {
+            wfs_held_t* h = g_held_head;
+
+            g_held_head = h->next;
+            if (!g_held_head) {
+                g_held_tail = 0;
+            }
+            wfs_serve_message(&h->msg);
+            free(h);
+            continue;
+        }
+        if (g_scan_owed) {
+            g_scan_owed = 0;
+            wasmos_sys_chan_service_poll(&g_svc);
+            continue;
+        }
+        break;
+    }
+    wasmos_sys_chan_service_flush(&g_svc);
 }
 
 /* The entry the process manager calls, and it takes NO arguments.
@@ -1311,6 +1847,7 @@ static void wfs_dispatch(int32_t type, int32_t src, int32_t request_id, int32_t 
 WASMOS_WASM_EXPORT int32_t initialize(void) {
     char mount_alias[32];
     char service_name[WASMOS_SVC_NAME_MAX];
+    wasmos_sys_chan_limits_t limits;
     int32_t block_endpoint = -1;
     int32_t mount_len;
     int32_t name_len;
@@ -1408,6 +1945,29 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         wfs_log("[fs-wfs] service name could not be built\n");
         wfs_stall();
     }
+    /* The channel service on g_fs_endpoint and the trust rule over it, set up
+     * before the endpoint is advertised: g_fs_endpoint joins g_loop, offers
+     * reach the service from a type handler and hangups from a hook, and its
+     * doorbell takes a doorbell slot that only records a scan as owed
+     * (doc 33, "How each backend serves"). */
+    fsbt_limits(&limits, FSBT_RESERVE_DEFAULT);
+    if (wasmos_sys_chan_service_init(&g_svc, &limits, &k_chan_ops, 0) != 0) {
+        wfs_log("[fs-wfs] channel service init failed\n");
+        wfs_stall();
+    }
+    fsbt_init(&g_trust, &k_trust_ops, 0, &g_svc, FSBT_RESERVE_DEFAULT);
+    g_hangup_hook.on_hangup = wfs_on_hangup;
+    g_hangup_hook.user = 0;
+    if (wasmos_sys_event_set_default(&g_loop, wfs_on_message, 0) != 0 ||
+        wasmos_sys_event_loop_add_endpoint(&g_loop, g_fs_endpoint) != WASMOS_ERR_NONE ||
+        wasmos_sys_event_loop_add_doorbell(&g_loop, (int32_t)g_svc.doorbell, wfs_on_ring, 0) !=
+            WASMOS_ERR_NONE ||
+        wasmos_sys_event_register(&g_loop, WASMOS_IPC_BORROW_OFFER, wfs_on_offer, 0) != 0 ||
+        wasmos_sys_event_loop_add_hangup_hook(&g_loop, &g_hangup_hook) != WASMOS_ERR_NONE) {
+        wfs_log("[fs-wfs] serving loop setup failed\n");
+        wfs_stall();
+    }
+
     /* The class INSTANCE is a fingerprint of the MOUNT PATH, not a packed
      * (kind, unit) pair. A path is unique by construction -- fs-manager refuses
      * a second mount at one -- while a unit is not: it is backend-local, and a
@@ -1419,7 +1979,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      *
      * WANTS_SHUTDOWN: this driver is the reason the sequence exists. Only a
      * clean unmount records WFS_STATE_CLEAN, and without it every volume ever
-     * written stays DIRTY and replays an empty log on every later mount. */
+     * written stays DIRTY and replays an empty log on every later mount.
+     * TODO(#139): a synchronous registration (it waits on a private reply
+     * endpoint, discarding nothing on g_reply_endpoint); no asynchronous form
+     * exists, and the process manager waits on nothing of this driver's. */
     if (wasmos_svc_register_class_flags(g_proc_endpoint,
                                         g_fs_endpoint,
                                         service_name,
@@ -1432,31 +1995,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     wfs_log("[fs-wfs] fs.backend registered\n");
 
-    /* Answer fs-manager's first info pull before signalling ready, so the mount
-     * is routable the moment anything is told the driver exists. */
-    for (;;) {
-        wasmos_ipc_message_t m;
-        if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
-            continue;
-        }
-        if (m.type == FSMGR_IPC_BACKEND_INFO_REQ) {
-            wfs_report_backend_info(m.source, m.request_id, m.arg0);
-            break;
-        }
-    }
-    /* Not waited for: fs-manager may already be calling into this backend
-     * (mount points), with the PM waiting on fs-manager. See
-     * wasmos_sys_notify_ready_nowait. */
-    if (wasmos_sys_notify_ready_nowait(g_proc_endpoint) != 0) {
-        wfs_log("[fs-wfs] ready notification failed\n");
-    }
-    wfs_log("[fs-wfs] ready\n");
-
-    /* Follow the block server across a restart (wfs_block.h). Subscribed last:
-     * every synchronous call above waits on g_reply_endpoint and discards what
+    /* Follow the block server across a restart (wfs_block.h). Subscribed after
+     * every synchronous call that waits on g_reply_endpoint and discards what
      * is not its own reply, which would drop the subscription's answer and the
-     * class events behind it. Events that arrive while the driver is idle wait
-     * there until the next operation polls the loop.
+     * class events behind it.
      * TODO: a driver that dies and comes back between the lookup at the top of
      * initialize and this subscription is seen only through its hangup: the
      * new instance's ADD is never delivered, so every later transfer fails
@@ -1466,13 +2008,21 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         wfs_log("[fs-wfs] cannot follow the block device; a driver restart fails I/O\n");
     }
 
-    /* Serve. Blocks on the endpoint at idle rather than polling it. */
+    /* Resolve `fs.vfs` through the service watch on g_loop, started after the
+     * last synchronous call on g_reply_endpoint and right before the serving
+     * loop (doc 33, "What a backend believes, and from whom"). fs-manager's
+     * first BACKEND_INFO is usually queued already; it is held until the name
+     * binds, answered then, and its answer makes this driver ready
+     * (wfs_trust_ready). */
+    if (fsbt_watch_start_loop(&g_trust, &g_loop, g_proc_endpoint) != 0) {
+        wfs_log("[fs-wfs] fs.vfs watch failed\n");
+        wfs_stall();
+    }
+
+    /* Serve. A poll parks until a message or the doorbell arrives; whatever it
+     * left owed -- held requests, a scan -- is served before the next park. */
     for (;;) {
-        wasmos_ipc_message_t m;
-        if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
-            continue;
-        }
-        wfs_dispatch(m.type, m.source, m.request_id, m.arg0, m.arg1, m.arg2, m.arg3);
+        wfs_serve_owed();
         if (g_unmounted) {
             /* The mount this driver served is gone, so the driver is too:
              * returning ends the process, which is what releases its class
@@ -1481,6 +2031,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
              * reply are both complete first. */
             break;
         }
+        (void)wasmos_sys_event_loop_poll(&g_loop, 8);
     }
     return 0;
 }

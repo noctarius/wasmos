@@ -38,7 +38,7 @@ int32_t wfs_ops_run(wasmos_wasm_task_resume_fn fn, void* ctx) {
     }
     wfs_ops_task_reset(&task);
     if (!wasmos_async_start(runtime, &task, fn, ctx)) {
-        return WASMOS_ERR_FS_BUSY;
+        return WASMOS_ERR_FS_INTERNAL;
     }
     for (;;) {
         int32_t status = 0;

@@ -94,7 +94,7 @@ int32_t wfs_path_task(void* user, uintptr_t* out_value) {
             wfs_ops_task_reset(&ctx->child);
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->child, wfs_object_task, &ctx->object)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->child_started = 1u;
             ctx->pc = WFS_PATH_PC_OBJECT_JOIN;
@@ -142,7 +142,7 @@ int32_t wfs_path_task(void* user, uintptr_t* out_value) {
             wfs_dir_lookup_init(&ctx->dir, ctx->vol, &ctx->object.out, &ctx->path[start], len);
             wfs_ops_task_reset(&ctx->child);
             if (!wasmos_async_start(wfs_ops_runtime(), &ctx->child, wfs_dir_task, &ctx->dir)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->child_started = 1u;
             ctx->pc = WFS_PATH_PC_LOOKUP_JOIN;

@@ -200,7 +200,7 @@ int32_t wfs_mark_dirty_task(void* user, uintptr_t* out_value) {
         wfs_ops_task_reset(&ctx->write_task);
         if (!wasmos_async_start(
                 wfs_ops_runtime(), &ctx->write_task, wfs_super_write_task, &ctx->write)) {
-            WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+            WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
         }
         ctx->write_started = 1u;
         ctx->pc = WFS_DIRTY_PC_WRITE_JOINED;
@@ -265,7 +265,7 @@ int32_t wfs_sync_task(void* user, uintptr_t* out_value) {
         wfs_ops_task_reset(&ctx->write_task);
         if (!wasmos_async_start(
                 wfs_ops_runtime(), &ctx->write_task, wfs_super_write_task, &ctx->write)) {
-            WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+            WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
         }
         ctx->write_started = 1u;
         ctx->pc = WFS_SYNC_PC_WRITE_JOINED;

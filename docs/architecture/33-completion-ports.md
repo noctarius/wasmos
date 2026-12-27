@@ -329,16 +329,24 @@ names one of them:
    shared result buffer.
 
 **Client-side validation (the library).**
-- **Submit.** The library refuses (`WASMOS_ERR_CHAN_NOT_ATTACHED` or
-  `WASMOS_ERR_CHAN_NO_CAPACITY`):
-  - a target buffer that is not attached;
-  - a range not inside the attached extent (64-bit arithmetic, no overflow);
+- **Submit.** The library refuses:
+  - a target buffer that is not attached (`upstream_borrow` 0):
+    `WASMOS_ERR_CHAN_NOT_ATTACHED`;
   - a range that overlaps a range an outstanding request holds in the same
-    buffer.
+    attachment, whichever channel to that service submitted it:
+    `WASMOS_ERR_CHAN_NOT_ATTACHED`;
+  - a range not inside the attached extent (64-bit arithmetic, no overflow):
+    `WASMOS_ERR_CHAN_NO_CAPACITY`;
+  - an `upstream_borrow` target whose reborrow fails: the reborrow's code.
+  A `submit_to` downgraded to `INLINE` (capacity at most `inline_bytes`)
+  takes no attachment reference and, with `upstream_borrow != 0`, makes no
+  reborrow: the library copies the inline result into the range itself.
 
   Held ranges live in a per-buffer interval list, growable.
 - **Completion.** It checks `result_length <= result_max`, which is the
-  capacity of that request's range. A larger value is `WASMOS_ERR_CHAN_PROTOCOL` and fails the channel.
+  capacity of that request's range, and that `status` is 0 or negative. A
+  larger length, a positive status, an unknown token or a mismatched opcode
+  is `WASMOS_ERR_CHAN_PROTOCOL` and fails the channel.
 - **Release.** The range is released only when the completion has been
   consumed:
   - for the channel's result buffer, when the caller calls
@@ -355,7 +363,8 @@ claim, so the library checks it before writing:
    - The WASM host call is keyed by lender context (`abi/hostcalls.yaml`,
      `xfer_buffer_lent_borrow`).
    - The native hook is keyed by lender ENDPOINT (`wasmos_native_driver.h:348`,
-     `native_driver.c:1373-1387`). ABI 20 therefore appends
+     `native_driver.c:1373-1387`). Native ABI 21 (20 is the notify grants')
+     therefore appends
      `xfer_buffer_lent_borrow_context(buffer_id, lender_context, flags)`, which
      calls the same `xfer_buffer_check_lent` core. A channel is keyed by
      context, and an endpoint of the client may be gone while its borrows still
@@ -1043,9 +1052,14 @@ still write into it.
    - forgets its ranges in buffers the application lent.
 
    `wasmos_sys_chan_close` returns a future that resolves then. If it is given
-   a deadline and the service never answers, the library releases its own
-   buffers (the revocation stops further writes there). Ranges in buffers the
-   application lent itself stay held until the application unborrows them.
+   a deadline and the service never answers, the close settles with
+   `WASMOS_TIMEOUT` first and the library releases its own buffers (the
+   revocation stops further writes there). Requests with an `ATTACHED`
+   target are not reported ended by that deadline: their ranges may still be
+   written, so they end at the service's hangup (or a late acknowledgement),
+   and the `wasmos_sys_chan_t` record must stay live until then. Ranges in
+   buffers the application lent itself stay held until the application
+   unborrows them.
 
 A dead header is a close without the acknowledgement. The service revokes its
 grant only when no other channel of that client remains; otherwise it leaves
@@ -1088,7 +1102,9 @@ Both are client-side, on the event loop's timer list (§"Event-loop support").
   not at the cancel; one with an `INLINE` or `SLICE` target, whose result goes
   to library-owned memory, settles at once. A relay that answers its own
   client from the callback thus never hands back a range the service below
-  may still write.
+  may still write. A close that passes its deadline does not change this
+  (§"Closing"): its own callback runs with `WASMOS_TIMEOUT`, and the
+  `ATTACHED` requests still end at the service's hangup.
 - No cancel record goes to the service. One can be added later without
   changing the reservation rule.
 
@@ -1169,6 +1185,13 @@ immediately before it parks, and before a native `park`. The channel library
 registers one per channel, to flush unflushed submissions on the client side
 and unpublished completions on the service side (§"Batched submission").
 
+The park's timeout is computed before the pre-park hooks run, so a timer a
+hook arms does not bound the park that follows it. The channel library
+therefore never arms a timer from a park hook: the loop form re-arms its
+deadline timer after each open, submit, close and expiry, outside the park.
+WFS's owed scan, which runs from a pre-park hook, arms no timer; it serves
+records, and their completions are flushed by the same hook.
+
 All four exist in both loops and in every language mirror.
 
 **#1085 (growable limits) is not needed by this change.** A process has one
@@ -1202,7 +1225,12 @@ per channel, not the loop's 16 intents.
     `wasmos_sys_chan_attach_lent(chan, buffer_id, upstream_borrow, rights)` and
     `wasmos_sys_chan_detach_buffer(chan, buffer_id)` register and unregister
     application buffers, counted per service (§"Result targets"). Detach
-    returns a future.
+    returns a future; the loop-less forms are `wasmos_sys_chan_detach_cb`
+    (a callback once no range is held) and `wasmos_sys_chan_detach_now`.
+  - The loop form's futures settle into caller-owned records (a wait record
+    for open, close and detach, a call record for a submission), which stay
+    live until the future settles. The native loop's functions are
+    `wasmos_sys_native_chan_*` (`libsys_native.h`), with the same shapes.
   - `wasmos_sys_chan_release_result(chan, op)` returns the slice once the
     caller has read it.
   - `wasmos_sys_chan_cancel` and `wasmos_sys_chan_close`.
@@ -1212,8 +1240,11 @@ per channel, not the loop's 16 intents.
   as the client of every fs backend) uses the same calls with a completion
   callback in place of a future (`wasmos_sys_chan_submit_cb(chan, cb, user,
   ...)`, `wasmos_sys_chan_submit_to_cb`), and drives the library itself:
-  - `wasmos_sys_chan_client_init(cl)` creates the client doorbell, which the
-    caller adds to its own select set;
+  - `wasmos_sys_chan_client_init(cl, hangup_endpoint)` creates the client
+    doorbell, which the caller adds to its own select set; `hangup_endpoint`
+    is a message endpoint the caller owns and receives on, where the
+    service's end arrives as a `WASMOS_IPC_HANGUP` (the native form is
+    `wasmos_sys_native_chan_client_init`);
   - `wasmos_sys_chan_client_on_message(cl, msg)` takes the caller's
     `WASMOS_IPC_HANGUP` messages (never consumed);
   - `wasmos_sys_chan_client_poll(cl)`, once per turn and before the park,
@@ -1227,7 +1258,8 @@ per channel, not the loop's 16 intents.
   (§"Deadlines and cancellation"), and after the attachment reference the
   submit took is dropped (§"Result targets": the library owns it), so a last
   reference has already been unborrowed when it runs, or recorded for retry
-  if the kernel refused that unborrow with `DMA_MAPPED`. `wasmos_sys_chan_cancel` on a loop-less submission is the only way
+  if the kernel refused that unborrow with `DMA_MAPPED`.
+  `wasmos_sys_chan_cancel` on a loop-less submission is the only way
   its owner ends it early; the owner never frees the callback's `user` before
   the callback has run.
 - **Service, loop-less core.** This is what fs-manager uses: it runs its own
@@ -1253,17 +1285,19 @@ per channel, not the loop's 16 intents.
       record");
     - `on_drop(svc, chan, context, user)`: §"Closing".
   - `wasmos_sys_chan_service_on_message(svc, msg)` takes the caller's
-    `WASMOS_IPC_BORROW_OFFER` and `WASMOS_IPC_HANGUP` messages. It returns
-    whether it consumed the message; a hangup is never consumed, so the
-    caller's own hangup handling still runs.
+    `WASMOS_IPC_BORROW_OFFER` and `WASMOS_IPC_HANGUP` messages. It returns 1
+    for an offer (consumed) and 0 for a hangup, which is never consumed, so
+    the caller's own hangup handling still runs.
   - `wasmos_sys_chan_service_poll(svc)`, called once per loop turn, after
     receiving: it takes the doorbell, scans, and flushes completions.
     `wasmos_sys_chan_service_scan(svc)` is the same without the take.
   - `wasmos_sys_chan_service_resume(svc)` rings the service's own doorbell
     after a deferral, once it has room again.
-- **Service, loop form.** `wasmos_sys_chan_serve(loop, limits, ops)` wraps the
-  core: it uses a doorbell slot, a handler for the offer type, a hangup hook
-  and a pre-park hook.
+- **Service, loop form.** `wasmos_sys_chan_serve(loop, svc, limits, ops)`
+  (native: `wasmos_sys_native_chan_serve`) wraps the core: it uses a doorbell
+  slot, a handler for the offer type, a hangup hook and a pre-park hook. A
+  process serves one channel service through it: the offer handler is per
+  loop.
 - **Completion.**
   - `on_request` gets each validated request as a read-only view,
     `const wasmos_sys_chan_req_t*`, valid for the call: the token, opcode,
@@ -1275,8 +1309,9 @@ per channel, not the loop's 16 intents.
     the view.
   - `wasmos_sys_chan_complete(svc, ref, status, reply, result, length)` takes
     the reference, the four reply words and the result. It writes the result
-    per the handle's target (or counts the bytes
-    `wasmos_sys_chan_result_write` already placed, when `result` is NULL),
+    per the handle's target (or, when `result` is NULL, reports `length`;
+    for a `SLICE` or `ATTACHED` target it reports the larger of `length` and
+    the bytes `wasmos_sys_chan_result_write` already placed),
     then the CQ slot, echoing the handle's opcode and token, then frees the
     handle. It may be called later, from a continuation. Nothing is looked up
     by token, so a client that reuses a token while it is in flight confuses
@@ -1312,6 +1347,27 @@ per channel, not the loop's 16 intents.
   `src/libc/zig/chan.zig` declares the service and client calls. There is no
   Zig port, so the validation that guards against a hostile peer exists
   once. tmpfs and sysfs use the loop form on their libsys event loop.
+  - **`chan.c` allocates.** It calls `malloc`, `free`, `realloc` and
+    `calloc`, which a Zig guest has only if something exports them:
+    `libui_shim.c` does for the guests that link it (player); tmpfs, sysfs
+    and midi export a shared Zig allocator shim
+    (`src/libc/zig/c_alloc.zig`, over the module's own heap) from the commit
+    that links `chan.c` into them. Native Zig services (font_service) have
+    `heap_native.c`.
+  - **In-tree modules, not libc.wlp consumers.** `wasmos-zig` refuses
+    `chan.c` and `chan_wasm.c` in a module whose link set loads `libc.wlp`,
+    which carries the service runtime and the channel library itself. Every
+    Zig module this design touches (tmpfs, sysfs, player, midi) compiles the
+    runtime sources itself and loads no `libc.wlp`, so none is affected; an
+    SDK module that loads `libc.wlp` takes the channel library from it.
+- **Native clients and the native kernel ops.** The native kernel ops cannot
+  reborrow and cannot copy into an owned buffer by id (both answer
+  `WASMOS_UNSUPPORTED`). A native client therefore submits no
+  `upstream_borrow` target and no `submit_to` that the library would
+  downgrade to `INLINE` (a capacity at most `inline_bytes`); it uses
+  `submit_cb` (inline or slice) or an attached range above `inline_bytes`.
+  The native clients of this design (font_service, net_stack) need nothing
+  more; native services relay nothing. The gap is tracked as its own issue.
 - **Plain IPC stays** for one-off requests, replies to plain requests,
   subscriptions and events.
 
@@ -1371,43 +1427,68 @@ end to end:
   the orphan table's CLOSEs, `FSMGR_IPC_CLONE_CWD`, and kernel init's
   `FSMGR_IPC_MOUNT_WAIT`. The records are bounded by the kernel's own
   outstanding requests, which the next point bounds per endpoint.
-- **Its reply endpoints never fill.** The process manager keeps at most
-  `IPC_QUEUE_DEPTH` requests outstanding per reply endpoint
+- **Its reply endpoints (almost) never fill.** The process manager keeps at
+  most `IPC_QUEUE_DEPTH` requests outstanding per reply endpoint
   (`fs_reply_endpoint`, `fs_ctrl_endpoint`). A path job whose next step finds
   its endpoint at that bound waits in a FIFO of the process manager's own and
-  is sent when an answer frees a place. Every message that endpoint receives
-  besides answers is an owed message (a hangup), so fs-manager's answer always
-  finds room and its send is never refused.
-- **A place is freed only by its answer.** A path job fails at its step
-  deadline (`PM_FS_REPLY_TIMEOUT_MS`, 15 s) as today, but the place its
-  request holds stays taken until fs-manager answers it, late answers
-  included (`process_manager_spawn.c:1649-1665` drains them), because
-  fs-manager answers every request exactly once and a backend may hold one
-  for `WASMOS_BLOCK_HOLD_MS` (30 s), longer than the deadline. Freeing the
-  place at the deadline would let more requests be outstanding than the
-  endpoint holds. Every place is freed when fs-manager ends (its endpoint
-  changes or its hangup arrives): no answer can come then.
-- **Stale places rotate the endpoint.** A place whose job has passed its
-  deadline is stale. A backend that stays alive and never answers would
-  otherwise keep its stale places for good, and after 32 of them every spawn
-  by path would wait, on every mount. When more than
-  `PM_FS_STALE_ROTATE` (16, half the places) are stale, the process manager
-  creates a new path reply endpoint, adds it to its select set, and sends
-  every later request from it, with a fresh count. The old endpoint is still
-  drained until none of its outstanding requests is live (each has been
-  answered or has gone stale), and is then destroyed
-  (`ipc_endpoint_destroy`, a kernel-internal call added for this); at most
-  two generations exist, and a rotation due while the old generation still
-  drains waits for it. A late answer to a destroyed endpoint is refused
-  `IPC_ERR_NOENT` at fs-manager's send. A hung-but-alive backend thus fails
-  its own jobs at their deadlines, as today, and requests to every other
-  mount keep at least 16 places.
-- **fs-manager and a gone reply endpoint.** An answer whose send fails
-  `IPC_ERR_NOENT` (or any status but `FULL`) is dropped at once with no retry,
-  and its record ends; an OPEN's fd is discard-closed (§"Reply sinks"). The
-  records of requests a hung backend never answers stay until it answers or
-  ends; they stop counting against the process manager's reserve once their
-  endpoint is gone.
+  is sent when an answer frees a place. The other messages that endpoint
+  receives are owed (hangups), and an owed message takes a ring slot when
+  one is free, so with a hangup already queued the 32nd answer can find the
+  ring full for the moment before the process manager drains it
+  (`ipc_owed_deliver` and `ipc_send_from` both stop at `IPC_QUEUE_DEPTH`).
+  That answer then goes through `reply_to_client`'s bounded retry (8192
+  yields, #1087), which the process manager's next drain ends; it is the one
+  case of that retry the process manager can cause.
+- **A place is freed only by its answer, and every answer comes in bounded
+  time.** A path job fails at its step deadline (`PM_FS_REPLY_TIMEOUT_MS`,
+  15 s) as today, but the place its request holds stays taken until
+  fs-manager answers it, late answers included
+  (`process_manager_spawn.c:1649-1665` drains them): freeing it at the
+  deadline would let more requests be outstanding than the endpoint holds.
+  The answer is bounded because fs-manager puts a deadline on every request
+  of the process manager's (user decision D-i):
+  - **The deadline.** `FSMGR_PM_REQUEST_TIMEOUT_MS`, 12 s, counted from the
+    turn fs-manager takes the request, covers every backend step of it,
+    waits in a control channel's backlog included. At the deadline
+    fs-manager cancels the outstanding backend submission (a backlogged one
+    is simply removed) and answers the process manager `WASMOS_TIMEOUT` at
+    once. 12 s is below the process manager's 15 s, so fs-manager's answer
+    normally fails the job before the process manager's own deadline does
+    (that deadline stays, as the backstop for fs-manager itself not
+    answering), and the place is free when the job fails. It is below
+    `WASMOS_BLOCK_HOLD_MS` (30 s) too, so a FAT or WFS waiting out its disk
+    driver's restart times the process manager's requests out, as the
+    process manager's 15 s deadline does today; a driver restart that reads
+    its own `.wap` from that disk fails and is retried by its supervisor as
+    today.
+  - **The answer comes before the range is free.** This is the one exception
+    to "a relay answers its client only after the range is released"
+    (§"Reply sinks"): a READ with a buffer target is answered at the
+    deadline although the backend may still write the range until its late
+    completion, its channel's close acknowledgement or its hangup. Its record
+    stays live, marked answered, until the submission's callback ends it,
+    and writes nothing more to the process manager.
+  - **The process manager retires the buffer.** A READ answered
+    `WASMOS_TIMEOUT` makes the process manager release that buffer (the
+    owner's release revokes fs-manager's grant and the backend's reborrow by
+    cascade; a disk transfer still mapped keeps its frames until it ends, doc
+    12) and never reuse it; the next READ uses a fresh buffer.
+  - **A timed-out OPEN** whose backend completes later has its new fd
+    discard-closed by fs-manager (§"Reply sinks", "An OPEN no one will hear
+    of").
+  - **A timed-out CLOSE** frees the process manager's descriptor slot at
+    fs-manager at the deadline, so its slots (`FSMGR_CLIENT_FD_CAP`) cannot
+    run out on a hung backend. The backend's own descriptor stays open at
+    that backend until it completes the CLOSE, or until it ends, which drops
+    fs-manager's descriptors with it; a hung backend holds it no longer than
+    it holds anything else.
+  - **What a hung backend wedges.** Only its own control channel: its
+    cancelled submissions keep their CQ slots until it completes them, so
+    after 63 of them later requests to it wait in the control backlog and
+    time out there. Requests to every other backend, and the process
+    manager's places, are unaffected.
+- **Every place is freed when fs-manager ends** (its endpoint changes or its
+  hangup arrives): no answer can come then.
 - **fs-manager never paces it.** Its requests are plain IPC from endpoints its
   process context owns, recognised by that owner (§"The backend link"),
   served at once, given a pending record from a reserve and forwarded on the
@@ -1445,9 +1526,9 @@ Codes added or changed outside the `chan` domain:
 | `WASMOS_ERR_FS_INTERNAL` (new) | a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried |
 | `WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT` (new) | the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like `EMFILE` |
 | `WASMOS_ERR_FS_CLIENT_INFLIGHT` (new) | the sender, a plain-IPC client other than the process manager, already has `FSMGR_IPC_CLIENT_INFLIGHT` requests in flight at fs-manager; retryable once one of them is answered. Channel clients and the process manager never receive it; it goes when plain-IPC fs clients do (PR 4) |
-| `WASMOS_ERR_FS_MOUNT_PENDING` (new) | fs-manager is placing another mount (`FSMGR_IPC_MOUNT`/`UNMOUNT` over plain IPC); retryable once that mount completes. Replaces the transient `FS_BUSY` of `fs_manager.c:2369` and `:2468` |
+| `WASMOS_ERR_FS_MOUNT_PENDING` (new) | a MOUNT was refused because fs-manager is placing another mount (`handle_mount_req`, `fs_manager.c:2369`; `fsmgr_mount_place` after the resolving STAT, `:2468`). Final for that request: nothing retries it; a caller may submit the MOUNT again once the other completes (the device manager spends one of its bounded retries on it, its TODO at `device_manager.c:4000`; `mount` reports it) |
 | `WASMOS_ERR_FS_STREAM_LIMIT` (new) | the client already holds `FSMGR_CLIENT_STREAM_READS` waiting stream READs at fs-manager; final |
-| `WASMOS_ERR_FS_BUSY` (redefined) | the object is in use: a rename of an open file, a second READ on a stream that has one in flight. Final; nothing retries it |
+| `WASMOS_ERR_FS_BUSY` (redefined) | the object is in use: a rename of an open file, a second READ on a stream that has one in flight, a target range a plain-IPC client's earlier request still holds. Final; nothing retries it |
 | `WASMOS_ERR_FS_BACKEND_IPC` (redefined) | the backend ended, or left its class, before it completed the request |
 
 ## Socket TX Doorbells and #1062
@@ -1662,9 +1743,11 @@ stays plain IPC.
   context) and its discard CLOSEs are caused by other processes, so their
   number is not fs-manager's to bound. At most 16 of them
   (`FSMGR_RELEASE_CLOSES_MAX`, kept) are in flight on a backend's control
-  channel; the rest wait in fs-manager's release list and go as those
-  complete, so the process manager's request never queues behind more than
-  16 of them.
+  channel; the rest wait in a growable per-backend queue of induced CLOSEs
+  (a `list_t`, holding release CLOSEs of ended clients and discard CLOSEs of
+  live ones alike; the per-client-slot release list does not hold the
+  latter) and go as those complete, so the process manager's request never
+  queues behind more than 16 of them.
 - The ipc channel exists only while other plain-IPC clients exist, and goes
   with them in PR 4.
 
@@ -1692,18 +1775,18 @@ stays plain IPC.
   data channels by borrow offer. BACKEND_INFO is the control channel's first
   request; a backend is used only once it is answered. The stream pool opens
   on the first sysfs stream READ.
-- **An open that fails.** Each open carries a deadline of 10 s (the backend
-  defers it until `fs.vfs` binds, which fs-manager's registration precedes).
-  An open that is refused (`WASMOS_NOMEM`: the backend could not place the
-  windows its `max_memory` is sized for), fails, or times out marks that
-  backend failed: fs-manager logs the backend and the status, closes any of
-  its channels that did open, never publishes its mount, answers a MOUNT
-  waiting for it, and every `FSMGR_IPC_MOUNT_WAIT` for that mount,
-  `WASMOS_ERR_FS_NO_BACKEND`, and routes nothing to it. It is tried again
-  only on the backend's next class ADD (a restart). fs-manager does not retry
-  an open: a deferred open is already answered as soon as the backend can
-  admit it, and the remaining causes are a misconfigured or broken backend,
-  which a retry would only hide.
+- **An open that fails.** An open has no deadline: the backend defers it
+  until `fs.vfs` binds, and scheduling latency (TCG under load) must not stop
+  a boot. An open still unanswered after 10 s is logged once, naming the
+  backend, and keeps waiting; the backend's hangup ends it. An open that is
+  refused (`WASMOS_NOMEM`: the backend could not place the windows its
+  `max_memory` is sized for) or fails marks that backend failed: fs-manager
+  logs the backend and the status, closes any of its channels that did
+  open, never publishes its mount, answers a MOUNT waiting for it, and every
+  `FSMGR_IPC_MOUNT_WAIT` for that mount, `WASMOS_ERR_FS_NO_BACKEND`, and
+  routes nothing to it. It is tried again only on the backend's next class
+  ADD (a restart). fs-manager does not retry a refused open: the causes are a
+  misconfigured or broken backend, which a retry would only hide.
 - **Nothing on the link is refusable.** Requests travel in SQs, answers in
   CQs, both doorbells are grants, the opens are borrow offers and the
   hangups owed messages. fs-manager sends a backend no message and receives
@@ -1729,23 +1812,49 @@ BACKEND_INFO wins"):
   fs-manager, fs-tmpfs and fs-init together, and start order is not a
   correctness property (`supervisor.c:1061-1072`), so a one-shot lookup can
   answer "no such name" before fs-manager has registered, and offers would
-  then wait forever. Each backend therefore SUBSCRIBES to the name: the
-  libsys service watch (`wasmos_sys_svc_watch_*`) where the backend has a
-  libsys loop (WFS, tmpfs, sysfs; sysfs's `nameSlot` lookup moves to it), and
-  the process manager's name subscription (`SVC_IPC_SUBSCRIBE_NAME_REQ`, as
-  kernel init subscribes to `fs.vfs`, `kernel_init_runtime.c:222-240`)
-  answered on its reply or control endpoint where it has not (FAT, and
-  fs-init, whose select set holds its service endpoint, its doorbell and its
-  reply endpoint). A subscription the process manager refuses (its endpoint
-  full) is sent again on the backend's next turn; the binding event names the
-  holder's endpoint, whose owner (`wasmos_ipc_endpoint_owner`) is the trusted
-  context, and a rebinding replaces it.
+  then wait forever. Each backend therefore SUBSCRIBES to the name and then
+  LOOKS IT UP: a subscription does not replay a binding that already exists
+  (`abi/opcodes.yaml`, `SVC_IPC_SUBSCRIBE_NAME_REQ`), so subscribe first and
+  look up second, as kernel init does (`kernel_init_runtime.c:222-266`);
+  whichever names a live endpoint first binds, and a later event that names
+  a different endpoint rebinds. The libsys service watch
+  (`wasmos_sys_svc_watch_*`) does exactly that where the backend has a libsys
+  loop (WFS, tmpfs, sysfs; sysfs's `nameSlot` lookup moves to it); FAT and
+  fs-init send `SVC_IPC_SUBSCRIBE_NAME_REQ` and then `SVC_IPC_LOOKUP_REQ`
+  themselves, answered on their control or reply endpoint (fs-init's select
+  set holds its service endpoint, its doorbell and its reply endpoint). A
+  request the process manager refuses (its endpoint full) is sent again on
+  the backend's next turn; a watch that fails is restarted from its
+  `on_fail` on a loop timer, not inline. The bound endpoint's owner
+  (`wasmos_ipc_endpoint_owner`) is the trusted context.
+- **A name bound to a dead endpoint.** Names are never removed
+  (`libsys.h:609-612`): a watch or lookup made while fs-manager is dead
+  returns its old, dead endpoint, whose owner query fails. The backend treats
+  that as unbound and stays so until the next binding event, when the new
+  fs-manager registers.
+- **No busy-spin while unbound.** FAT and fs-init receive in their select
+  loops as always: a deferred offer is held in the library and re-run by
+  `service_resume` when the binding event (itself a message) arrives, and an
+  offer or event wakes the loop by arriving.
 - **When it starts.** Before the serving loop, after every synchronous call
-  that discards foreign messages on the endpoint the answer arrives on. WFS's
-  synchronous calls wait on `g_reply_endpoint` and drop what is not their
-  own reply (`fs_wfs.c:1452-1460`), so its watch starts after the last of
-  them and immediately before its serving loop. FAT and fs-init start theirs
-  before registering their class.
+  that discards foreign messages on the endpoint its answers arrive on. WFS's
+  synchronous calls on `g_reply_endpoint` are `wfs_lookup_block_server`
+  (`fs_wfs.c:951`, from `:1337`) and `wfs_volume_claim`'s lookup (`:1098`,
+  from `:1372`), both before `register_class`, which waits on a private reply
+  endpoint of its own (`wasmos_svc_register_class_flags`, `ipc.h:264-307`) and
+  discards nothing on `g_reply_endpoint`. So WFS's watch may start before or
+  after `register_class`, after those two lookups. The volume release at
+  SHUTDOWN (`wfs_volume_claim(0)`, `:1193`) is synchronous on
+  `g_reply_endpoint` too and may discard an event; it runs only when WFS is
+  about to end. FAT and fs-init start theirs before registering their class.
+- **A BACKEND_INFO before the name binds.** fs-manager's IPC BACKEND_INFO is
+  usually already queued when a backend's serving loop starts, before the
+  name binds. A backend holds every BACKEND_INFO, IPC or channel, that
+  arrives while the name is unbound, and answers it when the name binds,
+  judging then whether it came from the holder (naming the mount owner and
+  signalling ready) or not. Answering it at once as "from nobody" would leave
+  the mount without an owner and ready unsignalled, and the device manager's
+  `PROC_IPC_SPAWN_PATH_SYNC` (`device_manager.c:1018`) would time out.
 - **Admission** (`on_open`). The context holding `fs.vfs` is admitted up to
   the backend's owner reserve: 4 channels (control, ipc, data and one spare),
   sysfs 20 (16 stream channels more). Every other context shares a pool of 2
@@ -1792,7 +1901,8 @@ it never answers a capacity `FS_BUSY`:
   before the next record is taken. Nothing receives on the service endpoint
   outside the loop.
 - **fs-init** (a blocking receive on one endpoint, fully synchronous) parks
-  on a select set of its service endpoint and doorbell and uses the
+  on a select set of its service endpoint, its doorbell and its reply
+  endpoint (the `fs.vfs` subscription's answers and events) and uses the
   loop-less core; every request completes inside `on_request`.
 
 - **tmpfs** and **sysfs** (Zig, the libsys async runner) use the loop form
@@ -2061,14 +2171,12 @@ channel clients applies to it, and the data channel never holds it.
   Then PR 4 refuses `FS_IPC_*` over plain IPC from every context but the
   process manager's, and the cap, the code's last sender and the ipc channel
   go.
-- **The process manager always gets a record.** fs-manager reserves 96
-  pending records for it (`IPC_QUEUE_DEPTH` places on each of two
-  generations of its path reply endpoint and on its control reply endpoint,
-  §"The Process Manager"), so its request is never answered `WASMOS_NOMEM`. A
-  record whose process-manager endpoint is gone (`wasmos_ipc_endpoint_owner`
-  fails: the process manager rotated it) stops counting against the reserve.
-  Any other sender whose record cannot be allocated is answered
-  `WASMOS_NOMEM`.
+- **The process manager always gets a record.** fs-manager reserves 64
+  pending records for it (`IPC_QUEUE_DEPTH` places on each of its two reply
+  endpoints, §"The Process Manager"), so its request is never answered
+  `WASMOS_NOMEM`. A record answered at its deadline but still waiting for its
+  backend's callback stops counting against the reserve. Any other sender
+  whose record cannot be allocated is answered `WASMOS_NOMEM`.
 
 **The process manager's guarantee, end to end.** Its request is an owed
 message to fs-manager (§"The Process Manager"), so it is not refused. fs-manager
@@ -2144,13 +2252,25 @@ typedef struct {
 - **Exactly one end per record, in its callback.** A pending record with a
   backend submission outstanding ends only in that submission's callback
   (completion, `CANCELLED`, `CLOSED` or `PEER_GONE`), which runs exactly once;
-  that is the only place its sink is answered, the record freed and, for a
-  channel sink, the handle freed. Its abort, and a mount or unmount step
-  deadline (the UNMOUNT quiesce's among them), do not end it: they call
-  `wasmos_sys_chan_cancel` on the submission and the record ends in the
-  `CANCELLED` callback. A record with no submission outstanding (between
-  steps, or before its first) ends where it is aborted. So no callback can
-  find its record freed, and no record is answered twice.
+  that is the only place the record is freed and, for a channel sink, the
+  handle freed, and, but for one exception, the only place its sink is
+  answered. Its abort, and a mount or unmount step deadline (the UNMOUNT
+  quiesce's among them), do not end it: they call `wasmos_sys_chan_cancel`
+  on the submission and the record ends in the `CANCELLED` callback. The
+  exception is the process manager's deadline (§"The Process Manager"): it
+  answers the sink `WASMOS_TIMEOUT` at once and marks it answered, and the
+  callback later frees the record without answering again. A record with no
+  submission outstanding (between steps, or before its first) ends where it
+  is aborted. So no callback can find its record freed, and no record is
+  answered twice.
+- **Overlapping targets.** The library refuses a submit whose `ATTACHED`
+  range overlaps one an outstanding request holds in the same attachment
+  (`WASMOS_ERR_CHAN_NOT_ATTACHED`). A channel client's own library refuses
+  that before it reaches fs-manager, since its channels to fs-manager share
+  their attachments; a plain-IPC client can still send two requests whose
+  ranges overlap. fs-manager answers the second one, finally, with
+  `WASMOS_ERR_FS_BUSY` ("in use": the range is held by the client's earlier
+  request) and forwards nothing.
 - **A client target's range outlives a cancel.** A submission that names a
   client's range (`ATTACHED`) reports `CANCELLED` or `CLOSED` only after the
   backend can no longer write it: at its late completion, the backend
@@ -2224,7 +2344,7 @@ stays 256 KiB; the maximum is a ceiling, committed on first touch):
   scan. The bounds keep the records within it: at most 8 counted requests per
   channel client context (20 MiB for 1024 contexts if all are path requests),
   16 stream READs per context (fd records), 16 plain-IPC requests per
-  other plain-IPC context, and the process manager's reserve of 96. A record
+  other plain-IPC context, and the process manager's reserve of 64. A record
   that cannot be allocated defers a channel record or answers a plain-IPC one
   `WASMOS_NOMEM` (never the process manager's), so exhaustion is answered,
   never fatal. Plain-IPC contexts are not bounded in number, so for them this
@@ -2267,7 +2387,7 @@ final error:
 | sysfs second stream READ (`fs_sysfs.zig:874-878`) | the client sent a READ on a stream with one in flight | real | final `WASMOS_ERR_FS_BUSY` |
 | a stream owner's own refusal (`vt_main.c:2061-2063`) | the owner's | owner's | relayed unchanged |
 | FAT `fat_dir.c:1297-1298,1318-1319`, tmpfs `fs_tmpfs.zig:719,732` | rename of an open file | real (POSIX `EBUSY`) | final `WASMOS_ERR_FS_BUSY` |
-| fs-manager `fs_manager.c:2369`, `:2468` (MOUNT, UNMOUNT over plain IPC) | another mount is being placed | transient | `WASMOS_ERR_FS_MOUNT_PENDING`, retryable; the device manager's TODO at `device_manager.c:4000` (a refusal spends a retry) names it |
+| fs-manager `fs_manager.c:2369` (`handle_mount_req`), `:2468` (`fsmgr_mount_place`, after the resolving STAT) | a MOUNT while another mount is being placed | refusal of this MOUNT | `WASMOS_ERR_FS_MOUNT_PENDING`, final for the request (nobody retries it); the device manager's TODO at `device_manager.c:4000` names it |
 | fs-manager `fs_manager.c:2167` (`fsmgr_unit_claim`, `FSMGR_UNIT_CAP` full) | the mount-unit table is full | capacity of a fixed table | `WASMOS_NOMEM`, with a `TODO(#N)` to make the table growable |
 
 - **No retry of `FS_BUSY` anywhere.** `FS_BUSY` means "the object is in use"
@@ -2441,6 +2561,16 @@ Orphaned records still end in their callback, writing nothing.
   cannot run the channel library; an owed message gives its requests the
   hangup guarantee, and bounding its own outstanding requests per endpoint
   keeps fs-manager's answers from meeting a full queue.
+- **fs-manager puts a deadline on the process manager's requests** (D-i).
+  A place in that bound is freed only by an answer, so the answer must come
+  in bounded time even from a backend that is alive and never answers.
+  - Rejected: rotating the process manager's reply endpoint when places go
+    stale. CLOSEs left by failed jobs never go stale, destroying the old
+    endpoint would hang fs-manager's state for the process manager up, and
+    each rotation costs a select-set entry.
+  - Rejected: reserved replies (#1087) for the answer. The reservation is
+    held as long as the request, so it changes nothing for a request that
+    never ends.
 - **A service-side request handle, not token lookup.** The service's state
   never depends on a client's tokens.
 - **A loop-less service core.** Services with their own loop (fs-manager)

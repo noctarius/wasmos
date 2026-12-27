@@ -359,7 +359,8 @@ names one of them:
     `WASMOS_ERR_CHAN_NOT_LENT`. A borrow id alone can name another lender's
     object, so a relay never forwards a (buffer, borrow) pair a client
     named without this confirmation, and nothing is reborrowed or copied
-    for a refused one;
+    for a refused one. The record keeps the lender it was confirmed for and
+    serves no request naming another: a borrow has one lender;
   - an `upstream_borrow` target whose reborrow fails: the reborrow's code.
   A `submit_to` downgraded to `INLINE` (capacity at most `inline_bytes`)
   takes no attachment reference and, with `upstream_borrow != 0`, makes no

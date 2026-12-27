@@ -1547,11 +1547,29 @@ static void test_target_names_the_lenders_grant(void) {
               rec_cb,
               &rr) == 0,
           "the client's own buffer under its own grant is forwarded");
+    /* Regression (PR #1149 review): the attachment the forwarded request holds
+     * was handed to any request naming the same (buffer, upstream), whatever
+     * lender it named. */
+    rec_t lied;
+    memset(&lied, 0, sizeof(lied));
+    CHECK(wasmos_sys_chan_submit_to_cb(
+              &g_relay.down,
+              0,
+              2,
+              "z",
+              1,
+              &(wasmos_sys_chan_target_t){cx, (uint32_t)upc, 2048, 1024, w, v->kp.ctx},
+              0,
+              0,
+              rec_cb,
+              &lied) == WASMOS_ERR_CHAN_NOT_LENT,
+          "a live attachment is not reused for a request naming another lender");
+    CHECK(r->cl.atts && r->cl.atts->refs == 1, "the refused request took no reference");
     pump();
     CHECK(wasmos_sys_chan_complete(&g_relay.b->svc, tsvc_of(g_relay.b)->held[0], 0, 0, 0, 0) == 0,
           "B done");
     pump();
-    CHECK(rr.calls == 1 && rr.status == 0, "served");
+    CHECK(rr.calls == 1 && rr.status == 0 && lied.calls == 0, "served");
     CHECK(memchr(vb, 0, 4096) == 0 && ((uint8_t*)vb)[0] == 'V', "the victim's buffer untouched");
 }
 

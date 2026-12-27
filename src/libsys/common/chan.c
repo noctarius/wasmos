@@ -228,7 +228,7 @@ static void chan_att_reuse(wasmos_sys_chan_client_t* cl, wasmos_sys_chan_att_t* 
 }
 
 static wasmos_sys_chan_att_t* chan_att_new(wasmos_sys_chan_client_t* cl, uint32_t service_ep,
-                                           uint32_t buffer_id, uint32_t upstream,
+                                           uint32_t buffer_id, uint32_t upstream, uint32_t lender,
                                            uint32_t borrow_id, uint32_t rights, uint64_t size) {
     wasmos_sys_chan_att_t* att = calloc(1, sizeof(*att));
     if (!att) {
@@ -237,6 +237,7 @@ static wasmos_sys_chan_att_t* chan_att_new(wasmos_sys_chan_client_t* cl, uint32_
     att->service_ep = service_ep;
     att->buffer_id = buffer_id;
     att->upstream = upstream;
+    att->lender = lender;
     att->borrow_id = borrow_id;
     att->rights = rights;
     att->size = size;
@@ -251,15 +252,20 @@ static wasmos_sys_chan_att_t* chan_att_new(wasmos_sys_chan_client_t* cl, uint32_
  * library copies into the buffer itself (an INLINE submit_to), and no
  * reborrow is made for them. A record is made only for a (buffer, upstream)
  * pair the kernel confirms -- `upstream` is the grant through which `lender`
- * lent the caller `buffer_id` with `rights` -- so a found record names a
- * confirmed pair. Returns it with one more reference, or NULL with *out_rc
- * set. */
+ * lent the caller `buffer_id` with `rights` -- and keeps that lender, so a
+ * found record serves only a request naming the lender it was confirmed for;
+ * any other is refused WASMOS_ERR_CHAN_NOT_LENT, as a borrow has one lender.
+ * Returns it with one more reference, or NULL with *out_rc set. */
 static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
                                                 uint32_t lender, uint32_t upstream, uint32_t rights,
                                                 int lend, int32_t* out_rc) {
     wasmos_sys_chan_client_t* cl = chan->cl;
     wasmos_sys_chan_att_t* att = chan_att_find(cl, chan->service_ep, buffer_id, upstream);
     if (att) {
+        if (lender == 0u || att->lender != lender) {
+            *out_rc = WASMOS_ERR_CHAN_NOT_LENT;
+            return 0;
+        }
         if (lend && att->borrow_id != 0u && (rights & ~att->rights) != 0u) {
             *out_rc = WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION;
             return 0;
@@ -298,6 +304,7 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
                        chan->service_ep,
                        buffer_id,
                        upstream,
+                       lender,
                        (uint32_t)borrow,
                        rights,
                        (uint64_t)(uint32_t)size);
@@ -1685,7 +1692,7 @@ int32_t wasmos_sys_chan_attach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_i
     if (borrow < 0) {
         return borrow;
     }
-    att = chan_att_new(cl, chan->service_ep, buffer_id, 0u, (uint32_t)borrow, rights, size);
+    att = chan_att_new(cl, chan->service_ep, buffer_id, 0u, 0u, (uint32_t)borrow, rights, size);
     if (!att) {
         (void)cl->kops->unborrow(cl->k, (uint32_t)borrow);
         return WASMOS_NOMEM;

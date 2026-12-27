@@ -373,6 +373,7 @@ struct wasmos_sys_chan_att {
     uint32_t service_ep;
     uint32_t buffer_id;
     uint32_t upstream;  /* the grant reborrowed; 0 for an owned buffer */
+    uint32_t lender;    /* the context that granted upstream; 0 for an owned buffer */
     uint32_t borrow_id; /* the service's borrow */
     uint32_t rights;
     uint64_t size;

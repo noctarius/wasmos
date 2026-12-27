@@ -144,7 +144,13 @@ int main(int argc, char** argv) {
     rc = read(fd, large_back, sizeof(large_back));
     close(fd);
     if (rc != (ssize_t)sizeof(large) || memcmp(large_back, large, sizeof(large)) != 0) {
-        puts("fs-write-smoke: large verify failed");
+        size_t at = 0;
+        while (at < sizeof(large) && large_back[at] == large[at]) {
+            ++at;
+        }
+        printf("fs-write-smoke: large verify failed (read %ld, first difference at %ld)\n",
+               (long)rc,
+               (long)at);
         return 1;
     }
     /* Clear anything a previous run left behind, so mkdir below is verifying

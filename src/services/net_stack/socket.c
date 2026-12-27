@@ -5,7 +5,10 @@ static net_socket_t* socket_owned(net_socket_pool_t* pool, uint32_t owner_endpoi
     if (pool == 0 || owner_endpoint == 0u || socket_id >= NET_SOCKET_MAX)
         return 0;
     net_socket_t* socket = &pool->sockets[socket_id];
-    if (socket->state == NET_SOCKET_FREE || socket->owner_endpoint != owner_endpoint)
+    /* A lingering socket has no owner (owner_endpoint 0, never valid); the
+     * state is checked too, so no client request reaches one. */
+    if (socket->state == NET_SOCKET_FREE || socket->state == NET_SOCKET_LINGER ||
+        socket->owner_endpoint != owner_endpoint)
         return 0;
     return socket;
 }
@@ -114,15 +117,19 @@ int32_t net_socket_close(net_socket_pool_t* pool, uint32_t owner_endpoint, uint3
 }
 
 int32_t net_socket_linger(net_socket_pool_t* pool, uint32_t owner_endpoint, uint32_t socket_id,
-                          uint32_t now_ms) {
+                          uint32_t now_ms, uint32_t client_tx_end) {
     net_socket_t* socket = socket_owned(pool, owner_endpoint, socket_id);
     if (socket == 0)
         return WASMOS_ERR_NET_DENIED;
     if (socket->type != NET_SOCKET_STREAM || socket->state != NET_SOCKET_CONNECTED)
         return WASMOS_ERR_NET_INVALID;
+    uint32_t end = __atomic_load_n(&socket->tx_ring.hdr->write, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&socket->tx_ring.hdr->magic, __ATOMIC_ACQUIRE) != WASMOS_RINGBUF_MAGIC)
+        end = client_tx_end;
     wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_PEER_CLOSED);
     wasmos_ringbuf_set_flags(&socket->rx_ring, WASMOS_RINGBUF_FLAG_PEER_CLOSED);
-    socket->linger_since_ms = now_ms;
+    socket->linger_progress_ms = now_ms;
+    socket->linger_tx_end = end;
     socket->owner_endpoint = 0u;
     socket->state = NET_SOCKET_LINGER;
     return WASMOS_ERR_NONE;
@@ -137,19 +144,22 @@ int32_t net_socket_linger_end(net_socket_pool_t* pool, uint32_t socket_id) {
 }
 
 net_socket_tx_state_t net_socket_tx_drain_state(const net_socket_t* socket) {
-    if (socket == 0 || socket->tx_ring.hdr == 0)
+    if (socket == 0 || socket->state != NET_SOCKET_LINGER || socket->tx_ring.hdr == 0)
         return NET_SOCKET_TX_LOST;
     if ((wasmos_ringbuf_flags(&socket->tx_ring) & WASMOS_RINGBUF_FLAG_RESET) != 0u)
         return NET_SOCKET_TX_LOST;
+    const uint32_t left = socket->linger_tx_end - socket->tx_ring.my_read;
+    if (left == 0u)
+        return NET_SOCKET_TX_DRAINED;
     int32_t avail = wasmos_ringbuf_avail(&socket->tx_ring, 1u);
     /* After the indices: the magic shares their page, so a magic still intact
      * here means the indices were read before any revoke replaced that page
      * with zeros. */
     if (__atomic_load_n(&socket->tx_ring.hdr->magic, __ATOMIC_ACQUIRE) != WASMOS_RINGBUF_MAGIC)
         return NET_SOCKET_TX_LOST;
-    if (avail < 0)
+    if (avail <= 0 || left > socket->tx_ring.capacity || (uint32_t)avail < left)
         return NET_SOCKET_TX_LOST;
-    return avail == 0 ? NET_SOCKET_TX_DRAINED : NET_SOCKET_TX_PENDING;
+    return NET_SOCKET_TX_PENDING;
 }
 
 int32_t net_socket_tx_next_record(net_socket_t* socket, void* buf, uint32_t cap) {

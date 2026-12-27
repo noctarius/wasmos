@@ -243,13 +243,17 @@ static wasmos_sys_native_event_loop_t g_netdrv_loop;
 #define NET_STACK_UDP_DATAGRAM_BYTES 1472u
 /* One TX-drain chunk pulled from a stream socket's TX ring per tcp_write. */
 #define NET_STACK_TCP_CHUNK_BYTES 1024u
-/* How long a closed stream socket may linger (docs/architecture/22, "Closing a
- * stream socket"), in milliseconds from its NET_IPC_CLOSE: 30 s, the span of
- * lwIP's first four retransmissions of a segment at TCP's initial 3 s
- * retransmission timeout (LWIP_TCP_RTO_TIME, backed off 1x, 2x, 3x, 4x:
- * 3 + 6 + 9 + 12 s). A peer that has taken no byte for that long is not
- * draining the ring; the bound keeps one that holds its window shut from
- * pinning a socket slot and the client's ring for longer. */
+/* How long a closed stream socket may linger without progress
+ * (docs/architecture/22, "Closing a stream socket"), in milliseconds since its
+ * close or its last progress -- a drain that took bytes out of the ring, or
+ * lwIP reporting bytes acknowledged: 30 s. That outlasts lwIP's first three
+ * retransmissions of a segment at TCP's initial 3 s retransmission timeout
+ * (LWIP_TCP_RTO_TIME), which doubles per retransmission (rto << tcp_backoff
+ * in tcp_slowtmr: sent 3, 9 and 21 s after the segment). A peer that has
+ * acknowledged nothing for that long is not draining the ring, and one that
+ * holds its window shut cannot pin a socket slot and the client's ring for
+ * longer. A peer that keeps acknowledging keeps the linger going, as it would
+ * keep an open connection going. */
 #define NET_STACK_LINGER_MS 30000u
 /* lwIP's poll interval for a lingering pcb, in TCP coarse-timer periods
  * (TCP_SLOW_INTERVAL, 500 ms): how often the linger retries a drain or a close
@@ -621,6 +625,12 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
         uint32_t want = sizeof(chunk);
         uint32_t got;
         err_t err;
+        /* A lingering socket's stream ends at the write index of its close
+         * (net_socket_linger); bytes written after it are not taken. */
+        if (socket->state == NET_SOCKET_LINGER &&
+            used > socket->linger_tx_end - socket->tx_ring.my_read) {
+            used = socket->linger_tx_end - socket->tx_ring.my_read;
+        }
         if (sndbuf == 0u || used == 0u) {
             break;
         }
@@ -650,6 +660,9 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
         wrote_any = 1;
     }
     if (wrote_any) {
+        if (socket->state == NET_SOCKET_LINGER) {
+            socket->linger_progress_ms = (uint32_t)sys_now();
+        }
         (void)altcp_output(pcb);
         /* After the skips: a client that found the ring full armed a wait for
          * room before it read the ring again, so either it saw this drain's
@@ -668,15 +681,20 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
  * buffer per drain, and the TX ring may hold more. The linger keeps the pcb,
  * its callbacks and both ring borrows, and drains the ring again on every
  * lwIP sent callback (send buffer freed) and every lwIP poll
- * (NET_STACK_LINGER_POLL_PERIODS). Once the ring is drained it closes the pcb
- * (altcp_close), which queues the FIN behind the last byte; a close lwIP
- * refuses is retried from the next poll. The linger aborts the connection --
- * the peer sees a reset, never a FIN after a truncated stream -- when the
- * ring's remaining bytes are lost (net_socket_tx_drain_state: the client
- * exited, so the ring reads zeros, or it is corrupt or reset), when inbound
- * data arrives (the client can no longer read it; RFC 1122 4.2.2.13), and at
- * NET_STACK_LINGER_MS. The linger ends, and the slot and the borrows are
- * released, when the pcb is closed or aborted, or lwIP reports it dead. */
+ * (NET_STACK_LINGER_POLL_PERIODS), up to the stream's end: the ring's write
+ * index at the close. Once net-stack has taken the stream to its end -- the
+ * ring may have been revoked since, which loses nothing -- and, for TLS, its
+ * last record has left mbedTLS, it closes the pcb (altcp_close), which queues
+ * the FIN behind the last byte. The linger aborts the connection -- the peer
+ * sees a reset, never a FIN after a truncated stream -- when bytes of the
+ * stream can no longer be taken (net_socket_tx_drain_state: the client exited
+ * and the ring reads zeros, or it is corrupt or reset), when inbound data
+ * arrives (the client can no longer read it; RFC 1122 4.2.2.13), and after
+ * NET_STACK_LINGER_MS without progress. The pcb's priority is lowered to
+ * TCP_PRIO_MIN, so lwIP's pcb allocator may kill a lingering pcb for a new
+ * connection (tcp_kill_prio); that reaches the err callback. The linger ends,
+ * and the slot and the borrows are released, when the pcb is closed or
+ * aborted, or lwIP reports it dead. */
 
 /* Release a lingering socket whose pcb is gone or handed to lwIP: unmap both
  * borrows and free the slot. */
@@ -729,9 +747,24 @@ static err_t net_stack_linger_step(net_socket_t* socket) {
         break;
     }
     struct altcp_pcb* pcb = (struct altcp_pcb*)socket->pcb;
+    if (socket->tls) {
+        /* altcp_tls takes a write once mbedTLS has the record, even when the
+         * TCP send queue refused the record's bytes (its bio_send returns 0,
+         * which mbedtls_ssl_flush_output counts as done): the record waits
+         * in the context's out_left. altcp_tls_close would free it unsent,
+         * so the close waits until altcp_tls's own sent and poll callbacks
+         * have flushed it. */
+        mbedtls_ssl_context* ssl = (mbedtls_ssl_context*)altcp_tls_context(pcb);
+        if (ssl != NULL && ssl->MBEDTLS_PRIVATE(out_left) != 0u) {
+            return ERR_OK;
+        }
+    }
     net_stack_linger_callbacks(socket, 0);
     if (altcp_close(pcb) != ERR_OK) {
-        /* The pcb is still ours: the next poll tries again. */
+        /* tcp_close never refuses a connected pcb: a FIN it cannot queue is
+         * retried from lwIP's own timer (TF_CLOSEPEND) and the call returns
+         * ERR_OK. A refusal from another altcp layer leaves the pcb ours, so
+         * the next poll tries again rather than aborting. */
         net_stack_linger_callbacks(socket, 1);
         return ERR_OK;
     }
@@ -747,7 +780,7 @@ static err_t net_stack_tcp_linger_poll(void* arg, struct altcp_pcb* pcb) {
     if (socket == NULL || socket->state != NET_SOCKET_LINGER) {
         return ERR_OK;
     }
-    if ((uint32_t)(sys_now() - socket->linger_since_ms) >= NET_STACK_LINGER_MS) {
+    if ((uint32_t)(sys_now() - socket->linger_progress_ms) >= NET_STACK_LINGER_MS) {
         return net_stack_linger_abort(socket);
     }
     return net_stack_linger_step(socket);
@@ -765,13 +798,14 @@ static err_t net_stack_linger_recv(net_socket_t* socket, struct pbuf* p) {
     return net_stack_linger_abort(socket);
 }
 
-/* NET_IPC_CLOSE of `socket` by `owner`: start its linger when it is a connected
+/* NET_IPC_CLOSE of `socket` by `owner`, with `client_tx_end` the TX ring's
+ * write index the client sent: start its linger when it is a connected
  * stream socket with a pcb whose inbound data has all been taken, and run its
  * first step. Returns 1 when the socket lingers or the step already closed it
  * -- either way the close is answered -- and 0 when the caller closes it at
  * once. A socket lwIP holds a refused segment for is closed at once: lwIP then
  * resets the connection (tcp_close_shutdown; RFC 1122 4.2.2.13). */
-static int net_stack_linger_begin(net_socket_t* socket, uint32_t owner) {
+static int net_stack_linger_begin(net_socket_t* socket, uint32_t owner, uint32_t client_tx_end) {
     if (socket->type != NET_SOCKET_STREAM || socket->state != NET_SOCKET_CONNECTED ||
         socket->pcb == NULL || socket->rx_refused) {
         return 0;
@@ -779,10 +813,12 @@ static int net_stack_linger_begin(net_socket_t* socket, uint32_t owner) {
     if (net_socket_linger(&g_socket_pool,
                           owner,
                           (uint32_t)(socket - g_socket_pool.sockets),
-                          (uint32_t)sys_now()) != WASMOS_ERR_NONE) {
+                          (uint32_t)sys_now(),
+                          client_tx_end) != WASMOS_ERR_NONE) {
         return 0;
     }
     net_stack_linger_callbacks(socket, 1);
+    altcp_setprio((struct altcp_pcb*)socket->pcb, TCP_PRIO_MIN);
     (void)net_stack_linger_step(socket);
     return 1;
 }
@@ -871,8 +907,10 @@ static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p
 static err_t net_stack_tcp_sent(void* arg, struct altcp_pcb* pcb, u16_t len) {
     net_socket_t* socket = (net_socket_t*)arg;
     (void)pcb;
-    (void)len;
     if (socket != NULL && socket->state == NET_SOCKET_LINGER) {
+        if (len > 0u) {
+            socket->linger_progress_ms = (uint32_t)sys_now();
+        }
         return net_stack_linger_step(socket);
     }
     net_stack_drain_tcp_tx(socket);
@@ -2139,6 +2177,7 @@ static int32_t net_stack_pcb_open(net_socket_t* socket, uint32_t open_flags) {
                 return WASMOS_ERR_NET_INVALID;
             }
             socket->pcb = altcp_tls_new(cfg, IPADDR_TYPE_V4);
+            socket->tls = 1u;
             if (socket->pcb != NULL) {
                 /* Set the SNI extension AND the name checked against the server
                  * cert CN/SAN. altcp_tls_new has already run mbedtls_ssl_setup, so
@@ -2922,7 +2961,10 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
         net_stack_handle_accept(request);
         break;
     case NET_IPC_CLOSE:
+        /* arg0 = socket id, arg1 = the TX ring's write index at the close.
+         * A lingering socket is net-stack's: no client may name it. */
         if (request->arg0 >= NET_SOCKET_MAX ||
+            g_socket_pool.sockets[request->arg0].state == NET_SOCKET_LINGER ||
             g_socket_pool.sockets[request->arg0].owner_endpoint != request->source) {
             net_stack_reply_error(request, WASMOS_ERR_NET_DENIED);
             break;
@@ -2930,10 +2972,11 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
         /* The client's last write and its doorbell ring may still be pending:
          * the loop takes the TX doorbell only after this queue is served, so
          * the ring is drained here. A connected stream socket lingers until
-         * its whole ring is in lwIP and the FIN queued behind it
+         * its stream is in lwIP and the FIN queued behind it
          * (net_stack_linger_begin); the close is answered at once either
          * way. */
-        if (net_stack_linger_begin(&g_socket_pool.sockets[request->arg0], request->source)) {
+        if (net_stack_linger_begin(
+                &g_socket_pool.sockets[request->arg0], request->source, request->arg1)) {
             net_stack_send_reply(request, NET_IPC_RESP, WASMOS_ERR_NONE, 0u, 0u, 0u);
             break;
         }

@@ -279,7 +279,7 @@ static int linger_after_accept(int32_t reply_ep, int32_t accept_id, const sock_b
         puts("[net-tcp-srv] ring write failed");
         return 1;
     }
-    if (srv_request(reply_ep, NET_IPC_CLOSE, accept_id, 0, 0, 0, &message) != 0) {
+    if (srv_request(reply_ep, NET_IPC_CLOSE, accept_id, (int32_t)stream_end, 0, 0, &message) != 0) {
         puts("[net-tcp-srv] close failed");
         return 1;
     }
@@ -433,7 +433,8 @@ int main(int argc, char** argv) {
              * it closes the pcb, so only a close that drains delivers the
              * echo. */
             g_echoed = 1;
-            if (srv_request(reply_ep, NET_IPC_CLOSE, accept_id, 0, 0, 0, &message) != 0) {
+            if (srv_request(
+                    reply_ep, NET_IPC_CLOSE, accept_id, (int32_t)rx_write, 0, 0, &message) != 0) {
                 puts("[net-tcp-srv] close failed");
                 return 1;
             }

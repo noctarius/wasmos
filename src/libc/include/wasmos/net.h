@@ -387,12 +387,13 @@ static inline void wasmos_net_tcp_close(wasmos_net_tcp_t* s) {
         return;
     }
     if (s->socket_id >= 0 && s->stack_ep >= 0) {
+        /* arg1: the end of the stream this socket wrote (abi/opcodes.yaml). */
         (void)wasmos_ipc_send(s->stack_ep,
                               s->reply_ep,
                               NET_IPC_CLOSE,
                               s->request_id++,
                               (uint32_t)s->socket_id,
-                              0,
+                              s->tx.my_write,
                               0,
                               0);
     }

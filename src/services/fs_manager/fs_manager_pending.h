@@ -234,7 +234,9 @@ uint32_t fsmgr_pending_count(const fsmgr_pending_table_t* table);
 
 /* Return `entry` to the table: a reserved record to the reserve, any other to
  * the heap. The caller has ended its submission; the table touches no channel
- * or grant. */
+ * or grant. A heap record is freed exactly once (its memory is gone after the
+ * call); freeing a reserved record that is already back in the reserve is a
+ * no-op. */
 void fsmgr_pending_free(fsmgr_pending_table_t* table, fsmgr_pending_t* entry);
 
 #endif

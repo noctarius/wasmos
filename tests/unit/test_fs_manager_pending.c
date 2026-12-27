@@ -276,10 +276,16 @@ static void test_only_a_backends_records_between_steps_are_found(void) {
     assert(failed == 2u);
     assert(fsmgr_pending_count(&table) == 2u);
     assert(fsmgr_pending_next_idle_for_backend(&table, 41) == kept);
-    /* Freeing a record twice is a no-op, not a double free. */
     submitted->sub = 0;
     fsmgr_pending_free(&table, submitted);
-    fsmgr_pending_free(&table, submitted);
+    assert(fsmgr_pending_count(&table) == 1u);
+    /* A reserved record stays the table's memory once freed, so freeing it
+     * again finds it idle and is a no-op. */
+    fsmgr_pending_t* reserved = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 9, 1);
+    assert(reserved && reserved->from_reserve);
+    fsmgr_pending_free(&table, reserved);
+    fsmgr_pending_free(&table, reserved);
+    assert(table.reserve_free == FSMGR_PENDING_PM_RESERVE);
     assert(fsmgr_pending_count(&table) == 1u);
     table_teardown(&table);
 }

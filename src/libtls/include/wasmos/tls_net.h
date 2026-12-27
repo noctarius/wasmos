@@ -351,8 +351,9 @@ static inline int32_t wasmos_tls_net_write(int32_t tls, wasmos_net_tcp_t* s, con
 }
 
 /* Sends the session's close_notify and waits until net-stack has taken it
- * and everything before it out of the TX ring -- the ring goes with the
- * socket when it closes (docs/architecture/22, "Ring lifetime"). The wait is
+ * and everything before it out of the TX ring, so a caller that exits after
+ * closing the socket loses none of it: the ring goes when the process does
+ * (docs/architecture/22, "Ring lifetime"). The wait is
  * for net-stack's doorbells, with a wait for room armed in the ring, so each
  * drain that frees part of it wakes the close. Like a read, the close has no
  * deadline: it waits for as long as the peer leaves its receive window shut.

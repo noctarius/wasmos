@@ -3574,10 +3574,15 @@ linked feature documents for rationale and rollout plans.
   RX ring and acknowledge via `tcp_recved`, refusing with `ERR_MEM` when the
   ring is full so lwIP retains and redelivers. `NET_IPC_CLOSE` first drains
   the TX ring into the transport, because the client's last write and its
-  doorbell ring may still be pending (#1106); a TCP drain stops at lwIP's free
-  send buffer (#1107). It then closes gracefully after detaching callbacks;
-  `test_net_stack_tcp_server_e2e` closes right after a write and checks that
-  the peer receives it. The SLIRP TCP echo test covers connect + stream +
+  doorbell ring may still be pending (#1106). A connected stream socket then
+  lingers (`NET_SOCKET_LINGER`, #1107): net-stack keeps the pcb and the ring
+  borrows, drains again on each lwIP `sent` callback and 500 ms poll, closes
+  the pcb (FIN) once the ring is empty, and aborts on a revoked ring, inbound
+  data, or 30 s after the close; the CLOSE reply is immediate.
+  `test_net_stack_tcp_server_e2e` closes right after a write, and right after
+  filling a 16 KiB TX ring (several send buffers), and checks that the peer
+  receives every byte and then the FIN. UDP and packet TX drains drop records
+  beyond the driver's four free TX slots (#1125). The SLIRP TCP echo test covers connect + stream +
   echo. Server-side TCP is wired too: `NET_IPC_LISTEN` turns a bound stream
   socket into a listening pcb, and `NET_IPC_ACCEPT` posts a client-owned ring
   pair as an accept slot; the lwIP accept callback pairs an inbound connection

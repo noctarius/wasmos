@@ -18,6 +18,7 @@ import coroutines_sources
 import mbedtls_modules
 import openlibm_sources
 import zlib_sources
+import zstd_sources
 from wasmos_rules import lang_available, native_libsys_modules
 
 C11 = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-error=c23-extensions"]
@@ -240,6 +241,13 @@ KERNEL_MBEDTLS_LIB = 'unit_kernel_mbedtls.a'
 ZLIB_LIB = 'unit_zlib.a'
 ZLIB_INCLUDE = ["-I" + zlib_sources.GEN_DIR, "-I" + R('libs/zlib-ng')]
 LIBZ = ['-iquote', R('src/libz/include'), '-iquote', R('src/libc/include'), *ZLIB_INCLUDE]
+
+# zstd in libzstd.wlp's configuration (scripts/buildgen/zstd_sources.py),
+# compiled once by build() outside -Werror.
+ZSTD_LIB = 'unit_zstd.a'
+# libzstd.c allocates through test_libzstd.c's recording pair.
+LIBZSTD = ['-iquote', R('src/libzstd/include'), '-iquote', R('src/libc/include'), "-I" + R(zstd_sources.DIR),
+           '-DLIBZSTD_MALLOC=test_zstd_malloc', '-DLIBZSTD_FREE=test_zstd_free']
 KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/crypto'),
                         '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
 KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
@@ -698,6 +706,13 @@ TESTS = [
     (RUN, 'test_libz', []),
     (SAN, 'test_libz_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *zlib_sources.DEFINES, *LIBZ, R('tests/unit/test_libz.c'), R('src/libz/libz.c'), *[str(p) for p in zlib_sources.sources(ROOT)]]),
     (RUN, 'test_libz_asan', []),
+    # libzstd's compression (wasmos/libzstd.h) and the zstd API beside it,
+    # with every truncation, corrupt and refused frame; then the same under
+    # AddressSanitizer/UBSan, since the decoder reads untrusted bytes.
+    (CC, 'test_libzstd', [*C11, *LIBZSTD, R('tests/unit/test_libzstd.c'), R('src/libzstd/libzstd.c'), ZSTD_LIB]),
+    (RUN, 'test_libzstd', []),
+    (SAN, 'test_libzstd_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *zstd_sources.DEFINES, *LIBZSTD, R('tests/unit/test_libzstd.c'), R('src/libzstd/libzstd.c'), *[str(p) for p in zstd_sources.sources(ROOT)]]),
+    (RUN, 'test_libzstd_asan', []),
     # TinyVG against the reference renderer's output and the shipped icons
     # (every SVG icon must convert; tinyvg.h).
     (CC, 'test_tinyvg', [*C11, "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_tinyvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
@@ -926,6 +941,15 @@ def build(b):
     )
     host.archive(ZLIB_LIB, zlib_objs)
     built.append(ZLIB_LIB)
+
+    # zstd for test_libzstd (ZSTD_LIB).
+    zstd_objs = host.compile(
+        zstd_sources.sources(ROOT),
+        flags=[*zstd_sources.DEFINES, *zstd_sources.include(ROOT), "-w"],
+        subdir="obj/unit_zstd",
+    )
+    host.archive(ZSTD_LIB, zstd_objs)
+    built.append(ZSTD_LIB)
 
     # The Rust coroutine binding's host test links the two objects of the WASM
     # coroutine runtime the table builds (test_wasm_coroutine_rust_core.o and

@@ -32,8 +32,9 @@ ZIG_VA_LIMIT = 32768
 # The libraries a Kconfig switch leaves out (Kconfig "Libraries"), by soname
 # stem: scripts/sdk_stage.py stages a switched-on one's bindings and removes a
 # switched-off one's archive and link stub from the sysroot. Its headers come
-# from the export "sdk.include_dirs" its manifest adds to when on.
-SWITCHED_LIBRARIES = {"libz": "WASMOS_LIB_ZLIB"}
+# from the exports "sdk.include_dirs" (directories) and "sdk.include_files"
+# (single headers) its manifest adds to when on.
+SWITCHED_LIBRARIES = {"libz": "WASMOS_LIB_ZLIB", "libzstd": "WASMOS_LIB_ZSTD"}
 AS_SOURCES = [
     "src/libc/assemblyscript/wasmos.ts",
     "src/libc/assemblyscript/coroutine.ts",
@@ -81,6 +82,8 @@ def build(b):
     include_dirs = b.exports.get("sdk.include_dirs", [])
     for d in include_dirs:
         inputs += b.glob("*.h", root=d) + b.glob("wasmos/*.h", root=d)
+    include_files = b.exports.get("sdk.include_files", [])
+    inputs += include_files
     inputs += b.glob("wasmos-*") + b.glob("Platform/*.cmake")
     inputs += [
         b.src("default-manifest.toml"),
@@ -91,6 +94,7 @@ def build(b):
         root / "src/libc/assemblyscript/library/libvg.ts",
         root / "src/libc/assemblyscript/library/libtls.ts",
         root / "src/libc/assemblyscript/library/libz.ts",
+        root / "src/libc/assemblyscript/library/libzstd.ts",
         root / "scripts/wasm_inspect.py",
         root / "scripts/wasm_stack_check.py",
         root / "scripts/sdk_needed.py",
@@ -134,6 +138,8 @@ def build(b):
         argv += ["--as-source", a]
     for d in include_dirs:
         argv += ["--include-dir", d]
+    for f in include_files:
+        argv += ["--include-file", f]
     for name, symbol in SWITCHED_LIBRARIES.items():
         argv += ["--library" if b.cfg.get(symbol, False) else "--library-off", name]
     for name, tool in (

@@ -44,3 +44,15 @@ def build(b):
             lang="go",
         )
         install(c, "examples/libz_go.wap", wap)
+    with b.component("WASMOS_PROBE_LIBZSTD_GO") as c:
+        # A fixed-layout main module that compresses with libzstd.wlp
+        # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+        # Languages").
+        wap = guest(
+            c,
+            "libzstd_go",
+            [c.src("libzstd_go/libzstd_go.go")],
+            manifest=c.src("libzstd_go/linker.metadata"),
+            lang="go",
+        )
+        install(c, "examples/libzstd_go.wap", wap)

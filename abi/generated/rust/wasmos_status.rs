@@ -69,6 +69,7 @@ pub const WASMOS_ERR_DOMAIN_SCRIPT: u16 = 47;
 pub const WASMOS_ERR_DOMAIN_CRYPTO: u16 = 48;
 pub const WASMOS_ERR_DOMAIN_TLS: u16 = 49;
 pub const WASMOS_ERR_DOMAIN_ZLIB: u16 = 50;
+pub const WASMOS_ERR_DOMAIN_ZSTD: u16 = 51;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -639,6 +640,13 @@ pub const WASMOS_ERR_ZLIB_NO_SPACE: i32 = -0x00320003; // a one-shot call's outp
 pub const WASMOS_ERR_ZLIB_TRAILING: i32 = -0x00320004; // bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed
 pub const WASMOS_ERR_ZLIB_DICTIONARY: i32 = -0x00320005; // the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply
 pub const WASMOS_ERR_ZLIB_FAILED: i32 = -0x00320006; // zlib-ng failed for a reason none of the other codes names: an inconsistent stream state
+pub const WASMOS_ERR_ZSTD_DATA: i32 = -0x00330001; // the input is not a valid sequence of Zstandard frames: an unknown magic number, a reserved or unsupported header field, a corrupt block, or a content checksum or size that does not match the data
+pub const WASMOS_ERR_ZSTD_TRUNCATED: i32 = -0x00330002; // the input ended inside a frame: a one-shot call given all of it, or a stream step told by WASMOS_ZSTD_FINISH that no more input follows
+pub const WASMOS_ERR_ZSTD_NO_SPACE: i32 = -0x00330003; // a one-shot call's output buffer is shorter than its result
+pub const WASMOS_ERR_ZSTD_DICTIONARY: i32 = -0x00330004; // the frame names a dictionary (its Dictionary_ID, RFC 8878 3.1.1.1.3), which the library offers no way to supply
+pub const WASMOS_ERR_ZSTD_TOO_LARGE: i32 = -0x00330005; // the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT)
+pub const WASMOS_ERR_ZSTD_SIZE_UNKNOWN: i32 = -0x00330006; // the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4)
+pub const WASMOS_ERR_ZSTD_FAILED: i32 = -0x00330007; // zstd failed for a reason none of the other codes names
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -722,6 +730,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_CRYPTO => "crypto",
         WASMOS_ERR_DOMAIN_TLS => "tls",
         WASMOS_ERR_DOMAIN_ZLIB => "zlib",
+        WASMOS_ERR_DOMAIN_ZSTD => "zstd",
         _ => "unknown",
     }
 }
@@ -1296,6 +1305,13 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_ZLIB_TRAILING => "bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed",
         WASMOS_ERR_ZLIB_DICTIONARY => "the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply",
         WASMOS_ERR_ZLIB_FAILED => "zlib-ng failed for a reason none of the other codes names: an inconsistent stream state",
+        WASMOS_ERR_ZSTD_DATA => "the input is not a valid sequence of Zstandard frames: an unknown magic number, a reserved or unsupported header field, a corrupt block, or a content checksum or size that does not match the data",
+        WASMOS_ERR_ZSTD_TRUNCATED => "the input ended inside a frame: a one-shot call given all of it, or a stream step told by WASMOS_ZSTD_FINISH that no more input follows",
+        WASMOS_ERR_ZSTD_NO_SPACE => "a one-shot call's output buffer is shorter than its result",
+        WASMOS_ERR_ZSTD_DICTIONARY => "the frame names a dictionary (its Dictionary_ID, RFC 8878 3.1.1.1.3), which the library offers no way to supply",
+        WASMOS_ERR_ZSTD_TOO_LARGE => "the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT)",
+        WASMOS_ERR_ZSTD_SIZE_UNKNOWN => "the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4)",
+        WASMOS_ERR_ZSTD_FAILED => "zstd failed for a reason none of the other codes names",
         _ => "unknown error",
     }
 }

@@ -416,6 +416,13 @@ def build(b):
         # (src/libz/BUILD.py), so the compile database names its directory.
         zlib = b.exports.get("zlib", {})
         _simple(c, "libz_probe", flags=zlib.get("include", []), pie=True, libs=["-lz"])
+    with b.component(switch("libzstd_probe")) as c:
+        # Checks of libzstd.wlp and the zstd API it exports, a -pie module
+        # that takes the library from the sysroot (-lzstd).
+        zstd = b.exports.get("zstd", {})
+        _simple(
+            c, "libzstd_probe", flags=zstd.get("include", []), pie=True, libs=["-lzstd"]
+        )
     with b.component(switch("libtls_client")) as c:
         # An HTTPS GET through libtls.wlp's TLS client over a net-stack TCP
         # socket (tests/test_libtls_client_e2e.py).

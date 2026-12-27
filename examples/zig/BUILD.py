@@ -16,6 +16,7 @@ def build(b):
         ("WASMOS_PROBE_DYLINK_ZIG", _dylink_zig),
         ("WASMOS_PROBE_LIBTLS_ZIG", _libtls_zig),
         ("WASMOS_PROBE_LIBZ_ZIG", _libz_zig),
+        ("WASMOS_PROBE_LIBZSTD_ZIG", _libzstd_zig),
     ):
         with b.component(symbol) as c:
             item(c)
@@ -170,3 +171,17 @@ def _libz_zig(b):
         lang="zig",
     )
     install(b, "examples/libz_zig.wap", wap)
+
+
+def _libzstd_zig(b):
+    # A fixed-layout main module that compresses with libzstd.wlp
+    # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+    # Languages").
+    wap = guest(
+        b,
+        "libzstd_zig",
+        [b.src("libzstd_zig/libzstd_zig.zig")],
+        manifest=b.src("libzstd_zig/linker.metadata"),
+        lang="zig",
+    )
+    install(b, "examples/libzstd_zig.wap", wap)

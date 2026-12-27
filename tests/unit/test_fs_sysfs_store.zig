@@ -518,20 +518,20 @@ test "pathOf spells a node's path from /sys" {
 
 // --- descriptors -------------------------------------------------------------
 
-test "snapshot descriptors are bounded, and closing one makes room" {
+test "snapshot descriptors are bounded per opener, and closing one makes room" {
     var s = try newStore();
     defer s.deinit();
     var ids: [4]i32 = undefined;
     for (&ids, 0..) |*id, i| {
-        try std.testing.expect(s.snapshotRoom(0));
+        try std.testing.expect(s.snapshotRoom(0, 0));
         id.* = try s.openFd(.{ .buffer = @intCast(100 + i), .len = 1, .offset = 0, .builtin = .none });
     }
-    try std.testing.expect(!s.snapshotRoom(0));
+    try std.testing.expect(!s.snapshotRoom(0, 0));
     // A built-in descriptor holds no snapshot and is not bounded by them.
     const builtin_fd = try s.openFd(.{ .buffer = -1, .len = 2, .offset = 0, .builtin = .version });
-    try std.testing.expect(!s.snapshotRoom(0));
+    try std.testing.expect(!s.snapshotRoom(0, 0));
     try std.testing.expectEqual(@as(i32, 101), s.closeFd(ids[1]).?.buffer);
-    try std.testing.expect(s.snapshotRoom(0));
+    try std.testing.expect(s.snapshotRoom(0, 0));
     try std.testing.expect(s.closeFd(ids[1]) == null);
     try std.testing.expectEqual(store.Builtin.version, s.getFd(builtin_fd).?.builtin);
 }
@@ -541,11 +541,67 @@ test "renders still in flight count against the snapshot bound" {
     defer s.deinit();
     // Each pending render becomes a snapshot when answered: four in flight
     // fill a bound of four before any descriptor is open.
-    try std.testing.expect(s.snapshotRoom(3));
-    try std.testing.expect(!s.snapshotRoom(4));
+    try std.testing.expect(s.snapshotRoom(0, 3));
+    try std.testing.expect(!s.snapshotRoom(0, 4));
     _ = try s.openFd(.{ .buffer = 100, .len = 1, .offset = 0, .builtin = .none });
-    try std.testing.expect(s.snapshotRoom(2));
-    try std.testing.expect(!s.snapshotRoom(3));
+    try std.testing.expect(s.snapshotRoom(0, 2));
+    try std.testing.expect(!s.snapshotRoom(0, 3));
+}
+
+// The per-opener bound (docs/architecture/33-completion-ports.md, the
+// "real, per opener" sysfs snapshot row): one context at its limit is refused
+// while another still opens, each CLOSE gives its own context's place back,
+// and closing every descriptor resets every context.
+const CTX_A: u32 = 40;
+const CTX_B: u32 = 41;
+
+test "one opener at its snapshot limit does not stop another" {
+    var s = try newStore();
+    defer s.deinit();
+    var a: [4]i32 = undefined;
+    for (&a, 0..) |*id, i| {
+        try std.testing.expect(s.snapshotRoom(CTX_A, 0));
+        id.* = try s.openFd(.{ .buffer = @intCast(100 + i), .len = 1, .offset = 0, .builtin = .none, .opener = CTX_A });
+    }
+    try std.testing.expect(!s.snapshotRoom(CTX_A, 0));
+    try std.testing.expectEqual(@as(u32, 4), s.snapshotsOf(CTX_A));
+    // B is not charged for A's snapshots.
+    try std.testing.expect(s.snapshotRoom(CTX_B, 0));
+    const b = try s.openFd(.{ .buffer = 200, .len = 1, .offset = 0, .builtin = .none, .opener = CTX_B });
+    try std.testing.expectEqual(@as(u32, 1), s.snapshotsOf(CTX_B));
+    try std.testing.expect(!s.snapshotRoom(CTX_A, 0));
+    // B's CLOSE gives back B's place, not A's.
+    _ = s.closeFd(b).?;
+    try std.testing.expectEqual(@as(u32, 0), s.snapshotsOf(CTX_B));
+    try std.testing.expect(!s.snapshotRoom(CTX_A, 0));
+    // A's CLOSE gives back A's.
+    _ = s.closeFd(a[2]).?;
+    try std.testing.expect(s.snapshotRoom(CTX_A, 0));
+    try std.testing.expectEqual(@as(u32, 3), s.snapshotsOf(CTX_A));
+}
+
+test "renders in flight are charged to their own opener" {
+    var s = try newStore();
+    defer s.deinit();
+    _ = try s.openFd(.{ .buffer = 100, .len = 1, .offset = 0, .builtin = .none, .opener = CTX_A });
+    try std.testing.expect(s.snapshotRoom(CTX_A, 2));
+    try std.testing.expect(!s.snapshotRoom(CTX_A, 3));
+    try std.testing.expect(s.snapshotRoom(CTX_B, 3));
+}
+
+test "closing every descriptor resets every opener's count" {
+    var s = try newStore();
+    defer s.deinit();
+    g_released_count = 0;
+    for (0..4) |i| {
+        _ = try s.openFd(.{ .buffer = @intCast(100 + i), .len = 1, .offset = 0, .builtin = .none, .opener = CTX_A });
+    }
+    _ = try s.openFd(.{ .buffer = 200, .len = 1, .offset = 0, .builtin = .none, .opener = CTX_B });
+    try std.testing.expectEqual(@as(usize, 5), s.closeAllFds(recordRelease));
+    try std.testing.expectEqual(@as(u32, 0), s.snapshotsOf(CTX_A));
+    try std.testing.expectEqual(@as(u32, 0), s.snapshotsOf(CTX_B));
+    try std.testing.expect(s.snapshotRoom(CTX_A, 3));
+    try std.testing.expectEqual(@as(u32, 0), s.snapshots);
 }
 
 var g_released: [8]i32 = undefined;
@@ -567,7 +623,7 @@ test "closing every descriptor releases each snapshot once and restores the boun
     try std.testing.expectEqual(@as(usize, 2), g_released_count);
     try std.testing.expectEqual(@as(i32, 201), g_released[0] + g_released[1]);
     try std.testing.expect(s.getFd(builtin_fd) == null);
-    try std.testing.expect(s.snapshotRoom(3));
+    try std.testing.expect(s.snapshotRoom(0, 3));
     try std.testing.expectEqual(@as(usize, 0), s.closeAllFds(recordRelease));
 }
 

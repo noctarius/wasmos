@@ -321,6 +321,9 @@ pub const Fd = struct {
     /// The owner has ended: every READ and WRITE fails until the descriptor is
     /// closed.
     orphaned: bool = false,
+    /// The context a snapshot is charged to: the OPEN's opener (0 when none
+    /// was named), whose snapshots are bounded together.
+    opener: u32 = 0,
 };
 
 /// The first descriptor number. Above zero so that no descriptor reads as a
@@ -337,9 +340,12 @@ pub const Store = struct {
     tokens: std.AutoHashMapUnmanaged(TokenKey, *Node) = .empty,
     fds: std.AutoHashMapUnmanaged(i32, Fd) = .empty,
     next_fd: i32 = FD_BASE,
-    /// Open descriptors holding a snapshot buffer, and the most there may be
-    /// (docs/architecture/40-sysfs.md, "Rendering": snapshots are bounded).
+    /// Open descriptors holding a snapshot buffer, in all and per opener
+    /// context, and the most one context may hold
+    /// (docs/architecture/40-sysfs.md, "Rendering": snapshots are bounded per
+    /// opener). A context with none has no entry.
     snapshots: u32 = 0,
+    per_opener: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     snapshot_limit: u32,
 
     pub fn init(alloc: std.mem.Allocator, snapshot_limit: u32) error{OutOfMemory}!Store {
@@ -361,6 +367,7 @@ pub const Store = struct {
         self.freeTree(self.root);
         self.tokens.deinit(self.alloc);
         self.fds.deinit(self.alloc);
+        self.per_opener.deinit(self.alloc);
         self.* = undefined;
     }
 
@@ -665,25 +672,45 @@ pub const Store = struct {
 
     // --- descriptors ---------------------------------------------------------
 
-    /// Whether another snapshot may be started while `pending` renders, each
-    /// of which becomes a snapshot when answered, are in flight. A refusal is
-    /// retryable (WASMOS_ERR_FS_BUSY): it clears as readers close.
-    pub fn snapshotRoom(self: *const Store, pending: u32) bool {
-        return @as(u64, self.snapshots) + pending < self.snapshot_limit;
+    /// The snapshots context `opener` holds open.
+    pub fn snapshotsOf(self: *const Store, opener: u32) u32 {
+        return self.per_opener.get(opener) orelse 0;
+    }
+
+    /// Whether `opener` may start another snapshot while `pending` of its
+    /// renders, each of which becomes a snapshot when answered, are in flight.
+    /// A refusal is final for that context (WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT,
+    /// like EMFILE) and clears as its own descriptors close; another context
+    /// is not affected.
+    pub fn snapshotRoom(self: *const Store, opener: u32, pending: u32) bool {
+        return @as(u64, self.snapshotsOf(opener)) + pending < self.snapshot_limit;
     }
 
     /// Open a descriptor on `fd` and return its number. A snapshot descriptor
-    /// (one holding a buffer) counts against the bound; the caller checked
-    /// `snapshotRoom`, counting renders in flight, before rendering. Numbers increase and skip live ones, so
-    /// a closed number is not handed out again while any other is open under
-    /// it.
+    /// (one holding a buffer) is charged to `fd.opener`; the caller checked
+    /// `snapshotRoom`, counting that opener's renders in flight, before
+    /// rendering. Numbers increase and skip live ones, so a closed number is
+    /// not handed out again while any other is open under it.
     pub fn openFd(self: *Store, fd: Fd) error{OutOfMemory}!i32 {
+        if (fd.buffer >= 0) try self.per_opener.ensureUnusedCapacity(self.alloc, 1);
         while (self.fds.contains(self.next_fd)) self.advanceFd();
         const id = self.next_fd;
         try self.fds.put(self.alloc, id, fd);
         self.advanceFd();
-        if (fd.buffer >= 0) self.snapshots += 1;
+        if (fd.buffer >= 0) {
+            self.snapshots += 1;
+            const held = self.per_opener.getOrPutAssumeCapacity(fd.opener);
+            held.value_ptr.* = if (held.found_existing) held.value_ptr.* + 1 else 1;
+        }
         return id;
+    }
+
+    /// Give back the place a snapshot descriptor of `opener` held.
+    fn uncharge(self: *Store, opener: u32) void {
+        self.snapshots -= 1;
+        const held = self.per_opener.getPtr(opener) orelse return;
+        held.* -= 1;
+        if (held.* == 0) _ = self.per_opener.remove(opener);
     }
 
     fn advanceFd(self: *Store) void {
@@ -698,7 +725,7 @@ pub const Store = struct {
     /// its buffer; null for a number not open.
     pub fn closeFd(self: *Store, id: i32) ?Fd {
         const kv = self.fds.fetchRemove(id) orelse return null;
-        if (kv.value.buffer >= 0) self.snapshots -= 1;
+        if (kv.value.buffer >= 0) self.uncharge(kv.value.opener);
         return kv.value;
     }
 
@@ -725,6 +752,7 @@ pub const Store = struct {
         }
         const n = self.fds.count();
         self.fds.clearRetainingCapacity();
+        self.per_opener.clearRetainingCapacity();
         self.snapshots = 0;
         return n;
     }

@@ -343,12 +343,16 @@ A render has a deadline of 5 s. An owner that does not answer in time fails the 
 with an owner-timeout code; an owner whose endpoint hangs up fails it at once.
 Neither is retried.
 
-Snapshots are bounded in total (64, `SNAPSHOT_LIMIT`, each in a 4096-byte
-buffer that also holds the request), renders still in flight counted with them. An
-OPEN that would exceed the bound is refused with `WASMOS_ERR_FS_BUSY`, which is
-retryable, rather than growing sysfs's memory with the number of open
-descriptors. A request waiting on an owner holds its buffer until the answer
-or the deadline. fs-manager holds every descriptor, so its end closes them all.
+Snapshots are bounded per opener context (64, `SNAPSHOT_LIMIT`, each in a
+4096-byte buffer that also holds the request), that context's renders still in
+flight counted with them; the opener is the one fs-manager names (§"Owner
+Streams", "The opener"), 0 for every OPEN that names none. An OPEN that would
+exceed its context's bound is refused with the final
+`WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT`, like `EMFILE`, and another context still
+opens; a context's count falls at its CLOSEs, which fs-manager sends for a
+client that ended. A request waiting on an owner holds its buffer until the
+answer or the deadline. fs-manager holds every descriptor, so its end closes
+them all.
 
 ### Never Blocking
 
@@ -375,7 +379,11 @@ registration and carries on. Two loops make any wait a deadlock:
 
 These are the same terms fs-manager already keeps with its backends
 ([Filesystem Stack](18-filesystem-stack.md), "Deferred Replies"), extended to
-sysfs's own peers. No synchronous call (`wasmos_ipc_call`, send-then-select)
+sysfs's own peers. fs-manager's requests arrive as plain IPC or on completion
+channels ([Completion Ports](33-completion-ports.md), "The backend
+protocol"); a channel request that waits on an owner keeps its handle
+reference in its pending record and completes from the record's end, as an
+IPC request is answered from it. No synchronous call (`wasmos_ipc_call`, send-then-select)
 appears on either side.
 
 ### Lifetimes
@@ -434,10 +442,12 @@ process that opened it.
 - **The opener.** fs-manager names the context that opened a file in every
   OPEN it forwards to a backend ([Filesystem Stack](18-filesystem-stack.md),
   "Transfer-Buffer Borrow Semantics"), and sysfs passes it to the owner. Any
-  process that finds sysfs's FS endpoint can send it an OPEN, so sysfs
-  believes the record only from the context that holds the service name
-  `fs.vfs`, resolved as Entitlement resolves names; from any other sender, or
-  before the name is resolved, the opener is 0. An owner that serves a
+  process that finds sysfs's FS endpoint can send it an OPEN, on IPC or on a
+  channel, so sysfs believes the record only from the context that holds the
+  service name `fs.vfs`, followed through the libsys service watch
+  ([Completion Ports](33-completion-ports.md), "What a backend believes, and
+  from whom"); from any other context, or before the holder is resolved, the
+  opener is 0. An owner that serves a
   process by its context, as `tty` does, refuses an opener of 0. The open
   flags an owner is told are the O_* flags alone, without fs-manager's
   `FS_PATH_NOFOLLOW`.
@@ -451,21 +461,29 @@ process that opened it.
   or refuses with a packed code, which fails the OPEN. Until it answers, the
   descriptor does not exist. The owner deadline applies.
 - **READ** (`SYSFS_STREAM_READ_REQ`) and **WRITE** (`SYSFS_STREAM_WRITE_REQ`).
-  The data never passes through sysfs: sysfs reborrows the grant fs-manager
-  forwarded with the request to the owner for the length of that one request
-  ([DMA and Transfers](12-dma-transfers.md), as a filesystem backend extends
-  the chain to a block server), and names the reader's buffer, the reborrow and
-  the byte count in the request. The owner writes at most that many bytes at
-  offset 0 of the reader's buffer, or reads them from it, and answers with the
-  count in `arg1`. sysfs unborrows its reborrow when the request ends, which
-  revokes the owner's access with it. A READ answered with 0 bytes reads as
-  end of file.
+  On IPC the data never passes through sysfs: sysfs reborrows the grant
+  fs-manager forwarded with the request to the owner for the length of that
+  one request ([DMA and Transfers](12-dma-transfers.md), as a filesystem
+  backend extends the chain to a block server), and names the reader's
+  buffer, the reborrow and the byte count in the request. On a channel the
+  reader's range is a result target, which is not reborrowed downstream:
+  sysfs lends the owner a data buffer of its own instead, at most 4096 bytes
+  per request, copies a WRITE's bytes into it before asking, and writes a
+  READ's into the target when the owner answers
+  ([Completion Ports](33-completion-ports.md), "The backend protocol"). The
+  owner sees the same request either way: it writes at most the byte count at
+  offset 0 of the named buffer, or reads them from it, and answers with the
+  count in `arg1`. sysfs unborrows its reborrow, or releases its data buffer,
+  when the request ends, which revokes the owner's access with it. A READ
+  answered with 0 bytes reads as end of file.
 - **A READ may wait.** A stream READ has no deadline: the owner answers it when
   it has at least one byte, which for `tty` is when a key is typed. It ends
   early only when the descriptor is closed or the owner goes away. One READ per
-  descriptor is in flight at a time, since fs-manager forwards a client's
-  requests in order and a client waits for each. A WRITE keeps the owner
-  deadline. While a READ waits, the request occupies one of fs-manager's
+  descriptor is in flight at a time: a second, which libc never sends (it
+  waits for each READ's answer), is refused with a final
+  `WASMOS_ERR_FS_BUSY`. A WRITE passes a READ that waits, so a `tty` opened
+  read-write is written while its READ waits for a key. A WRITE keeps the
+  owner deadline. While a READ waits, the request occupies one of fs-manager's
   request records ([Filesystem Stack](18-filesystem-stack.md), "Deferred
   Replies").
 - **CLOSE** (`SYSFS_STREAM_CLOSE_REQ`). sysfs ends the descriptor at once and

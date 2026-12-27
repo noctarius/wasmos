@@ -11,7 +11,13 @@
 //! Two endpoints
 //! -------------
 //! - The FS endpoint (the runner's): fs-manager's requests, registered as the
-//!   `fs.backend` instance of the mount path.
+//!   `fs.backend` instance of the mount path. They arrive as plain IPC
+//!   messages or on completion channels fs-manager opens by borrow offer to
+//!   the same endpoint (docs/architecture/33-completion-ports.md, "The backend
+//!   protocol"); one set of handlers serves both through `To`, and the trust
+//!   rule (driver.trust) decides which context's channels are admitted and
+//!   believed: fs-manager's, as the `fs.vfs` holder, owns the mount and names
+//!   OPEN's opener.
 //! - The OWNER endpoint: the `sysfs` service class. Owners send REGISTER and
 //!   UNREGISTER here, and sysfs sends RENDER, LIST and LOOKUP from here, so their
 //!   answers and the hangup of an owner that ends all land on it. The process
@@ -22,7 +28,8 @@
 //! No request here waits for an answer. An FS request that needs an owner
 //! becomes a JOB: sysfs lends the owner a buffer it owns, sends the request and
 //! returns to its loop; the answer, the owner's hangup or the job's deadline
-//! completes it and answers fs-manager. A registration whose entitlement needs
+//! completes it and answers fs-manager. A channel request's job holds its
+//! handle reference and completes it at the job's end. A registration whose entitlement needs
 //! a service name resolved is PARKED while the process manager is asked, and
 //! applied when the answer arrives. fs-manager reading /sys/mounts asks sysfs,
 //! which asks fs-manager: both serve from their loops, so neither waits on the
@@ -48,6 +55,7 @@
 //! under it, and CLOSE releases the buffer.
 const std = @import("std");
 const driver = @import("driver.zig");
+const chan = @import("chan.zig");
 const co = @import("coroutine.zig");
 const op = @import("wasmos_opcodes.zig");
 const status = @import("wasmos_status.zig");
@@ -81,9 +89,17 @@ const OWNER_TIMEOUT_TICKS: u32 = (OWNER_TIMEOUT_MS * @as(u32, @intCast(abi.WASMO
 /// when no message arrives.
 const DEADLINE_POLL_MS: i32 = 250;
 
-/// The most open descriptors holding a snapshot. An OPEN past it is refused
-/// with WASMOS_ERR_FS_BUSY, which clears as readers close.
+/// The most open descriptors holding a snapshot one opener context may have,
+/// its renders in flight included. An OPEN past it is refused with the final
+/// WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT, which clears as that context's readers
+/// close (docs/architecture/33-completion-ports.md, "Bounds").
 const SNAPSHOT_LIMIT: u32 = 64;
+
+/// The most bytes one stream READ or WRITE on a channel moves: the data buffer
+/// sysfs lends the owner for it (docs/architecture/33-completion-ports.md,
+/// "The backend protocol": an owner stream never reborrows the reader's buffer
+/// downstream). A stream answers short reads.
+const STREAM_STAGE: u32 = 4096;
 
 /// The first id of the requests sysfs originates, far from the event loop's own
 /// ids (which start at 1) so a reply can never be taken for another's.
@@ -159,9 +175,6 @@ var g_mount: [MOUNT_MAX]u8 = @splat(0);
 var g_mount_len: usize = 0;
 var g_service_name: [SVC_NAME_MAX]u8 = @splat(0);
 var g_service_name_len: usize = 0;
-var g_mount_owner: i32 = -1;
-/// The context of g_mount_owner: fs-manager, which holds every descriptor.
-var g_mount_owner_ctx: i32 = -1;
 var g_unmounted: bool = false;
 
 var g_backend_register: driver.ClassRegister = .{};
@@ -234,27 +247,98 @@ var g_park_promise: co.Promise = .{};
 
 // --- FS replies --------------------------------------------------------------
 
-fn reply(dest: i32, request_id: i32, a0: i32, a1: i32) void {
-    const kind: i32 = if (a0 >= 0) op.FS_IPC_RESP else op.FS_IPC_ERROR;
-    _ = driver.send(dest, endpoint(), kind, request_id, a0, a1, 0, 0);
-}
+/// Where an FS request came from, and how it is answered: a plain IPC message,
+/// answered FS_IPC_RESP or FS_IPC_ERROR to its source, or a channel request,
+/// completed through its handle reference with the IPC response's words in
+/// reply[] (docs/architecture/33-completion-ports.md, "Completion encoding").
+/// Neither set answers nobody: a CLOSE sysfs sends an owner on its own. A
+/// deferred request keeps it in its job and is answered at the job's end; a
+/// completion on a channel that has since dropped is refused by the library
+/// and changes nothing.
+const To = struct {
+    opcode: i32 = 0,
+    /// The message of an IPC request: its source and id, and arg2, the
+    /// buffer fs-manager lent for its path and its result.
+    msg: ?co.IpcMessage = null,
+    /// The handle of a channel request.
+    ref: ?chan.ReqRef = null,
+    /// The context the request came from: the IPC source's owner or the
+    /// channel's client.
+    context: u32 = 0,
 
-fn fail(dest: i32, request_id: i32, code: i32) void {
-    _ = driver.send(dest, endpoint(), op.FS_IPC_ERROR, request_id, code, 0, 0, 0);
-}
+    fn ofMessage(msg: *const co.IpcMessage) To {
+        const owner = driver.endpointOwner(msg.source);
+        return .{ .opcode = msg.type, .msg = msg.*, .context = if (owner > 0) @intCast(owner) else 0 };
+    }
 
+    fn ofRequest(req: *const chan.Req) To {
+        return .{ .opcode = @bitCast(req.opcode), .ref = req.ref, .context = req.client_context };
+    }
+
+    /// Answer the datum `a0` (>= 0) and `a1`, or the packed reason `a0` (< 0).
+    fn reply(self: *const To, a0: i32, a1: i32) void {
+        self.answer(a0, .{ a0, a1, 0, 0 }, null);
+    }
+
+    fn fail(self: *const To, code: i32) void {
+        self.answer(code, .{ code, 0, 0, 0 }, null);
+    }
+
+    /// Answer with the four words `w` (`a0` >= 0: success) and, on a channel,
+    /// the result bytes `result`, which a failure never carries.
+    fn answer(self: *const To, a0: i32, w: [4]i32, result: ?[]const u8) void {
+        if (self.msg) |m| {
+            const kind: i32 = if (a0 >= 0) op.FS_IPC_RESP else op.FS_IPC_ERROR;
+            _ = driver.send(m.source, endpoint(), kind, m.request_id, w[0], w[1], w[2], w[3]);
+            return;
+        }
+        const ref = self.ref orelse return;
+        const words: [4]u32 = if (a0 >= 0)
+            .{ @bitCast(w[0]), @bitCast(w[1]), @bitCast(w[2]), @bitCast(w[3]) }
+        else
+            .{ 0, 0, 0, 0 };
+        _ = g_svc.complete(ref, if (a0 >= 0) 0 else a0, &words, if (a0 >= 0) result else null);
+    }
+
+    /// Answer a path request whose walk met a link: the target and `consumed`
+    /// bytes of the path up to and including the link's name. On IPC
+    /// FS_IPC_SYMLINK_REDIRECT with the target at offset 0 of the request's
+    /// path buffer (fs-manager's, lent READ|WRITE); on a channel
+    /// WASMOS_ERR_FS_SYMLINK_REDIRECT with the same words and the target as
+    /// its result. fs-manager follows it; a backend never does.
+    fn redirect(self: *const To, target: []const u8, consumed: usize) void {
+        if (target.len == 0) return self.fail(status.WASMOS_ERR_FS_CORRUPT);
+        if (self.msg) |m| {
+            if (!driver.bufferWrite(m.arg2, target, 0)) return self.fail(status.WASMOS_ERR_FS_BUFFER);
+            _ = driver.send(m.source, endpoint(), op.FS_IPC_SYMLINK_REDIRECT, m.request_id, @intCast(consumed), @intCast(target.len), 0, 0);
+            return;
+        }
+        const ref = self.ref orelse return;
+        const words: [4]u32 = .{ @intCast(consumed), @intCast(target.len), 0, 0 };
+        _ = g_svc.complete(ref, status.WASMOS_ERR_FS_SYMLINK_REDIRECT, &words, target);
+    }
+
+    /// Place `bytes` at offset `at` of a READ's result: the client's buffer
+    /// (arg2) on IPC, the request's result target on a channel. 0, or the
+    /// packed reason they could not be placed.
+    fn putResult(self: *const To, at: u32, bytes: []const u8) i32 {
+        if (self.msg) |m| return if (driver.bufferWrite(m.arg2, bytes, at)) 0 else status.WASMOS_ERR_FS_BUFFER;
+        const ref = self.ref orelse return 0;
+        return g_svc.resultWrite(ref, at, bytes);
+    }
+
+    /// Answer a READDIR that succeeded with its listing's words, and on a
+    /// channel whose target is INLINE the listing's bytes as the result.
+    fn answerListing(self: *const To, listing: *const driver.FsListing) void {
+        const words = listing.reply();
+        const result: ?[]const u8 = if (listing.sink) |sink| sink[0..@intCast(words[0])] else null;
+        self.answer(0, .{ 0, words[0], words[1], words[2] }, result);
+    }
+};
+
+/// Answer an IPC message that arrived before sysfs could serve it.
 fn failMsg(msg: *const co.IpcMessage, code: i32) void {
-    fail(msg.source, msg.request_id, code);
-}
-
-/// Answer a path request whose walk met a link with FS_IPC_SYMLINK_REDIRECT:
-/// the target at offset 0 of the request's path buffer (fs-manager's, lent
-/// READ|WRITE), `consumed` bytes of the path up to and including the link's
-/// name. fs-manager follows it; a backend never does.
-fn redirect(msg: *const co.IpcMessage, target: []const u8, consumed: usize) void {
-    if (target.len == 0) return failMsg(msg, status.WASMOS_ERR_FS_CORRUPT);
-    if (!driver.bufferWrite(msg.arg2, target, 0)) return failMsg(msg, status.WASMOS_ERR_FS_BUFFER);
-    _ = driver.send(msg.source, endpoint(), op.FS_IPC_SYMLINK_REDIRECT, msg.request_id, @intCast(consumed), @intCast(target.len), 0, 0);
+    To.ofMessage(msg).fail(code);
 }
 
 const Path = union(enum) { ok: []const u8, err: i32 };
@@ -304,10 +388,10 @@ fn listingKind(kind: Kind) driver.FsListing.Kind {
 
 // --- jobs ----------------------------------------------------------------------
 
-/// An FS request in progress: the message it answers, and for a walk that an
-/// owner continues, the path and how far it has been walked.
+/// An FS request in progress: whom it answers, and for a walk that an owner
+/// continues, the path and how far it has been walked.
 const FsCtx = struct {
-    msg: co.IpcMessage,
+    to: To,
     /// Owned copy of the mount-relative path; empty when no walk continues.
     path: []u8 = &.{},
     pos: usize = 0,
@@ -323,10 +407,16 @@ const FsCtx = struct {
     opener: u32 = 0,
     flags: u32 = 0,
     listing: driver.FsListing = .{},
+    /// Owned memory a channel READDIR whose target is INLINE lists into
+    /// (`listing.sink` points here), carried with the request until it is
+    /// answered; empty otherwise.
+    sink: []u8 = &.{},
 
     fn free(self: *FsCtx) void {
         alloc.free(self.path);
         self.path = &.{};
+        alloc.free(self.sink);
+        self.sink = &.{};
     }
 };
 
@@ -363,6 +453,10 @@ const Job = struct {
     stream: u32 = 0,
     token: u64 = 0,
     data_borrow: i32 = -1,
+    /// A stream READ or WRITE from a channel: the data buffer sysfs owns and
+    /// lent the owner in place of the reader's, released when the job ends
+    /// (-1 otherwise).
+    stage: i32 = -1,
     /// A stream READ waits for its owner's answer with no deadline
     /// (docs/architecture/40-sysfs.md, "Owner Streams"); every other job has
     /// one.
@@ -377,18 +471,20 @@ const Job = struct {
     fn release(self: *Job) void {
         if (self.data_borrow >= 0) driver.bufferUnborrow(self.data_borrow);
         self.data_borrow = -1;
+        if (self.stage >= 0) driver.bufferRelease(self.stage);
+        self.stage = -1;
         driver.bufferRelease(self.bid);
     }
 };
 
 var g_jobs: std.ArrayListUnmanaged(Job) = .empty;
 
-/// Renders waiting on an owner: each becomes a snapshot when it is answered, so
-/// they count against the snapshot bound.
-fn rendersInFlight() u32 {
+/// Renders for `opener` waiting on an owner: each becomes a snapshot of that
+/// context when it is answered, so they count against its snapshot bound.
+fn rendersInFlight(opener: u32) u32 {
     var n: u32 = 0;
     for (g_jobs.items) |job| {
-        if (job.op == .render) n += 1;
+        if (job.op == .render and job.fs.opener == opener) n += 1;
     }
     return n;
 }
@@ -417,7 +513,7 @@ fn failJob(i: usize, code: i32) void {
     }
     var job = g_jobs.orderedRemove(i);
     job.release();
-    if (!job.silent) failMsg(&job.fs.msg, code);
+    if (!job.silent) job.fs.to.fail(code);
     job.fs.free();
     // An OPEN the owner may still accept: tell it the descriptor will never be
     // used, unless the owner is what ended.
@@ -431,7 +527,7 @@ fn failJob(i: usize, code: i32) void {
 fn startJob(fs_in: FsCtx, ref: Ref, job_op: JobOp, msg_type: i32, cursor: u32, name: []const u8) void {
     var fs = fs_in;
     const bid = driver.bufferAcquire(OWNER_BUFFER) orelse {
-        failMsg(&fs.msg, status.WASMOS_ERR_FS_BUFFER);
+        fs.to.fail(status.WASMOS_ERR_FS_BUFFER);
         return fs.free();
     };
     const out_offset: u32 = OUT_OFFSET + @as(u32, @intCast(name.len));
@@ -451,13 +547,13 @@ fn startJob(fs_in: FsCtx, ref: Ref, job_op: JobOp, msg_type: i32, cursor: u32, n
     if (borrow == null) {
         driver.bufferRelease(bid);
         // A borrow to an endpoint with no owner is an owner that has gone.
-        failMsg(&fs.msg, if (written) status.WASMOS_ERR_SYSFS_NODE_GONE else status.WASMOS_ERR_FS_BUFFER);
+        fs.to.fail(if (written) status.WASMOS_ERR_SYSFS_NODE_GONE else status.WASMOS_ERR_FS_BUFFER);
         return fs.free();
     }
     const id = nextId();
     if (driver.send(ref.owner_ep, g_owner_ep, msg_type, id, bid, 0, @intCast(OWNER_BUFFER), 0) != 0) {
         driver.bufferRelease(bid);
-        failMsg(&fs.msg, status.WASMOS_ERR_SYSFS_NODE_GONE);
+        fs.to.fail(status.WASMOS_ERR_SYSFS_NODE_GONE);
         return fs.free();
     }
     g_jobs.append(alloc, .{
@@ -472,7 +568,7 @@ fn startJob(fs_in: FsCtx, ref: Ref, job_op: JobOp, msg_type: i32, cursor: u32, n
         .fs = fs,
     }) catch {
         driver.bufferRelease(bid);
-        failMsg(&fs.msg, status.WASMOS_ERR_FS_NO_SPACE);
+        fs.to.fail(status.WASMOS_ERR_FS_NO_SPACE);
         return fs.free();
     };
     updatePollTimeout();
@@ -532,7 +628,7 @@ fn handleJobAnswer(msg: *const co.IpcMessage) void {
     const out_cap = OWNER_BUFFER - job.out_offset;
     if (msg.arg1 < 0 or @as(u32, @intCast(msg.arg1)) > out_cap) {
         driver.bufferRelease(job.bid);
-        failMsg(&job.fs.msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
+        job.fs.to.fail(status.WASMOS_ERR_SYSFS_BAD_REQUEST);
         return job.fs.free();
     }
     const bytes: u32 = @intCast(msg.arg1);
@@ -545,7 +641,7 @@ fn handleJobAnswer(msg: *const co.IpcMessage) void {
         // finishStream first.
         .entropy, .stream_open, .stream_read, .stream_write, .stream_close => {
             driver.bufferRelease(job.bid);
-            failMsg(&job.fs.msg, status.WASMOS_ERR_HRNG_PROTOCOL);
+            job.fs.to.fail(status.WASMOS_ERR_HRNG_PROTOCOL);
             job.fs.free();
         },
     }
@@ -553,49 +649,50 @@ fn handleJobAnswer(msg: *const co.IpcMessage) void {
 
 fn finishRender(job: *Job, bytes: u32) void {
     defer job.fs.free();
-    const fd = g_store.openFd(.{ .buffer = job.bid, .len = bytes, .offset = 0, .builtin = .none }) catch {
+    const fd = g_store.openFd(.{ .buffer = job.bid, .len = bytes, .offset = 0, .builtin = .none, .opener = job.fs.opener }) catch {
         driver.bufferRelease(job.bid);
-        return failMsg(&job.fs.msg, status.WASMOS_ERR_FS_NO_FD);
+        return job.fs.to.fail(status.WASMOS_ERR_FS_NO_FD);
     };
-    reply(job.fs.msg.source, job.fs.msg.request_id, fd, 0);
+    job.fs.to.reply(fd, 0);
 }
 
 fn finishList(job: *Job, bytes: u32, entries: i32, next: i32) void {
     defer job.fs.free();
     defer driver.bufferRelease(job.bid);
-    const msg = &job.fs.msg;
+    const to = &job.fs.to;
     var listing = job.fs.listing;
     // A next cursor that does not pass the entries just given would make the
     // reader's READDIR loop ask for the same page forever.
     const moves_on = next <= 0 or (entries > 0 and @as(u64, @intCast(next)) >= @as(u64, listing.cursor) + @as(u64, @intCast(entries)));
     if (entries < 0 or !moves_on or !driver.bufferReadBytes(job.bid, g_stage[0..bytes], @intCast(job.out_offset))) {
-        return failMsg(msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
+        return to.fail(status.WASMOS_ERR_SYSFS_BAD_REQUEST);
     }
     // The owner began at the cursor, so nothing before it is offered here.
     listing.index = listing.cursor;
     var reader = store.EntryReader{ .bytes = g_stage[0..bytes], .at = 0, .left = @intCast(entries) };
     var taken: u32 = 0;
-    while (reader.next() catch return failMsg(msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST)) |entry| {
+    while (reader.next() catch return to.fail(status.WASMOS_ERR_SYSFS_BAD_REQUEST)) |entry| {
         if (!listing.add(entry.name, listingKind(entry.kind))) break;
         taken += 1;
     }
-    if (listing.failure() != 0) return failMsg(msg, listing.failure());
+    if (listing.failure() != 0) return to.fail(listing.failure());
     var words = listing.reply();
     // Every entry of the page fit: continue where the owner said to.
     if (taken == @as(u32, @intCast(entries)) and !listing.full) words[2] = if (next > 0) next else 0;
-    _ = driver.send(msg.source, endpoint(), op.FS_IPC_RESP, msg.request_id, 0, words[0], words[1], words[2]);
+    const result: ?[]const u8 = if (listing.sink) |sink| sink[0..@intCast(words[0])] else null;
+    to.answer(0, .{ 0, words[0], words[1], words[2] }, result);
 }
 
 fn finishLookup(job: *Job, bytes: u32) void {
     var fs = job.fs;
     defer driver.bufferRelease(job.bid);
     if (!driver.bufferReadBytes(job.bid, g_stage[0..bytes], @intCast(job.out_offset))) {
-        failMsg(&fs.msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
+        fs.to.fail(status.WASMOS_ERR_SYSFS_BAD_REQUEST);
         return fs.free();
     }
     var reader = store.EntryReader{ .bytes = g_stage[0..bytes], .at = 0, .left = 1 };
     const entry = (reader.next() catch null) orelse {
-        failMsg(&fs.msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
+        fs.to.fail(status.WASMOS_ERR_SYSFS_BAD_REQUEST);
         return fs.free();
     };
     const ref = Ref{
@@ -612,12 +709,12 @@ fn finishLookup(job: *Job, bytes: u32) void {
             // As in beginWalk: fs-manager resolves a listing's directory
             // before forwarding it, so a link on the way means one replaced a
             // directory since, and READDIR's buffer has no room for a target.
-            if (fs.msg.type == op.FS_IPC_READDIR_REQ) {
-                failMsg(&fs.msg, status.WASMOS_ERR_FS_NOT_FOUND);
+            if (fs.to.opcode == op.FS_IPC_READDIR_REQ) {
+                fs.to.fail(status.WASMOS_ERR_FS_NOT_FOUND);
                 return fs.free();
             }
             if (!last or fs.follow_final) {
-                redirect(&fs.msg, entry.target, fs.pos);
+                fs.to.redirect(entry.target, fs.pos);
                 return fs.free();
             }
             return finish(&fs, ref);
@@ -628,11 +725,11 @@ fn finishLookup(job: *Job, bytes: u32) void {
         },
         .leaf, .stream => {
             if (last) return finish(&fs, ref);
-            failMsg(&fs.msg, status.WASMOS_ERR_FS_NOT_DIR);
+            fs.to.fail(status.WASMOS_ERR_FS_NOT_DIR);
             return fs.free();
         },
         _ => {
-            failMsg(&fs.msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
+            fs.to.fail(status.WASMOS_ERR_SYSFS_BAD_REQUEST);
             return fs.free();
         },
     }
@@ -646,7 +743,7 @@ fn lookupNext(fs_in: FsCtx, ref: Ref) void {
     // fs-manager canonicalizes every path it forwards; a dot component in what
     // an owner is asked to resolve names nothing.
     if (std.mem.eql(u8, comp, ".") or std.mem.eql(u8, comp, "..") or comp.len > store.NAME_MAX) {
-        failMsg(&fs.msg, status.WASMOS_ERR_FS_NOT_FOUND);
+        fs.to.fail(status.WASMOS_ERR_FS_NOT_FOUND);
         return fs.free();
     }
     fs.pos = at;
@@ -656,41 +753,41 @@ fn lookupNext(fs_in: FsCtx, ref: Ref) void {
 /// Complete an OPEN, STAT or READDIR at the node it has reached.
 fn finish(fs_in: *FsCtx, ref: Ref) void {
     var fs = fs_in.*;
-    const msg = &fs.msg;
-    switch (msg.type) {
+    const to = &fs.to;
+    switch (to.opcode) {
         op.FS_IPC_STAT_REQ => {
             defer fs.free();
             return switch (ref.kind) {
-                .dir, .listed_dir => reply(msg.source, msg.request_id, 0, S_IFDIR | 0o555),
-                .link => reply(msg.source, msg.request_id, @intCast(ref.target_len), S_IFLNK | 0o777),
+                .dir, .listed_dir => to.reply(0, S_IFDIR | 0o555),
+                .link => to.reply(@intCast(ref.target_len), S_IFLNK | 0o777),
                 // A stream has no size. null and an owner's streams take
                 // writes; zero and urandom do not.
-                .stream => reply(msg.source, msg.request_id, 0, S_IFCHR | @as(i32, if (ref.builtin == .dev_null or ref.builtin == .none) 0o666 else 0o444)),
-                else => reply(msg.source, msg.request_id, 0, S_IFREG | 0o444),
+                .stream => to.reply(0, S_IFCHR | @as(i32, if (ref.builtin == .dev_null or ref.builtin == .none) 0o666 else 0o444)),
+                else => to.reply(0, S_IFREG | 0o444),
             };
         },
         op.FS_IPC_OPEN_REQ => if (fs.writing and ref.builtin != .dev_null and !(ref.kind == .stream and ref.builtin == .none)) {
             // Refused before an owner renders for nothing.
-            failMsg(msg, if (ref.kind == .dir or ref.kind == .listed_dir) status.WASMOS_ERR_FS_IS_DIR else status.WASMOS_ERR_FS_READ_ONLY);
+            to.fail(if (ref.kind == .dir or ref.kind == .listed_dir) status.WASMOS_ERR_FS_IS_DIR else status.WASMOS_ERR_FS_READ_ONLY);
             return fs.free();
         } else switch (ref.kind) {
             .dir, .listed_dir => {
-                failMsg(msg, status.WASMOS_ERR_FS_IS_DIR);
+                to.fail(status.WASMOS_ERR_FS_IS_DIR);
                 return fs.free();
             },
             .link => {
-                failMsg(msg, status.WASMOS_ERR_FS_IS_SYMLINK);
+                to.fail(status.WASMOS_ERR_FS_IS_SYMLINK);
                 return fs.free();
             },
             .leaf => {
                 if (ref.builtin != .none) {
                     defer fs.free();
                     const fd = g_store.openFd(.{ .buffer = -1, .len = VERSION_TEXT.len, .offset = 0, .builtin = ref.builtin }) catch
-                        return failMsg(msg, status.WASMOS_ERR_FS_NO_FD);
-                    return reply(msg.source, msg.request_id, fd, 0);
+                        return to.fail(status.WASMOS_ERR_FS_NO_FD);
+                    return to.reply(fd, 0);
                 }
-                if (!g_store.snapshotRoom(rendersInFlight())) {
-                    failMsg(msg, status.WASMOS_ERR_FS_BUSY);
+                if (!g_store.snapshotRoom(fs.opener, rendersInFlight(fs.opener))) {
+                    to.fail(status.WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT);
                     return fs.free();
                 }
                 return startJob(fs, ref, .render, op.SYSFS_RENDER_REQ, 0, &.{});
@@ -700,11 +797,11 @@ fn finish(fs_in: *FsCtx, ref: Ref) void {
                 if (ref.builtin == .none) return startStreamOpen(fs, ref);
                 defer fs.free();
                 const fd = g_store.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = ref.builtin, .writable = fs.writing, .readable = !fs.write_only }) catch
-                    return failMsg(msg, status.WASMOS_ERR_FS_NO_FD);
-                return reply(msg.source, msg.request_id, fd, 0);
+                    return to.fail(status.WASMOS_ERR_FS_NO_FD);
+                return to.reply(fd, 0);
             },
             else => {
-                failMsg(msg, status.WASMOS_ERR_FS_UNSUPPORTED);
+                to.fail(status.WASMOS_ERR_FS_UNSUPPORTED);
                 return fs.free();
             },
         },
@@ -715,20 +812,18 @@ fn finish(fs_in: *FsCtx, ref: Ref) void {
                     for (node.children.items) |c| {
                         if (!fs.listing.add(c.name, listingKind(c.kind))) break;
                     }
-                    if (fs.listing.failure() != 0) return failMsg(msg, fs.listing.failure());
-                    const words = fs.listing.reply();
-                    _ = driver.send(msg.source, endpoint(), op.FS_IPC_RESP, msg.request_id, 0, words[0], words[1], words[2]);
-                    return;
+                    if (fs.listing.failure() != 0) return to.fail(fs.listing.failure());
+                    return to.answerListing(&fs.listing);
                 }
             }
             if (ref.kind == .listed_dir or ref.kind == .dir) {
                 return startJob(fs, ref, .list, op.SYSFS_LIST_REQ, fs.listing.cursor, &.{});
             }
-            failMsg(msg, status.WASMOS_ERR_FS_NOT_DIR);
+            to.fail(status.WASMOS_ERR_FS_NOT_DIR);
             return fs.free();
         },
         else => {
-            failMsg(msg, status.WASMOS_ERR_FS_UNSUPPORTED);
+            to.fail(status.WASMOS_ERR_FS_UNSUPPORTED);
             return fs.free();
         },
     }
@@ -742,19 +837,19 @@ fn beginWalk(fs_in: FsCtx, path: []const u8, creating: bool) void {
         .link => |l| {
             // fs-manager resolves a listing's directory before forwarding it,
             // so a link on the way means one replaced a directory since.
-            if (fs.msg.type == op.FS_IPC_READDIR_REQ) return failMsg(&fs.msg, status.WASMOS_ERR_FS_NOT_FOUND);
-            redirect(&fs.msg, l.node.target, l.consumed);
+            if (fs.to.opcode == op.FS_IPC_READDIR_REQ) return fs.to.fail(status.WASMOS_ERR_FS_NOT_FOUND);
+            fs.to.redirect(l.node.target, l.consumed);
         },
         .listed => |l| {
             // Nothing an owner lists takes a write: refuse before asking it.
-            if (fs.writing) return failMsg(&fs.msg, status.WASMOS_ERR_FS_READ_ONLY);
-            fs.path = alloc.dupe(u8, path) catch return failMsg(&fs.msg, status.WASMOS_ERR_FS_NO_SPACE);
+            if (fs.writing) return fs.to.fail(status.WASMOS_ERR_FS_READ_ONLY);
+            fs.path = alloc.dupe(u8, path) catch return fs.to.fail(status.WASMOS_ERR_FS_NO_SPACE);
             fs.pos = l.consumed;
             lookupNext(fs, refOf(l.node));
         },
         // Nothing can be created here.
-        .missing => failMsg(&fs.msg, if (creating) status.WASMOS_ERR_FS_READ_ONLY else status.WASMOS_ERR_FS_NOT_FOUND),
-        .not_dir => failMsg(&fs.msg, status.WASMOS_ERR_FS_NOT_DIR),
+        .missing => fs.to.fail(if (creating) status.WASMOS_ERR_FS_READ_ONLY else status.WASMOS_ERR_FS_NOT_FOUND),
+        .not_dir => fs.to.fail(status.WASMOS_ERR_FS_NOT_DIR),
     }
 }
 
@@ -764,28 +859,53 @@ fn beginWalk(fs_in: FsCtx, path: []const u8, creating: bool) void {
 /// number, so an answer for a closed descriptor never names a later one.
 var g_next_stream: u32 = 1;
 
+/// The data buffer of one stream READ or WRITE, lent to the owner for that
+/// request alone with `rights` (WRITE for a READ, READ for a WRITE): an IPC
+/// request's reader buffer, by reborrowing fs-manager's grant on it, or a
+/// channel request's stage, a buffer sysfs owns
+/// (docs/architecture/33-completion-ports.md, "The backend protocol").
+const StreamData = union(enum) {
+    none,
+    reborrow: struct { grant: i32, rights: i32 },
+    stage: struct { buffer: i32, rights: i32 },
+};
+
 /// The request for one stream job, in a fresh buffer sysfs owns and lends the
 /// owner READ, sent from the owner endpoint
-/// (docs/architecture/40-sysfs.md, "Owner Streams"). For a READ or WRITE,
-/// `data` is fs-manager's grant on the reader's buffer, reborrowed to the
-/// owner with `data_rights` for this one request. Fails the FS request in
-/// `fs` (unless `silent`) when the owner cannot be asked.
-fn startStreamJob(fs_in: FsCtx, job_op: JobOp, owner_ep: i32, owner_ctx: i32, req_in: store.StreamRequest, data: i32, data_rights: i32, silent: bool) void {
+/// (docs/architecture/40-sysfs.md, "Owner Streams"); a READ or WRITE lends
+/// `data` with it, which the job holds from here on whatever happens. Fails
+/// the FS request in `fs` (unless `silent`) when the owner cannot be asked.
+fn startStreamJob(fs_in: FsCtx, job_op: JobOp, owner_ep: i32, owner_ctx: i32, req_in: store.StreamRequest, data: StreamData, silent: bool) void {
     var fs = fs_in;
     var req = req_in;
     req.version = store.STREAM_REQUEST_VERSION;
     const size: u32 = @sizeOf(store.StreamRequest);
     var data_borrow: i32 = -1;
-    if (data >= 0) {
-        data_borrow = driver.bufferReborrow(owner_ep, data, data_rights) orelse {
-            if (!silent) failMsg(&fs.msg, status.WASMOS_ERR_FS_REBORROW);
-            return fs.free();
-        };
-        req.data_borrow = data_borrow;
+    var stage: i32 = -1;
+    switch (data) {
+        .none => {},
+        .reborrow => |r| {
+            data_borrow = driver.bufferReborrow(owner_ep, r.grant, r.rights) orelse {
+                if (!silent) fs.to.fail(status.WASMOS_ERR_FS_REBORROW);
+                return fs.free();
+            };
+            req.data_borrow = data_borrow;
+        },
+        .stage => |st| {
+            stage = st.buffer;
+            // An endpoint that takes no grant is an owner that has gone.
+            req.data_borrow = driver.bufferBorrow(owner_ep, st.buffer, st.rights) orelse {
+                driver.bufferRelease(stage);
+                if (!silent) fs.to.fail(status.WASMOS_ERR_SYSFS_NODE_GONE);
+                return fs.free();
+            };
+            req.data_buffer = st.buffer;
+        },
     }
     const bid = driver.bufferAcquire(size) orelse {
         if (data_borrow >= 0) driver.bufferUnborrow(data_borrow);
-        if (!silent) failMsg(&fs.msg, status.WASMOS_ERR_FS_BUFFER);
+        if (stage >= 0) driver.bufferRelease(stage);
+        if (!silent) fs.to.fail(status.WASMOS_ERR_FS_BUFFER);
         return fs.free();
     };
     var job = Job{
@@ -801,6 +921,7 @@ fn startStreamJob(fs_in: FsCtx, job_op: JobOp, owner_ep: i32, owner_ctx: i32, re
         .stream = req.stream,
         .token = req.token,
         .data_borrow = data_borrow,
+        .stage = stage,
         .timed = job_op != .stream_read,
         .silent = silent,
         .fs = fs,
@@ -813,13 +934,13 @@ fn startStreamJob(fs_in: FsCtx, job_op: JobOp, owner_ep: i32, owner_ctx: i32, re
         job.release();
         // An endpoint that takes no grant or no message is an owner that has
         // gone.
-        if (!silent) failMsg(&job.fs.msg, status.WASMOS_ERR_SYSFS_NODE_GONE);
+        if (!silent) job.fs.to.fail(status.WASMOS_ERR_SYSFS_NODE_GONE);
         return job.fs.free();
     }
     job.borrow = borrow.?;
     g_jobs.append(alloc, job) catch {
         job.release();
-        if (!silent) failMsg(&job.fs.msg, status.WASMOS_ERR_FS_NO_SPACE);
+        if (!silent) job.fs.to.fail(status.WASMOS_ERR_FS_NO_SPACE);
         job.fs.free();
         // The owner has the OPEN and may accept it; nothing here would match
         // its answer.
@@ -832,11 +953,11 @@ fn startStreamJob(fs_in: FsCtx, job_op: JobOp, owner_ep: i32, owner_ctx: i32, re
 /// Tell an owner that descriptor `stream` of its stream `token` is closed,
 /// answering nobody.
 fn closeStream(owner_ep: i32, owner_ctx: i32, stream: u32, token: u64) void {
-    startStreamJob(.{ .msg = std.mem.zeroes(co.IpcMessage) }, .stream_close, owner_ep, owner_ctx, .{
+    startStreamJob(.{ .to = .{} }, .stream_close, owner_ep, owner_ctx, .{
         .version = 0,
         .stream = stream,
         .token = token,
-    }, -1, 0, true);
+    }, .none, true);
 }
 
 fn streamOpcode(job_op: JobOp) i32 {
@@ -860,33 +981,78 @@ fn startStreamOpen(fs: FsCtx, ref: Ref) void {
         .token = ref.token,
         .opener_context = fs.opener,
         .flags = fs.flags,
-    }, -1, 0, false);
+    }, .none, false);
 }
 
-/// READ or WRITE on a descriptor of an owner's stream: arg1 = bytes, arg2 =
-/// the reader's buffer, arg3 = fs-manager's grant on it to sysfs. The bytes
-/// move between the owner and the reader's buffer; sysfs only reborrows.
-fn startStreamIo(msg: *const co.IpcMessage, fd: *store.Fd, job_op: JobOp) void {
-    if (fd.orphaned) return failMsg(msg, status.WASMOS_ERR_SYSFS_NODE_GONE);
-    // fs-manager forwards one client's requests in order and the client waits
-    // for each, so a second READ on a descriptor with one waiting is not a
-    // request fs-manager sends.
+/// Where a stream READ's bytes go or a stream WRITE's come from, as its
+/// request names them.
+const Data = union(enum) {
+    /// IPC: the reader's buffer (arg2) and fs-manager's grant on it to sysfs
+    /// (arg3). The bytes move between the owner and that buffer; sysfs only
+    /// reborrows.
+    grant: struct { buffer: i32, borrow: i32 },
+    /// A channel READ: the request's result target, written from the stage.
+    target,
+    /// A channel WRITE: the bytes after the record, valid for the on_request
+    /// call.
+    bytes: []const u8,
+    /// A channel WRITE: a buffer the channel's client lent sysfs READ, from
+    /// `offset`.
+    lent: struct { buffer: i32, offset: u32 },
+};
+
+/// READ or WRITE of `count` bytes on a descriptor of an owner's stream. A
+/// channel request moves at most STREAM_STAGE bytes through a stage sysfs
+/// owns: a WRITE's bytes are copied into it before the owner is asked, a
+/// READ's are written from it into the request's target when the owner
+/// answers.
+fn startStreamIo(to: To, fd: *store.Fd, job_op: JobOp, count: u32, data: Data) void {
+    if (fd.orphaned) return to.fail(status.WASMOS_ERR_SYSFS_NODE_GONE);
+    // A stream holds one READ at a time: a second, which libc never sends
+    // (it waits for each READ's answer), is refused, final. A WRITE passes a
+    // READ that waits (docs/architecture/33-completion-ports.md, "Order on
+    // one descriptor").
     if (job_op == .stream_read) {
         for (g_jobs.items) |job| {
-            if (job.op == .stream_read and job.stream == fd.stream) return failMsg(msg, status.WASMOS_ERR_FS_BUSY);
+            if (job.op == .stream_read and job.stream == fd.stream) return to.fail(status.WASMOS_ERR_FS_BUSY);
         }
     }
-    var want: u32 = @intCast(msg.arg1);
+    var want: u32 = count;
     const room: u32 = @intCast(driver.xferBufferSize());
     if (want > room) want = room;
-    if (want == 0) return reply(msg.source, msg.request_id, 0, 0);
-    startStreamJob(.{ .msg = msg.* }, job_op, fd.endpoint, fd.owner, .{
-        .version = 0,
-        .stream = fd.stream,
-        .token = fd.token,
-        .data_buffer = msg.arg2,
-        .len = want,
-    }, msg.arg3, if (job_op == .stream_read) driver.BUFFER_GRANT_WRITE else driver.BUFFER_GRANT_READ, false);
+    const rights: i32 = if (job_op == .stream_read) driver.BUFFER_GRANT_WRITE else driver.BUFFER_GRANT_READ;
+    const req = store.StreamRequest{ .version = 0, .stream = fd.stream, .token = fd.token, .len = 0 };
+    if (data == .grant) {
+        if (want == 0) return to.reply(0, 0);
+        var r = req;
+        r.data_buffer = data.grant.buffer;
+        r.len = want;
+        return startStreamJob(.{ .to = to }, job_op, fd.endpoint, fd.owner, r, .{ .reborrow = .{ .grant = data.grant.borrow, .rights = rights } }, false);
+    }
+    if (want > STREAM_STAGE) want = STREAM_STAGE;
+    if (want == 0) return to.reply(0, 0);
+    const stage = driver.bufferAcquire(STREAM_STAGE) orelse return to.fail(status.WASMOS_ERR_FS_BUFFER);
+    const filled: i32 = switch (data) {
+        .grant, .target => 0,
+        .bytes => |b| if (b.len < want)
+            status.WASMOS_ERR_FS_BAD_ARGS
+        else if (driver.bufferWrite(stage, b[0..want], 0)) 0 else status.WASMOS_ERR_FS_BUFFER,
+        .lent => |l| if (!driver.bufferLentByContext(l.buffer, @bitCast(to.context), driver.BUFFER_GRANT_READ))
+            status.WASMOS_ERR_FS_NOT_LENT
+        else if (@as(u64, l.offset) + want > std.math.maxInt(i32))
+            status.WASMOS_ERR_FS_BAD_ARGS
+        else if (driver.bufferReadBytes(l.buffer, g_stage[0..want], @intCast(l.offset)) and driver.bufferWrite(stage, g_stage[0..want], 0))
+            0
+        else
+            status.WASMOS_ERR_FS_BUFFER,
+    };
+    if (filled != 0) {
+        driver.bufferRelease(stage);
+        return to.fail(filled);
+    }
+    var r = req;
+    r.len = want;
+    startStreamJob(.{ .to = to }, job_op, fd.endpoint, fd.owner, r, .{ .stage = .{ .buffer = stage, .rights = rights } }, false);
 }
 
 /// A descriptor of an owner's stream has closed: fail the READ waiting on it
@@ -899,7 +1065,7 @@ fn endStream(fd: store.Fd, answer: bool) void {
         if (job.stream == fd.stream and isStreamOp(job.op) and job.op != .stream_close) {
             var gone = g_jobs.orderedRemove(i);
             gone.release();
-            if (answer) failMsg(&gone.fs.msg, status.WASMOS_ERR_FS_BAD_FD);
+            if (answer) gone.fs.to.fail(status.WASMOS_ERR_FS_BAD_FD);
             gone.fs.free();
         } else {
             i += 1;
@@ -915,9 +1081,9 @@ fn finishStream(i: usize, bytes: i32) void {
     var job = g_jobs.orderedRemove(i);
     updatePollTimeout();
     defer job.fs.free();
-    job.release();
+    defer job.release();
     if (job.silent) return;
-    const msg = &job.fs.msg;
+    const to = &job.fs.to;
     switch (job.op) {
         .stream_open => {
             const fd = g_store.openFd(.{
@@ -932,15 +1098,23 @@ fn finishStream(i: usize, bytes: i32) void {
                 .token = job.token,
                 .stream = job.stream,
             }) catch {
-                failMsg(msg, status.WASMOS_ERR_FS_NO_FD);
+                to.fail(status.WASMOS_ERR_FS_NO_FD);
                 // The owner accepted a descriptor that will never be used.
                 return closeStream(job.owner_ep, job.owner_ctx, job.stream, job.token);
             };
-            reply(msg.source, msg.request_id, fd, 0);
+            to.reply(fd, 0);
         },
         .stream_read, .stream_write => {
-            if (bytes < 0 or @as(u32, @intCast(bytes)) > job.want) return failMsg(msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
-            reply(msg.source, msg.request_id, bytes, 0);
+            if (bytes < 0 or @as(u32, @intCast(bytes)) > job.want) return to.fail(status.WASMOS_ERR_SYSFS_BAD_REQUEST);
+            // A staged READ: the owner wrote at offset 0 of the stage, and
+            // the bytes go on into the request's target.
+            if (job.op == .stream_read and job.stage >= 0 and bytes > 0) {
+                const n: usize = @intCast(bytes);
+                if (!driver.bufferReadBytes(job.stage, g_stage[0..n], 0)) return to.fail(status.WASMOS_ERR_FS_BUFFER);
+                const placed = to.putResult(0, g_stage[0..n]);
+                if (placed != 0) return to.fail(placed);
+            }
+            to.reply(bytes, 0);
         },
         else => {},
     }
@@ -953,26 +1127,26 @@ fn finishStream(i: usize, bytes: i32) void {
 /// (docs/architecture/12-dma-transfers.md) -- and answer the READ when the
 /// provider does. Without a provider the READ fails with HRNG_NOT_READY; a
 /// stream never reads as end of file.
-fn startEntropy(msg: *const co.IpcMessage, want_in: usize) void {
+fn startEntropy(to: To, want_in: usize) void {
     var want = want_in;
     if (want > HRNG_MAX_BYTES_PER_REQ) want = HRNG_MAX_BYTES_PER_REQ;
-    if (want == 0) return reply(msg.source, msg.request_id, 0, 0);
+    if (want == 0) return to.reply(0, 0);
     if (g_hrng_ep < 0) {
         // Ask again: an earlier request may have failed, or a provider may
         // have registered before the subscription stood. Driven by readers,
         // so nothing polls while nobody reads.
         hrngQuery(if (g_hrng_subscribed) .lookup else .subscribe);
-        return failMsg(msg, status.WASMOS_ERR_HRNG_NOT_READY);
+        return to.fail(status.WASMOS_ERR_HRNG_NOT_READY);
     }
-    const bid = driver.bufferAcquire(want) orelse return failMsg(msg, status.WASMOS_ERR_FS_BUFFER);
+    const bid = driver.bufferAcquire(want) orelse return to.fail(status.WASMOS_ERR_FS_BUFFER);
     const borrow = driver.bufferBorrow(g_hrng_ep, bid, driver.BUFFER_GRANT_WRITE) orelse {
         driver.bufferRelease(bid);
-        return failMsg(msg, status.WASMOS_ERR_HRNG_NOT_READY);
+        return to.fail(status.WASMOS_ERR_HRNG_NOT_READY);
     };
     const id = nextId();
     if (driver.send(g_hrng_ep, g_owner_ep, op.HRNG_IPC_GET_BYTES_REQ, id, bid, @intCast(want), 0, 0) != 0) {
         driver.bufferRelease(bid);
-        return failMsg(msg, status.WASMOS_ERR_HRNG_NOT_READY);
+        return to.fail(status.WASMOS_ERR_HRNG_NOT_READY);
     }
     g_jobs.append(alloc, .{
         .id = id,
@@ -984,10 +1158,10 @@ fn startEntropy(msg: *const co.IpcMessage, want_in: usize) void {
         .deadline = ticks() +% OWNER_TIMEOUT_TICKS,
         .out_offset = 0,
         .want = @intCast(want),
-        .fs = .{ .msg = msg.* },
+        .fs = .{ .to = to },
     }) catch {
         driver.bufferRelease(bid);
-        return failMsg(msg, status.WASMOS_ERR_FS_NO_SPACE);
+        return to.fail(status.WASMOS_ERR_FS_NO_SPACE);
     };
     updatePollTimeout();
 }
@@ -1005,15 +1179,15 @@ fn handleEntropyAnswer(msg: *const co.IpcMessage) void {
     defer job.fs.free();
     defer driver.bufferRelease(job.bid);
     driver.bufferUnborrow(job.borrow);
-    const reader = &job.fs.msg;
+    const reader = &job.fs.to;
     // No bytes would read as end of file, which a stream never is.
-    if (msg.arg0 == 0) return failMsg(reader, status.WASMOS_ERR_HRNG_NOT_READY);
-    if (msg.arg0 < 0 or @as(u32, @intCast(msg.arg0)) > job.want) return failMsg(reader, status.WASMOS_ERR_HRNG_PROTOCOL);
+    if (msg.arg0 == 0) return reader.fail(status.WASMOS_ERR_HRNG_NOT_READY);
+    if (msg.arg0 < 0 or @as(u32, @intCast(msg.arg0)) > job.want) return reader.fail(status.WASMOS_ERR_HRNG_PROTOCOL);
     const n: usize = @intCast(msg.arg0);
-    if (!driver.bufferReadBytes(job.bid, g_stage[0..n], 0) or !driver.bufferWrite(reader.arg2, g_stage[0..n], 0)) {
-        return failMsg(reader, status.WASMOS_ERR_FS_BUFFER);
-    }
-    reply(reader.source, reader.request_id, @intCast(n), 0);
+    if (!driver.bufferReadBytes(job.bid, g_stage[0..n], 0)) return reader.fail(status.WASMOS_ERR_FS_BUFFER);
+    const placed = reader.putResult(0, g_stage[0..n]);
+    if (placed != 0) return reader.fail(placed);
+    reader.reply(@intCast(n), 0);
 }
 
 /// Send the process manager the next class request for `hrng`: the
@@ -1104,185 +1278,314 @@ fn dropHrng() void {
 
 // --- FS operations -------------------------------------------------------------
 
-/// Report this backend's identity into the buffer fs-manager supplied.
-fn handleBackendInfo(msg: *const co.IpcMessage) void {
-    var name_len: i32 = 0;
-    if (msg.arg0 > 0 and g_mount_len > 0 and driver.bufferWrite(msg.arg0, mountPath(), 0)) {
-        name_len = @intCast(g_mount_len);
+/// Answer a BACKEND_INFO, IPC or channel, once the trust rule has judged it
+/// (driver.trust): `kind` PSEUDO and `fs_type` SYSFS, the mount path as the
+/// name and no device id. On IPC the name goes into the buffer fs-manager
+/// supplied (arg0), a grant this writes into and does not own; on a channel
+/// it is the result (docs/architecture/33-completion-ports.md, "The backend
+/// protocol"). `from_holder` changes nothing in the answer: the trust rule
+/// keeps the mount owner it implies.
+fn answerInfo(user: ?*anyopaque, info: *const driver.trust.Info, from_holder: c_int) callconv(.c) void {
+    _ = user;
+    _ = from_holder;
+    if (info.kind == driver.trust.INFO_IPC) {
+        const msg = &info.msg;
+        var name_len: i32 = 0;
+        if (msg.arg0 > 0 and g_mount_len > 0 and driver.bufferWrite(msg.arg0, mountPath(), 0)) {
+            name_len = @intCast(g_mount_len);
+        }
+        _ = driver.send(msg.source, endpoint(), op.FSMGR_IPC_BACKEND_INFO_RESP, msg.request_id, BACKEND_PSEUDO, abi.FS_TYPE_SYSFS, name_len, NO_DEVICE_ID);
+        return;
     }
-    _ = driver.send(msg.source, endpoint(), op.FSMGR_IPC_BACKEND_INFO_RESP, msg.request_id, BACKEND_PSEUDO, abi.FS_TYPE_SYSFS, name_len, NO_DEVICE_ID);
+    const words: [4]u32 = .{ @intCast(BACKEND_PSEUDO), @intCast(abi.FS_TYPE_SYSFS), @intCast(g_mount_len), @intCast(NO_DEVICE_ID) };
+    _ = g_svc.complete(.{ .index = info.ref.index, .generation = info.ref.generation }, 0, &words, mountPath());
 }
 
-/// OPEN: arg0 = path length, arg1 = flags, arg2 = the path's buffer, which
-/// holds fs-manager's opener record after the path. A writing open is
-/// admitted by the built-in null and an owner's stream and refused as
+/// OPEN of `path` with `flags` for the context `opener` (openerOf). A writing
+/// open is admitted by the built-in null and an owner's stream and refused as
 /// read-only everywhere else, a creating one of a missing name included
 /// (docs/architecture/40-sysfs.md, "Writes").
-fn handleOpen(msg: *const co.IpcMessage) void {
-    const flags = msg.arg1;
+fn handleOpen(to: To, path: []const u8, flags: i32, opener: u32) void {
     if ((flags & ~O_KNOWN_MASK) != 0 or (flags & O_ACCESS_MASK) == O_ACCESS_MASK) {
-        return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
+        return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
     }
-    const path = switch (takePath(msg.arg2, msg.arg0, &g_path)) {
-        .err => |code| return failMsg(msg, code),
-        .ok => |p| p,
-    };
     const writing = (flags & O_WRITING) != 0;
     beginWalk(.{
-        .msg = msg.*,
+        .to = to,
         .follow_final = (flags & abi.FS_PATH_NOFOLLOW) == 0,
         .writing = writing,
         .write_only = (flags & O_ACCESS_MASK) == O_WRONLY,
-        .opener = openerOf(msg),
+        .opener = opener,
         // FS_PATH_NOFOLLOW is a walk flag between fs-manager and its
         // backends, not an open flag an owner is told.
         .flags = @bitCast(flags & ~@as(i32, abi.FS_PATH_NOFOLLOW)),
     }, path, writing);
 }
 
-/// The context an OPEN is for: fs-manager's record after the path
-/// (wasmos_fs_open_desc_t), or 0 when the buffer holds none of this version.
-/// The record is believed only from fs-manager, the context that holds the
-/// service name `fs.vfs` (resolved as the entitlement table resolves it): any
-/// process that finds this endpoint can send an OPEN, and an opener it names
-/// would let it read another process's terminal through tty. Until the name
-/// is resolved every opener is 0, and the lookup is started so it soon is.
-fn openerOf(msg: *const co.IpcMessage) u32 {
-    const slot = nameSlot(FS_VFS_SERVICE) orelse return 0;
-    if (slot.ctx <= 0) {
-        _ = lookupService(slot, FS_VFS_SERVICE);
-        return 0;
-    }
-    if (driver.endpointOwner(msg.source) != slot.ctx) return 0;
+/// The context an OPEN is for: `claimed`, the opener fs-manager named
+/// (wasmos_fs_open_desc_t after an IPC OPEN's path, the path record's
+/// opener_context on a channel), believed only from the context of the
+/// `fs.vfs` holder (driver.trust): any process that finds this endpoint can
+/// send an OPEN, and an opener it names would let it read another process's
+/// terminal through tty. From anyone else, and until the holder is resolved,
+/// the opener is 0.
+fn openerOf(context: u32, claimed: u32) u32 {
+    const t = g_trust orelse return 0;
+    return driver.trust.openerOf(t, context, claimed);
+}
+
+/// The opener an IPC OPEN's buffer names after its path, 0 when it holds
+/// none of this version.
+fn claimedOpener(msg: *const co.IpcMessage) u32 {
     var desc: store.OpenDesc = undefined;
     const at = store.openDescOffset(@intCast(msg.arg0));
     if (!driver.bufferReadBytes(msg.arg2, std.mem.asBytes(&desc), @intCast(at))) return 0;
     return if (desc.version == store.OPEN_DESC_VERSION) desc.opener_context else 0;
 }
 
-/// STAT: arg0 = path length, arg1 = FS_PATH_NOFOLLOW or 0, arg2 = the buffer.
-/// A LEAF reports size 0: its value exists only once it is rendered, and
-/// readers read to end of file.
-fn handleStat(msg: *const co.IpcMessage) void {
-    const path = switch (takePath(msg.arg2, msg.arg0, &g_path)) {
-        .err => |code| return failMsg(msg, code),
-        .ok => |p| p,
-    };
-    beginWalk(.{ .msg = msg.*, .follow_final = (msg.arg1 & abi.FS_PATH_NOFOLLOW) == 0 }, path, false);
+/// STAT of `path`, `flags` FS_PATH_NOFOLLOW or 0. A LEAF reports size 0: its
+/// value exists only once it is rendered, and readers read to end of file.
+fn handleStat(to: To, path: []const u8, flags: i32) void {
+    beginWalk(.{ .to = to, .follow_final = (flags & abi.FS_PATH_NOFOLLOW) == 0 }, path, false);
 }
 
-/// READDIR: a registered directory lists its children in registration order;
-/// a LISTED_DIR is listed by its owner one page per request.
-fn handleReaddir(msg: *const co.IpcMessage) void {
-    var listing: driver.FsListing = .{};
-    const path = switch (listing.begin(msg.arg2, msg.arg0, driver.endpointOwner(msg.source), &g_path)) {
-        .err => |code| return failMsg(msg, code),
-        .ok => |p| p,
-    };
-    if (path.len == 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
-    beginWalk(.{ .msg = msg.*, .listing = listing }, path, false);
+/// READDIR of `path` into `fs.listing`: a registered directory lists its
+/// children in registration order; a LISTED_DIR is listed by its owner one
+/// page per request.
+fn handleReaddir(fs: FsCtx, path: []const u8) void {
+    var ctx = fs;
+    if (path.len == 0) {
+        ctx.to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
+        return ctx.free();
+    }
+    beginWalk(ctx, path, false);
 }
 
 fn fdLookup(fd: i32) ?*store.Fd {
     return g_store.getFd(fd);
 }
 
-/// READ: arg0 = fd, arg1 = byte count, arg2 = the client's buffer. A stream
-/// is served as it comes: null is at end of file, zero fills the read, and
-/// urandom asks the entropy provider for the bytes.
-fn handleRead(msg: *const co.IpcMessage) void {
-    const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
-    if (msg.arg1 < 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
+/// READ of at most `count` bytes into the request's result (To.putResult; a
+/// stream's go through startStreamIo with `data`). A stream is served as it
+/// comes: null is at end of file, zero fills the read, and urandom asks the
+/// entropy provider for the bytes.
+fn handleRead(to: To, fd_id: i32, count: i64, data: Data) void {
+    const fd = fdLookup(fd_id) orelse return to.fail(status.WASMOS_ERR_FS_BAD_FD);
+    if (count < 0) return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
     // An access-mode violation on the descriptor: it was opened write-only.
-    if (!fd.readable) return failMsg(msg, status.WASMOS_ERR_FS_ACCESS);
-    if (fd.owner >= 0) return startStreamIo(msg, fd, .stream_read);
-    var want: usize = @intCast(msg.arg1);
+    if (!fd.readable) return to.fail(status.WASMOS_ERR_FS_ACCESS);
+    const clamped: u32 = if (count > std.math.maxInt(i32)) std.math.maxInt(i32) else @intCast(count);
+    if (fd.owner >= 0) return startStreamIo(to, fd, .stream_read, clamped, data);
+    var want: usize = clamped;
     const room = driver.xferBufferSize();
     if (want > room) want = room;
     if (want > g_stage.len) want = g_stage.len;
     switch (fd.builtin) {
-        .dev_null => return reply(msg.source, msg.request_id, 0, 0),
+        .dev_null => return to.reply(0, 0),
         .dev_zero => {
             @memset(g_stage[0..want], 0);
-            if (want > 0 and !driver.bufferWrite(msg.arg2, g_stage[0..want], 0)) return failMsg(msg, status.WASMOS_ERR_FS_BUFFER);
-            return reply(msg.source, msg.request_id, @intCast(want), 0);
+            if (want > 0) {
+                const placed = to.putResult(0, g_stage[0..want]);
+                if (placed != 0) return to.fail(placed);
+            }
+            return to.reply(@intCast(want), 0);
         },
-        .dev_urandom => return startEntropy(msg, want),
+        .dev_urandom => return startEntropy(to, want),
         .none, .version => {},
     }
     const left: usize = fd.len - fd.offset;
     if (want > left) want = left;
-    if (want > g_stage.len) want = g_stage.len;
     if (want > 0) {
         const bytes = g_stage[0..want];
         if (fd.buffer >= 0) {
             if (!driver.bufferReadBytes(fd.buffer, bytes, @intCast(OUT_OFFSET + fd.offset))) {
-                return failMsg(msg, status.WASMOS_ERR_FS_BUFFER);
+                return to.fail(status.WASMOS_ERR_FS_BUFFER);
             }
         } else {
             @memcpy(bytes, VERSION_TEXT[fd.offset..][0..want]);
         }
-        if (!driver.bufferWrite(msg.arg2, bytes, 0)) return failMsg(msg, status.WASMOS_ERR_FS_BUFFER);
+        const placed = to.putResult(0, bytes);
+        if (placed != 0) return to.fail(placed);
     }
     fd.offset += @intCast(want);
-    reply(msg.source, msg.request_id, @intCast(want), 0);
+    to.reply(@intCast(want), 0);
 }
 
-/// WRITE: arg0 = fd, arg1 = byte count, arg2 = the client's buffer, arg3 =
-/// fs-manager's grant on it. A descriptor opened for writing takes one: null
-/// discards the bytes unread, so a write of what one transfer carries is
-/// answered whole, and an owner's stream is written by its owner. Any other
-/// node is read-only (docs/architecture/40-sysfs.md, "Writes"); a descriptor
-/// of either opened for reading is an access-mode violation, as tmpfs reports
-/// one.
-fn handleWrite(msg: *const co.IpcMessage) void {
-    const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
-    if (msg.arg1 < 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
+/// WRITE of `count` bytes from `data`. A descriptor opened for writing takes
+/// one: null discards the bytes unread, so a write of what one transfer
+/// carries is answered whole, and an owner's stream is written by its owner.
+/// Any other node is read-only (docs/architecture/40-sysfs.md, "Writes"); a
+/// descriptor of either opened for reading is an access-mode violation, as
+/// tmpfs reports one.
+fn handleWrite(to: To, fd_id: i32, count: i64, data: Data) void {
+    const fd = fdLookup(fd_id) orelse return to.fail(status.WASMOS_ERR_FS_BAD_FD);
+    if (count < 0) return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
     if (!fd.writable) {
-        return failMsg(msg, if (fd.builtin == .dev_null or fd.owner >= 0) status.WASMOS_ERR_FS_ACCESS else status.WASMOS_ERR_FS_READ_ONLY);
+        return to.fail(if (fd.builtin == .dev_null or fd.owner >= 0) status.WASMOS_ERR_FS_ACCESS else status.WASMOS_ERR_FS_READ_ONLY);
     }
-    if (fd.owner >= 0) return startStreamIo(msg, fd, .stream_write);
-    var want: usize = @intCast(msg.arg1);
+    const clamped: u32 = if (count > std.math.maxInt(i32)) std.math.maxInt(i32) else @intCast(count);
+    if (fd.owner >= 0) return startStreamIo(to, fd, .stream_write, clamped, data);
+    var want: usize = clamped;
     const room = driver.xferBufferSize();
     if (want > room) want = room;
-    reply(msg.source, msg.request_id, @intCast(want), 0);
+    to.reply(@intCast(want), 0);
 }
 
-/// SEEK: arg0 = fd, arg1 = delta, arg2 = whence; an offset outside [0, size]
-/// is refused. A stream has no position: every seek succeeds and moves
-/// nothing.
-fn handleSeek(msg: *const co.IpcMessage) void {
-    const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
-    switch (msg.arg2) {
+/// SEEK by `delta` from `whence`; an offset outside [0, size] is refused. A
+/// stream has no position: every seek succeeds and moves nothing.
+fn handleSeek(to: To, fd_id: i32, delta: i32, whence: i32) void {
+    const fd = fdLookup(fd_id) orelse return to.fail(status.WASMOS_ERR_FS_BAD_FD);
+    switch (whence) {
         SEEK_SET, SEEK_CUR, SEEK_END => {},
-        else => return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS),
+        else => return to.fail(status.WASMOS_ERR_FS_BAD_ARGS),
     }
     switch (fd.builtin) {
-        .dev_null, .dev_zero, .dev_urandom => return reply(msg.source, msg.request_id, 0, 0),
+        .dev_null, .dev_zero, .dev_urandom => return to.reply(0, 0),
         .none, .version => {},
     }
-    if (fd.owner >= 0) return reply(msg.source, msg.request_id, 0, 0);
+    if (fd.owner >= 0) return to.reply(0, 0);
     const size: i64 = fd.len;
-    const base: i64 = switch (msg.arg2) {
+    const base: i64 = switch (whence) {
         SEEK_SET => 0,
         SEEK_CUR => @intCast(fd.offset),
         SEEK_END => size,
-        else => return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS),
+        else => return to.fail(status.WASMOS_ERR_FS_BAD_ARGS),
     };
-    const target = base + @as(i64, msg.arg1);
-    if (target < 0 or target > size) return failMsg(msg, status.WASMOS_ERR_FS_RANGE);
+    const target = base + @as(i64, delta);
+    if (target < 0 or target > size) return to.fail(status.WASMOS_ERR_FS_RANGE);
     fd.offset = @intCast(target);
-    reply(msg.source, msg.request_id, @intCast(target), 0);
+    to.reply(@intCast(target), 0);
 }
 
-/// CLOSE: arg0 = fd. Releasing a snapshot's buffer is what frees it. A
-/// descriptor of an owner's stream ends at once: a READ still waiting on it
-/// fails, and the owner is told without being waited for.
-fn handleClose(msg: *const co.IpcMessage) void {
-    const fd = g_store.closeFd(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
+/// CLOSE. Releasing a snapshot's buffer is what frees it, and gives its
+/// opener's place back. A descriptor of an owner's stream ends at once: a
+/// READ still waiting on it fails, and the owner is told without being waited
+/// for.
+fn handleClose(to: To, fd_id: i32) void {
+    const fd = g_store.closeFd(fd_id) orelse return to.fail(status.WASMOS_ERR_FS_BAD_FD);
     if (fd.buffer >= 0) driver.bufferRelease(fd.buffer);
     if (fd.owner >= 0) endStream(fd, true);
-    reply(msg.source, msg.request_id, 0, 0);
+    to.reply(0, 0);
+}
+
+/// Serve one FS_IPC_* request that came by IPC: its arguments from the
+/// message's words and the buffer fs-manager lent (arg2).
+fn serveMessage(msg: *const co.IpcMessage) void {
+    const to = To.ofMessage(msg);
+    switch (msg.type) {
+        op.FS_IPC_READY_REQ => to.reply(0, 0),
+        op.FS_IPC_OPEN_REQ, op.FS_IPC_STAT_REQ => {
+            const path = switch (takePath(msg.arg2, msg.arg0, &g_path)) {
+                .err => |code| return to.fail(code),
+                .ok => |p| p,
+            };
+            if (msg.type == op.FS_IPC_STAT_REQ) return handleStat(to, path, msg.arg1);
+            handleOpen(to, path, msg.arg1, openerOf(to.context, claimedOpener(msg)));
+        },
+        op.FS_IPC_READDIR_REQ => {
+            var listing: driver.FsListing = .{};
+            const path = switch (listing.begin(msg.arg2, msg.arg0, driver.endpointOwner(msg.source), &g_path)) {
+                .err => |code| return to.fail(code),
+                .ok => |p| p,
+            };
+            handleReaddir(.{ .to = to, .listing = listing }, path);
+        },
+        op.FS_IPC_READ_REQ => handleRead(to, msg.arg0, msg.arg1, .{ .grant = .{ .buffer = msg.arg2, .borrow = msg.arg3 } }),
+        op.FS_IPC_WRITE_REQ => handleWrite(to, msg.arg0, msg.arg1, .{ .grant = .{ .buffer = msg.arg2, .borrow = msg.arg3 } }),
+        op.FS_IPC_SEEK_REQ => handleSeek(to, msg.arg0, msg.arg1, msg.arg2),
+        op.FS_IPC_CLOSE_REQ => handleClose(to, msg.arg0),
+        // Nothing in sysfs is created, removed or renamed by a reader.
+        op.FS_IPC_MKDIR_REQ,
+        op.FS_IPC_UNLINK_REQ,
+        op.FS_IPC_RMDIR_REQ,
+        op.FS_IPC_RENAME_REQ,
+        op.FS_IPC_SYMLINK_REQ,
+        => to.fail(status.WASMOS_ERR_FS_READ_ONLY),
+        else => to.fail(status.WASMOS_ERR_FS_UNSUPPORTED),
+    }
+}
+
+/// The channel payload's leading record of type `T` (driver.FsPathReq,
+/// FsFdReq, FsWriteReq, FsReaddirReq: wasmos_driver_abi.h,
+/// "Completion-channel fs requests"), null for a payload too short.
+fn record(req: *const chan.Req, comptime T: type) ?T {
+    const b = req.bytes();
+    if (b.len < @sizeOf(T)) return null;
+    return std.mem.bytesToValue(T, b[0..@sizeOf(T)]);
+}
+
+/// The `len` bytes of a channel payload after its `head`-byte record, copied
+/// into g_path. An empty path is bad-args.
+fn chanPath(req: *const chan.Req, head: usize, len: usize) Path {
+    const b = req.bytes();
+    if (len == 0 or len > b.len - head) return .{ .err = status.WASMOS_ERR_FS_BAD_ARGS };
+    if (len >= g_path.len) return .{ .err = status.WASMOS_ERR_FS_PATH_TOO_LONG };
+    @memcpy(g_path[0..len], b[head..][0..len]);
+    return .{ .ok = g_path[0..len] };
+}
+
+/// Serve one FS_IPC_* request that came on a channel: its arguments from the
+/// payload's record (docs/architecture/33-completion-ports.md, "Request
+/// payloads"), its result into the request's target.
+fn serveRequest(req: *const chan.Req) void {
+    const to = To.ofRequest(req);
+    switch (to.opcode) {
+        op.FS_IPC_READY_REQ => to.reply(0, 0),
+        op.FS_IPC_OPEN_REQ, op.FS_IPC_STAT_REQ => {
+            const rec = record(req, driver.FsPathReq) orelse return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
+            const path = switch (chanPath(req, @sizeOf(driver.FsPathReq), rec.path_len)) {
+                .err => |code| return to.fail(code),
+                .ok => |p| p,
+            };
+            if (to.opcode == op.FS_IPC_STAT_REQ) return handleStat(to, path, @bitCast(rec.flags));
+            handleOpen(to, path, @bitCast(rec.flags), openerOf(to.context, rec.opener_context));
+        },
+        op.FS_IPC_READDIR_REQ => {
+            const rec = record(req, driver.FsReaddirReq) orelse return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
+            const path = switch (chanPath(req, @sizeOf(driver.FsReaddirReq), rec.path_len)) {
+                .err => |code| return to.fail(code),
+                .ok => |p| p,
+            };
+            var target: chan.ResultTarget = .{};
+            const got = g_svc.resultTarget(req.ref, &target);
+            if (got != 0) return to.fail(got);
+            var fs: FsCtx = .{ .to = to };
+            if (target.kind == chan.RESULT_INLINE) {
+                fs.sink = alloc.alloc(u8, target.capacity) catch return to.fail(status.WASMOS_ERR_FS_NO_SPACE);
+                fs.listing.initInline(fs.sink, rec.cursor);
+            } else {
+                fs.listing.initBuffer(@bitCast(target.buffer_id), target.offset, target.capacity, rec.cursor);
+            }
+            handleReaddir(fs, path);
+        },
+        op.FS_IPC_READ_REQ => {
+            const rec = record(req, driver.FsFdReq) orelse return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
+            handleRead(to, @bitCast(rec.fd), req.result_max, .target);
+        },
+        op.FS_IPC_WRITE_REQ => {
+            const rec = record(req, driver.FsWriteReq) orelse return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
+            const data: Data = if (rec.data_buffer_id == 0)
+                .{ .bytes = req.bytes()[@sizeOf(driver.FsWriteReq)..] }
+            else
+                .{ .lent = .{ .buffer = @bitCast(rec.data_buffer_id), .offset = rec.data_offset } };
+            handleWrite(to, @bitCast(rec.fd), rec.length, data);
+        },
+        op.FS_IPC_SEEK_REQ => {
+            const rec = record(req, driver.FsFdReq) orelse return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
+            handleSeek(to, @bitCast(rec.fd), @bitCast(rec.arg1), @bitCast(rec.arg2));
+        },
+        op.FS_IPC_CLOSE_REQ => {
+            const rec = record(req, driver.FsFdReq) orelse return to.fail(status.WASMOS_ERR_FS_BAD_ARGS);
+            handleClose(to, @bitCast(rec.fd));
+        },
+        op.FS_IPC_MKDIR_REQ,
+        op.FS_IPC_UNLINK_REQ,
+        op.FS_IPC_RMDIR_REQ,
+        op.FS_IPC_RENAME_REQ,
+        op.FS_IPC_SYMLINK_REQ,
+        => to.fail(status.WASMOS_ERR_FS_READ_ONLY),
+        else => to.fail(status.WASMOS_ERR_FS_UNSUPPORTED),
+    }
 }
 
 // --- the owner protocol ----------------------------------------------------------
@@ -1509,11 +1812,10 @@ fn handleLookupAnswer(msg: *const co.IpcMessage) void {
     }
 }
 
-/// A context that sent to the FS endpoint ended. Only fs-manager holds
+/// The mount owner's context `ctx` ended (onFsHangup). Only fs-manager holds
 /// descriptors, so its end closes all of them and releases their snapshots;
 /// a restarted fs-manager opens afresh.
-fn handleFsHangup(msg: *const co.IpcMessage) void {
-    if (g_mount_owner_ctx <= 0 or msg.arg1 != g_mount_owner_ctx) return;
+fn handleFsHangup(ctx: u32) void {
     // Tell each stream's owner its descriptor is gone; nobody is answered,
     // since the reader that would be is fs-manager.
     var it = g_store.fds.valueIterator();
@@ -1525,7 +1827,7 @@ fn handleFsHangup(msg: *const co.IpcMessage) void {
     var i: usize = 0;
     while (i < g_jobs.items.len) {
         const job = &g_jobs.items[i];
-        if (!job.silent and job.fs.msg.source == g_mount_owner) {
+        if (!job.silent and job.fs.to.context == ctx) {
             job.silent = true;
             failJob(i, status.WASMOS_ERR_FS_BACKEND_IPC);
         } else {
@@ -1643,6 +1945,11 @@ fn onOwnerMessage(msg: *const co.IpcMessage) void {
 fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     _ = user;
     g_stamp += 1;
+    // A hangup or an offer is the kernel's (abi/opcodes.yaml `sender:
+    // kernel`) and no request: the hangup hook and the channel service take
+    // the FS endpoint's, and an owner's hangup is the owner protocol's.
+    if (msg.type == op.WASMOS_IPC_BORROW_OFFER) return;
+    if (msg.type == op.WASMOS_IPC_HANGUP and msg.destination != g_owner_ep) return;
     if (!g_store_ready) {
         // Bring-up failed and said so; a request still gets an answer.
         if (msg.type != op.WASMOS_IPC_HANGUP) failMsg(msg, status.WASMOS_ERR_FS_NOT_READY);
@@ -1652,13 +1959,25 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     expireLookups();
     if (msg.destination == g_owner_ep) return onOwnerMessage(msg);
 
-    // TODO(#690): every FS request, BACKEND_INFO among them, is served from
-    // any sender rather than fs-manager alone, so a forged BACKEND_INFO moves
-    // the mount owner. Only the opener record is checked (openerOf).
     if (msg.type == op.FSMGR_IPC_BACKEND_INFO_REQ) {
-        g_mount_owner = msg.source;
-        g_mount_owner_ctx = driver.endpointOwner(msg.source);
-        return handleBackendInfo(msg);
+        // Judged by the trust rule: held until `fs.vfs` binds, then answered,
+        // naming the mount owner when it came from the holder.
+        var info: driver.trust.Info = std.mem.zeroes(driver.trust.Info);
+        info.kind = driver.trust.INFO_IPC;
+        info.context = To.ofMessage(msg).context;
+        info.msg = .{
+            .type = msg.type,
+            .request_id = msg.request_id,
+            .arg0 = msg.arg0,
+            .arg1 = msg.arg1,
+            .arg2 = msg.arg2,
+            .arg3 = msg.arg3,
+            .source = msg.source,
+            .destination = msg.destination,
+        };
+        const t = g_trust orelse return answerInfo(null, &info, 0);
+        _ = driver.trust.backendInfo(t, &info);
+        return;
     }
     if ((msg.type == op.SVC_IPC_REGISTER_RESP or msg.type == op.SVC_IPC_ERROR) and fromProcessManager(msg)) {
         _ = handleRegisterAnswer(msg);
@@ -1669,30 +1988,142 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     // releases the class instance and the name derived from the mount path.
     if (msg.type == op.WASMOS_IPC_SHUTDOWN_REQ) {
         _ = driver.send(msg.source, endpoint(), op.WASMOS_IPC_SHUTDOWN_DONE, msg.request_id, 0, 0, 0, 0);
-        if (msg.arg0 == SHUTDOWN_REASON_UNMOUNT and g_mount_owner >= 0 and msg.source == g_mount_owner) {
-            g_unmounted = true;
-            _ = g_park_promise.resolve(0);
-        }
+        if (msg.arg0 == SHUTDOWN_REASON_UNMOUNT) _ = unmountFrom(To.ofMessage(msg).context);
         return;
     }
-    switch (msg.type) {
-        op.FS_IPC_READY_REQ => reply(msg.source, msg.request_id, 0, 0),
-        op.FS_IPC_OPEN_REQ => handleOpen(msg),
-        op.FS_IPC_STAT_REQ => handleStat(msg),
-        op.FS_IPC_READ_REQ => handleRead(msg),
-        op.FS_IPC_SEEK_REQ => handleSeek(msg),
-        op.FS_IPC_CLOSE_REQ => handleClose(msg),
-        op.FS_IPC_READDIR_REQ => handleReaddir(msg),
-        op.FS_IPC_WRITE_REQ => handleWrite(msg),
-        // Nothing in sysfs is created, removed or renamed by a reader.
-        op.FS_IPC_MKDIR_REQ,
-        op.FS_IPC_UNLINK_REQ,
-        op.FS_IPC_RMDIR_REQ,
-        op.FS_IPC_RENAME_REQ,
-        op.FS_IPC_SYMLINK_REQ,
-        => failMsg(msg, status.WASMOS_ERR_FS_READ_ONLY),
-        op.WASMOS_IPC_HANGUP => handleFsHangup(msg),
-        else => failMsg(msg, status.WASMOS_ERR_FS_UNSUPPORTED),
+    serveMessage(msg);
+}
+
+/// An UNMOUNT quiesce from `context`, honoured only from the mount owner
+/// (driver.trust: the context of the `fs.vfs` holder's BACKEND_INFO): it
+/// resolves the root task's park, and the process ends. Returns whether it
+/// was honoured.
+fn unmountFrom(context: u32) bool {
+    const t = g_trust orelse return false;
+    if (!driver.trust.mayUnmount(t, context)) {
+        driver.log("[fs-sysfs] ignoring an unmount from something that does not own this mount");
+        return false;
+    }
+    g_unmounted = true;
+    _ = g_park_promise.resolve(0);
+    return true;
+}
+
+// --- the channel -------------------------------------------------------------------
+
+/// The channel service: fs-manager's control, ipc, data and stream channels
+/// and the shared pool, admitted by the trust rule with the sysfs reserve
+/// (docs/architecture/33-completion-ports.md, "What a backend believes, and
+/// from whom").
+var g_svc: chan.Service = .{};
+var g_trust: ?*driver.trust.Trust = null;
+var g_hangup_hook: co.HangupHook = .{};
+
+/// The service's on_request. A request served at once completes inside it;
+/// one an owner must answer completes from its job's end. The UNMOUNT
+/// `WASMOS_IPC_SHUTDOWN_REQ` ({u32 reason}) is honoured only on the mount
+/// owner's channels and completes WASMOS_ERR_FS_NOT_AUTHORIZED on any other;
+/// an opcode outside the backend protocol completes
+/// WASMOS_ERR_CHAN_BAD_REQUEST.
+fn onRequest(svc: *chan.Service, req: *const chan.Req, user: ?*anyopaque) callconv(.c) i32 {
+    _ = user;
+    g_stamp += 1;
+    const opcode: i32 = @bitCast(req.opcode);
+    if (opcode == op.FSMGR_IPC_BACKEND_INFO_REQ) {
+        var info: driver.trust.Info = std.mem.zeroes(driver.trust.Info);
+        info.kind = driver.trust.INFO_CHAN;
+        info.context = req.client_context;
+        info.ref = .{ .index = req.ref.index, .generation = req.ref.generation };
+        const t = g_trust orelse {
+            answerInfo(null, &info, 0);
+            return 0;
+        };
+        _ = driver.trust.backendInfo(t, &info);
+        return 0;
+    }
+    if (opcode == op.WASMOS_IPC_SHUTDOWN_REQ) {
+        const b = req.bytes();
+        const reason: u32 = if (b.len >= 4) std.mem.readInt(u32, b[0..4], .little) else 0;
+        if (reason != @as(u32, @intCast(SHUTDOWN_REASON_UNMOUNT))) {
+            _ = svc.complete(req.ref, status.WASMOS_ERR_CHAN_BAD_REQUEST, null, null);
+        } else if (unmountFrom(req.client_context)) {
+            _ = svc.complete(req.ref, 0, null, null);
+        } else {
+            _ = svc.complete(req.ref, status.WASMOS_ERR_FS_NOT_AUTHORIZED, null, null);
+        }
+        return 0;
+    }
+    if (opcode < op.FS_IPC_OPEN_REQ or opcode >= op.FSMGR_IPC_BACKEND_INFO_REQ) {
+        _ = svc.complete(req.ref, status.WASMOS_ERR_CHAN_BAD_REQUEST, null, null);
+        return 0;
+    }
+    if (!g_store_ready) {
+        _ = svc.complete(req.ref, status.WASMOS_ERR_FS_NOT_READY, null, null);
+        return 0;
+    }
+    expireJobs();
+    expireLookups();
+    serveRequest(req);
+    return 0;
+}
+
+fn onOpen(svc: *chan.Service, c: *chan.SvcChan, context: u32, user: ?*anyopaque) callconv(.c) i32 {
+    _ = svc;
+    _ = user;
+    const t = g_trust orelse return status.WASMOS_NOMEM;
+    return driver.trust.onOpen(t, c, context);
+}
+
+fn onDrop(svc: *chan.Service, c: *chan.SvcChan, context: u32, user: ?*anyopaque) callconv(.c) void {
+    _ = svc;
+    _ = context;
+    _ = user;
+    if (g_trust) |t| driver.trust.onDrop(t, c);
+}
+
+const g_chan_ops: chan.ServiceOps = .{
+    .on_open = onOpen,
+    .on_request = onRequest,
+    .on_drop = onDrop,
+};
+
+/// Every hangup the loop delivers: the mount owner's end closes its
+/// descriptors (handleFsHangup), judged before the trust rule hears the
+/// hangup and forgets the owner; the holder's end unbinds `fs.vfs`.
+fn onFsHangup(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
+    _ = user;
+    const t = g_trust orelse return;
+    const ctx: u32 = @bitCast(msg.arg1);
+    const owner_ended = msg.arg1 > 0 and driver.trust.mayUnmount(t, ctx);
+    driver.trust.onHangup(t, @bitCast(msg.arg0), ctx);
+    if (owner_ended and g_store_ready) handleFsHangup(ctx);
+}
+
+/// The trust rule's ready: nothing. sysfs signals ready at bring-up, before
+/// fs-manager can know it: the root's services register their sysfs tables
+/// without waiting for a mount.
+fn trustReady(user: ?*anyopaque) callconv(.c) void {
+    _ = user;
+}
+
+const g_trust_ops: driver.trust.Ops = .{ .answer_info = answerInfo, .ready = trustReady };
+
+/// Serve the backend protocol on channels beside IPC: the channel service on
+/// the runner's loop and the trust rule following `fs.vfs` through the libsys
+/// service watch on the same loop. A failure leaves the IPC path serving and
+/// is logged.
+fn serveChannels() void {
+    var limits: chan.Limits = .{};
+    driver.trust.limits(&limits, driver.trust.RESERVE_SYSFS);
+    g_trust = driver.trust.create(&g_trust_ops, null, &g_svc, driver.trust.RESERVE_SYSFS);
+    const t = g_trust orelse return driver.log("[fs-sysfs] channel trust: out of memory");
+    if (g_svc.serve(loop(), &limits, &g_chan_ops, null) != 0) {
+        return driver.log("[fs-sysfs] channel service did not start");
+    }
+    g_hangup_hook.on_hangup = onFsHangup;
+    _ = loop().addHangupHook(&g_hangup_hook);
+    if (driver.trust.watchStart(t, loop(), g_proc_endpoint) != 0) {
+        driver.log("[fs-sysfs] fs.vfs watch did not start");
     }
 }
 
@@ -1737,6 +2168,10 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     };
 
     if (!resolveMount()) return;
+
+    // The channel side starts before the class registration, so the `fs.vfs`
+    // holder is being resolved by the time fs-manager can know this backend.
+    serveChannels();
 
     g_owner_ep = host.ipc_create_endpoint();
     if (g_owner_ep < 0 or loop().addEndpoint(g_owner_ep) != 0) {

@@ -28,6 +28,14 @@
  *   rename   RENAME of an open <path>: a final FS_BUSY
  *   unmount  the UNMOUNT SHUTDOWN from the probe, which does not own the
  *            mount: FS_NOT_AUTHORIZED, and the backend serves on
+ *   stream   on sysfs, an owner's stream <path> (examples/c/sysfs_probe's
+ *            echo) opened read-write with a forged opener_context: a READ
+ *            that waits, a second READ on the descriptor refused FS_BUSY, a
+ *            WRITE that passes the waiting READ and completes it inline, then
+ *            a WRITE from a buffer of the probe's at a data_offset and a READ
+ *            into an attached range at an offset; then <path>_opener, the
+ *            owner's record of the opener sysfs named, read as a snapshot
+ *            into an attached range at another offset
  *
  * This probe is not fs-manager, so the backend admits it from the shared pool
  * and believes nothing it claims. The probe holds one channel per case unless
@@ -75,6 +83,7 @@ typedef enum {
     FSB_CASE_SYMLINK,
     FSB_CASE_RENAME,
     FSB_CASE_UNMOUNT,
+    FSB_CASE_STREAM,
 } fsb_case_t;
 
 /* fcntl.h's open flags, as the backend protocol carries them. */
@@ -88,6 +97,12 @@ typedef enum {
 #define FSB_DATA_OFFSET 40u
 #define FSB_LINK_TARGET "/boot"
 #define FSB_SHUTDOWN_REASON_UNMOUNT 2u
+/* The stream case: the opener the probe claims, which sysfs must not believe
+ * from it; the two writes; and where the snapshot's range starts. */
+#define FSB_FORGED_OPENER 0x1234u
+#define FSB_STREAM_ONE "ping-one"
+#define FSB_STREAM_TWO "ping-two"
+#define FSB_SNAP_OFFSET 2048u
 
 static fsb_case_t g_case;
 static const char* g_path = "";
@@ -117,6 +132,19 @@ static uint32_t g_inline_len;
 static uint32_t g_written;     /* write: the bytes the buffer WRITE wrote */
 static int32_t g_first_status; /* unmount: the UNMOUNT's status */
 static int32_t g_fd[2];
+
+/* Requests in flight together (the stream case), each ended into its own
+ * record by on_tagged: tag 1 the waiting READ, 2 the refused READ, 3 the
+ * inline WRITE, 4 the WRITE from the data buffer, 5 the attached READ. */
+#define FSB_TAGS 6
+typedef struct {
+    int done;
+    int32_t status;
+    uint32_t reply[4];
+    char text[64]; /* an inline result, NUL-terminated */
+} fsb_tag_t;
+static fsb_tag_t g_tag[FSB_TAGS];
+static char g_opener_text[32];
 static char g_listing[2][2048];
 static uint32_t g_listing_len[2];
 static uint32_t g_chunks[2];
@@ -158,6 +186,25 @@ static void on_request(void* user, wasmos_sys_chan_op_t* op) {
     advance();
 }
 
+/* The end of a request submitted with a tag (its user word) into its record. */
+static void on_tagged(void* user, wasmos_sys_chan_op_t* op) {
+    fsb_tag_t* t = &g_tag[(intptr_t)user];
+    t->done = 1;
+    t->status = op->status;
+    memcpy(t->reply, op->reply, sizeof(t->reply));
+    uint32_t n = 0;
+    if (op->result) {
+        n = op->result_length < sizeof(t->text) ? op->result_length
+                                                : (uint32_t)sizeof(t->text) - 1u;
+        memcpy(t->text, op->result, n);
+    }
+    t->text[n] = '\0';
+    if (op->holds_slice) {
+        wasmos_sys_chan_release_result(op->chan, op);
+    }
+    advance();
+}
+
 /* --- requests --------------------------------------------------------------- */
 
 static int32_t submit(uint32_t opcode, const void* payload, uint32_t len, uint32_t result_max) {
@@ -188,6 +235,10 @@ static int32_t submit_attached(uint32_t opcode, const void* payload, uint32_t le
 /* A path request (wasmos_fs_path_req_t) for `path` and, when `second` is not
  * NULL, a second path after it and a NUL (RENAME's destination, SYMLINK's
  * target), with `flags`. */
+/* The opener_context an OPEN claims: what a client hop never sets, and what a
+ * backend believes from fs-manager alone. */
+static uint32_t g_claimed_opener;
+
 static void submit_paths(uint32_t opcode, const char* path, const char* second, uint32_t flags,
                          uint32_t result_max) {
     uint8_t buf[sizeof(wasmos_fs_path_req_t) + 2u * FSB_PATH_MAX];
@@ -203,6 +254,7 @@ static void submit_paths(uint32_t opcode, const char* path, const char* second, 
     h.path_len = n;
     h.flags = flags;
     h.second_len = m;
+    h.opener_context = g_claimed_opener;
     memcpy(buf, &h, sizeof(h));
     /* Each path with its NUL: the record counts the bytes before it. */
     memcpy(buf + sizeof(h), path, n + 1u);
@@ -214,6 +266,42 @@ static void submit_paths(uint32_t opcode, const char* path, const char* second, 
 
 static void submit_path(uint32_t opcode, uint32_t result_max) {
     submit_paths(opcode, g_path, 0, 0u, result_max);
+}
+
+/* A request ended into record `tag`: inline with `result_max`, or (capacity
+ * non-zero) into the application buffer at `offset`. */
+static void submit_tagged(int tag, uint32_t opcode, const void* payload, uint32_t len,
+                          uint32_t result_max, uint32_t offset, uint32_t capacity) {
+    int32_t rc;
+    g_tag[tag].done = 0;
+    if (capacity) {
+        wasmos_sys_chan_target_t t = {(uint32_t)g_app, 0u, offset, capacity, WASMOS_SYS_CHAN_WRITE};
+        rc = wasmos_sys_chan_submit_to_cb(&g_chan[0],
+                                          0,
+                                          opcode,
+                                          payload,
+                                          len,
+                                          &t,
+                                          FSB_DEADLINE_MS,
+                                          0,
+                                          on_tagged,
+                                          (void*)(intptr_t)tag);
+    } else {
+        rc = wasmos_sys_chan_submit_cb(&g_chan[0],
+                                       0,
+                                       opcode,
+                                       payload,
+                                       len,
+                                       result_max,
+                                       FSB_DEADLINE_MS,
+                                       0,
+                                       on_tagged,
+                                       (void*)(intptr_t)tag);
+    }
+    if (rc != 0) {
+        printf("[fsb] submit %u (tag %d) refused: %s\n", (unsigned)opcode, tag, err_name(rc));
+        finish(1);
+    }
 }
 
 static void submit_read(int32_t fd, uint32_t result_max, int attached) {
@@ -291,6 +379,58 @@ static int32_t data_prepare(uint32_t file_at) {
     }
     return wasmos_sys_chan_attach_buffer(
         &g_chan[0], (uint32_t)g_data, FSB_APP_BYTES, WASMOS_SYS_CHAN_READ);
+}
+
+/* A WRITE of fd ended into record `tag`: `text` inline, or (NULL) the
+ * FSB_STREAM_TWO bytes the data buffer holds at FSB_DATA_OFFSET. */
+static void submit_write_tagged(int tag, int32_t fd, const char* text) {
+    uint8_t buf[sizeof(wasmos_fs_write_req_t) + 32];
+    wasmos_fs_write_req_t h;
+    uint32_t n = text ? (uint32_t)strlen(text) : 0u;
+    memset(&h, 0, sizeof(h));
+    h.fd = (uint32_t)fd;
+    if (text) {
+        h.length = n;
+        memcpy(buf + sizeof(h), text, n + 1u);
+    } else {
+        h.length = (uint32_t)strlen(FSB_STREAM_TWO);
+        h.data_buffer_id = (uint32_t)g_data;
+        h.data_offset = FSB_DATA_OFFSET;
+    }
+    memcpy(buf, &h, sizeof(h));
+    submit_tagged(tag, FS_IPC_WRITE_REQ, buf, (uint32_t)sizeof(h) + n, 0u, 0u, 0u);
+}
+
+/* The stream case's data buffer: FSB_STREAM_TWO at FSB_DATA_OFFSET, lent
+ * READ to the backend. */
+static int32_t stream_data_prepare(void) {
+    g_data = wasmos_xfer_buffer_acquire((int32_t)FSB_APP_BYTES);
+    if (g_data < 0) {
+        return g_data;
+    }
+    if (wasmos_xfer_buffer_write(
+            g_data, FSB_STREAM_TWO, (int32_t)strlen(FSB_STREAM_TWO), (int32_t)FSB_DATA_OFFSET) !=
+        0) {
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    return wasmos_sys_chan_attach_buffer(
+        &g_chan[0], (uint32_t)g_data, FSB_APP_BYTES, WASMOS_SYS_CHAN_READ);
+}
+
+/* The application buffer's bytes [at, at + n) as text into `out`. */
+static void app_text(uint32_t at, uint32_t n, char* out, uint32_t cap) {
+    if (n >= cap) {
+        n = cap - 1u;
+    }
+    if (wasmos_xfer_buffer_read(g_app, out, (int32_t)n, (int32_t)at) != 0) {
+        n = 0;
+    }
+    out[n] = '\0';
+    /* A rendered value ends in a newline, which the printed line does not
+     * carry. */
+    while (n > 0 && (out[n - 1u] == '\n' || out[n - 1u] == '\r')) {
+        out[--n] = '\0';
+    }
 }
 
 /* Whether the application buffer holds FSB_FILL in [from, to). */
@@ -428,6 +568,11 @@ static void advance(void) {
             } else if (g_case == FSB_CASE_RENAME) {
                 submit_paths(FS_IPC_OPEN_REQ, g_path, 0, FSB_O_CREAT | FSB_O_RDWR, 0u);
                 g_pc = 70;
+            } else if (g_case == FSB_CASE_STREAM) {
+                g_claimed_opener = FSB_FORGED_OPENER;
+                submit_paths(FS_IPC_OPEN_REQ, g_path, 0, FSB_O_RDWR, 0u);
+                g_claimed_opener = 0;
+                g_pc = 90;
             } else if (g_case == FSB_CASE_UNMOUNT) {
                 uint32_t reason = FSB_SHUTDOWN_REASON_UNMOUNT;
                 (void)submit(WASMOS_IPC_SHUTDOWN_REQ, &reason, sizeof(reason), 0u);
@@ -721,6 +866,125 @@ static void advance(void) {
                 "[fsb] unmount status=%s then=%s\n", err_name(g_first_status), err_name(g_status));
             finish(0);
             return;
+
+        /* stream: tags 1 and 2 READ (2 refused), 3 WRITEs inline and
+         * completes 1; then 4 WRITEs from the data buffer and 5 READs into
+         * the application buffer; CLOSE; then the opener record. */
+        case 90: {
+            if (g_status != 0) {
+                printf("[fsb] stream open %s: %s\n", g_path, err_name(g_status));
+                finish(1);
+                return;
+            }
+            g_fd[0] = (int32_t)g_reply[0];
+            int32_t rc = app_prepare();
+            if (rc == 0) {
+                rc = stream_data_prepare();
+            }
+            if (rc != 0) {
+                printf("[fsb] stream buffers: %s\n", err_name(rc));
+                finish(1);
+                return;
+            }
+            wasmos_fs_fd_req_t h;
+            memset(&h, 0, sizeof(h));
+            h.fd = (uint32_t)g_fd[0];
+            submit_tagged(1, FS_IPC_READ_REQ, &h, sizeof(h), 32u, 0u, 0u);
+            submit_tagged(2, FS_IPC_READ_REQ, &h, sizeof(h), 32u, 0u, 0u);
+            return;
+        }
+        case 91:
+            if (!g_tag[2].done) {
+                g_pc--;
+                return;
+            }
+            submit_write_tagged(3, g_fd[0], FSB_STREAM_ONE);
+            return;
+        case 92: {
+            if (!g_tag[1].done || !g_tag[3].done) {
+                g_pc--;
+                return;
+            }
+            wasmos_fs_fd_req_t h;
+            memset(&h, 0, sizeof(h));
+            h.fd = (uint32_t)g_fd[0];
+            submit_write_tagged(4, g_fd[0], 0);
+            submit_tagged(5, FS_IPC_READ_REQ, &h, sizeof(h), 0u, FSB_APP_OFFSET, 64u);
+            return;
+        }
+        case 93: {
+            if (!g_tag[4].done || !g_tag[5].done) {
+                g_pc--;
+                return;
+            }
+            wasmos_fs_fd_req_t h;
+            memset(&h, 0, sizeof(h));
+            h.fd = (uint32_t)g_fd[0];
+            (void)submit(FS_IPC_CLOSE_REQ, &h, sizeof(h), 0u);
+            return;
+        }
+        case 94: {
+            char opener_path[FSB_PATH_MAX];
+            if (snprintf(opener_path, sizeof(opener_path), "%s_opener", g_path) >=
+                (int)sizeof(opener_path)) {
+                finish(1);
+                return;
+            }
+            submit_paths(FS_IPC_OPEN_REQ, opener_path, 0, 0u, 0u);
+            return;
+        }
+        case 95: {
+            if (g_status != 0) {
+                printf("[fsb] stream opener open: %s\n", err_name(g_status));
+                finish(1);
+                return;
+            }
+            g_fd[1] = (int32_t)g_reply[0];
+            wasmos_fs_fd_req_t h;
+            memset(&h, 0, sizeof(h));
+            h.fd = (uint32_t)g_fd[1];
+            wasmos_sys_chan_target_t t = {
+                (uint32_t)g_app, 0u, FSB_SNAP_OFFSET, 32u, WASMOS_SYS_CHAN_WRITE};
+            if (wasmos_sys_chan_submit_to_cb(&g_chan[0],
+                                             0,
+                                             FS_IPC_READ_REQ,
+                                             &h,
+                                             (uint32_t)sizeof(h),
+                                             &t,
+                                             FSB_DEADLINE_MS,
+                                             0,
+                                             on_request,
+                                             0) != 0) {
+                finish(1);
+            }
+            return;
+        }
+        case 96: {
+            uint32_t n = g_status == 0 ? g_reply[0] : 0u;
+            uint32_t second = g_tag[5].status == 0 ? g_tag[5].reply[0] : 0u;
+            char second_text[32];
+            app_text(FSB_APP_OFFSET, second, second_text, sizeof(second_text));
+            app_text(FSB_SNAP_OFFSET, n, g_opener_text, sizeof(g_opener_text));
+            printf("[fsb] stream busy=%s write=%u first=%s lent=%u second=%s before=%d "
+                   "between=%d opener=%s after=%d\n",
+                   err_name(g_tag[2].status),
+                   (unsigned)(g_tag[3].status == 0 ? g_tag[3].reply[0] : 0u),
+                   g_tag[1].status == 0 ? g_tag[1].text : err_name(g_tag[1].status),
+                   (unsigned)(g_tag[4].status == 0 ? g_tag[4].reply[0] : 0u),
+                   second_text,
+                   app_filled(0u, FSB_APP_OFFSET),
+                   app_filled(FSB_APP_OFFSET + second, FSB_SNAP_OFFSET),
+                   n ? g_opener_text : err_name(g_status),
+                   app_filled(FSB_SNAP_OFFSET + n, FSB_APP_BYTES));
+            wasmos_fs_fd_req_t h;
+            memset(&h, 0, sizeof(h));
+            h.fd = (uint32_t)g_fd[1];
+            (void)submit(FS_IPC_CLOSE_REQ, &h, sizeof(h), 0u);
+            return;
+        }
+        case 97:
+            finish(0);
+            return;
         default:
             finish(1);
             return;
@@ -782,6 +1046,7 @@ int main(int argc, char** argv) {
         {"symlink", FSB_CASE_SYMLINK},
         {"rename", FSB_CASE_RENAME},
         {"unmount", FSB_CASE_UNMOUNT},
+        {"stream", FSB_CASE_STREAM},
     };
     int known = 0;
     if (argc >= 3) {
@@ -793,7 +1058,7 @@ int main(int argc, char** argv) {
         }
     }
     if (!known) {
-        printf("usage: fsb_probe info|read|readdir|badreq|pool|write|symlink|rename|unmount "
+        printf("usage: fsb_probe info|read|readdir|badreq|pool|write|symlink|rename|unmount|stream "
                "<instance-hex> [path]\n");
         return 2;
     }

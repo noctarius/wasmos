@@ -35,11 +35,24 @@ serves writes and the namespace:
 - a RENAME of an open file is a final FS_BUSY;
 - an UNMOUNT from a context that does not own the mount completes
   FS_NOT_AUTHORIZED, and the backend serves on.
+
+sysfs (instance: the fingerprint of "/sys") serves owner streams and
+snapshots, with examples/c/sysfs_probe registering /sys/test:
+- on its echo stream, a READ waits; a second READ on the descriptor is a
+  final FS_BUSY; a WRITE passes the waiting READ, which completes inline with
+  the written bytes; a WRITE from a buffer the probe lent and a READ into an
+  attached range at an offset move the next bytes, through sysfs's own data
+  buffer;
+- the opener_context the probe claimed is not believed: echo_opener, read as
+  a snapshot into an attached range at another offset, says 0;
+- nothing of the attached buffer outside the two ranges is written;
+- the probe, which is not fs-manager, is admitted from the pool of two.
 """
 
 import os
 import re
 import sys
+import time
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -76,6 +89,12 @@ def fnv1a32(text: str) -> int:
         h = ((h ^ c) * 16777619) & 0xFFFFFFFF
     return h
 
+
+# sysfs's fs.backend class instance, and the test owner that registers
+# /sys/test there (tests/test_sysfs.py).
+SYSFS = f"{fnv1a32('/sys'):x}"
+SYSFS_PROBE = "/boot/examples/sysfs_probe.wap"
+SYSFS_PROBE_UNIT = "sysfs-probe"
 
 # The root tmpfs's fs.backend class instance.
 TMPFS_ROOT = f"{fnv1a32('/'):x}"
@@ -188,6 +207,45 @@ class FsBackendChannelTest(unittest.TestCase):
         f = self._fields(self._probe(f"unmount {TMPFS_ROOT}"))
         self.assertIn(b"NOT_AUTHORIZED", f[b"status"])
         self.assertEqual(f[b"then"], b"ok", "the backend serves on")
+
+    def _sysfs_probe(self) -> None:
+        """Start the test owner once, and wait until sysfs has its tree."""
+        if getattr(type(self), "_sysfs_probe_up", False):
+            return
+        out = self.session.send_command(
+            f"svc submit {SYSFS_PROBE_UNIT} {SYSFS_PROBE} restart=never", timeout_s=30
+        )
+        if not self.session.expect_from(out, PROMPT, timeout_s=30):
+            self.fail(f"svc submit did not return.\n{self.session.tail()}")
+        deadline = time.time() + 30
+        while "[sysfs-probe] tree ok 11" not in self.session.syslog_tail(1 << 20):
+            if time.time() >= deadline:
+                self.fail("the sysfs probe never registered its tree")
+            time.sleep(0.25)
+        type(self)._sysfs_probe_up = True
+
+    def test_sysfs_serves_an_owner_stream_and_a_snapshot(self):
+        self._sysfs_probe()
+        f = self._fields(self._probe(f"stream {SYSFS} /test/echo"))
+        self.assertIn(b"BUSY", f[b"busy"], "a second READ on the stream is refused")
+        self.assertEqual(int(f[b"write"]), len("ping-one"))
+        self.assertEqual(f[b"first"], b"ping-one", "the WRITE passed the waiting READ")
+        self.assertEqual(int(f[b"lent"]), len("ping-two"))
+        self.assertEqual(
+            f[b"second"], b"ping-two", "the attached READ took the lent WRITE"
+        )
+        self.assertEqual(f[b"opener"], b"0", "the claimed opener was not believed")
+        self.assertEqual(
+            f[b"before"], b"1", "nothing before the first range is written"
+        )
+        self.assertEqual(f[b"between"], b"1", "nothing between the ranges is written")
+        self.assertEqual(f[b"after"], b"1", "nothing after the snapshot is written")
+
+    def test_sysfs_admits_a_stranger_from_the_pool(self):
+        f = self._fields(self._probe(f"pool {SYSFS}"))
+        self.assertEqual(int(f[b"first"]), 0)
+        self.assertEqual(int(f[b"second"]), 0)
+        self.assertEqual(int(f[b"third"]), WASMOS_NOMEM)
 
 
 if __name__ == "__main__":

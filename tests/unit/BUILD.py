@@ -1547,6 +1547,8 @@ def build(b):
                 clang,
                 "--target=wasm32-unknown-unknown",
                 "-O2",
+                "-matomics",
+                "-mno-nontrapping-fptoint",
                 "-nostdlib",
                 "-fno-builtin",
                 "-mno-bulk-memory",

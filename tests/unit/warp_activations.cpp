@@ -47,16 +47,24 @@ std::string g_failure;
 
 /* The Runner of the calling activation thread: thread-local, so it names the
  * OS thread even while that thread runs on another activation's native
- * stack. */
+ * stack. Read through self(), never directly: a function may keep the
+ * address of a thread-local in its frame, and a frame that another thread
+ * continues after a trap unwound onto its stack then names the wrong one. */
 thread_local Runner* t_self = nullptr;
 
-/* The lowest native stack address the JIT code may reach, 256 KiB below the
- * caller's frame: the stack top every export call of an activation passes
- * (WasmModule::setStackTop). */
-uint8_t* fence_here() {
-    uint8_t marker = 0;
-    return reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(&marker) -
-                                      static_cast<uintptr_t>(256u * 1024u));
+__attribute__((noinline)) Runner* self() {
+    return t_self;
+}
+
+/* The lowest native stack address an activation's JIT code may reach, the
+ * stack top its export call passes (WasmModule::setStackTop): kHostReserve
+ * above the low end of its native stack, which leaves the rest of the stack
+ * to its frames and kHostReserve below the fence to the host code its import
+ * calls run. */
+constexpr size_t kHostReserve = 64u * 1024u;
+
+uint8_t* fence_of(const Activation& a) {
+    return stack(a.stack_index) + kHostReserve;
 }
 
 bool fail(const char* format, ...) __attribute__((format(printf, 1, 2)));
@@ -125,8 +133,8 @@ bool suspended(const Activation& a) {
     if (a.done) {
         return fail("activation %d has already ended", a.id);
     }
-    if (a.runner->exited) {
-        return fail("activation %d's thread has exited without its call ending", a.id);
+    if (a.runner->exited || a.runner->ended_here != nullptr) {
+        return fail("activation %d's thread ended without its call ending", a.id);
     }
     return true;
 }
@@ -152,7 +160,7 @@ void* thread_main(void* arg) {
     r->wake.wait(lock, [token] { return g_running == token; });
     Activation& a = *r->activation;
     lock.unlock();
-    a.fence = fence_here();
+    a.fence = fence_of(a);
     if (g_hooks.before_call) {
         g_hooks.before_call(a);
     }
@@ -169,14 +177,20 @@ void* thread_main(void* arg) {
         g_hooks.after_call(a);
     }
     lock.lock();
-    /* `r` lies in this frame on a's native stack; t_self is the thread's own
+    /* `r` lies in this frame on a's native stack; self() is the thread's own
      * Runner, which differs when a trap of another activation unwound into
-     * a's frames on this thread. */
+     * a's frames on this thread. Such a thread does not return: that would
+     * end a's thread in its stead from a's frames. It stays blocked here for
+     * the rest of the process, its own native stack held. */
+    Runner* thread = self();
     a.done = true;
-    t_self->ended_here = &a;
-    t_self->exited = true;
+    thread->ended_here = &a;
+    thread->exited = thread == r;
     g_running = kDriver;
     g_driver_wake.notify_one();
+    while (thread != r) {
+        thread->wake.wait(lock);
+    }
     return nullptr;
 }
 
@@ -264,7 +278,7 @@ Activation* find(int32_t id) {
 }
 
 void yield_to_driver(int32_t id) {
-    Runner* r = t_self;
+    Runner* r = self();
     if (r == nullptr || r->activation == nullptr || r->activation->id != id) {
         std::fprintf(stderr,
                      "warp_activations: activation %d yielded on a thread not its own\n",

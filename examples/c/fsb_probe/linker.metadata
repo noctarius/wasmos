@@ -1,0 +1,25 @@
+version = 1
+
+[package]
+name = "fsb-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = "all"
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# Linear memory: room above the image for one channel's rings and its result
+# buffer per channel the probe opens (three at most, docs/architecture/
+# 33-completion-ports.md, "Memory budget").
+[link]
+initial_memory = 262144
+max_memory = 1048576
+
+# No capabilities beyond IPC: the probe plays an ordinary process that found a
+# backend through the public fs.backend class (tests/test_fs_backend_channel.py).
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

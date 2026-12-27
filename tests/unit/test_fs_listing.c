@@ -8,7 +8,9 @@
  * whose line cannot fit an empty chunk fails the listing instead of stalling
  * it, and a name too long for a line is refused. A request is served only
  * when its descriptor is well formed and the client's buffer was lent by the
- * requester with WRITE.
+ * requester with WRITE. On a completion channel the listing goes into the
+ * request's result target instead: a range of a buffer that starts at an
+ * offset, or the inline bytes the completion carries.
  *
  * Regression: #406 -- a listing used to be streamed four bytes per message,
  * and a large directory filled the client's endpoint: the messages that met it
@@ -249,6 +251,56 @@ static void test_the_client_buffer_must_be_lent_by_the_requester_with_write(void
           "and any buffer when the requester is unknown");
 }
 
+/* A channel request's ATTACHED or SLICE target is a range that starts at an
+ * offset of the buffer: the lines land from there, within the range's
+ * capacity, and nothing before the offset is touched. */
+static void test_a_buffer_listing_writes_from_its_base_offset(void) {
+    fs_listing_t l;
+    const uint32_t base = 100u;
+    memset(g_out, 0xAA, sizeof(g_out));
+    fs_listing_init_buffer(&l, OUT_BUFFER, base, 256u, 0u);
+    walk(&l);
+    int32_t bytes = 0, entries = 0, next = -1;
+    CHECK(fs_listing_status(&l) == WASMOS_ERR_NONE, "it succeeds");
+    fs_listing_reply(&l, &bytes, &entries, &next);
+    CHECK(bytes == (int32_t)strlen(k_listing) && entries == DIR_COUNT && next == 0,
+          "every entry is written and the listing is complete");
+    CHECK(memcmp(g_out + base, k_listing, strlen(k_listing)) == 0, "the lines start at the base");
+    int untouched = 1;
+    for (uint32_t i = 0; i < base; ++i) {
+        untouched &= g_out[i] == 0xAA;
+    }
+    CHECK(untouched, "nothing before the base is written");
+    CHECK(g_out[base + strlen(k_listing)] == 0xAA, "nor anything past the lines");
+
+    /* A range smaller than the listing ends the chunk at a whole line. */
+    fs_listing_init_buffer(&l, OUT_BUFFER, base, 17u, 0u);
+    walk(&l);
+    fs_listing_reply(&l, &bytes, &entries, &next);
+    CHECK(fs_listing_status(&l) == WASMOS_ERR_NONE && bytes == 17 && entries == 2 && next == 2,
+          "a short range holds the whole lines that fit and names the cursor");
+}
+
+/* An INLINE target is memory of the backend's, carried in the completion:
+ * the lines go there, never into a buffer, and chunk like any other. */
+static void test_an_inline_listing_writes_into_its_sink(void) {
+    fs_listing_t l;
+    uint8_t sink[64];
+    memset(sink, 0, sizeof(sink));
+    memset(g_out, 0xAA, sizeof(g_out));
+    fs_listing_init_inline(&l, sink, 32u, 1u);
+    walk(&l);
+    int32_t bytes = 0, entries = 0, next = -1;
+    CHECK(fs_listing_status(&l) == WASMOS_ERR_NONE, "it succeeds");
+    fs_listing_reply(&l, &bytes, &entries, &next);
+    const char want[] = "readme.txt\ncalculator.wap\n";
+    CHECK(bytes == (int32_t)(sizeof(want) - 1u) && entries == 2 && next == 3,
+          "the cursor skips, and the chunk ends at the sink's capacity");
+    CHECK(memcmp(sink, want, sizeof(want) - 1u) == 0, "the lines are in the sink");
+    CHECK(sink[sizeof(want) - 1u] == 0, "and nothing past them");
+    CHECK(g_out[0] == 0xAA, "no buffer is written");
+}
+
 int main(void) {
     test_a_listing_that_fits_is_one_chunk();
     test_chunks_put_together_are_the_whole_listing();
@@ -257,6 +309,8 @@ int main(void) {
     test_a_name_too_long_for_a_line_is_refused();
     test_a_malformed_request_is_refused();
     test_the_client_buffer_must_be_lent_by_the_requester_with_write();
+    test_a_buffer_listing_writes_from_its_base_offset();
+    test_an_inline_listing_writes_into_its_sink();
     if (g_failures != 0) {
         printf("test_fs_listing: %d failure(s)\n", g_failures);
         return 1;

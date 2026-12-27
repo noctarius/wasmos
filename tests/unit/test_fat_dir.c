@@ -651,8 +651,7 @@ static void start_listing(fat_op_ctx_t* op, const char* dir) {
     }
     op->source = 7;
     op->request_id = 1;
-    op->readdir.listing =
-        (fs_listing_t){T_LISTING_BUFFER, T_STREAM_CAP - 1u, 0u, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
+    fs_listing_init_buffer(&op->readdir.listing, T_LISTING_BUFFER, 0u, T_STREAM_CAP - 1u, 0u);
     g_stream_len = 0;
     g_stream[0] = '\0';
 }

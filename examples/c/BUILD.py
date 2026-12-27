@@ -22,6 +22,7 @@ SIMPLE = [
     "desktop_layer",
     "dev_probe",
     "fs_leave_open",
+    "fsb_probe",
     "fs_open_smoke",
     "fs_write_smoke",
     "font_probe",

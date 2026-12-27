@@ -24,6 +24,16 @@ void fsbt_init(fs_backend_trust_t* t, const fsbt_ops_t* ops, void* user,
     t->next_request = FSBT_HAND_REQUEST_BASE;
 }
 
+void fsbt_limits(wasmos_sys_chan_limits_t* out, uint32_t reserve) {
+    memset(out, 0, sizeof(*out));
+    out->protocol = (uint32_t)CHAN_PROTOCOL_FS;
+    out->sq_bytes = FSBT_LIMIT_SQ_BYTES;
+    out->cq_entries = FSBT_LIMIT_CQ_ENTRIES;
+    out->inline_bytes = FSBT_LIMIT_INLINE_BYTES;
+    out->max_request = FSBT_LIMIT_MAX_REQUEST;
+    out->channels = reserve ? reserve : FSBT_RESERVE_DEFAULT;
+}
+
 int fsbt_bound(const fs_backend_trust_t* t) {
     return t->holder_context != 0u;
 }

@@ -48,6 +48,16 @@ extern "C" {
 /* Channels every other context shares (the test probe, diagnostics). */
 #define FSBT_POOL 2u
 
+/* The channel sizes a backend accepts (doc 33, "The backend link",
+ * "Params"): fs-manager's control, ipc and data channels ask for exactly
+ * these; a stream channel (sysfs) asks for a 4 KiB SQ and no result buffer.
+ * At most 40 KiB of windows per channel, which each backend's `max_memory`
+ * is sized for (doc 33, "Memory budget"). */
+#define FSBT_LIMIT_SQ_BYTES 16384u
+#define FSBT_LIMIT_CQ_ENTRIES 64u
+#define FSBT_LIMIT_INLINE_BYTES 256u
+#define FSBT_LIMIT_MAX_REQUEST 4064u
+
 /* The delay before a failed service watch starts again (fsbt_watch_*): a
  * failure is a refused send or an error answer, which an immediate restart
  * would only repeat. */
@@ -161,6 +171,13 @@ typedef struct {
  * NULL. Nothing is sent. */
 void fsbt_init(fs_backend_trust_t* t, const fsbt_ops_t* ops, void* user,
                wasmos_sys_chan_service_t* svc, uint32_t reserve);
+
+/* The limits a backend serves its channel with: the fs protocol
+ * (CHAN_PROTOCOL_FS), the FSBT_LIMIT_* sizes, a result buffer of the library's
+ * default bound (it is written, never mapped), and `reserve` channels per
+ * context -- the holder's reserve; every other context is held to the shared
+ * pool by fsbt_on_open. */
+void fsbt_limits(wasmos_sys_chan_limits_t* out, uint32_t reserve);
 
 /* --- by hand (a backend with its own select loop) --- */
 

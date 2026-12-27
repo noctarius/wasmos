@@ -8,4 +8,10 @@ CONFIG = "WASMOS_DRV_FS_INIT"
 
 
 def build(b):
-    guest(b, "fs_init", [b.src("fs_init.c")])
+    common = b.root / "src/drivers/fs/common"
+    guest(
+        b,
+        "fs_init",
+        [b.src("fs_init.c"), common / "fs_backend_trust.c"],
+        flags=[f"-I{common}"],
+    )

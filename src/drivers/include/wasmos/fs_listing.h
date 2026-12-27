@@ -9,6 +9,13 @@
  * fs_listing_reply's three words in its FS_IPC_RESP, or fs_listing_status as
  * an FS_IPC_ERROR. abi/opcodes.yaml, FS_IPC_READDIR_REQ.
  *
+ * On a completion channel (docs/architecture/33-completion-ports.md, "The
+ * backend protocol") the listing goes into the request's result target: a
+ * range of a buffer that starts at an offset (fs_listing_init_buffer, for an
+ * ATTACHED or SLICE target) or memory of the backend's whose bytes the
+ * completion carries inline (fs_listing_init_inline). The reply words are
+ * the same three.
+ *
  * A line is the entry's name, "/" for a directory or "/@" for a symbolic link,
  * and a '\n'. Both markers begin with '/', which no name can contain, so a name
  * ending in '@' is never taken for a link. Lines are
@@ -38,7 +45,9 @@ enum {
 };
 
 typedef struct {
-    int32_t buffer;   /* the client's buffer, written from offset 0 */
+    int32_t buffer;   /* the buffer the lines go into, when sink is NULL */
+    uint32_t base;    /* where in it the first line goes */
+    uint8_t* sink;    /* memory the lines go into instead, cap bytes; or NULL */
     uint32_t cap;     /* bytes this chunk may hold */
     uint32_t cursor;  /* entries to skip */
     uint32_t index;   /* entries offered so far */
@@ -64,7 +73,7 @@ static inline int32_t fs_listing_begin(fs_listing_t* l, int32_t buffer, int32_t 
     wasmos_fs_readdir_desc_t desc;
     const uint32_t desc_size = (uint32_t)sizeof(desc);
 
-    *l = (fs_listing_t){-1, 0u, 0u, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
+    *l = (fs_listing_t){-1, 0u, 0, 0u, 0u, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
     if (size < 0 || (uint32_t)size < desc_size || path_cap == 0u) {
         return WASMOS_ERR_FS_BAD_ARGS;
     }
@@ -93,6 +102,23 @@ static inline int32_t fs_listing_begin(fs_listing_t* l, int32_t buffer, int32_t 
     l->cursor = desc.cursor;
     *out_path_len = desc.path_len;
     return WASMOS_ERR_NONE;
+}
+
+/* Set `l` up to write a chunk of at most `cap` bytes into `buffer` from
+ * offset `base`, skipping the first `cursor` entries. The caller has checked
+ * the buffer is lent to it with WRITE and that the range lies in it (a
+ * channel's ATTACHED or SLICE target, wasmos_sys_chan_result_target). */
+static inline void fs_listing_init_buffer(fs_listing_t* l, int32_t buffer, uint32_t base,
+                                          uint32_t cap, uint32_t cursor) {
+    *l = (fs_listing_t){buffer, base, 0, cap, cursor, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
+}
+
+/* Set up `l` to write a chunk of at most `cap` bytes into `sink`, memory of
+ * the caller's (a channel's INLINE target, whose bytes the completion
+ * carries), skipping the first `cursor` entries. */
+static inline void fs_listing_init_inline(fs_listing_t* l, uint8_t* sink, uint32_t cap,
+                                          uint32_t cursor) {
+    *l = (fs_listing_t){-1, 0u, sink, cap, cursor, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
 }
 
 /* Offer the next entry in the backend's order. Returns 1 to go on with the
@@ -133,7 +159,12 @@ static inline int fs_listing_add(fs_listing_t* l, const char* name, uint32_t nam
         }
         return 0;
     }
-    if (wasmos_xfer_buffer_write(l->buffer, line, (int32_t)n, (int32_t)l->bytes) != 0) {
+    if (l->sink) {
+        for (uint32_t i = 0; i < n; ++i) {
+            l->sink[l->bytes + i] = (uint8_t)line[i];
+        }
+    } else if (wasmos_xfer_buffer_write(
+                   l->buffer, line, (int32_t)n, (int32_t)(l->base + l->bytes)) != 0) {
         l->status = WASMOS_ERR_FS_BUFFER;
         return 0;
     }

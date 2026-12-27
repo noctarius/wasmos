@@ -180,6 +180,22 @@ const FS_TYPE_TMPFS int32 = 4
 // sysfs; the system introspection filesystem at /sys, whose names its owners register and whose values they render when a file is opened (docs/architecture/40-sysfs.md). Pseudo-filesystem: self-reported by its backend, never returned by a recogniser.
 const FS_TYPE_SYSFS int32 = 5
 
+// chan_protocol
+// The service protocol a completion channel carries, named in the open
+// descriptor's `protocol` field (wasmos_chan_open_t) and matched by the
+// service against its wasmos_sys_chan_limits_t.protocol; a mismatch is
+// refused WASMOS_ERR_CHAN_WRONG_PROTOCOL
+// (docs/architecture/33-completion-ports.md, "Opening a channel").
+//
+// FS is the fs protocol on both hops: a client to fs-manager and fs-manager
+// to a filesystem backend. Its requests are the FS_IPC_* opcodes (and, on
+// the backend hop, FSMGR_IPC_BACKEND_INFO_REQ and the UNMOUNT
+// WASMOS_IPC_SHUTDOWN_REQ) with the payload records of wasmos_driver_abi.h
+// ("Completion-channel fs requests"), and each completion carries the reply
+// words of the request's IPC response (doc 33, "Completion encoding").
+// The fs protocol (doc 33, "First User: fs-manager").
+const CHAN_PROTOCOL_FS int32 = 1179844609
+
 // fs_path_flags (flag bits)
 // Bits a path request carries in arg1, beside the O_* open flags on
 // FS_IPC_OPEN_REQ. Chosen outside every O_* bit libc defines, so one word

@@ -1,6 +1,6 @@
 //! Zig wrapper tests for the native stackful coroutine runtime.
 //!
-//! `zig test` builds the real native libsys -- coroutine_native.c,
+//! `zig test` builds the real native libsys -- coroutines_native.c, coroutines_core.c,
 //! ipc_future_native.c, service_runtime_native.c, libsys_native.c and the
 //! host's context-switch assembly -- and drives it through
 //! src/libsys/native/zig/libsys.zig, so the coroutines really switch stacks.
@@ -73,6 +73,37 @@ test "native coroutine Zig wrapper chains futures" {
     try std.testing.expect(libsys.futurePoll(child.?, &status, &value));
     try std.testing.expectEqual(@as(i32, 0), status);
     try std.testing.expectEqual(@as(usize, 42), value);
+}
+
+fn chainTo(user: ?*anyopaque, _: usize, out_value: [*c]usize) callconv(.c) i32 {
+    out_value[0] = @intFromPtr(user);
+    return libsys.future_chain_next;
+}
+
+test "native coroutine Zig wrapper flat-chains to the next future" {
+    var runtime: libsys.NativeCoroutineRuntime = .{};
+    var source: libsys.Future = undefined;
+    var source_promise: libsys.Promise = undefined;
+    var next: libsys.Future = undefined;
+    var next_promise: libsys.Promise = undefined;
+    var continuation: libsys.FutureContinuation = .{};
+    var adopt: libsys.FutureContinuation = .{};
+    var status: i32 = -1;
+    var value: usize = 0;
+
+    libsys.coroutineRuntimeInit(&runtime);
+    libsys.futureInit(&source, &source_promise);
+    libsys.futureInit(&next, &next_promise);
+    const child = libsys.futureThenFlat(&runtime, &source, &continuation, &adopt, chainTo, null, &next);
+    try std.testing.expect(child != null);
+    try std.testing.expect(libsys.promiseResolve(&source_promise, 1));
+    try std.testing.expectEqual(@as(i32, 0), libsys.coroutineRun(&runtime));
+    try std.testing.expect(!libsys.futurePoll(child.?, &status, &value));
+    try std.testing.expect(libsys.promiseResolve(&next_promise, 64));
+    try std.testing.expectEqual(@as(i32, 0), libsys.coroutineRun(&runtime));
+    try std.testing.expect(libsys.futurePoll(child.?, &status, &value));
+    try std.testing.expectEqual(@as(i32, 0), status);
+    try std.testing.expectEqual(@as(usize, 64), value);
 }
 
 test "native coroutine Zig wrapper races slice inputs" {

@@ -1,5 +1,6 @@
 """volume_manager: service guest module."""
 
+import coroutines_sources
 from wasmos_rules import guest
 
 
@@ -15,7 +16,7 @@ def build(b):
             b.src("recognise_wfs.zig"),
             b.root / "src/drivers/block/partition/partition_table.zig",
             b.root / "src/drivers/block/partition/backends.zig",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "src/libsys/wasm/service_async_entry_wasm.c",
@@ -24,5 +25,6 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_status.zig",
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )

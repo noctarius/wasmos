@@ -126,7 +126,12 @@ tinygoroot, cdir, include, out, library_ldflags, library_runtime = sys.argv[1:7]
 # from the library instead.
 shims = ["go_coroutine_trampoline.c", "go_async_app_wasm.c"]
 if not library_runtime:
-    shims += ["coroutine_wasm.c", "ipc_future_wasm.c", "service_runtime_wasm.c"]
+    shims += [
+        "coroutines_wasm.c",
+        "coroutines_core.c",
+        "ipc_future_wasm.c",
+        "service_runtime_wasm.c",
+    ]
 extra = ["src/runtime/asm_tinygowasm.S"]
 extra += [os.path.relpath(os.path.join(cdir, s), tinygoroot) for s in shims]
 
@@ -151,6 +156,9 @@ target = {
         "-mno-reference-types",
         "-msign-ext",
         "-I" + include,
+        # Selects the runtime the shared coroutine core is built for; no other
+        # source reads it.
+        "-DWASMOS_COROUTINES_RUNTIME_WASM",
     ],
     "ldflags": ["--stack-first", "--no-demangle", "--no-entry", *library_ldflags.split()],
     "extra-files": extra,

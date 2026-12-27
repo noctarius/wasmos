@@ -1898,6 +1898,25 @@ linked feature documents for rationale and rollout plans.
   destroying the root, so a reused root frame is published in full. Blocks in a
   dedicated slot publish through a state per slot, cleared when the slot is
   released (`test_warp_mem_tracking`).
+- The native and WASM coroutine runtimes share one future/promise core and
+  scheduler, `src/shared/coroutines/coroutines_core.c` (#1116 step 1, doc 32
+  §49.3): settlement, `then`/`then_flat`, `race`/`all` with one input
+  validation, continuation dispatch and cancellation, the ready queue, the run
+  loop, start bookkeeping and `join`. It is compiled once per runtime, selected
+  by `WASMOS_COROUTINES_RUNTIME_WASM` or `_NATIVE`, over that runtime's records
+  (glue headers `coroutines_wasm.h`, `coroutines_native.h`);
+  `coroutines_wasm.c` (stackless resume functions) and `coroutines_native.c`
+  with `coroutines_<arch>.S` (stackful context switch) supply resume and park.
+  The functions crossing the two files are hidden `wasmos_coroutines_*`
+  symbols: `libc.wlp` exports none of them, and `libc.a` defines the seven
+  of them hidden. Both runtimes have `wasmos_future_then_flat` (native C and
+  Zig `futureThenFlat` included); both runtimes pin a task's completion future to its runtime at start, and a
+  run loop nested in a coroutine restores the outer runtime when it returns, so
+  an await binds to the runtime resuming the caller (#1124; the AssemblyScript
+  port follows). Only a `then_flat` success callback's
+  `WASMOS_FUTURE_CHAIN_NEXT` adopts the next future; from an error callback it
+  rejects the child with `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` (#1123).
+  `libc.wlp`'s exports are unchanged.
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native
@@ -1965,7 +1984,7 @@ linked feature documents for rationale and rollout plans.
   method wrapper and links the same C object into its WASM applications; its
   host wrapper test runs against the C core. Go exposes the same
   caller-storage API and its custom TinyGo target compiles and links
-  `coroutine_wasm.c`; Go callback entries are wasm table addresses because Go
+  `coroutines_wasm.c`; Go callback entries are wasm table addresses because Go
   has no portable C function-pointer value.
 - The Go, Rust, and Zig hello examples all run as C-owned async applications
   (`RunAsyncApp` / `run_async_app` / `runAsyncApp` over

@@ -2,7 +2,8 @@
  * and await (src/libsys/wasm/svc_watch_wasm.c, contract in wasmos/libsys.h).
  *
  * The watch runs over the real event loop (static inline in libsys.h) and the
- * real future/promise core (coroutine_wasm.c). Off wasm the host-call import
+ * real future/promise core (coroutines_core.c, with coroutines_wasm.c). Off wasm
+ * the host-call import
  * attribute expands to nothing, so this file defines the imports: the process
  * manager becomes a scripted inbox the case fills with the replies and events it
  * wants delivered, and every outgoing send is recorded so a case can assert

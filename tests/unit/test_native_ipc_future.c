@@ -4,7 +4,8 @@
  * function table by the kernel loader. That table is the only thing stubbed
  * here: the adapter, the event loop, the service bootstrap and the stackful
  * coroutine runtime are the real sources (ipc_future_native.c,
- * libsys_native.c, service_runtime_native.c, coroutine_native.c plus the host's
+ * libsys_native.c, service_runtime_native.c, coroutines_native.c and
+ * coroutines_core.c plus the host's
  * context-switch assembly), compiled for the build host.
  *
  * A case fills in only the api slots its path touches, so an adapter that

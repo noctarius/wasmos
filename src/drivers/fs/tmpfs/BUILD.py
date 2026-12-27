@@ -1,5 +1,6 @@
 """fs_tmpfs: driver guest module."""
 
+import coroutines_sources
 from wasmos_rules import guest
 
 # The Kconfig switch that builds this driver (defined in the Kconfig beside
@@ -15,7 +16,7 @@ def build(b):
             b.src("fs_tmpfs.zig"),
             b.src("fs_tmpfs_store.zig"),
             b.root / "src/libc/zig/driver.zig",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "src/libsys/wasm/service_async_entry_wasm.c",
@@ -24,5 +25,6 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_status.zig",
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )

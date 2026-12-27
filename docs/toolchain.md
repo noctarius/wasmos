@@ -500,7 +500,8 @@ A link set holds one C library and one service runtime. The drivers count
 `libc.wlp` as named when a system library the manifest names needs it
 (`libcbor.wlp`, `libvg.wlp`, `libui.wlp`; `libexec/wasmos/sdk_needed.py`), and
 then link no `libc.a`. A module whose link set loads `libc.wlp` must not
-compile the runtime sources of `src/libsys/wasm` (`coroutine_wasm.c`,
+compile the runtime sources of `src/libsys/wasm` and `src/shared/coroutines`
+(`coroutines_wasm.c`, `coroutines_core.c`,
 `ipc_future_wasm.c`, `service_runtime_wasm.c`, `svc_watch_wasm.c`,
 `sysfs_owner_wasm.c`) itself: `libc.wlp` calls its own copy, and a second one
 keeps state `libc.wlp` never sees. `wasmos-clang`, `wasmos-zig` and

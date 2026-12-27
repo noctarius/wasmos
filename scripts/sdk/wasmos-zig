@@ -66,6 +66,7 @@ extra=
 # but a call into stdlib.c (strtol, atoi, ...) pulls that whole object, malloc
 # included, which collides with a Zig module's own allocator shim.
 libs=
+cdefs=
 
 for arg in "$@"; do
     case $arg in
@@ -82,6 +83,8 @@ for arg in "$@"; do
     # -o joined to its argument, as clang and rustc both accept it.
     -o?*) output=${arg#-o} ;;
     -l?*) libs="$libs $sdkroot/sysroot/lib/$WASMOS_SDK_TARGET/lib${arg#-l}.a" ;;
+    # -D<name>[=<value>]: a define for the C sources, as clang takes it.
+    -D?*) cdefs="$cdefs $arg" ;;
     *.zig)
         if [ "$output" = PENDING ]; then
             output=$arg
@@ -163,7 +166,7 @@ esac
 if [ "$loads_libc" = 1 ]; then
     for a in $extra; do
         case ${a##*/} in
-        coroutine_wasm.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch_wasm.c | sysfs_owner_wasm.c)
+        coroutines_wasm.c | coroutines_core.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch_wasm.c | sysfs_owner_wasm.c)
             echo "wasmos-zig: $a: the link set loads libc.wlp, which carries the service" \
                  "runtime; the module must not compile it as well" >&2
             exit 1
@@ -211,7 +214,7 @@ if [ -n "$extra_c" ]; then
     # compat BEFORE the sysroot, deliberately: those headers shadow <stdlib.h> and
     # <string.h> because a Zig app's malloc/memcpy come from its own shim rather
     # than from libc, and the sysroot's copies would declare libc's instead.
-    cflags="-cflags -I$zigdir/compat -I$sdkroot/sysroot/include --"
+    cflags="-cflags -I$zigdir/compat -I$sdkroot/sysroot/include$cdefs --"
 fi
 # zig build-exe hands wasm-ld its link inputs -- the -l<name> archives -- ahead
 # of the objects of the C files it compiles, so an archive member that defines

@@ -129,8 +129,11 @@ Per-service `BUILD.py` manifest, using the helpers in
   `native(b, name, objs, entry=...)` links `ld.lld -e <entry> -static` and packs
   without AOT. `src/services/net_stack/BUILD.py` links with
   `entry="async_initialize"` and compiles the libsys native runtime objects
-  (`coroutine_native.c`, `ipc_future_native.c`, `service_async_entry_native.c`,
-  `heap_native.c`, `coroutine_native_x86_64.S`) beside lwIP/mbedTLS.
+  (`ipc_future_native.c`, `service_async_entry_native.c`, `heap_native.c`)
+  and the native coroutine runtime (`src/shared/coroutines/coroutines_native.c`,
+  `coroutines_core.c` with `WASMOS_COROUTINES_RUNTIME_NATIVE`, and
+  `coroutines_<arch>.S`; `scripts/buildgen/coroutines_sources.py`) beside
+  lwIP/mbedTLS.
 - Native Zig: `zig_object(...)` compiles the Zig root module to an object for
   the target architecture, linked with the C objects through
   `native(..., entry="initialize")` (`src/services/font_service/BUILD.py`,

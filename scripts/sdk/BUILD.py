@@ -92,11 +92,19 @@ def build(b):
     inputs += [
         root / "src/libsys/wasm" / c
         for c in (
-            "coroutine_wasm.c",
             "ipc_future_wasm.c",
             "go_coroutine_trampoline.c",
             "service_runtime_wasm.c",
             "go_async_app_wasm.c",
+        )
+    ]
+    inputs += [
+        root / "src/shared/coroutines" / c
+        for c in (
+            "coroutines_wasm.c",
+            "coroutines_core.c",
+            "coroutines_wasm.h",
+            "coroutines_core.h",
         )
     ]
 

@@ -1,22 +1,50 @@
-#include "wasmos/coroutine_wasm.h"
+/* coroutines_core.c - the future/promise core and the cooperative scheduler
+ * shared by the native and the WASM coroutine runtimes
+ * (docs/architecture/32-coroutines-futures-promises.md §49).
+ *
+ * This file is the implementation of everything both runtimes do the same way:
+ * settlement, waiters, then/then_flat, race/all, continuation dispatch and
+ * cancellation, the ready queue, the run loop, task start bookkeeping and join.
+ * It is compiled once per runtime, over that runtime's record types, which keep
+ * the layouts their public headers and language bindings fix. Exactly one
+ * define selects the runtime and with it the glue header:
+ *
+ *   WASMOS_COROUTINES_RUNTIME_WASM    coroutines_wasm.h, with coroutines_wasm.c
+ *   WASMOS_COROUTINES_RUNTIME_NATIVE  coroutines_native.h, with
+ *                                     coroutines_native.c and coroutines_<arch>.S
+ *
+ * The runtime file supplies the two operations whose mechanism differs
+ * (wasmos_coroutines_resume, wasmos_coroutines_park; coroutines_core.h), and
+ * its public functions are thin wrappers over the core functions that header
+ * declares.
+ *
+ * The core is single-worker and freestanding: it takes no lock, allocates
+ * nothing and calls nothing outside this file, the glue and the two hooks. */
+#if defined(WASMOS_COROUTINES_RUNTIME_WASM) == defined(WASMOS_COROUTINES_RUNTIME_NATIVE)
+#error                                                                                             \
+    "compile coroutines_core.c with exactly one of WASMOS_COROUTINES_RUNTIME_WASM and WASMOS_COROUTINES_RUNTIME_NATIVE"
+#endif
 
-/* A WASM guest has one cooperative runtime per module.  Keep the active
- * runtime in ordinary module-static storage while a task resume function is
- * executing; a pending future is allowed to acquire that runtime on first
- * await. */
-static wasmos_wasm_runtime_t* g_current_runtime;
+#if defined(WASMOS_COROUTINES_RUNTIME_WASM)
+#include "coroutines_wasm.h"
+#else
+#include "coroutines_native.h"
+#endif
 
-static void coroutine_enqueue(wasmos_wasm_runtime_t* runtime, wasmos_wasm_coroutine_t* coroutine) {
-    coroutine->next = NULL;
-    if (runtime->ready_tail)
-        runtime->ready_tail->next = coroutine;
-    else
-        runtime->ready_head = coroutine;
-    runtime->ready_tail = coroutine;
+/* The runtime whose run loop is resuming a coroutine on this worker, or NULL
+ * outside a resume. A process links one copy of the core per runtime kind, and
+ * the worker is single-threaded, so ordinary static storage holds it; a run
+ * loop started from inside a coroutine restores the outer runtime when its
+ * resume returns. Callee-saved registers are not used for it: C code is free
+ * to reuse them while a coroutine runs. */
+static coroutines_runtime_t* g_current_runtime;
+
+coroutines_coroutine_t* wasmos_coroutines_current(void) {
+    return g_current_runtime ? g_current_runtime->current : NULL;
 }
 
-static wasmos_wasm_coroutine_t* coroutine_dequeue(wasmos_wasm_runtime_t* runtime) {
-    wasmos_wasm_coroutine_t* coroutine = runtime->ready_head;
+static coroutines_coroutine_t* coroutines_dequeue(coroutines_runtime_t* runtime) {
+    coroutines_coroutine_t* coroutine = runtime->ready_head;
     if (!coroutine)
         return NULL;
     runtime->ready_head = coroutine->next;
@@ -26,7 +54,16 @@ static wasmos_wasm_coroutine_t* coroutine_dequeue(wasmos_wasm_runtime_t* runtime
     return coroutine;
 }
 
-static void continuation_enqueue(wasmos_wasm_runtime_t* runtime,
+/* Makes a coroutine parked on a settled future runnable. A coroutine in any
+ * other state is left alone, so a waiter is queued at most once. */
+static void coroutines_make_ready(coroutines_coroutine_t* coroutine) {
+    if (coroutine && coroutine->state == COROUTINES_WAITING) {
+        coroutine->state = COROUTINES_READY;
+        coroutines_enqueue(coroutine->runtime, coroutine);
+    }
+}
+
+static void continuation_enqueue(coroutines_runtime_t* runtime,
                                  wasmos_future_continuation_t* continuation) {
     continuation->next = NULL;
     if (runtime->continuation_tail)
@@ -36,7 +73,7 @@ static void continuation_enqueue(wasmos_wasm_runtime_t* runtime,
     runtime->continuation_tail = continuation;
 }
 
-static wasmos_future_continuation_t* continuation_dequeue(wasmos_wasm_runtime_t* runtime) {
+static wasmos_future_continuation_t* continuation_dequeue(coroutines_runtime_t* runtime) {
     wasmos_future_continuation_t* continuation = runtime->continuation_head;
     if (!continuation)
         return NULL;
@@ -47,10 +84,16 @@ static wasmos_future_continuation_t* continuation_dequeue(wasmos_wasm_runtime_t*
     return continuation;
 }
 
-void wasmos_wasm_runtime_init(wasmos_wasm_runtime_t* runtime) {
-    if (runtime)
-        *runtime = (wasmos_wasm_runtime_t){0};
+/* Queues an active continuation for dispatch by the run loop. A future with
+ * continuations is always bound to a runtime (then() binds it); a NULL runtime
+ * queues nothing. */
+static void continuation_schedule(coroutines_runtime_t* runtime,
+                                  wasmos_future_continuation_t* continuation) {
+    if (runtime && continuation && continuation->active)
+        continuation_enqueue(runtime, continuation);
 }
+
+/* ---- futures and promises ------------------------------------------------ */
 
 void wasmos_future_init(wasmos_future_t* future, wasmos_promise_t* promise) {
     if (!future || !promise)
@@ -59,33 +102,14 @@ void wasmos_future_init(wasmos_future_t* future, wasmos_promise_t* promise) {
     promise->future = future;
 }
 
-wasmos_future_t* wasmos_async_start(wasmos_wasm_runtime_t* runtime,
-                                    wasmos_wasm_coroutine_t* coroutine,
-                                    wasmos_wasm_task_resume_fn resume, void* user) {
-    if (!runtime || !coroutine || !resume ||
-        (coroutine->state != WASMOS_WASM_COROUTINE_NEW &&
-         coroutine->state != WASMOS_WASM_COROUTINE_DEAD))
-        return NULL;
-    *coroutine = (wasmos_wasm_coroutine_t){
-        .runtime = runtime, .resume = resume, .user = user, .state = WASMOS_WASM_COROUTINE_READY};
-    wasmos_future_init(&coroutine->completion, &coroutine->completion_promise);
-    coroutine->completion.runtime = runtime;
-    coroutine_enqueue(runtime, coroutine);
-    return &coroutine->completion;
-}
-
-static void coroutine_ready(wasmos_wasm_coroutine_t* coroutine) {
-    if (coroutine && coroutine->state == WASMOS_WASM_COROUTINE_WAITING) {
-        coroutine->state = WASMOS_WASM_COROUTINE_READY;
-        coroutine_enqueue(coroutine->runtime, coroutine);
-    }
-}
-
+/* Settles the promise's future exactly once: publishes the outcome, makes every
+ * parked waiter runnable and queues every registered continuation. Nothing user
+ * supplied runs here; callbacks run from the run loop. */
 static bool promise_complete(wasmos_promise_t* promise, int32_t status, uintptr_t value) {
-    wasmos_future_t* future;
-    wasmos_wasm_coroutine_t* waiter;
+    wasmos_future_t* future = promise ? promise->future : NULL;
+    coroutines_coroutine_t* waiter;
     wasmos_future_continuation_t* continuation;
-    if (!promise || !(future = promise->future) || future->state != WASMOS_FUTURE_PENDING)
+    if (!future || future->state != WASMOS_FUTURE_PENDING)
         return false;
     future->state = status == 0 ? WASMOS_FUTURE_READY : WASMOS_FUTURE_FAILED;
     future->status = status;
@@ -93,17 +117,16 @@ static bool promise_complete(wasmos_promise_t* promise, int32_t status, uintptr_
     waiter = future->waiters;
     future->waiters = NULL;
     while (waiter) {
-        wasmos_wasm_coroutine_t* next = waiter->wait_next;
+        coroutines_coroutine_t* next = waiter->wait_next;
         waiter->wait_next = NULL;
-        coroutine_ready(waiter);
+        coroutines_make_ready(waiter);
         waiter = next;
     }
     continuation = future->continuations;
     future->continuations = NULL;
     while (continuation) {
         wasmos_future_continuation_t* next = continuation->next;
-        if (continuation->active)
-            continuation_enqueue(future->runtime, continuation);
+        continuation_schedule(future->runtime, continuation);
         continuation = next;
     }
     return true;
@@ -127,52 +150,52 @@ bool wasmos_future_poll(const wasmos_future_t* future, int32_t* out_status, uint
     return true;
 }
 
-/* TODO(#664): wasmos_future_await, wasmos_wasm_coroutine_join and
- * wasmos_wasm_coroutine_run_budget refuse misuse (no future, no running task,
- * another runtime, re-entry) with a bare -1, which a caller cannot tell from a
- * future rejected with -1. */
+/* TODO(#664): wasmos_future_await, the runtimes' join and run_budget, and the
+ * native spawn refuse misuse (no future, no running coroutine, another runtime,
+ * re-entry, an invalid spawn argument) with a bare -1, which a caller of await
+ * or join cannot tell from a future rejected with -1. */
 int wasmos_future_await(wasmos_future_t* future, uintptr_t* out_value) {
-    wasmos_wasm_runtime_t* runtime;
-    wasmos_wasm_coroutine_t* coroutine;
     if (!future)
         return -1;
-    if (future->state != WASMOS_FUTURE_PENDING) {
-        if (out_value)
-            *out_value = future->value;
-        return future->status;
+    if (future->state == WASMOS_FUTURE_PENDING) {
+        coroutines_runtime_t* runtime = g_current_runtime;
+        coroutines_coroutine_t* coroutine = wasmos_coroutines_current();
+        int parked;
+        if (!coroutine || coroutine->state != COROUTINES_RUNNING ||
+            (future->runtime && future->runtime != runtime))
+            return -1;
+        future->runtime = runtime;
+        coroutine->wait_next = future->waiters;
+        future->waiters = coroutine;
+        coroutine->state = COROUTINES_WAITING;
+        parked = wasmos_coroutines_park(runtime, coroutine);
+        if (parked != 0)
+            return parked;
+        if (future->state == WASMOS_FUTURE_PENDING)
+            return -1;
     }
-    runtime = future->runtime ? future->runtime : g_current_runtime;
-    coroutine = runtime ? runtime->current : NULL;
-    if (!coroutine || coroutine->state != WASMOS_WASM_COROUTINE_RUNNING ||
-        (future->runtime && future->runtime != runtime)) {
-        return -1;
-    }
-    future->runtime = runtime;
-    coroutine->wait_next = future->waiters;
-    future->waiters = coroutine;
-    coroutine->state = WASMOS_WASM_COROUTINE_WAITING;
-    return WASMOS_WASM_AWAIT_PENDING;
+    if (out_value)
+        *out_value = future->value;
+    return future->status;
 }
 
-int wasmos_wasm_coroutine_yield(void) {
-    return WASMOS_WASM_TASK_YIELDED;
-}
-
-int wasmos_wasm_coroutine_join(wasmos_wasm_coroutine_t* coroutine, int32_t* out_result) {
-    uintptr_t value = 0;
-    int status = coroutine ? wasmos_future_await(&coroutine->completion, &value) : -1;
-    if (status == 0 && out_result)
-        *out_result = (int32_t)(intptr_t)value;
-    return status;
-}
+/* ---- continuations ------------------------------------------------------- */
 
 static int32_t flat_forward_success(void* user, uintptr_t value, uintptr_t* out_value);
 static int32_t flat_forward_error(void* user, int32_t status, uintptr_t* out_value);
 
+/* Runs one queued continuation and settles its child future: a callback's 0
+ * resolves the child with the callback's output value, a negative return
+ * rejects it with that status, and any other positive return rejects it with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. A missing callback forwards the source
+ * outcome. A then_flat() SUCCESS callback's WASMOS_FUTURE_CHAIN_NEXT hands the
+ * child to the next future instead (wasmos_future_then_flat); from an error
+ * callback it is a positive status like any other. */
 static void continuation_dispatch(wasmos_future_continuation_t* continuation) {
     wasmos_future_t* future = continuation->future;
     uintptr_t value = 0;
     int32_t status;
+    bool chains = false;
     continuation->active = false;
     continuation->future = NULL;
     if (!future || future->state == WASMOS_FUTURE_PENDING)
@@ -183,14 +206,15 @@ static void continuation_dispatch(wasmos_future_continuation_t* continuation) {
                      : 0;
         if (!continuation->on_success)
             value = future->value;
+        chains = status == WASMOS_FUTURE_CHAIN_NEXT && continuation->group;
     } else {
         status = continuation->on_error
                      ? continuation->on_error(continuation->user, future->status, &value)
                      : future->status;
     }
-    if (status == WASMOS_FUTURE_CHAIN_NEXT && continuation->group) {
-        /* then_flat() parked the caller's adoption continuation in `group`;
-         * the child future adopts the next future's outcome through it. */
+    if (chains) {
+        /* then_flat() parked the caller's adoption continuation in `group`; the
+         * child adopts the next future's outcome through it. */
         wasmos_future_t* next = (wasmos_future_t*)value;
         wasmos_future_continuation_t* adopt = (wasmos_future_continuation_t*)continuation->group;
         continuation->group = NULL;
@@ -202,66 +226,15 @@ static void continuation_dispatch(wasmos_future_continuation_t* continuation) {
                                          &continuation->child_promise))
             (void)wasmos_promise_reject(&continuation->child_promise,
                                         WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED);
-    } else if (status == 0)
+    } else if (status == 0) {
         (void)wasmos_promise_resolve(&continuation->child_promise, value);
-    else
+    } else {
         (void)wasmos_promise_reject(&continuation->child_promise,
                                     status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
-}
-
-int wasmos_wasm_coroutine_run_budget(wasmos_wasm_runtime_t* runtime, size_t budget) {
-    int resumed = 0;
-    if (!runtime || runtime->running)
-        return -1;
-    runtime->running = true;
-    for (;;) {
-        wasmos_wasm_coroutine_t* coroutine;
-        if (budget != 0 && (coroutine = coroutine_dequeue(runtime)) != NULL) {
-            uintptr_t value = 0;
-            int32_t status;
-            runtime->current = coroutine;
-            coroutine->state = WASMOS_WASM_COROUTINE_RUNNING;
-            resumed++;
-            budget--;
-            g_current_runtime = runtime;
-            status = coroutine->resume(coroutine->user, &value);
-            g_current_runtime = NULL;
-            runtime->current = NULL;
-            if (status == WASMOS_WASM_TASK_YIELDED) {
-                if (coroutine->state == WASMOS_WASM_COROUTINE_RUNNING) {
-                    coroutine->state = WASMOS_WASM_COROUTINE_READY;
-                    coroutine_enqueue(runtime, coroutine);
-                }
-            } else {
-                /* COMPLETE resolves with the output value; a negative status
-                 * rejects with itself, and a positive one other than YIELDED
-                 * names no failure, so it rejects with BAD_FUTURE_STATUS rather
-                 * than leaving the completion PENDING behind a DEAD task. */
-                coroutine->result = status;
-                coroutine->state = WASMOS_WASM_COROUTINE_DEAD;
-                if (status == WASMOS_WASM_TASK_COMPLETE)
-                    (void)wasmos_promise_resolve(&coroutine->completion_promise, value);
-                else
-                    (void)wasmos_promise_reject(&coroutine->completion_promise,
-                                                status < 0 ? status
-                                                           : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
-            }
-            continue;
-        }
-        wasmos_future_continuation_t* continuation = continuation_dequeue(runtime);
-        if (!continuation)
-            break;
-        continuation_dispatch(continuation);
     }
-    runtime->running = false;
-    return resumed;
 }
 
-int wasmos_wasm_coroutine_run(wasmos_wasm_runtime_t* runtime) {
-    return wasmos_wasm_coroutine_run_budget(runtime, (size_t)-1);
-}
-
-wasmos_future_t* wasmos_future_then(wasmos_wasm_runtime_t* runtime, wasmos_future_t* future,
+wasmos_future_t* wasmos_future_then(coroutines_runtime_t* runtime, wasmos_future_t* future,
                                     wasmos_future_continuation_t* continuation,
                                     wasmos_future_success_fn_t on_success,
                                     wasmos_future_error_fn_t on_error, void* user) {
@@ -269,6 +242,9 @@ wasmos_future_t* wasmos_future_then(wasmos_wasm_runtime_t* runtime, wasmos_futur
         (future->runtime && future->runtime != runtime))
         return NULL;
     future->runtime = runtime;
+    /* The whole record is rewritten, `group` included: a stale group pointer
+     * from an earlier registration would read as a then_flat() adoption
+     * record. */
     *continuation = (wasmos_future_continuation_t){.future = future,
                                                    .on_success = on_success,
                                                    .on_error = on_error,
@@ -279,29 +255,33 @@ wasmos_future_t* wasmos_future_then(wasmos_wasm_runtime_t* runtime, wasmos_futur
     if (future->state == WASMOS_FUTURE_PENDING) {
         continuation->next = future->continuations;
         future->continuations = continuation;
-    } else
-        continuation_enqueue(runtime, continuation);
+    } else {
+        continuation_schedule(runtime, continuation);
+    }
     return &continuation->child;
 }
 
+/* The adoption callbacks then_flat() registers on the next future: they settle
+ * the flat child (`user` is its promise) with the next future's outcome. Their
+ * own return settles only the adoption record's child, which nothing
+ * observes. */
 static int32_t flat_forward_success(void* user, uintptr_t value, uintptr_t* out_value) {
     wasmos_promise_t* promise = user;
     if (!promise || !wasmos_promise_resolve(promise, value))
-        return -1;
-    if (out_value)
-        *out_value = value;
+        return WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED;
+    *out_value = value;
     return 0;
 }
+
 static int32_t flat_forward_error(void* user, int32_t status, uintptr_t* out_value) {
     wasmos_promise_t* promise = user;
     if (!promise || !wasmos_promise_reject(promise, status))
-        return -1;
-    if (out_value)
-        *out_value = 0;
+        return WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED;
+    *out_value = 0;
     return status;
 }
 
-wasmos_future_t* wasmos_future_then_flat(wasmos_wasm_runtime_t* runtime, wasmos_future_t* future,
+wasmos_future_t* wasmos_future_then_flat(coroutines_runtime_t* runtime, wasmos_future_t* future,
                                          wasmos_future_continuation_t* continuation,
                                          wasmos_future_continuation_t* adopt_continuation,
                                          wasmos_future_success_fn_t on_success,
@@ -314,12 +294,6 @@ wasmos_future_t* wasmos_future_then_flat(wasmos_wasm_runtime_t* runtime, wasmos_
         return NULL;
     continuation->group = (wasmos_future_group_t*)adopt_continuation;
     return child;
-}
-
-static void group_callback_complete(wasmos_future_group_t* group) {
-    group->completed++;
-    if (group->completed == group->count)
-        group->active = false;
 }
 
 static void continuation_list_remove(wasmos_future_continuation_t** head,
@@ -342,10 +316,10 @@ static void continuation_list_remove(wasmos_future_continuation_t** head,
     }
 }
 
-/* Detach a still-registered continuation from its pending source future's list,
- * or from the runtime dispatch queue if its source already settled. A
- * dispatched continuation has active == false and is left untouched. */
-static void continuation_cancel(wasmos_wasm_runtime_t* runtime,
+/* Detaches a still-registered continuation from wherever it sits: the pending
+ * source future's list, or the runtime's dispatch queue once its source has
+ * settled. A dispatched continuation has active == false and is left alone. */
+static void continuation_cancel(coroutines_runtime_t* runtime,
                                 wasmos_future_continuation_t* continuation) {
     wasmos_future_t* future;
     if (!continuation || !continuation->active)
@@ -361,8 +335,16 @@ static void continuation_cancel(wasmos_wasm_runtime_t* runtime,
     continuation->active = false;
 }
 
-/* Called once a group has settled to release its remaining source continuations
- * so caller-owned group storage need not outlive slow sources. */
+/* ---- race / all ---------------------------------------------------------- */
+
+static void group_callback_complete(wasmos_future_group_t* group) {
+    group->completed++;
+    if (group->completed == group->count)
+        group->active = false;
+}
+
+/* Releases a settled group's remaining source continuations, so caller-owned
+ * group storage need not outlive slow sources. */
 static void future_group_abandon(wasmos_future_group_t* group) {
     if (!group || !group->continuations)
         return;
@@ -371,11 +353,13 @@ static void future_group_abandon(wasmos_future_group_t* group) {
     group->active = false;
 }
 
+/* A group member's callbacks; `user` is the member's continuation record. Their
+ * own return settles only that record's child, which nothing observes. */
 static int32_t group_success(void* user, uintptr_t value, uintptr_t* out_value) {
     wasmos_future_continuation_t* continuation = user;
     wasmos_future_group_t* group = continuation ? continuation->group : NULL;
     if (!group || !group->active)
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS;
     if (group->kind == WASMOS_FUTURE_GROUP_RACE) {
         if (!group->settled) {
             group->settled = true;
@@ -391,25 +375,44 @@ static int32_t group_success(void* user, uintptr_t value, uintptr_t* out_value) 
         }
     }
     group_callback_complete(group);
-    if (out_value)
-        *out_value = value;
+    *out_value = value;
     return 0;
 }
 
 static int32_t group_error(void* user, int32_t status, uintptr_t* out_value) {
     wasmos_future_continuation_t* continuation = user;
     wasmos_future_group_t* group = continuation ? continuation->group : NULL;
-    if (!group || !group->active || status >= 0)
-        return -1;
+    int32_t error = status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS;
+    if (!group || !group->active)
+        return error;
     if (!group->settled) {
         group->settled = true;
-        (void)wasmos_promise_reject(&group->promise, status);
+        (void)wasmos_promise_reject(&group->promise, error);
         future_group_abandon(group);
     }
     group_callback_complete(group);
-    if (out_value)
-        *out_value = 0;
-    return status;
+    *out_value = 0;
+    return error;
+}
+
+/* Whether a race/all call may register: every argument present, count > 0, a
+ * values array for all(), the group record not active from an earlier
+ * unsettled call, and every input present, unpinned or pinned to `runtime`,
+ * with an inactive continuation record. */
+static bool future_group_inputs_valid(coroutines_runtime_t* runtime, wasmos_future_group_t* group,
+                                      wasmos_future_t* const* inputs, size_t count,
+                                      uintptr_t* values,
+                                      wasmos_future_continuation_t* continuations,
+                                      wasmos_future_group_kind_t kind) {
+    if (!runtime || !group || group->active || !inputs || !continuations || count == 0 ||
+        (kind == WASMOS_FUTURE_GROUP_ALL && !values))
+        return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!inputs[i] || continuations[i].active ||
+            (inputs[i]->runtime && inputs[i]->runtime != runtime))
+            return false;
+    }
+    return true;
 }
 
 /* Registers every source or none. A record whose group is still active is
@@ -425,18 +428,11 @@ static int32_t group_error(void* user, int32_t status, uintptr_t* out_value) {
  * while a continuation chained on that future is still queued; resetting the
  * future strands that continuation or hands it the next group's result. */
 static wasmos_future_t*
-future_group_start(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
+future_group_start(coroutines_runtime_t* runtime, wasmos_future_group_t* group,
                    wasmos_future_t* const* inputs, size_t count, uintptr_t* values,
                    wasmos_future_continuation_t* continuations, wasmos_future_group_kind_t kind) {
-    if (!runtime || !group || group->active || !inputs || !continuations || count == 0 ||
-        (kind == WASMOS_FUTURE_GROUP_ALL && !values))
+    if (!future_group_inputs_valid(runtime, group, inputs, count, values, continuations, kind))
         return NULL;
-    for (size_t i = 0; i < count; ++i) {
-        if (!inputs[i] || continuations[i].active ||
-            (inputs[i]->runtime && inputs[i]->runtime != runtime)) {
-            return NULL;
-        }
-    }
     *group = (wasmos_future_group_t){.runtime = runtime,
                                      .continuations = continuations,
                                      .values = values,
@@ -468,16 +464,82 @@ future_group_start(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
     return &group->future;
 }
 
-wasmos_future_t* wasmos_future_race(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
+wasmos_future_t* wasmos_future_race(coroutines_runtime_t* runtime, wasmos_future_group_t* group,
                                     wasmos_future_t* const* inputs, size_t count,
                                     wasmos_future_continuation_t* continuations) {
     return future_group_start(
         runtime, group, inputs, count, NULL, continuations, WASMOS_FUTURE_GROUP_RACE);
 }
 
-wasmos_future_t* wasmos_future_all(wasmos_wasm_runtime_t* runtime, wasmos_future_group_t* group,
+wasmos_future_t* wasmos_future_all(coroutines_runtime_t* runtime, wasmos_future_group_t* group,
                                    wasmos_future_t* const* inputs, size_t count, uintptr_t* values,
                                    wasmos_future_continuation_t* continuations) {
     return future_group_start(
         runtime, group, inputs, count, values, continuations, WASMOS_FUTURE_GROUP_ALL);
+}
+
+/* ---- the scheduler ------------------------------------------------------- */
+
+wasmos_future_t* wasmos_coroutines_start(coroutines_runtime_t* runtime,
+                                         coroutines_coroutine_t* coroutine) {
+    coroutine->runtime = runtime;
+    coroutine->next = NULL;
+    coroutine->wait_next = NULL;
+    coroutine->result = 0;
+    coroutine->state = COROUTINES_READY;
+    wasmos_future_init(&coroutine->completion, &coroutine->completion_promise);
+    coroutine->completion.runtime = runtime;
+    coroutines_enqueue(runtime, coroutine);
+    return &coroutine->completion;
+}
+
+void wasmos_coroutines_finish(coroutines_coroutine_t* coroutine, int32_t result, int32_t status,
+                              uintptr_t value) {
+    coroutine->result = result;
+    coroutine->state = COROUTINES_DEAD;
+    if (status == 0)
+        (void)wasmos_promise_resolve(&coroutine->completion_promise, value);
+    else
+        (void)wasmos_promise_reject(&coroutine->completion_promise,
+                                    status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
+}
+
+int wasmos_coroutines_run_budget(coroutines_runtime_t* runtime, size_t budget) {
+    int resumed = 0;
+    if (!runtime || runtime->running)
+        return -1;
+    runtime->running = true;
+    for (;;) {
+        coroutines_coroutine_t* coroutine = budget != 0u ? coroutines_dequeue(runtime) : NULL;
+        wasmos_future_continuation_t* continuation;
+        if (coroutine) {
+            coroutines_runtime_t* outer = g_current_runtime;
+            runtime->current = coroutine;
+            coroutine->state = COROUTINES_RUNNING;
+            resumed++;
+            budget--;
+            g_current_runtime = runtime;
+            wasmos_coroutines_resume(runtime, coroutine);
+            g_current_runtime = outer;
+            runtime->current = NULL;
+            continue;
+        }
+        continuation = continuation_dequeue(runtime);
+        if (!continuation)
+            break;
+        continuation_dispatch(continuation);
+    }
+    runtime->running = false;
+    return resumed;
+}
+
+int wasmos_coroutines_join(coroutines_coroutine_t* coroutine, int32_t* out_result) {
+    uintptr_t value = 0;
+    int status;
+    if (!coroutine)
+        return -1;
+    status = wasmos_future_await(&coroutine->completion, &value);
+    if (status == 0 && out_result)
+        *out_result = (int32_t)(intptr_t)value;
+    return status;
 }

@@ -39,9 +39,9 @@ typedef enum wasmos_future_state {
 
 /* Saved machine state of a suspended coroutine: the stack pointer, the
  * platform ABI's callee-saved registers, and the address to resume at. The
- * field order is part of the contract with coroutine_native_<arch>.S, which
- * addresses these by byte offset; coroutine_native.c static-asserts the
- * offsets and the struct size. */
+ * field order is part of the contract with
+ * src/shared/coroutines/coroutines_<arch>.S, which addresses these by byte
+ * offset; coroutines_native.c static-asserts the offsets and the struct size. */
 #if defined(__x86_64__) && !defined(__wasm__)
 typedef struct wasmos_native_coroutine_context {
     uintptr_t rsp;
@@ -78,13 +78,21 @@ typedef struct wasmos_native_coroutine_runtime wasmos_native_coroutine_runtime_t
 typedef struct wasmos_future_continuation wasmos_future_continuation_t;
 typedef struct wasmos_future_group wasmos_future_group_t;
 
-/* Return zero to resolve the chained future with out_value, or a negative
- * status to reject it. */
+/* A then_flat() success callback's return that hands the chained child to the
+ * next future, passed in out_value (wasmos_future_then_flat). The value is the
+ * WASM runtime's WASMOS_FUTURE_CHAIN_NEXT. */
+enum { WASMOS_FUTURE_CHAIN_NEXT = 2 };
+
+/* Continuation callbacks. Both return 0 to resolve the chained child future
+ * with *out_value, or a negative status to reject it; any positive return
+ * rejects it with WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS (except
+ * WASMOS_FUTURE_CHAIN_NEXT from a then_flat() success callback). */
 typedef int32_t (*wasmos_future_success_fn_t)(void* user, uintptr_t value, uintptr_t* out_value);
 typedef int32_t (*wasmos_future_error_fn_t)(void* user, int32_t status, uintptr_t* out_value);
 
 /* Caller-owned single-settlement cell. `runtime` is bound lazily by the first
- * await/then/group that touches the future and pins it to that runtime. */
+ * await/then/group that touches the future and pins it to that runtime; a
+ * task's completion future is bound to the task's runtime when it starts. */
 typedef struct wasmos_future {
     wasmos_future_state_t state;
     int32_t status; /* 0 while pending or ready; negative once FAILED */
@@ -142,7 +150,10 @@ struct wasmos_future_continuation {
     wasmos_future_success_fn_t on_success;
     wasmos_future_error_fn_t on_error;
     void* user;
-    wasmos_future_group_t* group; /* set only for a race/all member */
+    /* Owning group for a race/all member. wasmos_future_then_flat() reuses this
+     * slot to carry the adoption continuation instead, so it is only a
+     * wasmos_future_group_t* when the continuation was registered by a group. */
+    wasmos_future_group_t* group;
     size_t group_index;
     wasmos_future_t child;
     wasmos_promise_t child_promise;
@@ -247,16 +258,31 @@ bool wasmos_future_poll(const wasmos_future_t* future, int32_t* out_status, uint
  * future belongs to another runtime. */
 int wasmos_future_await(wasmos_future_t* future, uintptr_t* out_value);
 /* Registers a scheduled transformation and returns its child future, or NULL
- * on invalid input. A missing success/error callback forwards that outcome.
- * A callback's non-zero return rejects the child: a negative one with itself,
- * a positive one with WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. There is no native then_flat: the
- * WASM-only WASMOS_FUTURE_CHAIN_NEXT protocol has no counterpart here, and a stackful coroutine
- * chains by awaiting the next future directly. */
+ * when an argument is NULL, the continuation is already active, or the future
+ * is pinned to a different runtime. A missing success/error callback forwards
+ * that outcome. A callback's non-zero return rejects the child: a negative one
+ * with itself, a positive one with WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. */
 wasmos_future_t* wasmos_future_then(wasmos_native_coroutine_runtime_t* runtime,
                                     wasmos_future_t* future,
                                     wasmos_future_continuation_t* continuation,
                                     wasmos_future_success_fn_t on_success,
                                     wasmos_future_error_fn_t on_error, void* user);
+/* then() whose success callback may return WASMOS_FUTURE_CHAIN_NEXT with the
+ * next future in out_value; the returned child then adopts that future's
+ * eventual outcome. `adopt_continuation` is a second caller-owned record, used
+ * only on that path to register on the next future; it must be distinct from
+ * `continuation`, inactive, and live until the child settles. Returns NULL on
+ * the same conditions as wasmos_future_then(), or when adopt_continuation is
+ * NULL. A CHAIN_NEXT with a NULL next future, or one the adoption record cannot
+ * register on, rejects the child with WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED. A
+ * coroutine can instead await the next future directly; then_flat() chains
+ * without one. */
+wasmos_future_t* wasmos_future_then_flat(wasmos_native_coroutine_runtime_t* runtime,
+                                         wasmos_future_t* future,
+                                         wasmos_future_continuation_t* continuation,
+                                         wasmos_future_continuation_t* adopt_continuation,
+                                         wasmos_future_success_fn_t on_success,
+                                         wasmos_future_error_fn_t on_error, void* user);
 
 /* Register every source before returning. The inputs array is consumed during
  * this call, but group and continuations[count] must remain live until the

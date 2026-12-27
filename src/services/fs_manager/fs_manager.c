@@ -3577,7 +3577,13 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
 
     if (type == SVC_IPC_CLASS_EVENT) {
         /* Existence event for FSMGR_BACKEND_CLASS: arg0=event, arg1=instance,
-         * arg2=provider endpoint, arg3=pid. */
+         * arg2=provider endpoint, arg3=pid. Only the process manager sends
+         * these (from its proc endpoint, process_manager_services.c); one from
+         * anyone else would unpublish a mount (REMOVE) or open channels to an
+         * impostor (ADD), and is dropped. */
+        if (source != g_proc_endpoint) {
+            return;
+        }
         if (arg0 == (int32_t)SVC_CLASS_EVENT_ADD) {
             fsmgr_backend_sight(arg2f, arg3f);
         } else if (arg0 == (int32_t)SVC_CLASS_EVENT_REMOVE) {

@@ -17,12 +17,12 @@
  * While any of them is outstanding the server is parked on the loop's select
  * set, never in a receive on one reply.
  *
- * With the argument `close` the server listens on CLOSE_LISTEN_PORT and, right
- * after ringing the TX doorbell for the echo, closes the accepted socket
- * (NET_IPC_CLOSE) instead of waiting for net-stack to drain the TX ring. The
- * close hands what the ring holds to the transport before it closes the pcb
- * (docs/architecture/22, "Socket State Machine"), so the peer still receives
- * the echo.
+ * With the argument `close` the server listens on CLOSE_LISTEN_PORT, writes the
+ * echo into the accepted socket's TX ring WITHOUT ringing the TX doorbell, and
+ * closes the socket (NET_IPC_CLOSE) at once. Nothing but the close can drain
+ * that ring: the close hands what the ring holds to the transport before it
+ * closes the pcb (docs/architecture/22, "Socket State Machine"), so the peer
+ * still receives the echo.
  *
  * The host reaches the guest listener through a QEMU SLIRP hostfwd rule (see
  * tests/test_net_stack_tcp_server_e2e.py). */
@@ -346,15 +346,11 @@ int main(int argc, char** argv) {
                 accept_bufs.tx_bid, &rx_write, sizeof(rx_write), RING_OFF_WRITE) != 0) {
             break;
         }
-        g_tx_error = wasmos_ipc_notify(tx_doorbell);
-        if (g_tx_error != 0) {
-            break;
-        }
-        puts("[net-tcp-srv] echoed");
-        g_echoed = 1;
         if (close_after_echo) {
-            /* The doorbell ring and the CLOSE are both pending at net-stack;
-             * the CLOSE drains the ring before it closes the pcb. */
+            /* No doorbell: the close alone drains what the ring holds before
+             * it closes the pcb, so only a close that drains delivers the
+             * echo. */
+            g_echoed = 1;
             if (srv_request(reply_ep, NET_IPC_CLOSE, accept_id, 0, 0, 0, &message) != 0) {
                 puts("[net-tcp-srv] close failed");
                 return 1;
@@ -362,6 +358,12 @@ int main(int argc, char** argv) {
             puts("[net-tcp-srv] closed");
             break;
         }
+        g_tx_error = wasmos_ipc_notify(tx_doorbell);
+        if (g_tx_error != 0) {
+            break;
+        }
+        puts("[net-tcp-srv] echoed");
+        g_echoed = 1;
         /* The echo sits in the TX ring this app owns until net-stack drains it
          * (advancing the ring's `read`). Exiting first ends the ring's borrow,
          * the kernel takes the ring away from net-stack, and the echo with it

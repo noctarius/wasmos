@@ -466,6 +466,24 @@ static void test_a_dead_endpoint_does_not_hold_the_turn(void) {
           "the receiver's messages are taken past a dead added endpoint");
 }
 
+/* A receive that fails on the receiver endpoint itself passes the turn on as
+ * a failure on an added endpoint does: the drain goes on with the other
+ * endpoints and returns how many it dispatched, as the WASM loop's does. */
+static void test_a_failing_receiver_does_not_end_the_drain(void) {
+    wasmos_sys_native_event_loop_t loop;
+    begin(&loop, 1u);
+    (void)wasmos_sys_native_event_set_default(&loop, on_default, "default");
+    (void)wasmos_sys_native_event_loop_add_endpoint(&loop, OTHER_EP);
+    g_dead_endpoint = LOOP_EP;
+    inbox_push_to(OTHER_EP, PEER_EP, 0x301u, 1u, 0);
+    inbox_push_to(OTHER_EP, PEER_EP, 0x301u, 2u, 0);
+    CHECK(wasmos_sys_native_event_loop_poll(&loop, 4u) == 2,
+          "the added endpoint's messages are taken past a failing receiver");
+    CHECK(traced("default") == 2, "both reach the default handler");
+    CHECK(wasmos_sys_native_event_loop_poll(&loop, 4u) == 0,
+          "a failing receiver with nothing elsewhere is an empty drain");
+}
+
 static void test_a_reply_on_an_added_endpoint_resolves_its_intent(void) {
     wasmos_sys_native_event_loop_t loop;
     begin(&loop, 1u);
@@ -724,6 +742,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_health_probe_is_answered_by_the_loop),
         WASMOS_TEST_CASE(test_endpoints_are_taken_from_in_turn),
         WASMOS_TEST_CASE(test_a_dead_endpoint_does_not_hold_the_turn),
+        WASMOS_TEST_CASE(test_a_failing_receiver_does_not_end_the_drain),
         WASMOS_TEST_CASE(test_a_reply_on_an_added_endpoint_resolves_its_intent),
         WASMOS_TEST_CASE(test_a_probe_on_an_added_endpoint_is_answered_from_it),
         WASMOS_TEST_CASE(test_add_endpoint_refusals),

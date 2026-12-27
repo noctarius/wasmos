@@ -1261,6 +1261,25 @@ static void test_single_message_polls_take_in_turn(void) {
  * as an empty one is: a park whose receive from it fails takes from the loop's
  * other endpoints instead of reporting nothing, so the receiver's queue is
  * still served. */
+/* A receive that fails on the receiver endpoint itself passes the turn on as
+ * a failure on an added endpoint does: the drain goes on with the other
+ * endpoints and returns how many it dispatched, as the native loop's does. */
+static void test_a_failing_receiver_does_not_end_the_drain(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1);
+    (void)wasmos_sys_event_loop_add_endpoint(&loop, 5);
+    wasmos_sys_event_register(&loop, 0x7100, on_handler, (void*)"handler");
+    g_dead_endpoint = 1;
+    inbox_push_to(5, PEER_EP, 0x7100, 0, 0x11);
+    inbox_push_to(5, PEER_EP, 0x7100, 0, 0x12);
+    CHECK(wasmos_sys_event_loop_drain(&loop, 4) == 2,
+          "the added endpoint's messages are taken past a failing receiver");
+    CHECK(g_trace_count == 2 && g_trace[1].arg0 == 0x12, "in order");
+    CHECK(wasmos_sys_event_loop_drain(&loop, 4) == 0,
+          "a failing receiver with nothing elsewhere is an empty drain");
+}
+
 static void test_a_dead_endpoint_does_not_hold_the_turn(void) {
     reset();
     wasmos_sys_event_loop_t loop;
@@ -1768,6 +1787,8 @@ int main(void) {
          test_a_foreign_endpoint_in_the_set_is_left_queued},
         {"L35 single-message polls take in turn", test_single_message_polls_take_in_turn},
         {"L36 a dead endpoint does not hold the turn", test_a_dead_endpoint_does_not_hold_the_turn},
+        {"L49 a failing receiver does not end the drain",
+         test_a_failing_receiver_does_not_end_the_drain},
         {"L24 a reply on an added endpoint resolves its intent",
          test_a_reply_on_an_added_endpoint_resolves_its_intent},
         {"L25 a probe on an added endpoint is answered from it",

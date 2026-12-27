@@ -280,7 +280,7 @@ static void on_any(void* user, const nd_ipc_message_t* msg) {
 }
 
 /* Regression: #658. The native event loop names each of its refusals and
- * passes a transport status on, as the WASM loop does. */
+ * passes a send's transport status on, as the WASM loop does. */
 static int test_native_loop_refusals_are_named(void) {
     wasmos_driver_api_t api = {0};
     wasmos_sys_native_event_loop_t loop;
@@ -337,10 +337,12 @@ static int test_native_loop_refusals_are_named(void) {
         WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL) {
         return __LINE__;
     }
+    /* A failing receive is passed over like an empty queue, as the WASM loop
+     * passes it over: the poll dispatched nothing. */
     empty_is_error = 1u;
     int32_t rc = wasmos_sys_native_event_loop_poll(&loop, 1u);
     empty_is_error = 0u;
-    return rc == -5 ? 0 : __LINE__; /* the receive's own status */
+    return rc == 0 ? 0 : __LINE__;
 }
 
 /* Regression: #658. The native blocking helpers name their own refusals and

@@ -489,10 +489,9 @@ int32_t wasmos_sys_native_intent_on_reject(wasmos_sys_native_event_loop_t* loop,
  * every hangup hook. Every message
  * other than a probe then goes to the matching intent, else the handler for its
  * type, else the default handler; a message matching none of those is still
- * counted as handled and dropped. An empty queue ends the drain early. A receive error on the
- * receiver endpoint mid-drain returns that receive's status, discarding the
- * count of what was already dispatched, so the return is a progress hint and
- * not an exact tally. */
+ * counted as handled and dropped. An empty queue ends the drain early. An
+ * endpoint whose receive fails, the receiver included, is passed over like an
+ * empty one, so the return is the number of messages dispatched. */
 int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, uint32_t budget);
 /* Take messages from `endpoint` as well as from the receiver endpoint: poll()
  * receives from each in turn, and a handler tells them apart by

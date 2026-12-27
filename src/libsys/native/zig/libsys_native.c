@@ -921,9 +921,9 @@ int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
 
 /* Receive the next queued message from one of the loop's endpoints, starting
  * after the endpoint the previous take used: 0 with *out filled, 1 when every
- * endpoint is empty. An added endpoint whose receive fails (destroyed, or no
- * longer this service's) is skipped like an empty one, so it cannot starve the
- * others; a failure of the receiver endpoint itself is returned. */
+ * endpoint is empty. An endpoint whose receive fails (destroyed, or no longer
+ * this service's), the receiver included, is skipped like an empty one, so it
+ * cannot starve the others (doc 14, "Event Loop"). */
 static int32_t native_take(wasmos_sys_native_event_loop_t* loop, uint32_t ctx_id,
                            nd_ipc_message_t* out) {
     const uint32_t count = 1u + loop->extra_count;
@@ -935,9 +935,6 @@ static int32_t native_take(wasmos_sys_native_event_loop_t* loop, uint32_t ctx_id
         if (rc == 0) {
             loop->take_cursor = (slot + 1u) % count;
             return 0;
-        }
-        if (rc != 1 && slot == 0u) {
-            return rc;
         }
     }
     return 1;
@@ -958,12 +955,8 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
     native_take_doorbells(loop, ctx_id);
     for (i = 0; i < budget; ++i) {
         nd_ipc_message_t msg;
-        int32_t rc = native_take(loop, ctx_id, &msg);
-        if (rc == 1) {
+        if (native_take(loop, ctx_id, &msg) != 0) {
             break;
-        }
-        if (rc != 0) {
-            return rc;
         }
         handled++;
         /* A liveness probe is answered by the loop itself, before the intents:

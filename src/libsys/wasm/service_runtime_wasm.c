@@ -32,8 +32,16 @@ int32_t wasmos_sys_wasm_async_run(wasmos_sys_wasm_async_config_t* config, int32_
     while (config->root.state != WASMOS_WASM_COROUTINE_DEAD) {
         if (wasmos_wasm_coroutine_run_budget(&config->runtime, 1u) < 0)
             return WASMOS_ERR_DRIVER_EVENT_LOOP;
-        if (config->root.state == WASMOS_WASM_COROUTINE_WAITING) {
-            /* The root task is parked on a future: poll parks on the wrapper's
+        if (config->root.state != WASMOS_WASM_COROUTINE_WAITING) {
+            continue;
+        }
+        if (config->runtime.ready_head) {
+            /* Another task is ready, and the root may be waiting on it: take
+             * what is already queued without parking, so that task runs on
+             * the next pass. */
+            (void)wasmos_sys_event_loop_drain(&config->event_loop, 1);
+        } else {
+            /* Every task is parked on a future: poll parks on the wrapper's
              * select-set until a reply lands, so this loop does not spin. */
             (void)wasmos_sys_event_loop_poll(&config->event_loop, 1);
         }

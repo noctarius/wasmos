@@ -2792,8 +2792,9 @@ unlinks the sources that are still pending.
 (drivers and services) runs the global `wasmos_async_service` configuration and
 `async_wasmos_main` (applications) runs `wasmos_async_app`. Both create the reply
 endpoint and the event loop, start the root task, and alternate one task resume with
-one event-loop poll. While the root task waits, the poll parks on the loop's select
-set.
+one turn of the event loop while the root task waits. With another task ready that
+turn drains what is queued without parking; with none it is a poll, which parks on
+the loop's select set.
 
 `tests/unit/test_wasm_coroutine.c` runs the C core as host code and validates
 cooperative yield order, plain pending-future runtime binding, parking/wakeup,

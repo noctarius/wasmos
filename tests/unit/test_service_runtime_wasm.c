@@ -17,19 +17,22 @@
 int32_t wasmos_ipc_create_endpoint(void) {
     return 5;
 }
+/* The select set a case gives the runtime's loop: -1 (the default) gives it
+ * none, so its poll never parks; a positive id gives it one, and every park
+ * on it is counted by wasmos_ipc_select_wait. */
+static int32_t g_select_id = -1;
 int32_t wasmos_ipc_select_create(void) {
-    return -1; /* no select set: the runtime's loop is never parked here */
+    return g_select_id;
 }
 int32_t wasmos_ipc_select_add(int32_t s, int32_t e) {
-    (void)s;
     (void)e;
-    return -1;
+    return s > 0 ? 0 : -1;
 }
 int32_t wasmos_ipc_select_destroy(int32_t s) {
     (void)s;
     return -1;
 }
-/* Reached only by a root task left waiting on a reply, which no case starts. */
+/* No message ever arrives: every endpoint is empty. */
 int32_t wasmos_ipc_drain(int32_t endpoint) {
     (void)endpoint;
     return 0;
@@ -64,8 +67,19 @@ int32_t wasmos_ipc_notification_take(int32_t endpoint) {
 int32_t wasmos_sched_ticks(void) {
     return 0;
 }
+/* A park on the loop's select set. No message ever arrives here, so a real
+ * park would block for good; this one counts the park, and whether a task of
+ * the runtime was ready to run when it was made, and returns a failure so the
+ * case ends. */
+static uint32_t g_parks;
+static uint32_t g_parks_with_ready_task;
 int32_t wasmos_ipc_select_wait(int32_t s) {
     (void)s;
+    const wasmos_wasm_runtime_t* runtime = wasmos_sys_wasm_async_runtime();
+    g_parks++;
+    if (runtime && runtime->ready_head) {
+        g_parks_with_ready_task++;
+    }
     return -1;
 }
 int32_t wasmos_ipc_select_wait_timeout(int32_t s, int32_t ms) {
@@ -94,6 +108,66 @@ static int32_t complete_with_zero(void* user, uintptr_t* out_value) {
 }
 
 static wasmos_sys_wasm_async_config_t g_config;
+
+static int32_t child_completes_with_41(void* user, uintptr_t* out_value) {
+    (void)user;
+    *out_value = 41u;
+    return WASMOS_WASM_TASK_COMPLETE;
+}
+
+/* A root task that starts a second task on the pump's runtime and awaits its
+ * completion, then completes with the child's value plus one. */
+typedef struct {
+    int32_t step;
+    wasmos_wasm_coroutine_t child;
+    wasmos_future_t* child_done;
+} root_with_child_t;
+
+static int32_t root_awaits_a_child(void* user, uintptr_t* out_value) {
+    root_with_child_t* state = user;
+    uintptr_t value = 0u;
+    if (state->step == 0) {
+        state->child_done = wasmos_async_start(
+            wasmos_sys_wasm_async_runtime(), &state->child, child_completes_with_41, NULL);
+        if (!state->child_done) {
+            return WASMOS_ERR_DRIVER_EVENT_LOOP;
+        }
+        state->step = 1;
+    }
+    const int rc = wasmos_future_await(state->child_done, &value);
+    if (rc == WASMOS_WASM_AWAIT_PENDING) {
+        return WASMOS_WASM_TASK_YIELDED;
+    }
+    if (rc != 0) {
+        return rc;
+    }
+    *out_value = value + 1u;
+    return WASMOS_WASM_TASK_COMPLETE;
+}
+
+/* Regression: #1158 -- the pump resumed one task and, whenever the root was
+ * waiting, polled its event loop, which parks on the loop's select set. A
+ * root awaiting a task it started left that task on the ready queue, and the
+ * pump parked with no message to wake it: the service hung unless unrelated
+ * traffic arrived. The pump never parks while a task is ready. */
+static int test_a_root_awaiting_its_own_task_does_not_park(void) {
+    root_with_child_t state;
+    memset(&state, 0, sizeof(state));
+    memset(&g_config, 0, sizeof(g_config));
+    g_select_id = 3;
+    g_parks = g_parks_with_ready_task = 0u;
+    g_config.resume = root_awaits_a_child;
+    g_config.user = &state;
+    const int32_t rc = wasmos_sys_wasm_async_run(&g_config, 0, 0, 0, 0);
+    g_select_id = -1;
+    if (g_parks_with_ready_task != 0u) {
+        return __LINE__; /* the pump parked while the child was ready to run */
+    }
+    if (rc != 42) {
+        return __LINE__;
+    }
+    return 0;
+}
 
 /* Regression: #556 -- a rejected root task's code was collapsed to a bare -1,
  * so a driver that ended with, say, WASMOS_ERR_DRIVER_DEVICE_INIT exited with
@@ -126,6 +200,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_rejected_root_returns_its_code),
         WASMOS_TEST_CASE(test_a_completed_root_returns_its_value),
         WASMOS_TEST_CASE(test_a_config_without_a_task_is_an_event_loop_failure),
+        WASMOS_TEST_CASE(test_a_root_awaiting_its_own_task_does_not_park),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

@@ -1029,7 +1029,9 @@ milliseconds from now; `wasmos_sys_event_loop_cancel_timer` unlinks it.
 **Pre-park hooks.** `wasmos_sys_event_loop_add_park_hook(loop, hook)` takes a
 caller-owned record on an intrusive list;
 `wasmos_sys_event_loop_remove_park_hook` takes it off. The loop runs every hook
-immediately before it parks, and before a native `park`. The channel library
+immediately before it parks, and before a native `park` waits. The park's
+bound is taken after the hooks ran, so a timer a hook arms bounds that park,
+and one already due means no park. The channel library
 registers one per channel, to flush unflushed submissions on the client side
 and unpublished completions on the service side (§"Batched submission").
 

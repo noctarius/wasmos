@@ -170,7 +170,9 @@ its answer (#554).
   first message (`wasmos_ipc_select_wait_recv`), returning at once when one of
   the loop's endpoints already has one or a doorbell is raised. The park is
   bounded by the earliest timer or a positive `poll_timeout_ms`, whichever is
-  sooner; with a timer already due it does not park.
+  sooner, taken after the hooks ran, so a timer a hook arms bounds the park;
+  with a timer already due it does not park, and with one due before the
+  hooks it runs no hook.
 - After the wait and before any dispatch, runs every expired timer and takes
   every doorbell, running the callback of each raised one (doc 32 §51).
 - When the park delivers nothing, returns 0; `on_timeout` runs only when the

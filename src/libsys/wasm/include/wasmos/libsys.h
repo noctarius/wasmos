@@ -148,7 +148,7 @@ typedef struct {
  *    its wait and before it dispatches;
  *  - hangup hooks: caller-owned records, each run on every WASMOS_IPC_HANGUP;
  *  - pre-park hooks: caller-owned records, each run immediately before every
- *    park.
+ *    park, ahead of the park's bound, so a timer a hook arms bounds that park.
  *
  * Every callback runs on the poller's stack, like the message handlers, so it
  * must not block; the useful thing for it to do is settle a promise. Fields are
@@ -1385,8 +1385,18 @@ static inline int32_t wasmos_sys_event_loop_park_timeout(const wasmos_sys_event_
     return timeout;
 }
 
-/* Run the pre-park hooks, then park on the loop's select set for at most
- * timeout_ms (0 = unbounded) and receive from the endpoint whose turn it is
+/* Run every pre-park hook in registration order. Each hook may remove itself:
+ * the next one is read first. */
+static inline void wasmos_sys_event_loop_run_park_hooks(wasmos_sys_event_loop_t* loop) {
+    for (wasmos_sys_park_hook_t* hook = loop->park_hooks; hook;) {
+        wasmos_sys_park_hook_t* next = hook->next;
+        hook->on_park(hook->user);
+        hook = next;
+    }
+}
+
+/* Park on the loop's select set for at most timeout_ms (0 = unbounded) and
+ * receive from the endpoint whose turn it is
  * (ipc_select_wait_recv): one host call whether the message was already queued
  * or arrives during the park. Returns 1 with `*out` filled. A timeout returns 0
  * and sets *timed_out. Any other outcome -- a wake for a doorbell or another
@@ -1399,12 +1409,6 @@ static inline int32_t wasmos_sys_event_loop_park_timeout(const wasmos_sys_event_
 static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
                                                  wasmos_ipc_message_t* out, int32_t timeout_ms,
                                                  int32_t* timed_out) {
-    /* Each hook may remove itself: the next one is read first. */
-    for (wasmos_sys_park_hook_t* hook = loop->park_hooks; hook;) {
-        wasmos_sys_park_hook_t* next = hook->next;
-        hook->on_park(hook->user);
-        hook = next;
-    }
     const int32_t count = 1 + loop->extra_count;
     const int32_t slot = loop->take_cursor % count;
     const int32_t rc = wasmos_ipc_select_wait_recv(loop->select_id,
@@ -1428,7 +1432,9 @@ static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
  * loop's endpoints already has a message or a doorbell is raised, so a caller
  * that loops on poll() sleeps rather than spins; the rest of the budget takes
  * only what is already queued. When a timer is already due the poll does not
- * park and takes only what is queued. After the wait and before any dispatch,
+ * park and takes only what is queued. A poll that is to park runs the pre-park
+ * hooks first and then bounds the park again, so a timer a hook arms bounds
+ * that park, and one already due means it does not park. After the wait and before any dispatch,
  * every expired timer runs and every doorbell is taken. on_timeout runs when
  * the wait timed out on poll_timeout_ms with nothing delivered; a wake for a
  * doorbell or a timer never runs it. Without a select-set (init() could not
@@ -1447,7 +1453,11 @@ static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, 
     int32_t have = 0;
     int32_t timed_out = 0;
     int32_t by_poll_timeout = 0;
-    const int32_t timeout = wasmos_sys_event_loop_park_timeout(loop, &by_poll_timeout);
+    int32_t timeout = wasmos_sys_event_loop_park_timeout(loop, &by_poll_timeout);
+    if (loop->select_id > 0 && timeout >= 0 && loop->park_hooks) {
+        wasmos_sys_event_loop_run_park_hooks(loop);
+        timeout = wasmos_sys_event_loop_park_timeout(loop, &by_poll_timeout);
+    }
     if (loop->select_id > 0 && timeout >= 0) {
         have = wasmos_sys_event_loop_park(loop, &msg, timeout, &timed_out);
     } else {

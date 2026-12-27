@@ -170,7 +170,8 @@ export abstract class HangupHook {
 
 /**
  * Caller-owned pre-park hook (wasmos_sys_park_hook_t): call() runs immediately
- * before every park of the loop. `next` is the loop's.
+ * before every park of the loop, ahead of the park's bound, so a timer it arms
+ * bounds that park. `next` is the loop's.
  */
 export abstract class ParkHook {
     next: ParkHook | null = null;
@@ -755,8 +756,19 @@ export class EventLoop {
         return false;
     }
 
-    /* Run the pre-park hooks, then park on the loop's select set and receive
-     * from the endpoint whose turn it is, in one host call whether the message
+    /* Run every pre-park hook in registration order; each may remove itself,
+     * so the next one is read before it runs. */
+    private runParkHooks(): void {
+        let hook = this.parkHooks;
+        while (hook !== null) {
+            const next = hook.next;
+            hook.call();
+            hook = next;
+        }
+    }
+
+    /* Park on the loop's select set and receive from the endpoint whose turn
+     * it is, in one host call whether the message
      * was already queued or arrives during the park (ipc_select_wait_recv), as
      * the C loop's wasmos_sys_event_loop_park does. `timeoutMs` 0 parks
      * without a bound. Any outcome but a message or a timeout -- a wake for a
@@ -765,14 +777,6 @@ export class EventLoop {
      * wake for an endpoint the caller added to the set itself, whose message
      * stays queued for the caller. */
     private park(timeoutMs: i32): bool {
-        /* The pre-park hooks first; each may remove itself, so the next one is
-         * read before it runs. */
-        let hook = this.parkHooks;
-        while (hook !== null) {
-            const next = hook.next;
-            hook.call();
-            hook = next;
-        }
         const count = 1 + this.extraCount;
         const slot = this.takeCursor % count;
         const rc = ipc_select_wait_recv(
@@ -916,7 +920,13 @@ export class EventLoop {
          * alternative is dropping it. */
         let have = false;
         if (this.deferredCount < DEFERRED_MAX) {
-            const timeout = this.parkTimeout(timeoutMs);
+            let timeout = this.parkTimeout(timeoutMs);
+            if (this.selectId > 0 && timeout >= 0 && this.parkHooks !== null) {
+                /* A timer a hook arms bounds this park; one already due
+                 * means no park. */
+                this.runParkHooks();
+                timeout = this.parkTimeout(timeoutMs);
+            }
             have = this.selectId > 0 && timeout >= 0 ? this.park(timeout) : this.take();
         }
         this.runTimers();

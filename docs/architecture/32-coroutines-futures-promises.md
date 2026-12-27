@@ -2656,7 +2656,7 @@ timers and hooks as the WASM loop of §51, each a caller-owned record
 | `wasmos_sys_native_event_loop_add_doorbell(loop, endpoint, on_ring, user)` | up to `WASMOS_SYS_NATIVE_LOOP_DOORBELLS` (2) notification endpoints the service owns; every poll takes each (`api->ipc_notification_take`) and runs `on_ring` for a raised one |
 | `wasmos_sys_native_event_loop_add_timer(loop, timer, deadline_ms, on_expire, user)` / `_cancel_timer` | one-shot `wasmos_sys_native_timer_t` on a deadline-sorted list in `api->sched_ticks`, compared wrap-safe; every poll runs the expired ones before it takes a message |
 | `wasmos_sys_native_event_loop_add_hangup_hook(loop, hook)` / `_remove_hangup_hook` | `wasmos_sys_native_hangup_hook_t`, run for every `WASMOS_IPC_HANGUP` after the intents are released and before the type or default handler |
-| `wasmos_sys_native_event_loop_add_park_hook(loop, hook)` / `_remove_park_hook` | `wasmos_sys_native_park_hook_t`, run immediately before every wait of `park` |
+| `wasmos_sys_native_event_loop_add_park_hook(loop, hook)` / `_remove_park_hook` | `wasmos_sys_native_park_hook_t`, run immediately before every wait of `park`, ahead of the wait's bound, so a timer a hook arms bounds that wait |
 | `wasmos_sys_native_event_loop_park(loop, timeout_ms)` | for an idle hook: waits on a select set over the receiver, the added endpoints and the doorbells, bounded by the earliest timer; the set is rebuilt (`ipc_select_destroy` + `ipc_select_listen`) whenever `endpoint_generation`, bumped by `add_endpoint` and `add_doorbell`, has changed; a due timer returns at once |
 
 The poll itself never blocks.
@@ -2824,7 +2824,9 @@ and AssemblyScript (`EventLoop.addDoorbell`, `Timer`, `HangupHook`,
   before the type or default handler, so a library hears of a peer's end
   without taking the app's one `WASMOS_IPC_HANGUP` handler.
 - **Pre-park hooks.** `wasmos_sys_event_loop_add_park_hook(loop, hook)` adds a
-  `wasmos_sys_park_hook_t` that runs immediately before every park.
+  `wasmos_sys_park_hook_t` that runs immediately before every park. The park
+  is bounded after the hooks ran, so a timer a hook arms bounds that park, and
+  one already due means no park.
 
 The bridge follows the server it sends to, with no code in the caller:
 

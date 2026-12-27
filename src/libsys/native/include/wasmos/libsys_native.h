@@ -540,8 +540,9 @@ void wasmos_sys_native_event_loop_remove_park_hook(wasmos_sys_native_event_loop_
  * added endpoints and the doorbells, built on the first park and rebuilt
  * (api->ipc_select_destroy + api->ipc_select_listen) whenever
  * endpoint_generation has changed since. The pre-park hooks run immediately
- * before the wait. A timer that is already due returns at once, with no wait
- * and no hook. Returns WASMOS_ERR_NONE after any wake or timeout;
+ * before the wait, and the wait is bounded after them, so a timer a hook arms
+ * bounds it. A timer that is already due returns at once, with no wait: before
+ * the hooks it also runs no hook. Returns WASMOS_ERR_NONE after any wake or timeout;
  * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or an api without the select or
  * sched_current_pid hooks (or sched_ticks while a timer is armed); or the
  * negative code of a select set that could not be built (more endpoints than

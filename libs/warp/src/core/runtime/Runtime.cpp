@@ -281,6 +281,9 @@ uint32_t Runtime::initializeModule(Span<NativeSymbol const> const &dynamicallyLi
 
   writeToPtr<void const *>(pSubI(getLinearMemoryBase(), Basedata::FromEnd::customCtxOffset), ctx);
 
+  // No bound on the shadow-stack pointer until the embedder installs one
+  writeToPtr<uint32_t>(pSubI(getLinearMemoryBase(), Basedata::FromEnd::shadowStackLow), 0_U32);
+
   // A link-set member's memory-size record starts unbound: the instance's own size and declared maximum
   uint32_t const memCellOffset{binaryModule_.getMemCellLinkDataOffset()};
   if (memCellOffset != UINT32_MAX) {

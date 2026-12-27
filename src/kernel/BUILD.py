@@ -209,6 +209,7 @@ WARP_GLUE = [
     "warp/iostream_stubs.cpp",
     "warp/ring3_trampolines.c",
     "warp/linker_stubs.cpp",
+    "warp/activation.cpp",
 ]
 
 # Vendored WARP sources (libs/warp is a git subtree; never edited here), without

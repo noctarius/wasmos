@@ -337,6 +337,10 @@ public:
     bool isImported = false;      ///< Whether this global variable is imported
     bool isBound = false; ///< Whether the embedder binds the value at instantiation (a link-set member's imported global, or
                           ///< one initialised from it): the global lives in link data even when immutable
+    bool isShadowStackPointer = false; ///< Whether this is a link-set member's shadow-stack pointer: its imported mutable i32
+                                       ///< env.__stack_pointer (dylink.0) or the defined mutable i32 global it exports as
+                                       ///< __stack_pointer (a fixed-layout main module); its global.set is checked against
+                                       ///< Basedata::FromEnd::shadowStackLow
     MachineType type = {}; ///< Type (I32, I64, F32 or F64) of this global variable
     char const *importModuleName = nullptr; ///< For a bound imported global: its module name (in the bytecode)
     uint32_t importModuleNameLength = 0U;   ///< Length of importModuleName

@@ -2323,6 +2323,12 @@ void Backend::executeAtomicFence() const {
   throw FeatureNotSupportedException(ErrorCode::Not_implemented);
 }
 
+// This backend builds no link-set member, the only module with a shadow-stack pointer global.
+void Backend::emitShadowStackCheck(uint32_t const linkDataOffset) const {
+  static_cast<void>(linkDataOffset);
+  throw FeatureNotSupportedException(ErrorCode::Not_implemented);
+}
+
 void Backend::executeAtomicBarrierAfterLoad() const {
   throw FeatureNotSupportedException(ErrorCode::Not_implemented);
 }

@@ -1561,11 +1561,19 @@ def build(b):
     # ENABLE_ADVANCED_APIS: the compile overload that binds imported globals
     # (WasmModule.hpp), which a link set's __memory_base, __table_base and GOT
     # entries need.
+    # test_warp_activation runs the same activations through the coroutine
+    # switcher of the kernel's WARP glue (src/kernel/warp/activation.h), each
+    # case in a child process of its own.
     link_set_tests = [
-        ("test_warp_dylink", unit / "test_warp_dylink.cpp", "fixtures/dylink"),
+        ("test_warp_dylink", [unit / "test_warp_dylink.cpp"], "fixtures/dylink"),
         (
             "test_warp_interleave",
-            unit / "test_warp_interleave.cpp",
+            [unit / "test_warp_interleave.cpp"],
+            "fixtures/interleave",
+        ),
+        (
+            "test_warp_activation",
+            [unit / "test_warp_activation.cpp", R("src/kernel/warp/activation.cpp")],
             "fixtures/interleave",
         ),
     ]
@@ -1596,13 +1604,15 @@ def build(b):
             "-pthread",
             "-iquote",
             str(R("src/kernel/include")),
+            "-iquote",
+            str(R("src/kernel")),
             f"-I{unit}",
         ]
         if warp_host
         else []
     )
     if warp_host and not link_set_runs:
-        for src in link_set_shared + [t[1] for t in link_set_tests]:
+        for src in link_set_shared + [src for t in link_set_tests for src in t[1]]:
             b.index(src, [clangxx, *link_set_flags])
     if link_set_runs:
         host = b.toolchain("host")
@@ -1616,9 +1626,9 @@ def build(b):
             cflags=["-std=c11", "-iquote", str(R("src/kernel/include"))],
             subdir="obj/warp_dylink_test",
         )
-        for test, src, fixtures in link_set_tests:
+        for test, srcs, fixtures in link_set_tests:
             objs = shared + host.compile(
-                [src], cxxflags=link_set_flags, subdir="obj/warp_dylink_test"
+                srcs, cxxflags=link_set_flags, subdir="obj/warp_dylink_test"
             )
             b.command(
                 [test],

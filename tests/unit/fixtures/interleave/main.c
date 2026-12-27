@@ -1,9 +1,12 @@
-/* The main module of the two library link sets, a position-independent main
- * module: main2.wasm (NEEDS libb.wlp) and, built with INTERLEAVE_VIA_LIBA,
- * main3.wasm (NEEDS liba.wlp, which NEEDS libb.wlp). An activation's chain is
- * task -> [liba] -> libb -> main's callback, through the shared funcref table
- * back into this instance, which suspends: a suspended activation has frames
- * on every member's shadow stack, main's twice. */
+/* The main module of the library link sets: main2.wasm, a position-
+ * independent main module that NEEDS libb.wlp; built with INTERLEAVE_VIA_LIBA,
+ * main3.wasm (NEEDS liba.wlp, which NEEDS libb.wlp); built with
+ * INTERLEAVE_FIXED_MAIN, fixed.wasm, a fixed-layout main module loaded with
+ * libb.wlp, which defines and exports its __stack_pointer (build.sh). An
+ * activation's chain is task -> [liba] -> libb -> main's callback, through
+ * the shared funcref table back into this instance, which suspends: a
+ * suspended activation has frames on every member's shadow stack, main's
+ * twice. */
 #include "interleave.h"
 
 #ifdef INTERLEAVE_VIA_LIBA
@@ -54,3 +57,28 @@ int32_t probe_lib(int32_t id) {
 uint32_t m_sp(void) {
     return interleave_sp();
 }
+
+#ifdef INTERLEAVE_FIXED_MAIN
+/* The deepest level of a chain that does not suspend. */
+static int32_t no_suspend(int32_t id, int32_t seed, int32_t depth, void* cb) {
+    (void)id;
+    (void)seed;
+    (void)depth;
+    (void)cb;
+    return 0;
+}
+
+/* `depth` frames on main's shadow stack without suspending or calling a
+ * library. Returns the corrupted words of the activation's frames. */
+int32_t deep(int32_t id, int32_t seed, int32_t depth) {
+    int32_t down = 0;
+    m_reset(id);
+    return m_level(id, seed, depth, depth, 0, no_suspend, &down);
+}
+
+/* Writes `value` to main's __stack_pointer with one global.set and returns;
+ * the function keeps no frame of its own. */
+void m_set_sp(uint32_t value) {
+    __asm__ volatile("local.get %0\n\tglobal.set __stack_pointer" : : "r"(value));
+}
+#endif

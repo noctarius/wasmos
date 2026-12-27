@@ -272,6 +272,15 @@ public:
   void emitAtomicAlignmentCheck(Stack::iterator const addrElem, uint32_t const offset, uint32_t const sizeLog2);
 
   ///
+  /// @brief Traps with TrapCode::SHADOW_STACK_OVERFLOW when the shadow-stack pointer global just set (a link-set
+  /// member's imported env.__stack_pointer or exported defined __stack_pointer,
+  /// ModuleInfo::GlobalDef::isShadowStackPointer) is below the instance's Basedata::FromEnd::shadowStackLow; a bound
+  /// of 0 never traps
+  ///
+  /// @param linkDataOffset Offset of the global in the link data
+  void emitShadowStackCheck(uint32_t const linkDataOffset);
+
+  ///
   /// @brief Emits a full memory barrier (DMB ISH): every load and store before it is observed before any after it
   void executeAtomicFence() const;
 

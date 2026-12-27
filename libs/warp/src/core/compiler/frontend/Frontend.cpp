@@ -713,6 +713,15 @@ void Frontend::parseImportSection() {
         globalDef.importModuleNameLength = moduleNameLength;
         globalDef.importFieldName = fieldName;
         globalDef.importFieldNameLength = fieldNameLength;
+        // The shadow-stack pointer of dylink.0 (WASMOS docs/architecture/41-dynamic-libraries.md, "The Link-Set
+        // Profile", rule 3), bounded per instance by Basedata::FromEnd::shadowStackLow
+        constexpr char shadowStackModule[]{"env"};
+        constexpr char shadowStackField[]{"__stack_pointer"};
+        globalDef.isShadowStackPointer =
+            ((isMutable && (globalType == WasmType::I32)) &&
+             ((moduleNameLength == (sizeof(shadowStackModule) - 1U)) && (fieldNameLength == (sizeof(shadowStackField) - 1U)))) &&
+            ((std::strncmp(moduleName, &shadowStackModule[0], static_cast<size_t>(moduleNameLength)) == 0) &&
+             (std::strncmp(fieldName, &shadowStackField[0], static_cast<size_t>(fieldNameLength)) == 0));
         moduleInfo_.linkDataLength = roundUpToPow2(moduleInfo_.linkDataLength, 3U);
         globalDef.linkDataOffset = moduleInfo_.linkDataLength;
         moduleInfo_.linkDataLength += 8U;
@@ -740,6 +749,7 @@ void Frontend::parseImportSection() {
             moduleInfo_.numImportedGlobals++;
             globalDef.isMutable = isMutable;
             globalDef.isBound = false;
+            globalDef.isShadowStackPointer = false;
             globalDef.boundSourceIndex = UINT32_MAX;
             globalDef.importModuleName = nullptr;
             globalDef.importModuleNameLength = 0U;
@@ -1029,6 +1039,7 @@ void Frontend::parseGlobalSection() {
     ModuleInfo::GlobalDef &globalDef{moduleInfo_.nonImportGlobals[i]};
     globalDef.isImported = false;
     globalDef.isBound = false;
+    globalDef.isShadowStackPointer = false;
     globalDef.boundSourceIndex = UINT32_MAX;
     globalDef.importModuleName = nullptr;
     globalDef.importModuleNameLength = 0U;
@@ -1176,6 +1187,19 @@ void Frontend::parseExportSection() {
     } else if (exportType == WasmImportExportType::GLOBAL) {
       if (index >= moduleInfo_.getNumGlobals()) {
         throw ValidationException(ErrorCode::Global_out_of_range);
+      }
+      // The shadow-stack pointer a fixed-layout main module defines and exports (WASMOS
+      // docs/architecture/41-dynamic-libraries.md, "Memory Layout"), bounded per instance by
+      // Basedata::FromEnd::shadowStackLow like an imported env.__stack_pointer. The global section precedes this section
+      // and the code section follows it, so the mark is set before any global.set of it is compiled
+      constexpr char shadowStackExport[]{"__stack_pointer"};
+      if ((moduleInfo_.linkSetMember && (index >= moduleInfo_.numImportedGlobals)) &&
+          ((exportNameLength == (sizeof(shadowStackExport) - 1U)) &&
+           (std::strncmp(exportName, &shadowStackExport[0], static_cast<size_t>(exportNameLength)) == 0))) {
+        ModuleInfo::GlobalDef &globalDef{moduleInfo_.nonImportGlobals[index - moduleInfo_.numImportedGlobals]};
+        if (globalDef.isMutable && (globalDef.type == MachineType::I32)) {
+          globalDef.isShadowStackPointer = true;
+        }
       }
     } else if (exportType == WasmImportExportType::MEM) {
       if ((!moduleInfo_.hasMemory) || (index > 0U)) {
@@ -2287,6 +2311,10 @@ void Frontend::parseCodeSection() {
           // Since GLOBAL_SET consumes the element and condenseValentBlock will put the (enforced) target onto the
           // stack, we need to pop it
           common_.popAndUpdateReference();
+
+          if (globalDef.isShadowStackPointer) {
+            compiler_.backend_.emitShadowStackCheck(globalDef.linkDataOffset);
+          }
         }
         break;
       }

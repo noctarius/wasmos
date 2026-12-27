@@ -467,6 +467,8 @@ TESTS = [
     (RUN, 'test_syscall_errors', []),
     (CC, 'test_libsys_event_loop', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_event_loop.c')]),
     (RUN, 'test_libsys_event_loop', []),
+    (CC, 'test_libsys_event_loop_native', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_libsys_event_loop_native.c'), R('tests/unit/stubs_native_libsys.c'), R('src/libsys/native/zig/libsys_native.c')]),
+    (RUN, 'test_libsys_event_loop_native', []),
     (CC, 'test_libc_script_runner', [*C11, '-D_DEFAULT_SOURCE', '-iquote', R('src/libc/include'), '-iquote', R('tests/unit'), R('tests/unit/test_libc_script_runner.c'), R('src/libc/src/script.c')]),
     (RUN, 'test_libc_script_runner', []),
     (CC, 'test_libsys_svc_watch', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_svc_watch.c'), R('src/shared/libsys/svc_watch.c'), *CORO_WASM]),

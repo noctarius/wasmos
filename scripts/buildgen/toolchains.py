@@ -644,6 +644,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-I{srcdir / 'src/libcbor/include'}",
         f"-I{srcdir / 'src/libvg/include'}",
         f"-I{srcdir / 'src/libtls/include'}",
+        f"-I{srcdir / 'src/libz/include'}",
         f"-I{libc_inc}",
         f"-I{srcdir / 'src/libsys/wasm/include'}",
         f"-I{srcdir / 'src/drivers/include'}",

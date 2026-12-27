@@ -1,5 +1,5 @@
 /* stdlib.h - Minimal stdlib declarations for WASM libc: the malloc family,
- * abs/labs, the string-to-number conversions, and process exit/environment. */
+ * abs/labs/llabs, the string-to-number conversions, and process exit/environment. */
 #ifndef WASMOS_LIBC_STDLIB_H
 #define WASMOS_LIBC_STDLIB_H
 
@@ -35,10 +35,11 @@ void* calloc(size_t nmemb, size_t size);
  * `ptr` valid when a needed allocation fails. */
 void* realloc(void* ptr, size_t size);
 
-/* Absolute value. abs(INT_MIN) / labs(LONG_MIN) are not representable and
- * overflow, as in ISO C. */
+/* Absolute value. abs(INT_MIN) / labs(LONG_MIN) / llabs(LLONG_MIN) are not
+ * representable and overflow, as in ISO C. */
 int abs(int value);
 long labs(long value);
+long long llabs(long long value);
 /* strtol(s, NULL, 10), so a non-numeric string yields 0 and overflow saturates;
  * neither reports an error. atoi truncates the long result to int. */
 int atoi(const char* s);

@@ -76,6 +76,7 @@ const (
 	WASMOS_ERR_DOMAIN_SCRIPT uint16 = 47
 	WASMOS_ERR_DOMAIN_CRYPTO uint16 = 48
 	WASMOS_ERR_DOMAIN_TLS uint16 = 49
+	WASMOS_ERR_DOMAIN_ZLIB uint16 = 50
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -643,6 +644,12 @@ const (
 	WASMOS_ERR_TLS_TRUST_SOURCE int32 = -0x0031000D // the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted
 	WASMOS_ERR_TLS_PENDING int32 = -0x0031000E // a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled
 	WASMOS_ERR_TLS_CANCELLED int32 = -0x0031000F // a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code
+	WASMOS_ERR_ZLIB_DATA int32 = -0x00320001 // the input is not a valid stream of its format: a bad header, block type, Huffman code, length or distance, or a check value (Adler-32, CRC-32, the gzip length) that does not match the data
+	WASMOS_ERR_ZLIB_TRUNCATED int32 = -0x00320002 // the input ended before the end of the stream: a one-shot decompression of all of it, or a stream step told by WASMOS_Z_FINISH that no more input follows
+	WASMOS_ERR_ZLIB_NO_SPACE int32 = -0x00320003 // a one-shot call's output buffer is shorter than its result
+	WASMOS_ERR_ZLIB_TRAILING int32 = -0x00320004 // bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed
+	WASMOS_ERR_ZLIB_DICTIONARY int32 = -0x00320005 // the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply
+	WASMOS_ERR_ZLIB_FAILED int32 = -0x00320006 // zlib-ng failed for a reason none of the other codes names: an inconsistent stream state
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -787,6 +794,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "crypto"
 	case WASMOS_ERR_DOMAIN_TLS:
 		return "tls"
+	case WASMOS_ERR_DOMAIN_ZLIB:
+		return "zlib"
 	default:
 		return "unknown"
 	}
@@ -1918,6 +1927,18 @@ func WasmosStrerror(c int32) string {
 		return "a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled"
 	case WASMOS_ERR_TLS_CANCELLED:
 		return "a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code"
+	case WASMOS_ERR_ZLIB_DATA:
+		return "the input is not a valid stream of its format: a bad header, block type, Huffman code, length or distance, or a check value (Adler-32, CRC-32, the gzip length) that does not match the data"
+	case WASMOS_ERR_ZLIB_TRUNCATED:
+		return "the input ended before the end of the stream: a one-shot decompression of all of it, or a stream step told by WASMOS_Z_FINISH that no more input follows"
+	case WASMOS_ERR_ZLIB_NO_SPACE:
+		return "a one-shot call's output buffer is shorter than its result"
+	case WASMOS_ERR_ZLIB_TRAILING:
+		return "bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed"
+	case WASMOS_ERR_ZLIB_DICTIONARY:
+		return "the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply"
+	case WASMOS_ERR_ZLIB_FAILED:
+		return "zlib-ng failed for a reason none of the other codes names: an inconsistent stream state"
 	default:
 		return "unknown error"
 	}

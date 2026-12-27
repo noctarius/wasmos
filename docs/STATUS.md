@@ -1677,6 +1677,24 @@ linked feature documents for rationale and rollout plans.
   `libcbor.a` and `libvg.a`. Each `dylink_*` example round-trips a CBOR map
   and rasterizes an SVG (`tests/test_dylink_probe.py`);
   `tests/unit/test_libcbor.c` and `test_libvg.c` cover the header contracts.
+- Deflate, zlib and gzip are a system library (#826, doc 41): `libz.wlp` is
+  zlib-ng 2.3.3 (`libs/zlib-ng`, unmodified) in zlib-compat mode with
+  architecture optimizations off (`scripts/buildgen/zlib_sources.py`), behind
+  the flat API of `wasmos/libz.h` (one-shot calls, bound, CRC-32 and
+  Adler-32, compressing and decompressing streams; error domain `zlib`, id
+  50) and zlib's own `zlib.h` API, which it exports unchanged. Bound for C,
+  Zig, Rust, Go and AssemblyScript; static programs link `libz.a`. The
+  Kconfig "Libraries" menu holds its switch, `WASMOS_LIB_ZLIB` (default y):
+  off, the library, its SDK headers and bindings and its probes are neither
+  built nor installed (scripts/sdk_stage.py restages the sysroot's headers
+  and bindings whole). `tests/test_libz.py` runs `examples/c/libz_probe` (C,
+  `-lz`, including `compress2`/`uncompress`, three runs and AOT) and the
+  `libz_*` probe of every other language; `tests/unit/test_libz.c` (also
+  under ASan/UBSan) covers round trips in every format and level, reference
+  zlib streams, every truncation, corrupt check values, a preset dictionary,
+  trailing bytes, short buffers and refused arguments. Not built: the gzFile
+  functions (`gzopen`, `gzread`, ...), whose layer reports through `errno`
+  (#1167).
 - A running WARP program loads libraries with `dlopen` (#713, doc 41,
   "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
   running link set, and libc's `dlfcn.h` reads the package, answers the

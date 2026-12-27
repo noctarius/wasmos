@@ -127,18 +127,21 @@ out/<dir>/wasmos-sdk/
 │   ├── include/    libc headers, sys/, and wasmos/ (libc + libsys + libui
 │   │               + libcbor + libvg), with the generated ABI headers under
 │   │               wasmos/abi/; the driver headers; and the monocypher,
-│   │               TinyCBOR, nanosvg and TinyVG headers
+│   │               TinyCBOR, nanosvg and TinyVG headers; with
+│   │               WASMOS_LIB_ZLIB, wasmos/libz.h and zlib.h, zconf.h
 │   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libui.a,
 │                   libcbor.a, libvg.a, libtinycbor.a, libnanosvg.a,
 │                   libtinyvg.a, libmonocypher.a; libc.wlp,
-│                   libui.wlp, libcbor.wlp, libvg.wlp; and pic/
+│                   libui.wlp, libcbor.wlp, libvg.wlp; libz.a and
+│                   libz.wlp with WASMOS_LIB_ZLIB; and pic/
 │                   (position-independent crt1.o, libm.a, libtinycbor.a,
 │                   libnanosvg.a, libtinyvg.a, libmonocypher.a)
 ├── share/
 │   ├── cmake/WASMOS/  WASMOSToolchain.cmake, Platform/WASMOS.cmake
 │   └── wasmos/        default-manifest.toml, zig/*.zig + zig/compat/*.h,
 │                       assemblyscript/*.ts + assemblyscript/library/*.ts,
-│                       rust/*.rs, go/*.go + go/library/*.go + go/c/*.c
+│                       rust/*.rs + rust/libraries/*.rs, go/*.go +
+│                       go/library/*.go + go/c/*.c
 └── wasmos-sdk.conf  resolved tool paths and version, sourced by the wrappers
 ```
 
@@ -232,7 +235,8 @@ conveniences:
   a size guard* below for what that check does and does not mean.
 - **The runtime shims are staged, not passed.** Zig resolves
   `@import("wasmos.zig")` beside the importing file, so the driver copies the app
-  and `share/wasmos/zig/{wasmos,coroutine,wasmos_io,wasmos_status,libcbor,libvg}.zig`
+  and `share/wasmos/zig/{wasmos,coroutine,wasmos_io,wasmos_status}.zig` and every
+  `lib*.zig` binding there
   into one directory and
   compiles there. That is why the shims live under `share/` rather than in the sysroot:
   they are source compiled with the app, not headers or archives.
@@ -439,12 +443,13 @@ lives in one place, `scripts/sdk/wasmos-clang`.
 | `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math` (openlibm), `unistd`, `args`, `dlfcn`, `spawn_info`, `ipc_managed`, `script`; and the service runtime of `src/libsys/wasm`: coroutines, IPC futures, the service runtime, service-class watches, the sysfs owner helper |
 | `libui.a` | the widget toolkit (`wasmos/libui.h`); not linked by default, an app that includes `libui.h` adds `-lui` |
 | `libcbor.a`, `libvg.a` | CBOR (`wasmos/libcbor.h`, on TinyCBOR, with the package and app-manifest reader of `wasmos/wap_meta.h`) and vector images (`wasmos/libvg.h`, on nanosvg and TinyVG); not linked by default |
+| `libz.a` | deflate, zlib and gzip (`wasmos/libz.h`, and zlib's own `zlib.h` API, over zlib-ng in zlib-compat mode); not linked by default, an app adds `-lz`. Staged only when the tree builds it (`WASMOS_LIB_ZLIB`), as are its headers and its Zig, Rust, Go and AssemblyScript bindings |
 | `libtinycbor.a`, `libnanosvg.a`, `libtinyvg.a` | the third-party cores on their own, for a module that calls them directly; not linked by default |
 | `libmonocypher.a` | [Monocypher](../libs/monocypher) 4.0.3: Ed25519, X25519, BLAKE2b, ChaCha20-Poly1305, Argon2, SHA-512; not linked by default, an app adds `-lmonocypher` (`examples/c/crypto_smoke`). C and C++ only: the Rust, Zig and TinyGo drivers do not pass library arguments to the link, and AssemblyScript has no link step |
 
 ### Shared system libraries (`-pie`)
 
-`libc.wlp`, `libui.wlp`, `libcbor.wlp` and `libvg.wlp` are the same libraries built as
+`libc.wlp`, `libui.wlp`, `libcbor.wlp`, `libvg.wlp` and `libz.wlp` are the same libraries built as
 `dylink.0` library packages ([Dynamic Libraries](architecture/41-dynamic-libraries.md));
 they are staged on the ESP under `system/lib`. Linking statically stays the
 default. A C or C++ program opts into the shared libraries by compiling with

@@ -17,6 +17,7 @@ from pathlib import Path
 import coroutines_sources
 import mbedtls_modules
 import openlibm_sources
+import zlib_sources
 from wasmos_rules import lang_available, native_libsys_modules
 
 C11 = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-error=c23-extensions"]
@@ -231,6 +232,14 @@ WARP_COMPAT_TRAITS = [
 # suites compile only the kernel's platform layer (kernel_mbedtls.c) and keep
 # their own warnings.
 KERNEL_MBEDTLS_LIB = 'unit_kernel_mbedtls.a'
+
+# zlib-ng in libz.wlp's configuration (scripts/buildgen/zlib_sources.py),
+# compiled once by build() outside -Werror, and the include flags of its
+# generated headers (zlib_sources.headers, which build() calls), the build
+# directory being the directory every suite compiles in.
+ZLIB_LIB = 'unit_zlib.a'
+ZLIB_INCLUDE = ["-I" + zlib_sources.GEN_DIR, "-I" + R('libs/zlib-ng')]
+LIBZ = ['-iquote', R('src/libz/include'), '-iquote', R('src/libc/include'), *ZLIB_INCLUDE]
 KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/crypto'),
                         '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
 KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
@@ -682,6 +691,13 @@ TESTS = [
     # encoder to make a TinyVG document of an SVG.
     (CC, 'test_libvg', [*C11, "-I" + R('src/libvg/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_libvg.c'), R('src/libvg/libvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
     (RUN, 'test_libvg', []),
+    # libz's compression (wasmos/libz.h) and the zlib API beside it, with every
+    # truncation, corrupt and refused input; then the same under
+    # AddressSanitizer/UBSan, since the inflater reads untrusted bytes.
+    (CC, 'test_libz', [*C11, *LIBZ, R('tests/unit/test_libz.c'), R('src/libz/libz.c'), ZLIB_LIB]),
+    (RUN, 'test_libz', []),
+    (SAN, 'test_libz_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *zlib_sources.DEFINES, *LIBZ, R('tests/unit/test_libz.c'), R('src/libz/libz.c'), *[str(p) for p in zlib_sources.sources(ROOT)]]),
+    (RUN, 'test_libz_asan', []),
     # TinyVG against the reference renderer's output and the shipped icons
     # (every SVG icon must convert; tinyvg.h).
     (CC, 'test_tinyvg', [*C11, "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_tinyvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
@@ -899,6 +915,17 @@ def build(b):
     )
     host.archive(KERNEL_MBEDTLS_LIB, mbedtls_objs)
     built.append(KERNEL_MBEDTLS_LIB)
+
+    # zlib-ng for test_libz (ZLIB_LIB), against the headers libz.wlp is built
+    # with.
+    zlib_include = zlib_sources.headers(b)
+    zlib_objs = host.compile(
+        zlib_sources.sources(ROOT),
+        flags=[*zlib_sources.DEFINES, *zlib_include, "-w"],
+        subdir="obj/unit_zlib",
+    )
+    host.archive(ZLIB_LIB, zlib_objs)
+    built.append(ZLIB_LIB)
 
     # The Rust coroutine binding's host test links the two objects of the WASM
     # coroutine runtime the table builds (test_wasm_coroutine_rust_core.o and

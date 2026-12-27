@@ -643,6 +643,13 @@ static void native_answer_health(wasmos_sys_native_event_loop_t* loop, uint32_t 
     (void)loop->api->ipc_send(ctx_id, probe->source, &resp);
 }
 
+/* Whether park()'s one select set, over the receiver, the added endpoints and
+ * the doorbells, already watches WASMOS_SYS_NATIVE_LOOP_SELECT_EPS endpoints,
+ * so the kernel would refuse one more. */
+static int native_select_full(const wasmos_sys_native_event_loop_t* loop) {
+    return 1u + loop->extra_count + loop->doorbell_count >= WASMOS_SYS_NATIVE_LOOP_SELECT_EPS;
+}
+
 int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t* loop,
                                                   uint32_t endpoint) {
     if (!loop || endpoint == (uint32_t)-1 || endpoint == loop->receiver_endpoint) {
@@ -658,7 +665,7 @@ int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t
             return WASMOS_INVAL;
         }
     }
-    if (loop->extra_count >= WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS) {
+    if (loop->extra_count >= WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS || native_select_full(loop)) {
         return WASMOS_FULL;
     }
     loop->extra_endpoints[loop->extra_count++] = endpoint;
@@ -683,7 +690,7 @@ int32_t wasmos_sys_native_event_loop_add_doorbell(wasmos_sys_native_event_loop_t
             return WASMOS_INVAL;
         }
     }
-    if (loop->doorbell_count >= WASMOS_SYS_NATIVE_LOOP_DOORBELLS) {
+    if (loop->doorbell_count >= WASMOS_SYS_NATIVE_LOOP_DOORBELLS || native_select_full(loop)) {
         return WASMOS_FULL;
     }
     wasmos_sys_native_doorbell_t* slot = &loop->doorbells[loop->doorbell_count++];

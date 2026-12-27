@@ -111,8 +111,10 @@ endpoint stays with the loop for its life. It returns `WASMOS_INVAL` (a negative
 endpoint, the receiver, or one already added), `WASMOS_FULL`, or `WASMOS_NOENT`
 for a loop without a select set. This is how one loop serves several windows of
 an app, each on its own endpoint, or an app's own endpoints beside its window's.
-The native loop (`wasmos_sys_native_event_loop_add_endpoint`, no select set: its
-poll receives from each in turn) and the AssemblyScript `EventLoop.addEndpoint`
+The native loop (`wasmos_sys_native_event_loop_add_endpoint`: its poll receives
+from each in turn, and its park waits on one select set over them and its
+doorbells, so an endpoint or doorbell past eight, the receiver included, is
+refused with `WASMOS_FULL`) and the AssemblyScript `EventLoop.addEndpoint`
 behave the same; Zig (`EventLoop.addEndpoint`), Rust (`EventLoop::add_endpoint`)
 and Go (`EventLoop.AddEndpoint`) bind it.
 

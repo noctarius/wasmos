@@ -810,9 +810,15 @@ static uint32_t fake_sched_ticks(void) {
     return g_ticks;
 }
 
+/* Refuses more than eight endpoints with WASMOS_FULL and builds nothing, as
+ * the kernel's ipc_select_listen does past IPC_SELECT_EPS_MAX (all or
+ * nothing). */
 static int fake_select_listen(uint32_t owner_context_id, const uint32_t* endpoints, uint32_t count,
                               uint32_t* out_select_id) {
     (void)owner_context_id;
+    if (count > 8u) {
+        return WASMOS_FULL;
+    }
     g_listen_calls++;
     g_listen_count = count;
     for (uint32_t i = 0; i < count && i < 16u; ++i) {
@@ -1137,6 +1143,66 @@ static int test_an_endpoint_a_native_park_hook_adds_wakes_that_park(void) {
     return 0;
 }
 
+/* Regression: #1159 -- the native loop accepted up to 7 added endpoints and 2
+ * doorbells beside its receiver, 10 endpoints, while one select set watches 8
+ * (IPC_SELECT_EPS_MAX). park() puts them all in one set, so the kernel refused
+ * it and every park failed: the service could not block. The add that would
+ * overflow the set is refused with WASMOS_FULL, and park() keeps working. */
+static int test_a_native_loop_refuses_what_its_select_set_cannot_watch(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t endpoints_first;
+    wasmos_sys_native_event_loop_t doorbells_first;
+    reset_transport();
+    reset_loop_state();
+    api.sched_current_pid = fake_current_pid;
+    api.ipc_select_listen = fake_select_listen;
+    api.ipc_select_wait = fake_select_wait;
+    api.ipc_select_destroy = fake_select_destroy;
+
+    /* The receiver and seven added endpoints fill the set: no doorbell fits. */
+    wasmos_sys_native_event_loop_init(&endpoints_first, &api, 55u, 1u);
+    for (uint32_t ep = 56u; ep < 63u; ++ep) {
+        if (wasmos_sys_native_event_loop_add_endpoint(&endpoints_first, ep) != WASMOS_ERR_NONE) {
+            return __LINE__;
+        }
+    }
+    const int32_t bell =
+        wasmos_sys_native_event_loop_add_doorbell(&endpoints_first, 70u, on_ring, NULL);
+    if (wasmos_sys_native_event_loop_park(&endpoints_first, 0u) != WASMOS_ERR_NONE ||
+        g_listen_count != 8u) {
+        return __LINE__; /* the set overflowed: every park fails */
+    }
+    if (bell != WASMOS_FULL) {
+        return __LINE__; /* the doorbell the set cannot watch was accepted */
+    }
+
+    /* The receiver, two doorbells and five added endpoints fill it too. */
+    reset_loop_state();
+    wasmos_sys_native_event_loop_init(&doorbells_first, &api, 55u, 1u);
+    if (wasmos_sys_native_event_loop_add_doorbell(&doorbells_first, 60u, on_ring, NULL) !=
+            WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_loop_add_doorbell(&doorbells_first, 61u, on_ring, NULL) !=
+            WASMOS_ERR_NONE) {
+        return __LINE__;
+    }
+    int32_t sixth = WASMOS_ERR_NONE;
+    for (uint32_t i = 0; i < 6u; ++i) {
+        const int32_t rc = wasmos_sys_native_event_loop_add_endpoint(&doorbells_first, 80u + i);
+        if (i < 5u && rc != WASMOS_ERR_NONE) {
+            return __LINE__;
+        }
+        sixth = rc;
+    }
+    if (wasmos_sys_native_event_loop_park(&doorbells_first, 0u) != WASMOS_ERR_NONE ||
+        g_listen_count != 8u) {
+        return __LINE__; /* the set overflowed: every park fails */
+    }
+    if (sixth != WASMOS_FULL) {
+        return __LINE__; /* the endpoint the set cannot watch was accepted */
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1159,6 +1225,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_native_timers_and_hangup_hooks),
         WASMOS_TEST_CASE(test_a_timer_a_native_park_hook_arms_bounds_the_wait),
         WASMOS_TEST_CASE(test_an_endpoint_a_native_park_hook_adds_wakes_that_park),
+        WASMOS_TEST_CASE(test_a_native_loop_refuses_what_its_select_set_cannot_watch),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

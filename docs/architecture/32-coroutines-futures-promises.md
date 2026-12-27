@@ -2704,7 +2704,7 @@ timers and hooks as the WASM loop of §51, each a caller-owned record
 
 | Function | Contract |
 |---|---|
-| `wasmos_sys_native_event_loop_add_doorbell(loop, endpoint, on_ring, user)` | up to `WASMOS_SYS_NATIVE_LOOP_DOORBELLS` (2) notification endpoints the service owns; every poll takes each (`api->ipc_notification_take`) and runs `on_ring` for a raised one |
+| `wasmos_sys_native_event_loop_add_doorbell(loop, endpoint, on_ring, user)` | up to `WASMOS_SYS_NATIVE_LOOP_DOORBELLS` (2) notification endpoints the service owns, while the select set `park` waits on has room: the receiver, the added endpoints and the doorbells number at most `WASMOS_SYS_NATIVE_LOOP_SELECT_EPS` (8, `IPC_SELECT_EPS_MAX`), and `add_endpoint` and `add_doorbell` refuse the one past that with `WASMOS_FULL`; every poll takes each (`api->ipc_notification_take`) and runs `on_ring` for a raised one |
 | `wasmos_sys_native_event_loop_add_timer(loop, timer, deadline_ms, on_expire, user)` / `_cancel_timer` | one-shot `wasmos_sys_native_timer_t` on a deadline-sorted list in `api->sched_ticks`, compared wrap-safe; every poll runs the expired ones before it takes a message |
 | `wasmos_sys_native_event_loop_add_hangup_hook(loop, hook)` / `_remove_hangup_hook` | `wasmos_sys_native_hangup_hook_t`, run for every `WASMOS_IPC_HANGUP` after the intents are released and before the type or default handler |
 | `wasmos_sys_native_event_loop_add_park_hook(loop, hook)` / `_remove_park_hook` | `wasmos_sys_native_park_hook_t`, run at the start of every `park` that is to wait, ahead of the set it waits on and the wait's bound, so an endpoint or doorbell a hook adds is watched and a timer a hook arms bounds that wait; a hook may remove itself, never another |

@@ -142,14 +142,22 @@ WASMOS builds WARP with active checks and no fault handler. Allowed:
   like every other imported global of a member), and emitting after every
   `global.set` of it a backend check that traps when the new value is below a
   non-zero `shadowStackLow`;
+- the same marking and check, extended by the user on 2026-12-27, for the
+  defined mutable i32 global a link-set member exports as `__stack_pointer`:
+  the shadow-stack pointer of a fixed-layout main module (Rust, Zig, TinyGo,
+  and C or C++ without `-pie`;
+  [Dynamic Libraries](../docs/architecture/41-dynamic-libraries.md), "Memory
+  Layout"), identified by the export section alone, which the frontend parses
+  before the code section;
 - that check in the x86_64 and AArch64 backends; TriCore, which builds no
   link-set member, refuses it;
 - a new trap code, `TrapCode::SHADOW_STACK_OVERFLOW`, with its message;
 - the binary-module version's WASMOS revision 6, so binaries of the previous
   basedata layout are refused.
 
-The patch is one commit (subject "warp: bound a link-set member's shadow-stack
-pointer", `git log --oneline -- libs/warp`) that changes `libs/warp` and adds
-this entry, nothing else. On a subtree update, reapply it by cherry-picking
-that commit, or by hand from the bullets above: the field, the check and the
-revision change together.
+The patch is two commits (subjects "warp: bound a link-set member's
+shadow-stack pointer" and "warp: bound a link-set member's defined
+shadow-stack pointer", `git log --oneline -- libs/warp`), each of which changes
+`libs/warp` and this entry, nothing else. On a subtree update, reapply them by
+cherry-picking both commits in that order, or by hand from the bullets above:
+the field, the check and the revision change together.

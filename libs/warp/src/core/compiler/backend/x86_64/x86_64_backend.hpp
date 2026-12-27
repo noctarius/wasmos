@@ -217,8 +217,9 @@ public:
 
   ///
   /// @brief Traps with TrapCode::SHADOW_STACK_OVERFLOW when the shadow-stack pointer global just set (a link-set
-  /// member's imported env.__stack_pointer, ModuleInfo::GlobalDef::isShadowStackPointer) is below the instance's
-  /// Basedata::FromEnd::shadowStackLow; a bound of 0 never traps
+  /// member's imported env.__stack_pointer or exported defined __stack_pointer,
+  /// ModuleInfo::GlobalDef::isShadowStackPointer) is below the instance's Basedata::FromEnd::shadowStackLow; a bound
+  /// of 0 never traps
   ///
   /// @param linkDataOffset Offset of the global in the link data
   void emitShadowStackCheck(uint32_t const linkDataOffset);

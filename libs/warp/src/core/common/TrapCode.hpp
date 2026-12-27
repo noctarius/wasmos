@@ -77,8 +77,8 @@ enum class TrapCode : uint32_t {
   /// @brief Trap when an atomic memory access is not naturally aligned (threads proposal)
   UNALIGNED_ATOMIC,
 
-  /// @brief Trap when a link-set member's shadow-stack pointer (its imported env.__stack_pointer) is set below the
-  /// instance's non-zero Basedata::FromEnd::shadowStackLow
+  /// @brief Trap when a link-set member's shadow-stack pointer (its imported env.__stack_pointer, or the defined global it
+  /// exports as __stack_pointer) is set below the instance's non-zero Basedata::FromEnd::shadowStackLow
   SHADOW_STACK_OVERFLOW,
 
   MAX_TRAP_CODE = SHADOW_STACK_OVERFLOW,

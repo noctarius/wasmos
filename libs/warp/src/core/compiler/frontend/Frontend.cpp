@@ -1188,6 +1188,19 @@ void Frontend::parseExportSection() {
       if (index >= moduleInfo_.getNumGlobals()) {
         throw ValidationException(ErrorCode::Global_out_of_range);
       }
+      // The shadow-stack pointer a fixed-layout main module defines and exports (WASMOS
+      // docs/architecture/41-dynamic-libraries.md, "Memory Layout"), bounded per instance by
+      // Basedata::FromEnd::shadowStackLow like an imported env.__stack_pointer. The global section precedes this section
+      // and the code section follows it, so the mark is set before any global.set of it is compiled
+      constexpr char shadowStackExport[]{"__stack_pointer"};
+      if ((moduleInfo_.linkSetMember && (index >= moduleInfo_.numImportedGlobals)) &&
+          ((exportNameLength == (sizeof(shadowStackExport) - 1U)) &&
+           (std::strncmp(exportName, &shadowStackExport[0], static_cast<size_t>(exportNameLength)) == 0))) {
+        ModuleInfo::GlobalDef &globalDef{moduleInfo_.nonImportGlobals[index - moduleInfo_.numImportedGlobals]};
+        if (globalDef.isMutable && (globalDef.type == MachineType::I32)) {
+          globalDef.isShadowStackPointer = true;
+        }
+      }
     } else if (exportType == WasmImportExportType::MEM) {
       if ((!moduleInfo_.hasMemory) || (index > 0U)) {
         throw ValidationException(ErrorCode::Memory_out_of_range);

@@ -266,8 +266,9 @@ void fsmgr_link_fail(fsmgr_link_t* link, int32_t status);
 void fsmgr_link_down(fsmgr_link_t* link);
 
 /* The caller handed the client core a WASMOS_IPC_HANGUP naming `endpoint`
- * (wasmos_sys_chan_client_on_message), which ended every channel to it with
- * WASMOS_PEER_GONE: the link is DOWN. */
+ * (wasmos_sys_chan_client_on_message), which ended every channel to it: each
+ * submission the backend completed before it ended ran with that completion,
+ * every other with WASMOS_PEER_GONE. The link is DOWN. */
 void fsmgr_link_on_hangup(fsmgr_links_t* set, uint32_t endpoint);
 
 /* Once per turn, after wasmos_sys_chan_client_poll and outside every callback:

@@ -3392,9 +3392,10 @@ static void pending_on_done(void* user, int32_t status, const uint32_t reply[4],
 /* Take every message off the reply endpoint: a backend's end, which the
  * channel library's peer await delivers as a WASMOS_IPC_HANGUP naming the
  * endpoint that ended (arg0), and the process manager's answers to discovery.
- * The hangup ends the backend's channels first -- each outstanding
- * submission's callback runs with WASMOS_PEER_GONE -- and then the backend
- * leaves the namespace (fsmgr_backend_remove). */
+ * The hangup ends the backend's channels first -- a submission the backend
+ * completed before it ended runs its callback with that completion, every
+ * other outstanding one with WASMOS_PEER_GONE -- and then the backend leaves
+ * the namespace (fsmgr_backend_remove). */
 static void fsmgr_reply_drain(void) {
     wasmos_ipc_message_t batch[FSMGR_RECV_BATCH];
     int32_t n;

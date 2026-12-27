@@ -2068,7 +2068,8 @@ from the first turn:
 
 **Backend restart.** A backend's end reaches fs-manager as the hangup
 `ipc_peer_await` registered, and its class REMOVE as an event. Whichever comes
-first fails the backend's channels: on the hangup the library runs every
+first fails the backend's channels: on the hangup the library delivers the
+completions the backend published before it ended and runs every other
 outstanding and backlogged callback with `PEER_GONE`, on the REMOVE fs-manager
 closes the channels, which runs them with `CLOSED`. The library never runs a
 callback twice, so each request ends exactly once, through its record, with

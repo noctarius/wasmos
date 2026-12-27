@@ -1899,8 +1899,9 @@ BACKEND_INFO wins"):
   lookup is sent only after `SVC_IPC_SUBSCRIBE_NAME_RESP` accepted the
   subscription, and again after every re-subscription, as kernel init
   (`kernel_init_runtime.c:546-566`) and the libsys watch
-  (`svc_watch_wasm.c:149-157`) do. A request the process manager refuses
-  (its endpoint full) is sent again on the backend's next turn, which the
+  (`svc_watch_on_subscribed` in `src/shared/libsys/svc_watch.c`) do. A
+  request the process manager refuses (its endpoint full) is sent again on
+  the backend's next turn, which the
   next offer, event or answer to arrive provides; a watch that fails is
   restarted from its `on_fail` on a loop timer, not inline. The holder's
   hangup clears the owner only when it names the current holder's context

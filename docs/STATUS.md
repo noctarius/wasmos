@@ -1917,6 +1917,15 @@ linked feature documents for rationale and rollout plans.
   `WASMOS_FUTURE_CHAIN_NEXT` adopts the next future; from an error callback it
   rejects the child with `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` (#1123).
   `libc.wlp`'s exports are unchanged.
+- Service-name watches and awaits are one source for both runtimes,
+  `src/shared/libsys/svc_watch.c` (#1116 step 2, doc 14 "Shared Sources"),
+  selected by the coroutine runtime's define and written against a transport
+  surface (`transport_wasm.h`, `transport_native.h`: intents, event handlers,
+  transfer-buffer staging, ticks, the message view) that the sysfs owner
+  helper can share. The WASM and native public records and entry points are
+  unchanged; `libc.wlp`'s exports and `libc.a`'s defined globals are too. An
+  `SVC_IPC_NAME_EVENT` naming no endpoint is not a bind in either runtime
+  (#1133; the native copy reported it).
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native

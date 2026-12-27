@@ -1,9 +1,9 @@
 /* Runtime-behaviour tests for the native service-name watch and await
- * (src/libsys/native/svc_watch_native.c). The contract is the WASM one, which
- * tests/unit/test_libsys_svc_watch.c covers in full; this file pins that the
- * native variant keeps it: the order of requests, binding by lookup and by
- * event, dedupe and rebind, the PM's failure code, stop with a request in
- * flight, and an await's resolve and wrap-safe timeout.
+ * (src/shared/libsys/svc_watch.c built for the native runtime). The contract is
+ * the WASM one, which tests/unit/test_libsys_svc_watch.c covers in full; this
+ * file pins that the native build keeps it: the order of requests, binding by
+ * lookup and by event, dedupe and rebind, the PM's failure code, stop with a
+ * request in flight, and an await's resolve and wrap-safe timeout.
  *
  * Only the wasmos_driver_api_t table is stubbed; the event loop, the watch and
  * the future core are the real sources. api->ipc_recv drains a scripted inbox
@@ -214,6 +214,27 @@ static int test_event_bind_dedupe_and_rebind(void) {
     return 0;
 }
 
+/* Regression: #1133 -- an SVC_IPC_NAME_EVENT naming
+ * WASMOS_SYS_NATIVE_ENDPOINT_NONE names no endpoint: it is not a bind, so no
+ * on_bind runs, an await stays pending and its deadline still fires. */
+static int test_event_naming_no_endpoint_is_not_a_bind(void) {
+    const uint32_t window = (100u * WASMOS_SCHED_TICK_HZ) / 1000u;
+    fresh();
+    obs_t o = {0};
+    wasmos_sys_native_svc_watch_t w = {0};
+    wasmos_sys_native_svc_watch_start(&g_set, &w, "kbd", 100, on_bind, on_fail, &o);
+    answer(0xFFFFFFFFu);
+    push(SVC_IPC_NAME_EVENT, 0, SVC_NAME_EVENT_BIND, w.cookie, WASMOS_SYS_NATIVE_ENDPOINT_NONE);
+    (void)wasmos_sys_native_event_loop_poll(&g_loop, 4u);
+    if (o.binds != 0 || !w.active)
+        return __LINE__;
+    g_ticks += window;
+    wasmos_sys_native_svc_watch_set_expire(&g_set);
+    if (o.fails != 1 || o.status != WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT)
+        return __LINE__;
+    return 0;
+}
+
 static int test_forget_reports_a_rebind_to_the_same_endpoint(void) {
     fresh();
     obs_t o = {0};
@@ -365,6 +386,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_await_resolves),
         WASMOS_TEST_CASE(test_await_timeout_is_wrap_safe),
         WASMOS_TEST_CASE(test_forget_reports_a_rebind_to_the_same_endpoint),
+        WASMOS_TEST_CASE(test_event_naming_no_endpoint_is_not_a_bind),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {

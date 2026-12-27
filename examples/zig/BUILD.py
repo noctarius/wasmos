@@ -1,6 +1,7 @@
 """Zig example guest modules."""
 
 import coroutines_sources
+import libsys_sources
 from wasmos_rules import guest, install
 
 
@@ -27,7 +28,7 @@ def _calculator(b):
             b.src("calculator/calculator.zig"),
             *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
-            b.root / "src/libsys/wasm/svc_watch_wasm.c",
+            *libsys_sources.svc_watch(b.root),
             b.root / "src/libui/zig/libui.zig",
             b.root / "src/libui/zig/libui_shim.c",
             *b.exports["libui.sources"],

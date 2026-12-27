@@ -2557,6 +2557,13 @@ The coroutine runtime lives in `src/shared/coroutines`, split by target:
   `coroutines_{x86_64,aarch64}.S`.
 - `scripts/buildgen/coroutines_sources.py` names each runtime's C sources and
   its define; the build manifests take them from there.
+- libsys logic above the core that does not depend on the runtime is one
+  source in `src/shared/libsys`, selected by the same define, because it
+  settles futures of the core built for that runtime; an internal transport
+  header per runtime maps the event loop, intents, transfer buffers and the
+  tick counter onto it
+  ([libsys](14-libsys-and-service-runtime.md), "Shared Sources").
+  `scripts/buildgen/libsys_sources.py` names those sources.
 
 | Layer | Native (`src/libsys/native`) | WASM (`src/libsys/wasm`, `src/libc`) |
 |---|---|---|
@@ -2564,7 +2571,7 @@ The coroutine runtime lives in `src/shared/coroutines`, split by target:
 | L2 mechanism | `src/shared/coroutines/coroutines_native.c` (glue `coroutines_native.h`), `coroutines_{x86_64,aarch64}.S` | `src/shared/coroutines/coroutines_wasm.c` (glue `coroutines_wasm.h`) |
 | IPC futures | `ipc_future_native.c` | `ipc_future_wasm.c`; `src/libc/assemblyscript/eventloop.ts` |
 | Service runtime and entry | `service_runtime_native.c`, `service_async_entry_native.c` | `service_runtime_wasm.c`, `service_async_entry_wasm.c`, `app_async_entry_wasm.c`, `go_async_app_wasm.c` |
-| Service watch and await | `svc_watch_native.c` | `svc_watch_wasm.c` |
+| Service watch and await | `src/shared/libsys/svc_watch.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` (transport `transport_native.h`) | `src/shared/libsys/svc_watch.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM` (transport `transport_wasm.h`) |
 | Language bindings | `zig/libsys.zig` | `src/libc/{rust/coroutine.rs,zig/coroutine.zig,go/coroutine.go}`, `go_coroutine_trampoline.c` |
 | Kernel gap for M:N | native `futex_wait`/`futex_wake`, or parking on endpoints | none; one worker per instance |
 | Built into | each native service or driver's image | `libc.a` and `libc.wlp` (the core, IPC futures, service runtime and watch); the entry shims and `go_coroutine_trampoline.c` into each module that uses them |

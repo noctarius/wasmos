@@ -209,7 +209,8 @@ pub fn ipcFutureCancel(operation: *NativeIpcFuture, status: i32) void {
 
 /// Watches of one event loop (`wasmos_sys_native_svc_watch_set_t`). Contract:
 /// "service-name watches" in wasmos/libsys.h; implemented by
-/// svc_watch_native.c, which a service using these must compile in.
+/// src/shared/libsys/svc_watch.c built for the native runtime
+/// (libsys_sources.py), which a service using these must compile in.
 pub const NativeSvcWatchSet = c.wasmos_sys_native_svc_watch_set_t;
 /// One watch of a service name (`wasmos_sys_native_svc_watch_t`). Zero it
 /// before its first start.

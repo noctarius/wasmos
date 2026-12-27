@@ -561,7 +561,8 @@ int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
  * watches"): same contract, same subscribe-then-lookup order, same status codes,
  * over a native event loop and api->sched_ticks; the process manager's end
  * with a subscribe or lookup pending fails the watch with WASMOS_PEER_GONE.
- * Implemented in svc_watch_native.c. */
+ * Implemented by src/shared/libsys/svc_watch.c, the source the WASM watches
+ * are built from, compiled with WASMOS_COROUTINES_RUNTIME_NATIVE. */
 
 typedef struct wasmos_sys_native_svc_watch wasmos_sys_native_svc_watch_t;
 typedef void (*wasmos_sys_native_svc_bind_fn)(void* user, wasmos_sys_native_svc_watch_t* watch,

@@ -469,7 +469,7 @@ TESTS = [
     (RUN, 'test_libsys_event_loop', []),
     (CC, 'test_libc_script_runner', [*C11, '-D_DEFAULT_SOURCE', '-iquote', R('src/libc/include'), '-iquote', R('tests/unit'), R('tests/unit/test_libc_script_runner.c'), R('src/libc/src/script.c')]),
     (RUN, 'test_libc_script_runner', []),
-    (CC, 'test_libsys_svc_watch', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_svc_watch.c'), R('src/libsys/wasm/svc_watch_wasm.c'), *CORO_WASM]),
+    (CC, 'test_libsys_svc_watch', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_svc_watch.c'), R('src/shared/libsys/svc_watch.c'), *CORO_WASM]),
     (RUN, 'test_libsys_svc_watch', []),
     (CC, 'test_libsys_sysfs_owner', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_libsys_sysfs_owner.c'), R('src/libsys/wasm/sysfs_owner_wasm.c')]),
     (RUN, 'test_libsys_sysfs_owner', []),
@@ -728,7 +728,7 @@ TESTS = [
     (RUN, 'test_native_coroutine', []),
     (CC, 'test_native_ipc_future', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_ipc_future.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/libsys/native/ipc_future_native.c'), R('src/libsys/native/service_runtime_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
     (RUN, 'test_native_ipc_future', []),
-    (CC, 'test_native_svc_watch', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_svc_watch.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/libsys/native/svc_watch_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
+    (CC, 'test_native_svc_watch', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_svc_watch.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/shared/libsys/svc_watch.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),
     (RUN, 'test_native_svc_watch', []),
 ]
 # fmt: on

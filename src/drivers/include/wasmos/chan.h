@@ -281,7 +281,9 @@ typedef void (*wasmos_sys_chan_status_cb)(void* user, int32_t status);
  * the kernel confirms that upstream_borrow is the grant through which `lender`
  * lent the caller `buffer_id` with at least `rights` (lent_borrow): a borrow
  * id alone may name another lender's object, so a relay never forwards a
- * (buffer, borrow) pair it has not had confirmed.
+ * (buffer, borrow) pair it has not had confirmed. The reborrow carries every
+ * right the upstream grant holds, and serves every later target of that grant
+ * from the same lender while it is held, of either direction.
  *  - rights containing WASMOS_SYS_CHAN_WRITE: a RESULT target, which receives
  *    the request's result (capacity = result_max);
  *  - rights WASMOS_SYS_CHAN_READ alone: an INPUT target, request input the
@@ -549,11 +551,11 @@ int32_t wasmos_sys_chan_close_cb(wasmos_sys_chan_t* chan, int32_t timeout_ms,
 /* Attachments (counted per service endpoint, shared by the client's channels
  * to it). attach_buffer lends an owned buffer of `size` bytes with `rights`,
  * or adds a reference to its attachment (rights must be a subset);
- * attach_lent reborrows the grant `upstream_borrow` (rights within it), which
- * must be the grant through which `lender` lent the caller `buffer_id`.
- * Return 0, WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION,
- * WASMOS_ERR_CHAN_NOT_LENT (attach_lent: not that grant), or the kernel's
- * code. */
+ * attach_lent reborrows the grant `upstream_borrow` with every right it holds
+ * (at least `rights`), which must be the grant through which `lender` lent
+ * the caller `buffer_id`. Return 0, WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION
+ * (attach_buffer), WASMOS_ERR_CHAN_NOT_LENT (attach_lent: not that grant, or
+ * not with `rights`), or the kernel's code. */
 int32_t wasmos_sys_chan_attach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id, uint32_t size,
                                       uint32_t rights);
 int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id, uint32_t lender,

@@ -1573,6 +1573,94 @@ static void test_target_names_the_lenders_grant(void) {
     CHECK(memchr(vb, 0, 4096) == 0 && ((uint8_t*)vb)[0] == 'V', "the victim's buffer untouched");
 }
 
+/* A relay forwards a result target and an input target of one client buffer
+ * at once, in either order: the kernel holds one borrow per (object,
+ * borrower), so both ride one reborrow, which carries what the client lent
+ * the relay. A target whose rights the client did not lend is refused.
+ *
+ * Regression (PR #1149 review): the reborrow carried the first request's
+ * rights alone, so the second request in the other direction was refused
+ * RIGHTS_AMPLIFICATION while the first held the attachment. */
+static void test_input_and_result_targets_share_a_lent_attachment(void) {
+    party_t* c = relay_setup(8);
+    party_t* r = g_relay.r;
+    party_t* b = g_relay.b;
+    const uint32_t rd = WASMOS_SYS_CHAN_READ;
+    const uint32_t w = WASMOS_SYS_CHAN_WRITE;
+    uint32_t x = 0, sz = 0;
+    void* xb = 0;
+    k_acquire(&c->kp, 4096, &x, &xb, &sz);
+    int32_t up = k_borrow(&c->kp, r->ep, x, rd | w);
+    CHECK(up > 0, "the client lends R its buffer READ|WRITE");
+    for (int order = 0; order < 2; ++order) {
+        wasmos_sys_chan_target_t res = {x, (uint32_t)up, 0, 1024, w, c->kp.ctx};
+        wasmos_sys_chan_target_t in = {x, (uint32_t)up, 1024, 1024, rd, c->kp.ctx};
+        rec_t first, second;
+        memset(&first, 0, sizeof(first));
+        memset(&second, 0, sizeof(second));
+        int held = tsvc_of(b)->nheld;
+        CHECK(wasmos_sys_chan_submit_to_cb(
+                  &g_relay.down, 0, 2, "z", 1, order ? &in : &res, 0, 0, rec_cb, &first) == 0,
+              order ? "an input target is forwarded" : "a result target is forwarded");
+        CHECK(wasmos_sys_chan_submit_to_cb(
+                  &g_relay.down, 0, 2, "z", 1, order ? &res : &in, 0, 0, rec_cb, &second) == 0,
+              "a target of the other direction is forwarded while the first is held");
+        CHECK(reborrows_r_to_b() == 1, "one reborrow serves both");
+        pump();
+        CHECK(tsvc_of(b)->nheld == held + 2, "the backend holds both");
+        CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held], 0, 0, 0, 0) == 0, "B 1");
+        CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held + 1], 0, 0, 0, 0) == 0,
+              "B 2");
+        pump();
+        CHECK(first.calls == 1 && first.status == 0 && second.calls == 1 && second.status == 0,
+              "both served");
+        CHECK(reborrows_r_to_b() == 0 && r->cl.atts == 0, "the reborrow undone with the last");
+    }
+
+    uint32_t wx = 0;
+    k_acquire(&c->kp, 4096, &wx, &xb, &sz);
+    int32_t wup = k_borrow(&c->kp, r->ep, wx, w);
+    CHECK(wup > 0, "the client lends R a second buffer WRITE only");
+    rec_t res, in;
+    memset(&res, 0, sizeof(res));
+    memset(&in, 0, sizeof(in));
+    int held = tsvc_of(b)->nheld;
+    CHECK(wasmos_sys_chan_submit_to_cb(
+              &g_relay.down,
+              0,
+              2,
+              "z",
+              1,
+              &(wasmos_sys_chan_target_t){wx, (uint32_t)wup, 0, 1024, w, c->kp.ctx},
+              0,
+              0,
+              rec_cb,
+              &res) == 0,
+          "a result target of the WRITE-only buffer is forwarded");
+    CHECK(wasmos_sys_chan_submit_to_cb(
+              &g_relay.down,
+              0,
+              2,
+              "z",
+              1,
+              &(wasmos_sys_chan_target_t){wx, (uint32_t)wup, 1024, 1024, rd, c->kp.ctx},
+              0,
+              0,
+              rec_cb,
+              &in) == WASMOS_ERR_CHAN_NOT_LENT,
+          "an input target of a buffer the client did not lend READ is refused");
+    for (int i = 0; i < g_sim.nborrows; ++i) {
+        sborrow_t* bb = &g_sim.borrows[i];
+        if (bb->live && bb->upstream == (uint32_t)wup) {
+            CHECK(bb->rights == w, "the reborrow carries no more than the client lent");
+        }
+    }
+    pump();
+    CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[held], 0, 0, 0, 0) == 0, "B 3");
+    pump();
+    CHECK(res.calls == 1 && res.status == 0 && in.calls == 0, "the result target served");
+}
+
 /* ===================================================================== */
 /* Cancel                                                                */
 /* ===================================================================== */
@@ -2764,6 +2852,7 @@ int main(void) {
     test_relay_on_drop_cancels();
     test_input_targets();
     test_target_names_the_lenders_grant();
+    test_input_and_result_targets_share_a_lent_attachment();
     test_cancel();
     test_close();
     test_service_ends();

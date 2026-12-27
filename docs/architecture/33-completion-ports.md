@@ -275,8 +275,9 @@ names one of them:
      client's buffer, §"First User: fs-manager") is registered with
      `wasmos_sys_chan_attach_lent(chan, buffer_id, lender, upstream_borrow,
      rights)`,
-     which REBORROWS that grant to the service (rights ⊆ the upstream
-     borrow's) instead of borrowing;
+     which REBORROWS that grant to the service instead of borrowing. The
+     reborrow carries every right the upstream borrow holds (READ, WRITE),
+     and `rights` is what it must hold at least;
    - it unregisters with `wasmos_sys_chan_detach_buffer(chan, buffer_id)`,
      which returns a future. The future resolves once no outstanding request
      still holds a range of the buffer. The loop-less core detaches with
@@ -307,7 +308,13 @@ names one of them:
    attachments. An attach of a buffer already attached there adds a reference
    (its rights must be a subset of the attachment's); each detach removes one,
    and the borrow or reborrow is undone with the last reference, once no range
-   is held. A reborrowed attachment is keyed by its UPSTREAM borrow, not by
+   is held. The same rule is why a reborrowed attachment carries all its
+   upstream borrow's rights rather than the first request's: no second
+   reborrow can be made while one is held, so a result target and an input
+   target of one lent buffer (a relay forwarding a READ and a WRITE of its
+   client's buffer at once) ride one reborrow, and a target whose rights the
+   upstream borrow lacks is `WASMOS_ERR_CHAN_NOT_LENT`. A reborrowed
+   attachment is keyed by its UPSTREAM borrow, not by
    `buffer_id`: a relay holding grants of one object from two lenders
    (impossible today under one borrow per object, but not assumed) keeps them
    apart, and a client that released and re-lent a buffer under the same id is

@@ -255,29 +255,30 @@ static wasmos_sys_chan_att_t* chan_att_new(wasmos_sys_chan_client_t* cl, uint32_
  * lent the caller `buffer_id` with `rights` -- and keeps that lender, so a
  * found record serves only a request naming the lender it was confirmed for;
  * any other is refused WASMOS_ERR_CHAN_NOT_LENT, as a borrow has one lender.
- * Returns it with one more reference, or NULL with *out_rc set. */
+ *
+ * The record holds every right the upstream grant carries (READ, WRITE), and
+ * its reborrow carries them all: the kernel holds one borrow per (object,
+ * borrower), so a request of the other direction could not get a reborrow of
+ * its own while one is held. A request whose rights the upstream grant lacks
+ * is refused WASMOS_ERR_CHAN_NOT_LENT. Returns the record with one more
+ * reference, or NULL with *out_rc set. */
 static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
                                                 uint32_t lender, uint32_t upstream, uint32_t rights,
                                                 int lend, int32_t* out_rc) {
     wasmos_sys_chan_client_t* cl = chan->cl;
     wasmos_sys_chan_att_t* att = chan_att_find(cl, chan->service_ep, buffer_id, upstream);
     if (att) {
-        if (lender == 0u || att->lender != lender) {
+        if (lender == 0u || att->lender != lender || (rights & ~att->rights) != 0u) {
             *out_rc = WASMOS_ERR_CHAN_NOT_LENT;
             return 0;
         }
-        if (lend && att->borrow_id != 0u && (rights & ~att->rights) != 0u) {
-            *out_rc = WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION;
-            return 0;
-        }
         if (lend && att->borrow_id == 0u) {
-            int32_t borrow = cl->kops->reborrow(cl->k, upstream, chan->service_ep, rights);
+            int32_t borrow = cl->kops->reborrow(cl->k, upstream, chan->service_ep, att->rights);
             if (borrow < 0) {
                 *out_rc = borrow;
                 return 0;
             }
             att->borrow_id = (uint32_t)borrow;
-            att->rights = rights;
         }
         chan_att_reuse(cl, att);
         return att;
@@ -286,6 +287,11 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
         cl->kops->lent_borrow(cl->k, buffer_id, lender, rights) != (int32_t)upstream) {
         *out_rc = WASMOS_ERR_CHAN_NOT_LENT;
         return 0;
+    }
+    uint32_t both = rights | WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE;
+    if (both != rights &&
+        cl->kops->lent_borrow(cl->k, buffer_id, lender, both) == (int32_t)upstream) {
+        rights = both;
     }
     int32_t size = cl->kops->borrow_size(cl->k, upstream);
     if (size < 0) {

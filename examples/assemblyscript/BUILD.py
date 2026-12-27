@@ -50,3 +50,27 @@ def build(b):
             lang="as",
         )
         install(c, "examples/libtls_as.wap", wap)
+    with b.component("WASMOS_PROBE_LIBZ_AS") as c:
+        # A fixed-layout main module that compresses with libz.wlp
+        # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+        # Languages").
+        wap = guest(
+            c,
+            "libz_as",
+            [c.src("libz_as/app.ts")],
+            manifest=c.src("libz_as/linker.metadata"),
+            lang="as",
+        )
+        install(c, "examples/libz_as.wap", wap)
+    with b.component("WASMOS_PROBE_LIBZSTD_AS") as c:
+        # A fixed-layout main module that compresses with libzstd.wlp
+        # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+        # Languages").
+        wap = guest(
+            c,
+            "libzstd_as",
+            [c.src("libzstd_as/app.ts")],
+            manifest=c.src("libzstd_as/linker.metadata"),
+            lang="as",
+        )
+        install(c, "examples/libzstd_as.wap", wap)

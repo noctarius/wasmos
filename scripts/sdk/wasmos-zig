@@ -197,10 +197,11 @@ rm -rf "$stage"
 mkdir -p "$stage"
 cp "$source" "$stage/$name.zig"
 cp "$zigdir/wasmos.zig" "$zigdir/coroutine.zig" "$zigdir/wasmos_io.zig" "$zigdir/wasmos_status.zig" "$stage/"
-# The bindings of libcbor.wlp, libvg.wlp and libtls.wlp: @import("libcbor.zig"),
-# @import("libvg.zig") and @import("libtls.zig") beside the app, for a module
-# that names the libraries.
-cp "$zigdir/libcbor.zig" "$zigdir/libvg.zig" "$zigdir/libtls.zig" "$stage/"
+# The bindings of the system libraries the SDK carries (libcbor.wlp,
+# libvg.wlp, libtls.wlp and every switched-on library such as libz.wlp):
+# @import("libcbor.zig") and so on beside the app, for a module that names
+# the libraries.
+cp "$zigdir"/lib*.zig "$stage/"
 # Extra .zig files are staged flat like the shims; extra .c files are handed to
 # zig build-exe after a -cflags block, which is how Zig compiles C alongside Zig.
 # The include path is the sysroot: a Zig app that links the coroutine or libui shims

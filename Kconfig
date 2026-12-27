@@ -161,6 +161,20 @@ rsource "src/drivers/Kconfig"
 rsource "src/services/Kconfig"
 rsource "src/utils/Kconfig"
 
+menu "Libraries"
+
+# Shared libraries (.wlp, docs/architecture/41-dynamic-libraries.md) the
+# system can do without. A switch is defined beside its library and named by
+# CONFIG in its BUILD.py (docs/BUILD_SYSTEM.md Section 7); off, the library,
+# its SDK headers and bindings and its probes are neither built nor installed.
+# A library that builds on another depends on its switch, and the set a build
+# enables is fixed at build time: nothing is loaded optionally at run time.
+
+rsource "src/libz/Kconfig"
+rsource "src/libzstd/Kconfig"
+
+endmenu
+
 menu "Audio"
 
 choice

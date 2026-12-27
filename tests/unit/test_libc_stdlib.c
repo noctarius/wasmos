@@ -1,4 +1,5 @@
-/* test_libc_stdlib.c - unit tests for wasmos libc strtol, strtoll and qsort
+/* test_libc_stdlib.c - unit tests for wasmos libc strtol, strtoll, qsort and
+ * abs/labs/llabs
  *
  * src/libc/src/stdlib.c and string.c are compiled in for real. What cannot be
  * real on the host is the allocator underneath them: the compile line defines
@@ -165,6 +166,20 @@ static int test_strtoll(void) {
     return 0;
 }
 
+/* abs, labs and llabs answer the magnitude at their own width: llabs keeps
+ * the bits above 32 that a narrower type would drop. */
+static int test_abs(void) {
+    if (abs(-7) != 7 || abs(7) != 7 || abs(0) != 0)
+        return __LINE__;
+    if (labs(-70000L) != 70000L || labs(70000L) != 70000L)
+        return __LINE__;
+    if (llabs(-0x123456789LL) != 0x123456789LL || llabs(0x123456789LL) != 0x123456789LL)
+        return __LINE__;
+    if (llabs(-9223372036854775807LL) != 9223372036854775807LL || llabs(0LL) != 0LL)
+        return __LINE__;
+    return 0;
+}
+
 static int cmp_int(const void* a, const void* b) {
     int x = *(const int*)a;
     int y = *(const int*)b;
@@ -219,6 +234,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_malloc_overflow),
         WASMOS_TEST_CASE(test_strtod),
         WASMOS_TEST_CASE(test_strtoll),
+        WASMOS_TEST_CASE(test_abs),
         WASMOS_TEST_CASE(test_qsort),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {

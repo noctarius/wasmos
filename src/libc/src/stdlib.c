@@ -281,6 +281,13 @@ long labs(long value) {
     return value;
 }
 
+long long llabs(long long value) {
+    if (value < 0) {
+        return -value;
+    }
+    return value;
+}
+
 /* The body of strtol and strtoll: parses as their contract states into a
  * magnitude no larger than `pos_limit` (or pos_limit + 1 for a negative value),
  * saturating beyond it. Returns the magnitude; *negative and *overflow report

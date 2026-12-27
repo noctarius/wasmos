@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBZ_PROBE
+    bool "libz_probe (compression checks of libz.wlp and the zlib API it exports)"
+    default y
+    depends on WASMOS_LIB_ZLIB

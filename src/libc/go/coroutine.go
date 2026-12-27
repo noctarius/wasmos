@@ -437,7 +437,10 @@ func (f *Future) Then(runtime *Runtime, continuation *Continuation, success Call
 // Exactly one of success/failure runs, chosen by how the source settled, and it
 // runs at most once; the registration slot is released as soon as it fires.
 // Returns nil for nil arguments, for two nil callbacks, or when all 32 callback
-// slots are in use. continuation must stay live until the callback has run.
+// slots are in use. continuation must stay live until the callback has run:
+// TinyGo keeps a local whose address only reaches C on the stack, so a
+// continuation for a future that settles after the registering function
+// returns belongs in package state or in a record Go code keeps.
 func (f *Future) ThenGo(runtime *Runtime, continuation *Continuation, success FutureSuccess, failure FutureError) *Future {
 	if f == nil || runtime == nil || continuation == nil || (success == nil && failure == nil) {
 		return nil

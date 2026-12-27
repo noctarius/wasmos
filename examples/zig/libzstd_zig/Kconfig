@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBZSTD_ZIG
+    bool "libzstd_zig (a Zig main module that compresses with libzstd.wlp)"
+    default y
+    depends on ZIG_ENABLE
+    depends on WASMOS_LIB_ZSTD

@@ -8,8 +8,8 @@
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
 > unless they opt in, and Explorer does. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
-> WARP. Step 9 has `libcbor.wlp` and `libvg.wlp` with bindings in every
-> language, and `libtls.wlp`'s crypto API and TLS client (Native-Backed
+> WARP. Step 9 has `libcbor.wlp`, `libvg.wlp`, `libz.wlp` and `libzstd.wlp`
+> with bindings in every language, and `libtls.wlp`'s crypto API and TLS client (Native-Backed
 > Libraries). Proposals: `pkg install` of a library into `/user/lib` and the
 > app registry's `library` kind (Naming and Search), and a per-library
 > shadow-stack size and library assets (Library Packages).
@@ -56,7 +56,11 @@ architecture like any package, so a consumer pays no JIT cost for it.
   (an allocator or string functions of its own). Static linking remains
   supported for any program. CBOR (TinyCBOR, with the package reader of
   `wasmos/wap_meta.h`) and vector images (nanosvg and the TinyVG decoder) ship
-  the same way, as `libcbor.wlp` and `libvg.wlp`. `libc.wlp` needs no other
+  the same way, as `libcbor.wlp` and `libvg.wlp`, and so do deflate, zlib and
+  gzip (zlib-ng in zlib-compat mode) as `libz.wlp` and Zstandard (zstd) as
+  `libzstd.wlp`, libraries a Kconfig switch can leave out (`WASMOS_LIB_ZLIB`,
+  `WASMOS_LIB_ZSTD`, menu "Libraries").
+  `libc.wlp` needs no other
   library: everything it calls, its file layer's event loop and request
   futures included, it defines itself, so any link set that holds it loads.
 - **Not for bootstrap packages.** `STORAGE_BOOTSTRAP` packages, fs-manager and
@@ -335,6 +339,14 @@ shim, and the SDK ships the binding beside the C header. `libcbor.wlp`
 `libcbor.zig` / `libvg.zig`, the `wasmos::libcbor` / `wasmos::libvg` Rust
 modules, and Go and AssemblyScript files the drivers stage only for a module
 that names libraries (`src/libc/go/library`, `src/libc/assemblyscript/library`).
+The binding of a library a Kconfig switch can leave out is staged only when
+the tree builds it: `libz.wlp` (`wasmos/libz.h`) is bound as `libz.zig`, a
+Rust module the program declares beside `wasmos` (`mod libz;`), and the Go
+and AssemblyScript files of the same name; a program in C may instead call
+zlib's own API (`zlib.h`), which `libz.wlp` exports unchanged. `libzstd.wlp`
+(`wasmos/libzstd.h`, `libzstd.zig`, `mod libzstd;`, and the Go and
+AssemblyScript files of the same name) is bound the same way and exports
+zstd's own API (`zstd.h`).
 A library region holds each library's data and its 64 KiB shadow stack:
 `libc.wlp`, `libcbor.wlp` and `libvg.wlp` together take about 244 KiB, and the
 `dylink_*` examples reserve 384 KiB.
@@ -905,4 +917,5 @@ None. The two questions the design started with are settled:
 8. `dlopen`: the `dl_*` host calls and the libc functions.
 9. Libraries beyond libc and libui, with consumers in each language:
    `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`
-   (#835): the crypto API, then the TLS client.
+   (#835): the crypto API, then the TLS client; `libz.wlp` (#826) and
+   `libzstd.wlp` (#825).

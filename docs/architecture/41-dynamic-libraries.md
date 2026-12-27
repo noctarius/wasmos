@@ -8,10 +8,11 @@
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
 > unless they opt in, and Explorer does. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
-> WARP. Step 9 has `libcbor.wlp`, `libvg.wlp`, `libz.wlp`, `libzstd.wlp`, `libbz2.wlp` and `liblzma.wlp`
-> with bindings in every language, and `libtls.wlp`'s crypto API and TLS client (Native-Backed
-> Libraries). Proposals: `pkg install` of a library into `/user/lib` and the
-> app registry's `library` kind (Naming and Search), and a per-library
+> WARP. Step 9 has `libcbor.wlp`, `libvg.wlp`, `libz.wlp`, `libzstd.wlp`,
+> `libbz2.wlp` and `liblzma.wlp` with bindings in every language, and
+> `libtls.wlp`'s crypto API and TLS client (Native-Backed Libraries).
+> Proposals: `pkg install` of a library into `/user/lib` and the app
+> registry's `library` kind (Naming and Search), and a per-library
 > shadow-stack size and library assets (Library Packages).
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`

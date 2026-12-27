@@ -80,8 +80,10 @@ struct wasmos_bz2_stream {
     uint8_t compressing;      /* 1 for a compressing stream */
     uint8_t flushing;         /* 1 while libbzip2 is in its FLUSHING mode */
     uint8_t finishing;        /* 1 once a compressing step passed WASMOS_BZ2_FINISH */
+    uint8_t bz_finishing;     /* 1 once libbzip2 is in its FINISHING mode */
     uint8_t stepped;          /* 1 once a step reached libbzip2 */
-    uint32_t covered;         /* the input a pending flush or finish still covers */
+    uint32_t covered;         /* the input libbzip2's flush or finish still covers */
+    uint32_t finish_left;     /* the input the FINISH still covers, once `finishing` */
     int32_t sticky;           /* WASMOS_BZ2_END or the failure a step answered, else 0 */
 };
 
@@ -147,13 +149,22 @@ static void libbz2_decoder_end(libbz2_decoder_t* d) {
 }
 
 /* Refuses a stream whose block size digit, about to be read, exceeds the
- * decoder's bound. A digit outside '1'..'9' is libbzip2's to refuse
- * (BZ_DATA_ERROR_MAGIC). */
+ * decoder's bound. Only the digit of a "BZh" signature is judged: the
+ * decoder checked the signature bytes it already consumed (it refuses a
+ * wrong one as it reads it), the unread ones are checked here, and input
+ * that is no bzip2 signature, or a digit outside '1'..'9', is libbzip2's to
+ * refuse (BZ_DATA_ERROR_MAGIC). */
 static int32_t libbz2_check_header(const libbz2_decoder_t* d) {
+    static const uint8_t k_signature[LIBBZ2_LEVEL_OFFSET] = {'B', 'Z', 'h'};
     uint32_t seen = d->bz.total_in_lo32;
     if (d->bz.total_in_hi32 != 0u || seen > LIBBZ2_LEVEL_OFFSET ||
         d->bz.avail_in <= LIBBZ2_LEVEL_OFFSET - seen) {
         return WASMOS_ERR_NONE;
+    }
+    for (uint32_t i = seen; i < LIBBZ2_LEVEL_OFFSET; ++i) {
+        if ((uint8_t)d->bz.next_in[i - seen] != k_signature[i]) {
+            return WASMOS_ERR_NONE;
+        }
     }
     uint8_t digit = (uint8_t)d->bz.next_in[LIBBZ2_LEVEL_OFFSET - seen];
     if (digit > (uint8_t)('0' + d->block_max) && digit <= (uint8_t)'9') {
@@ -383,19 +394,27 @@ static int libbz2_compress_covered(wasmos_bz2_stream_t* s, int action) {
     return ret;
 }
 
-/* One compressing step; `mode` is valid. */
+/* One compressing step; `mode` is valid. A step that passes
+ * WASMOS_BZ2_FINISH locks the stream into finishing at once, covering the
+ * step's input (finish_left), whether or not a flush is still pending or the
+ * output has room; libbzip2 enters its FINISHING mode once the flush is
+ * written. */
 static int32_t libbz2_compress_step(wasmos_bz2_stream_t* s, uint32_t mode) {
-    if (s->finishing && (mode != WASMOS_BZ2_FINISH || s->bz.avail_in != s->covered)) {
+    if (s->finishing && (mode != WASMOS_BZ2_FINISH || s->bz.avail_in != s->finish_left)) {
         return WASMOS_INVAL;
     }
     if (s->flushing && s->bz.avail_in < s->covered) {
         return WASMOS_INVAL;
     }
+    if (mode == WASMOS_BZ2_FINISH && !s->finishing) {
+        s->finishing = 1u;
+        s->finish_left = s->bz.avail_in;
+    }
     int flushed = 0;
     for (;;) {
-        if (!s->finishing && !s->flushing) {
-            if (mode == WASMOS_BZ2_FINISH) {
-                s->finishing = 1u;
+        if (!s->bz_finishing && !s->flushing) {
+            if (s->finishing) {
+                s->bz_finishing = 1u;
                 s->covered = s->bz.avail_in;
             } else if (mode == WASMOS_BZ2_FLUSH && !(flushed && s->bz.avail_in == 0u)) {
                 s->flushing = 1u;
@@ -415,7 +434,7 @@ static int32_t libbz2_compress_step(wasmos_bz2_stream_t* s, uint32_t mode) {
              * finishing call that cannot move with BZ_SEQUENCE_ERROR. */
             return WASMOS_ERR_NONE;
         }
-        if (s->finishing) {
+        if (s->bz_finishing) {
             int ret = libbz2_compress_covered(s, BZ_FINISH);
             if (ret == BZ_STREAM_END) {
                 return s->sticky = WASMOS_BZ2_END;
@@ -499,6 +518,9 @@ int32_t wasmos_bz2_step(wasmos_bz2_stream_t* stream, const uint8_t* src, uint32_
                                      : libbz2_decompress_step(stream, mode);
     *consumed = len - bz->avail_in;
     *produced = cap - bz->avail_out;
+    if (stream->compressing && stream->finishing && rc != WASMOS_INVAL) {
+        stream->finish_left -= *consumed;
+    }
     /* The buffers are the caller's for this step only. */
     bz->next_in = NULL;
     bz->avail_in = 0u;

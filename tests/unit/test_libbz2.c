@@ -26,8 +26,13 @@
 
 /* The allocator libbz2.c is compiled with here (LIBBZ2_MALLOC and
  * LIBBZ2_FREE, tests/unit/BUILD.py): it records the largest single
- * allocation since a case reset it. */
+ * allocation and the peak of the bytes live at once since a case reset
+ * them, and the bytes live now. Each block carries its size in a header of
+ * ALLOC_HEADER bytes, which keeps the caller's pointer 16-byte aligned. */
+#define ALLOC_HEADER 16u
 static size_t g_largest_alloc;
+static size_t g_live;
+static size_t g_peak_live;
 
 void* test_bz2_malloc(size_t size);
 void test_bz2_free(void* ptr);
@@ -35,11 +40,30 @@ void test_bz2_free(void* ptr);
 void* test_bz2_malloc(size_t size) {
     if (size > g_largest_alloc)
         g_largest_alloc = size;
-    return malloc(size);
+    unsigned char* p = (unsigned char*)malloc(size + ALLOC_HEADER);
+    if (!p)
+        return NULL;
+    memcpy(p, &size, sizeof(size));
+    g_live += size;
+    if (g_live > g_peak_live)
+        g_peak_live = g_live;
+    return p + ALLOC_HEADER;
 }
 
 void test_bz2_free(void* ptr) {
-    free(ptr);
+    if (!ptr)
+        return;
+    unsigned char* p = (unsigned char*)ptr - ALLOC_HEADER;
+    size_t size;
+    memcpy(&size, p, sizeof(size));
+    g_live -= size;
+    free(p);
+}
+
+/* Starts recording a case's allocations. */
+static void alloc_reset(void) {
+    g_largest_alloc = 0u;
+    g_peak_live = g_live;
 }
 
 /* A text-like buffer: runs and repeats that compress, with bytes of an LCG
@@ -724,6 +748,133 @@ static int test_stream_refusals(void) {
     return 0;
 }
 
+/* A FINISH passed while a FLUSH is pending locks the stream into finishing
+ * at once, as wasmos/libbz2.h states: it covers its step's input, so a later
+ * RUN or FLUSH step, or one handing other than the covered bytes not yet
+ * consumed, is refused -- also when the FINISH step's output was full. */
+static int test_finish_during_flush(void) {
+    const uint32_t wide = 2u * DATA_LEN;
+    uint8_t* both = (uint8_t*)malloc(wide + 16u);
+    uint8_t* zz = (uint8_t*)malloc(wide);
+    uint8_t* again = (uint8_t*)malloc(wide);
+    if (!both || !zz || !again)
+        return __LINE__;
+    memcpy(both, g_data, DATA_LEN);
+    memcpy(both + DATA_LEN, g_noise, DATA_LEN);
+    memset(both + wide, 0x5a, 16u);
+    for (uint32_t room = 0u; room <= 10u; room += 10u) {
+        wasmos_bz2_stream_t* s = NULL;
+        uint32_t used = 0u, made = 0u;
+        if (wasmos_bz2_compress_new(1, &s) != WASMOS_ERR_NONE)
+            return __LINE__;
+        /* The flush covers more than a level-1 block: it stops with its
+         * input partly consumed when the 10-byte output fills. */
+        if (wasmos_bz2_step(s, both, wide, &used, zz, 10u, &made, WASMOS_BZ2_FLUSH) !=
+                WASMOS_ERR_NONE ||
+            used == 0u || used == wide || made != 10u)
+            return __LINE__;
+        uint32_t taken = used, zlen = made;
+        /* FINISH over the rest, with 10 bytes of room (it drains some of
+         * the flush) or none. */
+        if (wasmos_bz2_step(
+                s, both + taken, wide - taken, &used, zz + zlen, room, &made, WASMOS_BZ2_FINISH) !=
+                WASMOS_ERR_NONE ||
+            made != room)
+            return __LINE__;
+        taken += used;
+        zlen += made;
+        const uint32_t rest = wide - taken;
+        const struct {
+            uint32_t len;
+            uint32_t mode;
+        } refused[] = {
+            {rest, WASMOS_BZ2_RUN},
+            {rest + 16u, WASMOS_BZ2_RUN},
+            {rest, WASMOS_BZ2_FLUSH},
+            {rest + 1u, WASMOS_BZ2_FINISH},
+            {rest - 1u, WASMOS_BZ2_FINISH},
+        };
+        for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) {
+            used = 9u;
+            made = 9u;
+            if (wasmos_bz2_step(s,
+                                both + taken,
+                                refused[i].len,
+                                &used,
+                                zz + zlen,
+                                wide - zlen,
+                                &made,
+                                refused[i].mode) != WASMOS_INVAL ||
+                used != 0u || made != 0u) {
+                fprintf(stderr, "room %u refusal %zu accepted\n", room, i);
+                return __LINE__;
+            }
+        }
+        int32_t rc;
+        do {
+            rc = wasmos_bz2_step(s,
+                                 both + taken,
+                                 wide - taken,
+                                 &used,
+                                 zz + zlen,
+                                 wide - zlen,
+                                 &made,
+                                 WASMOS_BZ2_FINISH);
+            taken += used;
+            zlen += made;
+        } while (rc == WASMOS_ERR_NONE);
+        wasmos_bz2_free(s);
+        uint32_t n = 0u;
+        if (rc != WASMOS_BZ2_END || taken != wide ||
+            wasmos_bz2_decompress(zz, zlen, again, wide, &n) != WASMOS_ERR_NONE || n != wide ||
+            memcmp(again, both, wide) != 0)
+            return __LINE__;
+    }
+    free(both);
+    free(zz);
+    free(again);
+    return 0;
+}
+
+/* A block size cap judges a bzip2 header's digit only: input that does not
+ * begin with "BZh" is DATA under any cap, whole or a byte at a time. */
+static int test_block_max_not_bzip2(void) {
+    static const uint8_t k_xyz[] = {'X', 'Y', 'Z', '9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59};
+    static const uint8_t k_bzx[] = {'B', 'Z', 'x', '9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59};
+    const uint8_t* inputs[] = {k_xyz, k_bzx, k_ref_hello};
+    const int32_t want[] = {
+        WASMOS_ERR_BZIP2_DATA, WASMOS_ERR_BZIP2_DATA, WASMOS_ERR_BZIP2_TOO_LARGE};
+    uint8_t out[64];
+    for (int k = 0; k < 3; ++k) {
+        for (uint32_t step = 1u; step <= 10u; step += 9u) {
+            wasmos_bz2_stream_t* s = NULL;
+            if (wasmos_bz2_decompress_new(0u, &s) != WASMOS_ERR_NONE ||
+                wasmos_bz2_set_block_max(s, 1u) != WASMOS_ERR_NONE)
+                return __LINE__;
+            uint32_t fed = 0u;
+            int32_t rc = WASMOS_ERR_NONE;
+            while (rc == WASMOS_ERR_NONE && fed < 10u) {
+                uint32_t used = 0u, made = 0u;
+                rc = wasmos_bz2_step(s,
+                                     inputs[k] + fed,
+                                     step,
+                                     &used,
+                                     out,
+                                     sizeof(out),
+                                     &made,
+                                     fed + step >= 10u ? WASMOS_BZ2_FINISH : WASMOS_BZ2_RUN);
+                fed += used;
+            }
+            wasmos_bz2_free(s);
+            if (rc != want[k]) {
+                fprintf(stderr, "input %d step %u rc %d\n", k, step, (int)rc);
+                return __LINE__;
+            }
+        }
+    }
+    return 0;
+}
+
 /* The decoder allocates what the header's block size asks for and no more:
  * 4 bytes per block byte, or 2.5 with WASMOS_BZ2_SMALL; a stream whose
  * header asks for more than wasmos_bz2_set_block_max allows is TOO_LARGE
@@ -824,6 +975,66 @@ static int test_block_memory(void) {
     return 0;
 }
 
+/* The bytes live at once, against wasmos/libbz2.h's "Memory": a decoder
+ * holds 4 bytes per block byte (2.5 with WASMOS_BZ2_SMALL) plus at most
+ * DECODER_TABLES; the next stream of a sequence starts after the previous
+ * decoder is freed, so two level-9 streams peak as one; a compressor holds
+ * 8 bytes per block byte plus at most COMPRESSOR_TABLES. Nothing stays live
+ * after. */
+#define DECODER_TABLES 65536u
+#define COMPRESSOR_TABLES 320000u
+static int test_peak_memory(void) {
+    uint8_t out[2u * HELLO_LEN];
+    uint32_t n = 0u;
+    const size_t live = g_live;
+    alloc_reset();
+    if (wasmos_bz2_decompress(k_ref_hello, sizeof(k_ref_hello), out, sizeof(out), &n) !=
+            WASMOS_ERR_NONE ||
+        g_peak_live - live > 900000u * 4u + DECODER_TABLES || g_live != live)
+        return __LINE__;
+    alloc_reset();
+    if (stream_decompress_fed(WASMOS_BZ2_SMALL,
+                              k_ref_hello,
+                              sizeof(k_ref_hello),
+                              out,
+                              sizeof(out),
+                              7u,
+                              64u,
+                              &n,
+                              NULL) != WASMOS_BZ2_END ||
+        g_peak_live - live > 900000u * 5u / 2u + DECODER_TABLES || g_live != live)
+        return __LINE__;
+    static uint8_t two[2u * sizeof(k_ref_hello)];
+    memcpy(two, k_ref_hello, sizeof(k_ref_hello));
+    memcpy(two + sizeof(k_ref_hello), k_ref_hello, sizeof(k_ref_hello));
+    alloc_reset();
+    if (wasmos_bz2_decompress(two, sizeof(two), out, sizeof(out), &n) != WASMOS_ERR_NONE ||
+        n != 2u * HELLO_LEN || g_peak_live - live > 900000u * 4u + DECODER_TABLES ||
+        g_live != live) {
+        fprintf(stderr, "two streams peak %zu\n", g_peak_live - live);
+        return __LINE__;
+    }
+    for (uint32_t step = 1u; step <= 47u; step += 46u) {
+        alloc_reset();
+        if (stream_decompress(two, sizeof(two), out, sizeof(out), step, 64u, &n) !=
+                WASMOS_BZ2_END ||
+            n != 2u * HELLO_LEN || g_peak_live - live > 900000u * 4u + DECODER_TABLES ||
+            g_live != live) {
+            fprintf(stderr, "two streams step %u peak %zu\n", step, g_peak_live - live);
+            return __LINE__;
+        }
+    }
+    uint32_t zlen = 0u;
+    alloc_reset();
+    uint8_t* z = compress_all(9, g_data, DATA_LEN, &zlen);
+    if (!z || g_peak_live - live > 900000u * 8u + COMPRESSOR_TABLES || g_live != live) {
+        fprintf(stderr, "compressor level 9 peak %zu\n", g_peak_live - live);
+        return __LINE__;
+    }
+    free(z);
+    return 0;
+}
+
 int main(void) {
     fill();
     /* Randomized order: a case that leaks state must not be able to make its
@@ -841,6 +1052,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_streams),
         WASMOS_TEST_CASE(test_stream_refusals),
         WASMOS_TEST_CASE(test_block_memory),
+        WASMOS_TEST_CASE(test_finish_during_flush),
+        WASMOS_TEST_CASE(test_block_max_not_bzip2),
+        WASMOS_TEST_CASE(test_peak_memory),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

@@ -423,6 +423,13 @@ def build(b):
         _simple(
             c, "libzstd_probe", flags=zstd.get("include", []), pie=True, libs=["-lzstd"]
         )
+    with b.component(switch("libbz2_probe")) as c:
+        # Checks of libbz2.wlp and the libbzip2 API it exports, a -pie module
+        # that takes the library from the sysroot (-lbz2).
+        bzip2 = b.exports.get("bzip2", {})
+        _simple(
+            c, "libbz2_probe", flags=bzip2.get("include", []), pie=True, libs=["-lbz2"]
+        )
     with b.component(switch("libtls_client")) as c:
         # An HTTPS GET through libtls.wlp's TLS client over a net-stack TCP
         # socket (tests/test_libtls_client_e2e.py).

@@ -1716,6 +1716,31 @@ linked feature documents for rationale and rollout plans.
   headers and blocks, a dictionary ID, an oversized window, the allocation
   size of a wide-window frame decoded into a small buffer, a stream's window
   cap, short buffers, refused arguments and flushed streams.
+- bzip2 is a system library (#1164, doc 41): `libbz2.wlp` is libbzip2 1.0.8
+  (`libs/bzip2`, sourceware.org's `bzip2.git` at tag `bzip2-1.0.8`,
+  unmodified) built from its library sources with `BZ_NO_STDIO`
+  (`scripts/buildgen/bzip2_sources.py`), behind the flat API of
+  `wasmos/libbz2.h` (one-shot calls over one or more concatenated streams,
+  bound, compressing and decompressing streams, the small-memory decoder;
+  error domain `bzip2`, id 52; a decoder allocates what a stream's header
+  asks for, at most 3.6 MB plus about 64 KiB of tables, and
+  `wasmos_bz2_set_block_max` refuses a larger block before allocating it)
+  and libbzip2's own `bzlib.h` API, which it exports by name; libbzip2's
+  internals stay hidden. Bound for C, Zig, Rust, Go and AssemblyScript;
+  static programs link `libbz2.a`. Its switch is `WASMOS_LIB_BZIP2` in the
+  "Libraries" menu (default y). `tests/test_libbz2.py` runs
+  `examples/c/libbz2_probe` (C, `-lbz2`, including
+  `BZ2_bzBuffToBuffCompress` / `BZ2_bzBuffToBuffDecompress`, three runs and
+  AOT) and the `libbz2_*` probe of every other language;
+  `tests/unit/test_libbz2.c` (also under ASan/UBSan) covers round trips at
+  every level, the reference bzip2's stream byte for byte, concatenated
+  streams with cuts, junk and bad headers after the first, every truncation,
+  corrupt signatures, blocks and CRCs, every bit flip, short buffers, refused
+  arguments, the flush and finish sequencing of compressing streams, and the
+  decoder's largest allocation (exact at level 9, small mode, and under a
+  block cap at every step size). Not built: bzlib's BZFILE functions
+  (`BZ2_bzopen`, `BZ2_bzRead`, ...), since `BZ2_bzdopen` needs `fdopen`
+  (#1174).
 - A running WARP program loads libraries with `dlopen` (#713, doc 41,
   "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
   running link set, and libc's `dlfcn.h` reads the package, answers the

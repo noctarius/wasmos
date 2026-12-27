@@ -1,0 +1,10 @@
+version = 1
+
+# libbz2.wlp, libbzip2 behind the API of wasmos/libbz2.h and libbzip2's own
+# (bzlib.h) as a shared library (docs/architecture/41-dynamic-libraries.md):
+# staged in /boot/system/lib, NEEDS libc.wlp.
+[package]
+name = "libbz2"
+kind = "library"
+native = false
+aot = true

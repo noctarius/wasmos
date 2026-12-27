@@ -35,10 +35,12 @@ class _EdgeCaptured(Exception):
 LIBRARY_INCLUDE_DIRS = {
     "libz": ["src/libz/include"],
     "libzstd": ["src/libzstd/include"],
+    "libbz2": ["src/libbz2/include"],
 }
 LIBRARY_INCLUDE_FILES = {
     "libz": [],
     "libzstd": ["libs/zstd/lib/zstd.h", "libs/zstd/lib/zstd_errors.h"],
+    "libbz2": ["libs/bzip2/bzlib.h"],
 }
 
 
@@ -209,6 +211,10 @@ class SdkStageInputsTest(unittest.TestCase):
         self.assertIn("zstd.h", headers)
         self.assertIn("zstd_errors.h", headers)
         self.assertNotIn("zdict.h", headers)
+        # Of bzip2's top-level headers only bzlib.h: bzlib_private.h is
+        # libbzip2's internal header.
+        self.assertIn("bzlib.h", headers)
+        self.assertNotIn("bzlib_private.h", headers)
 
 
 if __name__ == "__main__":

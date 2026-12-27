@@ -854,3 +854,14 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_ZSTD_TOO_LARGE` | -0x00330005 | the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT) |
 | `WASMOS_ERR_ZSTD_SIZE_UNKNOWN` | -0x00330006 | the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4) |
 | `WASMOS_ERR_ZSTD_FAILED` | -0x00330007 | zstd failed for a reason none of the other codes names |
+
+### `bzip2` (domain 52) — libbz2.wlp (src/libbz2, wasmos/libbz2.h; docs/architecture/41-dynamic-libraries.md): bzip2 compression and decompression over libbzip2, named without libbzip2's own BZ_* codes. A NULL argument, a level outside 1..9, an unknown flag or step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_BZIP2_DATA` | -0x00340001 | the input is not a valid sequence of bzip2 streams: no BZh signature, a corrupt block, or a block or stream CRC that does not match the data |
+| `WASMOS_ERR_BZIP2_TRUNCATED` | -0x00340002 | the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_BZ2_FINISH that no more input follows |
+| `WASMOS_ERR_BZIP2_NO_SPACE` | -0x00340003 | a one-shot call's output buffer is shorter than its result |
+| `WASMOS_ERR_BZIP2_TRAILING` | -0x00340004 | bytes after the last stream that begin no other (a stream begins with 'B') |
+| `WASMOS_ERR_BZIP2_TOO_LARGE` | -0x00340005 | the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it |
+| `WASMOS_ERR_BZIP2_FAILED` | -0x00340006 | libbzip2 failed for a reason none of the other codes names: an inconsistent stream state |

@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBBZ2_RUST
+    bool "libbz2_rust (a Rust main module that compresses with libbz2.wlp)"
+    default y
+    depends on RUST_ENABLE
+    depends on WASMOS_LIB_BZIP2

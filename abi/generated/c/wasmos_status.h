@@ -82,6 +82,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_TLS = 49, /* the TLS client of libtls.wlp (wasmos/tls.h; docs/architecture/41-dynamic-libraries.md): why a trust-store load or a session call did not complete. WANT_READ and WANT_WRITE are not failures: the session waits for the caller to move ciphertext. A bad argument, an exhausted library heap, missing entropy and an internal failure are the crypto domain's BAD_ARGS, NO_MEMORY, NO_ENTROPY and FAILED, and a failure of the bridge is an nlib code */
     WASMOS_ERR_DOMAIN_ZLIB = 50, /* libz.wlp (src/libz, wasmos/libz.h; docs/architecture/41-dynamic-libraries.md): deflate (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) compression and decompression over zlib-ng in zlib-compat mode, named without zlib's own Z_* codes. A NULL argument, an unknown format, level or flush is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_ZSTD = 51, /* libzstd.wlp (src/libzstd, wasmos/libzstd.h; docs/architecture/41-dynamic-libraries.md): Zstandard (RFC 8878) compression and decompression over zstd, named without zstd's own ZSTD_error_* codes. A NULL argument, a level outside zstd's range or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
+    WASMOS_ERR_DOMAIN_BZIP2 = 52, /* libbz2.wlp (src/libbz2, wasmos/libbz2.h; docs/architecture/41-dynamic-libraries.md): bzip2 compression and decompression over libbzip2, named without libbzip2's own BZ_* codes. A NULL argument, a level outside 1..9, an unknown flag or step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -668,6 +669,12 @@ enum {
     WASMOS_ERR_ZSTD_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZSTD, 5), /* the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT) */
     WASMOS_ERR_ZSTD_SIZE_UNKNOWN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZSTD, 6), /* the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4) */
     WASMOS_ERR_ZSTD_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZSTD, 7), /* zstd failed for a reason none of the other codes names */
+    WASMOS_ERR_BZIP2_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 1), /* the input is not a valid sequence of bzip2 streams: no BZh signature, a corrupt block, or a block or stream CRC that does not match the data */
+    WASMOS_ERR_BZIP2_TRUNCATED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 2), /* the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_BZ2_FINISH that no more input follows */
+    WASMOS_ERR_BZIP2_NO_SPACE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 3), /* a one-shot call's output buffer is shorter than its result */
+    WASMOS_ERR_BZIP2_TRAILING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 4), /* bytes after the last stream that begin no other (a stream begins with 'B') */
+    WASMOS_ERR_BZIP2_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 5), /* the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it */
+    WASMOS_ERR_BZIP2_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 6), /* libbzip2 failed for a reason none of the other codes names: an inconsistent stream state */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -760,6 +767,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_TLS: return "tls";
     case WASMOS_ERR_DOMAIN_ZLIB: return "zlib";
     case WASMOS_ERR_DOMAIN_ZSTD: return "zstd";
+    case WASMOS_ERR_DOMAIN_BZIP2: return "bzip2";
     default: return "unknown";
     }
 }
@@ -1342,6 +1350,12 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_ZSTD_TOO_LARGE: return "zstd.TOO_LARGE";
     case WASMOS_ERR_ZSTD_SIZE_UNKNOWN: return "zstd.SIZE_UNKNOWN";
     case WASMOS_ERR_ZSTD_FAILED: return "zstd.FAILED";
+    case WASMOS_ERR_BZIP2_DATA: return "bzip2.DATA";
+    case WASMOS_ERR_BZIP2_TRUNCATED: return "bzip2.TRUNCATED";
+    case WASMOS_ERR_BZIP2_NO_SPACE: return "bzip2.NO_SPACE";
+    case WASMOS_ERR_BZIP2_TRAILING: return "bzip2.TRAILING";
+    case WASMOS_ERR_BZIP2_TOO_LARGE: return "bzip2.TOO_LARGE";
+    case WASMOS_ERR_BZIP2_FAILED: return "bzip2.FAILED";
     default: return "unknown";
     }
 }
@@ -1924,6 +1938,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_ZSTD_TOO_LARGE: return "the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT)";
     case WASMOS_ERR_ZSTD_SIZE_UNKNOWN: return "the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4)";
     case WASMOS_ERR_ZSTD_FAILED: return "zstd failed for a reason none of the other codes names";
+    case WASMOS_ERR_BZIP2_DATA: return "the input is not a valid sequence of bzip2 streams: no BZh signature, a corrupt block, or a block or stream CRC that does not match the data";
+    case WASMOS_ERR_BZIP2_TRUNCATED: return "the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_BZ2_FINISH that no more input follows";
+    case WASMOS_ERR_BZIP2_NO_SPACE: return "a one-shot call's output buffer is shorter than its result";
+    case WASMOS_ERR_BZIP2_TRAILING: return "bytes after the last stream that begin no other (a stream begins with 'B')";
+    case WASMOS_ERR_BZIP2_TOO_LARGE: return "the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it";
+    case WASMOS_ERR_BZIP2_FAILED: return "libbzip2 failed for a reason none of the other codes names: an inconsistent stream state";
     default: return "unknown error";
     }
 }

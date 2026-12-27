@@ -70,6 +70,7 @@ pub const WASMOS_ERR_DOMAIN_CRYPTO: u16 = 48;
 pub const WASMOS_ERR_DOMAIN_TLS: u16 = 49;
 pub const WASMOS_ERR_DOMAIN_ZLIB: u16 = 50;
 pub const WASMOS_ERR_DOMAIN_ZSTD: u16 = 51;
+pub const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -647,6 +648,12 @@ pub const WASMOS_ERR_ZSTD_DICTIONARY: i32 = -0x00330004; // the frame names a di
 pub const WASMOS_ERR_ZSTD_TOO_LARGE: i32 = -0x00330005; // the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT)
 pub const WASMOS_ERR_ZSTD_SIZE_UNKNOWN: i32 = -0x00330006; // the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4)
 pub const WASMOS_ERR_ZSTD_FAILED: i32 = -0x00330007; // zstd failed for a reason none of the other codes names
+pub const WASMOS_ERR_BZIP2_DATA: i32 = -0x00340001; // the input is not a valid sequence of bzip2 streams: no BZh signature, a corrupt block, or a block or stream CRC that does not match the data
+pub const WASMOS_ERR_BZIP2_TRUNCATED: i32 = -0x00340002; // the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_BZ2_FINISH that no more input follows
+pub const WASMOS_ERR_BZIP2_NO_SPACE: i32 = -0x00340003; // a one-shot call's output buffer is shorter than its result
+pub const WASMOS_ERR_BZIP2_TRAILING: i32 = -0x00340004; // bytes after the last stream that begin no other (a stream begins with 'B')
+pub const WASMOS_ERR_BZIP2_TOO_LARGE: i32 = -0x00340005; // the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it
+pub const WASMOS_ERR_BZIP2_FAILED: i32 = -0x00340006; // libbzip2 failed for a reason none of the other codes names: an inconsistent stream state
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -728,6 +735,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_TLS => "tls",
         WASMOS_ERR_DOMAIN_ZLIB => "zlib",
         WASMOS_ERR_DOMAIN_ZSTD => "zstd",
+        WASMOS_ERR_DOMAIN_BZIP2 => "bzip2",
         else => "unknown",
     };
 }
@@ -1310,6 +1318,12 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_ZSTD_TOO_LARGE => "zstd.TOO_LARGE",
         WASMOS_ERR_ZSTD_SIZE_UNKNOWN => "zstd.SIZE_UNKNOWN",
         WASMOS_ERR_ZSTD_FAILED => "zstd.FAILED",
+        WASMOS_ERR_BZIP2_DATA => "bzip2.DATA",
+        WASMOS_ERR_BZIP2_TRUNCATED => "bzip2.TRUNCATED",
+        WASMOS_ERR_BZIP2_NO_SPACE => "bzip2.NO_SPACE",
+        WASMOS_ERR_BZIP2_TRAILING => "bzip2.TRAILING",
+        WASMOS_ERR_BZIP2_TOO_LARGE => "bzip2.TOO_LARGE",
+        WASMOS_ERR_BZIP2_FAILED => "bzip2.FAILED",
         else => "unknown",
     };
 }
@@ -1891,6 +1905,12 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_ZSTD_TOO_LARGE => "the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT)",
         WASMOS_ERR_ZSTD_SIZE_UNKNOWN => "the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4)",
         WASMOS_ERR_ZSTD_FAILED => "zstd failed for a reason none of the other codes names",
+        WASMOS_ERR_BZIP2_DATA => "the input is not a valid sequence of bzip2 streams: no BZh signature, a corrupt block, or a block or stream CRC that does not match the data",
+        WASMOS_ERR_BZIP2_TRUNCATED => "the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_BZ2_FINISH that no more input follows",
+        WASMOS_ERR_BZIP2_NO_SPACE => "a one-shot call's output buffer is shorter than its result",
+        WASMOS_ERR_BZIP2_TRAILING => "bytes after the last stream that begin no other (a stream begins with 'B')",
+        WASMOS_ERR_BZIP2_TOO_LARGE => "the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it",
+        WASMOS_ERR_BZIP2_FAILED => "libbzip2 failed for a reason none of the other codes names: an inconsistent stream state",
         else => "unknown error",
     };
 }
@@ -4433,8 +4453,42 @@ pub fn zstdErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `bzip2` domain's codes as Zig errors, `Bzip2<Code>`.
+pub const Bzip2Error = error{
+    Bzip2Data,
+    Bzip2Truncated,
+    Bzip2NoSpace,
+    Bzip2Trailing,
+    Bzip2TooLarge,
+    Bzip2Failed,
+};
+/// The `Bzip2Error` a packed `bzip2` code names, or null for any other code.
+pub fn bzip2ErrorFromCode(c: i32) ?Bzip2Error {
+    return switch (c) {
+        WASMOS_ERR_BZIP2_DATA => error.Bzip2Data,
+        WASMOS_ERR_BZIP2_TRUNCATED => error.Bzip2Truncated,
+        WASMOS_ERR_BZIP2_NO_SPACE => error.Bzip2NoSpace,
+        WASMOS_ERR_BZIP2_TRAILING => error.Bzip2Trailing,
+        WASMOS_ERR_BZIP2_TOO_LARGE => error.Bzip2TooLarge,
+        WASMOS_ERR_BZIP2_FAILED => error.Bzip2Failed,
+        else => null,
+    };
+}
+/// The packed code a `Bzip2Error` stands for, or null for any other error.
+pub fn bzip2ErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.Bzip2Data => WASMOS_ERR_BZIP2_DATA,
+        error.Bzip2Truncated => WASMOS_ERR_BZIP2_TRUNCATED,
+        error.Bzip2NoSpace => WASMOS_ERR_BZIP2_NO_SPACE,
+        error.Bzip2Trailing => WASMOS_ERR_BZIP2_TRAILING,
+        error.Bzip2TooLarge => WASMOS_ERR_BZIP2_TOO_LARGE,
+        error.Bzip2Failed => WASMOS_ERR_BZIP2_FAILED,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -4489,6 +4543,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (tlsErrorFromCode(c)) |e| return e;
     if (zlibErrorFromCode(c)) |e| return e;
     if (zstdErrorFromCode(c)) |e| return e;
+    if (bzip2ErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -4544,6 +4599,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (tlsErrorCode(e)) |c| return c;
     if (zlibErrorCode(e)) |c| return c;
     if (zstdErrorCode(e)) |c| return c;
+    if (bzip2ErrorCode(e)) |c| return c;
     return null;
 }
 

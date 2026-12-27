@@ -1,0 +1,22 @@
+version = 1
+
+[package]
+name = "libbz2-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# A level-9 compressor holds 7.6 MB and a level-9 decoder 3.6 MB
+# (wasmos/libbz2.h, "Memory").
+[link]
+initial_memory = 262144
+max_memory = 33554432
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
